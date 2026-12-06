@@ -42,6 +42,7 @@ pub const share = @import("cuda_share.zig");
 pub const open_owner = @import("cuda_open_owner.zig");
 pub const images = @import("cuda_images.zig");
 pub const follow = @import("cuda_follow.zig");
+pub const rank_meet = @import("cuda_rank_meet.zig");
 pub const lanes = @import("cuda_lanes.zig");
 pub const lane_costs = @import("cuda_lane_costs.zig");
 pub const native = @import("cuda_native.zig");
@@ -54,6 +55,7 @@ pub const page_disk = @import("cuda_page_disk.zig");
 pub const disk_ranks = @import("cuda_disk_ranks.zig");
 
 test {
+    _ = rank_meet;
     _ = lane_costs;
     _ = @import("cuda_formats_csf0_test.zig");
     _ = @import("cuda_tile.zig");
@@ -71,6 +73,7 @@ test {
     _ = @import("cuda_keep_seqs_test.zig");
     _ = @import("cuda_snapshot_layout_test.zig");
     _ = @import("cuda_ranks_test.zig");
+    _ = @import("cuda_witness.zig");
     _ = @import("cuda_ranks_roce_test.zig");
     _ = @import("cuda_env.zig");
     _ = @import("cuda_taps_tp_test.zig");
@@ -81,6 +84,7 @@ test {
     _ = @import("cuda_lanes_test.zig");
     _ = @import("cuda_prompt_cuts.zig");
     _ = @import("cuda_request_starts_test.zig");
+    _ = @import("cuda_window_graph_test.zig");
     _ = @import("dflash_load.zig");
     _ = @import("dflash.zig");
     _ = @import("dflash_select.zig");

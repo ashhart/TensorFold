@@ -17,6 +17,7 @@ pub fn beginStream(e: *Engine, s: *Stream) !be.Backend.Begun {
     const begin = e.backend.vtable.begin orelse return error.NoPieces;
     const b = try begin(e.backend.ptr, s);
     s.cached = @intCast(b.cached);
+    s.cache_why = b.why;
     return b;
 }
 

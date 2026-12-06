@@ -25,13 +25,19 @@ const readScalarF32 = weights.readScalarF32;
 const tensorAsScaleU16Bytes = weights.tensorAsScaleU16Bytes;
 
 pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt: ?st.Tensor, vocab: usize, hidden: usize) !EmbedWeight {
+    if (ew.rank != 0 and ew.shape[0] != vocab) return error.ShapeMismatch;
     if (es_opt != null and eb_opt != null) {
         const es = es_opt.?;
         const eb = eb_opt.?;
+        if (es.rank == 0) return error.ShapeMismatch;
         const groups = es.shape[es.rank - 1];
+        if (groups == 0 or groups > hidden) return error.ShapeMismatch;
         const gs = hidden / groups;
         const w_words = ew.bytes.len / (vocab * 4);
         const bits = (w_words * 32) / hidden;
+        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
+        const need_sb = std.math.mul(usize, vocab, groups) catch return error.ShapeMismatch;
+        if (es.elemCount() < need_sb or eb.elemCount() < need_sb) return error.ShapeMismatch;
 
         if ((bits == 4 or bits == 8) and gs == 64 and (es.dtype == .bf16 or es.dtype == .f16)) {
             const is_bf16 = (es.dtype == .bf16);
@@ -70,6 +76,8 @@ pub fn loadEmbed(arena: *WeightArena, ew: st.Tensor, es_opt: ?st.Tensor, eb_opt:
         };
     }
 
+    const want_elems = std.math.mul(usize, vocab, hidden) catch return error.ShapeMismatch;
+    if (ew.elemCount() != want_elems) return error.ShapeMismatch;
     if (ew.dtype == .bf16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .bf16 };
     if (ew.dtype == .f16) return .{ .codes = try arena.uploadRaw(ew.bytes), .mode = .f16 };
     if (ew.dtype == .f32) {
@@ -93,6 +101,7 @@ pub fn loadLinearFromTensors(
     expected_n: usize,
     expected_k: usize,
 ) !LinearWeight {
+    if (w_t.rank != 0 and w_t.shape[0] != expected_n) return error.ShapeMismatch;
     const n: u32 = @intCast(expected_n);
     const k: u32 = @intCast(expected_k);
 
@@ -113,10 +122,16 @@ pub fn loadLinearFromTensors(
     if (s_opt != null and b_opt != null) {
         const s = s_opt.?;
         const b = b_opt.?;
+        if (s.rank == 0) return error.ShapeMismatch;
         const groups = s.shape[s.rank - 1];
+        if (groups == 0 or groups > expected_k) return error.ShapeMismatch;
+        if (expected_k / groups > std.math.maxInt(u16)) return error.ShapeMismatch;
         const gs: u16 = @intCast(expected_k / groups);
         const w_words = w_t.bytes.len / (expected_n * 4);
         const bits = (w_words * 32) / expected_k;
+        if (bits == 0 or bits >= 32) return error.ShapeMismatch;
+        const need_sb = std.math.mul(usize, expected_n, groups) catch return error.ShapeMismatch;
+        if (s.elemCount() < need_sb or b.elemCount() < need_sb) return error.ShapeMismatch;
 
         // Auto-pack 4-bit g64/g128 weights with K % 256 == 0 into 144-byte qk4_256 tiles on GPU.
         if (pctx.allow_pack and bits == 4 and (gs == 64 or gs == 128) and (expected_k % kpack.QK4_TILE_ELEMS) == 0) {
@@ -179,6 +194,8 @@ pub fn loadLinearFromTensors(
         };
     }
 
+    const want_elems = std.math.mul(usize, expected_n, expected_k) catch return error.ShapeMismatch;
+    if (w_t.elemCount() != want_elems) return error.ShapeMismatch;
     if (w_t.dtype == .f16) return .{ .kind = .f16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
     if (w_t.dtype == .bf16) return .{ .kind = .bf16, .w = try arena.uploadRaw(w_t.bytes), .n = n, .k = k };
     if (w_t.dtype == .f32) {

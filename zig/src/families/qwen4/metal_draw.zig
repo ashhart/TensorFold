@@ -22,10 +22,7 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
         pipes: [3]M.Pipeline = undefined,
         count: usize = 0,
         buffers: usize = 0,
-        pub fn bytes(vocab: usize, rows: usize, streams: usize) !usize {
-            if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(u32) / vocab) return error.Qwen4DrawShape;
-            return std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows, 1 + (vocab + 31) / 32), try std.math.add(usize, rows, streams)), 4);
-        }
+        pub const bytes = drawBytes;
         pub fn load(a: std.mem.Allocator, b: *B, vocab: usize, rows: usize, streams: usize) !Self {
             if (b.commands == null) return error.Qwen4CommandSessionMissing;
             _ = try bytes(vocab, rows, streams);
@@ -117,4 +114,9 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             for (out) |token| if (token >= d.vocab) return error.Qwen4DrawToken;
         }
     };
+}
+
+pub fn drawBytes(vocab: usize, rows: usize, streams: usize) !usize {
+    if (vocab == 0 or rows == 0 or rows > 128 or streams == 0 or streams > 128 or rows > std.math.maxInt(u32) / vocab) return error.Qwen4DrawShape;
+    return std.math.mul(usize, try std.math.add(usize, try std.math.mul(usize, rows, 1 + (vocab + 31) / 32), try std.math.add(usize, rows, streams)), 4);
 }

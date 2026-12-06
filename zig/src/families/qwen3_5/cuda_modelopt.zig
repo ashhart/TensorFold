@@ -285,6 +285,7 @@ pub const Kernels = struct {
     prompt: cuda.nvfp4.Prompt,
     pack: cuda.modelopt.Packer,
     embed: cuda.embed_rows.EmbedRows,
+    bytehinge: ?@import("cuda_bytehinge.zig").Storage = null,
     /// Slice partials where no cluster meets them (before sm_90): the most any projection takes below fused_rows.
     part: ?DeviceBuffer = null,
     experts: ?cuda.experts.Nvfp4Experts = null, // a MoE's routed experts (cuda_modelopt_experts.zig)
@@ -421,6 +422,7 @@ pub fn rowScales(out: []f32, rows: []align(1) const u16, n: usize, k: usize) voi
 /// Token rows of the bf16 embedding into `out`: an exact copy of each id's row.
 pub fn embed(e: *Engine, ids: u64, out: u64, rows: usize) !void {
     const k = if (e.mo) |*m| m else return error.FormatNotLoaded;
+    if (k.bytehinge) |s| return s.gather(e, ids, out, rows);
     return k.embed.bf16Copies(e.stream, ids, e.embed_w, out, rows, e.g.hidden, 1); // the registered copy kernel
 }
 

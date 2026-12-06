@@ -423,17 +423,14 @@ pub const Forward = struct {
 
     /// The same pass with `lm_head` only when its logits are read; final norms always cover every row.
     pub fn runMode(f: *const Forward, ids: []const i32, head: bool) !void {
-        const R = ids.len;
-        try checkTokenIds(ids, f.ranks[0].w.config.vocab);
-        for (f.ranks) |r| {
-            if (R == 0 or R > r.b.rows) return error.BadWindow;
-            if (r.segs.len == 0) {
-                try r.st.ready(f.stream, R);
-                r.st.pending = R;
-                r.st.prompt = r.b.prefill;
-            } else try shared.begin(r, R, f.stream);
-            try cuda.copy_source.enqueue(f.d, r.b.ids, std.mem.sliceAsBytes(ids), f.stream);
-        }
+        try f.stage(ids);
+        try f.kernels(ids.len, head);
+    }
+
+    pub const stage = @import("cuda_forward_stage.zig").stage;
+
+    /// run's launches over `R` staged rows, from the embedding to the head (a window's graph body: cuda_window_graph).
+    pub fn kernels(f: *const Forward, R: usize, head: bool) !void {
         const c = &f.ranks[0].w.config;
         const embed_stamp = prof_mod.span(f.prof, f.stream, .embed);
         for (f.ranks) |r| try glue.embedB16(f.set(), f.stream, r.b.ids, r.w.embed, r.b.x, R, c.hidden, c.hc);

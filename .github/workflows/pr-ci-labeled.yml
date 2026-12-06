@@ -72,14 +72,7 @@ jobs:
           set -euo pipefail
           python3 tools/zig/env_names.py
           python3 -m unittest discover -s tools/zig -p env_names_test.py -v
-          zig build -Dfixed-cpu test-host-a --test-timeout 20m
-          zig build -Dfixed-cpu test-host-b --test-timeout 20m
-          zig build -Dfixed-cpu test-kernel-contract
-          zig build -Dfixed-cpu test-golden
-          zig build -Dfixed-cpu test-gradient-serving test-qwen-serving-host test-glm-pdl-scan
-          zig build -Dfixed-cpu test-server-security test-pull-security
-          zig build -Dfixed-cpu fuzz-cortheon
-          zig build -Dfixed-cpu check-release-paths
+          zig build -Dfixed-cpu test-host fuzz-cortheon check-release-paths --test-timeout 20m
 
   ci-cuda-compile:
     if: >-

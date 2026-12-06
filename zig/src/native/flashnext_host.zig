@@ -358,6 +358,7 @@ pub const Host = struct {
             .cancelled = Ctx.cancelled,
             .marked = Ctx.marked,
             .sampling = sampled,
+            .retain_prompt_mtp = h.cache != null,
         };
         const depth: ?usize = if (r.drafts) null else 0;
         const budget: fx.Think = if (r.think_budget > 0) .{ .budget = r.think_budget, .close = r.think_close, .end = r.think_end } else .{};
@@ -425,7 +426,7 @@ fn ms(ns: i96) f64 {
 }
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
-pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 const rows_image: api.prompt_cache.rows.Image = disk.image(Host);
 
@@ -469,7 +470,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
     const context_limit: i64 = @as(i64, @intCast(eng.r.window.capacity)) - fx.MARGIN;
-    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank }, .draft_sources = draft_sources, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
+    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = if (eng.m.has_mtp) .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank } else null, .draft_sources = if (eng.m.has_mtp) draft_sources else .{}, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
     h.shared_gdn_pipe = eng.r.gdn_pipe;
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };

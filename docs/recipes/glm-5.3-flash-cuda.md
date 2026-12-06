@@ -56,8 +56,8 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
 
 - `--vision` on every rank reads images and video: rank 0's tower encodes them and sends their rows and spans to the
   other ranks ([1.1.0](../../CHANGELOG.md#110)). Video needs `libtfvideo`
-  ([video](../vision.md#video-on-the-native-server)); without it, give every rank `--vision-video-tokens 64`: at the
-  default 16,384 each stream's plan sets aside 128 MiB for video rows that nothing fills, and rank 0 says so at startup.
+  ([video](../vision.md#video-on-the-native-server)); without it, `--vision-video-tokens` defaults to 64 rather than
+  16,384, so no stream's plan sets aside 128 MiB for video rows that nothing fills. Install it on every rank or none.
   `TF_GLM_VISION_HOST=1` keeps the tower's bf16 weights in pinned
   host memory and copies each part of a pass into one device slot as it runs (240 MiB for GLM-5.3-Flash's tower instead
   of its 1.05 GiB), leaving rank 0 that much more room for KV pages. Checked on two RTX PRO 6000 Blackwell cards.
@@ -110,6 +110,9 @@ drafted at one stream, and about 1,430 prompt tokens a second from 2,048 to 65,5
   slots come out of it, so the pool holds fewer pages than it would without them. A named `--prompt-cache-gib N`
   bounds the slots too: the startup line names them, and when fewer than n fit, how many, and the
   `--prompt-cache-gib` that holds all n where one does.
+- `TF_GLM_GRAPHS=1` on every rank (opt-in) replays the verify windows as CUDA graphs, with replies equal to eager. On
+  two GB10s at TP=2, decode went from 81.0 to 82.9 tok/s at one stream and from 135.1 to 140.1 at four, with about
+  1.8 GiB less available memory a rank (#2279).
 - `TF_GLM_CHUNK_SOLO=4096` on every rank (opt-in) lets a prompt pass take 4,096 rows while no other stream is decoding.
   Unset or `2048`, every pass takes 2,048 rows and nothing extra is held. See [Prompt chunk size](#prompt-chunk-size).
 - `TF_GLM_REQUEST_STARTS=1` on rank 0 (opt-in, off by default) cuts each prompt pass at the request's message starts

@@ -3,6 +3,13 @@ const std = @import("std");
 pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const sync_root = b.createModule(.{ .root_source_file = b.path("zig/flashnext_tp_sync_test.zig"), .target = b.graph.host });
     b.step("test-flashnext-tp-sync-host", "CPU/shared-event producer, peer, timeout and ownership controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sync_root })).step);
+    const gx_shared = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/flashnext/gx_shared.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+    }), .filters = &.{"Flash Next grouped shared:"} }));
+    b.step("test-flashnext-gx-shared-settings-host", "M3-only grouped shared defaults, strict overrides and loader policy").dependOn(&gx_shared.step);
+    all.dependOn(&gx_shared.step);
     const admission = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/flashnext_load_admission_cases.zig"), .target = b.graph.host, .link_libc = true }) }));
     b.step("test-flashnext-load-admission", "CPU-only Flash Next runtime quantization admission").dependOn(&admission.step);
     all.dependOn(&admission.step);
@@ -19,6 +26,10 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(&fused_split.step);
     const memory = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/load_memory.zig"), .target = b.graph.host });
     b.step("test-flashnext-memory-host", "Flash Next allocation floor and working-set refusal without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory })).step);
+    const shape_mod = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/shape.zig"), .target = b.graph.host });
+    const shape_run = b.addRunArtifact(b.addTest(.{ .root_module = shape_mod }));
+    b.step("test-flashnext-shape-host", "Explicit Flash Next 125B and Qwen4-35B-A3B geometry tables and matchers").dependOn(&shape_run.step);
+    all.dependOn(&shape_run.step);
     const bounded = b.createModule(.{ .root_source_file = b.path("zig/flashnext_ssd_budget_test.zig"), .target = b.graph.host, .link_libc = true });
     const bounded_run = b.addRunArtifact(b.addTest(.{ .root_module = bounded }));
     b.step("test-flashnext-ssd-budget-host", "Refused SSD pools fit the unchanged ceiling with whole-layer capacity").dependOn(&bounded_run.step);
@@ -38,6 +49,9 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     b.step("test-flashnext-single-session-host", "Single-slot backend admission and owned-snapshot restoration without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Flash Next constraint:"} })).step);
     b.step("test-flashnext-fsr-owner-host", "Actual FSR route/demand/forecast and failure ownership with a recording device").dependOn(&fsr_owner.step);
     all.dependOn(&fsr_owner.step);
+    const shape_sources_run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "shape sources:", "shape roles:" } }));
+    b.step("test-flashnext-shape-sources-host", "Retargeted Metal sources and role grids: 125B bytes unchanged, 35B constants exact, moved boundaries refused").dependOn(&shape_sources_run.step);
+    all.dependOn(&shape_sources_run.step);
     b.step("test-flashnext-gx-shared-host", "Opt-in grouped shared rounds preserve the existing per-window gates without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"shared rounds opt into grouped experts"} })).step);
     const schedule_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     const schedule = b.createModule(.{ .root_source_file = b.path("zig/flashnext_schedule_tests.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = schedule_metal }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "lanes", .module = lanes }, .{ .name = "fabric", .module = fabric } } });

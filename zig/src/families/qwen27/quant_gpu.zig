@@ -18,6 +18,9 @@ pub const Kind = quant_source.Kind;
 pub const longPrompt = @import("quant_schedule.zig").longPrompt;
 pub const longKey = @import("quant_schedule.zig").longKey;
 
+pub const MyelinOpenHook = @import("myelin_open.zig").Hook;
+pub const MyelinHook = @import("quant_myelin.zig").Hook;
+
 pub const Kernels = struct {
     allocator: std.mem.Allocator,
     residency: ?mtl.ResidencySet.Follow = null,
@@ -55,6 +58,9 @@ pub const Kernels = struct {
     sn_xs128: ?(if (@hasDecl(@import("core"), "sensenova_loop")) struct { x: Ref, sums: @import("core").sensenova_loop.linear_gpu.Sums } else void) = null,
     /// qk's pipelines, made at the first plain matrix's quant.
     qks: ?qk.Pipelines = null,
+    /// Optional --myelin hot-swap dispatch hook; null leaves static baseline execution byte-for-byte unchanged.
+    myelin: ?MyelinHook = null,
+    myelin_open: ?MyelinOpenHook = null,
 
     pub fn setResident(k: *Kernels, hook: ?mtl.ResidencySet.Follow) void {
         var it = k.lanes.valueIterator();
@@ -117,6 +123,10 @@ pub const Kernels = struct {
         errdefer p.deinit();
         try k.cache.put(k.allocator, cache_key, p);
         return p;
+    }
+
+    fn getOpen(k: *Kernels, key: Key, rows: u32) !@import("myelin_open.zig").Dispatch {
+        return @import("quant_myelin.zig").open(k.myelin_open, key, try k.get(key), rows);
     }
 
     fn xsGroup(k: *const Kernels, width: u32) u16 {
@@ -297,14 +307,21 @@ pub const Kernels = struct {
         const long = if (on_reg) longKey(k.long_prompt, k.prompt, rows) else !reg and k.prompt and rows > 16 and (k.long_prompt or k.device.tensorUnits());
         const sums: ?Sums = if (on_reg or (p.bits == 8 and p.group == 64)) xs else null;
         const entry = try k.laneEntry(p, sk, skip, cut, long, reg and !on_reg);
-        const step = entry.value_ptr.max_rows;
+        const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
+        const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
+        const active: *const lane.Projection = if (k.myelin) |mh| blk: {
+            if (on_reg or (!reg and p.bits == 8 and p.group == 64)) {
+                const chosen = mh.dispatch(mh.ctx, p.n, p.k, p.bits, @intCast(p.group), @intCast(if (reg) sk else p.slices), skip, cut, cut[1] > 0, k.prompt, sums != null, rows, k.long_prompt, w, sb, entry.value_ptr);
+                break :blk if (rows > chosen.max_rows and chosen.max_rows < entry.value_ptr.max_rows) entry.value_ptr else chosen;
+            }
+            break :blk entry.value_ptr;
+        } else entry.value_ptr;
+        const step = active.max_rows;
         var first: u32 = 0;
         while (first < rows) : (first += step) {
             const xr = lane.Ref{ .buf = x.buffer, .off = x.offset + @as(usize, first) * p.k * 2 };
-            const w = lane.Ref{ .buf = words.buffer, .off = words.offset };
-            const sb = lane.Ref{ .buf = p.pairs.buffer, .off = p.pairs.offset };
             const yr = lane.Ref{ .buf = y.buffer, .off = y.offset + @as(usize, first) * p.n * @as(usize, if (cut[1] > 0) 4 else 2) };
-            if (sums) |s| try entry.value_ptr.encodeSums(e, xr, w, sb, .{ .ref = .{ .buf = s.ref.buffer, .off = s.ref.offset + @as(usize, first) * 4 }, .stride = s.stride }, yr, @min(rows - first, step)) else try entry.value_ptr.encode(e, xr, w, sb, yr, @min(rows - first, step));
+            if (sums) |s| try active.encodeSums(e, xr, w, sb, .{ .ref = .{ .buf = s.ref.buffer, .off = s.ref.offset + @as(usize, first) * 4 }, .stride = s.stride }, yr, @min(rows - first, step)) else try active.encode(e, xr, w, sb, yr, @min(rows - first, step));
         }
         try span.end();
     }
@@ -432,9 +449,10 @@ pub const Kernels = struct {
         errdefer span.cancel();
         const e = span.encoder;
 
-        e.setPipeline(try k.get(.{ .kind = .xsum, .k = width }));
+        const d = try k.getOpen(.{ .kind = .xsum, .k = width }, rows);
+        d.bind(e);
         bind(e, .{ x, dims, xs });
-        e.dispatchThreads(mtl.Size.of(width / 64, padded(rows), 1), mtl.Size.of(@min(width / 64, 256), 1, 1));
+        e.dispatchThreads(mtl.Size.of(width / 64, padded(rows), 1), d.tg(@min(width / 64, 256), 1, 1));
         try span.end();
     }
 
@@ -449,9 +467,10 @@ pub const Kernels = struct {
 
         const xs_group = k.xsGroup(width);
         const xs_on = xs_group != 0;
-        e.setPipeline(try k.get(.{ .kind = if (residual != null) .norm else .input_norm, .k = width, .xs = xs_on, .xs_group = xs_group, .shift = shift }));
+        const d = try k.getOpen(.{ .kind = if (residual != null) .norm else .input_norm, .k = width, .xs = xs_on, .xs_group = xs_group, .shift = shift }, rows);
+        d.bind(e);
         if (residual) |r| bind(e, .{ h, r, weight, eps, dims, combined, out, xs }) else bind(e, .{ h, weight, eps, dims, out, xs });
-        e.dispatchGroups(mtl.Size.of(1, if (xs_on) padded(rows) else rows, 1), mtl.Size.of(width / 16, 1, 1));
+        e.dispatchGroups(mtl.Size.of(1, if (xs_on) padded(rows) else rows, 1), d.tg(width / 16, 1, 1));
         if (comptime @hasDecl(@import("core"), "sensenova_loop")) {
             k.sn_xs128 = if (xs_group == 128) .{ .x = out, .sums = .{ .ref = .{ .buf = xs.buffer, .off = xs.offset }, .stride = padded(rows) } } else null;
         }
@@ -548,9 +567,10 @@ pub const Kernels = struct {
                 return;
             }
         }
-        e.setPipeline(try k.get(.{ .kind = .mlp, .k = width, .n = width, .xs = xs_on, .xs_group = xs_group }));
+        const d = try k.getOpen(.{ .kind = .mlp, .k = width, .n = width, .xs = xs_on, .xs_group = xs_group }, rows);
+        d.bind(e);
         bind(e, .{ gate, up, dims, out, xs });
-        e.dispatchGroups(mtl.Size.of(width / grp_w, if (xs_on) padded(rows) else rows, 1), mtl.Size.of(grp_w, 1, 1));
+        e.dispatchGroups(mtl.Size.of(width / grp_w, if (xs_on) padded(rows) else rows, 1), d.tg(grp_w, 1, 1));
         if (comptime @hasDecl(@import("core"), "sensenova_loop")) {
             k.sn_xs128 = if (xs_group == 128) .{ .x = out, .sums = .{ .ref = .{ .buf = xs.buffer, .off = xs.offset }, .stride = padded(rows) } } else null;
         }

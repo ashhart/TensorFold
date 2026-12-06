@@ -51,6 +51,9 @@ pub const GpuTarget = struct {
     max_new: [16]?u64 = @splat(null),
     /// the next `begin`'s admission as the round planner decided it (kv/sched.zig); null: priced at `begin`
     admission: ?Planned = null,
+    /// each slot's last `prefill`'s resume point and miss account (`resumed` / `missed`, for the reply's cache stats)
+    last_resumed: [16]u64 = @splat(0),
+    last_miss: [16]?@import("kv").sessions.store.Miss = @splat(null),
     /// releases wait for `settleReleases` (the rounds: after the next round's admissions are decided)
     defer_release: bool = false,
     /// TF_DSV41_ENGRAM_WARM=1 (`warm`): commit and draft-end Engram warms (every rank alike)
@@ -64,13 +67,13 @@ pub const GpuTarget = struct {
     replay_runs: u64 = 0,
 
     /// A request's admission (kv/sched.zig Admission + the round's spills, with its first admission).
-    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{} };
+    pub const Planned = struct { need: u32, hit: ?@import("kv").sessions.store.Hit, spills: []const u32 = &.{}, miss: @import("kv").sessions.store.Miss = .{} };
 
     pub fn target(t: *GpuTarget) iface.Target {
         return .{ .ptr = t, .vtable = &vtable };
     }
 
-    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask };
+    const vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .release_checked = releaseChecked, .available = available, .admit = admit, .begin = begin, .piece = piece, .finish = finish, .tail = tail, .pieces = pieces, .replays = replays, .warm = warm, .first_mask = firstMask, .resumed = resumed, .missed = missed };
 
     fn admit(p: *anyopaque, slot: u32, max_new: u64) void {
         const t = self_(p);
@@ -80,6 +83,16 @@ pub const GpuTarget = struct {
     fn firstMask(p: *anyopaque, slot: u32, bits: []const u32) void {
         const t = self_(p);
         if (slot < t.first_bits.len) t.first_bits[slot] = bits;
+    }
+
+    fn resumed(p: *anyopaque, slot: u32) u64 {
+        const t = self_(p);
+        return if (slot < t.last_resumed.len) t.last_resumed[slot] else 0;
+    }
+
+    fn missed(p: *anyopaque, slot: u32) ?@import("kv").sessions.store.Miss {
+        const t = self_(p);
+        return if (slot < t.last_miss.len) t.last_miss[slot] else null;
     }
 
     /// The slot's first token's bits, once (empty: none).
@@ -112,13 +125,22 @@ pub const GpuTarget = struct {
         _ = t.takeReplayed(slot);
         const keyed = try t.keyedOf(sampling);
         t.tree.clear();
+        if (slot < t.last_resumed.len) {
+            t.last_resumed[slot] = 0;
+            t.last_miss[slot] = null;
+        }
         if (t.resume_first) |first| if (t.f.slot.pos == ids.len and t.f.slot.pending == null) return first;
         // the request's pool pages, then a saved entry that prefixes the prompt: the slot continues, the rest prefills
         const max_new: ?u64 = if (slot < t.max_new.len) t.max_new[slot] else null;
         if (slot < t.max_new.len) t.max_new[slot] = null;
         // a failed prompt leaves the slot empty on every rank, its pages and reservation back
         errdefer if (t.sessions != null) t.abandon(slot);
-        const at: usize = if (t.sessions) |ss| @intCast((try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0)).at) else 0;
+        const at: usize = if (t.sessions) |ss| blk: {
+            const r = try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0);
+            if (slot < t.last_miss.len) t.last_miss[slot] = r.miss;
+            break :blk @intCast(r.at);
+        } else 0;
+        if (slot < t.last_resumed.len) t.last_resumed[slot] = at;
         const rest = ids[at..];
         if (t.own_prefill and t.prompt_tail == .verify) {
             // the rows before the last token prefill; the last token is the pending row of the first verify window
@@ -194,13 +216,13 @@ pub const GpuTarget = struct {
         pf.state(t.f).taps_rows = 0;
         const ss = t.sessions orelse return .{};
         if (planned) |a| {
-            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills);
+            const r = try ss.resumePlanned(ids, a.need, a.hit, a.spills, a.miss);
             if (r.damaged) try @import("request_admission.zig").afterMiss(ss, ids, max_new orelse 0);
-            return .{ .at = r.at, .damaged = r.damaged };
+            return .{ .at = r.at, .damaged = r.damaged, .miss = r.miss };
         }
         const before = ss.stats.damaged;
-        const at = (try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0)).at;
-        return .{ .at = at, .damaged = ss.stats.damaged != before };
+        const r = try @import("request_admission.zig").resumeRequest(ss, ids, max_new orelse 0);
+        return .{ .at = r.at, .damaged = ss.stats.damaged != before, .miss = r.miss };
     }
 
     fn piece(p: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64, save: bool) anyerror!void {

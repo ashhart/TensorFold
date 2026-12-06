@@ -88,6 +88,8 @@ pub const Server = struct {
     ws_cache_bytes: std.atomic.Value(usize) = .init(0), // Responses socket cache bytes (ws_cache.zig)
     tool_ids: @import("ids.zig").Key, // every tool-call id's and cache salt's key: the config's, else this server's own
     next_id: std.atomic.Value(u64) = .init(1),
+    /// #2349: handover scopes this server made or imported, by id and token digest.
+    handovers: @import("handover.zig").Registry = .{},
     /// Connections open now; a stop waits for them before freeing what they read.
     open_connections: std.atomic.Value(u32) = .init(0),
     /// Open connections by remote address, for the per-address share of the slots.
@@ -128,6 +130,7 @@ pub const Server = struct {
     }
 
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
+        if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
         const tool_ids = if (config.tool_id_key) |key| key.take() else try @import("ids.zig").Key.random(io);
         const srv = try gpa.create(Server);
         srv.* = .{ .tool_ids = tool_ids, .gpa = gpa, .io = io, .engine = engine, .info = engine.info(), .text = text, .config = config, .keys = keys, .metrics = .{ .gpa = gpa, .phases = config.phase_metrics }, .load = .init(io), .store = .{ .gpa = gpa }, .arena = .init(gpa), .slide = .init(gpa, io, config.slide_graph), .teacher = .init(gpa) };
@@ -211,6 +214,7 @@ pub const Server = struct {
     pub fn deinit(srv: *Server) void {
         srv.inflight.shutdown(); // drain any pending in-flight chat learning before engine/slide tear down
         srv.background_jobs.shutdown(srv); // they stop and end before the engine, store and counts they use go
+        srv.handovers.deinit(srv.gpa); // once nothing in flight can check a handover; the rest leaves srv unusable
         srv.load.detach(false); // an engine still attached is still open: it stops writing before anything here frees
         srv.stopKeepalive();
         if (srv.grammars) |g| g.close();
@@ -372,7 +376,7 @@ pub const Server = struct {
         const a = srv.arena.allocator();
         problem.* = blk: {
             const dir = std.Io.Dir.cwd();
-            const tok = dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "tokenizer.json" }) catch break :blk "out of memory", a, .limited(256 << 20)) catch break :blk "the checkpoint has no tokenizer.json";
+            const tok = srv.config.release_tokenizer_json orelse (dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "tokenizer.json" }) catch break :blk "out of memory", a, .limited(256 << 20)) catch break :blk "the checkpoint has no tokenizer.json");
             const cfg_text = dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "config.json" }) catch break :blk "out of memory", a, .limited(16 << 20)) catch break :blk "the checkpoint has no config.json";
             const cfg = switch (json.parse(a, cfg_text) catch break :blk "out of memory") {
                 .ok => |v| v,

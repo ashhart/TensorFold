@@ -12,7 +12,6 @@ const Allocator = std.mem.Allocator;
 const files = @import("hf_text_files.zig");
 const readJson = files.readJson;
 const readEosJson = files.readEosJson;
-const openTokenizer = files.openTokenizer;
 const specialsOf = files.specialsOf;
 
 const clear_thinking_env = "TF_GLM_CLEAR_THINKING";
@@ -35,6 +34,7 @@ pub const HfText = struct {
     tok: tokenizer.Tokenizer,
     native_kimi: ?*KimiText = null,
     source: []const u8 = "",
+    release_tokenizer_json: ?[]const u8 = null,
     native_deepseek: bool = false,
     native_inkling2: bool = false,
     schema_prompt: bool = true, // TF_DSV41_SCHEMA_PROMPT: response_format's schema as the encoder's ``## Response Format``
@@ -71,11 +71,9 @@ pub const HfText = struct {
             };
             return t;
         };
-        var read: []const u8 = dir;
-        t.tok = openTokenizer(io, a, gpa, try @import("zonos_request").release.tokenizerAt(a, io, dir), &read) catch |e| {
-            problem.* = try std.fmt.allocPrint(pa, "cannot read {s}/tokenizer.json ({s})", .{ read, @errorName(e) });
-            return error.Load;
-        };
+        const opened = try files.openTextTokenizer(io, a, gpa, try @import("zonos_request").release.tokenizerAt(a, io, dir), dir, probe, pa, problem);
+        t.tok = opened.tok;
+        t.release_tokenizer_json = if (opened.release) |b| b.json else null;
         errdefer t.tok.deinit();
         // each request renders its chat up to three times, and a chat's earlier messages come back every turn
         t.tok.memo = try tokenizer.Memo.create(std.heap.smp_allocator, 64 << 20);
@@ -101,8 +99,8 @@ pub const HfText = struct {
             return error.Load;
         };
         if (model_config == .object) if (model_config.object.get("model_type")) |kind| {
-            // the Inkling 2 family's two model types (families/inkling2/config.zig): Small's and Mini's looped one
-            t.native_inkling2 = template_override == null and kind == .string and
+            // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
+            t.native_inkling2 = kind == .string and
                 (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop"));
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
@@ -135,6 +133,9 @@ pub const HfText = struct {
             };
             t.overridden = true;
         } else try t.readTemplates(io, a, dir, config);
+        if (template_override == null and t.source.len == 0) if (opened.release) |b| {
+            t.source = b.jinja;
+        };
         if (template_override == null) t.source = @import("hf_text_parse.zig").builtIn(model_config, t.source) orelse t.source;
         // DeepSeek-V4.x releases ship encoding.py, not Jinja: a checkpoint's Jinja is a third party's (--chat-template)
         if (t.native_deepseek) {
@@ -370,6 +371,7 @@ pub const HfText = struct {
     pub fn renderer(t: *const HfText) []const u8 {
         if (t.native_deepseek) return if (t.unread_template) "the DeepSeek-V4.x encoder (encoding.py); the checkpoint's own chat template is not used, --chat-template FILE uses it" else "the DeepSeek-V4.x encoder (encoding.py)";
         if (t.overridden) return "the --chat-template file";
+        if (t.release_tokenizer_json != null) return "the Qwen4 Ultra release assets or checkpoint override";
         return if (t.source.len > 0 or t.tool_source.len > 0) "the checkpoint's" else "none: chat requests are refused, completion prompts are served";
     }
 

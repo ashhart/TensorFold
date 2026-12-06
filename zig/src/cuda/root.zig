@@ -53,6 +53,7 @@ pub const qlinear = @import("qlinear.zig");
 pub const w4a8 = @import("w4a8.zig");
 pub const norms = @import("norms.zig");
 pub const embed_rows = @import("embed_rows.zig");
+pub const nvfp4_round = @import("nvfp4_round.zig");
 pub const route_rows = @import("route_rows.zig");
 pub const vit = @import("vit.zig");
 pub const tree_round = @import("tree_round.zig");
@@ -83,6 +84,7 @@ pub const block_attention = @import("block_attention.zig");
 pub const sparse_attention = @import("sparse_attention.zig");
 pub const topk_rows = @import("topk_rows.zig");
 pub const sparse_index = @import("sparse_index.zig");
+pub const sparse_rows = @import("sparse_rows.zig");
 pub const window_attention = @import("window_attention.zig");
 pub const moe_glue = @import("moe_glue.zig");
 pub const mla = @import("mla.zig");
@@ -97,10 +99,14 @@ pub const tfq3 = @import("tfq3.zig");
 pub const tfq3_tp = @import("tfq3_tp.zig");
 pub const tfq4 = @import("tfq4.zig");
 pub const tfq5 = @import("tfq5.zig");
+pub const tfq6 = @import("tfq6.zig");
+pub const tfq6_format = @import("tfq3_format.zig").tfq6;
+pub const tfq6_moe_layout = @import("tfq3_format.zig").tfq6_moe_layout;
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
 pub const graph_cache = @import("graph_cache.zig");
+pub const keyed_graph = @import("keyed_graph.zig");
 
 test {
     _ = priority_copies;
@@ -124,6 +130,7 @@ test {
     _ = @import("proposal_head_test.zig");
     _ = @import("norms.zig");
     _ = @import("embed_rows.zig");
+    _ = @import("nvfp4_round.zig");
     _ = @import("route_rows.zig");
     _ = @import("vit.zig");
     _ = @import("tree_round.zig");
@@ -165,6 +172,7 @@ test {
     _ = tfq3_tp;
     _ = tfq4;
     _ = tfq5;
+    _ = tfq6;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");
@@ -176,6 +184,7 @@ test {
     _ = @import("sparse_attention.zig");
     _ = @import("topk_rows.zig");
     _ = @import("sparse_index.zig");
+    _ = @import("sparse_rows.zig");
     _ = @import("window_attention.zig");
     _ = @import("moe_glue.zig");
     _ = @import("mla.zig");
@@ -208,6 +217,7 @@ test {
     _ = @import("graph_cache_ranks_test.zig");
     _ = @import("graph_cache_shapes_test.zig");
     _ = @import("graph_cache_refresh_test.zig");
+    _ = @import("keyed_graph_test.zig");
     _ = exl3.block.dense;
     _ = exl3.block.experts;
     _ = exl3.block.lin2;
@@ -229,4 +239,10 @@ test {
 
 test {
     _ = @import("prefill_attribution_test.zig");
+}
+
+pub const myelin = @import("myelin/root.zig");
+
+test {
+    _ = myelin;
 }

@@ -28,6 +28,17 @@ pub fn read(a: std.mem.Allocator, io: std.Io, dir: []const u8, problem: *[]const
     return bytes;
 }
 
+/// The model_type we dispatch on: transformers' qwen4_moe classes are its qwen4_exp ones renamed, same weight names.
+pub fn canonicalModelType(model_type: []const u8) []const u8 {
+    const renamed = [_][2][]const u8{
+        .{ "qwen4_moe", "qwen4_exp" },
+        .{ "qwen4_moe_text", "qwen4_exp_text" },
+        .{ "qwen4_moe_vision", "qwen4_exp_vision" },
+    };
+    for (renamed) |pair| if (std.mem.eql(u8, model_type, pair[0])) return pair[1];
+    return model_type;
+}
+
 /// Metadata callers that intentionally have an optional label still use the same file path and bound.
 pub fn optional(a: std.mem.Allocator, io: std.Io, dir: []const u8) ?[]u8 {
     var problem: []const u8 = "";
@@ -41,6 +52,16 @@ fn failed(a: std.mem.Allocator, problem: *[]const u8, size: ?u64, cause: anyerro
     else
         std.fmt.allocPrint(a, "Cannot read config.json ({s}; size unknown; limit {d} bytes)", .{ @errorName(cause), limit }) catch "Cannot read config.json";
     return cause;
+}
+
+test "qwen4_moe: the official names map to qwen4_exp's and every other model_type passes through unchanged" {
+    try std.testing.expectEqualStrings("qwen4_exp", canonicalModelType("qwen4_moe"));
+    try std.testing.expectEqualStrings("qwen4_exp_text", canonicalModelType("qwen4_moe_text"));
+    try std.testing.expectEqualStrings("qwen4_exp_vision", canonicalModelType("qwen4_moe_vision"));
+    const kept = [_][]const u8{ "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text", "qwen3_5_moe" };
+    for (kept ++ [_][]const u8{ "qwen4_moe_draft", "Qwen4_moe", "" }) |t| {
+        try std.testing.expectEqual(t.ptr, canonicalModelType(t).ptr);
+    }
 }
 
 test "issue 934: the shared config bound includes exactly 64 MiB" {

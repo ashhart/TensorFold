@@ -136,13 +136,13 @@ fn probe(h: *Host, io: std.Io) !struct { hash: u64, rate: f64 } {
 pub fn attach(h: *Host, io: std.Io, a: Allocator, o: Learn, steering: ?*const api.glp.Glp) !void {
     const store = &(h.cache orelse return std.log.warn("Qwen3.8-27B: --learn-conversations needs the prompt cache, which --prompt-cache-gib 0 turned off", .{}));
     const id = try identity(h, io, a, o.dir, o.drafter, steering);
-    const r = try rows.attach(h.gpa, store, .{ .root = o.root, .identity = id.id, .cap = o.cap, .floor = o.floor, .daily = o.daily, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .spill = o.spill, .slots = o.slots, .longest = h.host.info_.context_window });
+    const r = try rows.attach(h.gpa, store, @import("metal_spill.zig").rowOptions(o, id.id, store.rules, h.host.info_.context_window));
     r.prefill_rate = id.rate;
     std.log.info("Qwen3.8-27B: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB)", .{ r.dir, r.states.items.len, r.held() >> 20, o.cap >> 20 });
 }
 
 /// --learn-conversations' settings, as the server read them (--spill-gib's too, and --checkpoint-slots beside them).
-pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, spill: rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, dir: []const u8, drafter: ?[]const u8, cap: u64, floor: u64, daily: u64, spill: rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 /// Extend a probe identity with the ANE columns and the chunk height; another chunk height starts cold.
 pub fn withPolicy(legacy: u64, h: anytype) u64 {

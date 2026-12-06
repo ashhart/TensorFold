@@ -4,10 +4,11 @@ const cuda = @import("cuda");
 const fwd = @import("forward.zig");
 const kern = @import("kernels.zig");
 const tree = @import("tree.zig");
+const indexed = @import("indexed.zig");
 const gc = cuda.graph_cache;
 
-/// A round's launches past its staged inputs: its rows, its streams and tree attention's key groups.
-pub const Key = struct { rows: u32, streams: u32, groups: u32 };
+/// A round's launches past its staged inputs: its rows, streams, tree attention's key groups and index split.
+pub const Key = struct { rows: u32, streams: u32, groups: u32, split: indexed.Split.Mode = .dense };
 
 /// A backend's round graphs; the cache is made at the first round, where the backend's address stays put.
 pub const Rounds = struct {
@@ -29,11 +30,13 @@ pub const Rounds = struct {
         var all: [fwd.round_rows]usize = undefined;
         for (all[0..st.n], 0..) |*row, i| row.* = i;
         var body: Body = .{ .m = m, .o = o, .st = st, .streams = chains.len, .pick = all[0..st.n], .out = out };
+        const split = if (m.ix) |x| x.now.mode() else .dense;
+        if (split == .mixed) return Body.run(&body, o.s); // rows on both sides of the capacity: their ranges move
         if (r.cache == null) {
             r.cache = gc.Cache(Key).init(m.gpa, r.engine.engine(), .{});
             r.cache.?.name = "kolibri1 rounds";
         }
-        const key: Key = .{ .rows = @intCast(st.n), .streams = @intCast(chains.len), .groups = @intCast(st.ng) };
+        const key: Key = .{ .rows = @intCast(st.n), .streams = @intCast(chains.len), .groups = @intCast(st.ng), .split = split };
         const fp = gc.fingerprintOf(&.{ out, m.origin, m.table, m.s.x });
         _ = try r.cache.?.run(key, o.s, fp, .{ .ctx = &body, .run = Body.run });
     }

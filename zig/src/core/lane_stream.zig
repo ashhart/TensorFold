@@ -3,6 +3,7 @@ const std = @import("std");
 const lanes = @import("lanes");
 const host = @import("lane_host.zig");
 const recalls = @import("lane_host_recall.zig");
+const pc = @import("prompt_cache.zig");
 const LaneHost = host.LaneHost;
 const Job = LaneHost.Job;
 
@@ -17,6 +18,16 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     const r = job.request;
     // A family may skip image warm passes before any cache lookup or backend call.
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
+    if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass
+        if (job.scoped) |x| { // readmitted after a requeue: it holds its reference already, but the scope may be gone
+            if (x.dropped) return !h.dropHandover(job, "handover_not_loaded: this handover was dropped while the request waited");
+        } else {
+            const x = h.scoped.find(r.scope) orelse return !h.dropHandover(job, "handover_not_loaded: no state of this handover is loaded here");
+            @import("handover_stores.zig").Stores.acquire(x); // once per job; finish releases it
+            job.scoped = x;
+        }
+        if (job.scoped.?.gone()) return !h.dropHandover(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
+    }
     var reuse: lanes.stream.Reuse = .{};
     var effective_prompt: []const u32 = r.prompt;
     var effective_max_new: u32 = r.max_tokens;
@@ -25,8 +36,8 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (h.folded_memory) |fm| if (h.info_.folded_memory) if (fm.version) |v| {
         job.memory_version = v(fm.ctx);
     };
-    // the latest user turn's memory gate, only where the engine serves learning (Info.folded_memory, --slide)
-    if (h.folded_memory) |fm| if (h.info_.folded_memory and !job.memory_refused and fm.hasUnits(fm.ctx) and !r.untaught and r.memory_query.len > 0 and r.images.len == 0 and !r.promptOnly() and r.prompt_logprobs == null) {
+    // the latest user turn's memory gate, where the engine serves learning (Info.folded_memory, --slide); never scoped
+    if (h.folded_memory) |fm| if (h.info_.folded_memory and !job.memory_refused and r.scope == 0 and fm.hasUnits(fm.ctx) and !r.untaught and r.memory_query.len > 0 and r.images.len == 0 and !r.promptOnly() and r.prompt_logprobs == null) {
         if (fm.routeAndCompose(fm.ctx, r.memory_query)) |maybe_snap| {
             if (maybe_snap) |handle| {
                 const strip: usize = if (r.memory_strip < r.prompt.len) r.memory_strip else 0;
@@ -63,7 +74,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         }
     };
     // the entry stays alive until the backend restores it: nothing keeps between here and this stream's own pass
-    if (!memory_active) if (h.frame_key) |frame| if (h.cache != null and r.images.len > 0 and r.cacheKey().len > 0) {
+    if (!memory_active) if (h.frame_key) |frame| if (job.promptStore() != null and r.images.len > 0 and r.cacheKey().len > 0) {
         const f = frame(r.images);
         job.frame = f;
         if (f != 0) {
@@ -71,7 +82,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
             job.key[0] = 0x8000_0000 | @as(u32, @truncate(std.hash.Wyhash.hash(f, std.mem.asBytes(&job.key[0])) & 0x7fff_ffff));
         }
     };
-    if (!memory_active and h.cache != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught) reuse = kept(h, job);
+    if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught) reuse = kept(h, job);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
     } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match }) catch return !h.drop(job, "the drafter could not start");
@@ -133,13 +144,27 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 
 /// The job's kept state looked up: its entry borrowed, its marks and promise planned from what it resumes.
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
-    const store = h.cache.?;
-    const l = @import("lane_cache_queue.zig").lookup(h, job) catch return .{};
+    const store = job.promptStore().?;
+    job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
+    const lookup_log = @import("prompt_cache_lookup_log.zig");
+    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {
+        lookup_log.failed(store, e); // named and counted; the request runs cold and the next one looks up again
+        return .{};
+    };
+    lookup_log.succeeded(store);
     job.entry = l.entry;
     job.why = l.why;
-    job.kept0 = store.counts.kept;
     job.marks = l.marks;
     return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted } };
+}
+
+/// #2349: a scoped job's lookup in its scope's own store, keyed as the shared lookup is; never the shared store.
+fn scopedLookup(h: *LaneHost, job: *Job, store: *pc.Store) !pc.Lookup {
+    const r = job.request;
+    const previous_messages = store.message_starts;
+    store.message_starts = r.message_starts;
+    defer store.message_starts = previous_messages;
+    return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
 }
 
 /// A lent state gone at the job's first call: looked up again as at admission, with its fill and load hint.

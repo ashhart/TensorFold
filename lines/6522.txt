@@ -1,0 +1,1 @@
+- mlx_tf: vision_config numbers that do not fit their field keep the documented default instead of panicking. Thanks @joshuaswarren. (#6522)

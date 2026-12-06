@@ -36,7 +36,7 @@ test "a compiler's records: its own set, else the newest below it, else 13.0's" 
         .{ null, .{ .major = 13, .minor = 0 }, 121, 45 },
         .{ .{ .major = 12, .minor = 8 }, .{ .major = 13, .minor = 0 }, 121, 45 },
         .{ .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 0 }, 121, 45 },
-        .{ .{ .major = 13, .minor = 1 }, .{ .major = 13, .minor = 0 }, 121, 45 },
+        .{ .{ .major = 13, .minor = 1 }, .{ .major = 13, .minor = 1 }, 121, 45 },
         .{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 2 }, 121, 43 },
         .{ .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 3 }, 122, 43 },
         .{ .{ .major = 13, .minor = 4 }, .{ .major = 13, .minor = 4 }, 122, 43 },

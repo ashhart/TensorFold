@@ -336,7 +336,8 @@ pub fn tags(srv: *Server, conn: *Conn, a: Allocator) void {
 }
 
 pub fn show(srv: *Server, conn: *Conn, a: Allocator) void {
-    _ = http_body.read(conn, a, http_body.limit) catch {};
+    // show is reached by GET and POST: only a POST's body is unread at this point
+    if (std.mem.eql(u8, conn.method, "POST")) _ = http_body.read(conn, a, http_body.limit) catch {};
     const o = json.newObject(a) catch return;
     o.put(a, "modelfile", .{ .string = "" }) catch return;
     o.put(a, "parameters", .{ .string = "" }) catch return;

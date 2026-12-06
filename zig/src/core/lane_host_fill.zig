@@ -13,8 +13,7 @@ pub fn next(h: *const LaneHost) usize {
     return took(h, pick(h, .all).?);
 }
 
-/// Fill `at` taken: its wait starts over, every other one's grows.
-fn took(h: *const LaneHost, at: usize) usize {
+fn took(h: *const LaneHost, at: usize) usize { // Fill `at` taken: its wait starts over, every other one's grows.
     for (h.filling.items, 0..) |j, i| j.fill_wait = if (i == at) 0 else j.fill_wait +| 1;
     return at;
 }
@@ -53,8 +52,7 @@ fn remaining(h: *const LaneHost, j: *const LaneHost.Job) u64 {
     return j.stream.prompt_len -| completed;
 }
 
-/// Takes `job` off the filling list, wherever it is.
-pub fn unfill(h: *LaneHost, job: anytype) void {
+pub fn unfill(h: *LaneHost, job: anytype) void { // Takes `job` off the filling list, wherever it is.
     for (h.filling.items, 0..) |j, i| if (j == job) {
         _ = h.filling.orderedRemove(i);
         return;
@@ -189,20 +187,17 @@ fn policyRun(h: *LaneHost) void {
     _ = longStep(h, at);
 }
 
-/// The first long prompt in `filling`, which is in admission order: admitOne appends, removal keeps the order.
-fn oldestLong(h: *const LaneHost) ?usize {
+fn oldestLong(h: *const LaneHost) ?usize { // first long prompt in `filling` (admission order: admitOne appends)
     for (h.filling.items, 0..) |j, i| if (!short(j)) return i;
     return null;
 }
 
-/// The long prompt `pick` takes, once it has waited `preference_rounds` choices; null otherwise.
-fn agedLong(h: *const LaneHost) ?usize {
+fn agedLong(h: *const LaneHost) ?usize { // long prompt `pick` takes after `preference_rounds` choices; null otherwise
     const at = pick(h, .long) orelse return null;
     return if (h.filling.items[at].fill_wait >= preference_rounds) at else null;
 }
 
-/// Between two prompt calls: cancels, then queued requests into free lanes.
-fn between(h: *LaneHost) void {
+fn between(h: *LaneHost) void { // Between two prompt calls: cancels, then queued requests into free lanes.
     @import("lane_host_end.zig").takeCancels(h);
     while (h.admitOne()) {}
 }
@@ -231,6 +226,11 @@ fn fillAt(h: *LaneHost, at: usize) void {
     };
     // a backend restores a kept state in its pass's first call: the store gets it back now, not at the pass's end
     if (first and restoreSettled(&job.stream)) job.reported();
+    if (job.refusesHandover()) { // #2349: before any round can send a token of the fresh prefill
+        unfill(h, job);
+        _ = h.drop(job, LaneHost.Job.refused_reason);
+        return;
+    }
     load.progress(h, job);
     @import("lane_host_status.zig").publish(h); // a reader sees the rows this chunk added
     if (h.trace != null) line.rows_to = if (done) job.stream.prompt_len else job.stream.fill_at.load(.monotonic);

@@ -31,7 +31,7 @@ pub fn Backend(comptime metal: type) type {
             defer pool.pop();
             const cb = self.queue.commandBuffer();
             const e = cb.blit();
-            metal.objc.msg(void, e.id, "fillBuffer:range:value:", .{ b.id, metal.types.Range{ .location = offset, .length = n }, @as(u8, 0) });
+            e.fill(b, offset, n, 0);
             e.end();
             cb.commit();
         }

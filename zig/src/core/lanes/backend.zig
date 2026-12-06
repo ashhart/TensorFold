@@ -175,8 +175,8 @@ pub const Backend = struct {
     /// One stream's prompt rows [start, end) of a round (`save`: the prompt's snapshot right after them).
     pub const Piece = struct { stream: *Stream, start: u64, end: u64, save: bool };
 
-    /// `begin`'s outcome: restored prefix tokens, or a damaged saved entry dropped (the prompt runs from 0).
-    pub const Begun = struct { cached: u64 = 0, damaged: bool = false };
+    /// `begin`'s outcome: restored prefix tokens, damaged (saved entry failed), `why` its miss account (#3686).
+    pub const Begun = struct { cached: u64 = 0, damaged: bool = false, why: ?@import("why.zig").Why = null };
 
     pub fn pieces(b: Backend) bool {
         return b.vtable.begin != null and b.vtable.piece != null and b.vtable.finish != null;

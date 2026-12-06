@@ -1,0 +1,126 @@
+"""Compare cold CUDA embedding storage OFF/ON for the 128K Qwen SQLite fixture in #6073."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from urllib.request import Request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bench_stream import Collector
+from draft_parity import observe
+from draft_parity_native import NativeServer, require, save_json, sha256, unused_port
+
+FIXTURE_SHA = "20eb56a96831bab8e6294dd199a35b48983c9e2c3fb01165321487eb345e7eed"
+SETTINGS = {"TF_DRAFT_NODES": "9", "TF_DFLASH_GRAPH": "1", "TENSORFOLD_PREFILL_TOKENS": "2048",
+            "TENSORFOLD_PREFILL_POLICY": "fcfs", "TENSORFOLD_MEMORY_RESERVE_GIB": "0.5"}
+ALLOCATION = re.compile(r"Qwen CUDA embedding storage=(\w+) table_device_bytes=(\d+) "
+                        r"directory_bytes=(\d+) verified_rows=(\d+) arena_device_bytes=(\d+)")
+
+
+def fixture(path):
+    payload = json.loads(path.read_bytes())
+    payload["model"] = "blackfury-beta"
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    require(hashlib.sha256(body).hexdigest() == FIXTURE_SHA, "expected the 128K SQLite fixture from #6073")
+    return body
+
+
+def allocation(log, on):
+    found = ALLOCATION.findall(log)
+    require(len(found) == 1, "expected one CUDA embedding allocation record")
+    mode, table, directory, rows, arena = found[0]
+    require(mode == ("bytehinge" if on else "bf16"), "loaded embedding storage differs from request")
+    require(int(rows) == 248320 if on else int(table) == 248320 * 5120 * 2, "incomplete table proof")
+    return dict(storage=mode, table_device_bytes=int(table), directory_bytes=int(directory),
+                verified_rows=int(rows), arena_device_bytes=int(arena))
+
+
+def receipt(lines):
+    reply = Collector(time.perf_counter())
+    reply.read(lines)
+    n, u, d = reply.runtime, reply.usage, reply.speculative
+    require(reply.end == "done" and reply.finish == {0: "length"}, "incomplete 2,048-token reply")
+    require(n.get("drafts") and n.get("reasoning_effort") == "low" and n.get("sampling") == "greedy",
+            "wrong model generation settings")
+    require(u.get("prompt_tokens") == 129024 and u["prompt_tokens_details"]["cached_tokens"] == 0
+            and u.get("completion_tokens") == 2048, "wrong lengths or nonzero prefix cache")
+    ids = n["token_ids"]
+    digest = hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()
+    require(len(ids) == 2048 and digest == n["token_sha256"], "invalid generated token IDs")
+    require(d["rounds"] > 0 and 0 <= d["accepted"] <= d["drafted"] and d["drafted"] > 0, "DFlash2 inactive")
+    answer, reasoning = reply.evidence.choices[0]
+    return ids, dict(token_sha256=digest, answer_sha256=answer.hexdigest(), reasoning_sha256=reasoning.hexdigest(),
+                     prompt_tokens=u["prompt_tokens"], generated_tokens=len(ids), cached_tokens=0, finish="length",
+                     prefill_s=n["prefill_seconds"], prefill_tok_s=u["prompt_tokens"]/n["prefill_seconds"],
+                     ttft_s=n["time_to_first_token"], decode_s=n["seconds"], decode_tok_s=n["tokens_per_second"],
+                     rounds=d["rounds"], accepted=d["accepted"], proposed=d["drafted"])
+
+
+def short_check(request):
+    """Exercise the serial embedding lookup after the timed request with the same server loaded."""
+    body = {"model": "blackfury-beta", "messages": [{"role": "user", "content": "Write a Python Fibonacci function."}],
+            "max_tokens": 64, "temperature": 0, "seed": 42, "ignore_eos": True, "stream": False,
+            "return_token_ids": True, "chat_template_kwargs": {"enable_thinking": False}}
+    cells = []
+    for draft in (False, True):
+        body["draft"] = draft
+        reply = request(body)
+        cells.append(observe(reply, body, draft))
+        require(reply["usage"]["prompt_tokens_details"]["cached_tokens"] == 0, "short check reused the prefix")
+    plain, drafted = cells
+    require(plain["tokens"] == drafted["tokens"] and plain["prompt_tokens"] == drafted["prompt_tokens"],
+            "64-token serial and DFlash2 replies differ")
+    require(drafted["drafted"] > 0, "short DFlash2 check did not exercise the drafter")
+    digest = hashlib.sha256(",".join(map(str, plain["tokens"])).encode()).hexdigest()
+    return dict(token_sha256=digest, generated_tokens=64, plain_rounds=plain["rounds"], draft_rounds=drafted["rounds"],
+                proposed=drafted["drafted"], accepted=drafted["accepted"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("binary", "model", "drafter", "request", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    args = parser.parse_args()
+    body = fixture(args.request)
+    args.out.mkdir(parents=True, exist_ok=False)
+    port = unused_port(0)
+    command = [str(args.binary.resolve()), "serve", str(args.model.resolve()), "--name", "blackfury-beta",
+               "--host", "127.0.0.1", "--port", str(port), "--backend", "cuda", "--context", "131088",
+               "--parallel", "1", "--kv-cache", "fp8", "--prompt-cache-gib", "0", "--temperature", "0",
+               "--thinking", "--reasoning-effort", "low", "--thinking-budget", "2048",
+               "--drafter", str(args.drafter.resolve()), "--drafter-bits", "4", "--embedding-residency", "device"]
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("TF_", "TENSORFOLD_", "CUDA_INJECTION", "NVTX_INJECTION", "NSYS_"))}
+    env.update(SETTINGS)
+    rows, first_ids = [], None
+    result = dict(binary_sha256=sha256(args.binary), fixture_sha256=FIXTURE_SHA, cells=rows)
+    for index, on in enumerate((False, True, True, False), 1):
+        folder = args.out / f"{index}-{'on' if on else 'off'}"
+        folder.mkdir()
+        env["TF_QWEN_BYTEHINGE_EMBED"] = str(int(on))
+        with NativeServer(command, "blackfury-beta", port, folder, env, 300, 750) as srv:
+            require(srv.health["backend"] == "cuda", "CUDA server required")
+            call = Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
+                           headers={"Content-Type": "application/json"})
+            with srv.opener.open(call, timeout=750) as response:
+                ids, row = receipt(response)
+            row["short_serial_draft"] = short_check(srv.request)
+        row.update(allocation(srv.log_path.read_text(encoding="utf-8", errors="replace"), on))
+        row.update(device=srv.health["device"], ready_active_bytes=srv.health["memory"]["active"])
+        if first_ids is None:
+            first_ids = ids
+        row["same_token_ids"] = ids == first_ids
+        rows.append(row)
+        save_json(args.out / "receipt.json", result)
+        require(row["same_token_ids"] and all(row[k] == rows[0][k] for k in ("answer_sha256", "reasoning_sha256"))
+                and row["short_serial_draft"]["token_sha256"] == rows[0]["short_serial_draft"]["token_sha256"],
+                f"OFF/ON output mismatch in cell {index}")
+        print(folder.name, row["prefill_tok_s"], row["decode_tok_s"], row["table_device_bytes"], flush=True)
+
+
+if __name__ == "__main__":
+    main()

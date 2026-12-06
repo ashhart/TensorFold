@@ -154,3 +154,34 @@ test "--mtp-drafts 0 reaches drafter selection so an MTP refusal does not suppre
     try std.testing.expect(called);
     try std.testing.expect(served.held == null);
 }
+
+/// Exercise Loop startup refusal through the serving wrapper with a live family context.
+pub fn checkLoopDrafterRefusal() !void {
+    const qwen35 = @import("qwen35");
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{\"dflash_config\":{}}" });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+
+    var e: qwen35.engine.Engine = undefined;
+    e.g.arith = .sensenova;
+    e.g.loop = .{ .start = 0, .end = 0, .count = 1, .mhc = null };
+    var l: qwen35.native.Lanes = undefined;
+    l.e = &e;
+    l.room = .{ .ctx = &l, .read = struct {
+        fn read(_: *anyopaque) ?u64 {
+            unreachable;
+        }
+    }.read };
+    var loaded: qwen35.native.Loaded = undefined;
+    loaded.ctx = &l;
+    var problem: []const u8 = "";
+    const o: api.Open = .{ .dir = dir, .model_type = "sensenova_loop", .drafter = dir };
+    const served = try wrap(qwen35.native_loop, t.allocator, t.allocator, t.io, loaded, o, &problem);
+    try t.expect(served == null);
+    try t.expectStringStartsWith(problem, "--drafter: SenseNova Loop drafts with its MTP head only");
+    try t.expect(l.room == null);
+    try t.expectStringStartsWith(qwen35.native_loop.explain(&l, error.NoLoopMtpFile).?, "--drafter: no MTP file found");
+}

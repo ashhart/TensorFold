@@ -27,6 +27,7 @@ const exclusions = [_]Exclusion{
 // A holds the long execution suites; B holds the compile-heavy and the remaining standalone suites.
 
 const heavy_a = [_][]const u8{
+    "test",
     "test-cuda-host",
     "test-host-ci-linux-host",
     "test-host-ci-linux-deepseek",

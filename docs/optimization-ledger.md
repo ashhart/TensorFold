@@ -88,8 +88,13 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 37. Text metadata uploads | failed C[#3741] | ? | ? | ? | ? |
 | 38. Greedy readback | ? | ? | ? | ? | ? |
 | 39. Drafted rows share the walk | open H[#4673] | ? | ? | ? | ? |
+| Lossless BF16 device embeddings | open C [Qwen NVFP4](https://github.com/ashhart/TensorFold/issues/6073) | ? | ? | ? | ? |
 | 40. Mapped host embeddings | yes | ? | ? | ? | ? |
 | 41. Optional sampler probability output | ? | ? | yes C [#3711] | ? | ? |
+
+Flash Next Metal's SSD expert forecast, rolling reads and reply-level draft-depth selection are under review
+([#5879], Refs [#3667]); the matched one-stream M6 comparison is in [the draft receipt](receipts/flashnext-ssd-3667/README.md).
+This is inference-time SSD read-ahead, separate from row 21's checkpoint load read-ahead.
 
 | Optimization | kol1 | spk25 | dory | mm3 | dsv41 |
 | --- | --- | --- | --- | --- | --- |
@@ -856,3 +861,5 @@ below; these are estimates for planning a port, not results.
 [#3811]: https://github.com/ashhart/TensorFold/issues/3811
 [#4673]: https://github.com/ashhart/TensorFold/pull/4673
 [#4932]: https://github.com/ashhart/TensorFold/pull/4932
+[#3667]: https://github.com/ashhart/TensorFold/issues/3667
+[#5879]: https://github.com/ashhart/TensorFold/pull/5879

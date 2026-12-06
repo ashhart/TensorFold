@@ -7,6 +7,7 @@ pub const types = real.types;
 pub const ResourceUsage = real.ResourceUsage;
 pub const Size = real.Size;
 pub const DispatchType = real.DispatchType;
+pub const phase_trace = real.phase_trace;
 pub const Pipeline = struct {
     id: real.objc.Id,
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {

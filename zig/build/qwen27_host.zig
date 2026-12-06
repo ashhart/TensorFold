@@ -18,6 +18,11 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const loop_cfg_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_cfg, .filters = &.{"SenseNova loop config table:"} }));
     test_step.dependOn(&loop_cfg_run.step);
     b.step("test-sensenova-loop-config-host", "SenseNova loop config table through config reader and Metal admission without a GPU").dependOn(&loop_cfg_run.step);
+    const draft_cfg = b.createModule(.{ .root_source_file = b.path("zig/qwen27_dflash_config_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    draft_cfg.addImport("core", draft_cfg);
+    const draft_cfg_run = b.addRunArtifact(b.addTest(.{ .root_module = draft_cfg }));
+    test_step.dependOn(&draft_cfg_run.step);
+    b.step("test-qwen27-dflash-config-host", "DFlash drafter configs read alone and against the admitted parent, from config.json").dependOn(&draft_cfg_run.step);
     const tree_contract = b.createModule(.{ .root_source_file = b.path("zig/src/core/tree_round.zig"), .target = b.graph.host, .optimize = .debug });
     const recording_metal = b.createModule(.{ .root_source_file = b.path("zig/qwen27_dflash_argmax_metal.zig"), .target = b.graph.host });
     const recording_tree = b.createModule(.{ .root_source_file = b.path("zig/src/core/tree_round_gpu.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{ .{ .name = "metal", .module = recording_metal }, .{ .name = "tree_round", .module = tree_contract }, .{ .name = "tree_round_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/tree_round_sources.zig") }) } } });
@@ -45,10 +50,16 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const mtp_host = b.step("test-qwen27-mtp-flags-host", "--mtp-drafts refusals, the GPU pick's tie rule and the fused absorb's order without a GPU");
     mtp_host.dependOn(&mtp_flags.step);
     mtp_host.dependOn(&mtp_pick.step);
+    mtp_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/mtp_widths.zig"), .target = b.graph.host }) })).step);
     const window = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_window.zig"), .target = b.graph.host });
     const taps = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/tap_gather.zig"), .target = b.graph.host });
     const pricing_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host });
-    b.step("test-qwen27-shared-allocation-host", "All lane scheduling and recorder regressions without shaders").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pricing_lanes })).step);
+    const shared_alloc = b.step("test-qwen27-shared-allocation-host", "All lane scheduling and recorder regressions without shaders");
+    if (b.top_level_steps.get("test-lone-copy-host")) |lone_copy| {
+        for (lone_copy.step.dependencies.items) |dep| shared_alloc.dependOn(dep);
+    } else {
+        _ = @import("shard_helper.zig").attach(b, shared_alloc, b.addTest(.{ .root_module = pricing_lanes }), 4);
+    }
     const allocated = b.createModule(.{ .root_source_file = b.path("zig/qwen27_allocation_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = pricing_lanes }} });
     const window_step = b.step("test-qwen27-window-host", "Device width, copied trees and counted zero-grant drafting without shaders");
     for ([_]*std.Build.Module{ window, taps, allocated }) |m| window_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);

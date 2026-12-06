@@ -69,7 +69,7 @@ fn expectFiles(a: Allocator, dir: [:0]const u8, want: *Names) !void {
     defer got.deinit(a);
     const d = platform.c.opendir(dir) orelse return error.TestDir;
     defer _ = platform.c.closedir(d);
-    while (platform.c.readdir(d)) |ent| if (ent.type == platform.c.DT.REG) try got.add(a, "{s}", .{std.mem.sliceTo(&ent.name, 0)});
+    while (platform.c.readdir(d)) |ent| if (ent.type == platform.c.DT.REG and !platform.folder_lock.isLockFile(std.mem.sliceTo(&ent.name, 0))) try got.add(a, "{s}", .{std.mem.sliceTo(&ent.name, 0)});
     got.settle(a);
     want.settle(a);
     try expectEqual(want.list.items.len, got.list.items.len);
@@ -319,4 +319,87 @@ test "reopen keeps the records and files the old linear scans kept, over a rando
         try expectEqual(@as(u64, used), y.used);
     }
     try expectFiles(a, dir, &want);
+}
+
+test "an identity under /tmp takes its lock once: a second hold is busy until the first is released" {
+    const dirs = @import("lanes").learned_dirs;
+    var root_buf: [128]u8 = undefined;
+    const root = try scratch(&root_buf, "lock");
+    defer rmTree(root);
+    var dir_buf: [200]u8 = undefined;
+    const dir = try identityDir(&dir_buf, root, 7);
+    var root_z: [128]u8 = undefined;
+    _ = platform.c.mkdir(try std.fmt.bufPrintSentinel(&root_z, "{s}", .{root}, 0), 0o700);
+    try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(dir, 0o700));
+    const first = (try dirs.lockIdentity(dir, false)) orelse return error.TestUnexpectedResult;
+    try std.testing.expect((try dirs.lockIdentity(dir, false)) == null);
+    first.release();
+    const again = (try dirs.lockIdentity(dir, false)) orelse return error.TestUnexpectedResult;
+    again.release();
+}
+
+/// A non-empty lock file in `dir`, as Windows keeps an identity's lock (POSIX locks the folder itself); none held now.
+fn putLock(dir: []const u8) !void {
+    var buf: [600]u8 = undefined;
+    // opened, never re-created: Windows refuses CREATE_ALWAYS over the hidden lock file the lease made (access denied)
+    const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, platform.folder_lock.lock_file }, 0), .{ .ACCMODE = .WRONLY, .CREAT = true }, @as(platform.c.mode_t, 0o600));
+    if (fd < 0) return error.TestFile;
+    defer _ = platform.c.close(fd);
+    if (platform.c.write(fd, "lock", 4) != 4) return error.TestFile;
+}
+
+test "a reopen with the lock file in the folder keeps it, and counts it in neither the files nor their bytes" {
+    const a = std.testing.allocator;
+    var rb: [128]u8 = undefined;
+    const root = try scratch(&rb, "lockfile");
+    defer rmTree(root);
+    const tokens = [_]u32{ 2, 7, 1, 8 };
+    const key = Imprint.keyOf(&tokens);
+    var db: [256]u8 = undefined;
+    const dir = try identityDir(&db, root, 1);
+    {
+        var m = try Imprint.open(a, root, 1, cap);
+        defer m.deinit();
+        try m.add(key, 3, &tokens, &.{}, 64);
+    }
+    const before = try @import("lanes").learned_dirs.bytes(dir);
+    try putLock(dir);
+    try expectEqual(before, try @import("lanes").learned_dirs.bytes(dir));
+    var m = try Imprint.open(a, root, 1, cap);
+    defer m.deinit();
+    try expectEqual(@as(usize, 1), m.metas.items.len);
+    try std.testing.expect(present(dir, platform.folder_lock.lock_file));
+    var want: Names = .{};
+    defer want.deinit(a);
+    for ([_][]const u8{ "index", "used" }) |s| try want.add(a, "{s}", .{s});
+    try expectFiles(a, dir, &want);
+}
+
+test "a sweep past the cap keeps a held identity's lock file and removes an unheld identity's folder whole" {
+    const a = std.testing.allocator;
+    var rb: [128]u8 = undefined;
+    const root = try scratch(&rb, "lockfile-sweep");
+    defer rmTree(root);
+    var ob: [2][256]u8 = undefined;
+    var others: [2][:0]const u8 = undefined;
+    for (&others, &ob, [_]u64{ 2, 3 }) |*o, *b, id| {
+        o.* = try identityDir(b, root, id);
+        const tokens = [_]u32{ 3, 1, 4, @intCast(id) };
+        {
+            var m = try Imprint.open(a, root, id, cap);
+            defer m.deinit();
+            try m.add(Imprint.keyOf(&tokens), 3, &tokens, &.{}, 64);
+        }
+        try putLock(o.*); // after the lease: a Windows byte-range lock refuses another handle's write under it
+    }
+    const held = (try @import("lanes").learned_dirs.lockIdentity(others[0], false)).?;
+    {
+        defer held.release();
+        var m = try Imprint.open(a, root, 1, 100);
+        defer m.deinit();
+        try std.testing.expect(m.others > 10); // the other identities' files, not their lock files
+        _ = m.fits(90); // past the cap: the other identities give room, oldest first
+    }
+    try std.testing.expect(present(others[0], platform.folder_lock.lock_file)); // held: its lock file stays
+    try std.testing.expect(platform.c.opendir(others[1]) == null); // unheld: the whole folder went
 }

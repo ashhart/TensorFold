@@ -71,7 +71,7 @@ pub fn queued(r: *Rows, e: *pc.Entry, starts: []const u32) void {
 
 fn refusedQueue(r: *Rows, at: u32, err: anyerror) void {
     r.counts.skipped += 1;
-    pc.note("imprint: saving {d} tokens skipped ({s})", .{ at, @errorName(err) });
+    pc.note("imprint: saving {d} tokens skipped ({f})", .{ at, r.over.why(err) });
 }
 
 /// An entry leaving the RAM store leaves the queue, and its write is given up if under way.
@@ -116,7 +116,7 @@ pub fn step(r: *Rows) bool {
     unit(r, j) catch |err| {
         r.counts.failed += 1;
         pc.note("imprint: writing {d} tokens failed ({s}); they stay in RAM only", .{ j.entry.at, @errorName(err) });
-        end(r, j, false);
+        end(r, j, .failed);
     };
     return true;
 }
@@ -153,7 +153,7 @@ fn begin(r: *Rows, q: Queued) bool {
     r.job = j;
     admit(r, j) catch |err| {
         r.counts.skipped += 1;
-        pc.note("imprint: {d} tokens stay in RAM only ({s})", .{ j.entry.at, @errorName(err) });
+        pc.note("imprint: {d} tokens stay in RAM only ({f})", .{ j.entry.at, r.over.why(err) });
         abort(r, j);
         return false;
     };
@@ -202,6 +202,9 @@ fn admit(r: *Rows, j: *Job) !void {
     };
     j.bytes += image.total(j.own) + 4 * (3 + e.tokens.len + 2 * e.decode_spans.len + j.starts.len) + @sizeOf(file.Trailer);
     if (!r.budget(j.bytes)) return error.DailyBudgetSpent;
+    // the free-disk floor first: a write the floor refuses anyway must not evict states to make room for it
+    if (r.admission.waiting(r.dir)) return error.UnderFreeDiskFloor;
+    if (r.admission.shortfall(r.dir, j.bytes)) |short| if (short > r.overCap(j.bytes)) return error.UnderFreeDiskFloor;
     if (!r.room(j.bytes)) return error.OverCap;
     switch (r.admission.reserve(r.dir, j.bytes)) {
         .ready => j.reserved = true,
@@ -263,7 +266,7 @@ fn unit(r: *Rows, j: *Job) !void {
     const bytes = try j.writer.?.finish(.{ .kind = @backingInt(file.Kind.state), .payload = 0, .payload_hash = 0, .name = j.name, .at = e.at, .block = r.keying.block, .flags = @intFromBool(e.shared) }, &meta, true);
     j.writer = null;
     r.spent(bytes);
-    var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared };
+    var s: rows_store.State = .{ .name = j.name, .at = e.at, .tokens = &.{}, .spans = &.{}, .starts = &.{}, .own = bytes, .rows = 0, .used = 0, .shared = e.shared, .written_s = rows_store.wallSeconds() };
     s.tokens = try r.gpa.dupe(u32, e.tokens);
     s.spans = r.gpa.dupe(Span, e.decode_spans) catch |err| {
         r.gpa.free(s.tokens);
@@ -278,25 +281,31 @@ fn unit(r: *Rows, j: *Job) !void {
     r.counts.writes += 1;
     const ms = @as(f64, @floatFromInt(nowNs() - j.began)) / 1e6;
     if (!@import("builtin").is_test) std.log.info("imprint: {d} tokens on disk: {d} new blocks and its own {d} MiB ({d} MiB this state, {d} MiB of rows it shares) in {d:.0} ms", .{ e.at, j.blocks, bytes >> 20, j.bytes >> 20, s.rows >> 20, ms });
-    finishJob(r, j, true);
+    finishJob(r, j, .published);
     if (r.verify) @import("rows_verify.zig").state(r, r.states.items.len - 1, e.saved);
 }
 
-/// The job under way given up (its entry left RAM, or the store closes): its file in progress goes.
+/// The job under way given up (its entry left RAM, or the store closes): open file gone, reservation returned.
 pub fn abort(r: *Rows, j: *Job) void {
-    end(r, j, true);
+    end(r, j, .neutral);
 }
 
-/// A job ended unwritten; `disk_ok` false (a write failed) backs the free-disk floor's admission off.
-fn end(r: *Rows, j: *Job, disk_ok: bool) void {
+const Outcome = enum { published, failed, neutral };
+
+/// A job ended; `failed` backs the free-disk floor off, `neutral` returns its reservation without moving the brake.
+fn end(r: *Rows, j: *Job, outcome: Outcome) void {
     if (j.writer) |*w| w.abort();
     j.writer = null;
-    finishJob(r, j, disk_ok);
+    finishJob(r, j, outcome);
     r.collect();
 }
 
-fn finishJob(r: *Rows, j: *Job, ok: bool) void {
-    if (j.reserved) r.admission.finish(r.dir, j.bytes, ok);
+fn finishJob(r: *Rows, j: *Job, outcome: Outcome) void {
+    if (j.reserved) switch (outcome) {
+        .published => r.admission.finish(r.dir, j.bytes, true),
+        .failed => r.admission.finish(r.dir, j.bytes, false),
+        .neutral => r.admission.release(j.bytes),
+    };
     r.gpa.free(j.starts);
     r.gpa.free(j.parts);
     r.gpa.free(j.wants);

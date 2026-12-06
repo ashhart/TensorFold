@@ -85,6 +85,7 @@ pub const Setup = struct {
     served: []const u8,
     /// The checkpoint's folder (structured output reads its tokenizer.json and config.json, /slide shows its shards).
     model_dir: []const u8 = "",
+    release_tokenizer_json: ?[]const u8 = null,
     /// The checkpoint's model_type, as `engines.open` read at startup; the idle reload opens with it.
     model_type: []const u8 = "",
     /// How the idle unload reopens the engine and its text; null keeps the manager off even with --idle-unload.
@@ -211,6 +212,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .redraw = args.redraw,
         .served_name = s.served,
         .model_dir = s.model_dir,
+        .release_tokenizer_json = s.release_tokenizer_json,
         .voice = .{ .dir = args.voices, .default = args.default_voice, .inline_voices = args.voice.inline_voices, .manage = args.voice.manage },
         .model_ids = ids.items,
         .background_ids = backgrounds,
@@ -257,8 +259,9 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .slide_forget_fail = s.forget_fail,
         .cortheon = args.cortheon,
         .cortheon_search_key = env(s, "BRAVE_SEARCH_API_KEY"),
-        .saved_conversations = args.learn_conversations,
+        .saved_conversations = cli.savedConversations(args),
         .confidential = args.confidential,
+        .handover = args.handover,
         .identity = s.identity,
         .environ = s.environ,
         .tool_id_key = s.tool_id_key,
@@ -266,6 +269,8 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     const srv = server_mod.Server.init(gpa, io, s.engine, s.text, config, if (store.enabled()) &store else null) catch |err| {
         if (err == error.InvalidVisionMarkers)
             std.debug.print("tensorfold: --vision requires added-token markers; image and video input cannot be served safely with this tokenizer\n", .{})
+        else if (err == error.HandoverPlatform)
+            std.debug.print("tensorfold: --handover is not supported on Windows (HandoverPlatform): its bundles need POSIX links and modes\n", .{})
         else
             std.debug.print("tensorfold: the server could not start: {s}\n", .{@errorName(err)});
         return 1;
@@ -292,6 +297,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         std.debug.print("tensorfold: --cache-salt-per-key is not supported by backend '{s}': its prompt cache does not key requests by salt\n", .{srv.backendName()});
         return 2;
     }
+    if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
     if (raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
     const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
@@ -324,6 +330,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     } else {
         log.line("serving {s} at http://{s}:{d}/v1 (sampling: {s}{s}; drafts: {f}; context: {s}; loaded in {d:.1}s)", .{ s.served, args.host, port, sampling, instruct, drafts, context, loaded });
     }
+    log.line("{f}", .{@import("request_limits.zig").Limits.of(srv.info, srv.config.default_max_tokens)}); // /v1/models
     const reserved = args.thinking_reserve > 0 and srv.info.capability(.answer_limit);
     if (args.thinking_reserve > 0 and !srv.info.capability(.answer_limit)) log.line("--thinking-reserve is not applied: this engine cannot limit the answer apart from the reasoning", .{});
     if (args.thinking and srv.info.capability(.reasoning) and std.mem.indexOf(u8, s.text.templateSource(), "enable_thinking") != null)
@@ -332,6 +339,12 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     if (srv.idle_manager != null) log.line("idle unload on: the engine closes after {d} s idle and the next request reloads it (a full model load)", .{args.idle_unload});
     if (srv.cortheon) |c| log.line("cortheon on: chat requests get Cortheon's reasoning program, web research before building, and cortheon_search/cortheon_fetch run here ({s}); a request can send \"cortheon\": false", .{c.engine});
     if (srv.witness) |w| log.line("execution witness on: GET {s} with a read key{s}{s}", .{ witness.path, if (w.excluded != null) "; unknown while serving with " else "", w.excluded orelse "" });
+    if (args.myelin and srv.engine.myelinApi() != null) {
+        if (lis.unix_path == null)
+            log.line("myelin on: live Metal 4 runtime (exact only) at http://{s}:{d}/myelin", .{ args.host, port })
+        else
+            log.line("myelin on: live Metal 4 runtime (exact only) at /myelin", .{});
+    }
     live.columns_env = env(s, "COLUMNS");
     var ticker: live.Ticker = .{ .read_status = readCurrentStatus, .ctx = srv };
     const drawing = live.wanted(io, if (env(s, "TENSORFOLD_NO_LIVE")) |v| std.mem.eql(u8, v, "1") else false);

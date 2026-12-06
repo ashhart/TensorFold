@@ -28,7 +28,9 @@ pub fn ask(ctx: *anyopaque, a: *api.ImprintAsk) bool {
     const h: *LaneHost = @ptrCast(@alignCast(ctx));
     h.lock();
     defer h.unlock();
-    if (h.closing.load(.acquire) or (a.op == .flush and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
+    const none = h.cache == null and h.disk.shared == null;
+    if (a.op == .flush and h.cache == null) if (h.disk.shared) |s| if (!s.canFlush(a.retain)) return false;
+    if (h.closing.load(.acquire) or (a.op == .flush and none) or !h.disk.push(h.gpa, a)) return false; // no store: 501
     h.wake.signal(h.io);
     return true;
 }
@@ -36,7 +38,7 @@ pub fn ask(ctx: *anyopaque, a: *api.ImprintAsk) bool {
 /// Every queued ask answered (between rounds, on the engine thread).
 pub fn answer(h: *LaneHost) void {
     if (h.cache) |store| if (store.disk) |r| {
-        if (!r.sync_writes) _ = rows.write.step(r);
+        if (!r.sync_writes) _ = rows.write.stepBudget(r, rows.write.slice.round_slice_ns);
     };
     h.lock();
     const list = h.disk.take(h.gpa);
@@ -45,12 +47,22 @@ pub fn answer(h: *LaneHost) void {
     h.unlock();
     defer h.gpa.free(list);
     defer flushes.deinit(h.gpa);
-    for (list) |a| a.answer(h.cache, .{ .spans = h.decoded_rows }); // keyed as its lookups are
-    for (flushes.items) |a| a.answer(h.cache, .{});
+    for (list) |a| if (a.op.handover()) @import("handover_engine.zig").answer(h, a) else reply(h, a, .{ .spans = h.decoded_rows }); // keyed as its lookups are
+    for (flushes.items) |a| reply(h, a, .{});
     if (flushes.items.len > 0) published(h);
 }
 
 const Flushes = std.ArrayList(*api.ImprintAsk);
+
+/// One ask answered from the host's store, or from TF_KV_SHARE's store over pool pages when that is the one.
+fn reply(h: *LaneHost, a: *api.ImprintAsk, keys: @import("rows_ask.zig").Keys) void {
+    if (h.cache == null) if (h.disk.shared) |s| {
+        const answered = a.answerShared(s);
+        std.debug.assert(answered);
+        return;
+    };
+    a.answer(h.cache, keys);
+}
 
 /// The status copies after a flush, whole at once: an idle planner publishes none until its next round.
 fn published(h: *LaneHost) void {
@@ -74,13 +86,20 @@ pub fn ready(h: *LaneHost) bool {
     return !r.sync_writes or h.disk.quiet(h.admissions, std.Io.Clock.awake.now(h.io).toNanoseconds());
 }
 
-/// Stage one queued image or advance the synchronous writer, outside the lock.
+/// Gather one idle slice of the active or newest queued save, or advance the synchronous writer, outside the lock.
 pub fn step(h: *LaneHost) void {
-    _ = rows.write.step(h.cache.?.disk.?);
+    _ = rows.write.stepBudget(h.cache.?.disk.?, rows.write.slice.idle_slice_ns);
 }
 
-/// The engine loop's idle turn (under the lock): when `ready`, the lock let go and one block written; true if so.
+/// The engine idle turn (under the lock): unlock for one due expiry sweep or writer step.
 pub fn idle(h: *LaneHost) bool {
+    if (h.cache) |store| if (store.disk) |r| {
+        if (@import("rows_expiry.zig").due(r)) {
+            h.unlock();
+            r.expire(false);
+            return true;
+        }
+    };
     if (!ready(h)) return false;
     h.unlock();
     step(h);
@@ -89,6 +108,7 @@ pub fn idle(h: *LaneHost) bool {
 
 /// The engine thread's last act on a stop: what waits is written under `stop_ns`, and --learn's half-made cut settled.
 pub fn flush(h: *LaneHost) void {
+    h.scoped.deinit(h.gpa, h.cache);
     const store = h.cache orelse return;
     if (store.imprint) |im| @import("prompt_learn.zig").settle(store, im);
     const r = store.disk orelse return;

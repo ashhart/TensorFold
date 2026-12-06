@@ -67,7 +67,9 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         return 1;
     };
     const flash_metal = @import("builtin").os.tag == .macos and std.mem.eql(u8, model_type, "qwen4_exp");
-    const weights = if (flash_metal) try @import("flashnext_memory").weightBytes(checkpoint, a, io, dir) else try hub.sizeOf(a, io, dir);
+    const on_disk = if (flash_metal) try @import("flashnext_memory").weightBytes(checkpoint, a, io, dir) else try hub.sizeOf(a, io, dir);
+    // Qwen4 reads its PLE lookup tables from the mapped files: price only what it holds in GPU memory.
+    const weights = if (flash_metal) on_disk else try @import("resident.zig").residentBytes(a, io, dir, model_type, on_disk);
     const details = hub.configDetails(a, io, dir);
     defer if (details.modelopt_formats) |formats| {
         for (formats) |format| a.free(format);
@@ -94,11 +96,14 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     if (hub.configInt(a, io, dir, "max_position_embeddings")) |context| {
         try out.print("context: {d}\n", .{context});
     }
-    try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(weights)) / GiB, weights });
+    if (weights < on_disk) {
+        try out.print("weights: {d:.2} GiB ({d} bytes) in GPU memory\n", .{ gib(weights), weights });
+        try out.print("on disk: {d:.2} GiB ({d} bytes); its PLE lookup tables ({d} bytes) stay on disk, read in place\n", .{ gib(on_disk), on_disk, on_disk - weights });
+    } else try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(weights)) / GiB, weights });
     if (flash_metal) {
         const memory = @import("flashnext_memory");
         const inventory = try memory.weights_plan.read(core.Checkpoint, core.quant.mlx, a, io, dir);
-        const plan = try memory.budget(weights, memory.trained, inventory, 0);
+        const plan = try memory.budgetForShape(inventory.shape, inventory.has_mtp, weights, inventory.shape.defaultCapacity(), inventory, 0);
         try out.print("startup budget: {d:.2} GiB (conservative raw/packed text weights, both prompt planes/selectors, KV/state, keepalive and {d} GiB runtime reserve; trained window)\n", .{ @as(f64, @floatFromInt(plan.steady)) / GiB, runtime_margin >> 30 });
         try out.print("cold pack budget: {d:.2} GiB (source pages, one output phase and conversion scratch; skipped with a validated pack; vision and requested storage are additional at load)\n", .{@as(f64, @floatFromInt(plan.building)) / GiB});
     } else if (try qwen27(a, io, out, model_type, dir, weights, start)) |code| return code else try out.print("memory floor: {d:.2} GiB (weights plus a {d:.2} GiB runtime margin)\n", .{
@@ -186,6 +191,82 @@ test "info prints family, format, context, weights and floor for a cached checkp
     try w.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ root, "models--Org--Draft/snapshots/rev2/config.json" }), .data = "{\"model_type\": \"gemma3n\"}" });
     try std.testing.expectEqual(@as(u8, 1), try run(a, io, &refused.writer, null, root, "Org/Draft"));
     try std.testing.expect(has(refused.written(), "no registered Zig family serves model_type gemma3n"));
+}
+
+test "info names a Qwen4 pack's GPU-resident bytes and leaves other families' lines whole" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    if (hub.family("qwen4") == null or hub.family("qwen4_text") == null) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const shard = @import("resident.zig").shard;
+    const pre = "model.language_model.layers.1.ple.ple_embedding.";
+    try shard(a, io, tmp.dir, "model-00001-of-00002.safetensors", &.{ .{ pre ++ "ngram_embedding.shard_0.weight", 4096 }, .{ pre ++ "ngram_embedding.shard_1.weight", 2048 } });
+    try shard(a, io, tmp.dir, "model-00002-of-00002.safetensors", &.{ .{ "model.language_model.embed_tokens.weight", 512 }, .{ pre ++ "ngram_heads_offsets", 16 } });
+    for ([_][]const u8{ "qwen4", "qwen4_text" }) |model_type| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = try std.fmt.allocPrint(a, "{{\"model_type\":\"{s}\"}}", .{model_type}) });
+        const total = try hub.sizeOf(a, io, dir);
+        const held = total - 6144;
+        var out: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, null, dir));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "weights: 0.00 GiB ({d} bytes) in GPU memory\n", .{held})));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "on disk: 0.00 GiB ({d} bytes); its PLE lookup tables (6144 bytes) stay on disk, read in place\n", .{total})));
+        try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "memory floor: {d:.2} GiB", .{gib(held + runtime_margin)})));
+    }
+    // Another family with the same tensor names keeps its whole snapshot and its one weights line.
+    if (hub.family("nemotron_h") == null) return;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"nemotron_h\"}" });
+    const total = try hub.sizeOf(a, io, dir);
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, null, dir));
+    try std.testing.expect(has(out.written(), try std.fmt.allocPrint(a, "weights: 0.00 GiB ({d} bytes)\nmemory floor: {d:.2} GiB", .{ total, gib(total + runtime_margin) })));
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "on disk:") == null);
+}
+
+/// Prices a weightless-but-valid MLX checkpoint whose text_config declares the given Flash Next geometry.
+fn priceFlash(a: Allocator, io: std.Io, model_type: []const u8, text: []const u8) ![]const u8 {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const config = try std.fmt.allocPrint(a, "{{\"model_type\": \"{s}\", \"quantization\": {{\"bits\": 8, \"group_size\": 64}}, \"text_config\": {{{s}}}}}", .{ model_type, text });
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+    var weights: [8192]u8 = undefined;
+    @memset(&weights, 'x');
+    const header = "{\"language_model.fixture\":{\"dtype\":\"U8\",\"shape\":[8192],\"data_offsets\":[0,8192]}}";
+    const model_bytes = try a.alloc(u8, 8 + header.len + weights.len);
+    std.mem.writeInt(u64, model_bytes[0..8], header.len, .little);
+    @memcpy(model_bytes[8..][0..header.len], header);
+    @memcpy(model_bytes[8 + header.len ..], &weights);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = model_bytes });
+    var out: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &out.writer, null, null, dir));
+    return out.written();
+}
+
+test "info prints family and a smaller startup budget for the 35B shape than the 125B at equal weights" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const small = try priceFlash(a, io, "qwen4_moe",
+        \\"hidden_size": 2048, "num_hidden_layers": 40, "num_attention_heads": 16, "num_key_value_heads": 2,
+        \\"linear_num_value_heads": 32, "num_experts": 256, "num_experts_per_tok": 8, "moe_intermediate_size": 512,
+        \\"shared_expert_intermediate_size": 512, "hc_lowrank": 256
+    );
+    const large = try priceFlash(a, io, "qwen4_exp",
+        \\"hidden_size": 2560, "num_hidden_layers": 48, "num_attention_heads": 24, "num_key_value_heads": 2,
+        \\"linear_num_value_heads": 48, "num_experts": 512, "num_experts_per_tok": 10, "moe_intermediate_size": 640,
+        \\"shared_expert_intermediate_size": 640, "hc_lowrank": 320
+    );
+    try std.testing.expect(has(small, "family: Qwen3.8 Flash Next (qwen4_exp)"));
+    try std.testing.expect(has(small, "startup budget:"));
+    try std.testing.expect(has(large, "startup budget:"));
+    try std.testing.expect(gibOf(small) > 0);
+    try std.testing.expect(gibOf(small) < gibOf(large));
 }
 
 fn has(text: []const u8, needle: []const u8) bool {

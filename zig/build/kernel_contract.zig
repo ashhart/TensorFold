@@ -17,11 +17,13 @@ fn runtimePlan(b: *std.Build, glue: *std.Build.Module) *std.Build.Module {
 
 /// `test-kernel-contract` on every host: the gates' own tests and every registered launch against every chip's limits.
 pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .debug) }));
+    // Share one contract module so shared_filtered_tests compiles test-kernel-contract, xpu-attn, and kernel-seed once.
+    const contract = module(b, b.graph.host, .debug);
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = contract }));
     run.has_side_effects = true;
-    const attn = b.addTest(.{ .root_module = module(b, b.graph.host, .debug), .filters = &.{"XPU attention:"} });
+    const attn = b.addTest(.{ .root_module = contract, .filters = &.{"XPU attention:"} });
     b.step("test-xpu-attn-contract-host", "Decode attention's float64 reference, tree, tail and sum fixtures (no GPU)").dependOn(&b.addRunArtifact(attn).step);
-    b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, .debug), .filters = &.{"contract seed:"} })).step);
+    b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
     const q27_pages = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
@@ -29,19 +31,27 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
         },
     }) }));
     b.step("test-qwen27-paged-contract-host", "Paged prompt source controls, shuffled pages and boundary witnesses without a device").dependOn(&q27_pages.step);
     step.dependOn(&q27_pages.step);
+    const lookup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_flashnext_35b_lookup_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "contract", .module = contract }},
+    }) }));
+    b.step("test-flashnext-35b-lookup-host", "Flash Next 35B embed and PLE lookup words byte for byte against integer rationals").dependOn(&lookup.step);
+    step.dependOn(&lookup.step);
     const inkling2_glue_plan = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") });
     const inkling_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_inkling2_controls_host.zig"),
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
             .{ .name = "inkling2_glue_plan", .module = inkling2_glue_plan },
             .{ .name = "inkling2_loop_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/loop_plan.zig") }) },
@@ -59,7 +69,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "metal", .module = mapping_stub },
             .{ .name = "tensorfold", .module = mapping_stub },
             .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
@@ -72,7 +82,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "metal", .module = b.createModule(.{ .root_source_file = b.path("zig/gemma4_inert_metal.zig") }) },
             .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
         },
@@ -85,7 +95,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "ling_metal", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/ling/sources.zig") }) },
         },
     }) }));
@@ -100,7 +110,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
         .imports = &.{
-            .{ .name = "contract", .module = module(b, b.graph.host, .debug) },
+            .{ .name = "contract", .module = contract },
             .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
             .{ .name = "inkling2_exl3_metal", .module = @import("inkling2_sources.zig").exl3(b, b.graph.host, .debug) },
             .{ .name = "metal", .module = mapping_stub },
@@ -162,14 +172,14 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     const out_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/q27_out_sums_inputs.zig"),
         .target = b.graph.host,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     }) }));
     b.step("test-q27-out-sums-host", "BF16 output sums keep a discriminating accumulator fixture").dependOn(&out_sums.step);
     step.dependOn(&out_sums.step);
     const delta = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/delta_slots_contract_test.zig"),
         .target = b.graph.host,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     }) }));
     b.step("test-delta-slots-contract-host", "FP64 DeltaNet and slot corruption controls without shaders").dependOn(&delta.step);
     step.dependOn(&delta.step);
@@ -177,7 +187,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .root_source_file = b.path("zig/tests/contract/drama3_nvfp4_ref.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     });
     const nvfp4 = b.addRunArtifact(b.addTest(.{ .root_module = nvfp4_module }));
     b.step("test-drama-nvfp4-reference-host", "NVFP4 scalar reference and reduced-accumulator discrimination").dependOn(&nvfp4.step);
@@ -186,7 +196,7 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .root_source_file = b.path("zig/nemotron_experts_contract_host.zig"),
         .target = b.graph.host,
         .optimize = .debug,
-        .imports = &.{.{ .name = "contract", .module = module(b, b.graph.host, .debug) }},
+        .imports = &.{.{ .name = "contract", .module = contract }},
     }) }));
     const nemotron_step = b.step("test-nemotron-experts-contract-host", "Nemotron routed-expert tables, float64 steps, stress and controls");
     step.dependOn(&nemotron.step);

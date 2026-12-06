@@ -16,6 +16,11 @@ const Spec = struct {
     pub const Engine = fn_xpu.Engine;
     pub const chunk_invariant = true;
     pub const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 1, .planned = false, .chunk = 1, .chunk_starts = false };
+    pub const plain_cache_rules: api.prompt_cache.Rules = .{ .chunk = 1, .chunk_starts = false, .min_prompt = 256, .tail = true };
+
+    pub fn plainSequences(e: *const Engine) bool {
+        return e.r.shp.model.fp8;
+    }
 
     pub fn promptRows(e: *const Engine) u32 {
         return e.busy_rows;
@@ -138,7 +143,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
     }) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "the XPU engine could not load Qwen3.8 Flash Next from {s} at tp={d}: {s}", .{ o.dir, tp, @errorName(err) });
+        problem.* = try std.fmt.allocPrint(a, "the XPU engine could not load the Flash Next checkpoint from {s} at tp={d}: {s}", .{ o.dir, tp, @errorName(err) });
         return null;
     };
     errdefer engine.deinit();
@@ -175,7 +180,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     h.backend.halt = &stopping;
     h.backend.started = chainStopHandlers;
     try h.backend.measure();
-    if (h.backend.facts().exact_width > 1) h.backend.streams = streams_n;
+    if (Spec.plainSequences(engine) or h.backend.facts().exact_width > 1) h.backend.streams = streams_n;
 
     const facts = h.backend.facts();
     h.cfg = try lanes.Config.init(gpa, facts, facts.exact_width, facts.exact_width - 1);
@@ -185,10 +190,12 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     errdefer h.core.deinit();
 
     const drafted = facts.exact_width > 1;
+    const snapshots = drafted or Spec.plainSequences(engine);
     h.startup = try std.fmt.allocPrint(
         gpa,
-        "Intel GPU engine: Qwen3.8 Flash Next (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s))",
+        "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s))",
         .{
+            if (engine.r.shp.model.fp8) "Qwen4-35B-A3B FP8 W8A16" else "Qwen3.8 Flash Next",
             tp,
             @as(f64, @floatFromInt(engine.allocatedBytesPerRank())) / (1 << 30),
             @as(f64, @floatFromInt(engine.r.ngram.total_bytes)) / (1 << 30),
@@ -207,12 +214,13 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     });
 
     const left_after_streams = mem_free -| (@as(u64, extra) * per_seq);
-    const cache_budget: u64 = if (drafted and left_after_streams > margin)
+    const cache_budget: u64 = if (snapshots and left_after_streams > margin)
         @min(want_cache, left_after_streams - margin) * tp
     else
         0;
-    if (drafted and cache_budget > 0) {
-        h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), Spec.cache_rules, cache_budget);
+    if (cache_budget > 0) {
+        const rules = if (Spec.plainSequences(engine)) Spec.plain_cache_rules else Spec.cache_rules;
+        h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), rules, cache_budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
     }

@@ -1,0 +1,413 @@
+//! Per-layer forward helpers: the post-attention norm, MoE and dense MLPs, and the post-MLP norm with taps.
+const std = @import("std");
+const model = @import("model.zig");
+const model_params = @import("model_params.zig");
+const mtl = @import("metal4.zig");
+const w_mod = @import("weights.zig");
+const CopyParams = model_params.CopyParams;
+const Fwd = model.Fwd;
+const GateParams = model_params.GateParams;
+const MlpActParams = model_params.MlpActParams;
+const Model = model.Model;
+const MoeExpertParams = model_params.MoeExpertParams;
+const MoeSwigluCombineParams = model_params.MoeSwigluCombineParams;
+const MoeSwigluParams = model_params.MoeSwigluParams;
+const NormParams = model.NormParams;
+const PostNormResParams = model_params.PostNormResParams;
+const QkParams = model_params.QkParams;
+const TopkParams = model_params.TopkParams;
+const tap_layers = model.tap_layers;
+
+/// The post-attention residual and norm (with group sums on multi-row).
+pub fn postAttention(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
+    const c = f.c;
+    const use_res_fusion = f.use_res_fusion;
+    const norm_sums_stride = f.norm_sums_stride;
+    const rows = f.rows;
+    _ = li;
+    // Post-attention residual + norm (+ sums on multi-row)
+    if (c.has_post_norms) {
+        enc.setPipeline(self.p.norm_res_norm_sums);
+        enc.setBuffer(self.h_buf, 0, 0);
+        enc.setBuffer(self.delta_buf, 0, 1);
+        enc.setRef(lw.post_attn_norm, 2);
+        enc.setRef(lw.layer_scalar, 3);
+        enc.setRef(lw.pre_ff_norm, 4);
+        enc.setBuffer(self.normed_buf, 0, 5);
+        enc.setBuffer(self.sums_buf, 0, 6);
+        enc.setValue(PostNormResParams{
+            .rows = rows,
+            .hidden = @intCast(c.hidden_size),
+            .sums_stride = norm_sums_stride,
+            .has_scalar = 0,
+            .eps = c.rms_eps,
+        }, 7);
+        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+    } else if (use_res_fusion) {
+        self.dispatchRmsNorm1(enc, self.h_buf.view(0), lw.post_attn_norm, self.normed_buf.view(0));
+    } else {
+        enc.setPipeline(self.p.add_rms_norm_sums);
+        enc.setBuffer(self.h_buf, 0, 0);
+        enc.setBuffer(self.delta_buf, 0, 1);
+        enc.setRef(lw.post_attn_norm, 2);
+        enc.setBuffer(self.normed_buf, 0, 3);
+        enc.setBuffer(self.sums_buf, 0, 4);
+        enc.setValue(NormParams{
+            .rows = rows,
+            .hidden = @intCast(c.hidden_size),
+            .sums_stride = norm_sums_stride,
+            .eps = c.rms_eps,
+        }, 5);
+        enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+    }
+    enc.barrier();
+}
+
+/// A sparse SwiGLU MoE block, with the optional gated shared expert.
+pub fn mlpMoe(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
+    const c = f.c;
+    const use_res_fusion = f.use_res_fusion;
+    const rows = f.rows;
+    _ = li;
+    const mw = lw.swiglu_moe;
+    // 1. Router logits -> softmax top-K selection
+    enc.setPipeline(self.p.moe_gate_logits.?);
+    enc.setBuffer(self.normed_buf, 0, 0);
+    enc.setRef(mw.gate_weight, 1);
+    enc.setBuffer(self.moe_logits_buf, 0, 2);
+    enc.setValue(GateParams{
+        .rows = rows,
+        .hidden = @intCast(c.hidden_size),
+        .n_experts = @intCast(c.n_routed_experts),
+    }, 3);
+    enc.dispatchGroups(.{ .width = (c.n_routed_experts + 3) / 4, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+    enc.barrier();
+
+    enc.setPipeline(self.p.moe_topk_select.?);
+    enc.setBuffer(self.moe_logits_buf, 0, 0);
+    enc.setRef(mw.gate_bias orelse self.w.final_norm, 1);
+    enc.setBuffer(self.moe_inds_buf, 0, 2);
+    enc.setBuffer(self.moe_weights_buf, 0, 3);
+    enc.setValue(TopkParams{
+        .rows = rows,
+        .n_experts = @intCast(c.n_routed_experts),
+        .top_k = @intCast(c.num_experts_per_tok),
+        .norm_topk_prob = if (c.norm_topk_prob) 1 else 0,
+        .routed_scaling_factor = c.routed_scaling_factor,
+        .use_softmax = if (c.moe_use_sigmoid) 0 else 1,
+        .has_e_bias = if (mw.gate_bias != null) 1 else 0,
+        .n_group = @intCast(c.n_group),
+        .topk_group = @intCast(c.topk_group),
+    }, 4);
+    enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+    enc.barrier();
+
+    // 2. Top-K routed SwiGLU experts (gate+up -> silu(gate)*up -> down)
+    const gu_p = MoeSwigluParams{
+        .rows = rows,
+        .top_k = @intCast(c.num_experts_per_tok),
+        .K = @intCast(c.hidden_size),
+        .N = @intCast(c.moe_intermediate_size),
+        .bits = mw.bits,
+        .gs = mw.gs,
+        .sb_dtype = @backingInt(mw.sb_dtype),
+        .x_per_expert = 0,
+        .code_stride = mw.gu_code_stride,
+        .sb_stride = mw.gu_sb_stride,
+    };
+    const dn_p = MoeSwigluParams{
+        .rows = rows,
+        .top_k = @intCast(c.num_experts_per_tok),
+        .K = @intCast(c.moe_intermediate_size),
+        .N = @intCast(c.hidden_size),
+        .bits = mw.bits,
+        .gs = mw.gs,
+        .sb_dtype = @backingInt(mw.sb_dtype),
+        .x_per_expert = 1,
+        .code_stride = mw.dn_code_stride,
+        .sb_stride = mw.dn_sb_stride,
+    };
+    switch (mw.storage) {
+        .qk4 => {
+            enc.setPipeline(self.p.moe_swiglu_gu_qk4.?);
+            enc.setBuffer(self.normed_buf, 0, 0);
+            enc.setRef(mw.gate_codes, 1);
+            enc.setRef(mw.up_codes, 2);
+            enc.setBuffer(self.moe_inds_buf, 0, 3);
+            enc.setBuffer(self.moe_act_buf, 0, 4);
+            enc.setValue(gu_p, 5);
+            enc.dispatchGroups(.{ .width = c.moe_intermediate_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
+            enc.barrier();
+
+            enc.setPipeline(self.p.moe_expert_qmv.?);
+            enc.setBuffer(self.moe_act_buf, 0, 0);
+            enc.setRef(mw.down_codes, 1);
+            enc.setBuffer(self.moe_inds_buf, 0, 2);
+            enc.setBuffer(self.moe_out_buf, 0, 3);
+            enc.setValue(MoeExpertParams{
+                .rows = rows,
+                .top_k = @intCast(c.num_experts_per_tok),
+                .K = @intCast(c.moe_intermediate_size),
+                .N = @intCast(c.hidden_size),
+                .G = @intCast(c.moe_intermediate_size / 64),
+                .apply_relu2 = 0,
+                .x_per_expert = 1,
+                .expert_stride = mw.dn_code_stride,
+            }, 4);
+            enc.dispatchGroups(.{ .width = c.hidden_size / 32, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 32, .height = 1, .depth = 1 });
+            enc.barrier();
+        },
+        .affine => {
+            enc.setPipeline(self.p.moe_swiglu_gu_affine.?);
+            enc.setBuffer(self.normed_buf, 0, 0);
+            enc.setRef(mw.gate_codes, 1);
+            enc.setRef(mw.gate_scales, 2);
+            enc.setRef(mw.gate_biases, 3);
+            enc.setRef(mw.up_codes, 4);
+            enc.setRef(mw.up_scales, 5);
+            enc.setRef(mw.up_biases, 6);
+            enc.setBuffer(self.moe_inds_buf, 0, 7);
+            enc.setBuffer(self.moe_act_buf, 0, 8);
+            enc.setValue(gu_p, 9);
+            enc.dispatchGroups(.{ .width = (c.moe_intermediate_size + 3) / 4, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 128, .height = 1, .depth = 1 });
+            enc.barrier();
+
+            enc.setPipeline(self.p.moe_swiglu_dn_affine.?);
+            enc.setBuffer(self.moe_act_buf, 0, 0);
+            enc.setRef(mw.down_codes, 1);
+            enc.setRef(mw.down_scales, 2);
+            enc.setRef(mw.down_biases, 3);
+            enc.setBuffer(self.moe_inds_buf, 0, 4);
+            enc.setBuffer(self.moe_out_buf, 0, 5);
+            enc.setValue(dn_p, 6);
+            enc.dispatchGroups(.{ .width = (c.hidden_size + 3) / 4, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 128, .height = 1, .depth = 1 });
+            enc.barrier();
+        },
+        .bf16 => {
+            enc.setPipeline(self.p.moe_swiglu_gu_bf16.?);
+            enc.setBuffer(self.normed_buf, 0, 0);
+            enc.setRef(mw.gate_codes, 1);
+            enc.setRef(mw.up_codes, 2);
+            enc.setBuffer(self.moe_inds_buf, 0, 3);
+            enc.setBuffer(self.moe_act_buf, 0, 4);
+            enc.setValue(gu_p, 5);
+            enc.dispatchGroups(.{ .width = (c.moe_intermediate_size + 3) / 4, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 128, .height = 1, .depth = 1 });
+            enc.barrier();
+
+            enc.setPipeline(self.p.moe_swiglu_dn_bf16.?);
+            enc.setBuffer(self.moe_act_buf, 0, 0);
+            enc.setRef(mw.down_codes, 1);
+            enc.setBuffer(self.moe_inds_buf, 0, 2);
+            enc.setBuffer(self.moe_out_buf, 0, 3);
+            enc.setValue(dn_p, 4);
+            enc.dispatchGroups(.{ .width = (c.hidden_size + 3) / 4, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 128, .height = 1, .depth = 1 });
+            enc.barrier();
+        },
+    }
+
+    // 3. Optional SwiGLU shared expert (+ optional Qwen3.5 scalar sigmoid gate)
+    if (mw.has_shared) {
+        const sh_inter: u32 = mw.shared_gate_up.rowsOut() / 2;
+        self.dispatchQk(enc, self.normed_buf.view(0), mw.shared_gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
+        enc.barrier();
+
+        enc.setPipeline(self.p.gu_activate_sums);
+        enc.setBuffer(self.proj_big_buf, 0, 0);
+        enc.setBuffer(self.act_buf, 0, 1);
+        enc.setBuffer(self.sums_buf, 0, 2);
+        enc.setValue(MlpActParams{
+            .rows = rows,
+            .inter = sh_inter,
+            .sums_stride = self.sums_stride,
+        }, 3);
+        enc.dispatchGroups(.{ .width = sh_inter / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+        enc.barrier();
+
+        self.dispatchQk(enc, self.act_buf.view(0), mw.shared_down, self.sums_buf.view(0), self.moe_shared_out_buf.view(0), rows, 1);
+        if (mw.shared_gate_vec) |sgv| {
+            enc.setPipeline(self.p.moe_shared_gate_scalar.?);
+            enc.setBuffer(self.normed_buf, 0, 0);
+            enc.setRef(sgv, 1);
+            enc.setBuffer(self.moe_shared_gate_buf, 0, 2);
+            enc.setValue(GateParams{
+                .rows = rows,
+                .hidden = @intCast(c.hidden_size),
+                .n_experts = 1,
+            }, 3);
+            enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+        }
+        enc.barrier();
+    }
+
+    // 4. Weighted expert combine (+ shared expert + optional residual add)
+    enc.setPipeline(self.p.moe_combine_swiglu.?);
+    enc.setBuffer(self.moe_out_buf, 0, 0);
+    enc.setBuffer(self.moe_weights_buf, 0, 1);
+    enc.setBuffer(self.moe_shared_out_buf, 0, 2);
+    enc.setBuffer(self.moe_shared_gate_buf, 0, 3);
+    enc.setBuffer(if (use_res_fusion) self.h_buf else self.delta_buf, 0, 4);
+    enc.setValue(MoeSwigluCombineParams{
+        .rows = rows,
+        .hidden = @intCast(c.hidden_size),
+        .top_k = @intCast(c.num_experts_per_tok),
+        .has_shared = if (mw.has_shared) 1 else 0,
+        .shared_gated = if (mw.shared_gate_vec != null) 1 else 0,
+        .add_res = if (use_res_fusion) 1 else 0,
+    }, 5);
+    enc.dispatchThreads(.{ .width = c.hidden_size, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+    enc.barrier();
+}
+
+/// A dense SwiGLU MLP block.
+pub fn mlpDense(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
+    const c = f.c;
+    const use_res_fusion = f.use_res_fusion;
+    const rows = f.rows;
+    _ = li;
+    // MLP gate+up -> SwiGLU (or GeGLU for Gemma) -> down
+    if (use_res_fusion and !c.use_geglu and lw.gate_up.isQk4()) {
+        const gu_qk = lw.gate_up.qk4;
+        const small_inter = (c.intermediate_size <= 4096);
+        enc.setPipeline(if (small_inter) self.p.qmv_1_silu_mul_sk4 else self.p.qmv_1_silu_mul);
+        enc.setBuffer(self.normed_buf, 0, 0);
+        enc.setRef(gu_qk.ref, 1);
+        enc.setBuffer(self.act_buf, 0, 2);
+        enc.setValue(QkParams{
+            .M = 1,
+            .K = @intCast(gu_qk.k),
+            .N = @intCast(c.intermediate_size),
+            .G = @intCast(gu_qk.groups()),
+            .first_row = 0,
+            .sums_stride = 0,
+            .tile_first = 0,
+        }, 3);
+        if (small_inter) {
+            enc.dispatchGroups(.{ .width = c.intermediate_size / 16, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+        } else {
+            enc.dispatchGroups(.{ .width = c.intermediate_size / 32, .height = 1, .depth = 1 }, .{ .width = 64, .height = 1, .depth = 1 });
+        }
+        enc.barrier();
+    } else {
+        self.dispatchQk(enc, self.normed_buf.view(0), lw.gate_up, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, self.gu_parts);
+        enc.barrier();
+
+        enc.setPipeline(if (c.use_geglu) self.p.geglu_activate_sums else self.p.gu_activate_sums);
+        enc.setBuffer(self.proj_big_buf, 0, 0);
+        enc.setBuffer(self.act_buf, 0, 1);
+        enc.setBuffer(self.sums_buf, 0, 2);
+        enc.setValue(MlpActParams{
+            .rows = rows,
+            .inter = @intCast(c.intermediate_size),
+            .sums_stride = self.sums_stride,
+        }, 3);
+        enc.dispatchGroups(.{ .width = c.intermediate_size / 64, .height = rows, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
+        enc.barrier();
+    }
+
+    if (use_res_fusion) {
+        self.dispatchQkOpt(enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.h_buf.view(0), rows, 1, true);
+    } else {
+        self.dispatchQk(enc, self.act_buf.view(0), lw.down_proj, self.sums_buf.view(0), self.delta_buf.view(0), rows, 1);
+    }
+    enc.barrier();
+}
+
+/// The post-MLP residual and the next layer norm (or the final norm), with taps.
+pub fn postMlp(self: *Model, f: *Fwd, enc: *mtl.Encoder, li: usize, lw: w_mod.LayerWeights) void {
+    const c = f.c;
+    const use_res_fusion = f.use_res_fusion;
+    const norm_sums_stride = f.norm_sums_stride;
+    const rows = f.rows;
+    const want_logits = f.want_logits;
+    const all_row_logits = f.all_row_logits;
+    // Post-MLP residual + next layer norm (or final_norm)
+    if (li + 1 < c.num_layers) {
+        if (c.has_post_norms) {
+            enc.setPipeline(self.p.norm_res_norm_sums);
+            enc.setBuffer(self.h_buf, 0, 0);
+            enc.setBuffer(self.delta_buf, 0, 1);
+            enc.setRef(lw.post_ff_norm, 2);
+            enc.setRef(lw.layer_scalar, 3);
+            enc.setRef(self.w.layers[li + 1].input_norm, 4);
+            enc.setBuffer(self.normed_buf, 0, 5);
+            enc.setBuffer(self.sums_buf, 0, 6);
+            enc.setValue(PostNormResParams{
+                .rows = rows,
+                .hidden = @intCast(c.hidden_size),
+                .sums_stride = norm_sums_stride,
+                .has_scalar = if (lw.has_layer_scalar) 1 else 0,
+                .eps = c.rms_eps,
+            }, 7);
+            enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        } else if (use_res_fusion) {
+            self.dispatchRmsNorm1(enc, self.h_buf.view(0), self.w.layers[li + 1].input_norm, self.normed_buf.view(0));
+        } else {
+            enc.setPipeline(self.p.add_rms_norm_sums);
+            enc.setBuffer(self.h_buf, 0, 0);
+            enc.setBuffer(self.delta_buf, 0, 1);
+            enc.setRef(self.w.layers[li + 1].input_norm, 2);
+            enc.setBuffer(self.normed_buf, 0, 3);
+            enc.setBuffer(self.sums_buf, 0, 4);
+            enc.setValue(NormParams{
+                .rows = rows,
+                .hidden = @intCast(c.hidden_size),
+                .sums_stride = norm_sums_stride,
+                .eps = c.rms_eps,
+            }, 5);
+            enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        }
+        enc.barrier();
+
+        // Capture hidden-state tap after specified layers for DFlash2 drafter
+        if (self.taps_buf) |tb| {
+            if (f.tap_cursor < tap_layers.len and tap_layers[f.tap_cursor] == li) {
+                const u4_count: u32 = @intCast((@as(usize, rows) * c.hidden_size * 2) / 16);
+                enc.setPipeline(self.p.copy_u4);
+                enc.setBuffer(self.h_buf, 0, 0);
+                enc.setBuffer(tb, f.tap_cursor * self.taps_layer_stride, 1);
+                enc.setValue(CopyParams{ .count = u4_count }, 2);
+                enc.dispatchThreads(.{ .width = u4_count, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                enc.barrier();
+                f.tap_cursor += 1;
+            }
+        }
+    } else if (want_logits) {
+        const norm_rows: u32 = if (all_row_logits) rows else 1;
+        const h_off: usize = if (all_row_logits) 0 else @as(usize, rows - 1) * c.hidden_size * 2;
+        if (c.has_post_norms) {
+            enc.setPipeline(self.p.norm_res_norm_sums);
+            enc.setBuffer(self.h_buf, h_off, 0);
+            enc.setBuffer(self.delta_buf, h_off, 1);
+            enc.setRef(lw.post_ff_norm, 2);
+            enc.setRef(lw.layer_scalar, 3);
+            enc.setRef(self.w.final_norm, 4);
+            enc.setBuffer(self.normed_buf, 0, 5);
+            enc.setBuffer(self.sums_buf, 0, 6);
+            enc.setValue(PostNormResParams{
+                .rows = norm_rows,
+                .hidden = @intCast(c.hidden_size),
+                .sums_stride = if (norm_rows == 1 and Model.use_qmv_1) 0 else self.sums_stride,
+                .has_scalar = if (lw.has_layer_scalar) 1 else 0,
+                .eps = c.rms_eps,
+            }, 7);
+            enc.dispatchGroups(.{ .width = norm_rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        } else if (use_res_fusion) {
+            self.dispatchRmsNorm1(enc, self.h_buf.view(h_off), self.w.final_norm, self.normed_buf.view(0));
+        } else {
+            enc.setPipeline(self.p.add_rms_norm_sums);
+            enc.setBuffer(self.h_buf, h_off, 0);
+            enc.setBuffer(self.delta_buf, h_off, 1);
+            enc.setRef(self.w.final_norm, 2);
+            enc.setBuffer(self.normed_buf, 0, 3);
+            enc.setBuffer(self.sums_buf, 0, 4);
+            enc.setValue(NormParams{
+                .rows = norm_rows,
+                .hidden = @intCast(c.hidden_size),
+                .sums_stride = if (norm_rows == 1 and Model.use_qmv_1) 0 else self.sums_stride,
+                .eps = c.rms_eps,
+            }, 5);
+            enc.dispatchGroups(.{ .width = norm_rows, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+        }
+        enc.barrier();
+    }
+}

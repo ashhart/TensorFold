@@ -142,6 +142,7 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `POST /v1/imprint/resume` | How much of a chat body's conversation resumes, and from where ([on disk](#conversations-on-disk)) |
 | `POST /v1/imprint/load` | A chat body's conversation state read from disk into RAM now |
 | `DELETE /v1/imprint` | This model's conversation states on disk forgotten |
+| `/v1/imprint/handover`, `/export`, `/import` | Hand a conversation's prompt state to another server ([handover](handover.md)) |
 
 On MLX, a completions body containing a nonempty `messages` list uses chat handling. CUDA completions
 take a string `prompt` (`add_special_tokens`, default false) or a list of token IDs, run as given.
@@ -601,6 +602,7 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | Both |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
 | `presence_penalty`, `frequency_penalty` | OpenAI's, from -2 to 2: before each draw, greedy or sampled, a token the reply already holds loses `presence_penalty` from its logit and `frequency_penalty` once for each time it holds it; the prompt's tokens do not count. Drafted replies equal undrafted ones with them. Applied by Qwen3.8-27B and Qwen3.5-MoE on CUDA, and Qwen3.8-27B and Qwen3.8-Flash-Next on Metal; other engines refuse nonzero values with 400; zero, null and omitted values keep working | Native |
+| `logit_bias` | A non-empty object of token-id to bias values is refused with 400; `{}`, null and omitted values keep working | Both |
 | `seed` | Explicit sampling key; native fallback uses configured defaults, then a fresh key (see below) | Both |
 | `stream` | Server-sent events; the last event carries usage | Both |
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
@@ -918,8 +920,7 @@ prompt prefills before a background one. Under `--parallel`, the 27B and Qwen3.6
 rows a step, so a foreground prompt arriving meanwhile waits less: on one Spark, a short foreground request 0.3 s into
 a background prompt's ~1 s prefill waited 0.57 s on Qwen3.6, against 0.70 s without the priority and 0.04 s alone
 (the 27B: 0.69-0.89 s against 2.98-3.66 s). Flash Next, and an engine serving one request at a time, finish a
-background prompt's prefill once it has started. Two-rank engines serving one request at a time
-only order the queue.
+background prompt's prefill once it has started. Two-rank engines serving one request at a time only order the queue.
 
 ## Messages and tools
 
@@ -1835,7 +1836,7 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server
@@ -1883,7 +1884,7 @@ Otherwise the body is `{"schema": 1, "state": "unknown", "reason", "instance", "
 `reason` is `pending` (still hashing), `unsupported_path` (the engine attests no supported path: every engine but the
 ones below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
 `--spill-gib`, `--compact-at`, `--compact-memory`, `--cortheon`, `--recall`, `--drafter`, `--mtp-drafts`, `--record`,
-`--glp`, `--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
+`--glp`, `--vision`, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
 `--embedding-residency` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
 text file or the executable, or a checkpoint file the engine stamped, changed after it was opened or stamped) or
 `hash_failed` (a file could not be read; when the binary cannot be opened or the text files cannot be stamped at
@@ -1891,7 +1892,9 @@ startup, a startup line says why). The engine's facts and the epoch are read und
 snapshot never mixes two engines. The snapshot alone does not qualify a response cache.
 
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
-`qwen3_5-9b/metal/tp1/mlx-q4g64/text` and `qwen3_5-27b/metal/tp1/mlx-q4g64/text`. The first is native Qwen3.5-2B
+`qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text` and
+`glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more than one rank reads `unsupported_path` unless its path
+names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
 rank reads `unsupported_path`. Before the weights load, the engine stamps `config.json`, the index, every shard the
@@ -1926,6 +1929,19 @@ built later on demand is made from source text in the binary (`components.binary
 chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
 pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
 whether the lone path serves a single request.
+
+The GLM path is native GLM-5.3-Flash on a CUDA build at 2, 4 or 8 ranks, every rank a process on rank 0's host
+reading rank 0's checkpoint folder, the routed experts EXL3 at 4 whole bits (codebook `mcg`, no `avg_bits`) and the
+rest as stored, the whole backbone, text only, under `--no-drafts`. The engine itself is checked after the load: one
+that holds its MTP head or a drafter (GLM loads its MTP head unless `--no-drafts` is given) reads `feature_excluded` and
+never reads the weights. The format reads no files beside `config.json`, the index and its shards, so those stamps are
+all it has.
+Before the weights load, rank 0 stamps the same files as the 2B; at load every rank sends rank 0 its host's boot id,
+the real path of its checkpoint folder and of a captured cubin set, and its GPU's name, compute capability, driver
+version and SM count. A rank on another host, in another folder or with another captured set takes the engine off the
+path. Rank 0 reads every shard byte once the server is ready, as the 2B does, and `components.engine` binds what the
+2B's binds with the family's facts being the ranks' gathered facts in rank order, the world and the expert width.
+The ranks already refuse to start when their executable, `config.json`, checkpoint or GLM settings differ.
 
 ### Reply binding
 

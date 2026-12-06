@@ -2,6 +2,7 @@
 const pool_mod = @import("pool.zig");
 const Slot = pool_mod.Slot;
 const sm = @import("store.zig");
+const miss = @import("store_miss.zig");
 const Store = sm.Store;
 const Bounded = sm.Bounded;
 
@@ -51,7 +52,11 @@ pub fn save(s: *Store, slot: *Slot, bounded: Bounded, ids: []const i32, tag: u32
             // Earlier disk policy commits survive this RAM publication's rollback.
             if (s.disk) |dsk| prior.file = dsk.by_key.contains(s.index.get(ins.id).key);
             s.index.get(ins.id).extra = prior;
-            if (previous.file and !prior.file) s.index.remove(ins.id);
+            if (previous.file and !prior.file) {
+                const gone_e = s.index.get(ins.id);
+                miss.note(s, gone_e.pos, gone_e.key, .expired);
+                s.index.remove(ins.id);
+            }
         }
         s.stats.saves -= 1;
     }

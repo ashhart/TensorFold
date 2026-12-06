@@ -405,3 +405,17 @@ test "tfq3 routes flashnext and glm families and enforces --no-pull" {
     try std.testing.expect(cap_np.pulled == null);
     try std.testing.expect(std.mem.indexOf(u8, err_np.written(), "tensorfold pull Org/Uncached") != null);
 }
+
+test "tfq3 reads the official qwen4_moe model_type as Flash Next" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"}" });
+    const model_type = tfq3.detectModelType(a, io, dir);
+    try std.testing.expectEqualStrings("qwen4_exp", model_type);
+    try std.testing.expectEqual(tfq3.Family.flashnext, tfq3.Family.fromModelType(model_type).?);
+}

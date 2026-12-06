@@ -41,3 +41,26 @@ test "--spill-gib alone writes nothing behind, so Flash Next's shared sessions m
     try std.testing.expect(writesBehind(.{ .dir = "d", .model_type = "qwen4_exp", .learn = "/s", .learn_conversations = true, .spill = .finish }));
     try std.testing.expect(writesBehind(.{ .dir = "d", .model_type = "qwen4_exp", .learn = "/s" }));
 }
+
+/// Qwen3.8-27B's conversation store takes the server's age policy beside its existing settings.
+pub fn qwen27(o: api.Open, drafter: ?[]const u8) ?@import("qwen27_disk.zig").Learn {
+    const gibBytes = @import("metal_shared.zig").gibBytes;
+    return if (o.learn_conversations) if (o.learn) |root| .{ .root = root, .dir = o.dir, .drafter = drafter, .cap = gibBytes(o.learn_gib), .floor = gibBytes(o.learn_min_free_gib), .daily = gibBytes(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .spill = o.spill, .slots = slots(o) } else null else null;
+}
+
+/// Flash Next's store takes the server's age policy beside its existing settings.
+pub fn flashnext(o: api.Open) ?@import("flashnext_host.zig").Learn {
+    const gibBytes = @import("metal_shared.zig").gibBytes;
+    return if (o.learn) |root| .{ .root = root, .cap = gibBytes(o.learn_gib), .floor = gibBytes(o.learn_min_free_gib), .daily = gibBytes(o.learn_daily_gib), .conversations = o.learn_conversations, .max_age_s = o.learn_max_age_s, .spill = o.spill, .slots = slots(o) } else null;
+}
+
+/// GLM's store takes the server's age policy beside its existing settings.
+pub fn glm(o: api.Open) ?@import("glm_host.zig").Learn {
+    const gibBytes = @import("metal_shared.zig").gibBytes;
+    return if (o.learn) |root| .{ .root = root, .cap = gibBytes(o.learn_gib), .floor = gibBytes(o.learn_min_free_gib), .daily = gibBytes(o.learn_daily_gib), .conversations = o.learn_conversations, .max_age_s = o.learn_max_age_s, .spill = o.spill, .slots = slots(o) } else null;
+}
+
+/// The three Metal adapters pass these same options into the shared rows store.
+pub fn rowOptions(l: anytype, identity: u64, rules: anytype, longest: u32) api.prompt_cache.rows.Options {
+    return .{ .root = l.root, .identity = identity, .cap = l.cap, .floor = l.floor, .daily = l.daily, .max_age_s = l.max_age_s, .lookahead = rules.lookahead, .planned = rules.planned, .spill = l.spill, .slots = l.slots, .longest = longest };
+}

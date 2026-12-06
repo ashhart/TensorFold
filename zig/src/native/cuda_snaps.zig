@@ -211,7 +211,8 @@ test "request starts: one family's switch turns only that family on; Qwen starts
     } else {
         _ = sys.env.unsetenv(n);
     };
-    const registry = @import("cuda.zig").registry;
+    // not cuda.zig: that file also pulls cuda_disk.zig, which the CUDA runner owns as a module
+    const registry = @import("cuda_families.zig").registry;
     var named = [_]usize{ 0, 0 }; // registry entry points naming Qwen's switch, GLM's
     inline for (registry) |F| if (@hasDecl(F, "request_starts_switch")) {
         const glm = std.mem.eql(u8, F.request_starts_switch, names[1]);

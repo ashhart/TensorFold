@@ -42,7 +42,8 @@ pub fn hc(
     inj: Buf,
 ) !void {
     if (r.skip & Run.class(down) != 0 or r.hcskip & 6 != 0) return;
-    try rows_hc.encode(
+    try rows_hc.encodeFor(
+        r.shape.hidden,
         r.enc,
         sh.a,
         sh.device,
@@ -69,34 +70,39 @@ fn weightsOf(h: replay.Hc) rows_hc.Weights {
 
 /// A hyper-connection on the per-row kernels; the tiles and the act pair checked on 12 rows (_hc_mma_exact), else off.
 fn hcOn(r: *Run, sh: *rows_w.Shared, h: *replay.Hc) !void {
+    const sh_s = r.shape;
+    const d = sh_s.hidden;
+    const wide = sh_s.wide();
+    const ks_n = wide / 1024;
+    const ssp_n = sh_s.sspTiles() * sh_s.hc_count;
     for ([_]usize{ 1, 2 }) |rows| _ = try rows_hc.pipes(
         sh.a,
         sh.device,
         &sh.hc,
-        try rows_hc.specOf(h.dw, h.uw, h.w, sh.device.generation(), rows),
+        try rows_hc.specOfFor(d, h.dw, h.uw, h.w, sh.device.generation(), rows),
     );
     h.rows = sh;
     if (!sh.hc_tiles and !sh.hc_act) return;
     const rows = 12;
-    const s = try rows_hc.specOf(h.dw, h.uw, h.w, sh.device.generation(), rows);
-    const wide = 4 * D;
+    const s = try rows_hc.specOfFor(d, h.dw, h.uw, h.w, sh.device.generation(), rows);
     var prng = std.Random.DefaultPrng.init(0x7e58);
     const hn = try r.buffer(rows * wide * 2);
     for (hn.slice(u16, rows * wide)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) - 0.5)) >> 16);
-    const ssp = try r.buffer(rows * 40 * 4);
-    @memset(ssp.slice(f32, rows * 40), 64);
+    const ssp = try r.buffer(rows * ssp_n * 4);
+    @memset(ssp.slice(f32, rows * ssp_n), 64);
     const small = try r.buffer(16);
     small.slice(f32, 1)[0] = 1e-6;
     small.slice(i32, 4)[1] = rows;
-    const part = try r.buffer(10 * rows * s.nd * 4);
+    const part = try r.buffer(ks_n * rows * s.nd * 4);
     var outs: [3][2]mtl.Buffer = undefined; // the per-row kernels, the tiles, the act pair
-    for (&outs) |*o| o.* = .{ try r.buffer(rows * D * 2), try r.buffer(rows * 4 * 2) };
+    for (&outs) |*o| o.* = .{ try r.buffer(rows * d * 2), try r.buffer(rows * 4 * 2) };
     defer for ([_]mtl.Buffer{ hn, ssp, small, part }) |b| r.release(b);
     defer for (outs) |o| for (o) |b| r.release(b);
     const cb = r.queue.commandBuffer();
     const e = cb.compute(.serial);
     for (outs, [_][2]bool{ .{ false, false }, .{ true, false }, .{ false, true } }) |o, how| {
-        try rows_hc.encode(
+        try rows_hc.encodeFor(
+            d,
             e,
             sh.a,
             sh.device,
@@ -289,49 +295,47 @@ pub fn attach(p: *const Prompt, m: *Model, mtp_root: []const u8) !void {
     sh.no_limit.b.slice(i32, 1)[0] = 1 << 20;
     sh.limit = sh.no_limit;
     r.rows_cleanup = .{ .ctx = sh, .call = rows_w.Shared.deinit };
-    for (&m.layers, 0..) |*L, i| {
+    const s = r.shape;
+    const d = s.hidden;
+    for (m.activeLayers(), 0..) |*L, i| {
         const kind = if (L.linear) "gdn" else "att";
         L.proj.rows = try fromPack(
             r,
             sh,
             p.proj[i],
             try std.fmt.allocPrint(r.arena, "L{d}.{s}.{s}", .{ i, kind, if (L.linear) "in" else "proj" }),
-            D,
+            d,
         );
         L.out.rows = try fromPack(
             r,
             sh,
             p.out[i],
             try std.fmt.allocPrint(r.arena, "L{d}.{s}.{s}", .{ i, kind, if (L.linear) "out" else "o" }),
-            KO,
+            if (L.linear) s.valueWidth() else s.attnWidth(),
         );
     }
-    m.ple.kv.rows = try fromPack(r, sh, p.ple_kv, "ple.kv", D);
-    const head = try raw(r, "language_model.lm_head", replay.VOCAB, D);
+    m.ple.kv.rows = try fromPack(r, sh, p.ple_kv, "ple.kv", d);
+    const head = try raw(r, "language_model.lm_head", s.vocab, d);
     m.head.rows = try single(r, sh, head);
-    if (p.mtp_w) |mw| {
-        m.mtp.proj.rows = try fromPack(r, sh, mw[0], "mtp.att.proj", D);
-        m.mtp.fce.rows = try fromPack(r, sh, mw[1], "mtp.fce", D);
-        m.mtp.fch.rows = try fromPack(r, sh, mw[2], "mtp.fch", D);
+    if (m.has_mtp) if (p.mtp_w) |mw| {
+        m.mtp.proj.rows = try fromPack(r, sh, mw[0], "mtp.att.proj", d);
+        m.mtp.fce.rows = try fromPack(r, sh, mw[1], "mtp.fce", d);
+        m.mtp.fch.rows = try fromPack(r, sh, mw[2], "mtp.fch", d);
         const o = try std.fmt.allocPrint(r.arena, "{s}.layers.0.self_attn.o_proj", .{mtp_root});
-        m.mtp.out.rows = try single(r, sh, try raw(r, o, D, KO));
+        m.mtp.out.rows = try single(r, sh, try raw(r, o, d, s.attnWidth()));
         m.mtp.draft.rows = try single(r, sh, try draft(r, head, m.mtp.ids, m.mtp.ids_n));
-    }
-    for (&m.layers) |*L| {
-        for ([_]?*const rows_w.Dense{ L.proj.rows, L.out.rows }) |d| try warm(r, d.?);
+    };
+    for (m.activeLayers()) |*L| {
+        for ([_]?*const rows_w.Dense{ L.proj.rows, L.out.rows }) |d_row| try warm(r, d_row.?);
         try hcOn(r, sh, &L.ahc);
         try hcOn(r, sh, &L.mhc);
     }
-    for ([_]*replay.Hc{ &m.mix, &m.mtp.ahc, &m.mtp.mhc, &m.mtp.mix }) |h| try hcOn(r, sh, h);
-    for ([_]replay.Lane{
-        m.ple.kv,
-        m.head,
-        m.mtp.proj,
-        m.mtp.fce,
-        m.mtp.fch,
-        m.mtp.out,
-        m.mtp.draft,
-    }) |l| if (l.rows) |d| try warm(r, d);
+    try hcOn(r, sh, &m.mix);
+    for ([_]replay.Lane{ m.ple.kv, m.head }) |l| if (l.rows) |d_row| try warm(r, d_row);
+    if (m.has_mtp) {
+        for ([_]*replay.Hc{ &m.mtp.ahc, &m.mtp.mhc, &m.mtp.mix }) |h| try hcOn(r, sh, h);
+        for ([_]replay.Lane{ m.mtp.proj, m.mtp.fce, m.mtp.fch, m.mtp.out, m.mtp.draft }) |l| if (l.rows) |d_row| try warm(r, d_row);
+    }
 }
 
 test {

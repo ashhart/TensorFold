@@ -75,6 +75,10 @@ pub fn read(c: *const config.Config, w: *const widths.Widths, spelling: []const 
 }
 
 pub fn readWithTfq3(c: *const config.Config, w: *const widths.Widths, spelling: []const u8, tfq3_layers: ?[]const bool, tfq3_mtp: bool) !Set {
+    return readWithTfq3Mtp(c, w, spelling, tfq3_layers, tfq3_mtp, c.mtp.layers > 0);
+}
+
+pub fn readWithTfq3Mtp(c: *const config.Config, w: *const widths.Widths, spelling: []const u8, tfq3_layers: ?[]const bool, tfq3_mtp: bool, has_mtp: bool) !Set {
     var s: Set = .{};
     var buf: [192]u8 = undefined;
     var any_tfq3 = tfq3_mtp;
@@ -83,7 +87,7 @@ pub fn readWithTfq3(c: *const config.Config, w: *const widths.Widths, spelling: 
         any_tfq3 = any_tfq3 or is_t;
         s.layers[i] = try expertsTfq3(w, try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{i}), is_t);
     }
-    if (c.mtp.layers > 0) s.mtp = try expertsTfq3(w, "language_model.mtp.layers.0", tfq3_mtp);
+    if (has_mtp) s.mtp = try expertsTfq3(w, "language_model.mtp.layers.0", tfq3_mtp);
     s.embed = orNull(try width(w, "language_model.model.embed_tokens"));
     for (0..c.layers) |i| if (c.ple[i]) {
         const first = try width(w, try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}.ple.ple_embedding.ngram_embedding.{s}0", .{ i, spelling }));
@@ -106,10 +110,10 @@ pub fn apply(a: std.mem.Allocator, c: *const config.Config, map: std.json.Object
     var w = try widths.Widths.init(a, c);
     defer w.deinit();
     var tfq3_l: [config.max_layers]bool = @splat(false);
-    for (&m.layers, 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
-    const ws = try readWithTfq3(c, &w, @import("index.zig").ngramSpelling(map), tfq3_l[0..c.layers], m.mtp.tfq3 != null);
-    for (&m.layers, 0..) |*L, i| L.xw = ws.layers[i];
-    m.mtp.xw = ws.mtp;
+    for (m.activeLayers(), 0..) |*L, i| tfq3_l[i] = L.tfq3 != null;
+    const ws = try readWithTfq3Mtp(c, &w, @import("index.zig").ngramSpelling(map), tfq3_l[0..c.layers], m.has_mtp and m.mtp.tfq3 != null, m.has_mtp);
+    for (m.activeLayers(), 0..) |*L, i| L.xw = ws.layers[i];
+    if (m.has_mtp) m.mtp.xw = ws.mtp;
     m.embed_w = ws.embed;
     m.ple.w = ws.ple;
     try replay.prompt_w.attach(p, m);

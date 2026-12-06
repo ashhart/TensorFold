@@ -391,6 +391,8 @@ pub fn main(init: std.process.Init) !u8 {
     var glm_dflash_follow: @import("metal_glm_dflash_follow.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer glm_dflash_follow.deinit();
     try glm_dflash_follow.collect(o.only);
+    var glm_mtp_opt = try @import("metal_glm_mtp_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer glm_mtp_opt.destroy();
     var flint: @import("metal_flint.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flint.deinit();
     try flint.collect(o.only);
@@ -415,6 +417,8 @@ pub fn main(init: std.process.Init) !u8 {
     var flashnext_attn: @import("metal_flashnext_attn.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flashnext_attn.deinit();
     try flashnext_attn.collect(o.only);
+    var flashnext_35b = try @import("metal_flashnext_35b.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer flashnext_35b.destroy();
     var spark25_attention: @import("metal_spark25_attention.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer spark25_attention.deinit();
     try spark25_attention.collect(o.only);

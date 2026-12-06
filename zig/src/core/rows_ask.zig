@@ -3,9 +3,26 @@ const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const rows = pc.rows;
 const modes = @import("cache_modes.zig");
+const radix = @import("prompt_radix.zig");
 
 /// flush: every kept state dropped, in RAM and on disk, once no request is in flight (a waiting one holds admissions).
-pub const Op = enum { where, load, forget, flush };
+pub const Op = enum {
+    where,
+    load,
+    forget,
+    flush,
+    scope_open, // #2349: a handover scope's store on this engine
+    scope_drop,
+    export_state, // the scope's longest state matching the prompt, written into a bundle
+    import_state, // a bundle's state read into the scope's store
+
+    pub fn handover(op: Op) bool {
+        return switch (op) {
+            .scope_open, .scope_drop, .export_state, .import_state => true,
+            else => false,
+        };
+    }
+};
 
 /// Which of a request's keys the host's cache lookups pass: its chunk starts, its decoded spans.
 pub const Keys = struct { starts: bool = true, spans: bool = true };
@@ -28,6 +45,18 @@ pub const Ask = struct {
     ram_freed: u64 = 0, // flush: the bytes those states held in the cache's budget
     disk: bool = false, // the engine keeps conversation states on disk
     claim: std.atomic.Value(Claim) = .init(.queued),
+    // #2349 handover asks
+    scope: u64 = 0,
+    id_hex: []const u8 = &.{},
+    token_sha256: []const u8 = &.{}, // hex
+    model: []const u8 = &.{},
+    now_ms: i64 = 0,
+    expires_ms: i64 = 0,
+    at: u32 = 0, // export: the state's tokens; import: the tokens loaded
+    identity: u64 = 0, // export: the bundle's build identity
+    detail: [128]u8 = @splat(0), // import: the file a corrupt bundle failed on
+    proven: bool = false, // import: the bundle was found and the token is its own, so a failure keeps the id
+    failed: ?anyerror = error.HandoverUnanswered, // null only when the engine did what was asked
     done: std.atomic.Value(bool) = .init(false),
 
     /// The engine thread's answer from its kept states (`store` null: it keeps none), keyed as its lookups are.
@@ -39,6 +68,10 @@ pub const Ask = struct {
         const starts: []const u32 = if (keys.starts) a.starts else &.{};
         const spans: []const [2]u32 = if (keys.spans) a.spans else &.{};
         switch (a.op) {
+            .scope_open, .scope_drop, .export_state, .import_state => { // a lane host sends these to handover_engine
+                a.failed = error.HandoverUnsupported; // a host that answers here has no scope stores: 501
+                return;
+            },
             .where => {},
             .load => {
                 const have = s.find(a.prompt, starts, spans);
@@ -55,6 +88,23 @@ pub const Ask = struct {
             .flush => return flush(a, s),
         }
         a.out = rows.read.resumable(s, a.prompt, starts, spans);
+    }
+
+    /// The answer from TF_KV_SHARE's store over pool pages: no disk; flush keeps its newest `retain` states.
+    pub fn answerShared(a: *Ask, s: *radix.Store) bool {
+        if (a.op == .flush and !s.canFlush(a.retain)) return false;
+        if (a.op == .flush and a.claim.cmpxchgStrong(.queued, .taken, .acq_rel, .acquire) != null) return true;
+        defer a.done.store(true, .release);
+        if (a.op == .flush) {
+            const c = s.flush(a.retain) catch unreachable;
+            a.dropped = @intCast(c.states);
+            a.ram_freed = c.bytes;
+            return true;
+        }
+        const q: radix.Query = .{ .key = a.prompt, .prompt_len = @intCast(a.prompt.len), .starts = a.starts };
+        const ram: u32 = if (s.find(q)) |f| f.at() else 0; // keyed as a TF_KV_SHARE pass begins: its own starts
+        a.out = .{ .tokens = @intCast(a.prompt.len), .ram = ram, .from = if (ram > 0) .ram else .none };
+        return true;
     }
 
     /// A flush's caller stops waiting: true when the engine had not taken it, so nothing is dropped and nothing holds.
@@ -137,6 +187,7 @@ pub const Disk = struct {
     flushes: std.ArrayList(*Ask) = .empty, // while one waits unwithdrawn, the host admits nothing new
     seen: u64 = 0, // the host's admissions when the writer last looked: a new one restarts the quiet
     since: ?i96 = null,
+    shared: ?*radix.Store = null, // TF_KV_SHARE's store (no host cache then): asks, flushes and moved weights reach it
 
     /// The quiet after the last admission before the first write: a client's next turn often comes sooner.
     pub const quiet_ns: i96 = 150 * std.time.ns_per_ms;
@@ -191,3 +242,19 @@ pub const Disk = struct {
         d.flushes.deinit(gpa);
     }
 };
+
+test "a handover ask on a host without scope stores answers unsupported; one left at a stop stays unanswered" {
+    var f: @import("prompt_cache_fake.zig").Fake = .{ .gpa = std.testing.allocator };
+    var store = pc.Store.init(std.testing.allocator, f.snapshots(), .{}, 1000);
+    defer store.deinit();
+    for ([_]Op{ .scope_open, .scope_drop, .export_state, .import_state }) |op| {
+        var a: Ask = .{ .op = op };
+        a.answer(&store, .{});
+        try std.testing.expect(a.done.load(.acquire));
+        try std.testing.expectEqual(@as(?anyerror, error.HandoverUnsupported), a.failed);
+    }
+    var left: Ask = .{ .op = .import_state };
+    left.answer(null, .{});
+    try std.testing.expect(left.done.load(.acquire));
+    try std.testing.expectEqual(@as(?anyerror, error.HandoverUnanswered), left.failed);
+}

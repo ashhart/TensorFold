@@ -63,6 +63,12 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump: ?[]const 
 pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump: ?[]const u8, window: i64, streams: u32, streams_fixed: bool, cache_gib: ?f64, over: bool, decode_share: ?f64, vision: ?api.VisionOpen, learn: ?Learn, a: std.mem.Allocator, why: *[]const u8, settings: tf.flashnext_replay.WindowSettings) !api.Opened {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
+    const admitted = fx.checkAdmitted(gpa, io, dir) catch |err| {
+        if (fx.quantizationProblem(err)) |text| why.* = text;
+        return err;
+    };
+    const sh = admitted.shape;
+    const has_mtp = admitted.has_mtp;
     const capacity: usize = @intCast(@min(@as(i64, @intCast(settings.capacity)), window + fx.MARGIN));
     const tiers = slotContexts(gpa, capacity) catch |err| {
         std.log.err("flash next: FLASHNEXT_SLOT_CONTEXTS is not a list of sessions: token counts of 1024 or more, CONTEXTxN for N alike, at most {d} sessions past the engine's own", .{tf.flashnext_replay.MAXR - 1});
@@ -72,9 +78,9 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     var budget_settings = try @import("flashnext_memory").withCache(settings, cache_gib);
     var more: u64 = 0;
     if (tiers) |ts| {
-        for (ts) |c| more = try std.math.add(u64, more, Session.bytes(c));
-    } else if (streams_fixed and streams > 1) more = try std.math.mul(u64, streams - 1, Session.bytes(capacity));
-    if (more > 0) budget_settings.startup_extra = try std.math.add(u64, budget_settings.startup_extra, try std.math.add(u64, more, Session.overhead(settings.capacity) + tf.flashnext_replay.MAXR * tf.flashnext_replay.WIDE * 2));
+        for (ts) |c| more = try std.math.add(u64, more, Session.bytesFor(sh, has_mtp, c));
+    } else if (streams_fixed and streams > 1) more = try std.math.mul(u64, streams - 1, Session.bytesFor(sh, has_mtp, capacity));
+    if (more > 0) budget_settings.startup_extra = try std.math.add(u64, budget_settings.startup_extra, try std.math.add(u64, more, Session.overheadFor(sh, has_mtp, settings.capacity) + tf.flashnext_replay.MAXR * sh.wide() * 2));
     budget_settings = try images.budgetSettings(io, dir, vision, std.c.getenv("TF_FLASHNEXT_TP") != null, a, why, budget_settings);
     const eng = try fx.Engine.loadConfigured(gpa, io, dir, dump, null, budget_settings);
     errdefer eng.deinit();
@@ -87,7 +93,7 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     const cap = @min(eng.r.load_limit, try ceiling(total, eng.r.device.maxWorkingSet()));
     var plan = try fit.budgetUnderFixed(cap, cache_gib, over, 0, a, why, "");
     const sizing = budgets.reserve(cap, ready, fit.MARGIN, plan.budget_bytes, cache_gib != null, over);
-    const overhead = Session.overhead(eng.r.window.capacity) + tf.flashnext_replay.MAXR * tf.flashnext_replay.WIDE * 2;
+    const overhead = Session.overheadFor(sh, has_mtp, eng.r.window.capacity) + tf.flashnext_replay.MAXR * sh.wide() * 2;
     const available = sizing.sessions;
     if (available < overhead) {
         if (!streams_fixed and tiers == null) return single(gpa, io, dir, eng, window, cache_gib, over, cap, vis, learn, a, why);
@@ -99,7 +105,7 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     try caps.append(gpa, capacity); // the engine's own session: the whole window
     if (tiers) |t| {
         var bytes: u64 = 0;
-        for (t) |c| bytes += Session.bytes(c);
+        for (t) |c| bytes += Session.bytesFor(sh, has_mtp, c);
         if (bytes > room) {
             std.log.err("flash next: the sessions FLASHNEXT_SLOT_CONTEXTS lists take {d:.1} GiB; {d:.1} GiB fits under the limit beside the prompt cache", .{ fit.gibs(bytes), fit.gibs(room) });
             return error.OverMemoryLimit;
@@ -107,8 +113,8 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
         try caps.appendSlice(gpa, t);
     } else {
         // past the trained window only the engine's own session holds it (YaRN's); the others hold the trained window
-        const each = @min(capacity, tf.flashnext_replay.TRAINED + @as(usize, @intCast(fx.MARGIN)));
-        const n = try tf.flashnext_batch_meta.fit(streams, streams_fixed, room, Session.bytes(each));
+        const each = @min(capacity, sh.trained + @as(usize, @intCast(fx.MARGIN)));
+        const n = try tf.flashnext_batch_meta.fit(streams, streams_fixed, room, Session.bytesFor(sh, has_mtp, each));
         if (n < 2) return single(gpa, io, dir, eng, window, cache_gib, over, cap, vis, learn, a, why);
         for (1..n) |_| try caps.append(gpa, each);
     }
@@ -123,7 +129,7 @@ pub fn openConfigured(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, dump:
     h.back = try Backend.init(gpa, eng, caps.items);
     errdefer h.back.deinit();
     if (vis != null) h.back.images = .{ .ctx = h, .build = buildImages, .release = releaseImages };
-    if (tiers != null or capacity > tf.flashnext_replay.TRAINED + @as(usize, @intCast(fx.MARGIN))) { // sessions of two sizes
+    if (tiers != null or capacity > sh.trained + @as(usize, @intCast(fx.MARGIN))) { // sessions of two sizes
         h.back.sized = true;
         h.back.grow = slotGrow();
     }

@@ -1,0 +1,31 @@
+//! The mlx_tf Qwen4 core: the host core's files plus the Metal expert stores native Metal serving reads.
+const host = @import("qwen4_core_host.zig");
+pub const safetensors = host.safetensors;
+pub const checkpoint = host.checkpoint;
+pub const Checkpoint = host.Checkpoint;
+pub const quant = host.quant;
+pub const replay_glue = host.replay_glue;
+pub const api = host.api;
+pub const lanes = host.lanes;
+pub const lanes_sampling = host.lanes_sampling;
+pub const lanes_gpu_rule = host.lanes_gpu_rule;
+pub const weight_only = host.weight_only;
+pub const contract = host.contract;
+pub const weight_only_contract = host.weight_only_contract;
+pub const weight_only_cuda_adapter = host.weight_only_cuda_adapter;
+pub const weight_only_metal_adapter = host.weight_only_metal_adapter;
+pub const hc_activation = host.hc_activation;
+pub const hc_activation_contract = host.hc_activation_contract;
+pub const hc_activation_cuda_adapter = host.hc_activation_cuda_adapter;
+pub const hc_activation_metal_adapter = host.hc_activation_metal_adapter;
+pub const hc_pointwise = host.hc_pointwise;
+pub const hc_pointwise_cuda_adapter = host.hc_pointwise_cuda_adapter;
+pub const hc_pointwise_metal_adapter = host.hc_pointwise_metal_adapter;
+pub const hc_pointwise_contract = host.hc_pointwise_contract;
+pub const attention_ref = host.attention_ref;
+pub const rope_freq = host.rope_freq;
+pub const tfq6_format = host.tfq6_format;
+pub const tfq6_moe_layout = host.tfq6_moe_layout;
+// The same files the native engine's core names as tfq5_metal and tfq5_metal_store.
+pub const tfq5_metal = @import("src/core/tfq5_metal.zig");
+pub const tfq5_store = @import("src/core/tfq5_metal_store.zig");

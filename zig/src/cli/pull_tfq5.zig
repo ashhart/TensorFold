@@ -1,6 +1,7 @@
 //! `pull REPO --tfq5 PROFILE [--node R/N] --dir DIR`: native multi-profile TFQ5 range puller with XXH64 checks.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const hub = @import("hub.zig");
 const pull = @import("pull.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const single = @import("pull_file.zig");
@@ -229,9 +230,9 @@ pub fn run(
 pub fn executePull(a: Allocator, io: std.Io, out: ?*std.Io.Writer, src: Source, o: Options) !PullStats {
     var tr: Transport = .{ .a = a, .io = io, .src = src };
     const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, o.dir);
+    try hub.ensureDirPath(io, o.dir);
     const parts_dir = try std.fs.path.join(a, &.{ o.dir, ".tfq_pull_parts" });
-    try cwd.createDirPath(io, parts_dir);
+    try hub.ensureDirPath(io, parts_dir);
 
     const manifest_raw = try tr.fetchFull("tfq_profiles.json");
     const m = try plan.Manifest.parse(a, manifest_raw);
@@ -326,7 +327,7 @@ fn fetchVerifiedFile(tr: *Transport, out_dir: []const u8, parts_dir: []const u8,
         }
     }
     const part = try std.fs.path.join(tr.a, &.{ parts_dir, try sanitizeName(tr.a, fe.filename) });
-    if (std.fs.path.dirname(dst)) |par| try cwd.createDirPath(tr.io, par);
+    if (std.fs.path.dirname(dst)) |par| try hub.ensureDirPath(tr.io, par);
     const res = try tr.streamToFile(fe.filename, part);
     if (res.len != fe.bytes) {
         cwd.deleteFile(tr.io, part) catch {};

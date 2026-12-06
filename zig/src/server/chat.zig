@@ -44,6 +44,8 @@ pub const Input = struct {
     /// This reply's index among the request's ``n`` choices (``choices``); choice 0 keeps the request's seed.
     choice: u32 = 0,
     choices: u32 = 1,
+    /// #2349: the handover scope this request runs in, checked by its token (0: the shared cache).
+    scope: u64 = 0,
     /// The reply's id as its client gets it, so the server's lines for the request carry the same id.
     id: []const u8 = "",
     /// POST /v1/requests/{id}/cancel's ask for the client's request (cancel_ids.zig); a server-made request has none.
@@ -316,6 +318,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: Input, gone: anytype) Failure!Prepa
         .images = rendered.images,
         .audios = rendered.audios,
         .cache_key = rendered.cache_key,
+        .scope = input.scope,
     };
     // the latest user turn as a memory query, only for an engine serving learning: off, no extra encode
     if (srv.info.folded_memory and input.prompt == null and !background and !input.own) {

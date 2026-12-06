@@ -228,6 +228,12 @@ for a row whose tile or block reads a non-finite value at a key masked for that 
 `gemma_decode_attention` for a decode row whose 32-key step reads one: P = 0 times Inf inside the P x V mma, where
 float64 leaves the masked key out. These were seen on the M5, where their cases run. Each kernel has an entry of its own
 that plants such a value and carries the finding, so its other entries keep a clean gate 1.
+Inkling 2's CUDA attention (#4125: `tf_ink2_attn`, `tf_ink2_attn_fold`, the split launch and `tf_ink2_attn_prompt`)
+gives NaN the same way for a row whose block loads a non-finite value at a key that row masks, a later row's key or, on
+a sliding layer, a key below its window, inside the key range its merge reads: the NaN lands in the row's outputs at
+that value's column and at no other, where float64 leaves the key out (P = 0 times Inf inside the P x V mma). Seen on a
+GB10. Each launch has an entry of its own that plants such values and carries the finding, so its other entries keep a
+clean gate 1.
 Hy4-flash's `tf_hy4_attend_chunks` and `tf_hy4_attend_scored` give NaN for a row and head whose 512-key chunk starts
 with a -Inf score, where float64 leaves that key out: the running max is still -Inf there, so the first rescale is
 exp(-Inf - -Inf). Its `tf_hy4_attend_nax` gives NaN for a row whose 32-key tile reads a non-finite value at a key it
@@ -305,6 +311,7 @@ not new native serving paths. Flash Next is excluded. This focused run does not 
 
 ## Coverage
 
+The kernel-by-kernel inventory is in [Kernel contract coverage](kernel-contract-coverage.md).
 Metal: softmax, RMS norm, bf16 top-k, the row projection (3, 4, 6 and 8 bits), affine_mm (4 and 8 bits), simd_qmm (4
 bits) and simd_qmm_bits (3, 6 and 8 bits), and the lane projection (6-bit groups of 32 on every chip; 4- and 8-bit
 formats on the M5's tensor units, where its reg kernel must equal the cooperative one bit for bit), and tile_qmm's
@@ -785,7 +792,7 @@ ties, a row with two NaNs, a row whose largest values are -0 and +0, and a row o
 columns past n; its edges are at 1, 1,023, 1,024 and 1,025 columns. The bf16 rows hold fp32 bit patterns of every
 class with exact ties between two bf16 values. Eleven controls go red at `shapes`: at each checkpoint, the device's
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
-HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation.
+HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
 
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block

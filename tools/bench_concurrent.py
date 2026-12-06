@@ -380,9 +380,11 @@ def main() -> None:
                     if apart:
                         cell["alone"]["vacuous"] = f"{apart} of {len(reps)} reps had no two streams decoding at once"
                 if args.serial:
-                    checks = [v.get("serial_equal") for v in alone.values()]
+                    keys = {(prompt["name"], seed) for prompt, seed in specs[:n]}
+                    references = {key: alone[key] for key in keys}
+                    checks = [ref["serial_equal"] for ref in references.values()]
                     cell["serial"] = {"equal": checks.count(True), "unequal": checks.count(False),
-                                      "failed": checks.count(None), **serial_evidence(alone)}
+                                      "failed": checks.count(None), **serial_evidence(references)}
                 errors = sorted({e for r in reps for e in r["errors"]})
                 if errors:
                     cell["errors"] = errors[:3]

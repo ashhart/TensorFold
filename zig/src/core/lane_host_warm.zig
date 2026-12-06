@@ -6,7 +6,7 @@ const Store = @import("prompt_cache.zig").Store;
 /// A prompt-only pass on a `warm_turns` engine: the backend prefills, the cache keeps its end (a mark, if keyed on)
 pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
     const be = h.core.backend;
-    if (h.cache) |store| if (job.marks.len == 0 and !keepsEnd(store, job)) return h.cancel(job); // it would keep nothing
+    if (job.promptStore()) |store| if (job.marks.len == 0 and !keepsEnd(store, job)) return h.cancel(job); // it would keep nothing
     @import("lane_host_load.zig").calling(h, job);
     be.prefill(&job.stream) catch |e| { // a yield ends it like a cancel: what it prefilled is kept
         if (e != error.Cancelled and e != error.Yielded) return @import("lane_host_end.zig").dropFailed(h, job, e);
@@ -15,7 +15,7 @@ pub fn pass(h: *LaneHost, job: *Job, began: i96) bool {
         return h.cancel(job);
     };
     h.prefilled(job, began);
-    if (h.cache) |store| {
+    if (job.promptStore()) |store| {
         const previous_salt = store.salt;
         store.salt = job.request.cacheSalt();
         defer store.salt = previous_salt;

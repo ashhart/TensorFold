@@ -30,6 +30,22 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWith(a, io, out, err_out, env, override, spec, .{});
 }
 
+/// Make a cache folder; follows symlinked parent/target directories and names any file in its way, error, and setting.
+fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, path: []const u8, source: []const u8) !bool {
+    hub.ensureDirPath(io, path) catch |e| switch (e) {
+        error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.BadPathName => {
+            const shown_path = if (auth.reflects(path)) credential.withheld else path;
+            if (try hub.blockedBy(a, io, path)) |file| {
+                const shown_file = if (auth.reflects(file)) credential.withheld else file;
+                try err_out.print("tensorfold pull: the model cache folder {s} cannot be made: {s} is a file, not a folder ({t}; the cache comes from {s}); move that file or set HF_HUB_CACHE to a folder\n", .{ shown_path, shown_file, e, source });
+            } else try err_out.print("tensorfold pull: the model cache folder {s} cannot be made ({t}; the cache comes from {s})\n", .{ shown_path, e, source });
+            return false;
+        },
+        else => return e,
+    };
+    return true;
+}
+
 /// Conversion keeps the ordinary download checks while admitting unregistered model types.
 pub fn runForConversion(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8) !u8 {
     return runWith(a, io, out, err_out, env, override, spec, .{ .admission = .conversion });
@@ -46,8 +62,8 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     const auth = try Auth.init(a, io, env, err_out) orelse return 1;
     if (!try routes(a, io, err_out, env)) return 2;
     const root = try hub.cacheDir(a, env, override);
-    const w = std.Io.Dir.cwd();
-    try w.createDirPath(io, root);
+    const source = hub.cacheSource(env, override);
+    if (!try cacheFolder(a, io, err_out, auth, root, source)) return 1;
     const mutation = @import("sys").folder_lock.hold(a, root, true) catch |e| {
         try err_out.print("tensorfold pull: cache {s} is busy or cannot be locked ({t}); retry after other pulls or removals finish\n", .{ root, e });
         return 1;
@@ -116,7 +132,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     const refs_dir = try std.fs.path.join(a, &.{ repo_dir, "refs" });
     // A failed same-revision repair must not create directories or leave its old completion marker behind.
     try revokeRefs(a, io, refs_dir, revision, sha);
-    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| try w.createDirPath(io, d);
+    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
 
     var big: std.ArrayList(Big) = .empty;
     for (entries) |e| {
@@ -357,7 +373,9 @@ fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, 
     defer parsed.deinit();
     if (parsed.value != .object) return .{ .model_type = "unknown", .drafter = false, .valid = false };
     const t = parsed.value.object.get("model_type");
-    const model_type = if (t != null and t.? == .string) a.dupe(u8, t.?.string) catch "unknown" else "unknown";
+    const canonical = @import("checkpoint_config").canonicalModelType;
+    const name: ?[]const u8 = if (t != null and t.? == .string) canonical(t.?.string) else null;
+    const model_type = if (name) |s| a.dupe(u8, s) catch "unknown" else "unknown";
     return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null };
 }
 

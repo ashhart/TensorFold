@@ -214,7 +214,7 @@ pub const Override = struct { name: []const u8, usage: [limits.sms.len]U };
 /// A later nvcc's records: the launches it compiles differently from the release before it.
 pub const CudaSet = struct { release: limits.Nvcc, usage: []const Override };
 /// The later releases' sets, rising by release; a tree's images are checked against the newest at or below their own.
-pub const cuda_sets = @import("registry_cuda_sets.zig").cuda_sets;
+pub const cuda_sets = @import("bytehinge_cuda_records.zig").withCompilerSets(@import("registry_cuda_sets.zig").cuda_sets);
 pub fn newer(x: limits.Nvcc, y: limits.Nvcc) bool {
     return x.major > y.major or (x.major == y.major and x.minor > y.minor);
 }
@@ -499,6 +499,7 @@ test "unmeasured CUDA records cannot pass a compiled resource check" {
         for (limits.sms, r.usage) |t, u| {
             if (targetDecision(r, t, u) == .applicable) expected += 1;
         }
+        try std.testing.expect(expected > 0);
         try std.testing.expectEqual(expected, try checkCuda(std.testing.allocator, &.{r}, true));
     }
 }

@@ -7,20 +7,20 @@
 //!   - Emits 16 KiB-aligned cross-platform `.tffpw` (`TFPN`) shards with pair-contiguous `gate+up` & `k+v`
 //!   - Emits lossless BF16 residual `.safetensors` (norms, conv1d, embeddings, non-128-multiple linears)
 //!   - Output runs byte-for-byte identically on `mlx_tf` (Metal), `tensorfold-native` (Metal), & CUDA!
-const std = @import("std");
-const shaders = @import("shaders");
-const mtl = @import("metal4.zig");
-const st = @import("safetensors.zig");
-const tfq3 = @import("tfq3.zig");
+pub const std = @import("std");
+pub const shaders = @import("shaders");
+pub const mtl = @import("metal4.zig");
+pub const st = @import("safetensors.zig");
+pub const tfq3 = @import("tfq3.zig");
 const model_mod = @import("model.zig");
 
-const nowMs = model_mod.nowMs;
+pub const nowMs = model_mod.nowMs;
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn mkdir(path: [*:0]const u8, mode: u16) c_int;
 extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
 extern "c" fn write(fd: c_int, buf: [*]const u8, count: usize) isize;
-extern "c" fn close(fd: c_int) c_int;
+pub extern "c" fn close(fd: c_int) c_int;
 
 const O_WRONLY: c_int = 0x0001;
 const O_CREAT: c_int = 0x0200;
@@ -43,7 +43,7 @@ pub const Tfq3ConvertStats = struct {
     elapsed_ms: f64 = 0,
 };
 
-const EncMatParams = extern struct {
+pub const EncMatParams = extern struct {
     R: u32,
     C: u32,
     b_bits: u32,
@@ -52,7 +52,7 @@ const EncMatParams = extern struct {
     src_dtype: u32,
 };
 
-const EncStreamParams = extern struct {
+pub const EncStreamParams = extern struct {
     R: u32,
     C: u32,
     b_bits: u32,
@@ -80,7 +80,7 @@ inline fn bf16ToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
-inline fn f32ToBf16(x: f32) u16 {
+pub inline fn f32ToBf16(x: f32) u16 {
     const u: u32 = @bitCast(x);
     const lsb = (u >> 16) & 1;
     return @intCast((u +% 0x7FFF +% lsb) >> 16);
@@ -187,7 +187,7 @@ fn fillC64(out: *[64][4]u16, alpha: f32, beta: f32) void {
     }
 }
 
-fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV3TablesFile {
+pub fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV3TablesFile {
     var tbl: tfq3.PwV3TablesFile = std.mem.zeroes(tfq3.PwV3TablesFile);
 
     // 1. Check cached universal codebook (~/.cache/tensorfold/pw_v3_tables.bin)
@@ -249,7 +249,7 @@ fn loadOrGenerateTables(a: std.mem.Allocator, out_dir: []const u8) !tfq3.PwV3Tab
     return tbl;
 }
 
-fn buildGrid(a: std.mem.Allocator, lut_u32: []const u32, n_sym: usize, c_shift: u5, g_dim: usize, kc: usize) ![]u16 {
+pub fn buildGrid(a: std.mem.Allocator, lut_u32: []const u32, n_sym: usize, c_shift: u5, g_dim: usize, kc: usize) ![]u16 {
     const n_cb = lut_u32.len / n_sym;
     const rmax: f32 = 3.2;
     const grid = try a.alloc(u16, n_cb * g_dim * g_dim * kc);
@@ -297,7 +297,7 @@ fn writeAllFd(fd: c_int, bytes: []const u8) !void {
     }
 }
 
-fn writeFileBytes(a: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
+pub fn writeFileBytes(a: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
     const zpath = try a.dupeSentinel(u8, path, 0);
     defer a.free(zpath);
     const fd = open(zpath.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
@@ -306,7 +306,7 @@ fn writeFileBytes(a: std.mem.Allocator, path: []const u8, bytes: []const u8) !vo
     try writeAllFd(fd, bytes);
 }
 
-fn makeDirP(a: std.mem.Allocator, path: []const u8) !void {
+pub fn makeDirP(a: std.mem.Allocator, path: []const u8) !void {
     var cur: std.ArrayList(u8) = .empty;
     defer cur.deinit(a);
     for (path, 0..) |ch, i| {
@@ -321,7 +321,7 @@ fn makeDirP(a: std.mem.Allocator, path: []const u8) !void {
     _ = mkdir(@ptrCast(cur.items.ptr), 0o755);
 }
 
-fn copyFileIfExists(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, fname: []const u8) !void {
+pub fn copyFileIfExists(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, fname: []const u8) !void {
     const src_p = try std.fs.path.join(a, &.{ src_dir, fname });
     defer a.free(src_p);
     const raw = st.mapFile(a, src_p) catch return;
@@ -331,7 +331,7 @@ fn copyFileIfExists(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const 
     try writeFileBytes(a, dst_p, raw);
 }
 
-fn isZeroCenteredQwenNorm(name: []const u8) bool {
+pub fn isZeroCenteredQwenNorm(name: []const u8) bool {
     return std.mem.endsWith(u8, name, ".input_layernorm.weight") or
         std.mem.endsWith(u8, name, ".post_attention_layernorm.weight") or
         std.mem.endsWith(u8, name, "model.norm.weight") or
@@ -339,7 +339,7 @@ fn isZeroCenteredQwenNorm(name: []const u8) bool {
         std.mem.endsWith(u8, name, ".k_norm.weight");
 }
 
-fn shouldTfq3Quantize(name: []const u8, t: st.Tensor, quantize_head: bool) bool {
+pub fn shouldTfq3Quantize(name: []const u8, t: st.Tensor, quantize_head: bool) bool {
     if (t.dtype != .bf16 and t.dtype != .f16 and t.dtype != .f32) return false;
     if (t.rank != 2) return false;
     if (!std.mem.endsWith(u8, name, ".weight")) return false;
@@ -352,7 +352,7 @@ fn shouldTfq3Quantize(name: []const u8, t: st.Tensor, quantize_head: bool) bool 
     return r > 0 and c > 0 and (r % 128 == 0) and (c % 128 == 0);
 }
 
-fn readElemF32(t: st.Tensor, idx: usize) f32 {
+pub fn readElemF32(t: st.Tensor, idx: usize) f32 {
     return switch (t.dtype) {
         .bf16 => bf16ToF32(t.asSlice(u16)[idx]),
         .f16 => f16BitsToF32(t.asSlice(u16)[idx]),
@@ -361,7 +361,7 @@ fn readElemF32(t: st.Tensor, idx: usize) f32 {
     };
 }
 
-fn dtypeName(dt: st.DType) []const u8 {
+pub fn dtypeName(dt: st.DType) []const u8 {
     return switch (dt) {
         .u32 => "U32",
         .bf16 => "BF16",
@@ -371,7 +371,7 @@ fn dtypeName(dt: st.DType) []const u8 {
     };
 }
 
-const ResidualOut = struct {
+pub const ResidualOut = struct {
     name: []const u8,
     dtype_str: []const u8,
     shape: [6]usize = @splat(0),
@@ -379,7 +379,7 @@ const ResidualOut = struct {
     data: []u8,
 };
 
-fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const ResidualOut) !void {
+pub fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const ResidualOut) !void {
     var hdr: std.ArrayList(u8) = .empty;
     defer hdr.deinit(a);
     try hdr.appendSlice(a, "{\"__metadata__\":{\"format\":\"mlx_tf_tfq3\"}");
@@ -417,7 +417,7 @@ fn writeSafetensors(a: std.mem.Allocator, path: []const u8, tensors: []const Res
     }
 }
 
-fn writeTfpnShard(
+pub fn writeTfpnShard(
     a: std.mem.Allocator,
     path: []const u8,
     metas: []const tfq3.TfpnTensorMeta,
@@ -478,14 +478,14 @@ fn writeTfpnShard(
     return file_len;
 }
 
-const EncodeTask = struct {
+pub const EncodeTask = struct {
     raw_key: []const u8,
     canon_name: []const u8,
     t: st.Tensor,
     bits: u32,
 };
 
-fn pickBits(canon: []const u8, opts: Tfq3ConvertOptions) u32 {
+pub fn pickBits(canon: []const u8, opts: Tfq3ConvertOptions) u32 {
     if (std.mem.eql(u8, canon, "lm_head")) {
         const hb = if (opts.head_bits != 0) opts.head_bits else @max(opts.bits, 4);
         return @intCast(hb);
@@ -501,7 +501,7 @@ fn pickBits(canon: []const u8, opts: Tfq3ConvertOptions) u32 {
 }
 
 /// Pair-friendly sort: keeps `k_proj` right before `v_proj` and `gate_proj` right before `up_proj`!
-fn taskOrderKey(name: []const u8) u8 {
+pub fn taskOrderKey(name: []const u8) u8 {
     if (std.mem.endsWith(u8, name, ".gate_proj")) return 10;
     if (std.mem.endsWith(u8, name, ".up_proj")) return 11;
     if (std.mem.endsWith(u8, name, ".down_proj")) return 12;
@@ -512,430 +512,9 @@ fn taskOrderKey(name: []const u8) u8 {
     return 50;
 }
 
-fn layerPrefixOf(name: []const u8) []const u8 {
+pub fn layerPrefixOf(name: []const u8) []const u8 {
     if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| return name[0..dot];
     return name;
 }
 
-pub fn convertModelTfq3(a: std.mem.Allocator, src_dir: []const u8, dst_dir: []const u8, opts: Tfq3ConvertOptions) !Tfq3ConvertStats {
-    if (opts.bits != 3 and opts.bits != 4 and opts.bits != 5) return error.UnsupportedQuantConfig;
-    const t0 = nowMs();
-    try makeDirP(a, dst_dir);
-
-    var ckpt = try st.Checkpoint.openDir(a, src_dir);
-    defer ckpt.close();
-
-    // Detect raw HF Qwen3.5/3.8 zero-centered norms & conv1d layout
-    var shift_qwen_norms = false;
-    {
-        var it = ckpt.tensors.iterator();
-        while (it.next()) |e| {
-            if (std.mem.indexOf(u8, e.key_ptr.*, "conv1d.weight") != null and e.value_ptr.*.rank == 3 and e.value_ptr.*.shape[2] != 1) {
-                shift_qwen_norms = true;
-                break;
-            }
-        }
-    }
-
-    // Generate or load universal 16 KiB PWV3 codebook + nearest-neighbor grids
-    const tbl = try loadOrGenerateTables(a, dst_dir);
-    const grid3 = try buildGrid(a, &tbl.lut3, 64, 2, 16, 8);
-    defer a.free(grid3);
-    const grid4 = try buildGrid(a, &tbl.lut4, 256, 2, 16, 10);
-    defer a.free(grid4);
-    const grid5 = try buildGrid(a, &tbl.lut5, 1024, 0, 32, 12);
-    defer a.free(grid5);
-
-    // Collect sorted keys -> split into TFQ3 encode tasks + BF16 residual tensors
-    var keys: std.ArrayList([]const u8) = .empty;
-    defer keys.deinit(a);
-    {
-        var it = ckpt.tensors.keyIterator();
-        while (it.next()) |kp| try keys.append(a, kp.*);
-    }
-    std.mem.sort([]const u8, keys.items, {}, struct {
-        fn lt(_: void, lhs: []const u8, rhs: []const u8) bool {
-            return std.mem.order(u8, lhs, rhs) == .lt;
-        }
-    }.lt);
-
-    var tasks: std.ArrayList(EncodeTask) = .empty;
-    defer {
-        for (tasks.items) |tk| a.free(tk.canon_name);
-        tasks.deinit(a);
-    }
-    var residuals: std.ArrayList(ResidualOut) = .empty;
-    defer {
-        for (residuals.items) |r| {
-            a.free(r.name);
-            a.free(r.data);
-        }
-        residuals.deinit(a);
-    }
-
-    var stats = Tfq3ConvertStats{};
-    for (keys.items) |raw_key| {
-        if (std.mem.startsWith(u8, raw_key, "model.visual.") or
-            std.mem.startsWith(u8, raw_key, "vision_tower.") or
-            std.mem.indexOf(u8, raw_key, "mtp.") != null)
-        {
-            continue;
-        }
-        const t = ckpt.tensors.get(raw_key).?;
-        stats.bytes_in += t.bytes.len;
-
-        const norm_key = if (std.mem.startsWith(u8, raw_key, "model.language_model."))
-            try std.fmt.allocPrint(a, "language_model.model.{s}", .{raw_key["model.language_model.".len..]})
-        else
-            try a.dupe(u8, raw_key);
-
-        if (shouldTfq3Quantize(norm_key, t, opts.quantize_head)) {
-            const canon = tfq3.canonicalModule(norm_key);
-            const canon_owned = try a.dupe(u8, canon);
-            a.free(norm_key);
-            try tasks.append(a, .{
-                .raw_key = raw_key,
-                .canon_name = canon_owned,
-                .t = t,
-                .bits = pickBits(canon_owned, opts),
-            });
-        } else {
-            var shape = t.shape;
-            if (std.mem.indexOf(u8, norm_key, "conv1d.weight") != null and t.rank == 3 and t.shape[2] != 1) {
-                shape[1] = t.shape[2];
-                shape[2] = t.shape[1];
-            }
-            if (shift_qwen_norms and isZeroCenteredQwenNorm(norm_key) and t.rank == 1) {
-                const n = t.elemCount();
-                const buf = try a.alloc(u8, n * 2);
-                const dst = @as([*]u16, @ptrCast(@alignCast(buf.ptr)))[0..n];
-                for (0..n) |i| dst[i] = f32ToBf16(readElemF32(t, i) + 1.0);
-                try residuals.append(a, .{ .name = norm_key, .dtype_str = "BF16", .shape = shape, .rank = t.rank, .data = buf });
-            } else {
-                const buf = try a.dupe(u8, t.bytes);
-                try residuals.append(a, .{ .name = norm_key, .dtype_str = dtypeName(t.dtype), .shape = shape, .rank = t.rank, .data = buf });
-            }
-        }
-    }
-
-    // Sort tasks so (gate_proj, up_proj) and (k_proj, v_proj) are ALWAYS adjacent for pair-fusion!
-    std.mem.sort(EncodeTask, tasks.items, {}, struct {
-        fn lt(_: void, lhs: EncodeTask, rhs: EncodeTask) bool {
-            const lp = layerPrefixOf(lhs.canon_name);
-            const rp = layerPrefixOf(rhs.canon_name);
-            const ord = std.mem.order(u8, lp, rp);
-            if (ord != .eq) return ord == .lt;
-            const lk = taskOrderKey(lhs.canon_name);
-            const rk = taskOrderKey(rhs.canon_name);
-            if (lk != rk) return lk < rk;
-            return std.mem.order(u8, lhs.canon_name, rhs.canon_name) == .lt;
-        }
-    }.lt);
-
-    // Initialize Metal GPU encoder context
-    var ctx = try mtl.Context.init(256);
-    defer ctx.deinit();
-    const lib = try ctx.compileSource(shaders.tfq3_encode, .fast);
-    defer lib.deinit();
-
-    const pso_row = try ctx.makePipeline(lib, "tfq3_raw_row_fwht");
-    defer pso_row.deinit();
-    const pso_col = try ctx.makePipeline(lib, "tfq3_col_fwht_and_ss");
-    defer pso_col.deinit();
-    const pso_pack = try ctx.makePipeline(lib, "tfq3_finalize_scales_pack");
-    defer pso_pack.deinit();
-    const pso_enc3 = try ctx.makePipeline(lib, "tfq3_beam_encode_3b");
-    defer pso_enc3.deinit();
-    const pso_enc4 = try ctx.makePipeline(lib, "tfq3_beam_encode_4b");
-    defer pso_enc4.deinit();
-    const pso_enc5 = try ctx.makePipeline(lib, "tfq3_beam_encode_5b");
-    defer pso_enc5.deinit();
-    const pso_snr = try ctx.makePipeline(lib, "tfq3_verify_snr");
-    defer pso_snr.deinit();
-
-    // Upload tables & nearest-neighbor grids
-    const b_lut3 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.lut3)));
-    defer b_lut3.deinit();
-    @memcpy(b_lut3.ptr[0..@sizeOf(@TypeOf(tbl.lut3))], std.mem.asBytes(&tbl.lut3));
-    const b_lut4 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.lut4)));
-    defer b_lut4.deinit();
-    @memcpy(b_lut4.ptr[0..@sizeOf(@TypeOf(tbl.lut4))], std.mem.asBytes(&tbl.lut4));
-    const b_lut5 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.lut5)));
-    defer b_lut5.deinit();
-    @memcpy(b_lut5.ptr[0..@sizeOf(@TypeOf(tbl.lut5))], std.mem.asBytes(&tbl.lut5));
-
-    const b_c64_3 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.c64_3)));
-    defer b_c64_3.deinit();
-    @memcpy(b_c64_3.ptr[0..@sizeOf(@TypeOf(tbl.c64_3))], std.mem.asBytes(&tbl.c64_3));
-    const b_c64_4 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.c64_4)));
-    defer b_c64_4.deinit();
-    @memcpy(b_c64_4.ptr[0..@sizeOf(@TypeOf(tbl.c64_4))], std.mem.asBytes(&tbl.c64_4));
-    const b_c64_5 = try ctx.allocBuffer(@sizeOf(@TypeOf(tbl.c64_5)));
-    defer b_c64_5.deinit();
-    @memcpy(b_c64_5.ptr[0..@sizeOf(@TypeOf(tbl.c64_5))], std.mem.asBytes(&tbl.c64_5));
-
-    const b_grid3 = try ctx.allocBuffer(grid3.len * 2);
-    defer b_grid3.deinit();
-    @memcpy(b_grid3.ptr[0 .. grid3.len * 2], std.mem.sliceAsBytes(grid3));
-    const b_grid4 = try ctx.allocBuffer(grid4.len * 2);
-    defer b_grid4.deinit();
-    @memcpy(b_grid4.ptr[0 .. grid4.len * 2], std.mem.sliceAsBytes(grid4));
-    const b_grid5 = try ctx.allocBuffer(grid5.len * 2);
-    defer b_grid5.deinit();
-    @memcpy(b_grid5.ptr[0 .. grid5.len * 2], std.mem.sliceAsBytes(grid5));
-
-    // Size reusable GPU scratch buffers dynamically from the largest task chunk (max 8192 rows/chunk!)
-    var max_elems: usize = 128 * 128;
-    var max_raw_bytes: usize = max_elems * 4;
-    var max_blks: usize = 64;
-    for (tasks.items) |tk| {
-        const sr: usize = @min(tk.t.shape[0], 8192);
-        const c = tk.t.shape[1];
-        const elems = sr * c;
-        if (elems > max_elems) max_elems = elems;
-        const elem_b: usize = if (tk.t.dtype == .f32) 4 else 2;
-        if (elems * elem_b > max_raw_bytes) max_raw_bytes = elems * elem_b;
-        const nb = (sr / 128) * (c / 128);
-        if (nb > max_blks) max_blks = nb;
-    }
-
-    const hist_slots: usize = 524288; // 512K pair-slots * 256 * 4B = 512 MiB
-    const b_in = try ctx.allocBuffer(max_raw_bytes);
-    defer b_in.deinit();
-    const b_tmp = try ctx.allocBuffer(max_elems * 4);
-    defer b_tmp.deinit();
-    const b_rot = try ctx.allocBuffer(max_elems * 4);
-    defer b_rot.deinit();
-    const b_ss = try ctx.allocBuffer(@max(max_blks, 64) * 4);
-    defer b_ss.deinit();
-    const b_str = try ctx.allocBuffer(max_elems * 4);
-    defer b_str.deinit();
-    const b_hist = try ctx.allocBuffer(hist_slots * 256 * 4);
-    defer b_hist.deinit();
-    const b_pack = try ctx.allocBuffer(max_elems); // max 5 bits -> 5/8 byte/elem < 1 byte/elem!
-    defer b_pack.deinit();
-    const b_sc = try ctx.allocBuffer(@max(max_blks, 64) * 2);
-    defer b_sc.deinit();
-    const b_se = try ctx.allocBuffer(8);
-    defer b_se.deinit();
-    ctx.commitResidency();
-
-    // Encode all tasks into <= 3.4 GiB TFPN shards
-    const max_shard_bytes: usize = 3400 * 1024 * 1024;
-    var cur_metas: std.ArrayList(tfq3.TfpnTensorMeta) = .empty;
-    defer cur_metas.deinit(a);
-    var cur_scales: std.ArrayList(u16) = .empty;
-    defer cur_scales.deinit(a);
-    var cur_words: std.ArrayList(u32) = .empty;
-    defer cur_words.deinit(a);
-
-    var snr_sum: f64 = 0;
-    var snr_cnt: usize = 0;
-    stats.bytes_out = tfq3.tables_bytes;
-
-    for (tasks.items, 0..) |tk, ti| {
-        const R: u32 = @intCast(tk.t.shape[0]);
-        const C: u32 = @intCast(tk.t.shape[1]);
-        const bits = tk.bits;
-        const sc_cnt: usize = @as(usize, R / 128) * @as(usize, C / 128);
-        const wd_cnt: usize = @as(usize, R / 16) * @as(usize, C / 128) * @as(usize, bits * 2) * 32;
-
-        // Flush shard if adding this tensor exceeds 3.4 GiB (avoid splitting gate_proj/up_proj or k_proj/v_proj pairs!)
-        const is_second_of_pair = std.mem.endsWith(u8, tk.canon_name, ".up_proj") or std.mem.endsWith(u8, tk.canon_name, ".v_proj");
-        if (cur_metas.items.len > 0 and !is_second_of_pair and
-            (cur_words.items.len + wd_cnt) * 4 + (cur_scales.items.len + sc_cnt) * 2 > max_shard_bytes)
-        {
-            stats.shards_written += 1;
-            const sname = try std.fmt.allocPrint(a, "model_tfq3-{d:0>5}.tffpw", .{stats.shards_written});
-            defer a.free(sname);
-            const spath = try std.fs.path.join(a, &.{ dst_dir, sname });
-            defer a.free(spath);
-            stats.bytes_out += try writeTfpnShard(a, spath, cur_metas.items, cur_scales.items, cur_words.items);
-            cur_metas.clearRetainingCapacity();
-            cur_scales.clearRetainingCapacity();
-            cur_words.clearRetainingCapacity();
-        }
-
-        const sc_off_base: u32 = @intCast(cur_scales.items.len);
-        const wd_off_base: u64 = @intCast(cur_words.items.len);
-        try cur_scales.resize(a, cur_scales.items.len + sc_cnt);
-        try cur_words.resize(a, cur_words.items.len + wd_cnt);
-
-        const src_dtype: u32 = switch (tk.t.dtype) {
-            .bf16 => 0,
-            .f16 => 1,
-            .f32 => 2,
-            else => 0,
-        };
-        const elem_bytes: usize = if (src_dtype == 2) 4 else 2;
-        const pso_enc = if (bits == 3) pso_enc3 else if (bits == 4) pso_enc4 else pso_enc5;
-        const b_lut = if (bits == 3) b_lut3 else if (bits == 4) b_lut4 else b_lut5;
-        const b_c64 = if (bits == 3) b_c64_3 else if (bits == 4) b_c64_4 else b_c64_5;
-        const b_grid = if (bits == 3) b_grid3 else if (bits == 4) b_grid4 else b_grid5;
-
-        const chunk_r: u32 = if (R > 8192) 8192 else R;
-        var tot_sig: f64 = 0;
-        var tot_err: f64 = 0;
-        var r0: u32 = 0;
-        while (r0 < R) : (r0 += chunk_r) {
-            const sr: u32 = @min(chunk_r, R - r0);
-            const raw_off = @as(usize, r0) * C * elem_bytes;
-            const raw_len = @as(usize, sr) * C * elem_bytes;
-            @memcpy(b_in.ptr[0..raw_len], tk.t.bytes[raw_off..][0..raw_len]);
-            const n_blks: usize = (sr / 128) * (C / 128);
-            @memset(b_ss.ptr[0 .. n_blks * 4], 0);
-            @memset(b_se.ptr[0..8], 0);
-
-            const mp = EncMatParams{ .R = sr, .C = C, .b_bits = bits, .shrink = 1.0, .r_off = r0, .src_dtype = src_dtype };
-            const total_streams: u32 = (sr / 16) * 32;
-            const n_pairs: usize = C / 4;
-            const batch_sz: u32 = @intCast(@max(@as(usize, 1), hist_slots / n_pairs));
-
-            var cb = ctx.beginCommandBuffer();
-            var enc = cb.beginCompute();
-
-            enc.setPipeline(pso_row);
-            enc.setBuffer(b_in, 0, 0);
-            enc.setBuffer(b_tmp, 0, 1);
-            enc.setValue(mp, 2);
-            enc.dispatchGroups(.{ .width = C / 128, .height = sr, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
-
-            enc.setPipeline(pso_col);
-            enc.setBuffer(b_tmp, 0, 0);
-            enc.setBuffer(b_rot, 0, 1);
-            enc.setBuffer(b_ss, 0, 2);
-            enc.setValue(mp, 3);
-            enc.dispatchGroups(.{ .width = C, .height = sr / 128, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
-
-            enc.setPipeline(pso_pack);
-            enc.setBuffer(b_rot, 0, 0);
-            enc.setBuffer(b_ss, 0, 1);
-            enc.setBuffer(b_sc, 0, 2);
-            enc.setBuffer(b_str, 0, 3);
-            enc.setValue(mp, 4);
-            enc.dispatchGroups(.{ .width = sr / 16, .height = C / 128, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.barrier();
-
-            enc.setPipeline(pso_enc);
-            var s_off: u32 = 0;
-            while (s_off < total_streams) : (s_off += batch_sz) {
-                const cnt: u32 = @min(batch_sz, total_streams - s_off);
-                const ep = EncStreamParams{ .R = sr, .C = C, .b_bits = bits, .stream_off = s_off, .n_streams = cnt };
-                enc.setBuffer(b_str, 0, 0);
-                enc.setBuffer(b_lut, 0, 1);
-                enc.setBuffer(b_c64, 0, 2);
-                enc.setBuffer(b_grid, 0, 3);
-                enc.setBuffer(b_hist, 0, 4);
-                enc.setBuffer(b_pack, 0, 5);
-                enc.setValue(ep, 6);
-                enc.dispatchGroups(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
-                enc.barrier();
-            }
-
-            enc.setPipeline(pso_snr);
-            enc.setBuffer(b_pack, 0, 0);
-            enc.setBuffer(b_sc, 0, 1);
-            enc.setBuffer(b_lut, 0, 2);
-            enc.setBuffer(b_c64, 0, 3);
-            enc.setBuffer(b_rot, 0, 4);
-            enc.setBuffer(b_se, 0, 5);
-            enc.setValue(mp, 6);
-            enc.dispatchGroups(.{ .width = sr / 16, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
-            enc.end();
-            cb.commit();
-            try ctx.waitIdle();
-
-            const se = b_se.slice(f32, 2);
-            tot_sig += se[0];
-            tot_err += se[1];
-
-            const sc_off_chunk = (r0 / 128) * (C / 128);
-            const wd_off_chunk = @as(usize, r0 / 16) * (C / 128) * (bits * 2) * 32;
-            const wd_cnt_chunk = @as(usize, sr / 16) * (C / 128) * (bits * 2) * 32;
-            @memcpy(cur_scales.items[sc_off_base + sc_off_chunk ..][0..n_blks], b_sc.slice(u16, n_blks));
-            @memcpy(cur_words.items[@as(usize, @intCast(wd_off_base)) + wd_off_chunk ..][0..wd_cnt_chunk], b_pack.slice(u32, wd_cnt_chunk));
-        }
-
-        const snr_db: f32 = if (tot_err > 1e-18) @floatCast(10.0 * @log10(tot_sig / tot_err)) else 99.0;
-        snr_sum += snr_db;
-        snr_cnt += 1;
-
-        var meta = std.mem.zeroes(tfq3.TfpnTensorMeta);
-        const copy_len = @min(tk.canon_name.len, meta.name.len - 1);
-        @memcpy(meta.name[0..copy_len], tk.canon_name[0..copy_len]);
-        meta.R = R;
-        meta.C = C;
-        meta.b_bits = bits;
-        meta.sc_off = sc_off_base;
-        meta.word_off = wd_off_base;
-        meta.word_count = @intCast(wd_cnt);
-        meta.snr_db = snr_db;
-        try cur_metas.append(a, meta);
-        stats.tensors_tfq3 += 1;
-        _ = ti;
-    }
-
-    if (cur_metas.items.len > 0) {
-        stats.shards_written += 1;
-        const sname = if (stats.shards_written == 1)
-            try a.dupe(u8, "model_tfq3.tffpw")
-        else
-            try std.fmt.allocPrint(a, "model_tfq3-{d:0>5}.tffpw", .{stats.shards_written});
-        defer a.free(sname);
-        const spath = try std.fs.path.join(a, &.{ dst_dir, sname });
-        defer a.free(spath);
-        stats.bytes_out += try writeTfpnShard(a, spath, cur_metas.items, cur_scales.items, cur_words.items);
-    }
-
-    // Write BF16 residual tensors to model.safetensors
-    stats.tensors_residual = residuals.items.len;
-    if (residuals.items.len > 0) {
-        const res_path = try std.fs.path.join(a, &.{ dst_dir, "model.safetensors" });
-        defer a.free(res_path);
-        try writeSafetensors(a, res_path, residuals.items);
-        for (residuals.items) |r| stats.bytes_out += r.data.len;
-    }
-
-    // Write config.json with TFQ3 metadata
-    {
-        const src_cfg_path = try std.fs.path.join(a, &.{ src_dir, "config.json" });
-        defer a.free(src_cfg_path);
-        const cfg_raw = try st.mapFile(a, src_cfg_path);
-        defer st.unmapFile(cfg_raw);
-        const dst_cfg_path = try std.fs.path.join(a, &.{ dst_dir, "config.json" });
-        defer a.free(dst_cfg_path);
-
-        if (std.mem.indexOf(u8, cfg_raw, "\"quantization\"") == null) {
-            if (std.mem.lastIndexOfScalar(u8, cfg_raw, '}')) |close_pos| {
-                var new_cfg: std.ArrayList(u8) = .empty;
-                defer new_cfg.deinit(a);
-                try new_cfg.appendSlice(a, std.mem.trimEnd(u8, cfg_raw[0..close_pos], " \t\r\n"));
-                const q_block = try std.fmt.allocPrint(a, ",\n  \"quantization\": {{\n    \"mode\": \"tfq3\",\n    \"bits\": {d}\n  }}\n}}\n", .{opts.bits});
-                defer a.free(q_block);
-                try new_cfg.appendSlice(a, q_block);
-                try writeFileBytes(a, dst_cfg_path, new_cfg.items);
-            } else {
-                try writeFileBytes(a, dst_cfg_path, cfg_raw);
-            }
-        } else {
-            try writeFileBytes(a, dst_cfg_path, cfg_raw);
-        }
-    }
-
-    const aux_files = [_][]const u8{
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "generation_config.json",
-        "chat_template.jinja",
-        "vocab.json",
-        "merges.txt",
-        "special_tokens_map.json",
-    };
-    for (aux_files) |f| try copyFileIfExists(a, src_dir, dst_dir, f);
-
-    stats.mean_snr_db = if (snr_cnt > 0) snr_sum / @as(f64, @floatFromInt(snr_cnt)) else 0.0;
-    stats.elapsed_ms = nowMs() - t0;
-    return stats;
-}
+pub const convertModelTfq3 = @import("tfq3_convert_model.zig").convertModelTfq3;

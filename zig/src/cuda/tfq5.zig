@@ -497,6 +497,15 @@ pub fn uploadTables(gpa: std.mem.Allocator, io: std.Io, d: *const Driver, dir: [
 /// Collection of `TFP5` v5 dense shards uploaded to device memory (uniform and `FLAG_PER_ROWBLK_RATE` mixed).
 pub const Tfp5Store = @import("tfq5_store.zig").Tfp5Store;
 
+test "CUDA TFQ5: expert row chunks use actual staging capacity" {
+    var scratch: moe_rt.ActScratch = .{ .ptr = 0, .elements = 4095, .fp32 = false };
+    try std.testing.expectError(error.Tfq5ScratchNotReserved, scratch.rowCapacity(8, 512));
+    scratch.elements = 8191;
+    try std.testing.expectEqual(@as(usize, 1), try scratch.rowCapacity(8, 512));
+    scratch.elements = 8192;
+    try std.testing.expectEqual(@as(usize, 2), try scratch.rowCapacity(8, 512));
+}
+
 test "CUDA TFQ5: DenseWeight.sliceRows Col-TP offsets (uniform and mixed) and Split-K heuristic" {
     const w: DenseWeight = .{
         .words = 0x100000,

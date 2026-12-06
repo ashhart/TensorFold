@@ -84,13 +84,20 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             defer a.free(text);
             var c = try cfg.parse(a, text, p);
             defer c.deinit();
-            const cap = if (o.context) |n| (if (n < 0) return p.reject("--context") else if (n == 0) c.context else std.math.cast(usize, n) orelse return p.reject("--context")) else c.context;
+            const default_context = if (@hasDecl(P, "defaultContext") and o.context == null)
+                P.defaultContext(a, io, o.dir, &c)
+            else
+                c.context;
+            const cap = try @import("serve_context.zig").choose(o.context, c.context, default_context, p);
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
             const room = try platform.room(a, io);
             const cache: u64 = if (o.prompt_cache_gib) |g| @intFromFloat(g * 0x1p30) else @min(@as(u64, 8) << 30, room / 10);
-            if (cache > room) return error.Qwen4PathDoesNotFit;
+            if (cache > room) {
+                if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
+                return error.Qwen4PathDoesNotFit;
+            }
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
             var streams: usize = o.lanes;
@@ -98,12 +105,18 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const rows = @min(@as(usize, 128), streams * 16);
                 const draw = try D.bytes(c.vocab, rows, streams);
                 if (draw > room - cache) {
-                    if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
+                    if (o.lanes_fixed) {
+                        if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
+                        return error.Qwen4PathDoesNotFit;
+                    }
                     continue;
                 }
                 const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
-                    if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
+                    if (err == error.Qwen4PathDoesNotFit) {
+                        if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
+                        if (!o.lanes_fixed) continue;
+                    }
                     return err;
                 };
                 break;
@@ -126,7 +139,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = "Qwen4 dense, stored weights with bf16 activations" });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(cap), .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;

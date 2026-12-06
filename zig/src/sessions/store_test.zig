@@ -416,3 +416,98 @@ test "split parking refuses a physical-only bounded measure before submitting wo
     _ = try r.store.settle(job);
     try testing.expect(!r.store.entry(hit.id).ram);
 }
+
+test "find names its miss: cold, prompt_changed, ends_inside, between_marks, and removed entries" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpRoot(gpa, &tmp, "miss-reasons");
+    defer gpa.free(root);
+    var r: Rank = undefined;
+    try r.init(gpa, root, 1, 0, .{});
+    defer r.deinit();
+    const slot = try r.pool.newSlot(64 * page);
+    const a = try chatIds(gpa, 1, 10 * page);
+    defer gpa.free(a);
+    const b = try chatIds(gpa, 2, 300);
+    defer gpa.free(b);
+    const last = &r.store.last;
+
+    // cold: nothing stored shares the prompt
+    try testing.expect(try r.store.find(1, a[0 .. 4 * page + 40]) == null);
+    try testing.expect(last.reason == .cold and last.shared == 0 and last.resumed == 0);
+
+    // a kept entry at 300: another chat still reads cold
+    _ = try turn(gpa, &r, slot, 1, a[0..300]);
+    try testing.expect(try r.store.find(1, b) == null);
+    try testing.expect(last.reason == .cold);
+
+    // none: a strict-prefix hit resumes as deep as any stored path shares
+    try testing.expectEqual(@as(u64, 300), (try r.store.find(1, a[0..350])).?.pos);
+    try testing.expect(last.reason == .none and last.shared == 300 and last.resumed == 300);
+
+    // ends_inside: the kept 300-entry already holds the whole prompt
+    try testing.expect(try r.store.find(1, a[0..280]) == null);
+    try testing.expect(last.reason == .ends_inside and last.shared == 280);
+
+    // prompt_changed: the prompt parts from the stored path inside a page
+    var p = try gpa.dupe(i32, a[0..350]);
+    defer gpa.free(p);
+    p[200] = -1;
+    try testing.expect(try r.store.find(1, p) == null);
+    try testing.expect(last.reason == .prompt_changed and last.shared == 3 * page and last.resumed == 0);
+
+    // between_marks: a deeper kept path shares 448 tokens past the 300-resume
+    _ = try turn(gpa, &r, slot, 1, a[0..600]);
+    try testing.expectEqual(@as(u64, 300), (try r.store.find(1, a[0..500])).?.pos);
+    try testing.expect(last.reason == .between_marks and last.shared == 7 * page and last.resumed == 300);
+
+    // evicted: dropping the fileless 600-entry names it on a prompt that extends past it
+    const e600 = (try r.store.find(1, a[0..620])).?;
+    try r.store.drop(e600.id);
+    try testing.expectEqual(@as(u64, 300), (try r.store.find(1, a[0..640])).?.pos);
+    try testing.expect(last.reason == .evicted and last.shared == 600 and last.resumed == 300);
+
+    // not_kept: an entry the 300 covers is dropped under skip_covered, and a prompt past it names it
+    _ = try turn(gpa, &r, slot, 1, a[0..280]);
+    const e1 = (try r.store.find(1, a[0..281])).?;
+    _ = try r.store.evict(e1.id);
+    try testing.expectEqual(@as(u64, 1), r.store.stats.covered_drops);
+    const e2 = (try r.store.find(1, a[0..301])).?;
+    try r.store.drop(e2.id);
+    var pd = try gpa.dupe(i32, a[0..320]);
+    defer gpa.free(pd);
+    pd[280] = -1; // parts inside page 4, past where the covered entry sat
+    try testing.expect(try r.store.find(1, pd) == null);
+    try testing.expect(last.reason == .not_kept and last.shared == 280 and last.resumed == 0);
+
+    // expired: a file-backed entry dropped on an unreadable file names it
+    _ = try turn(gpa, &r, slot, 1, a[0..600]);
+    const e3 = (try r.store.find(1, a[0..601])).?;
+    const job = (try r.store.beginPark(e3.id)).?;
+    _ = try r.store.settle(job);
+    try r.store.forget(e3.id);
+    try testing.expect(try r.store.find(1, a[0..640]) == null);
+    try testing.expect(last.reason == .expired and last.shared == 600 and last.resumed == 0);
+}
+
+test "find names its miss: a hit under a kept entry that holds the whole prompt is ends_inside" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpRoot(gpa, &tmp, "miss-inside-over-hit");
+    defer gpa.free(root);
+    var r: Rank = undefined;
+    try r.init(gpa, root, 1, 0, .{});
+    defer r.deinit();
+    const slot = try r.pool.newSlot(64 * page);
+    const a = try chatIds(gpa, 1, 10 * page);
+    defer gpa.free(a);
+    const last = &r.store.last;
+
+    // entries at 300 and 310: a 305-token prompt hits the first and ends inside the second
+    _ = try turn(gpa, &r, slot, 1, a[0..300]);
+    _ = try turn(gpa, &r, slot, 1, a[0..310]);
+    try testing.expectEqual(@as(u64, 300), (try r.store.find(1, a[0..305])).?.pos);
+    try testing.expect(last.reason == .ends_inside and last.shared == 305 and last.resumed == 300);
+}

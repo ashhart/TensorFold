@@ -123,6 +123,21 @@ pub fn steps(b: *std.Build, o: Options) void {
         logits_step.dependOn(st);
         o.test_step.dependOn(st);
     }
+    const conv_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Conv(b, b.graph.host, .Debug, o.host, fam) }));
+    const conv_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_inkling2_conv_ref.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{
+            .{ .name = "core", .module = o.host.import_table.get("core").? },
+            .{ .name = "inkling2_conv_hip", .module = inkling2Conv(b, b.graph.host, .Debug, o.host, fam) },
+        },
+    }) }));
+    const conv_step = b.step("test-inkling2-conv-hip-host", "Inkling 2's HIP conv, rewind and router launches and their host models without a device");
+    for ([_]*std.Build.Step{ &conv_plan.step, &conv_ref.step }) |st| {
+        conv_step.dependOn(st);
+        o.test_step.dependOn(st);
+    }
     // the device check compiles in `test`; only its own step runs it, on the GPU
     const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, family(b, o.target, .ReleaseSafe, o.host), "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
     o.test_step.dependOn(&ink_device.step);
@@ -190,6 +205,13 @@ fn inkling2Dense(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 fn inkling2Logits(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, dense_mod: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_logits.zig");
     const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_dense_hip", .module = dense_mod } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
+}
+
+/// Inkling 2's HIP convs, rewind and router over the HIP backend `hip_mod` and the family module `fam`.
+fn inkling2Conv(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
+    const root = b.path("zig/src/families/inkling2/hip_conv.zig");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
 
@@ -293,6 +315,7 @@ fn runner(
             .{ .name = "inkling2_loop_model", .module = loopModel(b, target, optimize) },
             .{ .name = "inkling2_dense_hip", .module = dense_mod },
             .{ .name = "inkling2_logits_hip", .module = inkling2Logits(b, target, optimize, hip_mod, dense_mod) },
+            .{ .name = "inkling2_conv_hip", .module = inkling2Conv(b, target, optimize, hip_mod, fam) },
             .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
         },
     }) });

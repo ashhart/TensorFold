@@ -1,5 +1,6 @@
 //! CPU checks of the production normalization helper, independent references, envelopes and accumulator controls.
 const std = @import("std");
+const cuda = @import("cuda");
 const core = @import("core");
 const c = core.contract.spec;
 const g = core.contract.gates;
@@ -91,7 +92,7 @@ test "w4a8 host: packed layout covers every input and zero-padded output column"
 }
 
 test "w4a8 host: both real registrations expose row, column and group edges and require an executed exceptional rule" {
-    for (std.enums.values(cases.Kind)) |kind| {
+    for ([_]cases.Kind{ .quantize, .prefill }) |kind| {
         const s = cases.spec(kind);
         try T.expectEqual(c.Accum.f32, s.accum);
         try T.expectEqual(@as(usize, 128), s.tiles[0].size);
@@ -114,6 +115,60 @@ test "w4a8 host: both real registrations expose row, column and group edges and 
         try T.expect((try case.check(.nonfinite)) != null);
         try T.expect(s.known == null); // the settled rule has no known waiver
     }
+}
+
+test "w4a8 host: the smaller tiles replace tf_w4a8_prefill, with their own edges and an executed exceptional rule" {
+    for ([_]cases.Kind{ .prefill_m64, .prefill_m32, .prefill_m16 }) |kind| {
+        const s = cases.spec(kind);
+        const tile = cuda.w4a8.tile_shapes[cases.tileOf(kind)];
+        try T.expectEqualStrings("tf_w4a8_prefill", s.replaces.?);
+        try T.expectEqual(tile.bm, s.tiles[0].size);
+        try T.expectEqual(tile.bn, s.tiles[1].size);
+        const shapes = try c.shapes(T.allocator, s);
+        defer T.allocator.free(shapes);
+        for (cases.projections) |p| {
+            const lists = [_][]const usize{ &cases.tile_rows, p.extra, if (p.big) &cases.tile_big_rows else &.{} };
+            for (lists) |list| for (list) |rows| {
+                var found = false;
+                for (shapes) |shape| found = found or (shape.rows == rows and shape.n == p.n and shape.k == p.k);
+                try T.expect(found);
+            };
+        }
+        for ([_]usize{ 1, tile.bm - 1, tile.bm, tile.bm + 1, 4096 }) |rows| {
+            var found = false;
+            for (shapes) |shape| found = found or shape.rows == rows;
+            try T.expect(found);
+        }
+        var case: cases.Case = .{ .rig = undefined, .kind = kind, .kernels = undefined, .arena = .init(T.allocator) };
+        defer case.arena.deinit();
+        const registration = case.kernel();
+        try T.expect(registration.vt.replaced != null and registration.vt.simulate != null);
+        try T.expect((try case.check(.nonfinite)) != null);
+    }
+}
+
+test "w4a8 host: the tile chooser's picks, its row boundaries are served shapes, and the tiles' shared memory" {
+    // (rows, n, k) -> tile at 170 SMs
+    for ([_][4]usize{ .{ 7, 17408, 5120, 3 }, .{ 7, 5120, 17408, 3 }, .{ 110, 48, 5120, 3 }, .{ 110, 17408, 5120, 1 }, .{ 410, 12288, 5120, 1 }, .{ 1510, 17408, 5120, 1 } }) |p|
+        try T.expectEqual(p[3], cuda.w4a8.chooseTile(p[0], p[1], p[2], 170));
+    // the switch off, and a card of another SM count than the constants' own, keep the 128 x 128 tile
+    try T.expectEqual(@as(usize, 3), cuda.w4a8.tileFor(true, 7, 17408, 5120, cuda.w4a8.tuned_sms));
+    try T.expectEqual(@as(usize, 0), cuda.w4a8.tileFor(false, 7, 17408, 5120, cuda.w4a8.tuned_sms));
+    for ([_]usize{ 0, 48, 84, 128, 188 }) |sms| try T.expectEqual(@as(usize, 0), cuda.w4a8.tileFor(true, 7, 17408, 5120, sms));
+    // Tile8<BM, BN, WM, WN, 4>::SMEM
+    for (cuda.w4a8.tile_shapes, [_]u32{ 55296, 36864, 27648, 13824 }) |t, bytes| try T.expectEqual(bytes, t.smem);
+    try T.expectEqual(@as(u32, cuda.w4a8.smem), cuda.w4a8.tile_shapes[0].smem);
+    // every row where the pick changes, and the row before it, is a served row of each projection
+    var flips: usize = 0;
+    for ([_]usize{ 48, 84, 128, 170, 188 }) |sms| for (cases.projections) |p| for (2..4097) |rows| {
+        if (cuda.w4a8.chooseTile(rows, p.n, p.k, sms) == cuda.w4a8.chooseTile(rows - 1, p.n, p.k, sms)) continue;
+        flips += 1;
+        for ([_]usize{ rows - 1, rows }) |r| {
+            const listed = std.mem.indexOfScalar(usize, &cases.tile_rows, r) != null or std.mem.indexOfScalar(usize, p.extra, r) != null;
+            try T.expect(listed);
+        }
+    };
+    try T.expect(flips > 0);
 }
 
 const Cpu = struct {

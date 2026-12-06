@@ -30,6 +30,7 @@ pub const config = @import("config.zig");
 pub const pocket_usage = @import("pocket_usage.zig");
 pub const stream = @import("stream.zig");
 pub const backend = @import("backend.zig");
+pub const why = @import("why.zig");
 pub const embedding = @import("embedding.zig");
 pub const readout = @import("readout.zig");
 pub const events = @import("events.zig");
@@ -114,6 +115,7 @@ test {
     _ = @import("granted_reservation_test.zig");
     _ = @import("rollback_test.zig");
     _ = @import("conformance_test.zig");
+    _ = @import("draft_replay_test.zig");
     _ = @import("invariance_fake.zig");
 }
 

@@ -39,12 +39,16 @@ const allowed = [_]Site{
     // serving: tp_watch.start, then tp_group.Group.open
     .{ .path = "zig/src/families/nemotron/cuda_engine.zig", .func = "init", .why = .authenticated },
     .{ .path = "zig/src/families/nemotron/cuda_worker.zig", .func = "serve", .why = .authenticated },
+    // Ripple TP2: tp2_native.open and the TP2 device test run tp_watch.start before Model.load opens the group
+    .{ .path = "zig/src/families/ricursive/tp2_forward.zig", .func = "load", .why = .authenticated },
     // the fabric's Bootstrap proves the key on every connection; the id is broadcast over it
     .{ .path = "zig/src/fabric/tp/tp.zig", .func = "open", .why = .authenticated },
     // Flash Next's ranks: a wire.Link opened with the key, the id sent over it
     .{ .path = "zig/src/families/flashnext/cuda_rank_engine.zig", .func = "init", .why = .authenticated },
     // HIP: link_mod.Link.open with TF_RANK_SECRET_FILE's key, then RCCL's id
     .{ .path = "zig/src/hip/comm/group.zig", .func = "join", .why = .authenticated },
+    // GLM's check tools: cuda_rank_meet.meet runs tp_watch.start (TF_RANK_SECRET_FILE) before its opener reaches NCCL
+    .{ .path = "zig/src/families/glm/cuda_rank_meet.zig", .func = "open", .why = .authenticated },
     // the CUDA runner's Flash Next rank check: a wire.Link with the public .none key, which rank_auth keeps on one host
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
     // the CUDA runner's ERNIE 5.5 pair: tp_watch.start (TF_RANK_SECRET_FILE), then rank 0's id over the proven line

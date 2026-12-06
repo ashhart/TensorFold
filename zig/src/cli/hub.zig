@@ -62,6 +62,29 @@ pub fn cacheDir(a: Allocator, env: ?*const std.process.Environ.Map, override: ?[
     return std.fs.path.join(a, &.{ homeDir(env) orelse "", ".cache", "huggingface", "hub" });
 }
 
+/// The setting that chose cacheDir's folder, in cacheDir's order, for a message naming a folder that cannot be made.
+pub fn cacheSource(env: ?*const std.process.Environ.Map, override: ?[]const u8) []const u8 {
+    if (override != null) return "the cache folder given to this command";
+    if (envValue(env, "HF_HUB_CACHE") != null) return "HF_HUB_CACHE";
+    if (envValue(env, "HF_HOME") != null) return "HF_HOME";
+    return "HOME (the default ~/.cache/huggingface/hub)";
+}
+
+/// The first leading part of `path` that exists but is not a folder: why a folder under it fails with NotDir.
+pub fn blockedBy(a: Allocator, io: std.Io, path: []const u8) !?[]const u8 {
+    var end: usize = 0;
+    while (end < path.len) {
+        end += 1;
+        while (end < path.len and !std.fs.path.isSep(path[end])) end += 1;
+        const stat = std.Io.Dir.cwd().statFile(io, path[0..end], .{}) catch |e| switch (e) {
+            error.FileNotFound => return null,
+            else => continue,
+        };
+        if (stat.kind != .directory) return try a.dupe(u8, path[0..end]);
+    }
+    return null;
+}
+
 /// The repo's cache folder name: models--org--name.
 pub fn repoDirName(a: Allocator, repo: []const u8) ![]const u8 {
     const slash = std.mem.indexOfScalar(u8, repo, '/') orelse return error.BadRepoId;
@@ -165,7 +188,8 @@ pub fn modelType(a: Allocator, io: std.Io, dir: []const u8) []const u8 {
     defer parsed.deinit();
     if (parsed.value != .object) return "unknown";
     const t = parsed.value.object.get("model_type") orelse return "unknown";
-    return if (t == .string) a.dupe(u8, t.string) catch "unknown" else "unknown";
+    if (t != .string) return "unknown";
+    return a.dupe(u8, @import("checkpoint_config").canonicalModelType(t.string)) catch "unknown";
 }
 
 const ConfigDetails = struct { is_bolt: bool, modelopt_formats: ?[]const []const u8 = null };
@@ -273,6 +297,43 @@ pub fn isDir(io: std.Io, path: []const u8) bool {
     return true;
 }
 
+fn trimTrailingSeps(path: []const u8) []const u8 {
+    var end = path.len;
+    while (end > 0 and std.fs.path.isSep(path[end - 1])) : (end -= 1) {}
+    if (end == 0 and path.len > 0) return path[0..1];
+    if (end == 2 and path.len > 2 and std.ascii.isAlphabetic(path[0]) and path[1] == ':') return path[0..3];
+    return path[0..end];
+}
+
+/// Ensures `path` and its parents exist, following symlinks to existing directories instead of failing with NotDir.
+pub fn ensureDirPath(io: std.Io, path: []const u8) !void {
+    const trimmed = trimTrailingSeps(path);
+    if (trimmed.len == 0) return error.BadPathName;
+    const cwd = std.Io.Dir.cwd();
+    if (cwd.openDir(io, trimmed, .{})) |opened| {
+        var dir = opened;
+        dir.close(io);
+        return;
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        else => return e,
+    }
+    if (std.fs.path.dirname(trimmed)) |parent| {
+        if (parent.len > 0 and !std.mem.eql(u8, parent, trimmed)) try ensureDirPath(io, parent);
+    }
+    cwd.createDir(io, trimmed, .default_dir) catch |e| switch (e) {
+        error.PathAlreadyExists => {
+            var dir = cwd.openDir(io, trimmed, .{}) catch |open_err| switch (open_err) {
+                // Dangling symlinks raise FileNotFound on openDir even after EEXIST from createDir.
+                error.FileNotFound => return error.NotDir,
+                else => return open_err,
+            };
+            dir.close(io);
+        },
+        else => return e,
+    };
+}
+
 fn readSmall(a: Allocator, io: std.Io, path: []const u8) ?[]u8 {
     return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch null;
 }
@@ -307,6 +368,19 @@ test "family detection matches the registry and refuses unknown types" {
     for (engines.families) |f| try std.testing.expect(family(f.model_type) != null);
     try std.testing.expect(family("gemma3n") == null);
     try std.testing.expect(family("unknown") == null);
+}
+
+test "qwen4_moe: the official model_type reads as qwen4_exp and resolves to Flash Next" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\": \"qwen4_moe\"}" });
+    try std.testing.expectEqualStrings("qwen4_exp", modelType(a, io, dir));
+    try std.testing.expectEqualStrings("Qwen3.8 Flash Next", family(modelType(a, io, dir)).?.title);
 }
 
 test "cache layout helpers read a synthetic cache" {
@@ -356,4 +430,40 @@ test "a checkpoint's size counts shards in a folder inside it" {
     var buf: [64]u8 = undefined;
     const dir = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     try std.testing.expectEqual(@as(u64, 9), try sizeOf(gpa, io, dir));
+}
+
+test "security: ensureDirPath follows symlinked cache and parent directories and rejects non-directories" {
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const cwd = std.Io.Dir.cwd();
+
+    const blocked_file = try std.fs.path.join(a, &.{ base, "regular_file" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "regular_file", .data = "x" });
+    try std.testing.expectError(error.NotDir, ensureDirPath(io, blocked_file));
+    try std.testing.expectError(error.NotDir, ensureDirPath(io, try std.fs.path.join(a, &.{ blocked_file, "sub" })));
+    try std.testing.expectError(error.BadPathName, ensureDirPath(io, ""));
+
+    if (comptime @import("builtin").os.tag == .windows) return;
+
+    try tmp.dir.createDirPath(io, "real_hub");
+    try tmp.dir.symLink(io, "real_hub", "link_hub", .{ .is_directory = true });
+    try ensureDirPath(io, try std.fs.path.join(a, &.{ base, "link_hub" }));
+    try ensureDirPath(io, try std.fmt.allocPrint(a, "{s}/link_hub/", .{base}));
+
+    try tmp.dir.createDirPath(io, "real_parent");
+    try tmp.dir.symLink(io, "real_parent", "link_parent", .{ .is_directory = true });
+    try ensureDirPath(io, try std.fs.path.join(a, &.{ base, "link_parent/huggingface/hub" }));
+    try cwd.access(io, try std.fs.path.join(a, &.{ base, "real_parent/huggingface/hub" }), .{});
+
+    try tmp.dir.symLink(io, "regular_file", "link_to_file", .{});
+    try std.testing.expectError(error.NotDir, ensureDirPath(io, try std.fs.path.join(a, &.{ base, "link_to_file" })));
+
+    try tmp.dir.symLink(io, "missing_target", "dangling_link", .{ .is_directory = true });
+    try std.testing.expectError(error.NotDir, ensureDirPath(io, try std.fs.path.join(a, &.{ base, "dangling_link" })));
+    try std.testing.expectError(error.NotDir, ensureDirPath(io, try std.fs.path.join(a, &.{ base, "dangling_link/sub" })));
 }

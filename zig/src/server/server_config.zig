@@ -15,6 +15,8 @@ pub const Config = struct {
     sse_keepalive_s: f64 = 15,
     served_name: []const u8,
     model_dir: []const u8 = "",
+    /// Verified release tokenizer bytes, owned by the text arena for this serve.
+    release_tokenizer_json: ?[]const u8 = null,
     /// --voices, --default-voice, --request-voices and --manage-voices; the last two off keep the startup catalog.
     voice: @import("voice_cli.zig").Config = .{},
     /// The served name first, then aliases, without repeats.
@@ -81,6 +83,8 @@ pub const Config = struct {
     cortheon_search_key: ?[]const u8 = null,
     /// --learn-conversations: /v1/imprint answers; without it each of its routes refuses and names the flag.
     saved_conversations: bool = false,
+    /// --handover (#2349): the four handover routes exist; refused at startup without the disk cache.
+    handover: bool = false,
     confidential: bool = false, // --confidential: Responses are stateless, nothing kept for a later read
     timeouts: http_conn.Timeouts = .{},
     max_connections: u32 = @import("http_admission.zig").default_limit,

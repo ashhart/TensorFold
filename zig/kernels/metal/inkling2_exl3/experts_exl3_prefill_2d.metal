@@ -166,12 +166,13 @@ inline void exl3_2d_unp6(uint cb, device const half* lut, uint a0, uint a1, uint
 #if !defined(EXL3_2D_FAST) || (EXL3_2D_FAST == 8)
 inline void exl3_2d_unp8(uint cb, device const half* lut, uint a0, uint a1, uint a2,
                          uint sr, thread half (&w)[8]) {
-  const uint pa = ((a0 << 24u) | (a1 >> 8u)) >> sr, pb = ((a1 << 8u) | (a2 >> 24u)) >> sr;
-  const uint pc = ((a1 << 24u) | (a2 >> 8u)) >> sr, pd = (a2 << 8u) >> sr;
-  w[0] = exl3_2d_lutv(lut, cb, uint(ushort(pa >> 4u))); w[1] = exl3_2d_lutv(lut, cb, uint(ushort(pa)));
-  w[2] = exl3_2d_lutv(lut, cb, uint(ushort(pc >> 4u))); w[3] = exl3_2d_lutv(lut, cb, uint(ushort(pc)));
-  w[4] = exl3_2d_lutv(lut, cb, uint(ushort(pb >> 4u))); w[5] = exl3_2d_lutv(lut, cb, uint(ushort(pb)));
-  w[6] = exl3_2d_lutv(lut, cb, uint(ushort(pd >> 4u))); w[7] = exl3_2d_lutv(lut, cb, uint(ushort(pd)));
+  // Same funnel as exl3_w6_dec8: the lane's windows end 16 bits into a1 and a2, so splice on 16-bit boundaries.
+  const uint p0h = ((a0 << 16u) | (a1 >> 16u)) >> sr, p0l = a1 >> sr;
+  const uint p1h = ((a1 << 16u) | (a2 >> 16u)) >> sr, p1l = a2 >> sr;
+  w[0] = exl3_2d_lutv(lut, cb, uint(ushort(p0h >> 4u))); w[1] = exl3_2d_lutv(lut, cb, uint(ushort(p0h)));
+  w[2] = exl3_2d_lutv(lut, cb, uint(ushort(p1h >> 4u))); w[3] = exl3_2d_lutv(lut, cb, uint(ushort(p1h)));
+  w[4] = exl3_2d_lutv(lut, cb, uint(ushort(p0l >> 4u))); w[5] = exl3_2d_lutv(lut, cb, uint(ushort(p0l)));
+  w[6] = exl3_2d_lutv(lut, cb, uint(ushort(p1l >> 4u))); w[7] = exl3_2d_lutv(lut, cb, uint(ushort(p1l)));
 }
 #endif
 

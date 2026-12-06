@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const cfg = @import("config.zig");
+const names = @import("names.zig");
 const shard = @import("cuda_shard.zig");
 const exl3 = @import("cuda_exl3.zig");
 
@@ -14,7 +15,7 @@ pub const Linear = cuda.exl3.Weight;
 pub const Mx = cuda.qmmf.Weight;
 
 /// The checkpoint's text tensors sit under this prefix; the vision tower beside it.
-pub const prefix = "language_model.";
+pub const prefix = names.exl3_root;
 
 /// q, k, v by the rank's heads, o by its rows; its index q heads | index k as one bf16 lane weight; the head norms.
 pub const Attention = struct { q: Linear, k: Linear, v: Linear, o: Linear, index: Mx, q_norm: u64, k_norm: u64, iq_norm: u64, ik_norm: u64 };
@@ -80,18 +81,22 @@ pub const Loader = struct {
 
     /// A tensor of `dtype` with exactly `dims`.
     pub fn expect(L: *Loader, comptime fmt: []const u8, args: anytype, dtype: core.checkpoint.DType, dims: []const usize) !Tensor {
-        const name_ = try L.name(fmt, args);
-        const t = try L.ck.get(name_);
+        return L.want(try L.name(fmt, args), dtype, dims);
+    }
+
+    /// `expect` for a name already spelled (the shared names map's emits).
+    pub fn want(L: *Loader, path: []const u8, dtype: core.checkpoint.DType, dims: []const usize) !Tensor {
+        const t = try L.ck.get(path);
         if (t.dtype != dtype or t.rank != dims.len or !std.mem.eql(usize, t.shape[0..t.rank], dims)) {
-            std.log.err("minimax_m3: {s} is not {s}{any}", .{ name_, @tagName(dtype), dims });
+            std.log.err("minimax_m3: {s} is not {s}{any}", .{ path, @tagName(dtype), dims });
             return error.UnexpectedMiniMaxTensor;
         }
         return t;
     }
 
     /// A bf16 vector of `n` as stored, on the device.
-    fn vector(L: *Loader, comptime fmt: []const u8, args: anytype, n: usize) !u64 {
-        const t = try L.expect(fmt, args, .bf16, &.{n});
+    fn vectorAt(L: *Loader, path: []const u8, n: usize) !u64 {
+        const t = try L.want(path, .bf16, &.{n});
         return L.put(t.bytes);
     }
 
@@ -143,68 +148,107 @@ pub const Loader = struct {
         return cuda.mxfp8.weight(dc, ds, total, k);
     }
 
-    fn attention(L: *Loader, i: u32) !Attention {
-        const c = &L.w.config;
-        const s = L.w.share;
-        const D: usize = c.head_dim;
-        const h: usize = c.hidden;
-        const q = s.queries(c);
-        const kv: shard.Span = .{ .lo = s.kv.lo * D, .hi = s.kv.hi * D };
-        var names: [2][96]u8 = undefined;
-        const iq = try L.expect(prefix ++ "model.layers.{d}.self_attn.index_q_proj.weight", .{i}, .f16, &.{ c.index_heads * c.index_dim, h });
-        const ik = try L.expect(prefix ++ "model.layers.{d}.self_attn.index_k_proj.weight", .{i}, .f16, &.{ c.index_dim, h });
-        var rows: std.ArrayList(u16) = .empty;
-        defer rows.deinit(L.gpa);
-        try exl3.f16Rows(L.gpa, iq, s.kv.lo * c.index_dim, s.kv.hi * c.index_dim, &rows); // index head h goes with key head h
-        try exl3.f16Rows(L.gpa, ik, 0, c.index_dim, &rows);
-        const n = (s.kv.len() + 1) * c.index_dim;
-        const tiles = try L.gpa.alloc(u16, cuda.mxfp8.padded(n) * h);
-        defer L.gpa.free(tiles);
-        cuda.qmmf.packBf16(tiles, rows.items, n, h);
-        return .{
-            .q = try exl3.linear(L, try std.fmt.bufPrint(&names[0], prefix ++ "model.layers.{d}.self_attn.q_proj", .{i}), c.heads * D, h, .{ .cols = .{ .lo = q.lo * D, .hi = q.hi * D } }),
-            .k = try exl3.linear(L, try std.fmt.bufPrint(&names[0], prefix ++ "model.layers.{d}.self_attn.k_proj", .{i}), c.kv_heads * D, h, .{ .cols = kv }),
-            .v = try exl3.linear(L, try std.fmt.bufPrint(&names[0], prefix ++ "model.layers.{d}.self_attn.v_proj", .{i}), c.kv_heads * D, h, .{ .cols = kv }),
-            .o = try exl3.linear(L, try std.fmt.bufPrint(&names[1], prefix ++ "model.layers.{d}.self_attn.o_proj", .{i}), h, c.heads * D, .{ .rows = .{ .lo = q.lo * D, .hi = q.hi * D } }),
-            .index = cuda.modelopt.bf16Weight(try L.put(std.mem.sliceAsBytes(tiles)), n, h),
-            .q_norm = try L.vector(prefix ++ "model.layers.{d}.self_attn.q_norm.weight", .{i}, D),
-            .k_norm = try L.vector(prefix ++ "model.layers.{d}.self_attn.k_norm.weight", .{i}, D),
-            .iq_norm = try L.vector(prefix ++ "model.layers.{d}.self_attn.index_q_norm.weight", .{i}, c.index_dim),
-            .ik_norm = try L.vector(prefix ++ "model.layers.{d}.self_attn.index_k_norm.weight", .{i}, c.index_dim),
-        };
-    }
+    /// The rank's side of `names.layer`'s calls: each name lands in its layer's field.
+    const Sink = struct {
+        L: *Loader,
+        i: u32,
+        w: *Weights = undefined, // top-level calls only
+        l: Layer = .{ .in_norm = 0, .post_norm = 0, .attn = undefined, .ffn = undefined },
+        mlp: Mlp = undefined,
+        moe: Moe = undefined,
+        shared: Mlp = undefined,
+        iq: Tensor = undefined,
+        ik: Tensor = undefined,
 
-    /// A gate/up/down MLP of `inter` under `module` cut to `span` of its intermediate.
-    fn mlp(L: *Loader, module: []const u8, inter: usize, span: shard.Span) !Mlp {
-        const h: usize = L.w.config.hidden;
-        var name_buf: [160]u8 = undefined;
-        return .{
-            .gate = try exl3.linear(L, try std.fmt.bufPrint(&name_buf, "{s}.gate_proj", .{module}), inter, h, .{ .cols = span }),
-            .up = try exl3.linear(L, try std.fmt.bufPrint(&name_buf, "{s}.up_proj", .{module}), inter, h, .{ .cols = span }),
-            .down = try exl3.linear(L, try std.fmt.bufPrint(&name_buf, "{s}.down_proj", .{module}), h, inter, .{ .rows = span }),
-        };
-    }
+        /// The index q|index k heads packed as one bf16 lane weight once `ik` is in.
+        fn index(s: *Sink) !Mx {
+            const L = s.L;
+            const c = &L.w.config;
+            const share = L.w.share;
+            const h: usize = c.hidden;
+            var rows: std.ArrayList(u16) = .empty;
+            defer rows.deinit(L.gpa);
+            try exl3.f16Rows(L.gpa, s.iq, share.kv.lo * c.index_dim, share.kv.hi * c.index_dim, &rows); // index head h goes with key head h
+            try exl3.f16Rows(L.gpa, s.ik, 0, c.index_dim, &rows);
+            const n = (share.kv.len() + 1) * c.index_dim;
+            const tiles = try L.gpa.alloc(u16, cuda.mxfp8.padded(n) * h);
+            defer L.gpa.free(tiles);
+            cuda.qmmf.packBf16(tiles, rows.items, n, h);
+            return cuda.modelopt.bf16Weight(try L.put(std.mem.sliceAsBytes(tiles)), n, h);
+        }
 
-    fn moe(L: *Loader, i: u32) !Moe {
-        const c = &L.w.config;
-        const router = try L.expect(prefix ++ "model.layers.{d}.block_sparse_moe.gate.weight", .{i}, .f32, &.{ c.experts, c.hidden });
-        const rp = try L.put(router.bytes);
-        const bias = try L.expect(prefix ++ "model.layers.{d}.block_sparse_moe.e_score_correction_bias", .{i}, .f32, &.{c.experts});
-        const bp = try L.put(bias.bytes);
-        var mb: [128]u8 = undefined;
-        const shared = try L.mlp(try std.fmt.bufPrint(&mb, prefix ++ "model.layers.{d}.block_sparse_moe.shared_experts", .{i}), c.shared_intermediate, L.w.share.shared);
-        return .{ .router = rp, .bias = bp, .routed = try exl3.experts(L, i), .shared = shared };
-    }
+        /// A gate/up/down leg of `inter` cut to `span` of its intermediate; `down` runs by the span's rows.
+        fn leg(s: *Sink, path: []const u8, down: bool, inter: usize, span: shard.Span) !Linear {
+            const h: usize = s.L.w.config.hidden;
+            return if (down)
+                exl3.linear(s.L, path, h, inter, .{ .rows = span })
+            else
+                exl3.linear(s.L, path, inter, h, .{ .cols = span });
+        }
+
+        pub fn put(s: *Sink, path: []const u8, role: names.Role, kind: names.Kind) !void {
+            _ = kind; // the role decides how the path is read
+            const L = s.L;
+            const c = &L.w.config;
+            const share = L.w.share;
+            const D: usize = c.head_dim;
+            const h: usize = c.hidden;
+            switch (role) {
+                .embed => s.w.embed = try L.put((try L.want(path, .bf16, &.{ c.vocab, h })).bytes),
+                .final_norm => s.w.norm = try L.vectorAt(path, h),
+                .head => s.w.head = try exl3.linear(L, path, c.vocab, h, .{ .cols = .{ .lo = share.vocab.lo, .hi = share.vocab.hi } }),
+                .in_norm => s.l.in_norm = try L.vectorAt(path, h),
+                .post_norm => s.l.post_norm = try L.vectorAt(path, h),
+                .index_q_proj => s.iq = try L.want(path, .f16, &.{ c.index_heads * c.index_dim, h }),
+                .index_k_proj => {
+                    s.ik = try L.want(path, .f16, &.{ c.index_dim, h });
+                    s.l.attn.index = try s.index();
+                },
+                .q_proj => {
+                    const q = share.queries(c);
+                    s.l.attn.q = try exl3.linear(L, path, c.heads * D, h, .{ .cols = .{ .lo = q.lo * D, .hi = q.hi * D } });
+                },
+                .k_proj, .v_proj => {
+                    const kv: shard.Span = .{ .lo = share.kv.lo * D, .hi = share.kv.hi * D };
+                    const w = try exl3.linear(L, path, c.kv_heads * D, h, .{ .cols = kv });
+                    if (role == .k_proj) s.l.attn.k = w else s.l.attn.v = w;
+                },
+                .o_proj => {
+                    const q = share.queries(c);
+                    s.l.attn.o = try exl3.linear(L, path, h, c.heads * D, .{ .rows = .{ .lo = q.lo * D, .hi = q.hi * D } });
+                },
+                .q_norm => s.l.attn.q_norm = try L.vectorAt(path, D),
+                .k_norm => s.l.attn.k_norm = try L.vectorAt(path, D),
+                .index_q_norm => s.l.attn.iq_norm = try L.vectorAt(path, c.index_dim),
+                .index_k_norm => s.l.attn.ik_norm = try L.vectorAt(path, c.index_dim),
+                .dense_gate => s.mlp.gate = try s.leg(path, false, c.dense_intermediate, share.dense),
+                .dense_up => s.mlp.up = try s.leg(path, false, c.dense_intermediate, share.dense),
+                .dense_down => s.mlp.down = try s.leg(path, true, c.dense_intermediate, share.dense),
+                .router => s.moe.router = try L.put((try L.want(path, .f32, &.{ c.experts, h })).bytes),
+                .router_bias => s.moe.bias = try L.put((try L.want(path, .f32, &.{c.experts})).bytes),
+                .shared_gate => s.shared.gate = try s.leg(path, false, c.shared_intermediate, share.shared),
+                .shared_up => s.shared.up = try s.leg(path, false, c.shared_intermediate, share.shared),
+                .shared_down => s.shared.down = try s.leg(path, true, c.shared_intermediate, share.shared),
+                .experts => s.moe.routed = try exl3.experts(L, s.i),
+                else => return error.UnexpectedRole,
+            }
+        }
+
+        /// The layer as the emitted names left it.
+        fn out(s: *Sink, moe: bool) Layer {
+            var l = s.l;
+            if (moe) {
+                s.moe.shared = s.shared;
+                l.ffn = .{ .moe = s.moe };
+            } else l.ffn = .{ .dense = s.mlp };
+            return l;
+        }
+    };
 
     fn layer(L: *Loader, i: u32) !Layer {
-        const c = &L.w.config;
-        var mb: [96]u8 = undefined;
-        return .{
-            .in_norm = try L.vector(prefix ++ "model.layers.{d}.input_layernorm.weight", .{i}, c.hidden),
-            .post_norm = try L.vector(prefix ++ "model.layers.{d}.post_attention_layernorm.weight", .{i}, c.hidden),
-            .attn = try L.attention(i),
-            .ffn = if (c.layer[i].moe) .{ .moe = try L.moe(i) } else .{ .dense = try L.mlp(try std.fmt.bufPrint(&mb, prefix ++ "model.layers.{d}.mlp", .{i}), c.dense_intermediate, L.w.share.dense) },
-        };
+        var s: Sink = .{ .L = L, .i = i };
+        try names.layer(.exl3, &L.w.config, i, &s);
+        return s.out(L.w.config.layer[i].moe);
     }
 };
 
@@ -225,10 +269,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, tools: Tools, dir: []const u8, c
         _ = try reading.check();
         ck.release(); // the pages read so far, before they crowd the device's allocations
     }
-    const embed = try L.expect(prefix ++ "model.embed_tokens.weight", .{}, .bf16, &.{ c.vocab, c.hidden });
-    w.embed = try L.put(embed.bytes);
-    w.norm = try L.vector(prefix ++ "model.norm.weight", .{}, c.hidden);
-    w.head = try exl3.linear(&L, prefix ++ "lm_head", c.vocab, c.hidden, .{ .cols = .{ .lo = share.vocab.lo, .hi = share.vocab.hi } });
+    var t: Loader.Sink = .{ .L = &L, .i = 0, .w = &w };
+    try names.top(.exl3, &t);
     try tools.stream.synchronize();
     return w;
 }

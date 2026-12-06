@@ -26,6 +26,8 @@ import bench_evidence  # noqa: E402
 SCHEMA = 1
 DEFAULT_PACK = TOOLS_DIR / "receipt_prompts.json"
 SIGN_PREFIX = b"tensorfold-perf-receipt-v1\n"
+LOGPROBS_REFUSAL = "logprobs are not supported by this model or backend"
+SKIP_REASON = "skipped: " + LOGPROBS_REFUSAL
 SHA40 = re.compile(r"^[0-9a-f]{40}$")
 SHA64 = re.compile(r"^[0-9a-f]{64}$")
 HOME_PATH = re.compile(r"(?:/(?:Users|home)/[^/\s]+|/root(?:/|$)|[A-Za-z]:[\\/]Users[\\/][^\\/\s]+)")
@@ -58,8 +60,9 @@ def load_pack(path=DEFAULT_PACK):
 
 
 def exactness_digest(prompts_map):
-    """Compute a single SHA-256 over sorted (prompt_id, head_token_sha256) pairs."""
-    rows = [[pid, prompts_map[pid]["head"]["token_sha256"]] for pid in sorted(prompts_map)]
+    """SHA-256 over sorted (prompt_id, head_token_sha256) pairs, skips excluded."""
+    rows = [[pid, e["head"]["token_sha256"]] for pid, e in sorted(prompts_map.items())
+            if "head" in e and "skipped" not in e["head"]]
     return sha256_bytes(canonical_json(rows))
 
 
@@ -100,6 +103,9 @@ def _stream_chat(base_url, model, prompt, draft, seed_override=None, api_key="",
         body["top_p"] = 0.95
         body["top_k"] = 20
         body["min_p"] = 0
+    if prompt.get("logprobs"):
+        body["logprobs"] = True
+        body["top_logprobs"] = int(prompt.get("top_logprobs", 1))
     req = urllib.request.Request(
         base_url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
@@ -183,8 +189,19 @@ def _run_arm_round(url, model, prompts, draft, api_key):
     """Run all challenge prompts once on an arm and return aggregate tok/s and per-prompt results."""
     per_prompt, total_tokens, total_decode = {}, 0, 0.0
     for prompt in prompts:
-        out = _stream_chat(url, model, prompt, draft, api_key=api_key)
+        try:
+            out = _stream_chat(url, model, prompt, draft, api_key=api_key)
+        except urllib.error.HTTPError as e:
+            try:
+                reason = json.loads(e.read().decode("utf-8", errors="replace")).get("error", {}).get("message")
+            except (ValueError, UnicodeDecodeError, OSError, AttributeError):
+                reason = None
+            if not (prompt.get("logprobs") and reason == LOGPROBS_REFUSAL):
+                raise
+            out = {"skipped": SKIP_REASON}
         per_prompt[prompt["id"]] = out
+        if out.get("skipped"):
+            continue
         total_tokens += out.get("tokens") or 0
         total_decode += max((out["wall_s"] - out["ttft_s"]), 1e-6)
     return {"agg_tok_s": round(total_tokens / max(total_decode, 1e-6), 3), "prompts": per_prompt}
@@ -220,6 +237,11 @@ def build_receipt(args):
             return fn(url)
         proc, live_url = _start_server(binary, args.model, _free_port(), args.serve_arg)
         try:
+            # One warm-up on prompts[0] (the pack's first measured prompt) so
+            # every arm's fresh server is hot before fn starts timing;
+            # _stream_chat consumes the stream to [DONE] before returning.
+            assert prompts, "receipt prompt pack is empty"
+            _stream_chat(live_url, args.served_model, prompts[0], args.draft, api_key=args.api_key)
             return fn(live_url)
         finally:
             _stop_server(proc)
@@ -247,6 +269,11 @@ def build_receipt(args):
     for p in prompts:
         pid = p["id"]
         b, h = arm_latest["base"][pid], arm_latest["head"][pid]
+        if b.get("skipped") or h.get("skipped"):
+            if not (b.get("skipped") and h.get("skipped")):
+                raise RuntimeError(f"prompt {pid!r} was skipped on one arm only")
+            prompt_pairs[pid] = {"base": {"skipped": b["skipped"]}, "head": {"skipped": h["skipped"]}}
+            continue
         prompt_pairs[pid] = {
             "base": {k: b[k] for k in ("tokens", "prompt_tokens", "cached_tokens", "complete",
                                        "token_sha256", "output_sha256", "tok_s", "ttft_s")},
@@ -287,6 +314,20 @@ def build_receipt(args):
     }
     receipt["receipt_sha256"] = receipt_digest(receipt)
     return receipt
+
+
+def _skip_errors(pid, entry, is_logprobs):
+    """A skip must be on both arms, identically, for a logprobs prompt, with that exact reason."""
+    if not is_logprobs:
+        return [f"prompt {pid!r} is not a logprobs prompt but the receipt skips it"]
+    for arm in ("base", "head"):
+        side = entry.get(arm) or {}
+        if "skipped" not in side:
+            return [f"prompt {pid!r} skipped on the {arm} arm only; the skip must be on both arms"]
+        if side["skipped"] != SKIP_REASON:
+            return [f"prompt {pid!r} skipped with a different reason on the {arm} arm: "
+                    f"{side['skipped']!r}, expected {SKIP_REASON!r}"]
+    return []
 
 
 def _verify_ed25519(receipt_sha, sig_b64, pubkey_path):
@@ -380,10 +421,14 @@ def verify_receipt(receipt, pack_path=DEFAULT_PACK, expect_base=None, expect_hea
         errors.append("planted negative control did not prove distinct token_sha256 on distinct seeds")
     prompts = receipt.get("prompts") or {}
     expected_ids = [p["id"] for p in pack["prompts"]]
+    logprobs_ids = {p["id"] for p in pack["prompts"] if p.get("logprobs")}
     for pid in expected_ids:
         entry = prompts.get(pid)
         if not isinstance(entry, dict):
             errors.append(f"missing challenge prompt {pid!r}")
+            continue
+        if (entry.get("base") or {}).get("skipped") or (entry.get("head") or {}).get("skipped"):
+            errors.extend(_skip_errors(pid, entry, pid in logprobs_ids))
             continue
         b, h = entry.get("base") or {}, entry.get("head") or {}
         bsha, hsha = str(b.get("token_sha256", "")), str(h.get("token_sha256", ""))

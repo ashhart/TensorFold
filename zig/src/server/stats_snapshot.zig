@@ -118,6 +118,7 @@ fn diskCacheValue(a: Allocator, d: api.Status.DiskCache) Allocator.Error!Value {
     try o.put(a, "evicted", try json.intValue(a, d.evicted));
     try o.put(a, "verified", try json.intValue(a, d.verified));
     try o.put(a, "differed", try json.intValue(a, d.differed));
+    try o.put(a, "waited", try json.intValue(a, d.waited));
     try o.put(a, "failure_count", try json.intValue(a, d.failure_count));
     if (d.last_error.len > 0) try o.put(a, "last_error", .{ .string = d.last_error });
     try o.put(a, "admission_retry_at", try json.intValue(a, d.admission_retry_at));
