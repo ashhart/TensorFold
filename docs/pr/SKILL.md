@@ -106,6 +106,9 @@ Never leave a line blank or claim a check you did not run.
 ## 6. Source and publication hygiene
 
 - Comments, docstrings, file length and source history follow [lean code and review](../../CONTRIBUTING.md#lean-code-and-review).
+- Check each documented behavior, CLI/configuration option, refusal and capability against this head's production call sites. Follow parsing and dispatch to the operation and named errors; correct or qualify unsupported claims.
+- Check that unsupported values and combinations are refused by name instead of ignored; cite a check or add a focused negative case where an option could be silently dropped.
+- Keep evidence within its measured scope: host tests do not qualify a device path, and a run on one chip does not qualify another.
 - Private identity, privacy and authorship follow [public identity and privacy](../../CONTRIBUTING.md#public-identity-and-privacy); check the author and committer of every outgoing commit with `git log --format='%an %ae | %cn %ce' origin/main..HEAD`.
 - Add a setting only with a production caller and a measured benefit; never turn drafts off on an advertised path.
 - Read a new setting through `platform/environment.zig`: register a rule in its `rules` table and call `read(T, name, default)`. Unset, empty or whitespace-only text keeps the default, a valid value keeps its meaning, and any other text stops the start with the name, the text and the accepted forms. Lean counts each new `getenv` outside the parser, the registry and the platform shims that names a `TF_*` or `TENSORFOLD_*` setting or takes a name that is not a literal, so a new wrapper is a finding at its `getenv`; calls through the wrappers already on main, test files and `test` blocks are not counted.
@@ -122,4 +125,5 @@ Before `gh pr create`, or before marking a draft ready, confirm these on the hea
 - [ ] CI on this head green, or each failure classified.
 - [ ] Each line filled or "n/a" with a reason; only the sections the template says to delete are gone.
 - [ ] Platforms named by chip or target, run and not run.
+- [ ] Documented behavior, options and capabilities match this head's call sites; refusal paths and measured platform coverage are checked.
 - [ ] Author and committer of every outgoing commit are your public identity.
