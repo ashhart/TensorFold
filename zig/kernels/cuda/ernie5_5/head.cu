@@ -1,4 +1,4 @@
-// ERNIE 5.5's head: MultiMax on the fp32 logits in place, each step rounded once in the vendor's order; DSpark's pick.
+// ERNIE 5.5's head: MultiMax on the fp32 logits in place (the vendor's order), DSpark's pick, the target's draw.
 
 namespace ernie55h {
 
@@ -85,7 +85,81 @@ __device__ __forceinline__ void pick(const float* __restrict__ logits, const flo
     for (int d = threadIdx.x; d < rank; d += blockDim.x) ev[d] = w1[static_cast<long long>(won) * rank + d];
 }
 
+// The draw's reductions (DSpark's pick keeps its own): (v, i) beats (b, j) on the value, ties on the index.
+template <bool UPPER>
+__device__ __forceinline__ bool beats(float v, int i, float b, int j) {
+    return v > b || (v == b && (UPPER ? i > j : i < j));
+}
+
+// A thread's (best, at) after y at j: a non-finite y sets bad; ties stay at the lower j (UPPER: move to it).
+template <bool UPPER>
+__device__ __forceinline__ void see(float y, long long j, float& best, int& at, int& bad) {
+    if (!isfinite(y)) {
+        bad = 1;
+    } else if (y > best || (UPPER && y == best)) {
+        best = y;
+        at = static_cast<int>(j);
+    }
+}
+
+// The block's lowest index of its threads' greatest (UPPER: highest); 0 if any bad (then 1 in all) or none seen.
+template <bool UPPER>
+__device__ __forceinline__ int greatest(float best, int at, int& bad) {
+    __shared__ float sv[32];
+    __shared__ int si[32];
+    __shared__ int won;
+    for (int o = 16; o > 0; o >>= 1) {
+        const float v = __shfl_down_sync(0xffffffffu, best, o);
+        const int i = __shfl_down_sync(0xffffffffu, at, o);
+        if (beats<UPPER>(v, i, best, at)) best = v, at = i;
+    }
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    if (lane == 0) sv[warp] = best, si[warp] = at;
+    bad = __syncthreads_or(bad);
+    if (warp == 0) {
+        const bool held = lane < static_cast<int>(blockDim.x >> 5);
+        best = held ? sv[lane] : __uint_as_float(0xff800000u);
+        at = held ? si[lane] : 0x7fffffff;
+        for (int o = 16; o > 0; o >>= 1) {
+            const float v = __shfl_down_sync(0xffffffffu, best, o);
+            const int i = __shfl_down_sync(0xffffffffu, at, o);
+            if (beats<UPPER>(v, i, best, at)) best = v, at = i;
+        }
+        if (lane == 0) won = bad || at == 0x7fffffff ? 0 : at;
+    }
+    __syncthreads();
+    return won;
+}
+
+// A block a row: its lowest greatest index (-0 equal to +0), or 0 and fault 1 if not all finite.
+template <bool UPPER>
+__device__ __forceinline__ void draw(const float* __restrict__ logits, long long vocab, int* __restrict__ out,
+                                     int* __restrict__ fault) {
+    const long long row = blockIdx.x;
+    const float* x = logits + row * vocab;
+    float best = __uint_as_float(0xff800000u);
+    int at = 0x7fffffff;
+    int bad = 0;
+    for (long long j = threadIdx.x; j < vocab; j += blockDim.x) see<UPPER>(x[j], j, best, at, bad);
+    const int won = greatest<UPPER>(best, at, bad);
+    if (threadIdx.x == 0) out[row] = won, fault[row] = bad;
+}
+
 }  // namespace ernie55h
+
+// A greedy stream's verify window or first draw: each row's token, 1,024 a row.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ernie55_draw(const float* __restrict__ logits, long long vocab, int* __restrict__ out, int* __restrict__ fault) {
+    ernie55h::draw<false>(logits, vocab, out, fault);
+}
+
+// The contract's planted control: ties to the higher index.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ctl_ernie55_draw_upper(const float* __restrict__ logits, long long vocab, int* __restrict__ out,
+                              int* __restrict__ fault) {
+    ernie55h::draw<true>(logits, vocab, out, fault);
+}
 
 // The DSpark hold's draft row: its pick and the next row's Markov input, one block of 1,024.
 extern "C" __global__ void __launch_bounds__(1024)
