@@ -83,6 +83,10 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     cli.addImport("server_start", @import("server.zig").startModule(b, host, .debug, checkpoint_cli, native_modules.api, mods.core, @import("server.zig").json(b, host, .debug)));
     const memory_cli = checkpointCli(b, host, .debug, false, native_modules.engines, mods.core);
     memory_cli.root_source_file = b.path("zig/src/cli/tests.zig");
+    const hub_revisions = b.step("test-hub-revisions-host", "CLI info and server cache revisions without devices or downloads");
+    hub_revisions.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "hub.test.", "info.test." } })).step);
+    hub_revisions.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"hub.test."} })).step);
+    step.dependOn(hub_revisions);
     b.step("test-cli-memory-host", "Actual checkpoint info memory tests without device or shader producers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "info prints family", "issue 934:", "plan" } })).step);
     const tfq3_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "tfq3", "KR135" } }));
     const conversion_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"conversion pull:"} }));
