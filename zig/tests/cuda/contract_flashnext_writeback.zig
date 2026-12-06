@@ -34,6 +34,8 @@ pub const Writeback = struct {
     rig: rig_.Rig,
     f: cuda.Function,
     mode: Mode,
+    sentinel: bool = false,
+    missing_zero: bool = false,
     arena: ?std.heap.ArenaAllocator = null,
     shape: c.Shape = undefined,
     h: []u16 = &.{},
@@ -48,6 +50,7 @@ pub const Writeback = struct {
     dbr: u64 = 0,
     pss: u64 = 0,
     hout: u64 = 0,
+    base: u64 = 0,
     msg: [200]u8 = undefined,
 
     pub fn deinit(self: *Writeback) void {
@@ -55,14 +58,21 @@ pub const Writeback = struct {
         self.rig.deinit();
     }
 
-    const vt = g.hooks(Writeback);
+    const sentinel_vt = g.hooks(Writeback);
+    const vt = blk: {
+        var hooks = g.hooks(Writeback);
+        hooks.replaced = null;
+        break :blk hooks;
+    };
 
     pub fn kernel(self: *Writeback) g.Kernel {
-        return .{ .spec = spec(self.mode), .ctx = self, .vt = &vt };
+        var s = spec(self.mode);
+        if (self.sentinel) s = @import("contract_reduced_slice.zig").spec(s, "cuda Flash Next fn_hc_writeback_slices sentinel", self.missing_zero, &.{ .{ .rows = 17, .n = 2560, .k = 0 }, .{ .rows = 3, .n = 512, .k = 0 } });
+        return .{ .spec = s, .ctx = self, .vt = if (self.sentinel) &sentinel_vt else &vt, .control = if (self.missing_zero) .shapes else null };
     }
 
     pub fn prepare(self: *Writeback, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.rows > 33 or shape.n == 0 or shape.n > 2560 or shape.n % 256 != 0 or shape.k == 0 or shape.k > 8) return false;
+        if (shape.rows == 0 or shape.rows > 33 or shape.n == 0 or shape.n > 2560 or shape.n % 256 != 0 or (shape.k == 0 and self.mode != .slices) or shape.k > 8) return false;
         self.rig.reset();
         if (self.arena) |*arena| arena.deinit();
         self.arena = std.heap.ArenaAllocator.init(self.rig.gpu.gpa);
@@ -73,7 +83,7 @@ pub const Writeback = struct {
         self.inj = try a.alloc(u16, shape.rows * streams);
         self.y = try a.alloc(f32, shape.rows * slots * shape.n);
         self.wts = try a.alloc(f32, shape.rows * slots);
-        self.br = try a.alloc(f32, shape.k * shape.rows * shape.n);
+        self.br = try a.alloc(f32, (if (shape.k == 0) @as(usize, 2) else shape.k) * shape.rows * shape.n);
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         for (self.h) |*b| b.* = c.toBf16(if (fill == .stress) @floatFromInt(1 + rng.uintLessThan(u32, 64)) else rng.float(f32) * 2 - 1);
@@ -90,6 +100,7 @@ pub const Writeback = struct {
             for (0..shape.k) |k| self.br[k * shape.rows * shape.n] = 0;
             self.br[0] = c.fromBf16(0xbe16);
         }
+        if (shape.k == 0) @import("contract_reduced_slice.zig").plant(self.br, self.h, self.inj, shape.rows * shape.n);
         if (fill == .nonfinite) for (0..shape.rows) |row| {
             self.h[row * wide] = switch (row % 5) {
                 0 => 0x7fc1,
@@ -106,15 +117,20 @@ pub const Writeback = struct {
         self.dbr = try self.rig.input(std.mem.sliceAsBytes(self.br));
         self.pss = try self.rig.output(self.count() * 4);
         self.hout = if (self.mode == .sums) 0 else try self.rig.output(self.h.len * 2);
+        if (shape.k == 0) self.base = try self.rig.scratch(self.count() * 4 + self.h.len * 2);
         return true;
     }
 
     pub fn run(self: *Writeback) !void {
+        try self.launch(self.pss, self.hout, if (self.shape.k == 0 and self.missing_zero) 1 else self.shape.k);
+    }
+
+    fn launch(self: *Writeback, pss: u64, hout: u64, k: usize) !void {
         const sh = self.shape;
         var args: cuda.Args = .{};
         args.add(self.dh);
-        if (self.mode != .sums) args.add(self.hout);
-        args.add(self.pss);
+        if (self.mode != .sums) args.add(hout);
+        args.add(pss);
         switch (self.mode) {
             .sums => {},
             .moe => {
@@ -134,9 +150,14 @@ pub const Writeback = struct {
             args.add(@as(c_int, slots - 1));
             args.add(@as(c_int, slots));
         }
-        if (self.mode == .slices) args.add(@as(c_int, @intCast(sh.k)));
+        if (self.mode == .slices) args.add(@as(c_int, @intCast(k)));
         try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(sh.rows), .y = @intCast(sh.n / 256) }, .block = .{ .x = 256 } }, self.rig.s, &args);
         try self.rig.s.synchronize();
+    }
+
+    pub fn replaced(self: *Writeback) ![]const u8 {
+        try self.launch(self.base, self.base + self.count() * 4, 2);
+        return self.rig.bytes(self.base, self.count() * 4 + self.h.len * 2);
     }
 
     pub fn count(self: *Writeback) usize {
@@ -155,7 +176,9 @@ pub const Writeback = struct {
             },
             .slices => {
                 branch = self.br[row * sh.n + col];
-                for (1..sh.k) |k| branch += self.br[(k * sh.rows + row) * sh.n + col];
+                if (sh.k == 0) branch += @as(f32, 0.0) else for (1..sh.k) |k| {
+                    branch += self.br[(k * sh.rows + row) * sh.n + col];
+                }
             },
             .sums => unreachable,
         }
@@ -194,6 +217,11 @@ pub const Writeback = struct {
         for ([_][]const u8{ std.mem.sliceAsBytes(self.h), std.mem.sliceAsBytes(self.inj), std.mem.sliceAsBytes(self.y), std.mem.sliceAsBytes(self.wts), std.mem.sliceAsBytes(self.br) }) |expected| {
             if (!std.mem.eql(u8, inputs[offset..][0..expected.len], expected)) return "an immutable input changed";
             offset += expected.len;
+        }
+        if (self.sentinel) {
+            const got = try self.rig.outputBytes();
+            const old = try self.replaced();
+            if (!std.mem.eql(u8, got, old)) return "sentinel writeback bytes differ from the old two-slice +0 path";
         }
         const a = self.arena.?.allocator();
         const pss = try a.dupe(u8, try self.rig.bytes(self.pss, self.count() * 4));
