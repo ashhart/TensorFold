@@ -199,7 +199,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         gpa,
         "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s), cache={s})",
         .{
-            if (engine.r.shp.model.fp8) "Qwen4-35B-A3B FP8 W8A16" else "Qwen3.8 Flash Next",
+            if (engine.r.shp.model.fp8) "Qwen4-35B-A3B FP8 W8A16" else if (engine.r.shp.model.layers == 40) "Qwen4-35B-A3B MLX-Q4-G32" else "Qwen3.8 Flash Next",
             tp,
             @as(f64, @floatFromInt(engine.allocatedBytesPerRank())) / (1 << 30),
             @as(f64, @floatFromInt(engine.r.ngram.total_bytes)) / (1 << 30),
@@ -216,7 +216,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .context_window = @intCast(window),
         .context_fitted = true,
         .startup = h.startup,
-        .logprobs = engine.r.shp.model.fp8,
+        .logprobs = engine.r.shp.model.layers == 40,
     });
 
     const left_after_streams = mem_free -| (@as(u64, extra) * per_seq);
