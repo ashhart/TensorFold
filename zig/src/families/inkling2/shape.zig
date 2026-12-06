@@ -185,6 +185,13 @@ pub fn validate(c: *const Config) Error!void {
         c.hidden % 128 != 0) return error.UnsupportedInkling2Experts;
     if (c.real_vocab == 0 or c.real_vocab > c.vocab or c.context == 0) return error.BadInkling2Config;
     if (c.loop) |l| if (l.gate_rank != 64) return error.UnsupportedInkling2Loop; // the loop kernels' gate width
+    // the compiled message kernel attends over at most four bank sources (loop.cu's kMaxSources):
+    // a core aligned to the block leaves first/last blocks out, so the bank holds the core's inner
+    // block boundaries plus the pass's output; more than four refuses before weights or state
+    if (c.loop) |_| {
+        const plan = visit_plan.of(c.layers, c.block_layers, c.loop);
+        if (plan.bankSources() > 4) return error.UnsupportedInkling2Loop;
+    }
 }
 
 const fixture = @embedFile("fixtures/config.json");
@@ -244,4 +251,38 @@ test "inkling2 shape: Mini makes 48 visits, and its loop runs only at the loop k
     const edited = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"gate_rank\": 64", "\"gate_rank\": 32");
     defer std.testing.allocator.free(edited);
     try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, edited));
+}
+
+test "inkling2 shape: the message kernel's four-source bank cap refuses a wider loop core at admission" {
+    // the published Mini fixture: 24 layers, block 6, core 6..18, 2 passes; the bank holds the
+    // core's inner block boundaries (12) plus the pass's output: 3 sources, inside the cap
+    const mini = @embedFile("fixtures/mini_config.json");
+    const c = try parse(std.testing.allocator, mini);
+    var plan = visit_plan.of(c.layers, c.block_layers, c.loop);
+    try std.testing.expectEqual(@as(u32, 3), plan.bankSources());
+    // the accepted-but-unsupported core: 24 layers, block 3, core 3..21, 3 passes; the bank holds
+    // the core's inner boundaries (6,9,12,15,18) plus the pass's output: 6 sources, over the cap
+    const wide = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 3");
+    defer std.testing.allocator.free(wide);
+    const wide2 = try std.mem.replaceOwned(u8, std.testing.allocator, wide, "\"core_start\": 6", "\"core_start\": 3");
+    defer std.testing.allocator.free(wide2);
+    const wide3 = try std.mem.replaceOwned(u8, std.testing.allocator, wide2, "\"core_end\": 18", "\"core_end\": 21");
+    defer std.testing.allocator.free(wide3);
+    try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, wide3));
+    // boundary: 2 sources (one inner boundary plus the pass output) loads
+    const pass1 = try std.mem.replaceOwned(u8, std.testing.allocator, wide, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 3");
+    defer std.testing.allocator.free(pass1);
+    const ok2 = try parse(std.testing.allocator, pass1);
+    var plan2 = visit_plan.of(ok2.layers, ok2.block_layers, ok2.loop);
+    try std.testing.expectEqual(@as(u32, 2), plan2.bankSources());
+    // boundary: exactly 4 sources (three inner boundaries plus the pass output) loads
+    const block12 = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 12");
+    defer std.testing.allocator.free(block12);
+    const ok4 = try parse(std.testing.allocator, block12);
+    var plan4 = visit_plan.of(ok4.layers, ok4.block_layers, ok4.loop);
+    try std.testing.expectEqual(@as(u32, 4), plan4.bankSources());
+    // boundary: 5 sources (four inner boundaries plus the pass output) refuses
+    const block9 = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 9");
+    defer std.testing.allocator.free(block9);
+    try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, block9));
 }

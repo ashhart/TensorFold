@@ -258,7 +258,7 @@ test "Inkling 2 Small MXFP8 fp8/ue8m0 quantization_config is accepted and non-ue
         "\"model_type\": \"inkling2\",",
         "\"model_type\": \"inkling2\",\n  \"quantization_config\": {\"quant_method\": \"fp8\", \"scale_fmt\": \"e4m3\"},",
         error.Quant,
-        "ModelOpt NVFP4 or MXFP8",
+        "ModelOpt NVFP4, MXFP8 fp8/ue8m0 experts, or an EXL3 pack",
     );
 }
 
