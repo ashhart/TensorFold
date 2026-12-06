@@ -9,7 +9,7 @@ pub fn compile(b: *std.Build, runner: *std.Build.Module, target: std.Build.Resol
 }
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, tp: *std.Build.Module) *std.Build.Module {
     const st = b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/st.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
-    return b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "safetensors", .module = st }, .{ .name = "tp", .module = tp } } });
+    return b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "safetensors", .module = st }, .{ .name = "tp", .module = tp }, .{ .name = "tp_kernel", .module = @import("tp.zig").mailboxModule(b) } } });
 }
 pub fn host(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
     if (b.top_level_steps.contains("test-ernie5_5-cuda-host")) return;
@@ -46,6 +46,7 @@ pub fn served(
             .{ .name = "engine_api", .module = api },
             .{ .name = "safetensors", .module = st },
             .{ .name = "tp", .module = tp },
+            .{ .name = "tp_kernel", .module = @import("tp.zig").mailboxModule(b) },
         },
     });
 }

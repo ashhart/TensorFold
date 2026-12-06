@@ -4,8 +4,12 @@ const builtin = @import("builtin");
 const cuda = @import("cuda");
 const core = @import("core");
 const tp = @import("tp");
+const tp_kernel = @import("tp_kernel");
 const profile = @import("profile");
 const model = @import("model.zig");
+
+/// Fabric's tensor parallel module (the tests' NCCL collective behind the rank key proof).
+pub const fabric = tp;
 
 /// What rank 0 asks of the other rank's model before it runs the same on its own (follower.zig replays them).
 pub const Op = enum(i64) { stop = 0, open = 1, close = 2, feed = 3, window = 4, rewind = 5, save = 6, restore = 7, drop = 8 };
@@ -130,7 +134,7 @@ const StubSession = struct {
     }
 };
 
-/// Two ranks over fabric's session (the rank key proof in its bootstrap); the model's sums over its NCCL comm.
+/// Two ranks over fabric's session (the rank key proof in its bootstrap); the model's sums over its collective.
 const LinuxSession = struct {
     gpa: std.mem.Allocator,
     rank: usize,
@@ -151,8 +155,9 @@ const LinuxSession = struct {
         errdefer gpa.destroy(s);
         s.* = .{ .gpa = gpa, .rank = o.rank, .inner = undefined, .vote = try cuda.DeviceBuffer.alloc(d, 32) };
         errdefer s.vote.free();
-        // cc-defer: no kernel image, so NCCL carries every sum (model.gather calls it); RoCE when TP=2's speed bites
-        try s.inner.open(d, cfg, &.{});
+        // RoCE's mailbox kernel for small sums, NCCL above its size (as Hy4-flash's); TF_COMM_BACKEND overrides
+        if (profile.lookup("TF_COMM_BACKEND") == null and tp_kernel.mailbox.len > 0) cfg.backend = .roce;
+        try s.inner.open(d, cfg, tp_kernel.mailbox);
         errdefer s.inner.close();
         try s.verify(d, mine);
         return s;
@@ -165,9 +170,9 @@ const LinuxSession = struct {
         s.gpa.destroy(s);
     }
 
-    /// The model's other rank: fabric's NCCL comm.
+    /// The model's other rank: fabric's collective.
     pub fn peer(s: *LinuxSession) model.Peer {
-        return .{ .lib = &s.inner.lib, .comm = s.inner.nccl.comm, .rank = s.rank };
+        return .{ .comm = s.inner.comm(), .rank = s.rank };
     }
 
     fn verify(s: *LinuxSession, d: *const cuda.Driver, mine: Identity) !void {

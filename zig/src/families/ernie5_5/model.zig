@@ -11,6 +11,7 @@ const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
+const tp = @import("tp");
 
 const DeviceBuffer = cuda.DeviceBuffer;
 const window = index_cuda.window;
@@ -43,7 +44,7 @@ pub const Paging = @import("pages.zig").Paging;
 pub const Taps = @import("taps.zig").Taps;
 
 /// A real rank of world 2: it runs its own half and gathers the other's fp32 partials before each sum.
-pub const Peer = struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: usize };
+pub const Peer = struct { comm: tp.Collective, rank: usize };
 
 /// The most rows a verify window feeds at once: DSpark's 7 drafts after the pending token.
 pub const window_rows = 8;
@@ -285,7 +286,12 @@ pub const Model = struct {
     /// The other rank's partial into its slot of `parts` (fp32 [2][count]): an in-place all-gather; none alone.
     fn gather(m: *const Model, parts: u64, count: usize) !void {
         const p = m.peer orelse return;
-        try p.lib.check(p.lib.api.ncclAllGather(parts + p.rank * count * 4, parts, count, .f32, p.comm, m.s.handle), "ncclAllGather");
+        try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
+    }
+
+    /// After a synchronize: a failure of the peer's collectives so far (the transport's, not the stream's), none alone.
+    pub fn checkPeer(m: *const Model) !void {
+        if (m.peer) |p| try p.comm.check();
     }
 
     /// The DSA layers' latent rows on a pool of `count` pages from here on (streams open after this; none before).
@@ -465,6 +471,7 @@ pub const Model = struct {
         }
         // cc-defer: HCA lists built on the host (one for every HCA layer), so the last call's kernels finish first
         try s.synchronize();
+        try m.checkPeer();
         const width = m.store.width();
         try m.store.lists(p0, n, width, m.tok_host, m.cnt_host);
         const hb_tok = DeviceBuffer{ .d = m.d, .ptr = m.hb.tok, .len = n * width * 4, .borrowed = true };
@@ -570,6 +577,7 @@ pub const Model = struct {
     /// The last fed row's MultiMax logits (a window's: its rows'), after the stream's work.
     pub fn readLogits(m: *Model, out: []f32) !void {
         try m.s.synchronize();
+        try m.checkPeer();
         const v = DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = out.len * 4, .borrowed = true };
         try v.download(0, std.mem.sliceAsBytes(out));
     }
