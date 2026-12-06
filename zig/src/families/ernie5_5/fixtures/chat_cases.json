@@ -1,0 +1,477 @@
+{
+ "reference": "encoding_ernie.py of the release (render_chat via encode_messages)",
+ "cases": [
+  {
+   "name": "user alone, thinking",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello, I'll go 12345 times!"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nHello, I'll go 12345 times!<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "user alone, thinking off",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": false,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nHi<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>"
+  },
+  {
+   "name": "system first, effort low",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Why?"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": "low",
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:system_setting>\nBe brief.\n</ernie:system_setting>\n<ernie:global_setting>\nreasoning_effort=low\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nWhy?<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "effort medium",
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": "medium",
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=medium\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nx<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "two turns, thinking off (the conformance kit's shape)",
+   "messages": [
+    {
+     "role": "user",
+     "content": "An inventory: crate1-2 crate3-4"
+    },
+    {
+     "role": "assistant",
+     "content": "Noted."
+    },
+    {
+     "role": "user",
+     "content": "How many crates?"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": false,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nAn inventory: crate1-2 crate3-4<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>Noted.<|ernie:im_end|>\n<|ernie:im_start|>user\nHow many crates?<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>"
+  },
+  {
+   "name": "a later system keeps its place",
+   "messages": [
+    {
+     "role": "system",
+     "content": "s"
+    },
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "assistant",
+     "content": "a"
+    },
+    {
+     "role": "system",
+     "content": "late"
+    },
+    {
+     "role": "user",
+     "content": "v"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:system_setting>\ns\n</ernie:system_setting>\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nu<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>a<|ernie:im_end|>\n<|ernie:im_start|>system\nlate<|ernie:im_end|>\n<|ernie:im_start|>user\nv<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "late system probe, no generation prompt",
+   "messages": [
+    {
+     "role": "system",
+     "content": "s"
+    },
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "assistant",
+     "content": "a"
+    },
+    {
+     "role": "system",
+     "content": "tensorfold-late-system-probe"
+    },
+    {
+     "role": "user",
+     "content": "v"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": false,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:system_setting>\ns\n</ernie:system_setting>\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nu<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>a<|ernie:im_end|>\n<|ernie:im_start|>system\ntensorfold-late-system-probe<|ernie:im_end|>\n<|ernie:im_start|>user\nv<|ernie:im_end|>"
+  },
+  {
+   "name": "assistant reasoning_content, thinking",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "ans",
+     "reasoning_content": "because"
+    },
+    {
+     "role": "user",
+     "content": "q2"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>because</ernie:think>ans<|ernie:im_end|>\n<|ernie:im_start|>user\nq2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "assistant reasoning_content, thinking off",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "ans",
+     "reasoning_content": "because"
+    },
+    {
+     "role": "user",
+     "content": "q2"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": false,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>ans<|ernie:im_end|>\n<|ernie:im_start|>user\nq2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>"
+  },
+  {
+   "name": "assistant blank reasoning",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "ans",
+     "reasoning_content": "  \n"
+    },
+    {
+     "role": "user",
+     "content": "q2"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>ans<|ernie:im_end|>\n<|ernie:im_start|>user\nq2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "think tags inside assistant content",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "<ernie:think>r1</ernie:think>answer"
+    },
+    {
+     "role": "user",
+     "content": "q2"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>r1</ernie:think>answer<|ernie:im_end|>\n<|ernie:im_start|>user\nq2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "a closing think tag alone in assistant content",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "r0</ernie:think>tail"
+    },
+    {
+     "role": "user",
+     "content": "q2"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\nq<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>r0</ernie:think>tail<|ernie:im_end|>\n<|ernie:im_start|>user\nq2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "two text parts (the server joins them)",
+   "messages": [
+    {
+     "role": "user",
+     "content": "part one, part two"
+    }
+   ],
+   "tools": null,
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\n</ernie:global_setting><|ernie:im_end|>\n<|ernie:im_start|>user\npart one, part two<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "tools, calls with typed arguments, two tool outputs",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Use tools."
+    },
+    {
+     "role": "user",
+     "content": "Weather in Paris for 3 days, and 2.5 + 3?"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "reasoning_content": "two calls",
+     "tool_calls": [
+      {
+       "id": "c1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "where": {
+          "lon": 2.35,
+          "lat": 48.86
+         },
+         "days": 3,
+         "metric": true,
+         "city": "Paris"
+        }
+       }
+      },
+      {
+       "id": "c2",
+       "type": "function",
+       "function": {
+        "name": "add",
+        "arguments": {
+         "b": 3,
+         "a": 2.5,
+         "Note": "42"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "c1",
+     "content": "{\"temp\": 11}"
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "c2",
+     "content": "5.5"
+    },
+    {
+     "role": "user",
+     "content": "Thanks"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Weather for a city",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string"
+        },
+        "days": {
+         "type": "integer"
+        },
+        "metric": {
+         "type": "boolean"
+        },
+        "where": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "add",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "number"
+        },
+        "b": {
+         "type": "number"
+        },
+        "Note": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   ],
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:system_setting>\nUse tools.\n</ernie:system_setting>\n<ernie:global_setting>\nreasoning_effort=high\nparallel_tool_calls=True\n</ernie:global_setting>\n<ernie:tool_list>\n[{\"function\": {\"description\": \"Weather for a city\", \"name\": \"get_weather\", \"parameters\": {\"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}, \"metric\": {\"type\": \"boolean\"}, \"where\": {\"type\": \"object\"}}, \"required\": [\"city\"], \"type\": \"object\"}}, \"type\": \"function\"}, {\"function\": {\"name\": \"add\", \"parameters\": {\"properties\": {\"Note\": {\"type\": \"string\"}, \"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"type\": \"object\"}}, \"type\": \"function\"}]\n</ernie:tool_list><|ernie:im_end|>\n<|ernie:im_start|>user\nWeather in Paris for 3 days, and 2.5 + 3?<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>two calls</ernie:think><ernie:tool_call>\n<invoke name=\"get_weather\"><parameter name=\"city\">Paris</parameter><parameter name=\"days\">3</parameter><parameter name=\"metric\">true</parameter><parameter name=\"where\">{\"lat\": 48.86, \"lon\": 2.35}</parameter></invoke>\n<invoke name=\"add\"><parameter name=\"Note\">42</parameter><parameter name=\"a\">2.5</parameter><parameter name=\"b\">3</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>tool\n<ernie:tool_output>{\"temp\": 11}</ernie:tool_output>\n<ernie:tool_output>5.5</ernie:tool_output><|ernie:im_end|>\n<|ernie:im_start|>user\nThanks<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "tool call arguments as a JSON string",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1+2"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "c",
+       "type": "function",
+       "function": {
+        "name": "add",
+        "arguments": "{\"b\": 2, \"a\": 1}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "3"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "add",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "number"
+        },
+        "b": {
+         "type": "number"
+        },
+        "Note": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   ],
+   "enable_thinking": true,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nreasoning_effort=high\nparallel_tool_calls=True\n</ernie:global_setting>\n<ernie:tool_list>\n[{\"function\": {\"name\": \"add\", \"parameters\": {\"properties\": {\"Note\": {\"type\": \"string\"}, \"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"type\": \"object\"}}, \"type\": \"function\"}]\n</ernie:tool_list><|ernie:im_end|>\n<|ernie:im_start|>user\n1+2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think><ernie:tool_call>\n<invoke name=\"add\"><parameter name=\"a\">1</parameter><parameter name=\"b\">2</parameter></invoke>\n</ernie:tool_call><|ernie:im_end|>\n<|ernie:im_start|>tool\n<ernie:tool_output>3</ernie:tool_output><|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think>"
+  },
+  {
+   "name": "tools offered, thinking off",
+   "messages": [
+    {
+     "role": "user",
+     "content": "add 1 and 2"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "add",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "a": {
+         "type": "number"
+        },
+        "b": {
+         "type": "number"
+        },
+        "Note": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   ],
+   "enable_thinking": false,
+   "reasoning_effort": null,
+   "add_generation_prompt": true,
+   "text": "<|ERNIE_MASK|><|ernie:im_start|>system\n<ernie:global_setting>\nparallel_tool_calls=True\n</ernie:global_setting>\n<ernie:tool_list>\n[{\"function\": {\"name\": \"add\", \"parameters\": {\"properties\": {\"Note\": {\"type\": \"string\"}, \"a\": {\"type\": \"number\"}, \"b\": {\"type\": \"number\"}}, \"type\": \"object\"}}, \"type\": \"function\"}]\n</ernie:tool_list><|ernie:im_end|>\n<|ernie:im_start|>user\nadd 1 and 2<|ernie:im_end|>\n<|ernie:im_start|>assistant\n<ernie:think></ernie:think>"
+  }
+ ]
+}

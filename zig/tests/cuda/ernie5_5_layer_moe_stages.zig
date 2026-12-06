@@ -1,8 +1,8 @@
 //! `ernie5_5-layer-moe`'s stages, each against float64 from the device's own inputs at `ref.rows` (picks at every row).
 const std = @import("std");
 const core = @import("core");
-const mhc_ = @import("ernie5_5_mhc_cuda");
-const moe_ = @import("ernie5_5_moe_cuda");
+const mhc_ = @import("ernie5_5").mhc_cuda;
+const moe_ = @import("ernie5_5").moe_cuda;
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const ref = @import("ernie5_5_layer_moe_ref.zig");
