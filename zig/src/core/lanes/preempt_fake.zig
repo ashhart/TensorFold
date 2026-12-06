@@ -229,9 +229,7 @@ pub const PagedFake = struct {
     }
     fn evictLane(p: *anyopaque, s: *Stream) anyerror!be.SwapHandle {
         const x = self(p);
-        const kv = x.lanes.fetchRemove(s) orelse return error.MissingLane;
-        var l = kv.value;
-        defer l.deinit(x.a);
+        const l = x.lanes.getPtr(s) orelse return error.MissingLane;
         const count: usize = @intCast(s.cache_len);
         const raw = try x.a.alloc(u8, 8 + count * 4);
         errdefer x.a.free(raw);
@@ -239,13 +237,16 @@ pub const PagedFake = struct {
         @memcpy(raw[8..], std.mem.sliceAsBytes(l.history.items[0..count]));
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(raw, &digest, .{});
+        const buf = try x.a.create(SwapBuf);
+        // Every allocation is made: only now does the lane leave the map and give back its pages.
         if (x.corrupt_next_swap) {
             x.corrupt_next_swap = false;
             raw[0] ^= 0x01;
         }
-        const buf = try x.a.create(SwapBuf);
         buf.* = .{ .bytes = raw };
-        x.used_pages -= l.pages;
+        var kv = x.lanes.fetchRemove(s).?;
+        x.used_pages -= kv.value.pages;
+        kv.value.deinit(x.a);
         x.live_swaps += 1;
         return .{ .ptr = buf, .digest = digest, .pages = pagesFor(count) };
     }
@@ -261,10 +262,13 @@ pub const PagedFake = struct {
         @memcpy(std.mem.asBytes(&l.rec), buf.bytes[0..8]);
         try l.history.resize(x.a, (buf.bytes.len - 8) / 4);
         @memcpy(std.mem.sliceAsBytes(l.history.items), buf.bytes[8..]);
-        try x.lanes.put(x.a, s, l);
+        try x.lanes.ensureUnusedCapacity(x.a, 1);
+        try x.restore_order.ensureUnusedCapacity(x.a, 1);
+        // Nothing below can fail: on any error above the swap is still the caller's and no lane was published.
+        x.lanes.putAssumeCapacityNoClobber(s, l);
         x.used_pages += swap.pages;
+        x.restore_order.appendAssumeCapacity(s.id);
         dropSwap(p, swap);
-        try x.restore_order.append(x.a, s.id);
     }
     fn dropSwap(p: *anyopaque, swap: be.SwapHandle) void {
         const x = self(p);
