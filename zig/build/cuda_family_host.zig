@@ -150,6 +150,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const lazy_saves = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen lazy saves:"} }));
     b.step("test-qwen35-lazy-saves-host", "Kept states whose rows stay in their cache: images and restores equal an eager copy's, without devices").dependOn(&lazy_saves.step);
     step.dependOn(&lazy_saves.step);
+    const merged_starts = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen merged starts:"} }));
+    b.step("test-qwen35-merged-starts-host", "Request-start chunks joined into one forward: which chunks join, where a merge ends, without devices").dependOn(&merged_starts.step);
+    step.dependOn(&merged_starts.step);
     const pending = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"Qwen pending keeps:"} }));
     pending.setEnvironmentVariable("TF_QWEN_KEEP_LATE", "1"); // deferred keeps are opt-in; the step tests them
     b.step("test-qwen35-pending-host", "Kept paths of every length inside the pending buffer and the log without devices").dependOn(&pending.step);

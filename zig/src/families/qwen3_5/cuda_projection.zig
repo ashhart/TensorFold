@@ -87,7 +87,10 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
         .a4 => |q| if (try int8_prompt.projectRows(e, q, x, xs, out, rows, sums, params, k)) {
             explain.reportProjection(.int8_prompt, .affine4, rows, n_out, k, prompt);
             return;
-        } else int8_prompt.fellBack(e),
+        } else {
+            int8_prompt.fellBack(e);
+            if (int8_prompt.merged(e, rows)) return projectPieces(e, q, x, out, k, n_out); // TF_QWEN_STARTS_MERGE
+        },
         .an, .x3, .tfq3, .tfq5, .bf => {},
         .ql => unreachable,
     };
@@ -123,6 +126,21 @@ pub fn project(e: *Engine, l: Proj, x: u64, xs: u64, out: u64, rows: usize, prom
             .ql => unreachable,
             .x3, .tfq3, .tfq5, .bf => unreachable,
         }
+    }
+}
+
+/// A merged forward's exceptional int8 projection, chunk by chunk: int8 where its own groups are ordinary, else bf16.
+fn projectPieces(e: *Engine, q: cuda.qlinear.Affine4, x: u64, out: u64, k: usize, n: usize) !void {
+    const starts = e.int8.pieces.starts;
+    var from: usize = 0;
+    for (0..starts.len + 1) |i| {
+        const to: usize = if (i < starts.len) starts[i] else e.int8.pieces.rows;
+        const xa = x + from * k * 2;
+        const oa = out + from * n * 2;
+        const int8 = try int8_prompt.project(e, xa, q, oa, to - from);
+        explain.reportProjection(if (int8) .int8_prompt else .affine_prompt, .affine4, to - from, n, k, true);
+        if (!int8) try e.affine.prompt(e.stream, xa, q, oa, to - from); // merging needs !affine.pdl: the whole prompt tile
+        from = to;
     }
 }
 
