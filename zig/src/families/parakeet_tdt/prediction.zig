@@ -13,14 +13,21 @@ pub const Prediction = struct {
     w: *const Weights,
     state: [2]State,
     out: []f32,
+    zero: []f32,
     started: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, c: Config, w: *const Weights) !Prediction {
-        var p: Prediction = .{ .gpa = gpa, .c = c, .w = w, .state = undefined, .out = try gpa.alloc(f32, c.decoder_hidden) };
+        var p: Prediction = .{ .gpa = gpa, .c = c, .w = w, .state = undefined, .out = undefined, .zero = undefined };
+        p.out = try gpa.alloc(f32, c.decoder_hidden);
         errdefer gpa.free(p.out);
+        p.zero = try gpa.alloc(f32, c.decoder_hidden);
+        errdefer gpa.free(p.zero);
+        @memset(p.zero, 0);
         for (&p.state) |*s| {
             s.h = try gpa.alloc(f32, c.decoder_hidden);
+            errdefer gpa.free(s.h);
             s.c = try gpa.alloc(f32, c.decoder_hidden);
+            errdefer gpa.free(s.c);
         }
         p.reset();
         return p;
@@ -32,6 +39,7 @@ pub const Prediction = struct {
             p.gpa.free(s.c);
         }
         p.gpa.free(p.out);
+        p.gpa.free(p.zero);
         p.* = undefined;
     }
 
@@ -50,12 +58,23 @@ pub const Prediction = struct {
         _ = try p.step(blank);
     }
 
+    /// The blank-as-pad start: an explicit zero input on a zero state.
+    pub fn startZero(p: *Prediction) !void {
+        p.reset();
+        _ = try p.stepInput(p.zero);
+    }
+
     /// One decoder step for `token`, the LSTM output in `p.out`.
     pub fn step(p: *Prediction, token: usize) ![]const f32 {
         if (token >= p.c.vocab) return error.BadToken;
         const hwidth = p.c.decoder_hidden;
-        const emb = p.w.embed[token * hwidth ..][0..hwidth];
-        var input: []const f32 = emb;
+        return p.stepInput(p.w.embed[token * hwidth ..][0..hwidth]);
+    }
+
+    fn stepInput(p: *Prediction, input0: []const f32) ![]const f32 {
+        const hwidth = p.c.decoder_hidden;
+        if (input0.len < hwidth) return error.BadToken;
+        var input: []const f32 = input0;
         for (&p.state, &p.w.layers) |*s, *l| {
             const gates = try p.gpa.alloc(f64, 4 * hwidth);
             defer p.gpa.free(gates);

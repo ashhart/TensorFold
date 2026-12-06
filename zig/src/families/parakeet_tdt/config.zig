@@ -4,6 +4,7 @@ const Value = std.json.Value;
 const Object = std.json.ObjectMap;
 
 pub const max_durations = 32;
+pub const max_vocab = 1_000_000;
 
 pub const WeightDType = enum { f32, bf16, f16, quantized, other };
 
@@ -55,7 +56,7 @@ pub const Encoder = struct {
 
     pub fn subsampledLength(e: Encoder, frames: usize) usize {
         _ = e;
-        return (frames + 7) / 8;
+        return frames / 8 + @intFromBool(frames % 8 != 0);
     }
 
     pub fn subsampledMels(e: Encoder) usize {
@@ -72,6 +73,7 @@ pub const Config = struct {
     blank: usize,
     durations: Durations,
     max_symbols: usize,
+    blank_as_pad: bool = false,
 
     pub fn validate(self: Config) !void {
         const e = self.encoder;
@@ -80,7 +82,8 @@ pub const Config = struct {
         const dim = e.headDim();
         if (dim == 0 or dim % 2 != 0 or dim > 512) return error.UnsupportedGeometry;
         if (e.layers == 0 or e.layers > 128) return error.UnsupportedGeometry;
-        if (e.ffn != e.d * 4 or e.ffn > 32768) return error.UnsupportedGeometry;
+        const want_ffn = std.math.mul(usize, e.d, 4) catch return error.UnsupportedGeometry;
+        if (e.ffn != want_ffn or e.ffn > 32768) return error.UnsupportedGeometry;
         if (e.conv_kernel < 3 or e.conv_kernel > 31 or e.conv_kernel % 2 == 0) return error.UnsupportedGeometry;
         if (e.channels == 0 or e.channels > 4096) return error.UnsupportedGeometry;
         if (e.subsampling != 8) return error.UnsupportedGeometry;
@@ -89,7 +92,7 @@ pub const Config = struct {
         if (self.decoder_hidden == 0 or self.decoder_hidden > 4096) return error.UnsupportedGeometry;
         if (self.decoder_layers != 2) return error.UnsupportedGeometry;
         if (self.joint_hidden == 0 or self.joint_hidden > 4096) return error.UnsupportedGeometry;
-        if (self.vocab < 2 or self.blank >= self.vocab) return error.UnsupportedGeometry;
+        if (self.vocab < 2 or self.vocab > max_vocab or self.blank >= self.vocab) return error.UnsupportedGeometry;
         if (self.durations.len == 0 or self.durations.len > max_durations) return error.BadDurations;
         var positive = false;
         for (self.durations.slice()) |d| {
@@ -147,11 +150,16 @@ fn parseJson(gpa: std.mem.Allocator, text: []const u8) !Config {
     const doc = try std.json.parseFromSliceLeaky(Value, arena.allocator(), text, .{});
     const root = object(doc) orelse return error.BadConfig;
     try checkDtype(root.get("dtype"));
+    try checkDtype(root.get("torch_dtype"));
+    if (root.get("quantization_config") != null) return error.UnsupportedWeightDType;
     const enc = object(root.get("encoder_config")) orelse return error.BadConfig;
     const d = try size(enc.get("hidden_size"));
     const heads = try size(enc.get("num_attention_heads"));
-    const ffn = if (enc.get("intermediate_size")) |v| try size(v) else d * 4;
+    const ffn = if (enc.get("intermediate_size")) |v| try size(v) else try mul(d, 4);
     const mels = try size(enc.get("num_mel_bins"));
+    const vocab = try size(root.get("vocab_size"));
+    const blank = try size(root.get("blank_token_id"));
+    if (vocab > max_vocab or blank >= vocab) return error.UnsupportedGeometry;
     const c: Config = .{
         .encoder = .{
             .d = d,
@@ -167,10 +175,11 @@ fn parseJson(gpa: std.mem.Allocator, text: []const u8) !Config {
         .decoder_hidden = try size(root.get("decoder_hidden_size")),
         .decoder_layers = try size(root.get("num_decoder_layers")),
         .joint_hidden = if (root.get("joint_hidden_size")) |v| try size(v) else try size(root.get("decoder_hidden_size")),
-        .vocab = try size(root.get("vocab_size")),
-        .blank = try size(root.get("blank_token_id")),
+        .vocab = vocab,
+        .blank = blank,
         .durations = try jsonDurations(root.get("durations")),
         .max_symbols = try size(root.get("max_symbols_per_step")),
+        .blank_as_pad = if (root.get("blank_as_pad")) |v| try boolean(v) else false,
     };
     try c.validate();
     return c;
@@ -205,6 +214,23 @@ fn size(v: ?Value) !usize {
     return std.math.cast(usize, x.integer) orelse error.BadConfig;
 }
 
+fn boolean(v: Value) !bool {
+    if (v != .bool) return error.BadConfig;
+    return v.bool;
+}
+
+fn mul(a: usize, b: usize) !usize {
+    return std.math.mul(usize, a, b) catch error.Overflow;
+}
+
+fn add(a: usize, b: usize) !usize {
+    return std.math.add(usize, a, b) catch error.Overflow;
+}
+
+fn sub(a: usize, b: usize) !usize {
+    return std.math.sub(usize, a, b) catch error.Overflow;
+}
+
 fn eqlAny(s: []const u8, names: []const []const u8) bool {
     for (names) |n| if (std.ascii.eqlIgnoreCase(s, n)) return true;
     return false;
@@ -235,18 +261,34 @@ fn parseYaml(gpa: std.mem.Allocator, text: []const u8) !Config {
     defer arena.deinit();
     const a = arena.allocator();
     const root = try yaml(a, text);
-    const model = nodeAt(root, &.{"model"}) orelse return error.BadConfig;
+    const model = nodeAt(root, &.{"model"}) orelse root;
     const enc = child(model, "encoder") orelse return error.BadConfig;
     const pre = child(model, "preprocessor");
     const d = try usizeAt(enc, "d_model");
-    const ffn = d * (if (child(enc, "ff_expansion_factor")) |v| try usizeNode(v) else 4);
+    const factor = if (child(enc, "ff_expansion_factor")) |v| try usizeNode(v) else 4;
+    const ffn = try mul(d, factor);
     const mels = if (child(enc, "feat_in")) |v| try usizeNode(v) else if (pre) |p| try usizeAt(p, "features") else return error.BadConfig;
     const dec = child(model, "decoder") orelse return error.BadConfig;
     const pred = child(dec, "prednet") orelse dec;
     const joint = child(model, "joint") orelse return error.BadConfig;
     const jointnet = child(joint, "jointnet") orelse joint;
     const labels = child(model, "labels");
-    const vocab = if (child(joint, "num_classes")) |v| try usizeNode(v) else if (labels) |l| listLen(l) else return error.BadConfig;
+    const num_classes = if (child(joint, "num_classes")) |v| try usizeNode(v) else null;
+    var vocab: usize = undefined;
+    var blank: usize = undefined;
+    if (labels) |l| {
+        vocab = listLen(l);
+        if (vocab == 0 or vocab > max_vocab) return error.UnsupportedGeometry;
+        blank = try blankIndex(l, vocab);
+        if (num_classes) |nc| if (try add(nc, 1) != vocab) return error.BadConfig;
+    } else if (num_classes) |nc| {
+        if (nc == 0 or nc >= max_vocab) return error.UnsupportedGeometry;
+        vocab = try add(nc, 1);
+        blank = nc;
+    } else return error.BadConfig;
+    const max_positions = if (child(enc, "pos_emb_max_len")) |v| try usizeNode(v) else try usizeAt(enc, "max_position_embeddings");
+    const decoder_layers = if (child(pred, "pred_rnn_layers")) |v| try usizeNode(v) else if (child(dec, "pred_rnn_layers")) |v| try usizeNode(v) else try usizeAt(pred, "num_layers");
+    const blank_as_pad = if (child(pred, "blank_as_pad")) |v| try truthyNode(v) else if (child(dec, "blank_as_pad")) |v| try truthyNode(v) else false;
     const c: Config = .{
         .encoder = .{
             .d = d,
@@ -257,23 +299,25 @@ fn parseYaml(gpa: std.mem.Allocator, text: []const u8) !Config {
             .channels = try usizeAt(enc, "subsampling_conv_channels"),
             .subsampling = try usizeAt(enc, "subsampling_factor"),
             .mels = mels,
-            .max_positions = try usizeAt(enc, "max_position_embeddings"),
+            .max_positions = max_positions,
         },
         .decoder_hidden = try usizeAt(pred, "pred_hidden"),
-        .decoder_layers = try usizeAt(pred, "num_layers"),
+        .decoder_layers = decoder_layers,
         .joint_hidden = if (child(jointnet, "joint_hidden")) |v| try usizeNode(v) else try usizeAt(pred, "pred_hidden"),
         .vocab = vocab,
-        .blank = if (labels) |l| try blankIndex(l, vocab) else vocab - 1,
+        .blank = blank,
         .durations = try yamlDurations(model),
         .max_symbols = if (child(model, "decoding")) |x| try usizeAtDefault(x, "max_symbols_per_step", 10) else 10,
+        .blank_as_pad = blank_as_pad,
     };
     if (child(model, "precision")) |v| {
         const s = switch (v) {
             .scalar => |s| s,
-            else => "",
+            else => return error.UnsupportedWeightDType,
         };
-        if (s.len > 0 and weightDType(s) != .f32) return error.UnsupportedWeightDType;
+        if (weightDType(s) != .f32) return error.UnsupportedWeightDType;
     }
+    if (child(model, "quantization_config") != null) return error.UnsupportedWeightDType;
     try c.validate();
     return c;
 }
@@ -285,10 +329,10 @@ fn yaml(a: std.mem.Allocator, text: []const u8) !Node {
     try stack.append(a, .{ .indent = 0, .map = root });
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
+        const line = stripComment(std.mem.trimEnd(u8, raw, "\r"));
         if (line.len == 0) continue;
         const body = std.mem.trimStart(u8, line, " ");
-        if (body.len == 0 or body[0] == '#') continue;
+        if (body.len == 0) continue;
         const indent = line.len - body.len;
         while (stack.items.len > 1 and indent < stack.items[stack.items.len - 1].indent) _ = stack.pop();
         const top = &stack.items[stack.items.len - 1];
@@ -326,6 +370,9 @@ fn yaml(a: std.mem.Allocator, text: []const u8) !Node {
             try top.map.put(a, try a.dupe(u8, key), .{ .map = m });
             top.key = try a.dupe(u8, key);
             try stack.append(a, .{ .indent = indent + 1, .map = m, .key = "" });
+        } else if (rest.len >= 2 and rest[0] == '[' and rest[rest.len - 1] == ']') {
+            try top.map.put(a, try a.dupe(u8, key), .{ .list = try inlineList(a, rest) });
+            top.key = try a.dupe(u8, key);
         } else {
             try top.map.put(a, try a.dupe(u8, key), .{ .scalar = try a.dupe(u8, unquote(rest)) });
             top.key = try a.dupe(u8, key);
@@ -338,6 +385,32 @@ fn unquote(s: []const u8) []const u8 {
     const t = std.mem.trim(u8, s, " ");
     if (t.len >= 2 and (t[0] == '"' and t[t.len - 1] == '"' or t[0] == '\'' and t[t.len - 1] == '\'')) return t[1 .. t.len - 1];
     return t;
+}
+
+/// A line's inline `#` comment cut off, with `#` inside single or double quotes kept.
+fn stripComment(line: []const u8) []const u8 {
+    var quote: u8 = 0;
+    for (line, 0..) |ch, i| {
+        if (quote != 0) {
+            if (ch == quote) quote = 0;
+            continue;
+        }
+        if (ch == '"' or ch == '\'') {
+            quote = ch;
+            continue;
+        }
+        if (ch == '#') return std.mem.trimEnd(u8, line[0..i], " \t");
+    }
+    return line;
+}
+
+fn inlineList(a: std.mem.Allocator, text: []const u8) !std.ArrayListUnmanaged([]const u8) {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    const inner = std.mem.trim(u8, text[1 .. text.len - 1], " ");
+    if (inner.len == 0) return out;
+    var it = std.mem.splitScalar(u8, inner, ',');
+    while (it.next()) |raw| try out.append(a, try a.dupe(u8, std.mem.trim(u8, unquote(raw), " ")));
+    return out;
 }
 
 fn nodeAt(n: Node, path: []const []const u8) ?Node {
@@ -376,6 +449,16 @@ fn usizeAtDefault(n: Node, key: []const u8, d: usize) !usize {
     return usizeNode(v);
 }
 
+fn truthyNode(n: Node) !bool {
+    const s = switch (n) {
+        .scalar => |s| s,
+        else => return error.BadConfig,
+    };
+    if (std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")) return true;
+    if (std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0")) return false;
+    return error.BadConfig;
+}
+
 fn listLen(n: Node) usize {
     return switch (n) {
         .list => |l| l.items.len,
@@ -389,19 +472,29 @@ fn blankIndex(n: Node, vocab: usize) !usize {
         else => return error.BadConfig,
     };
     for (l.items, 0..) |item, i| if (std.mem.eql(u8, item, "<blank>")) return i;
-    return if (vocab > 0) vocab - 1 else error.BadConfig;
+    if (vocab == 0) return error.BadConfig;
+    return sub(vocab, 1);
 }
 
 fn yamlDurations(model: Node) !Durations {
-    const n = nodeAt(model, &.{ "loss", "durations" }) orelse nodeAt(model, &.{"durations"}) orelse return error.BadDurations;
-    const l = switch (n) {
-        .list => |l| l,
-        else => return error.BadDurations,
+    const paths = [_][]const []const u8{
+        &.{ "loss", "durations" },
+        &.{ "model_defaults", "tdt_durations" },
+        &.{ "decoding", "durations" },
+        &.{"durations"},
     };
-    if (l.items.len == 0 or l.items.len > max_durations) return error.BadDurations;
-    var values: [max_durations]usize = undefined;
-    for (l.items, 0..) |item, i| values[i] = std.fmt.parseInt(usize, item, 10) catch return error.BadDurations;
-    return Durations.init(values[0..l.items.len]);
+    for (paths) |path| {
+        const n = nodeAt(model, path) orelse continue;
+        const l = switch (n) {
+            .list => |l| l,
+            else => return error.BadDurations,
+        };
+        if (l.items.len == 0 or l.items.len > max_durations) return error.BadDurations;
+        var values: [max_durations]usize = undefined;
+        for (l.items, 0..) |item, i| values[i] = std.fmt.parseInt(usize, item, 10) catch return error.BadDurations;
+        return Durations.init(values[0..l.items.len]);
+    }
+    return error.BadDurations;
 }
 
 test "config: the published checkpoint and named refusals" {
