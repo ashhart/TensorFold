@@ -1,5 +1,6 @@
 //! Host-only Inkling 2 family package: config, weight map, layer plan, chat template and tokenizer. No GPU.
 test {
+    _ = @import("kernel_sources").tfq6;
     _ = @import("attn.zig");
     _ = @import("attn_bound_test.zig");
     _ = @import("attn_order.zig");
@@ -21,6 +22,7 @@ test {
     _ = @import("loop_model_test.zig");
     _ = @import("metal/reset_batch_test.zig");
     _ = @import("metal/small_tfq6.zig");
+    _ = @import("metal/small_tfq6_contract_test.zig");
     _ = @import("prompt.zig");
     _ = @import("metal/prefill_chunks_test.zig");
     _ = @import("template_test.zig");

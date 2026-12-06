@@ -4,32 +4,14 @@ const cfg = @import("config.zig");
 const moe = @import("moe_quant.zig");
 const binding = @import("metal_tfq6_layout.zig");
 const route_contract = @import("metal_experts.zig");
-const tfq6_fmt = @import("core").tfq6_format;
 
-const sources = "../../../kernels/metal/tfq6/";
-const source = @embedFile(sources ++ "tfq6.metal") ++
-    @embedFile(sources ++ "tfq6_part1.metal") ++
-    @embedFile(sources ++ "tfq6_part2.metal") ++
-    @embedFile(sources ++ "tfq6_part3.metal") ++
-    @embedFile(sources ++ "tfq6_part4.metal") ++
-    "\n" ++ @embedFile("metal_tfq6_shared.metal");
+const tfq6_source = @import("kernel_sources").tfq6;
+pub const source = tfq6_source.source ++ "\n" ++ @embedFile("metal_tfq6_shared.metal");
 
 const tile_rows = 16;
 const Tile = extern struct { expert: u32, offset: u32, count: u32, reserved: u32 };
 const Bucket = extern struct { rows: u32, top_k: u32, experts: u32, tile_bm: u32 = tile_rows };
-const Params = extern struct {
-    rows: u32,
-    top_k: u32,
-    n: u32,
-    k: u32,
-    orig_n: u32,
-    orig_k: u32,
-    add_res: u32 = 0,
-    eps: f32 = 0,
-    act_mode: u32 = @backingInt(tfq6_fmt.MoeActMode.swiglu_plain),
-    cap0: f32 = 0,
-    cap1: f32 = 0,
-};
+const Params = tfq6_source.Params;
 
 comptime {
     if (@sizeOf(Tile) != 16 or @sizeOf(Bucket) != 16 or @sizeOf(Params) != 44)
@@ -171,7 +153,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.tiles, 0, 8);
             enc.setBuffer(self.slots, 0, 9);
             bind(enc, acts, 10);
-            enc.setBytes(std.mem.asBytes(&gate), 11);
+            enc.setBytes(tfq6_source.encoderBytes(&gate), 11);
             enc.dispatchGroups(.{ .width = tile_count, .height = inter / 128 }, .{ .width = 256 });
             enc.barrier();
 
@@ -182,7 +164,7 @@ pub fn Experts(comptime M: type) type {
             enc.setBuffer(self.tiles, 0, 7);
             enc.setBuffer(self.slots, 0, 8);
             bind(enc, out, 9);
-            enc.setBytes(std.mem.asBytes(&down), 10);
+            enc.setBytes(tfq6_source.encoderBytes(&down), 10);
             enc.dispatchGroups(.{ .width = tile_count, .height = hidden / 128 }, .{ .width = 256 });
             enc.barrier();
         }

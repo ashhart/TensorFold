@@ -158,13 +158,13 @@ fn require(t: Tensor, dtype: ck.DType, dims: []const usize) !Tensor {
     return t;
 }
 
-fn get(c: *const ck.Checkpoint, comptime fmt: []const u8, args: anytype, dtype: ck.DType, dims: []const usize) !Tensor {
+fn get(c: anytype, comptime fmt: []const u8, args: anytype, dtype: ck.DType, dims: []const usize) !Tensor {
     var buf: [256]u8 = undefined;
     const name = try std.fmt.bufPrint(&buf, fmt, args);
     return require(try c.get(name), dtype, dims);
 }
 
-fn loadConv(c: *const ck.Checkpoint, layer: u32, comptime role: []const u8, global: bool) !Conv {
+fn loadConv(c: anytype, layer: u32, comptime role: []const u8, global: bool) !Conv {
     if (!global) return .{ .static = try get(c, "model.llm.layers.{d}.attn." ++ role ++ "_sconv.weight", .{layer}, .bf16, &.{ small_state.kv_width, 1, 4 }) };
     return .{ .dynamic = .{
         .static_w = try get(c, "model.llm.layers.{d}.attn." ++ role ++ "_sconv.static_w", .{layer}, .bf16, &.{ 4, small_state.kv_width }),
@@ -172,7 +172,7 @@ fn loadConv(c: *const ck.Checkpoint, layer: u32, comptime role: []const u8, glob
     } };
 }
 
-fn loadDenseWeights(gpa: std.mem.Allocator, c: *const ck.Checkpoint, config: *const cfg.Config, wp: *const layer_plan.Plan) !Weights {
+pub fn loadDenseWeights(gpa: std.mem.Allocator, c: anytype, config: *const cfg.Config, wp: *const layer_plan.Plan) !Weights {
     const n_layers: usize = config.text.layers;
     const h: usize = config.text.hidden;
     const vocab: usize = config.text.vocab;
@@ -460,14 +460,8 @@ pub const Model = struct {
             logWhy(&why);
             return err;
         };
-        if (!small_tfq6.admitsQuant(m.config.quant)) return error.UnsupportedQuant;
-        if (m.config.text.loop != null) return error.NotInkling2Small;
+        try small_tfq6.admitConfig(&m.config, &why);
         const ct = m.config.text;
-        if (ct.hidden != small_state.hidden or ct.experts != small_state.expert_count or
-            ct.expert_inter != small_state.intermediate or ct.layers == 0 or
-            ct.layers > small_state.layer_slots or ct.local.q != small_state.heads or
-            ct.local.kv != small_state.kv_heads or ct.global.q != small_state.heads or
-            ct.global.kv != small_state.kv_heads) return error.UnsupportedInkling2Geometry;
         var precs: [small_state.layer_slots]layer_plan.Precision = @splat(.tfq6);
         m.weight_plan = try layer_plan.build(&m.config.text, precs[0..ct.layers]);
 
@@ -499,9 +493,7 @@ pub const Model = struct {
 
     pub fn residentBytes(m: *const Model) u64 {
         var total: u64 = m.checkpoint.residentBytes();
-        if (m.tfq6) |*t| for (t.layers) |*l| {
-            total += l.residentBytes();
-        };
+        if (m.tfq6) |*t| total += t.residentBytes();
         for (m.expert_buffers.items) |b| total += b.length();
         if (m.tfq6 != null) return total;
         for (m.weights.layers) |lw| {

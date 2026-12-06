@@ -9,30 +9,14 @@ const layout = core.tfq6_moe_layout;
 
 const Ref = @import("inkling2_metal_ref").Ref;
 
-const sources = "../../../../kernels/metal/tfq6/";
-const source = @embedFile(sources ++ "tfq6.metal") ++
-    @embedFile(sources ++ "tfq6_part1.metal") ++
-    @embedFile(sources ++ "tfq6_part2.metal") ++
-    @embedFile(sources ++ "tfq6_part3.metal") ++
-    @embedFile(sources ++ "tfq6_part4.metal");
+const tfq6_source = @import("kernel_sources").tfq6;
+pub const source = tfq6_source.source;
 
 const tile_rows = 16;
 const Tile = extern struct { expert: u32, offset: u32, count: u32, reserved: u32 };
 const Bucket = extern struct { rows: u32, top_k: u32, experts: u32, tile_bm: u32 = tile_rows };
 // Tfq6MoeParams in tfq6.metal; the last three fields carry the activation.
-const Params = extern struct {
-    rows: u32,
-    top_k: u32,
-    n: u32,
-    k: u32,
-    orig_n: u32,
-    orig_k: u32,
-    add_res: u32 = 0,
-    eps: f32 = 0,
-    act_mode: u32 = @backingInt(format.MoeActMode.swiglu_plain),
-    cap0: f32 = 0,
-    cap1: f32 = 0,
-};
+const Params = tfq6_source.Params;
 
 comptime {
     if (@sizeOf(Tile) != 16 or @sizeOf(Bucket) != 16 or @sizeOf(Params) != 44)
@@ -223,6 +207,10 @@ pub const Experts = struct {
         }
     }
 
+    pub fn residentBytes(self: *const Experts) usize {
+        return residentTotal(self.layers, self.tiles.length(), self.slots.length());
+    }
+
     pub fn deinit(self: *Experts, a: std.mem.Allocator) void {
         for (self.layers) |*layer| layer.deinit(self.io);
         a.free(self.layers);
@@ -279,7 +267,7 @@ pub const Experts = struct {
         e.setBuffer(self.tiles, 0, 8);
         e.setBuffer(self.slots, 0, 9);
         e.setBuffer(acts.buf, acts.off, 10);
-        e.setBytes(std.mem.asBytes(&gu), 11);
+        e.setBytes(tfq6_source.encoderBytes(&gu), 11);
         e.dispatchGroups(.{ .width = tile_count, .height = inter / 128 }, .{ .width = 256 });
         e.barrier();
 
@@ -290,7 +278,7 @@ pub const Experts = struct {
         e.setBuffer(self.tiles, 0, 7);
         e.setBuffer(self.slots, 0, 8);
         e.setBuffer(out.buf, out.off, 9);
-        e.setBytes(std.mem.asBytes(&dn), 10);
+        e.setBytes(tfq6_source.encoderBytes(&dn), 10);
         e.dispatchGroups(.{ .width = tile_count, .height = hidden / 128 }, .{ .width = 256 });
         e.barrier();
     }
@@ -321,4 +309,46 @@ test "Small TFP6 admission follows the shard probe, not the config's quant decla
     try std.testing.expect(admitsQuant(.modelopt_nvfp4));
     try std.testing.expect(!admitsQuant(.exl3_kortexa_v1));
     try std.testing.expect(!admitsQuant(.exl3_mini_v1));
+}
+
+pub fn admitConfig(c: *const cfg.Config, why: *cfg.Why) !void {
+    if (!admitsQuant(c.quant)) return error.UnsupportedQuant;
+    try @import("../small_config.zig").admit(c.text, why);
+    if (!std.math.isFinite(c.text.gate_cap) or !std.math.isFinite(c.text.up_cap) or c.text.gate_cap <= 0 or c.text.up_cap <= 0)
+        return error.UnsupportedInkling2Constants;
+}
+
+fn residentTotal(layers: []const Layer, tiles: usize, slots: usize) usize {
+    var total = tiles + slots;
+    for (layers) |*layer| total += layer.residentBytes();
+    return total;
+}
+
+test "Small TFP6 resident aggregate counts maps descriptors tiles and slots" {
+    var layers: [2]Layer = undefined;
+    var bytes: [format.align_16k]u8 align(format.align_16k) = undefined;
+    for (&layers) |*layer| layer.mapping.memory = &bytes;
+    const tiles = routedTiles(256) * @sizeOf(Tile);
+    const slots = 256 * state.experts_per_token * @sizeOf(u32);
+    try std.testing.expectEqual(@as(usize, 16384), tiles + slots);
+    try std.testing.expectEqual(2 * (format.align_16k + descriptor_bytes) + 16384, residentTotal(&layers, tiles, slots));
+}
+
+test "Small TFP6 descriptor refuses A16 mixed rates and padding" {
+    var meta = std.mem.zeroes(format.Tfp6TensorMeta);
+    meta.r = 2304;
+    meta.c = 4608;
+    meta.rate_x2 = 6;
+    meta.flags = format.flag_a8_hadamard;
+    _ = try descriptor(&meta);
+    meta.flags = 0;
+    try std.testing.expectError(error.Tfq6ExpectedA8, descriptor(&meta));
+    meta.flags = format.flag_a8_hadamard | format.flag_per_rowblk_rate;
+    try std.testing.expectError(error.Tfq6UnsupportedGeometry, descriptor(&meta));
+    meta.flags = format.flag_a8_hadamard;
+    meta.orig_r = 2303;
+    try std.testing.expectError(error.Tfq6UnsupportedGeometry, descriptor(&meta));
+    meta.orig_r = 0;
+    meta.orig_c = 4607;
+    try std.testing.expectError(error.Tfq6UnsupportedGeometry, descriptor(&meta));
 }
