@@ -3,6 +3,7 @@ const std = @import("std");
 const cfg = @import("exl3_config.zig");
 const wt = @import("exl3_weights.zig");
 const release = @embedFile("fixtures/config.json");
+const published = @embedFile("fixtures/exl3_kortexa_config.json");
 
 fn manifest(a: std.mem.Allocator, text: std.json.Value) ![]u8 {
     const body = try std.json.Stringify.valueAlloc(a, text, .{});
@@ -23,6 +24,24 @@ test "pack geometry uses the existing family config and EXL3 layer plan" {
     try std.testing.expectEqual(@as(u32, 40), p.count(.local));
     for (p.layers[0..p.n]) |l| try std.testing.expectEqual(.exl3, l.precision);
     try std.testing.expectEqual(@as(u32, 4608), c.text.hidden);
+}
+
+test "the published EXL3 pack keeps its original scaling floor" {
+    const a = std.testing.allocator;
+    const raw = try std.json.parseFromSlice(std.json.Value, a, published, .{});
+    defer raw.deinit();
+    const text = raw.value.object.getPtr("text_config").?;
+    const bytes = try manifest(a, text.*);
+    defer a.free(bytes);
+    const c = try cfg.admitSource(a, bytes, published);
+    try std.testing.expectEqual(@as(u32, 128000), c.text.log_floor);
+
+    try text.object.put(raw.arena.allocator(), "log_scaling_n_floor", .{ .integer = 128001 });
+    const drifted_manifest = try manifest(a, text.*);
+    defer a.free(drifted_manifest);
+    const drifted_source = try std.json.Stringify.valueAlloc(a, raw.value, .{});
+    defer a.free(drifted_source);
+    try std.testing.expectError(error.InklingGeometry, cfg.admitSource(a, drifted_manifest, drifted_source));
 }
 
 test "an arithmetic setting changed only in the manifest is refused" {

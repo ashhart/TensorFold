@@ -115,8 +115,11 @@ fn same(a: std.json.Value, b: std.json.Value) bool {
 /// All text fields, including arithmetic settings, must match the original config, independent of key order.
 pub fn admitSource(gpa: std.mem.Allocator, manifest: []const u8, original: []const u8) !shared.Config {
     const c = try source(gpa, original);
-    const supported = try source(gpa, @embedFile("fixtures/config.json"));
-    if (!std.meta.eql(c.text, supported.text)) return error.InklingGeometry;
+    const published = try source(gpa, @embedFile("fixtures/exl3_kortexa_config.json"));
+    if (!std.meta.eql(c.text, published.text)) {
+        const release = try source(gpa, @embedFile("fixtures/config.json"));
+        if (!std.meta.eql(c.text, release.text)) return error.InklingGeometry;
+    }
     try admit(gpa, manifest);
     const pack = try std.json.parseFromSlice(std.json.Value, gpa, manifest, .{});
     defer pack.deinit();
