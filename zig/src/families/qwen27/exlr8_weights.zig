@@ -33,7 +33,14 @@ const B = struct {
         }
         var p = core.exlr8.pack.Pack.init(b.w.allocator);
         defer p.deinit();
-        const t = (try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k })).trellis;
+        const packed_linear = try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k });
+        if (packed_linear == .rows) {
+            const groups = try core.exlr8.job.denseGroups(b.w.allocator, p.dense_jobs.items);
+            defer b.w.allocator.free(groups);
+            const tables: core.exlr8_dense_gpu.Tables = .{ .weights = try b.upload(p.bytes.items), .jobs = try b.upload(std.mem.sliceAsBytes(p.dense_jobs.items)), .groups = try b.upload(std.mem.sliceAsBytes(groups)), .count = groups.len };
+            return .{ .words = .{ .buffer = tables.weights }, .pairs = .{ .buffer = tables.weights }, .n = n, .k = k, .tile = 32, .slices = 1, .exlr8 = .{ .rows = .{ .tables = tables, .n = n, .k = k } } };
+        }
+        const t = packed_linear.trellis;
         const tables: xp.Tables = .{ .weights = try b.upload(p.bytes.items), .bases = try b.upload(std.mem.sliceAsBytes(p.bases.items)), .halves = try b.upload(std.mem.sliceAsBytes(p.halves.items)), .signs = try b.upload(std.mem.sliceAsBytes(p.signs.items)), .jobs = try b.upload(std.mem.sliceAsBytes(p.jobs.items)), .count = t.jobs.hi - t.jobs.lo, .jobs_off = t.jobs.lo * @sizeOf(core.exlr8.job.Job), .blocks = k / 128, .sets = 1 };
         return .{ .words = .{ .buffer = tables.weights }, .pairs = .{ .buffer = tables.halves }, .n = n, .k = k, .tile = 32, .slices = 1, .exlr8 = .{ .trellis = .{ .layout = t, .tables = tables } } };
     }
@@ -73,7 +80,7 @@ pub fn load(a: std.mem.Allocator, device: mtl.Device, reader: *Reader) !wts.Weig
     w.embed = .{ .weight = w.embed_bf16.?, .scales = w.embed_bf16.?, .biases = w.embed_bf16.?, .bits = 16, .group = 0 };
     w.norm = try b.tensor("model.norm.weight");
     w.head = try b.matrix("lm_head.weight");
-    w.mtp = .{ .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight"), .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight"), .fc = try b.matrix("mtp.fc.weight"), .layer = try b.layer("mtp.layers.0.", true), .norm = try b.tensor("mtp.norm.weight") };
+    if (!reader.plan.dims.text_only) w.mtp = .{ .norm_embed = try b.tensor("mtp.pre_fc_norm_embedding.weight"), .norm_hidden = try b.tensor("mtp.pre_fc_norm_hidden.weight"), .fc = try b.matrix("mtp.fc.weight"), .layer = try b.layer("mtp.layers.0.", true), .norm = try b.tensor("mtp.norm.weight") };
     return w;
 }
 
