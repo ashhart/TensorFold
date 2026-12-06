@@ -3,7 +3,7 @@
 #pragma OPENCL FP_CONTRACT OFF
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
-#ifdef FN_QWEN4_FP8
+#if defined(FN_QWEN4_FP8) || defined(FN_SHAPE_35)
 #define FN_HIDDEN 2048
 #define FN_HC_RANK 256
 #define FN_EXPERTS 256

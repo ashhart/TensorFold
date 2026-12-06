@@ -37,11 +37,41 @@ fn sub(a: std.mem.Allocator, needle: []const u8, replacement: []const u8) ![]u8 
     return std.mem.replaceOwned(u8, a, official, needle, replacement);
 }
 
+fn subFrom(a: std.mem.Allocator, base: []const u8, needle: []const u8, replacement: []const u8) ![]u8 {
+    return std.mem.replaceOwned(u8, a, base, needle, replacement);
+}
+
 test "the official Qwen4-35B-A3B FP8 config is admitted by the XPU geometry gate" {
     const s = try shape.parse(t.allocator, official);
     try t.expectEqual(@as(usize, 40), s.layers);
     try t.expectEqual(@as(u32, 2048), s.hidden);
     try t.expect(s.fp8);
+}
+
+test "the Qwen4-35B-A3B Q4 group-32 config is admitted as qwen4_q4g32" {
+    const fp8_q = "\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}";
+    const q4_q = "\"quantization_config\":{\"mode\":\"affine\",\"bits\":4,\"group_size\":32}";
+    const mlx_q4g32 = try sub(t.allocator, fp8_q, q4_q);
+    defer t.allocator.free(mlx_q4g32);
+    const s = try shape.parse(t.allocator, mlx_q4g32);
+    try t.expectEqual(shape.qwen4_q4g32, s);
+    try t.expect(!s.fp8);
+    try t.expectEqual(@as(usize, 2048), s.hidden);
+    const mlx_alt = try subFrom(t.allocator, mlx_q4g32, "\"quantization_config\":", "\"quantization\":");
+    defer t.allocator.free(mlx_alt);
+    try t.expectEqual(shape.qwen4_q4g32, try shape.parse(t.allocator, mlx_alt));
+    const g64 = try subFrom(t.allocator, mlx_q4g32, "\"group_size\":32", "\"group_size\":64");
+    defer t.allocator.free(g64);
+    try t.expectError(quant_wrong, shape.parse(t.allocator, g64));
+    const b8 = try subFrom(t.allocator, mlx_q4g32, "\"bits\":4", "\"bits\":8");
+    defer t.allocator.free(b8);
+    try t.expectError(quant_wrong, shape.parse(t.allocator, b8));
+    const wrongmode = try subFrom(t.allocator, mlx_q4g32, "\"mode\":\"affine\"", "\"mode\":\"groupwise\"");
+    defer t.allocator.free(wrongmode);
+    try t.expectError(quant_wrong, shape.parse(t.allocator, wrongmode));
+    const hidden = try subFrom(t.allocator, mlx_q4g32, "\"hidden_size\":2048", "\"hidden_size\":2560");
+    defer t.allocator.free(hidden);
+    try t.expectError(shape_wrong, shape.parse(t.allocator, hidden));
 }
 
 test "one wrong field of each kind is refused with its named error" {
