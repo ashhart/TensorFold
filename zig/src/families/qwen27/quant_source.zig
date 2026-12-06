@@ -47,3 +47,11 @@ test "specialized source selects zero, 64, and 128 group sums" {
         }
     }
 }
+
+pub fn padded(rows: u32) u32 {
+    return 16 * ((rows + 15) / 16);
+}
+
+pub fn bind(e: @import("metal").ComputeEncoder, refs: anytype) void {
+    inline for (refs, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
+}

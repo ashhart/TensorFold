@@ -13,6 +13,10 @@ pub const SnMat = if (@hasDecl(core, "sensenova_loop")) union(enum) {
 } else void;
 pub const SnRun = if (@hasDecl(core, "sensenova_loop")) struct { mat: SnMat, first: u32 } else void;
 pub const SnLinear = if (@hasDecl(core, "sensenova_loop")) struct { runs: []const SnRun, n: u32, k: u32 } else void;
+pub const Exlr8Weight = if (@hasDecl(core, "exlr8") and @hasDecl(core, "exlr8_projection") and @hasDecl(core, "sensenova_loop")) union(enum) {
+    trellis: struct { layout: core.exlr8.pack.Trellis, tables: core.exlr8_projection.Tables },
+    bf16: core.sensenova_loop.linear_gpu.Bf16Matrix,
+} else void;
 
 /// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).
 pub const Linear = struct {
@@ -28,6 +32,7 @@ pub const Linear = struct {
     runs: []const Run = &.{},
     gn: usize = 0,
     sn: ?SnLinear = null,
+    exlr8: ?Exlr8Weight = null,
     plain: bool = false, // 4-bit g64 words left in lane_projection.weight_layout for qk, not reordered for tf_lane_reg
     reg_copy: ?Ref = null, // the same words in reg_layout beside them, which only the A/B tools make
 };
