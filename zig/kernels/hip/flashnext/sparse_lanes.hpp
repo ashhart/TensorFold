@@ -39,13 +39,21 @@ __device__ void sparse_lanes(const float* q, const void* k, const void* v, const
     const long long head_base = static_cast<long long>(g) * cap * dims;
     const uint16_t* k16 = static_cast<const uint16_t*>(k);
     const uint16_t* v16 = static_cast<const uint16_t*>(v);
-    for (int i = t; i < group * dims; i += kSparseWaves * 32) {
+    for (int i = t; i < kSparseGroup * dims; i += kSparseWaves * 32) {
         const int h = i / dims, d = i % dims;
-        qs[h][d] = q[(static_cast<long long>(r) * heads + g * group + h) * dims + d] * scale;
+        qs[h][d] = h < group ? q[(static_cast<long long>(r) * heads + g * group + h) * dims + d] * scale : 0.f;
     }
     if (t < kSparseGroup) {
         m[t] = -INFINITY;
         l[t] = 0.f;
+#pragma unroll
+        for (int s = 0; s < kLanesTiles; ++s) fs[s][t] = 0.f;
+    }
+    for (int i = t; i < kLanesTiles * kSparseGroup * kSparseTile; i += kSparseWaves * 32) {
+        const int s = i / (kSparseGroup * kSparseTile);
+        const int h = (i / kSparseTile) % kSparseGroup;
+        const int j = i % kSparseTile;
+        ps[s][h][j] = 0.f;
     }
     // scores: this wave's tile and first head; values: this thread's dim pair and first head
     const int slot = wave / kWavesTile, h0 = (wave % kWavesTile) * kHeads;
@@ -66,9 +74,9 @@ __device__ void sparse_lanes(const float* q, const void* k, const void* v, const
         __syncthreads();
         for (int i = t; i < kLanesTiles * kSparseTile * chunks; i += kSparseWaves * 32) {
             const int s = i / (kSparseTile * chunks), j = (i / chunks) % kSparseTile, c = i % chunks;
-            if (j < tn[s])
-                *reinterpret_cast<uint4*>(&kv[s][j][c * 8]) =
-                    *reinterpret_cast<const uint4*>(k16 + head_base + keys[s][j] * dims + c * 8);
+            *reinterpret_cast<uint4*>(&kv[s][j][c * 8]) =
+                j < tn[s] ? *reinterpret_cast<const uint4*>(k16 + head_base + keys[s][j] * dims + c * 8)
+                          : make_uint4(0, 0, 0, 0);
         }
         __syncthreads();
         float sc[kHeads];
@@ -188,6 +196,22 @@ tf_fn_sparse_lanes6_bf16(const float* q, const void* k, const void* v, const int
                           int kv_heads, int dims, long long cap, float scale, int parts) {
     sparse_lanes<6, 2>(q, k, v, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap, scale,
                            parts);
+}
+
+extern "C" __global__ void __launch_bounds__(kSparseWaves * 32, 2)
+tf_fn_sparse_lanes8_f16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
+                        const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
+                        int dims, long long cap, float scale, int parts) {
+    sparse_lanes<8, 1>(q, k, v, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap, scale,
+                       parts);
+}
+
+extern "C" __global__ void __launch_bounds__(kSparseWaves * 32, 2)
+tf_fn_sparse_lanes8_bf16(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
+                         const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads, int kv_heads,
+                         int dims, long long cap, float scale, int parts) {
+    sparse_lanes<8, 2>(q, k, v, ids, id_stride, count, sparse, parts_o, parts_ms, heads, kv_heads, dims, cap, scale,
+                       parts);
 }
 
 extern "C" __global__ void __launch_bounds__(kSparseWaves * 32, 2)
