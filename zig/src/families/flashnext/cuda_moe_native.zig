@@ -39,7 +39,14 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
         if (zs.clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
         const side = try shared.fork(self, native, n);
         const sl: u32 = @intCast(s.slots);
-        try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
+        if (self.k.forms.tfq3_mma and !tl.layer.has_tfq4) {
+            const mma = self.k.tfq3_mma orelse return error.UnsupportedQuantization;
+            const e = owned.count + 1;
+            const skip: i32 = @intCast(owned.count);
+            try mma.run(tk, self.k.router, self.stream, tl.layer, s.mixed, dims, picks, sl, plan, s.moe_act, s.y, sl, n, e, skip, cuda.tfq3.moe_mma.tileFor(n), 0.0, 1, true);
+        } else {
+            try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
+        }
         if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").run(self, native, n);
         if (native.world != 1) {
             const collective = self.m.collective orelse return error.TensorParallelUnavailable;
