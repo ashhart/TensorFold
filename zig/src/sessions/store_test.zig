@@ -490,3 +490,24 @@ test "find names its miss: cold, prompt_changed, ends_inside, between_marks, and
     try testing.expect(try r.store.find(1, a[0..640]) == null);
     try testing.expect(last.reason == .expired and last.shared == 600 and last.resumed == 0);
 }
+
+test "find names its miss: a hit under a kept entry that holds the whole prompt is ends_inside" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmpRoot(gpa, &tmp, "miss-inside-over-hit");
+    defer gpa.free(root);
+    var r: Rank = undefined;
+    try r.init(gpa, root, 1, 0, .{});
+    defer r.deinit();
+    const slot = try r.pool.newSlot(64 * page);
+    const a = try chatIds(gpa, 1, 10 * page);
+    defer gpa.free(a);
+    const last = &r.store.last;
+
+    // entries at 300 and 310: a 305-token prompt hits the first and ends inside the second
+    _ = try turn(gpa, &r, slot, 1, a[0..300]);
+    _ = try turn(gpa, &r, slot, 1, a[0..310]);
+    try testing.expectEqual(@as(u64, 300), (try r.store.find(1, a[0..305])).?.pos);
+    try testing.expect(last.reason == .ends_inside and last.shared == 305 and last.resumed == 300);
+}

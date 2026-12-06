@@ -56,8 +56,10 @@ pub fn missOf(s: *Store, tag: u32, prompt: []const i32, d: []const Digest, l: an
     if (g) |r| shared = @intCast(@max(shared, r.pos));
     const reason: Reason = if (g) |r|
         r.reason
+    else if (l.inside)
+        .ends_inside
     else if (l.best == null)
-        if (l.inside) .ends_inside else if (l.shared == 0) .cold else .prompt_changed
+        if (l.shared == 0) .cold else .prompt_changed
     else if (shared > resumed)
         .between_marks
     else
