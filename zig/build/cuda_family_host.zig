@@ -22,6 +22,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const loop_step = b.step("test-qwen35-loop-host", "Loop configuration and execution slots without devices");
     loop_step.dependOn(&loop_tests.step);
     const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
+    const looped_math_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_math_test.zig"), .target = host }) }));
+    const looped_plan_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_plan_test.zig"), .target = host }) }));
+    loop_step.dependOn(&looped_plan_tests.step);
+    loop_step.dependOn(&looped_math_tests.step);
     loop_step.dependOn(&looped_tests.step);
     step.dependOn(&looped_tests.step);
     const rollback = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/qwen_loop_mtp_check.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
@@ -305,7 +309,7 @@ pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std
     const refusal_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_refusal.zig"), .target = b.graph.host, .link_libc = true });
     var imports = native.import_table.iterator();
     while (imports.next()) |item| refusal_mod.addImport(item.key_ptr.*, item.value_ptr.*);
-    const loop_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{"SenseNova loop:"} }));
+    const loop_refusals = b.addRunArtifact(b.addTest(.{ .root_module = refusal_mod, .filters = &.{ "SenseNova loop:", "Qwen3.5 loop adapter:" } }));
     b.step("test-qwen35-loop-refusal-host", "SenseNova Loop startup refusals without a device").dependOn(&loop_refusals.step);
     step.dependOn(&loop_refusals.step);
     b.step("test-glm-formats-host", "CUDA GLM EXL3 offer reaches the published family registry without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"GLM capabilities:"} })).step);

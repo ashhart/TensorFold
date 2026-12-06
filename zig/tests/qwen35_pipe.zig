@@ -33,6 +33,15 @@ const Setup = struct {
     }
 };
 
+fn envLoops() ?u32 {
+    const v = std.c.getenv("TF_Q35_LOOPS") orelse return null;
+    return std.fmt.parseInt(u32, std.mem.span(v), 10) catch null;
+}
+fn envAdapter() ?[]const u8 {
+    const v = std.c.getenv("TF_Q35_LOOP_ADAPTER") orelse return null;
+    return std.mem.span(v);
+}
+
 pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_path: []const u8, kv8: bool) !u8 {
     const set = try Setup.read();
     const config = try std.Io.Dir.cwd().readFileAlloc(init.io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 22));
@@ -41,7 +50,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_pa
     var ctx = try cuda.Context.init(&driver, 0);
     defer ctx.deinit();
     if (std.c.getenv("TF_STAGE_RANK") == null) {
-        const e = try E.Engine.init(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, null);
+        const e = try E.Engine.init(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, envLoops(), envAdapter());
         defer e.deinit();
         var lead = try S.Lead.init(init.gpa, e, null, set.streams, set.context(), 1);
         defer lead.deinit(init.gpa);
@@ -53,7 +62,7 @@ pub fn run(init: std.process.Init, a: std.mem.Allocator, dir: []const u8, out_pa
     const layout = try st.parseLayout(std.mem.span(std.c.getenv("TF_STAGE_LAYOUT") orelse return error.MissingStageLayout), &ranges);
     if (layout.len != ss.world) return error.BadStageLayout;
     const mine = layout[ss.rank];
-    const e = try E.Engine.initStage(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, .{ .first = mine.first, .end = mine.end, .heads = ss.rank == 0 }, null);
+    const e = try E.Engine.initStage(init.gpa, init.io, &ctx, dir, kv8, null, E.max_rows, .{ .first = mine.first, .end = mine.end, .heads = ss.rank == 0 }, envLoops(), envAdapter());
     defer e.deinit();
     var ring = try stage.Ring.open(ss.options(S.fingerprint(config, layout)));
     defer ring.close();

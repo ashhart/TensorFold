@@ -20,11 +20,6 @@ pub const embedding_vector = @import("embedding_vector.zig");
 pub const load_ledger = @import("load_ledger.zig");
 pub const kv_ledger = @import("kv_ledger.zig");
 pub const execution_witness = @import("engine_witness.zig");
-pub const myelin_api = @import("myelin_api.zig");
-pub const MyelinMode = myelin_api.MyelinMode;
-pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
-pub const MyelinApi = myelin_api.MyelinApi;
-pub const MyelinHook = myelin_api.MyelinHook;
 
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
@@ -325,6 +320,7 @@ pub const Open = struct {
     mtp_confidence: ?f64 = null,
     /// --decode-share: the reply's share of a fill step's wall time beside live decoders; null: the engine's default.
     decode_share: ?f64 = null,
+    loop_adapter: ?[]const u8 = null, // --loop-adapter: a looped adapter's directory on a plain checkpoint (null: none)
     /// Kept prompt entries (--checkpoint-slots); null: the engine's plan.
     keep: ?i64 = null,
     /// Tensor parallelism: `rank` of `tp` (named on the command line when `given` says so); rank 0 listens on `master`.
@@ -402,6 +398,11 @@ pub const MemoryOp = memory_api.MemoryOp;
 pub const MemoryResult = memory_api.MemoryResult;
 pub const MemoryController = memory_api.MemoryController;
 pub const MemorySnapHandle = memory_api.SnapHandle;
+pub const myelin_api = @import("myelin_api.zig");
+pub const MyelinMode = myelin_api.MyelinMode;
+pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
+pub const MyelinApi = myelin_api.MyelinApi;
+pub const MyelinHook = myelin_api.MyelinHook;
 
 pub const Engine = struct {
     ctx: *anyopaque,
@@ -439,10 +440,10 @@ pub const Engine = struct {
         refusal: ?*const fn (ctx: *anyopaque, request: *const Request, out: []u8) ?[]const u8 = null,
         /// A reference WAV file's codec rows in `gpa`, on the speech engine's own thread; null: it encodes no voices.
         encode_voice: ?*const fn (ctx: *anyopaque, gpa: Allocator, wav: []const u8) EncodeVoiceError![][10]i32 = null,
-        /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
-        memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
         /// TensorFold Myelin live telemetry and control API when opened with --myelin; null otherwise.
         myelin: ?*const fn (ctx: *anyopaque) ?MyelinApi = null,
+        /// Folded Memory Weights v3 synchronous op on the engine thread; null when not attached.
+        memory_op: ?*const fn (ctx: *anyopaque, op: *const MemoryOp) MemoryResult = null,
     };
 
     pub fn info(e: Engine) Info {
