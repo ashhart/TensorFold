@@ -138,3 +138,55 @@ fn files() !void {
     try std.testing.expectEqual(@as(u8, 3), (try d.files.selected(widths, gpa, "m", document, 0)).record.k);
     try std.testing.expectError(error.MissingExlr8DenseWidth, d.files.selected(widths, gpa, "m", document, 1));
 }
+test "EXLR8 dense v4: int8 groups and FP8 b32 with a partial final input chunk pack and decode exactly" {
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    for ([_]usize{ 16, 32, 64, 144 }) |in| for ([_]usize{ 1, 3, 129 }) |out| for ([_]u8{ 16, 32, 64 }) |group| {
+        if (in % group != 0) continue;
+        const q = try gpa.alloc(u8, out * in);
+        for (q, 0..) |*v, i| v.* = @bitCast(@as(i8, @intCast(@as(i16, @intCast(i * 7 % 253)) - 126)));
+        // the last input of every row is nonzero, so a dropped tail changes the decode
+        for (0..out) |o| q[o * in + in - 1] = 0x75;
+        const scales = try gpa.alloc(f16, out * in / group);
+        for (scales, 0..) |*v, i| v.* = @as(f16, 0.015625) * @as(f16, @floatFromInt(i % 9 + 1));
+        const m: d.Matrix = .{ .record = .{ .format = .int8, .out = out, .in = in, .k = 0, .side = .output, .channels = 128, .rotation = 0, .solve = 0, .group = group }, .data = .{ tensor("I8", &.{ out, in }, q), tensor("F16", &.{ out, in / group }, std.mem.sliceAsBytes(scales)), undefined }, .checksum = null };
+        try m.check();
+        try lastInput(m);
+        try parity(m);
+        q[out * in - 1] = 128;
+        try std.testing.expectError(error.BadExlr8Int8Code, m.check());
+        q[out * in - 1] = 0x75;
+        scales[scales.len - 1] = -1;
+        try std.testing.expectError(error.BadExlr8Int8Scale, m.check());
+    };
+    for ([_]usize{ 1, 31, 32, 33, 129 }) |in| for ([_]usize{ 1, 3, 129 }) |out| {
+        const q = try gpa.alloc(u8, out * in);
+        for (q, 0..) |*v, i| v.* = @intCast(i * 5 % 126);
+        for (0..out) |o| q[o * in + in - 1] = 0x41;
+        const e8 = try gpa.alloc(u8, (out + 31) / 32 * ((in + 31) / 32));
+        for (e8, 0..) |*v, i| v.* = @intCast(124 + i % 7);
+        const m: d.Matrix = .{ .record = .{ .format = .fp8_b32, .out = out, .in = in, .k = 0, .side = .replicated, .channels = 0, .rotation = 0, .solve = 0 }, .data = .{ tensor("U8", &.{ out, in }, q), tensor("U8", &.{ (out + 31) / 32, (in + 31) / 32 }, e8), undefined }, .checksum = null };
+        try m.check();
+        try lastInput(m);
+        try parity(m);
+        if (out > 32) {
+            // an output slice that starts on a scale row keeps the same tail
+            var p = pack.Pack.init(a);
+            defer p.deinit();
+            const job = p.dense_jobs.items[(try p.linear(m, .{ 32, out }, .{ 0, in })).rows.job];
+            const want = try gpa.alloc(f32, (out - 32) * in);
+            const got = try gpa.alloc(f32, want.len);
+            try m.rows(32, out - 32, want);
+            tf_exlr8_v4_host_dense(p.bytes.items.ptr, job.format, job.outs, job.ins, job.w, job.s, job.pad0, got.ptr);
+            try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(got));
+        }
+    };
+}
+fn lastInput(m: d.Matrix) !void {
+    var row: [144]f32 = undefined;
+    for (0..m.record.out) |o| {
+        try m.rows(o, 1, row[0..m.record.in]);
+        try std.testing.expect(row[m.record.in - 1] != 0);
+    }
+}
