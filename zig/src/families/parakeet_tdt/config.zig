@@ -227,10 +227,6 @@ fn add(a: usize, b: usize) !usize {
     return std.math.add(usize, a, b) catch error.Overflow;
 }
 
-fn sub(a: usize, b: usize) !usize {
-    return std.math.sub(usize, a, b) catch error.Overflow;
-}
-
 fn eqlAny(s: []const u8, names: []const []const u8) bool {
     for (names) |n| if (std.ascii.eqlIgnoreCase(s, n)) return true;
     return false;
@@ -277,10 +273,19 @@ fn parseYaml(gpa: std.mem.Allocator, text: []const u8) !Config {
     var vocab: usize = undefined;
     var blank: usize = undefined;
     if (labels) |l| {
-        vocab = listLen(l);
-        if (vocab == 0 or vocab > max_vocab) return error.UnsupportedGeometry;
-        blank = try blankIndex(l, vocab);
-        if (num_classes) |nc| if (try add(nc, 1) != vocab) return error.BadConfig;
+        const n = listLen(l);
+        if (n == 0 or n >= max_vocab) return error.UnsupportedGeometry;
+        if (blankTokenIndex(l)) |at| {
+            // The labels list carries the blank itself.
+            vocab = n;
+            blank = at;
+            if (num_classes) |nc| if (try add(nc, 1) != n) return error.BadConfig;
+        } else {
+            // NeMo lists the non-blank pieces; the blank is the next index.
+            if (num_classes) |nc| if (nc != n) return error.BadConfig;
+            vocab = try add(n, 1);
+            blank = n;
+        }
     } else if (num_classes) |nc| {
         if (nc == 0 or nc >= max_vocab) return error.UnsupportedGeometry;
         vocab = try add(nc, 1);
@@ -466,14 +471,13 @@ fn listLen(n: Node) usize {
     };
 }
 
-fn blankIndex(n: Node, vocab: usize) !usize {
+fn blankTokenIndex(n: Node) ?usize {
     const l = switch (n) {
         .list => |l| l,
-        else => return error.BadConfig,
+        else => return null,
     };
-    for (l.items, 0..) |item, i| if (std.mem.eql(u8, item, "<blank>")) return i;
-    if (vocab == 0) return error.BadConfig;
-    return sub(vocab, 1);
+    for (l.items, 0..) |item, i| if (std.mem.eql(u8, item, "<blank>") or std.mem.eql(u8, item, "<blk>")) return i;
+    return null;
 }
 
 fn yamlDurations(model: Node) !Durations {

@@ -246,7 +246,11 @@ fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !std.ArrayList(st.F
     }
     const paths = try core.checkpoint.shardFiles(gpa, io, dir);
     defer core.checkpoint.freeShardFiles(gpa, paths);
-    for (paths) |path| try out.append(gpa, try st.File.open(gpa, io, path));
+    for (paths) |path| {
+        var f = try st.File.open(gpa, io, path);
+        errdefer f.close(io);
+        try out.append(gpa, f);
+    }
     if (out.items.len == 0) return error.MissingWeight;
     return out;
 }
