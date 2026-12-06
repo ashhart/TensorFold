@@ -44,6 +44,7 @@ pub const Fixture = struct {
             const name = rows.chain.state(r.keying, &tokens, &.{}, &.{}, 64);
             const stem = std.fmt.bytesToHex(rows.chain.stem(name), .lower);
             var w = try rows.file.Writer.open(r.dir, &stem, ".st");
+            w.drop_cache = false;
             errdefer w.abort();
             try w.append(payload);
             const counts: [3]u32 = .{ 65, 0, 0 };

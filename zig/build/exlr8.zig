@@ -10,7 +10,7 @@ pub fn hostTests(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *s
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exlr8_oracle_test.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
     }) });
     const run = b.addRunArtifact(tests);
     run.setCwd(b.path("."));
