@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
 const probes = @import("contract_weight_only.zig");
+const fast = @import("contract_weight_only_fast.zig");
 const hc = @import("contract_hc_activation.zig");
 const pointwise = @import("contract_hc_pointwise.zig");
 const gdn = @import("contract_qwen4_gdn.zig");
@@ -26,6 +27,8 @@ pub const Suite = struct {
     hc_cases: [hc.count]hc.Case = undefined,
     pointwise_kernels: pointwise.Kernels,
     pointwise_cases: [pointwise.count]pointwise.Case = undefined,
+    greedy: cuda.Module,
+    argmax_cases: [fast.argmax_count]fast.ArgmaxCase = undefined,
     stream: cuda.Stream,
     moe_suite: ?*@import("contract_qwen4_moe.zig").Suite = null,
     gdn_suite: ?*gdn.Suite = null,
@@ -63,14 +66,27 @@ pub const Suite = struct {
         self.qsa_attn_suite = attention;
     }
     pub fn openImages(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, projection: []const u8, activation: []const u8, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
-        var weights = try probes.Kernels.loadWithOptions(gpu.d, projection, true, .{ .fast = true });
+        var weights = try probes.Kernels.loadWithOptions(gpu.d, projection, true, .{
+            .fast = true,
+            .fused_argmax = true,
+        });
         errdefer weights.close(stream) catch {};
         var gates = try hc.Kernels.load(gpu.d, activation, true);
         errdefer gates.close(stream) catch {};
         var points = try pointwise.Kernels.load(gpu.d, activation, true);
         errdefer points.close(stream) catch {};
-        self.* = .{ .kernels = weights, .hc_kernels = gates, .pointwise_kernels = points, .stream = stream };
+        var greedy = try cuda.Module.load(gpu.d, cuda.kernels.torch_argmax);
+        errdefer greedy.unload();
+        self.* = .{
+            .kernels = weights,
+            .hc_kernels = gates,
+            .pointwise_kernels = points,
+            .stream = stream,
+            .greedy = greedy,
+        };
         try probes.collect(a, gpu, stream, &self.kernels, &self.cases, out);
+        const pick = try self.greedy.function("tf_argmax_rows_i32_kernel");
+        try fast.collect(a, gpu, stream, &self.kernels, pick, &self.argmax_cases, out);
         try hc.collect(a, gpu, stream, &self.hc_kernels, &self.hc_cases, out);
         try pointwise.collect(a, gpu, stream, &self.pointwise_kernels, &self.pointwise_cases, out);
     }
@@ -88,6 +104,8 @@ pub const Suite = struct {
         for (&self.cases) |*case| case.deinit();
         for (&self.hc_cases) |*case| case.deinit();
         for (&self.pointwise_cases) |*case| case.deinit();
+        for (&self.argmax_cases) |*case| case.deinit();
+        self.greedy.unload();
         self.pointwise_kernels.close(self.stream) catch return;
         self.hc_kernels.close(self.stream) catch return;
         self.kernels.close(self.stream) catch return;
