@@ -1,5 +1,6 @@
 
 // q4_route's picks and weights from one threadgroup: each expert counts the experts q4_route's order puts before it.
+[[max_total_threads_per_threadgroup(1024)]]
 [[kernel]] void q4_route_group(device const bfloat *logits [[buffer(0)]], device int *picks [[buffer(1)]],
                                device bfloat *weights [[buffer(2)]], constant Route &g [[buffer(3)]], Q4_REPEAT_ARG
                                uint tid [[thread_index_in_threadgroup]], uint3 at [[threadgroup_position_in_grid]],
@@ -59,10 +60,12 @@
 }
 
 // TF_QWEN4_EXPERT_BLOCKS_CHECK: keep a result's 16-bit words, then count the words another pass made differently.
+[[max_total_threads_per_threadgroup(32)]]
 [[kernel]] void q4_check_keep(device const ushort *from [[buffer(0)]], device ushort *to [[buffer(1)]],
                               constant uint &n [[buffer(2)]], uint i [[thread_position_in_grid]]) {
     if (i < n) to[i] = from[i];
 }
+[[max_total_threads_per_threadgroup(32)]]
 [[kernel]] void q4_check_count(device const ushort *a [[buffer(0)]], device const ushort *b [[buffer(1)]],
                                device atomic_uint *counts [[buffer(2)]], constant uint2 &p [[buffer(3)]],
                                uint i [[thread_position_in_grid]]) {
