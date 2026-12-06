@@ -17,6 +17,8 @@ pub fn Gpu(comptime M: type) type {
     const Gdn = @import("metal_gdn.zig").Kernels(M);
     const Attention = @import("metal_attention.zig").Kernels(M);
     const Ple = @import("metal_ple.zig").Kernels(M);
+    const Loop4Hc = @import("metal_loop4hc.zig").Kernels(M);
+    const LoopWeights = @import("loop4hc_weights.zig").DeviceWeights(B);
     return struct {
         const Self = @This();
         pub const Storage = B;
@@ -34,6 +36,7 @@ pub fn Gpu(comptime M: type) type {
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
+        loop4hc: ?Loop4Hc = null,
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
@@ -91,6 +94,10 @@ pub fn Gpu(comptime M: type) type {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
         }
+        pub fn loadLoop4Hc(g: *Self, _: std.mem.Allocator) !void {
+            if (g.loop4hc != null) return;
+            g.loop4hc = try Loop4Hc.load(g.backend.device);
+        }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
@@ -105,7 +112,7 @@ pub fn Gpu(comptime M: type) type {
         fn drop(g: *Self) void {
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
-            inline for (.{ "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
+            inline for (.{ "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (g.rope) |b| g.backend.release(b);
             g.* = undefined;
         }
@@ -247,6 +254,90 @@ pub fn Gpu(comptime M: type) type {
                 try view(Ple.View, gated),                     try view(Ple.View, normed), try view(Ple.View, cin),          raw(Ple.View, w.conv),              stateView(Ple.View, try state.current(l.ple)),
                 stateView(Ple.View, try state.rowSpan(l.ple)),
             }, state.layout.state_bytes);
+        }
+        pub fn loop4hcWorkspaceEntry(
+            g: *Self,
+            w: *const LoopWeights,
+            p_idx: usize,
+            base: Tensor,
+            prevs: []const Tensor,
+            tilde: Tensor,
+            cat: Tensor,
+            base_rms: Tensor,
+            mid: Tensor,
+            out: Tensor,
+        ) !void {
+            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
+            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
+            var pv: [3]Loop4Hc.View = undefined;
+            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
+            try k.encodeWorkspaceEntry(
+                try g.encoder(),
+                w.adapter,
+                base.rows,
+                w.buffer,
+                w.layout,
+                p_idx,
+                try view(Loop4Hc.View, base),
+                pv[0..prevs.len],
+                .{
+                    .tilde = try view(Loop4Hc.View, tilde),
+                    .cat = try view(Loop4Hc.View, cat),
+                    .base_rms = try view(Loop4Hc.View, base_rms),
+                    .mid = try view(Loop4Hc.View, mid),
+                },
+                try view(Loop4Hc.View, out),
+            );
+        }
+        pub fn loop4hcCrossPassMixer(
+            g: *Self,
+            w: *const LoopWeights,
+            mixer_idx: usize,
+            p_idx: usize,
+            base: Tensor,
+            prevs: []const Tensor,
+            tilde: Tensor,
+            cat: Tensor,
+            base_rms: Tensor,
+            mid: Tensor,
+            out: Tensor,
+        ) !void {
+            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
+            if (prevs.len == 0 or prevs.len > 3) return error.Qwen4Loop4HcShape;
+            var pv: [3]Loop4Hc.View = undefined;
+            for (prevs, 0..) |t, i| pv[i] = try view(Loop4Hc.View, t);
+            try k.encodeCrossPassMixer(
+                try g.encoder(),
+                w.adapter,
+                base.rows,
+                w.buffer,
+                w.layout,
+                mixer_idx,
+                p_idx,
+                try view(Loop4Hc.View, base),
+                pv[0..prevs.len],
+                .{
+                    .tilde = try view(Loop4Hc.View, tilde),
+                    .cat = try view(Loop4Hc.View, cat),
+                    .base_rms = try view(Loop4Hc.View, base_rms),
+                    .mid = try view(Loop4Hc.View, mid),
+                },
+                try view(Loop4Hc.View, out),
+            );
+        }
+        pub fn loop4hcCdHidden(g: *Self, final_s: Tensor, ref_s: Tensor, omega: f32, eps: f32, out: Tensor) !void {
+            const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;
+            try k.encodeCdHidden(
+                try g.encoder(),
+                final_s.rows,
+                g.c.streams,
+                g.c.hidden,
+                omega,
+                eps,
+                try view(Loop4Hc.View, final_s),
+                try view(Loop4Hc.View, ref_s),
+                try view(Loop4Hc.View, out),
+            );
         }
     };
 }

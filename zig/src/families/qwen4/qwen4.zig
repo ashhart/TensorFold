@@ -56,6 +56,12 @@ pub const qsa_control_source = @import("qsa_control_source.zig");
 pub const cuda_ple = @import("cuda_ple.zig");
 pub const metal_ple = @import("metal_ple.zig");
 pub const metal_gdn = @import("metal_gdn.zig");
+pub const loop4hc_config = @import("loop4hc_config.zig");
+pub const loop4hc_adapter = @import("loop4hc_adapter.zig");
+pub const loop4hc_reference = @import("loop4hc_reference.zig");
+pub const loop4hc_weights = @import("loop4hc_weights.zig");
+pub const loop4hc_forward = @import("loop4hc_forward.zig");
+pub const metal_loop4hc = @import("metal_loop4hc.zig");
 pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
@@ -116,6 +122,7 @@ test {
     _ = @import("../../../tests/qwen4/qsa_norm_contract_test.zig");
     _ = @import("../../../tests/qwen4/ple_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
+    _ = @import("loop4hc_runtime_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");
