@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Opt-in imprint write cadence for the row cache: `TF_IMPRINT_MIN_TOKENS`, `TF_IMPRINT_MIN_NEW_TOKENS` and `TF_IMPRINT_MIN_TURNS` defer intermediate SSD writes; unset or 0 keeps today's writes byte for byte (#6260). Thanks @Paul-H-W-J.
+
 - `models`: label catalog quality scores from a superseded quality suite as legacy, and add `current_digest` and `legacy` to JSON quality records (#6638). Thanks @AlexanderYW for the report in #6632.
 
 - PR pre-flight: trace each documented behavior, option, refusal and capability to its production call site, with matching checklist items (#6636). Thanks @AlexanderYW for the report in #6630.
