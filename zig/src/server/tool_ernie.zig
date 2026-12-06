@@ -16,6 +16,11 @@ const invoke_end = "</invoke>";
 const param = "<parameter name=\"";
 const param_end = "</parameter>";
 
+/// `dsml` on a server whose tokenizer is ERNIE 5.5's; any other family's reply is returned as it was written.
+pub fn dsmlFor(srv: anytype, a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
+    return if (srv.text.native_ernie) dsml(a, text, tools, finished) else text;
+}
+
 /// Complete ERNIE blocks out of Markdown code as DSML; an open one, or one that may be in code, is cut while streaming.
 pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
     if (tools.len == 0) return text;
@@ -184,9 +189,15 @@ test "ERNIE 5.5 chat: a block streams as the whole reply's calls, its text held 
     for (want.items, got.items) |w, g| try std.testing.expectEqualStrings(w, g.items);
 }
 
-/// The shared reply path's rewrites, any family's: ERNIE's, then LFM2's (chat_generation.zig).
+/// The shared reply path's rewrites on an ERNIE 5.5 server: ERNIE's, then LFM2's (chat_generation.zig).
 fn shared(a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
-    return @import("tool_lfm2.zig").dsml(a, try dsml(a, text, tools, finished), tools, finished);
+    return sharedFor(true, a, text, tools, finished);
+}
+
+/// The shared reply path's rewrites as chat_generation.zig makes them, on an ERNIE 5.5 server or another family's.
+fn sharedFor(ernie: bool, a: Allocator, text: []const u8, tools: []const Value, finished: bool) Allocator.Error![]const u8 {
+    const srv: struct { text: struct { native_ernie: bool } } = .{ .text = .{ .native_ernie = ernie } };
+    return @import("tool_lfm2.zig").dsml(a, try dsmlFor(srv, a, text, tools, finished), tools, finished);
 }
 
 /// A reply quoting ERNIE's markup in Markdown code: in a fence, and in a span.
@@ -216,4 +227,34 @@ test "ERNIE 5.5 chat: markup in Markdown code stays the reply's bytes, whole and
     const after = try @import("tool_parse.zig").parse(a, try shared(a, quoted[0] ++ two_calls, tools, true), tools, null);
     try std.testing.expectEqual(@as(usize, 2), after.calls.?.len);
     try std.testing.expectEqualStrings(quoted[0] ++ "Two calls.", after.content);
+}
+
+test "ERNIE 5.5 chat: another family's reply in ERNIE's shape stays text, whole and at every byte of a stream" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parse = @import("tool_parse.zig").parse;
+    const lfm2 = @import("tool_lfm2.zig").dsml;
+    const tools = (try json.parse(a, test_tools)).ok.array;
+    const reply = "<tool_call><invoke name=\"add\"><parameter name=\"a\">1</parameter></invoke></tool_call>";
+    // before ERNIE's rewrite existed the shared path was LFM2's alone: no call, the envelope kept and counted refused
+    const was = try parse(a, try lfm2(a, reply, tools, true), tools, null);
+    try std.testing.expect(was.calls == null);
+    try std.testing.expectEqualStrings(reply, was.content);
+    const now = try parse(a, try sharedFor(false, a, reply, tools, true), tools, null);
+    try std.testing.expect(now.calls == null);
+    try std.testing.expectEqualStrings(was.content, now.content);
+    try std.testing.expectEqual(was.rejected_envelopes, now.rejected_envelopes);
+    var s = try @import("tool_stream.zig").Streamer.init(a, tools);
+    var deltas: std.ArrayList(Value) = .empty;
+    for (1..reply.len + 1) |n| {
+        const seen = try sharedFor(false, a, reply[0..n], tools, n == reply.len);
+        try std.testing.expectEqualStrings(try lfm2(a, reply[0..n], tools, n == reply.len), seen);
+        try s.feed(seen, &deltas);
+    }
+    try std.testing.expectEqual(@as(usize, 0), deltas.items.len); // no call streams
+    // the same bytes on an ERNIE 5.5 server are the call
+    const ernie = try parse(a, try sharedFor(true, a, reply, tools, true), tools, null);
+    try std.testing.expectEqual(@as(usize, 1), ernie.calls.?.len);
+    try std.testing.expectEqualStrings("", ernie.content);
 }
