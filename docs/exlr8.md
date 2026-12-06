@@ -109,3 +109,9 @@ The shared Qwen plan reads it on the same Metal and CUDA paths as Qwen3.8-27B. `
 read, record-checked and checksum-verified; the other widths are header-checked and left unread. MTP and image
 tensors stay BF16. See the [Qwen3.8-27B recipe](recipes/qwen3.8-27b.md#kindling-ai-exlr8-ornith-15-9b) for options and
 pending device checks.
+
+## Gemma 4 E4B family placement
+
+The Gemma adapter binds all three text profiles, including recorded BF16 projections and the K4 per-layer
+row table. See the [Gemma 4 E4B recipe](recipes/gemma-4-e4b-exlr8.md) for selection, file validation,
+unbound towers and pending device qualification.
