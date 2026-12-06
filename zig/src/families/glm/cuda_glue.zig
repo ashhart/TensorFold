@@ -15,6 +15,7 @@ pub const Set = struct {
     prompt: bool = false,
     linear: cuda.qlinear.Linear = .{},
     copy_rows: ?cuda.Function = null,
+    mul1: ?*const @import("cuda_mul1.zig").Runtime = null,
     /// A decode window's DSA select on many CTAs (cuda_sparse.decodeSelect; TF_GLM_DSEL, default on).
     dsel: bool = false,
     /// A decode window's index scores on glm_index_scores (TF_GLM_DSCORES; null keeps tf_glm_scores).

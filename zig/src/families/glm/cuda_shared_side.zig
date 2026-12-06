@@ -7,6 +7,7 @@ pub const Side = struct {
     s: cuda.Stream,
     fork: cuda.Event,
     join: cuda.Event,
+    mul1: ?@import("cuda_mul1.zig").Runtime = null,
     tfq3: ?cuda.tfq3.Kernels = null,
     tfq5: ?cuda.tfq5.Kernels = null,
 
@@ -18,6 +19,7 @@ pub const Side = struct {
         self.join = try cuda.Event.init(d, false);
         errdefer self.join.deinit();
         errdefer self.freeScratch();
+        if (m.mul1) |*r| self.mul1 = try r.clone(self.s);
         if (m.tfq3) |k| {
             self.tfq3 = k;
             const t = &self.tfq3.?;
@@ -52,6 +54,8 @@ pub const Side = struct {
             if (k.xrot) |*b| b.free();
             if (k.partials) |*b| b.free();
         }
+        if (self.mul1) |*r| r.deinit();
+        self.mul1 = null;
         self.tfq3 = null;
         self.tfq5 = null;
     }
@@ -65,6 +69,7 @@ pub const Side = struct {
     pub fn run(self: *Side, k: moe.Kernels, main: cuda.Stream, l: moe.Layer, b: moe.Scratch, x: u64, stride: usize, rows: usize, out: u64) !void {
         var shared = k;
         shared.prof = null; // The main FFN span encloses both branches; profiling events are main-stream-owned.
+        shared.set.mul1 = if (self.mul1) |*r| r else null;
         shared.set.tfq3 = if (self.tfq3) |*t| t else null;
         shared.set.tfq5 = if (self.tfq5) |*t| t else null;
         var work: Work = .{ .side = self, .main = main, .k = k, .shared_k = shared, .l = l, .b = b, .x = x, .stride = stride, .rows = rows, .out = out };
@@ -159,6 +164,7 @@ test "GLM shared expert: private dense scratch keeps plan capacities, borrowed m
     d.api.cuStreamDestroy_v2 = TestDriver.destroyStream;
     d.api.cuStreamSynchronize = TestDriver.sync;
     var m: fw.Modules = undefined;
+    m.mul1 = null;
     var t3: cuda.tfq3.Kernels = undefined;
     t3.d = &d;
     t3.xrot_elems = 512;

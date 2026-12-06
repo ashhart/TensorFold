@@ -148,6 +148,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Refuse unsupported safetensors tensor dtypes and non-qk4-divisible MoE dimensions with clear errors instead of panicking during weight loading (#6140).
 
+- GLM CUDA: load the Spark checkpoint’s mul1 attention, shared and dense MLP projections and 5-bit head; MTP and vision remain refused. Thanks to @sxuff for the [recipe](https://github.com/sxuff/glm53-flash-single-spark).
+
 - perf_receipt: forward pack logprobs fields and warm each arm's server (#6213). Thanks to @joshuaswarren.
 
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
