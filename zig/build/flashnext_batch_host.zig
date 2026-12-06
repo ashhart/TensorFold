@@ -96,8 +96,8 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     all.dependOn(gx_mb2_step);
     const ane_policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ane_policy.zig"), .target = b.graph.host });
     const ane_policy_run = b.addRunArtifact(b.addTest(.{ .root_module = ane_policy }));
-    const ane_default_off = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "Flash Next ANE default-off:", "Flash Next ANE handoff:", "Flash Next ANE maker:" } }));
-    const ane_step = b.step("test-flashnext-ane-policy-host", "Flash Next ANE opt-in gating, exact default-off prompt path, handoff ownership and maker scratch without devices");
+    const ane_default_off = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{ "Flash Next ANE default-off:", "Flash Next ANE handoff:", "Flash Next ANE maker:", "Flash Next ANE contract:" } }));
+    const ane_step = b.step("test-flashnext-ane-policy-host", "Flash Next ANE opt-in gating, default-off path, handoff, maker scratch and pack/merge contract cases without devices");
     ane_step.dependOn(&ane_policy_run.step);
     ane_step.dependOn(&ane_default_off.step);
     all.dependOn(ane_step);
