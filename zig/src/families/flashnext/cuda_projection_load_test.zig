@@ -322,3 +322,235 @@ test "stitched cuts refuse affine and F32 parts, other widths and a wrong local 
     past[2] = Ranges.of(&.{.{ .from = 40, .to = 64 }});
     try std.testing.expectError(error.UnexpectedTensor, source.stitchCut(a, &fake, "root", &heads_cut.delta_parts, &past, s.n, k64));
 }
+
+const FakeNvfp4 = struct {
+    scratch: [1024]u8 = undefined,
+    gs_b: f32 = 0.25,
+    bad: enum { none, weight, scale, scale2, extent, width, missing } = .none,
+
+    pub fn tensor(self: *FakeNvfp4, name: []const u8) !Tensor {
+        const part: usize = if (std.mem.startsWith(u8, name, "root.a.")) 0 else if (std.mem.startsWith(u8, name, "root.b.")) 1 else return error.MissingTensor;
+        const n: usize = if (part == 0) 3 else 5;
+        const k: usize = if (self.bad == .width and part == 1) 128 else 64;
+        if (std.mem.endsWith(u8, name, ".weight_scale_2")) {
+            if (self.bad == .missing) return error.MissingTensor;
+            const gs: f32 = if (part == 0) 0.25 else self.gs_b;
+            std.mem.writeInt(u32, self.scratch[0..4], @bitCast(gs), .little);
+            return .{ .dtype = if (self.bad == .scale2) .bf16 else .f32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = self.scratch[0..4] };
+        }
+        const is_scale = std.mem.endsWith(u8, name, ".weight_scale");
+        if (!is_scale and !std.mem.endsWith(u8, name, ".weight")) return error.MissingTensor;
+        const cols = if (is_scale) k / 16 else k / 2;
+        const len = n * cols;
+        @memset(&self.scratch, 0xee);
+        for (self.scratch[0..len], 0..) |*v, i| v.* = @truncate(i * 19 + part * 47 + @as(usize, if (is_scale) 97 else 11));
+        return .{
+            .dtype = if (is_scale) (if (self.bad == .scale) .u8 else .f8_e4m3) else (if (self.bad == .weight) .bf16 else .u8),
+            .rank = 2,
+            .shape = .{ n, cols, 1, 1, 1 },
+            .bytes = self.scratch[0 .. len - @as(usize, if (self.bad == .extent) 1 else 0)],
+        };
+    }
+};
+
+fn nvfp4StitchTrial(a: std.mem.Allocator) !void {
+    var fake: FakeNvfp4 = .{};
+    var value = try source.readStitchedNvfp4(a, &fake, "root", &.{ ".a", ".b" });
+    defer value.deinit(a);
+    try std.testing.expectEqual(@as(usize, 8), value.n);
+    try std.testing.expectEqual(@as(usize, 64), value.k);
+    try std.testing.expectEqual(@as(f32, 0.25), value.global_scale);
+    for (0..2) |part| {
+        const start: usize = if (part == 0) 0 else 3;
+        const n: usize = if (part == 0) 3 else 5;
+        for (0..n * 32) |i| try std.testing.expectEqual(@as(u8, @truncate(i * 19 + part * 47 + 11)), value.codes[start * 32 + i]);
+        for (0..n * 4) |i| try std.testing.expectEqual(@as(u8, @truncate(i * 19 + part * 47 + 97)), value.scales[start * 4 + i]);
+    }
+}
+
+test "NVFP4 stitching owns each shard plane, preserves row order and refuses mismatched or non-finite global scales" {
+    const a = std.testing.allocator;
+    try nvfp4StitchTrial(a);
+    try std.testing.checkAllAllocationFailures(a, nvfp4StitchTrial, .{});
+    for ([_]@FieldType(FakeNvfp4, "bad"){ .weight, .scale, .scale2, .extent, .width }) |bad| {
+        var fake: FakeNvfp4 = .{ .bad = bad };
+        try std.testing.expectError(error.UnexpectedTensor, source.readStitchedNvfp4(a, &fake, "root", &.{ ".a", ".b" }));
+    }
+    var diff: FakeNvfp4 = .{ .gs_b = 0.5 };
+    try std.testing.expectError(error.UnexpectedTensor, source.readStitchedNvfp4(a, &diff, "root", &.{ ".a", ".b" }));
+    var nan_gs: FakeNvfp4 = .{ .gs_b = std.math.nan(f32) };
+    try std.testing.expectError(error.UnexpectedTensor, source.readNvfp4(a, &nan_gs, "root.b"));
+    var miss: FakeNvfp4 = .{ .bad = .missing };
+    try std.testing.expectError(error.MissingTensor, source.readNvfp4(a, &miss, "root.a"));
+}
+
+test "MXFP8 and NVFP4 row and column cuts match the whole tensor's codes and scales" {
+    const a = std.testing.allocator;
+    var mc: [rows6 * cols256]u8 = undefined;
+    var ms: [rows6 * (cols256 / 32)]u8 = undefined;
+    for (&mc, 0..) |*b, i| b.* = @truncate(i * 13 + 3);
+    for (&ms, 0..) |*b, i| b.* = @truncate(i * 29 + 5);
+    const micro: source.Micro = .{ .n = rows6, .k = cols256, .codes = &mc, .scales = &ms };
+    for (0..2) |r| {
+        const rcut: Cut = .{ .from = 3 * r, .to = 3 * r + 3 };
+        var rc = try source.cutMicro(a, micro, rcut, .rows);
+        defer rc.deinit(a);
+        try std.testing.expectEqualSlices(u8, mc[rcut.from * cols256 ..][0 .. 3 * cols256], rc.codes);
+        try std.testing.expectEqualSlices(u8, ms[rcut.from * 8 ..][0 .. 3 * 8], rc.scales);
+        const ccut = try Cut.init(cols256, 2, r);
+        var cc = try source.cutMicro(a, micro, ccut, .cols);
+        defer cc.deinit(a);
+        for (0..rows6) |row| {
+            try std.testing.expectEqualSlices(u8, mc[row * cols256 + ccut.from ..][0..128], cc.codes[row * 128 ..][0..128]);
+            try std.testing.expectEqualSlices(u8, ms[row * 8 + ccut.from / 32 ..][0..4], cc.scales[row * 4 ..][0..4]);
+        }
+    }
+    try std.testing.expectError(error.UnexpectedTensor, source.cutMicro(a, micro, .{ .from = 16, .to = 80 }, .cols));
+    try std.testing.expectError(error.UnexpectedTensor, source.cutMicro(a, micro, .{ .from = 0, .to = 32 }, .cols));
+
+    var nc: [rows6 * (cols256 / 2)]u8 = undefined;
+    var ns: [rows6 * (cols256 / 16)]u8 = undefined;
+    for (&nc, 0..) |*b, i| b.* = @truncate(i * 17 + 9);
+    for (&ns, 0..) |*b, i| b.* = @truncate(i * 23 + 1);
+    const fp4: source.Nvfp4 = .{ .n = rows6, .k = cols256, .codes = &nc, .scales = &ns, .global_scale = 0.75 };
+    for (0..2) |r| {
+        const rcut: Cut = .{ .from = 3 * r, .to = 3 * r + 3 };
+        var rc = try source.cutNvfp4(a, fp4, rcut, .rows);
+        defer rc.deinit(a);
+        try std.testing.expectEqual(fp4.global_scale, rc.global_scale);
+        try std.testing.expectEqualSlices(u8, nc[rcut.from * 128 ..][0 .. 3 * 128], rc.codes);
+        try std.testing.expectEqualSlices(u8, ns[rcut.from * 16 ..][0 .. 3 * 16], rc.scales);
+        const ccut = try Cut.init(cols256, 2, r);
+        var cc = try source.cutNvfp4(a, fp4, ccut, .cols);
+        defer cc.deinit(a);
+        try std.testing.expectEqual(fp4.global_scale, cc.global_scale);
+        for (0..rows6) |row| {
+            try std.testing.expectEqualSlices(u8, nc[row * 128 + ccut.from / 2 ..][0..64], cc.codes[row * 64 ..][0..64]);
+            try std.testing.expectEqualSlices(u8, ns[row * 16 + ccut.from / 16 ..][0..8], cc.scales[row * 8 ..][0..8]);
+        }
+    }
+    try std.testing.expectError(error.UnexpectedTensor, source.cutNvfp4(a, fp4, .{ .from = 8, .to = 72 }, .cols));
+    try std.testing.expectError(error.UnexpectedTensor, source.cutNvfp4(a, fp4, .{ .from = 0, .to = 32 }, .cols));
+}
+
+test "stitchCutMicro and stitchCutNvfp4 slice ranged rows across parts and match whole-part bytes" {
+    const a = std.testing.allocator;
+    const parts = [_][]const u8{ ".a", ".b" };
+    const ranges = [_]Ranges{
+        Ranges.of(&.{ .{ .from = 0, .to = 1 }, .{ .from = 2, .to = 3 } }),
+        Ranges.of(&.{.{ .from = 1, .to = 4 }}),
+    };
+    var mf: Fake = .{};
+    var m_whole_a = try source.readMicro(a, &mf, "root.a");
+    defer m_whole_a.deinit(a);
+    var m_whole_b = try source.readMicro(a, &mf, "root.b");
+    defer m_whole_b.deinit(a);
+    var m_cut = try source.stitchCutMicro(a, &mf, "root", &parts, &ranges, 5, 64);
+    defer m_cut.deinit(a);
+    try std.testing.expectEqualSlices(u8, m_whole_a.codes[0..64], m_cut.codes[0..64]);
+    try std.testing.expectEqualSlices(u8, m_whole_a.codes[2 * 64 ..][0..64], m_cut.codes[64..128]);
+    try std.testing.expectEqualSlices(u8, m_whole_b.codes[64..][0 .. 3 * 64], m_cut.codes[128..][0 .. 3 * 64]);
+    try std.testing.expectEqualSlices(u8, m_whole_a.scales[0..2], m_cut.scales[0..2]);
+    try std.testing.expectEqualSlices(u8, m_whole_a.scales[4..6], m_cut.scales[2..4]);
+    try std.testing.expectEqualSlices(u8, m_whole_b.scales[2..8], m_cut.scales[4..10]);
+
+    var nf: FakeNvfp4 = .{};
+    var n_whole_a = try source.readNvfp4(a, &nf, "root.a");
+    defer n_whole_a.deinit(a);
+    var n_whole_b = try source.readNvfp4(a, &nf, "root.b");
+    defer n_whole_b.deinit(a);
+    var n_cut = try source.stitchCutNvfp4(a, &nf, "root", &parts, &ranges, 5, 64);
+    defer n_cut.deinit(a);
+    try std.testing.expectEqual(@as(f32, 0.25), n_cut.global_scale);
+    try std.testing.expectEqualSlices(u8, n_whole_a.codes[0..32], n_cut.codes[0..32]);
+    try std.testing.expectEqualSlices(u8, n_whole_a.codes[2 * 32 ..][0..32], n_cut.codes[32..64]);
+    try std.testing.expectEqualSlices(u8, n_whole_b.codes[32..][0 .. 3 * 32], n_cut.codes[64..][0 .. 3 * 32]);
+    try std.testing.expectEqualSlices(u8, n_whole_a.scales[0..4], n_cut.scales[0..4]);
+    try std.testing.expectEqualSlices(u8, n_whole_a.scales[8..12], n_cut.scales[4..8]);
+    try std.testing.expectEqualSlices(u8, n_whole_b.scales[4..16], n_cut.scales[8..20]);
+    var diff: FakeNvfp4 = .{ .gs_b = 0.5 };
+    try std.testing.expectError(error.UnexpectedTensor, source.stitchCutNvfp4(a, &diff, "root", &parts, &ranges, 5, 64));
+}
+
+const DequantStore = struct {
+    mode: enum { mxfp8, nvfp4 },
+    codes: []const u8,
+    scales: []const u8,
+    gs: f32 = 1.0,
+    gs_buf: [4]u8 = undefined,
+    n: usize,
+    k: usize,
+
+    pub fn tensor(self: *DequantStore, name: []const u8) !Tensor {
+        if (std.mem.endsWith(u8, name, ".weight_scale_2")) {
+            std.mem.writeInt(u32, &self.gs_buf, @bitCast(self.gs), .little);
+            return .{ .dtype = .f32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = &self.gs_buf };
+        }
+        if (std.mem.endsWith(u8, name, ".weight_scale")) {
+            return switch (self.mode) {
+                .mxfp8 => .{ .dtype = .u8, .rank = 2, .shape = .{ self.n, self.k / 32, 1, 1, 1 }, .bytes = self.scales },
+                .nvfp4 => .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ self.n, self.k / 16, 1, 1, 1 }, .bytes = self.scales },
+            };
+        }
+        if (std.mem.endsWith(u8, name, ".weight")) {
+            return switch (self.mode) {
+                .mxfp8 => .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ self.n, self.k, 1, 1, 1 }, .bytes = self.codes },
+                .nvfp4 => .{ .dtype = .u8, .rank = 2, .shape = .{ self.n, self.k / 2, 1, 1, 1 }, .bytes = self.codes },
+            };
+        }
+        return error.MissingTensor;
+    }
+};
+
+fn isBf16Nan(bits: u16) bool {
+    return (bits & 0x7FFF) > 0x7F80;
+}
+
+test "dequantRowsBf16 decodes known MXFP8 and NVFP4 bytes, preserves NaNs and matches nvfp4_rows rounding" {
+    const a = std.testing.allocator;
+    // MXFP8: 2 rows x 64 cols (2 UE8M0 scale groups per row)
+    var m_codes: [2 * 64]u8 = @splat(0x38); // E4M3 1.0
+    m_codes[1] = 0xC0; // -2.0
+    m_codes[2] = 0x01; // subnormal 2^-9
+    m_codes[3] = 0x7E; // 448.0
+    m_codes[4] = 0x7F; // +NaN
+    m_codes[5] = 0xFF; // -NaN
+    m_codes[64] = 0x40; // row 1 col 0: 2.0
+    const m_scales = [_]u8{ 127, 128, 0, 255 }; // 1.0, 2.0; row 1: 2^-127, NaN
+    var ms: DequantStore = .{ .mode = .mxfp8, .codes = &m_codes, .scales = &m_scales, .n = 2, .k = 64 };
+    const m_all = try source.dequantRowsBf16(a, &ms, "p", 2, 64, null);
+    defer a.free(m_all);
+    try std.testing.expectEqual(@as(u16, 0x3F80), m_all[0]); // 1.0 * 1.0
+    try std.testing.expectEqual(@as(u16, 0xC000), m_all[1]); // -2.0 * 1.0
+    try std.testing.expectEqual(@as(u16, 0x3B00), m_all[2]); // 2^-9 * 1.0
+    try std.testing.expectEqual(@as(u16, 0x43E0), m_all[3]); // 448.0 * 1.0
+    try std.testing.expect(isBf16Nan(m_all[4]) and isBf16Nan(m_all[5])); // E4M3 NaNs preserved
+    try std.testing.expectEqual(@as(u16, 0x4000), m_all[32]); // 1.0 * 2.0 (group 1)
+    try std.testing.expectEqual(@as(u16, 0x0080), m_all[64]); // 2.0 * 2^-127 = 2^-126
+    try std.testing.expect(isBf16Nan(m_all[96])); // UE8M0 255 NaN preserved
+    const m_sel = try source.dequantRowsBf16(a, &ms, "p", 2, 64, &.{ 1, 0 });
+    defer a.free(m_sel);
+    try std.testing.expectEqualSlices(u16, m_all[64..128], m_sel[0..64]);
+    try std.testing.expectEqualSlices(u16, m_all[0..64], m_sel[64..128]);
+    try std.testing.expectError(error.UnexpectedTensor, source.dequantRowsBf16(a, &ms, "p", 2, 64, &.{2}));
+
+    // NVFP4: 2 rows x 64 cols (4 E4M3 scale groups per row)
+    var n_codes: [2 * 32]u8 = @splat(0x00);
+    n_codes[0] = 0xA3; // lo=1.5, hi=-1.0
+    n_codes[1] = 0xF7; // lo=6.0, hi=-6.0
+    n_codes[32] = 0x03; // row 1 col 0: lo=1.5 (rounding-order vector)
+    const n_scales = [_]u8{ 0x38, 0x7F, 0x38, 0x38, 0x05, 0x38, 0x38, 0x38 };
+    var ns: DequantStore = .{ .mode = .nvfp4, .codes = &n_codes, .scales = &n_scales, .gs = 0.5, .n = 2, .k = 64 };
+    const n_all = try source.dequantRowsBf16(a, &ns, "p", 2, 64, null);
+    defer a.free(n_all);
+    try std.testing.expectEqual(@as(u16, 0x3F40), n_all[0]); // 1.5 * 1.0 * 0.5 = 0.75
+    try std.testing.expectEqual(@as(u16, 0xBF00), n_all[1]); // -1.0 * 1.0 * 0.5 = -0.5
+    try std.testing.expectEqual(@as(u16, 0x4040), n_all[2]); // 6.0 * 1.0 * 0.5 = 3.0
+    try std.testing.expectEqual(@as(u16, 0xC040), n_all[3]); // -6.0 * 1.0 * 0.5 = -3.0
+    try std.testing.expect(isBf16Nan(n_all[16])); // E4M3 group scale 0x7F NaN preserved
+    // Exact rounding order matching core/nvfp4_rows.zig: (1.5 * e4m3(0x05)) * 0x42891112 -> 0x3F81
+    ns.gs = @bitCast(@as(u32, 0x4289_1112));
+    const n_round = try source.dequantRowsBf16(a, &ns, "p", 2, 64, &.{1});
+    defer a.free(n_round);
+    try std.testing.expectEqual(@as(u16, 0x3F81), n_round[0]);
+}
