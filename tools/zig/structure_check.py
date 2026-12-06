@@ -17,6 +17,7 @@ COMPILER = frozenset({"std", "builtin"})
 CORE = "core"
 # Cross-family reaches agreed to stay; every other new family -> family edge is an ERROR.
 ALLOWED_FAMILY_EDGES = {
+    ("families/gemma4", "families/qwen_shared"): "Gemma reuses the EXLR8 reader with its own placement policy.",
     ("families/qwen27", "families/qwen_shared"): "Qwen27 Metal shares EXLR8 placement with its CUDA adapter.",
     ("families/qwen3_5", "families/qwen_shared"): "Qwen27 CUDA shares EXLR8 placement with its Metal adapter.",
     ("families/qwen3", "families/llama"): "Qwen3's Metal prompt path runs llama's dense Metal forward.",
