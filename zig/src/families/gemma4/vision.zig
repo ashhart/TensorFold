@@ -309,7 +309,7 @@ pub fn bf16(x: f32) u16 {
 fn rope(cs: []u16, sn: []u16, gw: u32, P: u32) void {
     const half = head_dim / 2;
     var inv: [half / 2]f32 = undefined;
-    for (&inv, 0..) |*f, i| f.* = 1.0 / std.math.pow(f32, rope_theta, @as(f32, @floatFromInt(2 * i)) / @as(f32, half));
+    @import("rope_freq").selected(rope_theta, half, inv.len, .pow_f32, @import("sys").environment.canonicalRope(), &inv);
     for (0..P) |p| for (0..head_dim) |d| {
         const axis: f32 = @floatFromInt(if (d < half) p % gw else p / gw);
         const angle = axis * inv[(d % half) % (half / 2)];

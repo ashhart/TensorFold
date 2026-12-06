@@ -207,7 +207,7 @@ pub const Drafter = struct {
         const kw = c.kv_heads * dim;
         const r = @max(rows_most, absorb_most);
         var inv: [dim / 2]f32 = undefined;
-        for (&inv, 0..) |*f, i| f.* = @floatCast(1.0 / std.math.pow(f64, c.theta, 2.0 * @as(f64, @floatFromInt(i)) / dim));
+        @import("rope_freq").selected(c.theta, dim, inv.len, .reciprocal_f64, @import("sys").environment.canonicalRope(), &inv);
         x.x = .{
             .inv = try x.alloc(dim / 2 * 4),
             .ids = try x.alloc(rows_most * 4),

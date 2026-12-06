@@ -1,6 +1,13 @@
 //! Safe host targets. Recording fixtures execute no GPU call; compile objects use only embedded source strings.
 const std = @import("std");
 pub fn tests(b: *std.Build, sources: *std.Build.Module) *std.Build.Step {
+    const rope_root = b.createModule(.{ .root_source_file = b.path("zig/gemma4_rope_host.zig"), .target = b.graph.host, .link_libc = true });
+    const rope_opts = b.addOptions();
+    rope_opts.addOption(bool, "negative", b.option(bool, "rope-negative", "Require canonical words from the unopted legacy table as a negative control") orelse false);
+    rope_root.addOptions("rope_gate", rope_opts);
+    const rope_run = b.addRunArtifact(b.addTest(.{ .root_module = rope_root, .filters = &.{"Gemma RoPE:"} }));
+    rope_run.has_side_effects = true;
+    b.step("test-gemma4-rope-host", "Actual Gemma rotary table dispatch with canonical opt-in and legacy defaults").dependOn(&rope_run.step);
     const parts = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/gemma4/model_parts_test.zig"), .target = b.graph.host }) }));
     parts.has_side_effects = true;
     b.step("test-gemma4-load-parts-host", "Production late constructor with faulting GPU boundary").dependOn(&parts.step);

@@ -179,7 +179,7 @@ pub const shared_kv = @import("core/shared_kv.zig");
 pub const kv_pool = @import("core/kv_pool.zig");
 pub const kv_prompts = @import("core/kv_prompts.zig");
 
-pub const rope_freq = @import("core/rope_freq.zig");
+pub const rope_freq = @import("rope_freq");
 
 pub const shared_attention = @import("core/shared_attention.zig");
 /// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue.

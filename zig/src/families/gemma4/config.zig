@@ -129,12 +129,9 @@ pub fn headDim(index: usize) usize {
 
 /// RoPE inverse frequencies for a layer kind, as float32 [dim / 2]: zero for pairs proportional RoPE leaves alone.
 pub fn inverseFrequencies(is_global: bool, out: []f32) void {
-    const dim: f64 = if (is_global) global_dim else sliding_dim;
+    const dim: usize = if (is_global) global_dim else sliding_dim;
     const theta = if (is_global) global_theta else sliding_theta;
-    for (out, 0..) |*f, i| {
-        const rotated = !is_global or i < global_rotated;
-        f.* = if (rotated) @floatCast(1.0 / std.math.pow(f64, theta, 2.0 * @as(f64, @floatFromInt(i)) / dim)) else 0.0;
-    }
+    @import("rope_freq").selected(theta, dim, if (is_global) global_rotated else out.len, .reciprocal_f64, @import("sys").environment.canonicalRope(), out);
 }
 
 fn object(v: std.json.Value) Error!std.json.ObjectMap {

@@ -149,7 +149,7 @@ pub const Tower = struct {
 fn rope(cs: []u16, sn: []u16, gw: usize, p: usize) void {
     const half = D / 2;
     var inv: [half / 2]f32 = undefined;
-    for (&inv, 0..) |*f, i| f.* = 1.0 / std.math.pow(f32, rope_theta, @as(f32, @floatFromInt(2 * i)) / @as(f32, half));
+    @import("rope_freq").selected(rope_theta, half, inv.len, .pow_f32, @import("sys").environment.canonicalRope(), &inv);
     for (0..p) |q| for (0..D) |dd| {
         const axis: f32 = @floatFromInt(if (dd < half) q % gw else q / gw);
         const angle = axis * inv[(dd % half) % (half / 2)];

@@ -154,6 +154,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN35_CHUNK_SOLO", .scope = .cuda, .kind = .size, .forms = "a solo prompt pass's rows, 4096 (off) or 8192" },
     .{ .name = "TF_ROCE_HCA", .scope = .cuda, .kind = .names, .max = 2, .forms = "one or two RDMA device names, comma-separated (the RoCE all-gather stripes over at most two)" },
     .{ .name = "TF_GEMMA4_CHUNK_SOLO", .scope = .gemma4, .kind = .size, .forms = "a solo prompt pass's rows, a multiple of 512 up to 4096" },
+    .{ .name = "TF_CANONICAL_ROPE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 opts remaining Gemma 4 and Qwen vision tables into canonical rotary words)" },
     .{ .name = "TF_GEMMA4_ARGMAX_GRAPH", .scope = .gemma4, .kind = .flag, .forms = "0 or 1 (1 puts a greedy round's argmax in the target graph; default 0)" },
     .{ .name = "TF_DRAMA_PREFILL_ROWS", .scope = .drama3, .kind = .u32, .trim = " ", .forms = "whole prompt rows a chunk, 1 through 1024 (checked when a Drama 3 checkpoint opens)" },
     .{ .name = "TF_DRAMA_REFERENCE_CACHE", .scope = .drama3, .kind = .u32, .trim = " ", .forms = "kept reference states, 0 (off) through 16 (checked when a Drama 3 checkpoint opens)" },
@@ -507,6 +508,10 @@ fn decode(comptime T: type, n: u64) T {
         .float => @floatCast(@as(f64, @bitCast(n))),
         else => @intCast(n),
     };
+}
+
+pub fn canonicalRope() bool {
+    return read(bool, "TF_CANONICAL_ROPE", false) catch @panic("TF_CANONICAL_ROPE must be 0 or 1");
 }
 
 pub fn read(comptime T: type, name: [:0]const u8, default: T) Error!T {

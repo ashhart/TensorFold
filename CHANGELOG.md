@@ -106,6 +106,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CLI: add unified `--tfq` pull flag (with `--tfq5` alias), quality tier aliases, and codec grades 15..50 (step 5) with fail-closed tier lookup (#5658).
 
 - Qwen4 CUDA: report exact input-table residency and support explicit BF16 device or mapped-host embedding placement; unset keeps existing row lookup (#6381).
+- RoPE: centralize the remaining Gemma 4 and Qwen vision tables; `TF_CANONICAL_ROPE=1` opts into canonical FP32 words while defaults retain existing words (#1852).
 - serve and info: accept `REPO@REVISION` (a full commit SHA pins only its own snapshot) and serve a snapshot-only cache without refs/main. Thanks @joshuaswarren (#6614, #6390).
 
 - Flash Next HIP sparse attention now dispatches groups of 7-8 query heads per kv head to a dedicated 8-head specialization with lower LDS usage, and unused (#6307).

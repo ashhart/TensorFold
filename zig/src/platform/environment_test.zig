@@ -398,3 +398,9 @@ test "environment: a malformed calibration setting stops a Metal start naming th
         try t.expect((try e.refusal(a, Env{ .name = c.name, .raw = c.raw }, .{ .cuda = true })) == null);
     }
 }
+test "environment: canonical RoPE is strictly default-off with an explicit 1 opt-in" {
+    for ([_]?[]const u8{ null, "", " ", "0" }) |raw|
+        try t.expect(!try e.value(bool, "TF_CANONICAL_ROPE", raw, false));
+    try t.expect(try e.value(bool, "TF_CANONICAL_ROPE", "1", false));
+    try t.expectError(error.InvalidEnvironment, e.value(bool, "TF_CANONICAL_ROPE", "true", false));
+}

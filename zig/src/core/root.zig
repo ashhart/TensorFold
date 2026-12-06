@@ -57,7 +57,7 @@ pub const bf16_round = @import("bf16_round");
 pub const joint_schema = @import("joint_schema/joint_schema.zig");
 pub const rope_yarn = @import("rope_yarn.zig");
 /// transformers' default and proportional RoPE inverse frequencies in fp32, word for word.
-pub const rope_freq = @import("rope_freq.zig");
+pub const rope_freq = @import("rope_freq");
 pub const embed_ref = @import("embed_ref.zig");
 /// The kernel contract every GPU kernel's test registers with (zig/tests/contract, tf-cuda-test kernel-contract).
 pub const contract = @import("contract.zig");

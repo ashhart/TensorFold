@@ -130,7 +130,7 @@ pub fn projection(d: *Dev, repack: ze.H, c: *const Checkpoint, prefix: []const u
 
 fn invFreq(comptime n: usize, theta: f64, dim: f64, rotated: usize) [n]f32 {
     var t: [n]f32 = @splat(0);
-    for (0..@min(n, rotated)) |i| t[i] = @floatCast(1.0 / std.math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) / dim));
+    @import("rope_freq").selected(theta, @intFromFloat(dim), rotated, .reciprocal_f64, @import("sys").environment.canonicalRope(), &t);
     return t;
 }
 
