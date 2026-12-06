@@ -512,8 +512,8 @@ pub const Gather = struct {
         return true;
     }
 
-    pub fn gatherFused(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize, d: usize, post: Post) !void {
-        return @import("roce_fuse_launch.zig").run(g, stream, send, recv, bytes, d, post);
+    pub fn gatherFused(g: *Gather, stream: abi.Stream, send: abi.DevicePtr, recv: abi.DevicePtr, bytes: usize, d: usize, epilogue: Post) !void {
+        return @import("roce_fuse_launch.zig").run(g, stream, send, recv, bytes, d, epilogue);
     }
 
     /// An error if a wait timed out on the GPU or the proxy failed (the host checks after a synchronize).
