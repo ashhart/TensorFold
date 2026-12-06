@@ -249,7 +249,7 @@ kernel void tf_train_project(const device bfloat* x [[buffer(0)]],
   if (lane == 0) p[size_t(r) * k + j] = n > 0 ? s * rsqrt(n) : 0;
 }
 
-// y[r, j] += scale xa[r] . b[:, j], skipping zero-gated fact blocks and zero ReLU^2 pocket neurons (0 ULP exact).
+// y[r, j] += scale xa[r] . b[:, j], skipping +-0 xa ranks: the dense loop's bytes for finite b, sum not -0.0 (FMA).
 kernel void tf_train_lora_out(const device float* xa [[buffer(0)]],
                               const device float* b [[buffer(1)]],
                               device bfloat* y [[buffer(2)]],
