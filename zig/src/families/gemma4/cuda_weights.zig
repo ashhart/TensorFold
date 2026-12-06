@@ -13,6 +13,8 @@ const AffineN = cuda.qlinear.AffineN;
 pub const Proj = union(enum) {
     a4: Affine4,
     an: AffineN,
+    x8: @import("cuda_exlr8.zig").Weight,
+    bf: @import("cuda_exlr8.zig").Bf16,
 
     pub fn n(p: Proj) usize {
         return switch (p) {
@@ -51,7 +53,7 @@ pub const Layer = struct {
 pub const Ple = struct { gate: Proj, project: Proj, post_norm: u64 };
 
 /// The E-series' per-layer inputs: the token table as MLX stores it, the model projection, the 256-wide norm.
-pub const PleModel = struct { table_w: u64, table_s: u64, table_b: u64, table_bits: u4, project: Proj, norm: u64 };
+pub const PleModel = struct { table_w: u64, table_s: u64, table_b: u64, table_bits: u4, project: Proj, norm: u64, table_x8: ?@import("cuda_exlr8.zig").Lookup = null };
 
 pub const Weights = struct {
     gpa: std.mem.Allocator,
@@ -72,15 +74,18 @@ pub const Weights = struct {
     /// The 31B's image tower (--vision), null without.
     tower: ?Tower = null,
     buffers: std.ArrayList(DeviceBuffer) = .empty,
+    exlr8: ?*@import("cuda_exlr8.zig").Kit = null,
 
     /// Token rows at ids into out [rows, hidden], each value times `scale` as MLX rounds it.
     pub fn embed(w: *const Weights, e: *const cuda.embed_rows.EmbedRows, s: cuda.Stream, ids: u64, out: u64, rows: usize, scale: f32) !void {
         const h = w.config.geo.hidden;
+        if (w.exlr8) |kit| return kit.embed(s, w.embed_w, ids, out, rows, h, scale);
         if (w.head == .a4) return e.tiles4(s, ids, w.head.a4, out, rows, scale);
         return e.affine(s, ids, w.embed_w, w.embed_s, w.embed_b, out, rows, h, .{ .bits = @intCast(w.embed_bits), .group = cfg.group, .scale = scale });
     }
 
     pub fn deinit(w: *Weights) void {
+        if (w.exlr8) |kit| kit.deinit(w.gpa);
         for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
         w.gpa.free(w.layers);
@@ -97,7 +102,7 @@ pub const Weights = struct {
         return b.ptr;
     }
 
-    fn upload(w: *Weights, d: *const cuda.Driver, bytes: []const u8) !u64 {
+    pub fn upload(w: *Weights, d: *const cuda.Driver, bytes: []const u8) !u64 {
         const b = try DeviceBuffer.fromHost(d, bytes);
         errdefer {
             var x = b;
@@ -196,6 +201,18 @@ const lm = "language_model.model.";
 
 /// Admission as Metal's (MLX affine 2-6 and 8 bits, groups of 64), every tensor checked. `layers` caps them (checks).
 pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, images: bool) !Weights {
+    return loadVariant(gpa, io, d, s, k, dir, layers, images, null);
+}
+
+pub fn loadVariant(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, k: *const kern.Kernels, dir: []const u8, layers: ?usize, images: bool, variant: ?[]const u8) !Weights {
+    if (try @import("exlr8_reader.zig").open(core.exlr8, gpa, io, dir, variant)) |r| {
+        if (images) {
+            r.deinit(io);
+            return error.GemmaESeriesImagesNotServed;
+        }
+        return @import("cuda_exlr8_weights.zig").load(gpa, io, d, k, dir, r, layers);
+    }
+    if (variant != null) return error.GemmaVariantNeedsExlr8;
     const c = try cfg.Config.read(gpa, io, dir);
     if (c.geo.layer_input != 0) try requireAffineInputs(c) else try c.requireDense(); // the E-series (#1222)
     if (c.geo.layer_input != 0 and images) return error.GemmaESeriesImagesNotServed;

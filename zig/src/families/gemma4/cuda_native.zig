@@ -18,7 +18,7 @@ const dfl = @import("cuda_dflash.zig");
 pub fn Family(comptime name: []const u8) type {
     return struct {
         pub const model_type = name;
-        pub const formats: []const []const u8 = &.{ "mlx-q2g64", "mlx-q3g64", "mlx-q4g64", "mlx-q5g64", "mlx-q6g64", "mlx-q8g64" };
+        pub const formats: []const []const u8 = if (std.mem.eql(u8, name, "gemma4")) &.{ "mlx-q2g64", "mlx-q3g64", "mlx-q4g64", "mlx-q5g64", "mlx-q6g64", "mlx-q8g64", "exlr8" } else &.{ "mlx-q2g64", "mlx-q3g64", "mlx-q4g64", "mlx-q5g64", "mlx-q6g64", "mlx-q8g64" };
         pub const default_context: i64 = 32768;
         pub const max_segments: u32 = 1;
         pub const prompt_rows: u32 = be.prompt_rows;
@@ -54,7 +54,7 @@ const native = @This();
 /// The server's reading of the room left after the weights; null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 /// No `precision` field (refused by name). --vision: the 12B's embedder. kv_pages false, a drafter or env =0: linear.
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null, vision: ?cv.Limits = null, drafter: ?[]const u8 = null, kv_pages: bool = true };
+pub const Options = struct { variant: ?[]const u8 = null, context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null, vision: ?cv.Limits = null, drafter: ?[]const u8 = null, kv_pages: bool = true };
 
 pub const Loaded = struct {
     backend: lanes.backend.Backend,
@@ -141,7 +141,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     if (paged) try own.k.win.loadPages(ctx.d);
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
-    own.w = try wts.load(gpa, io, ctx.d, own.s, &own.k, dir, null, o.vision != null);
+    own.w = try wts.loadVariant(gpa, io, ctx.d, own.s, &own.k, dir, null, o.vision != null, o.variant);
     errdefer own.w.deinit();
     // pages alias a shared layer's owner (cuda_pages.alias); the TF_KV_SHARE store is not checked with them yet
     if (try @import("core").kv_prompts.sharing() > 0 and own.w.config.geo.shared_layers > 0) return error.SharedCacheOwnersNotServed;

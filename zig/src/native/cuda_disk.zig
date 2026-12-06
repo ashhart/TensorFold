@@ -128,6 +128,9 @@ pub fn keptKey(comptime K: type, a: Allocator, io: std.Io, g: *const cuda.Contex
     const P = if (@hasDecl(K, "view")) K.view else K; // a kept image's family declares its policy in its view
     if (comptime !@hasDecl(P, "policy")) return id;
     const resolved = P.policy(owner);
+    if (comptime @typeInfo(@TypeOf(resolved)) == .optional) {
+        return if (resolved) |policy_words| persistence_policy.extend(id, P.policy_domain, &policy_words) else id;
+    }
     return persistence_policy.extend(id, P.policy_domain, &resolved);
 }
 
