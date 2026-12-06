@@ -4,11 +4,15 @@ const api = @import("engine_api");
 
 /// Sets what `o` asks of `F` in `opts`; false with `problem` set when F cannot take a flag given (--precision).
 pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8) bool {
+    const requested = if (comptime @hasDecl(F, "requestedLanes")) F.requestedLanes(o.lanes, o.lanes_fixed) catch |err| {
+        problem.* = F.explain(null, err) orelse @errorName(err);
+        return false;
+    } else o.lanes;
     if (@hasField(F.Options, "slide_forget")) opts.slide_forget = api.pocket_usage.enabled(o.slide, o.slide_forget);
     if (@hasField(F.Options, "mtp_drafts")) opts.mtp_drafts = o.mtp_drafts;
     if (@hasField(F.Options, "mtp_confidence")) opts.mtp_confidence = o.mtp_confidence;
     if (@hasField(F.Options, "mtp_drafts") and o.mtp_drafts == 0) opts.drafts = false;
-    if (@hasField(F.Options, "lanes")) opts.lanes = o.lanes;
+    if (@hasField(F.Options, "lanes")) opts.lanes = requested;
     if (@hasField(F.Options, "lanes_fixed")) opts.lanes_fixed = o.lanes_fixed;
     if (@hasField(F.Options, "one_stream")) opts.one_stream = o.lanes == 1;
     if (@hasField(F.Options, "rank")) {
@@ -158,4 +162,17 @@ test "fact usage: native CUDA options require both slide and explicit forgetting
         try std.testing.expectEqual(slide and forget, o.slide_forget);
         try std.testing.expectEqual(slide and forget, api.pocket_usage.enabled(request.slide, request.slide_forget));
     };
+}
+
+test "CUDA lifecycle: adapters cap automatic requests and name explicit overflow before loading" {
+    inline for (.{ @import("dory").native, @import("hy4_flash_fp8").native, @import("inkling2").native }, .{ 8, 32, 16 }) |F, limit| {
+        var options: F.Options = .{ .context = 4096, .drafts = false };
+        var why: []const u8 = "";
+        try std.testing.expect(set(F, .{ .dir = "", .model_type = F.model_type, .lanes = 64 }, &options, &why));
+        try std.testing.expectEqual(@as(u32, limit), try F.requestedLanes(64, false));
+        try std.testing.expect(set(F, .{ .dir = "", .model_type = F.model_type, .lanes = limit, .lanes_fixed = true }, &options, &why));
+        try std.testing.expect(!set(F, .{ .dir = "", .model_type = F.model_type, .lanes = limit + 1, .lanes_fixed = true }, &options, &why));
+        try std.testing.expect(std.mem.indexOf(u8, why, "--parallel") != null);
+        try std.testing.expect(std.mem.indexOf(u8, why, std.fmt.comptimePrint("{d}", .{limit})) != null);
+    }
 }
