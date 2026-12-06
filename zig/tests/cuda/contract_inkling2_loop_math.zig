@@ -319,6 +319,7 @@ pub const Messages = struct {
 const gate_shapes = [_]c.Shape{
     .{ .rows = 1, .n = mini_h, .k = 2 * mini_h },
     .{ .rows = 16, .n = mini_h, .k = 2 * mini_h },
+    .{ .rows = 131, .n = mini_h, .k = 2 * mini_h }, // prompt blocks of 4 and 8 rows, then a 3-row tail
     .{ .rows = 2048, .n = 128, .k = 256 },
 };
 

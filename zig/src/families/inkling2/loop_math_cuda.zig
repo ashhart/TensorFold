@@ -161,9 +161,9 @@ fn launchDown(f: cuda.Function, s: cuda.Stream, at: [4]u64, rows: usize, y: usiz
 const down_rows: usize = 4;
 const up_rows: usize = 8;
 
-/// Gate-up blocks: one row a block below up_rows rows (decode keeps its launch), else up_rows rows a block.
+/// Gate-up blocks: one row a block up to 128 rows (a decode round keeps its launch), else up_rows rows a block.
 fn upBlocks(rows: usize) usize {
-    return if (rows < up_rows) rows else (rows + up_rows - 1) / up_rows;
+    return if (rows <= 128) rows else (rows + up_rows - 1) / up_rows;
 }
 
 /// The up half: forget/gain from zeta and the four-step output, 64 columns a block.
