@@ -580,11 +580,7 @@ pub const Store = struct {
     /// One log line after a prompt pass: where it resumed, how many states it kept, and what the store holds.
     pub const report = @import("prompt_cache_report.zig").report;
 
-    pub fn fail(s: *Store, at: u32, err: anyerror) bool {
-        defer s.counts.failed += 1;
-        note("keeping {d} tokens failed ({s}); a later turn prefills them", .{ at, @errorName(err) });
-        return false;
-    }
+    pub const fail = @import("prompt_cache_note.zig").fail;
 
     /// The entry to free first, never `skip`: a superseded one, no branch point, oldest; else the oldest, rewind last.
     pub const victimBut = policy.victimBut;
