@@ -7,8 +7,20 @@
 // softmax, then a per-dimension weighted V sum over 16-key blocks.
 // Shared usage: 7168*4 + 256*4 + 256*4 = 30720 bytes, at the host's
 // declared limit, so the served context is capped by kStreamKeys.
+// -DSTREAM_GLOBAL moves the score stream to a coherent f32 storage
+// buffer (binding 4, one total-keys region per workgroup); the host
+// selects that image only when total keys exceed kStreamKeys.
 
 const uint kStreamKeys = 7168u;
+
+#ifdef STREAM_GLOBAL
+layout(set = 0, binding = 4, std430) coherent buffer Stream {
+    float values[];
+} stream_data;
+#define STREAM(i) stream_data.values[stream_base + i]
+#else
+#define STREAM(i) scores[i]
+#endif
 
 #ifndef SDPA_DIM
 #define SDPA_DIM 256
@@ -67,7 +79,9 @@ layout(set = 0, binding = 3, std430) writeonly buffer Y { float v[]; } ybuf;
 layout(set = 0, binding = 3, std430) writeonly buffer Y { uint16_t v[]; } ybuf;
 #endif
 
+#ifndef STREAM_GLOBAL
 shared float scores[kStreamKeys];
+#endif
 shared float red[256];
 shared float qs[256];
 
@@ -77,9 +91,16 @@ void main() {
     const uint thread = gl_LocalInvocationID.x;
     const uint D = SDPA_DIM;
 
+#ifdef STREAM_GLOBAL
+    // Row * heads + head names this row-head's matrix_k-word (total-keys)
+    // score region; the causal bound alone caps the stream.
+    const uint stream_base = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * params.matrix_k;
+    uint key_end = params.matrix_k - params.dims + row + 1u;
+#else
     // The causal bound the served shapes ride, capped by the shared score
     // buffer.
     uint key_end = min(params.matrix_k - params.dims + row + 1u, kStreamKeys);
+#endif
     uint kv_head = head / (params.matrix_m / params.matrix_n);
     uint k_row_stride = params.shape[2];
     uint k_head_base = kv_head * params.shape[1];
@@ -101,9 +122,12 @@ void main() {
         for (uint d = 0u; d < D; ++d) {
             s += qs[d] * bf16_to_f32(uint(kbuf.v[kbase + d]));
         }
-        scores[index] = s;
+        STREAM(index) = s;
         lmax = nan_max(lmax, s);
     }
+#ifdef STREAM_GLOBAL
+    memoryBarrierBuffer();
+#endif
     red[thread] = lmax;
     barrier();
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
@@ -128,10 +152,13 @@ void main() {
 
     float lsum = 0.0;
     for (uint index = thread; index < key_end; index += 256u) {
-        float w = exp(scores[index] - m);
-        scores[index] = w;
+        float w = exp(STREAM(index) - m);
+        STREAM(index) = w;
         lsum += w;
     }
+#ifdef STREAM_GLOBAL
+    memoryBarrierBuffer();
+#endif
     red[thread] = lsum;
     barrier();
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
@@ -146,12 +173,12 @@ void main() {
     for (; key + 16u <= key_end; key += 16u) {
         float b = 0.0;
         for (uint j = 0u; j < 16u; ++j) {
-            b += scores[key + j] * bf16_to_f32(uint(vbuf.v[k_head_base + (key + j) * k_row_stride + thread]));
+            b += STREAM(key + j) * bf16_to_f32(uint(vbuf.v[k_head_base + (key + j) * k_row_stride + thread]));
         }
         acc += b;
     }
     for (; key < key_end; ++key) {
-        acc += scores[key] * bf16_to_f32(uint(vbuf.v[k_head_base + key * k_row_stride + thread]));
+        acc += STREAM(key) * bf16_to_f32(uint(vbuf.v[k_head_base + key * k_row_stride + thread]));
     }
 #if defined(F32_OUT)
     ybuf.v[obase] = acc / denom;
