@@ -13,9 +13,9 @@ const MASK_WORDS = q.MASK_WORDS;
 const Model = loader.Model;
 const Proj = loader.Proj;
 const SPLIT = q.SPLIT;
-const PREMIN = 1024; // decode.cl's PREMIN: XPU_ATTN_PREF leaves rows below it on the slices
 const limits = @import("limits.zig");
 const cand = @import("cand.zig");
+const attn_round = @import("attn_round.zig");
 const tail = @import("prompt_tail.zig");
 const TAP_LAYERS = q.TAP_LAYERS;
 const VOCAB = q.VOCAB;
@@ -419,23 +419,7 @@ pub fn forwardRunner(r: *q.Runner, ids: []const i32, p0: u32, mode: Mode) !?i32 
                     try d.launch(d.k.attn_prompt8, .{ .x = (wr + 7) / 8, .y = sh.akv }, .{ wa.q, l.kc.?, l.vc.?, wa.y, @as(i32, @intCast(ap0)), @as(i32, @intCast(wr)), @as(f32, 1.0 / 16.0), kvCap() });
                 } else if (wide) {
                     try d.launch(d.k.attn_prompt, .{ .x = (wr + 7) / 8, .y = sh.akv }, .{ wa.q, l.kc.?, l.vc.?, wa.y, @as(i32, @intCast(ap0)), @as(i32, @intCast(wr)), @as(f32, 1.0 / 16.0) });
-                } else {
-                    const multi = mode.multi_max_pos != null;
-                    const pre: u32 = if (!multi or !mode.tree) q.attn_pref else 0;
-                    const top: u32 = if (mode.multi_max_pos) |mp_top| mp_top else p0 + 15; // no row of the round is past it
-                    const nch: u32 = if (pre != 0 and top >= PREMIN + 16) (top - 16) / pre else 0; // chunks any row of the round uses
-                    if (nch != 0) {
-                        const npc: u32 = q.MAX_CTX / pre + 1;
-                        const nst: u32 = (@max(pre, PREMIN) + 16 + SPLIT - 1) / SPLIT; // a row's slices past its prefix
-                        const pg: ze.GroupCount = .{ .x = if (multi) T else (T * 6 + 7) / 8, .y = sh.akv, .z = nch };
-                        if (q.kv_i8) try d.launch(d.k.attn_pref8, pg, .{ a.q, l.kc.?, l.vc.?, a.pmp, a.plp, a.pop, t32, @as(i32, @intCast(npc)), @as(i32, @intCast(pre)), @as(f32, 1.0 / 16.0), mt, mpos, kvCap() }) else try d.launch(d.k.attn_pref, pg, .{ a.q, l.kc.?, l.vc.?, a.pmp, a.plp, a.pop, t32, @as(i32, @intCast(npc)), @as(i32, @intCast(pre)), @as(f32, 1.0 / 16.0), mt, mpos });
-                        try d.launch(d.k.attn_tail, .{ .x = T, .y = sh.akv, .z = nst }, .{ a.q, l.kc.?, l.vc.?, a.pm, a.pl, a.po, @as(i32, @intCast(p0)), @as(i32, @intCast(nst)), @as(f32, 1.0 / 16.0), if (multi) tree else table, mt, mpos, kvCap(), @as(i32, @intCast(pre)) });
-                        try d.launch(d.k.attn_merge2, .{ .x = sh.aq, .y = T }, .{ a.pmp, a.plp, a.pop, a.pm, a.pl, a.po, a.y, @as(i32, @intCast(p0)), @as(i32, @intCast(npc)), @as(i32, @intCast(pre)), @as(i32, @intCast(nst)), table, mpos });
-                    } else {
-                        try d.launch(d.k.attn_decode, .{ .x = T, .y = sh.akv, .z = ns }, .{ a.q, l.kc.?, l.vc.?, a.pm, a.pl, a.po, @as(i32, @intCast(p0)), @as(i32, @intCast(ns)), @as(f32, 1.0 / 16.0), if (mode.multi_max_pos != null) tree else table, mt, mpos, kvCap() });
-                        try d.launch(d.k.attn_merge, .{ .x = sh.aq * 16, .y = T }, .{ a.pm, a.pl, a.po, a.y, @as(i32, @intCast(p0)), @as(i32, @intCast(ns)), table, mpos });
-                    }
-                }
+                } else try attn_round.decode(d, a, l.kc.?, l.vc.?, .{ .T = T, .p0 = p0, .ns = ns, .multi_max_pos = mode.multi_max_pos, .tree_mode = mode.tree, .tree = tree, .table = table, .mt = mt, .mpos = mpos });
                 if (q.kv8 & 1 != 0) try d.launch(d.k.rot_heads, .{ .x = wr, .y = sh.aq }, .{wa.y});
                 const p_attn: *anyopaque = if (tail_at) |t0| off(a.p, t0 * @as(usize, sh.att_in) * 2) else a.p;
                 try d.launch(d.k.attn_gate, .{ .x = wr }, .{ wa.y, p_attn, wa.h, wa.ahi, wa.alo, gs, q.rot_on, q8oa, q8os, q8ms });
