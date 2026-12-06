@@ -7,13 +7,13 @@ pub const Target = struct {
     queue: mtl.Queue,
     checkpoint: *core.checkpoint_metal.Checkpoint,
     config: struct { hidden: usize, vocab: usize, layers: usize },
-    weights: struct { embed: projection.Triple, head: projection.Linear },
+    weights: struct { embed: projection.Triple, head: projection.Linear, embed_bf16: ?core.checkpoint_metal.Tensor = null, exlr8: bool = false },
     kernels: *@import("../quant_gpu.zig").Kernels,
     glue: *@import("../glue_gpu.zig").Kernels,
     dims: projection.Ref,
 
     pub fn qwen(m: *@import("../model.zig").Model) Target {
-        return .{ .device = m.device, .queue = m.queue, .checkpoint = &m.checkpoint, .config = .{ .hidden = m.config.hidden, .vocab = m.config.vocab, .layers = m.config.layers }, .weights = .{ .embed = m.weights.embed, .head = m.weights.head }, .kernels = &m.kernels, .glue = &m.glue, .dims = m.frame.get(.dims) };
+        return .{ .device = m.device, .queue = m.queue, .checkpoint = &m.checkpoint, .config = .{ .hidden = m.config.hidden, .vocab = m.config.vocab, .layers = m.config.layers }, .weights = .{ .embed = m.weights.embed, .head = m.weights.head, .embed_bf16 = m.weights.embed_bf16, .exlr8 = m.weights.exlr8 }, .kernels = &m.kernels, .glue = &m.glue, .dims = m.frame.get(.dims) };
     }
 };
 

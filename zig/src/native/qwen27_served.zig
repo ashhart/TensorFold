@@ -252,6 +252,16 @@ fn laterBytes(h: *const Host) u64 {
 
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocator, why: *[]const u8) !*Host {
     try @import("qwen27_prompt_floor.zig").environment(a, platform.environment.rawText("TF_PROMPT_ROWS"), why);
+    if (try q.exlr8_weights.Reader.probe(gpa, io, dir)) {
+        if (o.myelin.on) {
+            why.* = "EXLR8 bit235: --myelin has no qualified EXLR8 projection slots";
+            return error.QwenExlr8Myelin;
+        }
+        if (@import("qwen27_mtp_flags.zig").releaseDeviceRefusal(o.mtp_drafts, false, try q.decode_round.pagesOn(), true)) |r| {
+            why.* = r.why;
+            return r.err;
+        }
+    }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     if (o.drafter) |d| _ = q.dflash.config.admit(gpa, io, dir, d) catch |err| {
@@ -266,7 +276,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     };
     errdefer model.deinit();
     if (o.glp) |g| try steer_served.apply(gpa, model, dir, g, a, why);
-    if (@import("qwen27_mtp_flags.zig").deviceRefusal(o.mtp_drafts, model.device.tensorUnits(), try q.decode_round.pagesOn())) |r| {
+    if (@import("qwen27_mtp_flags.zig").releaseDeviceRefusal(o.mtp_drafts, model.device.tensorUnits(), try q.decode_round.pagesOn(), model.weights.exlr8)) |r| {
         why.* = r.why;
         return r.err;
     }

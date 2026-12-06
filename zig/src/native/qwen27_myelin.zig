@@ -308,7 +308,7 @@ pub const Bridge = struct {
 };
 
 fn registerLinear(myelin: *my.Myelin, lin: q.projection.Linear) void {
-    if (lin.raw != null or lin.runs.len > 0) return;
+    if (lin.exlr8 != null or lin.raw != null or lin.runs.len > 0) return;
     if ((lin.bits != 4 and lin.bits != 8) or lin.group != 64) return;
     myelin.registerWeight(
         lin.n,
