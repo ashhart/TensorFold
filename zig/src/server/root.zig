@@ -19,6 +19,7 @@ pub const Config = server.Config;
 
 test {
     _ = @import("cache_flush.zig");
+    _ = @import("qwen4_release_assets_test.zig");
     _ = @import("cli_video_test.zig");
     _ = @import("keyless_destructive_test.zig");
     _ = @import("drafter_test.zig");

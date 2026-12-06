@@ -49,9 +49,10 @@ pub fn openTextTokenizer(io: std.Io, a: Allocator, gpa: Allocator, lookup_dir: [
     var path: []const u8 = model_dir;
     if (openTokenizer(io, a, gpa, lookup_dir, &path)) |tok| return .{ .tok = tok } else |e| {
         if ((e == error.FileNotFound or e == error.UnsupportedModel) and qwen4_assets.family(probe)) {
-            const bundle = qwen4_assets.load(a, io, model_dir) catch |err| {
+            var why: qwen4_assets.Why = .{};
+            const bundle = qwen4_assets.load(a, io, model_dir, &why) catch |err| {
                 if (err == error.OutOfMemory) return err;
-                problem.* = try std.fmt.allocPrint(pa, "cannot load pinned Qwen4 Ultra release tokenizer assets ({s})", .{@errorName(err)});
+                problem.* = try qwen4_assets.refusal(pa, err, why);
                 return error.Load;
             };
             if (bundle) |b| return .{ .tok = try tokenizer.parse(gpa, b.json), .release = b };
