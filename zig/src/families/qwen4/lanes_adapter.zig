@@ -21,6 +21,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var h: std.crypto.hash.sha2.Sha256 = .init(.{});
             h.update("qwen4-bf16-hf-v1\x00");
             h.update(e.config_text);
+            if (@hasDecl(E, "loopModeKey")) e.loopModeKey(&h);
             return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
         }
         pub fn deinitDrained(l: *Self) void {
@@ -106,7 +107,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            try l.e.forward(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, E.NoDraw{}, &problem);
+            const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
+            try l.e.forwardMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {
                 l.e.fail();
@@ -178,7 +180,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     try c.l.d.draw(x, c.l.outputOffset(c.lane), &.{c.position}, c.lane.stream.?.sampling, &.{});
                 }
             };
-            try l.e.forward(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, Draw{ .l = l, .lane = lane, .position = pos }, &problem);
+            try l.e.forwardMode(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, true, Draw{ .l = l, .lane = lane, .position = pos }, &problem);
             try l.e.keep(lane.slot.?, 1);
             return handle;
         }
@@ -239,7 +241,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             // A lone fully accepted window needs no keep callback; settle it before reusing its saved row frames.
             for (segments[0..windows.len]) |seg| if (seg.state.phase == .verified) try l.e.keep((try l.e.slotOf(seg.state)), seg.state.rows);
             var problem: cfg.Problem = .{};
-            try l.e.forward(segments[0..windows.len], Draw{ .l = l, .windows = windows }, &problem);
+            try l.e.forwardMode(segments[0..windows.len], true, Draw{ .l = l, .windows = windows }, &problem);
             var sampled: [128]u32 = undefined;
             l.d.read(0, sampled[0..count]) catch |err| {
                 l.e.fail();
