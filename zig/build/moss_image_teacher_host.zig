@@ -45,6 +45,10 @@ fn compileCuda(b: *std.Build) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_cuda.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss } } });
     const exe = b.addExecutable(.{ .name = "moss-teacher-cuda-compile", .root_module = root });
     b.step("compile-moss-teacher-cuda", "Compile the MOSS CUDA teacher CLI without kernel images or execution").dependOn(&exe.step);
+    const seam = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_seam.zig"), .target = b.graph.host, .imports = &.{.{ .name = "moss_image", .module = moss }} });
+    const gen = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_cuda.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss }, .{ .name = "tensorfold", .module = seam } } });
+    const gen_exe = b.addExecutable(.{ .name = "moss-generate-cuda-compile", .root_module = gen });
+    b.step("compile-moss-generate-cuda", "Compile the MOSS CUDA generate CLI without kernel images or execution").dependOn(&gen_exe.step);
 }
 
 /// Compile the real Metal CLI on the host graph's empty test-only packed image, without shader producers.
