@@ -181,9 +181,7 @@ fn gap(got: []const f32, want: []const f64) f64 {
     return @sqrt(d / r);
 }
 
-/// A route against float64 on the first rows' slots, by stage: the activations against SiTU on the reference's gate and
-/// up (the image's fast-math tanh moves them), then down against matvecRef on the kernel's own activations, each with
-/// the same use_a8; their controls (SwiGLU's activations, the next expert's codes) far off. Whether it held.
+/// A route against float64 by stage on the first rows' slots at the same use_a8, controls far off; whether it held.
 fn wiring(a: std.mem.Allocator, bytes: []const u8, xs: []const u16, ids: []const i32, ey: []const f32, act: []const u16, plain: []const u16, a8: bool) !bool {
     const p = try tfq6.validateTfp6Shard(bytes);
     const x = try a.alloc(f32, dims);
@@ -232,8 +230,7 @@ fn differ(x: []const f32, y: []const f32) usize {
     return n;
 }
 
-/// Fewer experts than the slots ask for (64 for 2,560, three 16-row tiles an expert): one call
-/// twice, steps of 4 and of 1, the same bits. Whether they held; a FAIL line names the counts.
+/// Fewer experts than slots (64 for 2,560): one call twice, steps of 4 and of 1, the same bits; FAIL names the counts.
 fn crowded(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool) !bool {
     const count = 64;
     var owned = try upload(gpa, d, try shard(a, a8, 0x6372_6f77, count), count);
@@ -264,8 +261,7 @@ fn crowded(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, 
     return ok;
 }
 
-/// One flag's paths: one call, steps of 4 (mid-M) and of 1 (solo at A16), each half on its own: the same bits; and the
-/// route against float64 (held in `wired`, so the model's runs still come).
+/// One flag's paths (one call, steps of 4 and of 1, each half alone) the same bits, and the route against float64.
 fn paths(a: std.mem.Allocator, gpa: std.mem.Allocator, d: *const cuda.Driver, k: *const cuda.tfq6.Kernels, s: cuda.Stream, b: Bufs, a8: bool, xs: []const u16, ids: []const i32, wired: *bool) ![]f32 {
     const bytes = try shard(a, a8, 0x7466_7136, experts);
     var owned = try upload(gpa, d, bytes, experts);
@@ -417,9 +413,7 @@ fn firstStep(x: Run, y: Run) [2]usize {
     return .{ drawn, 0 };
 }
 
-/// The folder with TFQ v6 shards for both MoE layers, flagged A8 or not: refused without the module, then whole,
-/// again, in chunks, on two virtual ranks and on shuffled pool pages, every step's logits byte-identical (else `held`
-/// false and a FAIL line with each run's first step off the whole).
+/// TFQ v6 shards in both MoE layers, A8 or not: refused without the module, then the same logits every way it runs.
 fn model(gpu: check.Gpu, a: std.mem.Allocator, a8: bool, held: *bool) !Run {
     const cwd = std.Io.Dir.cwd();
     var dir = try cwd.openDir(gpu.io, folder, .{});
