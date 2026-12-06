@@ -413,6 +413,7 @@ reports the setting's own value, does not count as logging.
 | `TF_DSV41_L2PF_ROWS` | tool, test | other |
 | `TF_DSV41_L2PF_SITES` | tool, test | other |
 | `TF_DSV41_LAYERS` | tool, test | other |
+| `TF_DSV41_LAYER_HASH` | tool, test | writes-content |
 | `TF_DSV41_LIN2` | tool, test | other |
 | `TF_DSV41_LIN2_CLUSTER` | tool, test | other |
 | `TF_DSV41_LIN2_PF` | tool, test | other |
