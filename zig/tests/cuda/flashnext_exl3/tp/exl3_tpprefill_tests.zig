@@ -343,11 +343,13 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
         }
         const ref = std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 24)) catch |err| {
             std.debug.print("no tp=1 dump at {s} ({t})\n", .{ path, err });
+            all_ok = false;
             continue;
         };
         defer a.free(ref);
         if (ref.len != vocab * 2 + d.greedy.len * 4) {
-            std.debug.print("tp=1 dump {s} has another greedy length; skipped\n", .{path});
+            std.debug.print("tp=1 dump {s} has another greedy length\n", .{path});
+            all_ok = false;
             continue;
         }
         const rl = try a.alloc(u16, vocab);
@@ -359,6 +361,6 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
         all_ok = compare("tp=2 deep vs tp=1 deep", n, rl, d.logits, rg, d.greedy) and all_ok;
     }
     const both_ok = try g.swap(@intFromBool(all_ok));
-    try check.expect(all_ok and both_ok == 1, "rank {d}: a top-1 differs past bf16 noise or the ranks disagree", .{rank});
+    try check.expect(all_ok and both_ok == 1, "rank {d}: logit bytes or greedy IDs differ, a required TP1 reference is invalid, or the ranks disagree", .{rank});
     check.pass("rank {d}/{d}: deep prefill measured and compared", .{ rank, world });
 }
