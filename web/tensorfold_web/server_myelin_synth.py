@@ -29,7 +29,13 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer
         else:
             hive.publish_from_engine(shape_id=tid)
 
-    synth = SelfSynthesizer(lambda: settings_mod.engine_root(s.engine_url), eng.key_in_use, on_win=_auto_publish)
+    synth = SelfSynthesizer(
+        lambda: settings_mod.engine_root(s.engine_url),
+        eng.key_in_use,
+        on_win=_auto_publish,
+        external_allowed=lambda: s.myelin_synth_external,
+        allowed_endpoint=lambda: s.myelin_synth_endpoint,
+    )
     app.state.myelin_synth = synth
 
     @app.get("/api/myelin/synth/status")
@@ -40,7 +46,12 @@ def install(app: FastAPI, s: settings_mod.Settings, eng: Any) -> SelfSynthesizer
     async def myelin_synth_config(request: Request):
         owner_only(request)
         body = await request.json() if (await request.body()) else {}
-        return synth.configure(body if isinstance(body, dict) else {})
+        try:
+            return synth.configure(body if isinstance(body, dict) else {})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/myelin/synth/step")
     async def myelin_synth_step(request: Request):

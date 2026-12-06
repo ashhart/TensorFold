@@ -539,7 +539,14 @@ def create_app(*, settings: settings_mod.Settings | None = None, engine: Engine 
     server_connect.install(app, eng, s, token)
     server_fleet.install(app, eng, engine_info, fleet_body, machine, peers, run_checks, s, token, used)
     server_storage.install(app, catalog_repos, gate, in_use)
-    server_relay.install(app, proxy, _engine_key_given)
+    def _myelin_key_ok(request: Request) -> bool:
+        if request.headers.get("x-studio-token") or "token" in request.query_params:
+            return False
+        auth = request.headers.get("authorization") or ""
+        given = auth[7:] if auth.lower().startswith("bearer ") else request.headers.get("x-api-key") or ""
+        return eng.key_has_install_scope(given)
+
+    server_relay.install(app, proxy, _myelin_key_ok)
     server_myelin_synth.install(app, s, eng)
     server_myelin_hive.install(app, s, eng, peers)
     server_living.install(app, bench_go, cat, chore, copy_name, creating, eng, engine_get, gate, launch, looked_for_base, no_store, peers, run_chore, runner, served_copy, served_name, settled, teacher, view_cookie, wait_running)
