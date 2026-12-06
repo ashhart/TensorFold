@@ -75,6 +75,7 @@ test {
     _ = @import("reader_test.zig");
     _ = @import("exlr8_release_test.zig");
     _ = @import("dflash2_test.zig");
+    _ = @import("dflash2_lanes_test.zig");
     _ = @import("device_weights_test.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("state_test.zig");
