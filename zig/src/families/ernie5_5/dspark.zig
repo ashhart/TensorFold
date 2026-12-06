@@ -54,11 +54,11 @@ pub const Draft = struct {
     parts: cuda.mla.Partials,
     ev: u64, // bf16 [rank]: the previous token's Markov row
     bias: u64, // fp32 [vocab]: its bias on the next token's logits
+    picks: u64, // i32 [2][rows]: each row's draft, then its fault (1: an output not finite)
     buffers: std.ArrayList(DeviceBuffer) = .empty,
     tok_host: []i32,
     cnt_host: []i32,
-    base: []f32, // fp32 [rows][vocab]: the block's head logits on the host
-    bias_host: []f32,
+    picks_host: []i32,
     head: []u16, // bf16 [rows][hidden]: the block's head rows before the norm (for the float64 reference)
 
     fn buf(x: *Draft, len: usize) !u64 {
@@ -81,7 +81,7 @@ pub const Draft = struct {
         const v: usize = c.vocab;
         const width = window + rows;
         const nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
-        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .tok_host = &.{}, .cnt_host = &.{}, .base = &.{}, .bias_host = &.{}, .head = &.{} };
+        var x: Draft = .{ .gpa = gpa, .m = m, .w = w, .rows = rows, .part = 0, .fold_scale = 0, .proj = 0, .mx = 0, .kv = 0, .kvn = 0, .tok = 0, .cnt = 0, .parts = undefined, .ev = 0, .bias = 0, .picks = 0, .tok_host = &.{}, .cnt_host = &.{}, .picks_host = &.{}, .head = &.{} };
         errdefer x.deinit();
         const fs = try DeviceBuffer.fromHost(m.d, std.mem.asBytes(&w.fold_scale));
         try x.buffers.append(gpa, fs);
@@ -105,10 +105,10 @@ pub const Draft = struct {
         x.parts = .{ .po = try x.buf(part * hca.head_dim * 4), .pm = try x.buf(part * 4), .pl = try x.buf(part * 4) };
         x.ev = try x.buf(@as(usize, c.dspark.rank) * 2);
         x.bias = try x.buf(v * 4);
+        x.picks = try x.buf(2 * rows * 4);
         x.tok_host = try gpa.alloc(i32, rows * width);
         x.cnt_host = try gpa.alloc(i32, rows);
-        x.base = try gpa.alloc(f32, rows * v);
-        x.bias_host = try gpa.alloc(f32, v);
+        x.picks_host = try gpa.alloc(i32, 2 * rows);
         x.head = try gpa.alloc(u16, rows * hidden);
         return x;
     }
@@ -118,8 +118,7 @@ pub const Draft = struct {
         x.buffers.deinit(x.gpa);
         x.gpa.free(x.tok_host);
         x.gpa.free(x.cnt_host);
-        x.gpa.free(x.base);
-        x.gpa.free(x.bias_host);
+        x.gpa.free(x.picks_host);
         x.gpa.free(x.head);
     }
 
@@ -218,26 +217,50 @@ pub const Draft = struct {
             try forward.mhcPost(k, s, m.mix, m.x, m.res[cur], m.res[1 - cur], n);
             cur = 1 - cur;
         }
-        // the draft's fold and norm, the target's head (fp32), all on the host
+        // the draft's fold and norm, the target's head (fp32); then each draft on the device, read back once
         try m.k.mhc.head(s, m.res[cur], x.w.fold_fnw, x.fold_scale, x.w.fold_base, m.row, .{ .rows = n }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, x.w.norm, m.rown, .bf16, n, hidden, eps);
         try m.k.lane.matmulOut(s, m.rown, hidden, n, m.w.head, m.logits, .f32, k.part);
-        try s.synchronize();
-        try (DeviceBuffer{ .d = m.d, .ptr = m.row, .len = n * hidden * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.head));
-        try (DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = n * v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.base));
-        // cc-defer: Markov bias, MultiMax and argmax on the host a token at a time; a device kernel when holds cost
         const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
         const rank: usize = c.dspark.rank;
+        try k.copy2d(s, x.w.w1 + @as(usize, pending) * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
+        for (0..n) |i| {
+            try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
+            try m.k.head.pick(s, .{ .logits = m.logits + i * v * 4, .bias = x.bias, .vocab = v, .k = coeffs, .w1 = x.w.w1, .rank = rank, .ev = x.ev, .out = x.picks + i * 4, .fault = x.picks + (n + i) * 4 });
+        }
+        try s.synchronize();
+        try (DeviceBuffer{ .d = m.d, .ptr = m.row, .len = n * hidden * 2, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.head));
+        try (DeviceBuffer{ .d = m.d, .ptr = x.picks, .len = 2 * n * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.picks_host));
+        for (x.picks_host[n..]) |f| if (f != 0) return error.NonFiniteLogits;
+        for (out, x.picks_host[0..n]) |*o, p| o.* = @intCast(p);
+    }
+
+    /// The last block's drafts replayed on the host from its head logits, a token at a time (the tests' reference).
+    pub fn replay(x: *Draft, pending: u32, out: []u32) !void {
+        const m = x.m;
+        const c = &m.w.config;
+        var k = m.kernels();
+        if (x.part != 0) k.part = x.part;
+        const s = m.s;
+        const v: usize = c.vocab;
+        const rank: usize = c.dspark.rank;
+        if (out.len != x.rows) return error.DraftShape;
+        const base = try x.gpa.alloc(f32, x.rows * v);
+        defer x.gpa.free(base);
+        const bias = try x.gpa.alloc(f32, v);
+        defer x.gpa.free(bias);
+        try s.synchronize();
+        try (DeviceBuffer{ .d = m.d, .ptr = m.logits, .len = x.rows * v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(base));
+        const coeffs = multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts);
         var prev: usize = pending;
         for (out, 0..) |*o, i| {
             try k.copy2d(s, x.w.w1 + prev * rank * 2, rank * 2, x.ev, rank * 2, rank * 2, 1);
             try m.k.lane.matmulOut(s, x.ev, rank, 1, x.w.w2, x.bias, .f32, k.part);
             try s.synchronize();
-            try (DeviceBuffer{ .d = m.d, .ptr = x.bias, .len = v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(x.bias_host));
-            const row = x.base[i * v ..][0..v];
+            try (DeviceBuffer{ .d = m.d, .ptr = x.bias, .len = v * 4, .borrowed = true }).download(0, std.mem.sliceAsBytes(bias));
             var best: usize = 0;
             var top = -std.math.inf(f32);
-            for (row, x.bias_host, 0..) |z, e, j| {
+            for (base[i * v ..][0..v], bias, 0..) |z, e, j| {
                 const y = multimax.apply(z + e, coeffs);
                 if (!std.math.isFinite(y)) return error.NonFiniteLogits;
                 if (y > top) {

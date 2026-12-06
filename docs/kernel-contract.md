@@ -1031,6 +1031,14 @@ streams. Each output must be within the float64 bound of the streams' mean; gate
 on 2^-4, exact in fp32 in any order and past fp16's and bf16's ulp at 4096 (`ernie5_5-dsp-tap`; two controls: stream
 0 alone, and the sum not divided).
 
+CUDA also checks ERNIE 5.5's DSpark pick (`ernie5_5/head.cu`, `tf_ernie55_dsp_pick`): a draft row's head logits plus
+its Markov bias in fp32, through MultiMax's unfused steps, the lowest index of the greatest output, and the draft's w1
+row of that index for the next row's bias; an output that is not finite sets the fault word and picks 0. The pick, the
+fault and the row must be the host's (`ernie5_5/multimax.zig` and an argmax in ascending order) to the byte, over the
+release's 201,216-logit vocabulary at rank 256 and the fixture's 2,048 at rank 8, with the greatest output tied at two
+indices and reached without its bias at a third (`ernie5_5-dsp-pick`; two controls: ties taken to the higher index, and
+the bias not added). It has no sums, so gate 4 has nothing to replay.
+
 CUDA also checks ERNIE 5.5's first-layer mHC pre (`ernie5_5/mhc.cu`, `tf_ernie55_mhc_pre_broadcast`): vLLM-ERNIE's
 broadcast, the embedding row e as each of the 4 streams, its 24 mixes with fn's 4 column blocks summed at load (a
 thread's 16 terms in one fma chain, then the warps' butterflies), the mix RMS over e's own 4096 squares, then the pre
