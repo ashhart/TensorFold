@@ -290,7 +290,7 @@ fn moe(p: *const Prompt, x: *const fwd.Ctx, pass: *Pass, w: *const wts.Moe, x_in
         }
         return;
     }
-    const path = wide.routed(w.gate, w.up, w.down);
+    const path = wide.routed(w.gate, w.up, w.down, if (p.mm.wide) |*wp| wp.nax_wide else false);
     const mixed = if (w.tfq3 == null) mixed_nax.plan(p.mm.mixed_nax, w.gate, w.up, w.down) else null;
     if (w.tfq3) |*tl| {
         if (s & Class.routed == 0) wide.tfq3.dispatch.moeSorted(&p.mm.wide.?.tfq3.?, e, tl, x_in, p.pick, p.offsets, p.order, p.act, p.yp, M, c.topk, E, c.swiglu_limit);

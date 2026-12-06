@@ -21,7 +21,7 @@ pub fn tiled(q: Affine) bool {
 
 /// Opted-in layers the sorted gathers would take, with whole tiles; null leaves the existing dispatch.
 pub fn plan(on: bool, gate: Affine, up: Affine, down: Affine) ?Plan {
-    if (!on or wide.routed(gate, up, down) != .gather) return null;
+    if (!on or wide.routed(gate, up, down, false) != .gather) return null;
     if (!tiled(gate) or !tiled(up) or !tiled(down) or gate.bits != up.bits) return null;
     if (gate.n != up.n or gate.k != up.k or down.k != gate.n) return null;
     // affine_mm.gatherGlu's and gatherTo's tiles
