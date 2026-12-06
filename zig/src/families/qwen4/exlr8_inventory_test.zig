@@ -77,6 +77,21 @@ test "Qwen4 EXLR8 experts: pinned full inventory binds text and audits every shi
         const name = try std.fmt.allocPrint(mem, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_{d}.weight", .{i});
         try text.put(mem, name, .{ .dtype = .bf16, .rank = 2, .shape = shape, .begin = 0, .end = shape[0] * shape[1] * 2 });
     }
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "manifests");
+    const root = try tmp.dir.realPathFileAlloc(t.io, ".", a);
+    defer a.free(root);
+    var release_files = packet.object.get("files").?.object.iterator();
+    while (release_files.next()) |item| {
+        if (!std.mem.startsWith(u8, item.key_ptr.*, "manifests/")) continue;
+        try tmp.dir.writeFile(t.io, .{ .sub_path = item.key_ptr.*, .data = "" });
+    }
+    const selected = try source.profile(a, t.io, root, null, &problem);
+    defer a.free(selected);
+    try t.expectEqualStrings("k3", selected);
+    const selected_text = small.get("manifests/exlr8-manifest-k3.json").?.string;
+    try source.validateProfile(try ex.manifest.Document.parse(mem, selected_text), &c);
     const stats = try schema.admit(a, &c, .conditional, text, &problem);
     try t.expectEqual(@as(usize, 1022), stats.tensors);
     var placed: Placement = .{ .names = text };
