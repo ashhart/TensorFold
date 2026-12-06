@@ -6,7 +6,6 @@ const fw = @import("cuda_forward.zig");
 const prof = @import("cuda_prof.zig");
 const Forward = fw.Forward;
 const Site = fw.Forward.Site;
-const room = fw.Forward.room;
 const share = fw.Forward.share;
 
 /// overlap.ROW_STEP and PIECES_MAX: piece boundaries on the BF16 prompt matmul's 128-row blocks, at most 16 pieces.
@@ -285,4 +284,16 @@ pub fn shareGlued(f: *const Forward, p: *const Pieces, lo: usize, n: usize, last
             if (f.ring) try relay.glued(x.lib, x.comm, p.side, plan, rows_of, lo, D) else try relay.splitGlued(x.lib, x.comm, p.side, plan, rows_of, lo, D);
         },
     }
+}
+
+pub fn splits(f: anytype, n: usize) bool {
+    return f.split and n >= f.ranks[0].w.share.world;
+}
+
+pub fn room(r: anytype, lo: usize) u64 {
+    return r.b.gathered + r.w.share.world * lo * r.w.config.hidden * 4;
+}
+
+pub fn copy(f: anytype, stream: cuda.Stream, dst: u64, src: u64, bytes: usize) !void {
+    try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(dst, src, bytes, stream.handle), "cuMemcpyDtoDAsync");
 }
