@@ -109,6 +109,11 @@ pub fn main(init: std.process.Init) !u8 {
     for (&fp8_up, std.enums.values(flashnext_fp8.Variant)) |*x, v| x.* = try flashnext_fp8.Up.init(a, &dev, v);
     defer for (&fp8_up) |*x| x.deinit();
     for (&fp8_up) |*x| try kernels.append(a, x.kernel());
+    const flashnext_gdn = @import("contract_flashnext_gdn.zig");
+    var gdn_exact: [std.enums.values(flashnext_gdn.Variant).len]flashnext_gdn.GdnExact = undefined;
+    for (&gdn_exact, std.enums.values(flashnext_gdn.Variant)) |*x, v| x.* = try flashnext_gdn.GdnExact.init(a, &dev, v);
+    defer for (&gdn_exact) |*x| x.deinit();
+    for (&gdn_exact) |*x| try kernels.append(a, x.kernel());
     var attns: [rows_k.registrations.len]rows_k.Attn = undefined;
     var made_attns: usize = 0;
     defer for (attns[0..made_attns]) |*x| x.deinit();
