@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA kernels: GigaChat 4's GatedNorm (`tf_gc4_gated_norm`, in a new `gigachat4_norm` image): the RMSNorm and gate as the checkpoint's modeling code computes them, one row per block, under the kernel contract; nothing launches it yet, so served output is unchanged (#5444, refs #5336). Thanks to @atakann.
+
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
 
 - CLI: add unified `--tfq` pull flag (with `--tfq5` alias), quality tier aliases, and codec grades 15..50 (step 5) with fail-closed tier lookup (#5658).
