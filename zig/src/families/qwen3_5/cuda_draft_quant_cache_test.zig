@@ -60,6 +60,33 @@ pub fn indexed(comptime open: anytype) !void {
     try t.expect(!index.reading());
 }
 
+/// A nested indexed shard beside an unused root file of its basename: the nested one is the identity, the decoy not.
+pub fn nested(comptime open: anytype) !void {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const root = try std.fs.path.join(t.allocator, &.{ dir, "prepared" });
+    defer t.allocator.free(root);
+    try tmp.dir.createDirPath(t.io, "shards");
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = "{}" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "shards/model-01.safetensors", .data = "nested shard" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model-01.safetensors", .data = "unused root decoy" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"a\":\"shards/model-01.safetensors\"}}" });
+    const original = try seed(open, dir, root);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "model-01.safetensors", .data = "the decoy changed, a longer file" });
+    var key: [32]u8 = undefined;
+    var decoy = try open(t.allocator, t.io, dir, shape, version, &key, root);
+    defer decoy.deinit();
+    try t.expect(decoy.reading()); // hit: only the unused decoy changed
+    try t.expectEqualSlices(u8, &original, &key);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "shards/model-01.safetensors", .data = "the nested shard changed, longer" });
+    var changed = try open(t.allocator, t.io, dir, shape, version, &key, root);
+    defer changed.deinit();
+    try t.expect(!changed.reading()); // miss: the selected nested shard changed
+    try t.expect(!std.mem.eql(u8, &original, &key));
+}
+
 pub fn single(comptime open: anytype) !void {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
