@@ -46,6 +46,8 @@ test {
     _ = proj_group;
     _ = shard;
     _ = exl3;
+    _ = @import("exl3_layout.zig");
+    _ = @import("exl3_layout_test.zig");
     _ = pack_weights;
     _ = bf16_prompt;
     _ = experts;
