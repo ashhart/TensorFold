@@ -2571,16 +2571,18 @@ model's context window and then dropped; `think` becomes `chat_template_kwargs.e
 `images`, `tool_choice` without `tools`, and non-boolean `stream`/`think` are refused with HTTP 400 naming the field.
 The translated request is forced to carry `return_token_ids: true`.
 
-The reply is newline-delimited JSON (`application/x-ndjson`), not SSE: each chunk is one object. `/api/chat` puts
-text in `message: {"role":"assistant","content":...}`; `/api/generate` puts the same text in `response`. Every line
-carries `model` and an RFC 3339 `created_at`. With `stream: false` there is a single line with `done: true` holding
-the whole answer, `done_reason`, `prompt_eval_count`, `eval_count`, `prompt_eval_duration`, `eval_duration` and
-`token_ids`. With `stream: true` there are `done: false` delta lines followed by one final `done: true` line whose
-content is empty; a stream that fails after it opened ends in an `{"error":"..."}` line instead. Errors before the
-200 head go out in OpenAI's `{"error":{...}}` envelope. Compared with `POST /v1/chat/completions`, the model output
-is flattened from `choices[0].message.content` into `message.content` (or `response`), `created_at` replaces
-`created`, token IDs move from `tensorfold.token_ids` to a top-level `token_ids`, and the framing changes from
-SSE/JSON to NDJSON. Both routes occupy the chat-completions admission group and text kind.
+The reply uses newline-delimited JSON (`application/x-ndjson`). Each line carries `model` and an RFC 3339
+`created_at`. On `/api/chat`, the assistant's text goes in `message.content`, reasoning goes in `message.thinking`,
+and tool calls go in `message.tool_calls`. Each call carries its function name, index and a JSON object of arguments.
+On `/api/generate`, text and reasoning go in the top-level `response` and `thinking` fields.
+
+With `stream: false`, the single `done: true` line contains the whole answer. With `stream: true`, text and thinking
+arrive in `done: false` lines. Tool arguments arriving in fragments are assembled by call index and emitted together
+before the final `done: true` line. Calls with malformed or truncated arguments are omitted. The final line carries
+`done_reason` and any available `prompt_eval_count`, `eval_count`, `prompt_eval_duration`, `eval_duration` and
+`token_ids`. Its content is empty on a stream. A stream that fails after it opens ends in an `{"error":"..."}` line.
+Errors before the HTTP 200 head use OpenAI's `{"error":{...}}` envelope. Both routes occupy the chat-completions
+admission group and text kind.
 
 ```bash
 curl http://127.0.0.1:8080/api/chat -d '{"model":"local-model","messages":[{"role":"user","content":"H"}],"stream":false,"options":{"temperature":0,"num_predict":8,"seed":1234}}'

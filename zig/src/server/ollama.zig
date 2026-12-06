@@ -6,7 +6,6 @@ const openai = @import("openai.zig");
 const embeddings = @import("embeddings.zig");
 const http_body = @import("http_body.zig");
 const routes = @import("routes.zig");
-const sse = @import("sse.zig");
 const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Cx = @import("errors.zig").Cx;
@@ -106,14 +105,68 @@ pub fn chatBody(a: Allocator, model: []const u8, window: u32, raw: Value, cx: *C
     return .{ .object = out };
 }
 
+/// Byte sink for Ollama NDJSON lines (a live HTTP connection or a host test buffer).
+pub const Sink = struct {
+    ctx: *anyopaque,
+    write: *const fn (ctx: *anyopaque, bytes: []const u8) error{Closed}!void,
+};
+
+const PendingCall = struct {
+    index: i64,
+    id: []const u8 = "",
+    name: []const u8 = "",
+    args: std.ArrayList(u8) = .empty,
+    supplied: ?Value = null,
+};
+
+fn nonEmptyStr(v: ?Value) ?[]const u8 {
+    const x = v orelse return null;
+    return if (x == .string and x.string.len > 0) x.string else null;
+}
+
+fn reasoningOf(v: Value) ?[]const u8 {
+    if (v != .object) return null;
+    return nonEmptyStr(v.get("reasoning_content")) orelse nonEmptyStr(v.get("reasoning"));
+}
+
+/// Only complete argument objects can be represented as an Ollama function call.
+fn parseArguments(a: Allocator, raw: Value, truncated: bool) Allocator.Error!?Value {
+    if (raw == .object) return raw;
+    if (raw != .string) return null;
+    const trimmed = std.mem.trim(u8, raw.string, " \t\r\n");
+    if (trimmed.len == 0) return if (truncated) null else .{ .object = try json.newObject(a) };
+    const parsed = try json.parseText(a, trimmed);
+    return if (parsed == .ok and parsed.ok == .object) parsed.ok else null;
+}
+
+fn buildCall(a: Allocator, index: i64, id: []const u8, name: []const u8, args: Value) Allocator.Error!Value {
+    const func = try json.newObject(a);
+    try func.put(a, "index", try json.intValue(a, index));
+    try func.put(a, "name", .{ .string = name });
+    try func.put(a, "arguments", args);
+    const item = try json.newObject(a);
+    if (id.len > 0) try item.put(a, "id", .{ .string = id });
+    try item.put(a, "function", .{ .object = func });
+    return .{ .object = item };
+}
+
+fn writeConn(ctx: *anyopaque, bytes: []const u8) error{Closed}!void {
+    const conn: *Conn = @ptrCast(@alignCast(ctx));
+    return conn.writeAll(bytes);
+}
+
 /// The NDJSON sink: one JSON object per line, no SSE framing.
-const Wire = struct {
-    conn: *Conn,
+pub const Wire = struct {
+    sink: Sink,
     a: Allocator,
     model: []const u8,
     created: i64,
-    generated: std.ArrayList(u8) = .empty,
-    last: ?Value = null,
+    generated: []const u8 = "",
+    thinking: []const u8 = "",
+    calls: std.ArrayList(PendingCall) = .empty,
+    tensorfold: ?Value = null,
+    usage: ?Value = null,
+    done_reason: ?[]const u8 = null,
     streaming: bool = false,
     generate: bool = false,
     finished: bool = false,
@@ -124,8 +177,8 @@ const Wire = struct {
     fn open(_: *anyopaque, _: usize) error{Closed}!void {}
     fn line(w: *Wire, value: Value) error{Closed}!void {
         const text = json.stringify(w.a, value, .{ .compact = true }) catch return error.Closed;
-        w.conn.writeAll(text) catch return error.Closed;
-        w.conn.writeAll("\n") catch return error.Closed;
+        try w.sink.write(w.sink.ctx, text);
+        try w.sink.write(w.sink.ctx, "\n");
     }
     fn base(w: *Wire, a: Allocator) !*json.Object {
         const o = try json.newObject(a);
@@ -133,23 +186,86 @@ const Wire = struct {
         try o.put(a, "created_at", .{ .string = try rfc3339(a, w.created) });
         return o;
     }
-    fn finish(w: *Wire, value: Value) !void {
-        w.last = value;
+    fn recordMeta(w: *Wire, value: Value) void {
+        if (value != .object) return;
+        if (value.get("tensorfold")) |t| if (t == .object) {
+            w.tensorfold = t;
+        };
+        if (value.get("usage")) |u| if (u == .object) {
+            w.usage = u;
+        };
+        if (value.get("choices")) |choices| if (choices == .array and choices.array.len > 0) {
+            if (nonEmptyStr(choices.array[0].get("finish_reason"))) |reason| w.done_reason = reason;
+        };
     }
-    fn putContent(w: *Wire, o: *json.Object, text: []const u8) !void {
+    fn putContent(w: *Wire, o: *json.Object, text: []const u8, thought: []const u8, calls: ?[]Value) !void {
         if (w.generate) {
             try o.put(w.a, "response", .{ .string = text });
+            if (thought.len > 0) try o.put(w.a, "thinking", .{ .string = thought });
             return;
         }
         const m = try json.newObject(w.a);
         try m.put(w.a, "role", .{ .string = "assistant" });
         try m.put(w.a, "content", .{ .string = text });
+        if (thought.len > 0) try m.put(w.a, "thinking", .{ .string = thought });
+        if (calls) |list| if (list.len > 0) try m.put(w.a, "tool_calls", .{ .array = list });
         try o.put(w.a, "message", .{ .object = m });
+    }
+    fn callSlot(w: *Wire, index: i64) Allocator.Error!*PendingCall {
+        for (w.calls.items) |*c| {
+            if (c.index == index) return c;
+        }
+        var pos: usize = w.calls.items.len;
+        while (pos > 0 and w.calls.items[pos - 1].index > index) : (pos -= 1) {}
+        try w.calls.insert(w.a, pos, .{ .index = index });
+        return &w.calls.items[pos];
+    }
+    fn addCalls(w: *Wire, list: []const Value) Allocator.Error!void {
+        for (list, 0..) |call, i| {
+            const func = call.get("function") orelse continue;
+            const idx = call.get("index") orelse func.get("index");
+            const index = if (idx) |v| v.int64() orelse continue else @as(i64, @intCast(i));
+            if (index < 0) continue;
+            const slot = try w.callSlot(index);
+            if (nonEmptyStr(call.get("id"))) |id| slot.id = try w.a.dupe(u8, id);
+            if (nonEmptyStr(func.get("name"))) |name| slot.name = try w.a.dupe(u8, name);
+            if (func.get("arguments")) |args| {
+                if (args == .string) {
+                    try slot.args.appendSlice(w.a, args.string);
+                    slot.supplied = .{ .string = slot.args.items };
+                } else slot.supplied = args;
+            }
+        }
+    }
+    fn completedCalls(w: *Wire) Allocator.Error![]Value {
+        var list: std.ArrayList(Value) = .empty;
+        const truncated = std.mem.eql(u8, w.done_reason orelse "", "length");
+        for (w.calls.items) |call| {
+            if (call.name.len == 0) continue;
+            const args = try parseArguments(w.a, call.supplied orelse continue, truncated) orelse continue;
+            try list.append(w.a, try buildCall(w.a, call.index, call.id, call.name, args));
+        }
+        return list.items;
+    }
+    fn flushStreamCalls(w: *Wire) !void {
+        const list = try w.completedCalls();
+        if (list.len == 0) return;
+        const o = try w.base(w.a);
+        try w.putContent(o, "", "", list);
+        try o.put(w.a, "done", .{ .bool = false });
+        try w.line(.{ .object = o });
     }
     fn event(ctx: *anyopaque, payload: ?Value) error{Closed}!void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
+        return w.feedEvent(payload);
+    }
+    /// Consume one streamed OpenAI chunk (or null for stream completion) and emit Ollama NDJSON lines.
+    pub fn feedEvent(w: *Wire, payload: ?Value) error{Closed}!void {
         const p = payload orelse {
-            w.doneLine() catch return error.Closed;
+            if (!w.finished) {
+                w.flushStreamCalls() catch return error.Closed;
+                w.doneLine() catch return error.Closed;
+            }
             return;
         };
         // A stream that opened and then failed ends with an error line, never a success line.
@@ -167,21 +283,28 @@ const Wire = struct {
             w.finished = true;
             return;
         };
-        w.finish(p) catch return error.Closed;
+        w.recordMeta(p);
         if (p != .object) return;
         const choices = p.get("choices") orelse return;
         if (choices != .array or choices.array.len == 0) return;
         const delta = choices.array[0].get("delta") orelse choices.array[0].get("text") orelse return;
-        const text = if (delta == .string) delta.string else delta.strField("content") orelse return;
-        if (text.len == 0) return;
-        w.generated.appendSlice(w.a, text) catch return error.Closed;
+        if (delta == .object and !w.generate) if (delta.get("tool_calls")) |tc| if (tc == .array) {
+            w.addCalls(tc.array) catch return error.Closed;
+        };
+        const thought: []const u8 = reasoningOf(delta) orelse "";
+        const text: []const u8 = if (delta == .string) delta.string else delta.strField("content") orelse "";
+        if (text.len == 0 and thought.len == 0) return;
         const o = w.base(w.a) catch return error.Closed;
-        w.putContent(o, text) catch return error.Closed;
+        w.putContent(o, text, thought, null) catch return error.Closed;
         o.put(w.a, "done", .{ .bool = false }) catch return error.Closed;
         w.line(.{ .object = o }) catch return error.Closed;
     }
     fn reply(ctx: *anyopaque, status: u16, payload: Value) void {
         const w: *Wire = @ptrCast(@alignCast(ctx));
+        w.feedReply(status, payload);
+    }
+    /// Consume one whole OpenAI reply and emit its final Ollama NDJSON line.
+    pub fn feedReply(w: *Wire, status: u16, payload: Value) void {
         if (status != 200) {
             const o = json.newObject(w.a) catch return;
             const message = if (payload == .object)
@@ -194,40 +317,44 @@ const Wire = struct {
             w.finished = true;
             return;
         }
-        w.finish(payload) catch {};
-        if (payload == .object) if (payload.get("choices")) |choices| {
+        w.recordMeta(payload);
+        if (payload.get("choices")) |choices| {
             if (choices == .array and choices.array.len > 0) {
                 const first = choices.array[0];
-                const text = if (first.get("message")) |m| m.strField("content") orelse "" else first.strField("text") orelse "";
-                w.generated.clearRetainingCapacity();
-                w.generated.appendSlice(w.a, text) catch {};
+                if (first.get("message")) |m| {
+                    w.generated = m.strField("content") orelse "";
+                    w.thinking = reasoningOf(m) orelse "";
+                    if (!w.generate) if (m.get("tool_calls")) |tc| if (tc == .array) {
+                        w.addCalls(tc.array) catch return;
+                    };
+                } else w.generated = first.strField("text") orelse "";
             }
-        };
+        }
         w.doneLine() catch {};
     }
     fn doneLine(w: *Wire) !void {
         if (w.finished) return;
         w.finished = true;
         const o = try w.base(w.a);
-        try w.putContent(o, if (w.streaming) "" else w.generated.items);
-        const last = w.last;
-        if (last) |value| if (value == .object) {
-            if (value.get("tensorfold")) |t| if (t == .object) {
-                if (t.get("prefill_seconds")) |v| try o.put(w.a, "prompt_eval_duration", try duration(w.a, v));
-                if (t.get("seconds")) |v| try o.put(w.a, "eval_duration", try duration(w.a, v));
-                if (t.get("token_ids")) |ids| if (ids == .array) {
-                    try o.put(w.a, "eval_count", try json.intValue(w.a, ids.array.len));
-                    try o.put(w.a, "token_ids", ids);
-                };
+        try w.putContent(
+            o,
+            w.generated,
+            w.thinking,
+            if (w.streaming) null else try w.completedCalls(),
+        );
+        if (w.tensorfold) |t| {
+            if (t.get("prefill_seconds")) |v| try o.put(w.a, "prompt_eval_duration", try duration(w.a, v));
+            if (t.get("seconds")) |v| try o.put(w.a, "eval_duration", try duration(w.a, v));
+            if (t.get("token_ids")) |ids| if (ids == .array) {
+                try o.put(w.a, "eval_count", try json.intValue(w.a, ids.array.len));
+                try o.put(w.a, "token_ids", ids);
             };
-            if (value.get("usage")) |u| if (u == .object) {
-                if (u.get("prompt_tokens")) |v| try o.put(w.a, "prompt_eval_count", v);
-            };
-            const choices = value.get("choices") orelse Value.null;
-            if (choices == .array and choices.array.len > 0) if (choices.array[0].get("finish_reason")) |reason|
-                try o.put(w.a, "done_reason", reason);
-        };
-        if (o.get("done_reason") == null) try o.put(w.a, "done_reason", .{ .string = "stop" });
+        }
+        if (w.usage) |u| {
+            if (u.get("prompt_tokens")) |v| try o.put(w.a, "prompt_eval_count", v);
+            if (o.get("eval_count") == null) if (u.get("completion_tokens")) |v| try o.put(w.a, "eval_count", v);
+        }
+        try o.put(w.a, "done_reason", .{ .string = w.done_reason orelse "stop" });
         try o.put(w.a, "done", .{ .bool = true });
         try w.line(.{ .object = o });
     }
@@ -280,7 +407,7 @@ fn serve(srv: *Server, conn: *Conn, a: Allocator, is_generate: bool) void {
     };
     const streaming = if (raw.get("stream")) |v| v.truthy() else false;
     var wire: Wire = .{
-        .conn = conn,
+        .sink = .{ .ctx = conn, .write = writeConn },
         .a = a,
         .model = srv.config.served_name,
         .created = std.Io.Clock.real.now(srv.io).toSeconds(),

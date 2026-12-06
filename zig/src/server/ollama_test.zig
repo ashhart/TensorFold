@@ -9,6 +9,32 @@ fn body(a: std.mem.Allocator, text: []const u8) json.Value {
     return (json.parse(a, text) catch unreachable).ok;
 }
 
+const Capture = struct {
+    a: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+
+    fn write(ctx: *anyopaque, bytes: []const u8) error{Closed}!void {
+        const c: *Capture = @ptrCast(@alignCast(ctx));
+        c.buf.appendSlice(c.a, bytes) catch return error.Closed;
+    }
+
+    fn sink(c: *Capture) ollama.Sink {
+        return .{ .ctx = c, .write = write };
+    }
+
+    fn lines(c: *const Capture) ![]json.Value {
+        var out: std.ArrayList(json.Value) = .empty;
+        var it = std.mem.splitScalar(u8, c.buf.items, '\n');
+        while (it.next()) |line| {
+            if (line.len == 0) continue;
+            const parsed = try json.parse(c.a, line);
+            if (parsed != .ok) return error.BadNdjson;
+            try out.append(c.a, parsed.ok);
+        }
+        return out.items;
+    }
+};
+
 test "ollama options map onto the chat request and think becomes a template kwarg" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
@@ -54,6 +80,212 @@ test "ollama generate prompt and system become chat messages" {
     try t.expectEqualStrings("rules", messages[0].get("content").?.string);
     try t.expectEqualStrings("user", messages[1].get("role").?.string);
     try t.expectEqualStrings("H", messages[1].get("content").?.string);
+}
+
+test "ollama whole reply translates reasoning to thinking, preserves content, and parses multiple tool calls" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cap: Capture = .{ .a = a };
+    var wire: ollama.Wire = .{ .sink = cap.sink(), .a = a, .model = "local-model", .created = 1700000000 };
+    const reply = body(a,
+        \\{"choices":[{"index":0,"message":{"role":"assistant","content":"Checking both now.","reasoning_content":"Need Rome weather and status.","tool_calls":[{"id":"call_0","type":"function","function":{"name":"lookup","arguments":"{\"city\":\"Rome\",\"days\":3,\"metrics\":true,\"nested\":{\"lang\":\"it\"}}"}},{"id":"call_1","type":"function","function":{"name":"ping","arguments":""}},{"id":"call_2","type":"function","function":{"name":"status","arguments":{"region":"eu"}}},{"id":"call_3","type":"function","function":{"name":"broken","arguments":"{truncated"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":18,"completion_tokens":4},"tensorfold":{"prefill_seconds":0.02,"seconds":0.05,"token_ids":[10,20,30,40]}}
+    );
+    wire.feedReply(200, reply);
+    const rows = try cap.lines();
+    try t.expectEqual(@as(usize, 1), rows.len);
+    const row = rows[0];
+    try t.expect(row.get("done").?.bool);
+    try t.expectEqualStrings("tool_calls", row.strField("done_reason").?);
+    try t.expectEqualStrings("18", row.get("prompt_eval_count").?.int);
+    try t.expectEqualStrings("4", row.get("eval_count").?.int);
+    try t.expectEqual(@as(usize, 4), row.get("token_ids").?.array.len);
+    try t.expectEqualStrings("20000000", row.get("prompt_eval_duration").?.int);
+    try t.expectEqualStrings("50000000", row.get("eval_duration").?.int);
+    const msg = row.get("message").?;
+    try t.expectEqualStrings("assistant", msg.strField("role").?);
+    try t.expectEqualStrings("Checking both now.", msg.strField("content").?);
+    try t.expectEqualStrings("Need Rome weather and status.", msg.strField("thinking").?);
+    const calls = msg.get("tool_calls").?.array;
+    try t.expectEqual(@as(usize, 3), calls.len);
+    for (calls, [_][]const u8{ "0", "1", "2" }) |call, want_idx| {
+        try t.expect(call.get("type") == null);
+        const f = call.get("function").?;
+        try t.expectEqualStrings(want_idx, f.get("index").?.int);
+        try t.expect(f.get("arguments").? == .object);
+    }
+    try t.expectEqualStrings("call_0", calls[0].strField("id").?);
+    try t.expectEqualStrings("lookup", calls[0].get("function").?.strField("name").?);
+    const args0 = calls[0].get("function").?.get("arguments").?;
+    try t.expectEqualStrings("Rome", args0.strField("city").?);
+    try t.expectEqualStrings("3", args0.get("days").?.int);
+    try t.expect(args0.get("metrics").?.bool);
+    try t.expectEqualStrings("it", args0.get("nested").?.strField("lang").?);
+    try t.expectEqualStrings("ping", calls[1].get("function").?.strField("name").?);
+    try t.expectEqual(@as(usize, 0), calls[1].get("function").?.get("arguments").?.object.count());
+    try t.expectEqualStrings("status", calls[2].get("function").?.strField("name").?);
+    try t.expectEqualStrings("eu", calls[2].get("function").?.get("arguments").?.strField("region").?);
+}
+
+test "ollama whole reply handles null content, plain replies without optional fields, and generate thinking" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var cap_null: Capture = .{ .a = a };
+    var w_null: ollama.Wire = .{ .sink = cap_null.sink(), .a = a, .model = "m", .created = 0 };
+    w_null.feedReply(200, body(a,
+        \\{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c0","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]},"finish_reason":"tool_calls"}]}
+    ));
+    const null_msg = (try cap_null.lines())[0].get("message").?;
+    try t.expectEqualStrings("", null_msg.strField("content").?);
+    try t.expect(null_msg.get("thinking") == null);
+    try t.expectEqualStrings("a", null_msg.get("tool_calls").?.array[0].get("function").?.get("arguments").?.strField("q").?);
+
+    var cap_plain: Capture = .{ .a = a };
+    var w_plain: ollama.Wire = .{ .sink = cap_plain.sink(), .a = a, .model = "m", .created = 0 };
+    w_plain.feedReply(200, body(a,
+        \\{"choices":[{"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}
+    ));
+    const plain_msg = (try cap_plain.lines())[0].get("message").?;
+    try t.expectEqualStrings("Hello", plain_msg.strField("content").?);
+    try t.expect(plain_msg.get("thinking") == null);
+    try t.expect(plain_msg.get("tool_calls") == null);
+
+    var cap_gen: Capture = .{ .a = a };
+    var w_gen: ollama.Wire = .{ .sink = cap_gen.sink(), .a = a, .model = "m", .created = 0, .generate = true };
+    w_gen.feedReply(200, body(a,
+        \\{"choices":[{"message":{"role":"assistant","content":"42","reasoning_content":"step 1"},"finish_reason":"stop"}]}
+    ));
+    const gen_row = (try cap_gen.lines())[0];
+    try t.expectEqualStrings("42", gen_row.strField("response").?);
+    try t.expectEqualStrings("step 1", gen_row.strField("thinking").?);
+    try t.expect(gen_row.get("message") == null);
+}
+
+test "ollama stream assembles multi-fragment interleaved tool calls with thinking, content and metadata" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cap: Capture = .{ .a = a };
+    var wire: ollama.Wire = .{ .sink = cap.sink(), .a = a, .model = "local-model", .created = 1700000000, .streaming = true };
+    const chunks = [_][]const u8{
+        \\{"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"reasoning_content":"First "},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"reasoning":"plan."},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"reasoning_content":" Done.","content":"Looking "},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"content":"up Rome."},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{\"city\":"}}]},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"weather","arguments":"{\"unit\":"}}]},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Ro"}}]},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"C\",\"days\":2}"}}]},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"me\",\"exact\":true}"}}]},"finish_reason":null}]}
+        ,
+        \\{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"tensorfold":{"prefill_seconds":0.01,"seconds":0.03,"token_ids":[1,2,3,4,5]}}
+        ,
+        \\{"choices":[],"usage":{"prompt_tokens":21,"completion_tokens":5}}
+        ,
+    };
+    for (chunks) |raw| try wire.feedEvent(body(a, raw));
+    try wire.feedEvent(null);
+
+    const rows = try cap.lines();
+    try t.expectEqual(@as(usize, 6), rows.len);
+    var thinking: std.ArrayList(u8) = .empty;
+    var content: std.ArrayList(u8) = .empty;
+    var call_rows: usize = 0;
+    var calls: []json.Value = &.{};
+    for (rows[0 .. rows.len - 1]) |row| {
+        try t.expect(!row.get("done").?.bool);
+        const msg = row.get("message").?;
+        try content.appendSlice(a, msg.strField("content") orelse "");
+        try thinking.appendSlice(a, msg.strField("thinking") orelse "");
+        if (msg.get("tool_calls")) |tc| {
+            call_rows += 1;
+            calls = tc.array;
+        }
+    }
+    try t.expectEqualStrings("First plan. Done.", thinking.items);
+    try t.expectEqualStrings("Looking up Rome.", content.items);
+    try t.expectEqual(@as(usize, 1), call_rows);
+    try t.expectEqual(@as(usize, 2), calls.len);
+    try t.expectEqualStrings("call_a", calls[0].strField("id").?);
+    try t.expectEqualStrings("0", calls[0].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("lookup", calls[0].get("function").?.strField("name").?);
+    const args0 = calls[0].get("function").?.get("arguments").?;
+    try t.expectEqualStrings("Rome", args0.strField("city").?);
+    try t.expect(args0.get("exact").?.bool);
+    try t.expectEqualStrings("call_b", calls[1].strField("id").?);
+    try t.expectEqualStrings("1", calls[1].get("function").?.get("index").?.int);
+    try t.expectEqualStrings("weather", calls[1].get("function").?.strField("name").?);
+    const args1 = calls[1].get("function").?.get("arguments").?;
+    try t.expectEqualStrings("C", args1.strField("unit").?);
+    try t.expectEqualStrings("2", args1.get("days").?.int);
+
+    const final = rows[rows.len - 1];
+    try t.expect(final.get("done").?.bool);
+    try t.expectEqualStrings("", final.get("message").?.strField("content").?);
+    try t.expect(final.get("message").?.get("thinking") == null);
+    try t.expect(final.get("message").?.get("tool_calls") == null);
+    try t.expectEqualStrings("tool_calls", final.strField("done_reason").?);
+    try t.expectEqualStrings("21", final.get("prompt_eval_count").?.int);
+    try t.expectEqualStrings("5", final.get("eval_count").?.int);
+    try t.expectEqual(@as(usize, 5), final.get("token_ids").?.array.len);
+    try t.expectEqualStrings("10000000", final.get("prompt_eval_duration").?.int);
+    try t.expectEqualStrings("30000000", final.get("eval_duration").?.int);
+}
+
+test "ollama stream error drops partial tool calls and ends with error line" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cap: Capture = .{ .a = a };
+    var wire: ollama.Wire = .{ .sink = cap.sink(), .a = a, .model = "m", .created = 0, .streaming = true };
+    try wire.feedEvent(body(a,
+        \\{"choices":[{"delta":{"reasoning_content":"step"},"finish_reason":null}]}
+    ));
+    try wire.feedEvent(body(a,
+        \\{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","function":{"name":"lookup","arguments":"{\"city\":"}}]},"finish_reason":null}]}
+    ));
+    try wire.feedEvent(body(a,
+        \\{"error":{"message":"boom"}}
+    ));
+    try wire.feedEvent(null);
+    const rows = try cap.lines();
+    try t.expectEqual(@as(usize, 2), rows.len);
+    try t.expectEqualStrings("step", rows[0].get("message").?.strField("thinking").?);
+    try t.expectEqualStrings("boom", rows[1].strField("error").?);
+    for (rows) |row| {
+        if (row.get("done")) |d| try t.expect(!d.bool);
+        if (row.get("message")) |m| try t.expect(m.get("tool_calls") == null);
+    }
+}
+
+test "ollama truncated stream only returns calls with complete argument objects" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cap: Capture = .{ .a = a };
+    var wire: ollama.Wire = .{ .sink = cap.sink(), .a = a, .model = "m", .created = 0, .streaming = true };
+    try wire.feedEvent(body(a,
+        \\{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ok","arguments":"{}"}},{"index":1,"function":{"name":"broken","arguments":"{\"key\":"}},{"index":2,"function":{"name":"cut","arguments":""}},{"index":3,"function":{"name":"array","arguments":"[]"}}]},"finish_reason":"length"}]}
+    ));
+    try wire.feedEvent(null);
+    const rows = try cap.lines();
+    try t.expectEqual(@as(usize, 2), rows.len);
+    const calls = rows[0].get("message").?.get("tool_calls").?.array;
+    try t.expectEqual(@as(usize, 1), calls.len);
+    try t.expectEqualStrings("ok", calls[0].get("function").?.strField("name").?);
+    try t.expectEqualStrings("length", rows[1].strField("done_reason").?);
 }
 
 test "ollama stops and seed pass through unchanged" {
