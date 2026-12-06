@@ -186,7 +186,12 @@ const serial = 0x5446_5353; // one logical stream a file: a fixed serial keeps e
 
 /// Ogg Opus (RFC 7845) at 64 kbit/s: the samples resampled to 48 kHz, 20 ms packets, about a second a page.
 fn oggOpus(a: Allocator, pcm: []const i16, sample_rate: u32) Error![]u8 {
-    const f = opusFns(a) orelse return error.NoLibrary;
+    return oggOpusWith(a, pcm, sample_rate, opusFns(a) orelse return error.NoLibrary);
+}
+
+/// The Ogg Opus packet loop over an injectable encoder table, so a host test can drive the
+/// padding and bounds faces without the library.
+fn oggOpusWith(a: Allocator, pcm: []const i16, sample_rate: u32, f: Opus) Error![]u8 {
     const at48 = try resample(a, pcm, sample_rate, opus_rate);
     defer a.free(at48);
     var err: c_int = 0;
@@ -229,8 +234,10 @@ fn oggOpus(a: Allocator, pcm: []const i16, sample_rate: u32) Error![]u8 {
     var block: [frame]i16 = undefined;
     for (0..packets) |i| {
         const from = i * frame;
+        // a final packet can start at or past the resampled length (the flush padding): copy only
+        // the samples that exist, then zero the rest of the frame, never slicing past the end
         const have = if (from < at48.len) @min(frame, at48.len - from) else 0;
-        @memcpy(block[0..have], at48[from..][0..have]);
+        if (have > 0) @memcpy(block[0..have], at48[from..][0..have]);
         @memset(block[have..], 0);
         const got = f.opus_encode(st, &block, frame, store.ptr + used, 1275);
         if (got <= 0) return error.EncodeFailed;
@@ -410,4 +417,160 @@ test "without the libraries each lossy codec is unavailable and names the librar
         try std.testing.expect(std.mem.indexOf(u8, missing(codec), lib) != null);
         try std.testing.expectError(error.NoLibrary, encode(std.testing.allocator, codec, &.{ 1, 2, 3 }, 44100));
     }
+}
+
+test "opus flush padding copies only existing samples, never slicing past the resampled end" {
+    const a = std.testing.allocator;
+    var calls: usize = 0;
+    var blocks: [8][frame]i16 = undefined;
+    const Fake = struct {
+        var calls_ptr: ?*usize = null;
+        var blocks_ptr: ?*[8][frame]i16 = null;
+        var lookahead: i32 = 312;
+        fn create(_: i32, _: c_int, _: c_int, _: *c_int) callconv(.c) ?*anyopaque {
+            return @ptrFromInt(0x1000);
+        }
+        // the production call is always ctl(st, get_lookahead, *i32); the variadic shim reads
+        // that pointer with the same ABI the encoder uses
+        fn ctl(_: ?*anyopaque, request: c_int, ...) callconv(.c) c_int {
+            var ap = @cVaStart();
+            defer @cVaEnd(&ap);
+            if (request == get_lookahead) {
+                const out = @cVaArg(&ap, ?*i32);
+                out.?.* = lookahead;
+            }
+            return 0;
+        }
+        fn encode(st: ?*anyopaque, samples: [*]const i16, n: c_int, out: [*]u8, max: c_int) callconv(.c) i32 {
+            _ = st;
+            _ = max;
+            const n_calls = calls_ptr.?;
+            n_calls.* += 1;
+            for (samples[0..@intCast(n)], 0..) |v, k| blocks_ptr.?[@intCast(n_calls.* - 1)][k] = v;
+            // a 20 ms packet at 64 kbit/s is about 160 bytes; return a fixed small packet
+            out[0] = @intCast(n_calls.*);
+            return 160;
+        }
+        fn destroy(_: ?*anyopaque) callconv(.c) void {}
+    };
+    const f: Opus = .{ .opus_encoder_create = Fake.create, .opus_encoder_ctl = Fake.ctl, .opus_encode = Fake.encode, .opus_encoder_destroy = Fake.destroy };
+    Fake.calls_ptr = &calls;
+    Fake.blocks_ptr = &blocks;
+    // 800 samples at 48 kHz with 312 lookahead: 1112 total, two 960-sample packets; the second
+    // starts at 960, past the 800-sample source, so the pre-repair slice was out of bounds
+    const pcm: [800]i16 = @splat(0x1234);
+    const got = try oggOpusWith(a, &pcm, 48000, f);
+    defer a.free(got);
+    try std.testing.expectEqual(@as(usize, 2), calls);
+    // packet 1 carries the real samples 0..959 of the source (800 real + 160 zeros)
+    try std.testing.expectEqualSlices(i16, &pcm, blocks[0][0..800]);
+    try std.testing.expectEqual(@as(i16, 0), blocks[0][800]);
+    try std.testing.expectEqualSlices(i16, &.{ 0, 0 }, blocks[1][0..2]);
+    // the Ogg pages carry the full 1112-sample granule on the last page
+    try std.testing.expect(std.mem.indexOf(u8, got, "OggS") != null);
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, got, "OggS")); // head, tags, one audio page
+    // the last page's granule is the stream's full sample count (real + pre_skip)
+    var scan: usize = 0;
+    var last_granule: u64 = 0;
+    while (std.mem.indexOfPos(u8, got, scan, "OggS")) |found| {
+        last_granule = std.mem.readInt(u64, got[found + 6 ..][0..8], .little);
+        scan = found + 4;
+    }
+    try std.testing.expectEqual(@as(u64, 800 + 312), last_granule);
+    // zero-only trailing frame: 1 sample with 312 lookahead gives one packet of all zeros past sample 0
+    var one: [1]i16 = .{7};
+    calls = 0;
+    const one_out = try oggOpusWith(a, &one, 48000, f);
+    defer a.free(one_out);
+    try std.testing.expectEqual(@as(usize, 1), calls);
+    try std.testing.expectEqual(@as(i16, 7), blocks[0][0]);
+    try std.testing.expectEqual(@as(i16, 0), blocks[0][1]);
+    // zero-length source still encodes one flush packet without a slice
+    calls = 0;
+    const none = try oggOpusWith(a, &.{}, 48000, f);
+    defer a.free(none);
+    try std.testing.expectEqual(@as(usize, 1), calls);
+    try std.testing.expectEqual(@as(i16, 0), blocks[0][0]);
+    // 648 and 649 samples: the second packet starts at 960 past the end in one case only
+    for ([_]usize{ 648, 649, 959, 960, 961 }) |n| {
+        calls = 0;
+        const buf = try a.alloc(i16, n);
+        defer a.free(buf);
+        @memset(buf, 0x2a);
+        const o = try oggOpusWith(a, buf, 48000, f);
+        defer a.free(o);
+        const packets = (n + 312 + frame - 1) / frame;
+        try std.testing.expectEqual(@as(usize, packets), calls);
+        // each packet's real samples match the source at its offset; the rest are zeros
+        var at: usize = 0;
+        for (blocks[0..calls]) |b| {
+            const real = @min(frame, n -| at);
+            var k: usize = 0;
+            while (k < real) : (k += 1) try std.testing.expectEqual(buf[at + k], b[k]);
+            while (k < frame) : (k += 1) try std.testing.expectEqual(@as(i16, 0), b[k]);
+            at += frame;
+        }
+    }
+    // lookahead 0 (the fake's ctl leaves the read value at 0): one packet for 1 sample
+    calls = 0;
+    const Zero = struct {
+        fn create(_: i32, _: c_int, _: c_int, _: *c_int) callconv(.c) ?*anyopaque {
+            return @ptrFromInt(0x2000);
+        }
+        fn ctl(_: ?*anyopaque, _: c_int, ...) callconv(.c) c_int {
+            return 0;
+        }
+        fn encode(st: ?*anyopaque, samples: [*]const i16, n: c_int, out: [*]u8, max: c_int) callconv(.c) i32 {
+            _ = st;
+            _ = max;
+            const n_calls = Fake.calls_ptr.?;
+            n_calls.* += 1;
+            for (samples[0..@intCast(n)], 0..) |v, k| Fake.blocks_ptr.?[@intCast(n_calls.* - 1)][k] = v;
+            out[0] = 0x50;
+            return 64;
+        }
+        fn destroy(_: ?*anyopaque) callconv(.c) void {}
+    };
+    const fz: Opus = .{ .opus_encoder_create = Zero.create, .opus_encoder_ctl = Zero.ctl, .opus_encode = Zero.encode, .opus_encoder_destroy = Zero.destroy };
+    // the encoder's lookahead read is ctl's job; a fake returning 0 in ctl leaves the local 0
+    var one2: [1]i16 = .{9};
+    const z = try oggOpusWith(a, &one2, 48000, fz);
+    defer a.free(z);
+    try std.testing.expectEqual(@as(usize, 1), calls);
+    try std.testing.expectEqual(@as(i16, 9), blocks[0][0]);
+    try std.testing.expectEqual(@as(i16, 0), blocks[0][1]);
+}
+
+test "the encoder table's failures free every allocation and name EncodeFailed" {
+    const a = std.testing.allocator;
+    const Fail = struct {
+        fn create(_: i32, _: c_int, _: c_int, err: *c_int) callconv(.c) ?*anyopaque {
+            err.* = -1;
+            return null;
+        }
+        fn ctl(_: ?*anyopaque, _: c_int, ...) callconv(.c) c_int {
+            return 0;
+        }
+        fn encode(_: ?*anyopaque, _: [*]const i16, _: c_int, _: [*]u8, _: c_int) callconv(.c) i32 {
+            return -1;
+        }
+        fn destroy(_: ?*anyopaque) callconv(.c) void {}
+    };
+    const f: Opus = .{ .opus_encoder_create = Fail.create, .opus_encoder_ctl = Fail.ctl, .opus_encode = Fail.encode, .opus_encoder_destroy = Fail.destroy };
+    const pcm: [64]i16 = @splat(1);
+    try std.testing.expectError(error.EncodeFailed, oggOpusWith(a, &pcm, 48000, f));
+    const Negative = struct {
+        fn create(_: i32, _: c_int, _: c_int, _: *c_int) callconv(.c) ?*anyopaque {
+            return @ptrFromInt(0x3000);
+        }
+        fn ctl(_: ?*anyopaque, _: c_int, ...) callconv(.c) c_int {
+            return 0;
+        }
+        fn encode(_: ?*anyopaque, _: [*]const i16, _: c_int, _: [*]u8, _: c_int) callconv(.c) i32 {
+            return -7; // opus_encode's error convention: negative is a failure
+        }
+        fn destroy(_: ?*anyopaque) callconv(.c) void {}
+    };
+    const fneg: Opus = .{ .opus_encoder_create = Negative.create, .opus_encoder_ctl = Negative.ctl, .opus_encode = Negative.encode, .opus_encoder_destroy = Negative.destroy };
+    try std.testing.expectError(error.EncodeFailed, oggOpusWith(a, &pcm, 48000, fneg));
 }
