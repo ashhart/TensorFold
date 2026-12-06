@@ -256,6 +256,9 @@ test "Qwen4 native host: --drafter is bound at startup and refused by name, not 
     const draft = try std.fmt.allocPrint(arena.allocator(), "{s}/draft", .{path});
     const o: Api.Open = .{ .dir = path, .model_type = "qwen4_moe", .context = 48, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0, .drafter = draft };
     try t.expect(@import("native_host.zig").refusal(o) == null);
+    var both = o;
+    both.mtp_drafts = 2;
+    try t.expectEqualStrings("Qwen4: --drafter and --mtp-drafts each choose the drafter; give one", @import("native_host.zig").refusal(both).?);
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expectEqualStrings("DFlash2 config.json", p.name());
     try tmp.dir.writeFile(t.io, .{ .sub_path = "draft/config.json", .data = "{\"model_type\":\"qwen3\"}" });
