@@ -168,9 +168,21 @@ pub const Pair = struct {
             if (ep) |e| e.deinit();
             if (owned_win) |w| gpa.free(w);
         }
-        const pipes = try layout_mod.Pipes.load(device);
+        var pipes = try layout_mod.Pipes.load(device);
+        errdefer pipes.deinit();
         const p = try gpa.create(Pair);
+        errdefer gpa.destroy(p);
         const wire_mode = try wire.read();
+        const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+        const wbuf = try device.bufferNoCopy(win.ptr, win.len, opts);
+        errdefer wbuf.deinit();
+        var counts: [3][]u32 = undefined;
+        var made: usize = 0;
+        errdefer for (counts[0..made]) |c| gpa.free(c);
+        for (&counts) |*c| {
+            c.* = try gpa.alloc(u32, JOBS);
+            made += 1;
+        }
         const q8_min: u32 = platform.environment.read(u32, "TF_PAIR_Q8_MIN_ROWS", 32) catch 32;
         const fused_wait = platform.environment.read(bool, "TF_PAIR_FUSED_WAIT", true) catch true;
         const inline_tx: u32 = platform.environment.read(u32, "TF_PAIR_INLINE_TX_MAX", 65536) catch 65536;
@@ -191,11 +203,11 @@ pub const Pair = struct {
             .rd = rd,
             .owned_win = owned_win,
             .win = win,
-            .wbuf = try device.bufferNoCopy(win.ptr, win.len, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked),
+            .wbuf = wbuf,
             .pipes = pipes,
-            .bytes = try gpa.alloc(u32, JOBS),
-            .pipe_bytes = try gpa.alloc(u32, JOBS),
-            .pick_bytes = try gpa.alloc(u32, JOBS),
+            .bytes = counts[0],
+            .pipe_bytes = counts[1],
+            .pick_bytes = counts[2],
             .q8_min_rows = q8_min,
             .wire_mode = wire_mode,
             .fused_wait = fused_wait,
@@ -220,6 +232,13 @@ pub const Pair = struct {
                     peer_ids[0..s.links.len],
                     2,
                 );
+            }
+            errdefer if (p.benchmark_group) |b| gpa.free(b);
+            // a later spawn failure stops and joins the started workers before their Pair and window are released
+            errdefer {
+                p.stop.store(true, .release);
+                if (p.thread) |t| t.join();
+                for (&p.peer_tx) |*h| if (h.thread) |t| t.join();
             }
             var assigned_first = false;
             for (0..tp) |dst_i| {

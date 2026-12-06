@@ -28,13 +28,8 @@ inline void tf_dense_codes(const device uchar* W, TfDenseJob j, uint o, uint i, 
     default: {
       const uint2 q = *reinterpret_cast<const device uint2*>(W + j.w + ulong(o) * j.in_total + i);
       // MXFP8's power-of-two scale keeps an E4M3 value exact in bf16; FP8 block and row scales come after the sums
-      const float s = (j.format == TF_MXFP8 ? as_type<float>(uint(W[j.s + ulong(o) * (j.in_total / 32) + i / 32]) << 23) : 1.0f) * 256.0f;
-      const half2 a0 = as_type<half2>(((q.x & 0x007F007Fu) << 7) | ((q.x & 0x00800080u) << 8));
-      const half2 b0 = as_type<half2>((((q.x >> 8) & 0x007F007Fu) << 7) | (((q.x >> 8) & 0x00800080u) << 8));
-      const half2 a1 = as_type<half2>(((q.y & 0x007F007Fu) << 7) | ((q.y & 0x00800080u) << 8));
-      const half2 b1 = as_type<half2>((((q.y >> 8) & 0x007F007Fu) << 7) | (((q.y >> 8) & 0x00800080u) << 8));
-      w[0] = float(a0.x) * s; w[1] = float(b0.x) * s; w[2] = float(a0.y) * s; w[3] = float(b0.y) * s;
-      w[4] = float(a1.x) * s; w[5] = float(b1.x) * s; w[6] = float(a1.y) * s; w[7] = float(b1.y) * s;
+      const float s = j.format == TF_MXFP8 ? as_type<float>(uint(W[j.s + ulong(o) * (j.in_total / 32) + i / 32]) << 23) : 1.0f;
+      for (uint n = 0; n < 8; ++n) w[n] = tf_e4m3(((n < 4 ? q.x : q.y) >> (8 * (n % 4))) & 0xFFu) * s;
       break;
     }
   }
@@ -140,17 +135,16 @@ kernel void tf_exlr8_dense_prompt(const device float* X [[buffer(0)]], const dev
 }
 
 #if defined(TF_SIMD_FRAGS) && defined(TF_GLM_M3_FAST)
+// Half stages keep the 2^-8 code scale (the block scale times 256 comes in half); 0x7f and 0xff stay NaN.
 inline half4 tf_dp_fp8x4_h(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return half4(a.x, b.x, a.y, b.y);
+  return tf_e4m3x4_scaled(q);
 }
 inline void tf_dp_fp8_store8_sc(uint2 q, float sc, threadgroup bfloat* dst) {
-  const half4 h0 = tf_dp_fp8x4_h(q.x), h1 = tf_dp_fp8x4_h(q.y);
-  dst[0] = bfloat(float(h0.x) * sc); dst[1] = bfloat(float(h0.y) * sc);
-  dst[2] = bfloat(float(h0.z) * sc); dst[3] = bfloat(float(h0.w) * sc);
-  dst[4] = bfloat(float(h1.x) * sc); dst[5] = bfloat(float(h1.y) * sc);
-  dst[6] = bfloat(float(h1.z) * sc); dst[7] = bfloat(float(h1.w) * sc);
+  const float4 h0 = tf_fp8x4(q.x), h1 = tf_fp8x4(q.y);
+  dst[0] = bfloat(h0.x * sc); dst[1] = bfloat(h0.y * sc);
+  dst[2] = bfloat(h0.z * sc); dst[3] = bfloat(h0.w * sc);
+  dst[4] = bfloat(h1.x * sc); dst[5] = bfloat(h1.y * sc);
+  dst[6] = bfloat(h1.z * sc); dst[7] = bfloat(h1.w * sc);
 }
 
 // High-throughput 64x64 half MMA (FP32 accum) prompt GEMM for rows >= 64: 2x2 sgs, coalesced half4 row-major xs!
@@ -298,7 +292,7 @@ kernel void tf_exlr8_dense_prompt_fast(const device float* X [[buffer(0)]], cons
 
   const uint n_blocks = j.ins / 128u;
   for (uint c = 0; c < n_blocks; ++c) {
-    const float sc = (!is_bf16 && !is_fp32 && sg_active) ? (sc_ptr[c] * 256.0f) : 1.0f;
+    const float sc = (!is_bf16 && !is_fp32 && sg_active) ? sc_ptr[c] : 1.0f;
     for (uint kh = 0; kh < 2u; ++kh) {
       const uint k_base = 128u * c + 64u * kh;
       threadgroup_barrier(mem_flags::mem_threadgroup);

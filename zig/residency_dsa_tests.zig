@@ -62,7 +62,8 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
                 extra.fp8_moe = null;
                 e.m.mtp = extra;
             }
-            var pair: @import("src/core/pair.zig").Pair = undefined;
+            // the engine's mesh Pair; residency reads only its transport window buffer
+            var pair: @import("src/core/pair_mesh.zig").Pair = undefined;
             pair.wbuf = try buffers.take(64);
             e.pair = &pair;
             e.s = try g.gpu.Scratch.init(e.device, &e.m.c, e.context);

@@ -2,6 +2,7 @@
 const std = @import("std");
 const ex = @import("../../core/exlr8.zig");
 const cfg = @import("config.zig");
+const workers = @import("workers.zig");
 const st = ex.safetensors;
 const dense = ex.dense;
 const pack = ex.pack;
@@ -254,22 +255,21 @@ const QuantDraftTask = struct {
 
 /// Quantize a BF16 weight matrix to group-64 symmetric INT8 (`is_q8`) or INT4 for draft-only paths.
 pub fn quantizeBf16DraftG64(bf16: []const u8, outs: usize, ins: usize, out_w: []u8, out_s: []u8, is_q8: bool) !void {
-    const nt: usize = @min(@as(usize, 8), outs);
+    const nt: usize = @min(@as(usize, workers.max), outs);
     if (nt <= 1) {
         const t: QuantDraftTask = .{ .bf16 = bf16, .outs = outs, .ins = ins, .r0 = 0, .r1 = outs, .out_w = out_w, .out_s = out_s, .is_q8 = is_q8 };
         t.run();
         return;
     }
-    var tasks: [8]QuantDraftTask = undefined;
-    var threads: [8]std.Thread = undefined;
+    var tasks: [workers.max]QuantDraftTask = undefined;
     const per = (outs + nt - 1) / nt;
-    var spawned: usize = 0;
+    var made: usize = 0;
     for (0..nt) |ti| {
         const r0 = ti * per;
         if (r0 >= outs) break;
         tasks[ti] = .{ .bf16 = bf16, .outs = outs, .ins = ins, .r0 = r0, .r1 = @min(outs, r0 + per), .out_w = out_w, .out_s = out_s, .is_q8 = is_q8 };
-        threads[ti] = try std.Thread.spawn(.{}, QuantDraftTask.run, .{&tasks[ti]});
-        spawned += 1;
+        made += 1;
     }
-    for (threads[0..spawned]) |th| th.join();
+    // a later spawn failure still joins the started workers before the caller frees their rows
+    try workers.runAll(QuantDraftTask, tasks[0..made], QuantDraftTask.run);
 }

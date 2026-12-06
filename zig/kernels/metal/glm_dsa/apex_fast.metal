@@ -13,9 +13,12 @@ struct Fp8Mat3Args { uint o0, o1, o2, ins, rows, x_stride, y_stride, sb_cols, yc
 struct MlaArgs { uint rows, heads, head0, slot_keys, proj_stride, q_stride, pad2, kvb_in_blocks; float eps, scale, pad0, pad1; ulong kvb, kvb_scale; uint tree_base, tree_p0, tree_p1, tree_p2, tree_anc[8]; };
 
 inline float4 af_fp8x4(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
+  // codes 0x7f and 0xff become signed quiet NaN, as tf_e4m3 decodes them
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y)) * 256.0f; // exact values, scaled after
 }
 inline uint af_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
@@ -37,7 +40,7 @@ inline void af_fp8_gemv1_core(const device float4* X4, const device uchar* W, ul
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u;
     const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
-    const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
+    const float s0 = S[sc0 + c * 4u + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
     a0 = fma(dot(af_fp8x4(q0.x), x0) + dot(af_fp8x4(q0.y), x1) +
@@ -72,7 +75,7 @@ kernel void glm_fp8_o_pack_1(const device float4* X4 [[buffer(0)]], const device
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u;
     const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
-    const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
+    const float s0 = S[sc0 + c * 4u + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + a.ins + c * 512u + lane * 16u);
     const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * a.ins + c * 512u + lane * 16u);
@@ -111,7 +114,7 @@ inline void af_fp8_q2_256(const device float4* X4, const device uchar* W, ulong 
       xf4[idx] = X4[ulong(rr) * xs4 + c * 128u + col4];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
+    const float s0 = S[sc0 + c * 4u + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
@@ -159,7 +162,7 @@ inline void af_fp8_dir(const device float4* X4, const device uchar* W, ulong wo,
   #pragma clang loop unroll(full)
   for (uint r = 0u; r < R; ++r) a0[r] = 0.0f, a1[r] = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
-    const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
+    const float s0 = S[sc0 + c * 4u + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
@@ -213,7 +216,7 @@ inline void af_fp8_dir4_core(const device float4* X4, const device uchar* W, ulo
   #pragma clang loop unroll(full)
   for (uint r = 0u; r < R; ++r) a0[r] = 0.0f, a1[r] = 0.0f, a2[r] = 0.0f, a3[r] = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
-    const float s0 = S[sc0 + c * 4u + sub_sb] * 256.0f;
+    const float s0 = S[sc0 + c * 4u + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + ins + c * 512u + lane * 16u);
     const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * ins + c * 512u + lane * 16u);
@@ -335,7 +338,7 @@ inline void af_mla_uv_n(const device float4* olat, const device uchar* W, consta
   const uint og0 = 448u * (a.head0 + h) + AF_NOPE + v_base;
   const ulong row0 = a.kvb + ulong(og0) * AF_LAT;
   const device float* S = reinterpret_cast<const device float*>(W + a.kvb_scale);
-  const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
+  const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb];
   const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + lane * 16u);
   const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + AF_LAT + lane * 16u);
   const float4 w00 = af_fp8x4(q0.x), w01 = af_fp8x4(q0.y), w02 = af_fp8x4(q0.z), w03 = af_fp8x4(q0.w);
@@ -374,7 +377,7 @@ inline void af_mla_absorb_u2_core(const device float* q, const device uchar* W, 
   const uint o_base = 448u * (a.head0 + h), sb0 = o_base >> 7, split_d = min(AF_NOPE, 128u - (o_base & 127u));
   const uint d0 = d_grp * 16u;
   const device float* scale = reinterpret_cast<const device float*>(W + a.kvb_scale);
-  const float sc = scale[(sb0 + (d0 >= split_d ? 1u : 0u)) * a.kvb_in_blocks + (cb >> 1)] * 256.0f;
+  const float sc = scale[(sb0 + (d0 >= split_d ? 1u : 0u)) * a.kvb_in_blocks + (cb >> 1)];
   const device uint2* W2 = reinterpret_cast<const device uint2*>(W + a.kvb);
   for (uint i = tid; i < R * AF_NOPE; i += 96u) {
     qs[i] = q[ulong(i / AF_NOPE) * a.q_stride + h * AF_QK + i % AF_NOPE];
@@ -429,7 +432,7 @@ inline void af_mla_absorb_g16_core(const device float* q, const device uchar* W,
   const uint c_lane = tid & 7u, d_grp = tid >> 3, c4 = cb * 8u + c_lane;
   const uint o_base = 448u * (a.head0 + h), sb0 = o_base >> 7, split_d = min(AF_NOPE, 128u - (o_base & 127u)), d0 = d_grp * 16u;
   const device float* scale = reinterpret_cast<const device float*>(W + a.kvb_scale);
-  const float sc = scale[(sb0 + (d0 >= split_d ? 1u : 0u)) * a.kvb_in_blocks + (cb >> 2)] * 256.0f;
+  const float sc = scale[(sb0 + (d0 >= split_d ? 1u : 0u)) * a.kvb_in_blocks + (cb >> 2)];
   const device uint* W1 = reinterpret_cast<const device uint*>(W + a.kvb);
   for (uint i = tid; i < R * AF_NOPE; i += 96u) qs[i] = q[ulong(i / AF_NOPE) * a.q_stride + h * AF_QK + i % AF_NOPE];
   threadgroup_barrier(mem_flags::mem_threadgroup);

@@ -16,9 +16,12 @@ struct WpBf16Args { uint rows, cols, hidden, proj_stride, wp_col, pad0, pad1, pa
 struct EhPackArgs { uint outs, ins, x_col, x_stride, rank, tp_size, slot_u2, pad0; };
 
 inline float4 df_fp8x4(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
+  // codes 0x7f and 0xff become signed quiet NaN, as tf_e4m3 decodes them
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y)) * 256.0f; // exact values, scaled after
 }
 inline float4 df_bf16x4(uint a, uint b) {
   return float4(as_type<float>(a << 16), as_type<float>(a & 0xFFFF0000u),
@@ -334,8 +337,8 @@ inline void df_mla_attend_uv(const device float* qlat, const device float* qrope
   for (uint k = 0u; k < PER_SG; k += 2u) {
     const uint og0 = 448u * (a.head0 + h) + DF_NOPE + v_base + k;
     const ulong row0 = a.kvb + ulong(og0) * DF_LAT, row1 = row0 + DF_LAT;
-    const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
-    const float s1 = S[ulong((og0 + 1u) >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
+    const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb];
+    const float s1 = S[ulong((og0 + 1u) >> 7) * a.kvb_in_blocks + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + lane * 16u);
     const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + lane * 16u);
     const float vv0 = df_sum32((dot(df_fp8x4(q0.x), x0) + dot(df_fp8x4(q0.y), x1) +

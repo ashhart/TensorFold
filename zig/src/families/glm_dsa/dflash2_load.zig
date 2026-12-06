@@ -95,6 +95,34 @@ pub const Q8 = struct {
     }
 };
 
+/// Buffers a constructor has made so far; `drop` releases exactly those when a later step fails.
+pub fn Held(comptime cap: usize) type {
+    return struct {
+        list: [cap]mtl.Buffer = undefined,
+        n: usize = 0,
+
+        pub fn buf(h: *@This(), made: anytype) @TypeOf(made) {
+            const b = try made;
+            h.list[h.n] = b;
+            h.n += 1;
+            return b;
+        }
+
+        pub fn q8(h: *@This(), made: anytype) @TypeOf(made) {
+            const q = try made;
+            h.list[h.n] = q.w;
+            h.list[h.n + 1] = q.s;
+            h.n += 2;
+            return q;
+        }
+
+        pub fn drop(h: *@This()) void {
+            for (h.list[0..h.n]) |b| b.deinit();
+            h.n = 0;
+        }
+    };
+}
+
 const QuantArgs = extern struct { N: u32, K: u32, p0: u32 = 0, p1: u32 = 0 };
 
 pub const LayerW = struct {
@@ -169,33 +197,42 @@ pub const Pipes = struct {
         defer lib.deinit();
         const hlib = try mtl.Library.fromSource(device, sources.glm_dsa_dflash2_head, opts);
         defer hlib.deinit();
-        return .{
-            .tap = try mtl.Pipeline.init(device, lib, "df2_tap_capture", false),
-            .gemv = try mtl.Pipeline.init(device, lib, "df2_bf16_gemv_n", false),
-            .q8_gemv = try mtl.Pipeline.init(device, lib, "df2_q8_gemv_n", false),
-            .q8_gemv_q1 = try mtl.Pipeline.init(device, lib, "df2_q8_gemv_q1", false),
-            .q8_gemv_q2_xh = try mtl.Pipeline.init(device, lib, "df2_q8_gemv_q2_xh", false),
-            .q8_gu_silu = try mtl.Pipeline.init(device, lib, "df2_q8_gu_silu_n", false),
-            .quant_q8 = try mtl.Pipeline.init(device, lib, "df2_quant_q8_g64", false),
-            .gemm = try mtl.Pipeline.init(device, lib, "df2_bf16_gemm", false),
-            .norm = try mtl.Pipeline.init(device, lib, "df2_rms_norm", false),
-            .conv = try mtl.Pipeline.init(device, lib, "df2_conv", false),
-            .conv_add_rms = try mtl.Pipeline.init(device, lib, "df2_conv_add_rms", false),
-            .prep = try mtl.Pipeline.init(device, lib, "df2_prep_qkv", false),
-            .attend = try mtl.Pipeline.init(device, lib, "df2_attend_split", false),
-            .merge = try mtl.Pipeline.init(device, lib, "df2_attend_merge", false),
-            .accept = try mtl.Pipeline.init(device, hlib, "df2_accept_setup", false),
-            .tree_accept = try mtl.Pipeline.init(device, hlib, "df2_tree_accept", false),
-            .lm_q4_topk = try mtl.Pipeline.init(device, hlib, "df2_lm_q4_mma_7", false),
-            .lm_q8_topk = try mtl.Pipeline.init(device, hlib, "df2_lm_q8_mma_7", false),
-            .lm_topk = try mtl.Pipeline.init(device, hlib, "df2_lm_bf16_topk16", false),
-            .topk_red = try mtl.Pipeline.init(device, hlib, "df2_topk16_reduce", false),
-            .walk = try mtl.Pipeline.init(device, hlib, "df2_merge_walk", false),
-            .compact_taps = try mtl.Pipeline.init(device, hlib, "df2_compact_taps", false),
-            .compact_taps_indirect = try mtl.Pipeline.init(device, hlib, "df2_compact_taps_indirect", false),
-            .ane_pack = try mtl.Pipeline.init(device, hlib, "df2_ane_pack_in", false),
-            .ane_unpack = try mtl.Pipeline.init(device, hlib, "df2_ane_unpack_out", false),
+        // field, from the head library, kernel
+        const specs = .{
+            .{ "tap", false, "df2_tap_capture" },
+            .{ "gemv", false, "df2_bf16_gemv_n" },
+            .{ "q8_gemv", false, "df2_q8_gemv_n" },
+            .{ "q8_gemv_q1", false, "df2_q8_gemv_q1" },
+            .{ "q8_gemv_q2_xh", false, "df2_q8_gemv_q2_xh" },
+            .{ "q8_gu_silu", false, "df2_q8_gu_silu_n" },
+            .{ "quant_q8", false, "df2_quant_q8_g64" },
+            .{ "gemm", false, "df2_bf16_gemm" },
+            .{ "norm", false, "df2_rms_norm" },
+            .{ "conv", false, "df2_conv" },
+            .{ "conv_add_rms", false, "df2_conv_add_rms" },
+            .{ "prep", false, "df2_prep_qkv" },
+            .{ "attend", false, "df2_attend_split" },
+            .{ "merge", false, "df2_attend_merge" },
+            .{ "accept", true, "df2_accept_setup" },
+            .{ "tree_accept", true, "df2_tree_accept" },
+            .{ "lm_q4_topk", true, "df2_lm_q4_mma_7" },
+            .{ "lm_q8_topk", true, "df2_lm_q8_mma_7" },
+            .{ "lm_topk", true, "df2_lm_bf16_topk16" },
+            .{ "topk_red", true, "df2_topk16_reduce" },
+            .{ "walk", true, "df2_merge_walk" },
+            .{ "compact_taps", true, "df2_compact_taps" },
+            .{ "compact_taps_indirect", true, "df2_compact_taps_indirect" },
+            .{ "ane_pack", true, "df2_ane_pack_in" },
+            .{ "ane_unpack", true, "df2_ane_unpack_out" },
         };
+        var p: Pipes = undefined;
+        var made: usize = 0;
+        errdefer inline for (specs, 0..) |spec, i| if (i < made) @field(p, spec[0]).deinit();
+        inline for (specs) |spec| {
+            @field(p, spec[0]) = try mtl.Pipeline.init(device, if (spec[1]) hlib else lib, spec[2], false);
+            made += 1;
+        }
+        return p;
     }
 
     pub fn deinit(p: Pipes) void {
@@ -310,11 +347,15 @@ pub fn loadLayers(gpa: std.mem.Allocator, device: mtl.Device, io: Io, file: Io.F
     defer pool.pop();
     const cb = queue.commandBuffer();
     const enc = cb.compute(.concurrent);
+    var encoding = true;
+    errdefer if (encoding) enc.end();
     var tmps: [max_layers * 7]mtl.Buffer = undefined;
     var n_tmp: usize = 0;
     defer for (tmps[0..n_tmp]) |b| b.deinit();
-    const fc_q8 = try encodeQ8(device, enc, quant_pipe, fc_w, c.hidden, k_loc);
-    errdefer fc_q8.deinit();
+    // every buffer this makes, released on a later failure; the caller owns them only on success
+    var held: Held(max_layers * 26 + 2) = .{};
+    errdefer held.drop();
+    const fc_q8 = try held.q8(encodeQ8(device, enc, quant_pipe, fc_w, c.hidden, k_loc));
     for (0..c.layers) |i| {
         const tq = try loadRowSlice(device, io, file, meta, try nm(&nb, i, "self_attn.q_proj.weight"), tp_rank * q_loc, q_loc, c.hidden);
         tmps[n_tmp] = tq;
@@ -337,29 +378,55 @@ pub fn loadLayers(gpa: std.mem.Allocator, device: mtl.Device, io: Io, file: Io.F
         const tm = try loadFull(device, io, file, meta, try nm(&nb, i, "mlp_conv.kernel_projection.weight"));
         tmps[n_tmp] = tm;
         n_tmp += 1;
-        const kw = try loadRowSlice(device, io, file, meta, try nm(&nb, i, "self_attn.k_proj.weight"), tp_rank * kv_dim_loc, kv_dim_loc, c.hidden);
-        const vw = try loadRowSlice(device, io, file, meta, try nm(&nb, i, "self_attn.v_proj.weight"), tp_rank * kv_dim_loc, kv_dim_loc, c.hidden);
+        const kv0 = tp_rank * kv_dim_loc;
+        const kw = try held.buf(loadRowSlice(
+            device,
+            io,
+            file,
+            meta,
+            try nm(&nb, i, "self_attn.k_proj.weight"),
+            kv0,
+            kv_dim_loc,
+            c.hidden,
+        ));
+        const vw = try held.buf(loadRowSlice(
+            device,
+            io,
+            file,
+            meta,
+            try nm(&nb, i, "self_attn.v_proj.weight"),
+            kv0,
+            kv_dim_loc,
+            c.hidden,
+        ));
         out[i] = .{
-            .in_norm = try loadFull(device, io, file, meta, try nm(&nb, i, "input_layernorm.weight")),
-            .post_norm = try loadFull(device, io, file, meta, try nm(&nb, i, "post_attention_layernorm.weight")),
-            .q_norm = try loadFull(device, io, file, meta, try nm(&nb, i, "self_attn.q_norm.weight")),
-            .k_norm = try loadFull(device, io, file, meta, try nm(&nb, i, "self_attn.k_norm.weight")),
-            .q_w = try encodeQ8(device, enc, quant_pipe, tq, q_loc, c.hidden),
+            .in_norm = try held.buf(loadFull(device, io, file, meta, try nm(&nb, i, "input_layernorm.weight"))),
+            .post_norm = try held.buf(loadFull(
+                device,
+                io,
+                file,
+                meta,
+                try nm(&nb, i, "post_attention_layernorm.weight"),
+            )),
+            .q_norm = try held.buf(loadFull(device, io, file, meta, try nm(&nb, i, "self_attn.q_norm.weight"))),
+            .k_norm = try held.buf(loadFull(device, io, file, meta, try nm(&nb, i, "self_attn.k_norm.weight"))),
+            .q_w = try held.q8(encodeQ8(device, enc, quant_pipe, tq, q_loc, c.hidden)),
             .k_w = kw,
             .v_w = vw,
-            .k_q8 = try encodeQ8(device, enc, quant_pipe, kw, kv_dim_loc, c.hidden),
-            .v_q8 = try encodeQ8(device, enc, quant_pipe, vw, kv_dim_loc, c.hidden),
-            .o_w = try encodeQ8(device, enc, quant_pipe, to, c.hidden, q_loc),
-            .gate_w = try encodeQ8(device, enc, quant_pipe, tg, ffn_loc, c.hidden),
-            .up_w = try encodeQ8(device, enc, quant_pipe, tu, ffn_loc, c.hidden),
-            .down_w = try encodeQ8(device, enc, quant_pipe, td, c.hidden, ffn_loc),
-            .aconv_base = try loadFull(device, io, file, meta, try nm(&nb, i, "attention_conv.base_kernel")),
-            .aconv_proj = try encodeQ8(device, enc, quant_pipe, ta, dyn_w, c.hidden),
-            .mconv_base = try loadFull(device, io, file, meta, try nm(&nb, i, "mlp_conv.base_kernel")),
-            .mconv_proj = try encodeQ8(device, enc, quant_pipe, tm, dyn_w, c.hidden),
+            .k_q8 = try held.q8(encodeQ8(device, enc, quant_pipe, kw, kv_dim_loc, c.hidden)),
+            .v_q8 = try held.q8(encodeQ8(device, enc, quant_pipe, vw, kv_dim_loc, c.hidden)),
+            .o_w = try held.q8(encodeQ8(device, enc, quant_pipe, to, c.hidden, q_loc)),
+            .gate_w = try held.q8(encodeQ8(device, enc, quant_pipe, tg, ffn_loc, c.hidden)),
+            .up_w = try held.q8(encodeQ8(device, enc, quant_pipe, tu, ffn_loc, c.hidden)),
+            .down_w = try held.q8(encodeQ8(device, enc, quant_pipe, td, c.hidden, ffn_loc)),
+            .aconv_base = try held.buf(loadFull(device, io, file, meta, try nm(&nb, i, "attention_conv.base_kernel"))),
+            .aconv_proj = try held.q8(encodeQ8(device, enc, quant_pipe, ta, dyn_w, c.hidden)),
+            .mconv_base = try held.buf(loadFull(device, io, file, meta, try nm(&nb, i, "mlp_conv.base_kernel"))),
+            .mconv_proj = try held.q8(encodeQ8(device, enc, quant_pipe, tm, dyn_w, c.hidden)),
         };
     }
     enc.end();
+    encoding = false;
     cb.commit();
     cb.wait();
     if (cb.failure()) |msg| {

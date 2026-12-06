@@ -79,7 +79,8 @@ pub const Engine = struct {
         e.use_tree = !(@import("sys").environment.read(bool, "TF_NO_TREES", false) catch false);
         e.dispatch = if (use_conc) .concurrent else .serial;
         e.win_dispatch = e.dispatch;
-        const effective_limit: u64 = if (e.pair.cfg.load_limit_gb) |gb| @intFromFloat(gb * (1024.0 * 1024.0 * 1024.0)) else limit;
+        const gib = @import("../../core/load_limit_gb.zig");
+        const effective_limit: u64 = if (e.pair.cfg.load_limit_gb) |gb| try gib.bytes(gb) else limit;
         e.m = try md.Model.load(gpa, io, e.device, dir, c, mtp, context, streams, e.pair, effective_limit);
         e.dflash2 = if (mtp and e.m.c.pp == 1 and e.m.vocab.lm_bf16_off != 0) try df2.Drafter.tryLoad(gpa, io, e.device, &e.m.c, dir, streams) else null;
         e.s = try gpu.Scratch.init(e.device, &e.m.c, context);

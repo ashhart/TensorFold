@@ -15,6 +15,7 @@ pub const snap = @import("snap.zig");
 pub const dflash2 = @import("dflash2.zig");
 pub const dflash2_load = @import("dflash2_load.zig");
 pub const dflash2_ane = @import("dflash2_ane.zig");
+pub const load_limit_gb = @import("../../core/load_limit_gb.zig");
 
 test {
     _ = config;

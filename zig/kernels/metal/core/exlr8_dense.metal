@@ -20,6 +20,18 @@ struct TfDenseRows {
 inline float tf_e4m3(uint code) {
   return tf_e8_value(code);
 }
+// Four E4M3 codes as fp16 bits of their values times 2^-8; codes 0x7f and 0xff become signed quiet NaN, as in tf_e4m3.
+inline half4 tf_e4m3x4_scaled(uint q) {
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const uint a = ((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u);
+  const uint b = ((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^ (((hi + 0x00010001u) & 0x00800080u) * 0x83u);
+  const half2 ha = as_type<half2>(a), hb = as_type<half2>(b);
+  return half4(ha.x, hb.x, ha.y, hb.y);
+}
+// Four E4M3 codes' values, tf_e4m3 of each byte, decoded before any scale multiplies them.
+inline float4 tf_fp8x4(uint q) {
+  return float4(tf_e4m3x4_scaled(q)) * 256.0f;
+}
 
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c, uint lane, thread float (&w)[4]) {
@@ -55,10 +67,9 @@ inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c
     case TF_FP8_ROW: {
       const uint q = *reinterpret_cast<const device uint*>(W + j.w + ulong(o) * j.in_total + i);
       const ulong at = j.format == TF_FP8_ROW ? ulong(o) : ulong(o / 128) * ((j.in_total + 127) / 128) + i / 128;
-      const float s = reinterpret_cast<const device float*>(W + j.s)[at] * 256.0f;
-      const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-      const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-      w[0] = float(a.x) * s; w[1] = float(b.x) * s; w[2] = float(a.y) * s; w[3] = float(b.y) * s;
+      const float s = reinterpret_cast<const device float*>(W + j.s)[at];
+      // one rounding, as the reference's E4M3 times its fp32 scale
+      for (uint n = 0; n < 4; ++n) w[n] = tf_e4m3((q >> (8 * n)) & 0xFFu) * s;
       break;
     }
     case TF_BF16: {
@@ -94,11 +105,6 @@ inline float tf_dense_lanes(float v) {
   for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d);
   return v;
 }
-inline float4 tf_fp8x4(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
-}
 inline uint tf_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
 }
@@ -132,7 +138,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
               if (o0 + q0 + q >= j.outs) break;
               const uint o = j.out0 + o0 + q0 + q;
               const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
-              const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
+              const float s = S[ulong(o / 128u) * sb_cols + sb];
               acc[q][0] = fma(dot(tf_fp8x4(qw.x), x0) + dot(tf_fp8x4(qw.y), x1) +
                               dot(tf_fp8x4(qw.z), x2) + dot(tf_fp8x4(qw.w), x3), s, acc[q][0]);
             }
@@ -150,7 +156,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
               if (o0 + q0 + q >= j.outs) break;
               const uint o = j.out0 + o0 + q0 + q;
               const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
-              const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
+              const float s = S[ulong(o / 128u) * sb_cols + sb];
               const float4 w0 = tf_fp8x4(qw.x), w1 = tf_fp8x4(qw.y), w2 = tf_fp8x4(qw.z), w3 = tf_fp8x4(qw.w);
               for (uint r = 0; r < R; ++r) {
                 if (r >= rows) break;
@@ -168,7 +174,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
               if (o0 + q0 + q >= j.outs) break;
               const uint o = j.out0 + o0 + q0 + q;
               const uint4 qw = *reinterpret_cast<const device uint4*>(W + j.w + ulong(o) * j.in_total + j.in0 + c * 512u + lane * 16u);
-              const float s = S[ulong(o / 128u) * sb_cols + sb] * 256.0f;
+              const float s = S[ulong(o / 128u) * sb_cols + sb];
               const float4 w0 = tf_fp8x4(qw.x), w1 = tf_fp8x4(qw.y), w2 = tf_fp8x4(qw.z), w3 = tf_fp8x4(qw.w);
               for (uint r = 0; r < R; ++r) {
                 if (r >= rows) break;
@@ -322,12 +328,12 @@ kernel void tf_exlr8_dense_q2_1(const device float* X [[buffer(0)]], const devic
       for (uint c = 0u; c < c512; ++c) {
         const uint xo = c * 128u + lane * 4u, sb = c * 4u + sub_sb;
         const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
-        const float s0 = S[sc0 + sb] * 256.0f;
+        const float s0 = S[sc0 + sb];
         const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
         a0 = fma(dot(tf_fp8x4(q0.x), x0) + dot(tf_fp8x4(q0.y), x1) +
                  dot(tf_fp8x4(q0.z), x2) + dot(tf_fp8x4(q0.w), x3), s0, a0);
         if (active1) {
-          const float s1 = (sc1 == sc0) ? s0 : (S[sc1 + sb] * 256.0f);
+          const float s1 = (sc1 == sc0) ? s0 : (S[sc1 + sb]);
           const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u);
           a1 = fma(dot(tf_fp8x4(q1.x), x0) + dot(tf_fp8x4(q1.y), x1) +
                    dot(tf_fp8x4(q1.z), x2) + dot(tf_fp8x4(q1.w), x3), s1, a1);

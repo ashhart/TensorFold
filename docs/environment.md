@@ -574,3 +574,8 @@ Stop serving before removing this tier's files.
 GLM DSA keeps checkpoint draft weights at their stored precision by default.
 `TF_GLM_DRAFT_QUANT=1` opts into runtime draft-weight quantization; `TF_GLM_LM_Q8` selects its head format.
 DFlash2 loads only from an explicit `TF_GLM_DFLASH2` directory; sibling directories are not selected automatically.
+
+GLM DSA prompt windows use the BF16-staged dense kernels and BF16 FP8 expert stages by default.
+`TF_GLM_DSA_FAST_PROMPT=1` opts into the half-precision prompt kernels on Macs without tensor units;
+their results differ from the default.
+Any other value is refused at startup by name.

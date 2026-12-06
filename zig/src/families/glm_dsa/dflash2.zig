@@ -114,6 +114,17 @@ pub const Drafter = struct {
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
         const sh = mtl.ResourceOptions.shared;
+        // each stage owns what it made until the drafter is complete; a failure releases exactly those
+        var pipes = try ld.Pipes.load(device);
+        errdefer pipes.deinit();
+        const slots = try gpa.alloc(ld.SlotCache, n_slots);
+        errdefer gpa.free(slots);
+        var held: ld.Held(40) = .{};
+        errdefer held.drop();
+        const fc_w = try held.buf(
+            ld.loadColSlice(gpa, device, io, file, &meta, "fc.weight", c.hidden, k_lo, k_loc, k_total),
+        );
+        const hproj = try held.buf(ld.loadFull(device, io, file, &meta, "candidate_selector.hidden_projection.weight"));
         d.* = .{
             .gpa = gpa,
             .device = device,
@@ -125,53 +136,62 @@ pub const Drafter = struct {
             .ffn_loc = ffn_loc,
             .k_lo = k_lo,
             .k_loc = k_loc,
-            .pipes = try ld.Pipes.load(device),
-            .fc_w = try ld.loadColSlice(gpa, device, io, file, &meta, "fc.weight", c.hidden, k_lo, k_loc, k_total),
+            .pipes = pipes,
+            .fc_w = fc_w,
             .fc_q8 = undefined,
-            .hidden_norm = try ld.loadFull(device, io, file, &meta, "hidden_norm.weight"),
-            .norm = try ld.loadFull(device, io, file, &meta, "norm.weight"),
-            .hproj_w = try ld.loadFull(device, io, file, &meta, "candidate_selector.hidden_projection.weight"),
-            .pred_cb = try ld.loadFull(device, io, file, &meta, "candidate_selector.predecessor_codebook"),
-            .succ_cb = try ld.loadFull(device, io, file, &meta, "candidate_selector.successor_codebook"),
+            .hidden_norm = try held.buf(ld.loadFull(device, io, file, &meta, "hidden_norm.weight")),
+            .norm = try held.buf(ld.loadFull(device, io, file, &meta, "norm.weight")),
+            .hproj_w = hproj,
+            .pred_cb = try held.buf(ld.loadFull(device, io, file, &meta, "candidate_selector.predecessor_codebook")),
+            .succ_cb = try held.buf(ld.loadFull(device, io, file, &meta, "candidate_selector.successor_codebook")),
             .layers = undefined,
-            .slots = try gpa.alloc(ld.SlotCache, n_slots),
-            .taps_loc = try device.buffer(@as(usize, gpu.prompt_rows) * k_loc * 2, sh),
-            .hctx_tmp = try device.buffer(@as(usize, gpu.prompt_rows) * c.hidden * 4, sh),
-            .hctx = try device.buffer(@as(usize, gpu.prompt_rows) * c.hidden * 4, sh),
-            .ctx_k = try device.buffer(@as(usize, gpu.prompt_rows) * kv_dim_loc * 4, sh),
-            .ctx_v = try device.buffer(@as(usize, gpu.prompt_rows) * kv_dim_loc * 4, sh),
-            .ids = try device.buffer(block_size * 4, sh),
-            .resid = try device.buffer(block_size * c.hidden * 4, sh),
-            .x = try device.buffer(block_size * c.hidden * 4, sh),
-            .xc = try device.buffer(block_size * c.hidden * 4, sh),
-            .dyn = try device.buffer(block_size * 4 * (c.hidden / c.group) * 4, sh),
-            .q = try device.buffer(block_size * q_loc * 4, sh),
-            .q_bf16 = try device.buffer(block_size * q_loc * 2, sh),
-            .k_tmp = try device.buffer(block_size * kv_dim_loc * 4, sh),
-            .v_tmp = try device.buffer(block_size * kv_dim_loc * 4, sh),
-            .attn = try device.buffer(block_size * q_loc * 4, sh),
-            .y = try device.buffer(block_size * c.hidden * 4, sh),
-            .yc = try device.buffer(block_size * c.hidden * 4, sh),
-            .act = try device.buffer(block_size * ffn_loc * 4, sh),
-            .pm = try device.buffer(block_size * heads_loc * 18 * 4, sh),
-            .pl = try device.buffer(block_size * heads_loc * 18 * 4, sh),
-            .po = try device.buffer(block_size * heads_loc * 18 * 128 * 4, sh),
-            .hid = try device.buffer(draft_tokens * c.rank * 4, sh),
-            .tv = try device.buffer(draft_tokens * max_lm_tgs * 16 * 4, sh),
-            .ti = try device.buffer(draft_tokens * max_lm_tgs * 16 * 4, sh),
-            .seq = try device.buffer(256 * 4, sh),
-            .meta = try device.buffer(128, sh),
-            .mtp_hist = try device.buffer(128 * c.hidden * 4, sh),
+            .slots = slots,
+            .taps_loc = try held.buf(device.buffer(@as(usize, gpu.prompt_rows) * k_loc * 2, sh)),
+            .hctx_tmp = try held.buf(device.buffer(@as(usize, gpu.prompt_rows) * c.hidden * 4, sh)),
+            .hctx = try held.buf(device.buffer(@as(usize, gpu.prompt_rows) * c.hidden * 4, sh)),
+            .ctx_k = try held.buf(device.buffer(@as(usize, gpu.prompt_rows) * kv_dim_loc * 4, sh)),
+            .ctx_v = try held.buf(device.buffer(@as(usize, gpu.prompt_rows) * kv_dim_loc * 4, sh)),
+            .ids = try held.buf(device.buffer(block_size * 4, sh)),
+            .resid = try held.buf(device.buffer(block_size * c.hidden * 4, sh)),
+            .x = try held.buf(device.buffer(block_size * c.hidden * 4, sh)),
+            .xc = try held.buf(device.buffer(block_size * c.hidden * 4, sh)),
+            .dyn = try held.buf(device.buffer(block_size * 4 * (c.hidden / c.group) * 4, sh)),
+            .q = try held.buf(device.buffer(block_size * q_loc * 4, sh)),
+            .q_bf16 = try held.buf(device.buffer(block_size * q_loc * 2, sh)),
+            .k_tmp = try held.buf(device.buffer(block_size * kv_dim_loc * 4, sh)),
+            .v_tmp = try held.buf(device.buffer(block_size * kv_dim_loc * 4, sh)),
+            .attn = try held.buf(device.buffer(block_size * q_loc * 4, sh)),
+            .y = try held.buf(device.buffer(block_size * c.hidden * 4, sh)),
+            .yc = try held.buf(device.buffer(block_size * c.hidden * 4, sh)),
+            .act = try held.buf(device.buffer(block_size * ffn_loc * 4, sh)),
+            .pm = try held.buf(device.buffer(block_size * heads_loc * 18 * 4, sh)),
+            .pl = try held.buf(device.buffer(block_size * heads_loc * 18 * 4, sh)),
+            .po = try held.buf(device.buffer(block_size * heads_loc * 18 * 128 * 4, sh)),
+            .hid = try held.buf(device.buffer(draft_tokens * c.rank * 4, sh)),
+            .tv = try held.buf(device.buffer(draft_tokens * max_lm_tgs * 16 * 4, sh)),
+            .ti = try held.buf(device.buffer(draft_tokens * max_lm_tgs * 16 * 4, sh)),
+            .seq = try held.buf(device.buffer(256 * 4, sh)),
+            .meta = try held.buf(device.buffer(128, sh)),
+            .mtp_hist = try held.buf(device.buffer(128 * c.hidden * 4, sh)),
             .log_left = if (tp_rank == 0) (@import("sys").environment.read(u64, "TF_GLM_DFLASH2_LOG", 0) catch 0) else 0,
         };
         d.fc_q8 = try ld.loadLayers(gpa, device, io, file, &meta, c, tp, tp_rank, d.pipes.quant_q8, d.fc_w, k_loc, &d.layers);
+        errdefer for (d.layers[0..c.layers]) |l| l.deinit();
+        errdefer d.fc_q8.deinit();
         const kv_bytes = @as(usize, c.ring()) * kv_dim_loc * 2;
+        var kv_made: usize = 0;
+        errdefer for (0..kv_made) |m| {
+            d.slots[m / c.layers].k[m % c.layers].deinit();
+            d.slots[m / c.layers].v[m % c.layers].deinit();
+        };
         for (d.slots) |*sl| {
             sl.from = 0;
             sl.end = 0;
             for (0..c.layers) |i| {
                 sl.k[i] = try device.buffer(kv_bytes, mtl.ResourceOptions.private);
+                errdefer sl.k[i].deinit();
                 sl.v[i] = try device.buffer(kv_bytes, mtl.ResourceOptions.private);
+                kv_made += 1;
             }
         }
         d.ane = ld.initAne(gpa, device, d.fc_w, c.hidden, k_loc);
@@ -296,7 +316,7 @@ pub const Drafter = struct {
                 enc.dispatchThreads(.{ .width = ane_mod.slice_rows, .height = ane_mod.chunk_k }, .{ .width = 16, .height = 16 });
             }
         }
-        const vals = a.queue(used);
+        const vals = a.queue(used, .{ (d.c.hidden + 63) / 64, (rows + 31) / 32 });
         enc.end();
         cb.signal(a.event, vals[0]);
         cb.commit();
@@ -329,6 +349,11 @@ pub const Drafter = struct {
                     }
                     if (c + 1 < a.chunks) enc.barrier();
                 }
+                enc.barrier();
+                // a failed ANE transaction's fc is recomputed here from the same taps; an empty grid otherwise
+                const taps: Ref = .{ .buf = d.taps_loc, .off = @as(usize, row_off) * d.k_loc * 2 };
+                const shape: ane_mod.FcShape = .{ .rows = rows, .K = d.k_loc, .N = d.c.hidden };
+                a.encodeFallback(enc.*, d.pipes.gemm, taps, d.fc_w, part, shape, wv);
                 enc.barrier();
                 pair.addRmsReplace(enc.*, .{ .buf = d.hctx_tmp }, .{ .buf = d.hidden_norm }, .{ .buf = d.hctx }, rows, d.c.hidden, d.c.eps, false);
                 enc.barrier();

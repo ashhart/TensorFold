@@ -1,5 +1,6 @@
 //! GLM-5.3's own Metal kernels (MLA, DSA indexer, fp32 glue, FP8 block-128 MoE) and core route, loaded once.
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const frags = @import("../../core/frags.zig");
@@ -141,7 +142,7 @@ pub const Pipelines = struct {
     fp8_moe_prompt_down: mtl.Pipeline,
     fp8_moe_prompt_down_atomic: mtl.Pipeline,
 
-    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
+    pub fn load(gpa: Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32, half: bool) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const opts = mtl.CompileOptions.mlx();
@@ -159,7 +160,7 @@ pub const Pipelines = struct {
         defer fp8l.deinit();
         const fp8p_raw = try frags.source(device, gpa, sources.glm_dsa_fp8_moe_prompt);
         defer gpa.free(fp8p_raw);
-        const fp8p_src = if (!device.tensorUnits())
+        const fp8p_src = if (half)
             try std.mem.concat(gpa, u8, &.{ "#define TF_GLM_M3_FAST 1\n", fp8p_raw })
         else
             try gpa.dupe(u8, fp8p_raw);
@@ -563,7 +564,7 @@ pub fn fp8MoeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, route_out: [9]mt
     e.dispatchGroups(.{ .width = (a.hidden / 4 + 63) / 64, .height = a.rows }, .{ .width = 64 });
 }
 
-/// FP8 MoE prompt path (up to 2048 rows): 32-row tiles, half MMA gate+up+silu, bit-exact deterministic down+combine.
+/// FP8 MoE prompt path (up to 2048 rows): BF16 stages (half with TF_GLM_DSA_FAST_PROMPT=1), deterministic down+combine.
 pub fn fp8MoePrompt(p: *const Pipelines, e: mtl.ComputeEncoder, pick: Ref, wts: Ref, x: Ref, gate_w: mtl.Buffer, gate_s: mtl.Buffer, up_w: mtl.Buffer, up_s: mtl.Buffer, down_w: mtl.Buffer, down_s: mtl.Buffer, a: Fp8MoeArgs, groups: Ref, members: Ref, wts9: Ref, dispatch: Ref, act: Ref, z: Ref, out: Ref) void {
     e.setPipeline(p.fp8_moe_prompt_jobs);
     inline for (.{ pick, wts }, 0..) |r, i| bind(e, i, r);

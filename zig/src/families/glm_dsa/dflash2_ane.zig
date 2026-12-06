@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const ane = mtl.ane;
+const fb = @import("ane_fallback.zig");
 
 /// Fixed ANE spatial slice width (128 prompt rows -> 6.70 TFLOPS / 2.16 ms on M3 Ultra 32-core ANE).
 pub const slice_rows: u32 = 128;
@@ -14,6 +15,20 @@ fn bf16ToF16(bits: u16) f16 {
     return @floatCast(std.math.clamp(f, -65504.0, 65504.0));
 }
 
+/// The fallback fc's rows, inputs and outputs.
+pub const FcShape = struct { rows: u32, K: u32, N: u32 };
+/// df2_bf16_gemm's arguments (Df2GemvArgs) for BF16 taps into an FP32 partial, no peer pack.
+const FcArgs = extern struct {
+    rows: u32,
+    K: u32,
+    N: u32,
+    out_stride: u32,
+    in_bf16: u32 = 1,
+    pack_rank: u32 = 0,
+    pack_tp: u32 = 1,
+    pack_slot_u2: u32 = 0,
+};
+
 pub const AneFc = struct {
     gpa: std.mem.Allocator,
     hidden: u32,
@@ -24,7 +39,10 @@ pub const AneFc = struct {
     inputs: [max_chunks][max_slices]ane.Surface = undefined,
     outputs: [max_chunks][max_slices]ane.Surface = undefined,
     event: mtl.SharedEvent,
-    ring: [64]std.atomic.Value(u32) = @splat(.init(0)),
+    ring: [fb.ring]std.atomic.Value(u32) = @splat(.init(0)),
+    /// Each transaction's GPU fc grid, and the indirect arguments its worker leaves (empty unless the ANE failed).
+    grids: [fb.ring][2]u32 = @splat(.{ 0, 0 }),
+    fallback: mtl.Buffer = undefined,
     calls: u64 = 0,
     stop: std.atomic.Value(bool) = .init(false),
     failed: std.atomic.Value(bool) = .init(false),
@@ -44,6 +62,8 @@ pub const AneFc = struct {
             .event = try device.sharedEvent(),
         };
         errdefer s.event.deinit();
+        s.fallback = try device.buffer(fb.args_bytes, mtl.ResourceOptions.shared);
+        errdefer s.fallback.deinit();
 
         const mil = try ane.conv(gpa, chunk_k, hidden, slice_rows);
         defer gpa.free(mil);
@@ -108,15 +128,41 @@ pub const AneFc = struct {
             s.programs[c].deinit();
         }
         s.event.deinit();
+        s.fallback.deinit();
         s.gpa.destroy(s);
     }
 
-    /// Queue `used_slices` (1..max_slices) on ANE; returns `{ gpu_signal_val, gpu_wait_val }`.
-    pub fn queue(s: *AneFc, used_slices: u32) [2]u64 {
+    /// Queue `used_slices` (1..max_slices) with the GPU fc `grid` a failure takes; returns `{ gpu_signal, gpu_wait }`.
+    pub fn queue(s: *AneFc, used_slices: u32, grid: [2]u32) [2]u64 {
         const t = s.calls;
         s.calls += 1;
+        s.grids[t % s.ring.len] = grid;
         s.ring[t % s.ring.len].store(used_slices, .release);
         return .{ 2 * t + 1, 2 * t + 2 };
+    }
+
+    fn runSlice(s: *AneFc, c: usize, sl: usize) bool {
+        s.requests[c][sl].run() catch return false;
+        return true;
+    }
+
+    /// The GPU fc over the grid transaction `wait`'s worker left: no threadgroups unless that transaction failed.
+    pub fn encodeFallback(
+        s: *const AneFc,
+        e: mtl.ComputeEncoder,
+        gemm: mtl.Pipeline,
+        taps: anytype,
+        fc_w: mtl.Buffer,
+        out: anytype,
+        shape: FcShape,
+        wait: u64,
+    ) void {
+        e.setPipeline(gemm);
+        e.setBuffer(taps.buf, taps.off, 0);
+        e.setBuffer(fc_w, 0, 1);
+        e.setValue(FcArgs{ .rows = shape.rows, .K = shape.K, .N = shape.N, .out_stride = shape.N }, 2);
+        e.setBuffer(out.buf, out.off, 3);
+        e.dispatchIndirect(s.fallback, fb.slot(wait) * 16, .{ .width = 128 });
     }
 
     fn worker(s: *AneFc) void {
@@ -128,11 +174,11 @@ pub const AneFc = struct {
             }
             if (s.stop.load(.acquire)) return;
             const used = @min(s.ring[t % s.ring.len].load(.acquire), max_slices);
-            for (0..s.chunks) |c| {
-                for (0..used) |sl| {
-                    s.requests[c][sl].run() catch s.failed.store(true, .release);
-                }
-            }
+            const failed = fb.drain(s.chunks, used, s, runSlice);
+            // a failure disables later transactions and has the GPU recompute this one before its output is read
+            if (failed) s.failed.store(true, .release);
+            const args = s.fallback.slice(u32, fb.args_bytes / 4)[fb.slot(2 * t + 2) * 4 ..][0..4];
+            args.* = fb.args(failed, s.grids[t % s.ring.len]);
             s.event.set(2 * t + 2);
         }
     }

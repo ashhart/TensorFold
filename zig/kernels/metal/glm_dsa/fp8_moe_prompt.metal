@@ -18,20 +18,24 @@ struct Fp8MoeArgs {
   uint slots, experts, loc_blocks, hid_blocks;
 };
 
-// Branchless half2 E4M3 decode (scaled by 2^-8, compensated by * 256.0f in the block scale).
+// Branchless half E4M3 decode, codes times 2^-8 (0x7f/0xff NaN); BF16 stages store exact values, scaled after.
+inline half4 fp8p_codes_h(uint q) {
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
+  return half4(a.x, b.x, a.y, b.y);
+}
 inline void fp8p_store8_bf16(uint2 q, threadgroup bfloat* dst) {
-  const half2 a0 = as_type<half2>(((q.x & 0x007F007Fu) << 7) | ((q.x & 0x00800080u) << 8));
-  const half2 b0 = as_type<half2>((((q.x >> 8) & 0x007F007Fu) << 7) | (((q.x >> 8) & 0x00800080u) << 8));
-  const half2 a1 = as_type<half2>(((q.y & 0x007F007Fu) << 7) | ((q.y & 0x00800080u) << 8));
-  const half2 b1 = as_type<half2>((((q.y >> 8) & 0x007F007Fu) << 7) | (((q.y >> 8) & 0x00800080u) << 8));
-  dst[0] = bfloat(float(a0.x));
-  dst[1] = bfloat(float(b0.x));
-  dst[2] = bfloat(float(a0.y));
-  dst[3] = bfloat(float(b0.y));
-  dst[4] = bfloat(float(a1.x));
-  dst[5] = bfloat(float(b1.x));
-  dst[6] = bfloat(float(a1.y));
-  dst[7] = bfloat(float(b1.y));
+  const float4 h0 = float4(fp8p_codes_h(q.x)) * 256.0f, h1 = float4(fp8p_codes_h(q.y)) * 256.0f;
+  dst[0] = bfloat(h0.x);
+  dst[1] = bfloat(h0.y);
+  dst[2] = bfloat(h0.z);
+  dst[3] = bfloat(h0.w);
+  dst[4] = bfloat(h1.x);
+  dst[5] = bfloat(h1.y);
+  dst[6] = bfloat(h1.z);
+  dst[7] = bfloat(h1.w);
 }
 
 struct PromptRouteArgs {
@@ -246,9 +250,7 @@ kernel void glm_fp8_moe_prompt_jobs(const device int* pick [[buffer(0)]], const 
 }
 
 inline half4 fp8p_e4m3x4_h(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return half4(a.x, b.x, a.y, b.y);
+  return fp8p_codes_h(q);
 }
 inline void fp8p_store8_half_sc(uint2 q, half sc, threadgroup half* dst) {
   threadgroup half4* d4 = reinterpret_cast<threadgroup half4*>(dst);
@@ -388,8 +390,8 @@ kernel void glm_fp8_moe_prompt_gu_silu(const device float* X [[buffer(0)]], cons
         tfp::mma_16x32<false, true>(pu[0], pu[1], wt, x0, x1);
         simdgroup_barrier(mem_flags::mem_threadgroup);
       }
-      const float sg_sc = gate_s[s_base + ulong(o0 / 128u) * a.hid_blocks + c] * 256.0f;
-      const float su_sc = up_s[s_base + ulong(o0 / 128u) * a.hid_blocks + c] * 256.0f;
+      const float sg_sc = gate_s[s_base + ulong(o0 / 128u) * a.hid_blocks + c];
+      const float su_sc = up_s[s_base + ulong(o0 / 128u) * a.hid_blocks + c];
       for (short e = 0; e < 8; ++e) {
         tg_tot[0][e] = fma(sg_sc, pg[0][e], tg_tot[0][e]);
         tu_tot[0][e] = fma(su_sc, pu[0][e], tu_tot[0][e]);
@@ -540,7 +542,7 @@ inline void glm_fp8_moe_prompt_down_impl(const device float* act, const device u
         tfp::mma_16x32<false, true>(part[0], part[1], wt, x0, x1);
         simdgroup_barrier(mem_flags::mem_threadgroup);
       }
-      const float sd_sc = down_s[s_base + ulong(o0 / 128u) * a.loc_blocks + c] * 256.0f;
+      const float sd_sc = down_s[s_base + ulong(o0 / 128u) * a.loc_blocks + c];
       for (short e = 0; e < 8; ++e) {
         total[0][e] = fma(sd_sc, part[0][e], total[0][e]);
         if (!half_tile) total[1][e] = fma(sd_sc, part[1][e], total[1][e]);

@@ -5,9 +5,11 @@ const mtl = @import("metal");
 const ex = @import("../../core/exlr8.zig");
 const job = @import("../../core/exlr8_job.zig");
 const st = @import("../../core/safetensors.zig");
+const workers = @import("workers.zig");
 const cfg = @import("config.zig");
 const wt = @import("weights.zig");
 const pack = ex.pack;
+pub const Store = @import("hf_store.zig").Store;
 
 /// Format numbers matching `zig/kernels/metal/core/exlr8_dense.metal`.
 const FMT_FP8_BLOCK: u32 = 4;
@@ -41,127 +43,6 @@ pub fn isHfCheckpoint(io: Io, gpa: std.mem.Allocator, dir: []const u8) bool {
     f.close(io);
     return true;
 }
-
-const OpenShard = struct {
-    file: Io.File,
-    meta: st.Metadata,
-
-    fn close(s: *OpenShard, io: Io) void {
-        s.file.close(io);
-        s.meta.deinit();
-    }
-};
-
-/// Indexed view over `model.safetensors.index.json`; opens only the shards needed by the active layer.
-pub const Store = struct {
-    gpa: std.mem.Allocator,
-    io: Io,
-    root: []const u8,
-    arena: std.heap.ArenaAllocator,
-    /// tensor_name -> shard filename (owned by arena).
-    map: std.StringHashMapUnmanaged([]const u8) = .empty,
-    /// Open shard cache for the current layer (kept small to stay far below macOS's fd limit).
-    open: std.StringHashMapUnmanaged(OpenShard) = .empty,
-
-    pub fn init(gpa: std.mem.Allocator, io: Io, root: []const u8) !Store {
-        const path = try std.fmt.allocPrint(gpa, "{s}/model.safetensors.index.json", .{root});
-        defer gpa.free(path);
-        const text = try Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
-        defer gpa.free(text);
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        errdefer arena.deinit();
-        const a = arena.allocator();
-        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{ .allocate = .alloc_always });
-        if (parsed != .object) return error.BadSafetensorsIndex;
-        const wm = parsed.object.get("weight_map") orelse return error.BadSafetensorsIndex;
-        if (wm != .object) return error.BadSafetensorsIndex;
-        var map: std.StringHashMapUnmanaged([]const u8) = .empty;
-        try map.ensureTotalCapacity(a, @intCast(wm.object.count()));
-        var it = wm.object.iterator();
-        while (it.next()) |e| {
-            if (e.value_ptr.* != .string) return error.BadSafetensorsIndex;
-            map.putAssumeCapacity(e.key_ptr.*, e.value_ptr.string);
-        }
-        return .{ .gpa = gpa, .io = io, .root = root, .arena = arena, .map = map };
-    }
-
-    pub fn deinit(s: *Store) void {
-        s.clearOpen();
-        s.open.deinit(s.gpa);
-        s.arena.deinit();
-    }
-
-    /// Close currently open layer shards to keep open file descriptors tiny (< 10).
-    pub fn clearOpen(s: *Store) void {
-        var it = s.open.valueIterator();
-        while (it.next()) |sh| sh.close(s.io);
-        s.open.clearRetainingCapacity();
-    }
-
-    /// Ensure the shard containing `name` is opened and return both shard handle and tensor header entry.
-    pub fn locate(s: *Store, name: []const u8) !struct { shard: *const OpenShard, entry: st.Entry } {
-        const fname = s.map.get(name) orelse return error.MissingGlmTensor;
-        const gop = try s.open.getOrPut(s.gpa, fname);
-        if (!gop.found_existing) {
-            const full = try std.fmt.allocPrint(s.gpa, "{s}/{s}", .{ s.root, fname });
-            defer s.gpa.free(full);
-            var meta = try st.Metadata.read(s.gpa, s.io, full);
-            errdefer meta.deinit();
-            const file = try Io.Dir.cwd().openFile(s.io, full, .{});
-            gop.value_ptr.* = .{ .file = file, .meta = meta };
-        }
-        const entry = gop.value_ptr.meta.names.get(name) orelse return error.MissingGlmTensor;
-        return .{ .shard = gop.value_ptr, .entry = entry };
-    }
-
-    /// Pre-open all shards referenced by a list of tensor names so parallel threads can read lock-free.
-    fn preopen(s: *Store, name: []const u8) !void {
-        _ = try s.locate(name);
-    }
-
-    /// Read-only lookup after `preopen` (safe to call from worker threads with no map mutation).
-    fn locateOpen(s: *const Store, name: []const u8) !struct { shard: *const OpenShard, entry: st.Entry } {
-        const fname = s.map.get(name) orelse return error.MissingGlmTensor;
-        const sh = s.open.getPtr(fname) orelse return error.MissingGlmTensor;
-        const entry = sh.meta.names.get(name) orelse return error.MissingGlmTensor;
-        return .{ .shard = sh, .entry = entry };
-    }
-
-    fn readExact(io: Io, file: Io.File, dst: []u8, offset: u64) !void {
-        if (try file.readPositionalAll(io, dst, offset) != dst.len) return error.UnexpectedEof;
-    }
-
-    /// Read rows `[r0, r1)` of a 2D tensor `[R, C]` (all columns) into `dst`.
-    fn readRows(io: Io, sh: *const OpenShard, e: st.Entry, r0: usize, r1: usize, cols: usize, elem: usize, dst: []u8) !void {
-        const rows = r1 - r0;
-        const off = sh.meta.data + e.begin + r0 * cols * elem;
-        std.debug.assert(dst.len == rows * cols * elem);
-        try readExact(io, sh.file, dst, off);
-    }
-
-    /// Read columns `[c0, c1)` of every row `[r0, r1)` of a 2D tensor `[R, C]` into packed `dst` (batched pread).
-    fn readSubmatrix(io: Io, sh: *const OpenShard, e: st.Entry, r0: usize, r1: usize, total_cols: usize, c0: usize, c1: usize, elem: usize, dst: []u8, scratch: []u8) !void {
-        const rows = r1 - r0;
-        const cols = c1 - c0;
-        if (c0 == 0 and c1 == total_cols) {
-            return readRows(io, sh, e, r0, r1, total_cols, elem, dst);
-        }
-        const row_bytes = total_cols * elem;
-        const dst_row = cols * elem;
-        const col_off = c0 * elem;
-        const batch_rows = @max(@as(usize, 1), scratch.len / row_bytes);
-        var rr: usize = 0;
-        while (rr < rows) {
-            const n = @min(batch_rows, rows - rr);
-            const buf = scratch[0 .. n * row_bytes];
-            try readExact(io, sh.file, buf, sh.meta.data + e.begin + (r0 + rr) * row_bytes);
-            for (0..n) |i| {
-                @memcpy(dst[(rr + i) * dst_row ..][0..dst_row], buf[i * row_bytes + col_off ..][0..dst_row]);
-            }
-            rr += n;
-        }
-    }
-};
 
 fn packReserve(p: *pack.Pack, len: usize) !u64 {
     const at = std.mem.alignForward(usize, p.bytes.items.len, 64);
@@ -435,20 +316,20 @@ fn loadFp8Experts(gpa: std.mem.Allocator, device: mtl.Device, s: *Store, c: *con
         }
     }
     const opts = mtl.ResourceOptions.shared;
-    var m: Fp8Moe = .{
-        .gate_w = try device.buffer(n_exp * loc * hid, opts),
-        .gate_s = try device.buffer(n_exp * loc_b * hid_b * 4, opts),
-        .up_w = try device.buffer(n_exp * loc * hid, opts),
-        .up_s = try device.buffer(n_exp * loc_b * hid_b * 4, opts),
-        .down_w = try device.buffer(n_exp * hid * loc, opts),
-        .down_s = try device.buffer(n_exp * hid_b * loc_b * 4, opts),
-    };
-    errdefer m.deinit();
-    const num_threads: usize = 8;
+    var m: Fp8Moe = undefined;
+    var made: usize = 0;
+    const sizes = [_]usize{ loc * hid, loc_b * hid_b * 4, loc * hid, loc_b * hid_b * 4, hid * loc, hid_b * loc_b * 4 };
+    const fields = .{ "gate_w", "gate_s", "up_w", "up_s", "down_w", "down_s" };
+    errdefer inline for (fields, 0..) |f, i| if (i < made) @field(m, f).deinit();
+    inline for (fields, sizes) |f, bytes| {
+        @field(m, f) = try device.buffer(n_exp * bytes, opts);
+        made += 1;
+    }
+    m.router_bf16_off = 0;
+    const num_threads: usize = workers.max;
     var tasks: [num_threads]ExpertTask = undefined;
-    var threads: [num_threads]std.Thread = undefined;
     const per = (n_exp + num_threads - 1) / num_threads;
-    var spawned: usize = 0;
+    var filled: usize = 0;
     for (0..num_threads) |ti| {
         const e0 = ti * per;
         if (e0 >= n_exp) break;
@@ -467,11 +348,11 @@ fn loadFp8Experts(gpa: std.mem.Allocator, device: mtl.Device, s: *Store, c: *con
             .down_s = m.down_s.contents()[0 .. n_exp * hid_b * loc_b * 4],
             .gpa = gpa,
         };
-        threads[ti] = try std.Thread.spawn(.{}, ExpertTask.run, .{&tasks[ti]});
-        spawned += 1;
+        filled += 1;
     }
-    for (threads[0..spawned]) |th| th.join();
-    for (tasks[0..spawned]) |t| if (t.err) |e| return e;
+    // every worker is joined before this returns, so the buffers and shards it reads outlive it
+    try workers.runAll(ExpertTask, tasks[0..filled], ExpertTask.run);
+    for (tasks[0..filled]) |t| if (t.err) |e| return e;
     return m;
 }
 

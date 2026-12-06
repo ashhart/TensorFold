@@ -21,7 +21,7 @@ fn at(b: mtl.Buffer, row: u32, width: usize) Ref {
 }
 
 fn encodeDense(K: *const ly.Kernels, L: *const L_, e: mtl.ComputeEncoder, g: gpu.Groups, x: Ref, y: Ref, rows: u32, x_stride: usize, y_stride: usize) !void {
-    if (L.k.fast_dense) {
+    if (K.fastDense(&L.k)) {
         try pp.encodeDenseFast(&K.pp, e, x, L.k.dense64(g), L.k.dense(g), y, rows, x_stride, y_stride, true);
     } else {
         try pp.encodeDense(&K.pp, e, x, L.k.dense(g), y, rows, x_stride, y_stride, true);
@@ -106,7 +106,7 @@ pub fn denseMlp(K: *const ly.Kernels, L: *const L_, q: *const gpu.Prompt, e: mtl
 pub fn route(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref) !void {
     _ = s;
     const m = L.w.mlp.moe;
-    if (L.k.fast_dense and L.fp8_moe != null) {
+    if (K.fastDense(&L.k) and L.fp8_moe != null) {
         try pp.encodeDenseBf16Fast(&K.pp, e, x, L.k.dense64(L.groups[L_.router_g]), L.k.dense(L.groups[L_.router_g]), ref(q.logits), rows, c.hidden, c.experts, true);
     } else {
         try encodeDense(K, L, e, L.groups[L_.router_g], x, ref(q.logits), rows, c.hidden, c.experts);

@@ -6,6 +6,7 @@ const frags = @import("frags.zig");
 const op = @import("exlr8_projection.zig");
 const job = @import("exlr8_job.zig");
 const dg = @import("exlr8_dense_gpu.zig");
+const pick = @import("exlr8_prompt_pick.zig");
 
 /// The rows one job takes at most (its member list's length).
 pub const job_rows = 32;
@@ -17,12 +18,12 @@ pub const Pipelines = struct {
     dense_fast64: ?mtl.Pipeline = null,
     dense_bf16_32: ?mtl.Pipeline = null,
 
-    fn library(gpa: std.mem.Allocator, device: mtl.Device, parts: []const []const u8) !mtl.Library {
+    fn library(gpa: std.mem.Allocator, device: mtl.Device, parts: []const []const u8, fast: bool) !mtl.Library {
         const joined = try std.mem.concat(gpa, u8, parts);
         defer gpa.free(joined);
         const raw = try frags.source(device, gpa, joined);
         defer gpa.free(raw);
-        const text = if (!device.tensorUnits())
+        const text = if (fast)
             try std.mem.concat(gpa, u8, &.{ "#define TF_GLM_M3_FAST 1\n", raw })
         else
             try gpa.dupe(u8, raw);
@@ -30,29 +31,45 @@ pub const Pipelines = struct {
         return mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
     }
 
+    /// Main's prompt kernels only: the half/BF16-MMA dense kernels stay uncompiled.
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Pipelines {
+        return loadFast(gpa, device, false);
+    }
+
+    /// `load`, plus the half/BF16-MMA dense kernels when `opt_in` is set on a device without tensor units.
+    pub fn loadFast(gpa: std.mem.Allocator, device: mtl.Device, opt_in: bool) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const lt = try library(gpa, device, &.{ sources.core_exlr8_projection, sources.core_exlr8_prompt });
+        const fast = pick.compiled(opt_in, device.tensorUnits());
+        const lt = try library(gpa, device, &.{ sources.core_exlr8_projection, sources.core_exlr8_prompt }, fast);
         defer lt.deinit();
-        const ld = try library(gpa, device, &.{ sources.core_exlr8_dense, sources.core_exlr8_dense_prompt });
+        const ld = try library(gpa, device, &.{ sources.core_exlr8_dense, sources.core_exlr8_dense_prompt }, fast);
         defer ld.deinit();
-        const p = try mtl.Pipeline.init(device, lt, "tf_exlr8_prompt", false);
-        const d = try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt", false);
-        const df: ?mtl.Pipeline = if (!device.tensorUnits())
-            try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_fast", false)
-        else
-            null;
-        const df64: ?mtl.Pipeline = if (!device.tensorUnits())
-            try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_64x64", false)
-        else
-            null;
-        const dbf32: ?mtl.Pipeline = if (!device.tensorUnits())
-            try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_bf16_32x64", false)
-        else
-            null;
-        if (p.simdWidth() != 32 or p.maxThreads() < 256 or d.maxThreads() < 64) return error.UnsupportedExlr8Pipeline;
-        return .{ .prompt = p, .dense = d, .dense_fast = df, .dense_fast64 = df64, .dense_bf16_32 = dbf32 };
+        const prompt = try mtl.Pipeline.init(device, lt, "tf_exlr8_prompt", false);
+        errdefer prompt.deinit();
+        const dense = try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt", false);
+        errdefer dense.deinit();
+        var out: Pipelines = .{ .prompt = prompt, .dense = dense };
+        errdefer for ([_]?mtl.Pipeline{ out.dense_fast, out.dense_fast64, out.dense_bf16_32 }) |q| {
+            if (q) |made| made.deinit();
+        };
+        if (fast) {
+            out.dense_fast = try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_fast", false);
+            out.dense_fast64 = try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_64x64", false);
+            out.dense_bf16_32 = try mtl.Pipeline.init(device, ld, "tf_exlr8_dense_prompt_bf16_32x64", false);
+        }
+        const fits = prompt.simdWidth() == 32 and prompt.maxThreads() >= 256 and dense.maxThreads() >= 64;
+        if (!fits) return error.UnsupportedExlr8Pipeline;
+        return out;
+    }
+
+    /// The optional dense kernels this set compiled.
+    pub fn have(p: *const Pipelines) pick.Have {
+        return .{
+            .fast32 = p.dense_fast != null,
+            .fast64 = p.dense_fast64 != null,
+            .bf16_32 = p.dense_bf16_32 != null,
+        };
     }
 
     pub fn deinit(p: *Pipelines) void {
@@ -109,52 +126,50 @@ pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.
     e.dispatchGroups(.{ .width = t.count, .height = tiles(rows) }, .{ .width = 64 });
 }
 
-/// Fast 4-simdgroup (64x64 half MMA for rows>=64, 64x32 bfloat MMA otherwise) dense prompt dispatch on M3/M4.
+/// The dense prompt kernel `pick.dense` selects: main's `encodeDense` unless the opt-in compiled the fast kernels.
 pub fn encodeDenseFast(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t64: dg.Tables, t32: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool) !void {
-    if (rows >= 64) {
-        if (p.dense_fast64) |df64| {
-            if (t64.count == 0) return error.InvalidExlr8Rows;
-            e.setPipeline(df64);
-            e.setBuffer(x.buf, x.off, 0);
-            e.setBuffer(t64.weights, 0, 1);
-            e.setBuffer(t64.jobs, 0, 2);
-            e.setBuffer(t64.groups, t64.groups_off, 3);
-            e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = @intFromBool(y_f32) }, 4);
-            e.setBuffer(y.buf, y.off, 5);
-            e.dispatchGroups(.{ .width = t64.count, .height = (rows + 63) / 64 }, .{ .width = 128 });
-            return;
-        }
-    }
-    if (p.dense_fast) |df| {
-        if (rows == 0 or t64.count == 0) return error.InvalidExlr8Rows;
-        e.setPipeline(df);
-        e.setBuffer(x.buf, x.off, 0);
-        e.setBuffer(t64.weights, 0, 1);
-        e.setBuffer(t64.jobs, 0, 2);
-        e.setBuffer(t64.groups, t64.groups_off, 3);
-        e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = @intFromBool(y_f32) }, 4);
-        e.setBuffer(y.buf, y.off, 5);
-        e.dispatchGroups(.{ .width = t64.count, .height = tiles(rows) }, .{ .width = 128 });
-        return;
-    }
-    return encodeDense(p, e, x, t32, y, rows, x_stride, y_stride, y_f32);
+    return encodePicked(p, e, pick.dense(p.have(), rows, false), x, t64, t32, y, rows, x_stride, y_stride, y_f32);
 }
 
-/// Native BF16 MMA 32x64 prompt dispatch (ideal for 256-expert router GEMM on M3/M4, -21% vs 64x64 half).
+/// `encodeDenseFast` for the router: the BF16-MMA 32x64 kernel at 64 rows and more when compiled.
 pub fn encodeDenseBf16Fast(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t64: dg.Tables, t32: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool) !void {
-    if (rows >= 64) {
-        if (p.dense_bf16_32) |dbf| {
-            if (t32.count == 0) return error.InvalidExlr8Rows;
-            e.setPipeline(dbf);
-            e.setBuffer(x.buf, x.off, 0);
-            e.setBuffer(t32.weights, 0, 1);
-            e.setBuffer(t32.jobs, 0, 2);
-            e.setBuffer(t32.groups, t32.groups_off, 3);
-            e.setValue(job.Rows{ .rows = @intCast(rows), .x_stride = @intCast(x_stride), .y_stride = @intCast(y_stride), .y_f32 = @intFromBool(y_f32) }, 4);
-            e.setBuffer(y.buf, y.off, 5);
-            e.dispatchGroups(.{ .width = t32.count, .height = (rows + 63) / 64 }, .{ .width = 128 });
-            return;
-        }
-    }
-    return encodeDenseFast(p, e, x, t64, t32, y, rows, x_stride, y_stride, y_f32);
+    return encodePicked(p, e, pick.dense(p.have(), rows, true), x, t64, t32, y, rows, x_stride, y_stride, y_f32);
+}
+
+/// 64x64 half MMA (rows >= 64), 64x32 half MMA, or 32x64 BF16 MMA on 4 simdgroups; `.main` is `encodeDense` on `t32`.
+fn encodePicked(
+    p: *const Pipelines,
+    e: mtl.ComputeEncoder,
+    k: pick.Kernel,
+    x: op.Ref,
+    t64: dg.Tables,
+    t32: dg.Tables,
+    y: op.Ref,
+    rows: usize,
+    x_stride: usize,
+    y_stride: usize,
+    y_f32: bool,
+) !void {
+    const pipe = switch (k) {
+        .main => return encodeDense(p, e, x, t32, y, rows, x_stride, y_stride, y_f32),
+        .fast32 => p.dense_fast.?,
+        .fast64 => p.dense_fast64.?,
+        .bf16_32 => p.dense_bf16_32.?,
+    };
+    const t = if (k == .bf16_32) t32 else t64;
+    if (rows == 0 or t.count == 0) return error.InvalidExlr8Rows;
+    e.setPipeline(pipe);
+    e.setBuffer(x.buf, x.off, 0);
+    e.setBuffer(t.weights, 0, 1);
+    e.setBuffer(t.jobs, 0, 2);
+    e.setBuffer(t.groups, t.groups_off, 3);
+    e.setValue(job.Rows{
+        .rows = @intCast(rows),
+        .x_stride = @intCast(x_stride),
+        .y_stride = @intCast(y_stride),
+        .y_f32 = @intFromBool(y_f32),
+    }, 4);
+    e.setBuffer(y.buf, y.off, 5);
+    const height = if (k == .fast32) tiles(rows) else (rows + 63) / 64;
+    e.dispatchGroups(.{ .width = t.count, .height = height }, .{ .width = 128 });
 }

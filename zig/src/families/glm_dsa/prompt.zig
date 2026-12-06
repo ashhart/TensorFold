@@ -82,7 +82,7 @@ pub fn backboneProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, q: *
         const next = if (i + 1 < m.layers.len) m.layers[i + 1].k.at(m.layers[i + 1].w.in_norm) else if (m.c.isLastStage()) v.k.at(v.norm) else L.k.at(L.w.in_norm);
         const S = struct {
             fn dense(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, g: gpu.Groups, x: Ref, y: Ref, r: u32, xs: usize, ys: usize) !void {
-                if (L_.k.fast_dense) {
+                if (K.fastDense(&L_.k)) {
                     try ly.pp.encodeDenseFast(&K.pp, e, x, L_.k.dense64(g), L_.k.dense(g), y, r, xs, ys, true);
                 } else {
                     try ly.pp.encodeDense(&K.pp, e, x, L_.k.dense(g), y, r, xs, ys, true);
@@ -474,7 +474,7 @@ pub fn draft(m: *Model, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.Comp
         e.setBuffer(q.h, 0, 0);
         e.setValue(count_u4, 1);
         e.dispatchGroups(.{ .width = (count_u4 + 255) / 256 }, .{ .width = 256 });
-        if (L.k.fast_dense and t.eh_bf16_off != 0) {
+        if (m.K.fastDense(&L.k) and t.eh_bf16_off != 0) {
             try ly.pp.encodeDenseBf16Fast(&m.K.pp, e, .{ .buf = m.head.cat }, L.k.dense64(L.groups[ly.Layer.eh_g]), L.k.dense(L.groups[ly.Layer.eh_g]), m.pair.part(), rows, 2 * hid, hid, true);
         } else {
             try lp.linear(&m.K, L, e, t.eh, L.groups[ly.Layer.eh_g], .{ .buf = m.head.cat }, 2 * hid, .{ .buf = q.rot }, m.pair.part(), hid, rows);

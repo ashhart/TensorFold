@@ -137,8 +137,11 @@ kernel void glm_mla_prep_full(const device float* proj [[buffer(0)]], const devi
 }
 
 inline half4 glm_fp8x4_h(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
+  // codes 0x7f and 0xff become signed quiet NaN, as tf_e4m3 decodes them
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
   return half4(a.x, b.x, a.y, b.y);
 }
 
@@ -154,8 +157,8 @@ inline void glm_mla_absorb_impl(const device float* q, const device uchar* W, co
   const device float* scale = reinterpret_cast<const device float*>(W + a.kvb_scale);
   const uint o_base = 448u * hg, sb0 = o_base >> 7;
   const uint split_d = min(NOPE, 128u - (o_base & 127u));
-  const float sc0 = scale[sb0 * a.kvb_in_blocks + sb_c] * 256.0f;
-  const float sc1 = scale[(sb0 + 1u) * a.kvb_in_blocks + sb_c] * 256.0f;
+  const float sc0 = scale[sb0 * a.kvb_in_blocks + sb_c];
+  const float sc1 = scale[(sb0 + 1u) * a.kvb_in_blocks + sb_c];
   const uint d0 = d_grp * 12u, d1 = d0 + 12u;
   constexpr uint CH = R <= 4u ? R : 4u;
   for (uint r0 = 0u; r0 < n; r0 += CH) {
@@ -167,7 +170,7 @@ inline void glm_mla_absorb_impl(const device float* q, const device uchar* W, co
     float4 acc0[CH], acc1[CH];
     for (uint r = 0; r < CH; ++r) acc0[r] = float4(0.0f), acc1[r] = float4(0.0f);
     for (uint d = d0; d < d1; ++d) {
-      const float4 wf = float4(glm_fp8x4_h(fp8_u[ulong(o_base + d) * 128u + c4]));
+      const float4 wf = float4(glm_fp8x4_h(fp8_u[ulong(o_base + d) * 128u + c4])) * 256.0f;
       if (d < split_d) {
         for (uint r = 0; r < CH; ++r) acc0[r] = fma(wf, float4(qs[r * NOPE + d]), acc0[r]);
       } else {

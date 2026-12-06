@@ -100,7 +100,7 @@ pub fn read(gpa: std.mem.Allocator, bytes: []const u8) !Settings {
         .moe_half_range = try rangePair(root.object, "moe_half_range"),
         .dense_range = try rangePair(root.object, "dense_range"),
         .vocab_range = try rangePair(root.object, "vocab_range"),
-        .load_limit_gb = try optFloat(root.object, "load_limit_gb"),
+        .load_limit_gb = try loadLimit(root.object),
     };
     const w = out.worldSize();
     const tp_n = out.tpSize();
@@ -118,14 +118,18 @@ fn optInt(comptime T: type, o: std.json.ObjectMap, key: []const u8) !?T {
     return std.math.cast(T, v.integer) orelse return error.BadTpSettings;
 }
 
-fn optFloat(o: std.json.ObjectMap, key: []const u8) !?f64 {
-    const v = o.get(key) orelse return null;
-    if (v == .null) return null;
-    return switch (v) {
-        .float => |f| if (f > 0) f else return error.BadTpSettings,
-        .integer => |i| if (i > 0) @floatFromInt(i) else return error.BadTpSettings,
-        else => return error.BadTpSettings,
+/// `load_limit_gb` in GiB: absent or null keeps the caller's limit, else it must pass `load_limit_gb.bytes`.
+fn loadLimit(o: std.json.ObjectMap) !?f64 {
+    const v = o.get("load_limit_gb") orelse return null;
+    const gb: f64 = switch (v) {
+        .null => return null,
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        .number_string => |t| std.fmt.parseFloat(f64, t) catch return error.BadLoadLimit,
+        else => return error.BadLoadLimit,
     };
+    _ = try @import("load_limit_gb.zig").bytes(gb);
+    return gb;
 }
 
 fn rangePair(o: std.json.ObjectMap, key: []const u8) !?[2]u32 {
@@ -272,4 +276,25 @@ test "a pair minimum is positive and fits the request head" {
     try std.testing.expectEqual(@as(usize, 2), stagger.next(96, 2048, 0).parts); // zero would split the 96-token warm-up
     try std.testing.expectEqual(@as(usize, 1), stagger.next(96, 2048, pairMin("0", 256)).parts);
     try std.testing.expectEqual(@as(usize, 1), stagger.next(96, 2048, pairMin("4294967295", 256)).parts);
+}
+
+test "speed-up settings: load_limit_gb is a finite GiB count above 0 that fits a byte count" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "0", "-1", "-0.5", "1e100", "1e999", "17179869184", "1e-300", "\"64\"", "true", "[]" }) |bad| {
+        const json = try std.fmt.allocPrint(a, "{{\"rank\":0,\"links\":[],\"load_limit_gb\":{s}}}", .{bad});
+        try std.testing.expectError(error.BadLoadLimit, read(a, json));
+    }
+    const ok = [_]struct { []const u8, ?f64 }{
+        .{ "null", null },
+        .{ "190", 190 },
+        .{ "1.5", 1.5 },
+        .{ "17179869183.99", 17179869183.99 },
+    };
+    for (ok) |c| {
+        const json = try std.fmt.allocPrint(a, "{{\"rank\":0,\"links\":[],\"load_limit_gb\":{s}}}", .{c[0]});
+        try std.testing.expectEqual(c[1], (try read(a, json)).load_limit_gb);
+    }
+    try std.testing.expectEqual(@as(?f64, null), (try read(a, "{\"rank\":0,\"links\":[]}")).load_limit_gb);
 }

@@ -5,6 +5,7 @@ const ex = @import("../../core/exlr8.zig");
 const op = @import("../../core/exlr8_projection.zig");
 const dg = @import("../../core/exlr8_dense_gpu.zig");
 pub const pp = @import("../../core/exlr8_prompt.zig");
+const prompt_pick = @import("../../core/exlr8_prompt_pick.zig");
 const cfg = @import("config.zig");
 const kn = @import("kernels.zig");
 const gpu = @import("gpu.zig");
@@ -20,13 +21,28 @@ pub const Kernels = struct {
     pp: pp.Pipelines,
     /// The rope's 32 inverse frequencies, fp32.
     inv: mtl.Buffer,
+    /// TF_GLM_DSA_FAST_PROMPT=1 compiled the half prompt kernels (Macs without tensor units only).
+    fast_prompt: bool = false,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const cfg.Config) !Kernels {
+        const fast = prompt_pick.compiled(try @import("fast_prompt.zig").read(), device.tensorUnits());
         const inv = try device.buffer(c.rope / 2 * 4, mtl.ResourceOptions.shared);
         for (inv.slice(f32, c.rope / 2), 0..) |*v, i| {
             v.* = @floatCast(1.0 / std.math.pow(f64, c.rope_theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(c.rope))));
         }
-        return .{ .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk), .op = try op.Pipelines.load(device), .dg = try dg.Pipelines.load(device), .pp = try pp.Pipelines.load(gpa, device), .inv = inv };
+        return .{
+            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk, fast),
+            .op = try op.Pipelines.load(device),
+            .dg = try dg.Pipelines.load(device),
+            .pp = try pp.Pipelines.loadFast(gpa, device, fast),
+            .inv = inv,
+            .fast_prompt = fast,
+        };
+    }
+
+    /// Whether a packed layer's dense prompt projections take the opt-in kernels (else main's `encodeDense`).
+    pub fn fastDense(k: *const Kernels, p: *const gpu.Packed) bool {
+        return k.fast_prompt and p.fast_dense;
     }
 
     pub fn deinit(k: *Kernels) void {

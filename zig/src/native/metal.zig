@@ -501,11 +501,11 @@ fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     var ram: u64 = 0;
     var len: usize = 8;
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
-    var limit: u64 = ram / 100 * 66;
-    if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| {
-        const gb = std.fmt.parseFloat(f64, std.mem.span(v)) catch 0;
-        if (gb > 0) limit = @intFromFloat(gb * (1024.0 * 1024.0 * 1024.0));
-    }
+    const limit_text: ?[]const u8 = if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const limit = tf.glm_dsa.load_limit_gb.fromText(limit_text, ram / 100 * 66) catch {
+        problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give GiB above 0, below 2^34, or unset it for 66% of RAM";
+        return null;
+    };
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const h = glm_dsa.open(gpa, io, o.dir, @intCast(window), o.speed_up, @max(1, @min(o.lanes, 16)), limit, o.prompt_cache_gib, o.decode_share) catch |e| {

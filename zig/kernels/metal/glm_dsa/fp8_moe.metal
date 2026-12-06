@@ -7,11 +7,14 @@ constant constexpr uint FP8_MAXR = 16, FP8_SHARED = 256;
 struct Fp8MoeGroup { uint expert, mem_off, count, pad; };
 struct Fp8MoeArgs { uint rows, loc, hidden, topk, slots, experts, loc_blocks, hid_blocks; };
 
-// Four E4M3 bytes decoded to exact float4 scaled by 2^-8 (the 256.0f factor folds into the per-block scale).
+// Four E4M3 bytes decoded to their exact values before the per-block scale multiplies them.
 inline float4 fp8_e4m3x4(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
-  return float4(float(a.x), float(b.x), float(a.y), float(b.y));
+  // codes 0x7f and 0xff become signed quiet NaN, as tf_e4m3 decodes them
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
+  return float4(float(a.x), float(b.x), float(a.y), float(b.y)) * 256.0f; // exact values, scaled after
 }
 
 inline float fp8_lanes(float v) { for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d); return v; }
@@ -46,7 +49,7 @@ kernel void glm_fp8_moe_gu_silu_1_fast(const device float* X [[buffer(0)]], cons
       const float4 x2 = xf[cur + lane * 4u + 2u], x3 = xf[cur + lane * 4u + 3u];
       const uint sb = c * 4u + sub_sb;
       const uint4 qg0 = gate_w[row_u4_0 + c * 32u + lane], qu0 = up_w[row_u4_0 + c * 32u + lane];
-      const float sg0 = gate_s[sc_base + sb] * 256.0f, su0 = up_s[sc_base + sb] * 256.0f;
+      const float sg0 = gate_s[sc_base + sb], su0 = up_s[sc_base + sb];
       ag0 = fma(fp8_dot4(qg0, x0, x1, x2, x3), sg0, ag0);
       au0 = fma(fp8_dot4(qu0, x0, x1, x2, x3), su0, au0);
       if (has1) {
@@ -90,7 +93,7 @@ kernel void glm_fp8_moe_down_combine_1_fast(const device float* act [[buffer(0)]
       const float w_slot = slot < a.topk ? wts[slot] : 1.0f;
       const uint a_off = slot * 128u + lane * 4u;
       const float4 a0 = A4[a_off], a1 = A4[a_off + 1u], a2 = A4[a_off + 2u], a3 = A4[a_off + 3u];
-      const float s = down_s[(ulong(e) * a.hid_blocks + sb_o) * 4ul + sub_sb] * 256.0f;
+      const float s = down_s[(ulong(e) * a.hid_blocks + sb_o) * 4ul + sub_sb];
       const device uint4* W4 = reinterpret_cast<const device uint4*>(down_w + (ulong(e) * a.hidden + o0) * 512ul);
       const uint4 q0 = W4[lane], q1 = W4[32u + lane], q2 = W4[64u + lane], q3 = W4[96u + lane];
       tot0 = fma(w_slot, fp8_lanes(fp8_dot4(q0, a0, a1, a2, a3) * s), tot0);
@@ -112,7 +115,7 @@ kernel void glm_fp8_moe_down_combine_1_fast(const device float* act [[buffer(0)]
     for (uint c = 0u; c < c512; ++c) {
       const uint a_off = c * 128u + lane * 4u;
       const float4 a0 = A4[a_off], a1 = A4[a_off + 1u], a2 = A4[a_off + 2u], a3 = A4[a_off + 3u];
-      const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
+      const float s = down_s[sc_base + c * 4u + sub_sb];
       s0 = fma(fp8_dot4(W4_0[c * 32u + lane], a0, a1, a2, a3), s, s0);
       if (full4) {
         s1 = fma(fp8_dot4(W4_1[c * 32u + lane], a0, a1, a2, a3), s, s1);
@@ -129,7 +132,7 @@ kernel void glm_fp8_moe_down_combine_1_fast(const device float* act [[buffer(0)]
       const device float4* A1 = A4 + c512 * 128u;
       for (uint r = 0u; r < rem_blocks; ++r) {
         const float4 av = A1[r * 32u + lane];
-        const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
+        const float s = down_s[sc_base + c512 * 4u + r];
         const uint off1 = r * 32u + lane;
         const ulong base1 = row_b0 + ulong(c512) * 512ul;
         s0 = fma(dot(fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + base1)[off1]), av), s, s0);
@@ -230,7 +233,7 @@ inline void glm_fp8_moe_gu_tg_impl(const device float4* X4, const device uint4* 
     for (uint c = 0u; c < c512; ++c) {
       const uint b = c * 128u + lane * 4u, sb = c * 4u + sub_sb;
       const float4 x0 = X0[b], x1 = X0[b + 1u], x2 = X0[b + 2u], x3 = X0[b + 3u];
-      const float sg0 = gate_s[sc_base + sb] * 256.0f, su0 = up_s[sc_base + sb] * 256.0f;
+      const float sg0 = gate_s[sc_base + sb], su0 = up_s[sc_base + sb];
       ag = fma(fp8_dot4(gate_w[row + c * 32u + lane], x0, x1, x2, x3), sg0, ag);
       au = fma(fp8_dot4(up_w[row + c * 32u + lane], x0, x1, x2, x3), su0, au);
     }
@@ -246,7 +249,7 @@ inline void glm_fp8_moe_gu_tg_impl(const device float4* X4, const device uint4* 
   for (uint m = 0u; m < R; ++m) ag[m] = 0.0f, au[m] = 0.0f;
   for (uint c = 0u; c < c512; ++c) {
     const uint sb = c * 4u + sub_sb;
-    const float sg0 = gate_s[sc_base + sb] * 256.0f, su0 = up_s[sc_base + sb] * 256.0f;
+    const float sg0 = gate_s[sc_base + sb], su0 = up_s[sc_base + sb];
     const uint4 qg = gate_w[row + c * 32u + lane], qu = up_w[row + c * 32u + lane];
     const float4 wg0 = fp8_e4m3x4(qg.x), wg1 = fp8_e4m3x4(qg.y), wg2 = fp8_e4m3x4(qg.z), wg3 = fp8_e4m3x4(qg.w);
     const float4 wu0 = fp8_e4m3x4(qu.x), wu1 = fp8_e4m3x4(qu.y), wu2 = fp8_e4m3x4(qu.z), wu3 = fp8_e4m3x4(qu.w);
@@ -292,7 +295,7 @@ inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* 
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (!active0) return;
-    const float s = down_s[sc_base + sub_sb] * 256.0f;
+    const float s = down_s[sc_base + sub_sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(down_w + row_b0 + lane * 16u);
     const float4 w00 = fp8_e4m3x4(q0.x), w01 = fp8_e4m3x4(q0.y), w02 = fp8_e4m3x4(q0.z), w03 = fp8_e4m3x4(q0.w);
     const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(down_w + row_b1 + lane * 16u) : uint4(0u);
@@ -324,7 +327,7 @@ inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* 
       if (active0) {
         const uint b = cur + lane * 4u;
         const float4 a0 = xs4[b], a1 = xs4[b + 1u], a2 = xs4[b + 2u], a3 = xs4[b + 3u];
-        const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
+        const float s = down_s[sc_base + c * 4u + sub_sb];
         acc0 = fma(fp8_dot4(*reinterpret_cast<const device uint4*>(down_w + row_b0 + c * 512u + lane * 16u), a0, a1, a2, a3), s, acc0);
         if (active1) acc1 = fma(fp8_dot4(*reinterpret_cast<const device uint4*>(down_w + row_b1 + c * 512u + lane * 16u), a0, a1, a2, a3), s, acc1);
       }
@@ -334,7 +337,7 @@ inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* 
     if (rem_blocks > 0u) {
       for (uint r = 0u; r < rem_blocks; ++r) {
         const float4 av = A0[c512 * 128u + r * 32u + lane];
-        const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
+        const float s = down_s[sc_base + c512 * 4u + r];
         acc0 = fma(dot(fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b0 + ulong(c512) * 512u)[r * 32u + lane]), av), s, acc0);
         if (active1) acc1 = fma(dot(fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b1 + ulong(c512) * 512u)[r * 32u + lane]), av), s, acc1);
       }
@@ -354,7 +357,7 @@ inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* 
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (active0) {
-      const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
+      const float s = down_s[sc_base + c * 4u + sub_sb];
       const uint4 q0 = *reinterpret_cast<const device uint4*>(down_w + row_b0 + c * 512u + lane * 16u);
       const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(down_w + row_b1 + c * 512u + lane * 16u) : uint4(0u);
       const float4 w00 = fp8_e4m3x4(q0.x), w01 = fp8_e4m3x4(q0.y), w02 = fp8_e4m3x4(q0.z), w03 = fp8_e4m3x4(q0.w);
@@ -378,7 +381,7 @@ inline void glm_fp8_moe_dn_tg_impl(const device float* act, const device uchar* 
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
       if (active0) {
-        const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
+        const float s = down_s[sc_base + c512 * 4u + r];
         const float4 wd0 = fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b0 + ulong(c512) * 512u)[r * 32u + lane]);
         const float4 wd1 = active1 ? fp8_e4m3x4(reinterpret_cast<const device uint*>(down_w + row_b1 + ulong(c512) * 512u)[r * 32u + lane]) : float4(0.0f);
         #pragma clang loop unroll(full)
@@ -433,7 +436,7 @@ kernel void glm_fp8_moe_gu_silu_16(const device float* X [[buffer(0)]], const de
       threadgroup_barrier(mem_flags::mem_threadgroup);
       if (active) {
         const uint sb = c * 4u + sub_sb;
-        const float sg0 = gate_s[sc_base + sb] * 256.0f, su0 = up_s[sc_base + sb] * 256.0f;
+        const float sg0 = gate_s[sc_base + sb], su0 = up_s[sc_base + sb];
         const uint4 qg = gate_w[row + c * 32u + lane], qu = up_w[row + c * 32u + lane];
         const float4 wg0 = fp8_e4m3x4(qg.x), wg1 = fp8_e4m3x4(qg.y), wg2 = fp8_e4m3x4(qg.z), wg3 = fp8_e4m3x4(qg.w);
         const float4 wu0 = fp8_e4m3x4(qu.x), wu1 = fp8_e4m3x4(qu.y), wu2 = fp8_e4m3x4(qu.z), wu3 = fp8_e4m3x4(qu.w);
@@ -484,7 +487,7 @@ kernel void glm_fp8_moe_down_16(const device float* act [[buffer(0)]], const dev
       }
       threadgroup_barrier(mem_flags::mem_threadgroup);
       if (active0) {
-        const float s = down_s[sc_base + c * 4u + sub_sb] * 256.0f;
+        const float s = down_s[sc_base + c * 4u + sub_sb];
         const uint4 q0 = W4_0[c * 32u + lane], q1 = active1 ? W4_1[c * 32u + lane] : uint4(0u);
         const float4 w00 = fp8_e4m3x4(q0.x), w01 = fp8_e4m3x4(q0.y), w02 = fp8_e4m3x4(q0.z), w03 = fp8_e4m3x4(q0.w);
         const float4 w10 = fp8_e4m3x4(q1.x), w11 = fp8_e4m3x4(q1.y), w12 = fp8_e4m3x4(q1.z), w13 = fp8_e4m3x4(q1.w);
@@ -508,7 +511,7 @@ kernel void glm_fp8_moe_down_16(const device float* act [[buffer(0)]], const dev
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (active0) {
-          const float s = down_s[sc_base + c512 * 4u + r] * 256.0f;
+          const float s = down_s[sc_base + c512 * 4u + r];
           const float4 wd0 = fp8_e4m3x4(W1_0[r * 32u + lane]), wd1 = active1 ? fp8_e4m3x4(W1_1[r * 32u + lane]) : float4(0.0f);
           for (uint m = 0u; m < cm; ++m) {
             const float4 xv = xs4[m * 32u + lane];

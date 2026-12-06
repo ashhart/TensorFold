@@ -49,6 +49,7 @@ pub const Packed = struct {
     groups8: mtl.Buffer,
     groups16: mtl.Buffer,
     groups64: mtl.Buffer,
+    /// Formats and alignment the fast dense kernels take; prompts use them only with TF_GLM_DSA_FAST_PROMPT=1.
     fast_dense: bool = false,
     group_list: std.ArrayList([2]u32) = .empty,
 

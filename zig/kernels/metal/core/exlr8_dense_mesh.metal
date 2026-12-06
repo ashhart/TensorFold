@@ -29,10 +29,10 @@ inline void tf_dense_tg_impl(const device float* X, const device uchar* W, TfDen
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (active0) {
           const uint sb = c * 4u + sub_sb;
-          const float s0 = S[sc0 + sb] * 256.0f;
+          const float s0 = S[sc0 + sb];
           const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
           const float4 w00 = tf_fp8x4(q0.x), w01 = tf_fp8x4(q0.y), w02 = tf_fp8x4(q0.z), w03 = tf_fp8x4(q0.w);
-          const float s1 = active1 ? ((sc1 == sc0) ? s0 : (S[sc1 + sb] * 256.0f)) : 0.0f;
+          const float s1 = active1 ? ((sc1 == sc0) ? s0 : (S[sc1 + sb])) : 0.0f;
           const uint4 q1 = active1 ? *reinterpret_cast<const device uint4*>(W + row1 + c * 512u + lane * 16u) : uint4(0u);
           const float4 w10 = tf_fp8x4(q1.x), w11 = tf_fp8x4(q1.y), w12 = tf_fp8x4(q1.z), w13 = tf_fp8x4(q1.w);
           #pragma clang loop unroll(full)
@@ -180,14 +180,14 @@ kernel void tf_exlr8_dense_1_pack_bf16(const device float* X [[buffer(0)]], cons
   for (uint c = 0u; c < c512; ++c) {
     const uint xo = c * 128u + lane * 4u, sb = c * 4u + sub_sb;
     const float4 x0 = X4[xo], x1 = X4[xo + 1u], x2 = X4[xo + 2u], x3 = X4[xo + 3u];
-    const float s0 = S[sc0 + sb] * 256.0f;
+    const float s0 = S[sc0 + sb];
     const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + c * 512u + lane * 16u);
     acc0 = fma(dot(tf_fp8x4(q0.x), x0) + dot(tf_fp8x4(q0.y), x1) +
                dot(tf_fp8x4(q0.z), x2) + dot(tf_fp8x4(q0.w), x3), s0, acc0);
     if (full4) {
-      const float s1 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 1u) >> 7) * sb_cols + (j.in0 >> 7) + sb] * 256.0f);
-      const float s2 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 2u) >> 7) * sb_cols + (j.in0 >> 7) + sb] * 256.0f);
-      const float s3 = (sc3 == sc0) ? s0 : (S[sc3 + sb] * 256.0f);
+      const float s1 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 1u) >> 7) * sb_cols + (j.in0 >> 7) + sb]);
+      const float s2 = (sc3 == sc0) ? s0 : (S[ulong((og0 + 2u) >> 7) * sb_cols + (j.in0 >> 7) + sb]);
+      const float s3 = (sc3 == sc0) ? s0 : (S[sc3 + sb]);
       const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + j.in_total + c * 512u + lane * 16u);
       const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * j.in_total + c * 512u + lane * 16u);
       const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * j.in_total + c * 512u + lane * 16u);

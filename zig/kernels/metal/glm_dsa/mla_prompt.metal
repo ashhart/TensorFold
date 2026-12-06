@@ -20,9 +20,16 @@ struct MlaArgs {
 };
 
 inline half4 mlap_fp8x4_h(uint q) {
-  const half2 a = as_type<half2>(((q & 0x007F007Fu) << 7) | ((q & 0x00800080u) << 8));
-  const half2 b = as_type<half2>((((q >> 8) & 0x007F007Fu) << 7) | (((q >> 8) & 0x00800080u) << 8));
+  // codes 0x7f and 0xff become signed quiet NaN, as tf_e4m3 decodes them
+  const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
+  const half2 a = as_type<half2>(((lo << 7) | ((q & 0x00800080u) << 8)) ^ (((lo + 0x00010001u) & 0x00800080u) * 0x83u));
+  const half2 b = as_type<half2>(((hi << 7) | (((q >> 8) & 0x00800080u) << 8)) ^
+                                 (((hi + 0x00010001u) & 0x00800080u) * 0x83u));
   return half4(a.x, b.x, a.y, b.y);
+}
+// The four codes' exact values, decoded before their block scale multiplies them.
+inline float4 mlap_fp8x4(uint q) {
+  return float4(mlap_fp8x4_h(q)) * 256.0f;
 }
 
 inline float2 mlap_rope(float x0, float x1, uint pos, const device float* inv, uint i) {
@@ -49,8 +56,8 @@ kernel void glm_mla_absorb_prompt_mma(const device float* q [[buffer(0)]], const
   const uint sb_c = c0 >> 7, sb0 = o_base >> 7;
   const uint split_d = min(NOPE, 128u - (o_base & 127u));
   const device float* scale = reinterpret_cast<const device float*>(W + a.kvb_scale);
-  const half sc0 = half(scale[sb0 * a.kvb_in_blocks + sb_c] * 256.0f);
-  const half sc1 = half(scale[(sb0 + 1u) * a.kvb_in_blocks + sb_c] * 256.0f);
+  const float sc0 = scale[sb0 * a.kvb_in_blocks + sb_c];
+  const float sc1 = scale[(sb0 + 1u) * a.kvb_in_blocks + sb_c];
   const uint sg_r = (sg >> 1) * 16u, sg_c = (sg & 1u) * 32u;
   simdgroup_matrix<float, 8, 8> acc[2][4];
   #pragma clang loop unroll(full)
@@ -72,13 +79,13 @@ kernel void glm_mla_absorb_prompt_mma(const device float* q [[buffer(0)]], const
     }
     {
       const uint dd = tid >> 2, cc16 = (tid & 3u) * 16u;
-      const half sc = (d0 + dd < split_d) ? sc0 : sc1;
+      const float sc = (d0 + dd < split_d) ? sc0 : sc1;
       const uint4 qw = *reinterpret_cast<const device uint4*>(Wb + ulong(o_base + d0 + dd) * LAT + c0 + cc16);
       threadgroup half4* wd = reinterpret_cast<threadgroup half4*>(ws + dd * WLD + cc16);
-      wd[0] = mlap_fp8x4_h(qw.x) * sc;
-      wd[1] = mlap_fp8x4_h(qw.y) * sc;
-      wd[2] = mlap_fp8x4_h(qw.z) * sc;
-      wd[3] = mlap_fp8x4_h(qw.w) * sc;
+      wd[0] = half4(mlap_fp8x4(qw.x) * sc);
+      wd[1] = half4(mlap_fp8x4(qw.y) * sc);
+      wd[2] = half4(mlap_fp8x4(qw.z) * sc);
+      wd[3] = half4(mlap_fp8x4(qw.w) * sc);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     #pragma clang loop unroll(full)
@@ -530,22 +537,22 @@ kernel void glm_mla_merge_uv(const device float* partial [[buffer(0)]], const de
   const uint og0 = 448u * (a.head0 + h) + NOPE + v_base;
   const ulong row0 = a.kvb + ulong(og0) * LAT;
   const device float* S = reinterpret_cast<const device float*>(W + a.kvb_scale);
-  const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
-  const float s3 = S[ulong((og0 + 3u) >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f;
-  const float s1 = (s3 == s0) ? s0 : (S[ulong((og0 + 1u) >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f);
-  const float s2 = (s3 == s0) ? s0 : (S[ulong((og0 + 2u) >> 7) * a.kvb_in_blocks + sub_sb] * 256.0f);
+  const float s0 = S[ulong(og0 >> 7) * a.kvb_in_blocks + sub_sb];
+  const float s3 = S[ulong((og0 + 3u) >> 7) * a.kvb_in_blocks + sub_sb];
+  const float s1 = (s3 == s0) ? s0 : (S[ulong((og0 + 1u) >> 7) * a.kvb_in_blocks + sub_sb]);
+  const float s2 = (s3 == s0) ? s0 : (S[ulong((og0 + 2u) >> 7) * a.kvb_in_blocks + sub_sb]);
   const uint4 q0 = *reinterpret_cast<const device uint4*>(W + row0 + lane * 16u);
   const uint4 q1 = *reinterpret_cast<const device uint4*>(W + row0 + LAT + lane * 16u);
   const uint4 q2 = *reinterpret_cast<const device uint4*>(W + row0 + 2ul * LAT + lane * 16u);
   const uint4 q3 = *reinterpret_cast<const device uint4*>(W + row0 + 3ul * LAT + lane * 16u);
-  const float v0 = mlap_sum((dot(float4(mlap_fp8x4_h(q0.x)), x0) + dot(float4(mlap_fp8x4_h(q0.y)), x1) +
-                             dot(float4(mlap_fp8x4_h(q0.z)), x2) + dot(float4(mlap_fp8x4_h(q0.w)), x3)) * s0);
-  const float v1 = mlap_sum((dot(float4(mlap_fp8x4_h(q1.x)), x0) + dot(float4(mlap_fp8x4_h(q1.y)), x1) +
-                             dot(float4(mlap_fp8x4_h(q1.z)), x2) + dot(float4(mlap_fp8x4_h(q1.w)), x3)) * s1);
-  const float v2 = mlap_sum((dot(float4(mlap_fp8x4_h(q2.x)), x0) + dot(float4(mlap_fp8x4_h(q2.y)), x1) +
-                             dot(float4(mlap_fp8x4_h(q2.z)), x2) + dot(float4(mlap_fp8x4_h(q2.w)), x3)) * s2);
-  const float v3 = mlap_sum((dot(float4(mlap_fp8x4_h(q3.x)), x0) + dot(float4(mlap_fp8x4_h(q3.y)), x1) +
-                             dot(float4(mlap_fp8x4_h(q3.z)), x2) + dot(float4(mlap_fp8x4_h(q3.w)), x3)) * s3);
+  const float v0 = mlap_sum((dot(mlap_fp8x4(q0.x), x0) + dot(mlap_fp8x4(q0.y), x1) +
+                             dot(mlap_fp8x4(q0.z), x2) + dot(mlap_fp8x4(q0.w), x3)) * s0);
+  const float v1 = mlap_sum((dot(mlap_fp8x4(q1.x), x0) + dot(mlap_fp8x4(q1.y), x1) +
+                             dot(mlap_fp8x4(q1.z), x2) + dot(mlap_fp8x4(q1.w), x3)) * s1);
+  const float v2 = mlap_sum((dot(mlap_fp8x4(q2.x), x0) + dot(mlap_fp8x4(q2.y), x1) +
+                             dot(mlap_fp8x4(q2.z), x2) + dot(mlap_fp8x4(q2.w), x3)) * s2);
+  const float v3 = mlap_sum((dot(mlap_fp8x4(q3.x), x0) + dot(mlap_fp8x4(q3.y), x1) +
+                             dot(mlap_fp8x4(q3.z), x2) + dot(mlap_fp8x4(q3.w), x3)) * s3);
   if (lane == 0u) *reinterpret_cast<device float4*>(o_out + (ulong(r) * a.heads + h) * VDIM + v_base) = float4(v0, v1, v2, v3);
 }
 #endif
