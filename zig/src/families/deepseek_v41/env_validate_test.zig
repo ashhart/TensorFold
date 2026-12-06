@@ -178,3 +178,16 @@ test "DeepSeek strict env: copy-drafter lookup-off refusal names TF_DSV41_COPY_D
     try env_validate.check(Pair{ .lookup = "1" });
     try t.expect(try env_validate.refusal(t.allocator, Pair{ .lookup = "1" }) == null);
 }
+
+test "DeepSeek strict env: the split registry admits lane allocation once and defaults it off" {
+    const name = "TF_DSV41_LANE_ALLOC";
+    var matches: usize = 0;
+    for (e.rules) |r| if (std.mem.eql(u8, name, r.name)) {
+        matches += 1;
+    };
+    try t.expectEqual(@as(usize, 1), matches);
+    try t.expect(!(try e.value(bool, name, null, false)));
+    try t.expect(!(try e.value(bool, name, "0", false)));
+    try t.expect(try e.value(bool, name, "1", false));
+    try check(name, "2", false);
+}
