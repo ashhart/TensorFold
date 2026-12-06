@@ -375,3 +375,84 @@ test "GLM shared window: its KDA projection rows have their own room, even when 
     defer window.deinit();
     try t.expect(window.kda.ka - window.kproj < rows * row_bytes); // a lone window's rows stay in the state
 }
+
+test "GLM FP8 KV: default BF16 paged path stays untouched, rejects logical sparse tables, and keeps BF16 layout" {
+    const glue = @import("cuda_glue.zig");
+    const latent = @import("cuda_latent.zig");
+    var d = Fake.driver();
+    d.api.cuLaunchKernel = Launch.run;
+    d.api.cuLaunchKernelEx = @import("cuda_pdl.zig").forwardEx(Launch.run);
+    d.func_name = null;
+    var layers: [2]weights.Layer = undefined;
+    layers[0].mixer = .{ .kda = undefined };
+    layers[1].mixer = .{ .mla = undefined };
+    var w: weights.Weights = undefined;
+    w.config = .{};
+    w.share = try shard.Share.of(&w.config, 0, 2);
+    w.layers = &layers;
+    const bf_page = state.pageBytes(&w);
+    try t.expectEqual(bf_page, state.pageBytesOf(&w, false, true));
+    var bf = try state.State.initPaged(t.allocator, &d, &w, 4096, .{ .kv = 0x200000000, .page_bytes = bf_page, .pages = 8 });
+    defer bf.deinit();
+    try t.expect(!bf.kv8 and bf.head and bf.caches[0].ls == 0 and bf.mtp_caches.ls == 0);
+    var ks: glue.Kernels = undefined;
+    inline for (@typeInfo(glue.Kernels).@"struct".field_names) |name| @field(ks, name) = .{ .d = &d, .handle = @ptrFromInt(99) };
+    ks.lat_write.handle = @ptrFromInt(1);
+    ks.chunks_16.handle = @ptrFromInt(3);
+    ks.chunks_32.handle = @ptrFromInt(5);
+    ks.merge.handle = @ptrFromInt(7);
+    const set: glue.Set = .{ .glue = &ks };
+    const stream: cuda.Stream = .{ .d = &d, .handle = null };
+    const bf_paged: latent.Table = .{ .pt = 900, .ps = bf_page, .page_rows = bf_page / 1024, .logical = false };
+    const bad_logical: latent.Table = .{ .pt = 900, .ps = bf_page, .page_rows = bf_page / 1024, .logical = true };
+    const p: latent.Partials = .{ .po = 1000, .pm = 2000, .pl = 3000 };
+    Launch.n = 0;
+    try latent.latentWriteFormat(set, stream, 100, 512, 200, 0, bf_paged, 300, 3, 512);
+    try latent.attentionFormat(set, stream, 100, 200, 0, bf_paged, 300, p, 500, 600, 3, 32, 512, 1, 0.125, 16);
+    try latent.attentionFormat(set, stream, 100, 200, 0, bf_paged, 300, p, 500, 600, 64, 32, 512, 1, 0.125, 32);
+    try latent.sparseAttentionFormat(set, stream, 100, 200, 0, bf_paged, 500, 600, 2051, p, 700, 3, 32, 512, 0.125);
+    try t.expectEqualSlices(usize, &.{ 1, 3, 7, 5, 7, 3, 7 }, Launch.ids[0..7]);
+    for (Launch.scales[0..7]) |sc| try t.expectEqual(@as(u64, 0), sc);
+    Launch.n = 0;
+    try t.expectError(error.TokenUnits, latent.sparseAttentionFormat(set, stream, 100, 200, 0, bad_logical, 500, 600, 2051, p, 700, 3, 32, 512, 0.125));
+    try t.expectEqual(@as(usize, 0), Launch.n);
+}
+
+test "GLM FP8 KV: paged snapshot plans stride E4M3 scales per page and keep default BF16 snapshots untouched" {
+    const snap = @import("cuda_snapshot_layout.zig");
+    var d = Fake.driver();
+    var layers: [2]weights.Layer = undefined;
+    layers[0].mixer = .{ .kda = undefined };
+    layers[1].mixer = .{ .mla = undefined };
+    var w: weights.Weights = undefined;
+    w.config = .{};
+    w.share = try shard.Share.of(&w.config, 0, 2);
+    w.layers = &layers;
+    const ids = [_]u32{ 0, 1 };
+    const bf_page = state.pageBytesOf(&w, false, true);
+    const fp_page = state.pageBytesOf(&w, true, true);
+    var bf = try state.State.initPagedFormat(t.allocator, &d, &w, 4096, .{ .kv = 0x200000000, .page_bytes = bf_page, .pages = 8 }, false, true);
+    defer bf.deinit();
+    bf.capacity = 1024;
+    bf.pages = &ids;
+    var fp = try state.State.initPagedFormat(t.allocator, &d, &w, 4096, .{ .kv = 0x300000000, .page_bytes = fp_page, .pages = 8 }, true, true);
+    defer fp.deinit();
+    fp.capacity = 1024;
+    fp.pages = &ids;
+    var fp_no_head = try state.State.initPagedFormat(t.allocator, &d, &w, 4096, .{ .kv = 0x400000000, .page_bytes = state.pageBytesOf(&w, true, false), .pages = 8 }, true, false);
+    defer fp_no_head.deinit();
+    try t.expectEqual(@as(u64, 0), fp_no_head.mtp_caches.ls);
+    const bf_plan = try snap.Plan.withHalf(&bf, &w.config, 700, 700, 0, 0);
+    const fp_plan = try snap.Plan.withHalf(&fp, &w.config, 700, 700, 0, 0);
+    try t.expectEqual(bf_plan.count + 2, fp_plan.count); // two E4M3 scale parts (DSA + MTP), none for BF16
+    var scale_parts: usize = 0;
+    for (fp_plan.parts[0..fp_plan.count]) |part| {
+        if (part.live == fp.caches[0].ls or part.live == fp.mtp_caches.ls) {
+            try t.expectEqual(@as(usize, 700 * 4), part.len);
+            try t.expectEqual(@as(usize, state.page_rows * 4), part.span);
+            try t.expectEqual(fp_page, part.page);
+            scale_parts += 1;
+        }
+    }
+    try t.expectEqual(@as(usize, 2), scale_parts);
+}
