@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
+
 docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-exact (#6699)
 
 - Server: `POST /api/embeddings`; `tensorfold setup` for coding agents; an Ed25519 benchmark receipt verifier.
