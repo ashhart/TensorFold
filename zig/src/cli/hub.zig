@@ -146,7 +146,7 @@ pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []cons
     while (try it.next(io)) |e| {
         if (e.kind != .directory) continue;
         const snapshot = try std.fs.path.join(a, &.{ snapshots, e.name });
-        if (@import("checkpoint_config").optional(a, io, snapshot) == null) continue;
+        if (!snapshotHasIndex(a, io, snapshot)) continue;
         const st = std.Io.Dir.cwd().statFile(io, snapshot, .{}) catch continue;
         if (newest_mtime == null or st.mtime.nanoseconds > newest_mtime.?.nanoseconds) {
             newest_mtime = st.mtime;
@@ -154,6 +154,17 @@ pub fn cachedSnapshotRev(a: Allocator, io: std.Io, hub: []const u8, repo: []cons
         }
     }
     return newest;
+}
+
+/// A cached snapshot that carries either a token model's config.json or a Diffusers model_index.json.
+fn snapshotHasIndex(a: Allocator, io: std.Io, snapshot: []const u8) bool {
+    for ([_][]const u8{ "config.json", "model_index.json" }) |name| {
+        const path = std.fs.path.join(a, &.{ snapshot, name }) catch continue;
+        defer a.free(path);
+        const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+        if (stat.kind == .file or stat.kind == .sym_link) return true;
+    }
+    return false;
 }
 
 /// ``owner/name`` shape, without consulting the filesystem.
