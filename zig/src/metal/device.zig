@@ -193,7 +193,7 @@ pub const MappedFile = struct {
         return .{ .bytes = bytes, .size = size };
     }
 
-    /// Fault mapped weight pages into host RAM with a seq_cst fence before handing buffers to Metal.
+    /// Touch synchronously; the caller keeps the file mapped and untruncated until return.
     pub fn touchResident(self: MappedFile, opts: FirstTouchOptions) FirstTouchReport {
         return first_touch.Host.touch(self.bytes[0..self.size], opts);
     }

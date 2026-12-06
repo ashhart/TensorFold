@@ -81,7 +81,7 @@ pub const PosixOps = struct {
 /// Parameterized host-fenced first-touch walker over a read-only weight byte slice.
 pub fn FirstTouch(comptime Ops: type) type {
     return struct {
-        /// Fault every page intersecting `bytes` in bounded chunks, then issue a seq_cst host fence.
+        /// Keep bytes mapped until return; cancellation polls between page faults and cannot interrupt blocked I/O.
         pub fn touch(bytes: []const u8, opts: Options) Report {
             if (bytes.len == 0) return .{};
             const raw_page = Ops.pageSize();

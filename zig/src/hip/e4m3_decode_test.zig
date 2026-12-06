@@ -3,36 +3,10 @@ const std = @import("std");
 const fp8 = @import("core").quant.fp8;
 const T = std.testing;
 
-/// Mirrors zig/kernels/hip/quant/e4m3_decode.hpp::e4m3_to_f32_branchless operation for operation.
-fn e4m3ToF32Branchless(c: u32) u32 {
-    const s: u32 = (c & 0x80) << 24;
-    const mag: u32 = c & 0x7f;
-    const norm_bits: u32 = (mag + (120 << 3)) << 20;
-    const sub_f: f32 = @as(f32, @bitCast(@as(u32, 0x46800000) | mag)) - 16384.0;
-    const sub_bits: u32 = @bitCast(sub_f);
-    const mag_bits: u32 = if (mag < 8) sub_bits else norm_bits;
-    return if (mag == 0x7f) 0x7fc00000 else (s | mag_bits);
-}
-
-/// Mirrors zig/kernels/hip/quant/e4m3_decode.hpp::e4m3_to_f16_bits_branchless operation for operation.
-fn e4m3ToF16BitsBranchless(c: u32) u16 {
-    const s: u32 = (c & 0x80) << 8;
-    const mag: u32 = c & 0x7f;
-    const norm_bits: u32 = (mag + (8 << 3)) << 7;
-    const shift: u6 = @intCast((mag & 7) * 8);
-    const sub_hi: u32 = @intCast((@as(u64, 0x232221201e1c1800) >> shift) & 0xff);
-    const sub_bits: u32 = sub_hi << 8;
-    const mag_bits: u32 = if (mag < 8) sub_bits else norm_bits;
-    const bits: u32 = if (mag == 0x7f) 0x7e00 else (s | mag_bits);
-    return @intCast(bits);
-}
-
-/// Mirrors zig/kernels/hip/quant/e4m3_decode.hpp::e4m3x2_to_f16x2_branchless operation for operation.
-fn e4m3x2ToF16x2Branchless(packed_codes: u32) u32 {
-    const lo: u32 = e4m3ToF16BitsBranchless(packed_codes & 0xff);
-    const hi: u32 = e4m3ToF16BitsBranchless((packed_codes >> 8) & 0xff);
-    return lo | (hi << 16);
-}
+extern "c" fn tf_e4m3_f32(c: u32) u32;
+extern "c" fn tf_e4m3_f16(c: u32) u16;
+extern "c" fn tf_e4m3_pair(c: u32) u32;
+extern "c" fn tf_e4m3_old_lds(c: u32) u32;
 
 fn isF32Subnormal(bits: u32) bool {
     return (bits & 0x7f800000) == 0 and (bits & 0x007fffff) != 0;
@@ -45,7 +19,8 @@ fn isF16Subnormal(bits: u16) bool {
 test "HIP E4M3 branchless FP32 decode: exhaustive 256-code IEEE-754 bit-exact check against core.quant.fp8" {
     for (0..256) |i| {
         const b: u8 = @intCast(i);
-        const got_bits = e4m3ToF32Branchless(b);
+        const got_bits = tf_e4m3_f32(b);
+        try T.expectEqual(tf_e4m3_old_lds(b), got_bits);
         const ref = fp8.e4m3(b);
         if (b & 0x7f == 0x7f) {
             try T.expect(std.math.isNan(ref));
@@ -57,12 +32,12 @@ test "HIP E4M3 branchless FP32 decode: exhaustive 256-code IEEE-754 bit-exact ch
         try T.expectEqual(want_bits, got_bits);
         try T.expect(!isF32Subnormal(got_bits));
     }
-    try T.expectEqual(@as(u32, 0x00000000), e4m3ToF32Branchless(0x00));
-    try T.expectEqual(@as(u32, 0x80000000), e4m3ToF32Branchless(0x80));
-    try T.expectEqual(@as(u32, 0x43e00000), e4m3ToF32Branchless(0x7e));
-    try T.expectEqual(@as(u32, 0xc3e00000), e4m3ToF32Branchless(0xfe));
-    try T.expectEqual(@as(u32, 0x7fc00000), e4m3ToF32Branchless(0x7f));
-    try T.expectEqual(@as(u32, 0x7fc00000), e4m3ToF32Branchless(0xff));
+    try T.expectEqual(@as(u32, 0x00000000), tf_e4m3_f32(0x00));
+    try T.expectEqual(@as(u32, 0x80000000), tf_e4m3_f32(0x80));
+    try T.expectEqual(@as(u32, 0x43e00000), tf_e4m3_f32(0x7e));
+    try T.expectEqual(@as(u32, 0xc3e00000), tf_e4m3_f32(0xfe));
+    try T.expectEqual(@as(u32, 0x7fc00000), tf_e4m3_f32(0x7f));
+    try T.expectEqual(@as(u32, 0x7fc00000), tf_e4m3_f32(0xff));
 }
 
 test "HIP E4M3 branchless FP32 decode: all 14 subnormals exact and zero intermediate FP32 denormals (FTZ-immune)" {
@@ -70,9 +45,9 @@ test "HIP E4M3 branchless FP32 decode: all 14 subnormals exact and zero intermed
     for (1..8) |m| {
         const b_pos: u8 = @intCast(m);
         const b_neg: u8 = 0x80 | b_pos;
-        try T.expectEqual(pos_sub_bits[m - 1], e4m3ToF32Branchless(b_pos));
-        try T.expectEqual(pos_sub_bits[m - 1] | 0x80000000, e4m3ToF32Branchless(b_neg));
-        const val: f32 = @bitCast(e4m3ToF32Branchless(b_pos));
+        try T.expectEqual(pos_sub_bits[m - 1], tf_e4m3_f32(b_pos));
+        try T.expectEqual(pos_sub_bits[m - 1] | 0x80000000, tf_e4m3_f32(b_neg));
+        const val: f32 = @bitCast(tf_e4m3_f32(b_pos));
         try T.expectEqual(@as(f32, @floatFromInt(m)) / 512.0, val);
     }
     for (0..256) |i| {
@@ -87,7 +62,7 @@ test "HIP E4M3 branchless FP32 decode: all 14 subnormals exact and zero intermed
 test "HIP E4M3 branchless FP16 and packed FP16x2 decode: exhaustive 256-code exact check" {
     for (0..256) |i| {
         const b: u8 = @intCast(i);
-        const got_f16 = e4m3ToF16BitsBranchless(b);
+        const got_f16 = tf_e4m3_f16(b);
         try T.expect(!isF16Subnormal(got_f16));
         const ref = fp8.e4m3(b);
         if (b & 0x7f == 0x7f) {
@@ -98,11 +73,21 @@ test "HIP E4M3 branchless FP16 and packed FP16x2 decode: exhaustive 256-code exa
         }
         const partner: u8 = @intCast(255 - i);
         const pair: u32 = @as(u32, b) | (@as(u32, partner) << 8);
-        const packed_f16 = e4m3x2ToF16x2Branchless(pair);
+        const packed_f16 = tf_e4m3_pair(pair);
         try T.expectEqual(got_f16, @as(u16, @truncate(packed_f16)));
-        try T.expectEqual(e4m3ToF16BitsBranchless(partner), @as(u16, @truncate(packed_f16 >> 16)));
+        try T.expectEqual(tf_e4m3_f16(partner), @as(u16, @truncate(packed_f16 >> 16)));
     }
-    try T.expectEqual(@as(u32, 0x80000000), e4m3x2ToF16x2Branchless(0x8000));
-    try T.expectEqual(@as(u32, 0x7e007e00), e4m3x2ToF16x2Branchless(0xff7f));
-    try T.expectEqual(@as(u32, 0xdf005f00), e4m3x2ToF16x2Branchless(0xfe7e));
+    try T.expectEqual(@as(u32, 0x80000000), tf_e4m3_pair(0x8000));
+    try T.expectEqual(@as(u32, 0x7e007e00), tf_e4m3_pair(0xff7f));
+    try T.expectEqual(@as(u32, 0xdf005f00), tf_e4m3_pair(0xfe7e));
+}
+
+test "HIP E4M3 actual header: every packed pair equals the old LDS table converted to FP16" {
+    for (0..65536) |i| {
+        const lo_bits = tf_e4m3_old_lds(@intCast(i & 255));
+        const hi_bits = tf_e4m3_old_lds(@intCast(i >> 8));
+        const lo: u16 = @bitCast(@as(f16, @floatCast(@as(f32, @bitCast(lo_bits)))));
+        const hi: u16 = @bitCast(@as(f16, @floatCast(@as(f32, @bitCast(hi_bits)))));
+        try T.expectEqual(@as(u32, lo) | (@as(u32, hi) << 16), tf_e4m3_pair(@intCast(i)));
+    }
 }
