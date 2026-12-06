@@ -46,6 +46,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         },
     });
     b.step("test-confidential-admission-host", "Confidential CLI options through real backend and family refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = confidential_admission, .filters = &.{ "confidential admission:", "CUDA prompt cache admission:" } })).step);
+    const reclaim = b.createModule(.{ .root_source_file = b.path("zig/learn_reclaim_host.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    reclaim.addImport("cli", confidential_cli);
+    reclaim.addImport("engine_api", native_modules.api);
+    const paired = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/learned_pair.zig"), .target = host, .link_libc = true });
+    paired.addImport("lanes", mods.lanes);
+    reclaim.addImport("glm_pair", paired);
+    const reclaim_step = b.step("test-learn-reclaim-host", "CLI and environment policy through Rows, Imprint and GLM paired disk accounting");
+    reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reclaim, .filters = &.{"learn reclaim:"} })).step);
+    reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "stable profile:", "parse and capabilities share the table", "learned disk floor parses once", "an engine is asked for what the flags say", "--spill-gib asks the engine", "prompt cache disk:", "prompt precision: parsing" } })).step);
+    reclaim_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{"prompt_imprint_test."} })).step);
     b.step("test-responses-owner-host", "Stored and running Responses stay with their creating API key").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "Responses owner:", "a whole response keeps", "the cancel route's path", "a held name", "with API keys only", "auth scopes:" } })).step);
     const owner_socket = b.addTest(.{ .root_module = server_tests, .filters = &.{"Responses owner socket:"} });
     b.step("check-responses-owner-socket-host", "Compile authenticated Responses transport tests without listening").dependOn(&owner_socket.step);
