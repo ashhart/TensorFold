@@ -100,7 +100,11 @@ pub fn writeDir(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg
 }
 /// A routed pack with packed experts beside it and the MTP head's tensors in the same checkpoint.
 pub fn writeRouted(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool) !void {
-    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    return writeRoutedValues(dir, io, a, c, mtp, false);
+}
+/// As writeRouted; `nonzero`: bf16 tensors take the numeric fixture's values (packed experts stay constant).
+pub fn writeRoutedValues(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, mtp: bool, nonzero: bool) !void {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = nonzero };
     var p: cfg.Problem = .{};
     try weights.walkLayout(c, .causal, .scaled_fp8, .tfp6, &sink, &p);
     if (mtp) try weights.walkMtp(c, &sink, &p);
