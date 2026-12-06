@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: Mini's prompt experts take 128-row items, one weight decode for 128 rows (#6529). Thanks to @jschmied.
+
 - lanes: scale unobserved shared draft tails and time 17..32 shared rows on M1-M4 (#6475). Thanks to @lxman.
 
 - hy4_flash(cuda): full-EXL3 dense dispatch, exactness gates, and clean-room Engram trellis reader (#5707). Thanks to @devopsfortunato.
