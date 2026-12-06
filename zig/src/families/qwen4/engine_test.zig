@@ -9,6 +9,8 @@ pub const B = struct {
     allocs: usize = 0,
     fail_drain: bool = false,
     writes: usize = 0,
+    reads: usize = 0, // host reads: each waits for queued device work on a real backend
+    copies: usize = 0,
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
@@ -33,10 +35,12 @@ pub const B = struct {
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {
         @memset(to[off..][0..n], 0);
     }
-    pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+    pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+        b.copies += 1;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
-    pub fn read(_: *B, from: Buffer, off: usize, out: []u8) !void {
+    pub fn read(b: *B, from: Buffer, off: usize, out: []u8) !void {
+        b.reads += 1;
         @memcpy(out, from[off..][0..out.len]);
     }
     pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
