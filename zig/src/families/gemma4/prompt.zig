@@ -98,6 +98,20 @@ pub const Span = struct { at: usize, n: u32, rows: Ref };
 
 /// `ids` (at most 512) at the cache's length, `images`' rows over theirs (a span wholly in or out); s.logits: the last.
 pub fn run(m: *Model, s: *Scratch, c: *state.Cache, ids: []const u32, images: []const Span) !void {
+    if (m.exlr8) |runtime| {
+        if (images.len != 0) return error.NoGemmaVision;
+        if (ids.len == 0 or ids.len > R) return error.BadChunk;
+        const scratch = try runtime.promptScratch(m.gpa, m.device, m.config.geo, c.capacity);
+        var at: usize = 0;
+        var take: usize = 0;
+        while (at < ids.len) {
+            take = @min(ids.len - at, state.prompt_rows);
+            try fwd.run(m, scratch, &.{.{ .cache = c, .rows = take }}, ids[at..][0..take]);
+            at += take;
+        }
+        @memcpy(s.logits.slice(u8, cfg.vocab * 2), scratch.logits.slice(u8, state.prompt_rows * cfg.vocab * 2)[(take - 1) * cfg.vocab * 2 ..][0 .. cfg.vocab * 2]);
+        return;
+    }
     const rows = ids.len;
     if (rows == 0 or rows > R) return error.BadChunk;
     if (c.len + rows > c.capacity) return error.ContextFull;

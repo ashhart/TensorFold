@@ -11,6 +11,7 @@ pub fn hold(h: anytype) !void {
     for (m.checkpoint.shards.items) |sh| try list.append(h.gpa, sh.buffer); // the weights, the tower's among them
     try list.appendSlice(h.gpa, m.weights.owned.items);
     try list.appendSlice(h.gpa, &.{ m.inv_sliding, m.inv_global });
+    if (m.exlr8) |r| try list.appendSlice(h.gpa, &r.buffers);
     try m.projections.appendBuffers(h.gpa, &list);
     try mtl.resident.fields.append(h.gpa, &list, &h.metal.scratch);
     try mtl.resident.fields.append(h.gpa, &list, &h.metal.prompt_scratch);
@@ -28,6 +29,7 @@ pub fn hold(h: anytype) !void {
     if (m.vision) |v| try v.appendBuffers(h.gpa, &list);
     h.resident = try Resident.hold(h.gpa, h.io, m.device, m.queue, list.items, "gemma4") orelse return;
     const follow = (&h.resident.?).follow();
+    if (m.exlr8) |r| r.setResident(follow);
     m.projections.setResident(follow);
     h.metal.setResident(follow);
     if (h.draft) |d| d.setResident(follow);
@@ -37,6 +39,7 @@ pub fn hold(h: anytype) !void {
 
 pub fn drop(h: anytype) void {
     h.metal.setResident(null);
+    if (h.model.exlr8) |r| r.setResident(null);
     h.model.projections.setResident(null);
     if (h.draft) |d| d.setResident(null);
     if (h.assist) |d| d.setResident(null);

@@ -99,3 +99,9 @@ It retains PMCGX k2/k3 payloads and BF16 plain weights, including the MTP head a
 See the [Qwen3.8-27B recipe](recipes/qwen3.8-27b.md#kindling-ai-exlr8-bit235) for its current
 options and pending device qualification. The host pack diagnostic supplements the generic
 reference dumper; neither is a whole-model inference receipt.
+
+## Gemma 4 E4B family placement
+
+The Gemma adapter binds all three text profiles, including recorded BF16 projections and the K4 per-layer
+row table. See the [Gemma 4 E4B recipe](recipes/gemma-4-e4b-exlr8.md) for selection, file validation,
+unbound towers and pending device qualification.
