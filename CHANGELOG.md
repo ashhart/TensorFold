@@ -77,6 +77,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
 
 - Living Weights on Gemma 4, step 2: a GeGLU pocket neuron, gelu's tanh form on a gate row of sharp u times an up row of u / sharp, beside the SwiGLU one. On the host it fits, is stored in 4-bit groups of 32 and fires as relu^2 would on its own rows, and stays under 1e-12 past its margin. Its f32 gelu is within 2 f32 epsilons of max(1, |y|) of an f64 reference from -40 to 40. No family uses it yet, and nothing served changes (part of #1803).
+- Ling checkpoint admission refuses overflowing layer/shared-expert sizes and invalid norm, RoPE and routing scalars before weight loading (#1247).
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
 
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
