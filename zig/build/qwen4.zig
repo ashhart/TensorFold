@@ -3,13 +3,17 @@ const std = @import("std");
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
     const graph = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/forward_graph.zig"), .target = target, .optimize = optimize });
     const ngram = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/ngram_geometry.zig"), .target = target, .optimize = optimize });
-    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram } } });
+    const shared = b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
+    return b.createModule(.{ .root_source_file = b.path("zig/qwen4_family.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "hybrid_graph", .module = graph }, .{ .name = "hybrid_ngram", .module = ngram }, .{ .name = "qwen27_dflash", .module = shared } } });
 }
 const flags: []const []const u8 = &.{ "-std=c++17", "-fno-fast-math", "-ffp-contract=off" };
 pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std.Build.Module) void {
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_metal.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} });
     if (native.import_table.get("contract")) |contract| core.addImport("contract", contract);
-    native.addImport("qwen4", module(b, target, native.optimize orelse .Debug, core));
+    const family = module(b, target, native.optimize orelse .Debug, core);
+    // the engine's owner module holds the qwen27 DFlash files already: Qwen4 reads them through it
+    family.addImport("qwen27_dflash", b.createModule(.{ .root_source_file = b.path("zig/qwen4_qwen27_dflash_owner.zig"), .target = target, .optimize = native.optimize, .imports = &.{.{ .name = "owner", .module = native.import_table.get("tensorfold").? }} }));
+    native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
@@ -30,8 +34,17 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_qsa_attn_host.zig").wire(b, m);
     @import("qwen4_node_attention_host.zig").wire(b, m);
     @import("qwen4_cuda_attention_host.zig").wire(b, m);
+    @import("qwen4_dflash2_cuda_host.zig").wire(b, m);
+    @import("qwen4_dflash2_metal_host.zig").wire(b, m);
+    const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
+    metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
+    const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
+    draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} })).step);
+    // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
+    const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    step.dependOn(&shared.step);
     const widths_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prefill_widths_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "qwen4", .module = m }} });
     const widths = b.step("test-qwen4-prefill-widths-host", "Existing adapter fixture counts Metal prompt passes and excludes CUDA and verify");
     for ([_]*std.Build.Module{ m, widths_root }) |root| widths.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 lanes:"} })).step);
@@ -69,6 +82,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     launch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wrapper, .filters = &.{ "launch:", "Metal session:" } })).step);
     parent.dependOn(launch);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    @import("qwen4_dflash2_metal_host.zig").primitives(b, core, actual_metal);
     const actual_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = actual_metal } } });
     const bodies = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bodies.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = actual_metal }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = actual_projection } } });
     bodies.addImport("qwen4", family);
@@ -79,6 +93,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     bodies.addImport("kernel_sources", b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host }));
     const contract = b.createModule(.{ .root_source_file = b.path("zig/qwen4_contract_facade.zig"), .target = b.graph.host, .imports = &.{.{ .name = "core", .module = core }} });
     bodies.addImport("contract", contract);
+    const startup_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_dflash2_startup_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+    for (bodies.import_table.keys(), bodies.import_table.values()) |name, dependency| startup_root.addImport(name, dependency);
+    const startup = b.step("test-qwen4-dflash2-metal-startup-host", "Metal draft platform declaration and option guards without a GPU");
+    startup.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = startup_root, .filters = &.{"Qwen4 DFlash2 Metal startup"} })).step);
     const body_step = b.step("test-qwen4-projection-bodies", "Emit real Metal/CUDA launch bodies without shaders or execution");
     const object = b.addObject(.{ .name = "qwen4-projection-bodies", .root_module = bodies });
     _ = object.getEmittedBin();

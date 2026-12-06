@@ -18,6 +18,7 @@ CORE = "core"
 # Cross-family reaches agreed to stay; every other new family -> family edge is an ERROR.
 ALLOWED_FAMILY_EDGES = {
     ("families/qwen3", "families/llama"): "Qwen3's Metal prompt path runs llama's dense Metal forward.",
+    ("families/qwen4", "families/qwen27"): "Qwen4 binds its DFlash2 drafter with qwen27's shared DFlash2 config, weights and graph.",
 }
 ADD_IMPORT = re.compile(r'addImport\(\s*"(\w+)"\s*,\s*([^;]*?)\)\s*;', re.S)
 # A declaration (const/var) or a reassignment of a module variable; field inits (.x = ...) and == are not bindings.

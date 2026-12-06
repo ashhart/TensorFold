@@ -34,6 +34,8 @@ pub fn Engine(comptime G: type) type {
         slots: []Slot = undefined,
         created: usize = 0,
         features: bool = false,
+        taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
+        tap_count: usize = 0,
         absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
@@ -190,8 +192,13 @@ pub fn Engine(comptime G: type) type {
             try e.scratch.rewind(0);
             try batch.begin();
             var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace, .profile = profile };
+            var keeper: Keeper = .{ .e = e, .items = items };
+            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
             const logits = try graph.forward(&ops, geometry, &batch, tokens);
-            if (e.features) try e.keepRows(items, ops.hidden orelse return error.Qwen4ResidualMissing);
+            if (e.features) {
+                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
+            }
             try ops.at(.draw);
             off = 0;
             for (items) |item| {
@@ -211,21 +218,40 @@ pub fn Engine(comptime G: type) type {
             if (rows != 1) return null;
             return if (e.gpu.profile) |*q| q else null;
         }
-        /// Final hyper-connection rows (the residual before the readout) of a stream's last `featureRows()` positions.
+        /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
-            return @max(2 * e.o.window, e.absorb_rows + e.o.window);
+            return ringRows(e.o.window, e.absorb_rows);
         }
-        /// A drafter reads final rows from here on; each forward then copies its rows in, reading the residual only.
-        pub fn keepFeatures(e: *Self) !void {
-            if (e.features) return;
-            const bytes = try std.math.mul(usize, e.featureRows(), e.c.wide() * 2);
+        /// A slot's ring rows at `window` with a drafter's longest pass `absorb_rows` (0: a window).
+        pub fn ringRows(window: usize, absorb_rows: usize) usize {
+            return @max(2 * window, absorb_rows + window);
+        }
+        /// A ring row of `taps` tapped layers, each `hidden` bf16 values.
+        pub fn tapRowBytes(taps: usize, hidden: usize) usize {
+            return taps * hidden * 2;
+        }
+        pub fn tapLayers(e: *const Self) []const u32 {
+            return e.taps[0..e.tap_count];
+        }
+        /// One position's kept bytes: the final streams, or every tap's hidden row.
+        pub fn featureRowBytes(e: *const Self) usize {
+            return if (e.tap_count == 0) e.c.wide() * 2 else tapRowBytes(e.tap_count, e.c.hidden);
+        }
+        /// A drafter reads kept rows from here on (taps: ascending layers, a plane of `featureRows()` rows each).
+        pub fn keepFeatures(e: *Self, taps: []const u32) !void {
+            if (taps.len > e.taps.len) return error.Qwen4FeatureTaps;
+            for (taps, 0..) |layer, i| if (layer >= e.c.layers or (i > 0 and layer <= taps[i - 1])) return error.Qwen4FeatureTaps;
+            if (e.features) return if (std.mem.eql(u32, e.tapLayers(), taps)) {} else error.Qwen4FeatureTaps;
+            @memcpy(e.taps[0..taps.len], taps);
+            e.tap_count = taps.len;
+            const bytes = try std.math.mul(usize, e.featureRows(), e.featureRowBytes());
             for (e.slots) |*slot| if (slot.rows == null) {
                 slot.rows = try e.backend.allocate(bytes);
             };
             e.features = true;
         }
-        fn keepRows(e: *Self, items: []const Segment, h: Tensor) !void {
-            const width = e.c.wide() * 2;
+        /// Copies each item's rows of `h` (`width` bytes a row) to its ring positions in the plane at `plane`.
+        fn keepPlane(e: *Self, items: []const Segment, h: Tensor, plane: usize, width: usize) !void {
             const ring = e.featureRows();
             var off: usize = 0;
             for (items) |item| {
@@ -234,11 +260,33 @@ pub fn Engine(comptime G: type) type {
                 const n = item.tokens.len;
                 // At most two contiguous pieces: up to the ring's end, then from its start.
                 const first = @min(n, ring - base % ring);
-                try e.backend.copy(slot.rows.?, (base % ring) * width, h.buffer, h.offset + off * width, first * width);
-                if (n > first) try e.backend.copy(slot.rows.?, 0, h.buffer, h.offset + (off + first) * width, (n - first) * width);
-                slot.rows_end = base + n;
+                try e.backend.copy(slot.rows.?, plane + (base % ring) * width, h.buffer, h.offset + off * width, first * width);
+                if (n > first) try e.backend.copy(slot.rows.?, plane, h.buffer, h.offset + (off + first) * width, (n - first) * width);
                 off += item.tokens.len;
             }
+        }
+        /// Tap `k`'s rows go to its plane while the forward still holds them (scratch is reused after each layer).
+        const Keeper = struct {
+            e: *Self,
+            items: []const Segment,
+            fn keep(ptr: *anyopaque, k: usize, h: Tensor) !void {
+                const kp: *Keeper = @ptrCast(@alignCast(ptr));
+                const e = kp.e;
+                if (h.width != e.c.hidden) return error.Qwen4FeatureTaps;
+                try e.keepPlane(kp.items, h, k * e.featureRows() * e.c.hidden * 2, e.c.hidden * 2);
+            }
+        };
+        /// Positions [start, start + count) as rows of every tap in order, `featureRowBytes()` each, into `to`.
+        pub fn copyTaps(e: *Self, slot: *const Slot, start: usize, count: usize, to: B.Buffer, to_off: usize) !void {
+            if (e.tap_count == 0 or count == 0) return error.Qwen4FeatureTaps;
+            _ = try e.featureRow(slot, start);
+            _ = try e.featureRow(slot, start + count - 1);
+            const ring = e.featureRows();
+            const row = e.c.hidden * 2;
+            for (0..count) |i| for (0..e.tap_count) |k| {
+                const from = k * ring * row + ((start + i) % ring) * row;
+                try e.backend.copy(to, to_off + (i * e.tap_count + k) * row, slot.rows.?, from, row);
+            };
         }
         /// Ring row of position `pos`, if the last forwards still hold it (the drafter copies rows out in order).
         pub fn featureRow(e: *const Self, slot: *const Slot, pos: usize) !usize {

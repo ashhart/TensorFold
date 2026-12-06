@@ -10,6 +10,10 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.cuda_draw.Drawer(C, L, B);
+    pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
+    pub fn draftKernelBytes() usize {
+        return F.cuda_dflash2_kernels.device_bytes;
+    }
     a: std.mem.Allocator,
     driver: C.Driver,
     context: C.Context,
@@ -52,6 +56,10 @@ const P = struct {
     }
     pub fn drawer(p: *Self, _: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
         return Drawer.load(&p.storage, vocab, rows, streams, C.kernels.sample, C.kernels.torch_argmax);
+    }
+    /// --drafter's DFlash2 kernels on the engine's stream; Inkling's image lends only its top-16.
+    pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
+        return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2 });
     }
     pub fn healthy(p: *const Self) bool {
         return p.context.healthy();
