@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: optional byte-exact lane preemption hooks under KV pressure, and an interior stop-boundary exactness gate (host tests).
+
 - CI: the Metal engine and Metal engines test binaries compile on a Mac again, so seven more host steps join the nightly macOS deferred leg; the uocr test fakes no longer zero non-nullable pointers, inkling2's image processor takes `bf16_round` by module name, the engine module gets LFM3's `rope_freq` and `safetensors` names, and TF_KV_SHARE's store reads its rules from a backend-neutral file instead of the CUDA one (#6532).
 
 - ERNIE 5.5 on CUDA: the HCA state on rings as wide as a call reads and the DSA latent rows on core KV pool pages, a stream opened for its own prompt and reply, every step's logits byte-identical off and on the pages on the release cut to 8 layers. Nothing serves it yet (#6449, refs #4926).
