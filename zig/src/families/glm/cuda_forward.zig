@@ -320,23 +320,15 @@ pub const Forward = struct {
     }
 
     /// Piece [lo, hi)'s room in a rank's gathered buffer (pieces never share bytes): [world][hi - lo][dims] fp32.
-    pub fn room(r: Rank, lo: usize) u64 {
-        return r.b.gathered + r.w.share.world * lo * r.w.config.hidden * 4;
-    }
+    pub const room = pieces_mod.room;
 
     /// reduce.shares: [lo, hi) of the rows of a piece of `n` each rank owns: about equal, the first n % world one more.
-    pub fn share(n: usize, world: usize, rank: usize) [2]usize {
-        return cuda.rank_scatter.share(n, world, rank);
-    }
+    pub const share = cuda.rank_scatter.share;
 
     /// Whether piece [lo, lo + n) splits (TF_GLM_PREFILL_REDUCE=split): at least one row for every rank.
-    pub fn splits(f: *const Forward, n: usize) bool {
-        return f.split and n >= f.ranks[0].w.share.world;
-    }
+    pub const splits = pieces_mod.splits;
 
-    pub fn copy(f: *const Forward, stream: cuda.Stream, dst: u64, src: u64, bytes: usize) !void {
-        try f.d.check(f.d.api.cuMemcpyDtoDAsync_v2(dst, src, bytes, stream.handle), "cuMemcpyDtoDAsync");
-    }
+    pub const copy = pieces_mod.copy;
 
     const exchangePieces = @import("cuda_forward_pieces.zig").exchangePieces;
 
