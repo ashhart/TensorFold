@@ -375,6 +375,10 @@ test "--loop-adapter keeps the prompt cache at any passes; disk states only at o
     for ([_]?u32{ null, 2 }) |t| try std.testing.expectStringStartsWith(family(F, .{ .dir = "d", .model_type = "qwen4_exp", .loop_adapter = "a", .loop_passes = t, .learn_conversations = true }) orelse "", "--loop-adapter at two passes");
 }
 
+test {
+    _ = @import("cuda_refusal_loop_cd_test.zig");
+}
+
 test "--learn-conversations opens Nemotron, GLM-5.3-Flash and a family whose states declare a disk image, no other" {
     const Other = struct {};
     const Imaged = struct {
@@ -596,8 +600,4 @@ test "SenseNova loop: CUDA rejects unsupported modes" {
 
 test "SenseNova loop: drafter refusal uses the live family context and clears the startup callback" {
     try @import("cuda_drafted.zig").checkLoopDrafterRefusal();
-}
-
-test {
-    _ = @import("cuda_refusal_loop_cd_test.zig");
 }
