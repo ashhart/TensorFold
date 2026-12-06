@@ -83,35 +83,35 @@ pub const TensorSpec = union(enum) {
     tfq5: void,
 };
 
-pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
+pub fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) !TensorSpec {
     if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
-    if (rq.s != null and rq.b != null) {
-        const w_t = rq.w.?;
-        const s = rq.s.?;
-        const groups = s.shape[s.rank - 1];
-        const gs: u16 = @intCast(k / groups);
-        const w_words = w_t.bytes.len / (rq.n * 4);
-        const bits: u8 = @intCast((w_words * 32) / k);
-        const sbd = SbDType.fromSt(s.dtype);
-        if (bits == 4 and gs == 64 and sbd == .bf16 and k % qk_gs == 0) {
+    if (try affineSpecOf(rq, k)) |as| {
+        if (as.bits == 4 and as.gs == 64 and as.sb_dtype == .bf16 and k % qk_gs == 0) {
             return .qk4;
         }
-        return .{ .affine = .{ .bits = bits, .gs = gs, .sb_dtype = sbd } };
+        return .{ .affine = as };
     }
     if (keep_bf16 or k % qk_gs != 0) return .bf16;
     return .qk4;
 }
 
-pub fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
+/// Null when the source has no affine metadata; present but malformed metadata refuses instead of falling back.
+pub fn affineSpecOf(rq: RawQuant, k: usize) !?AffineSpec {
     if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
+    if (s.rank == 0) return error.InvalidCheckpoint;
     const groups = s.shape[s.rank - 1];
-    const gs: u16 = @intCast(k / groups);
+    if (groups == 0 or groups > k) return error.InvalidCheckpoint;
+    const gs_raw = k / groups;
+    if (gs_raw > std.math.maxInt(u16)) return error.InvalidCheckpoint;
     const w_words = w_t.bytes.len / (rq.n * 4);
-    const bits: u8 = @intCast((w_words * 32) / k);
-    return .{ .bits = bits, .gs = gs, .sb_dtype = SbDType.fromSt(s.dtype) };
+    const bits_raw = (w_words * 32) / k;
+    if (bits_raw == 0 or bits_raw > 31) return error.InvalidCheckpoint;
+    const need_sb = std.math.mul(usize, rq.n, groups) catch return error.InvalidCheckpoint;
+    if (s.elemCount() < need_sb or rq.b.?.elemCount() < need_sb) return error.InvalidCheckpoint;
+    return .{ .bits = @intCast(bits_raw), .gs = @intCast(gs_raw), .sb_dtype = SbDType.fromSt(s.dtype) };
 }
 
 pub fn affineByteSize(n: usize, k: usize, spec: AffineSpec) usize {
@@ -141,17 +141,17 @@ pub fn copyRawAsBf16(dst_ptr: [*]u8, t: st.Tensor) !void {
     }
 }
 
-pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) usize {
+pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) !usize {
     var all_qk4 = (total_n % qk_nt == 0 and k % qk_gs == 0);
     var all_bf16 = true;
     var all_affine = true;
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -169,7 +169,7 @@ pub fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16
     var total: usize = 0;
     for (srcs) |rq| {
         if (rq.tfq5 != null or rq.tfq3 != null) continue;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             total += affineByteSize(rq.n, k, as);
         } else {
             total += align64(rq.n * k * 2);
@@ -255,10 +255,10 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
     var common_aff: ?AffineSpec = null;
 
     for (srcs) |rq| {
-        const sp = detectTensorSpec(rq, k, keep_bf16);
+        const sp = try detectTensorSpec(rq, k, keep_bf16);
         if (sp != .qk4) all_qk4 = false;
         if (sp != .bf16) all_bf16 = false;
-        if (affineSpecOf(rq, k)) |as| {
+        if (try affineSpecOf(rq, k)) |as| {
             if (common_aff) |ca| {
                 if (!ca.eql(as)) all_affine = false;
             } else {
@@ -293,7 +293,7 @@ pub fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, tot
             cat.parts[cat.count] = .{ .tfq5 = f5 };
         } else if (rq.tfq3) |ft| {
             cat.parts[cat.count] = .{ .tfq3 = ft.tfq3 };
-        } else if (affineSpecOf(rq, k)) |as| {
+        } else if (try affineSpecOf(rq, k)) |as| {
             cat.parts[cat.count] = .{ .affine = packAffineConcat(buf_opt.?, off, &.{rq}, rq.n, k, as) };
         } else {
             cat.parts[cat.count] = .{ .bf16 = try packBf16Concat(buf_opt.?, off, &.{rq}, rq.n, k) };
