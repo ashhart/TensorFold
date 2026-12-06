@@ -81,6 +81,9 @@ test {
     _ = @import("recipient_reply_test.zig");
     _ = @import("recipient_cut_test.zig");
     _ = @import("tool_parse.zig");
+    _ = @import("tool_protocol_security_test.zig");
+    _ = @import("tool_parse_bounds_test.zig");
+    _ = @import("tool_json_close.zig");
     _ = @import("tool_lfm2.zig");
     _ = @import("tool_lfm2_stream_test.zig");
     _ = @import("tool_minimax.zig");
