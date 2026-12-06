@@ -132,7 +132,7 @@ extern "C" __global__ void tf_lesson_latch(float* score, const float* need, unsi
     }
 }
 
-// y[r, j] += scale xa[r] . b[:, j], skipping zero-gated fact blocks and zero pocket neurons (0 ULP exact).
+// y[r, j] += scale xa[r] . b[:, j], skipping +-0 xa ranks: the dense loop's bytes for finite b, sum not -0.0 (FMA).
 extern "C" __global__ void __launch_bounds__(256) tf_train_lora_out(const float* xa, const float* b, void* y, long long y_stride,
                                                                    int y_f32, int rows, int n_out, int rank, float scale) {
     const int j = blockIdx.x * 256 + threadIdx.x, r = blockIdx.y, tid = threadIdx.x;
