@@ -31,6 +31,7 @@ pub const Pass = struct {
         var p: Pass = .{ .on = true };
         errdefer p.adopt.deinit(b.gpa);
         const got = try pr.begin(query(s), s.history_len, s.shared_prefixes, @ptrCast(s), &p.adopt);
+        s.cache_why = got.why;
         p.from = got.from;
         p.marks = got.marks;
         return p;
