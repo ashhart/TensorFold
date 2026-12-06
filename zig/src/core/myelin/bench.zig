@@ -36,6 +36,8 @@ pub const EvalOutcome = struct {
     base_tgem_bytes: u32 = 0,
     cand_max_threads: u32 = 0,
     cand_tgem_bytes: u32 = 0,
+    /// Timed against main's kernel, not against a variant in place: the gain is the whole gain over main.
+    vs_main: bool = true,
     projection: ?lane.Projection = null,
 };
 
@@ -87,6 +89,86 @@ pub fn layoutFor(key: fg.ShapeKey, g: fg.Genome, ranges_buf: *[2][2]usize) lane.
     };
 }
 
+/// What comparing a candidate with main's kernel over a span of row counts found; `differ`: the largest error.
+pub const RowCheck = union(enum) { equal, yielded, differ: f32 };
+
+/// `cand` against `exact_ref` at every row count in [first, last], byte for byte; past 16 it may yield every 8.
+pub fn checkRows(
+    queue: mtl.Queue,
+    key: fg.ShapeKey,
+    exact_ref: lane.Projection,
+    cand: lane.Projection,
+    wt: WeightSet,
+    x: mtl.Buffer,
+    xs: ?lane.Sums,
+    y_ref: mtl.Buffer,
+    y_cand: mtl.Buffer,
+    first: u32,
+    last: u32,
+    yield_hook: ?YieldHook,
+) !RowCheck {
+    const elem_bytes: usize = if (key.output_f32) 4 else 2;
+    const fill_cand: u8 = if (key.skip > 0) 0x5a else 0xa5;
+    var r: usize = @max(first, 1);
+    while (r <= last) : (r += 1) {
+        if (r > 16 and r % 8 == 1 and YieldHook.shouldYield(yield_hook)) return .yielded;
+        const out_bytes = r * @as(usize, key.n) * elem_bytes;
+        @memset(y_ref.contents()[0..out_bytes], 0x5a);
+        @memset(y_cand.contents()[0..out_bytes], fill_cand);
+        try runChunked(queue, exact_ref, x, wt, xs, y_ref, @intCast(r));
+        try runChunked(queue, cand, x, wt, xs, y_cand, @intCast(r));
+        if (!std.mem.eql(u8, y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes]))
+            return .{ .differ = maxDiff(y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes], key.output_f32).max_abs };
+    }
+    return .equal;
+}
+
+/// A-B-B-A medians at one row count; `gain_pct` is above 0 only for `need_wins` of 4 pairs won, steadily.
+pub const Timing = struct { yielded: bool = false, base_us: f64 = 0, cand_us: f64 = 0, gain_pct: f64 = 0 };
+
+/// Times `cand` against `base` at `rows` after warming the GPU clock; yields between its two rounds.
+pub fn timePair(
+    queue: mtl.Queue,
+    base: lane.Projection,
+    cand: lane.Projection,
+    weights: []const WeightSet,
+    x: mtl.Buffer,
+    xs: ?lane.Sums,
+    y_ref: mtl.Buffer,
+    y_cand: mtl.Buffer,
+    rows: u32,
+    need_wins: usize,
+    yield_hook: ?YieldHook,
+) !Timing {
+    // Warm up the GPU clock into boost before A-B-B-A sampling so idle DVFS ramp never rejects real gains.
+    const wts = if (rows >= 256 and weights.len > 2) weights[0..2] else weights;
+    const warm_a = try timeRotating(queue, base, x, wts, xs, y_ref, rows, 1);
+    const total_warm = warm_a * @as(f64, @floatFromInt(wts.len));
+    const inner_reps: usize = if (total_warm > 0 and total_warm < 0.008) @min(@as(usize, 64), @max(@as(usize, 1), @as(usize, @intFromFloat(@ceil(0.008 / total_warm))))) else 1;
+    _ = try timeRotating(queue, base, x, wts, xs, y_ref, rows, inner_reps);
+    _ = try timeRotating(queue, cand, x, wts, xs, y_cand, rows, inner_reps);
+    var a_samples: [4]f64 = undefined;
+    var b_samples: [4]f64 = undefined;
+    for (0..2) |round| {
+        if (YieldHook.shouldYield(yield_hook)) return .{ .yielded = true };
+        a_samples[round * 2] = try timeRotating(queue, base, x, wts, xs, y_ref, rows, inner_reps);
+        b_samples[round * 2] = try timeRotating(queue, cand, x, wts, xs, y_cand, rows, inner_reps);
+        b_samples[round * 2 + 1] = try timeRotating(queue, cand, x, wts, xs, y_cand, rows, inner_reps);
+        a_samples[round * 2 + 1] = try timeRotating(queue, base, x, wts, xs, y_ref, rows, inner_reps);
+    }
+    var wins: usize = 0;
+    var pair_gains: [4]f64 = undefined;
+    for (0..4) |idx| {
+        if (b_samples[idx] < a_samples[idx]) wins += 1;
+        pair_gains[idx] = if (a_samples[idx] > 0) (a_samples[idx] - b_samples[idx]) / a_samples[idx] * 100.0 else 0;
+    }
+    const base_us = median4(a_samples) * 1e6;
+    const cand_us = median4(b_samples) * 1e6;
+    const ratio_gain = if (base_us > 0) (base_us - cand_us) / base_us * 100.0 else 0;
+    const med_gain = @min(median4(pair_gains), ratio_gain);
+    return .{ .base_us = base_us, .cand_us = cand_us, .gain_pct = if (wins >= need_wins and stablePairs(pair_gains)) med_gain else @min(med_gain, 0) };
+}
+
 /// Verifies 0-ULP exactness against `exact_ref` and A-B-B-A benchmarks `cand_proj` against `bench_base`.
 pub fn verifyAndBench(
     queue: mtl.Queue,
@@ -108,72 +190,33 @@ pub fn verifyAndBench(
     if (weights.len == 0) return error.NoWeights;
     if (YieldHook.shouldYield(yield_hook)) return .{ .yielded = true, .compile_ms = compile_ms };
 
-    const elem_bytes: usize = if (key.output_f32) 4 else 2;
-    const fill_cand: u8 = if (key.skip > 0) 0x5a else 0xa5;
     // equal bytes at every row count it may serve, and a schedule that keeps main's split-K; no tolerance
     const checked = exact.checkedRows(test_rows, cand_proj.max_rows);
-    const max_err: f32 = 0;
     if (!cand_genome.bitExact(key)) return .{ .passed_exact = false, .compile_ms = compile_ms };
-    for (1..checked + 1) |r| {
-        const out_bytes = r * @as(usize, key.n) * elem_bytes;
-        @memset(y_ref.contents()[0..out_bytes], 0x5a);
-        @memset(y_cand.contents()[0..out_bytes], fill_cand);
-        try runChunked(queue, exact_ref, x, weights[0], xs, y_ref, @intCast(r));
-        try runChunked(queue, cand_proj, x, weights[0], xs, y_cand, @intCast(r));
-        if (!std.mem.eql(u8, y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes]))
-            return .{ .passed_exact = false, .max_abs_err = maxDiff(y_ref.contents()[0..out_bytes], y_cand.contents()[0..out_bytes], key.output_f32).max_abs, .compile_ms = compile_ms };
+    switch (try checkRows(queue, key, exact_ref, cand_proj, weights[0], x, xs, y_ref, y_cand, 1, checked, yield_hook)) {
+        .equal => {},
+        .yielded => return .{ .yielded = true, .compile_ms = compile_ms },
+        .differ => |err| return .{ .passed_exact = false, .max_abs_err = err, .compile_ms = compile_ms },
     }
-    const exact_bytes = true;
     const bench_rows = @min(bench_rows_asked, checked);
+    if (YieldHook.shouldYield(yield_hook)) return .{ .yielded = true, .passed_exact = true, .bit_exact = true, .compile_ms = compile_ms };
 
-    if (YieldHook.shouldYield(yield_hook)) {
-        return .{ .yielded = true, .passed_exact = true, .bit_exact = exact_bytes, .compile_ms = compile_ms };
-    }
-
-    // Warm up the GPU clock into boost before A-B-B-A sampling so idle DVFS ramp never rejects real gains.
-    const wts = if (bench_rows >= 256 and weights.len > 2) weights[0..2] else weights;
-    const warm_a = try timeRotating(queue, bench_base, x, wts, xs, y_ref, bench_rows, 1);
-    const total_warm = warm_a * @as(f64, @floatFromInt(wts.len));
-    const inner_reps: usize = if (total_warm > 0 and total_warm < 0.008) @min(@as(usize, 64), @max(@as(usize, 1), @as(usize, @intFromFloat(@ceil(0.008 / total_warm))))) else 1;
-    _ = try timeRotating(queue, bench_base, x, wts, xs, y_ref, bench_rows, inner_reps);
-    _ = try timeRotating(queue, cand_proj, x, wts, xs, y_cand, bench_rows, inner_reps);
-    var a_samples: [4]f64 = undefined;
-    var b_samples: [4]f64 = undefined;
-    for (0..2) |round| {
-        if (YieldHook.shouldYield(yield_hook)) {
-            return .{ .yielded = true, .passed_exact = true, .bit_exact = exact_bytes, .compile_ms = compile_ms };
-        }
-        a_samples[round * 2] = try timeRotating(queue, bench_base, x, wts, xs, y_ref, bench_rows, inner_reps);
-        b_samples[round * 2] = try timeRotating(queue, cand_proj, x, wts, xs, y_cand, bench_rows, inner_reps);
-        b_samples[round * 2 + 1] = try timeRotating(queue, cand_proj, x, wts, xs, y_cand, bench_rows, inner_reps);
-        a_samples[round * 2 + 1] = try timeRotating(queue, bench_base, x, wts, xs, y_ref, bench_rows, inner_reps);
-    }
-    var wins: usize = 0;
-    var pair_gains: [4]f64 = undefined;
-    for (0..4) |idx| {
-        if (b_samples[idx] < a_samples[idx]) wins += 1;
-        pair_gains[idx] = if (a_samples[idx] > 0) (a_samples[idx] - b_samples[idx]) / a_samples[idx] * 100.0 else 0;
-    }
-    const base_us = median4(a_samples) * 1e6;
-    const cand_us = median4(b_samples) * 1e6;
-    const ratio_gain = if (base_us > 0) (base_us - cand_us) / base_us * 100.0 else 0;
-    const med_gain = @min(median4(pair_gains), ratio_gain);
-    const stable = stablePairs(pair_gains);
-    const need_wins: usize = if (!std.meta.eql(bench_base.pipe, exact_ref.pipe)) 4 else 3;
-    const gain_pct = if (wins >= need_wins and stable) med_gain else @min(med_gain, 0);
+    const vs_main = std.meta.eql(bench_base.pipe, exact_ref.pipe);
+    const tm = try timePair(queue, bench_base, cand_proj, weights, x, xs, y_ref, y_cand, bench_rows, if (vs_main) 3 else 4, yield_hook);
+    if (tm.yielded) return .{ .yielded = true, .passed_exact = true, .bit_exact = true, .compile_ms = compile_ms };
     return .{
         .passed_exact = true,
         .served_rows = checked,
-        .bit_exact = exact_bytes,
-        .max_abs_err = max_err,
+        .bit_exact = true,
         .compile_ms = compile_ms,
-        .baseline_us = base_us,
-        .candidate_us = cand_us,
-        .gain_pct = gain_pct,
+        .baseline_us = tm.base_us,
+        .candidate_us = tm.cand_us,
+        .gain_pct = tm.gain_pct,
         .base_max_threads = @intCast(exact_ref.pipe.maxThreads()),
         .base_tgem_bytes = @intCast(exact_ref.pipe.staticThreadgroupBytes()),
         .cand_max_threads = @intCast(cand_proj.pipe.maxThreads()),
         .cand_tgem_bytes = @intCast(cand_proj.pipe.staticThreadgroupBytes()),
+        .vs_main = vs_main,
     };
 }
 

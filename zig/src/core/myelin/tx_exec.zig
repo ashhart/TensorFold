@@ -42,7 +42,7 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
         return res;
     };
     const xs_opt: ?@import("../lane_projection.zig").Sums = if (sl.key.external_sums) .{ .ref = .{ .buf = m.scratch.xs.?, .off = 0 }, .stride = stride } else null;
-    const incumbent = sl.evolved orelse sl.baseline;
+    const incumbent = @import("widen.zig").statusQuo(sl, rows, compiled.projection.max_rows);
     const g_check = compiled.genome;
 
     const out = bench.verifyAndBench(m.queue, sl.key, sl.baseline, incumbent, g_check, compiled.projection, compiled.compile_ms, wts, m.scratch.x.?, xs_opt, m.scratch.y_ref.?, m.scratch.y_cand.?, rows.test_rows, rows.bench_rows, null) catch {
@@ -142,7 +142,10 @@ fn executeMatmulInstall(m: *rt.Myelin, p: *tx.PendingInstall, residency: ?mtl.Re
     var new_proj = compiled.projection;
     new_proj.max_rows = @min(new_proj.max_rows, out.served_rows); // main's kernel past the rows it was checked at
     if (residency) |r| mtl.resident.fields.apply(&new_proj, r, true);
-    sl.evolved = new_proj;
+    const fast: u8 = if (p.spec_force) 0xff else @import("widen.zig").wonAt(rows.bench_rows, out.served_rows);
+    @import("widen.zig").install(sl, new_proj, compiled.projection.max_rows, fast);
+    rec.checked_rows = new_proj.max_rows;
+    rec.served_blocks = fast;
     sl.witness_calls.store(0, .monotonic);
     const src_owned = compiled.source_owned;
     p.matmul = null;
@@ -435,6 +438,7 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
         cur.deinit();
     }
     sl.evolved = prev.projection;
+    @import("widen.zig").restored(sl);
     sl.witness_calls.store(0, .monotonic);
 
     m.state.mutex.lockUncancelable(m.io);
@@ -456,6 +460,7 @@ pub fn executeUninstall(m: *rt.Myelin, u: tx.PendingUninstall, residency: ?mtl.R
         rec.custom_label_len = prev.dna_len;
         rec.journal_depth = @intCast(sl.journal.len);
         rec.witness_calls = 0;
+        @import("widen.zig").publishLocked(rec, sl);
         if (sl.evolved == null) {
             rec.promotions = 0;
             rec.state = .optimal;

@@ -16,6 +16,44 @@ pub fn openServes(rows: u32) bool {
     return rows == open_rows;
 }
 
+/// A dispatch of more rows than this, one 16-row block, takes its shape's wide slot whatever pass it belongs to.
+pub const block_rows: u32 = 16;
+/// A promoted variant is checked on to its slot's widest dispatch, at most this: the rows of one short reg key.
+pub const wide_rows: u32 = 128;
+
+/// Whether a dispatch belongs to its shape's wide slot: a prompt pass's, or a decode round's past one block.
+pub fn wideSlot(prompt: bool, rows: u32) bool {
+    return prompt or rows > block_rows;
+}
+
+/// Whether a variant checked to `checked` rows may run a dispatch of `rows` where main's key holds `main_rows`.
+pub fn serves(rows: u32, checked: u32, main_rows: u32) bool {
+    return rows <= checked or checked >= main_rows;
+}
+
+/// Failed checks a variant may have at one block count before it is left to main's kernel from there up.
+pub const max_check_errors: u8 = 3;
+
+/// The timed block counts after a check at `bit` failed for the `errors`-th time: unchanged until the last allowed.
+pub fn afterError(timed: u8, bit: u8, errors: u8) u8 {
+    return if (errors >= max_check_errors) timed | ~(bit - 1) else timed;
+}
+
+/// A dispatch's count of 16-row blocks as a bit: a variant is timed, and served, one block count at a time.
+pub fn blockBit(rows: u32) u8 {
+    return @as(u8, 1) << @intCast(@min((@max(rows, 1) - 1) / block_rows, 7));
+}
+
+/// The top row of the lowest block count not yet in `timed` that a slot of `peak` rows dispatches; null: none.
+pub fn nextBlock(timed: u8, peak: u32, capacity: u32) ?u32 {
+    const most = @min(@min(peak, capacity), wide_rows);
+    var top: u32 = block_rows;
+    while (top - block_rows < most) : (top += block_rows) {
+        if (timed & blockBit(top) == 0) return @min(@min(top, capacity), wide_rows);
+    }
+    return null;
+}
+
 /// A gate activation: BF16 of either sign with exponents from 2^-12 to 2^12, so an f32 sum of 64 depends on its order.
 pub fn wideBf16(seed: *u64) u16 {
     seed.* = seed.* *% 6364136223846793005 +% 1442695040888963407;
@@ -34,6 +72,56 @@ test "a candidate serves only the rows it was checked at" {
     try std.testing.expectEqual(@as(u32, 1), checkedRows(64, 1)); // compact_m1
     try std.testing.expectEqual(@as(u32, 1), checkedRows(0, 128));
     try std.testing.expect(openServes(1) and !openServes(2) and !openServes(16) and !openServes(0));
+}
+
+test "decode rounds of one block keep their own slot; wider rounds and every prompt dispatch share the wide one" {
+    for ([_]u32{ 1, 2, 15, 16 }) |rows| try std.testing.expect(!wideSlot(false, rows) and wideSlot(true, rows));
+    for ([_]u32{ 17, 32, 64, 128, 2048 }) |rows| try std.testing.expect(wideSlot(false, rows) and wideSlot(true, rows));
+}
+
+test "a dispatch past a variant's checked rows runs main's kernel, unless main's key holds no more" {
+    try std.testing.expect(serves(1, 16, 128) and serves(16, 16, 128));
+    try std.testing.expect(!serves(17, 16, 128) and !serves(128, 64, 128));
+    try std.testing.expect(serves(128, 128, 128) and serves(256, 128, 128)); // 128-row steps, each a checked count
+    try std.testing.expect(!serves(2, 1, 128) and serves(1, 1, 128)); // compact_m1
+    try std.testing.expect(!serves(129, 128, 2048) and serves(128, 128, 2048)); // an Ultra's long prompt key
+    try std.testing.expect(serves(40, 16, 16)); // main's key holds 16 rows too: 16-row steps
+}
+
+test "a failed check is retried, and only the last allowed failure settles that block count and those above it" {
+    try std.testing.expectEqual(@as(u8, 0x03), afterError(0x03, 0x04, 1));
+    try std.testing.expectEqual(@as(u8, 0x03), afterError(0x03, 0x04, max_check_errors - 1));
+    try std.testing.expectEqual(@as(u8, 0xff), afterError(0x03, 0x04, max_check_errors));
+    try std.testing.expectEqual(@as(u8, 0x80), afterError(0x00, 0x80, max_check_errors)); // only the top count
+    try std.testing.expectEqual(@as(?u32, 48), nextBlock(afterError(0x03, 0x04, 1), 128, 128)); // retried next step
+}
+
+test "a variant is timed a block count at a time, lowest first, up to its slot's widest dispatch and 128 rows" {
+    try std.testing.expectEqual(@as(u8, 1), blockBit(1));
+    try std.testing.expectEqual(@as(u8, 1), blockBit(16));
+    try std.testing.expectEqual(@as(u8, 2), blockBit(17));
+    try std.testing.expectEqual(@as(u8, 8), blockBit(64));
+    try std.testing.expectEqual(@as(u8, 0x80), blockBit(128));
+    try std.testing.expectEqual(@as(u8, 0x80), blockBit(2048)); // 128-row steps of a longer dispatch
+    try std.testing.expectEqual(@as(u8, 1), blockBit(0));
+    try std.testing.expectEqual(@as(?u32, 16), nextBlock(0, 256, 128));
+    try std.testing.expectEqual(@as(?u32, 16), nextBlock(blockBit(64), 256, 128)); // promoted at 64 rows: 16 next
+    try std.testing.expectEqual(@as(?u32, 80), nextBlock(0x0f, 256, 128)); // then on past its checked rows
+    try std.testing.expectEqual(@as(?u32, 128), nextBlock(0x7f, 256, 128));
+    try std.testing.expectEqual(@as(?u32, null), nextBlock(0xff, 2048, 2048)); // past one short key: main's kernel
+    try std.testing.expectEqual(@as(?u32, null), nextBlock(1, 16, 128)); // a decode slot never leaves one block
+    try std.testing.expectEqual(@as(?u32, null), nextBlock(1, 64, 1)); // compact_m1 holds one row
+    try std.testing.expectEqual(@as(?u32, 1), nextBlock(0, 64, 1));
+    try std.testing.expectEqual(@as(?u32, 96), nextBlock(0x1f, 89, 128)); // a prompt of 89 rows: its whole sixth block
+    try std.testing.expectEqual(@as(?u32, null), nextBlock(0x3f, 89, 128));
+    var timed: u8 = blockBit(30);
+    var steps: u32 = 0;
+    while (nextBlock(timed, 2048, 128)) |top| : (steps += 1) {
+        try std.testing.expect(top % block_rows == 0 and top <= wide_rows and timed & blockBit(top) == 0);
+        timed |= blockBit(top);
+    }
+    try std.testing.expectEqual(@as(u8, 0xff), timed);
+    try std.testing.expectEqual(@as(u32, 7), steps);
 }
 
 /// The gate's former activations: int8 / 256, whose 64-value sums are exact in f32 in any order.

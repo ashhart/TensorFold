@@ -2,6 +2,7 @@
 pub const genome = @import("genome.zig");
 pub const codegen = @import("codegen.zig");
 pub const bench = @import("bench.zig");
+pub const exact = @import("exact.zig");
 pub const state = @import("state.zig");
 pub const policy = @import("policy.zig");
 pub const explore = @import("explore.zig");
