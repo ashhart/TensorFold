@@ -86,7 +86,10 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
             if (v == .null) continue;
             const o = try f.object(v, key, p);
             if (o.count() == 0) continue;
-            if (block != null) return p.reject("quantization");
+            if (block) |prior| {
+                if (!equal(.{ .object = prior }, v)) return p.reject("quantization");
+                continue;
+            }
             block = o;
         };
     }
@@ -115,6 +118,30 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
 fn perModule(o: f.Object, p: *f.Problem) !Recipe {
     try f.known(o, &.{ "quant_algo", "group_size", "weight_scale_encoding" }, p);
     return modelopt(o, p);
+}
+
+fn equal(a: std.json.Value, b: std.json.Value) bool {
+    if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+    return switch (a) {
+        .null => true,
+        .bool => |v| v == b.bool,
+        .integer => |v| v == b.integer,
+        .float => |v| v == b.float,
+        .string => |v| std.mem.eql(u8, v, b.string),
+        .number_string => |v| std.mem.eql(u8, v, b.number_string),
+        .array => |v| blk: {
+            if (v.items.len != b.array.items.len) break :blk false;
+            for (v.items, b.array.items) |left, right| if (!equal(left, right)) break :blk false;
+            break :blk true;
+        },
+        .object => |v| blk: {
+            if (v.count() != b.object.count()) break :blk false;
+            for (v.keys(), v.values()) |key, value| {
+                if (!equal(value, b.object.get(key) orelse break :blk false)) break :blk false;
+            }
+            break :blk true;
+        },
+    };
 }
 
 fn isMetadata(name: []const u8) bool {
