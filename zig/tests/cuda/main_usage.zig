@@ -112,7 +112,15 @@ pub const usage =
     \\  ernie5_5-vha              ERNIE 5.5's VHA (the attention output's 64 heads mixed at rank 16): contract gates 1-4, controls red
     \\  ernie5_5-inv-rope         ERNIE 5.5's inverse rope (the attention output's GPT-J pairs turned back): contract gates 1-4, controls red
     \\  ernie5_5-out-gate         ERNIE 5.5's output gate (z bf16(sigmoid(g)) as torch rounds it): contract gates 1-4, controls red
+    \\  ernie5_5-long <ckpt> <tokens>  a release cut by layers through a long prompt: greedy draws on the stream's own rows, on shuffled pool pages whole and in chunks, and on two virtual ranks on pages, logits byte for byte
     \\  ernie5_5-moe              ERNIE 5.5's router (two sigmoid scores, top k by score + bias, scaled weights): contract gates 1-4, controls red
+    \\  ernie5_5-dsp-tap          ERNIE 5.5's DSpark tap (a row's 4 mHC streams averaged in fp32, rounded once): contract gates 1-4, controls red
+    \\  ernie5_5-dsp-pick         ERNIE 5.5's DSpark pick (MultiMax(logits + bias), the lowest greatest index, its Markov row): contract gates 1-4, controls red
+    \\  ernie5_5-window           ERNIE 5.5's verify windows: 1 to 8 rows in one call as fed a row at a time, a window rolled back and a stream saved and restored, byte for byte
+    \\  ernie5_5-taps             ERNIE 5.5's DSpark taps (layers' mHC streams averaged): logits untouched, the last layer's against the host, rows the same however fed
+    \\  ernie5_5-dspark [ckpt]    ERNIE 5.5's bundled DSpark draft (a fixture's, or ckpt's): drafts and head rows the same however fed, a record for float64
+    \\  ernie5_5-drafted          ERNIE 5.5's bundled DSpark through the lane core: drafted equals plain, greedy and sampled, alone and four together
+    \\  ernie5_5-tp <ckpt> <rank> <world>  a release cut by layers: greedy and sampled draws, unsplit and on two virtual ranks (world 1) or the real split (world 2: NCCL_COMM_ID, TF_RANK_SECRET_FILE), logits byte for byte
     \\  projection-f32            FP32 projection outputs against FP64, rounding and row/reduction invariance
     \\  mxfp8                     MXFP8 strided projections against FP64 and row-count invariance
     \\  quant-ref                 FP8 and NVFP4 projections and experts against float64 references (synthetic)

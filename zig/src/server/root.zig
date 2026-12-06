@@ -312,6 +312,9 @@ test {
     _ = @import("message_starts_proof_test.zig");
     _ = @import("message_starts_resume_test.zig");
     _ = @import("message_marks_test.zig");
+    _ = @import("ernie5_5_chat_test.zig");
+    _ = @import("hf_marks.zig");
+    _ = @import("tool_ernie.zig");
     _ = @import("responses_namespace_translate_test.zig");
     _ = @import("responses_namespace_output_test.zig");
     _ = @import("responses_store.zig");
