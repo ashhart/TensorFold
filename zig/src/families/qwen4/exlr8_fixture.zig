@@ -53,10 +53,13 @@ pub fn folders(tmp: std.testing.TmpDir, mem: std.mem.Allocator, c: *const cfg.Co
             try rows.print(mem, "{s}{d}", .{ if (i == 0) "" else ",", item.shape.dims[0] });
         }
         try write(tmp, "release/ple/exlr8-ple-L000.bin", bin.items);
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bin.items, &digest, .{});
+        const hex = std.fmt.bytesToHex(digest, .lower);
         try write(tmp, "release/" ++ sidecar, try std.fmt.allocPrint(mem,
             \\{{"format":"g6ple-v1","layer":0,"dtype":"bf16","source_dtype":"BF16","rows":{d},"dim":{d},"row_bytes":{d},
-            \\"file":"exlr8-ple-L000.bin","file_bytes":{d},"shards":{d},"shard_rows":[{s}],"sharded":true,"sha256":"0"}}
-        , .{ bin.items.len / (2 * dim), dim, 2 * dim, bin.items.len, table.items.len, rows.items }));
+            \\"file":"exlr8-ple-L000.bin","file_bytes":{d},"shards":{d},"shard_rows":[{s}],"sharded":true,"sha256":"{s}"}}
+        , .{ bin.items.len / (2 * dim), dim, 2 * dim, bin.items.len, table.items.len, rows.items, hex }));
     }
     const root = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     return .{ .plain = try std.fmt.allocPrint(mem, "{s}/plain", .{root}), .release = try std.fmt.allocPrint(mem, "{s}/release", .{root}) };

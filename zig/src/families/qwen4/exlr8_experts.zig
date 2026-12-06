@@ -48,9 +48,20 @@ fn fail(p: *cfg.Problem, file: []const u8, err: anyerror) error{UnsupportedQwen4
     var b: [384]u8 = undefined;
     return p.reject(std.fmt.bufPrint(&b, "EXLR8 {s}: {s}; see FORMAT.md expert units and release card", .{ file, @errorName(err) }) catch file);
 }
-/// A null variant selects the sole manifest; the mixed release's card requires an explicit selection.
+/// A null variant selects the sole manifest, or the new release card's packed k4 flagship.
 pub fn profile(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const u8, p: *cfg.Problem) ![]u8 {
-    if (variant) |v| return a.dupe(u8, v);
+    if (variant) |v| {
+        if (v.len == 0 or v.len > 100 or std.mem.indexOfAny(u8, v, "/\\\x00") != null or std.mem.eql(u8, v, ".") or std.mem.eql(u8, v, ".."))
+            return fail(p, v, error.BadExlr8ProfileName);
+        var b: [256]u8 = undefined;
+        for ([_][]const u8{ "json", "safetensors" }) |ext| {
+            const rel = try std.fmt.bufPrint(&b, "manifests/exlr8-manifest-{s}.{s}", .{ v, ext });
+            if (exists(io, dir, rel)) return a.dupe(u8, v);
+        }
+        return fail(p, v, error.UnknownExlr8Profile);
+    }
+    // The packed flagship identifies the new release; older multi-JSON releases retain their selection contract.
+    if (exists(io, dir, "manifests/exlr8-manifest-k4.safetensors")) return a.dupe(u8, "k4");
     const path = try std.fs.path.join(a, &.{ dir, "manifests" });
     defer a.free(path);
     var d = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |e| return fail(p, "manifests", e);
@@ -67,6 +78,25 @@ pub fn profile(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]co
     }
     return name orelse p.reject("EXLR8 manifests: no documented profile file");
 }
+fn exists(io: std.Io, dir: []const u8, rel: []const u8) bool {
+    var b: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&b, "{s}/{s}", .{ dir, rel }) catch return false;
+    _ = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+    return true;
+}
+
+/// FORMAT.md's Manifest safetensors permits vectors and matrix side data, not full BF16 weight replacements.
+pub fn checkPacked(a: std.mem.Allocator, io: std.Io, dir: []const u8, rel: []const u8, p: *cfg.Problem) !void {
+    const path = try std.fs.path.join(a, &.{ dir, rel });
+    defer a.free(path);
+    var head = @import("core").safetensors.Metadata.read(a, io, path) catch |e| return fail(p, rel, e);
+    defer head.deinit();
+    for (head.names.keys(), head.names.values()) |name, entry| {
+        if (!std.mem.startsWith(u8, name, "dense.") or entry.rank < 2 or !std.mem.endsWith(u8, name, ".weight")) continue;
+        var b: [384]u8 = undefined;
+        return p.reject(try std.fmt.bufPrint(&b, "EXLR8 {s}: {s}; full matrix overrides are undefined in FORMAT.md Manifest safetensors", .{ rel, name }));
+    }
+}
 fn hash(a: std.mem.Allocator, io: std.Io, dir: []const u8, rel: []const u8, p: *cfg.Problem) !void {
     const ok = ex.release.checkFile(a, io, dir, rel) catch |e| return fail(p, rel, e);
     if (!ok) return fail(p, rel, error.Exlr8FileDigestMismatch);
@@ -80,7 +110,12 @@ pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]const
     o.* = .{ .a = a, .io = io };
     errdefer o.destroy();
     var manifest_name: [160]u8 = undefined;
-    const manifest_file = try std.fmt.bufPrint(&manifest_name, "manifests/exlr8-manifest-{s}.json", .{selected});
+    const is_packed = blk: {
+        const name = try std.fmt.bufPrint(&manifest_name, "manifests/exlr8-manifest-{s}.safetensors", .{selected});
+        break :blk exists(io, dir, name);
+    };
+    const manifest_file = try std.fmt.bufPrint(&manifest_name, "manifests/exlr8-manifest-{s}.{s}", .{ selected, if (is_packed) "safetensors" else "json" });
+    if (is_packed) try checkPacked(a, io, dir, manifest_file, p);
     o.profile = ex.manifest.File.open(a, io, dir, selected) catch |e| return fail(p, manifest_file, e);
     const doc = o.profile.?.document;
     validateProfile(doc, c) catch |e| return fail(p, manifest_file, e);
