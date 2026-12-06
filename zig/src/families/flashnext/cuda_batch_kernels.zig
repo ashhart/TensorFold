@@ -87,7 +87,7 @@ pub const Kernels = struct {
     /// TFQ3 routed experts (3/4/5-bit 2D-FWHT) when serving a TFQ3 checkpoint.
     tfq3: ?cuda.tfq3.Kernels = null,
     /// Opt-in grouped FP16 MMA TFQ3 routed MoE kernels (TF_FLASHNEXT_TFQ3_MMA).
-    tfq3_mma: ?cuda.tfq3_moe_mma.Kernels = null,
+    tfq3_mma: ?cuda.tfq3.moe_mma.Kernels = null,
     /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
     tfq5: ?cuda.tfq5.Kernels = null,
     expert_tile: ?cuda.experts_tile.Tile = null,
@@ -185,13 +185,18 @@ pub const Kernels = struct {
         return error.RowShape;
     }
 
-    pub fn loadTfq3(k: *Kernels, d: *const cuda.Driver, max_rows: usize) !void {
+    pub fn loadTfq3(k: *Kernels, d: *const cuda.Driver) !void {
         if (k.tfq3 == null) {
             var tk_mod = try cuda.tfq3.Kernels.load(d);
             errdefer tk_mod.unload();
-            const xrot_rows: usize = if (k.forms.tfq3_mma) @max(@as(usize, 512), max_rows) else 512;
+            const xrot_rows: usize = if (k.forms.tfq3_mma) blk: {
+                const chunks = @import("cuda_chunk.zig");
+                const busy = chunks.chunkRows() catch state.default_chunk;
+                const solo = chunks.soloRows(busy, true) catch busy;
+                break :blk @max(@as(usize, 512), solo);
+            } else 512;
             try tk_mod.reserve(xrot_rows * 2560, 0, 64 * 10 * 640);
-            if (k.forms.tfq3_mma) k.tfq3_mma = try cuda.tfq3_moe_mma.Kernels.resolve(tk_mod.mod_moe);
+            if (k.forms.tfq3_mma) k.tfq3_mma = try cuda.tfq3.moe_mma.Kernels.resolve(tk_mod.mod_moe);
             k.tfq3 = tk_mod;
         }
         if (k.tfq5 == null) {
