@@ -177,7 +177,7 @@ const cr = " -cl-fp32-correctly-rounded-divide-sqrt";
 
 const ink2 = "zig/kernels/xpu/inkling2/";
 const contract_images = [_]Source{
-    .{ .name = "decode", .path = "zig/kernels/xpu/qwen27/decode.cl" },
+    .{ .name = "decode", .path = "zig/kernels/xpu/qwen27/decode.cl", .inputs = &.{"zig/kernels/xpu/qwen27/decode_prefix.cl"} },
     .{ .name = "contract_attn_upstream", .path = "zig/kernels/xpu/contract_attn_upstream.cl" },
     .{ .name = "contract_merge_upstream", .path = "zig/kernels/xpu/contract_merge_upstream.cl" },
     .{ .name = "contract_gate_controls", .path = "zig/kernels/xpu/contract_gate_controls.cl" },

@@ -101,6 +101,7 @@ const Options = struct {
     a8_group: u32,
     kv8: i32,
     kv_i8: bool,
+    attn_pref: u32,
     prefill_int4: bool,
     int4_sites: u32,
     prefill_int8: bool,
@@ -115,7 +116,7 @@ var defaults: ?Options = null;
 var live = false;
 
 fn options() Options {
-    return .{ .dump_dir = dump_dir, .dump_h = dump_h, .a8_group = a8_group, .kv8 = kv8, .kv_i8 = kv_i8, .prefill_int4 = prefill_int4, .int4_sites = int4_sites, .prefill_int8 = prefill_int8, .a8_sites = a8_sites, .a8_rot = a8_rot, .a8_levels = a8_levels, .a8_sites4 = a8_sites4, .chunk = CHUNK, .tp = TP };
+    return .{ .dump_dir = dump_dir, .dump_h = dump_h, .a8_group = a8_group, .kv8 = kv8, .kv_i8 = kv_i8, .attn_pref = attn_pref, .prefill_int4 = prefill_int4, .int4_sites = int4_sites, .prefill_int8 = prefill_int8, .a8_sites = a8_sites, .a8_rot = a8_rot, .a8_levels = a8_levels, .a8_sites4 = a8_sites4, .chunk = CHUNK, .tp = TP };
 }
 
 fn restore(o: Options) void {
@@ -124,6 +125,7 @@ fn restore(o: Options) void {
     a8_group = o.a8_group;
     kv8 = o.kv8;
     kv_i8 = o.kv_i8;
+    attn_pref = o.attn_pref;
     prefill_int4 = o.prefill_int4;
     int4_sites = o.int4_sites;
     prefill_int8 = o.prefill_int8;
@@ -532,6 +534,34 @@ test "every open starts from the process's options, and a second runner is refus
     try std.testing.expectEqual(before.tp, TP);
     live = true;
     try std.testing.expectError(error.RunnerOpen, Runner.init("/nonexistent", 4096));
+}
+
+test "xpu options: an open with XPU_ATTN_PREF unset after one with it set starts with prefix attention off" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // the open reads with std.c (XPU runs on Linux)
+    if (std.c.getenv("XPU_ATTN_PREF") != null) return error.SkipZigTest; // the test owns the variable
+    const env = @import("sys").env;
+    const before = options();
+    const ctx = MAX_CTX;
+    defer {
+        restore(before);
+        MAX_CTX = ctx;
+        defaults = null;
+        live = false;
+    }
+    defaults = null;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // a refused config.json stops each open after its options are read, before any device
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = "[]" });
+    const dir = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer std.testing.allocator.free(dir);
+    defer _ = env.unsetenv("XPU_ATTN_PREF");
+    _ = env.setenv("XPU_ATTN_PREF", "128", 1);
+    try std.testing.expectError(error.BadQwenConfig, Runner.init(dir, 4096));
+    try std.testing.expectEqual(@as(u32, 128), attn_pref);
+    _ = env.unsetenv("XPU_ATTN_PREF");
+    try std.testing.expectError(error.BadQwenConfig, Runner.init(dir, 4096));
+    try std.testing.expectEqual(@as(u32, 0), attn_pref);
 }
 
 test {
