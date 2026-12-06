@@ -26,11 +26,9 @@ pub const MyelinMode = myelin_api.MyelinMode;
 pub const MyelinInstallSpec = myelin_api.MyelinInstallSpec;
 pub const MyelinApi = myelin_api.MyelinApi;
 pub const MyelinHook = myelin_api.MyelinHook;
-
 /// One image of a request (``Request.images``): the tower's input and the placeholder rows its output replaces.
 pub const Image = lanes.stream.Image;
 pub const Audio = lanes.stream.Audio;
-
 /// A prompt's reproducible seed (``seed_for``), for requests that name none.
 pub const seedFor = lanes.sampling.seedFor;
 
