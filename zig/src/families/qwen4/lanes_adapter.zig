@@ -38,20 +38,24 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pub fn finalTap(l: *const Self) u32 {
             return @intCast(l.e.c.layers);
         }
+        /// The final tap, or a drafter's own ascending layers (each layer's attention input); one set per engine.
         fn prepareFeatures(p: *anyopaque, taps: []const u32) !void {
             const l = self(p);
-            if (taps.len != 1 or taps[0] != l.finalTap()) return error.Qwen4FeatureTaps;
-            try l.e.keepFeatures();
+            try l.e.keepFeatures(if (taps.len == 1 and taps[0] == l.finalTap()) &.{} else taps);
+        }
+        fn kept(l: *const Self, taps: []const u32) bool {
+            if (l.e.tap_count == 0) return taps.len == 1 and taps[0] == l.finalTap();
+            return std.mem.eql(u32, taps, l.e.tapLayers());
         }
         /// Rows [start, start + count) must still be in the slot's ring; Qwen4's drafter reads them from the slot.
         fn features(p: *anyopaque, s: *L.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
             const l = self(p);
-            if (taps.len != 1 or taps[0] != l.finalTap()) return error.Qwen4FeatureTaps;
+            if (!l.kept(taps)) return error.Qwen4FeatureTaps;
             if (count == 0) return error.Qwen4FeatureRows;
             const slot = (try l.find(s)).slot.?;
             _ = try l.e.featureRow(slot, @intCast(start));
             _ = try l.e.featureRow(slot, @intCast(start + count - 1));
-            return .{ .buffer = 0, .rows = count, .row_bytes = @intCast(l.e.c.wide() * 2), .space = .device, .dtype = .bf16 };
+            return .{ .buffer = 0, .rows = count, .row_bytes = @intCast(l.e.featureRowBytes()), .space = .device, .dtype = .bf16 };
         }
         fn self(p: *anyopaque) *Self {
             return @ptrCast(@alignCast(p));
