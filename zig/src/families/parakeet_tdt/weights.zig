@@ -89,6 +89,7 @@ pub const Weights = struct {
 
     /// `dir`'s shards, all F32, checked against `c`.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: Config, report: ?*Report) !Weights {
+        try c.validate();
         var files = try open(gpa, io, dir);
         defer {
             for (files.items) |*f| f.close(io);
@@ -191,20 +192,20 @@ const Loader = struct {
         l.ff1_out = try self.takef("encoder.layers.{d}.feed_forward1.linear2.weight", .{i}, &.{ d, ffn });
         l.ff2_in = try self.takef("encoder.layers.{d}.feed_forward2.linear1.weight", .{i}, &.{ ffn, d });
         l.ff2_out = try self.takef("encoder.layers.{d}.feed_forward2.linear2.weight", .{i}, &.{ d, ffn });
-        l.q = try self.takef("encoder.layers.{d}.self_attn.q_proj.weight", .{i}, &.{ d, d });
-        l.k = try self.takef("encoder.layers.{d}.self_attn.k_proj.weight", .{i}, &.{ d, d });
-        l.v = try self.takef("encoder.layers.{d}.self_attn.v_proj.weight", .{i}, &.{ d, d });
-        l.o = try self.takef("encoder.layers.{d}.self_attn.o_proj.weight", .{i}, &.{ d, d });
-        l.rel_k = try self.takef("encoder.layers.{d}.self_attn.relative_k_proj.weight", .{i}, &.{ d, d });
-        l.bias_u = try self.takef("encoder.layers.{d}.self_attn.bias_u", .{i}, &.{ c.encoder.heads, dim });
-        l.bias_v = try self.takef("encoder.layers.{d}.self_attn.bias_v", .{i}, &.{ c.encoder.heads, dim });
+        l.q = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.linear_q.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.q_proj.weight", .{i}) }, &.{ d, d });
+        l.k = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.linear_k.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.k_proj.weight", .{i}) }, &.{ d, d });
+        l.v = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.linear_v.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.v_proj.weight", .{i}) }, &.{ d, d });
+        l.o = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.linear_out.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.o_proj.weight", .{i}) }, &.{ d, d });
+        l.rel_k = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.linear_pos.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.relative_k_proj.weight", .{i}) }, &.{ d, d });
+        l.bias_u = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.pos_bias_u", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.bias_u", .{i}) }, &.{ c.encoder.heads, dim });
+        l.bias_v = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.pos_bias_v", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.self_attn.bias_v", .{i}) }, &.{ c.encoder.heads, dim });
         l.conv_pw1 = try self.takef("encoder.layers.{d}.conv.pointwise_conv1.weight", .{i}, &.{ 2 * d, d, 1 });
         l.conv_dw = try self.takef("encoder.layers.{d}.conv.depthwise_conv.weight", .{i}, &.{ d, 1, k });
         l.conv_pw2 = try self.takef("encoder.layers.{d}.conv.pointwise_conv2.weight", .{i}, &.{ d, d, 1 });
-        l.bn.weight = try self.takef("encoder.layers.{d}.conv.norm.weight", .{i}, &.{d});
-        l.bn.bias = try self.takef("encoder.layers.{d}.conv.norm.bias", .{i}, &.{d});
-        l.bn.mean = try self.takef("encoder.layers.{d}.conv.norm.running_mean", .{i}, &.{d});
-        l.bn.variance = try self.takef("encoder.layers.{d}.conv.norm.running_var", .{i}, &.{d});
+        l.bn.weight = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.batch_norm.weight", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.norm.weight", .{i}) }, &.{d});
+        l.bn.bias = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.batch_norm.bias", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.norm.bias", .{i}) }, &.{d});
+        l.bn.mean = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.batch_norm.running_mean", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.norm.running_mean", .{i}) }, &.{d});
+        l.bn.variance = try self.take(&.{ try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.batch_norm.running_var", .{i}), try std.fmt.allocPrint(self.a, "encoder.layers.{d}.conv.norm.running_var", .{i}) }, &.{d});
     }
 
     fn prediction(self: *Loader, p: *Prediction, c: Config) !void {

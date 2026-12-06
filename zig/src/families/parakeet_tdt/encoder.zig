@@ -7,7 +7,7 @@ const Weights = wts.Weights;
 const Layer = wts.Layer;
 
 pub fn outputLength(frames: usize) usize {
-    return (frames + 7) / 8;
+    return frames / 8 + @intFromBool(frames % 8 != 0);
 }
 
 pub const Encoder = struct {
@@ -27,6 +27,7 @@ pub const Encoder = struct {
         if (mel.len < frames * c.encoder.mels) return error.BadMelShape;
         const t = outputLength(frames);
         const vout = outputLength(valid);
+        if (t > c.encoder.max_positions) return error.SequenceTooLong;
         const input = try self.gpa.alloc(f32, frames * c.encoder.mels);
         defer self.gpa.free(input);
         @memcpy(input, mel[0 .. frames * c.encoder.mels]);
@@ -98,7 +99,7 @@ fn layerForward(gpa: std.mem.Allocator, c: Config, l: *const Layer, x: []f32, no
     try attention(gpa, c, l, normed, tmp, pos, t, valid);
     addScaled(x, tmp, 1.0);
     layerNorm(normed, x, l.norm_conv.weight, l.norm_conv.bias, t, d, 1e-5);
-    try convModule(gpa, c, l, normed, tmp, t);
+    try convModule(gpa, c, l, normed, tmp, t, valid);
     addScaled(x, tmp, 1.0);
     layerNorm(normed, x, l.norm_ff2.weight, l.norm_ff2.bias, t, d, 1e-5);
     {
@@ -183,7 +184,7 @@ fn attention(gpa: std.mem.Allocator, c: Config, l: *const Layer, x: []const f32,
     @memcpy(out, projected);
 }
 
-fn convModule(gpa: std.mem.Allocator, c: Config, l: *const Layer, x: []const f32, out: []f32, t: usize) !void {
+fn convModule(gpa: std.mem.Allocator, c: Config, l: *const Layer, x: []const f32, out: []f32, t: usize, valid: usize) !void {
     const d = c.encoder.d;
     const k = c.encoder.conv_kernel;
     const pw = try gpa.alloc(f32, t * 2 * d);
@@ -196,6 +197,7 @@ fn convModule(gpa: std.mem.Allocator, c: Config, l: *const Layer, x: []const f32
         const b = pw[i * 2 * d + d + ch];
         glu[i * d + ch] = a * sigmoid(b);
     };
+    for (valid..t) |i| @memset(glu[i * d ..][0..d], 0);
     const conv = try gpa.alloc(f32, t * d);
     defer gpa.free(conv);
     const pad = k / 2;
