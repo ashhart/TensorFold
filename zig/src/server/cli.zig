@@ -442,6 +442,7 @@ pub const parallel = @import("cli_parallel.zig").parallel;
 pub const parallelFixed = @import("cli_parallel.zig").parallelFixed;
 /// What a server asks of its engine, from its flags.
 pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args) !api.Open {
+    const reclaim = try @import("sys").environment.read(bool, "TENSORFOLD_LEARN_RECLAIM_OTHERS", false);
     return @import("drama_cfg.zig").withGuidance(args.cfg, .{
         .dir = dir,
         .model_type = model_type,
@@ -470,7 +471,7 @@ pub fn request(a: Allocator, dir: []const u8, model_type: []const u8, args: Args
         .learn_min_free_gib = args.learn_min_free_gib,
         .learn_conversations = savedConversations(args),
         .learn_daily_gib = args.learn_daily_gib,
-        .learn_reclaim_others = args.learn_reclaim_others,
+        .learn_reclaim_others = args.learn_reclaim_others or reclaim,
         .learn_max_age_s = if (args.spill_max_age_days == 0) 0 else @max(1, @as(u64, @intFromFloat(@round(args.spill_max_age_days * 86400)))),
         .spill = if (!spills(args)) .off else if (args.learn) .finish else .evicted,
         .slide = args.slide,
