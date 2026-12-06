@@ -137,6 +137,7 @@ pub const Mtp = struct {
         d.dmod = try cuda.Module.load(e.d, cuda.kernels.qwen35_draft);
         errdefer d.dmod.unload();
         inline for (@typeInfo(types.Fns).@"struct".field_names) |name| @field(d.fns, name) = try d.mod.function("tf_q36m_" ++ name);
+        if (e.g.exlr8) d.fns.norm_rope = try d.mod.function("tf_q36m_norm_rope_raw");
         inline for (@typeInfo(types.Ring).@"struct".field_names) |name| @field(d.ring_fns, name) = try d.dmod.function("tf_q35d_" ++ name);
         d.w = try weights.load(gpa, io, e, dir);
         errdefer d.w.deinit();
@@ -321,6 +322,7 @@ pub const Mtp = struct {
 
     /// out = norm(h + r) with w; h takes the sum (r 0: no residual).
     pub fn norm(d: *Mtp, h: u64, r: u64, w: u64, out: u64, rows: usize) !void {
+        if (d.e.g.exlr8) return d.normWeight(h, r, w, true, out, rows); // EXLR8 keeps raw FP32 norm gains
         return d.normWeight(h, r, w, false, out, rows);
     }
 
@@ -331,6 +333,7 @@ pub const Mtp = struct {
 
     /// Normalize a tapped target row with the draft's main norm, or the target's final norm.
     pub fn tapNorm(d: *Mtp, rows: usize) !void {
+        if (d.e.g.exlr8) return d.normWeight(d.taps_in, 0, d.e.final_norm, true, d.hin, rows); // EXLR8 keeps raw gains
         if (d.w.main_norm) |w| return d.normWeight(d.taps_in, 0, w, d.w.raw.main, d.hin, rows);
         const e = d.e;
         try d.normWeight(d.taps_in, 0, e.final_norm, e.g.arith == .sensenova and e.g.bf16, d.hin, rows);
