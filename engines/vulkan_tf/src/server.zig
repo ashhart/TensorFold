@@ -87,7 +87,7 @@ pub const ServerEngine = struct {
         draft_depth: u32,
     ) ServerEngine {
         const eff_depth: u32 = if (draft_depth == 0) 7 else std.math.clamp(draft_depth, 1, 7);
-        return .{
+        var srv: ServerEngine = .{
             .a = a,
             .ctx = ctx,
             .backend = .{ .inkling2 = ink2_model },
@@ -96,6 +96,47 @@ pub const ServerEngine = struct {
             .draft_depth = eff_depth,
             .wave_unsupported = true,
         };
+        if (slots_mod.prefixTokensFromEnv() catch slotsFatal("Error: VULKAN_TF_INK2_PREFIX_CACHE_TOKENS must be an unsigned integer.\n", .{})) |n| {
+            srv.ink2_snaps.max_tokens = n;
+        }
+        const want = slots_mod.slotCountFromEnv() catch
+            slotsFatal("Error: VULKAN_TF_INK2_SLOTS must be an unsigned integer.\n", .{});
+        if (want > 1) srv.admitSlots(ink2_model, want);
+        return srv;
+    }
+
+    fn slotsFatal(comptime fmt: []const u8, args: anytype) noreturn {
+        std.debug.print(fmt, args);
+        std.process.exit(2);
+    }
+
+    fn admitSlots(self: *ServerEngine, m: *inkling2.Inkling2Model, count: u32) void {
+        const ctx = self.ctx.?;
+        self.initSlots(count) catch |err| switch (err) {
+            error.Unsupported => slotsFatal("Error: VULKAN_TF_INK2_SLOTS requires the Inkling-2 backend.\n", .{}),
+            else => slotsFatal("Error: failed to allocate {d} context slots: {}.\n", .{ count, err }),
+        };
+        const heap = gpu.deviceLocalHeapBytes(&ctx.mem_props);
+        const per_slot = slots_mod.slotContextBytes(m);
+        // On the paged path every slot's global KV is backed lazily from the
+        // same pool, so each slot can grow to a full private context. On the
+        // plain path the live context is already allocated once.
+        const live_allocated: u64 = if (m.global_pages == null) 1 else 0;
+        const required = ctx.device_bytes_allocated + per_slot * (count - live_allocated);
+        if (required > heap) {
+            slotsFatal("Error: VULKAN_TF_INK2_SLOTS={d} at this context size requires ~{d} MiB of device memory ({d} MiB allocated + {d} x ~{d} MiB slot context); the device-local heap provides {d} MiB ({d} MiB free).\n", .{
+                count,
+                required / (1024 * 1024),
+                ctx.device_bytes_allocated / (1024 * 1024),
+                count - live_allocated,
+                per_slot / (1024 * 1024),
+                heap / (1024 * 1024),
+                (heap -| ctx.device_bytes_allocated) / (1024 * 1024),
+            });
+        }
+        if (m.global_pages == null) {
+            std.debug.print("[SLOTS] note: VULKAN_TF_INK2_PAGED_KV=1 is the supported path for VULKAN_TF_INK2_SLOTS > 1 (copy-on-write slot switches).\n", .{});
+        }
     }
 
     pub fn initQwen4(a: std.mem.Allocator, backend: qwen4.Backend, tok: *Tokenizer, model_name: []const u8) ServerEngine {
