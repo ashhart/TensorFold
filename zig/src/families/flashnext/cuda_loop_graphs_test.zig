@@ -70,6 +70,21 @@ fn scratchOf(l: *const st.Loop) u64 {
     return d.final();
 }
 
+test "loop graphs: LoopCD's first-reference buffer invalidates captures and off preserves the key" {
+    var l: st.Loop = undefined;
+    l.scratch = .{};
+    const off = scratchOf(&l);
+    l.scratch.m0_on = true;
+    try std.testing.expectEqual(off, scratchOf(&l));
+    l.scratch.m0 = .{ .d = undefined, .ptr = 0x10000, .len = 64, .borrowed = true };
+    const first = scratchOf(&l);
+    try std.testing.expect(first != off);
+    l.scratch.m0.?.ptr = 0x20000;
+    try std.testing.expect(scratchOf(&l) != first);
+    l.scratch.m0 = null;
+    try std.testing.expectEqual(off, scratchOf(&l));
+}
+
 test "loop graphs: pending rows serve on one GPU, at two passes or more only with TF_FLASHNEXT_LOOP_LATE" {
     try std.testing.expect(lg.lateFits(1, false, 2, false));
     try std.testing.expect(lg.lateFits(1, true, 1, false));
