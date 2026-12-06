@@ -33,6 +33,38 @@ pub fn sweepDeadlines(s: *pc.Store) void {
     };
 }
 
+/// Release a host token copy the store owns; a confidential keep zeroes it first, so freed memory holds no prompt.
+pub fn freeTokens(s: *pc.Store, tokens: []u32) void {
+    if (!s.confidential_keep or tokens.len == 0) return s.gpa.free(tokens);
+    std.crypto.secureZero(u32, tokens);
+    // rawFree: Allocator.free would fill the zeros with `undefined` first, so the zeros are the last write
+    s.gpa.rawFree(std.mem.sliceAsBytes(tokens), .fromByteUnits(@alignOf(u32)), @returnAddress());
+}
+
+/// Free an entry and each copy it owns once: `own` backs `tokens` and the first `last`, else each owns its own.
+pub fn free(s: *pc.Store, e: *pc.Entry) void {
+    if (s.disk) |r| pc.rows.write.dropped(r, e);
+    s.family.vtable.drop(s.family.ptr, e.saved);
+    freeTokens(s, if (e.own.len > 0) e.own else e.tokens);
+    s.gpa.free(e.decode_spans);
+    s.gpa.free(e.images);
+    if (e.own.len == 0 or e.last.ptr != e.own.ptr) freeTokens(s, e.last);
+    e.ext.deinit(s.gpa);
+    s.gpa.destroy(e);
+}
+
+/// Turn on confidential keeps: records already in the removal ring are wiped, and `remove` writes no new one.
+pub fn confide(s: *pc.Store) void {
+    s.confidential_keep = true;
+    forgetGone(s);
+}
+
+/// Zero the removal ring, whose records carry two token ids of each removed prefix, and restart it.
+pub fn forgetGone(s: *pc.Store) void {
+    std.crypto.secureZero(u8, std.mem.asBytes(&s.gone.recs));
+    s.gone.next = 0;
+}
+
 /// Reclaim invalid entries between backend operations, keeping every outstanding lookup alive.
 pub fn collect(s: *pc.Store) void {
     sweepDeadlines(s);
@@ -68,6 +100,6 @@ pub fn resumedWithReason(s: *pc.Store, e: *pc.Entry, prompt: []const u32, failur
     e.branched = e.branched or branch; // an identical re-send adds no branch
     s.counts.hits += 1;
     const last = s.gpa.dupe(u32, prompt) catch return;
-    if (e.own.len == 0 or e.last.ptr != e.own.ptr) s.gpa.free(e.last); // the first `last` is the tokens' copy
+    if (e.own.len == 0 or e.last.ptr != e.own.ptr) freeTokens(s, e.last); // the first `last` is the tokens' copy
     e.last = last;
 }

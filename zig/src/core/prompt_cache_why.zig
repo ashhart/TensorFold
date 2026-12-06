@@ -79,7 +79,7 @@ fn namespaceKey(tokens: []const u32, at: u32, frame: u32, salt: ?u64, spans: []c
 /// A keep that kept nothing at `at`: a later prompt on this path says `not_kept`.
 pub fn refused(s: *pc.Store, prompt: []const u32, at: u32, spans: []const modes.Span) void {
     const n = @as(usize, at) + s.rules.lookahead;
-    if (at > 0 and n <= prompt.len) s.gone.note(prompt[0..n], at, queryKey(s, prompt[0..n], at, spans), .not_kept);
+    if (at > 0 and n <= prompt.len and !s.confidential_keep) s.gone.note(prompt[0..n], at, queryKey(s, prompt[0..n], at, spans), .not_kept);
 }
 
 /// Why `prompt` resumes at `e` and no further. Runs after the store chose `e`; reads entries and allocates nothing.
