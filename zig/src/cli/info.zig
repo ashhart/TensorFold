@@ -1,5 +1,6 @@
 //! The `info` command: one checkpoint's family, format, context, weights size and memory floor or startup budget.
 const std = @import("std");
+const info_qwen4 = @import("info_qwen4.zig");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const core = @import("core");
@@ -60,8 +61,11 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         try out.print("{s}: {s}\n", .{ model, problem });
         return 1;
     };
-    if (bytes) |b| a.free(b);
+    defer if (bytes) |b| a.free(b);
     const model_type = hub.modelType(a, io, dir);
+    if (std.mem.eql(u8, model_type, "qwen4_exp")) {
+        if (bytes) |b| if (try info_qwen4.report(a, io, out, dir, b)) |code| return code;
+    }
     const family = hub.family(model_type) orelse {
         try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
         return 1;
@@ -474,4 +478,45 @@ fn gibOf(text: []const u8) f64 {
     const at = (std.mem.indexOf(u8, text, "startup budget: ") orelse return 0) + "startup budget: ".len;
     const end = std.mem.indexOfScalarPos(u8, text, at, ' ') orelse return 0;
     return std.fmt.parseFloat(f64, text[at..end]) catch 0;
+}
+
+test "info prints family, nested context and stored weights for packed Qwen4 experts" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const config =
+        \\{"model_type":"qwen4_moe","text_config":{"hidden_size":2048,"num_hidden_layers":2,"max_position_embeddings":1048576}}
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data =
+        \\{"weight_map":{"a":"model.safetensors","b":"model.safetensors","c":"ngram.safetensors"}}
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = "backbone" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "ngram.safetensors", .data = "ngram" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp5", .data = "TFP5\x05\x00\x00\x00" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp5", .data = "TFP5\x05\x00\x00\x00" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "pw_v5_tables.bin", .data = "PWV5\x05\x00\x00\x00" });
+    var output: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try run(a, io, &output.writer, null, null, dir));
+    for ([_][]const u8{ "Qwen4 MoE (qwen4_moe)", "TFQ5 (2 TFP5 routed-expert shards)", "context: 1048576", "(37 bytes)", "startup budget: not priced" }) |line|
+        try std.testing.expect(has(output.written(), line));
+
+    try tmp.dir.deleteFile(io, "ngram.safetensors");
+    var missing: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try run(a, io, &missing.writer, null, null, dir));
+    try std.testing.expect(has(missing.written(), "ngram.safetensors: FileNotFound"));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp5", .data = "TFP5" });
+    var truncated: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try run(a, io, &truncated.writer, null, null, dir));
+    try std.testing.expect(has(truncated.written(), "moe_L01.tffp5: InvalidTfq5Header"));
+
+    try tmp.dir.deleteFile(io, "moe_L01.tffp5");
+    var incomplete: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try run(a, io, &incomplete.writer, null, null, dir));
+    try std.testing.expect(has(incomplete.written(), "moe_L01.tffp5"));
 }
