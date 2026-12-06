@@ -35,7 +35,8 @@ fn tensorBytes(name: []const u8, e: Entry, world: usize, rank: usize, split: boo
     const bytes: u64 = e.end - e.begin;
     if (wt.hostOnly(name)) return 0;
     if (split) if (try dense_split.headBytes(name, e, world)) |cut| return cut;
-    if (split and e.dtype == .bf16 and e.rank == 2) if (dense_split.axisOf(name)) |axis| return dense_split.residentBytes(e.dim(0), e.dim(1), axis, world);
+    if (split and (e.dtype == .bf16 or e.dtype == .f8_e4m3 or e.dtype == .u8) and e.rank == 2)
+        if (dense_split.axisOf(name)) |axis| return dense_split.residentBytesFor(e.dtype, e.dim(0), e.dim(1), axis, world);
     if (rank != 0 and std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null) return 0;
     if (std.mem.indexOf(u8, name, ".mlp.experts.") != null) {
         if (std.mem.endsWith(u8, name, ".weight_scale_2")) return bytes;
@@ -48,6 +49,10 @@ fn tensorBytes(name: []const u8, e: Entry, world: usize, rank: usize, split: boo
     if (e.dtype == .f8_e4m3 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
         const codes = try std.math.mul(u64, cuda.mxfp8.padded(e.dim(0)), e.dim(1));
         return try std.math.add(u64, codes, codes / 32);
+    }
+    if (e.dtype == .u8 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
+        const codes = try std.math.mul(u64, cuda.nvfp4.padded(e.dim(0)), e.dim(1));
+        return try std.math.add(u64, codes, codes / 8);
     }
     if (e.dtype == .bf16 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
         if (std.mem.indexOf(u8, name, ".mlp.gate.") != null or std.mem.indexOf(u8, name, ".shared_expert_gate.") != null) return bytes;
@@ -134,4 +139,22 @@ test "shared output-row cuts include padded gate/up rows and full-input down row
         try std.testing.expectEqual(@as(u64, 384 * 2560 * 2), try tensorBytes("model.language_model.layers.0.mlp.shared_expert.gate_proj.weight", up, 2, rank, true));
         try std.testing.expectEqual(@as(u64, 1280 * 640 * 2), try tensorBytes("model.language_model.layers.0.mlp.shared_expert.down_proj.weight", down, 2, rank, true));
     }
+}
+
+test "NVFP4 dense, head and split estimates include block scales and 128-row padding" {
+    // 130 rows pads to 256; k=2560 -> codes [130, 1280], scales [256, 160] = codes/8
+    const head: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 130, 1280, 1, 1, 1 }, .begin = 0, .end = 130 * 1280 };
+    try std.testing.expectEqual(@as(u64, 256 * 1280 * 9 / 8), try tensorBytes("language_model.lm_head.weight", head, 1, 0, false));
+    const scale: Entry = .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 130, 160, 1, 1, 1 }, .begin = 0, .end = 130 * 160 };
+    try std.testing.expectEqual(@as(u64, 0), try tensorBytes("language_model.lm_head.weight_scale", scale, 1, 0, false));
+    const scale2: Entry = .{ .dtype = .f32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .begin = 0, .end = 4 };
+    try std.testing.expectEqual(@as(u64, 0), try tensorBytes("language_model.lm_head.weight_scale_2", scale2, 1, 0, false));
+    // TP=2 dense split for NVFP4 shared gate_proj (640 -> 320 -> padded 384) and out_proj (2560 -> 1280)
+    const up_fp4: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 640, 1280, 1, 1, 1 }, .begin = 0, .end = 640 * 1280 };
+    const out_fp4: Entry = .{ .dtype = .u8, .rank = 2, .shape = .{ 2560, 3072, 1, 1, 1 }, .begin = 0, .end = 2560 * 3072 };
+    for (0..2) |rank| {
+        try std.testing.expectEqual(@as(u64, 384 * 1280 * 9 / 8), try tensorBytes("model.language_model.layers.0.mlp.shared_expert.gate_proj.weight", up_fp4, 2, rank, true));
+        try std.testing.expectEqual(@as(u64, 1280 * 3072 * 9 / 8), try tensorBytes("model.language_model.layers.0.linear_attn.out_proj.weight", out_fp4, 2, rank, true));
+    }
+    try std.testing.expectEqual(@as(u64, 2560 * 3072 * 9 / 8), try tensorBytes("model.language_model.layers.0.linear_attn.out_proj.weight", out_fp4, 1, 0, false));
 }

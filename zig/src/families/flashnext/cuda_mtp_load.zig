@@ -35,6 +35,13 @@ pub fn draft(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, artifact: 
         if (affine) return quantized(a, d, rows, ids.len);
         return projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ ids.len, wt.dims, 1, 1, 1 }, .bytes = rows });
     }
+    if (tensor.dtype == .f8_e4m3 or tensor.dtype == .u8) {
+        const rows_u16 = try @import("cuda_projection_load.zig").dequantRowsBf16(a, store, "language_model.lm_head", wt.vocab, wt.dims, ids);
+        defer a.free(rows_u16);
+        const rows = std.mem.sliceAsBytes(rows_u16);
+        if (affine) return quantized(a, d, rows, ids.len);
+        return projection.dense(a, d, .{ .dtype = .bf16, .rank = 2, .shape = .{ ids.len, wt.dims, 1, 1, 1 }, .bytes = rows });
+    }
     if (tensor.dtype == .u32 and tensor.rank == 2 and tensor.dim(1) == wt.dims / 4) {
         const rows = try @import("cuda_tfq3.zig").draftRows8(a, store, ids);
         defer a.free(rows);
