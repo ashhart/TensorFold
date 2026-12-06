@@ -58,7 +58,7 @@ TF_E8_INLINE float tf_e8_dense_v4(const TF_E8_DATA unsigned char* W, unsigned fo
   for (unsigned k = 0; k < 128u; ++k) {
     const unsigned p = (i % 256u / 128u) * 128u + k, lane = p / 8u;
     const unsigned first = tf_exlr8_v4_start(tag, lane) / 32u;
-    unsigned words[3];
+    unsigned int words[3];
     for (unsigned a = 0; a < 3u; ++a) {
       const unsigned at = 4u * ((first + a) % n);
       words[a] = unsigned(bytes[at]) | (unsigned(bytes[at + 1]) << 8) |
