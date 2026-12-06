@@ -95,6 +95,7 @@ pub const Kernels = struct {
     pub fn load(m: cuda.Module) !Kernels {
         var k: Kernels = undefined;
         inline for (@typeInfo(Kernels).@"struct".field_names) |name| @field(k, name) = try m.function("tf_glm_" ++ name);
+        if (try @import("cuda_index_nan.zig").enabled()) k.scores = try m.function("tf_glm_scores_nan");
         try k.bmm_tile.allowDynamicShared(bmm_tile_smem);
         try k.bmm_tile1.allowDynamicShared(bmm_tile1_smem[1]);
         try k.chunks_16.allowDynamicShared(chunksSmem(16));
