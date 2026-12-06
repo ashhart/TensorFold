@@ -1,6 +1,7 @@
 // Shared hyper-connection activation only; the original Flash Next image remains unchanged.
 #include "common/glue_math.cuh"
 #include "qwen4_moe_route.cuh"
+#include "qwen4_exlr8.cuh"
 #include <cuda_fp16.h>
 #define TF_INLINE __device__ __forceinline__
 #define TF_DATA

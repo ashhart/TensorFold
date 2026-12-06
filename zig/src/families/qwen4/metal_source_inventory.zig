@@ -9,6 +9,8 @@ fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
+    try add(a, &list, "exlr8-core", @import("metal_exlr8.zig").source);
+    try add(a, &list, "exlr8-jobs", @import("metal_exlr8.zig").jobs_source);
     const empty = struct {};
     const projection = @import("../../core/weight_only_metal_impl.zig").Adapter(empty, empty);
     const activation = @import("../../core/hc_activation_metal_impl.zig").Adapter(empty, empty);

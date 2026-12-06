@@ -36,7 +36,7 @@ const production = [_]limits.MetalLaunch{
 };
 pub const metal = blk: {
     @setEvalBranchQuota(10000);
-    var out: [79]limits.MetalLaunch = undefined;
+    var out: [80]limits.MetalLaunch = undefined;
     var at = 0;
     for (production) |record| {
         for (.{ "", "bad_nan", "bad_repeat", "bad_tail", "bad_sums" }) |control| {
@@ -50,6 +50,8 @@ pub const metal = blk: {
             at += 1;
         }
     }
+    out[at] = .{ .name = "qwen4-native exlr8 q4_exlr8_jobs", .threads = 32, .reserved = 32, .tg_memory = 0 };
+    at += 1;
     if (at != out.len) @compileError("Qwen4 Metal inventory changed");
     break :blk out;
 };
