@@ -100,6 +100,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         std.log.err("Inkling 2 Mini config refused: {s}", .{why.text()});
         return err;
     };
+    // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
+    if (@import("exlr8_release.zig").route(io, dir, &c) == .exlr8) return exlr8Refusal(gpa, io, dir, &c);
     try loop.validateLoad(&c, 1, false);
     if (o.context == 0 or o.context > c.text.max_context or o.context > std.math.maxInt(u32)) return error.BadLoopCache;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
@@ -135,6 +137,17 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     return .{ .backend = out.backend.backend(), .facts = out.backend.facts(), .rows = window_rows, .stream_bytes = backend.streamBytes(&out.model), .ctx = out, .deinit = release, .target = out };
 }
 
+/// Every file and non-expert tensor checked from headers, then the expert interface names what this build lacks.
+fn exlr8Refusal(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const config.Config) !Loaded {
+    var why: config.Why = .{};
+    var s = @import("exlr8_experts.zig").load(gpa, io, dir, null, c, &why) catch |err| {
+        std.log.err("Inkling 2 Mini EXLR8 release refused: {s}", .{why.text()});
+        return err;
+    };
+    s.deinit();
+    return error.Exlr8ExpertDecode;
+}
+
 pub const OpenedDrafter = struct {
     drafter: lanes.drafter.Drafter,
     ctx: *anyopaque,
@@ -159,6 +172,10 @@ fn reserveDrafter(ptr: *anyopaque, streams: u32) anyerror!void {
 
 pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
     const o = own(ptr);
+    if (@import("exlr8_release.zig").drafterRefusal(io, dir)) |why| {
+        std.log.err("{s}", .{why});
+        return error.Exlr8MeldedDrafter;
+    }
     if (o.model.dflash2_active) return error.DSparkAlreadyAttached;
     if (@import("cuda_dflash2_config.zig").isDFlash2Dir(gpa, io, dir)) {
         if (o.kernels.draft != null) return error.DSparkAlreadyAttached;
@@ -201,6 +218,9 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
         error.StructuresUnsupported, error.ChainsOnly => "Inkling 2 Mini serves only unconstrained, non-branching text drafts",
+        error.Exlr8ExpertDecode => "Inkling 2 Mini EXLR8 release: every non-expert tensor checks, but EXLR8 expert decode is not in this build",
+        error.Exlr8File, error.Exlr8Manifest, error.Exlr8Experts, error.Exlr8Variant => "Inkling 2 Mini EXLR8 release refused: the log names the file and the document that should define it",
+        error.Exlr8MeldedDrafter => "--drafter dflash2-melded.safetensors: the release's Q4_0 DFlash2 drafter is not read by this build",
         else => null,
     };
 }

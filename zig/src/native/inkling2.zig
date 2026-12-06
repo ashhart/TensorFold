@@ -143,6 +143,16 @@ fn contextProblem(window: i64, fits: usize) ?[]const u8 {
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const inkling2_exl3 = @import("inkling2_exl3.zig");
     if (inkling2_exl3.shouldHandle(a, io, o.dir, o)) return inkling2_exl3.open(a, gpa, io, o, problem);
+    const exlr8 = @import("../families/inkling2/exlr8_release.zig");
+    if (drafterDirectory(o)) |d| if (exlr8.drafterRefusal(io, d)) |why| {
+        problem.* = why;
+        return null;
+    };
+    // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
+    if (exlr8.is(io, o.dir)) {
+        problem.* = try @import("../families/inkling2/exlr8_experts.zig").refusal(a, gpa, io, o.dir, null);
+        return null;
+    }
     if (refusal(o)) |why| {
         problem.* = why;
         return null;
