@@ -71,8 +71,7 @@ pub const Config = struct {
     /// The checkpoint's trained pass count for clamping the pass/remaining slots; null: no cap (the slot tables' size).
     t_max: ?usize = null,
     per_pass: bool = true,
-    /// The depth the checkpoint was trained at (`num_passes`); null: not stated. Deeper runs are not refused (the
-    /// conditioning tables hold slots up to `max_passes`), only logged.
+    /// The trained depth (`num_passes`); null: unstated. Deeper runs warn and use the existing conditioning slots.
     num_passes: ?usize = null,
     /// LoopCD-Hidden's weight (`loop_cd_omega`; --loop-cd-omega overrides): coda input m + omega (m - ref); 0: off.
     cd_omega: f32 = 0.0,
