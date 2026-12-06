@@ -150,7 +150,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
     if (exlr8.is(io, o.dir)) {
-        problem.* = try @import("../families/inkling2/exlr8_experts.zig").refusal(a, gpa, io, o.dir, null);
+        problem.* = try @import("../families/inkling2/exlr8_bind.zig").refusal(a, gpa, io, o.dir, null, "Metal");
         return null;
     }
     if (refusal(o)) |why| {
