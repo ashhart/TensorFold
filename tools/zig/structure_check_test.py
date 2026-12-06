@@ -131,7 +131,7 @@ class CrossFamily(unittest.TestCase):
         self.assertEqual(
             (counts["family_base"], counts["family_head"], counts["new_family"],
              counts["removed_family"], counts["allowed_family"]),
-            (14, 14, 0, 0, 4),
+            (16, 16, 0, 0, 6),
         )
 
 
@@ -283,6 +283,18 @@ class HelperScope(unittest.TestCase):
         two = {**files, "build.zig": self.GLM.format("glm_api") + self.CORE + param}
         self.assertIsNone(sc.named_modules(two)["param_api"])
         self.assertIn('@import("param_api") (two modules)', sc.graph(two)[1])
+
+
+class SharedReader(unittest.TestCase):
+    def test_literal_reader_catalog_resolves_the_actual_family_dependency(self):
+        call = 'wireOne(b, null, .{ .name = "qwen_exlr8", .path = "families/qwen_shared/qwen_exlr8.zig", .step = "", .about = "" });'
+        root = "zig/src/families/qwen_shared/qwen_exlr8.zig"
+        source = "zig/src/families/qwen27/model.zig"
+        files = {root: "", source: '@import("qwen_exlr8");', "zig/build/qwen35_layers.zig": call}
+        self.assertEqual(sc.named_modules(files)["qwen_exlr8"], "families/qwen_shared")
+        self.assertIn(("families/qwen27", "families/qwen_shared"), sc.graph(files)[0])
+        self.assertNotIn("qwen_exlr8", sc.named_modules({root: "", "zig/build/other.zig": call}))
+        self.assertNotIn("qwen_exlr8", sc.named_modules({"zig/build/qwen35_layers.zig": call}))
 
 
 if __name__ == "__main__":
