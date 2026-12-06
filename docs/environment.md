@@ -678,3 +678,9 @@ unsupported by this opt-in. The whole-state disk image path and other families'
 existing disk caches retain their own rules. Like the paged backend cache itself,
 this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
 Stop serving before removing this tier's files.
+
+### GLM-Flash index nonfinite scores
+
+`TF_GLM_INDEX_NAN=1` preserves a NaN index dot in both CUDA score implementations.
+The default (`0` or unset) retains the existing `fmaxf(x, 0)` arithmetic and kernel symbols.
+Finite scores keep their operation order. The opt-in intentionally changes nonfinite results.
