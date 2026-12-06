@@ -13,13 +13,9 @@ const sidecar =
     \\ "step":200,"T_max":4}
 ;
 
-// Qwen3.8-27B's text_config, the fields the adapter's shapes derive from.
-const base_config =
-    \\{"model_type":"qwen3_5","text_config":{"model_type":"qwen3_5_text","attn_output_gate":true,"head_dim":256,
-    \\ "hidden_size":5120,"intermediate_size":17408,"num_hidden_layers":64,"num_attention_heads":24,
-    \\ "num_key_value_heads":4,"linear_num_key_heads":16,"linear_num_value_heads":48,
-    \\ "linear_key_head_dim":128,"linear_value_head_dim":128}}
-;
+// Qwen/Qwen3.8-27B config.json at 1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0 (Apache-2.0), byte for byte.
+const base_config = @embedFile("looped_base_config.json");
+const base_config_sha256 = "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab";
 
 fn parse(a: std.mem.Allocator, text: []const u8) !std.json.Parsed(std.json.Value) {
     return std.json.parseFromSlice(std.json.Value, a, text, .{});
@@ -152,7 +148,22 @@ fn dimsOf(text: []const u8) !adapter.Dims {
 }
 
 fn base() !adapter.Dims {
+    try pinnedBase();
     return dimsOf(base_config);
+}
+
+fn pinnedBase() !void {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(base_config, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    try t.expectEqualStrings(base_config_sha256, &hex);
+}
+
+// The real base with exactly one field changed; `from` must occur once, so no other field moves.
+fn vary(from: []const u8, to: []const u8) ![]u8 {
+    try pinnedBase();
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, base_config, from));
+    return std.mem.replaceOwned(u8, t.allocator, base_config, from, to);
 }
 
 fn published() !config.Adapter {
@@ -248,7 +259,7 @@ fn fixtureHeader(f: *Fake, text: []const u8) !void {
     }
 }
 
-test "looped adapter tensors: the real checkpoint's header matches exactly" {
+test "looped adapter tensors: the published adapter header is accepted against the real base config" {
     var f: Fake = .{};
     defer f.deinit();
     try fixtureHeader(&f, real);
@@ -418,13 +429,13 @@ test "looped adapter dims: a base config that is missing a width or not 64 layer
     config.report = capture;
     defer config.report = sink;
     const cases = [_]struct { from: []const u8, to: []const u8, err: anyerror, says: []const u8 }{
-        .{ .from = "\"hidden_size\":5120,", .to = "", .err = error.BadBaseConfig, .says = "the base config.json text_config.hidden_size is missing" },
-        .{ .from = "\"head_dim\":256", .to = "\"head_dim\":0", .err = error.BadBaseConfig, .says = "the base config.json text_config.head_dim is 0; it must be a positive integer" },
-        .{ .from = "\"num_hidden_layers\":64", .to = "\"num_hidden_layers\":40", .err = error.UnsupportedAdapterLayout, .says = "the base config.json has 40 layers; the adapter's 24..40 core is for 64" },
+        .{ .from = "\"hidden_size\": 5120", .to = "\"hidden_size_\": 5120", .err = error.BadBaseConfig, .says = "the base config.json text_config.hidden_size is missing" },
+        .{ .from = "\"head_dim\": 256", .to = "\"head_dim\": 0", .err = error.BadBaseConfig, .says = "the base config.json text_config.head_dim is 0; it must be a positive integer" },
+        .{ .from = "\"num_hidden_layers\": 64", .to = "\"num_hidden_layers\": 40", .err = error.UnsupportedAdapterLayout, .says = "the base config.json has 40 layers; the adapter's 24..40 core is for 64" },
         .{ .from = "\"text_config\"", .to = "\"other\"", .err = error.BadBaseConfig, .says = "the base config.json has no text_config object" },
     };
     for (cases) |c| {
-        const text = try std.mem.replaceOwned(u8, t.allocator, base_config, c.from, c.to);
+        const text = try vary(c.from, c.to);
         defer t.allocator.free(text);
         logged_len = 0;
         try t.expectError(c.err, dimsOf(text));
@@ -442,21 +453,21 @@ test "looped adapter tensors: a base of another width refuses the published adap
     defer config.report = sink;
 
     // a 4096-wide base: the workspace entry is the first tensor the check reaches
-    const narrow = try std.mem.replaceOwned(u8, t.allocator, base_config, "\"hidden_size\":5120", "\"hidden_size\":4096");
+    const narrow = try vary("\"hidden_size\": 5120", "\"hidden_size\": 4096");
     defer t.allocator.free(narrow);
     logged_len = 0;
     try t.expectError(error.WrongAdapterTensor, adapter.check(a, try dimsOf(narrow), &f));
     try t.expectEqualStrings("adapter tensor workspace_entry.entry_a has shape [128, 10240]; the base checkpoint needs [128, 8192]", logged[0..logged_len]);
 
     // only the MLP width differs: the first layer projection to disagree is the one it multiplies
-    const slim = try std.mem.replaceOwned(u8, t.allocator, base_config, "\"intermediate_size\":17408", "\"intermediate_size\":12288");
+    const slim = try vary("\"intermediate_size\": 17408", "\"intermediate_size\": 12288");
     defer t.allocator.free(slim);
     logged_len = 0;
     try t.expectError(error.WrongAdapterTensor, adapter.check(a, try dimsOf(slim), &f));
     try t.expectEqualStrings("adapter tensor core_steps.0.layer.mlp.up_proj.lora_b has shape [17408, 16]; the base checkpoint needs [12288, 16]", logged[0..logged_len]);
 
     // fewer value heads: the linear mixer's projections change first
-    const heads = try std.mem.replaceOwned(u8, t.allocator, base_config, "\"linear_num_value_heads\":48", "\"linear_num_value_heads\":32");
+    const heads = try vary("\"linear_num_value_heads\": 48", "\"linear_num_value_heads\": 32");
     defer t.allocator.free(heads);
     logged_len = 0;
     try t.expectError(error.WrongAdapterTensor, adapter.check(a, try dimsOf(heads), &f));
