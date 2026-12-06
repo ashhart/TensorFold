@@ -20,9 +20,7 @@ pub fn refusal(s: Serving) ?anyerror {
     return null;
 }
 
-/// The overlay at `path` (.safetensors, sidecar .json beside it) on engine `e` for `passes`; null at one: stock.
-/// `cd_omega` (--loop-cd-omega) overrides the sidecar's `loop_cd_omega`; null: the sidecar's (0 without one).
-/// `cd_ref_first` (--loop-cd-ref first|prev) overrides its `loop_cd_ref`; null: the sidecar's (prev without one).
+/// The overlay at `path` on engine `e` for `passes`; null at one: stock. `cd_*` override the sidecar's.
 pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving, cd_omega: ?f32, cd_ref_first: ?bool) !?*Loop {
     if (passes <= 1) {
         std.log.info("flashnext: --loop-passes 1 serves the stock model; {s} is not loaded", .{path});
