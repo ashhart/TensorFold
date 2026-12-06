@@ -1,5 +1,11 @@
 # Shorter verified Recall matches on one DGX Spark
 
+On the PR merge-base and measured code head, shorter Recall matches raised end-to-end output from **197.34 to 223.69 tokens/s** on eight related held-out requests, a **13.37%** paired gain over stock Recall. The four unrelated controls showed a **0.12%** difference. All 144 timed responses matched across arms. [PR-head timings and reproduction](PR-6700.md)
+
+The repository’s standard challenge averaged 192.245 tokens/s on base and 192.082 on the measured head (−0.085%). It missed the default verifier’s 0.5% speed floor and its mirrored-arm test. Exactness-only verification passed on the four supported prompts. [Canonical receipt](perf-receipt-standard-pack.json)
+
+## Earlier v1.3.10 measurement
+
 Opting into shorter Recall matches increased end-to-end throughput on eight new, format-related tasks from 192.24 to 223.87 output tokens/s versus shipping defaults, a **1.164×** gain. Stock Recall using the same historical record delivered 197.13 tokens/s, giving the candidate **1.135×** over stock Recall. Four unrelated control tasks remained near 215 tokens/s in all arms. Across all 12 tasks the candidate delivered **1.090×** shipping defaults and **1.075×** stock Recall.
 
 | Workload and metric | Shipping defaults | Stock Recall | Short Recall | Short / defaults | Short / stock Recall |
