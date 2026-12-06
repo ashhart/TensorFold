@@ -2,14 +2,16 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
-const ernie = @import("ernie5_5_hca_cuda");
-const idx = @import("ernie5_5_index_cuda");
-const synth = @import("ernie5_5_synth");
+const ernie = @import("ernie5_5").hca_cuda;
+const idx = @import("ernie5_5").index_cuda;
+const synth = @import("ernie5_5").synth;
 const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const ref = @import("ernie5_5_layer_dsa_ref.zig");
 const stages = @import("ernie5_5_layer_dsa_stages.zig");
 const util = @import("ernie5_5_layer_util.zig");
+const family = @import("ernie5_5_layer_dsa_family.zig");
+const fam = @import("ernie5_5");
 
 const c = core.contract.spec;
 const T = ref.T;
@@ -61,35 +63,7 @@ fn indexer(x: Device, dd: anytype, ww: anytype, turn_q: bool, tok: u64, cnt: u64
     try x.mm(dd.h, hidden, ww.ix_w, dd.wts, .f32);
     try x.si.runScores(s, dd.qi, dd.ixk, dd.wts, dd.icnt, dd.scores, .{ .rows = T, .n = T, .h = ix_heads, .hk = 1, .ks = ix_dim, .ld = T, .scale = ref.ix_scale });
     try x.topk.run(s, dd.scores, dd.icnt, dd.picks, dd.picked, .{ .rows = T, .ld = T, .k = ref.topk });
-    try x.index.merge(s, dd.picks, dd.picked, dd.pos0, tok, cnt, .{ .rows = T, .k = ref.topk, .w = ref.list });
-}
-
-/// The unsplit pass: every head in one launch each, o_proj as its two 8,192-input halves in fp32, added.
-fn pass(x: Device, dd: anytype, ww: anytype, parts: cuda.mla.Partials) !void {
-    const s = x.r.s;
-    try x.mm(dd.h, hidden, ww.q_a, dd.qr, .bf16);
-    try x.mm(dd.h, hidden, ww.kv_a, dd.kv, .bf16);
-    try x.norms.rms(s, dd.qr, .bf16, dd.qn_w, dd.qrn, .bf16, T, q_lora, ref.eps);
-    // the latent cache: kv_a's first 512 normed, its last 64 turned at the row's position
-    try util.copy2d(x.r, dd.kv, row * 2, dd.kvc, kv_lora * 2, kv_lora * 2, T);
-    try x.norms.rms(s, dd.kvc, .bf16, dd.kvn_w, dd.kvn, .bf16, T, kv_lora, ref.eps);
-    try util.copy2d(x.r, dd.kvn, kv_lora * 2, dd.cache, row * 2, kv_lora * 2, T);
-    try x.mla.rope(s, .{ .x = dd.kv + kv_lora * 2, .x_row = row, .x_head = 0, .out = dd.cache + kv_lora * 2, .o_row = row, .o_head = 0 }, T, 1, dd.pos0, dd.inv, 1);
-    // q absorbed into the latent, its rope dims turned after it
-    try x.mm(dd.qrn, q_lora, ww.q_b, dd.q, .bf16);
-    try x.mla.absorbQ(s, dd.q, qh, dd.wk, dd.qa, row, T, heads, nope, kv_lora);
-    try x.mla.rope(s, .{ .x = dd.q + nope * 2, .x_row = heads * qh, .x_head = qh, .out = dd.qa + kv_lora * 2, .o_row = heads * row, .o_head = row }, T, heads, dd.pos0, dd.inv, 1);
-    try indexer(x, dd, ww, true, dd.tok, dd.cnt);
-    // the sparse attention over each row's list with the sinks, the expand, VHA, the gate, o_proj
-    try x.mla.chunksOn(s, dd.qa, dd.cache, dd.pos0, .{ .tokens = dd.tok, .counts = dd.cnt, .w = ref.list, .sparse = true }, parts, T, heads, nch, ref.scale);
-    try x.mla.mergeSink(s, parts, dd.sinks, dd.ol, T, heads, nch);
-    try x.mla.expandV(s, dd.ol, dd.wv, dd.o, T, heads, vd, kv_lora);
-    try x.hca.vha(s, dd.o, dd.u, dd.v, dd.ov, T, vd);
-    try x.mm(dd.qrn, q_lora, ww.gate, dd.g, .bf16);
-    try x.hca.outGate(s, dd.ov, dd.g, dd.y, T * heads * vd);
-    for (ww.o, 0..) |wh, part| try x.mm(dd.y + part * rh * vd * 2, heads * vd, wh, dd.halves + part * T * hidden * 4, .f32);
-    try util.addHalves(x.r, x.lane, dd.halves, dd.out, T * hidden);
-    try s.synchronize();
+    try x.index.merge(s, dd.picks, dd.picked, dd.pos0, tok, cnt, .{ .rows = T, .k = ref.topk, .w = ref.list }, .{}, 0);
 }
 
 /// Rank r of the split run: heads 32 r .. of q_b, kv_b and the sinks, columns 8,192 r .. of the gate, o_proj's half r.
@@ -106,32 +80,17 @@ const Rank = struct {
     parts: cuda.mla.Partials,
 };
 
-/// VHA's two-rank parts in the hca image.
-const Parts = struct { z: cuda.Function, out: cuda.Function };
+/// A rank's work rows, as the family's split takes them.
+fn rankBufs(r: Rank) fam.forward.DsaRankBufs {
+    return .{ .q = r.q, .qa = r.qa, .ol = r.ol, .o = r.o, .ov = r.ov, .g = r.g, .y = r.y, .parts = r.parts };
+}
 
-/// vLLM-ERNIE's split at world 2: q_b, kv_b, gate by heads, o_proj by inputs, VHA's z summed; `no_reduce`: the control.
-fn splitPass(x: Device, p: Parts, dd: anytype, ww: anytype, rk: []const Rank, sp: anytype, no_reduce: bool) !void {
-    const s = x.r.s;
-    for (rk, 0..) |r, i| {
-        try x.mm(dd.qrn, q_lora, r.q_b, r.q, .bf16);
-        try x.mla.absorbQ(s, r.q, qh, dd.wk + i * rh * nope * kv_lora * 2, r.qa, row, T, rh, nope, kv_lora);
-        try x.mla.rope(s, .{ .x = r.q + nope * 2, .x_row = rh * qh, .x_head = qh, .out = r.qa + kv_lora * 2, .o_row = rh * row, .o_head = row }, T, rh, dd.pos0, dd.inv, 1);
-        try x.mla.chunksOn(s, r.qa, dd.cache, dd.pos0, .{ .tokens = dd.tok, .counts = dd.cnt, .w = ref.list, .sparse = true }, r.parts, T, rh, nch, ref.scale);
-        try x.mla.mergeSink(s, r.parts, dd.sinks + i * rh * 4, r.ol, T, rh, nch);
-        try x.mla.expandV(s, r.ol, dd.wv + i * rh * vd * kv_lora * 2, r.o, T, rh, vd, kv_lora);
-    }
-    // VHA's z over each rank's heads from 0, then the all-reduce of two (on the host)
-    try ernie.vhaZPartWith(p.z, s, rk[0].o, dd.u, sp.zlo, T, vd, rh);
-    try ernie.vhaZPartWith(p.z, s, rk[1].o, dd.u + rh * vr * 2, sp.zhi, T, vd, rh);
-    if (!no_reduce) try util.allReduce2(x.r, sp.zlo, sp.zhi, sp.zall, T * vd * vr);
-    for (rk, 0..) |r, i| {
-        const zs = if (!no_reduce) sp.zall else if (i == 0) sp.zlo else sp.zhi;
-        try ernie.vhaOutPartWith(p.out, s, r.o, dd.v + i * rh * vr * 2, zs, r.ov, T, vd, rh);
-        try x.mm(dd.qrn, q_lora, r.gate, r.g, .bf16);
-        try x.hca.outGate(s, r.ov, r.g, r.y, T * rh * vd);
-        try x.mm(r.y, rh * vd, ww.o[i], sp.halves + i * T * hidden * 4, .f32);
-    }
-    try util.addHalves(x.r, x.lane, sp.halves, sp.out, T * hidden);
+/// vLLM-ERNIE's split at world 2, the family's on the unsplit pass's shared rows; `no_reduce`: the planted control.
+fn splitPass(k: fam.forward.Kernels, x: fam.forward.SplitKernels, s: cuda.Stream, cfg: *const fam.config.Config, w: *const fam.weights.Dsa, b: fam.forward.DsaBufs, rk: []const Rank, sb: fam.forward.SplitBufs, out: u64, no_reduce: bool) !void {
+    for (rk, 0..) |r, i| try fam.forward.dsaRankFront(k, x, s, cfg, w, b, rankBufs(r), sb, i, T);
+    if (!no_reduce) try fam.forward.sumZ(k, s, sb, T * vd * vr);
+    for (rk, 0..) |r, i| try fam.forward.dsaRankBack(k, x, s, cfg, w, b, rankBufs(r), sb, if (no_reduce) sb.zparts + i * T * vd * vr * 4 else sb.zsum, i, T);
+    try fam.forward.addRanks(k, s, cfg, sb, out, T);
     try s.synchronize();
 }
 
@@ -267,23 +226,23 @@ pub fn run(gpu: check.Gpu) !void {
         inline for (.{ "o", "ov", "g", "y" }) |f| @field(r, f) = try rig.output(T * rh * vd * 2);
         r.parts = .{ .po = try rig.scratch(n_rank * kv_lora * 4), .pm = try rig.scratch(n_rank * 4), .pl = try rig.scratch(n_rank * 4) };
     }
-    const sp = .{
-        .zlo = try rig.output(T * vd * vr * 4),
-        .zhi = try rig.output(T * vd * vr * 4),
-        .zall = try rig.output(T * vd * vr * 4),
-        .halves = try rig.output(2 * T * hidden * 4),
-        .out = try rig.output(T * hidden * 2),
-    };
-    const pf: Parts = .{ .z = try hk.mod.function("tf_ernie55_vha_z_part"), .out = try hk.mod.function("tf_ernie55_vha_out_part") };
+    const sb: fam.forward.SplitBufs = .{ .zparts = try rig.output(2 * T * vd * vr * 4), .zsum = try rig.output(T * vd * vr * 4), .halves = try rig.output(2 * T * hidden * 4) };
+    const split_out = try rig.output(T * hidden * 2);
     var most: usize = 0;
     for ([_]cuda.qmmf.Weight{ q_a, kv_a, q_b, gate_w, ix_q, wo[0], ix_k, ix_w, rk[0].q_b, rk[0].gate }) |x| most = @max(most, lane.partBytes(T, x));
     const dev: Device = .{ .r = &rig, .lane = &lane, .norms = &norms, .mla = &mla, .qk = &qk, .si = &si, .topk = &tk, .index = &ix, .hca = &hk, .part = if (most == 0) 0 else try rig.scratch(most) };
     const ww = .{ .q_a = q_a, .kv_a = kv_a, .q_b = q_b, .gate = gate_w, .ix_q = ix_q, .ix_k = ix_k, .ix_w = ix_w, .o = wo };
 
-    // the unsplit pass twice: the same bytes, all finite
-    try pass(dev, d, ww, parts);
+    // the unsplit pass twice, the family's forward (ernie5_5/forward.zig) from position 0: the same bytes, all finite
+    var problem: fam.config.Problem = .{};
+    const cfg = try fam.config.parse(a, fam.load.config_edit.release_json, &problem);
+    const fw: fam.weights.Dsa = .{ .q_a = q_a, .kv_a = kv_a, .q_b = q_b, .gate = gate_w, .ix_q = ix_q, .wo = wo, .ix_k = ix_k, .ix_w = ix_w, .q_b_ranks = .{ rk[0].q_b, rk[1].q_b }, .gate_ranks = .{ rk[0].gate, rk[1].gate }, .q_norm = d.qn_w, .kv_norm = d.kvn_w, .sinks = d.sinks, .k_w = d.k_w, .k_b = d.k_b, .u = d.u, .v = d.v, .wk = d.wk, .wv = d.wv };
+    const k: fam.forward.Kernels = .{ .d = gpu.d, .lane = &lane, .norms = &norms, .mla = &mla, .hca = &hk, .part = dev.part };
+    const kx: fam.forward.DsaKernels = .{ .qk = &qk, .si = &si, .topk = &tk, .index = &ix };
+    const bufs: fam.forward.DsaBufs = .{ .cache = d.cache, .ixk = d.ixk, .pos = d.posv, .icnt = d.icnt, .inv = d.inv, .qr = d.qr, .qrn = d.qrn, .kv = d.kv, .kvc = d.kvc, .kvn = d.kvn, .q = d.q, .qa = d.qa, .ixk_raw = d.ixk_raw, .qi_raw = d.qi_raw, .qi = d.qi, .wts = d.wts, .scores = d.scores, .picks = d.picks, .picked = d.picked, .tok = d.tok, .cnt = d.cnt, .ol = d.ol, .o = d.o, .ov = d.ov, .g = d.g, .y = d.y, .halves = d.halves, .parts = parts };
+    try fam.forward.dsaAttention(k, kx, rig.s, &cfg, &fw, T, bufs, d.h, d.out, 0, T);
     const first = try a.dupe(u8, try rig.bytes(d.out, T * hidden * 2));
-    try pass(dev, d, ww, parts);
+    try fam.forward.dsaAttention(k, kx, rig.s, &cfg, &fw, T, bufs, d.h, d.out, 0, T);
     try check.expect(std.mem.eql(u8, first, try rig.bytes(d.out, T * hidden * 2)), "ernie5_5-layer-dsa: two passes differ", .{});
     const out = std.mem.bytesAsSlice(u16, first);
     var nonfinite: usize = 0;
@@ -306,7 +265,7 @@ pub fn run(gpu: check.Gpu) !void {
     var same_sk = true;
     for (rk) |r| same_sk = same_sk and cuda.qmmf.slices(r.q_b) == cuda.qmmf.slices(q_b) and cuda.qmmf.slices(r.gate) == cuda.qmmf.slices(gate_w);
     try check.expect(same_sk, "ernie5_5-layer-dsa: a rank's q_b or gate slices K unlike the unsplit weight", .{});
-    try splitPass(dev, pf, d, ww, &rk, sp, false);
+    try splitPass(k, try fam.forward.splitKernels(&hk), rig.s, &cfg, &fw, bufs, &rk, sb, split_out, false);
     var stage_diff: usize = 0;
     inline for (.{
         .{ "q", "q", qh },    .{ "qa", "qa", row }, .{ "latent out", "ol", kv_lora }, .{ "attention", "o", vd },
@@ -318,11 +277,11 @@ pub fn run(gpu: check.Gpu) !void {
         std.debug.print("split {s}: {d} of {d} bf16 differ from the unsplit run\n", .{ stg[0], n, T * heads * stg[2] });
         stage_diff += n;
     }
-    const out_diff = util.diffCols(first, try rig.bytes(sp.out, T * hidden * 2), T, hidden, hidden, 0);
+    const out_diff = util.diffCols(first, try rig.bytes(split_out, T * hidden * 2), T, hidden, hidden, 0);
     std.debug.print("split out: {d} of {d} bf16 differ from the unsplit run\n", .{ out_diff, T * hidden });
     try check.expect(out_diff == 0 and stage_diff == 0, "ernie5_5-layer-dsa: the split run differs: out {d}, stages {d}", .{ out_diff, stage_diff });
-    try splitPass(dev, pf, d, ww, &rk, sp, true);
-    const ctl = util.diffCols(first, try rig.bytes(sp.out, T * hidden * 2), T, hidden, hidden, 0);
+    try splitPass(k, try fam.forward.splitKernels(&hk), rig.s, &cfg, &fw, bufs, &rk, sb, split_out, true);
+    const ctl = util.diffCols(first, try rig.bytes(split_out, T * hidden * 2), T, hidden, hidden, 0);
     std.debug.print("control, each rank's outputs from its own z (no all-reduce): {d} of {d} bf16 outputs differ\n", .{ ctl, T * hidden });
     try check.expect(ctl > 0, "ernie5_5-layer-dsa: the control (no all-reduce of z) matched the unsplit run", .{});
 
@@ -372,4 +331,9 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(moved[1] > 0 and moved[0] == 0, "ernie5_5-layer-dsa: the indexer control moved {d} choosing rows, {d} others", .{ moved[1], moved[0] });
 
     check.pass("ernie5_5-layer-dsa: {d} tokens, two passes byte-identical, all finite; split on two virtual ranks byte-identical in out and seven stages, its control (no all-reduce of z) off in {d} outputs; the indexer's control (q unturned) moves {d} of {d} choosing rows' lists; against float64 at the vendor's roundings at {d} rows, {d} of {d} bf16 outputs equal, |error| / row RMS mean {e:.3} max {e:.3}, {d} of {d} rows' key lists equal", .{ T, ctl, moved[1], T - ref.topk - ref.window, ref.rows.len, same, total, sum / @as(f64, @floatFromInt(total)), worst, lists_same, ref.rows.len });
+
+    // the forward again on fresh state: whole, in chunks across the window's edge and the first choosing row, by row
+    const cuts = try family.compare(&rig, a, k, kx, &fw, .{ .h = d.h, .posv = d.posv, .icnt = d.icnt, .inv = d.inv, .rows = T }, first);
+    std.debug.print("the forward on fresh state against the pass: {d}, {d} and {d} of {d} bf16 outputs differ whole, in chunks and row by row\n", .{ cuts[0], cuts[1], cuts[2], T * hidden });
+    try check.expect(cuts[0] == 0 and cuts[1] == 0 and cuts[2] == 0, "ernie5_5-layer-dsa: the forward in chunks or rows differs from the pass", .{});
 }
