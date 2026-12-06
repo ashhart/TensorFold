@@ -13,10 +13,10 @@ fn pair(ctx: anytype, base: []const u8, rank: usize, in: usize, out: usize) !voi
     try ctx.visit(try std.fmt.bufPrint(&buf, "{s}.lora_b", .{base}), &.{ out, rank });
 }
 
-const Proj = struct { name: []const u8, in: usize, out: usize };
+pub const Proj = struct { name: []const u8, in: usize, out: usize };
 
 /// The projections one layer's LoRA touches under `routing_and_out`; `linear` picks GatedDeltaNet over full attention.
-fn projections(d: Dims, linear: bool, buf: *[6]Proj) []const Proj {
+pub fn projections(d: Dims, linear: bool, buf: *[6]Proj) []const Proj {
     var n: usize = 0;
     const mixer: []const Proj = if (linear) &.{
         .{ .name = "linear_attn.in_proj_qkv", .in = d.hidden, .out = d.qkv_out },
