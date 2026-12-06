@@ -2,11 +2,18 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Sha256 = std.crypto.hash.sha2.Sha256;
-const config_sha = "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba";
-const tokenizer_config_sha = "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15";
-const ranks_sha = "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315";
-const tokenizer_sha = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e";
-const template_sha = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0";
+
+/// The SHA-256 each file must have: the published Ultra snapshot's; the asset tests inject their own.
+pub const Pins = struct {
+    config: []const u8 = "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+    tokenizer_config: []const u8 = "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
+    ranks: []const u8 = "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+    tokenizer: []const u8 = "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+    template: []const u8 = "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+};
+
+/// The file a load stopped at and the SHA-256 it must have; empty when no pinned file was being read.
+pub const Why = struct { path: []const u8 = "", pin: []const u8 = "" };
 
 pub const Bundle = struct {
     json: []const u8,
@@ -37,15 +44,17 @@ fn matches(bytes: []const u8, hex: []const u8) bool {
     return std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), hex);
 }
 
-fn checked(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, limit: usize) ![]u8 {
+fn checked(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, limit: usize, why: *Why) ![]u8 {
+    why.* = .{ .path = path, .pin = expected };
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(limit));
     errdefer a.free(bytes);
     if (!matches(bytes, expected)) return error.Qwen4TokenizerDigest;
+    why.* = .{};
     return bytes;
 }
 
-/// Return paths only for the pinned model config and when neither ordinary tokenizer file exists.
-fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Paths {
+/// Paths for the pinned config with no ordinary tokenizer; a tokenizer-compat/ copy stands for a bundled file.
+fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, config_pin: []const u8) !?Paths {
     const config = try std.fs.path.join(a, &.{ model_dir, "config.json" });
     defer a.free(config);
     const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 10)) catch |e| switch (e) {
@@ -53,7 +62,7 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Pa
         else => return e,
     };
     defer a.free(raw_config);
-    if (!matches(raw_config, config_sha)) return null;
+    if (!matches(raw_config, config_pin)) return null;
     for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
         const path = try std.fs.path.join(a, &.{ model_dir, candidate });
         defer a.free(path);
@@ -63,27 +72,36 @@ fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Pa
     defer if (exe == null) a.free(executable);
     const bin = std.fs.path.dirname(executable) orelse return error.MissingReleaseLocation;
     const root = std.fs.path.dirname(bin) orelse return error.MissingReleaseLocation;
+    const own_json = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "tokenizer.json" });
+    const own_jinja = try std.fs.path.join(a, &.{ model_dir, "tokenizer-compat", "chat_template.jinja" });
     return .{
         .tokenizer_config = try std.fs.path.join(a, &.{ model_dir, "tokenizer_config.json" }),
         .ranks = try std.fs.path.join(a, &.{ model_dir, "tiktoken.model" }),
-        .json = try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
-        .jinja = try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
+        .json = if (try present(io, own_json)) own_json else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" }),
+        .jinja = if (try present(io, own_jinja)) own_jinja else try std.fs.path.join(a, &.{ root, "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" }),
     };
 }
 
-/// The allocator is the caller's text arena. The executable path is injectable in the asset tests.
-pub fn loadAt(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8) !?Bundle {
-    const p = (try paths(a, io, model_dir, exe)) orelse return null;
-    a.free(try checked(a, io, p.tokenizer_config, tokenizer_config_sha, 64 << 10));
-    a.free(try checked(a, io, p.ranks, ranks_sha, 8 << 20));
+/// The allocator is the caller's text arena. The executable path and the pins are injectable in the asset tests.
+pub fn loadAt(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, pins: Pins, why: *Why) !?Bundle {
+    const p = (try paths(a, io, model_dir, exe, pins.config)) orelse return null;
+    a.free(try checked(a, io, p.tokenizer_config, pins.tokenizer_config, 64 << 10, why));
+    a.free(try checked(a, io, p.ranks, pins.ranks, 8 << 20, why));
     return .{
-        .json = try checked(a, io, p.json, tokenizer_sha, 24 << 20),
-        .jinja = try checked(a, io, p.jinja, template_sha, 64 << 10),
+        .json = try checked(a, io, p.json, pins.tokenizer, 24 << 20, why),
+        .jinja = try checked(a, io, p.jinja, pins.template, 64 << 10, why),
     };
 }
 
-pub fn load(a: Allocator, io: std.Io, model_dir: []const u8) !?Bundle {
-    return loadAt(a, io, model_dir, null);
+pub fn load(a: Allocator, io: std.Io, model_dir: []const u8, why: *Why) !?Bundle {
+    return loadAt(a, io, model_dir, null, .{}, why);
+}
+
+/// The startup refusal: the error, and the file being read with the SHA-256 it must have.
+pub fn refusal(pa: Allocator, err: anyerror, why: Why) ![]const u8 {
+    const head = "cannot load pinned Qwen4 Ultra release tokenizer assets";
+    if (why.path.len == 0) return std.fmt.allocPrint(pa, head ++ " ({s})", .{@errorName(err)});
+    return std.fmt.allocPrint(pa, head ++ " ({s}): {s} must have SHA-256 {s}", .{ @errorName(err), why.path, why.pin });
 }
 
 pub const WitnessFiles = struct {
@@ -92,6 +110,6 @@ pub const WitnessFiles = struct {
 };
 
 pub fn witnessFiles(a: Allocator, io: std.Io, model_dir: []const u8) !?WitnessFiles {
-    const p = (try paths(a, io, model_dir, null)) orelse return null;
+    const p = (try paths(a, io, model_dir, null, (Pins{}).config)) orelse return null;
     return .{ .paths = .{ p.ranks, p.json, p.jinja } };
 }
