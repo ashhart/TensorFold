@@ -4,7 +4,6 @@
 
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
-#include "quant/e4m3_decode.hpp"
 
 #include <cstdint>
 
@@ -23,6 +22,14 @@ struct ModelFp8 {
     float* out;           // (m, n)
     int m, n, k;
 };
+
+// An E4M3 code as the f32 it names, exactly: 0x7f and 0xff are NaN and refused at read.
+__device__ __forceinline__ float fp8_level(unsigned c) {
+    const unsigned e = (c >> 3) & 0xfu, m = c & 0x7u;
+    const float v = e == 0 ? static_cast<float>(m) * 0.125f * __uint_as_float((127u - 6u) << 23)
+                           : (1.0f + static_cast<float>(m) * 0.125f) * __uint_as_float((e + 120u) << 23);
+    return (c & 0x80u) != 0 ? -v : v;
+}
 
 // The row a block reads, clamped so a block past the end reads the last row.
 __device__ __forceinline__ int fp8_row(int m, int row) { return row < m ? row : m - 1; }
@@ -66,7 +73,7 @@ __device__ __forceinline__ void fp8_block(ModelFp8 a) {
             for (int r = 0; r < 4; ++r) q[r] = 0.f;
             // not unrolled: 64 steps of four rows spill the thread's registers
             for (int j = 0; j < kFpChunk; ++j) {
-                const float lvl = e4m3_to_f32_branchless(codes[col][j]);
+                const float lvl = fp8_level(codes[col][j]);
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
                     q[r] = fmaf(lvl, static_cast<float>(xs[ty * 4 + r][j]), q[r]);
@@ -122,7 +129,7 @@ __device__ __forceinline__ void fp8_small(ModelFp8 a) {
             const int col = c0 + c;
             float q = 0.f;
             for (int j = 0; j < kFpChunk; ++j) {
-                q = fmaf(e4m3_to_f32_branchless(codes[col][j]), static_cast<float>(xs[row][j]), q);
+                q = fmaf(fp8_level(codes[col][j]), static_cast<float>(xs[row][j]), q);
             }
             acc[c] += q;
         }

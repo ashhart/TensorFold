@@ -56,13 +56,14 @@ pub fn Session(comptime M: type) type {
             return s.epochs.lastFault();
         }
 
-        pub fn checkEpoch(s: *const Self, epoch: u64) error{MetalQueueEpochStale}!void {
-            return s.epochs.requireEpoch(epoch);
+        pub fn checkEpoch(s: *const Self, epoch: u64) !void {
+            try s.epochs.requireEpoch(epoch);
+            try s.ensureHealthy();
         }
 
         fn ensureHealthy(s: *const Self) !void {
             if (s.epochs.isQuarantined()) return error.MetalQueueQuarantined;
-            if (s.failed) return error.MetalDeviceFailed;
+            if (s.failed or s.epochs.state == .faulted) return error.MetalDeviceFailed;
         }
 
         pub fn begin(s: *Self) !void {
@@ -180,20 +181,20 @@ pub fn Session(comptime M: type) type {
 
         fn retire(s: *Self, wait: bool) !void {
             var bad = false;
-            var fault_reason: []const u8 = "Metal command buffer failed";
-            var fault_epoch = s.epochs.currentEpoch();
             while (s.pending.items.len > 0) {
                 const entry = s.pending.items[0];
                 if (wait) entry.cb.waitWithin(@import("command.zig").wait_ms) catch |err| {
+                    s.failed = true;
                     s.epochs.recordFault(entry.epoch, queue_epoch.monotonicNs(), @errorName(err), s.label);
                     return err;
                 };
                 const status = entry.cb.status();
                 if (status != .completed and status != .@"error") break;
-                if (entry.cb.failure()) |msg| {
+                const reason = entry.cb.failure();
+                if (status == .@"error" or reason != null) {
                     if (!bad) {
-                        fault_reason = std.mem.span(msg);
-                        fault_epoch = entry.epoch;
+                        const text = if (reason) |msg| std.mem.span(msg) else "Metal command buffer failed";
+                        s.epochs.recordFault(entry.epoch, queue_epoch.monotonicNs(), text, s.label);
                     }
                     bad = true;
                 }
@@ -202,7 +203,6 @@ pub fn Session(comptime M: type) type {
             }
             if (bad) {
                 s.failed = true;
-                s.epochs.recordFault(fault_epoch, queue_epoch.monotonicNs(), fault_reason, s.label);
                 return error.MetalDeviceFailed;
             }
         }
@@ -213,6 +213,11 @@ pub fn Session(comptime M: type) type {
         }
 
         pub fn drain(s: *Self) !void {
+            try s.drainRetained();
+            try s.ensureHealthy();
+        }
+
+        fn drainRetained(s: *Self) !void {
             if (s.active != null) return error.MetalCommandUnsubmitted;
             try s.retire(true);
             if (s.pending.items.len != 0) return error.MetalCommandIncomplete;
@@ -225,13 +230,20 @@ pub fn Session(comptime M: type) type {
 
         /// As recover, with an explicit monotonic timestamp for deterministic circuit-breaker testing.
         pub fn recoverAt(s: *Self, new_queue: M.Queue, residency_rebind_hook: ?RebindHook, now_ns: u64) !u64 {
+            if (s.epochs.state == .active) return error.MetalQueueNotFaulted;
             try s.epochs.checkRecoveryAllowed(now_ns);
             s.discard();
             s.retire(true) catch |err| switch (err) {
                 error.MetalDeviceFailed => {},
-                else => return err,
+                else => {
+                    s.epochs.recordRecoveryAttempt(now_ns);
+                    return err;
+                },
             };
-            if (s.pending.items.len != 0) return error.MetalCommandIncomplete;
+            if (s.pending.items.len != 0) {
+                s.epochs.recordRecoveryAttempt(now_ns);
+                return error.MetalCommandIncomplete;
+            }
             const old_queue = s.queue;
             if (residency_rebind_hook) |hook| hook.detach(hook.ctx, old_queue);
             s.queue = new_queue;
@@ -244,7 +256,7 @@ pub fn Session(comptime M: type) type {
 
         /// A reported completed fault permits teardown on retry; failed completion retains every owner.
         pub fn deinit(s: *Self) !void {
-            try s.drain();
+            try s.drainRetained();
             s.pending.deinit(s.a);
             s.* = undefined;
         }
