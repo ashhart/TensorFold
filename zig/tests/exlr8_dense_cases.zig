@@ -108,6 +108,8 @@ pub fn synthetic(c: Case, seed: u64) !Packed {
             m.data[0] = tensor(.f32, &.{ c.out, c.in }, scratch[0]);
         },
         .trellis => return error.TrellisHasItsOwnKernels,
+        // the v4 additions have their own synthetic cases in the qualification contract
+        .int8, .fp8_b32, .row_trellis => return error.Exlr8SyntheticFormat,
     }
     const p = try pack(m);
     a.free(scratch[0]);
