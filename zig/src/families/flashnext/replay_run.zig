@@ -133,7 +133,9 @@ pub const Run = struct {
     sel_meta_pipe: mtl.Pipeline = undefined,
     pool_abs_pipe: mtl.Pipeline = undefined,
     pool_pos_pipe: mtl.Pipeline = undefined, // fz_idx_pool_pos: an image stream's blocks at their three positions (the standard frame)
+    text_root: []const u8 = "language_model.", // checkpoint text prefix (`language_model.` or top-level `""`)
     ngram: []const u8 = "shard_", // how the checkpoint spells its n-gram table shards (index.ngramSpelling)
+    ngram_layout: @import("index.zig").NgramLayout = .sharded,
 
     load_limit: u64 = 0,
     objects: @import("../../core/owned.zig").Owner(mtl) = .{},
@@ -285,13 +287,13 @@ pub const Run = struct {
     pub fn group(r: *Run, first: usize, count: usize, suffix: []const u8) !Buf {
         var total: usize = 0;
         var name: [160]u8 = undefined;
-        const fmt = "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.{s}{d}.{s}";
-        for (first..first + count) |s| total += (try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.ngram, s, suffix }))).len;
+        const fmt = "{s}model.layers.1.ple.ple_embedding.ngram_embedding.{s}{d}.{s}";
+        for (first..first + count) |s| total += (try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.text_root, r.ngram, s, suffix }))).len;
         const b = try r.allocate(total);
         errdefer b.deinit();
         var at: usize = 0;
         for (first..first + count) |s| {
-            const e = try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.ngram, s, suffix }));
+            const e = try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.text_root, r.ngram, s, suffix }));
             try readAll(e.fd, b.contents()[at .. at + e.len], e.at);
             at += e.len;
         }
