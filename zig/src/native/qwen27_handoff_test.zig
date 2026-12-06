@@ -376,3 +376,90 @@ test "qwen27 hand-off: consumer A->B->A openModelBound refusal and in-place rewr
         try t.expectEqual(error.CheckpointChanged, err);
     }
 }
+
+fn initGeometryRunner(model: *tf.qwen27.model.Model, runner: *tf.qwen27.decode_round.Runner, caches: []tf.qwen27.attention.Cache, c: tf.qwen27.config.Config) !void {
+    model.config = c;
+    var gdn_layers: usize = 0;
+    var attn_layers: usize = 0;
+    for (0..c.layers) |i| {
+        if (c.kind(i) == .linear) gdn_layers += 1 else attn_layers += 1;
+    }
+    const shape = try tf.qwen27.gdn_contract.Shape.init(c);
+    runner.model = model;
+    runner.slots = 1;
+    runner.caches = caches[0..attn_layers];
+    runner.gdn.budget = try tf.qwen27.gdn_pool.Budget.init(shape, gdn_layers, 1, 16);
+}
+
+test "qwen27 hand-off: startup geometry accepts Qwen3.8-27B and refuses Qwen3.5-9B and wrong schedule before attach" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\": 8}" });
+    try landShard(io, tmp.dir, 1);
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var bound = try tf.checkpoint_identity.Bound.stamp(gpa, io, dir);
+    defer bound.deinit();
+    // TensorFold/Qwen3.8-27B-MLX-4bit (rev 70ae7fac / 22d8d538) and mlx-community/Qwen3.5-9B-MLX-4bit (rev 938d8919).
+    const q27_json =
+        \\{"model_type":"qwen3_5","eos_token_id":[248046,248044],
+        \\ "quantization":{"group_size":64,"bits":4,"mode":"affine"},"tie_word_embeddings":false,
+        \\ "text_config":{"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\ "output_gate_type":"swish","eos_token_id":248044,"head_dim":256,"linear_key_head_dim":128,
+        \\ "linear_value_head_dim":128,"linear_conv_kernel_dim":4,"hidden_size":5120,"intermediate_size":17408,
+        \\ "num_hidden_layers":64,"vocab_size":248320,"linear_num_key_heads":16,"linear_num_value_heads":48,
+        \\ "num_attention_heads":24,"num_key_value_heads":4,"rms_norm_eps":1e-06,"full_attention_interval":4,
+        \\ "max_position_embeddings":262144,"tie_word_embeddings":false,
+        \\ "rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],"partial_rotary_factor":0.25,
+        \\ "rope_theta":10000000,"rope_type":"default"}}}
+    ;
+    const q9_json =
+        \\{"model_type":"qwen3_5","quantization":{"group_size":64,"bits":4,"mode":"affine"},
+        \\ "text_config":{"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\ "eos_token_id":248044,"head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,
+        \\ "linear_conv_kernel_dim":4,"hidden_size":4096,"intermediate_size":12288,"num_hidden_layers":32,
+        \\ "vocab_size":248320,"linear_num_key_heads":16,"linear_num_value_heads":32,"num_attention_heads":16,
+        \\ "num_key_value_heads":4,"rms_norm_eps":1e-06,"full_attention_interval":4,"max_position_embeddings":262144,
+        \\ "rope_parameters":{"mrope_interleaved":true,"mrope_section":[11,11,10],"partial_rotary_factor":0.25,
+        \\ "rope_theta":10000000,"rope_type":"default"}}}
+    ;
+    const c27 = try tf.qwen27.config.parse(gpa, q27_json, null);
+    var caches: [16]tf.qwen27.attention.Cache = undefined;
+    var model27: tf.qwen27.model.Model = undefined;
+    var h27: Attached = .{};
+    try initGeometryRunner(&model27, &h27.runner, &caches, c27);
+    try t.expect(remote.fitsConfig(c27));
+    try t.expect(remote.fits(&h27.runner));
+
+    const flags: Remote.Flags = .{ .url = "http://localhost", .link = "test" };
+    const c9 = try tf.qwen27.config.parse(gpa, q9_json, null);
+    var model9: tf.qwen27.model.Model = undefined;
+    var h9: Attached = .{};
+    try initGeometryRunner(&model9, &h9.runner, &caches, c9);
+    var why: []const u8 = "";
+    try t.expectError(error.HybridGeometryDiffers, remote.attach(&h9, io, a, flags, &bound, undefined, &why));
+    try t.expect(h9.link == null and h9.host.remote == null and h9.host.resume_peek == null);
+    try t.expect(std.mem.indexOf(u8, why, "Qwen3.8-27B states only") != null);
+
+    // Same-total-bytes control: 48 linear + 16 attention with wrong schedule must be refused before attach.
+    var c_sched = c27;
+    for (0..c_sched.layers) |i| c_sched.kinds[i] = if (i % 4 == 0) .attention else .linear;
+    var model_sched: tf.qwen27.model.Model = undefined;
+    var h_sched: Attached = .{};
+    try initGeometryRunner(&model_sched, &h_sched.runner, &caches, c_sched);
+    try t.expectEqual(tf.fabric.hybrid_state.qwen27.bytes(remote.block), tf.qwen27.snapshot.slotBytes(&h_sched.runner, null, remote.block));
+    why = "";
+    try t.expectError(error.HybridGeometryDiffers, remote.attach(&h_sched, io, a, flags, &bound, undefined, &why));
+    try t.expect(h_sched.link == null and h_sched.host.remote == null and h_sched.host.resume_peek == null);
+    try t.expect(std.mem.indexOf(u8, why, "Qwen3.8-27B states only") != null);
+
+    var c_loop = c27;
+    c_loop.looped = true;
+    try t.expect(!remote.fitsConfig(c_loop));
+    var c_ranks = c27;
+    c_ranks.ranks = 2;
+    try t.expect(!remote.fitsConfig(c_ranks));
+}
