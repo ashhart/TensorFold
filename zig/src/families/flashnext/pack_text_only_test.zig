@@ -197,9 +197,9 @@ fn q4(list: *std.ArrayList(Spec), a: std.mem.Allocator, name: []const u8, rows: 
     const words = try a.alloc(u32, rows * kw);
     for (words, 0..) |*w, i| w.* = base + @as(u32, @intCast(i));
     const s = try a.alloc(u16, rows * kg);
-    @memset(s, bf16_one);
+    for (s, 0..) |*word, i| word.* = 0x3c00 + @as(u16, @intCast(i));
     const b = try a.alloc(u16, rows * kg);
-    @memset(b, 0);
+    for (b, 0..) |*word, i| word.* = 0x3400 + @as(u16, @intCast(i));
     try list.append(a, .{ .name = try std.fmt.allocPrint(a, "{s}.weight", .{name}), .dtype = "U32", .shape = try a.dupe(u64, &.{ rows, kw }), .bytes = std.mem.sliceAsBytes(words) });
     try list.append(a, .{ .name = try std.fmt.allocPrint(a, "{s}.scales", .{name}), .dtype = "BF16", .shape = try a.dupe(u64, &.{ rows, kg }), .bytes = std.mem.sliceAsBytes(s) });
     try list.append(a, .{ .name = try std.fmt.allocPrint(a, "{s}.biases", .{name}), .dtype = "BF16", .shape = try a.dupe(u64, &.{ rows, kg }), .bytes = std.mem.sliceAsBytes(b) });
@@ -367,6 +367,23 @@ test "top-level 4-bit g64 checkpoint with fused HC and 16 per-head PLE tables bu
         defer dec.close(io);
         const ahc_down = dec.get("L0.ahc.down.w").?;
         try std.testing.expectEqual(@as(usize, 68), ahc_down.dim(0));
+        for (0..2) |layer| {
+            for ([_][]const u8{ "ahc", "mhc" }, [_]u32{ 1_000_000, 1_300_000 }) |hc, seed| {
+                var want_w: [68 * 32]u32 = undefined;
+                for (&want_w, 0..) |*word, i| word.* = seed + @as(u32, @intCast(layer)) * 500_000 + @as(u32, @intCast(i));
+                var want_s: [68 * 4]u16 = undefined;
+                var want_b: [68 * 4]u16 = undefined;
+                for (&want_s, &want_b, 0..) |*s, *b, i| {
+                    s.* = 0x3c00 + @as(u16, @intCast(i));
+                    b.* = 0x3400 + @as(u16, @intCast(i));
+                }
+                // Full slices include low-rank rows 0..64 and inject rows 64..68, with no gap or reordering.
+                inline for (.{ .{ "w", std.mem.sliceAsBytes(&want_w) }, .{ "s", std.mem.sliceAsBytes(&want_s) }, .{ "b", std.mem.sliceAsBytes(&want_b) } }) |part| {
+                    const name = try std.fmt.allocPrint(a, "L{d}.{s}.down.{s}", .{ layer, hc, part[0] });
+                    try std.testing.expectEqualSlices(u8, part[1], dec.get(name).?.bytes);
+                }
+            }
+        }
         const widths_bytes = dec.get("L0.ahc.widths").?.bytes;
         const want_w = [4]u32{ 4, 64, 4, 64 };
         for (want_w, 0..) |want, i| try std.testing.expectEqual(want, std.mem.readInt(u32, widths_bytes[i * 4 ..][0..4], .little));
