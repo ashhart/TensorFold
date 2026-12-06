@@ -142,7 +142,7 @@ pub fn splitAt(start: usize, from: usize, world: usize) bool {
     return from > 0 and world > 1 and start >= from;
 }
 
-/// sparse.select_tokens: rows' tokens (i32 [rows][g.width()], ascending, -1 padded; on pages their rows); 0 if dense.
+/// sparse.select_tokens: selected tokens (i32 [rows][w], page rows unless `t.logical`); count 0 if dense.
 pub fn selectTokens(set: glue.Set, ops: cuda.Module, stream: cuda.Stream, qi: u64, wts: u64, w_stride: usize, pk: u64, t: latent.Table, pos: u64, host_pos: usize, rows: usize, heads: usize, d: usize, g: Geometry, np_max_cap: usize, s: Scratch, tokens: u64, counts: u64) !void {
     return selectTokensProfile(set, ops, stream, qi, wts, w_stride, pk, t, pos, host_pos, rows, heads, d, g, np_max_cap, s, tokens, counts, null, null);
 }
@@ -211,7 +211,8 @@ pub fn selectTokensProfile(set: glue.Set, ops: cuda.Module, stream: cuda.Stream,
     args.add(@as(c_int, @intCast(g.topk)));
     args.add(tokens);
     args.add(counts);
-    args.add(t.pt);
+    // an E4M3 cache's chunks take each logical token through the table themselves; BF16's read page rows directly
+    args.add(if (t.logical) @as(u64, 0) else t.pt);
     args.add(@as(i64, @intCast(t.page_rows)));
     args.add(@as(c_int, @intCast(g.pool)));
     try cuda_pdl.launch(assemble, .{ .grid = .{ .x = @intCast(rows) }, .block = .{ .x = 256 } }, stream, &args);
