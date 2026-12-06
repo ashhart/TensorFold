@@ -7,7 +7,8 @@ const host = qa.host;
 
 const usage = "usage: tf-qwen3-asr MODEL_DIR CLIP.wav [--case DIR [--ids-only] [--min-cos X]] [--tokens N] [--check-one-row]\n" ++
     "  with a case, a gate: exit 1 when the prompt or transcript differs or a stage's cosine is under X (default 0.99)\n" ++
-    "  --check-one-row: every projection's rows also on the other algorithm (1-row vs batch), exit 1 on a differing bit\n";
+    "  --check-one-row: with TF_QWEN3_CUDA_ONE_ROW=1, every projection's rows also on the other algorithm (1-row vs batch),\n" ++
+    "    exit 1 on a differing bit\n";
 const eos = [_]u32{ 151645, 151643 };
 
 fn seconds() f64 {
@@ -107,6 +108,10 @@ pub fn main(init: std.process.Init) !u8 {
             std.debug.print(usage, .{});
             return 2;
         }
+    }
+    if (check_one_row and !try cuda.one_row.enabled()) {
+        std.debug.print("--check-one-row compares the opt-in 1-row algorithm: set TF_QWEN3_CUDA_ONE_ROW=1\n", .{});
+        return 2;
     }
     const cfg = try host.config.read(gpa, io, args[1]);
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, args[2], gpa, .limited(1 << 31));

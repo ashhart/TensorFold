@@ -20,4 +20,5 @@ test {
     _ = engine;
     _ = native;
     _ = pass;
+    _ = @import("cuda/gemm_opt_in_test.zig");
 }

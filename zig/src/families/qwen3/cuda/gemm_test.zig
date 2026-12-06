@@ -42,6 +42,13 @@ fn rowsAgree(g: *gemm.Gemms, dev: *Device, pr: *one_row.Probe, n: usize, k: usiz
     return std.mem.eql(u8, pr.want, pr.got);
 }
 
+/// Gemms with the 1-row algorithm opted in, as TF_QWEN3_CUDA_ONE_ROW=1 gives it.
+fn optIn(a: std.mem.Allocator, d: *const cuda.Driver) !gemm.Gemms {
+    var g = try gemm.Gemms.init(a, d);
+    g.one_rows = true;
+    return g;
+}
+
 /// New input rows for a probe: the same classes on another seed than the admission's.
 fn reseed(pr: *one_row.Probe, k: usize, seed: u64) !void {
     const x = try gpa.alloc(u16, one_row.rows * k);
@@ -54,7 +61,7 @@ test "qwen3 gemm: a 1-row call gives each row's bits in a batch of 64, for every
     var dev: Device = undefined;
     try dev.open();
     defer dev.close();
-    var g = try gemm.Gemms.init(gpa, &dev.d);
+    var g = try optIn(gpa, &dev.d);
     defer g.deinit();
     for (pairs) |nk| {
         const n, const k = nk;
@@ -90,7 +97,7 @@ test "qwen3 gemm control: a planted split-K 1-row candidate gives other bits, is
     var dev: Device = undefined;
     try dev.open();
     defer dev.close();
-    var g = try gemm.Gemms.init(gpa, &dev.d);
+    var g = try optIn(gpa, &dev.d);
     defer g.deinit();
     const n = 1024;
     const k = 3072;
@@ -128,7 +135,7 @@ test "qwen3 gemm: each allocation of a plan failing in turn leaks nothing; one i
     var fell_back: usize = 0;
     while (true) : (failed += 1) {
         var failing = t.FailingAllocator.init(gpa, .{ .fail_index = failed });
-        var g = try gemm.Gemms.init(failing.allocator(), &dev.d);
+        var g = try optIn(failing.allocator(), &dev.d);
         defer g.deinit();
         const held = cuda.usage(false).device;
         const p = g.plan(1024, 1024) catch |e| {
@@ -177,7 +184,7 @@ test "qwen3 gemm fallback: a 1-row heuristic that refuses or finds nothing keeps
     const cases = [_]struct { Answer, usize }{ .{ .none, 1 }, .{ .refuse, 2 }, .{ .none, 2 } };
     for (cases) |case| {
         const answer, const passes = case;
-        var g = try gemm.Gemms.init(gpa, &dev.d);
+        var g = try optIn(gpa, &dev.d);
         defer g.deinit();
         real_heuristic = g.lt.api.cublasLtMatmulAlgoGetHeuristic;
         g.lt.api.cublasLtMatmulAlgoGetHeuristic = stubHeuristic;
@@ -208,7 +215,7 @@ test "qwen3 gemm fallback: each 1-row probe device buffer refused in turn keeps 
     defer _ = cuda.setAllocationLimit(old_limit) catch unreachable;
     var before: usize = 0;
     for (sizes) |size| {
-        var g = try gemm.Gemms.init(gpa, &dev.d);
+        var g = try optIn(gpa, &dev.d);
         defer g.deinit();
         const u = cuda.usage(true);
         const held = u.device + u.host;
@@ -302,7 +309,7 @@ test "qwen3 gemm check mode: a refused second 1-row launch drains the stream bef
     var dev: Device = undefined;
     try dev.open();
     defer dev.close();
-    var g = try gemm.Gemms.init(gpa, &dev.d);
+    var g = try optIn(gpa, &dev.d);
     defer g.deinit();
     const n = 1024;
     const k = 3072;
@@ -325,7 +332,7 @@ test "qwen3 gemm probeSame: a refused second candidate launch drains the context
     var dev: Device = undefined;
     try dev.open();
     defer dev.close();
-    var g = try gemm.Gemms.init(gpa, &dev.d);
+    var g = try optIn(gpa, &dev.d);
     defer g.deinit();
     const n = 1024;
     const k = 3072;
@@ -345,7 +352,7 @@ test "qwen3 gemm check mode control: a planted split-K 1-row algorithm's rows co
     var dev: Device = undefined;
     try dev.open();
     defer dev.close();
-    var g = try gemm.Gemms.init(gpa, &dev.d);
+    var g = try optIn(gpa, &dev.d);
     defer g.deinit();
     const n = 1024;
     const k = 3072;

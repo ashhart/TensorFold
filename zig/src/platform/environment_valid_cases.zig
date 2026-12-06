@@ -21,6 +21,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "1", .n = 1 },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .raw = "0", .n = 0 },
     .{ .name = "TF_MINIMAX_Q8_GROUPED", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN3_CUDA_ONE_ROW", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN3_CUDA_ONE_ROW", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "40", .n = 40 },
     .{ .name = "TF_Q27_IDLE_RELEASE", .raw = "86400", .n = 86400 },
