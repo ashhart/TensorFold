@@ -38,6 +38,15 @@ pub fn steps(b: *std.Build, o: Options) void {
     o.test_step.dependOn(&select_host.step);
     const select_what = "Which entry and records `image <group>` runs, and its exit status, on fixtures without a GPU";
     b.step("test-hip-contract-select-host", select_what).dependOn(&select_host.step);
+    const index_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_flashnext_index.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"index select oracle:"} }));
+    o.test_step.dependOn(&index_host.step);
+    b.step("test-flashnext-index-contract-hip-host", "The index select contract's oracle on tie and order fixtures without a GPU").dependOn(&index_host.step);
     const lighton_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_lighton_ref_test.zig"),
         .target = b.graph.host,
