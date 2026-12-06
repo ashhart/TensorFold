@@ -112,6 +112,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
 
 - Ling checkpoint admission refuses overflowing layer/shared-expert sizes and invalid norm, RoPE and routing scalars before weight loading (#1247).
+- Living Weights on CUDA: a host test now opens every model type the CUDA engine lists or registers with `--slide`; each must belong to a family that declares a learner (today nemotron_h, nemotron_h_omni, qwen3_5 and qwen4_exp) or be refused by name before its checkpoint is read. It found qwen3_5_moe, kolibri1 and kolibri1_1 reading config.json's rope scaling first, so the CUDA opener now refuses `--slide` for a family without a learner ahead of that read; serving without `--slide` is unchanged (part of #1801).
 
 - XPU Qwen4 FP8: reject activation, normalization, recurrent-state and RoPE settings that differ from the fixed W8A16 kernels before loading weights (#6317).
 - XPU DFlash2: let shared lane depth selection compare drafts with each stream's measured plain decode cost (#6387).
