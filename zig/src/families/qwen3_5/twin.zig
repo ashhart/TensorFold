@@ -48,18 +48,8 @@ pub fn load(device: mtl.Device, ks: *const kernels.Kernels, w: *const wts.Weight
     errdefer t.pipelines.deinit();
     var seen: [16][2]usize = undefined;
     var count: usize = 0;
-    var all: [4 + 5 * w.blocks.len]wts.Linear = undefined;
-    var n_all: usize = 0;
-    all[n_all] = w.head();
-    n_all += 1;
-    for (w.blocks) |b| {
-        for ([_]wts.Linear{ b.gate, b.up, b.down }) |l| put(&all, &n_all, l);
-        switch (b.mixer) {
-            .delta => |d| for ([_]wts.Linear{ d.qkv, d.z, d.a, d.b, d.out }) |l| put(&all, &n_all, l),
-            .attention => |a| for ([_]wts.Linear{ a.q, a.k, a.v, a.out }) |l| put(&all, &n_all, l),
-        }
-    }
-    outer: for (all[0..n_all]) |l| {
+    const all = inventory(w);
+    outer: for (all.items[0..all.len]) |l| {
         for (seen[0..count]) |s| if (s[0] == l.outputs and s[1] == l.inputs) continue :outer;
         if (count == seen.len) break;
         seen[count] = .{ l.outputs, l.inputs };
@@ -70,6 +60,32 @@ pub fn load(device: mtl.Device, ks: *const kernels.Kernels, w: *const wts.Weight
         if (ok and t.len < max_shapes) try t.add(l.outputs, l.inputs);
     }
     return t;
+}
+
+pub fn inventory(w: *const wts.Weights) struct { items: [1 + 8 * @import("config.zig").layers]wts.Linear, len: usize } {
+    var all: [1 + 8 * w.blocks.len]wts.Linear = undefined;
+    var n_all: usize = 0;
+    all[n_all] = w.head();
+    n_all += 1;
+    for (w.blocks) |b| {
+        for ([_]wts.Linear{ b.gate, b.up, b.down }) |l| put(&all, &n_all, l);
+        switch (b.mixer) {
+            .delta => |d| for ([_]wts.Linear{ d.qkv, d.z, d.a, d.b, d.out }) |l| put(&all, &n_all, l),
+            .attention => |a| for ([_]wts.Linear{ a.q, a.k, a.v, a.out }) |l| put(&all, &n_all, l),
+        }
+    }
+    return .{ .items = all, .len = n_all };
+}
+
+pub fn outputBuffers(device: mtl.Device, bytes: usize) ![3]mtl.Buffer {
+    var outs: [3]mtl.Buffer = undefined;
+    var initialized: usize = 0;
+    errdefer for (outs[0..initialized]) |out| out.deinit();
+    for (&outs) |*out| {
+        out.* = try device.buffer(bytes, mtl.ResourceOptions.shared);
+        initialized += 1;
+    }
+    return outs;
 }
 
 fn put(list: []wts.Linear, n: *usize, l: wts.Linear) void {
@@ -89,8 +105,7 @@ fn exact(device: mtl.Device, p: *const simd.Pipelines, ks: *const kernels.Kernel
     defer x.deinit();
     var prng = std.Random.DefaultPrng.init(0x35_0001);
     for (x.slice(u16, rows * k)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
-    var outs: [3]mtl.Buffer = undefined;
-    for (&outs) |*o| o.* = try device.buffer(rows * n * 2, mtl.ResourceOptions.shared);
+    const outs = try outputBuffers(device, rows * n * 2);
     defer for (outs) |o| o.deinit();
     const own = ks.projection(n, k).?;
     const one = try simd.call(p, n, k, 1, true, false, 0);

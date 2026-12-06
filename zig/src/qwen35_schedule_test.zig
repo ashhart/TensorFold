@@ -206,3 +206,52 @@ test "Qwen greedy: the switch, sampling, logprobs and grammar keep host selectio
     inline for (.{ Case{ .fast = false, .sampled = false, .logged = false, .masked = false }, Case{ .fast = true, .sampled = true, .logged = false, .masked = false }, Case{ .fast = true, .sampled = false, .logged = true, .masked = false }, Case{ .fast = true, .sampled = false, .logged = false, .masked = true } }) |case|
         try std.testing.expect(!fwd.gpuPick(case.fast, case.sampled, case.logged, case.masked));
 }
+
+test "Qwen Metal twin: inventory visits the real 24-layer projection pattern" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    const inventory = family.twin.inventory(&f.model.weights);
+    try std.testing.expectEqual(@as(usize, 24), f.model.weights.blocks.len);
+    try std.testing.expectEqual(@as(usize, 187), inventory.len);
+    try std.testing.expectEqual(f.model.weights.head().weight.buffer.id, inventory.items[0].weight.buffer.id);
+    var at: usize = 1;
+    for (f.model.weights.blocks, 0..) |block, i| {
+        try std.testing.expectEqual(block.gate.weight.buffer.id, inventory.items[at].weight.buffer.id);
+        try std.testing.expectEqual(block.up.weight.buffer.id, inventory.items[at + 1].weight.buffer.id);
+        try std.testing.expectEqual(block.down.weight.buffer.id, inventory.items[at + 2].weight.buffer.id);
+        at += 3;
+        if (c.linear(i)) {
+            try std.testing.expect(block.mixer == .delta);
+            for ([_]wts.Linear{ block.mixer.delta.qkv, block.mixer.delta.z, block.mixer.delta.a, block.mixer.delta.b, block.mixer.delta.out }) |linear| {
+                try std.testing.expectEqual(linear.weight.buffer.id, inventory.items[at].weight.buffer.id);
+                at += 1;
+            }
+        } else {
+            try std.testing.expect(block.mixer == .attention);
+            for ([_]wts.Linear{ block.mixer.attention.q, block.mixer.attention.k, block.mixer.attention.v, block.mixer.attention.out }) |linear| {
+                try std.testing.expectEqual(linear.weight.buffer.id, inventory.items[at].weight.buffer.id);
+                at += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(inventory.len, at);
+}
+
+test "Qwen Metal twin: every output allocation failure releases earlier buffers" {
+    for (1..4) |fail_at| {
+        var allocations: mtl.Allocations = .{ .fail_at = fail_at };
+        const device: mtl.Device = .{ .allocations = &allocations };
+        try std.testing.expectError(error.OutOfMemory, family.twin.outputBuffers(device, 32));
+        try std.testing.expectEqual(fail_at, allocations.attempts);
+        try std.testing.expectEqual(@as(usize, 0), allocations.live);
+        try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
+    }
+    var allocations: mtl.Allocations = .{};
+    const outs = try family.twin.outputBuffers(.{ .allocations = &allocations }, 32);
+    try std.testing.expectEqual(@as(usize, 3), allocations.live);
+    try std.testing.expectEqual(@as(usize, 96), allocations.bytes);
+    for (outs) |out| out.deinit();
+    try std.testing.expectEqual(@as(usize, 0), allocations.live);
+    try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
+}
