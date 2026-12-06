@@ -60,6 +60,14 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         return 1;
     };
     if (try pipelineInfo(a, io, out, model, dir)) |code| return code;
+    var fitq_why: core.fitq.Why = .{};
+    var fitq_model = core.fitq.folder.detectModel(a, io, dir, .{ .why = &fitq_why }) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        const msg = if (fitq_why.len > 0) fitq_why.text() else @errorName(e);
+        try out.print("{s}: FITQ folder refused: {s}\n", .{ model, msg });
+        return 1;
+    };
+    defer if (fitq_model) |*m| m.deinit();
     var problem: []const u8 = "";
     const bytes = @import("checkpoint_config").read(a, io, dir, &problem) catch |e| {
         if (e == error.OutOfMemory) return e;
@@ -75,7 +83,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
         try out.print("{s}: no registered Zig family serves model_type {s}; the 0.6 line may: tensorfold@0.6\n", .{ model, model_type });
         return 1;
     };
-    const flash_metal = @import("builtin").os.tag == .macos and std.mem.eql(u8, model_type, "qwen4_exp");
+    const flash_metal = fitq_model == null and @import("builtin").os.tag == .macos and std.mem.eql(u8, model_type, "qwen4_exp");
     const on_disk = if (flash_metal) try @import("flashnext_memory").weightBytes(checkpoint, a, io, dir) else try hub.sizeOf(a, io, dir);
     // Qwen4 reads its PLE lookup tables from the mapped files: price only what it holds in GPU memory.
     const weights = if (flash_metal) on_disk else try @import("resident.zig").residentBytes(a, io, dir, model_type, on_disk);
@@ -86,7 +94,23 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     };
     const title = if (details.is_bolt) "Nemotron 3.5 Bolt" else family.title;
     try out.print("family: {s} ({s})\n", .{ title, family.model_type });
-    if (hub.quantization(a, io, dir)) |q| {
+    if (fitq_model) |*fm| {
+        if (fm.default_code) |code| {
+            try out.print("format: FITQ ({s})\n", .{code});
+        } else {
+            try out.writeAll("format: FITQ\n");
+        }
+        var dwhy: core.fitq.Why = .{};
+        var bundled = core.fitq.folder.discoverDrafter(a, io, fm, null, .{ .why = &dwhy }) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            const msg = if (dwhy.len > 0) dwhy.text() else @errorName(e);
+            try out.print("{s}: FITQ drafter refused: {s}\n", .{ model, msg });
+            return 1;
+        };
+        defer if (bundled) |*bd| bd.deinit();
+        if (bundled) |bd|
+            try out.print("drafter: FITQ ({s}, {s})\n", .{ bd.info.linear orelse "unknown", @tagName(bd.pairing) });
+    } else if (hub.quantization(a, io, dir)) |q| {
         try out.print("format: {d}-bit, group {d}\n", .{ q.bits, q.group });
     } else if (details.modelopt_formats) |formats| {
         if (formats.len == 1) {
