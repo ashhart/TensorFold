@@ -241,8 +241,9 @@ MLX's formula keeps the infinity, because its codes enter the MMAs as q + 128 an
 `tf_glm_scores` scores a NaN dot as 0 where float64 keeps the NaN: its relu is `fmaxf(x, 0)`, as `tl.maximum` is in the
 Python family's Triton glue it was ported from. Nemotron's Metal `tf_xup_w3` gives 0 for a NaN dot where float64 keeps
 the NaN: its relu2 is `metal::max(bfloat(acc), 0.0f)`; the other up pipelines give its bytes on the same inputs.
-HIP's prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`) gives NaN for an infinite value at a key the row sees
-under fp32's least weight, where float64 gives inf, as 0 x inf enters its P x V.
+HIP's prompt attention tile (`tf_fa_paged_*`, `tf_fa_wide_*`) repairs exceptional seen-value channels with the
+serial FP64 softmax formula. Finite dot2 outputs retain their words; a seen infinity with an FP64-zero weight still
+produces NaN. Its old known allowance is removed. Device gates and refreshed compile-resource receipts remain required.
 Qwen3.8 Flash Next's `tf_sattn_nax` and `tf_attn256_nax` score masked keys -FLT_MAX, the value each row's running
 max starts from, so a row whose every score is -Inf weighs its masked keys 1 and gives a finite average where float64
 gives NaN. `tf_sattn_nax`'s padding lanes also read key 0 at p = 0, so a non-finite value in key 0's row reaches every

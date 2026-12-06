@@ -16,8 +16,19 @@ pub const Options = struct {
     lighton_host: *std.Build.Module,
 };
 
+fn prefillHost(b: *std.Build, all: *std.Build.Step) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/prefill_nonfinite_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    const old = b.option(bool, "prefill-negative", "Plant the original zero-weight times infinity failure") orelse false;
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/prefill_nonfinite_host.cpp"), .flags = if (old) &.{ "-std=c++17", "-ffp-contract=off", "-DTF_PREFILL_OLD" } else &.{ "-std=c++17", "-ffp-contract=off" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-hip-prefill-nonfinite-host", "HIP prompt underflow and FP64 exceptional classes without a device").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
+
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
+    prefillHost(b, o.test_step);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
