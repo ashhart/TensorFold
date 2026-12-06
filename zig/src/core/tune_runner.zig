@@ -132,6 +132,8 @@ const CandidateEval = struct {
     b1_tok_s: f64,
     b2_tok_s: f64,
     a2_tok_s: f64,
+    /// A1 or A2 (the settings already kept) failed a token or logit hash check: the sweep keeps nothing.
+    current_mismatch: bool = false,
 };
 
 fn isValidResult(res: ProbeResult) bool {
@@ -171,7 +173,7 @@ fn evaluateAbba(
     }
     const a1_exact = checkExact(baseline, a1);
     if (a1_exact != .none) {
-        return .{ .passed = false, .reason = a1_exact, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = 0, .b2_tok_s = 0, .a2_tok_s = 0 };
+        return .{ .passed = false, .reason = a1_exact, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = 0, .b2_tok_s = 0, .a2_tok_s = 0, .current_mismatch = true };
     }
     const b1 = try probe.measure(trial_overrides);
     const b1_exact = checkExact(baseline, b1);
@@ -192,7 +194,7 @@ fn evaluateAbba(
     const a2 = try probe.measure(current_overrides);
     const a2_exact = checkExact(baseline, a2);
     if (a2_exact != .none) {
-        return .{ .passed = false, .reason = a2_exact, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = b1.median_tok_s, .b2_tok_s = b2.median_tok_s, .a2_tok_s = a2.median_tok_s };
+        return .{ .passed = false, .reason = a2_exact, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = b1.median_tok_s, .b2_tok_s = b2.median_tok_s, .a2_tok_s = a2.median_tok_s, .current_mismatch = true };
     }
     if (!isValidResult(a2)) {
         return .{ .passed = false, .reason = .invalid_metric, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = b1.median_tok_s, .b2_tok_s = b2.median_tok_s, .a2_tok_s = a2.median_tok_s };
@@ -227,6 +229,7 @@ pub fn runSweep(a: Allocator, io: std.Io, probe: Probe, config: Config) !SweepRe
     var current_tok_s = baseline.median_tok_s;
     var exact_verified = true;
     var budget_exhausted = false;
+    var invalidated = false;
     outer: for (knob_list) |knob| {
         if (!tune_catalog.matchesBackend(knob, config.backend)) continue;
         if (knob.exactness == .order_affecting and !config.allow_order_affecting) {
@@ -268,6 +271,10 @@ pub fn runSweep(a: Allocator, io: std.Io, probe: Probe, config: Config) !SweepRe
                 .b2_tok_s = eval.b2_tok_s,
                 .a2_tok_s = eval.a2_tok_s,
             });
+            if (eval.current_mismatch) {
+                invalidated = true;
+                break :outer;
+            }
             if (eval.passed and eval.mean_gain_pct > best_gain) {
                 best_idx = idx;
                 best_value = cand;
@@ -281,6 +288,13 @@ pub fn runSweep(a: Allocator, io: std.Io, probe: Probe, config: Config) !SweepRe
             current_tok_s = best_tok_s;
             if (knob.exactness == .order_affecting) exact_verified = false;
         }
+    }
+    if (invalidated) {
+        // The kept settings stopped reproducing the baseline hashes: no setting of this sweep is kept or verified.
+        overrides.clearRetainingCapacity();
+        for (trials.items) |*tr| tr.accepted = false;
+        current_tok_s = baseline.median_tok_s;
+        exact_verified = false;
     }
     const overall_gain = if (overrides.items.len == 0) 0.0 else ((current_tok_s - baseline.median_tok_s) / baseline.median_tok_s) * 100.0;
     return .{
