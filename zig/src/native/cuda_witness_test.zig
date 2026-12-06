@@ -42,6 +42,8 @@ fn twoB(e: *qwen.Engine) qwen.reuse.Target {
     e.g.layers = 24;
     e.g.experts = 0;
     e.g.exl3 = false;
+    e.g.tfq3 = false;
+    e.g.tfq5 = false;
     e.g.bf16 = false;
     e.g.kinds = .{};
     e.g.bits = .{};
@@ -49,6 +51,7 @@ fn twoB(e: *qwen.Engine) qwen.reuse.Target {
     e.kv8 = false;
     e.n_taps = 0;
     e.int8.on = false;
+    e.exlr8 = null;
     return .{ .e = e, .caches = undefined, .seen = undefined };
 }
 
