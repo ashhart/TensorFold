@@ -152,9 +152,17 @@ def downloader(tmp_path, monkeypatch):
     return pull.Downloads(), metadata, asked, started
 
 
+def test_start_requires_pre_resolved_snapshot(downloader):
+    dl, _, asked, started = downloader
+    with pytest.raises(TypeError):
+        dl.start("org/name")  # type: ignore[call-arg]
+    assert asked == [] and started == []
+
+
 def test_resolved_commit_and_its_size_are_used_by_the_child(downloader, monkeypatch):
     dl, metadata, asked, started = downloader
-    job = dl.start("org/name", total_bytes=1)
+    resolved = dl.resolve("org/name")
+    job = dl.start("org/name", resolved=resolved, total_bytes=1)
     assert asked and asked[0][1]["files_metadata"] is True
     assert job.total_bytes == 100
     assert getattr(job, "revision", None) == SHA
@@ -164,7 +172,9 @@ def test_resolved_commit_and_its_size_are_used_by_the_child(downloader, monkeypa
     monkeypatch.setattr(pull.sys, "argv", ["-c", *started[0][3:]])
     exec(compile(started[0][2], "download-child", "exec"), {})  # noqa: S102
     assert captured == [("org/name", {"revision": SHA})]
-    assert dl.start("org/name") is job
+    # Running job wins even when a concurrent caller supplies a different resolved revision.
+    assert dl.start("org/name", resolved=("b" * 40, 200)) is job
+    assert job.revision == SHA
     assert len(asked) == len(started) == 1
 
 
@@ -173,14 +183,84 @@ def test_resolved_commit_and_its_size_are_used_by_the_child(downloader, monkeypa
 def test_unresolved_or_incomplete_snapshot_never_starts(downloader, sha, sizes):
     dl, metadata, _, started = downloader
     metadata.sha, metadata.siblings = sha, [SimpleNamespace(size=n) for n in sizes]
-    with pytest.raises(RuntimeError):
-        dl.start("org/name")
+    with pytest.raises(pull.SnapshotUnavailable):
+        dl.resolve("org/name")
     assert started == [] and dl.list() == []
 
 
 def test_pinned_size_cannot_bypass_the_room_check(downloader, monkeypatch):
     dl, metadata, _, started = downloader
     metadata.siblings[0].size = 12 * 1024**3
+    resolved = dl.resolve("org/name")
     with pytest.raises(pull.NoRoom):
-        dl.start("org/name", total_bytes=1)
+        dl.start("org/name", resolved=resolved, total_bytes=1)
     assert started == [] and dl.list() == []
+
+
+def _real_pull_client(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(pull, "cache_root", lambda: tmp_path)
+    monkeypatch.setattr(pull, "free_bytes", lambda: 10 * 1024**3)
+    monkeypatch.setattr(pull.threading, "Thread", lambda **kw: SimpleNamespace(start=lambda: None))
+    started = []
+
+    class FakeProc:
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(pull.subprocess, "Popen", lambda argv, **kw: started.append(argv) or FakeProc())
+    cat = Catalog()
+    cat.refresh_sizes_async = lambda: None
+    s = settings.Settings(remote=True, engine_url="http://127.0.0.1:9")
+    return TestClient(create_app(settings=s, engine=Engine(s), catalog=cat)), cat, started
+
+
+def test_running_pull_returns_without_hub_round_trip(tmp_path, monkeypatch):
+    client, cat, started = _real_pull_client(tmp_path, monkeypatch)
+    repo = cat.entries[0].id
+    monkeypatch.setattr(pull, "_snapshot", lambda r: (SHA, 100))
+    first = client.post("/api/pull", json={"repo": repo})
+    assert first.status_code == 200 and first.json()["revision"] == SHA and len(started) == 1
+    monkeypatch.setattr(pull, "_snapshot", lambda r: pytest.fail("already-running pull should not query the hub"))
+    second = client.post("/api/pull", json={"repo": repo})
+    assert second.status_code == 200 and second.json()["revision"] == SHA and len(started) == 1
+
+
+def test_stale_resolve_after_cancel_and_restart_is_refused(tmp_path, monkeypatch):
+    client, cat, started = _real_pull_client(tmp_path, monkeypatch)
+    repo = cat.entries[0].id
+    owner, name = repo.split("/")
+    intervened = [False]
+
+    def resolve_with_intervening_cancel(r):
+        if not intervened[0]:
+            intervened[0] = True
+            # Another caller starts and cancels a download while this request is outside the gate.
+            assert client.post("/api/pull", json={"repo": r}).status_code == 200
+            assert client.delete(f"/api/pull/{owner}/{name}").status_code == 200
+            return (SHA, 100)
+        return ("b" * 40, 100)
+
+    monkeypatch.setattr(pull, "_snapshot", resolve_with_intervening_cancel)
+    response = client.post("/api/pull", json={"repo": repo})
+    assert response.status_code == 502 and "changed while resolving" in response.json()["detail"]
+    assert len(started) == 1  # only the intervening attempt started; stale SHA was never launched
+
+
+def test_catalog_rechecked_atomically_on_second_gate_hold(local, monkeypatch):
+    make, cat, calls = local
+    client = make()
+    repo = cat.entries[0].id
+    allowed = [True]
+    monkeypatch.setattr(cat, "allows_pull", lambda r: allowed[0])
+
+    def revoke_during_resolve(r):
+        allowed[0] = False
+        return (SHA, 100)
+
+    monkeypatch.setattr(pull, "_snapshot", revoke_during_resolve)
+    response = client.post("/api/pull", json={"repo": repo})
+    assert response.status_code == 403 and calls == []
