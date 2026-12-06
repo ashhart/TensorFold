@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const catalog = @import("catalog.zig");
+const registry = @import("core").pipeline_registry;
 const sys = @import("sys");
 const machine = sys.machine;
 const Machine = machine.Machine;
@@ -17,7 +18,7 @@ const mac_reserve: u64 = 8 * gib;
 pub const Options = struct { json: bool = false, all: bool = false };
 
 /// One listed checkpoint: the facts a line prints, and the fields of a `--json` entry.
-const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8 };
+const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8, kind: ?registry.Kind = null, backend: ?[]const u8 = null };
 
 pub const Fit = enum { fits, tight, raise_limit, untested, too_big, pair, other_backend, unknown };
 
@@ -241,7 +242,11 @@ pub fn installLine(a: Allocator, e: *const Entry) ![]const u8 {
 fn printCached(out: *std.Io.Writer, root: []const u8, listed: []const Listed) !void {
     if (listed.len == 0) return out.print("\nNo checkpoints a native family serves are in the Hugging Face cache at {s} yet.\n", .{root});
     try out.writeAll("\nIn the Hugging Face cache:\n");
-    for (listed) |m| try out.print("{s}: {s} ({s})\n", .{ m.repo, m.family, m.model_type });
+    for (listed) |m| {
+        if (m.kind) |kind| {
+            try out.print("{s}: {s} ({s} pipeline, {s})\n", .{ m.repo, m.family, @tagName(kind), m.backend.? });
+        } else try out.print("{s}: {s} ({s})\n", .{ m.repo, m.family, m.model_type });
+    }
 }
 
 const Found = struct { listed: Listed, snapshot: []const u8 };
@@ -256,6 +261,15 @@ fn find(a: Allocator, io: std.Io, root: []const u8) !?[]const Found {
         if (entry.kind != .directory) continue;
         const repo = (repoFromDirName(a, entry.name) catch continue) orelse continue;
         const snapshot = (try hub.cachedSnapshot(a, io, root, repo)) orelse continue;
+        var problem: []const u8 = "";
+        const admitted = registry.admitDir(a, io, snapshot, &problem) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            continue;
+        };
+        if (admitted) |adm| {
+            try found.append(a, .{ .listed = .{ .repo = repo, .family = adm.class_name, .model_type = adm.class_name, .kind = adm.spec.kind, .backend = adm.spec.backend_note }, .snapshot = snapshot });
+            continue;
+        }
         const model_type = hub.modelType(a, io, snapshot);
         const family = hub.family(model_type) orelse continue;
         try found.append(a, .{ .listed = .{ .repo = repo, .family = family.title, .model_type = family.model_type }, .snapshot = snapshot });
