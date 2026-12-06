@@ -32,6 +32,10 @@ pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "inkling2_loop_math tf_ink2_loop_gate_down_prompt", .symbol = "tf_ink2_loop_gate_down_prompt", .image = "inkling2_loop_math", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 32, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 } }, .later_pending = true },
     .{ .launch = .{ .name = "inkling2_loop_math tf_ink2_loop_gate_down_prompt_roles", .symbol = "tf_ink2_loop_gate_down_prompt_roles", .image = "inkling2_loop_math", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 32, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 }, .{ .regs = 40, .static = 10248, .bound = 256 } }, .later_pending = true },
 };
+/// The Mini EXLR8 job selection (integer copies, one thread a slot): pending until its first nvcc receipts.
+pub const cuda_pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2_exlr8 tf_ink2_exlr8_jobs", .symbol = "tf_ink2_exlr8_jobs", .image = "inkling2_exlr8", .threads = 32 }, .usage = registry.none, .later_pending = true },
+};
 /// nvcc 13.2's, where it differs: none measured (no 13.2 compiler), so later_pending keeps every launch pending.
 pub const cuda_132 = [_]registry.Override{};
 /// nvcc 13.3's: none here, as later_pending reads 13.3 from measurements/pending_133.zig (all nine launches).

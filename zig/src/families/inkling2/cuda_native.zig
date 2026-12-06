@@ -10,9 +10,10 @@ const engine = @import("loop_engine.zig");
 const backend = @import("loop_backend.zig");
 const dspark = @import("dspark.zig");
 const cuda_dspark = @import("cuda_dspark.zig");
+const bind = @import("exlr8_bind.zig");
 
 pub const model_type = "inkling2_loop";
-pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5" };
+pub const formats: []const []const u8 = &.{ "modelopt-mixed", "tfq3", "tfq5", "exlr8" };
 pub const kept_view = @import("cuda_disk.zig").View(Owned);
 pub const default_context: i64 = 1_048_576;
 pub const max_segments: u32 = 1;
@@ -101,7 +102,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         return err;
     };
     // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
-    if (@import("exlr8_release.zig").route(io, dir, &c) == .exlr8) return exlr8Refusal(gpa, io, dir);
+    var bound: ?bind.Bound = if (@import("exlr8_release.zig").route(io, dir, &c) == .exlr8) try exlr8Bind(gpa, io, dir, &c) else null;
+    defer if (bound) |*b| b.deinit(io);
     try loop.validateLoad(&c, 1, false);
     if (o.context == 0 or o.context > c.text.max_context or o.context > std.math.maxInt(u32)) return error.BadLoopCache;
     var ck = try core.Checkpoint.openModel(gpa, io, dir);
@@ -113,9 +115,10 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     defer header_arena.deinit();
     var merged: core.safetensors.Header = .empty;
     for (ck.files.items) |file| try @import("names.zig").merge(header_arena.allocator(), &merged, file.names);
-    try @import("names.zig").precisionsWithDir(gpa, io, merged, c.text.layers, dir, &precisions);
+    // a release's routed experts are bound above, none in its checkpoint; the plan's expert precision goes unread
+    if (bound == null) try @import("names.zig").precisionsWithDir(gpa, io, merged, c.text.layers, dir, &precisions);
     const p = try plan_.build(&c.text, precisions[0..c.text.layers]);
-    var w = try @import("loop_weights.zig").loadWith(gpa, io, ctx.d, &ck, &c, p, dir);
+    var w = if (bound) |*b| try @import("loop_weights.zig").loadExlr8(gpa, ctx.d, &ck, &c, p, b) else try @import("loop_weights.zig").loadWith(gpa, io, ctx.d, &ck, &c, p, dir);
     errdefer w.deinit();
     if (ck.unused() != 0) return error.UnusedCheckpointTensor;
     ck.release();
@@ -137,12 +140,22 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     return .{ .backend = out.backend.backend(), .facts = out.backend.facts(), .rows = window_rows, .stream_bytes = backend.streamBytes(&out.model), .ctx = out, .deinit = release, .target = out };
 }
 
-/// Every file, non-expert tensor and routed unit checked through the EXLR8 core, then the dispatch this build lacks.
-fn exlr8Refusal(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Loaded {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
-    defer arena.deinit();
-    std.log.err("{s}", .{try @import("exlr8_bind.zig").refusal(arena.allocator(), gpa, io, dir, null, "CUDA")});
-    return error.Exlr8ExpertDecode;
+/// Every file, non-expert tensor and routed unit of the release checked through the EXLR8 core, else refused by name.
+fn exlr8Bind(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const config.Config) !bind.Bound {
+    var why: config.Why = .{};
+    var nb: [64]u8 = undefined;
+    const head = "inkling2_loop EXLR8 release";
+    const name = bind.pick(io, dir, null, &nb, &why) catch |e| {
+        std.log.err(head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
+        return e;
+    };
+    const b = bind.load(gpa, io, dir, name, c, &why) catch |e| {
+        std.log.err(head ++ ": {s}", .{if (why.len > 0) why.text() else @errorName(e)});
+        return e;
+    };
+    const t = &b.table;
+    std.log.info(head ++ " {s}: {d} routed units bind through the EXLR8 core ({d} K2, {d} K3, {d} K4), records and sums checked; CUDA serves them", .{ name, t.slots.len, t.count(4), t.count(6), t.count(8) });
+    return b;
 }
 
 pub const OpenedDrafter = struct {
@@ -215,8 +228,8 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Inkling2CapturedKernels => "Inkling 2 Mini runs the engine's own kernels: unset TENSORFOLD_CUDA_KERNELS",
         error.Inkling2TooManyStreams => "Inkling 2 Mini on CUDA holds at most 16 streams: lower --parallel",
         error.StructuresUnsupported, error.ChainsOnly => "Inkling 2 Mini serves only unconstrained, non-branching text drafts",
-        error.Exlr8ExpertDecode => "Inkling 2 Mini EXLR8 release: the log says how far its experts bind; this build has no Inkling 2 Mini EXLR8 expert dispatch",
-        error.Exlr8File, error.Exlr8Manifest, error.Exlr8Experts, error.Exlr8Variant => "Inkling 2 Mini EXLR8 release refused: the log names the file and the document that should define it",
+        error.Exlr8File, error.Exlr8Manifest, error.Exlr8Experts, error.Exlr8Variant, error.Exlr8Bind => "Inkling 2 Mini EXLR8 release refused: the log names the file and the document that should define it",
+        error.Inkling2Exlr8DownWidth, error.Inkling2Exlr8DownBlock, error.Inkling2Exlr8Shape, error.Inkling2Exlr8Native => "Inkling 2 Mini EXLR8 release refused: the log names the layer whose experts one combine cannot serve",
         error.Exlr8MeldedDrafter => "--drafter dflash2-melded.safetensors: the release's Q4_0 DFlash2 drafter is not read by this build",
         else => null,
     };

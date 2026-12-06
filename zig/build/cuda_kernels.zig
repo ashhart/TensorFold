@@ -210,6 +210,7 @@ pub const kernels = [_]Kernel{
     // ours: Inkling 2's grouped experts, plus Mini's tensor-path epilogue and ascending combine
     .{ .name = "inkling2_experts", .src = "inkling2/experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
     .{ .name = "inkling2_modelopt", .src = "inkling2/modelopt", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // Mini packed experts on BF16 activations
+    .{ .name = "inkling2_exlr8", .src = "inkling2/exlr8", .flags = &.{"-O3"} }, // ours: Mini EXLR8 job selection
     .{ .name = "inkling2_loop_math", .src = "inkling2/loop_math", .flags = &.{"-O3"} }, // Mini residuals, cross-pass messages, gates and split QKV
     // ours: Inkling 2's vision tower glue
     .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue },

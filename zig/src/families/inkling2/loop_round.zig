@@ -305,6 +305,8 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
             const b = modelopt.layout(m.s.moe_scratch, rows, c.topk, h, c.expert_inter);
             try tk.moeSoftcap(s, tl, m.s.normalized, h, m.s.route_pick, c.topk, b.down, c.topk, rows, c.topk, c.gate_cap, c.up_cap, false);
             try modelopt.combine(&k.moe, s, m.s.route_pick, m.s.route_weights, b.down, m.s.moe_out, rows, h, c.topk, c.experts);
+        } else if (m.w.exlr8) |x| {
+            try x.run(&k.moe, s, visit.layer, .{ .gate = c.gate_cap, .up = c.up_cap }, m.s.normalized, m.s.route_pick, m.s.route_weights, rows, m.s.moe_out, m.s.moe_scratch);
         } else {
             try modelopt.run(&k.moe, s, lw.experts, .{ .gate = c.gate_cap, .up = c.up_cap }, m.s.normalized, h, m.s.route_pick, m.s.route_weights, rows, c.topk, m.s.moe_out, m.s.moe_scratch);
         }

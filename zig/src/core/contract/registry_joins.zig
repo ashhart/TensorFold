@@ -87,7 +87,8 @@ pub const cuda_pending = @import("exlr8_records.zig").cuda ++ @import("mhc_cuda_
     @import("ricursive_prep_records.zig").cuda ++
     @import("ricursive_attn_records.zig").cuda ++
     @import("registry_media.zig").cuda_pending ++
-    @import("h3_image_cuda_records.zig").records;
+    @import("h3_image_cuda_records.zig").records ++
+    @import("inkling2_experts_records.zig").cuda_pending;
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("scale_index_records.zig").metal ++
     @import("lfm3_records.zig").metal;
