@@ -78,6 +78,7 @@ pub const Forward = struct {
     trace: ?*std.AutoArrayHashMapUnmanaged(u32, [64]u8) = null,
     layer_hash: ?*@import("layer_hash.zig").Writer = null,
     hash_slot: u32 = 0,
+    hash_phase: @import("layer_hash.zig").Phase = .decode,
     /// the largest row bucket plan() sized the buffers for (a graphed window never has more rows)
     planned_rows: u32 = 0,
     graphed: ?*Graphed = null, // decode windows through CUDA graphs (TF_DSV41_GRAPHS=1); null until the knob is read
@@ -255,6 +256,9 @@ pub const Forward = struct {
         }
         f.quiet = true;
         defer f.quiet = false;
+        const prev_phase = f.hash_phase;
+        f.hash_phase = .prefill;
+        defer f.hash_phase = prev_phase;
         return (try hooks.prefill()).prompt(f, ids);
     }
 

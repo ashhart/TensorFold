@@ -235,3 +235,57 @@ test "layer hash: blank paths keep planner trace off and malformed paths fail be
     try t.expectError(error.InvalidEnvironment, hash.Writer.open(fail.allocator(), t.io, "bad\npath", 0));
     try t.expectEqual(@as(usize, 0), fail.allocated_bytes);
 }
+
+test "layer hash: bad tensor shapes, mismatched ids, no-link begin and explicit phase are enforced" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prefix = try dir(a, tmp, "guards");
+    var d = mock.init();
+    var r: run.Runner = .{ .gpa = t.allocator, .d = &d, .stream = .{ .d = &d, .handle = null }, .kernels = undefined, .triton = undefined, .weights = undefined };
+    defer r.deinit();
+    var cfg: @import("config.zig").Config = .{};
+    var widths: @import("block.zig").Widths = .{};
+    var f = fwd.Forward.init(t.allocator, &cfg, &widths, .{}, &r, undefined);
+    defer f.arena.deinit();
+    try hf.attach(&f, t.io, prefix, 0);
+    defer f.layer_hash.?.close();
+    // single-rank leader with no link does not panic in begin()
+    try hf.begin(&f, 0, &.{ 10, 20 });
+    try r.external("w.trace", 256);
+    f.ids = &.{ 10, 20 };
+    f.slot.pending = .{ .start = 0, .n = 2 };
+    for ([_][]const i64{ &.{8}, &.{ 2, 2, 2 }, &.{ 2, -4 }, &.{ 2, 0 } }) |bad_shape| {
+        const bad_t: calls.Tensor = .{ .role = .{ .buf = "w.trace" }, .dt = .bf16, .shape = bad_shape, .stride = &.{ 1, 1 } };
+        const bad_args = [_]calls.Named{ .{ .name = "0", .arg = .{ .t = bad_t } }, .{ .name = "1", .arg = .{ .i = 0 } } };
+        const bad_call: calls.Call = .{ .triton = false, .glue = true, .name = "glue.trace", .args = &bad_args };
+        try t.expectError(error.BadHashTensor, hf.trace(&f, &r, &bad_call, .decode));
+    }
+    const ok_t: calls.Tensor = .{ .role = .{ .buf = "w.trace" }, .dt = .bf16, .shape = &.{ 2, 4 }, .stride = &.{ 4, 1 } };
+    const ok_args = [_]calls.Named{ .{ .name = "0", .arg = .{ .t = ok_t } }, .{ .name = "1", .arg = .{ .i = 0 } } };
+    const ok_call: calls.Call = .{ .triton = false, .glue = true, .name = "glue.trace", .args = &ok_args };
+    // stale or mismatched f.ids length is refused before hashing
+    f.ids = &.{10};
+    try t.expectError(error.BadHashSpan, hf.trace(&f, &r, &ok_call, .decode));
+    // quiet alone does not relabel decode as prefill; explicit hash_phase decides
+    f.ids = &.{ 10, 20 };
+    f.quiet = true;
+    f.hash_phase = .decode;
+    try @import("forward_glue.zig").glueFn(&f, &r, &ok_call);
+    f.hash_phase = .prefill;
+    try @import("forward_glue.zig").glueFn(&f, &r, &ok_call);
+    var it = std.mem.tokenizeScalar(u8, try read(a, prefix, 0), '\n');
+    var phases: [2][]const u8 = undefined;
+    var n_layers: usize = 0;
+    while (it.next()) |ln| {
+        const obj = (try parse(a, ln)).object;
+        if (!std.mem.eql(u8, obj.get("kind").?.string, "layer")) continue;
+        phases[n_layers] = obj.get("phase").?.string;
+        n_layers += 1;
+    }
+    try t.expectEqual(@as(usize, 2), n_layers);
+    try t.expectEqualStrings("decode", phases[0]);
+    try t.expectEqualStrings("prefill", phases[1]);
+}
