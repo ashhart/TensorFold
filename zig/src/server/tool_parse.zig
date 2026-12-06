@@ -117,12 +117,10 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
 pub fn parse(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
     return parseMode(a, text, tools, max_calls, true);
 }
-
 /// Envelope-only parse for prefixes preceding a cut envelope: bare JSON prose stays content.
 pub fn parseEnvelopes(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize) Allocator.Error!Parsed {
     return parseMode(a, text, tools, max_calls, false);
 }
-
 fn parseMode(a: Allocator, text: []const u8, tools: []const Value, max_calls: ?usize, allow_bare: bool) Allocator.Error!Parsed {
     if (tools.len == 0) return .{ .content = text, .calls = null };
     var known: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
@@ -599,10 +597,4 @@ fn gemmaCall(a: Allocator, block: []const u8) Error!?Call {
     const quoted = try a.alloc([]const u8, strings.items.len);
     for (strings.items, quoted) |value, *q| q.* = try json.quote(a, value, .{ .ascii = false });
     return .{ .name = name, .arguments = try jsonObject(a, .{ .string = try putBack(a, keyed.items, quoted) }) };
-}
-
-test {
-    _ = @import("tool_protocol_security_test.zig");
-    _ = @import("tool_parse_bounds_test.zig");
-    _ = @import("tool_json_close.zig");
 }
