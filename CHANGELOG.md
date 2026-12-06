@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA sm_120a and sm_121a: FP8 prompt MMA can use the full-rate mxf8f6f4 instruction with unit scales, bit-identical to the plain FP8 form (#5988). Thanks @joshuaswarren.
+
 - CI: the Metal engine and Metal engines test binaries compile on a Mac again, so seven more host steps join the nightly macOS deferred leg; the uocr test fakes no longer zero non-nullable pointers, inkling2's image processor takes `bf16_round` by module name, the engine module gets LFM3's `rope_freq` and `safetensors` names, and TF_KV_SHARE's store reads its rules from a backend-neutral file instead of the CUDA one (#6532).
 
 - Tests: the conformance kit's fake server holds each declared batch open until a load census counts it whole, so a slow runner no longer fails the overlap check at random.
