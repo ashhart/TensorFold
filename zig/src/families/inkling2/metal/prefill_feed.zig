@@ -33,7 +33,7 @@ pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.S
         const hook = if (stream) |sm| std.mem.indexOfScalar(u32, sm.reuse.marks, @intCast(base + end)) != null and sm.reuse.hook != null else false;
         if (enabled) {
             const entry = try batch.prepare(self.model.device, s);
-            try fwd.run(self.model, &entry.scratch, cache, ids[at..end], .{ .taps = taps, .images = rows_of, .logits = chunks.needsLogits(end == ids.len, false, false), .flight = &entry.cb });
+            try fwd.run(self.model, &entry.scratch, cache, ids[at..end], .{ .taps = taps, .images = rows_of, .logits = chunks.needsLogits(end == ids.len, false, false), .flight = &entry.pieces });
             batch.submitted(entry);
             if (chunks.needsRead(end == ids.len, capture and self.sink != null, hook)) try batch.drain();
         } else try fwd.run(self.model, s, cache, ids[at..end], .{ .taps = taps, .images = rows_of });
