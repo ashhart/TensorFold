@@ -1,4 +1,6 @@
-//! FITQ 1.0 files against `fitq-golden/1` expectations: rotated values bit-exact, original basis by SPEC §7.4.
+//! FITQ files against `fitq-golden/1` expectations: every enabled decode check is bit-exact (no tolerances).
+//! By default only normative rotated/stored hashes are checked; derived original-basis `orig_f32_sha256` (SPEC §7.4)
+//! is opt-in via `Options.check_orig` and fails hard on any hash mismatch, with margin/ULP printed as diagnostic only.
 
 const std = @import("std");
 const fitq = @import("fitq");
@@ -9,6 +11,11 @@ const Value = std.json.Value;
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const format = "fitq-golden/1";
+
+pub const Options = struct {
+    /// Opt-in bit-exact check of derived `orig_f32_sha256` / `first16_orig` (off by default per SPEC §7.4).
+    check_orig: bool = false,
+};
 
 /// The SPEC §5.4 name of an exact dtype.
 pub fn dtypeName(d: fitq.Record) []const u8 {
@@ -125,7 +132,7 @@ fn shapeEq(v: ?Value, r: *const fitq.Record) bool {
     return true;
 }
 
-fn tensor(gpa: std.mem.Allocator, w: *Io.Writer, label: []const u8, file: *const fitq.File, r: *const fitq.Record, e: Value) !usize {
+fn tensor(gpa: std.mem.Allocator, w: *Io.Writer, label: []const u8, file: *const fitq.File, r: *const fitq.Record, e: Value, opts: Options) !usize {
     const c = classOf(r.kind);
     const keys = keysOf(c);
     var bad: std.ArrayList(u8) = .empty;
@@ -134,9 +141,10 @@ fn tensor(gpa: std.mem.Allocator, w: *Io.Writer, label: []const u8, file: *const
     if (e == .object) for (keys) |k| if (e.object.get(k) == null) try bad.print(gpa, " missing:{s}", .{k});
     if (bad.items.len > 0) return report(w, label, r.name, bad.items);
     const o = e.object;
+    const want_orig = opts.check_orig and c == .matrix;
     var origs: std.ArrayList(f32) = .empty;
     defer origs.deinit(gpa);
-    const s = try summary.summarize(gpa, file, r, c == .matrix, if (c == .matrix) &origs else null);
+    const s = try summary.summarize(gpa, file, r, want_orig, if (want_orig) &origs else null);
     const kind = o.get("kind").?;
     if (kind != .string or !std.mem.eql(u8, kind.string, @tagName(r.kind))) try bad.appendSlice(gpa, " kind");
     if (c != .signs and !shapeEq(o.get("shape"), r)) try bad.appendSlice(gpa, " shape");
@@ -145,20 +153,21 @@ fn tensor(gpa: std.mem.Allocator, w: *Io.Writer, label: []const u8, file: *const
         .matrix => {
             if (!hexEq(o.get("rotated_f32_sha256"), s.rotated)) try bad.appendSlice(gpa, " rotated_f32_sha256");
             if (!firstEq(o.get("first16_rotated"), rot)) try bad.appendSlice(gpa, " first16_rotated");
-            if (!hexEq(o.get("orig_f32_sha256"), s.orig.?)) {
-                const b64 = o.get("orig_f32_b64").?;
-                const text = if (b64 == .string) b64.string else "";
-                const dec = std.base64.standard.Decoder;
-                const size = dec.calcSizeForSlice(text) catch 0;
-                const raw = try gpa.alloc(u8, size);
-                defer gpa.free(raw);
-                const ok_b64 = size == 4 * origs.items.len and (if (dec.decode(raw, text)) true else |_| false);
-                const fit: Fit = if (ok_b64) fitOf(origs.items, raw, r.shape[1]) else .{ .margin = std.math.inf(f64) };
-                const k = r.shape[1];
-                if (!(fit.margin <= 1)) {
-                    try bad.print(gpa, " orig (rowwise margin {e:.2}; most ulps {d} at [{d}, {d}])", .{ fit.margin, fit.ulps, fit.at / k, fit.at % k });
-                } else try w.print("ok   {s} {s}: orig sha differs, rowwise margin {e:.2} (SPEC §7.4); most ulps {d} at [{d}, {d}]\n", .{ label, r.name, fit.margin, fit.ulps, fit.at / k, fit.at % k });
-            } else if (!firstEq(o.get("first16_orig"), s.first_orig[0..s.first])) try bad.appendSlice(gpa, " first16_orig");
+            if (want_orig) {
+                if (!hexEq(o.get("orig_f32_sha256"), s.orig.?)) {
+                    const b64 = o.get("orig_f32_b64").?;
+                    const text = if (b64 == .string) b64.string else "";
+                    const dec = std.base64.standard.Decoder;
+                    const size = dec.calcSizeForSlice(text) catch 0;
+                    const raw = try gpa.alloc(u8, size);
+                    defer gpa.free(raw);
+                    const ok_b64 = size == 4 * origs.items.len and (if (dec.decode(raw, text)) true else |_| false);
+                    const fit: Fit = if (ok_b64) fitOf(origs.items, raw, r.shape[1]) else .{ .margin = std.math.inf(f64) };
+                    const k = r.shape[1];
+                    try bad.print(gpa, " orig_f32_sha256 (rowwise margin {e:.2}; most ulps {d} at [{d}, {d}])", .{ fit.margin, fit.ulps, fit.at / k, fit.at % k });
+                }
+                if (!firstEq(o.get("first16_orig"), s.first_orig[0..s.first])) try bad.appendSlice(gpa, " first16_orig");
+            }
         },
         .table => {
             const code = o.get("code").?;
@@ -195,6 +204,11 @@ fn report(w: *Io.Writer, label: []const u8, name: []const u8, bad: []const u8) !
 
 /// Checks one `files` entry against the `.fitq` file at `path`; returns failure count.
 pub fn entry(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, label: []const u8, ent: Value, path: []const u8) !usize {
+    return entryWith(gpa, io, w, label, ent, path, .{});
+}
+
+/// Checks one `files` entry against the `.fitq` file at `path` with explicit options; returns failure count.
+pub fn entryWith(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, label: []const u8, ent: Value, path: []const u8, opts: Options) !usize {
     var why: fitq.Why = .{};
     var file = fitq.File.open(gpa, io, path, .{ .why = &why, .every = true }) catch |err| {
         try w.print("FAIL {s}: refused ({t}: {s})\n", .{ label, err, why.text() });
@@ -238,14 +252,19 @@ pub fn entry(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, label: []const u8, e
             bad += 1;
             continue;
         };
-        bad += try tensor(gpa, w, label, &file, r, kv.value_ptr.*);
+        bad += try tensor(gpa, w, label, &file, r, kv.value_ptr.*, opts);
     }
     try w.print("{s} {s}: {d} tensors checked of {d}, {d} failing\n", .{ if (bad == 0) "OK  " else "FAIL", label, tens.object.count(), file.records().len, bad });
     return bad;
 }
 
-/// Checks every entry of `expected` (or only `only`'s basename).
+/// Checks every entry of `expected` (or only `only`'s basename) on normative bit-exact fields.
 pub fn check(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, expected: []const u8, only: ?[]const u8) !usize {
+    return checkWith(gpa, io, w, expected, only, .{});
+}
+
+/// Checks every entry of `expected` (or only `only`'s basename) with explicit options.
+pub fn checkWith(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, expected: []const u8, only: ?[]const u8, opts: Options) !usize {
     const text = try Io.Dir.cwd().readFileAlloc(io, expected, gpa, .limited(1 << 30));
     defer gpa.free(text);
     const parsed = try std.json.parseFromSlice(Value, gpa, text, .{});
@@ -265,7 +284,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, expected: []const u8
             try w.print("FAIL {s}: no entry {s}\n", .{ expected, key });
             return 1;
         };
-        bad += try entry(gpa, io, w, key, ent, p);
+        bad += try entryWith(gpa, io, w, key, ent, p, opts);
         n = 1;
     } else {
         const base = std.fs.path.dirname(expected) orelse ".";
@@ -273,7 +292,7 @@ pub fn check(gpa: std.mem.Allocator, io: Io, w: *Io.Writer, expected: []const u8
         while (it.next()) |kv| {
             const path = try std.fs.path.join(gpa, &.{ base, kv.key_ptr.* });
             defer gpa.free(path);
-            bad += try entry(gpa, io, w, kv.key_ptr.*, kv.value_ptr.*, path);
+            bad += try entryWith(gpa, io, w, kv.key_ptr.*, kv.value_ptr.*, path, opts);
             n += 1;
         }
     }
