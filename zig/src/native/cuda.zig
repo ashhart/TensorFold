@@ -191,6 +191,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         problem.* = why;
         return null;
     }
+    if (o.slide and !@hasDecl(F, "slide")) { // before the window, which reads config.json
+        problem.* = try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on CUDA yet", .{o.model_type});
+        return null;
+    }
     // the window: a stretched rope's own ceiling (Qwen's YaRN), else a family's trained_context, else config.json's
     const own = if (comptime @hasDecl(F, "contextCeiling")) F.contextCeiling(a, io, o.dir, o.rope_yarn) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "{s} ({s}): YaRN takes rope_type yarn, factor, original_max_position_embeddings and their product as max_position_embeddings, and --rope-yarn a factor from 1 matching it", .{ if (o.rope_yarn != null) "--rope-yarn" else "the checkpoint's rope scaling", @errorName(e) });
@@ -208,17 +212,13 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         return null;
     };
     if (raised.window != null and window > own) std.log.info("{s}", .{try windows.pastTrained(a, window, own, raised.switch_name)});
-    if (o.slide) { // a family learns once its module declares `slide` (its learner), `learnModel` and `linked`
-        if (!@hasDecl(F, "slide")) {
-            problem.* = try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on CUDA yet", .{o.model_type});
-            return null;
-        }
+    if (o.slide) if (comptime @hasDecl(F, "slide")) { // a family learns once its module declares `slide` (its learner), `learnModel` and `linked`
         comptime if (!@hasDecl(F, "learnModel") or !@hasDecl(F, "linked")) @compileError(F.model_type ++ " declares slide without learnModel and linked");
         if (try slide_adapter.refusal(F, a, io, o.dir, "`cp -RL` (a copy that follows links)")) |why| {
             problem.* = why;
             return null;
         }
-    }
+    };
     const device = try setting(a, o.device, "TF_CUDA_DEVICE", 0, problem) orelse return null;
     const segments = try setting(a, o.segments, "TF_CUDA_SEGMENTS", 1, problem) orelse return null;
     if (segments < 1 or segments > F.max_segments) {
@@ -587,7 +587,6 @@ test "Save recovery: real native close drains the dense trainer before any child
 }
 test "slide admission: cuda refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").omni(open);
-    try @import("slide_open_test.zig").check(open, "CUDA", &.{ "qwen4", "qwen4_text", "lfm2_vl", "glm5_next", "gemma4", "fish_omni", "qwen3" });
 }
 test "qwen3 on CUDA refuses the flags it does not serve by name, before any checkpoint or device access" {
     try @import("cuda_qwen3_test.zig").flags(open);
@@ -597,4 +596,5 @@ test "qwen3 on CUDA refuses the flags it does not serve by name, before any chec
 test {
     _ = @import("copy_drafts_cuda_test.zig");
     _ = cuda_families;
+    _ = @import("cuda_slide_audit_test.zig"); // every model type learns or refuses --slide by name
 }
