@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- `--learn-gib` now budgets a build's own learned-state directory only: an older build's or configuration's directory beside it no longer holds a fresh store over the cap forever, and no save deletes another identity's files by default. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) restores the earlier accounting, where every identity under `--learn-dir` counts and the least recently opened is reclaimed for room (#6193).
+
 - EXLR8: the core now reads Kindling AI’s v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
 
 - Qwen 3.8-27B on CUDA: the versioned descriptor a looped state is keyed by (depth, core range, adapter digest, arithmetic and settings) and the memory preflight counting the adapter's weights and the loop workspace, 0 without an adapter, with checked totals; host only, nothing runs it yet (#6661, refs #5639). Thanks @philip-pentatonic for #6656.
@@ -92,7 +94,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4-35B-A3B on Metal: plain-text single-Mac serving (solo, `--parallel N` and multi-turn prompt cache) for `mlx-community/Qwen4-35B-A3B-8bit` on the Flash Next engine; vision, `--speed-up`, `--learn`, MTP drafts and contexts above 1,048,576 tokens are refused before load (#6394, thanks @trozzelle).
 
 - Kernel contract test: an unmeasured CUDA record must be served by at least one chip, so no record passes the compiled-resource check unchecked. Thanks @jrb-ai. (#5957)
-- `--learn-gib` now budgets a build's own learned-state directory only: an older build's or configuration's directory beside it no longer holds a fresh store over the cap forever, and no save deletes another identity's files by default. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) restores the earlier accounting, where every identity under `--learn-dir` counts and the least recently opened is reclaimed for room (#6193).
 
 - Ling-3.0-tiny on ARM CPUs: `Session.stepBatch` advances up to 8 sessions by one token each in one pass, so each weight row is read once per step for all of them; every row's logits and picks are byte-equal to that session's own `step` (#6542, part of #1247).
 - XPU Qwen3.8-27B: `/v1/completions` prompts now keep their last 64-row start in the prompt cache, as chat turns and the CUDA and HIP stores already do, so a repeated or extended completion resumes instead of prefilling from token 0, with the same tokens as a fresh pass (#6211).
