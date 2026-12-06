@@ -72,6 +72,40 @@ test "Qwen4 placement: budget before upload mapped tables and failed-drain reten
     }
 }
 
+test "Qwen4 embedding accounting: tied heads count once and unsupported explicit placements refuse before allocation" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const embedding = @import("input_embedding.zig");
+    for ([_]bool{ false, true }) |tied| {
+        var p: cfg.Problem = .{};
+        var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &p);
+        defer c.deinit();
+        c.tie_embeddings = tied;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try fixture.write(tmp, mem, &c, false);
+        const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        var reader = try Reader.open(a, std.testing.io, path, &c, &p);
+        defer reader.close();
+        const bytes = try embedding.measure(Recording, &reader, &c, .auto, &p);
+        const table = try embedding.weight(&reader);
+        try std.testing.expectEqual(table.bytes.len, bytes.stored);
+        try std.testing.expectEqual(bytes.stored, bytes.host_ram);
+        try std.testing.expectEqual(tied, bytes.shared_head);
+        try std.testing.expectEqual(@as(u64, if (tied) try Recording.allocationBytes(table.bytes.len) else 0), bytes.device);
+        var backend: Recording = .{};
+        if (tied) {
+            try std.testing.expectError(error.UnsupportedQwen4, Placed(Recording).openFor(a, &backend, &reader, &c, std.math.maxInt(u64), .host, &p));
+            try std.testing.expectEqualStrings("--embedding-residency host: tied lm_head", p.name());
+            try std.testing.expectEqual(@as(usize, 0), backend.calls);
+        }
+        var weights = try Placed(Recording).open(a, &backend, &reader, &c, std.math.maxInt(u64), &p);
+        defer weights.close() catch unreachable;
+        try std.testing.expectEqual(tied, weights.matrices.contains("model.embed_tokens"));
+    }
+}
+
 test "Qwen4 placement: real MLX4 MLX8 FP8 and NVFP4 storage retains A16 maps and row lookup" {
     for ([_][]const u8{
         "\"quantization\":{\"bits\":4,\"group_size\":32}",

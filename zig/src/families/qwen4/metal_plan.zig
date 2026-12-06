@@ -17,6 +17,7 @@ const Storage = struct {
 };
 pub const Inventory = struct {
     weights: u64,
+    embedding: @import("input_embedding.zig").Bytes = .{},
     tfp6: bool = false,
     pub fn at(i: Inventory, rows: usize) !u64 {
         return std.math.add(u64, i.weights, if (i.tfp6) tfp6.scratchBytes(rows) else 0);
@@ -38,7 +39,8 @@ pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cf
     var reader = try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
-    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6 };
+    const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
+    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .embedding = embedding };
 }
 
 pub fn room(working_set: u64, allocated: u64, reserve: u64) !u64 {
@@ -65,7 +67,7 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
             continue;
         }
-        const plan = admission.Plan.make(c, .metal, try i.at(rows), .{ .capacity = capacity, .window = 16, .streams = streams, .budget = available - cache - draw }, p) catch |err| {
+        const plan = admission.Plan.make(c, .metal, try i.at(rows), .{ .capacity = capacity, .window = 16, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding }, p) catch |err| {
             if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
             return err;
         };

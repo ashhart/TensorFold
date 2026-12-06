@@ -42,6 +42,17 @@ const P = struct {
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
         return pool.room(C.usage(false).device);
     }
+    pub fn sharedPool(p: *Self) !bool {
+        return try p.context.attribute(.integrated) != 0;
+    }
+    pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
+        const memory = @import("cuda_memory.zig");
+        const text = memory.procText(a, io, "/proc/meminfo") orelse return error.Qwen4PinnedBudgetUnavailable;
+        defer a.free(text);
+        const host = try memory.counts(true, .{ .total = 0, .available = 0 }, text);
+        const reserve = try memory.reserveBytes(@import("sys").environment.rawText("TENSORFOLD_MEMORY_RESERVE_GIB"), host.total, true);
+        return host.available -| reserve;
+    }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
             return G.load(a, b, c, problem, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
@@ -90,7 +101,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     };
     var p: F.Problem = .{};
     return Native.open(gpa, io, o, &p) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err) });
+        problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}{s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err), p.fit_hint[0..p.fit_hint_len] });
         return null;
     };
 }

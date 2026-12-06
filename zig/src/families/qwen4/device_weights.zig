@@ -6,6 +6,7 @@ const Reader = @import("reader.zig").Reader;
 const wo = @import("core").weight_only;
 const st = @import("core").safetensors;
 const quant = @import("core").quant;
+const embed = @import("input_embedding.zig");
 
 pub fn centeredNorm(name: []const u8) bool {
     for ([_][]const u8{ ".hc_norm.weight", ".q_norm.weight", ".k_norm.weight", ".q_layernorm.weight", ".k_layernorm.weight", ".norm_key.weight", ".norm_query.weight", ".norm_conv.weight" }) |tail|
@@ -34,6 +35,8 @@ pub fn Placed(comptime B: type) type {
         dummy: B.Buffer = undefined,
         bytes: u64 = 0,
         dry: bool = true,
+        input: embed.Held(B) = .{},
+        embedding_bytes: embed.Bytes = .{},
         pub fn measure(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, problem: *cfg.Problem) !u64 {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = undefined, .reader = reader, .c = c };
             defer out.storage.deinit();
@@ -42,17 +45,34 @@ pub fn Placed(comptime B: type) type {
             return out.bytes;
         }
         pub fn open(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, budget: u64, problem: *cfg.Problem) !Self {
+            return openFor(a, backend, reader, c, budget, .auto, problem);
+        }
+        pub fn measureFor(a: std.mem.Allocator, reader: *Reader, c: *const cfg.Config, mode: embed.Residency, problem: *cfg.Problem) !embed.Summary {
+            if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
+            const embedding = try embed.measure(B, reader, c, mode, problem);
+            const extra = if (mode == .device and !c.tie_embeddings) embedding.device else 0;
+            return .{ .device = try std.math.add(u64, try measure(a, reader, c, problem), extra), .embedding = embedding };
+        }
+        pub fn openFor(a: std.mem.Allocator, backend: *B, reader: *Reader, c: *const cfg.Config, budget: u64, mode: embed.Residency, problem: *cfg.Problem) !Self {
             var out: Self = .{ .a = a, .storage = .init(a), .backend = backend, .reader = reader, .c = c };
             errdefer out.drop();
+            out.embedding_bytes = try embed.measure(B, reader, c, mode, problem);
+            if (comptime !@hasDecl(B, "Mapped")) if (mode == .host) return problem.reject("--embedding-residency host: backend has no mapped-host storage");
             // The whole path is counted before the first device allocation, including widened scalar vectors.
             try out.addBytes(4);
             try schema.walkLayout(c, reader.namespace, reader.stats.packed_ple, reader.stats.shared_expert, &out, problem);
+            const added = mode == .device and !c.tie_embeddings;
+            if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
             if (out.bytes > budget) return error.Qwen4WeightsDoNotFit;
             const expected = out.bytes;
             out.bytes = 0;
             out.dry = false;
             out.dummy = try out.put(&.{ 0, 0, 0, 0 });
             try schema.walkLayout(c, reader.namespace, reader.stats.packed_ple, reader.stats.shared_expert, &out, problem);
+            var key: [256]u8 = undefined;
+            const tied: ?B.Buffer = if (c.tie_embeddings) out.matrices.get(try std.fmt.bufPrint(&key, "{s}embed_tokens", .{reader.namespace.prefix()})).?.weight else null;
+            out.input = try embed.Held(B).open(backend, reader, mode, tied, problem);
+            if (added) try out.addBytes((try embed.weight(reader)).bytes.len);
             if (out.bytes != expected) return error.Qwen4PlacementChanged;
             return out;
         }
@@ -211,6 +231,7 @@ pub fn Placed(comptime B: type) type {
             self.drop();
         }
         fn drop(self: *Self) void {
+            self.input.drop(self.backend);
             for (self.allocations.items) |buffer| self.backend.release(buffer);
             self.allocations.deinit(self.a);
             self.storage.deinit();
