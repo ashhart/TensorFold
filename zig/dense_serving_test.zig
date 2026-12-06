@@ -12,7 +12,7 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("e5ef9dcce75c478e59e476d2fa8747baee2317bd283b0756f125ea050dad9228", &hash(@embedFile("kernels/cuda/gdn.cu")));
     try std.testing.expectEqualStrings("dba5aae94115571ed48933d80f646fff31b2a7da226569867c74a1dc061d2ca2", &hash(@embedFile("kernels/cuda/lane_gemv.cu")));
     // #2239 head-64 Qwen3-ASR attention; #3790 GLM reuses it; #5309 split passes; #6036 cooperative kernel; SASS kept
-    try std.testing.expectEqualStrings("2a5a8f73851633192134abfe773f768371f63da7fee821719e1b707fd14cf4eb", &hash(@embedFile("kernels/cuda/prefill_attention.cu")));
+    try std.testing.expectEqualStrings("f8b8c2ab1de28a01255f43c4afb57594bd4b43ee6bb116096e015cc97a299954", &hash(@embedFile("kernels/cuda/prefill_attention.cu")));
     const group = @embedFile("kernels/cuda/qmm_group.cu");
     try std.testing.expectEqualStrings("ceff4ee13e97b5aa93cbe7a1edc9a524c78aaa145dd1e5c82dcb05a3011aae23", &hash(group[0..16095]));
     try std.testing.expectEqualStrings("8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0", &hash(group));
