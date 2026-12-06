@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
+const check = @import("check.zig");
 const rig_ = @import("contract_rig.zig");
 const moe_k = @import("contract_moe.zig");
 
@@ -148,3 +149,29 @@ pub const DenseRows = struct {
         return self.d.?.simulate(acc, order, out);
     }
 };
+
+/// Every tile in each mode: original first, then the column-batched
+/// variant and its planted control, resolved against the loaded module.
+pub fn modes(
+    gpu: check.Gpu,
+    s: cuda.Stream,
+    fns: *const cuda.dense_rows.DenseRows,
+    controls: cuda.Module,
+) ![moe_k.dense_tiles.len * 3]DenseRows {
+    var out: [moe_k.dense_tiles.len * 3]DenseRows = undefined;
+    var built: usize = 0;
+    errdefer for (out[0..built]) |*x| x.deinit();
+    for (&out, 0..) |*x, i| {
+        const tile = i % moe_k.dense_tiles.len;
+        const mode: DenseMode = @fromBackingInt(@intCast(i / moe_k.dense_tiles.len));
+        const v = dense_variants[tile];
+        const f: ?cuda.Function = switch (mode) {
+            .original => null,
+            .columns => try fns.mod.function(v.symbol),
+            .control => try controls.function(v.control_symbol),
+        };
+        x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = tile, .g = fns, .mode = mode, .f = f };
+        built += 1;
+    }
+    return out;
+}
