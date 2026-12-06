@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Opt-in imprint write cadence for the row cache: `TF_IMPRINT_MIN_TOKENS`, `TF_IMPRINT_MIN_NEW_TOKENS` and `TF_IMPRINT_MIN_TURNS` defer intermediate SSD writes; unset or 0 keeps today's writes byte for byte (#6260). Thanks @Paul-H-W-J.
+
 - Inkling 2: the config parser accepts the MXFP8 `quantization_config` (`fp8` with `ue8m0` scales) published with Inkling 2 Small MXFP8 and still refuses other fp8 scale formats (#6609). Thanks to @shanedertrain.
 
 - Hy4 Flash on CUDA: serve the SigLIP2 vision encoder with 3D M-RoPE under --vision; unsupported vision settings are refused by field name. Thanks @GrgaPalcic (#5899)
