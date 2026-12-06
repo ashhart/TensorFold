@@ -124,6 +124,9 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     if (b.top_level_steps.get("test-pipeline-registry-host")) |reg| reg.step.dependOn(&admission_run.step);
     cli_step.dependOn(&cli_run.step);
     cli_step.dependOn(&models_run.step);
+    const loop_cli = b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"--loop-cd-"} }));
+    b.step("test-flashnext-loop-cli-host", "LoopCD flag parsing and request forwarding without devices").dependOn(&loop_cli.step);
+    cli_step.dependOn(&loop_cli.step);
     step.dependOn(&cli_run.step);
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"plan"} })).step); // plan's verdict tests in the plain `zig build test` gate
 }

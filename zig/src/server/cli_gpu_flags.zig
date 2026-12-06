@@ -24,9 +24,9 @@ pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *U
     } else if (std.mem.eql(u8, name, "--loop-cd-ref")) {
         out.loop_cd_ref_first = if (std.mem.eql(u8, v, "first")) true else if (std.mem.eql(u8, v, "prev")) false else return fail(u, a, "argument --loop-cd-ref: prev or first: '{s}'", .{v});
     } else if (std.mem.eql(u8, name, "--loop-cd-omega")) {
-        const w = try float(u, a, name, v);
+        const w: f32 = @floatCast(try float(u, a, name, v));
         if (!std.math.isFinite(w)) return fail(u, a, "argument --loop-cd-omega: a finite weight (0: off): '{s}'", .{v});
-        out.loop_cd_omega = @floatCast(w);
+        out.loop_cd_omega = w;
     } else if (std.mem.eql(u8, name, "--device")) {
         out.device = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --device: a GPU ordinal from 0: '{s}'", .{v});
     } else if (std.mem.eql(u8, name, "--rope-yarn")) out.rope_yarn = try float(u, a, name, v) else if (std.mem.eql(u8, name, "--loops")) out.loops = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --loops: a count from 1: '{s}'", .{v}) else if (std.mem.eql(u8, name, "--segments")) {
