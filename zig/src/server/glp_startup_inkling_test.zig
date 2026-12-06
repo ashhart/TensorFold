@@ -228,3 +228,18 @@ test "strength 0 is accepted and the line says replies are unsteered" {
     try std.testing.expect(g.off());
     try std.testing.expect(has(sink.list.items, "glp loaded but inactive: alpha 0 bypasses every edit and replies are unsteered"));
 }
+
+test "the published Inkling-2-Mini config.json (2304 wide, 24 layers, 3 core passes) takes visits 1-47" {
+    if (!steers) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // visit 47 exists only when visits come from loop_config (24 + 2*12 = 48), not from num_hidden_layers
+    var f = try Fixture.make(a, .{ .folder = snapshot, .ids = &.{ 1, 6, 17, 18, 29, 30, 47 }, .base_model = "thinkingmachines/Inkling-2-Mini", .base_revision = rev[0..8] });
+    defer f.tmp.cleanup();
+    try f.tmp.dir.writeFile(io, .{ .sub_path = snapshot ++ "/config.json", .data = @embedFile("inkling2_mini_config") });
+    if (try f.refusal(a, "auto")) |why| {
+        std.debug.print("refused: {s}\n", .{why});
+        return error.UnexpectedRefusal;
+    }
+}

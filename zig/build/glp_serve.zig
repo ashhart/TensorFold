@@ -9,6 +9,7 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const module = b.createModule(.{ .root_source_file = b.path("zig/src/server/glp_startup_test.zig"), .target = target, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = api }} });
     module.addAnonymousImport("flash1017_config", .{ .root_source_file = b.path("zig/src/families/deepseek_v41/fixtures/flash1017-config.json") });
+    module.addAnonymousImport("inkling2_mini_config", .{ .root_source_file = b.path("zig/src/families/inkling2/fixtures/mini_config.json") });
     const host = b.addRunArtifact(b.addTest(.{ .root_module = module }));
     host.setCwd(b.path("."));
     step.dependOn(&host.step);
