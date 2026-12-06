@@ -12,12 +12,12 @@ typedef half float16_t;
 }
 
 // act[base+m][i] = silu(gate)*up in fp32 (ANE columns bf16-rounded to the GPU grid) for i in [0,C).
-[[kernel]] void fnext_ane_merge(const device float16_t* PLANES [[buffer(0)]], device bfloat16_t* ACT [[buffer(1)]], constant int& C [[buffer(2)]], constant int& base [[buffer(3)]], constant int& bound [[buffer(4)]], uint2 pos [[thread_position_in_grid]]) {
+[[kernel]] void fnext_ane_merge(const device float16_t* PLANES [[buffer(0)]], device bfloat16_t* ACT [[buffer(1)]], constant int& C [[buffer(2)]], constant int& base [[buffer(3)]], constant int& bound [[buffer(4)]], constant int& LD [[buffer(5)]], uint2 pos [[thread_position_in_grid]]) {
   const uint i = pos.x, m = pos.y;
   const int r = base + int(m);
   if (i >= uint(C) || r >= bound) return;
   const float g = float(bfloat16_t(PLANES[i * 128 + m]));
   const float u = float(bfloat16_t(PLANES[(uint(C) + i) * 128 + m]));
   // pf_act's rounding: silu stores bf16 before the fp32 up product stores bf16.
-  ACT[size_t(r) * 640 + i] = bfloat16_t(float(bfloat16_t(g / (1.0f + metal::exp(-g)))) * u);
+  ACT[size_t(r) * uint(LD) + i] = bfloat16_t(float(bfloat16_t(g / (1.0f + metal::exp(-g)))) * u);
 }

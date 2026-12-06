@@ -6,7 +6,7 @@ pub const exact_output_qualified = false;
 /// 32 MiB stays the measured bound; this family's programs hold no more and it remains a safe price.
 pub const build_runtime_overhead: ?u64 = 32 << 20;
 
-/// The share owns whole 64-column groups of the shared expert's 640-wide gate/up and leaves the GPU a compilable tail.
+/// The share owns whole 64-column groups of the shared expert's gate/up and leaves the GPU a compilable tail.
 pub fn requested(n: u32, intermediate: usize) bool {
     if (n == 0 or n >= intermediate or n % 64 != 0) return false;
     return (intermediate - n) % 64 == 0;
@@ -18,12 +18,28 @@ pub fn columns(value: ?[]const u8, intermediate: usize) !u32 {
     return n;
 }
 
+/// Only explicit opt-in columns with stock weights, single rank and an available ANE may load the share.
+pub fn shouldLoad(n: u32, xpack: bool, has_tp: bool, ane_available: bool) bool {
+    return n != 0 and !xpack and !has_tp and ane_available;
+}
+
 test "ANE policy: the default is off and an explicit column count selects the opt-in" {
+    try std.testing.expectEqual(@as(u32, 0), default_columns);
     try std.testing.expectEqual(@as(u32, 0), try columns(null, 640));
     try std.testing.expectEqual(@as(u32, 0), try columns("0", 640));
     try std.testing.expectEqual(@as(u32, 384), try columns("384", 640));
+    try std.testing.expectEqual(@as(u32, 0), try columns(null, 512));
+    try std.testing.expectEqual(@as(u32, 0), try columns("0", 512));
+    try std.testing.expectEqual(@as(u32, 256), try columns("256", 512));
     try std.testing.expect(!requested(0, 640));
     try std.testing.expect(requested(384, 640));
+    try std.testing.expect(!requested(0, 512));
+    try std.testing.expect(requested(256, 512));
+    try std.testing.expect(!shouldLoad(0, false, false, true));
+    try std.testing.expect(!shouldLoad(384, true, false, true));
+    try std.testing.expect(!shouldLoad(384, false, true, true));
+    try std.testing.expect(!shouldLoad(384, false, false, false));
+    try std.testing.expect(shouldLoad(384, false, false, true));
     try std.testing.expect(!exact_output_qualified);
 }
 
@@ -35,4 +51,5 @@ test "ANE policy: malformed, oversized and off-pipeline overrides keep refusing"
     try std.testing.expectError(error.BadAneColumns, columns("12", 640));
     try std.testing.expectError(error.BadAneColumns, columns("640", 640));
     try std.testing.expectError(error.BadAneColumns, columns("704", 640));
+    try std.testing.expectError(error.BadAneColumns, columns("512", 512));
 }

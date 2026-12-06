@@ -30,14 +30,19 @@ pub fn cacheBytes(s: *const Share) !u64 {
     return s.cacheBytes(@import("ane_policy.zig").build_runtime_overhead);
 }
 
+fn shapeFor(s: @import("flashnext_memory").shape.Shape, columns: u32) share_mod.Shape {
+    return .{ .input = @intCast(s.hidden), .output = 2 * columns, .layers = @intCast(s.layers), .weights = 2 * @as(usize, columns) * s.hidden };
+}
+
 fn shape(columns: u32) share_mod.Shape {
-    return .{ .input = fz.D, .output = 2 * columns, .layers = fz.LAYERS, .weights = 2 * columns * fz.D };
+    return shapeFor(@import("flashnext_memory").shape.flashnext_125b, columns);
 }
 
 pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, model: *fz.Model, columns: u32) !*Share {
-    if (columns == 0 or columns >= intermediate) return error.BadAneShare;
+    const s = model.r.shape;
+    if (!@import("ane_policy.zig").requested(columns, s.shared_width)) return error.BadAneShare;
     var ctx: Ctx = .{ .a = a, .model = model, .columns = columns };
-    return share_mod.Share.init(a, device, queue, &ctx, layer, shape(columns), columns, slices, false);
+    return share_mod.Share.init(a, device, queue, &ctx, layer, shapeFor(s, columns), columns, slices, false);
 }
 
 const Ctx = struct {
@@ -50,7 +55,7 @@ const Ctx = struct {
 fn layer(ctx_any: *anyopaque, thread: usize, layer_index: usize) !ane.Program {
     _ = thread;
     const ctx: *Ctx = @ptrCast(@alignCast(ctx_any));
-    const h = fz.D;
+    const h = ctx.model.r.shape.hidden;
     const cols = ctx.columns;
     const weights = try ane.Blob.init(ctx.a, &.{2 * cols * h});
     defer weights.deinit(ctx.a);
