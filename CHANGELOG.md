@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: one comptime Shape for the Flash Next geometry (Qwen4-35B-A3B, 1/2) (#6421). Thanks to @philip-pentatonic.
+
 - cuda common: row_stream.cuh, a shared decode weight stream; Inkling 2 gate, wo and head use it (exact) (#6698). Thanks to @jschmied.
 
 - Lanes: optional byte-exact lane preemption hooks under KV pressure, and an interior stop-boundary exactness gate (host tests).
