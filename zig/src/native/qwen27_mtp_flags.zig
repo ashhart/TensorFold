@@ -17,8 +17,11 @@ pub fn refusal(drafts: ?u32, confidence: ?f64, drafter: bool, target: bool) ?[]c
 
 /// Why the MTP head is refused on this Mac: an M5's tensor units, or K/V pages its chained rows do not cover.
 pub fn deviceRefusal(drafts: ?u32, tensor_units: bool, pages: bool) ?Refused {
+    return releaseDeviceRefusal(drafts, tensor_units, pages, false);
+}
+pub fn releaseDeviceRefusal(drafts: ?u32, tensor_units: bool, pages: bool, exlr8: bool) ?Refused {
     if ((drafts orelse 0) == 0) return null;
-    if (tensor_units) return .{ .err = error.MtpOnTensorUnits, .why = "--mtp-drafts: the MTP head drafts on Macs without tensor units (M1 to M4); an M5 serves Qwen3.8-27B with DFlash2 or plain rounds" };
+    if (tensor_units and !exlr8) return .{ .err = error.MtpOnTensorUnits, .why = "--mtp-drafts: the MTP head drafts on Macs without tensor units (M1 to M4); an M5 serves Qwen3.8-27B with DFlash2 or plain rounds" };
     if (pages) return .{ .err = error.MtpWithKvPages, .why = "--mtp-drafts: the MTP head's chained rows do not take K/V pages yet; unset TF_QWEN27_METAL_KV_PAGES or serve without --mtp-drafts" };
     return null;
 }
@@ -72,4 +75,10 @@ test "qwen27 MTP flags: the head is refused by name on an M5 and with K/V pages,
     const paged = deviceRefusal(3, false, true).?;
     try std.testing.expectEqual(error.MtpWithKvPages, paged.err);
     try std.testing.expect(std.mem.indexOf(u8, paged.why, "TF_QWEN27_METAL_KV_PAGES") != null);
+}
+
+test "qwen27 MTP flags: raw EXLR8 BF16 projections admit tensor units but keep the paged-state refusal" {
+    try std.testing.expect(releaseDeviceRefusal(3, true, false, true) == null);
+    try std.testing.expect(releaseDeviceRefusal(3, true, false, false) != null);
+    try std.testing.expectEqual(error.MtpWithKvPages, releaseDeviceRefusal(3, true, true, true).?.err);
 }

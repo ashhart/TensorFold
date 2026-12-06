@@ -14,6 +14,25 @@ pub const Head = struct {
         var head = Head{ .allocator = a, .linear = source };
         errdefer head.deinit();
         if (source.n != 248320) return head;
+        if (comptime @hasDecl(@import("core"), "exlr8")) if (source.exlr8) |stored| {
+            if (stored != .bf16) return error.BadDraftHead;
+            const matrix = stored.bf16;
+            const row = @as(usize, matrix.k) * 2;
+            const words = try head.allocate(device, width * row);
+            var destination: usize = 0;
+            for (spans) |span| {
+                const bytes = @as(usize, span[1] - span[0]) * row;
+                const first = matrix.off + @as(usize, span[0]) * row;
+                @memcpy(words.contents()[destination * row ..][0..bytes], matrix.buf.contents()[first..][0..bytes]);
+                destination += span[1] - span[0];
+            }
+            head.linear.n = width;
+            head.linear.words = .{ .buffer = words };
+            head.linear.pairs = .{ .buffer = words };
+            head.linear.exlr8 = .{ .bf16 = .{ .buf = words, .n = width, .k = matrix.k } };
+            try head.makeIds(device);
+            return head;
+        };
         if (source.tile != 32 or source.k % source.group != 0 or source.runs.len > 0) return error.BadDraftHead;
         const k: usize = source.k;
         const row = k * source.bits / 8; // whole 32-row tiles in the lane layout, rows in the raw one
@@ -65,14 +84,17 @@ pub const Head = struct {
             }
             head.linear.pairs = .{ .buffer = pairs };
         }
+        try head.makeIds(device);
+        return head;
+    }
+    fn makeIds(head: *Head, device: mtl.Device) !void {
         head.ids = try head.allocate(device, width * 4);
         const ids = head.ids.?.slice(u32, width);
-        destination = 0;
+        var destination: usize = 0;
         for (spans) |span| for (span[0]..span[1]) |id| {
             ids[destination] = @intCast(id);
             destination += 1;
         };
-        return head;
     }
     fn allocate(h: *Head, device: mtl.Device, bytes: usize) !mtl.Buffer {
         const buffer = try device.buffer(bytes, options);

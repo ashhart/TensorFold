@@ -22,6 +22,7 @@ pub const Linear = struct {
     runs: []const Run = &.{},
     gn: usize = 0,
     sn: ?SnLinear = null,
+    exlr8: ?(if (@hasDecl(@import("core"), "exlr8")) @import("exlr8_gpu.zig").Weight else void) = null,
     plain: bool = false, // 4-bit g64 words left in lane_projection.weight_layout for qk, not reordered for tf_lane_reg
     reg_copy: ?Ref = null, // the same words in reg_layout beside them, which only the A/B tools make
 };
