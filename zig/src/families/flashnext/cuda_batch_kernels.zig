@@ -57,6 +57,11 @@ pub const Forms = struct {
             .tfq3_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ3_MMA", false) catch false,
         };
     }
+
+    /// The routed TFQ3 MoE call: grouped MMA only when opted in on a layer without TFQ4 rows, else the scalar kernels.
+    pub fn tfq3Mma(f: Forms, has_tfq4: bool) bool {
+        return f.tfq3_mma and !has_tfq4;
+    }
 };
 
 fn currentSmCount(d: *const cuda.Driver) !c_int {

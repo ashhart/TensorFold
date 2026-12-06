@@ -45,3 +45,54 @@ pub fn scales(gpa: std.mem.Allocator, len: usize) ![]u16 {
     @memset(out, @as(u16, @bitCast(@as(f16, 0.125))));
     return out;
 }
+
+/// Routed experts the mixed MoE fixture has, and the distinct weight sets they cycle through.
+pub const mixed_experts: u32 = 512;
+pub const mixed_unique: usize = 6;
+
+/// Six 3/4/5-bit gate/up/down weight sets for 512 experts (expert e takes set e % 6) at dims by inter.
+pub const Mixed = struct {
+    metas: [mixed_experts]fmt.TfpwExpertMeta,
+    words: []u32,
+    scales: []u16,
+
+    pub fn init(gpa: std.mem.Allocator, dims: u32, inter: u32) !Mixed {
+        var w_off: [mixed_unique][3]u64 = undefined;
+        var s_off: [mixed_unique][3]u32 = undefined;
+        var wc: u64 = 0;
+        var sc: u32 = 0;
+        for (0..mixed_unique) |u| {
+            const bits = bitsOf(u);
+            const gu_w = fmt.tensorWords(inter, dims, bits);
+            const gu_s: u32 = @intCast(fmt.tensorScales(inter, dims));
+            w_off[u] = .{ wc, wc + gu_w, wc + 2 * gu_w };
+            s_off[u] = .{ sc, sc + gu_s, sc + 2 * gu_s };
+            wc += 2 * gu_w + fmt.tensorWords(dims, inter, bits);
+            sc += 2 * gu_s + @as(u32, @intCast(fmt.tensorScales(dims, inter)));
+        }
+        var m: Mixed = .{ .metas = undefined, .words = try words(gpa, @intCast(wc)), .scales = undefined };
+        errdefer gpa.free(m.words);
+        m.scales = try scales(gpa, sc);
+        for (&m.metas, 0..) |*e, eid| {
+            const u = eid % mixed_unique;
+            e.* = std.mem.zeroes(fmt.TfpwExpertMeta);
+            e.b_bits = bitsOf(u);
+            e.gate_word_off = w_off[u][0];
+            e.up_word_off = w_off[u][1];
+            e.down_word_off = w_off[u][2];
+            e.gate_sc_off = s_off[u][0];
+            e.up_sc_off = s_off[u][1];
+            e.down_sc_off = s_off[u][2];
+        }
+        return m;
+    }
+
+    pub fn deinit(m: Mixed, gpa: std.mem.Allocator) void {
+        gpa.free(m.words);
+        gpa.free(m.scales);
+    }
+
+    pub fn bitsOf(u: usize) u32 {
+        return @intCast(u % 3 + 3);
+    }
+};
