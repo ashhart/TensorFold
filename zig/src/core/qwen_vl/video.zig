@@ -117,7 +117,9 @@ pub fn plan(a: std.mem.Allocator, s: Source, c: Config, max_tokens: u32, most: u
     // a pair's token is `temporal` frames of factor x factor pixels: the budget caps the clip's pixels
     const per_token: u64 = @as(u64, c.temporal) * c.factor() * c.factor();
     const top = @min(c.video_max_pixels orelse c.max_pixels, @as(u64, max_tokens) * per_token);
-    const size = try smartResize(indices.len, s.height, s.width, c.factor(), c.temporal, @min(c.video_min_pixels orelse c.min_pixels, top), top);
+    // the frames the tower reads: patchify repeats an odd count's last frame, so the bound counts it twice
+    const read = 2 * ((indices.len + 1) / 2);
+    const size = try smartResize(read, s.height, s.width, c.factor(), c.temporal, @min(c.video_min_pixels orelse c.min_pixels, top), top);
     var distinct: std.ArrayList(u32) = .empty;
     for (indices) |i| if (distinct.items.len == 0 or distinct.items[distinct.items.len - 1] != i) try distinct.append(a, i);
     const times = try a.alloc(f64, (indices.len + 1) / 2);
@@ -201,4 +203,28 @@ test "smart_resize keeps the clip's pixels inside the bounds, in multiples of th
     const big = try smartResize(20, 1080, 1920, 32, 2, 65536, 16777216); // 20 x 1088 x 1920 is past the bound
     try std.testing.expect(20 * @as(u64, big[0]) * big[1] <= 16777216 and big[0] % 32 == 0 and big[1] % 32 == 0);
     try std.testing.expectError(error.VideoTooShort, smartResize(1, 64, 64, 32, 2, 1, 1 << 30));
+}
+
+test "an odd frame count is sized as the frames the tower reads, its last frame twice" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg = @import("config.zig");
+    var c = (try Config.parse(a, cfg.sample_config, cfg.sample_preprocessor, cfg.sample_processor)).?;
+    try c.videoProcessor(a, "{\"size\": {\"longest_edge\": 25165824, \"shortest_edge\": 4096}}");
+    var ctx: u8 = 0;
+    const decode = struct {
+        fn f(_: *anyopaque, _: []const u32, _: *Sink) anyerror!void {}
+    }.f;
+    // 121 sampled frames past the bound: sized as the 122 the tower reads
+    const long: Source = .{ .frames = 1816, .rate_num = 30000, .rate_den = 1001, .width = 854, .height = 480, .ctx = &ctx, .decode = decode };
+    const p = try plan(a, long, c, 16384, 768);
+    try std.testing.expectEqual(@as(usize, 121), p.indices.len);
+    try std.testing.expectEqual([2]u32{ p.h, p.w }, try smartResize(122, 480, 854, 32, 2, 4096, 25165824));
+    try std.testing.expectEqual([2]u32{ 320, 576 }, [2]u32{ p.h, p.w });
+    // inside the bound an odd count keeps its size
+    const short: Source = .{ .frames = 648, .rate_num = 60, .rate_den = 1, .width = 270, .height = 480, .ctx = &ctx, .decode = decode };
+    const q = try plan(a, short, c, 16384, 768);
+    try std.testing.expectEqual(@as(usize, 21), q.indices.len);
+    try std.testing.expectEqual([2]u32{ 480, 256 }, [2]u32{ q.h, q.w });
 }
