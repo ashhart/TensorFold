@@ -73,10 +73,11 @@ pub fn open(gpa: Allocator, io: std.Io, model: *const q.model.Model, dir: []cons
     // one image a pass: the tower's scratch holds the largest image the processor makes under the request's budget
     const largest: u32 = @intCast(@min(@as(u64, o.image_tokens), c.max_pixels / (@as(u64, c.factor()) * c.factor())));
     const visual_prefixes = [_][]const u8{ tf.qwen_vl_tower.weights.prefix, "model.visual." };
-    v.tower = if (mc.looped)
-        try Tower.loadWithPrefixes(gpa, io, model.device, dir, c, largest, model.device, &visual_prefixes)
+    const tower_dir = if (model.weights.exlr8) try std.fs.path.join(a, &.{ dir, "dense" }) else dir;
+    v.tower = if (mc.looped or model.weights.exlr8)
+        try Tower.loadWithPrefixes(gpa, io, model.device, tower_dir, c, largest, model.device, &visual_prefixes)
     else
-        try Tower.load(gpa, io, model.device, dir, c, largest);
+        try Tower.load(gpa, io, model.device, tower_dir, c, largest);
     errdefer v.tower.deinit();
     v.rows = try model.device.buffer(@as(usize, o.image_tokens) * mc.hidden * 2, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
     std.log.info("{s}: image tower loaded ({d:.2} GiB with scratch for {d} image tokens a request)", .{ if (mc.looped) "SenseNova-Loop" else "Qwen3.8-27B", @as(f64, @floatFromInt(v.tower.bytes + v.rows.length())) / (1 << 30), o.image_tokens });
