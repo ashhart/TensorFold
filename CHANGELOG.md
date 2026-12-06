@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
+
 - metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
 
 - TFQ readers refuse wrapped shard-header offsets and counts, with shard-bounds coverage in both engines' focused host step. Thanks @joshuaswarren. (#6136)
