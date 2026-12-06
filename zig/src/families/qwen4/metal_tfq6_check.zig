@@ -34,6 +34,8 @@ pub const Slot = enum {
 const count_names = [_][]const u8{ "expert choice", "shared expert", "routed experts", "expert mix" };
 const snapshot_bytes = 24 << 20;
 const count_bytes = 4 * 2 * count_names.len;
+/// Device bytes the check allocates: the batched path's snapshot and two counts per compared result.
+pub const scratch_bytes = snapshot_bytes + count_bytes;
 
 pub fn Check(comptime M: type) type {
     return struct {
