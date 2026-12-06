@@ -76,13 +76,14 @@ pub const Inkling2Snapshots = struct {
     const shared_prefix = recent_prompt + 1;
     const branch_start = shared_prefix + 2;
     const branch_count = 8;
-    const max_tokens = 65536;
+    pub const default_max_tokens = 65536;
 
     // System prefixes are ordered by recency, independently of the last conversation.
     entries: [branch_start + branch_count]?inkling2.PrefixSnapshot = @splat(null),
     next_branch: usize = 0,
     disk_path: ?[]u8 = null,
     disk_pending: bool = true,
+    max_tokens: usize = default_max_tokens,
 
     fn bestMatch(self: *const Inkling2Snapshots, prompt: []const u32, live_len: usize) ?usize {
         var best: ?usize = null;
@@ -115,7 +116,7 @@ pub const Inkling2Snapshots = struct {
         while (keep < recent_prompt - 1) : (keep += 1) {
             const existing = if (self.entries[keep]) |*s| s else break;
             tokens += existing.tokens.len;
-            if (tokens > max_tokens) break;
+            if (tokens > self.max_tokens) break;
         }
         for (self.entries[keep..recent_prompt]) |*slot| {
             if (slot.*) |*old| old.deinit(a, ctx);
@@ -131,7 +132,7 @@ pub const Inkling2Snapshots = struct {
         if (oldest.*) |*old| old.deinit(a, ctx);
         oldest.* = newest.*;
         if (oldest.*) |*old| {
-            if (old.tokens.len + snap.tokens.len > max_tokens) {
+            if (old.tokens.len + snap.tokens.len > self.max_tokens) {
                 old.deinit(a, ctx);
                 oldest.* = null;
             }
@@ -231,7 +232,7 @@ pub fn runInkling2GenerateEx(
             const persist_shared = cache.disk_pending and cache.disk_path != null and shared_end >= 512;
             if (persist_shared) cache.disk_pending = false;
             if (shared_end > prefilled and shared_end < prompt_ids.len and
-                shouldSaveInk2Snapshot(shared_end, 0, Inkling2Snapshots.max_tokens))
+                shouldSaveInk2Snapshot(shared_end, 0, cache.max_tokens))
             {
                 try m.prefill(prompt_ids[prefilled..shared_end], false);
                 prefilled = shared_end;
@@ -246,7 +247,7 @@ pub fn runInkling2GenerateEx(
             }
             const cur_s0_len = if (cache.entries[0]) |s0| s0.tokens.len else 0;
             if (prefixes.full > prefilled and prefixes.full < prompt_ids.len and
-                shouldSaveInk2Snapshot(prefixes.full, cur_s0_len, Inkling2Snapshots.max_tokens))
+                shouldSaveInk2Snapshot(prefixes.full, cur_s0_len, cache.max_tokens))
             {
                 try m.prefill(prompt_ids[prefilled..prefixes.full], false);
                 prefilled = prefixes.full;
@@ -282,7 +283,7 @@ pub fn runInkling2GenerateEx(
         if (snaps) |cache| {
             const recent_slot = &cache.entries[Inkling2Snapshots.recent_prompt];
             const cur_s1_len: usize = if (recent_slot.*) |s1| s1.tokens.len else 0;
-            const keep_s1 = (prompt_ids.len > prefixes.full) and shouldSaveInk2Snapshot(prompt_ids.len, cur_s1_len, Inkling2Snapshots.max_tokens);
+            const keep_s1 = (prompt_ids.len > prefixes.full) and shouldSaveInk2Snapshot(prompt_ids.len, cur_s1_len, cache.max_tokens);
             if (keep_s1) {
                 if (m.savePrefixSnapshot(a, prompt_ids)) |new_s1| {
                     if (recent_slot.*) |*old_s1| old_s1.deinit(a, m.ctx);

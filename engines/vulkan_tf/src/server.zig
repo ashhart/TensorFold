@@ -15,6 +15,7 @@ const os = @import("os.zig");
 const parseContentLength = @import("server_http.zig").parseContentLength;
 pub const parseInkling2ToolPayload = @import("server_request.zig").parseInkling2ToolPayload;
 const pcache_mod = @import("prefix_cache.zig");
+const slots_mod = @import("server_slots.zig");
 pub const runInkling2Generate = @import("server_inkling.zig").runInkling2Generate;
 pub const runInkling2GenerateEx = @import("server_inkling.zig").runInkling2GenerateEx;
 const sendError = @import("server_http.zig").sendError;
@@ -51,6 +52,7 @@ pub const ServerEngine = struct {
     wave_unsupported: bool = false,
     ink2_prev_tokens: std.ArrayListUnmanaged(u32) = .empty,
     ink2_snaps: Inkling2Snapshots = .{},
+    slots: ?slots_mod.SlotTable = null,
 
     pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model: *Model, tok: *Tokenizer, model_name: []const u8) ServerEngine {
         return initEx(a, ctx, model, tok, model_name, .{});
@@ -100,8 +102,18 @@ pub const ServerEngine = struct {
         return .{ .a = a, .backend = .{ .qwen4 = backend }, .tok = tok, .model_name = model_name, .enable_prefix_cache = false };
     }
 
+    pub fn initSlots(self: *ServerEngine, count: usize) !void {
+        if (count <= 1) return;
+        if (self.backend != .inkling2) return error.Unsupported;
+        self.slots = try slots_mod.SlotTable.init(self.a, count);
+    }
+
     pub fn deinit(self: *ServerEngine) void {
         self.ink2_prev_tokens.deinit(self.a);
+        if (self.slots) |*table| {
+            table.deinit(self.ctx.?);
+            self.slots = null;
+        }
         if (self.ink2_snaps.disk_path) |path| self.a.free(path);
         for (&self.ink2_snaps.entries) |*slot| {
             if (slot.*) |*sn| {
@@ -330,7 +342,7 @@ pub const ServerEngine = struct {
                 sendError(sock, 503, "engine_unavailable", "Qwen4 Ultra inference is unavailable");
                 return;
             }
-            const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-vulkan_tf\",\"version\":\"0.1.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"wmma\":{},\"uma\":{},\"ray_query\":{},\"vision\":{},\"speculative\":{},\"prefix_cache\":{},\"paged_kv\":{},\"qk4_packed\":{},\"tfq3\":{},\"model\":\"{s}\",\"max_context\":{d}}}", .{
+            const txt = try std.fmt.allocPrint(self.a, "{{\"status\":\"ok\",\"engine\":\"tensorfold-vulkan_tf\",\"version\":\"0.1.0\",\"device\":\"{s}\",\"arch\":\"{s}\",\"chat_style\":\"{s}\",\"wmma\":{},\"uma\":{},\"ray_query\":{},\"vision\":{},\"speculative\":{},\"prefix_cache\":{},\"paged_kv\":{},\"qk4_packed\":{},\"tfq3\":{},\"model\":\"{s}\",\"max_context\":{d},\"slots\":{d}}}", .{
                 self.deviceName(),
                 self.archName(),
                 @tagName(self.tok.chat_style),
@@ -345,6 +357,7 @@ pub const ServerEngine = struct {
                 self.hasTfq3(),
                 self.model_name,
                 self.maxContext(),
+                if (self.slots) |*t| t.slots.len else 1,
             });
             defer self.a.free(txt);
             sendJson(sock, 200, txt);
@@ -371,12 +384,57 @@ pub const ServerEngine = struct {
             return;
         }
 
+        if (std.mem.eql(u8, method, "GET") and std.mem.eql(u8, path, "/v1/slots")) {
+            var buf: std.ArrayList(u8) = .empty;
+            defer buf.deinit(self.a);
+            try buf.appendSlice(self.a, "{\"object\":\"list\",\"data\":[");
+            if (self.slots) |*table| {
+                for (table.slots, 0..) |*s, i| {
+                    if (i > 0) try buf.append(self.a, ',');
+                    const entry = try std.fmt.allocPrint(self.a, "{{\"index\":{d},\"live\":{},\"bound\":{},\"tokens\":{d}}}", .{
+                        i, i == table.live, s.session != null, s.tokens.items.len,
+                    });
+                    defer self.a.free(entry);
+                    try buf.appendSlice(self.a, entry);
+                }
+            }
+            try buf.appendSlice(self.a, "]}");
+            sendJson(sock, 200, buf.items);
+            return;
+        }
+
+        if (std.mem.eql(u8, method, "POST") and std.mem.eql(u8, path, "/v1/slots/release")) {
+            const parsed = std.json.parseFromSlice(std.json.Value, self.a, body, .{}) catch {
+                sendError(sock, 400, "invalid_request_error", "invalid JSON body");
+                return;
+            };
+            defer parsed.deinit();
+            const sid: ?[]const u8 = if (parsed.value == .object) blk: {
+                if (parsed.value.object.get("session_id")) |v| {
+                    if (v == .string) break :blk v.string;
+                }
+                break :blk null;
+            } else null;
+            if (sid == null or sid.?.len == 0) {
+                sendError(sock, 400, "invalid_request_error", "missing session_id");
+                return;
+            }
+            const released = self.releaseSlotSession(sid.?);
+            const txt = try std.fmt.allocPrint(self.a, "{{\"released\":{}}}", .{released});
+            defer self.a.free(txt);
+            sendJson(sock, if (released) 200 else 404, txt);
+            return;
+        }
+
         sendError(sock, 404, "not_found_error", "endpoint not found");
     }
 
     pub const handleCompletion = @import("server_completion.zig").Methods.handleCompletion;
 
     pub const handleStreamParallel = @import("server_parallel.zig").Methods.handleStreamParallel;
+
+    pub const activateSlot = slots_mod.Methods.activateSlot;
+    pub const releaseSlotSession = slots_mod.Methods.releaseSlotSession;
 };
 
 fn resolveTurnEndId(a: std.mem.Allocator, tok: *const Tokenizer) u32 {
