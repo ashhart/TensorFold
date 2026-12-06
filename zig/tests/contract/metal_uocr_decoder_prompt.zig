@@ -144,7 +144,7 @@ pub const Grouped = struct {
         }
         t.experts = try t.rig.input(std.mem.sliceAsBytes(&t.table));
         for (0..3) |projection| {
-            const n = if (projection == 2) H else E;
+            const n: usize = if (projection == 2) H else E;
             t.outputs[projection] = try t.rig.output(rows * n * 2);
             t.plain[projection] = try t.rig.scratch(rows * n * 2);
         }
@@ -153,8 +153,10 @@ pub const Grouped = struct {
 
     pub fn run(t: *Grouped) !void {
         const p = t.rig.begin();
+        p.e.useResource(t.gu.buf, mtl.ResourceUsage.read);
+        p.e.useResource(t.down.buf, mtl.ResourceUsage.read);
         for (0..3) |projection| {
-            const n = if (projection == 2) H else E;
+            const n: usize = if (projection == 2) H else E;
             p.e.setPipeline(t.grouped);
             const x = if (projection == 2) t.ae else t.xe;
             p.e.setBuffer(x.buf, x.off, 0);
@@ -172,8 +174,8 @@ pub const Grouped = struct {
     pub fn replaced(t: *Grouped) ![]const u8 {
         const p = t.rig.begin();
         for (0..3) |projection| {
-            const n = if (projection == 2) H else E;
-            const k_width = if (projection == 2) E else H;
+            const n: usize = if (projection == 2) H else E;
+            const k_width: usize = if (projection == 2) E else H;
             const x = if (projection == 2) t.ae else t.xe;
             const w = if (projection == 2) t.down else t.gu;
             for (t.groups[projection * plan.experts ..][0..t.made.groups]) |group| {
@@ -189,7 +191,7 @@ pub const Grouped = struct {
         try t.rig.finish(p);
         var at: usize = 0;
         for (0..3) |projection| {
-            const n = if (projection == 2) H else E;
+            const n: usize = if (projection == 2) H else E;
             const bytes = t.rig.bytes(t.plain[projection], t.shape.rows * n * 2);
             @memcpy(t.baseline[at..][0..bytes.len], bytes);
             at += bytes.len;
