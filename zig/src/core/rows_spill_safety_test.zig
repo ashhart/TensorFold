@@ -174,6 +174,18 @@ test "spill safety: automatic age expiry leaves other builds' directories alone"
     var buf: [1100]u8 = undefined;
     const other = try std.fmt.bufPrintSentinel(&buf, "{s}/{x:0>16}", .{ x.root, @as(u64, 0x0123456789abcdef) }, 0);
     try std.testing.expectEqual(@as(c_int, 0), platform.c.mkdir(other, 0o700));
+    if (@import("builtin").os.tag == .windows) {
+        // Zig's std cannot set a directory's timestamps on Windows yet: age it by waiting, as before.
+        var nap: platform.c.timespec = .{ .sec = 2, .nsec = 0 };
+        try std.testing.expectEqual(@as(c_int, 0), platform.c.nanosleep(&nap, null));
+        const mtime = expiry.modified(other, true) orelse return error.TestUnexpectedResult;
+        const now = rows.wallSeconds() orelse return error.TestUnexpectedResult;
+        try std.testing.expect(mtime < now - 1);
+        x.r.max_age_s = 1;
+        x.r.expire(true);
+        try std.testing.expect(expiry.modified(other, true) != null);
+        return;
+    }
     const past = 946684800; // 2000-01-01, older than the one-second retention limit
     try std.Io.Dir.cwd().setTimestamps(std.testing.io, other, .{
         .modify_timestamp = .{ .new = .{ .nanoseconds = past * std.time.ns_per_s } },
