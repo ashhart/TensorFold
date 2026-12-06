@@ -1,7 +1,8 @@
 //! Owned recording Metal objects execute only the common scalar test body, never a Metal API.
 const std = @import("std");
+const real = @import("real_metal");
 const Params = extern struct { rows: c_int, n: c_int, k: c_int, format: c_int, group: c_int, scale_kind: c_int, reserved0: c_int, reserved1: c_int, global_scale: f32 };
-pub const Size = @import("src/metal/types.zig").Size;
+pub const Size = real.Size;
 extern fn tf_weight_only_cpu([*]const u16, [*]const u8, [*]const u8, [*]const u8, [*]u16, Params, c_int, c_int) void;
 pub var live: usize = 0;
 pub var fail_pipe: ?usize = null;
@@ -105,4 +106,4 @@ pub const ComputeEncoder = struct {
     }
 };
 
-pub const CommandSessionFor = @import("src/metal/command_session.zig").Session;
+pub const CommandSessionFor = real.CommandSessionFor;

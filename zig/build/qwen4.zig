@@ -73,7 +73,8 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const gdn_step = b.step("test-qwen4-gdn-host", "Real recurrence launch wrappers under owned recording drivers");
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
-    const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen4_recording_metal.zig"), .target = b.graph.host });
+    const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen4_recording_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = actual_metal }} });
     const cproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_cuda.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu } } });
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });
     const wrapper = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = recording }, .{ .name = "core", .module = core }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = mproj } } });
@@ -81,7 +82,6 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const launch = b.step("test-qwen4-projection-host", "Real Metal/CUDA projection wrappers under owned recording devices");
     launch.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = wrapper, .filters = &.{ "launch:", "Metal session:" } })).step);
     parent.dependOn(launch);
-    const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
     @import("qwen4_dflash2_metal_host.zig").primitives(b, core, actual_metal);
     const actual_projection = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = actual_metal } } });
     const bodies = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_bodies.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu }, .{ .name = "metal", .module = actual_metal }, .{ .name = "cuda_projection", .module = cproj }, .{ .name = "metal_projection", .module = actual_projection } } });
