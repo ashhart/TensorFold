@@ -477,7 +477,7 @@ test "fp8/ue8m0 config with all-MXFP8 w13_weight headers resolves every layer to
     var entries: st.Header = .empty;
     for (0..c.text.layers) |i| {
         const key = try std.fmt.allocPrint(a, "model.llm.layers.{d}.mlp.experts.w13_weight", .{i});
-        try entries.put(a, key, .{ .dtype = .f8_e4m3, .shape = &.{ c.text.experts, 2 * c.text.expert_inter, c.text.hidden }, .offset = 0, .size = 0 });
+        try entries.put(a, key, .{ .dtype = .f8_e4m3, .rank = 3, .shape = .{ c.text.experts, 2 * c.text.expert_inter, c.text.hidden, 1, 1 }, .begin = 0, .end = 0 });
     }
     var prec: [12]plan.Precision = undefined;
     try names.precisions(entries, c.text.layers, &prec);
