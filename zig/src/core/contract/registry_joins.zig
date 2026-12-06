@@ -116,6 +116,7 @@ pub const all_metal = @import("penalties_records.zig").records ++
     @import("prompt_index_records.zig").metal ++
     @import("hc_activation_records.zig").metal ++
     @import("qwen4_records.zig").metal ++
+    @import("qwen4_dflash2_records.zig").metal ++
     @import("tree_round_metal_records.zig").records ++
     @import("q27_stack_records.zig").records ++
     @import("lfm2_records.zig").records ++
