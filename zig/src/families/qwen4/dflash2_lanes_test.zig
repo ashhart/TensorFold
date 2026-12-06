@@ -39,7 +39,7 @@ pub fn draftConfig() dcfg.Config {
 }
 
 /// Shape-checked operators that draft the plain reply's token where the pattern marks a position, else a wrong one.
-const Ops = struct {
+pub const Ops = struct {
     handle: u64 = 1,
     want: []const u32 = &.{},
     pattern: u32 = 0,
@@ -131,7 +131,7 @@ const Ops = struct {
     fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
         return error.NotBatched;
     }
-    fn ops(o: *Ops) op.Ops {
+    pub fn ops(o: *Ops) op.Ops {
         return .{ .ptr = o, .vtable = &.{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = mask, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = append, .context_commit = commit, .context_stage = commit, .context_abort = abort, .stream_append = streamAppend } };
     }
 };
@@ -250,7 +250,8 @@ pub fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
         s.deinit();
     };
     var fake: Drafter = undefined;
-    if (!r.real) fake = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = taps, .taps = Taps.read, .cache = Taps.cache }, @max(r.depth, 1), 0.01);
+    if (!r.real) fake = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = taps, .taps = Taps.read, .cache = Taps.cache }, @max(r.depth, 1), 0.01, streams);
+    defer if (!r.real) fake.deinit();
     const drafter = if (served) |s| &s.drafter else &fake;
     var wrap = try L.drafted.Drafted.init(a, adapter.backend(), drafter.drafter());
     defer wrap.deinit();
@@ -264,7 +265,7 @@ pub fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
     defer a.free(ss);
     taps.streams = ss;
     for (ss, 0..) |*s, i| s.* = try L.Stream.init(a, .{
-        .id = "abcd"[i..][0..1],
+        .id = "abcdefghijklmnopqrstuvwxyz"[i..][0..1],
         .prompt = &prompt,
         .max_new = 20,
         .drafts = r.depth > 0,
@@ -350,7 +351,7 @@ test "Qwen4 DFlash2 lanes: depth past the block is refused; the adapter keeps on
     var graph = try store.graph(a);
     defer graph.deinit();
     var ops: Ops = .{};
-    try t.expectError(error.DFlash2Depth, Drafter.init(a, ops.ops(), &graph, Source{ .ptr = &ops, .taps = undefined, .cache = undefined }, 8, 0.01));
+    try t.expectError(error.DFlash2Depth, Drafter.init(a, ops.ops(), &graph, Source{ .ptr = &ops, .taps = undefined, .cache = undefined }, 8, 0.01, 1));
     var f = try Fx.open(1);
     defer f.deinit();
     try f.e.keepFeatures(&.{ 0, 1 });
@@ -427,7 +428,8 @@ test "Qwen4 DFlash2 lanes: a long prompt's absorb starts at its last window and 
     defer graph.deinit();
     var ops: Ops = .{};
     var reads: Reads = .{};
-    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01);
+    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01, 1);
+    defer drafter.deinit();
     const d = drafter.drafter();
     var stream: L.Stream = undefined;
     try d.vtable.open(d.ptr, &stream);
@@ -453,7 +455,8 @@ test "Qwen4 DFlash2 lanes: a stream resumed from the prompt cache drafts from it
     defer graph.deinit();
     var ops: Ops = .{};
     var reads: Reads = .{};
-    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01);
+    var drafter = try Drafter.init(a, ops.ops(), &graph, .{ .ptr = &reads, .taps = Reads.taps, .cache = Reads.cache }, 7, 0.01, 1);
+    defer drafter.deinit();
     const d = drafter.drafter();
     var stream: L.Stream = undefined;
     try d.vtable.open(d.ptr, &stream);
