@@ -185,7 +185,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     try lm.gateRoles(&kern, s, four[0..3], 5, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
     try t.expectEqual([3]u32{ 5, pairs, 3 }, Fake.grids[0]);
-    try t.expectEqual([3]u32{ 5, 36, 3 }, Fake.grids[1]);
+    try t.expectEqual([3]u32{ 5, 36, 3 }, Fake.grids[1]); // under 8 rows: one a gate-up block
     try t.expectEqual([2]u32{ 256, 64 }, Fake.blocks[0..2].*);
     const wide: lm.GateRole = .{
         .state_f32 = 16,
@@ -199,7 +199,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     Fake.count = 0;
     try lm.gateRoles(&kern, s, &.{ wide, wide, wide }, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
-    try t.expectEqual([3]u32{ 129, 1, 3 }, Fake.grids[2]);
+    try t.expectEqual([3]u32{ 33, 1, 3 }, Fake.grids[2]); // 4 prompt rows a gate-down block
     Fake.count = 0;
     try lm.gateRoles(&kern, s, &.{ wide, r, wide }, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 2), Fake.count);
@@ -207,7 +207,7 @@ test "inkling2 loop gateRoles: a bad shape is refused with Inkling2LoopGateShape
     Fake.count = 0;
     try lm.gateDown(&kern, s, 16, 32, 48, 96, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 1), Fake.count);
-    try t.expectEqual([3]u32{ 129, 1, 1 }, Fake.grids[3]);
+    try t.expectEqual([3]u32{ 33, 1, 1 }, Fake.grids[3]);
     Fake.count = 0;
     try lm.gateDown(&kern, s, 20, 32, 48, 96, 129, pairs, 2304, 1e-6);
     try t.expectEqual(@as(usize, 1), Fake.count);
