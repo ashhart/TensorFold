@@ -34,6 +34,7 @@ pub const Loaded = struct {
     deinit: *const fn (*anyopaque) void,
     target: *backend.Ernie,
     layout: ?kv.Layout = null,
+    engine_paged: bool = true, // every stream's DSA rows are pool pages, the engine's own too
 };
 
 const Owned = struct {
