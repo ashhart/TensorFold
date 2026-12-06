@@ -139,6 +139,7 @@ pub const Tower = struct {
         try t.vit.g4Pool(s, x.x[cur], w.std_bias, w.std_scale, x.pooled, gh, gw, W);
         try t.k.norms.rms(s, x.pooled, .bf16, null, x.pn, .bf16, n, W, eps);
         switch (w.proj) {
+            .x8, .bf => return error.GemmaESeriesImagesNotServed,
             .a4 => |q| try t.k.affine.prompt(s, x.pn, q, out, n),
             .an => |q| try t.k.wide.prompt(s, x.pn, q, out, n),
         }
