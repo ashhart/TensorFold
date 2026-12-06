@@ -1,6 +1,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const g = @import("contract").gates;
+pub const Tfq3 = @import("metal_q27_tfq3.zig").Suite;
 
 pub fn collectMixed(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !void {
     var q27_cache: @import("metal_q27_qk_cache.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = kernels };
