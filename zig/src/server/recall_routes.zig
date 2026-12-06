@@ -82,6 +82,27 @@ fn value(a: Allocator, s: *Store) !json.Value {
     }
     try o.put(a, "bands", .{ .array = bands });
     try o.put(a, "probe_every", try json.intValue(a, st.probe_every));
+    if (st.min_match < api.recall_store.bands[0]) {
+        const sh = try json.newObject(a);
+        const sfields = .{
+            .{ "min_match", st.min_match },
+            .{ "short_max", st.short_max },
+            .{ "proposals", st.short_proposals },
+            .{ "proposed", st.short_proposed },
+            .{ "accepted", st.short_accepted },
+        };
+        inline for (sfields) |f| try sh.put(a, f[0], try json.intValue(a, f[1]));
+        const sb = try a.alloc(json.Value, st.short_rates.len);
+        for (sb, st.short_rates, st.short_probe_every, api.recall_store.short_bands) |*b, rate, pe, from| {
+            const x = try json.newObject(a);
+            try x.put(a, "matched_from", try json.intValue(a, from));
+            try x.put(a, "landing_rate", .{ .float = rate });
+            try x.put(a, "probe_every", try json.intValue(a, pe));
+            b.* = .{ .object = x };
+        }
+        try sh.put(a, "bands", .{ .array = sb });
+        try o.put(a, "short", .{ .object = sh });
+    }
     return .{ .object = o };
 }
 
@@ -114,6 +135,14 @@ test "the record's state and size as GET reports them, and its state in a word" 
     try std.testing.expectEqualStrings("on", v.get("state").?.string);
     try std.testing.expectEqual(@as(i64, 301), v.get("ids").?.int64().?);
     try std.testing.expectEqual(@as(usize, 3), v.get("bands").?.array.len);
+    try std.testing.expect(v.get("short") == null);
+    s.shared.params = .{ .min_match = 8, .short_max = 6 };
+    const vs = try value(a, s);
+    try std.testing.expectEqual(@as(usize, 3), vs.get("bands").?.array.len);
+    const sh = vs.get("short").?.object;
+    try std.testing.expectEqual(@as(i64, 8), sh.get("min_match").?.int64().?);
+    try std.testing.expectEqual(@as(i64, 6), sh.get("short_max").?.int64().?);
+    try std.testing.expectEqual(@as(usize, 2), sh.get("bands").?.array.len);
     try s.empty();
     try std.testing.expectEqual(@as(i64, 0), (try value(a, s)).get("ids").?.int64().?);
     const ro: api.recall_store.Options = .{ .dir = dir, .cap_bytes = 64 << 20, .read_only = true };

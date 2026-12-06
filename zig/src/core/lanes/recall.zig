@@ -12,6 +12,7 @@ pub const Shared = struct {
     record: Record,
     vocab: u32 = 0, // a disk store sets its tokenizer cap; zero is a trusted in-memory record
     rates: Rates = .{},
+    params: Params = .{},
 
     pub fn lock(s: *Shared) void {
         s.mutex.lockUncancelable(s.io);
@@ -24,11 +25,54 @@ pub const Shared = struct {
 
 /// Match lengths that open each band: a band's copies land at their own learned rate.
 pub const bands = [_]u32{ 16, 32, 64 };
+/// Opt-in short match sub-tiers below `bands[0]` (`8..11` and `12..15`), priced and backed off apart from `bands`.
+pub const short_bands = [_]u32{ 8, 12 };
+pub const min_match_switch = "TF_RECALL_MIN_MATCH";
+pub const short_max_switch = "TF_RECALL_SHORT_MAX";
 /// The longest wait between probes of a band whose copies lose.
 const probe_most: u32 = 1024;
 
 /// Every stream's Recall copies by band: what landed, so a cold or noisy record stops proposing by itself.
 pub const Rates = struct {
+    /// Separate rates and probe backoff for opt-in `8..11` and `12..15` short matches.
+    pub const Short = struct {
+        landed: [short_bands.len]f64 = .{ 0.45, 0.55 }, // conservative priors: 0.47 and 0.52 an id
+        missed: [short_bands.len]f64 = .{ 0.5, 0.5 },
+        probe_every: [short_bands.len]u32 = .{ 32, 32 },
+        since: [short_bands.len]u32 = .{ 0, 0 },
+        proposals: u64 = 0,
+        proposed: u64 = 0,
+        accepted: u64 = 0,
+
+        pub fn tier(len: u32) usize {
+            return if (len >= short_bands[1]) 1 else 0;
+        }
+
+        pub fn rate(s: *const Short, t: usize) f64 {
+            return s.landed[t] / (s.landed[t] + s.missed[t]);
+        }
+
+        pub fn observe(s: *Short, t: usize, proposed: u64, accepted: u64, probing: bool) void {
+            s.landed[t] = 0.95 * s.landed[t] + @as(f64, @floatFromInt(accepted));
+            s.missed[t] = 0.95 * s.missed[t] + @as(f64, @floatFromInt(@intFromBool(accepted < proposed)));
+            s.proposals += 1;
+            s.proposed += proposed;
+            s.accepted += accepted;
+            if (probing) s.probe_every[t] = if (2 * accepted >= proposed) 32 else @min(probe_most, 2 * s.probe_every[t]);
+        }
+
+        pub fn pays(s: *const Short, t: usize, n: usize, bar: f64) bool {
+            return n >= 2 and expected(s.rate(t), n) > bar;
+        }
+
+        pub fn probe(s: *Short, t: usize) bool {
+            s.since[t] += 1;
+            if (s.since[t] < s.probe_every[t]) return false;
+            s.since[t] = 0;
+            return true;
+        }
+    };
+
     landed: [bands.len]f64 = .{ 0.75, 2, 4.5 }, // priors: 0.6, 0.8 and 0.9 a copied id, worth half a miss each
     missed: [bands.len]f64 = .{ 0.5, 0.5, 0.5 },
     probe_every: u32 = 32, // unpriced lookups between probes
@@ -36,6 +80,7 @@ pub const Rates = struct {
     proposals: u64 = 0,
     proposed: u64 = 0,
     accepted: u64 = 0,
+    short: Short = .{},
 
     pub fn band(len: u32) usize {
         var b: usize = 0;
@@ -56,6 +101,14 @@ pub const Rates = struct {
         r.proposed += proposed;
         r.accepted += accepted;
         if (probing) r.probe_every = if (2 * accepted >= proposed) 32 else @min(probe_most, 2 * r.probe_every);
+    }
+
+    /// A short-tier copy (`8..15`) updates its own tier rates/backoff plus total Recall counters.
+    pub fn observeShort(r: *Rates, t: usize, proposed: u64, accepted: u64, probing: bool) void {
+        r.short.observe(t, proposed, accepted, probing);
+        r.proposals += 1;
+        r.proposed += proposed;
+        r.accepted += accepted;
     }
 
     /// Whether some band's copy of `n` ids is expected to land more than `head` tokens a round.
@@ -87,6 +140,31 @@ pub fn expected(q: f64, n: usize) f64 {
 pub const Params = struct {
     min_match: u32 = bands[0], // matched ids a Recall copy or graft needs
     quiet: u64 = 4, // rounds a stream leaves Recall after a copy that landed nothing
+    short_max: u32 = 8, // max drafts for 12-15 matches (8-11 caps at half, >= 2)
+    short_min_gain: f64 = 1.25, // break-even expected tokens/round for short 8-15 matches
+
+    /// Validated Recall parameters from environment; unset leaves exact stock defaults (`min_match=16`).
+    pub fn fromEnv() !Params {
+        const env = @import("sys").environment;
+        return .{
+            .min_match = try env.read(u32, min_match_switch, bands[0]),
+            .short_max = try env.read(u32, short_max_switch, 8),
+        };
+    }
+
+    pub fn shortEnabled(p: Params) bool {
+        return p.min_match < bands[0];
+    }
+
+    pub fn shortTierActive(p: Params, tier: usize) bool {
+        if (!p.shortEnabled()) return false;
+        return if (tier == 0) p.min_match < short_bands[1] else p.min_match < bands[0];
+    }
+
+    pub fn shortCap(p: Params, tier: usize, most: usize) usize {
+        const limit: usize = if (tier == 0) @max(2, p.short_max / 2) else @max(2, p.short_max);
+        return @min(most, limit);
+    }
 };
 
 /// A stream's reads of the record: copies priced against its own rounds, and candidates for its grafts.
@@ -95,15 +173,22 @@ pub const Reader = struct {
     shared: *Shared,
     params: Params = .{},
     out: std.ArrayList(u32) = .empty,
-    head: f64 = 2, // tokens the stream's own rounds landed lately: the bar a copy's expected tokens must pass
+    head: f64 = 2, // tokens the stream's own rounds landed lately: the bar a 16+ copy's expected tokens must pass
+    short_head: ?f64 = null, // separate baseline for 8-15 matches (null follows `head`; 1.0 on no-MTP models)
     band: usize = 0, // the last copy's band
+    last_short: ?usize = null, // the last copy's short tier (null: stock 16+ band)
     probing: bool = false, // the last copy was a probe
     quiet_until: u64 = 0,
+    short_quiet_until: [short_bands.len]u64 = .{ 0, 0 },
+    short_misses: [short_bands.len]u8 = .{ 0, 0 },
     memo: ?u64 = null, // the last ask's context and width, hashed: the same ask again in its round gets the same answer
     lookups: u64 = 0,
     proposals: u64 = 0,
     proposed: u64 = 0,
     accepted: u64 = 0,
+    short_proposals: u64 = 0,
+    short_proposed: u64 = 0,
+    short_accepted: u64 = 0,
 
     /// Admit a disk record once; a wider tokenizer may still contain only valid embedding ids.
     pub fn checkVocabulary(x: *const Reader, rows: usize) error{TokenOutsideVocabulary}!void {
@@ -133,26 +218,71 @@ pub const Reader = struct {
         x.shared.lock();
         defer x.shared.unlock();
         const rates = &x.shared.rates;
-        var probing = false; // the price comes first: the record is walked only when a copy can pay, or for a probe
-        if (!rates.pays(most, x.head)) {
-            probing = rates.probe();
-            if (!probing) return &.{};
+        const bar = @max(x.short_head orelse x.head, x.params.short_min_gain);
+        const long_pays = rates.pays(most, x.head);
+        var short_pays = false;
+        if (x.params.shortEnabled()) {
+            for (0..short_bands.len) |t| {
+                if (x.params.shortTierActive(t) and round >= x.short_quiet_until[t] and
+                    rates.short.pays(t, x.params.shortCap(t, most), bar))
+                {
+                    short_pays = true;
+                    break;
+                }
+            }
+        }
+        // Stock long-match probes keep their schedule even when only a short tier can pay.
+        const probing_long = !long_pays and rates.probe();
+        var probing_short: [short_bands.len]bool = .{ false, false };
+        if (!long_pays and !short_pays) {
+            if (x.params.shortEnabled()) {
+                for (0..short_bands.len) |t| {
+                    if (x.params.shortTierActive(t) and round >= x.short_quiet_until[t])
+                        probing_short[t] = rates.short.probe(t);
+                }
+            }
+            if (!probing_long and !probing_short[0] and !probing_short[1]) return &.{};
         }
         x.lookups += 1;
         const m = x.shared.record.longest(ctx);
         if (m.len < x.params.min_match) return &.{};
-        const got = x.shared.record.copy(m.at, x.out.allocatedSlice()[0..most]);
+        if (m.len >= bands[0]) {
+            if (!long_pays and !probing_long) return &.{};
+            const got = x.shared.record.copy(m.at, x.out.allocatedSlice()[0..most]);
+            if (got.len < 2) return &.{};
+            const b = Rates.band(m.len);
+            var probing = probing_long;
+            if (!probing and expected(rates.rate(b), got.len) <= x.head) {
+                probing = rates.probe();
+                if (!probing) return &.{};
+            }
+            x.out.items.len = got.len;
+            x.band = b;
+            x.last_short = null;
+            x.probing = probing;
+            x.proposals += 1;
+            x.proposed += got.len;
+            return x.out.items;
+        }
+        const tier = Rates.Short.tier(m.len);
+        if (round < x.short_quiet_until[tier]) return &.{};
+        const cap = x.params.shortCap(tier, most);
+        if (cap < 2 or !x.shared.record.shortConsensus(ctx, m)) return &.{};
+        const got = x.shared.record.copy(m.at, x.out.allocatedSlice()[0..cap]);
         if (got.len < 2) return &.{};
-        const b = Rates.band(m.len);
-        if (!probing and expected(rates.rate(b), got.len) <= x.head) {
-            probing = rates.probe();
+        var probing = probing_short[tier];
+        if (!probing and expected(rates.short.rate(tier), got.len) <= bar) {
+            if (!long_pays and !short_pays) return &.{};
+            probing = rates.short.probe(tier);
             if (!probing) return &.{};
         }
         x.out.items.len = got.len;
-        x.band = b;
+        x.last_short = tier;
         x.probing = probing;
         x.proposals += 1;
         x.proposed += got.len;
+        x.short_proposals += 1;
+        x.short_proposed += got.len;
         return x.out.items;
     }
 
@@ -168,6 +298,22 @@ pub const Reader = struct {
         const p: u64 = @intCast(proposed);
         const a: u64 = @intCast(std.math.clamp(accepted, 0, proposed));
         x.accepted += a;
+        if (x.last_short) |tier| {
+            x.last_short = null;
+            x.short_accepted += a;
+            if (a == 0) {
+                const shift: u6 = @intCast(@min(x.short_misses[tier], 4));
+                x.short_quiet_until[tier] = round + 1 + (x.params.quiet << shift);
+                x.short_misses[tier] +|= 1;
+            } else {
+                x.short_misses[tier] = 0;
+                x.short_quiet_until[tier] = 0;
+            }
+            x.shared.lock();
+            defer x.shared.unlock();
+            x.shared.rates.observeShort(tier, p, a, x.probing);
+            return;
+        }
         if (a == 0) x.quiet_until = round + 1 + x.params.quiet;
         x.shared.lock();
         defer x.shared.unlock();
@@ -177,7 +323,10 @@ pub const Reader = struct {
     /// A round of the stream's own drafts (a head, a tree or none) landed `tokens`.
     pub fn noteHead(x: *Reader, tokens: usize) void {
         x.memo = null;
-        x.head += 0.25 * (@as(f64, @floatFromInt(tokens)) - x.head);
+        x.last_short = null;
+        const t: f64 = @floatFromInt(tokens);
+        x.head += 0.25 * (t - x.head);
+        if (x.short_head) |*sh| sh.* += 0.25 * (t - sh.*);
     }
 
     /// Up to `most` distinct continuations of `ctx` as graft proposals of `span` ids, weighed by match up to `longest`.
@@ -196,7 +345,8 @@ pub const Reader = struct {
         defer x.shared.unlock();
         x.lookups += 1;
         const room = found[0..@min(most, found.len)];
-        const n = x.shared.record.continuations(ctx, x.params.min_match, span, scratch, room);
+        const min_graft = @max(x.params.min_match, bands[0]);
+        const n = x.shared.record.continuations(ctx, min_graft, span, scratch, room);
         const out = try a.alloc(fill.Proposal, n);
         for (out, found[0..n]) |*o, f| o.* = .{
             .tokens = x.shared.record.copy(f.at, try a.alloc(u32, span)),

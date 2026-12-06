@@ -81,6 +81,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_Q27_QK", .scope = .metal, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_Q27_GPU_SEEDED_DRAW", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 arms the GPU seeded sampler's binary64 polynomials over host libm; default 0 keeps seeded sampling on the host)" },
     .{ .name = "TF_CACHE_EVICT", .scope = .common, .kind = .word, .words = &.{ "main", "decayed_resume" }, .forms = "main or decayed_resume (default main)" },
+    .{ .name = "TF_RECALL_MIN_MATCH", .scope = .common, .kind = .u32, .min = 8, .max = 64, .forms = "a whole number from 8 to 64 (default 16; 8-15 enables conservative short-match Recall)" },
+    .{ .name = "TF_RECALL_SHORT_MAX", .scope = .common, .kind = .u32, .min = 2, .max = 15, .forms = "a whole number from 2 to 15 (default 8; max drafts for 12-15 Recall matches, half for 8-11)" },
     .{ .name = "TF_FLASHNEXT_BATCH_DRAWS", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 restores per-stream Flash Next row draws; default 1)" },
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs exact all-length BF16 rows for multi-row Qwen decode windows)" },
     .{ .name = "TF_QWEN35_GPU_ACCEPT", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 accepts Qwen drafted verify windows on the GPU tree round)" },
