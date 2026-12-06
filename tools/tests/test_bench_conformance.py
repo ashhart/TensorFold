@@ -5,14 +5,18 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import conformance
 from conformance import drafted_gate, equality_gate, refusals_gate, reply_row, resumed_gate, same, tally
+import conformance_lifecycle
 from conformance_lifecycle import cancel_gate, census, evict_gate
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fake_served_api import FAULTS, doc, fake, script, serve
+import fake_served_api
+from fake_served_api import FAULTS, batch, doc, fake, script, serve
 
 PROFILE = Path(__file__).resolve().parents[1] / "conformance_profiles" / "qwen35-cuda.json"
 
@@ -170,9 +174,13 @@ class GateRunTests(unittest.TestCase):
         for block in ("cancel", "evict"):
             profile[block]["settle_s"] = 1  # a held lane fails in a second, not a minute
         profile.update(changes)
-        out = io.StringIO()
+        out, send = io.StringIO(), conformance.together
+
+        def declared(client, bodies, delays=None):  # the fake holds each batch open until a census counts it whole
+            with batch(client.base, len(bodies)):
+                return send(client, bodies, delays)
         with tempfile.TemporaryDirectory() as tmp, fake(True, fault, **(shape or {})) as url, fake(False) as fresh, \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), mock.patch.object(conformance, "together", declared):
             path = Path(tmp) / "profile.json"
             path.write_text(json.dumps(profile))
             code = conformance.main([str(path), "--url", url, "--fresh-url", fresh, *extra])
@@ -224,6 +232,29 @@ class GateRunTests(unittest.TestCase):
 
     def test_fault_requests_never_overlap(self):
         self.assert_only_red("serial")
+
+    def test_a_slow_census_still_counts_every_batch_and_a_serial_server_still_fails(self):
+        # As a loaded Windows runner: census reads slower than the fake's replies and polled far apart.
+        read = conformance_lifecycle.census
+
+        def slow(client):
+            time.sleep(0.03)
+            return read(client)
+        with mock.patch.object(conformance_lifecycle, "census", slow), mock.patch.object(conformance, "POLL_S", 0.12):
+            code, lines = self.run_kit("--gates", "concurrent")
+            self.assertEqual((code, len(lines)), (0, 1), lines)
+            self.assertTrue(lines[0].startswith("PASS concurrent == solo"), lines)
+            code, lines = self.run_kit("--gates", "concurrent", fault="serial")
+            self.assertEqual(code, 1, lines)
+            self.assertIn("16 of 16 batches never showed two chat requests open at once", lines[0])
+
+    def test_a_declared_batch_no_census_counts_whole_fails_loudly(self):
+        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}
+        with fake(True) as url, mock.patch.object(fake_served_api, "BATCH_TIMEOUT", 0.2), batch(url, 2):
+            row = conformance.Client(url, "fake", timeout=10).post(body)  # its partner never comes
+        self.assertEqual(row["status"], 500, row)
+        self.assertIn("no GET /v1/load counted all 2 requests of a declared batch open within 0.2 s (1 arrived)",
+                      row["error"])
 
     def test_fault_empty_replies_fail_every_exactness_gate(self):
         code, lines = self.run_kit("--gates", "drafted,repeat,concurrent,resumed", fault="empty")
