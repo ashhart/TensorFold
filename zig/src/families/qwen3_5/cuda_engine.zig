@@ -77,7 +77,9 @@ pub const Engine = struct {
     g: Geometry,
     geo: Geo,
     stream: cuda.Stream,
-    mods: [19]cuda.Module,
+    mods: [20]cuda.Module,
+    /// The verify's GPU tree round (cuda_tree_round.zig), beside the row scratch its launches read.
+    round: ?@import("cuda_tree_round.zig").Round = null,
     kv8: bool, // attention caches as e4m3 rows with a scale each
     attention_all_rows: bool = false, // exact opt-in all-length BF16 rows for multi-row decode windows
     rope_table: u64 = 0, // YaRN's attention factor and 32 frequencies on the device (cuda_rope.zig); 0: plain rope
@@ -237,13 +239,14 @@ pub const Engine = struct {
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
         const kk = cuda.kernels;
-        const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
+        const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill, kk.tree_round };
         var loaded: usize = 0;
         errdefer for (e.mods[0..loaded]) |*m| m.unload();
         for (images, 0..) |img, i| {
             e.mods[i] = try cuda.Module.load(d, img);
             loaded += 1;
         }
+        e.round = try @import("cuda_tree_round.zig").Round.init(d, e.mods[e.mods.len - 1]);
         if (g.loop) |c| if (c.mhc) |m| {
             e.mhc = try @import("cuda_mhc.zig").Runtime.load(d, m);
         };
@@ -348,6 +351,7 @@ pub const Engine = struct {
         e.int8.deinit();
         if (e.mo) |*m| m.unload();
         e.mhc.deinit();
+        if (e.round) |*r| r.deinit();
         for (&e.mods) |*m| m.unload();
         e.stream.deinit();
         e.gpa.destroy(e);

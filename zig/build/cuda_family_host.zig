@@ -207,6 +207,12 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const frames_run = b.addRunArtifact(b.addTest(.{ .root_module = frames, .filters = &.{"Draft frames:"} }));
     b.step("test-qwen35-draft-frames-host", "Fixed frame schedules, returned byte records and controls without devices").dependOn(&frames_run.step);
     step.dependOn(&frames_run.step);
+    const gpu_accept = b.createModule(.{ .root_source_file = b.path("zig/qwen35_gpu_accept_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "core", .module = mods.core }, .{ .name = "lanes", .module = mods.lanes } } });
+    const gpu_accept_run = b.addRunArtifact(b.addTest(.{ .root_module = gpu_accept, .filters = &.{"Qwen GPU accept:"} }));
+    gpu_accept_run.setCwd(b.path(".")); // the walk of the family's sources below is relative to this root
+    gpu_accept_run.has_side_effects = true; // it reads the qwen3_5 family's sources while it runs
+    b.step("test-qwen35-gpu-accept-host", "The verify round's acceptance contract and its GPU tree-round wiring without devices").dependOn(&gpu_accept_run.step);
+    step.dependOn(&gpu_accept_run.step);
     const stack_symbols = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_stack_symbols_host.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "core", .module = mods.core }} });
     b.step("test-qwen35-stack-symbols-host", "The stack's new symbols' own numerical specs without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = stack_symbols })).step);
     const images = b.createModule(.{ .root_source_file = b.path("zig/qwen35_images_host.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "qwen35", .module = mods.qwen35 }} });
