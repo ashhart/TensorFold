@@ -68,8 +68,11 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     xpu.addImport("core", core);
 
     const files = b.addWriteFiles();
+    // one inventory serves generation, the prebuilt copy and the embedded module: a mismatch is a
+    // host structural test failure, not a missing file at runner start
+    const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
     if (prebuilt) |dir| {
-        for ([_][]const u8{ "glue", "tp", "contract_controls", "contract_gate_controls", "decode", "contract_attn_upstream", "contract_merge_upstream", "flashnext_fp8", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls" }) |name| {
+        for (embedded) |name| {
             _ = files.addCopyFile(.{ .cwd_relative = b.fmt("{s}/{s}.bin", .{ dir, name }) }, b.fmt("{s}.bin", .{name}));
         }
     } else {
@@ -128,6 +131,16 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
             .{ .name = "inkling2_xpu", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/xpu_attention.zig"), .target = target, .optimize = optimize }) },
         },
     }) });
+    // the inventory's structural check: what the module embeds is exactly what both branches copy
+    const inventory_options = b.addOptions();
+    inventory_options.addOption([]const []const u8, "embeds", &embedded);
+    const inventory_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/xpu/contract_images_inventory.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "xpu_contract_inventory_options", .module = inventory_options.createModule() }},
+    }) });
+    b.step("test-xpu-contract-inventory-host", "The XPU contract image inventory matches its generation, prebuilt copy and embedding").dependOn(&b.addRunArtifact(inventory_test).step);
     b.step("tf-xpu-contract-run", "Build the XPU kernel-contract runner: gates 1 to 4 and gate 5 live on a card").dependOn(&b.addInstallArtifact(exe, .{}).step);
     const run = b.addRunArtifact(exe);
     b.step("xpu-contract-run", "Run the XPU kernel contract on this card (tf-xpu-contract-run [--device N])").dependOn(&run.step);
