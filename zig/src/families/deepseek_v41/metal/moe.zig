@@ -12,19 +12,20 @@ const f = pipelines.fused;
 const cv = ctx_.cv;
 
 /// A block's routed experts: count, picks a token and route kernel; `plan`: gate, route and plan as one launch.
-pub const Shape = struct { experts: u32, topk: u32, route: mtl.Pipeline, plan: ?mtl.Pipeline = null };
+pub const Shape = struct { experts: u32, topk: u32, route: mtl.Pipeline, plan: ?mtl.Pipeline = null, plan_256: ?mtl.Pipeline = null };
 
 /// Where the MoE's output goes: hc_post of it with the residual streams `res` by `post` and `comb` into `out`.
 pub const Join = struct { res: ctx_.Ref, post: ctx_.Ref, comb: ctx_.Ref, out: ctx_.Ref };
 
 /// hn2 and hq2 [rows][hidden] through the routed and shared experts, joined and hc_post'ed into `j.out`.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, j: Join) !void {
-    return encodeWith(x, e, w, .{ .experts = x.c.experts, .topk = x.c.topk, .route = x.p.route, .plan = x.p.gate_plan }, j, null);
+    return encodeWith(x, e, w, .{ .experts = x.c.experts, .topk = x.c.topk, .route = x.p.route, .plan = x.p.gate_plan, .plan_256 = x.p.gate_plan_256 }, j, null);
 }
 
 /// The same for a block of another shape (a DSpark stage); `fin`: hc mixes whose sums ran beside the first wave.
 pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, sh: Shape, j: Join, fin: ?f.Mix) !void {
     const c = x.c;
+    if (sh.plan != null) try checkPlanTopk(sh.topk, c.topk);
     const s = x.s;
     const gp = &x.p.glue;
     const R = x.rows;
@@ -35,7 +36,11 @@ pub fn encodeWith(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer,
     const table: ex.Ref = .{ .buf = w.table };
     if (sh.plan) |pp| {
         // the gate's logits, route and plan in one launch beside the shared FP8 w1 and w3 and act_quant(x)
-        g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
+        if (sh.plan_256 != null and sh.experts <= 512 and R <= 64) {
+            g.gatePlan256(sh.plan_256.?, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
+        } else {
+            g.gatePlan(pp, e, rt, s.plan, s.hn2, w.gate_w, s.sync, R, c.hidden, sh.experts, sh.topk, c.routed_scale);
+        }
         try sharedUp(x, e, w, s.hq2);
         ex.quant(&x.p.experts, e, cv(ex.Ref, s.hn2), cv(ex.Ref, s.xq), cv(ex.Ref, s.xqs), call);
         e.barrier();
@@ -95,4 +100,26 @@ fn sharedUp(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, in: c
         }
     };
     try x.projBatch(e, in, w1, s.sg, false, .{ .n = 2, .ws = d.of(w1.w, w3.w), .ss = d.of(w1.s, w3.s), .ys = d.of(s.sg, s.su) });
+}
+
+/// The fused route kernels are compiled with TF_DSV41_TOPK equal to the config's topk.
+pub fn checkPlanTopk(topk: u32, compiled_topk: u32) !void {
+    if (topk > compiled_topk) return error.BadRouteTopk;
+}
+
+test "fused route accepts the published Flash topk and refuses a larger count" {
+    const Config = @import("dsv41").config.Config;
+    const c: Config = .{};
+    try std.testing.expectEqual(@as(u32, 6), c.topk);
+    try checkPlanTopk(c.topk, c.topk);
+    try checkPlanTopk(c.dspark_topk, c.topk);
+    try std.testing.expectError(error.BadRouteTopk, checkPlanTopk(c.topk + 1, c.topk));
+    var x: Ctx = undefined;
+    x.c = &c;
+    try std.testing.expectError(error.BadRouteTopk, encodeWith(&x, undefined, undefined, .{
+        .experts = c.experts,
+        .topk = c.topk + 1,
+        .route = undefined,
+        .plan = .{ .id = @ptrFromInt(1) },
+    }, undefined, null));
 }
