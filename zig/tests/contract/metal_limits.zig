@@ -59,6 +59,11 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
         return .{ .decl = d, .function = fun, .here = resolved.here, .pre_m5 = resolved.pre_m5 };
     }
+    if (std.mem.startsWith(u8, d.name, "Gemma EXLR8 ")) {
+        if (!assemble) return undefined;
+        const text = if (std.mem.eql(u8, fun, "gemma_embed")) try tf.gemma4.kernels.glueSource(a, tf.gemma4.config.e4b, false, false, 16) else sources.gemma4_exlr8;
+        return .{ .decl = d, .function = fun, .here = text, .pre_m5 = text };
+    }
     if (std.mem.startsWith(u8, d.name, "EXLR8 ")) {
         if (!assemble) return undefined;
         const prompt = std.mem.eql(u8, fun, "tf_exlr8_prompt") or std.mem.eql(u8, fun, "tf_exlr8_dense_prompt");
