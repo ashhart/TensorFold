@@ -14,7 +14,7 @@ tf-cuda-test qwen4-exl3-logits "$SNAPSHOT" "$EVIDENCE"
 Start the CUDA server for the free-running comparison.
 
 ```sh
-tensorfold-native serve "$SNAPSHOT" --name qwen4 --backend cuda --host 127.0.0.1 \
+TF_QWEN4_CUDA_EXL3=1 tensorfold-native serve "$SNAPSHOT" --name qwen4 --backend cuda --host 127.0.0.1 \
   --port 8888 --context 1048576 --parallel 1 --no-drafts --no-update-check
 ```
 
