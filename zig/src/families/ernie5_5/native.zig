@@ -91,6 +91,8 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     errdefer own.k.unload();
     // a folder with moe_L{NN}.tffp6: those layers' experts launch from TFQ v6's module on each shard's route
     if (own.w.tfq6Layers() > 0) try own.k.withTfq6(ctx.d, prompt_rows * own.w.config.moe.topk);
+    // decode qmmf launches dependent (sm_90 on): each loads its weights while the kernel before ends, then waits for it
+    own.k.lane.pdl = sm >= 90 and try @import("sys").environment.read(bool, "TF_ERNIE55_PDL", true);
     own.s = try cuda.Stream.init(ctx.d, false);
     errdefer own.s.deinit();
     // a stream may hold its prompt and reply and a verify window past them
@@ -103,7 +105,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     var peer_room: ?tp.PeerRoom = null;
     if (own.link) |l| peer_room = (try l.agreeRoom(ctx.d, if (o.room) |r| r.read(r.ctx) orelse 0 else std.math.maxInt(u64))).peer;
     const layout = own.m.layout();
-    std.log.info("ernie5_5: world={d}, rank={d}, layers={d}, context={d}, weights {d:.2} GiB, DSA rows on {d}-position pages ({d} B/tok, fixed {d:.1} MiB/stream)", .{ o.tp, o.rank, own.w.config.layers, o.context, @as(f64, @floatFromInt(own.w.uploaded())) / (1 << 30), Paging.rows, layout.token_bytes, @as(f64, @floatFromInt(layout.fixed_bytes)) / (1 << 20) });
+    std.log.info("ernie5_5: world={d}, rank={d}, layers={d}, context={d}, weights {d:.2} GiB, DSA rows on {d}-position pages ({d} B/tok, fixed {d:.1} MiB/stream), qmmf pdl={}", .{ o.tp, o.rank, own.w.config.layers, o.context, @as(f64, @floatFromInt(own.w.uploaded())) / (1 << 30), Paging.rows, layout.token_bytes, @as(f64, @floatFromInt(layout.fixed_bytes)) / (1 << 20), own.k.lane.pdl });
     if (own.w.tfq6Layers() > 0) std.log.info("ernie5_5: TFQ v6 routed experts in {d} layers, {d} of them on the A8 route", .{ own.w.tfq6Layers(), own.w.tfq6A8() });
     return .{
         .backend = own.b.backend(),
