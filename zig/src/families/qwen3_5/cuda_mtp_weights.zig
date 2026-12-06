@@ -194,6 +194,7 @@ pub fn stageBytes(g: geometry.Geometry) !usize {
 
 /// Peak device bytes needed while loading the MTP weights. The arena and staging buffer coexist.
 pub fn allocationPlan(gpa: std.mem.Allocator, io: std.Io, g: geometry.Geometry, dir: []const u8) !AllocationPlan {
+    if (g.exlr8) return @import("cuda_exlr8_weights.zig").mtpPlan(gpa, io, dir);
     if (g.arith == .sensenova) return @import("cuda_mtp_dense.zig").allocationPlan(gpa, io, g, dir);
     const resident = try total(g);
     const staging = try stageBytes(g);
@@ -260,6 +261,7 @@ fn validateDenseBf16(ck: *core.Checkpoint, g: geometry.Geometry) !void {
 }
 
 pub fn load(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8) !Weights {
+    if (e.g.exlr8) return @import("cuda_exlr8_weights.zig").loadMtp(e);
     const g = e.g;
     if (g.arith == .sensenova) return @import("cuda_mtp_dense.zig").load(gpa, io, e, dir);
     if (hasFile(io, dir)) {
