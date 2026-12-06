@@ -27,6 +27,15 @@ fn prompt(comptime n: usize, salt: u32) [n]u32 {
     return ids;
 }
 
+/// Repeating 16-token span ending mid-span so greedy continuation triggers SuffixLookup (copy_match = 8).
+fn copyPrompt() [6 * 16 + 8]u32 {
+    const span = prompt(16, 1);
+    var ids: [6 * 16 + 8]u32 = undefined;
+    for (0..6) |rep| @memcpy(ids[rep * 16 ..][0..16], &span);
+    @memcpy(ids[6 * 16 ..], span[0..8]);
+    return ids;
+}
+
 const TapSink = struct {
     bytes: [st.feature_row_bytes]u8 = @splat(0),
     seen: usize = 0,
@@ -193,6 +202,16 @@ fn expectTokens(want: *const Reference, got: *const Reply) !void {
     try std.testing.expectEqualSlices(u32, &want.tokens, got.tokens.items);
     try std.testing.expect(got.rows.items.len >= 1);
     try expectFirstRow(want.first, got.rows.items[0]);
+}
+
+fn expectCopyParity(plain: *const Reply, copied: *const Reply) !void {
+    try std.testing.expectEqualSlices(u32, plain.tokens.items, copied.tokens.items);
+    try std.testing.expectEqual(plain.rows.items.len, copied.rows.items.len);
+    for (plain.rows.items, copied.rows.items) |want, got| try expectFirstRow(want, got);
+    try std.testing.expectEqual(@as(u64, 0), plain.drafted);
+    try std.testing.expectEqual(@as(u64, 0), plain.accepted);
+    try std.testing.expect(copied.drafted > 0);
+    try std.testing.expect(copied.accepted > 0);
 }
 
 fn transactions(dir: []const u8, drafter_dir: []const u8, ids: []const u32, want: *const Reference) !void {
@@ -374,4 +393,76 @@ test "Mini Metal verify tree matches serial target bit-for-bit across all branch
             try std.testing.expectEqual(@as(u32, @bitCast(a)), @as(u32, @bitCast(c)));
         }
     }
+}
+
+test "Mini Metal default plain serving accepts SuffixLookup copies and matches --no-drafts" {
+    const dir = try checkpoint();
+    const ids = copyPrompt();
+    var why: []const u8 = "";
+    var plain = blk: {
+        const no_drafts = (try native.open(gpa, gpa, io, .{
+            .dir = dir,
+            .model_type = "inkling2_loop",
+            .context = context,
+            .lanes = 1,
+            .drafts = false,
+            .drafter = null,
+            .decode_share = 0.5,
+        }, &why)) orelse return error.MiniMetalOpenRefused;
+        defer no_drafts.close(no_drafts.ctx);
+        const info_off = no_drafts.engine.info().draft_sources;
+        try std.testing.expect(!info_off.copies);
+        try std.testing.expect(!info_off.mtp);
+        try std.testing.expect(info_off.drafter == null);
+        break :blk try serve(no_drafts, 1, &.{ .prompt = &ids, .max_tokens = made, .drafts = true, .logprobs = 3 });
+    };
+    defer plain.deinit();
+
+    why = "";
+    var copied = blk: {
+        const default_plain = (try native.open(gpa, gpa, io, .{
+            .dir = dir,
+            .model_type = "inkling2_loop",
+            .context = context,
+            .lanes = 1,
+            .drafts = true,
+            .drafter = null,
+            .decode_share = 0.5,
+        }, &why)) orelse return error.MiniMetalOpenRefused;
+        defer default_plain.close(default_plain.ctx);
+        const info_on = default_plain.engine.info().draft_sources;
+        try std.testing.expect(info_on.copies);
+        try std.testing.expect(!info_on.mtp);
+        try std.testing.expect(info_on.drafter == null);
+        break :blk try serve(default_plain, 2, &.{ .prompt = &ids, .max_tokens = made, .drafts = true, .logprobs = 3 });
+    };
+    defer copied.deinit();
+    try expectCopyParity(&plain, &copied);
+}
+
+test "Mini Metal SuffixLookup copy parity guard rejects idle drafting and copyPrompt triggers default copy_match" {
+    const span = prompt(16, 1);
+    const ids = copyPrompt();
+    var ctx: [ids.len + 1]u32 = undefined;
+    @memcpy(ctx[0..ids.len], &ids);
+    ctx[ids.len] = span[8];
+    var lookup = try lanes.SuffixLookup.init(gpa, .{ .min_match = 4 });
+    defer lookup.deinit();
+    const got = try lookup.propose(&ctx, st.window_rows - 1);
+    try std.testing.expect(lookup.last_match >= (lanes.Model{}).copy_match);
+    try std.testing.expectEqual(@as(usize, st.window_rows - 1), got.len);
+    try std.testing.expectEqualSlices(u32, span[9..16], got[0..7]);
+    try std.testing.expectEqualSlices(u32, span[0..8], got[7..15]);
+
+    var plain: Reply = .{};
+    defer plain.deinit();
+    try plain.tokens.appendSlice(gpa, span[8..16]);
+    var idle: Reply = .{};
+    defer idle.deinit();
+    try idle.tokens.appendSlice(gpa, span[8..16]);
+    try std.testing.expectError(error.TestUnexpectedResult, expectCopyParity(&plain, &idle));
+    idle.drafted = 7;
+    try std.testing.expectError(error.TestUnexpectedResult, expectCopyParity(&plain, &idle));
+    idle.accepted = 7;
+    try expectCopyParity(&plain, &idle);
 }
