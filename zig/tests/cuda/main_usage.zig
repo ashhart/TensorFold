@@ -99,6 +99,7 @@ pub const usage =
     \\  recapture MODEL           graphs captured again while another sequence is bound: both keep their sampling rules
     \\  paged MODEL IDS_FILE      a paged sequence against the own one: prompt pass, decode, resumes across page edges
     \\  grouped-plan <dir>        the shared expert plan against experts.route's bytes (oracle/grouped_plan.py)
+    \\  grouped-plan-wm           plan_wm and plan_rows_wm against the old planner: IDs -1, E, 1024 and partial warps
     \\  fp8-lane <dir>            block-FP8 projections against the Python lane matmul's bytes (oracle/fp8_lane.py)
     \\  fp8-experts <dir>         grouped block-FP8 experts against recorded fixture bytes
     \\  nvfp4-experts <dir>       grouped NVFP4 experts against recorded fixture bytes
