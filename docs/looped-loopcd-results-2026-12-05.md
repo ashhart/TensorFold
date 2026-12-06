@@ -58,6 +58,11 @@ Sources:
 | Baseline build | `c56850092c47b67c138662c5d6fa1817c0bc77df` | warn when `--loop-passes` is deeper than the overlay was trained for (the adapter stack without LoopCD) |
 | Upstream base | `2f2bd35d6102e389f3d7c3a21683f3bf1850e847` | `origin/main` both builds are rebased on |
 
+Every GPU run below used `2653c31f4`. The commits after it on this branch change comments, move two LoopCD tests into
+files of their own, register `fn_loop_cd` with the kernel contract, retake two serving pins and add the changelog line.
+`flashnext_loop.cu` compiled for `sm_121` with the build's flags gives a byte-identical cubin before and after, and the
+other changed source files differ from `2653c31f4` only in comments and the moved tests.
+
 The baseline is the same tree without the two LoopCD commits, built from `c56850092`, so "no flag", "ω=0" and the
 baseline are compared on identical sources otherwise. The two builds' server binaries have SHA-256
 `cdbafef93029863822520d732a21a00074b0b03b90918806ef1ee7235cd34c7f` (LoopCD) and
@@ -151,9 +156,12 @@ is `kernel-check/loopcd_kcheck.first-run.cu`. With it, all checks pass (`kernel-
 `PASS fn_loop_cd: 0 failing checks`). The RMS-off comparison with the fp32 emulation is bit-exact and uses no bound, and
 the omega+0.01 planted check uses the same widened bound and still fails thousands of elements.
 
-This is a unit check of the kernel, not the repository's kernel contract. `fn_loop_cd` is not registered with it
-(no contract test type, runner shapes, `SUMMARY` line or limits record), so the contract's five gates and its own
-planted controls have not been run on it. It is open work; see [Limitations](#limitations).
+This is a unit check of the kernel; the repository's kernel contract is separate. `fn_loop_cd` is registered with it
+(`zig/tests/cuda/contract_flashnext_loop.zig`: three registrations, the RMS over the whole row, over each stream and
+off, and three planted controls beside the overlay's four; its gate 5 record is in `flashnext_loop_records.zig`). A CPU
+emulation of the kernel's fp32 arithmetic passes the gates' references and bounds and each planted fault fails
+(`zig build test-flashnext-loop-contract-host`). The contract's gates have **not** been run on a GPU for it, so no
+`SUMMARY` line exists yet; see [Limitations](#limitations).
 
 ## Identity
 
@@ -285,8 +293,8 @@ What the pack does show:
 - Truncation at 1,024 (no-think) and 3,072 (think) tokens drives the two items that move.
 - The reasoning mode of the card's ω=0.15 row is not stated. LoopCD here applies to every token of every request, as the
   vLLM default does.
-- The kernel unit check's bound was changed once after a failing first run (see above), and `fn_loop_cd` has not been through
-  the repository's kernel contract.
+- The kernel unit check's bound was changed once after a failing first run (see above). `fn_loop_cd` is registered with the
+  repository's kernel contract, but the contract has not been run on it on a GPU; only a CPU emulation of it has passed.
 - Only the GB10 (`sm_121`, CUDA) was run. No other GPU, SM, backend or platform was run, and no T=1 or no-adapter
   comparison with `origin/main` was made for these two commits.
 - Concurrent streams, resumed prompts, the warm cache and `--parallel` greater than one were not run for LoopCD.
@@ -308,7 +316,8 @@ the card's Gate-2 set if it can be run, before any default moves.
 
 1. Build the head (`2653c31f4`) and the baseline (`c56850092`) as in [Commands](#commands), each with `-Dsm=121` or your GPU's SM.
 2. Pull the model snapshot and adapter revision named above and the adapter pack's committed refs.
-3. Run the kernel check, then `eval_loopcd.py --phase identity`. Stop if any gating row fails; a failure there is a
+3. Run the kernel check and the contract's registrations (`tf-cuda-test kernel-contract fn_loop_cd "loop cd"` on a build
+   with `-Dnvcc`), then `eval_loopcd.py --phase identity`. Stop if any gating row fails; a failure there is a
    LoopCD or upstream change, and the harness does not run the sweep after it.
 4. Run `eval_loopcd.py --phase sweep`. It takes about 5.5 to 7 minutes a config, including the load.
 5. Compare `sweep.csv` and `items.csv`; the `token_sha256` columns let a rerun be diffed row by row. Expect the

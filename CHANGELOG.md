@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `--loop-cd-omega W` and `--loop-cd-ref prev|first` add LoopCD-Hidden to `--loop-adapter`: after the last pass the streams entering the coda become m + W (m - ref), rescaled to m's RMS, one launch and no extra KV or per-stream memory; omega 0 (the default) leaves every reply unchanged (#6582).
+
 - Flash Next on CUDA: `--loop-adapter` at two passes or more adds the out projections' LoRAs after their K slices are summed, so a prompt cut into a 63-row and a 1-row pass gives the bits of one 64-row pass (the 16-row lane tile left eight slices under 64 rows and the prompt tile one folded slice from 64, and the LoRA went into the first slice of either) (#6324).
 
 - Flash Next on CUDA: `--loop-adapter` at two passes or more runs verify, shared-window and rollback CUDA graphs and keeps pending DeltaNet rows per extra slot (`TF_FLASHNEXT_LOOP_GRAPHS=0` and `TF_FLASHNEXT_LOOP_LATE=0` turn them off) (#6324).
