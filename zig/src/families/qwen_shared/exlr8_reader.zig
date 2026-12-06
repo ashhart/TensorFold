@@ -19,6 +19,7 @@ pub fn Reader(comptime ex: type) type {
         root: []const u8 = "",
         fingerprint: u64 = 0,
         digest: [32]u8 = @splat(0),
+        head_verified: bool = false,
         pub fn deinit(self: *Self, io: std.Io) void {
             for (self.files.items) |*file| file.file.close(io);
             self.files.deinit(self.allocator);
@@ -121,9 +122,16 @@ pub fn Reader(comptime ex: type) type {
                 if (!std.mem.endsWith(u8, item.name, ".safetensors")) continue;
                 const rel = try std.fmt.allocPrint(gpa, "dense/{s}", .{item.name});
                 const path = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ root, rel });
-                var file = try ex.safetensors.File.open(a, io, path);
+                var file = ex.safetensors.File.open(a, io, path) catch |err| {
+                    why.set(rel, "file", @errorName(err));
+                    return err;
+                };
                 var held = false;
                 errdefer if (!held) file.close(io);
+                if (std.mem.eql(u8, profile, "bit215") and std.mem.eql(u8, rel, tessa_head.file)) {
+                    try tessa_head.verify(file.map.memory, why);
+                    self.head_verified = true;
+                }
                 const view = try ex.metadata.View.parse(gpa, file.map.memory);
                 const length = std.mem.readInt(u64, file.map.memory[0..8], .little);
                 const header = try std.json.parseFromSliceLeaky(std.json.Value, gpa, file.map.memory[8..][0..@intCast(length)], .{});
@@ -176,10 +184,21 @@ pub fn Reader(comptime ex: type) type {
             return (try self.mapped(e.file)).get(e.stored) orelse error.QwenExlr8MissingTensor;
         }
         pub fn matrix(self: *Self, e: schema.Entry, why: *schema.Problem) !ex.dense.Matrix {
-            const m = ex.dense.Matrix.fromView(try self.mapped(e.file), self.arena.allocator(), e.stored) catch |err| {
+            var m = ex.dense.Matrix.fromView(try self.mapped(e.file), self.arena.allocator(), e.stored) catch |err| {
                 why.set(e.file, e.stored, @errorName(err));
                 return err;
             };
+            if (e.packed_head) {
+                // Kindling AI's Tessa head has no trellis checksum; require its pinned publisher file hash instead.
+                if (!self.head_verified or !std.mem.eql(u8, e.file, tessa_head.file)) return error.QwenExlr8Hash;
+                const r = m.record;
+                if (r.format != .int4 or r.side == .input or r.out != e.shape[0] or r.in != e.shape[1] or r.rotation != 0 or r.group != 32) {
+                    why.set(e.file, e.stored, "int4 g32 head record disagrees with FORMAT.md");
+                    return error.QwenExlr8Shape;
+                }
+                m.base_verified = true;
+                return m;
+            }
             if (m.record.format != .trellis or m.book != .pmcgx or m.record.halfWidth() != 2 * e.width or m.record.out != e.shape[0] or m.record.in != e.shape[1]) {
                 why.set(e.file, e.stored, "record disagrees with selected profile or family shape");
                 return error.QwenExlr8Shape;
@@ -203,6 +222,13 @@ pub fn Reader(comptime ex: type) type {
         }
         fn hash(self: *Self, io: std.Io, file: Mapped, why: *schema.Problem) ![]const u8 {
             const a = self.arena.allocator();
+            if (self.plan.dims.text_only) {
+                // Tessa ships no hash sidecars; trellis records were verified and the vocabulary file is pinned.
+                if (std.mem.eql(u8, file.relative, tessa_head.file)) return tessa_head.sha256;
+                var sum: [32]u8 = undefined;
+                std.crypto.hash.sha2.Sha256.hash(file.file.map.memory, &sum, .{});
+                return a.dupe(u8, &std.fmt.bytesToHex(sum, .lower));
+            }
             const path = try std.fmt.allocPrint(a, "{s}/hashes/{s}.sha256", .{ self.root, file.relative });
             const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(4096)) catch |err| {
                 why.set(file.relative, "sha256", @errorName(err));
@@ -227,7 +253,9 @@ pub fn Reader(comptime ex: type) type {
             for (self.plan.entries) |e| {
                 if (e.role == .vision or e.role == .mtp) continue;
                 var size: usize = 0;
-                if (e.matrix()) {
+                if (e.packed_head) {
+                    size = e.shape[0] * e.shape[1] / 2 + e.shape[0] * (e.shape[1] / 32) * 2 + ((e.shape[0] + 31) / 32) * 8 + 1024;
+                } else if (e.matrix()) {
                     const n = e.shape[0];
                     const k = e.shape[1];
                     size = n * k * e.width / 8 + 2 * (n + k) + k + (n / 128) * (k / 128) * 8 + (n / 128) * @sizeOf(ex.job.Job) + 6 * 256;
@@ -266,3 +294,18 @@ pub fn verifyHash(line: []const u8, relative: []const u8, bytes: []const u8, why
         return error.QwenExlr8Hash;
     }
 }
+
+/// The publisher's file identity at kindlingai/ornith-1.5-9b-exlr8-tessa revision e3d1ebe79b.
+pub const tessa_head = struct {
+    const identity = @import("exlr8_shapes.zig").tessa_vocab;
+    pub const file = identity.file;
+    pub const sha256 = identity.sha256;
+    pub const bytes = identity.bytes;
+    pub fn verify(data: []const u8, why: *schema.Problem) !void {
+        if (data.len != bytes) {
+            why.set(file, "sha256", "pinned publisher file size");
+            return error.QwenExlr8Hash;
+        }
+        try verifyHash(sha256 ++ " 2606375888", file, data, why);
+    }
+};

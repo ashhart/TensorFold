@@ -20,8 +20,9 @@ pub const Entry = struct {
     layer: ?usize,
     shape: []const usize,
     width: u8 = 0,
+    packed_head: bool = false,
     pub fn matrix(e: Entry) bool {
-        return e.width != 0;
+        return e.width != 0 or e.packed_head;
     }
 };
 pub const Problem = struct {
@@ -108,6 +109,16 @@ const Builder = struct {
         if (role == .vocab and std.mem.startsWith(u8, name, "model.language_model.")) canonical = try std.mem.concat(b.a, u8, &.{ "model.", name[21..] });
         try b.entries.append(b.a, .{ .file = file, .stored = name, .canonical = canonical, .role = role, .layer = layer, .shape = dims });
         b.physical += 1;
+    }
+    fn head(b: *Builder, comptime d: Dims, file: []const u8, h: std.json.ObjectMap, consumed: *std.StringHashMapUnmanaged(void)) !void {
+        const names = [_][]const u8{ "lm_head.record", "lm_head.q4", "lm_head.s4" };
+        const dims = [_][]const usize{ &.{8}, &.{ vocab, d.hidden / 2 }, &.{ vocab, d.hidden / 32 } };
+        for (names, dims, [_][]const u8{ "I64", "U8", "F16" }) |name, shape_, dtype| {
+            try matches(b.a, h, name, dtype, shape_, b.why, file);
+            try consumed.put(b.a, name, {});
+        }
+        try b.entries.append(b.a, .{ .file = file, .stored = "lm_head", .canonical = "lm_head.weight", .role = .vocab, .layer = null, .shape = &.{ vocab, d.hidden }, .packed_head = true });
+        b.physical += 3;
     }
     fn matrix(b: *Builder, comptime d: Dims, file: []const u8, base: []const u8, h: std.json.ObjectMap, widths: std.json.ObjectMap, layer: usize, consumed: *std.StringHashMapUnmanaged(void)) !void {
         const dot = std.mem.lastIndexOfScalar(u8, base, '.') orelse return error.QwenExlr8Width;
@@ -237,6 +248,10 @@ fn inspectWith(comptime d: Dims, a: std.mem.Allocator, headers: V, m: std.json.O
             why.set(path, "file", "no family slot");
             return error.QwenExlr8File;
         }
+        if (d.text_only and (role == .mtp or role == .vision)) {
+            why.set(path, "file", "Tessa text-only release has no extra tensors (FORMAT.md)");
+            return error.QwenExlr8File;
+        }
         const h = try object(file.value_ptr.*);
         const meta = try object(h.get("__metadata__"));
         const version = try string(meta.get("format"));
@@ -282,7 +297,9 @@ fn inspectWith(comptime d: Dims, a: std.mem.Allocator, headers: V, m: std.json.O
             }
         }
         if (role == .vocab) {
+            if (d.text_only) try b.head(d, path, h, &consumed);
             for ([_][]const u8{ "model.language_model.embed_tokens.weight", "model.language_model.norm.weight", "lm_head.weight" }) |name| {
+                if (d.text_only and std.mem.eql(u8, name, "lm_head.weight")) continue;
                 if (!h.contains(name)) {
                     why.set(path, name, "missing tensor");
                     return error.QwenExlr8MissingTensor;
@@ -310,10 +327,13 @@ fn inspectWith(comptime d: Dims, a: std.mem.Allocator, headers: V, m: std.json.O
             return error.QwenExlr8MissingTensor;
         };
     }
-    for ([_][]const u8{ "dense/exlr8-extra-mtp.safetensors", "dense/exlr8-extra-vision.safetensors", "dense/exlr8-vocab.safetensors" }) |path| if (!catalog.contains(path)) {
-        why.set(path, "file", "missing family tensors");
-        return error.QwenExlr8MissingTensor;
-    };
+    for ([_][]const u8{ "dense/exlr8-extra-mtp.safetensors", "dense/exlr8-extra-vision.safetensors", "dense/exlr8-vocab.safetensors" }) |path| {
+        if (d.text_only and !std.mem.eql(u8, path, "dense/exlr8-vocab.safetensors")) continue;
+        if (!catalog.contains(path)) {
+            why.set(path, "file", "missing family tensors");
+            return error.QwenExlr8MissingTensor;
+        }
+    }
     for (seen, 0..) |present, id| if (!present) {
         why.set(try std.fmt.allocPrint(a, "dense/exlr8-dense-{d:0>3}.safetensors", .{id}), "file", "missing layer");
         return error.QwenExlr8Layers;

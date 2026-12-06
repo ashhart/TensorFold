@@ -32,7 +32,13 @@ const B = struct {
         if (!ent.matrix()) return .{ .ql = .{ .bf16 = cuda.modelopt.bf16Weight(try b.tensor(name), n, k) } };
         var p = core.exlr8.pack.Pack.init(b.reader.allocator);
         defer p.deinit();
-        const t = (try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k })).trellis;
+        const packed_linear = try p.linear(try b.reader.matrix(ent, &b.why), .{ 0, n }, .{ 0, k });
+        if (packed_linear == .rows) {
+            const groups = try core.exlr8.job.denseGroups(b.reader.allocator, p.dense_jobs.items);
+            defer b.reader.allocator.free(groups);
+            return .{ .x8 = .{ .n = n, .k = k, .layout = undefined, .weights = try b.upload(p.bytes.items), .bases = 0, .halves = 0, .signs = 0, .jobs = 0, .dense_job = try b.upload(std.mem.sliceAsBytes(p.dense_jobs.items)), .groups = try b.upload(std.mem.sliceAsBytes(groups)) } };
+        }
+        const t = packed_linear.trellis;
         return .{ .x8 = .{ .n = n, .k = k, .layout = t, .weights = try b.upload(p.bytes.items), .bases = try b.upload(std.mem.sliceAsBytes(p.bases.items)), .halves = try b.upload(std.mem.sliceAsBytes(p.halves.items)), .signs = try b.upload(std.mem.sliceAsBytes(p.signs.items)), .jobs = (try b.upload(std.mem.sliceAsBytes(p.jobs.items))) + t.jobs.lo * @sizeOf(core.exlr8.job.Job) } };
     }
     fn named(b: *B, prefix: []const u8, suffix: []const u8, comptime T: type) !T {
@@ -67,6 +73,7 @@ pub fn load(e: *engine.Engine, reader: *ex.Reader) !void {
 pub fn loadMtp(e: *engine.Engine) !mtp.Weights {
     const reader = e.exlr8.?.reader;
     const bytes = try reader.roleBytes(.mtp);
+    if (bytes == 0) return error.NoMtpLayer;
     var w: mtp.Weights = .{ .arena = try cuda.DeviceBuffer.alloc(e.d, bytes), .fc_e = undefined, .fc_h = undefined, .norm_e = 0, .norm_h = 0, .input_norm = 0, .post_norm = 0, .q_norm = 0, .k_norm = 0, .norm = 0, .q = undefined, .k = undefined, .v = undefined, .o = undefined, .mlp = undefined };
     errdefer w.deinit();
     var b: B = .{ .reader = reader, .owner = .{ .mtp = &w } };
@@ -101,5 +108,6 @@ pub fn mtpPlan(a: std.mem.Allocator, io: std.Io, dir: []const u8, variant: ?[]co
     var why: schema.Problem = .{};
     const r = (try ex.Reader.open(a, io, dir, variant, &why)) orelse return error.NoMtpLayer;
     defer r.deinit(io);
+    if (r.plan.dims.text_only) return error.NoMtpLayer;
     return .{ .resident = try r.roleBytes(.mtp), .staging = r.plan.dims.hidden * r.plan.dims.hidden * 2 };
 }

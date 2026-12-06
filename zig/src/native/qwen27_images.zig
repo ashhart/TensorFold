@@ -62,6 +62,10 @@ pub fn open(gpa: Allocator, io: std.Io, model: *const q.model.Model, dir: []cons
         why.* = try std.fmt.allocPrint(a, "--vision: {s} has no image tower (its config.json names no vision_config)", .{dir});
         return error.NoVisionTower;
     };
+    if (model.weights.exlr8 and model.weights.mtp == null) {
+        why.* = "--vision: Tessa's pinned text-only release contains no vision tensors";
+        return error.MissingVisionWeights;
+    }
     const mc = model.config;
     if (c.out_hidden != mc.hidden or !mc.mrope_interleaved or mc.mrope_section[0] + mc.mrope_section[1] + mc.mrope_section[2] != mc.rope_dims / 2) {
         why.* = "--vision: the image tower's output width or the text's M-RoPE sections do not match this model";
