@@ -58,6 +58,7 @@ pub const Config = struct {
     ple_eos: u32 = 0,
     tie_embeddings: bool,
     quant: q.Config,
+    tfq_v2b: bool = false,
 
     pub fn deinit(c: *Config) void {
         c.doc.deinit();
@@ -184,6 +185,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
     if (text.get("tie_word_embeddings") != null and root.get("tie_word_embeddings") != null and tied != root_tied)
         return p.reject("tie_word_embeddings");
     var c: Config = .{
+        .tfq_v2b = @import("tfq_release.zig").v2b(bytes),
         .doc = doc,
         .root = root,
         .text = text,
