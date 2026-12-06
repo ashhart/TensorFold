@@ -116,6 +116,38 @@ extern "C" __global__ void __launch_bounds__(256) fn_loop_swiglu(const __nv_bflo
     }
 }
 
+// LoopCD-Hidden in place on the streams entering the coda (vLLM's outlier_guarded_loopcd_hidden at outlier 0, thinking on):
+// h = m + omega * (m - ref) in fp32, then h * (rms(m) / rms(h)) over each group of H columns when RMS_MATCH (rms =
+// sqrt(mean + eps); H = W: one RMS over all four streams, as vLLM), rounded to bf16. Grid (rows, W / H), 256 threads.
+extern "C" __global__ void __launch_bounds__(256) fn_loop_cd(__nv_bfloat16* M, const __nv_bfloat16* REF, float omega, int rms_match,
+                                                            int H, float eps) {
+    __shared__ float red_m[8];
+    __shared__ float red_h[8];
+    const long long at = static_cast<long long>(blockIdx.x) * gridDim.y * H + static_cast<long long>(blockIdx.y) * H;
+    __nv_bfloat16* m = M + at;
+    const __nv_bfloat16* ref = REF + at;
+    float scale = 1.0f;
+    if (rms_match) {
+        float sm = 0.0f, sh = 0.0f;
+        for (int d = threadIdx.x; d < H; d += blockDim.x) {
+            const float mv = bf(m[d]);
+            const float hv = __fadd_rn(mv, __fmul_rn(omega, __fsub_rn(mv, bf(ref[d]))));
+            sm = __fadd_rn(sm, __fmul_rn(mv, mv));
+            sh = __fadd_rn(sh, __fmul_rn(hv, hv));
+        }
+        const float tm = block_sum_serial(sm, red_m);
+        const float th = block_sum_serial(sh, red_h);
+        const float rm = __fsqrt_rn(__fadd_rn(__fdiv_rn(tm, static_cast<float>(H)), eps));
+        const float rh = __fsqrt_rn(__fadd_rn(__fdiv_rn(th, static_cast<float>(H)), eps));
+        scale = __fdiv_rn(rm, rh);
+    }
+    for (int d = threadIdx.x; d < H; d += blockDim.x) {
+        const float mv = bf(m[d]);
+        const float hv = __fadd_rn(mv, __fmul_rn(omega, __fsub_rn(mv, bf(ref[d]))));
+        m[d] = __float2bfloat16_rn(rms_match ? __fmul_rn(hv, scale) : hv);
+    }
+}
+
 // bf16 rows into fp32 rows (the shared expert's down lane writes bf16 at one K slice). Grid (rows, cols / 256 up).
 extern "C" __global__ void __launch_bounds__(256) fn_loop_widen(const __nv_bfloat16* X, float* Y, int cols) {
     const int r = blockIdx.x, c = blockIdx.y * blockDim.x + threadIdx.x;
