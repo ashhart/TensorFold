@@ -166,9 +166,43 @@ test "PLE positional reads: mapped bytes, pool callers and short reads preserve 
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_xs), std.mem.sliceAsBytes(&got_xs));
     try std.testing.expectEqualSlices(i64, &first, &second);
     const before = second;
+    if (g.reader) |rd| {
+        for (rd.slots) |*slot| slot.tag = 0;
+        for (rd.shards) |*sh| sh.codes_at = 1 << 60;
+        @memset(&got, 0xbeef);
+        try std.testing.expectError(error.PleShortRead, g.rows(&second, &tokens, &got, &got_xs));
+        try std.testing.expectEqualSlices(i64, &before, &second);
+        for (got) |v| try std.testing.expectEqual(@as(u16, 0xbeef), v);
+        rd.destroy();
+        g.reader = null;
+    }
     for (g.readers[0..g.hash.shards]) |*reader| reader.codes_at = 1 << 60;
     @memset(&got, 0xbeef);
     try std.testing.expectError(error.PleShortRead, g.rows(&second, &tokens, &got, &got_xs));
     try std.testing.expectEqualSlices(i64, &before, &second);
     for (got) |v| try std.testing.expectEqual(@as(u16, 0xbeef), v);
+}
+
+test "a fresh window hashes token 7 into sixteen rows" {
+    const h = try ple.Hash.init(.{
+        .vocab = 248320,
+        .ngram = 3,
+        .per = 8,
+        .base = 20_000_000,
+        .divisor = 128,
+        .shards = 128,
+        .seed = 1234,
+        .eos = 248044,
+        .ple_dim = 2560,
+        .ple_index = 0,
+    });
+    try std.testing.expectEqual(@as(i64, 23703573157769), h.mult[0]);
+    const history = [_]i64{ 248044, 248044 };
+    var ids: [16]i64 = undefined;
+    try ple.lastIds(h, &history, 7, &ids);
+    const want = [_]i64{ 2927653, 34980843, 54748278, 66612378, 97814964, 109013870, 126560393, 151352333, 167888935, 182235580, 215170017, 237467519, 247510681, 278779700, 296141806, 304994522 };
+    try std.testing.expectEqualSlices(i64, &want, &ids);
+    const loc = try h.locate(ids[0]);
+    try std.testing.expectEqual(@as(usize, 1), loc.shard);
+    try std.testing.expectEqual(@as(usize, 427641), loc.local);
 }
