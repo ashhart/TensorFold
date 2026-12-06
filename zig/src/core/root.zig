@@ -7,6 +7,7 @@ pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
 pub const safetensors = @import("safetensors.zig");
 pub const gguf = @import("gguf.zig");
+pub const fitq = @import("fitq.zig");
 pub const npy = @import("npy.zig");
 pub const exl3_format = @import("exl3_format.zig");
 pub const exlr8 = @import("exlr8.zig");
@@ -108,6 +109,7 @@ test {
     _ = audio;
     _ = safetensors;
     _ = gguf;
+    _ = fitq;
     _ = affine4_host;
     _ = rope_yarn;
     _ = rope_freq;
