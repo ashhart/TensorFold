@@ -165,7 +165,13 @@ pub const Server = struct {
         srv.recipients = recipient_reply.detect(text);
         const source = text.templateSource();
         srv.effort_levels = try fields.effortLevels(a, source);
-        if (srv.recipients and srv.effort_levels.len > 0) srv.off_effort = fields.coerceEffort("minimal", srv.effort_levels);
+        if (srv.effort_levels.len > 0) {
+            if (srv.info.off_effort) |e| {
+                srv.off_effort = fields.coerceEffort(e, srv.effort_levels);
+            } else if (srv.recipients) {
+                srv.off_effort = fields.coerceEffort("minimal", srv.effort_levels);
+            }
+        }
         // Inkling 2's template has no enable_thinking: its off is reasoning_effort "none" (effort level 0)
         if (@import("chat_inkling2.zig").enabled(srv)) srv.off_effort = "none";
         // MiniMax-M3's template decides on its own; thinking off closes the block in the prompt (prompt.zig)
