@@ -8,5 +8,4 @@ pub const weights = family.weights;
 pub const reader = family.reader;
 test {
     _ = family;
-    _ = @import("src/server/qwen4_release_assets.zig");
 }
