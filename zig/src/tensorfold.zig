@@ -5,6 +5,8 @@ pub const startup_receipt = @import("profile").startup_receipt;
 pub const benchmark_group = @import("core/benchmark_group.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
+/// A Jacobian lens file's header: J.<layer> BF16 [d, d] tensors and the model identity they were fitted for.
+pub const jacobian_lens = @import("core/jacobian_lens.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");

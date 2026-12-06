@@ -15,6 +15,7 @@ const cuda_rope = @import("cuda_rope.zig");
 const prefill = @import("cuda_prefill.zig");
 const keep = @import("cuda_keep.zig");
 const readout = @import("cuda_readout.zig");
+const record_host = @import("cuda_record_host.zig");
 pub const Readout = readout.Readout;
 pub const readout_piece_rows = readout.piece_rows;
 const Fill = prefill.Fill;
@@ -79,7 +80,7 @@ pub const explains_open = true;
 /// The server's reading of the room left now; null if unreadable.
 pub const Room = @import("cuda_mtp.zig").Room;
 /// `room`, speculative mode and embedding residency size EXL3/ModelOpt loads before weights are allocated.
-pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null };
+pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, record_taps: []const u32 = &.{} };
 /// The window --context may ask for: the config's, or the YaRN window its block or --rope-yarn makes.
 pub const contextCeiling = plan.contextCeiling;
 
@@ -114,6 +115,8 @@ pub const Loaded = struct {
     device_snaps: bool = false,
     /// A Clef checkpoint's readouts (the engine then answers only those); null for every other checkpoint.
     readouts: ?lanes.readout.Info = null,
+    /// --record's tap layers (a lens's, or a drafter's): the rows recording reads back.
+    taps: []const u32 = &.{},
 };
 
 pub const cacheBytes = plan.cacheBytes;
@@ -198,6 +201,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     const e = try E.Engine.init(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, o.loops);
     e.rollback_capable = o.slide;
     errdefer e.deinit();
+    if (o.record_taps.len > 0) try e.setTaps(o.record_taps); // the lens's rings are sized with the streams
     if (o.rope_yarn) |f| { // --rope-yarn over the downloaded config: its table, and the window it allows
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -239,6 +243,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .own_prompt_cache = share_snaps > 0,
         .all_on_pages = page_tokens > 0 and share_snaps > 0 and !engine_paged, // the engine's window idle
         .engine_paged = engine_paged,
+        .taps = o.record_taps,
     };
 }
 
@@ -314,7 +319,10 @@ pub const Lanes = struct {
     last_mtp_direct_expected: ?mtp_state.View = null,
     /// The readout readout streams fill (none: they are refused) and each one's state, from its first piece to release.
     readout: readout.Side = .{},
-
+    /// --record's lens layers, its host readback rows, and whether recording (not just drafting) asked for them.
+    record_taps: []const u32 = &.{},
+    record_on: bool = false,
+    record_host: []u8 = &.{},
     fn deinit(self: *Lanes) void {
         self.readout.deinit(self.gpa, self.e); // drained and closed before any cache a pending piece writes goes
         var it = self.caches.valueIterator();
@@ -332,6 +340,7 @@ pub const Lanes = struct {
         if (self.pages) |p| p.deinit();
         if (self.vision) |v| v.deinit();
         self.target.spares.deinit(); // after the host closed the prompt cache, the last to give buffers back
+        if (self.record_host.len > 0) self.gpa.free(self.record_host);
         self.e.deinit();
         @import("cuda_prefill_trace.zig").close();
         if (self.trace) |x| self.gpa.destroy(x);
@@ -377,7 +386,7 @@ pub const Lanes = struct {
     }
 
     /// The text streams' entries, and the same with a readout's completion once one is attached.
-    const text_vtable: be.Backend.VTable = .{ .prefill = prefillFn, .prefill_step = prefillStepFn, .cancel_prefill = cancelPrefillFn, .reports_fill = true, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .prepare_features = prepareFeaturesFn, .features = featuresFn, .release = releaseFn };
+    const text_vtable: be.Backend.VTable = .{ .prefill = prefillFn, .prefill_step = prefillStepFn, .cancel_prefill = cancelPrefillFn, .reports_fill = true, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .prepare_features = prepareFeaturesFn, .features = featuresFn, .features_host = featuresHostFn, .release = releaseFn };
     const read_vtable: be.Backend.VTable = blk: {
         var v = text_vtable;
         v.readout_finish = readoutFinishFn;
@@ -547,26 +556,17 @@ pub const Lanes = struct {
     fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {
         for (requests) |r| if (r.depth != 0) return error.QwenCheckpointHasNoDraftHead;
     }
-    /// A drafter's tapped layers, before any stream's caches exist: each forward fills their rings after.
+    /// A drafter's or a lens's tapped layers, before any stream's caches exist: each forward fills their rings after.
     fn prepareFeaturesFn(ptr: *anyopaque, taps: []const u32) !void {
-        const self = cast(ptr);
-        if (self.caches.count() != 0 or self.pool.items.len != 0) return error.TapsAfterStreams;
-        try self.e.setTaps(taps);
+        return record_host.prepare(cast(ptr), taps);
     }
     /// Rows [start, start + count) of a stream's tap ring (slot position % tapRows()), the newest tapRows() rows kept.
     fn featuresFn(ptr: *anyopaque, stream: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
-        const self = cast(ptr);
-        if (taps.len != self.e.n_taps) return error.TapsMismatch;
-        const cache = try self.cacheOf(stream);
-        const ring = cache.tap orelse return error.NoTaps;
-        const row_bytes: usize = self.e.g.hidden * 2;
-        if (self.fills.get(stream)) |fill| if (prefill.onlySkippedMtpPrefix(start, count, fill.mtp_tap_from))
-            return .{ .buffer = ring.ptr, .offset = start, .rows = 0, .row_bytes = @intCast(self.e.n_taps * row_bytes), .space = .device, .dtype = .bf16 };
-        // a long prompt asks for more rows than the ring keeps; the drafter reads only its window of the newest
-        const held_from = cache.written -| self.e.tapRows();
-        if (start + count > cache.written or start + count <= held_from) return error.RowsNotHeld;
-        const normalized = try mtp_state.normalizedFeaturesOrExpired(self.last_mtp_direct_expected, self.last_mtp_normed, self.mtp != null, stream, self.e.mtp_prompt.epoch, cache.written, start, count, self.e.x, row_bytes);
-        return .{ .buffer = ring.ptr, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_taps * self.e.g.hidden * 2), .space = .device, .dtype = .bf16, .normalized = normalized };
+        return record_host.device(cast(ptr), stream, taps, start, count);
+    }
+    /// The recorder's rows: the same ring, each requested tap copied to host in the lens's order.
+    fn featuresHostFn(ptr: *anyopaque, stream: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
+        return record_host.features(cast(ptr), stream, taps, start, count);
     }
     fn releaseFn(ptr: *anyopaque, stream: *lanes.Stream) void {
         const self = cast(ptr);
@@ -583,6 +583,7 @@ pub const Lanes = struct {
         return seen;
     }
 };
+
 test "Qwen stepped prefill: cancel between host iterations retains only the last completed cut" {
     try @import("cuda_prefill_test.zig").cancelled(Lanes, Lanes.backend);
 }
@@ -591,9 +592,9 @@ test "Qwen stepped prefill: a cap (the flag's or fcfs's) cuts on the 128 grid in
 }
 test {
     _ = @import("cuda_admit_test.zig");
+    _ = @import("cuda_record_host_test.zig");
     _ = @import("cuda_mtp_budget.zig");
 }
-
 test "CUDA prefill adapter: native off vtable and first-before-absorb lifecycle" {
     try @import("cuda_prefill_adapter_test.zig").backend(Lanes, Lanes.backend);
 }

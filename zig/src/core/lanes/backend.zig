@@ -148,6 +148,8 @@ pub const Backend = struct {
         prepare_features: ?*const fn (ptr: *anyopaque, taps: []const u32) anyerror!void = null,
         /// Cache rows [start, start + count) of the prepared taps, within what `Features` says is held (null: none).
         features: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!Features = null,
+        /// `features` copied to host rows for --record; a device-only target leaves it null (null: none).
+        features_host: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!Features = null,
         /// The prompt pass handing `sink` each chunk's tapped rows as it makes them (null: features() after the pass).
         prefill_features: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, sink: FeatureSink) anyerror!void = null,
         /// The first token's logprob row (the prompt's last row) for a stream with `logprobs`; null: not given.
@@ -239,6 +241,11 @@ pub const Backend = struct {
     pub fn features(b: Backend, s: *Stream, taps: []const u32, start: u64, count: u32) !Features {
         const f = b.vtable.features orelse return error.NoFeatures;
         return f(b.ptr, s, taps, start, count);
+    }
+    /// Host-ready rows for the recorder: the target's copy of `features`, or its host features.
+    pub fn hostFeatures(b: Backend, s: *Stream, taps: []const u32, start: u64, count: u32) !Features {
+        if (b.vtable.features_host) |f| return f(b.ptr, s, taps, start, count);
+        return b.features(s, taps, start, count);
     }
     pub fn firstRow(b: Backend, s: *Stream) !Row {
         const f = b.vtable.first_row orelse return error.LogprobsUnsupported;

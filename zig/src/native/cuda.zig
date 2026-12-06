@@ -344,7 +344,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     }
     const share = try prompt_pages.wanted(F, loaded); // TF_KV_SHARE: the cache is pool pages, kept by the family's store
     if (!@import("cuda_glm_page_disk.zig").accepts(F, share, o, problem) or !prompt_pages.learnAccepts(share, o.learn_conversations, problem)) return null;
-    const taps = record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
+    const taps = if (o.record_taps.len > 0) o.record_taps else record.taps(loaded); // --record is refused before the host is made, so a refusal holds nothing
     if (o.record) |dir| if (try record.refusal(a, io, o.model_type, dir, taps)) |why| {
         problem.* = why;
         return null;
@@ -454,7 +454,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
         gpa.free(h.dir);
     };
     if (o.record) |dir| {
-        const r = try record.open(gpa, io, dir, taps, served.backend);
+        const r = record.open(gpa, io, dir, taps, .{ .model_id = o.record_model_id, .revision = o.record_revision, .hidden = o.record_hidden, .lens = o.record_taps.len > 0 }, served.backend) catch |e| {
+            if (e == error.RecordTapsDifferFromDrafter) problem.* = "--record-lens: with --drafter, the lens must name exactly the drafter's tap layers";
+            return e;
+        };
         h.recording = r;
         h.inner = r.recorded.backend();
         h.lone = null; // every token through the lane rounds, where the recorder sees it
@@ -507,9 +510,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h, .halt = Host.halt };
 }
 const toGib = family_memory.toGib;
-
 const familyInfo = @import("cuda_family_info.zig").familyInfo;
-
 test {
     _ = @import("cuda_qwen_host_test.zig");
     _ = @import("cuda_family_info.zig");
@@ -529,7 +530,6 @@ test {
     _ = windows;
     _ = open_family;
 }
-
 test "CUDA host preserves prefill_step, first-before-draft and chunk-invariance capability" {
     var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator, .prefill_chunks = 3 };
     defer target.deinit();

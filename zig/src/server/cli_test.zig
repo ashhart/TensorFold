@@ -15,7 +15,6 @@ const cudaFlag = cli.Test.cudaFlag;
 const gpuFlag = cli.Test.gpuFlag;
 const ranks = cli.Test.ranks;
 const spillWith = cli.Test.spillWith;
-
 test "stable profile: default and explicit spelling preserve every argument and engine open option" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -246,6 +245,7 @@ test "parse and capabilities share the table" {
     try std.testing.expectEqual(@as(u8, 0), (try parse(a, &.{ "m", "--drafter-bits", "0" }, &u)).drafter_bits);
     try std.testing.expectError(error.Usage, parse(a, &.{ "m", "--drafter-bits", "8" }, &u));
     try std.testing.expectEqualStrings("/r", (try parse(a, &.{ "m", "--record", "/r" }, &u)).record.?);
+    try std.testing.expectEqualStrings("/lens", (try parse(a, &.{ "m", "--record", "/r", "--record-lens", "/lens" }, &u)).record_lens.?);
     try std.testing.expectEqualStrings("fp8", (try parse(a, &.{ "m", "--kv-cache", "fp8" }, &u)).kv_cache);
     try std.testing.expectError(error.Usage, parse(a, &.{ "m", "--kv-cache", "int4" }, &u));
     try std.testing.expectEqualStrings("int8", (try parse(a, &.{ "m", "--prompt-precision", "int8" }, &u)).prompt_precision);

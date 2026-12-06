@@ -46,6 +46,10 @@ pub const Open = struct {
     rope_yarn: ?f64 = null, // --rope-yarn: YaRN over the checkpoint's trained window; families without it refuse
     /// --record: each stream's committed rows and tapped features written under this folder, for drafter training.
     record: ?[]const u8 = null,
+    record_taps: []const u32 = &.{},
+    record_model_id: ?[]const u8 = null,
+    record_revision: ?[]const u8 = null,
+    record_hidden: u32 = 0,
     /// --glp: the control vector the engine applies to the residual stream (null: none).
     glp: ?glp.Glp = null,
     speed_up: ?[]const u8 = null,

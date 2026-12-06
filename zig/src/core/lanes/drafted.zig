@@ -54,11 +54,11 @@ pub const Drafted = struct {
     const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
-        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
+        return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null, x.target.vtable.features != null, x.target.vtable.features_host != null) };
     }
 
     /// One target shape's vtable; first_masked only where the target has one (null stays null: no false grammar offer).
-    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool) be.Backend.VTable {
+    fn table(comptime planned: bool, comptime steps: bool, comptime cancels: bool, comptime rows: bool, comptime masks: bool, comptime features: bool, comptime host: bool) be.Backend.VTable {
         var v = legacy_vtable;
         if (planned) {
             v.proposal_draft = draft;
@@ -71,19 +71,38 @@ pub const Drafted = struct {
         if (cancels) v.cancel_prefill = cancelPrefill;
         if (rows) v.first_row = firstRow;
         if (!masks) v.first_masked = null;
+        if (features) {
+            v.prepare_features = prepareFeatures;
+            v.features = featuresFn;
+        }
+        if (host) v.features_host = featuresHostFn;
         return v;
     }
 
-    const tables: [32]be.Backend.VTable = blk: {
-        var out: [32]be.Backend.VTable = undefined;
-        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0);
+    const tables: [128]be.Backend.VTable = blk: {
+        var out: [128]be.Backend.VTable = undefined;
+        for (&out, 0..) |*v, i| v.* = table(i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0, i & 16 != 0, i & 32 != 0, i & 64 != 0);
         break :blk out;
     };
 
-    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool) *const be.Backend.VTable {
+    fn vtableFor(planned: bool, steps: bool, cancels: bool, rows: bool, masks: bool, features: bool, host: bool) *const be.Backend.VTable {
         const i = @as(usize, @intFromBool(planned)) | @as(usize, @intFromBool(steps)) << 1 | @as(usize, @intFromBool(cancels)) << 2 |
-            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4;
+            @as(usize, @intFromBool(rows)) << 3 | @as(usize, @intFromBool(masks)) << 4 |
+            @as(usize, @intFromBool(features)) << 5 | @as(usize, @intFromBool(host)) << 6;
         return &tables[i];
+    }
+
+    fn prepareFeatures(ptr: *anyopaque, taps: []const u32) anyerror!void {
+        const target = self(ptr).target;
+        return target.vtable.prepare_features.?(target.ptr, taps);
+    }
+
+    fn featuresFn(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        return self(ptr).target.features(s, taps, start, count);
+    }
+
+    fn featuresHostFn(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        return self(ptr).target.hostFeatures(s, taps, start, count);
     }
 
     fn cancelPrefill(ptr: *anyopaque, s: *Stream) anyerror!void {

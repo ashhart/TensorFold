@@ -69,6 +69,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         problem.* = "--record writes rows from the CUDA engine only so far: serve without --record";
         return null;
     }
+    if (args.record_lens != null and args.record == null) {
+        problem.* = "--record-lens needs --record DIR: it only chooses which layers --record taps";
+        return null;
+    }
     return native.open(a, gpa, io, try released(a, dir, model_type, args), problem);
 }
 

@@ -156,7 +156,7 @@ pub const Engine = struct {
     tokens: [most_verify]u32 = undefined, // kept rows' device draws
     penalties: @import("cuda_penalties.zig").Rows = .{}, // presence/frequency penalties
     graphs: std.AutoHashMapUnmanaged(u64, cuda.graph.Exec) = .empty, // captured forwards by Shape.key
-    taps: [8]u32 = undefined, // drafter's tapped layers (setTaps)
+    taps: [64]u32 = undefined, // drafter's or a lens's tapped layers (setTaps)
     n_taps: usize = 0,
     mtp_prompt: MtpPromptModule.State = .{},
     features: u64 = 0, // image prompt feature rows (0: none)
@@ -365,7 +365,7 @@ pub const Engine = struct {
         return e.tapRows() * e.n_taps * e.g.hidden * 2;
     }
     pub const tapRows = S.tapRows;
-    /// The layers a drafter taps, told before the streams' caches exist; each forward then fills their rings.
+    /// The layers a drafter or a lens taps, told before the streams' caches exist; each forward then fills their rings.
     pub fn setTaps(e: *Engine, taps: []const u32) !void {
         if (e.g.whole != 0 and taps.len > 0) return error.StageTaps; // v1 stages serve no drafter
         if (taps.len > e.taps.len) return error.TooManyTaps;

@@ -33,12 +33,12 @@ pub fn refusal(a: Allocator, io: std.Io, model_type: []const u8, dir: []const u8
 }
 
 /// A recorder writing under `dir` in front of `inner`.
-pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, rows: []const u32, inner: lanes.backend.Backend) !*Recording {
+pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, rows: []const u32, identity: lanes.recorder.Identity, inner: lanes.backend.Backend) !*Recording {
     const r = try gpa.create(Recording);
     errdefer gpa.destroy(r);
     r.dir = try gpa.dupeSentinel(u8, dir, 0);
     errdefer gpa.free(r.dir);
-    r.recorder = try .init(gpa, io, r.dir, rows);
+    r.recorder = try .initWith(gpa, io, r.dir, rows, identity);
     errdefer r.recorder.deinit();
     r.recorded = try .init(inner, &r.recorder);
     return r;

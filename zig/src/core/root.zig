@@ -18,6 +18,8 @@ pub const checkpoint = @import("checkpoint.zig");
 pub const checkpoint_file_cache = @import("checkpoint_file_cache.zig");
 pub const dfloat11_config = @import("dfloat11_config.zig");
 pub const checkpoint_fixture = @import("checkpoint_fixture.zig");
+/// A Jacobian lens file's header: J.<layer> BF16 [d, d] tensors and the model identity they were fitted for.
+pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const dfloat11_fixtures = @import("dfloat11_fixtures.zig");
 pub const exl3_load = @import("exl3_load.zig");
 pub const direct_io = @import("direct_io.zig");
@@ -111,6 +113,7 @@ test {
     _ = checkpoint_weights;
     _ = audio;
     _ = safetensors;
+    _ = jacobian_lens;
     _ = gguf;
     _ = affine4_host;
     _ = rope_yarn;

@@ -24,6 +24,7 @@ const web_cli = @import("web_cli.zig");
 const chat_cli = @import("chat_cli.zig");
 const launch_cli = @import("launch_cli.zig");
 const device_cli = @import("device_cli.zig");
+const lens_startup = @import("lens_startup.zig");
 
 const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
     " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--dashboard] [--log-json]" ++
@@ -38,7 +39,7 @@ const usage_line = "usage: tensorfold serve [-h] [--config FILE.toml] [--host HO
     " [--thinking-budget THINKING_BUDGET] [--thinking-reserve THINKING_RESERVE] [--loop-guard] [--loop-guard-stop] [--tool-think-close] [--no-drafts]" ++
     " [--drafter DRAFTER]" ++
     " [--glp FILE] [--glp-alpha ALPHA]" ++
-    " [--drafter-bits {0,4}] [--record RECORD] [--keep-warm SECONDS] [--idle-unload SECONDS]" ++
+    " [--drafter-bits {0,4}] [--record RECORD] [--record-lens LENS] [--keep-warm SECONDS] [--idle-unload SECONDS]" ++
     " [--silence-floor-dbfs DBFS] [--silence-seconds SECONDS]" ++
     " [--silence-onset-s SECONDS] [--silence-onset-voiced-s SECONDS]" ++
     " [--silence-mid-s SECONDS] [--silence-mid-min-voiced-s SECONDS] [--silence-redraws N]" ++
@@ -143,6 +144,7 @@ pub fn main(init: std.process.Init) !u8 {
         else => |x| return x,
     };
     if (expanded.path) |path| log.line("config: {s} ({d} options)", .{ path, expanded.options });
+    if (args.record_lens != null and args.record == null) return fail("--record-lens needs --record DIR: it only chooses which layers --record taps");
     // before the settings check reads them
     if (try confidential.enforce(a, args, init.environ_map)) |why| return fail(why);
     if (try engines.environment(a, args)) |why| return fail(why);
@@ -179,6 +181,19 @@ pub fn main(init: std.process.Init) !u8 {
         if (e == error.OutOfMemory) return e;
         return fail(problem);
     };
+    // --record-lens: the header's layers are the taps, checked against this checkpoint before any load or request
+    var lens: ?@import("core").jacobian_lens.Lens = null;
+    defer if (lens) |*l| l.deinit();
+    if (args.record_lens) |path| {
+        lens = lens_startup.load(a, io, path, args.model, dir) catch |e| {
+            std.debug.print("tensorfold: --record-lens {s}: {s}\n", .{ path, lens_startup.reason(e) orelse @errorName(e) });
+            return 1;
+        };
+        args.record_taps = lens.?.layers;
+        args.record_model_id = lens.?.model_id;
+        args.record_revision = lens.?.revision;
+        args.record_hidden = lens.?.hidden_size;
+    }
     const explicit_none = if (args.drafter) |n| std.mem.eql(u8, n, "none") else false;
     const loop_cuda = std.mem.eql(u8, model_type, "sensenova_loop") and std.mem.eql(u8, backend, "cuda");
     const draft = drafter.loopSelection(model_type, backend, args.drafter, dir) orelse

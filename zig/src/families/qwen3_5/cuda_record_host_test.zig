@@ -1,0 +1,82 @@
+//! --record's Qwen readback: the tap list it accepts, a drafter's list beside it, and the host row layout.
+const std = @import("std");
+const host = @import("cuda_record_host.zig");
+const E = @import("cuda_engine.zig");
+
+const FakeEngine = struct {
+    taps: [40]u32 = undefined,
+    n_taps: usize = 0,
+    pub fn setTaps(e: *FakeEngine, taps: []const u32) !void {
+        if (taps.len > e.taps.len) return error.TooManyTaps;
+        @memcpy(e.taps[0..taps.len], taps);
+        e.n_taps = taps.len;
+    }
+    fn tapRows(_: *FakeEngine) usize {
+        return 64;
+    }
+};
+
+const Caches = struct {
+    n: usize = 0,
+    pub fn count(c: *const Caches) usize {
+        return c.n;
+    }
+};
+
+const Pool = struct {
+    items: []const u32 = &.{},
+};
+
+const Fake = struct {
+    e: *FakeEngine,
+    caches: Caches = .{},
+    pool: Pool = .{},
+    draft: ?*u32 = null,
+    mtp: ?*u32 = null,
+    record_taps: []const u32 = &.{},
+    record_on: bool = false,
+};
+
+test "a lens layer list above eight is prepared as the taps" {
+    const list = try std.testing.allocator.alloc(u32, 23);
+    defer std.testing.allocator.free(list);
+    for (list, 0..) |*layer, i| layer.* = @intCast(i);
+    var engine: FakeEngine = .{};
+    var fake: Fake = .{ .e = &engine };
+    try host.prepare(&fake, list);
+    try std.testing.expect(fake.record_on);
+    try std.testing.expectEqualSlices(u32, list, fake.record_taps);
+    try std.testing.expectEqualSlices(u32, list, engine.taps[0..engine.n_taps]);
+}
+
+test "a drafter's own list stays first; the recorder must name the same layers" {
+    var engine: FakeEngine = .{};
+    var fake: Fake = .{ .e = &engine, .draft = @ptrFromInt(@alignOf(u32)) };
+    const drafter = [_]u32{ 5, 19 };
+    try host.prepare(&fake, &drafter);
+    try std.testing.expect(!fake.record_on);
+    try host.prepare(&fake, &drafter);
+    try std.testing.expect(fake.record_on);
+    try std.testing.expectError(error.RecordTapsDifferFromDrafter, host.prepare(&fake, &.{ 5, 19, 22 }));
+}
+
+test "a host readback row is every lens tap, tap-major inside each row" {
+    try std.testing.expectEqual(@as(usize, 23 * 8 * 2), host.rowBytes(23, 8));
+    try std.testing.expectEqual(@as(usize, (2 * 5 + 3) * 6), host.hostOffset(2, 3, 5, 6));
+    try std.testing.expectEqual(@as(usize, 0), host.hostOffset(0, 0, 5, 6));
+}
+
+test "the engine's tap store is not capped at eight" {
+    var e: E.Engine = undefined;
+    e.gpa = std.testing.allocator;
+    e.n_taps = 0;
+    e.g = undefined;
+    e.g.layers = 32;
+    e.g.whole = 0;
+    e.g.loop = null;
+    const list = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 29, 30, 31 };
+    try e.setTaps(&list);
+    try std.testing.expectEqual(@as(usize, 23), e.n_taps);
+    try std.testing.expectEqualSlices(u32, &list, e.taps[0..e.n_taps]);
+    try std.testing.expectError(error.BadTap, e.setTaps(&.{32}));
+}

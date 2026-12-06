@@ -22,6 +22,14 @@ const Open = struct {
     gap: ?[]const u8 = null, // why the stream's rows stopped there (static text)
 };
 
+/// What the recorder says about the model a lens was fitted for (null: a drafter's own rows).
+pub const Identity = struct {
+    model_id: ?[]const u8 = null,
+    revision: ?[]const u8 = null,
+    hidden: u32 = 0,
+    lens: bool = false,
+};
+
 pub const Recorder = struct {
     gpa: Allocator,
     io: Io,
@@ -29,6 +37,7 @@ pub const Recorder = struct {
     space: Io.Dir, // this recorder's own new folder <dir>/<pid>-<k>, held open; each stream writes <n>.* in it
     name: []u8, // that folder's name under `dir`
     taps: []const u32,
+    identity: Identity = .{},
     floor: u64 = 25 << 30, // a stream starts no files below this many free bytes
     streams: std.AutoHashMapUnmanaged(*Stream, Open) = .empty,
     made: u64 = 0,
@@ -36,11 +45,21 @@ pub const Recorder = struct {
 
     /// A folder no other recorder or file has under `dir`: created, never reused, opened without following links.
     pub fn init(gpa: Allocator, io: Io, dir: [:0]const u8, taps: []const u32) !Recorder {
-        return initTries(gpa, io, dir, taps, 1 << 16);
+        return initWith(gpa, io, dir, taps, .{});
+    }
+
+    /// `init` with the lens identity its summary names.
+    pub fn initWith(gpa: Allocator, io: Io, dir: [:0]const u8, taps: []const u32, identity: Identity) !Recorder {
+        return initTriesIdentity(gpa, io, dir, taps, identity, 1 << 16);
     }
 
     /// `init` giving up after `tries` names that already exist.
     pub fn initTries(gpa: Allocator, io: Io, dir: [:0]const u8, taps: []const u32, tries: u32) !Recorder {
+        return initTriesIdentity(gpa, io, dir, taps, .{}, tries);
+    }
+
+    /// `initWith` giving up after `tries` names that already exist.
+    pub fn initTriesIdentity(gpa: Allocator, io: Io, dir: [:0]const u8, taps: []const u32, identity: Identity, tries: u32) !Recorder {
         var root = try Io.Dir.cwd().openDir(io, dir, .{});
         defer root.close(io);
         var k: u32 = 0;
@@ -56,7 +75,7 @@ pub const Recorder = struct {
                 else => return e,
             };
             const space = try root.openDir(io, name, .{ .follow_symlinks = false });
-            return .{ .gpa = gpa, .io = io, .dir = dir, .space = space, .name = name, .taps = taps };
+            return .{ .gpa = gpa, .io = io, .dir = dir, .space = space, .name = name, .taps = taps, .identity = identity };
         }
     }
 
@@ -147,7 +166,7 @@ pub const Recorder = struct {
 
     fn append(r: *Recorder, target: be.Backend, s: *Stream, o: *Open, start: u64, count: u32) !?[]const u8 {
         if (start + count > s.context.items.len) return "rows past the stream's tokens";
-        const f = target.features(s, r.taps, start, count) catch return "the target gave no rows";
+        const f = target.hostFeatures(s, r.taps, start, count) catch return "the target gave no rows";
         if (f.space != .host or f.ready != .none) return "rows not ready on the host";
         if (f.rows != count) return "the target gave other rows";
         if (o.layout) |l| if (l.row_bytes != f.row_bytes or l.dtype != f.dtype) return "the rows changed shape";
@@ -193,6 +212,15 @@ pub const Recorder = struct {
             .gap = o.gap,
         });
         try r.create(try std.fmt.allocPrint(a, "{s}.json", .{o.base}), text.written());
+        if (r.identity.lens) try r.lensSidecar(a, o);
+    }
+
+    /// `<base>.lens.json`: the lens identity beside the summary, never a field older readers must know.
+    fn lensSidecar(r: *Recorder, a: Allocator, o: *const Open) !void {
+        var text: std.Io.Writer.Allocating = .init(a);
+        var j: std.json.Stringify = .{ .writer = &text.writer };
+        try j.write(.{ .model_id = r.identity.model_id, .revision = r.identity.revision, .hidden_size = r.identity.hidden, .taps = r.taps });
+        try r.create(try std.fmt.allocPrint(a, "{s}.lens.json", .{o.base}), text.written());
     }
 
     /// A new file at `path`, never through a link there: Windows' exclusive create follows a dangling one.
@@ -238,7 +266,7 @@ pub const Recorded = struct {
 
     pub fn backend(x: *Recorded) be.Backend {
         const v = x.inner.vtable;
-        x.table = .{ .prefill = prefill, .prefill_step = if (v.prefill_step != null) prefillStep else null, .cancel_prefill = if (v.cancel_prefill != null) cancelPrefill else null, .prefill_many = if (v.prefill_many != null) prefillMany else null, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .draft_capacity = if (v.draft_capacity != null) draftCapacity else null, .proposal_draft = if (v.proposal_draft != null) plannedDraft else null, .clear_proposals = if (v.clear_proposals != null) clearProposals else null, .unspeculate = if (v.unspeculate != null) unspeculate else null, .probabilities = if (v.probabilities != null) probabilities else null, .tree = if (v.tree != null) tree else null, .alternatives = if (v.alternatives != null) alternatives else null, .prepare_features = if (v.prepare_features != null) prepareFeatures else null, .features = features, .first_row = if (v.first_row != null) firstRow else null, .first_masked = if (v.first_masked != null) firstMasked else null, .score = if (v.score != null) score else null, .held = if (v.held != null) held else null, .prompt_rows = v.prompt_rows, .release = release };
+        x.table = .{ .prefill = prefill, .prefill_step = if (v.prefill_step != null) prefillStep else null, .cancel_prefill = if (v.cancel_prefill != null) cancelPrefill else null, .prefill_many = if (v.prefill_many != null) prefillMany else null, .first = first, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .draft_capacity = if (v.draft_capacity != null) draftCapacity else null, .proposal_draft = if (v.proposal_draft != null) plannedDraft else null, .clear_proposals = if (v.clear_proposals != null) clearProposals else null, .unspeculate = if (v.unspeculate != null) unspeculate else null, .probabilities = if (v.probabilities != null) probabilities else null, .tree = if (v.tree != null) tree else null, .alternatives = if (v.alternatives != null) alternatives else null, .prepare_features = if (v.prepare_features != null) prepareFeatures else null, .features = features, .features_host = if (v.features_host != null) hostFeatures else null, .first_row = if (v.first_row != null) firstRow else null, .first_masked = if (v.first_masked != null) firstMasked else null, .score = if (v.score != null) score else null, .held = if (v.held != null) held else null, .prompt_rows = v.prompt_rows, .release = release };
         return .{ .proposal_head = x.inner.proposal_head, .ptr = x, .round_observer = x.inner.round_observer, .vtable = &x.table, .first_before_draft = x.inner.first_before_draft, .keep_full_lone = x.inner.keep_full_lone, .penalties = x.inner.penalties, .chunk_invariant = x.inner.chunk_invariant, .warm_images = x.inner.warm_images };
     }
 
@@ -322,6 +350,9 @@ pub const Recorded = struct {
     }
     fn features(p: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
         return of(p).inner.features(s, taps, start, count);
+    }
+    fn hostFeatures(p: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        return of(p).inner.hostFeatures(s, taps, start, count);
     }
     fn firstRow(p: *anyopaque, s: *Stream) anyerror!Row {
         const i = of(p).inner;
