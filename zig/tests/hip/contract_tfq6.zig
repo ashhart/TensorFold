@@ -30,9 +30,11 @@ pub fn run(a: std.mem.Allocator, _: std.Io, profile: Profile) anyerror!g.Tally {
         Case.init(a, &r, s, fns, null, .gu, false, false, false, profile),
         Case.init(a, &r, s, fns, null, .gu, true, false, false, profile),
         Case.init(a, &r, s, fns, null, .gu, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .gu, true, false, true, profile),
         Case.init(a, &r, s, fns, null, .down, false, false, false, profile),
         Case.init(a, &r, s, fns, null, .down, true, false, false, profile),
         Case.init(a, &r, s, fns, null, .down, false, false, true, profile),
+        Case.init(a, &r, s, fns, null, .down, true, false, true, profile),
         Case.init(a, &r, s, fns, ctl_gu, .gu, true, true, false, profile),
         Case.init(a, &r, s, fns, ctl_down, .down, true, true, false, profile),
     };
@@ -52,17 +54,23 @@ const smoke_shapes = [_]c.Shape{
     .{ .rows = 11, .n = 128, .k = 512 },
 };
 
+// 10 served shapes so full deterministically covers every rate 3..12 on every production case.
 const full_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 128, .k = 128 },
+    .{ .rows = 1, .n = 128, .k = 256 },
+    .{ .rows = 2, .n = 128, .k = 256 },
     .{ .rows = 1, .n = 256, .k = 512 },
     .{ .rows = 4, .n = 256, .k = 512 },
     .{ .rows = 8, .n = 128, .k = 256 },
+    .{ .rows = 9, .n = 128, .k = 256 },
     .{ .rows = 11, .n = 256, .k = 512 },
+    .{ .rows = 3, .n = 256, .k = 256 },
     .{ .rows = 1, .n = 512, .k = 2048 },
 };
 
 const batched_shapes = [_]c.Shape{
     .{ .rows = 4, .n = 128, .k = 256 },
+    .{ .rows = 9, .n = 128, .k = 256 },
     .{ .rows = 11, .n = 256, .k = 512 },
 };
 
@@ -74,13 +82,13 @@ fn depthOf(s: c.Shape) usize {
 
 fn specOf(op: Op, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile) c.Spec {
     const name = switch (op) {
-        .gu => if (is_ctl) "control: tfq6 moe_gu_a8 omits S_u calibration" else if (is_batched) "hip tfq6 moe_gu_a8 batched == solo (bf16)" else if (f32_io) "hip tfq6 moe_gu_a8 (f32)" else "hip tfq6 moe_gu_a8 (bf16)",
-        .down => if (is_ctl) "control: tfq6 moe_down_a8 omits S_v calibration" else if (is_batched) "hip tfq6 moe_down_a8 batched == solo (bf16)" else if (f32_io) "hip tfq6 moe_down_a8 (f32)" else "hip tfq6 moe_down_a8 (bf16)",
+        .gu => if (is_ctl) "control: tfq6 moe_gu_a8 omits S_u calibration" else if (is_batched) (if (f32_io) "hip tfq6 moe_gu_a8 batched == solo (f32)" else "hip tfq6 moe_gu_a8 batched == solo (bf16)") else if (f32_io) "hip tfq6 moe_gu_a8 (f32)" else "hip tfq6 moe_gu_a8 (bf16)",
+        .down => if (is_ctl) "control: tfq6 moe_down_a8 omits S_v calibration" else if (is_batched) (if (f32_io) "hip tfq6 moe_down_a8 batched == solo (f32)" else "hip tfq6 moe_down_a8 batched == solo (bf16)") else if (f32_io) "hip tfq6 moe_down_a8 (f32)" else "hip tfq6 moe_down_a8 (bf16)",
     };
     const served: []const c.Shape = if (is_ctl) &control_shapes else if (is_batched) &batched_shapes else if (profile == .smoke) &smoke_shapes else &full_shapes;
     return .{
         .name = name,
-        .accum = if (op == .gu or is_ctl or is_batched) .none else .f32,
+        .accum = if (is_ctl or is_batched) .none else .f32,
         .depth = depthOf,
         .ops = if (op == .gu) 24 else 16,
         .out = if (f32_io) .f32 else .bf16,
@@ -88,6 +96,31 @@ fn specOf(op: Op, f32_io: bool, is_ctl: bool, is_batched: bool, profile: Profile
         .served = served,
         .sums = .{ .f16 = 100, .bf16 = 100, .exact = false },
     };
+}
+
+fn activateF64(g_in: f64, u_in: f64, mode: tfq6.MoeActMode, p0: f32, p1: f32) struct { y: f64, d_g: f64, d_u: f64 } {
+    if (mode == .swiglu_softcap) {
+        const raw: f64 = c.fromBf16(c.toBf16(@floatCast(g_in)));
+        const up: f64 = c.fromBf16(c.toBf16(@floatCast(u_in)));
+        const c0: f64 = @floatCast(p0);
+        const c1: f64 = @floatCast(p1);
+        const tg = std.math.tanh(raw / c0);
+        const tu = std.math.tanh(up / c1);
+        const gc = c0 * tg;
+        const uc = c1 * tu;
+        const sig = 1.0 / (1.0 + @exp(-raw));
+        return .{ .y = (gc * sig) * uc, .d_g = ((1.0 - tg * tg) * sig + gc * sig * (1.0 - sig)) * uc, .d_u = (gc * sig) * (1.0 - tu * tu) };
+    }
+    var gv = g_in;
+    var uv = u_in;
+    if (mode == .swiglu_clamp and p0 > 0) {
+        const lim: f64 = @floatCast(p0);
+        if (!std.math.isNan(gv)) gv = @min(gv, lim);
+        if (!std.math.isNan(uv)) uv = @min(@max(uv, -lim), lim);
+    }
+    const sig = 1.0 / (1.0 + @exp(-gv));
+    const silu = gv * sig;
+    return .{ .y = silu * uv, .d_g = sig * (1.0 + gv * (1.0 - sig)) * uv, .d_u = silu };
 }
 
 fn fwht128F32(v: *[128]f32) void {
@@ -120,20 +153,7 @@ fn quantA8F32(rot: [128]f32, out_q: *[128]i8) f32 {
     return sc;
 }
 
-fn matvecA8Host(
-    words: []const u32,
-    scales: []const u16,
-    su: ?[]const u16,
-    sv: ?[]const u16,
-    x: []const f32,
-    r: usize,
-    cols: usize,
-    rate_x2: u32,
-    accum: c.Accum,
-    order: g.Order,
-    y_out: []f64,
-    mag_out: ?[]f64,
-) !void {
+fn matvecA8Host(words: []const u32, scales: []const u16, su: ?[]const u16, sv: ?[]const u16, x: []const f32, r: usize, cols: usize, rate_x2: u32, accum: c.Accum, order: g.Order, y_out: []f64, mag_out: ?[]f64) !void {
     const rp = try tfq6.rateSpec(rate_x2);
     const nbr = r / 128;
     const nbc = cols / 128;
@@ -208,15 +228,14 @@ fn reduceOrder(terms: []const [128]f64, nbc: usize, lr: usize, accum: c.Accum, o
     return switch (order) {
         .sequential => blk: {
             var s: f64 = 0;
-            for (0..nbc) |bc| s = roundAcc(s + roundAcc(terms[bc][lr], accum), accum);
+            for (0..nbc) |bc| s = roundAcc(s + terms[bc][lr], accum);
             break :blk s;
         },
         .strided => blk: {
             var s: f64 = 0;
-            var p: usize = 0;
-            while (p < 2) : (p += 1) {
+            for (0..2) |p| {
                 var bc = p;
-                while (bc < nbc) : (bc += 2) s = roundAcc(s + roundAcc(terms[bc][lr], accum), accum);
+                while (bc < nbc) : (bc += 2) s = roundAcc(s + terms[bc][lr], accum);
             }
             break :blk s;
         },
@@ -247,6 +266,10 @@ const Case = struct {
     rate_d: u32 = 9,
     same_su: bool = true,
     has_sentinel: bool = false,
+    x_div: u32 = 1,
+    act_mode: tfq6.MoeActMode = .swiglu_plain,
+    param0: f32 = 0,
+    param1: f32 = 0,
     x_f32: []f32 = &.{},
     words: []u32 = &.{},
     scales: []u16 = &.{},
@@ -320,14 +343,30 @@ const Case = struct {
         self.rate_d = if (fill == .stress) 8 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
         self.same_su = (seed & 1) == 0;
         self.has_sentinel = self.op == .down and fill == .random and !self.is_ctl and !self.is_batched;
+        const multi_exp = fill == .random and !self.is_ctl and !self.is_batched and s.rows >= 2;
+        self.x_div = if (self.op == .gu and multi_exp) 2 else 1;
+        self.act_mode = .swiglu_plain;
+        self.param0 = 0;
+        self.param1 = 0;
+        if (self.op == .gu and !self.is_ctl and fill != .stress) {
+            if ((fill == .nonfinite and self.f32_io) or (fill == .random and (seed % 3) == 1)) {
+                self.act_mode = .swiglu_clamp;
+                self.param0 = 6.0;
+            } else if (fill == .random and (seed % 3) == 2) {
+                self.act_mode = .swiglu_softcap;
+                self.param0 = 10.0;
+                self.param1 = 10.0;
+            }
+        }
 
         const dims: usize = if (self.op == .gu) s.k else s.n;
         const inter: usize = if (self.op == .gu) s.n else s.k;
         const n_experts: usize = 2;
         self.out_pairs = s.rows + @as(usize, @intFromBool(self.has_sentinel));
+        const x_rows: usize = (self.out_pairs + self.x_div - 1) / self.x_div;
 
         const nbc_k = s.k / 128;
-        self.x_f32 = try a.alloc(f32, self.out_pairs * s.k);
+        self.x_f32 = try a.alloc(f32, x_rows * s.k);
         for (self.x_f32, 0..) |*v, i| {
             if (fill == .stress) {
                 const bc = (i % s.k) / 128;
@@ -341,8 +380,8 @@ const Case = struct {
         }
         if (fill == .nonfinite and self.x_f32.len > 0) {
             self.x_f32[0] = std.math.nan(f32);
-            if (s.rows > 1) self.x_f32[s.k] = std.math.inf(f32);
-            if (s.rows > 2) self.x_f32[2 * s.k] = -std.math.inf(f32);
+            if (x_rows > 1) self.x_f32[s.k] = std.math.inf(f32);
+            if (x_rows > 2) self.x_f32[2 * s.k] = -std.math.inf(f32);
         }
 
         if (self.f32_io) {
@@ -366,18 +405,22 @@ const Case = struct {
             const f: f16 = @as(f16, 0.0625) + @as(f16, @floatFromInt(rng.uintLessThan(u8, 4))) * 0.03125;
             sc.* = @bitCast(f);
         }
-        if (fill == .stress and self.op == .down) {
-            const rp = try tfq6.rateSpec(self.rate_d);
+        if (fill == .stress) {
+            const rp = try tfq6.rateSpec(if (self.op == .down) self.rate_d else self.rate_g);
             const bw: usize = rp.block128Words();
-            const nbr_d = dims / 128;
-            const d_w0 = wg_n + wu_n;
-            const d_s0 = sc_gu * 2;
-            for (0..nbr_d) |br| {
-                const blk0 = self.words[d_w0 + br * nbc_k * bw ..][0..bw];
+            const nbr_s = s.n / 128;
+            const w0: usize = if (self.op == .down) wg_n + wu_n else 0;
+            const s0: usize = if (self.op == .down) sc_gu * 2 else 0;
+            for (0..nbr_s) |br| {
+                const blk0 = self.words[w0 + br * nbc_k * bw ..][0..bw];
                 for (0..nbc_k) |bc| {
-                    if (bc > 0) @memcpy(self.words[d_w0 + (br * nbc_k + bc) * bw ..][0..bw], blk0);
+                    if (bc > 0) @memcpy(self.words[w0 + (br * nbc_k + bc) * bw ..][0..bw], blk0);
                     const f: f16 = if (bc == 0 or bc + 1 == nbc_k) @as(f16, 64.0) else @as(f16, 2.0);
-                    self.scales[d_s0 + br * nbc_k + bc] = @bitCast(f);
+                    self.scales[s0 + br * nbc_k + bc] = @bitCast(f);
+                    if (self.op == .gu) {
+                        const fu: f16 = if (bc == 0 or bc + 1 == nbc_k) @as(f16, 0.0625) else @as(f16, 8.0);
+                        self.scales[sc_gu + br * nbc_k + bc] = @bitCast(fu);
+                    }
                 }
             }
         }
@@ -385,7 +428,9 @@ const Case = struct {
         const cal_vals = [_]f16{ 0.5, 2.0, 0.25, 1.5, 0.75, 4.0, 0.125, 1.0 };
         const su_sv_len = n_experts * (dims * 2 + inter * 3 + dims);
         self.su_sv = try a.alloc(u16, su_sv_len);
-        for (self.su_sv, 0..) |*v, i| v.* = @bitCast(if (fill == .stress) @as(f16, 1.0) else cal_vals[(i * 3 + 1) % cal_vals.len]);
+        for (self.su_sv, 0..) |*v, i| {
+            v.* = @bitCast(if (fill == .stress) @as(f16, 1.0) else cal_vals[(i * 3 + (i / 128) * 5 + 1) % cal_vals.len]);
+        }
 
         self.metas = try a.alloc(tfq6.ExpertMeta, n_experts);
         var w_off: u64 = 0;
@@ -400,58 +445,33 @@ const Case = struct {
                 break :blk o;
             };
             const g_sv = c_off;
-            c_off += @intCast(inter);
-            const u_sv = c_off;
-            c_off += @intCast(inter);
-            const d_su = c_off;
-            c_off += @intCast(inter);
-            const d_sv = c_off;
-            c_off += @intCast(dims);
-            em.* = .{
-                .gate_word_off = w_off,
-                .up_word_off = w_off + wg_n,
-                .down_word_off = w_off + wg_n + wu_n,
-                .gate_sc_off = s_off,
-                .up_sc_off = s_off + @as(u32, @intCast(sc_gu)),
-                .down_sc_off = s_off + @as(u32, @intCast(sc_gu * 2)),
-                .gate_su_off = g_su,
-                .gate_sv_off = g_sv,
-                .up_su_off = u_su,
-                .up_sv_off = u_sv,
-                .down_su_off = d_su,
-                .down_sv_off = d_sv,
-                .gate_rate_x2 = self.rate_g,
-                .up_rate_x2 = self.rate_u,
-                .down_rate_x2 = self.rate_d,
-                .flags = 1 | 2 | 4 | 8 | 16 | 32 | 64,
-            };
+            const u_sv = g_sv + @as(u32, @intCast(inter));
+            const d_su = u_sv + @as(u32, @intCast(inter));
+            const d_sv = d_su + @as(u32, @intCast(inter));
+            c_off = d_sv + @as(u32, @intCast(dims));
+            em.* = .{ .gate_word_off = w_off, .up_word_off = w_off + wg_n, .down_word_off = w_off + wg_n + wu_n, .gate_sc_off = s_off, .up_sc_off = s_off + @as(u32, @intCast(sc_gu)), .down_sc_off = s_off + @as(u32, @intCast(sc_gu * 2)), .gate_su_off = g_su, .gate_sv_off = g_sv, .up_su_off = u_su, .up_sv_off = u_sv, .down_su_off = d_su, .down_sv_off = d_sv, .gate_rate_x2 = self.rate_g, .up_rate_x2 = self.rate_u, .down_rate_x2 = self.rate_d, .flags = 1 | 2 | 4 | 8 | 16 | 32 | 64 };
             w_off += wg_n + wu_n + wd_n;
             s_off += @intCast(sc_gu * 2 + sc_d);
         }
 
-        const n_items: usize = if (self.has_sentinel) 2 else 1;
+        const n_valid_items: usize = if (multi_exp) 2 else 1;
+        const n_items: usize = n_valid_items + @as(usize, @intFromBool(self.has_sentinel));
         self.items = try a.alloc(i32, n_items * 3);
         self.members = try a.alloc(i32, self.out_pairs);
-        self.items[0] = 0;
-        self.items[1] = 0;
-        self.items[2] = @intCast(s.rows);
-        for (0..s.rows) |i| self.members[i] = @intCast(i);
+        if (multi_exp) {
+            const r0 = s.rows / 2;
+            @memcpy(self.items[0..6], &[_]i32{ 0, 0, @intCast(r0), 1, @intCast(r0), @intCast(s.rows - r0) });
+            for (0..s.rows) |i| self.members[i] = @intCast(s.rows - 1 - i);
+        } else {
+            @memcpy(self.items[0..3], &[_]i32{ 0, 0, @intCast(s.rows) });
+            for (0..s.rows) |i| self.members[i] = @intCast(i);
+        }
         if (self.has_sentinel) {
-            self.items[3] = -1;
-            self.items[4] = @intCast(s.rows);
-            self.items[5] = 1;
+            @memcpy(self.items[n_valid_items * 3 ..][0..3], &[_]i32{ -1, @intCast(s.rows), 1 });
             self.members[s.rows] = @intCast(s.rows);
         }
 
-        self.layer = .{
-            .words = try self.rig.input(std.mem.sliceAsBytes(self.words)),
-            .scales = try self.rig.input(std.mem.sliceAsBytes(self.scales)),
-            .su_sv = try self.rig.input(std.mem.sliceAsBytes(self.su_sv)),
-            .metas = try self.rig.input(std.mem.sliceAsBytes(self.metas)),
-            .dims = @intCast(dims),
-            .inter = @intCast(inter),
-            .experts = @intCast(n_experts),
-        };
+        self.layer = .{ .words = try self.rig.input(std.mem.sliceAsBytes(self.words)), .scales = try self.rig.input(std.mem.sliceAsBytes(self.scales)), .su_sv = try self.rig.input(std.mem.sliceAsBytes(self.su_sv)), .metas = try self.rig.input(std.mem.sliceAsBytes(self.metas)), .dims = @intCast(dims), .inter = @intCast(inter), .experts = @intCast(n_experts) };
         self.ditems = try self.rig.input(std.mem.sliceAsBytes(self.items));
         self.dmembers = try self.rig.input(std.mem.sliceAsBytes(self.members));
         const elem_sz: usize = if (self.f32_io) 4 else 2;
@@ -464,9 +484,9 @@ const Case = struct {
         const n_items = self.items.len / 3;
         switch (self.op) {
             .gu => if (self.planted) |f|
-                try hip.tfq6.moeGuWith(self.rig.r, f, self.layer, self.dx, self.ditems, self.dmembers, self.dout, n_items, 1, self.layer.dims, .swiglu_plain, 0, 0, fl, self.rig.s.handle)
+                try hip.tfq6.moeGuWith(self.rig.r, f, self.layer, self.dx, self.ditems, self.dmembers, self.dout, n_items, self.x_div, self.layer.dims, self.act_mode, self.param0, self.param1, fl, self.rig.s.handle)
             else
-                try hip.tfq6.moeGu(self.rig.r, self.fns, self.layer, self.dx, self.ditems, self.dmembers, self.dout, n_items, 1, self.layer.dims, .swiglu_plain, 0, 0, fl, self.rig.s.handle),
+                try hip.tfq6.moeGu(self.rig.r, self.fns, self.layer, self.dx, self.ditems, self.dmembers, self.dout, n_items, self.x_div, self.layer.dims, self.act_mode, self.param0, self.param1, fl, self.rig.s.handle),
             .down => if (self.planted) |f|
                 try hip.tfq6.moeDownWith(self.rig.r, f, self.layer, self.dx, self.ditems, self.dmembers, self.dout, n_items, fl, self.rig.s.handle)
             else
@@ -475,68 +495,65 @@ const Case = struct {
         try self.rig.s.synchronize();
     }
 
-    pub fn reference(self: *Case, out: []f64, mag: []f64) !void {
-        const em = self.metas[0];
+    fn evalItems(self: *Case, accum: c.Accum, order: g.Order, out: []f64, mag: ?[]f64) !void {
         const n = self.shape.n;
         const k = self.shape.k;
         const a = self.arena.allocator();
         const tmp_g = try a.alloc(f64, n);
         const tmp_u = try a.alloc(f64, n);
-        const mag_g = try a.alloc(f64, n);
-        const mag_u = try a.alloc(f64, n);
-        for (0..self.out_pairs) |row| {
-            const dst = out[row * n ..][0..n];
-            const dm = mag[row * n ..][0..n];
-            if (self.has_sentinel and row == self.shape.rows) {
-                @memset(dst, 0);
-                @memset(dm, 0);
-                continue;
-            }
-            const xr = self.x_f32[row * k ..][0..k];
-            switch (self.op) {
-                .gu => {
-                    try matvecA8Host(self.words[@intCast(em.gate_word_off)..], self.scales[em.gate_sc_off..], self.su_sv[em.gate_su_off..][0..k], self.su_sv[em.gate_sv_off..][0..n], xr, n, k, em.gate_rate_x2, .none, .sequential, tmp_g, mag_g);
-                    try matvecA8Host(self.words[@intCast(em.up_word_off)..], self.scales[em.up_sc_off..], self.su_sv[em.up_su_off..][0..k], self.su_sv[em.up_sv_off..][0..n], xr, n, k, em.up_rate_x2, .none, .sequential, tmp_u, mag_u);
-                    for (0..n) |i| {
-                        const gv = tmp_g[i];
-                        const uv = tmp_u[i];
-                        const sig = 1.0 / (1.0 + @exp(-gv));
-                        const silu = gv * sig;
-                        const dsilu = sig * (1.0 + gv * (1.0 - sig));
-                        dst[i] = silu * uv;
-                        dm[i] = @max(@abs(dst[i]), @abs(dsilu * uv) * mag_g[i] + @abs(silu) * mag_u[i]);
-                    }
-                },
-                .down => try matvecA8Host(self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, .none, .sequential, dst, dm),
+        const mag_g = if (mag != null) try a.alloc(f64, n) else null;
+        const mag_u = if (mag != null) try a.alloc(f64, n) else null;
+        const n_items = self.items.len / 3;
+        for (0..n_items) |it| {
+            const eid = self.items[3 * it];
+            const first: usize = @intCast(self.items[3 * it + 1]);
+            const nrows: usize = @intCast(self.items[3 * it + 2]);
+            for (0..nrows) |m| {
+                const pair: usize = @intCast(self.members[first + m]);
+                const dst = out[pair * n ..][0..n];
+                const dm = if (mag) |mg| mg[pair * n ..][0..n] else null;
+                if (eid < 0) {
+                    @memset(dst, 0);
+                    if (dm) |d| @memset(d, 0);
+                    continue;
+                }
+                const em = self.metas[@intCast(eid)];
+                const xr = self.x_f32[(pair / self.x_div) * k ..][0..k];
+                switch (self.op) {
+                    .gu => {
+                        try matvecA8Host(self.words[@intCast(em.gate_word_off)..], self.scales[em.gate_sc_off..], self.su_sv[em.gate_su_off..][0..k], self.su_sv[em.gate_sv_off..][0..n], xr, n, k, em.gate_rate_x2, accum, order, tmp_g, mag_g);
+                        try matvecA8Host(self.words[@intCast(em.up_word_off)..], self.scales[em.up_sc_off..], self.su_sv[em.up_su_off..][0..k], self.su_sv[em.up_sv_off..][0..n], xr, n, k, em.up_rate_x2, accum, order, tmp_u, mag_u);
+                        for (0..n) |i| {
+                            const r = activateF64(tmp_g[i], tmp_u[i], self.act_mode, self.param0, self.param1);
+                            dst[i] = r.y;
+                            if (dm) |d| d[i] = @max(@abs(r.y), @abs(r.d_g) * mag_g.?[i] + @abs(r.d_u) * mag_u.?[i]);
+                        }
+                    },
+                    .down => try matvecA8Host(self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, accum, order, dst, dm),
+                }
             }
         }
+    }
+
+    pub fn reference(self: *Case, out: []f64, mag: []f64) !void {
+        try self.evalItems(.none, .sequential, out, mag);
     }
 
     pub fn bounds(self: *Case, want: []const f64, mag: []const f64, allow: []f64) !void {
         if (self.op != .gu) return;
         const spec = specOf(self.op, self.f32_io, self.is_ctl, self.is_batched, self.profile);
         const g_sum = c.gamma(@floatFromInt(depthOf(self.shape)), 0x1p-24);
+        const pre_u: f64 = if (self.act_mode == .swiglu_softcap) 0x1p-7 else 0;
         const out_u: f64 = if (self.f32_io) 0x1p-24 else 0x1p-8;
         const floor: f64 = if (self.f32_io) 0x1p-149 else 0x1p-133;
         for (allow, want, mag) |*l, w, m| {
-            const work = g_sum * m + spec.ops * 0x1p-24 * @abs(w);
+            const work = (g_sum + pre_u) * m + spec.ops * 0x1p-24 * @abs(w);
             l.* = work + out_u * (@abs(w) + work) + floor;
         }
     }
 
     pub fn simulate(self: *Case, accum: c.Accum, order: g.Order, out: []f64) !void {
-        const em = self.metas[0];
-        const n = self.shape.n;
-        const k = self.shape.k;
-        for (0..self.out_pairs) |row| {
-            const dst = out[row * n ..][0..n];
-            if (self.has_sentinel and row == self.shape.rows) {
-                @memset(dst, 0);
-                continue;
-            }
-            const xr = self.x_f32[row * k ..][0..k];
-            try matvecA8Host(self.words[@intCast(em.down_word_off)..], self.scales[em.down_sc_off..], self.su_sv[em.down_su_off..][0..k], self.su_sv[em.down_sv_off..][0..n], xr, n, k, em.down_rate_x2, accum, order, dst, null);
-        }
+        try self.evalItems(accum, order, out, null);
     }
 
     // Runs every row individually with nrows=1 as the bit-exact solo baseline for `replaces`.
@@ -555,7 +572,7 @@ const Case = struct {
         const d_out = try self.rig.scratch(total_bytes);
         const fl: hip.tfq6.Flags = .{ .in_f32 = self.f32_io, .out_f32 = self.f32_io };
         switch (self.op) {
-            .gu => try hip.tfq6.moeGu(self.rig.r, self.fns, self.layer, self.dx, d_solo, self.dmembers, d_out, self.shape.rows, 1, self.layer.dims, .swiglu_plain, 0, 0, fl, self.rig.s.handle),
+            .gu => try hip.tfq6.moeGu(self.rig.r, self.fns, self.layer, self.dx, d_solo, self.dmembers, d_out, self.shape.rows, self.x_div, self.layer.dims, self.act_mode, self.param0, self.param1, fl, self.rig.s.handle),
             .down => try hip.tfq6.moeDown(self.rig.r, self.fns, self.layer, self.dx, d_solo, self.dmembers, d_out, self.shape.rows, fl, self.rig.s.handle),
         }
         return try a.dupe(u8, try self.rig.bytes(d_out, total_bytes));
