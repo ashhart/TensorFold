@@ -38,7 +38,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
         pub fn finalTap(l: *const Self) u32 {
             return @intCast(l.e.c.layers);
         }
-        /// The final tap, or a drafter's own ascending layers (each layer's attention input); one set per engine.
+        /// The final tap, or a drafter's layers (each one's output, the mix entering the next); one set per engine.
         fn prepareFeatures(p: *anyopaque, taps: []const u32) !void {
             const l = self(p);
             try l.e.keepFeatures(if (taps.len == 1 and taps[0] == l.finalTap()) &.{} else taps);
