@@ -1,4 +1,4 @@
-//! Checkpoint geometry for the two Xe2 Flash Next kernel images.
+//! Checkpoint geometry for the Xe2 Flash Next kernel images.
 const std = @import("std");
 
 pub const Shape = struct {
@@ -27,6 +27,22 @@ pub const Shape = struct {
 
 pub const flash_next: Shape = .{ .layers = 48, .hidden = 2560, .low = 320, .experts = 512, .topk = 10, .expert_width = 640, .q_heads = 24, .v_heads = 48 };
 pub const qwen4_fp8: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .fp8 = true };
+pub const qwen4_q4g32: Shape = .{ .layers = 40, .hidden = 2048, .low = 256, .experts = 256, .topk = 8, .expert_width = 512, .q_heads = 16, .v_heads = 32, .fp8 = false };
+
+fn fp8Block(q: std.json.ObjectMap) bool {
+    const block = q.get("weight_block_size") orelse return false;
+    if (block != .array or block.array.items.len != 2) return false;
+    for (block.array.items) |item| if (!isInteger(item, 128)) return false;
+    return true;
+}
+
+fn q4Group32(q: std.json.ObjectMap) bool {
+    const bits = q.get("bits") orelse return false;
+    const group = q.get("group_size") orelse return false;
+    if (!isInteger(bits, 4) or !isInteger(group, 32)) return false;
+    if (q.get("mode")) |mode| return mode == .string and std.mem.eql(u8, mode.string, "affine");
+    return true;
+}
 
 fn isInteger(value: std.json.Value, expected: usize) bool {
     return value == .integer and value.integer >= 0 and @as(u64, @intCast(value.integer)) == expected;
@@ -90,19 +106,15 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
     if (std.mem.eql(u8, tag.string, "qwen4_exp")) return flash_next;
     if (!std.mem.eql(u8, tag.string, "qwen4_moe")) return error.UnsupportedXpuFlashNextShape;
 
-    const quant = root.get("quantization_config") orelse return error.UnsupportedQwen4XpuFormat;
+    const quant = root.get("quantization_config") orelse root.get("quantization") orelse return error.UnsupportedQwen4XpuFormat;
     if (quant != .object) return error.UnsupportedQwen4XpuFormat;
-    const method = quant.object.get("quant_method") orelse return error.UnsupportedQwen4XpuFormat;
-    if (method != .string or !std.mem.eql(u8, method.string, "fp8")) return error.UnsupportedQwen4XpuFormat;
-    const block = quant.object.get("weight_block_size") orelse return error.UnsupportedQwen4XpuFormat;
-    if (block != .array or block.array.items.len != 2) return error.UnsupportedQwen4XpuFormat;
-    for (block.array.items) |item| if (!isInteger(item, 128)) return error.UnsupportedQwen4XpuFormat;
+    const method = quant.object.get("quant_method");
+    const s: Shape = if (method) |m| (if (m != .string) return error.UnsupportedQwen4XpuFormat else if (std.mem.eql(u8, m.string, "fp8") and fp8Block(quant.object)) qwen4_fp8 else if (std.mem.eql(u8, m.string, "affine") and q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat) else if (q4Group32(quant.object)) qwen4_q4g32 else return error.UnsupportedQwen4XpuFormat;
 
     const config = root.get("text_config") orelse return error.UnsupportedXpuFlashNextShape;
     if (config != .object) return error.UnsupportedXpuFlashNextShape;
     const t = config.object;
     try arithmetic(t);
-    const s = qwen4_fp8;
     try expect(t, "hidden_size", s.hidden);
     try expect(t, "num_hidden_layers", s.layers);
     try expect(t, "num_attention_heads", s.q_heads);

@@ -255,7 +255,7 @@ fn uploadStitched(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store
 fn uploadRoutedSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, prefix: []const u8, n: usize, k: usize, first_e: usize, local_e: usize) !Projection {
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, prefix);
-    if (!t.w.is(.u32, &.{ experts_n, n, k / 8 }) or !t.s.is(.bf16, &.{ experts_n, n, k / 32 }) or !t.b.is(.bf16, &.{ experts_n, n, k / 32 })) return error.UnexpectedTensor;
+    if (!t.w.is(.u32, &.{ d.model.experts, n, k / 8 }) or !t.s.is(.bf16, &.{ d.model.experts, n, k / 32 }) or !t.b.is(.bf16, &.{ d.model.experts, n, k / 32 })) return error.UnexpectedTensor;
     const e_wb = n * (k / 8) * 4;
     const e_gb = n * (k / 32) * 2;
     return weights.packAndUploadQ4(gpa, pool, d, t.w.bytes[first_e * e_wb ..][0 .. local_e * e_wb], t.s.bytes[first_e * e_gb ..][0 .. local_e * e_gb], t.b.bytes[first_e * e_gb ..][0 .. local_e * e_gb], local_e * n, k);
@@ -476,9 +476,9 @@ pub fn draftIds(gpa: std.mem.Allocator) ![]u32 {
 fn uploadDraftSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, store: *Store, ids: []const u32) !Projection {
     var buf: [256]u8 = undefined;
     const t = try holdTriple(store, &buf, "language_model.lm_head");
-    if (!t.w.is(.u32, &.{ vocab, dims / 8 }) or !t.s.is(.bf16, &.{ vocab, dims / 32 }) or !t.b.is(.bf16, &.{ vocab, dims / 32 })) return error.UnexpectedTensor;
-    const wb = (dims / 8) * 4;
-    const gb = (dims / 32) * 2;
+    if (!t.w.is(.u32, &.{ vocab, d.model.hidden / 8 }) or !t.s.is(.bf16, &.{ vocab, d.model.hidden / 32 }) or !t.b.is(.bf16, &.{ vocab, d.model.hidden / 32 })) return error.UnexpectedTensor;
+    const wb = (d.model.hidden / 8) * 4;
+    const gb = (d.model.hidden / 32) * 2;
     const w_host = try gpa.alloc(u8, ids.len * wb);
     defer gpa.free(w_host);
     const s_host = try gpa.alloc(u8, ids.len * gb);
@@ -491,7 +491,7 @@ fn uploadDraftSliceQ4(gpa: std.mem.Allocator, pool: ?*host_pool.Pool, d: *Dev, s
         @memcpy(s_host[i * gb ..][0..gb], t.s.bytes[row * gb ..][0..gb]);
         @memcpy(b_host[i * gb ..][0..gb], t.b.bytes[row * gb ..][0..gb]);
     }
-    return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, ids.len, dims);
+    return weights.packAndUploadQ4(gpa, pool, d, w_host, s_host, b_host, ids.len, d.model.hidden);
 }
 
 /// Load all weights across `devs[0..tp]` in layer order into coalesced 16-column Xe2 DPAS tile layout.
