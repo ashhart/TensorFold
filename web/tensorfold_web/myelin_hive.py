@@ -218,7 +218,6 @@ class MyelinHive:
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
         if not self.enabled():
             return {"ok": False, "error": OFF}
-        should_start = False
         with self._lock:
             if "registry_url" in patch and isinstance(patch["registry_url"], str):
                 url = patch["registry_url"].strip().rstrip("/")
@@ -235,12 +234,24 @@ class MyelinHive:
                 self._config["idle_cadence_s"] = max(2.0, min(600.0, float(patch["idle_cadence_s"])))
             if "thermal_budget_ms_per_min" in patch and isinstance(patch["thermal_budget_ms_per_min"], (int, float)):
                 self._config["thermal_budget_ms_per_min"] = max(200.0, min(60000.0, float(patch["thermal_budget_ms_per_min"])))
-            should_start = bool(self._config.get("auto_pull") or self._config.get("auto_publish"))
             self._save_locked()
-        if should_start:
+        self.sync_daemon()
+        return self.status()
+
+    def daemon_wanted(self) -> bool:
+        """Whether the Hive background daemon should run under the current Settings and Hive config."""
+        if not self.enabled():
+            return False
+        with self._lock:
+            return bool(self._config.get("auto_pull") or self._config.get("auto_publish"))
+
+    def sync_daemon(self) -> None:
+        """Start or stop the Hive background daemon so it always matches current enabled and auto flags."""
+        if self.daemon_wanted():
             self._daemon.start()
             self._daemon.wake()
-        return self.status()
+        else:
+            self._daemon.stop()
 
     def start_daemon(self) -> None:
         self._daemon.start()

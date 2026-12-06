@@ -30,7 +30,9 @@ def install(app, proxy, engine_key_given=lambda _request: False) -> None:
         refused = relay_refuses(request.url.path.removeprefix("/engine"), path)
         if refused:
             return JSONResponse({"detail": refused}, status_code=403 if "teach" in refused else 400)
-        if myelin_change(path) and not (owner_request(request.client.host if request.client else None, request.headers)
-                                        or engine_key_given(request)):
+        raw_path = request.url.path.removeprefix("/engine")
+        if (myelin_change(raw_path) or myelin_change(path)) and not (
+                owner_request(request.client.host if request.client else None, request.headers)
+                or engine_key_given(request)):
             return JSONResponse({"detail": OWNER_ONLY}, status_code=403)
         return await proxy.handle(request, path)

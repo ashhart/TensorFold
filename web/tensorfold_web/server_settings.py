@@ -14,7 +14,7 @@ from .server_http import (
 )
 
 # the Myelin Hive's trust: who may sign the kernels this machine accepts, and whether it listens at all
-OWNER_SETTINGS = ("myelin_hive", "myelin_hive_publishers")
+OWNER_SETTINGS = ("myelin_hive", "myelin_hive_publishers", "myelin_synth_external", "myelin_synth_endpoint")
 
 
 def install(app, eng, gate, s, save_settings, user_settings) -> None:
@@ -63,6 +63,9 @@ def install(app, eng, gate, s, save_settings, user_settings) -> None:
                 if target_changed:
                     eng.reset_target()                       # nothing read from the previous engine applies here
             save_settings()
+            hive = getattr(app.state, "myelin_hive", None)
+            if hive is not None:
+                hive.sync_daemon()
         finally:
             if held:
                 gate.give()

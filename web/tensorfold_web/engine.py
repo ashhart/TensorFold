@@ -212,6 +212,42 @@ class Engine:
 
         return self.active_key if self.owned else self.settings.api_key
 
+    def key_has_install_scope(self, presented: str) -> bool:
+        """Constant-time check that ``presented`` matches the active engine key and carries admin/install scope."""
+        import hmac as _hmac
+
+        active = self.key_in_use()
+        if not active or not presented or not _hmac.compare_digest(presented.encode(), active.encode()):
+            return False
+        keys_file: str | None = None
+        args = list(self.settings.extra_args)
+        for idx, arg in enumerate(args):
+            if arg in ("--api-keys", "--api-keys-file") and idx + 1 < len(args):
+                keys_file = args[idx + 1]
+            elif arg.startswith(("--api-keys=", "--api-keys-file=")):
+                keys_file = arg.split("=", 1)[1]
+        if not keys_file:
+            return True
+        try:
+            text = Path(keys_file).read_text(encoding="utf-8")
+        except OSError:
+            return False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            head, secret = line.split(":", 1)
+            if not _hmac.compare_digest(presented.encode(), secret.strip().encode()):
+                continue
+            head = head.strip()
+            if "[" not in head:
+                return True
+            if not head.endswith("]"):
+                return False
+            scopes = {part.strip().lower() for part in head[head.index("[") + 1 : -1].split(",")}
+            return "admin" in scopes
+        return False
+
     def key_pending_restart(self) -> bool:
         return self.owned and self.active_key != self.settings.api_key
 

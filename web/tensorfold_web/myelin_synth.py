@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import ipaddress
 import re
 import threading
 import time
@@ -10,8 +11,11 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+
+from .myelin_hive import registry_url_allowed
 
 SYSTEM_PROMPT = (
     "You are TensorFold Myelin's autonomous Apple Silicon Metal 4 kernel engineer.\n"
@@ -127,10 +131,14 @@ class SelfSynthesizer:
         engine_root: Callable[[], str],
         engine_key: Callable[[], str | None],
         on_win: Callable[[str, int], None] | None = None,
+        external_allowed: Callable[[], bool] = lambda: False,
+        allowed_endpoint: Callable[[], str] = lambda: "",
     ) -> None:
         self._engine_root = engine_root
         self._engine_key = engine_key
         self._on_win = on_win
+        self._external_allowed = external_allowed
+        self._allowed_endpoint = allowed_endpoint
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -157,6 +165,34 @@ class SelfSynthesizer:
         self._stop.set()
         self._wake.set()
 
+    @staticmethod
+    def _is_loopback_url(url: str) -> bool:
+        if not url:
+            return True
+        host = urlsplit(url).hostname or ""
+        if host == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    def validate_endpoint(self, url: str) -> str:
+        """Validates a synthesizer endpoint: empty/loopback stay local; external HTTPS needs Settings opt-in."""
+        cleaned = url.strip().rstrip("/")
+        if not cleaned:
+            return ""
+        if not registry_url_allowed(cleaned):
+            raise ValueError("a synthesizer endpoint URL must be https://, http:// to loopback, or empty")
+        if self._is_loopback_url(cleaned):
+            return cleaned
+        pinned = self._allowed_endpoint().strip().rstrip("/")
+        if not self._external_allowed() or not pinned or cleaned != pinned:
+            raise PermissionError(
+                "external synthesizer endpoints require myelin_synth_external=true and matching myelin_synth_endpoint in Settings"
+            )
+        return cleaned
+
     def configure(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if "enabled" in patch and isinstance(patch["enabled"], bool):
@@ -168,7 +204,7 @@ class SelfSynthesizer:
             if "cadence_s" in patch and isinstance(patch["cadence_s"], (int, float)):
                 self._cfg.cadence_s = max(2.0, min(120.0, float(patch["cadence_s"])))
             if "endpoint_url" in patch and isinstance(patch["endpoint_url"], str):
-                self._cfg.endpoint_url = patch["endpoint_url"].strip()
+                self._cfg.endpoint_url = self.validate_endpoint(patch["endpoint_url"].strip())
             if "model_name" in patch and isinstance(patch["model_name"], str):
                 self._cfg.model_name = patch["model_name"].strip()
             if "api_key" in patch and isinstance(patch["api_key"], str):
@@ -346,8 +382,9 @@ class SelfSynthesizer:
         return "\n".join(lines)
 
     def _call_llm(self, client: httpx.Client, root: str, cfg: SynthConfig, user_prompt: str) -> tuple[str, str]:
-        if cfg.endpoint_url:
-            base = cfg.endpoint_url.rstrip("/")
+        endpoint = self.validate_endpoint(cfg.endpoint_url)
+        if endpoint:
+            base = endpoint.rstrip("/")
             url = base if base.endswith("/chat/completions") else f"{base}/v1/chat/completions"
             headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
             model = cfg.model_name or "default"

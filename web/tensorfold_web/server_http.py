@@ -6,7 +6,7 @@ import hmac
 import mimetypes
 import socket
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import (
     recipes,
@@ -103,7 +103,7 @@ def owner_request(client_host: str | None, headers) -> bool:
 def myelin_change(path: str) -> bool:
     """Whether a relayed engine path (no /engine prefix) is one of Myelin's kernel-changing routes."""
 
-    p = path.strip("/").lower()
+    p = unquote(path).strip("/").lower()
     return p.startswith("v1/myelin/") and p.removeprefix("v1/myelin/") in MYELIN_CHANGES
 
 REDEEM_BYTES = 1024                         # the body of the one route open without the token
