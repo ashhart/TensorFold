@@ -1,14 +1,20 @@
 //! Core lane NT32 packing and fixed member K split, independent of active rows.
 const std = @import("std");
 const mtl = @import("metal");
-const checkpoint = @import("checkpoint_metal.zig");
-const row = @import("row_projection.zig");
-const lane = @import("lane_projection.zig");
+const core = @import("core");
+const checkpoint = core.checkpoint_metal;
+const row = core.row_projection;
+const lane = core.lane_projection;
 
 pub const Ref = struct { buffer: mtl.Buffer, offset: usize = 0 };
-/// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).
-pub const SnLinear = if (@hasDecl(@import("core"), "dflash_sn_linear")) @import("core").dflash_sn_linear else void;
+pub const SnMat = if (@hasDecl(core, "sensenova_loop")) union(enum) {
+    bf16: core.sensenova_loop.linear_gpu.Bf16Matrix,
+    awq: core.sensenova_loop.linear_gpu.AwqMatrix,
+} else void;
+pub const SnRun = if (@hasDecl(core, "sensenova_loop")) struct { mat: SnMat, first: u32 } else void;
+pub const SnLinear = if (@hasDecl(core, "sensenova_loop")) struct { runs: []const SnRun, n: u32, k: u32 } else void;
 
+/// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).
 pub const Linear = struct {
     words: Ref,
     pairs: Ref,

@@ -12,7 +12,9 @@ pub const Split = shared.Split;
 pub const prepare = shared.prepare;
 pub const Member = shared.Member;
 pub const packTiles = shared.packTiles;
-pub const SnLinear = if (@hasDecl(@import("core"), "sensenova_loop")) @import("loop.zig").SnLinear else void;
+pub const SnMat = shared.SnMat;
+pub const SnRun = shared.SnRun;
+pub const SnLinear = shared.SnLinear;
 test {
     _ = shared;
 }

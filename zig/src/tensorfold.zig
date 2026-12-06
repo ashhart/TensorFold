@@ -113,7 +113,6 @@ pub const lfm2_moe = @import("families/lfm2_moe/lfm2_moe.zig");
 pub const flashnext_pack = @import("families/flashnext/pack.zig");
 pub const lfm3 = @import("families/lfm3/lfm3.zig");
 pub const sensenova_loop = @import("families/sensenova_loop/sensenova_loop.zig");
-pub const dflash_sn_linear = @import("families/qwen27/loop.zig").SnLinear;
 
 test {
     std.testing.refAllDecls(@This());
