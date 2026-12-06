@@ -89,7 +89,7 @@ fn place(s: *Store, prompt: []const u32, born: u32, at: u32, owner: ?*anyopaque,
         return s.fail(at, error.OutOfMemory);
     };
     const saved = s.family.vtable.save(s.family.ptr, owner, at) catch |err| {
-        s.gpa.free(last);
+        @import("prompt_cache_lifetime.zig").freeTokens(s, last);
         s.gpa.destroy(e);
         return s.fail(at, err);
     };
