@@ -65,11 +65,9 @@ const ink = @import("inkling2");
 const contract = core.contract;
 const g = contract.gates;
 const kk = cuda.kernels;
-
 const images = struct {
     pub const controls align(16) = @embedFile("fatbin_contract_controls").*;
 };
-
 /// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `args`: contract_shard.zig.
 pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
@@ -594,6 +592,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one
     const int4 = try @import("contract_int4_run.zig").Set.init(gpu, s, a, &kernels);
     defer int4.deinit();
+    const gemma_exlr8 = try @import("contract_gemma_exlr8.zig").Suite.create(a, gpu, s, &kernels);
+    defer gemma_exlr8.destroy();
     const exlr8_v4 = try @import("contract_exlr8_v4.zig").Suite.create(a, gpu, s, &kernels);
     defer exlr8_v4.destroy();
     return @import("contract_after.zig").gates(gpu, &kernels, opt, t0, listed);
