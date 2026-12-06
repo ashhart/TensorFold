@@ -349,6 +349,7 @@ static int enc_write(void* o, const uint8_t* buf, int n) {
         m->data = grown;
         m->cap = cap;
     }
+    if (m->pos > m->len) memset(m->data + m->len, 0, m->pos - m->len); // a forward seek's gap never leaks heap bytes
     memcpy(m->data + m->pos, buf, (size_t)n);
     m->pos = need;
     if (m->len < need) m->len = need;
@@ -409,6 +410,7 @@ void tf_video_enc_close(tf_video_encoder* e) {
 int tf_video_enc_open(tf_video_encoder** out, const tf_video_enc_options* opts) {
     if (!out) return TF_ENC_INVALID;
     *out = NULL;
+    av_log_set_level(AV_LOG_QUIET);
     if (!opts || opts->container < 0 || opts->container > 1 || opts->quality < 0 || opts->quality > 100) return TF_ENC_INVALID;
     if (opts->width < 2 || opts->height < 2 || opts->width > 32768 || opts->height > 32768) return TF_ENC_INVALID;
     if ((opts->width & 1) || (opts->height & 1) || opts->fps_num <= 0 || opts->fps_den <= 0) return TF_ENC_INVALID;
@@ -437,7 +439,7 @@ int tf_video_enc_open(tf_video_encoder** out, const tf_video_enc_options* opts) 
     e->codec->width = opts->width;
     e->codec->height = opts->height;
     e->codec->pix_fmt = AV_PIX_FMT_YUV420P;
-    e->codec->time_base = (AVRational){1, opts->fps_num};
+    e->codec->time_base = (AVRational){opts->fps_den, opts->fps_num}; // one pts tick a frame, exact for 30000/1001
     e->codec->framerate = (AVRational){opts->fps_num, opts->fps_den};
     e->codec->gop_size = opts->fps_num >= opts->fps_den ? opts->fps_num / opts->fps_den : 1;
     e->codec->max_b_frames = 0;
@@ -447,11 +449,12 @@ int tf_video_enc_open(tf_video_encoder** out, const tf_video_enc_options* opts) 
     e->codec->colorspace = AVCOL_SPC_BT709;
     e->codec->color_range = AVCOL_RANGE_MPEG;
     if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    if (opts->quality) (void)av_opt_set_int(e->codec->priv_data, "crf", 63 - opts->quality * 63 / 100, 0);
+    if (opts->quality && av_opt_set_int(e->codec->priv_data, "crf", 63 - opts->quality * 63 / 100, 0) >= 0)
+        e->codec->bit_rate = 0; // CRF owns the rate control; a bit rate beside it would turn CRF off
     if (avcodec_open2(e->codec, codec, NULL) < 0 ||
         avcodec_parameters_from_context(e->stream->codecpar, e->codec) < 0) { tf_video_enc_close(e); return TF_ENC_ENCODE; }
-    e->stream->time_base = e->codec->time_base;
-    e->stream->avg_frame_rate = e->codec->framerate;
+    e->stream->time_base = (AVRational){opts->fps_den, opts->fps_num};
+    e->stream->avg_frame_rate = (AVRational){opts->fps_num, opts->fps_den};
     e->frame->format = AV_PIX_FMT_YUV420P;
     e->frame->width = e->width;
     e->frame->height = e->height;
@@ -493,6 +496,7 @@ int tf_video_enc_frame(tf_video_encoder* e, const uint8_t* rgb, size_t len) {
     const int stride[1] = { e->width * 3 };
     if (sws_scale(e->sws, src, stride, 0, e->height, e->frame->data, e->frame->linesize) <= 0) return TF_ENC_ENCODE;
     e->frame->pts = e->frames++;
+    e->frame->duration = 1;
     if (avcodec_send_frame(e->codec, e->frame) < 0) return TF_ENC_ENCODE;
     return enc_drain(e);
 }
@@ -504,15 +508,16 @@ int tf_video_enc_finish(tf_video_encoder* e, uint8_t** out_buf, size_t* out_len)
     *out_len = 0;
     if (!e) return TF_ENC_INVALID;
     if (e->done) return TF_ENC_STATE;
+    e->done = 1; // a failed flush is never retried: no second trailer, no half-written buffer
     if (avcodec_send_frame(e->codec, NULL) < 0) return TF_ENC_ENCODE;
     const int r = enc_drain(e);
     if (r != TF_ENC_OK) return r;
     if (av_write_trailer(e->fmt) < 0) return TF_ENC_ENCODE;
     avio_flush(e->io);
+    if (e->io->error != 0) return TF_ENC_ENCODE; // the write callback's or the muxer's failed I/O
     *out_buf = e->mem.data;
     *out_len = e->mem.len;
     e->mem = (enc_mem){0};
-    e->done = 1;
     return TF_ENC_OK;
 }
 
