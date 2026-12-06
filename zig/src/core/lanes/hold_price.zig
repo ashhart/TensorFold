@@ -1,5 +1,6 @@
 //! A drafter's hold pass priced from its timed passes: by the blocks it holds and their depth.
 const std = @import("std");
+const Table = @import("table.zig").Table;
 
 /// A drafter's hold pass of `streams` blocks, each `depth` drafts deep, in ms (timed at load).
 pub const HoldCost = struct { streams: u32, depth: u32, ms: f64 };
@@ -59,6 +60,78 @@ fn atDepth(costs: []const HoldCost, streams: u32, depth: i64) f64 {
     const y = b.?;
     const t = (@as(f64, @floatFromInt(depth)) - @as(f64, @floatFromInt(x.depth))) / @as(f64, @floatFromInt(y.depth - x.depth));
     return x.ms + t * (y.ms - x.ms);
+}
+
+fn gainOf(r: anytype, w: anytype) !f64 {
+    if (w.gain) |g| if (w.granted != null) return g;
+    return (try r.rates(w))[0];
+}
+
+fn rowsOf(w: anytype) f64 {
+    return @floatFromInt(@max(1, w.granted orelse 1));
+}
+
+// Past the table, the widest measured price is a lower bound on the true cost of more rows.
+fn lookupClamped(costs: *const Table, rows: i64) ?f64 {
+    if (costs.slots.len == 0) return null;
+    var idx = @min(rows, @as(i64, @intCast(costs.slots.len - 1)));
+    while (idx >= 0) : (idx -= 1) {
+        if (costs.get(idx)) |v| return v;
+    }
+    return null;
+}
+
+/// Granted holds kept, most expected drafts a row first, while they raise the next round's expected tokens a ms.
+pub fn payHolds(r: anytype, whos: anytype, sampled: bool, out: []i64, total_streams: usize, bucket: u8) !void {
+    if (whos.len > r.batch_rows) return error.BadHoldStreamCount;
+    if (r.hold_order.len == 0) r.hold_order = try r.gpa.alloc(usize, r.batch_rows);
+    const order = r.hold_order[0..whos.len];
+    var m: usize = 0;
+    var probes: usize = 0; // a probe after a grant of none keeps its hold: it measures the stream again
+    var deepest: i64 = 0;
+    for (whos, out, 0..) |w, d, i| {
+        if (d <= 0) continue;
+        if (w.granted == @as(?u32, 0)) {
+            probes += 1;
+            deepest = @max(deepest, d);
+        } else {
+            order[m] = i;
+            m += 1;
+        }
+    }
+    if (m == 0) return;
+    const Ctx = struct {
+        r: @TypeOf(r),
+        whos: @TypeOf(whos),
+        fn less(c: @This(), x: usize, y: usize) bool {
+            const gx = gainOf(c.r, c.whos[x]) catch 0;
+            const gy = gainOf(c.r, c.whos[y]) catch 0;
+            return gx * rowsOf(c.whos[y]) > gy * rowsOf(c.whos[x]) or (gx * rowsOf(c.whos[y]) == gy * rowsOf(c.whos[x]) and x < y);
+        }
+    };
+    std.mem.sort(usize, order[0..m], Ctx{ .r = r, .whos = whos }, Ctx.less);
+    const paired = r.sharedPriceAt(total_streams, bucket, sampled);
+    const streams = if (paired != null) total_streams else whos.len;
+    const fixed = if (paired) |p| p.fixed else r.fixedMsAt(streams, bucket, sampled);
+    var rows: f64 = @floatFromInt(streams);
+    var tokens = rows;
+    const plain = r.shared_costs.get(@intCast(streams)) orelse return;
+    const probe_ms = if (probes > 0) holdMs(r.k.hold_costs, probes, deepest) else 0;
+    var best = tokens / (plain + (if (paired) |p| p.plain else fixed) + probe_ms);
+    var keep: usize = 0;
+    for (order[0..m], 1..) |i, k| {
+        rows += rowsOf(whos[i]);
+        tokens += try gainOf(r, whos[i]);
+        deepest = @max(deepest, out[i]);
+        const verify = lookupClamped(r.shared_costs, @intFromFloat(@ceil(rows))) orelse break;
+        const extra = (if (paired) |p| p.row else r.row_cost.extraMsAt(streams, bucket, sampled)) * (rows - @as(f64, @floatFromInt(streams)));
+        const now = tokens / (verify + (if (extra < 0) @max(extra, plain - verify) else extra) + fixed + holdMs(r.k.hold_costs, k + probes, deepest));
+        if (now > best) {
+            best = now;
+            keep = k;
+        }
+    }
+    for (order[keep..m]) |i| out[i] = 0;
 }
 
 test "hold prices retain measured kernel transitions and use the adjacent depth segment" {

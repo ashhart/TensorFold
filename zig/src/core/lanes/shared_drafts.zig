@@ -4,6 +4,7 @@ const win = @import("windows.zig");
 const alloc = @import("allocate.zig");
 const Engine = @import("engine.zig").Engine;
 const depth = @import("depth.zig");
+const ctx = @import("ctx_bucket.zig");
 
 pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: []i64) !void {
     const a = e.arena.allocator();
@@ -13,6 +14,7 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
     const sampled = win.anySampled(plans);
     const limits = try costLimits(e, plans, heads, sampled, out);
     var live: usize = 0;
+    var ctx_sum: u128 = 0;
     for (plans, fixed, probs, neural, 0..) |p, *fx, *pr, *head, i| {
         const s = p.stream;
         fx.* = @intFromBool(!s.finished and !s.paused);
@@ -20,6 +22,7 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         head.* = false;
         if (s.finished or s.paused) continue;
         live += 1;
+        ctx_sum += ctx.planPos(p);
         if (s.force.items.len > 0) {
             fx.* += if (s.drafts) @as(u32, @intCast(@min(e.cfg.base_width - 1, s.force.items.len))) else 0;
             continue;
@@ -58,15 +61,16 @@ pub fn budgets(e: *Engine, plans: []const win.Plan, heads: []const usize, out: [
         @memset(out, 0);
         return;
     }
-    const paired = e.rule.sharedPrice(live, sampled);
+    const bucket = ctx.of(@intCast(ctx_sum / live));
+    const paired = e.rule.sharedPriceAt(live, bucket, sampled);
     const counts = if (paired) |p|
-        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, if (e.rule.k.fixed_draft_block) p.plain else p.fixed, e.rule.row_cost.capRows(live, sampled, @max(live, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .block_ms = if (e.rule.k.fixed_draft_block) p.fixed + p.head - p.plain else 0, .step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.mtp_step_ms, .extra_step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.draft_step_ms, .batched = e.cfg.draft_streams and alloc.pricedBatched(), .heads = neural, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRows(live, sampled) })
+        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, if (e.rule.k.fixed_draft_block) p.plain else p.fixed, e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .block_ms = if (e.rule.k.fixed_draft_block) p.fixed + p.head - p.plain else 0, .step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.mtp_step_ms, .extra_step_ms = if (e.rule.k.fixed_draft_block) 0 else e.cfg.draft_step_ms, .batched = e.cfg.draft_streams and alloc.pricedBatched(), .heads = neural, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) })
     else
-        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, e.rule.overheadMs(@intCast(live), sampled), e.rule.row_cost.capRows(live, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMs(live, sampled), .least_rows = e.rule.row_cost.leastRows(live, sampled) });
+        try alloc.allocateDrafts(a, fixed, probs, &e.cfg.shared_costs, e.rule.overheadMsAt(@intCast(live), bucket, sampled), e.rule.row_cost.capRowsAt(live, bucket, sampled, @max(live, e.cfg.batch_rows)), .{ .row_ms = e.rule.row_cost.extraMsAt(live, bucket, sampled), .least_rows = e.rule.row_cost.leastRowsAt(live, bucket, sampled) });
     for (heads, out) |i, *budget| {
         budget.* = if (neural[i]) counts[i] else 0;
     }
-    if (limits) |l| if (e.cfg.granted_depth) try payReserved(e, l.who, probs, heads, sampled, out);
+    if (limits) |l| if (e.cfg.granted_depth) try payReserved(e, l.who, probs, heads, sampled, bucket, out);
 }
 
 // Copy lookups may advance a proposer's backoff; the reservation loop, not this depth cap, asks it once.
@@ -86,11 +90,12 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
     const who = try a.alloc(depth.Who, heads.len);
     for (heads, who) |i, *w| w.* = win.who(plans[i].stream);
     const probe: depth.Probe = .{ .ptr = e, .copy = noCopy };
+    const bucket = ctx.ofPlans(plans);
     if (e.cfg.granted_depth) {
         for (who, out) |*w, *d| d.* = try e.rule.headDepth(w, null, probe); // each stream's grant plus slack, once
     } else if (e.cfg.plain_guard) {
-        try e.rule.budgetsFor(who, probe, sampled, out, plans.len);
-    } else try e.rule.budgets(who, probe, sampled, out);
+        try e.rule.budgetsForAt(who, probe, sampled, out, plans.len, bucket);
+    } else try e.rule.budgetsForAt(who, probe, sampled, out, who.len, bucket);
     const limits = try a.alloc(u32, plans.len);
     @memset(limits, e.cfg.most_drafts);
     for (heads, out) |i, d| limits[i] = @intCast(@max(0, d));
@@ -98,7 +103,7 @@ fn costLimits(e: *Engine, plans: []const win.Plan, heads: []const usize, sampled
 }
 
 /// Price only reserved holds; a historical zero-grant probe survives only if it received fresh rows.
-fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: []const usize, sampled: bool, out: []i64) !void {
+fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: []const usize, sampled: bool, bucket: u8, out: []i64) !void {
     depth.Rule.capPass(out, e.rule.batch_rows);
     if (e.rule.k.hold_costs.len == 0) return;
     for (who, heads, out) |*w, i, d| {
@@ -111,9 +116,9 @@ fn payReserved(e: *Engine, who: []depth.Who, probs: []const []const f64, heads: 
         w.gain = gain;
     }
     if (e.cfg.plain_guard)
-        try e.rule.payHoldsFor(who, sampled, out, probs.len)
+        try e.rule.payHoldsForAt(who, sampled, out, probs.len, bucket)
     else
-        try e.rule.payHolds(who, sampled, out);
+        try e.rule.payHoldsForAt(who, sampled, out, who.len, bucket);
 }
 
 test "shared draft prices: a short cached tree can grow when allocation returns more rows" {
