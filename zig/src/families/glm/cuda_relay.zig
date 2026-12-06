@@ -16,6 +16,44 @@ pub fn glued(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, side: cuda.Str
     for (1..x.world) |s| try lib.group(Step{ .lib = lib, .comm = comm, .side = side, .x = x, .s = s, .base = rows_of, .lo = lo, .dims = dims }, Step.glued);
 }
 
+/// bi (four ranks): the partials along both ring directions in two steps, every slot left as the relay leaves it.
+pub fn biPartials(lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, side: cuda.Stream, x: Relay, room: u64, part: u64, lo: usize, dims: usize) !void {
+    for (1..3) |s| try lib.group(Step{ .lib = lib, .comm = comm, .side = side, .x = x, .s = s, .base = room, .part = part, .lo = lo, .dims = dims }, Step.bi);
+}
+
+/// bi's posting `s` (1 or 2) in rows; `backward`: to or from the previous rank. One definition for code and test.
+pub const BiOp = struct { send: bool, backward: bool, from_part: bool, row: usize, rows: usize, source: usize, owner: usize };
+
+/// The postings of bi's step `s` for this rank; at most six.
+pub fn biOps(x: Relay, s: usize, out: *[6]BiOp) usize {
+    const mine = x.rows(x.rank);
+    const own = mine[1] - mine[0];
+    const a = x.rows(x.next()); // one ahead: its block of its rows goes forward and arrives
+    const b = x.rows((x.rank + 2) % x.world); // two ahead: its block goes forward through next
+    const c = x.rows(x.prev()); // one behind: its block goes backward and arrives
+    var n: usize = 0;
+    if (s == 1) {
+        out[n] = .{ .send = true, .backward = false, .from_part = true, .row = a[0], .rows = a[1] - a[0], .source = x.rank, .owner = x.next() };
+        n += 1;
+        out[n] = .{ .send = true, .backward = false, .from_part = true, .row = b[0], .rows = b[1] - b[0], .source = x.rank, .owner = (x.rank + 2) % x.world };
+        n += 1;
+        out[n] = .{ .send = true, .backward = true, .from_part = true, .row = c[0], .rows = c[1] - c[0], .source = x.rank, .owner = x.prev() };
+        n += 1;
+        out[n] = .{ .send = false, .backward = false, .from_part = false, .row = x.prev() * own, .rows = own, .source = x.prev(), .owner = x.rank };
+        n += 1;
+        out[n] = .{ .send = false, .backward = true, .from_part = false, .row = x.next() * own, .rows = own, .source = x.next(), .owner = x.rank };
+        n += 1;
+        out[n] = .{ .send = false, .backward = false, .from_part = false, .row = x.transit(0), .rows = a[1] - a[0], .source = x.prev(), .owner = x.next() };
+        n += 1;
+    } else {
+        out[n] = .{ .send = true, .backward = false, .from_part = false, .row = x.transit(0), .rows = a[1] - a[0], .source = x.prev(), .owner = x.next() };
+        n += 1;
+        out[n] = .{ .send = false, .backward = false, .from_part = false, .row = ((x.rank + 2) % x.world) * own, .rows = own, .source = (x.rank + 2) % x.world, .owner = x.rank };
+        n += 1;
+    }
+    return n;
+}
+
 /// Step `s` of an exchange: its postings, which `Library.group` puts in one group.
 const Step = struct {
     lib: *const cuda.nccl.Library,
@@ -33,6 +71,21 @@ const Step = struct {
     }
     fn recv(t: Step, dst: u64, count: usize, ty: cuda.nccl.DataType) !void {
         try t.lib.check(t.lib.api.ncclRecv(dst, count, ty, @intCast(t.x.prev()), t.comm, t.side.handle), "ncclRecv");
+    }
+    fn sendBack(t: Step, src: u64, count: usize, ty: cuda.nccl.DataType) !void {
+        try t.lib.check(t.lib.api.ncclSend(src, count, ty, @intCast(t.x.prev()), t.comm, t.side.handle), "ncclSend");
+    }
+    fn recvBack(t: Step, dst: u64, count: usize, ty: cuda.nccl.DataType) !void {
+        try t.lib.check(t.lib.api.ncclRecv(dst, count, ty, @intCast(t.x.next()), t.comm, t.side.handle), "ncclRecv");
+    }
+    fn bi(t: Step) anyerror!void {
+        var ops: [6]BiOp = undefined;
+        for (ops[0..biOps(t.x, t.s, &ops)]) |o| {
+            const ptr = (if (o.from_part) t.part + t.lo * t.dims * 4 else t.base) + o.row * t.dims * 4;
+            if (o.send) {
+                if (o.backward) try t.sendBack(ptr, o.rows * t.dims, .f32) else try t.send(ptr, o.rows * t.dims, .f32);
+            } else if (o.backward) try t.recvBack(ptr, o.rows * t.dims, .f32) else try t.recv(ptr, o.rows * t.dims, .f32);
+        }
     }
     fn partials(t: Step) anyerror!void {
         const x = t.x;
