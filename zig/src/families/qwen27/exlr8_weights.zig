@@ -62,7 +62,7 @@ const B = struct {
     }
 };
 pub fn load(a: std.mem.Allocator, device: mtl.Device, reader: *Reader) !wts.Weights {
-    var w: wts.Weights = .{ .allocator = a, .layers = try a.alloc(wts.Layer, 64), .embed = undefined, .norm = undefined, .head = undefined, .exlr8 = true };
+    var w: wts.Weights = .{ .allocator = a, .layers = try a.alloc(wts.Layer, reader.plan.dims.layers), .embed = undefined, .norm = undefined, .head = undefined, .exlr8 = true };
     errdefer w.deinit();
     var b: B = .{ .w = &w, .device = device, .reader = reader };
     for (w.layers, 0..) |*l, id| {
@@ -82,10 +82,16 @@ pub fn shardFiles(a: std.mem.Allocator, io: std.Io, dir: []const u8, release: bo
     return if (release) try a.alloc([:0]u8, 0) else core.checkpoint_host.shardFiles(a, io, dir);
 }
 
+pub const releases = @import("qwen_exlr8").shapes;
 pub fn admit(c: @import("config.zig").Config, ranks: u32) !void {
+    return admitRelease(c, ranks, releases.qwen27);
+}
+
+/// The release's text geometry: query heads carry the output gate, linear heads 128 wide with 16 key heads.
+pub fn admitRelease(c: @import("config.zig").Config, ranks: u32, d: schema.Dims) !void {
     if (ranks != 1) return error.QwenExlr8TensorParallel;
-    if (c.looped or c.hidden != 5120 or c.intermediate != 17408 or c.layers != 64 or c.vocab != 248320 or c.heads != 24 or c.kv_heads != 4 or c.head_dim != 256 or c.k_heads != 16 or c.v_heads != 48 or c.dk != 128 or c.dv != 128 or c.conv_kernel != 4) return error.QwenExlr8Geometry;
-    for (0..64) |id| if ((c.kind(id) == .attention) != ((id + 1) % 4 == 0)) return error.QwenExlr8LayerPattern;
+    if (c.looped or c.hidden != d.hidden or c.intermediate != d.intermediate or c.layers != d.layers or c.vocab != 248320 or c.heads != d.q / 512 or c.kv_heads != 4 or c.head_dim != 256 or c.k_heads != (d.qkv - d.z) / 256 or c.v_heads != d.linear_heads or c.dk != 128 or c.dv != 128 or c.conv_kernel != 4) return error.QwenExlr8Geometry;
+    for (0..d.layers) |id| if ((c.kind(id) == .attention) != ((id + 1) % 4 == 0)) return error.QwenExlr8LayerPattern;
 }
 
 pub fn scaffold(a: std.mem.Allocator, c: @import("config.zig").Config) !@import("widths.zig").Widths {

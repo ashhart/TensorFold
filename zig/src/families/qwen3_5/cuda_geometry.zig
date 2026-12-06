@@ -96,6 +96,8 @@ pub const Geometry = struct {
     /// A plain BF16 checkpoint (no quantization at all, HF tensor names): every projection bf16, decisions only.
     bf16: bool = false,
     exlr8: bool = false,
+    /// --variant: the EXLR8 manifest every open of this checkpoint reads (null: the release default).
+    exlr8_variant: ?[]const u8 = null,
     /// A pipeline stage's layers: `layers` of them from global layer `first`, of a model of `whole` (0: this one).
     first: usize = 0,
     whole: usize = 0,
