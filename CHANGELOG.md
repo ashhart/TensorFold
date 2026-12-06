@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CI: build the checkout evidence index in a no-GPU job and reject malformed conformance profiles with a short diagnostic (#6639). Thanks @AlexanderYW for the report in #6631.
+
 - `models`: label catalog quality scores from a superseded quality suite as legacy, and add `current_digest` and `legacy` to JSON quality records (#6638). Thanks @AlexanderYW for the report in #6632.
 
 - Known issues: record the gfx1151 cancellation fix from 1.1.2, drop the lesson-counter hold fixed in 1.1.4, and refresh stale release wording (#6637). Thanks @AlexanderYW for the report in #6633.
