@@ -10,11 +10,11 @@ const Meta = cuda.tfq3_format.TfpwExpertMeta;
 const tile = cuda.tfq3.Prompt.plan_tile;
 
 const Kind = enum { up, down };
-const Bits = enum(u32) { mixed = 0, three = 3, four = 4, five = 5 };
-const Routing = enum { uniform, skewed, concentrated, tp_rank0 };
+pub const Bits = enum(u32) { mixed = 0, three = 3, four = 4, five = 5 };
+pub const Routing = enum { uniform, skewed, concentrated, tp_rank0 };
 
 // GLM-5.3-Flash, Qwen3.8-Flash-Next and Inkling-2-Mini routed experts (n = inter, k = dims), then a small one.
-const Model = struct { inter: usize, dims: usize, experts: usize, top_k: usize };
+pub const Model = struct { inter: usize, dims: usize, experts: usize, top_k: usize };
 const models = [_]Model{
     .{ .inter = 2048, .dims = 4096, .experts = 288, .top_k = 8 },
     .{ .inter = 640, .dims = 2560, .experts = 512, .top_k = 10 },
@@ -50,7 +50,7 @@ fn bitsOf(b: Bits, e: usize) u32 {
 }
 
 // Synthetic finite codebooks keep this backend gate independent of any downloaded checkpoint.
-fn tables(a: std.mem.Allocator) ![]u8 {
+pub fn tables(a: std.mem.Allocator) ![]u8 {
     const out = try a.alloc(u8, 16384);
     errdefer a.free(out);
     @memset(out, 0);
@@ -73,8 +73,40 @@ fn tables(a: std.mem.Allocator) ![]u8 {
     return out;
 }
 
+// One word set per width; every expert gets its own scales, so a member read under another expert differs.
+pub const Experts = struct { words: []u32, scales: []u16, metas: []Meta };
+pub fn experts(temp: std.mem.Allocator, rng: std.Random, which: Bits, dims: usize, inter: usize, count: usize) !Experts {
+    const ns = dims / 128 * (inter / 128);
+    var at: [6]usize = @splat(0);
+    var weights: std.ArrayList(u32) = .empty;
+    for ([_]u32{ 3, 4, 5 }) |bits| {
+        at[bits] = weights.items.len;
+        const words = 3 * dims * inter * bits / 32;
+        if (which == .mixed or @backingInt(which) == bits) for (0..words) |_| try weights.append(temp, rng.int(u32));
+    }
+    const metas = try temp.alloc(Meta, count);
+    const scales = try temp.alloc(u16, 3 * ns * count);
+    for (metas, 0..) |*meta, e| {
+        const bits = bitsOf(which, e);
+        const words = dims * inter * bits / 32;
+        meta.* = std.mem.zeroes(Meta);
+        meta.b_bits = bits;
+        meta.gate_word_off = at[bits];
+        meta.up_word_off = at[bits] + words;
+        meta.down_word_off = at[bits] + 2 * words;
+        meta.gate_sc_off = @intCast(3 * ns * e);
+        meta.up_sc_off = @intCast(3 * ns * e + ns);
+        meta.down_sc_off = @intCast(3 * ns * e + 2 * ns);
+    }
+    for (scales) |*v| {
+        const h: f16 = @floatCast(0.012 + rng.float(f32) * 0.01);
+        v.* = @bitCast(h);
+    }
+    return .{ .words = weights.items, .scales = scales, .metas = metas };
+}
+
 // Each row's routed experts; the shared slot holds `experts`, which the router skips as the GLM path does.
-fn route(picks: []i32, rows: usize, m: Model, how: Routing, rng: std.Random, temp: std.mem.Allocator) !void {
+pub fn route(picks: []i32, rows: usize, m: Model, how: Routing, rng: std.Random, temp: std.mem.Allocator) !void {
     const stride = m.top_k + 1;
     const weight = try temp.alloc(f64, m.experts);
     for (weight) |*w| w.* = if (how == .uniform) 0 else rng.floatNorm(f64) * 0.8;
@@ -150,37 +182,11 @@ const Case = struct {
         const inter = if (self.kind == .up) sh.n else sh.k;
         self.m = model(inter, dims);
         const m = self.m;
-        // One word set per width; every expert gets its own scales, so a member read under another expert differs.
-        const ns = dims / 128 * (inter / 128);
-        var at: [6]usize = @splat(0);
-        var weights: std.ArrayList(u32) = .empty;
-        for ([_]u32{ 3, 4, 5 }) |bits| {
-            at[bits] = weights.items.len;
-            const words = 3 * dims * inter * bits / 32;
-            if (self.bits == .mixed or @backingInt(self.bits) == bits) for (0..words) |_| try weights.append(temp, rng.int(u32));
-        }
-        const metas = try temp.alloc(Meta, m.experts);
-        const scales = try temp.alloc(u16, 3 * ns * m.experts);
-        for (metas, 0..) |*meta, e| {
-            const bits = bitsOf(self.bits, e);
-            const words = dims * inter * bits / 32;
-            meta.* = std.mem.zeroes(Meta);
-            meta.b_bits = bits;
-            meta.gate_word_off = at[bits];
-            meta.up_word_off = at[bits] + words;
-            meta.down_word_off = at[bits] + 2 * words;
-            meta.gate_sc_off = @intCast(3 * ns * e);
-            meta.up_sc_off = @intCast(3 * ns * e + ns);
-            meta.down_sc_off = @intCast(3 * ns * e + 2 * ns);
-        }
-        for (scales) |*v| {
-            const h: f16 = @floatCast(0.012 + rng.float(f32) * 0.01);
-            v.* = @bitCast(h);
-        }
+        const ex = try experts(temp, rng, self.bits, dims, inter, m.experts);
         self.layer = .{
-            .weights = try self.rig.input(std.mem.sliceAsBytes(weights.items)),
-            .scales = try self.rig.input(std.mem.sliceAsBytes(scales)),
-            .metas = try self.rig.input(std.mem.sliceAsBytes(metas)),
+            .weights = try self.rig.input(std.mem.sliceAsBytes(ex.words)),
+            .scales = try self.rig.input(std.mem.sliceAsBytes(ex.scales)),
+            .metas = try self.rig.input(std.mem.sliceAsBytes(ex.metas)),
             .tables = try self.rig.input(self.group.tables),
             .dims = @intCast(dims),
             .inter = @intCast(inter),
