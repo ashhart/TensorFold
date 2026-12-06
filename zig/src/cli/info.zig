@@ -119,14 +119,16 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
 }
 
 /// Prints a registered Diffusers pipeline's class, modality, subcomponents and backend; null without model_index.json.
-fn pipelineInfo(a: Allocator, io: std.Io, out: *std.Io.Writer, model: []const u8, dir: []const u8) !?u8 {
+pub fn pipelineInfo(a: Allocator, io: std.Io, out: *std.Io.Writer, model: []const u8, dir: []const u8) !?u8 {
     var problem: []const u8 = "";
     const admitted = registry.admitDir(a, io, dir, &problem) catch |e| {
         if (e == error.OutOfMemory) return e;
+        defer if (problem.len > 0) a.free(problem);
         try out.print("{s}: {s}\n", .{ model, problem });
         return 1;
     };
     const adm = admitted orelse return null;
+    defer a.free(adm.class_name);
     try out.print("pipeline: {s} ({s}, Diffusers model_index.json)\n", .{ adm.class_name, @tagName(adm.spec.kind) });
     try out.writeAll("subcomponents: ");
     for (adm.spec.components, 0..) |c, i| {

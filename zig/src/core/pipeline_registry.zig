@@ -51,6 +51,10 @@ pub const pipelines = [_]Pipeline{
     .{ .class_name = "CogVideoXPipeline", .kind = .video, .backend_ready = false, .backend_note = "not served by this build yet", .components = &video_components },
 };
 
+comptime {
+    for (pipelines) |p| if (p.components.len > 64) @compileError(p.class_name ++ " registers more than 64 subcomponents");
+}
+
 const video_components = [_]Component{
     .{ .name = "scheduler", .markers = scheduler_files },
     .{ .name = "text_encoder", .markers = config },
@@ -69,7 +73,7 @@ const hunyuan_components = video_components ++ [_]Component{
     .{ .name = "tokenizer_2", .markers = tokenizer_files },
 };
 
-/// What a model_index.json admitted: the registered spec and the class it named.
+/// What a model_index.json admitted: the registered spec and the class it named, both owned by the caller.
 pub const Admission = struct { spec: *const Pipeline, class_name: []const u8 };
 
 /// Why admission stopped, each case named so a caller prints the file and the entry it refused.
@@ -81,6 +85,7 @@ pub const Error = error{
     IndexMalformed,
     IndexMissingClassName,
     IndexUnknownClassName,
+    IndexOutsideRoot,
     ComponentNameUnsafe,
     ComponentNotPair,
     ComponentMissing,
@@ -88,6 +93,7 @@ pub const Error = error{
     ComponentOutsideRoot,
     ComponentFileMissing,
     ComponentFileOutsideRoot,
+    RemotePathUnsafe,
 };
 
 /// What a directory's model_index.json says, without requiring its subcomponents: for backend dispatch.
@@ -110,18 +116,21 @@ pub fn isMossImage(p: *const Pipeline) bool {
 /// The registered class `dir`'s model_index.json names, its unknown class, or a broken index; `.none` without one.
 pub fn detect(a: Allocator, io: std.Io, dir: []const u8) Detection {
     var problem: []const u8 = "";
-    const text = readIndex(a, io, dir, &problem) catch return .{ .broken = problem };
+    const text = readIndex(a, io, dir, &problem) catch |e| {
+        if (e == error.OutOfMemory) return .{ .broken = "out of memory reading model_index.json" };
+        return .{ .broken = if (problem.len > 0) problem else "model_index.json cannot be read" };
+    };
     const bytes = text orelse return .none;
     defer a.free(bytes);
     var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch |e| {
-        return .{ .broken = try brokenMessage(a, "model_index.json is not valid JSON ({s}); refusing", .{@errorName(e)}) };
+        return .{ .broken = brokenMessage(a, "model_index.json is not valid JSON ({s}); refusing", .{@errorName(e)}) catch "out of memory reading model_index.json" };
     };
     defer parsed.deinit();
-    if (parsed.value != .object) return .{ .broken = try brokenMessage(a, "model_index.json must be a JSON object; refusing", .{}) };
+    if (parsed.value != .object) return .{ .broken = brokenMessage(a, "model_index.json must be a JSON object; refusing", .{}) catch "out of memory reading model_index.json" };
     const found = parsed.value.object.get("_class_name") orelse
-        return .{ .broken = try brokenMessage(a, "model_index.json has no _class_name; refusing", .{}) };
+        return .{ .broken = brokenMessage(a, "model_index.json has no _class_name; refusing", .{}) catch "out of memory reading model_index.json" };
     if (found != .string or found.string.len == 0)
-        return .{ .broken = try brokenMessage(a, "model_index.json's _class_name is not a string; refusing", .{}) };
+        return .{ .broken = brokenMessage(a, "model_index.json's _class_name is not a string; refusing", .{}) catch "out of memory reading model_index.json" };
     if (find(found.string)) |p| return .{ .known = p };
     const name = a.dupe(u8, found.string) catch return .{ .broken = "out of memory reading model_index.json" };
     return .{ .unknown = name };
@@ -142,15 +151,24 @@ pub fn admitDir(a: Allocator, io: std.Io, dir: []const u8, problem: *[]const u8)
     const text = (try readIndex(a, io, dir, problem)) orelse return null;
     defer a.free(text);
     const admitted = try admitText(a, text, problem);
+    errdefer a.free(admitted.class_name);
     try checkTree(a, io, dir, admitted.spec, problem);
     return admitted;
 }
 
 /// Admits a model_index.json's bytes and the hub file list `paths` that downloads would bring.
 pub fn admitRemote(a: Allocator, text: []const u8, paths: []const []const u8, problem: *[]const u8) Error!Admission {
+    for (paths) |path| if (!remotePathOk(path)) {
+        const shown = try shownName(a, path);
+        defer a.free(shown);
+        problem.* = try brokenMessage(a, "the hub tree names an unsafe path \"{s}\"; refusing", .{shown});
+        return error.RemotePathUnsafe;
+    };
     const admitted = try admitText(a, text, problem);
+    errdefer a.free(admitted.class_name);
     for (admitted.spec.components) |c| {
         const prefix = try std.fmt.allocPrint(a, "{s}/", .{c.name});
+        defer a.free(prefix);
         var present = false;
         for (paths) |path| if (std.mem.startsWith(u8, path, prefix)) {
             present = true;
@@ -160,6 +178,7 @@ pub fn admitRemote(a: Allocator, text: []const u8, paths: []const []const u8, pr
         var found = false;
         for (c.markers) |marker| {
             const want = try std.fmt.allocPrint(a, "{s}/{s}", .{ c.name, marker });
+            defer a.free(want);
             for (paths) |path| if (std.mem.eql(u8, path, want)) {
                 found = true;
                 break;
@@ -173,6 +192,10 @@ pub fn admitRemote(a: Allocator, text: []const u8, paths: []const []const u8, pr
 
 /// Parses a model_index.json strictly and checks each required subcomponent entry.
 pub fn admitText(a: Allocator, text: []const u8, problem: *[]const u8) Error!Admission {
+    if (text.len > limit) {
+        problem.* = try brokenMessage(a, "model_index.json is over the {d}-byte limit; refusing", .{limit});
+        return error.IndexTooLarge;
+    }
     var parsed = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch |e| {
         problem.* = try brokenMessage(a, "model_index.json is not valid JSON ({s}); refusing", .{@errorName(e)});
         return error.IndexMalformed;
@@ -193,32 +216,46 @@ pub fn admitText(a: Allocator, text: []const u8, problem: *[]const u8) Error!Adm
     }
     const spec = find(class_value.string) orelse {
         const shown = try shownName(a, class_value.string);
+        defer a.free(shown);
         problem.* = try brokenMessage(a, "model_index.json names _class_name \"{s}\", which is not a registered Diffusers pipeline; refusing", .{shown});
         return error.IndexUnknownClassName;
     };
-    var seen: u8 = 0;
+    var seen: u64 = 0;
     for (object.keys(), object.values()) |key, value| {
         if (key.len > 0 and key[0] == '_') continue; // _class_name, _diffusers_version, _name_or_path
         if (!safeName(key)) {
             const shown = try shownName(a, key);
-            problem.* = try brokenMessage(a, "model_index.json component \"{s}\" is not a safe single directory name; refusing", .{shown});
+            defer a.free(shown);
+            problem.* = try brokenMessage(a, "model_index.json entry \"{s}\" is not a safe single directory name; refusing", .{shown});
             return error.ComponentNameUnsafe;
         }
+        const required = componentIndex(spec, key);
         if (value == .null) {
-            if (componentIndex(spec, key)) |i| {
-                seen |= @as(u8, 1) << @intCast(i);
+            if (required) |i| {
+                seen |= @as(u64, 1) << @intCast(i);
                 problem.* = try brokenMessage(a, "model_index.json marks \"{s}\" as null, and {s} needs it; refusing", .{ key, spec.class_name });
                 return error.ComponentMissing;
             }
             continue;
         }
-        if (!componentPair(value)) {
-            problem.* = try brokenMessage(a, "model_index.json's \"{s}\" entry for {s} is not a [library, class] pair; refusing", .{ key, spec.class_name });
+        if (value == .array) {
+            if (required != null) {
+                if (!componentPair(value)) {
+                    problem.* = try brokenMessage(a, "model_index.json's \"{s}\" entry for {s} is not a [library, class] pair; refusing", .{ key, spec.class_name });
+                    return error.ComponentNotPair;
+                }
+            } else if (!optionalPair(value)) {
+                problem.* = try brokenMessage(a, "model_index.json's \"{s}\" entry is not null, [null, null] or a [library, class] pair; refusing", .{key});
+                return error.ComponentNotPair;
+            }
+        } else if (required != null or !scalar(value)) {
+            const why = if (required != null) "a required subcomponent" else "not a scalar config value";
+            problem.* = try brokenMessage(a, "model_index.json's \"{s}\" entry is {s}; refusing", .{ key, why });
             return error.ComponentNotPair;
         }
-        if (componentIndex(spec, key)) |i| seen |= @as(u8, 1) << @intCast(i);
+        if (required) |i| seen |= @as(u64, 1) << @intCast(i);
     }
-    for (spec.components, 0..) |c, i| if (seen & (@as(u8, 1) << @intCast(i)) == 0) {
+    for (spec.components, 0..) |c, i| if (seen & (@as(u64, 1) << @intCast(i)) == 0) {
         problem.* = try brokenMessage(a, "model_index.json has no \"{s}\" entry for {s}; refusing", .{ c.name, spec.class_name });
         return error.ComponentMissing;
     };
@@ -234,6 +271,7 @@ pub fn notServed(a: Allocator, spec: *const Pipeline) ![]const u8 {
 /// A class no entry registers: a named refusal that says the model_index.json decided.
 pub fn unknownClass(a: Allocator, class_name: []const u8) ![]const u8 {
     const shown = try shownName(a, class_name);
+    defer a.free(shown);
     return try std.fmt.allocPrint(a, "model_index.json names _class_name \"{s}\", and no Diffusers pipeline in this build registers it: refusing to open it as a text model", .{shown});
 }
 
@@ -253,7 +291,7 @@ pub fn firstTextFlag(o: anytype) ?[]const u8 {
     if (o.tp != 1 or o.rank != 0) return "--tp";
     if (o.record != null) return "--record";
     if (o.kv8) return "--kv-cache";
-    if (o.prompt_int8) return "--prompt-int8";
+    if (o.prompt_int8) return "--prompt-precision";
     if (o.context != null) return "--context";
     if (o.max_frames != null) return "--max-frames";
     if (o.cfg_enabled or o.cfg_batched) return "--cfg";
@@ -316,7 +354,36 @@ pub fn mossImageRefusal(o: anytype) ?[]const u8 {
 fn readIndex(a: Allocator, io: std.Io, dir: []const u8, problem: *[]const u8) Error!?[]u8 {
     const path = try std.fs.path.join(a, &.{ dir, "model_index.json" });
     defer a.free(path);
-    return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(limit)) catch |e| switch (e) {
+    _ = std.Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
+        error.FileNotFound => return null,
+        else => {
+            problem.* = try brokenMessage(a, "model_index.json cannot be read ({s}); refusing", .{@errorName(e)});
+            return error.IndexUnreadable;
+        },
+    };
+    const real = std.Io.Dir.cwd().realPathFileAlloc(io, path, a) catch |e| switch (e) {
+        error.FileNotFound => {
+            problem.* = try brokenMessage(a, "model_index.json is a broken link; refusing", .{});
+            return error.IndexUnreadable;
+        },
+        else => {
+            problem.* = try brokenMessage(a, "model_index.json cannot be read ({s}); refusing", .{@errorName(e)});
+            return error.IndexUnreadable;
+        },
+    };
+    defer a.free(real);
+    const root = std.Io.Dir.cwd().realPathFileAlloc(io, dir, a) catch |e| {
+        problem.* = try brokenMessage(a, "the checkpoint folder cannot be resolved ({s}); refusing", .{@errorName(e)});
+        return error.IndexUnreadable;
+    };
+    defer a.free(root);
+    const blobs = try snapshotBlobs(a, io, root);
+    defer if (blobs) |b| a.free(b);
+    if (!targetAllowed(root, blobs, real)) {
+        problem.* = try brokenMessage(a, "model_index.json resolves outside the checkpoint and its blobs; refusing", .{});
+        return error.IndexOutsideRoot;
+    }
+    return std.Io.Dir.cwd().readFileAlloc(io, real, a, .limited(limit)) catch |e| switch (e) {
         error.FileNotFound => null,
         error.StreamTooLong => {
             problem.* = try brokenMessage(a, "model_index.json is over the {d}-byte limit; refusing", .{limit});
@@ -334,8 +401,12 @@ fn checkTree(a: Allocator, io: std.Io, dir: []const u8, spec: *const Pipeline, p
         problem.* = try brokenMessage(a, "{s}: the checkpoint folder cannot be resolved ({s}); refusing", .{ spec.class_name, @errorName(e) });
         return error.ComponentMissing;
     };
+    defer a.free(root);
+    const blobs = try snapshotBlobs(a, io, root);
+    defer if (blobs) |b| a.free(b);
     for (spec.components) |c| {
         const component = try std.fs.path.join(a, &.{ dir, c.name });
+        defer a.free(component);
         const stat = std.Io.Dir.cwd().statFile(io, component, .{ .follow_symlinks = false }) catch |e| switch (e) {
             error.FileNotFound => return treeMissing(a, problem, spec, c, dir),
             else => {
@@ -351,18 +422,29 @@ fn checkTree(a: Allocator, io: std.Io, dir: []const u8, spec: *const Pipeline, p
             problem.* = try brokenMessage(a, "{s} needs the checkpoint's {s}/ folder, and it cannot be resolved ({s}); refusing", .{ spec.class_name, c.name, @errorName(e) });
             return error.ComponentMissing;
         };
-        if (!within(root, real)) {
+        defer a.free(real);
+        if (std.mem.eql(u8, real, root) or !pathWithin(root, real)) {
             problem.* = try brokenMessage(a, "{s}'s {s}/ folder resolves outside the checkpoint; refusing", .{ spec.class_name, c.name });
             return error.ComponentOutsideRoot;
+        }
+        const resolved = std.Io.Dir.cwd().statFile(io, component, .{}) catch |e| {
+            problem.* = try brokenMessage(a, "{s} needs the checkpoint's {s}/ folder, and it cannot be read ({s}); refusing", .{ spec.class_name, c.name, @errorName(e) });
+            return error.ComponentMissing;
+        };
+        if (resolved.kind != .directory) {
+            problem.* = try brokenMessage(a, "{s} needs the checkpoint's {s}/ folder, and it resolves to a file; refusing", .{ spec.class_name, c.name });
+            return error.ComponentNotDirectory;
         }
         var found = false;
         for (c.markers) |marker| {
             const path = try std.fs.path.join(a, &.{ component, marker });
+            defer a.free(path);
             const file = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;
             if (file.kind != .file and file.kind != .sym_link) continue;
             const file_real = std.Io.Dir.cwd().realPathFileAlloc(io, path, a) catch continue;
-            if (!within(root, file_real)) {
-                problem.* = try brokenMessage(a, "{s}'s {s}/{s} resolves outside the checkpoint; refusing", .{ spec.class_name, c.name, marker });
+            defer a.free(file_real);
+            if (!targetAllowed(root, blobs, file_real)) {
+                problem.* = try brokenMessage(a, "{s}'s {s}/{s} resolves outside the checkpoint and its blobs; refusing", .{ spec.class_name, c.name, marker });
                 return error.ComponentFileOutsideRoot;
             }
             found = true;
@@ -372,44 +454,84 @@ fn checkTree(a: Allocator, io: std.Io, dir: []const u8, spec: *const Pipeline, p
     }
 }
 
+/// The canonical sibling `blobs/` of a genuine HF snapshot `<repo>/snapshots/<rev>`, or null.
+fn snapshotBlobs(a: Allocator, io: std.Io, root: []const u8) Error!?[:0]u8 {
+    const parent = std.fs.path.dirname(root) orelse return null;
+    if (!std.mem.eql(u8, std.fs.path.basename(parent), "snapshots")) return null;
+    const repo = std.fs.path.dirname(parent) orelse return null;
+    const blobs = try std.fs.path.join(a, &.{ repo, "blobs" });
+    defer a.free(blobs);
+    const stat = std.Io.Dir.cwd().statFile(io, blobs, .{}) catch return null;
+    if (stat.kind != .directory) return null;
+    return std.Io.Dir.cwd().realPathFileAlloc(io, blobs, a) catch null;
+}
+
+/// Whether canonical `path` is `root` or below it; both arguments must already be canonical.
+pub fn pathWithin(root: []const u8, path: []const u8) bool {
+    if (std.mem.eql(u8, root, path)) return true;
+    if (path.len <= root.len) return false;
+    if (!std.mem.eql(u8, path[0..root.len], root)) return false;
+    return std.fs.path.isSep(root[root.len - 1]) or std.fs.path.isSep(path[root.len]);
+}
+
+/// Whether a canonical file target stays in the checkpoint or, for a real HF snapshot, its sibling blobs.
+pub fn targetAllowed(root: []const u8, blobs: ?[]const u8, target: []const u8) bool {
+    if (pathWithin(root, target)) return true;
+    if (blobs) |b| return pathWithin(b, target);
+    return false;
+}
+
+/// A hub file path that a snapshot may hold: relative, ASCII-printable, and no traversal or reserved segment.
+pub fn remotePathOk(path: []const u8) bool {
+    if (path.len == 0 or path[0] == '/') return false;
+    for (path) |ch| if (ch < 0x20 or ch >= 0x7f or ch == '\\' or ch == ':' or ch == 0) return false;
+    var it = std.mem.splitScalar(u8, path, '/');
+    while (it.next()) |c| {
+        if (c.len == 0 or c[c.len - 1] == '.' or c[c.len - 1] == ' ') return false;
+        if (std.mem.eql(u8, c, ".") or std.mem.eql(u8, c, "..")) return false;
+    }
+    return true;
+}
+
 fn remoteMissing(a: Allocator, problem: *[]const u8, spec: *const Pipeline, c: Component) Error {
-    problem.* = std.fmt.allocPrint(a, "{s} needs a {s}/ folder, and the hub tree has none; refusing", .{ spec.class_name, c.name }) catch "a required subcomponent is missing; refusing";
+    problem.* = try std.fmt.allocPrint(a, "{s} needs a {s}/ folder, and the hub tree has none; refusing", .{ spec.class_name, c.name });
     return error.ComponentMissing;
 }
 
 fn treeMissing(a: Allocator, problem: *[]const u8, spec: *const Pipeline, c: Component, dir: []const u8) Error {
-    problem.* = std.fmt.allocPrint(a, "{s} needs the checkpoint's {s}/ folder, and {s} has none; refusing", .{ spec.class_name, c.name, dir }) catch "a required subcomponent is missing; refusing";
+    problem.* = try std.fmt.allocPrint(a, "{s} needs the checkpoint's {s}/ folder, and {s} has none; refusing", .{ spec.class_name, c.name, dir });
     return error.ComponentMissing;
 }
 
 fn remoteFileMissing(a: Allocator, problem: *[]const u8, spec: *const Pipeline, c: Component) Error {
-    problem.* = std.fmt.allocPrint(a, "{s}'s {s}/ has none of {s}; refusing", .{ spec.class_name, c.name, c.markers[0] }) catch "a required subcomponent file is missing; refusing";
+    problem.* = try std.fmt.allocPrint(a, "{s}'s {s}/ has none of {s}; refusing", .{ spec.class_name, c.name, c.markers[0] });
     return error.ComponentFileMissing;
 }
 
 fn fileMissing(a: Allocator, problem: *[]const u8, spec: *const Pipeline, c: Component, markers: []const []const u8) Error {
-    problem.* = std.fmt.allocPrint(a, "{s}'s {s}/ has none of {s}; refusing", .{ spec.class_name, c.name, markers[0] }) catch "a required subcomponent file is missing; refusing";
+    problem.* = try std.fmt.allocPrint(a, "{s}'s {s}/ has none of {s}; refusing", .{ spec.class_name, c.name, markers[0] });
     return error.ComponentFileMissing;
 }
 
-fn brokenMessage(a: Allocator, comptime format: []const u8, args: anytype) ![]const u8 {
-    return std.fmt.allocPrint(a, format, args) catch "model_index.json cannot be admitted";
+fn brokenMessage(a: Allocator, comptime format: []const u8, args: anytype) Error![]const u8 {
+    return try std.fmt.allocPrint(a, format, args);
 }
 
 /// A component name from a hub file, printable and short enough to name in a refusal.
 fn shownName(a: Allocator, name: []const u8) ![]const u8 {
-    if (name.len == 0) return "<empty>";
-    if (name.len > 64) return "<over 64 bytes>";
-    for (name) |ch| if (ch < 0x20 or ch == 0x7f) return "<unprintable>";
+    if (name.len == 0) return a.dupe(u8, "<empty>");
+    if (name.len > 64) return a.dupe(u8, "<over 64 bytes>");
+    for (name) |ch| if (ch < 0x20 or ch >= 0x7f) return a.dupe(u8, "<unprintable>");
     return a.dupe(u8, name);
 }
 
 fn safeName(name: []const u8) bool {
     if (name.len == 0 or name.len > 128) return false;
+    if (name[0] == '.' or name[0] == ' ' or name[name.len - 1] == '.' or name[name.len - 1] == ' ') return false;
     if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
     for (name) |ch| {
-        if (ch == '/' or ch == '\\' or ch == 0) return false;
-        if (ch < 0x20 or ch == 0x7f) return false;
+        if (ch <= 0x20 or ch >= 0x7f) return false;
+        if (ch == '/' or ch == '\\' or ch == ':') return false;
     }
     return true;
 }
@@ -420,16 +542,22 @@ fn componentPair(value: std.json.Value) bool {
     return true;
 }
 
+fn optionalPair(value: std.json.Value) bool {
+    if (componentPair(value)) return true;
+    if (value != .array or value.array.items.len != 2) return false;
+    return value.array.items[0] == .null and value.array.items[1] == .null;
+}
+
+fn scalar(value: std.json.Value) bool {
+    return switch (value) {
+        .bool, .integer, .float, .number_string, .string => true,
+        else => false,
+    };
+}
+
 fn componentIndex(spec: *const Pipeline, name: []const u8) ?usize {
     for (spec.components, 0..) |c, i| if (std.mem.eql(u8, c.name, name)) return i;
     return null;
-}
-
-/// Whether `path`, already canonical, stays inside the canonical checkpoint `root`.
-fn within(root: []const u8, path: []const u8) bool {
-    if (path.len <= root.len) return false;
-    if (!std.mem.eql(u8, path[0..root.len], root)) return false;
-    return std.fs.path.isSep(root[root.len - 1]) or std.fs.path.isSep(path[root.len]);
 }
 
 test {
