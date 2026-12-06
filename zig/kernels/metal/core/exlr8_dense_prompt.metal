@@ -68,11 +68,18 @@ kernel void tf_exlr8_dense_prompt(const device float* X [[buffer(0)]], const dev
     for (uint q = 0; q < 16u && o0 + q < j.outs; ++q) {
       for (uint row = 0; row < rows; ++row) {
         float sum = 0.0f;
-        for (uint c = 0; c < j.ins / 128u; ++c) {
+        for (uint c = 0; c < (j.ins + 127u) / 128u; ++c) {
+          const uint nv = tf_dense_valid(tf_dense_left(j, c), lane);
           float w[4];
-          tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
           const device float* x = X + ulong(row0 + row) * a.x_stride + j.x_col + 128u * c + 4u * lane;
-          sum = fma(w[3], x[3], fma(w[2], x[2], fma(w[1], x[1], fma(w[0], x[0], sum))));
+          if (nv == 4u) {
+            tf_dense_weights(W, j, j.out0 + o0 + q, c, lane, w);
+            sum = fma(w[3], x[3], fma(w[2], x[2], fma(w[1], x[1], fma(w[0], x[0], sum))));
+          } else {
+            // a final partial chunk, as the lane kernel: only the lane's inputs below ins
+            tf_dense_tail(W, j, j.out0 + o0 + q, c, lane, nv, w);
+            for (uint n = 0; n < nv; ++n) sum = fma(w[n], x[n], sum);
+          }
         }
         sum = tf_dense_lanes(sum);
         if (lane == 0) {
