@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 MoE on Metal selects routed experts with a deterministic 32-lane router that keeps the serial router's selected logits and output weights bit for bit. Thanks @kckylechen1 (#6663).
+
 - Qwen4: add Loop4-HC v3.0 host checks and Metal execution, with --loops refused for other Metal families. Thanks @0xBakeer. (#6566)
 
 - qwen3_5 cuda: draft acceptance on the GPU via the shared tree round (#3628) (#5931). Thanks to @bikepresentball.
