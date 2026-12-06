@@ -2,8 +2,8 @@
 const std = @import("std");
 const st = @import("core").safetensors;
 const geometry = @import("src/families/flashnext/xpu_shape.zig");
-const config = @import("src/families/qwen27/dflash/config.zig");
-const weights = @import("src/families/qwen27/dflash/weights.zig");
+const config = @import("src/families/dflash/config.zig");
+const weights = @import("src/families/dflash/weights.zig");
 
 const embedding = "model.language_model.embed_tokens.weight";
 const head = "lm_head.weight";

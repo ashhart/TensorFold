@@ -3,6 +3,7 @@ pub const generation = @import("generation.zig");
 pub const runtime_backend = @import("runtime_backend.zig");
 pub const runtime_model = @import("runtime_model.zig");
 pub const config = @import("config.zig");
+pub const known = @import("known.zig");
 pub const weights = @import("weights.zig");
 pub const operators = @import("operators.zig");
 pub const execution = @import("execution.zig");
@@ -11,6 +12,7 @@ pub const selector = @import("selector.zig");
 test {
     _ = @import("runtime_target.zig");
     _ = config;
+    _ = known;
     _ = weights;
     _ = operators;
     _ = execution;

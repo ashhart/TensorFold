@@ -1,7 +1,7 @@
 //! A window's rows absorbed into a stream's drafter context before its acceptance is known, then settled at it.
 const std = @import("std");
-const op = @import("../qwen27/dflash/operators.zig");
-const cfg = @import("../qwen27/dflash/config.zig");
+const op = @import("../dflash/operators.zig");
+const cfg = @import("../dflash/config.zig");
 const model_mod = @import("metal_dflash_model.zig");
 const Model = model_mod.Model;
 const Context = model_mod.Context;
@@ -106,7 +106,7 @@ pub fn absorbNow(m: *Model, aheads: []const Ahead) !void {
 test "a settled window keeps its first row and its kept drafts, the context's start sliding with its end" {
     var c: cfg.Config = .{};
     c.window = 8;
-    var x: Context = .{ .pending = undefined, .caches = &.{}, .session = try @import("../qwen27/dflash/session.zig").Session.init(c, 1, 0) };
+    var x: Context = .{ .pending = undefined, .caches = &.{}, .session = try @import("../dflash/session.zig").Session.init(c, 1, 0) };
     x.session.context = .{ .cache = 1, .begin = 0, .end = 4 };
     x.session.ready = true;
     try std.testing.expect(ready(c, &x, 4, 5));

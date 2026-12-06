@@ -1,10 +1,10 @@
 //! Host-controlled draft rounds keep only consumed rows and leave the final emitted bonus token pending.
 const std = @import("std");
 const mtl = @import("metal");
-const TargetSession = @import("../session.zig");
-const Runner = @import("../decode_round.zig").Runner;
-const gpuFailed = @import("../decode_round.zig").gpuFailed;
-const Round = @import("../round_plan.zig").Round;
+const TargetSession = @import("../qwen27/session.zig");
+const Runner = @import("../qwen27/decode_round.zig").Runner;
+const gpuFailed = @import("../qwen27/decode_round.zig").gpuFailed;
+const Round = @import("../qwen27/round_plan.zig").Round;
 const Draft = @import("runtime_model.zig").Model;
 pub const Proposer = struct { ptr: *anyopaque, call: *const fn (*anyopaque, u32, u32) anyerror!@import("selector.zig").Tree };
 pub const Result = struct { tokens: []u32, rounds: usize, verified: usize, matched: usize, min_rows: u32 = 0, extended: u32 = 0, extension_landed: u32 = 0, tree_landed: u32 = 0 };
