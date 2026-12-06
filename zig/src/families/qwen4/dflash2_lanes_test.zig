@@ -1,0 +1,319 @@
+//! The DFlash2 drafter in front of the actual Qwen4 adapter and a nonzero host target: replies equal plain ones.
+const std = @import("std");
+const t = std.testing;
+const a = t.allocator;
+const L = @import("core").lanes;
+const n = @import("../../../tests/qwen4/numeric_gpu.zig");
+const E = @import("engine.zig").Engine(n.G);
+const D = @import("numeric_lanes_test.zig").D;
+const A = @import("lanes_adapter.zig").Adapter(E, D, L);
+const op = @import("../qwen27/dflash/operators.zig");
+const ck = @import("../qwen27/checkpoint.zig");
+const dcfg = @import("../qwen27/dflash/config.zig");
+const fixtures = @import("../qwen27/dflash/fixtures.zig");
+const Drafter = @import("dflash2_drafter.zig").Drafter(L);
+const Source = @import("dflash2_drafter.zig").Source(L);
+
+/// A toy DFlash2 draft bound to the two-layer test target: hidden 256, vocabulary 32, taps 0 and 1.
+fn draftConfig() dcfg.Config {
+    var c = fixtures.toy;
+    c.hidden = 256;
+    c.vocab = 32;
+    c.mask = 31;
+    c.target_layers = 2;
+    c.taps = .{ 0, 1, 0, 0, 0, 0, 0, 0 };
+    c.tap_count = 2;
+    return c;
+}
+
+/// Shape-checked operators that draft the plain reply's token where the pattern marks a position, else a wrong one.
+const Ops = struct {
+    handle: u64 = 1,
+    want: []const u32 = &.{},
+    pattern: u32 = 0,
+    end: u64 = 0,
+    appends: usize = 0,
+    fn of(p: *anyopaque) *Ops {
+        return @ptrCast(@alignCast(p));
+    }
+    fn view(p: *anyopaque, rows: u32, width: u32) op.View {
+        of(p).handle += 1;
+        return .{ .handle = of(p).handle, .rows = rows, .width = width, .stride = width, .dtype = .bf16 };
+    }
+    fn begin(p: *anyopaque) !u64 {
+        of(p).handle += 1;
+        return of(p).handle;
+    }
+    fn release(_: *anyopaque, _: u64) void {}
+    fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, _: op.Mode) !op.View {
+        return view(p, x.rows, @intCast(w.shape[0]));
+    }
+    fn same(p: *anyopaque, _: u64, x: op.View, _: anytype) !op.View {
+        return view(p, x.rows, x.width);
+    }
+    fn norm(p: *anyopaque, f: u64, x: op.View, s: op.Norm) !op.View {
+        return same(p, f, x, s);
+    }
+    fn conv(p: *anyopaque, f: u64, x: op.View, s: op.Conv) !op.View {
+        return same(p, f, x, s);
+    }
+    fn rope(p: *anyopaque, f: u64, x: op.View, s: op.Rotary) !op.View {
+        return same(p, f, x, s);
+    }
+    fn embed(p: *anyopaque, _: u64, _: ck.Linear, ids: []const u32) !op.View {
+        return view(p, @intCast(ids.len), draftConfig().hidden);
+    }
+    fn attention(p: *anyopaque, _: u64, s: op.Attention) !op.View {
+        of(p).end = s.context.end;
+        return view(p, s.query.rows, s.config.qWidth());
+    }
+    fn swiglu(p: *anyopaque, _: u64, x: op.View, _: op.View) !op.View {
+        return view(p, x.rows, x.width);
+    }
+    fn mask(p: *anyopaque, _: u64, x: op.View, _: u32, count: u32) !op.View {
+        return view(p, count, x.width);
+    }
+    fn head(p: *anyopaque, _: u64, x: op.View) !op.Head {
+        return .{ .logits = view(p, x.rows, draftConfig().vocab) };
+    }
+    /// Row d drafts position end + 1 + d: the plain reply's token there if the pattern marks it, else a wrong one.
+    fn lattice(p: *anyopaque, _: u64, _: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
+        const o = of(p);
+        const rows: usize = projected.rows;
+        const ids = try a.alloc(u32, rows * c.topk);
+        errdefer a.free(ids);
+        const unary = try a.alloc(f32, ids.len);
+        errdefer a.free(unary);
+        const hp = try a.alloc(f32, rows * c.rank);
+        @memset(hp, 0);
+        for (0..rows) |d| {
+            const at = o.end + 1 + d;
+            const right: u32 = if (at < o.want.len) o.want[at] else 0;
+            const marked = (o.pattern >> @intCast(at % 31)) & 1 == 1;
+            ids[d * 2] = if (marked) right else (right + 1) % c.vocab;
+            ids[d * 2 + 1] = (right + 2) % c.vocab;
+            unary[d * 2] = 1;
+            unary[d * 2 + 1] = 0;
+        }
+        return .{ .gpa = a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = ids, .unary = unary, .projected = hp };
+    }
+    fn lattices(_: *anyopaque, _: u64, _: op.Head, _: op.View, _: dcfg.Config, _: u32, _: []op.Lattice) !void {
+        return error.NotBatched;
+    }
+    fn contextBegin(_: *anyopaque, _: op.Context) !u64 {
+        return 1;
+    }
+    fn append(p: *anyopaque, _: u64, _: u64, _: u32, _: op.View, _: op.View, _: []const u64) !void {
+        of(p).appends += 1;
+    }
+    fn commit(_: *anyopaque, _: u64, _: u64, _: op.Context) !void {}
+    fn abort(_: *anyopaque, _: u64) void {}
+    fn streamAppend(_: *anyopaque, _: u64, _: u32, _: u32, _: op.View, _: op.View, _: []const u64) !void {
+        return error.NotBatched;
+    }
+    fn ops(o: *Ops) op.Ops {
+        return .{ .ptr = o, .vtable = &.{ .begin = begin, .release = release, .project = project, .norm = norm, .embed = embed, .conv = conv, .rope = rope, .attention = attention, .swiglu = swiglu, .mask_rows = mask, .head = head, .lattice = lattice, .lattices = lattices, .context_begin = contextBegin, .context_append = append, .context_commit = commit, .context_stage = commit, .context_abort = abort, .stream_append = streamAppend } };
+    }
+};
+
+/// The engine's tap ring read back per absorb: each stream's rows by position, to compare across runs.
+const Taps = struct {
+    adapter: *A,
+    rows: std.AutoHashMapUnmanaged(struct { usize, u64 }, []u8) = .empty,
+    compared: usize = 0, // rows a later run read again, each equal to the first read
+    accepted: u64 = 0, // the last run's accepted drafts
+    streams: []L.Stream = &.{},
+    fn of(p: *anyopaque) *Taps {
+        return @ptrCast(@alignCast(p));
+    }
+    fn index(x: *Taps, s: *L.Stream) usize {
+        return (@intFromPtr(s) - @intFromPtr(x.streams.ptr)) / @sizeOf(L.Stream);
+    }
+    fn read(p: *anyopaque, s: *L.Stream, start: u64, count: u32) !op.View {
+        const x = of(p);
+        const e = x.adapter.e;
+        const width = e.featureRowBytes();
+        const buf = try e.backend.allocate(count * width);
+        defer e.backend.release(buf);
+        try e.copyTaps((try x.adapter.find(s)).slot.?, start, count, buf, 0);
+        for (0..count) |i| {
+            const got = try x.rows.getOrPut(a, .{ x.index(s), start + i });
+            if (got.found_existing) {
+                try t.expectEqualSlices(u8, got.value_ptr.*, buf[i * width ..][0..width]);
+                x.compared += 1;
+            } else got.value_ptr.* = try a.dupe(u8, buf[i * width ..][0..width]);
+        }
+        const c = draftConfig();
+        return .{ .handle = 1 + start, .rows = count, .width = c.tapWidth(), .stride = c.tapWidth(), .dtype = .bf16 };
+    }
+    fn cache(p: *anyopaque, s: *L.Stream) !u64 {
+        return 1 + of(p).index(s);
+    }
+    fn deinit(x: *Taps) void {
+        var it = x.rows.valueIterator();
+        while (it.next()) |v| a.free(v.*);
+        x.rows.deinit(a);
+    }
+};
+
+const Fx = struct {
+    arena: std.heap.ArenaAllocator,
+    tmp: t.TmpDir,
+    b: *n.B,
+    e: *E,
+    fn open(streams: usize) !Fx {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        errdefer arena.deinit();
+        const mem = arena.allocator();
+        const text = @embedFile("fixtures/native-dense.json");
+        var p: @import("config.zig").Problem = .{};
+        var c = try @import("config.zig").parse(a, text, &p);
+        defer c.deinit();
+        var tmp = t.tmpDir(.{});
+        errdefer tmp.cleanup();
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+        try @import("reader_fixture.zig").writeNonzero(tmp, mem, &c);
+        const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        const b = try mem.create(n.B);
+        b.* = .{};
+        const e = try E.open(a, t.io, path, b, .{ .capacity = 48, .window = 8, .streams = streams, .budget = std.math.maxInt(u64) }, &p, n.Loader{});
+        return .{ .arena = arena, .tmp = tmp, .b = b, .e = e };
+    }
+    fn deinit(f: *Fx) void {
+        f.e.close() catch unreachable;
+        f.tmp.cleanup();
+        f.arena.deinit();
+    }
+};
+
+const prompt = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+const Stop = struct {
+    after: usize,
+    fn check(p: *anyopaque, emitted: []const u32) bool {
+        return emitted.len >= @as(*const Stop, @ptrCast(@alignCast(p))).after;
+    }
+};
+const Run = struct { depth: u32 = 0, pattern: u32 = 0, stop: ?*Stop = null, want: []const u32 = &.{} };
+
+/// `streams` replies to one prompt decoded together: plain with depth 0, else through the DFlash2 drafter.
+fn replies(f: *Fx, streams: usize, r: Run, taps: *Taps) ![][]u32 {
+    var drawer: D = .{};
+    var adapter = try A.init(a, f.e, &drawer);
+    defer adapter.deinitDrained();
+    taps.adapter = &adapter;
+    var store = try fixtures.Store.initConfig(a, draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: Ops = .{ .want = r.want, .pattern = r.pattern };
+    var drafter = try Drafter.init(a, ops.ops(), &graph, Source{ .ptr = taps, .taps = Taps.read, .cache = Taps.cache }, @max(r.depth, 1), 0.01);
+    var wrap = try L.drafted.Drafted.init(a, adapter.backend(), drafter.drafter());
+    defer wrap.deinit();
+    var config = try L.Config.init(a, wrap.facts(adapter.facts()), 8, 7);
+    defer config.deinit(a);
+    config.timed = false;
+    var clock: L.backend.WallClock = .{ .io = t.io };
+    var core = L.Engine.init(a, &config, wrap.backend(), clock.clock());
+    defer core.deinit();
+    const ss = try a.alloc(L.Stream, streams);
+    defer a.free(ss);
+    taps.streams = ss;
+    for (ss, 0..) |*s, i| s.* = try L.Stream.init(a, .{
+        .id = "abcd"[i..][0..1],
+        .prompt = &prompt,
+        .max_new = 20,
+        .drafts = r.depth > 0,
+        .stop_check = if (i == 0 and r.stop != null) @as(?L.stream.StopCheck, .{ .ptr = r.stop.?, .check = Stop.check }) else null,
+    });
+    defer for (ss) |*s| s.deinit(a);
+    for (ss) |*s| try core.addStream(s);
+    var steps: usize = 0;
+    while (core.activeCount() > 0) : (steps += 1) {
+        try t.expect(steps < 64 * streams);
+        try core.step();
+    }
+    if (r.depth > 0) {
+        var drafted: u64 = 0;
+        for (ss) |s| drafted += s.drafted;
+        try t.expect(drafted > 0);
+        taps.accepted = 0;
+        for (ss) |s| taps.accepted += s.accepted;
+        try t.expect(ops.appends > 0);
+    }
+    for (drafter.entries) |entry| try t.expect(entry.stream == null); // every stream released
+    const out = try a.alloc([]u32, streams);
+    for (out, ss) |*o, *s| o.* = try a.dupe(u32, s.emitted());
+    return out;
+}
+fn free(out: [][]u32) void {
+    for (out) |o| a.free(o);
+    a.free(out);
+}
+
+test "Qwen4 DFlash2 lanes: drafted replies equal plain at depths 1-7, every acceptance, 1/2/4 streams; taps agree" {
+    for ([_]usize{ 1, 2, 4 }) |streams| {
+        var f = try Fx.open(streams);
+        defer f.deinit();
+        var none: Taps = .{ .adapter = undefined };
+        defer none.deinit();
+        const plain = try replies(&f, streams, .{}, &none);
+        defer free(plain);
+        try t.expectEqual(@as(usize, 20), plain[0].len);
+        const want = try std.mem.concat(a, u32, &.{ &prompt, plain[0] });
+        defer a.free(want);
+        // every stream's rows by position, from each run's absorbs: the same row however many drafts it rejected
+        var rows: Taps = .{ .adapter = undefined };
+        defer rows.deinit();
+        for (1..8) |depth| for ([_]u32{ 0x7fffffff, 0, 0x55555555, 0x12345678 }) |pattern| {
+            const out = try replies(&f, streams, .{ .depth = @intCast(depth), .pattern = pattern, .want = want }, &rows);
+            defer free(out);
+            for (out) |o| try t.expectEqualSlices(u32, plain[0], o);
+            if (pattern == 0x7fffffff) try t.expect(rows.accepted > 0);
+            if (pattern == 0) try t.expectEqual(@as(u64, 0), rows.accepted);
+        };
+        try t.expect(rows.compared > 0);
+        // absorbed rows cover each stream's prompt and early reply, and they are the target's (nonzero) rows
+        for (0..streams) |s| for (0..prompt.len + 10) |pos| {
+            const row = rows.rows.get(.{ s, pos }) orelse return error.TestPositionNotAbsorbed;
+            try t.expect(!std.mem.allEqual(u8, row, 0));
+        };
+    }
+}
+
+test "Qwen4 DFlash2 lanes: a stream stopped mid-draft keeps its plain prefix; the others are unchanged" {
+    var f = try Fx.open(2);
+    defer f.deinit();
+    var none: Taps = .{ .adapter = undefined };
+    defer none.deinit();
+    const plain = try replies(&f, 2, .{}, &none);
+    defer free(plain);
+    const want = try std.mem.concat(a, u32, &.{ &prompt, plain[0] });
+    defer a.free(want);
+    var rows: Taps = .{ .adapter = undefined };
+    defer rows.deinit();
+    var stop: Stop = .{ .after = 5 };
+    const out = try replies(&f, 2, .{ .depth = 4, .pattern = 0x12345678, .stop = &stop, .want = want }, &rows);
+    defer free(out);
+    try t.expect(out[0].len >= 5 and out[0].len < plain[0].len);
+    try t.expectEqualSlices(u32, plain[0][0..out[0].len], out[0]);
+    try t.expectEqualSlices(u32, plain[1], out[1]);
+}
+
+test "Qwen4 DFlash2 lanes: depth past the block is refused; the adapter keeps one tap set" {
+    var store = try fixtures.Store.initConfig(a, draftConfig());
+    defer store.deinit();
+    var graph = try store.graph(a);
+    defer graph.deinit();
+    var ops: Ops = .{};
+    try t.expectError(error.DFlash2Depth, Drafter.init(a, ops.ops(), &graph, Source{ .ptr = &ops, .taps = undefined, .cache = undefined }, 8, 0.01));
+    var f = try Fx.open(1);
+    defer f.deinit();
+    try f.e.keepFeatures(&.{ 0, 1 });
+    try t.expectEqual(@as(usize, 2 * 256 * 2), f.e.featureRowBytes());
+    try t.expectError(error.Qwen4FeatureTaps, f.e.keepFeatures(&.{}));
+    try t.expectError(error.Qwen4FeatureTaps, f.e.keepFeatures(&.{1}));
+    var g = try Fx.open(1);
+    defer g.deinit();
+    try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 1, 0 }));
+    try t.expectError(error.Qwen4FeatureTaps, g.e.keepFeatures(&.{ 0, 2 }));
+}
