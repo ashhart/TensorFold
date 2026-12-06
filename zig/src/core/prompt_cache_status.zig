@@ -112,6 +112,7 @@ pub fn Disk(s: *pc.Store) ?status.DiskCache {
             .evicted = r.counts.evicted,
             .verified = r.counts.verified,
             .differed = r.counts.differed,
+            .waited = r.counts.waited,
             .failure_count = r.failures.count,
             .admission_retry_at = r.admission.retry_at,
         };
