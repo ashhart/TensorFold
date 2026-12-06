@@ -6,6 +6,22 @@ const std = @import("std");
 pub const pinned = "9.0.2";
 
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.Build.Step) void {
+    const encode = b.step(
+        "test-video-encode-host",
+        "Pure-Zig y4m out and the incremental libtfvideo RGB24 encoder, with no FFmpeg build or device",
+    );
+    const y4m_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/y4m_test.zig"),
+        .target = b.graph.host,
+    }) });
+    encode.dependOn(&b.addRunArtifact(y4m_tests).step);
+    const enc_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/tfvideo_enc_test.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+    }) });
+    encode.dependOn(&b.addRunArtifact(enc_tests).step);
+    host_tests.dependOn(encode);
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/platform/video_library.zig"),
         .target = b.graph.host,

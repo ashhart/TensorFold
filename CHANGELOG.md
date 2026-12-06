@@ -61,6 +61,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - qmmf cuda: FP4/MXFP8 128x128 prompt tiles, FP4 fused-split/shared-down, and grouped shared gate/up (#6555). Thanks to @forlayo.
 
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
+- Video out: a dependency-free YUV4MPEG2 writer with BT.709 RGB24 to limited-range YUV420P/444 conversion, and an incremental RGB24 encoder in libtfvideo (`tf_video_enc_*`) that muxes mp4 or webm through permissive encoders only, with a host test step that skips cleanly where no encoder is built (#6256).
 
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
 
