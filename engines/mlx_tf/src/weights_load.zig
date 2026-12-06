@@ -180,7 +180,7 @@ pub const Methods = struct {
                 const hs_opt = if (tied_head) es_opt else getPrefixedOpt(&ckpt, head_prefix, "lm_head.scales");
                 const hb_opt = if (tied_head) eb_opt else getPrefixedOpt(&ckpt, head_prefix, "lm_head.biases");
                 const h_srcs = [1]RawQuant{.{ .w = hw, .s = hs_opt, .b = hb_opt, .n = c.vocab_size }};
-                const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+                const head_bytes = try measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
                 const head_buf = if (head_bytes > 0) try allocTracked(&w, ctx, head_bytes) else null;
                 var h_off: usize = 0;
                 w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
@@ -383,8 +383,8 @@ pub const Methods = struct {
                     gu_srcs_len = 2;
                     d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
                 }
-                gu_bytes = measureLinear(gu_srcs_buf[0..gu_srcs_len], 2 * c.intermediate_size, c.hidden_size, keep_bf16);
-                down_bytes = measureLinear(&d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
+                gu_bytes = try measureLinear(gu_srcs_buf[0..gu_srcs_len], 2 * c.intermediate_size, c.hidden_size, keep_bf16);
+                down_bytes = try measureLinear(&d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
             }
             const gu_srcs = gu_srcs_buf[0..gu_srcs_len];
 
@@ -397,8 +397,8 @@ pub const Methods = struct {
                 const out_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.out_proj", c.hidden_size, c.gdnValDim());
                 const out_srcs = [1]RawQuant{out_q};
 
-                const in_bytes = measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.gdnValDim(), keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
@@ -412,8 +412,8 @@ pub const Methods = struct {
             } else if (c.layer_kinds[li] == .short_conv) {
                 const in_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size)};
                 const out_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size)};
-                const in_bytes = measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;
@@ -438,16 +438,16 @@ pub const Methods = struct {
                 if (c.q_lora_rank > 0) {
                     qa_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_a_proj", c.q_lora_rank, c.hidden_size);
                     qb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_b_proj", q_out, c.q_lora_rank);
-                    q_bytes = measureLinear(&qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
-                    qb_bytes = measureLinear(&qb_srcs, q_out, c.q_lora_rank, keep_bf16);
+                    q_bytes = try measureLinear(&qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
+                    qb_bytes = try measureLinear(&qb_srcs, q_out, c.q_lora_rank, keep_bf16);
                 } else {
                     q_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_proj", q_out, c.hidden_size);
-                    q_bytes = measureLinear(&q_srcs, q_out, c.hidden_size, keep_bf16);
+                    q_bytes = try measureLinear(&q_srcs, q_out, c.hidden_size, keep_bf16);
                 }
                 const kva_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_a_proj_with_mqa", kv_a_out, c.hidden_size)};
-                const kva_bytes = measureLinear(&kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
+                const kva_bytes = try measureLinear(&kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
                 const o_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.o_proj", c.hidden_size, o_k)};
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, o_k, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, o_k, keep_bf16);
 
                 const has_kv_b = (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.kv_b_proj.weight") != null) or
                     (if (ts_ptr) |ts| blk: {
@@ -459,7 +459,7 @@ pub const Methods = struct {
                 var kvb_bytes: usize = 0;
                 if (has_kv_b) {
                     kvb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_b_proj", kv_b_out, c.kv_lora_rank);
-                    kvb_bytes = measureLinear(&kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
+                    kvb_bytes = try measureLinear(&kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
                 } else {
                     // MLX-Community split format: embed_q + unembed_out -> assemble BF16 kv_b_proj
                     kvb_bytes = align64(kv_b_out * c.kv_lora_rank * 2);
@@ -515,8 +515,8 @@ pub const Methods = struct {
                 const o_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, o_sub, c.hidden_size, l_o_k);
                 const o_srcs = [1]RawQuant{o_q};
 
-                const qkv_bytes = measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, l_o_k, keep_bf16);
+                const qkv_bytes = try measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, l_o_k, keep_bf16);
                 const total = qkv_bytes + o_bytes + gu_bytes + down_bytes;
                 const lbuf: ?Buffer = if (total > 0) try allocTracked(&w, ctx, total) else null;
                 var off: usize = 0;

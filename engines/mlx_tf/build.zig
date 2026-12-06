@@ -159,6 +159,14 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
     }), .filters = &.{"packQkExperts"} });
     pack_validate_step.dependOn(&b.addRunArtifact(pack_experts_test).step);
+    const affine_spec_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/affine_spec_test.zig"),
+        .link_libc = true,
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "shaders", .module = shaders_mod }},
+    }), .filters = &.{"affineSpecOf"} });
+    pack_validate_step.dependOn(&b.addRunArtifact(affine_spec_test).step);
     const loader_check = b.addObject(.{ .name = "weights-loader-check", .root_module = b.createModule(.{
         .root_source_file = b.path("src/weights_loader_check.zig"),
         .target = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos }),

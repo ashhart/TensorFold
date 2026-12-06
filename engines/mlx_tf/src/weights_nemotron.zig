@@ -92,7 +92,7 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
         const hs_opt = if (tied_head) es_opt else ckpt.getOptional("lm_head.scales");
         const hb_opt = if (tied_head) eb_opt else ckpt.getOptional("lm_head.biases");
         const h_srcs = [1]RawQuant{.{ .w = hw, .s = hs_opt, .b = hb_opt, .n = c.vocab_size }};
-        const head_bytes = measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
+        const head_bytes = try measureLinear(&h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
         const head_buf = try allocTracked(w, ctx, head_bytes);
         var h_off: usize = 0;
         w.lm_head = try packLinearInto(head_buf, &h_off, &h_srcs, c.vocab_size, c.hidden_size, keep_bf16);
@@ -180,8 +180,8 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const out_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.out_proj", c.hidden_size, mamba_inter);
                 const in_srcs = [1]RawQuant{in_q};
                 const out_srcs = [1]RawQuant{out_q};
-                const in_bytes = measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
-                const out_bytes = measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
+                const in_bytes = try measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
+                const out_bytes = try measureLinear(&out_srcs, c.hidden_size, mamba_inter, keep_bf16);
                 const lbuf: ?Buffer = if (in_bytes + out_bytes > 0) try allocTracked(w, ctx, in_bytes + out_bytes) else null;
                 var off: usize = 0;
 
@@ -194,8 +194,8 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const sd_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.down_proj", c.hidden_size, c.moe_shared_intermediate_size);
                 const su_srcs = [1]RawQuant{su_q};
                 const sd_srcs = [1]RawQuant{sd_q};
-                const su_bytes = measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
-                const sd_bytes = measureLinear(&sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
+                const su_bytes = try measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
+                const sd_bytes = try measureLinear(&sd_srcs, c.hidden_size, c.moe_shared_intermediate_size, keep_bf16);
                 const fc1_total = c.n_routed_experts * fc1_stride;
                 const fc2_total = c.n_routed_experts * fc2_stride;
                 const lbuf = try allocTracked(w, ctx, su_bytes + sd_bytes + fc1_total + fc2_total);
@@ -229,8 +229,8 @@ pub fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: 
                 const qkv_srcs = [3]RawQuant{ q_q, k_q, v_q };
                 const o_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.o_proj", c.hidden_size, attn_o_k);
                 const o_srcs = [1]RawQuant{o_q};
-                const qkv_bytes = measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
-                const o_bytes = measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
+                const qkv_bytes = try measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
+                const o_bytes = try measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
                 const lbuf: ?Buffer = if (qkv_bytes + o_bytes > 0) try allocTracked(w, ctx, qkv_bytes + o_bytes) else null;
                 var off: usize = 0;
 
