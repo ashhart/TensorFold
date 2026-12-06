@@ -12,16 +12,20 @@ if [ ! -d "ffmpeg-$version" ]; then
   echo "$sha256  ffmpeg-$version.tar.xz" | shasum -a 256 -c -
   tar xf "ffmpeg-$version.tar.xz"
 fi
-# Encoders libtfvideo may mux: permissive (BSD/Apache-2.0) codecs only, so never --enable-gpl or libx264/libx265.
-encoders=""
+# Permissive encoders only, never GPL; the manifest lists external libs the final link carries, none for decode-only.
+codecs=""
+encoder_libs=""
 if command -v pkg-config >/dev/null && pkg-config --exists openh264 2>/dev/null; then
-  encoders="$encoders --enable-libopenh264 --enable-encoder=libopenh264"
+  codecs="$codecs --enable-libopenh264 --enable-encoder=libopenh264"
+  encoder_libs="$encoder_libs openh264"
 fi
 if command -v pkg-config >/dev/null && pkg-config --exists vpx 2>/dev/null; then
-  encoders="$encoders --enable-libvpx --enable-encoder=libvpx --enable-encoder=libvpx-vp9"
+  codecs="$codecs --enable-libvpx --enable-encoder=libvpx_vp8 --enable-encoder=libvpx_vp9"
+  encoder_libs="$encoder_libs vpx"
 fi
 if command -v pkg-config >/dev/null && pkg-config --exists SvtAv1Enc 2>/dev/null; then
-  encoders="$encoders --enable-libsvtav1 --enable-encoder=libsvtav1"
+  codecs="$codecs --enable-libsvtav1 --enable-encoder=libsvtav1 --enable-decoder=av1"
+  encoder_libs="$encoder_libs SvtAv1Enc"
 fi
 cd "ffmpeg-$version"
 ./configure --prefix="$prefix" --enable-static --disable-shared --enable-pic \
@@ -33,7 +37,9 @@ cd "ffmpeg-$version"
   --enable-demuxer=mov,matroska \
   --enable-muxer=mov,mp4,matroska,webm \
   --enable-bsf=vp9_superframe,vp9_superframe_split \
-  $encoders
+  $codecs
+mkdir -p "$prefix/lib"
+for lib in $encoder_libs; do echo "$lib"; done > "$prefix/lib/tfvideo-encoders.txt"
 make -j"$(getconf _NPROCESSORS_ONLN)"
 make install
 echo "FFmpeg $version in $prefix"
