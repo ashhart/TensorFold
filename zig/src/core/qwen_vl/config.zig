@@ -252,3 +252,24 @@ test "the video processor's own pixel bounds apply to video alone" {
     try std.testing.expectEqual(image_max, c.max_pixels);
     try std.testing.expectError(error.VisionConfig, c.videoProcessor(a, "{\"patch_size\": 14}"));
 }
+
+test "Qwen4-35B-A3B's published video processor file sets the video bounds" {
+    // RadixArk/Qwen4-35B-A3B-NVFP4@7d83fac3 and Qwen/Qwen4-35B-A3B@c06f0c19 ship these same bytes (git blob 99c30fc9)
+    const text = @embedFile("fixtures/qwen4_35b_video_preprocessor_config.json");
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+    try std.testing.expectEqualStrings("c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a", &std.fmt.bytesToHex(digest, .lower));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = (try Config.parse(a, sample_config, sample_preprocessor, null)).?;
+    try std.testing.expectEqual(@as(?u64, null), c.video_max_pixels);
+    try c.videoProcessor(a, text);
+    try std.testing.expectEqual(@as(u32, 16), c.patch);
+    try std.testing.expectEqual(@as(u32, 2), c.temporal);
+    try std.testing.expectEqual(@as(u32, 2), c.merge);
+    try std.testing.expectEqual(@as(?u64, 4096), c.video_min_pixels);
+    try std.testing.expectEqual(@as(?u64, 25165824), c.video_max_pixels);
+    try std.testing.expectEqual(@as(u64, 65536), c.min_pixels);
+    try std.testing.expectEqual(@as(u64, 16777216), c.max_pixels);
+}
