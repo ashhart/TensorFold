@@ -542,44 +542,26 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 test {
     _ = place_mod;
 }
-
 test "a checkpoint refused for its format, at the entry or by the loader, is explained" {
     for ([_]anyerror{ error.NotModelOpt, error.UnsupportedQuant, error.UnreadableFormat, error.UnreadableExl3 }) |e| try std.testing.expect(explain(null, e) != null);
-}
-
-test "TF_KV_SHARE past the slots a startup plan holds is refused, and the refusal is explained" {
     try std.testing.expect(share_mod.tooMany(kv.most_snaps + 1) and explain(null, error.GlmShareTooMany) != null);
 }
-
 test "TF_KV_PAGES: auto pages from two ranks, off and 0 give windows, all and 1 page like on, others are refused" {
-    try std.testing.expect(!try paging(null, 1, false));
-    try std.testing.expect(!try paging("auto", 1, false));
-    for ([_]usize{ 2, 3, 16 }) |w| {
-        try std.testing.expect(try paging(null, w, false));
-        try std.testing.expect(try paging("auto", w, false));
-    }
+    try std.testing.expect(!try paging(null, 1, false) and !try paging("auto", 1, false));
+    for ([_]usize{ 2, 3, 16 }) |w| try std.testing.expect(try paging(null, w, false) and try paging("auto", w, false));
     for ([_]usize{ 1, 2, 3 }) |w| {
-        try std.testing.expect(try paging("on", w, false));
-        try std.testing.expect(try paging("1", w, false));
-        try std.testing.expect(!try paging("off", w, false));
-        try std.testing.expect(!try paging("0", w, false));
-        try std.testing.expect(try paging("all", w, false));
+        try std.testing.expect(try paging("on", w, false) and try paging("1", w, false) and try paging("all", w, false));
+        try std.testing.expect(!try paging("off", w, false) and !try paging("0", w, false));
         try std.testing.expectError(error.BadKvPages, paging("yes", w, false));
     }
     try std.testing.expect(explain(null, error.BadKvPages) != null);
 }
-
 test "TF_KV_PAGES with --kv-cache fp8: auto and off keep windows at every rank count, on and all page" {
     for ([_]usize{ 1, 2, 3, 16 }) |w| {
-        try std.testing.expect(!try paging(null, w, true));
-        try std.testing.expect(!try paging("auto", w, true));
-        try std.testing.expect(!try paging("off", w, true));
-        try std.testing.expect(!try paging("0", w, true));
+        try std.testing.expect(!try paging(null, w, true) and !try paging("auto", w, true) and !try paging("off", w, true) and !try paging("0", w, true));
         for ([_][]const u8{ "on", "1", "all" }) |v| try std.testing.expect(try paging(v, w, true));
     }
-    try std.testing.expect(explain(null, error.Fp8OnPages) != null);
-    try std.testing.expect(explain(null, error.PoolTooSmall) != null);
-    try std.testing.expect(explain(null, error.GlmKvHostNeedsPages) != null);
+    for ([_]anyerror{ error.Fp8OnPages, error.PoolTooSmall, error.GlmKvHostNeedsPages }) |e| try std.testing.expect(explain(null, e) != null);
 }
 
 test "the plan's window, the context and a verify window, takes the pages of a stream's table at that capacity" {
