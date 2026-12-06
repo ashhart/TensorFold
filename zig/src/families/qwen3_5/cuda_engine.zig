@@ -110,6 +110,7 @@ pub const Engine = struct {
     embed_bits: u8, // 4, 8, or 16 (bf16 rows: EXL3/ModelOpt/TFQ3)
     host_embed: ?cuda.HostBuffer = null, // BF16 rows in mapped host memory when selected or explicitly requested
     kit: ?*x3w.Kit = null, // EXL3 checkpoint kernels (g.exl3)
+    exlr8: ?*@import("cuda_exlr8.zig").Kit = null,
     tfq3: ?*tfq3w.Kit = null, // TFQ3 checkpoint kernels and shards (g.tfq3)
     tfq5: ?*tfq5w.Kit = null, // TFQ5 checkpoint kernels and shards (g.tfq5)
     head: Proj,
@@ -184,6 +185,21 @@ pub const Engine = struct {
         const started = profile.now(io);
         var g = try stage_fwd.geometry(try Geometry.read(gpa, io, dir), span);
         if (loops) |n| g = try g.withLoops(n);
+        var ex_why: @import("qwen_exlr8").plan.Problem = .{};
+        const ex = @import("cuda_exlr8.zig").Reader.open(gpa, io, dir, "bit235", &ex_why) catch |err| {
+            std.log.err("{s}", .{ex_why.text()});
+            return err;
+        };
+        var ex_owned = false;
+        defer if (!ex_owned) if (ex) |r| r.deinit(io);
+        if (ex != null) {
+            if (span != null or loops != null or g.moe() or g.hidden != 5120 or g.intermediate != 17408 or g.layers != 64) return error.QwenExlr8Geometry;
+            if (fit) |f| if (f.explicit or f.prompt_int8) {
+                std.log.err("EXLR8 bit235: --embedding-residency and --prompt-precision int8 have no EXLR8 plan", .{});
+                return error.QwenExlr8EmbeddingOrInt8Option;
+            };
+            g.exlr8 = true;
+        }
         const d = ctx.d;
         const e = try @import("cuda_prompt_int8.zig").Allocation(Engine).create(gpa);
         errdefer gpa.destroy(e);
@@ -198,6 +214,8 @@ pub const Engine = struct {
         e.mlp = null;
         e.taught = 0;
         e.kit = null;
+        e.exlr8 = null;
+        errdefer if (e.exlr8) |k| k.deinit(gpa);
         e.tfq3 = null;
         e.tfq5 = null;
         e.d = d;
@@ -231,9 +249,13 @@ pub const Engine = struct {
         errdefer e.stream.deinit();
         if (span != null) e.boundary = try cuda.HostBuffer.alloc(d, stage_fwd.bytes(g.hidden, grid_rows));
         errdefer if (e.boundary) |*b| b.free();
-        var ck = try core.Checkpoint.openModel(gpa, io, dir);
+        var ck = if (ex != null) core.Checkpoint{ .gpa = gpa, .io = io } else try core.Checkpoint.openModel(gpa, io, dir);
         defer core.checkpoint.cache.close(&ck);
-        e.arena = try hosted.arena(e, io, ctx, &ck, fit);
+        e.arena = if (ex) |r| blk: {
+            e.host_embed = null;
+            e.embed_plan = null;
+            break :blk try DeviceBuffer.alloc(d, try r.arenaBound());
+        } else try hosted.arena(e, io, ctx, &ck, fit);
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
         const kk = cuda.kernels;
@@ -283,7 +305,11 @@ pub const Engine = struct {
         errdefer gpa.free(e.steps);
         e.layers = try gpa.alloc(Layer, g.layers);
         errdefer gpa.free(e.layers);
-        if (g.exl3 or g.tfq3 or g.tfq5) {
+        if (ex) |r| {
+            e.exlr8 = try @import("cuda_exlr8.zig").Kit.init(gpa, io, d, r);
+            ex_owned = true;
+            try @import("cuda_exlr8_weights.zig").load(e, r);
+        } else if (g.exl3 or g.tfq3 or g.tfq5) {
             try tfq5w.loadQuantized(e, gpa, io, d, dir, g, &ck, @intCast(10 * major + minor), S.passRows(e));
         } else {
             // each projection as stored, packed from here; freed before the server counts what streams can use
@@ -324,6 +350,7 @@ pub const Engine = struct {
     pub fn deinit(e: *Engine) void {
         recurrent.shutdown(e);
         @import("cuda_rope_table.zig").free(e);
+        if (e.exlr8) |k| k.deinit(e.gpa);
         if (e.kit) |k| k.deinit(e.gpa);
         if (e.g.tfq3) if (e.tfq3) |t| t.deinit(e.gpa);
         if (e.g.tfq5) if (e.tfq5) |t| t.deinit(e.gpa);
