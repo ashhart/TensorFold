@@ -1734,6 +1734,7 @@ const Pipelines = struct {
     moe_bucket_par_hist: ?Pipeline = null,
     moe_bucket_par_prefix: ?Pipeline = null,
     moe_bucket_par_scatter: ?Pipeline = null,
+    moe_bucket_par_scatter_meta: ?Pipeline = null,
     moe_bucket_gemv_gu_situ: ?Pipeline = null,
     moe_bucket_gemv_gu_situ_m4: ?Pipeline = null,
     moe_bucket_gemv_gu_situ_f16_m4: ?Pipeline = null,
@@ -1898,6 +1899,7 @@ const Pipelines = struct {
             p.moe_bucket_par_hist = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketParHist(a), "ink2_moe_bucket_par_hist", false);
             p.moe_bucket_par_prefix = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketParPrefix(a), "ink2_moe_bucket_par_prefix", false);
             p.moe_bucket_par_scatter = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketParScatter(a), "ink2_moe_bucket_par_scatter", false);
+            p.moe_bucket_par_scatter_meta = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketParScatterMeta(a), "ink2_moe_bucket_par_scatter_meta", false);
             p.moe_bucket_gemv_gu_situ = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketGemvGuSitu(a), "ink2_moe_bucket_gemv_gu", true);
             p.moe_bucket_gemv_gu_situ_m4 = tryCreate(a, ctx, try kprefill.buildInk2MoeBucketGemvGuSituM4(a), "ink2_moe_bgemv_gu_m4", true);
             p.moe_bucket_gemv_gu_situ_f16_m4 = tryCreate(
@@ -2043,6 +2045,7 @@ const Pipelines = struct {
         if (self.moe_bucket_par_hist) |x| self.ctx.destroyPipeline(x);
         if (self.moe_bucket_par_prefix) |x| self.ctx.destroyPipeline(x);
         if (self.moe_bucket_par_scatter) |x| self.ctx.destroyPipeline(x);
+        if (self.moe_bucket_par_scatter_meta) |x| self.ctx.destroyPipeline(x);
         if (self.moe_bucket_gemv_gu_situ) |x| self.ctx.destroyPipeline(x);
         if (self.moe_bucket_gemv_gu_situ_m4) |x| self.ctx.destroyPipeline(x);
         if (self.moe_bucket_gemv_gu_situ_f16_m4) |x| self.ctx.destroyPipeline(x);
@@ -2530,6 +2533,7 @@ pub const Inkling2Model = struct {
                 p.moe_bucket_par_hist,
                 p.moe_bucket_par_prefix,
                 p.moe_bucket_par_scatter,
+                p.moe_bucket_par_scatter_meta,
                 p.moe_bucket_gemv_gu_situ,
                 p.moe_bucket_gemv_gu_situ_m4,
                 p.moe_bucket_gemv_gu_situ_f16_m4,
@@ -5770,24 +5774,39 @@ pub const Inkling2Model = struct {
                         enc.dispatchGroups(n_chunks, 1, 1);
                         enc.barrier();
 
-                        enc.setPipeline(self.p.moe_bucket_par_prefix.?);
-                        enc.setBuffer(self.bucket_chunk_cnt_buf, 0, 0);
-                        enc.setBuffer(self.bucket_chunk_off_buf, 0, 1);
-                        enc.setBuffer(self.tile_meta_buf, 0, 2);
-                        enc.setBuffer(self.total_tiles_buf, 0, 3);
-                        enc.setU32Pair(n_chunks, tile_m, 4);
-                        enc.setU32Pair(if (use_ind) gu_gx else 0, if (use_ind) dn_gx else 0, 5);
-                        enc.dispatchGroups(1, 1, 1);
-                        enc.barrier();
+                        if (self.p.moe_bucket_par_scatter_meta != null and !self.ctx.caps.is_uma) {
+                            const sm_pipe = self.p.moe_bucket_par_scatter_meta.?;
+                            enc.setPipeline(sm_pipe);
+                            enc.setBuffer(self.route_ids_buf, 0, 0);
+                            enc.setBuffer(self.bucket_chunk_cnt_buf, 0, 1);
+                            enc.setBuffer(self.bucket_tok_buf, 0, 2);
+                            enc.setBuffer(self.inv_pos_buf, 0, 3);
+                            enc.setBuffer(self.tile_meta_buf, 0, 4);
+                            enc.setBuffer(self.total_tiles_buf, 0, 5);
+                            enc.setU32Pair(rows, TOP_K, 6);
+                            enc.setU32Pair(n_chunks, tile_m, 7);
+                            enc.setU32Pair(if (use_ind) gu_gx else 0, if (use_ind) dn_gx else 0, 8);
+                            enc.dispatchGroups(n_chunks, 1, 1);
+                        } else {
+                            enc.setPipeline(self.p.moe_bucket_par_prefix.?);
+                            enc.setBuffer(self.bucket_chunk_cnt_buf, 0, 0);
+                            enc.setBuffer(self.bucket_chunk_off_buf, 0, 1);
+                            enc.setBuffer(self.tile_meta_buf, 0, 2);
+                            enc.setBuffer(self.total_tiles_buf, 0, 3);
+                            enc.setU32Pair(n_chunks, tile_m, 4);
+                            enc.setU32Pair(if (use_ind) gu_gx else 0, if (use_ind) dn_gx else 0, 5);
+                            enc.dispatchGroups(1, 1, 1);
+                            enc.barrier();
 
-                        enc.setPipeline(self.p.moe_bucket_par_scatter.?);
-                        enc.setBuffer(self.route_ids_buf, 0, 0);
-                        enc.setBuffer(self.bucket_chunk_off_buf, 0, 1);
-                        enc.setBuffer(self.bucket_tok_buf, 0, 2);
-                        enc.setBuffer(self.inv_pos_buf, 0, 3);
-                        enc.setU32Pair(rows, TOP_K, 4);
-                        enc.setU32Pair(n_chunks, 0, 5);
-                        enc.dispatchGroups(n_chunks, 1, 1);
+                            enc.setPipeline(self.p.moe_bucket_par_scatter.?);
+                            enc.setBuffer(self.route_ids_buf, 0, 0);
+                            enc.setBuffer(self.bucket_chunk_off_buf, 0, 1);
+                            enc.setBuffer(self.bucket_tok_buf, 0, 2);
+                            enc.setBuffer(self.inv_pos_buf, 0, 3);
+                            enc.setU32Pair(rows, TOP_K, 4);
+                            enc.setU32Pair(n_chunks, 0, 5);
+                            enc.dispatchGroups(n_chunks, 1, 1);
+                        }
                     } else if (self.p.moe_bucket_build_tiled) |tb_pipe| {
                         const ind_packed: u32 = if (use_ind) packIndirectGridX(gu_gx, dn_gx) else 0;
                         enc.setPipeline(tb_pipe);
