@@ -6,9 +6,10 @@ const geometry = @import("cuda_geometry.zig");
 /// The names the CUDA engine loads from a plain BF16 checkpoint (the ModelOpt loader's HF spelling).
 const text = [_][]const u8{ "model.language_model.", "lm_head." };
 
-/// The text tensors' stored bytes of a plain BF16 checkpoint; null for every other format (its files are counted).
+/// The text tensors' stored bytes of a plain BF16 checkpoint or an EXLR8 release; null for every other format.
 pub fn textWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?u64 {
     const g = geometry.Geometry.read(a, io, dir) catch return null; // the open reports a config it cannot read
+    if (g.exlr8) return try releaseTextBytes(a, io, dir);
     if (!g.bf16) return null;
     var ck = try core.Checkpoint.openModelPrefixes(a, io, dir, &text);
     defer ck.close();
@@ -18,6 +19,22 @@ pub fn textWeightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) !?u64 
     };
     // a tied head packs the embedding's rows a second time (cuda_weights.zig)
     if (g.tied) total += @as(u64, g.vocab) * g.hidden * 2;
+    return total;
+}
+
+/// An EXLR8 release's text files under dense/: every one but the MTP head and the tower (exlr8_plan.zig's roles).
+fn releaseTextBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
+    const path = try std.fs.path.join(a, &.{ dir, "dense" });
+    defer a.free(path);
+    var d = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer d.close(io);
+    var total: u64 = 0;
+    var it = d.iterate();
+    while (try it.next(io)) |e| {
+        if (!std.mem.endsWith(u8, e.name, ".safetensors")) continue;
+        if (std.mem.eql(u8, e.name, "exlr8-extra-mtp.safetensors") or std.mem.eql(u8, e.name, "exlr8-extra-vision.safetensors")) continue;
+        total = try std.math.add(u64, total, (try d.statFile(io, e.name, .{})).size);
+    }
     return total;
 }
 
