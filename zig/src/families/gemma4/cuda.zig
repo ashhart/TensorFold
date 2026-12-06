@@ -64,3 +64,6 @@ test {
     _ = @import("image.zig");
     _ = @import("cuda_native.zig");
 }
+
+pub const exlr8_cases = @import("exlr8_contract_cases.zig");
+pub const exlr8 = @import("cuda_exlr8.zig");

@@ -143,3 +143,8 @@ test "Gemma disk: images and a missing drafter context stay off disk; a drafter 
     m.paged = true;
     try testing.expect(!std.mem.eql(u64, &base, &facts(&t)));
 }
+
+pub const policy_domain = "gemma-exlr8-profile-v1";
+pub fn policy(t: *const Target) ?[1]u64 {
+    return if (t.m.w.exlr8) |kit| .{kit.reader.fingerprint} else null;
+}
