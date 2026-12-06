@@ -167,3 +167,60 @@ test "Qwen4 placement: original F32 convolution and norm storage survive exact p
     const prepared = std.mem.bytesAsSlice(f32, model.layers[0].attention.norm.buffer);
     for (raw, prepared) |v, actual| try std.testing.expectEqual(@as(f32, 1) + v, actual);
 }
+
+test "Qwen4 V2b placement: Q8 g64 and BF16 stay stored while scaled FP8 rows cross shard seams exactly" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    var doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, @embedFile("fixtures/tiny-dense.json"), .{});
+    for ([_][]const u8{
+        "hidden_size",            "hc_lowrank",          "intermediate_size",     "num_attention_heads", "linear_num_key_heads",
+        "linear_num_value_heads", "linear_key_head_dim", "linear_value_head_dim", "ple_embed_dim",
+    }, [_]i64{ 64, 64, 128, 8, 4, 4, 16, 16, 256 }) |key, value| try doc.object.put(mem, key, .{ .integer = value });
+    const raw = try std.json.Stringify.valueAlloc(mem, doc, .{});
+    const json = try std.fmt.allocPrint(mem, "{s},\"quantization\":{{\"bits\":8,\"group_size\":64}}}}", .{raw[0 .. raw.len - 1]});
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, json, &p);
+    defer c.deinit();
+    c.experts = 256;
+    c.top_k = 8;
+    c.intermediate = 512;
+    c.tfq_v2b = true;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try fixture.writeTfp6(tmp, mem, &c);
+    var reader = try Reader.openLayout(a, std.testing.io, path, &c, .tfp6, &p);
+    defer reader.close();
+    var backend: Recording = .{};
+    var placed = try Placed(Recording).open(a, &backend, &reader, &c, std.math.maxInt(u64), &p);
+    defer placed.close() catch unreachable;
+    for ([_][]const u8{ "model.layers.0.mlp.gate", "model.layers.0.mlp.shared_expert_gate", "model.layers.0.linear_attn.in_proj_a", "model.layers.0.linear_attn.in_proj_b" }) |name| {
+        const matrix = placed.matrices.get(name).?;
+        try std.testing.expectEqual(@import("core").weight_only.Format.bf16, matrix.params.format);
+        const key = try std.fmt.allocPrint(mem, "{s}.weight", .{name});
+        try std.testing.expectEqualSlices(u8, (try reader.get(key)).bytes, matrix.weight);
+    }
+    for ([_][]const u8{ "lm_head", "model.layers.0.linear_attn.in_proj_qkv", "model.layers.1.self_attn.q_proj" }) |name| {
+        const matrix = placed.matrices.get(name).?;
+        try std.testing.expectEqual(@import("core").weight_only.Format.mlx8, matrix.params.format);
+        try std.testing.expectEqual(@as(c_int, 64), matrix.params.group);
+        inline for (.{ "weight", "scales", "biases" }) |tail| {
+            const key = try std.fmt.allocPrint(mem, "{s}.{s}", .{ name, tail });
+            try std.testing.expectEqualSlices(u8, (try reader.get(key)).bytes, @field(matrix, tail));
+        }
+    }
+    var embedding: [64]u16 = undefined;
+    try placed.lookup("model.embed_tokens", 7, &embedding, &p);
+    for (embedding) |v| try std.testing.expectEqual(@as(u16, 0x3f00), v);
+    const table = "model.layers.0.ple.ple_embedding.ngram_embedding";
+    const first = try reader.get(table ++ ".shard_0.weight");
+    for ([_]usize{ 0, first.shape[0] - 1, first.shape[0], 2 * first.shape[0] - 1 }) |id| {
+        var row: [64]u16 = undefined;
+        try placed.lookup(table, id, &row, &p);
+        for (row, 0..) |v, i| try std.testing.expectEqual(([_]u16{ 0x3f00, 0xbf80, 0x3a80, 0x4360 })[i % 4], v);
+    }
+    try std.testing.expect(!placed.matrices.contains(table));
+    try std.testing.expect(!placed.vectors.contains(table ++ ".weight_scale"));
+    try std.testing.expectError(error.Qwen4LookupShape, placed.lookup(table, 2 * first.shape[0], &embedding, &p));
+}
