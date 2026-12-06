@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 MoE on Metal selects routed experts with a deterministic 32-lane router that keeps the serial router's selected logits and output weights bit for bit. Thanks @kckylechen1 (#6663).
+
 - CUDA: GLM-5.3-Flash prompts served with a DFlash2 drafter no longer run the unused native MTP history pass; workers on the native drafter are unchanged (#4695). Thanks to @MaverickKB.
 
 - flashnext cuda: one comptime Shape for the Flash Next geometry (Qwen4-35B-A3B, 1/2) (#6421). Thanks to @philip-pentatonic.
