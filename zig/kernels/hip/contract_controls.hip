@@ -312,3 +312,8 @@ __device__ void tf_ctl_items(tf::rocm::Affine& a, const tf::rocm::StreamSides& s
     }
 TF_CTL_ITEMS_PLAIN(2)
 TF_CTL_ITEMS_PLAIN(4)
+
+// Gate 3: wave32 BF16 decode folding every 64 K elements instead of every 128-element group (breaks replaces bytes).
+extern "C" __global__ void __launch_bounds__(32) tf_ctl_dense_dec1_fold64(tf::rocm::Affine a) {
+    tf::rocm::dense_decode_wave_impl<tf::rocm::DotBF16, 1, true>(a);
+}

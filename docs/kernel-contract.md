@@ -794,6 +794,12 @@ class with exact ties between two bf16 values. Eleven controls go red at `shapes
 `tanhf` for `ztanh`, the cap applied before the bf16 round, x * (1 / cap) for the division and W32 lanes for
 HIP-DOT-Q4's chains; then ties picked at the higher id, a NaN compared as the hardware does, and bf16 by truncation. Inkling 2's short convolutions, their rewind and its router picks have [their own page](kernel-contract-hip-inkling2.md).
 
+On BF16 HIP builds (`gfx1100`, `gfx1151`, `gfx1201`), HIP also checks the wave32 BF16 decode kernels
+(`dense_decode_wave<DotBF16, 1>` for `m = 1` and `dense_decode_wave<DotBF16, 4>` for `2 <= m <= 4`, fp32 and BF16 out,
+records in `hip_records_qwen3.zig`). Each replaces `dense_gemm_block<DotBF16, 8>` byte for byte on identical GPU buffers
+across served decode shapes and column/K tile edges, with one planted control (`tf_ctl_dense_dec1_fold64`, folding every
+64 K elements instead of every 128-element group) going red through `replaces` at gate 3 (`shapes`).
+
 On gfx12, HIP also checks the WMMA dense tile (`dense_wmma12_gemm`, both block geometries, fp32 and BF16 out). The
 small block meets its depth-k bound. The big block (64-deep K steps over swizzled LDS rows) replaces the 32-deep block
 it was before #2245's second lever, byte for byte: gate 3 runs a frozen copy of that block (`tf_ref_wmma12_k32`, in the
