@@ -51,6 +51,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-execution-witness-glm-host", "GLM's witness path, expert width and rank agreement without a GPU").dependOn(&witness.step);
     step.dependOn(&witness.step);
     b.step("test-glm-relay-host", "GLM relay options before device setup").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM relay integration:"} })).step);
+    // bi leaves every owner's slots as the relay's, so the unchanged glue folds the same bits (uneven pieces too)
+    const parity = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM bi parity:"} }));
+    b.step("test-glm-bi-parity-host", "bi parity with the ring relay's slots and fold, without a GPU").dependOn(&parity.step);
+    step.dependOn(&parity.step);
     const warm = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm/cuda_warm_peers_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "heat", .module = mods.heat } } });
     const warm_run = b.addRunArtifact(b.addTest(.{ .root_module = warm, .filters = &.{"GLM warm peers:"} }));
     b.step("test-glm-warm-peers-host", "Selected GLM warm-up peers and NCCL posting failures without devices").dependOn(&warm_run.step);
