@@ -142,6 +142,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
 - Flash Next on CUDA keeps exact prompt states at a chat request's proven message starts by default, so a turn edited in place resumes at its own start instead of re-reading the whole prompt, within the existing prompt-cache budget and slots (#3617).
+- Video out: a dependency-free YUV4MPEG2 writer with BT.709 RGB24 to limited-range YUV420P/444 conversion, and an incremental RGB24 encoder in libtfvideo (`tf_video_enc_*`) that muxes mp4 or webm through permissive encoders only, with a host test step that skips cleanly where no encoder is built (#6256).
 
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
 

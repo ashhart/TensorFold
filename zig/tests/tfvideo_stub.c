@@ -32,4 +32,35 @@ int tf_video_frames(void *handle, const int *indices, int n, FrameFn take, void 
 }
 #endif
 
+#ifndef TFVIDEO_STUB_NO_ENCODER
+// The encoder ABI without an encoder: an open refuses with -2 (no permitted encoder in this stub).
+typedef struct {
+    int width, height, fps_num, fps_den, container, quality;
+} EncOptions;
+
+int tf_video_enc_open(void **out, const EncOptions *opts) {
+    (void)opts;
+    if (out) *out = NULL;
+    return -2;
+}
+
+int tf_video_enc_frame(void *handle, const uint8_t *rgb, size_t len) {
+    (void)handle;
+    (void)rgb;
+    (void)len;
+    return -4;
+}
+
+int tf_video_enc_finish(void *handle, uint8_t **buf, size_t *len) {
+    (void)handle;
+    if (buf) *buf = NULL;
+    if (len) *len = 0;
+    return -4;
+}
+
+void tf_video_enc_free_buf(uint8_t *buf) { (void)buf; }
+
+void tf_video_enc_close(void *handle) { (void)handle; }
+#endif
+
 void tf_video_close(void *handle) { (void)handle; }
