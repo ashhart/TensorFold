@@ -19,6 +19,7 @@ pub const moe_cuda = @import("cuda_moe.zig");
 test {
     _ = @import("load_test.zig");
     _ = @import("pack_test.zig");
+    _ = @import("draw_test.zig");
     _ = @import("state.zig");
     _ = @import("pages.zig");
 }

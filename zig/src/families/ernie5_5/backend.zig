@@ -1,7 +1,6 @@
 //! ERNIE 5.5 on the lane core at one rank: lanes.Backend over model.zig, a stream a launch, a window of copied drafts.
 const std = @import("std");
 const cuda = @import("cuda");
-const core = @import("core");
 const lanes = @import("lanes");
 const model = @import("model.zig");
 const snap = @import("snap.zig");
@@ -20,7 +19,7 @@ const Lane = struct {
     verified: usize = 0, // the last verify window's rows, until keep rolls it back
     fill: ?usize = 0, // the prompt rows fed while its pass runs; null once the prompt is in
     last: DeviceBuffer, // fp32 [vocab]: the last fed row's MultiMax logits
-    rule: ?DeviceBuffer = null, // cuda.sample.Rule; null: greedy
+    sampling: ?lanes.Sampling = null, // a temperature above 0; null: greedy
 };
 
 pub const Ernie = struct {
@@ -28,41 +27,19 @@ pub const Ernie = struct {
     m: *model.Model,
     max_streams: u32,
     lanes: std.AutoHashMapUnmanaged(*Stream, Lane) = .empty,
-    sample: cuda.Module,
-    draws: cuda.sample.Draws,
-    logits16: DeviceBuffer, // bf16 [vocab]: a sampled draw's logits
-    meta: DeviceBuffer, // i32 [4]: a draw's position minus one
-    tok: DeviceBuffer, // u32: a sampled draw's token
     host: []f32, // fp32 [vocab]: a draw's logits on the host
-    host16: []u16,
     drawn: [ring]u32 = undefined,
     next: u64 = 0,
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
-        const v: usize = m.w.config.vocab;
-        var mod = try cuda.Module.load(m.d, cuda.kernels.sample);
-        errdefer mod.unload();
-        var logits16 = try DeviceBuffer.alloc(m.d, v * 2);
-        errdefer logits16.free();
-        var meta = try DeviceBuffer.alloc(m.d, 16);
-        errdefer meta.free();
-        var tok = try DeviceBuffer.alloc(m.d, 4);
-        errdefer tok.free();
-        const host = try gpa.alloc(f32, v);
-        errdefer gpa.free(host);
-        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .sample = mod, .draws = try cuda.sample.Draws.resolve(mod), .logits16 = logits16, .meta = meta, .tok = tok, .host = host, .host16 = try gpa.alloc(u16, v) };
+        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab) };
     }
 
     pub fn deinit(x: *Ernie) void {
         var it = x.lanes.iterator();
         while (it.next()) |e| x.drop(e.value_ptr);
         x.lanes.deinit(x.gpa);
-        x.logits16.free();
-        x.meta.free();
-        x.tok.free();
         x.gpa.free(x.host);
-        x.gpa.free(x.host16);
-        x.sample.unload();
         x.* = undefined;
     }
 
@@ -84,7 +61,6 @@ pub const Ernie = struct {
     fn drop(x: *Ernie, l: *Lane) void {
         x.m.close(&l.st);
         l.last.free();
-        if (l.rule) |*r| r.free();
     }
 
     /// The model's last logits into the lane's own row (the model's are overwritten by the next stream's feed).
@@ -94,30 +70,32 @@ pub const Ernie = struct {
         try x.m.d.check(x.m.d.api.cuMemcpy2DAsync_v2(&p, x.m.s.handle), "cuMemcpy2DAsync");
     }
 
-    /// A token from `logits` at `position` into the ring: the argmax when greedy, else sample.cu's keyed draw.
+    /// A token from `logits` at `position` into the ring, drawn from the fp32 row on the host (`draw`).
     fn drawAt(x: *Ernie, l: *const Lane, logits: DeviceBuffer, position: u64) !u64 {
-        // cc-defer: a draw reads the logits back (argmax, bf16 on the host); on the device when a 201,216 vocab costs
+        // cc-defer: a draw reads the fp32 row back and draws on the host; on the device when a 201,216 vocab costs
         try x.m.s.synchronize();
         try logits.download(0, std.mem.sliceAsBytes(x.host));
-        for (x.host) |f| if (!std.math.isFinite(f)) return error.NonFiniteLogits;
-        var token: u32 = 0;
-        if (l.rule) |rule| {
-            for (x.host16, x.host) |*h, f| h.* = core.bf16_round.bits(f);
-            try x.logits16.upload(0, std.mem.sliceAsBytes(x.host16));
-            const meta = [4]i32{ @intCast(position - 1), 0, 0, 0 };
-            try x.meta.upload(0, std.mem.asBytes(&meta));
-            try x.draws.draw(x.m.s, x.logits16.ptr, x.host.len, rule.ptr, x.meta.ptr, 0, x.tok.ptr, 1, null, null);
-            try x.m.s.synchronize();
-            try x.tok.download(0, std.mem.asBytes(&token));
-        } else {
-            for (x.host, 0..) |f, i| if (f > x.host[token]) {
-                token = @intCast(i);
-            };
-        }
+        const token = try draw(x.gpa, x.host, l.sampling, position);
         const h = x.next;
         x.drawn[@intCast(h % ring)] = token;
         x.next += 1;
         return h;
+    }
+
+    /// One fp32 row's token: its first largest, or sample.cu's keyed draw at `position` (lanes.gpu_full) on that row.
+    pub fn draw(gpa: std.mem.Allocator, row: []f32, sampling: ?lanes.Sampling, position: u64) !u32 {
+        for (row) |*f| {
+            if (!std.math.isFinite(f.*)) return error.NonFiniteLogits;
+            if (f.* == 0) f.* = 0; // -0 as +0: the draw orders by sign bit, the first largest does not
+        }
+        const s = sampling orelse {
+            var token: u32 = 0;
+            for (row, 0..) |f, i| if (f > row[token]) {
+                token = @intCast(i);
+            };
+            return token;
+        };
+        return lanes.gpu_full.draw(gpa, row, s, @intCast(position), null);
     }
 
     /// The positions a stream opens for: its prompt and reply, and a verify window's drafts past them.
@@ -137,8 +115,9 @@ pub const Ernie = struct {
         errdefer x.m.close(&l.st);
         l.last = try DeviceBuffer.alloc(x.m.d, @as(usize, x.m.w.config.vocab) * 4);
         errdefer l.last.free();
-        if (cuda.sample.ruleFor(s.sampling)) |r| l.rule = try DeviceBuffer.fromHost(x.m.d, std.mem.asBytes(&r));
-        errdefer if (l.rule) |*r| r.free();
+        if (s.sampling) |t| if (t.temperature > 0) {
+            l.sampling = t;
+        };
         try x.lanes.put(x.gpa, s, l);
         const lp = x.lanes.getPtr(s).?;
         if (s.reuse.saved) |p| x.restoreKept(s, lp, @ptrCast(@alignCast(p)));
