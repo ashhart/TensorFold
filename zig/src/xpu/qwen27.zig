@@ -569,4 +569,5 @@ test {
     _ = @import("runner_drain_test.zig");
     _ = @import("default_dispatch_test.zig");
     _ = @import("biascorr_place_test.zig");
+    _ = @import("drafter_head.zig");
 }
