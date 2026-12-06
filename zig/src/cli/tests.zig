@@ -6,6 +6,7 @@ test {
     _ = @import("catalog.zig");
     _ = @import("info.zig");
     _ = @import("info_qwen4.zig");
+    _ = @import("fitq_info_test.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
     _ = @import("plan.zig");
