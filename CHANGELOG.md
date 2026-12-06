@@ -4,13 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Myelin: a dispatch wider than the row counts a variant was checked at takes the served kernel, and `witness_calls` counts only dispatches the variant ran (#6652, refs #6597). Thanks @joshuaswarren.
+
 - TFQ on CUDA and Metal: Split-K selection returns one split for a zero-row call instead of dividing by zero, as the newer format already does (#6646). Thanks @joshuaswarren.
 
 - Server tests: deterministic fuzz cases for structured output with drafting on, greedy and sampled at draft depths 1 and 4 (#6620). Thanks @joshuaswarren.
 
 - Contracts: re-record six stale GLM launch-limit records so the registry matches the kernels as built (#6585). Thanks @joshuaswarren.
-
-- Myelin: a dispatch wider than the row counts a variant was checked at takes the served kernel, and `witness_calls` counts only dispatches the variant ran (#6597). Thanks @joshuaswarren.
 
 - CI: build the checkout evidence index in a no-GPU job and reject malformed conformance profiles with a short diagnostic (#6639). Thanks @AlexanderYW for the report in #6631.
 
@@ -38,8 +38,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Engines now reject out-of-range config.json numbers with defaults instead of panicking during model load (#6115).
 
-
-
 - Inkling 2 Small: add a CUDA load canary for rank-local Kortexa EXL3 weights using the shared family plan. Thanks @francip for #3612. (#6600)
 
 - fix(mlx_tf): refuse malformed config.json instead of panicking (#6508). Thanks to @joshuaswarren.
@@ -58,8 +56,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - mlx_tf: validate quantized vision-tensor geometry before dequant (#6527). Thanks to @joshuaswarren.
 
-
-
 - vulkan_tf: route Intel UMA pack cache loads to streaming by default (#6518). Thanks to @Gavinbombay.
 
 - perf_receipt: a logprobs prompt a backend refuses is recorded in the receipt as skipped with the server's reason and the run continues; verify accepts that skip only for a prompt the pack marks as logprobs and only with that exact reason, on both arms identically (#6327).
@@ -67,8 +63,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Kolibri 1.1: indexed layers attend the reference's selection past 2,184 keys. Thanks @jschmied.
 
 - Learned prompt states: a save skipped as `OverCap` now says why on the log: the MiB in other identity directories, this identity's and the new save's against the `--learn-gib` cap, the other identity the sweep could not size or remove and its error, and when nothing of its own was left to evict (#6218, refs #6193).
-
-
 
 - DeepSeek-V4.1 on CUDA: with `TF_CUDA_CARVEOUT=1` and a paged KV pool (`TF_DSV41_POOL_TOKENS`), the pool's KV family tensors go to the display carveout first, whole tensors in family order, and the rest to device memory. The load check charges only the device part, and its largest-pool hint places each candidate size again rather than reusing the current pool's placement. Off by default. Thanks @BadAd84 (#3592)
 
@@ -102,8 +96,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Tests: a new check holds a bare connection open past the accept loop and shows the health tests' quiesce waits for it to close before the server is freed (#6471).
 
 - TFQ on Metal: the Split-K heuristic host test now expects 2 for a 14336-row, 4096-column projection, which is what the unchanged heuristic returns; Split-K picks and tokens are unchanged (#6513).
-
-
 
 - Disk prompt cache: check the disk floor and the size of a new state before eviction. `--spill-max-age` applies to the current build's store, and `--spill-gib` alone enables `/v1/imprint` to explicitly forget the running build's saved states (#6226).
 
