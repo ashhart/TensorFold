@@ -1,32 +1,69 @@
-//! Backend.grow: a stream whose next rows find no memory ends with `length` before its round; the others run on.
+//! Backend.grow: relieve KV pressure via lane preemption before cutting a stream with `length`.
 const be = @import("backend.zig");
+const Engine = @import("engine.zig").Engine;
 const Plan = @import("windows.zig").Plan;
+const preempt = @import("preempt.zig");
 const Stream = @import("stream.zig").Stream;
 
-/// Whether `s` leaves: the backend holds no memory for `w`'s rows (a backend without the hook: never).
-fn cut(b: be.Backend, s: *Stream, w: be.Window) bool {
-    const grow = b.vtable.grow orelse return false;
-    if (grow(b.ptr, w)) return false;
+/// End `s` with `length` when no memory can be made for its next rows.
+fn cut(s: *Stream) void {
     s.finished = true;
     s.reason = .length;
     s.problem = "the server had no KV memory left for this reply's next rows";
-    return true;
 }
 
-/// A lone stream's verify; false when its rows found no memory and no forward ran.
-pub fn one(b: be.Backend, s: *Stream, windows: []const be.Window, out: []be.Verified) !bool {
-    if (cut(b, s, windows[0])) return false;
+/// A lone stream's verify; false when its rows found no memory or it was paused and no forward ran.
+pub fn one(e: *Engine, s: *Stream, plan: Plan, windows: []const be.Window, out: []be.Verified) !bool {
+    const b = e.backend;
+    if (b.vtable.grow) |grow| {
+        if (!grow(b.ptr, windows[0])) {
+            switch (try preempt.relieveOne(e, s, plan, windows[0])) {
+                .ok => {},
+                .paused_self => return false,
+                .cut => {
+                    cut(s);
+                    return false;
+                },
+            }
+        }
+    }
     try b.verify(windows, out);
     return true;
 }
 
-/// A shared round's verify over the windows whose rows found memory, the slices cut to them in order; false: none.
-pub fn shared(b: be.Backend, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Verified, total: *u64) !bool {
+/// A shared round's verify over windows that fit (preempting victims when supported); false when none run.
+pub fn shared(e: *Engine, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Verified, total: *u64) !bool {
+    const b = e.backend;
+    const grow = b.vtable.grow orelse {
+        if (plans.*.len == 0) return false;
+        try b.verify(windows.*, out.*);
+        return true;
+    };
     var n: usize = 0;
-    for (plans.*, windows.*, out.*) |p, w, o| {
-        if (cut(b, p.stream, w)) {
+    const len = plans.*.len;
+    var i: usize = 0;
+    while (i < len) : (i += 1) {
+        const p = plans.*[i];
+        const w = windows.*[i];
+        const o = out.*[i];
+        if (p.stream.paused or p.stream.finished) {
             total.* -= w.rows();
             continue;
+        }
+        if (!grow(b.ptr, w)) {
+            const rem = if (i + 1 < len) plans.*[i + 1 .. len] else &.{};
+            switch (try preempt.relieveShared(e, p.stream, p, w, plans.*, windows.*, out.*, &n, rem, total)) {
+                .ok => {},
+                .paused_self => {
+                    total.* -= w.rows();
+                    continue;
+                },
+                .cut => {
+                    cut(p.stream);
+                    total.* -= w.rows();
+                    continue;
+                },
+            }
         }
         plans.*[n] = p;
         windows.*[n] = w;
