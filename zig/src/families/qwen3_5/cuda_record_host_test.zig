@@ -2,6 +2,9 @@
 const std = @import("std");
 const host = @import("cuda_record_host.zig");
 const E = @import("cuda_engine.zig");
+const cache_mod = @import("cuda_cache.zig");
+const prefill = @import("cuda_prefill.zig");
+const lanes = @import("lanes");
 
 const FakeEngine = struct {
     taps: [40]u32 = undefined,
@@ -78,23 +81,42 @@ test "a ring shorter than the prompt refuses wrapped rows instead of recording o
     try std.testing.expect(host.holds(10, 6, 4, 4));
 }
 
+test "a tree keep leaves the target's tap ring to the drafter, without in-place compaction" {
+    try std.testing.expect(!@hasDecl(cache_mod.Cache, "tapMove"));
+}
+
+test "a tree keep records path rows [0, 2, 3], never compacted rows [0, 1, 2]" {
+    const path = [_]u32{ 0, 2, 3 };
+    try std.testing.expectEqual(@as(u64, 10), lanes.recorder.keptRow(10, &path, 0));
+    try std.testing.expectEqual(@as(u64, 12), lanes.recorder.keptRow(10, &path, 1));
+    try std.testing.expectEqual(@as(u64, 13), lanes.recorder.keptRow(10, &path, 2));
+}
+
+test "MTP prompt-tap skipping is off while recording and unchanged otherwise" {
+    try std.testing.expect(!prefill.mtpPromptTaps(true, true));
+    try std.testing.expect(prefill.mtpPromptTaps(true, false));
+    try std.testing.expect(!prefill.mtpPromptTaps(false, false));
+}
+
 test "a host readback row is every lens tap, tap-major inside each row" {
     try std.testing.expectEqual(@as(usize, 23 * 8 * 2), host.rowBytes(23, 8));
     try std.testing.expectEqual(@as(usize, (2 * 5 + 3) * 6), host.hostOffset(2, 3, 5, 6));
     try std.testing.expectEqual(@as(usize, 0), host.hostOffset(0, 0, 5, 6));
 }
 
-test "the engine's tap store is not capped at eight" {
+test "the engine's tap store is not capped at eight or sixty-four" {
     var e: E.Engine = undefined;
     e.gpa = std.testing.allocator;
     e.n_taps = 0;
     e.g = undefined;
-    e.g.layers = 32;
+    e.g.layers = 128;
     e.g.whole = 0;
     e.g.loop = null;
-    const list = [_]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21, 22, 23, 24, 25, 29, 30, 31 };
-    try e.setTaps(&list);
-    try std.testing.expectEqual(@as(usize, 23), e.n_taps);
-    try std.testing.expectEqualSlices(u32, &list, e.taps[0..e.n_taps]);
-    try std.testing.expectError(error.BadTap, e.setTaps(&.{32}));
+    const list = try std.testing.allocator.alloc(u32, 80);
+    defer std.testing.allocator.free(list);
+    for (list, 0..) |*layer, i| layer.* = @intCast(i);
+    try e.setTaps(list);
+    try std.testing.expectEqual(@as(usize, 80), e.n_taps);
+    try std.testing.expectEqualSlices(u32, list, e.taps[0..e.n_taps]);
+    try std.testing.expectError(error.BadTap, e.setTaps(&.{128}));
 }

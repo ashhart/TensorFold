@@ -53,6 +53,11 @@ fn initialMtpPromptRows(direct_mtp_norm: bool, configured_rows: usize) usize {
     return if (direct_mtp_norm) configured_rows else tap_window;
 }
 
+/// MTP's prompt rows are skipped only when no recorder reads the whole prompt's tap ring.
+pub fn mtpPromptTaps(mtp: bool, recording: bool) bool {
+    return mtp and !recording;
+}
+
 fn stepEndAtMtpSuffix(at: usize, end: usize, from: ?usize) usize {
     const boundary = from orelse return end;
     return if (at < boundary and boundary < end) boundary else end;
@@ -412,8 +417,8 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
     // the images a kept state holds skip the tower (their rows are never spliced); positions still come from all
     const media: ?vision_prompt.Media = if (stream.images.len > 0) try vision_prompt.Media.init(self.gpa, self.vision.?, ids, stream.images, at) else null;
     stream.fill_at.store(@intCast(at), .monotonic);
-    const mtp_prompt_taps = self.mtp != null;
     const recording = if (comptime @hasField(@TypeOf(self.*), "record_on")) self.record_on else false;
+    const mtp_prompt_taps = mtpPromptTaps(self.mtp != null, recording);
     // MTP reuses normalized rows only before the next target forward overwrites the shared buffer.
     const direct_mtp_norm = if (comptime @TypeOf(self.e) == *E.Engine)
         !recording and stepped and mtp_prompt_taps and stream.drafts and !self.e.g.bf16 and self.e.learning == null and

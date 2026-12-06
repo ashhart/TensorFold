@@ -12,12 +12,18 @@ const disk = @import("learned_disk.zig");
 /// A stream's files, appended row by row: u32 tokens, u32 cache rows, u8 kinds (1: a reply's row), the features.
 const exts = [_][]const u8{ ".tok", ".pos", ".kind", ".st" };
 
+/// The cache row a tree keep's `path[index]` row comes from, before any in-place ring compaction.
+pub fn keptRow(start: u64, path: []const u32, index: usize) u64 {
+    return start + path[index];
+}
+
 /// What the recorder keeps of a stream it writes.
 const Open = struct {
     base: []u8, // the files' path without the extension
     files: [exts.len]Io.File,
     rows: u64 = 0,
     from: ?u64 = null, // the cache length the last verify started from: its kept rows are written before the next
+    path: ?[]u32 = null, // a non-prefix tree keep's window rows, in the order the kept tokens take them
     layout: ?be.Features = null, // the first rows' row_bytes and dtype; later rows must match
     gap: ?[]const u8 = null, // why the stream's rows stopped there (static text)
 };
@@ -116,6 +122,28 @@ pub const Recorder = struct {
         };
     }
 
+    /// A tree keep's non-prefix path: the rows its kept tokens came from, relative to the verify's cache length.
+    pub fn keptPath(r: *Recorder, windows: []const be.Window, paths: []const []const u32) void {
+        for (windows, paths) |w, path| if (r.streams.getPtr(w.stream)) |o| {
+            if (o.path) |old| {
+                r.gpa.free(old);
+                o.path = null;
+            }
+            if (o.gap != null or path.len == 0) continue;
+            var prefix = true;
+            for (path, 0..) |row, i| if (row != i) {
+                prefix = false;
+                break;
+            };
+            if (prefix) continue;
+            const copy = r.gpa.dupe(u32, path) catch {
+                o.gap = "the kept path could not be copied";
+                continue;
+            };
+            o.path = copy;
+        };
+    }
+
     /// A one-token round holds no rows for the recorder: the stream's files end before it.
     pub fn untracked(r: *Recorder, s: *Stream) void {
         if (r.streams.getPtr(s)) |o| if (o.gap == null) {
@@ -149,9 +177,13 @@ pub const Recorder = struct {
     }
 
     fn flush(r: *Recorder, target: be.Backend, s: *Stream, o: *Open) void {
-        const from = o.from orelse return;
+        const from = o.from;
         o.from = null;
-        if (s.cache_len > from) r.write(target, s, o, from, @intCast(s.cache_len - from));
+        if (from) |start| if (s.cache_len > start) r.write(target, s, o, start, @intCast(s.cache_len - start));
+        if (o.path) |p| {
+            r.gpa.free(p);
+            o.path = null;
+        }
     }
 
     /// Cache rows [start, start + count): their tokens, rows, kinds and features, or the gap that stops the stream.
@@ -166,6 +198,10 @@ pub const Recorder = struct {
 
     fn append(r: *Recorder, target: be.Backend, s: *Stream, o: *Open, start: u64, count: u32) !?[]const u8 {
         if (start + count > s.context.items.len) return "rows past the stream's tokens";
+        if (o.path) |path| {
+            if (path.len != count) return "the kept path changed";
+            return r.appendPath(target, s, o, start, path);
+        }
         const f = target.hostFeatures(s, r.taps, start, count) catch return "the target gave no rows";
         if (f.space != .host or f.ready != .none) return "rows not ready on the host";
         if (f.rows != count) return "the target gave other rows";
@@ -183,10 +219,37 @@ pub const Recorder = struct {
         return null;
     }
 
+    /// A tree keep's selected rows, one at a time from the unmodified tap ring, in kept-token order.
+    fn appendPath(r: *Recorder, target: be.Backend, s: *Stream, o: *Open, start: u64, path: []const u32) !?[]const u8 {
+        for (0..path.len) |i| {
+            const at = keptRow(start, path, i);
+            if (at >= s.context.items.len) return "rows past the stream's tokens";
+            const f = target.hostFeatures(s, r.taps, at, 1) catch return "the target gave no rows";
+            if (f.space != .host or f.ready != .none) return "rows not ready on the host";
+            if (f.rows != 1) return "the target gave other rows";
+            if (o.layout) |l| if (l.row_bytes != f.row_bytes or l.dtype != f.dtype) return "the rows changed shape";
+            o.layout = f;
+            const token: u32 = s.context.items[at];
+            const position: u32 = @intCast(at);
+            const kind = [1]u8{@intFromBool(at >= s.prompt_len)};
+            const rows: [*]const u8 = @ptrFromInt(f.buffer + f.offset);
+            try o.files[0].writeStreamingAll(r.io, std.mem.asBytes(&token));
+            try o.files[1].writeStreamingAll(r.io, std.mem.asBytes(&position));
+            try o.files[2].writeStreamingAll(r.io, &kind);
+            try o.files[3].writeStreamingAll(r.io, rows[0..f.row_bytes]);
+            o.rows += 1;
+        }
+        return null;
+    }
+
     /// The files closed, then `<base>.json`: rows, taps, layout, the first row, and the logprob rows if asked.
     fn close(r: *Recorder, s: *Stream, o: *Open, why: ?[]const u8) void {
         defer r.gpa.free(o.base);
         for (o.files) |f| f.close(r.io);
+        if (o.path) |p| {
+            r.gpa.free(p);
+            o.path = null;
+        }
         if (why) |w| if (o.gap == null) {
             o.gap = w;
         };
@@ -311,7 +374,9 @@ pub const Recorded = struct {
         return x.inner.verify(w, out);
     }
     fn keep(p: *anyopaque, w: []const be.Window, paths: []const []const u32) anyerror!void {
-        return of(p).inner.keep(w, paths);
+        const x = of(p);
+        try x.inner.keep(w, paths);
+        x.recorder.keptPath(w, paths);
     }
     fn draft(p: *anyopaque, r: []const be.DraftRequest) anyerror!void {
         return of(p).inner.draft(r);
