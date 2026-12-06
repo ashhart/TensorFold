@@ -1,0 +1,156 @@
+//! DFlash2's draft kernels on CUDA: norms, block_attention, Inkling's top-16, qwen4_dflash2's conv/RoPE/gather.
+const std = @import("std");
+const hk = @import("dflash2_host_kernels.zig");
+
+const Conv = extern struct { rows: u32, width: u32, group: u32, block: u32, branch: u32, residual: u32 };
+const Rope = extern struct { rows: u32, heads: u32, dim: u32 };
+const Heads = extern struct { n: u32, heads: u32, dim: u32, cap: u32, begin: u64 };
+const Topk = extern struct { rows: u32, vocab: u32, k: u32, stride: u32 };
+
+/// The small per-call words: positions [128] i32, the attention table and length, RoPE's table, top-k values and ids.
+const at_pos = 0;
+const at_table = 512;
+const at_lens = 528;
+const at_inv = 1024;
+const at_vals = 2048;
+const at_ids = 3072;
+const small_bytes = 4096;
+
+pub fn Kernels(comptime C: type) type {
+    const B = @import("cuda_storage.zig").Backend(C);
+    const Scratch = @import("arena.zig").Arena(B);
+    const T = Scratch.Tensor;
+    return struct {
+        const Self = @This();
+        pub const Attend_ = hk.Attend(T, B.Buffer);
+        /// qwen4_dflash2's image and inkling2_dflash2's (its top-16 kernel only).
+        pub const Images = struct { draft: []const u8, topk: []const u8 };
+        a: std.mem.Allocator,
+        b: *B,
+        draft: C.Module,
+        topk_module: C.Module,
+        conv_fn: C.Function,
+        rope_fn: C.Function,
+        heads_fn: C.Function,
+        topk_fn: C.Function,
+        norms: C.norms.Norms,
+        attention: C.block_attention.BlockAttention,
+        small: B.Buffer,
+        inv_theta: f64 = 0,
+        inv_dim: u32 = 0,
+        pub fn load(a: std.mem.Allocator, b: *B, images: Images) !*Self {
+            try b.enter();
+            const k = try a.create(Self);
+            errdefer a.destroy(k);
+            var draft = try C.Module.load(b.driver, images.draft);
+            errdefer draft.unload();
+            var topk_module = try C.Module.load(b.driver, images.topk);
+            errdefer topk_module.unload();
+            var norms = try C.norms.Norms.load(b.driver);
+            errdefer norms.unload();
+            var attention = try C.block_attention.BlockAttention.load(b.driver);
+            errdefer attention.unload();
+            k.* = .{ .a = a, .b = b, .draft = draft, .topk_module = topk_module, .conv_fn = try draft.function("tf_q4d2_conv"), .rope_fn = try draft.function("tf_q4d2_rope"), .heads_fn = try draft.function("tf_q4d2_heads"), .topk_fn = try topk_module.function("tf_ink2_df2_topk16"), .norms = norms, .attention = attention, .small = try b.allocate(small_bytes) };
+            return k;
+        }
+        pub fn deinit(k: *Self) void {
+            k.b.drain() catch {};
+            k.b.release(k.small);
+            k.attention.unload();
+            k.norms.unload();
+            k.topk_module.unload();
+            k.draft.unload();
+            k.a.destroy(k);
+        }
+        fn addr(t: T) u64 {
+            return t.buffer.ptr + t.offset;
+        }
+        fn launch(k: *Self, f: C.Function, x: u32, y: u32, threads: u32, args: *C.Args) !void {
+            try C.launch.launch(f, .{ .grid = .{ .x = x, .y = y }, .block = .{ .x = threads } }, k.b.stream, args);
+        }
+        pub fn rms(k: *Self, x: T, w: T, heads: u32, dim: u32, eps: f32, y: T) !void {
+            if (x.width != @as(usize, heads) * dim or w.width != dim or w.kind != .f32 or x.rows != y.rows or x.width != y.width) return error.DraftOperatorShape;
+            try k.norms.rms(k.b.stream, addr(x), .bf16, addr(w), addr(y), .bf16, x.rows * heads, dim, eps);
+        }
+        pub fn rope(k: *Self, x: T, positions: []const u64, heads: u32, dim: u32, theta: f64, y: T) !void {
+            if (x.width != @as(usize, heads) * dim or positions.len != x.rows or x.rows > 128 or dim % 2 != 0 or dim > 512) return error.DraftOperatorShape;
+            var pos: [128]i32 = undefined;
+            for (pos[0..positions.len], positions) |*p, q| p.* = std.math.cast(i32, q) orelse return error.DraftOperatorShape;
+            try k.b.write(k.small, at_pos, std.mem.sliceAsBytes(pos[0..positions.len]));
+            if (theta != k.inv_theta or dim != k.inv_dim) {
+                var inv: [256]f32 = undefined;
+                for (inv[0 .. dim / 2], 0..) |*v, i| v.* = hk.inverse(theta, dim, i);
+                try k.b.write(k.small, at_inv, std.mem.sliceAsBytes(inv[0 .. dim / 2]));
+                k.inv_theta = theta;
+                k.inv_dim = dim;
+            }
+            var args: C.Args = .{};
+            for ([_]u64{ addr(x), k.small.ptr + at_pos, k.small.ptr + at_inv }) |p| args.add(p);
+            args.add(Rope{ .rows = @intCast(x.rows), .heads = heads, .dim = dim });
+            args.add(addr(y));
+            try k.launch(k.rope_fn, @intCast(x.rows), heads, 64, &args);
+        }
+        pub fn conv(k: *Self, x: T, dynamic: T, base: T, residual: ?T, branch: u32, group: u32, block: u32, y: T) !void {
+            const width = x.width;
+            if (group == 0 or width % group != 0 or block == 0 or branch > 1 or base.width != 4 * width or dynamic.width != 4 * (width / group) or dynamic.rows != x.rows or y.rows != x.rows) return error.DraftOperatorShape;
+            var args: C.Args = .{};
+            for ([_]u64{ addr(x), addr(dynamic), addr(base), if (residual) |r| addr(r) else 0 }) |p| args.add(p);
+            args.add(Conv{ .rows = @intCast(x.rows), .width = @intCast(width), .group = group, .block = block, .branch = branch, .residual = @intFromBool(residual != null) });
+            args.add(addr(y));
+            try k.launch(k.conv_fn, @intCast((width + 255) / 256), @intCast(x.rows), 256, &args);
+        }
+        fn gather(k: *Self, src: u64, n: usize, heads: u32, dim: u32, cap: usize, begin: u64, dst: u64) !void {
+            var args: C.Args = .{};
+            args.add(src);
+            args.add(Heads{ .n = @intCast(n), .heads = heads, .dim = dim, .cap = @intCast(cap), .begin = begin });
+            args.add(dst);
+            try k.launch(k.heads_fn, @intCast(n), heads, 128, &args);
+        }
+        /// block_attention reads head-major rows: the query, the block's keys and values, the ring's kept rows.
+        pub fn attend(k: *Self, s: Attend_, scratch: *Scratch, y: T) !void {
+            const rows = s.q.rows;
+            if (s.dim != 128 or rows == 0 or rows > 16 or s.k.rows != rows or s.v.rows != rows or s.end - s.begin >= s.cap or y.width != @as(usize, s.heads) * s.dim) return error.DraftOperatorShape;
+            const kept: usize = @intCast(s.end - s.begin);
+            const qh = try scratch.take(rows * s.heads, s.dim, .bf16);
+            const kh = try scratch.take(rows * s.kv_heads, s.dim, .bf16);
+            const vh = try scratch.take(rows * s.kv_heads, s.dim, .bf16);
+            try k.gather(addr(s.q), rows, s.heads, s.dim, rows, 0, addr(qh));
+            try k.gather(addr(s.k), rows, s.kv_heads, s.dim, rows, 0, addr(kh));
+            try k.gather(addr(s.v), rows, s.kv_heads, s.dim, rows, 0, addr(vh));
+            const ck = try scratch.take(@max(kept, 1) * s.kv_heads, s.dim, .bf16);
+            const cv = try scratch.take(@max(kept, 1) * s.kv_heads, s.dim, .bf16);
+            if (kept > 0) {
+                try k.gather(s.keys.ptr, kept, s.kv_heads, s.dim, s.cap, s.begin, addr(ck));
+                try k.gather(s.values.ptr, kept, s.kv_heads, s.dim, s.cap, s.begin, addr(cv));
+            }
+            const table = [2]u64{ addr(ck), addr(cv) };
+            try k.b.write(k.small, at_table, std.mem.sliceAsBytes(&table));
+            const lens = [1]i32{@intCast(kept)};
+            try k.b.write(k.small, at_lens, std.mem.sliceAsBytes(&lens));
+            try k.attention.run(k.b.stream, addr(qh), addr(kh), addr(vh), k.small.ptr + at_table, k.small.ptr + at_lens, addr(y), .{ .h = s.heads, .hk = s.kv_heads, .rows = rows, .block = rows, .window = s.window, .scale = s.scale, .causal = s.causal });
+        }
+        /// Inkling's top-16 (sorted, ties to the lower id), read back; a row it marks non-finite refuses.
+        pub fn topk(k: *Self, logits: T, kk: u32, ids: []u32, values: []f32) !void {
+            const rows = logits.rows;
+            if (kk == 0 or kk > 16 or rows == 0 or rows * kk > 256 or ids.len != rows * kk or values.len != ids.len) return error.DraftOperatorShape;
+            var args: C.Args = .{};
+            args.add(addr(logits));
+            args.add(Topk{ .rows = @intCast(rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) });
+            args.add(k.small.ptr + at_vals);
+            args.add(k.small.ptr + at_ids);
+            try k.launch(k.topk_fn, @intCast(rows), 1, 256, &args);
+            try k.b.read(k.small, at_vals, std.mem.sliceAsBytes(values));
+            try k.b.read(k.small, at_ids, std.mem.sliceAsBytes(ids));
+            for (ids, values) |id, v| if (id >= logits.width or !std.math.isFinite(v)) return error.DraftLatticeFinite;
+        }
+    };
+}
+
+test "DFlash2 CUDA argument words match qwen4_dflash2.cu's and inkling2's by-value structs" {
+    try std.testing.expectEqual(@as(usize, 24), @sizeOf(Conv));
+    try std.testing.expectEqual(@as(usize, 12), @sizeOf(Rope));
+    try std.testing.expectEqual(@as(usize, 24), @sizeOf(Heads));
+    try std.testing.expectEqual(@as(usize, 8), @offsetOf(Heads, "begin") / 2);
+    try std.testing.expectEqual(@as(usize, 16), @sizeOf(Topk));
+    try std.testing.expect(at_ids + 256 * 4 <= small_bytes and at_vals + 256 * 4 <= at_ids and at_inv + 256 * 4 <= at_vals);
+}
