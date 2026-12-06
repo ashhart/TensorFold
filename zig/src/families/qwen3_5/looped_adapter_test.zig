@@ -443,6 +443,31 @@ test "looped adapter dims: a base config that is missing a width or not 64 layer
     }
 }
 
+// The real base with one width raised until a derived width overflows: refused by name, not trapped.
+fn expectOverflow(from: []const u8, to: []const u8, says: []const u8) !void {
+    const sink = config.report;
+    config.report = capture;
+    defer config.report = sink;
+    const text = try vary(from, to);
+    defer t.allocator.free(text);
+    logged_len = 0;
+    try t.expectError(error.BadBaseConfig, dimsOf(text));
+    try t.expectEqualStrings(says, logged[0..logged_len]);
+}
+
+test "looped adapter dims: a head_dim whose product overflows is refused" {
+    try expectOverflow("\"head_dim\": 256", "\"head_dim\": 9223372036854775807", "the base config.json text_config num_attention_heads * head_dim overflows");
+}
+
+test "looped adapter dims: a linear_value_head_dim whose product overflows is refused" {
+    try expectOverflow("\"linear_value_head_dim\": 128", "\"linear_value_head_dim\": 9223372036854775807", "the base config.json text_config linear_num_value_heads * linear_value_head_dim overflows");
+}
+
+test "looped adapter dims: a linear_value_head_dim whose product fits but whose qkv sum overflows is refused" {
+    // 48 * 384307168202282325 = 18446744073709551600 fits in 64 bits; adding the key term 2 * 16 * 128 = 4096 does not
+    try expectOverflow("\"linear_value_head_dim\": 128", "\"linear_value_head_dim\": 384307168202282325", "the base config.json text_config 2 * linear_num_key_heads * linear_key_head_dim + linear_num_value_heads * linear_value_head_dim overflows");
+}
+
 test "looped adapter tensors: a base of another width refuses the published adapter, naming the tensor and both shapes" {
     const a = try published();
     var f: Fake = .{};

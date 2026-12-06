@@ -33,6 +33,15 @@ fn uint(o: std.json.ObjectMap, key: []const u8) Error!usize {
     return std.math.cast(usize, x.integer) orelse error.BadBaseConfig;
 }
 
+fn overflow(comptime what: []const u8) Error {
+    config.say("the base config.json text_config " ++ what ++ " overflows", .{});
+    return error.BadBaseConfig;
+}
+
+fn mul(a: usize, b: usize, comptime what: []const u8) Error!usize {
+    return std.math.mul(usize, a, b) catch overflow(what);
+}
+
 /// Read a Qwen3.5 text config (`root` is config.json parsed) and refuse a base that is not 64 layers.
 pub fn fromConfig(root: std.json.Value) Error!Dims {
     if (root != .object or root.object.get("text_config") == null or root.object.get("text_config").? != .object) {
@@ -52,14 +61,21 @@ pub fn fromConfig(root: std.json.Value) Error!Dims {
     const v_heads = try uint(t, "linear_num_value_heads");
     const dk = try uint(t, "linear_key_head_dim");
     const dv = try uint(t, "linear_value_head_dim");
+    // Every field is read before any width is derived, so a missing field is reported as it was.
+    const hidden = try uint(t, "hidden_size");
+    const intermediate = try uint(t, "intermediate_size");
+    const kv_heads = try uint(t, "num_key_value_heads");
+    const attn_in = try mul(heads, head_dim, "num_attention_heads * head_dim");
+    const lin_in = try mul(v_heads, dv, "linear_num_value_heads * linear_value_head_dim");
+    const k_term = try mul(2, try mul(k_heads, dk, "2 * linear_num_key_heads * linear_key_head_dim"), "2 * linear_num_key_heads * linear_key_head_dim");
     return .{
-        .hidden = try uint(t, "hidden_size"),
-        .intermediate = try uint(t, "intermediate_size"),
-        .q_out = gate * heads * head_dim,
-        .kv_out = try uint(t, "num_key_value_heads") * head_dim,
-        .attn_in = heads * head_dim,
-        .lin_in = v_heads * dv,
-        .qkv_out = 2 * k_heads * dk + v_heads * dv,
+        .hidden = hidden,
+        .intermediate = intermediate,
+        .q_out = try mul(gate, attn_in, "attn_output_gate * num_attention_heads * head_dim"),
+        .kv_out = try mul(kv_heads, head_dim, "num_key_value_heads * head_dim"),
+        .attn_in = attn_in,
+        .lin_in = lin_in,
+        .qkv_out = std.math.add(usize, k_term, lin_in) catch return overflow("2 * linear_num_key_heads * linear_key_head_dim + linear_num_value_heads * linear_value_head_dim"),
         .gate_out = v_heads,
     };
 }
