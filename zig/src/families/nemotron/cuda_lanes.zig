@@ -338,6 +338,11 @@ pub const Cuda = struct {
         if (self.e.n_draft_taps > 0) {
             if (taps.len != self.e.n_draft_taps) return error.TapsMismatch;
             for (taps, self.e.draft_taps[0..taps.len]) |t, armed| if (t != armed) return error.TapsMismatch;
+            // The ring view is position-addressed, not a linear slice: the drafter's gather reads
+            // slot (start + i) % tap_rows (qwen35_draft.cu's tf_q35d_gather_taps), so a span across
+            // the ring's end wraps there, row by row. A span wider than the ring itself can never
+            // name distinct rows - its slots alias - so refuse it before the pointer leaves.
+            if (count > self.e.tap_rows) return error.RowsNotHeld;
             return .{ .buffer = self.e.tap_ring, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_draft_taps * self.e.c.hidden * 2), .space = .device, .dtype = .bf16 };
         }
         if (self.tapped == null or taps.len != 1 or taps[0] != engine.finalTap(self.e.c)) return error.UnsupportedTaps;
@@ -568,4 +573,22 @@ test "zero grant: Nemotron CUDA preserves later drafts through a long shared ski
     b.mtp_drafts = null;
     b.mtp_confidence = null;
     try lanes.shared_draft_check.check(b.facts(), false);
+}
+
+test "the drafter's ring view is bounded by the ring's rows (BLOCKER 1)" {
+    var e: Engine = undefined;
+    e.c.hidden = 128;
+    e.n_draft_taps = 2;
+    e.draft_taps = .{ 5, 7, 0, 0, 0, 0, 0, 0 };
+    e.tap_rows = 64;
+    e.tap_ring = 0x9A0000;
+    var c: Cuda = undefined;
+    c.e = &e;
+    const taps = [_]u32{ 5, 7 };
+    // a full circumference fits: the view rides the ring pointer, the gather wraps it
+    const f = try Cuda.featuresFn(@ptrCast(&c), undefined, &taps, 40, 64);
+    try std.testing.expectEqual(@as(u64, 0x9A0000), f.buffer);
+    try std.testing.expectEqual(@as(u32, 64), f.rows);
+    // one row more than the ring's rows aliases its own slots: refused, no ring pointer leaves
+    try std.testing.expectError(error.RowsNotHeld, Cuda.featuresFn(@ptrCast(&c), undefined, &taps, 40, 65));
 }
