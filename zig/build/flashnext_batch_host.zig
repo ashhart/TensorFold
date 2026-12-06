@@ -98,4 +98,8 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const plan_step = b.step("test-flashnext-mtp-plan-host", "The batched MTP head's requests fit the admitted capacity, without a device");
     plan_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = plan })).step);
     all.dependOn(plan_step);
+    const geometry = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/geometry.zig"), .target = b.graph.host });
+    const geometry_step = b.step("test-flashnext-geometry-host", "Flash Next's shape from a checkpoint config: today's compiled shapes and the 35B-A3B's own");
+    geometry_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = geometry })).step);
+    all.dependOn(geometry_step);
 }
