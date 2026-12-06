@@ -105,6 +105,19 @@ class Cut(unittest.TestCase):
         with self.assertRaises(SystemExit):
             main([str(self.src), str(dst), '--layers', '3'])
 
+    def test_a_shard_named_outside_the_folder_is_refused_before_any_write(self):
+        index_path = self.src / 'model.safetensors.index.json'
+        index = json.loads(index_path.read_text())
+        name = 'model-00003-of-00003.safetensors'
+        write_shard(Path(self.tmp.name) / name, SHARDS[name])
+        index['weight_map'] = {k: '../' + v if v == name else v for k, v in index['weight_map'].items()}
+        index_path.write_text(json.dumps(index))
+        dst = Path(self.tmp.name) / 'out' / 'deep' / 'cut'
+        with self.assertRaises(SystemExit):
+            main([str(self.src), str(dst), '--layers', '3'])
+        self.assertFalse((dst.parent / name).exists())
+        self.assertFalse(dst.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

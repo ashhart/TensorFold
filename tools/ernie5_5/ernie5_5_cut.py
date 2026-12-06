@@ -79,9 +79,13 @@ def main(argv=None):
         raise SystemExit(f'{a.dst} exists')
     c = config(a.src, a.layers)
     index = json.loads((a.src / 'model.safetensors.index.json').read_text(encoding='utf-8'))
+    files = sorted(set(index['weight_map'].values()))
+    for f in files:
+        if f in ('', '..') or Path(f).name != f:
+            raise SystemExit(f'the index names shard {f!r}: shards are files in the folder itself')
     a.dst.mkdir(parents=True)
     weight_map, total = {}, 0
-    for f in sorted(set(index['weight_map'].values())):
+    for f in files:
         names, size = shard(a.src / f, a.dst / f, a.layers)
         weight_map.update(dict.fromkeys(names, f))
         total += size
