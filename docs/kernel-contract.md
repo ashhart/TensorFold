@@ -1178,7 +1178,9 @@ the norm's weight times the bf16 collapse, rounded to bf16 once. Each output is 
 GLM's float32-weight finish is: the normed rows, post and comb (`ernie5_5/mhc.zig`), from rows near unit RMS, offset
 by 8 and below 1e-6, where the mix RMS's eps outweighs sqrt(mean); gate 4 runs pre at 1/2 on one stream, where every
 fp32 sum is exact (`ernie5_5-mhc`; two controls: the plain mix RMS 1 / sqrt(mean + eps), and comb's softmax over a
-column).
+column). A verify window's few rows take pre split: `tf_ernie55_mhc_mix` sums each mix of each row in a block of its
+own, each thread's chain and the warps' order as pre's, and `tf_ernie55_mhc_pre_mixed` finishes from those mixes; the
+three outputs are held to the same bounds (one control: every row's mixes from row 0's streams).
 CUDA also checks GigaChat 4's GatedNorm (`gigachat4/gated_norm.cu`, `tf_gc4_gated_norm`), one row a block: the RMSNorm
 times its weight, rounded to bf16, then the row times 2 sigmoid(down(silu(up(row)))) through the 16-wide gate, with
 torch's bf16 roundings after the normed row, up, silu, down and the sigmoid, and the scaled row's. Each output must

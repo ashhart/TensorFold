@@ -172,7 +172,7 @@ pub const Model = struct {
         for (&m.res) |*r| r.* = try m.buf(rows * wide * 2);
         m.h = try m.buf(rows * hidden * 2);
         m.x = try m.buf(rows * hidden * 2);
-        m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4) };
+        m.mix = .{ .post = try m.buf(rows * c.hc.streams * 4), .comb = try m.buf(rows * c.hc.streams * c.hc.streams * 4), .mix_rows = m.heads(), .mixes = try m.buf(m.heads() * @import("cuda_mhc.zig").mix_words * 4) };
         const width = m.store.width();
         const hca_nch = (width + hca_cuda.hca.chunk - 1) / hca_cuda.hca.chunk;
         const hca_part = hca_nch * rows * a.heads;
