@@ -28,6 +28,7 @@ pub fn Pack(comptime C: type) type {
         descriptors: C.DeviceBuffer,
         routed: T.MoeLayer,
         shared: T.MoeLayer,
+        plan: @import("cuda_tfq6_decode.zig").Plan = .{},
 
         fn inspect(io: std.Io, file: std.Io.File) !usize {
             const stat = try file.stat(io);

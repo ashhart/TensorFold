@@ -66,6 +66,7 @@ const glue = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=t
 
 pub const kernels = [_]Kernel{
     .{ .name = "qwen4_projection", .flags = glue },
+    .{ .name = "qwen4_moe_decode", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     .{ .name = "qwen4_gdn", .flags = glue },
     .{ .name = "qwen4_hc", .flags = glue },
     .{ .name = "qwen4_ple", .flags = glue },

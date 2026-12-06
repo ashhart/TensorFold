@@ -8,6 +8,7 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     var count: usize = 0;
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
+        if (std.mem.eql(u8, record.launch.image, "qwen4_moe_decode")) continue;
         count += 1;
         const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
         try t.expect(measured[4].regs > 0);
@@ -34,4 +35,19 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
     try t.expectEqual(@as(usize, 42), count);
+}
+
+test "Qwen4 CUDA receipts: one-row experts remain unqualified until measured" {
+    var count: usize = 0;
+    for (registry.all_cuda) |record| {
+        if (!std.mem.eql(u8, record.launch.image, "qwen4_moe_decode")) continue;
+        count += 1;
+        try std.testing.expectEqualDeep(registry.none, record.usage);
+        try std.testing.expect(record.later_pending);
+        try std.testing.expectEqual(@as(u32, 256), record.launch.threads);
+        for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 3 } }) |compiler|
+            try std.testing.expectEqualDeep(registry.none, registry.usageFor(record, compiler));
+        try std.testing.expectEqual(@as(usize, 5), try registry.checkCuda(std.testing.allocator, &.{record}, true));
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
 }
