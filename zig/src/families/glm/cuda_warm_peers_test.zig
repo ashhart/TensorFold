@@ -169,14 +169,18 @@ test "GLM warm peers: one rank does nothing and malformed placement refuses befo
     try t.expectEqual(@as(usize, 0), Fake.count);
 }
 
-test "GLM warm peers: the prefill selector picks the warm-up, ring its neighbours, gather its all-gather, split every peer" {
-    for ([_]?[]const u8{ null, "split", "gather", "ring" }) |mode| {
+test "GLM warm peers: the prefill selector picks the warm-up, ring and bi their neighbours, gather its all-gather, split every peer" {
+    for ([_]?[]const u8{ null, "split", "gather", "ring", "bi" }) |mode| {
         Fake.mode = mode;
         var why: []const u8 = "";
         const settings = try ranks.Settings.read(Fake.get, &why);
-        const want: warm.Peers = if (mode == null or std.mem.eql(u8, mode.?, "split")) .every else if (std.mem.eql(u8, mode.?, "ring")) .neighbours else .gather;
+        const want: warm.Peers = if (mode == null or std.mem.eql(u8, mode.?, "split")) .every else if (std.mem.eql(u8, mode.?, "gather")) .gather else .neighbours;
         const peers = warm.Peers.of(settings.split, settings.ring);
         try t.expectEqual(want, peers);
+        if (mode != null and std.mem.eql(u8, mode.?, "bi")) { // bi is split on the ring, its fingerprint (4) apart from ring's (2)
+            try t.expect(settings.split and settings.ring and settings.bi);
+            try t.expectEqual(@as(u32, 4), ranks.Fingerprint.of(4, 0, settings, 8192, true, @splat(0), @splat(0), ranks.hashBytes("/c")).split);
+        }
         const g = Fake.group(0, 4);
         Fake.reset();
         try Fake.run(&g, peers);

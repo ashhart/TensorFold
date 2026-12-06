@@ -169,7 +169,7 @@ pub fn shareTaps(f: *const Forward, t: taps.Taps, cut: []const [2]usize) !void {
     }
 }
 
-/// A piece's partials on the side stream: gathered whole, or split (each rank's rows of every partial to their owner).
+/// A piece's partials on the side stream: gathered whole, or split to their owner, relayed one way or both (bi).
 pub fn partials(f: *const Forward, p: *const Pieces, lo: usize, n: usize, split: bool) !void {
     const D = f.ranks[0].w.config.hidden;
     const world = f.ranks[0].w.share.world;
@@ -194,7 +194,7 @@ pub fn partials(f: *const Forward, p: *const Pieces, lo: usize, n: usize, split:
             const r = f.ranks[0];
             const me = r.w.share.rank;
             const plan: relay.Relay = .{ .world = world, .rank = me, .n = n };
-            if (f.ring) try relay.partials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
+            if (f.bi) try relay.biPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else if (f.ring) try relay.partials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
         },
     }
 }
