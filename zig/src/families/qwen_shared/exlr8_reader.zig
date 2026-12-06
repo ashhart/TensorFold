@@ -1,7 +1,9 @@
-//! Owned EXLR8 mappings and profile; all placement, record and checksum checks precede backend weight allocation.
+//! Owned EXLR8 mappings (format and releases by Kindling AI); placement, record and checksum checks precede uploads.
 const std = @import("std");
 const schema = @import("exlr8_plan.zig");
 pub const default_profile = "bit235";
+/// With no --variant, a release without bit235 serves its K4 manifest.
+pub const default_variant = "k4";
 pub fn manifestFormat(text: []const u8) bool {
     return std.mem.eql(u8, text, "exlr8-v2-manifest") or std.mem.eql(u8, text, "exlr8-v4-manifest");
 }
@@ -26,11 +28,12 @@ pub fn Reader(comptime ex: type) type {
         }
         /// Legacy formats never enter the new refusal gates, even when their folders contain other manifests.
         pub fn probe(a: std.mem.Allocator, io: std.Io, root: []const u8) !bool {
-            const name = try selected(a, io, root) orelse return false;
+            const name = try selected(a, io, root, null) orelse return false;
             a.free(name);
             return true;
         }
-        fn selected(a: std.mem.Allocator, io: std.Io, root: []const u8) !?[]u8 {
+        /// The manifest name `open` reads: `wanted` when present, else bit235, else k4, else the first found.
+        pub fn selected(a: std.mem.Allocator, io: std.Io, root: []const u8, wanted: ?[]const u8) !?[]u8 {
             const path = try std.fmt.allocPrint(a, "{s}/manifests", .{root});
             defer a.free(path);
             var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| switch (err) {
@@ -67,34 +70,40 @@ pub fn Reader(comptime ex: type) type {
                 if (format != .string or !manifestFormat(format.string)) continue;
                 const identity = v.object.get("name");
                 const name = if (identity != null and identity.? == .string) identity.?.string else item.name;
-                if (std.mem.eql(u8, name, default_profile)) {
+                if (std.mem.eql(u8, name, wanted orelse default_profile)) {
                     if (fallback) |old| a.free(old);
                     fallback = null;
                     return try a.dupe(u8, name);
                 }
-                if (fallback == null) fallback = try a.dupe(u8, name);
+                const preferred = wanted == null and std.mem.eql(u8, name, default_variant);
+                if (fallback == null or preferred) {
+                    if (fallback) |old| a.free(old);
+                    fallback = try a.dupe(u8, name);
+                }
             }
             return fallback;
         }
-        pub fn open(a: std.mem.Allocator, io: std.Io, root: []const u8, profile: []const u8, why: *schema.Problem) !?*Self {
-            const chosen = selected(a, io, root) catch |err| {
-                why.set("manifests", profile, @errorName(err));
+        /// `variant` is --variant (null: bit235, else k4); a release without that manifest is refused by name.
+        pub fn open(a: std.mem.Allocator, io: std.Io, root: []const u8, variant: ?[]const u8, why: *schema.Problem) !?*Self {
+            const chosen = selected(a, io, root, variant) catch |err| {
+                why.set("manifests", variant orelse default_profile, @errorName(err));
                 return err;
             } orelse return null;
             defer a.free(chosen);
-            if (!std.mem.eql(u8, chosen, default_profile)) {
+            if (@import("exlr8_shapes.zig").byProfile(chosen) == null) {
                 why.set("manifest", chosen, "unknown Qwen EXLR8 profile");
                 return error.QwenExlr8Profile;
             }
-            if (!std.mem.eql(u8, profile, default_profile)) {
-                why.set("manifest", profile, "unknown Qwen EXLR8 profile");
+            if (variant) |name| if (!std.mem.eql(u8, chosen, name)) {
+                why.set("manifest", name, "this release has no manifest for the variant");
                 return error.QwenExlr8Profile;
-            }
+            };
             const self = try a.create(Self);
             self.* = .{ .allocator = a, .arena = std.heap.ArenaAllocator.init(a) };
             errdefer self.deinit(io);
             const gpa = self.arena.allocator();
             self.root = try gpa.dupe(u8, root);
+            const profile: []const u8 = try gpa.dupe(u8, chosen);
             self.profile = ex.manifest.File.open(a, io, root, profile) catch |err| {
                 why.set("manifest", profile, @errorName(err));
                 return err;
