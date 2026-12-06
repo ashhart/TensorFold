@@ -25,7 +25,7 @@ const usage =
     \\       tensorfold pull REPO[@REVISION]
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
     \\       tensorfold pull REPO[@REVISION] --tfq TIER|GIB [--node R/N] --dir DIR
-    \\                (tiers: ultra|pro|balanced|compact|micro, grades: 45|40|25, or RAM: 512g; --tfq5 alias supported)
+    \\                (tiers: ultra|pro|balanced|compact|micro, grades: 15..50 step 5, or RAM: 512g; --tfq5 alias)
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
     \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT

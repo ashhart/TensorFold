@@ -192,6 +192,7 @@ fn buildManifestJson(a: std.mem.Allocator, io: std.Io, root: []const u8, tables:
 test "pull tfq5: flag, profile, node, and XXH64 vectors" {
     try std.testing.expectEqual(@as(u64, 0xef46db3751d8e999), plan.xxh64(""));
     try std.testing.expectEqual(@as(u64, 0x44bc2cf5ad770999), plan.xxh64("abc"));
+    try std.testing.expect((try pull_tfq5.parseFlags(&.{})) == null);
     try std.testing.expect((try pull_tfq5.parseFlags(&.{ "--exlr8", "home", "--dir", "/tmp/a" })) == null);
     const o = (try pull_tfq5.parseFlags(&.{ "--tfq5", "96g", "--node", "1/2", "--dir", "/tmp/out" })).?;
     try std.testing.expectEqualStrings("96g", o.profile);
@@ -214,6 +215,10 @@ test "pull tfq5: flag, profile, node, and XXH64 vectors" {
     try std.testing.expectError(error.BadFlags, pull_tfq5.parseFlags(&.{ "--tfq5", "home", "--node", "2/2", "--dir", "/tmp/x" }));
     try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("0g"));
     try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("6.0b"));
+    try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("16"));
+    try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("tfq-23"));
+    try std.testing.expectError(error.BadTfq5Profile, plan.parseProfileSpec("55"));
+    try std.testing.expectError(error.BadFlags, pull_tfq5.parseFlags(&.{ "--tfq", "23", "--dir", "/tmp/x" }));
 }
 
 test "pull tfq5: named profiles, GiB budget planning, and sensitivity ordering" {
@@ -237,6 +242,25 @@ test "pull tfq5: named profiles, GiB budget planning, and sensitivity ordering" 
     try std.testing.expectEqualSlices(u8, home.rates, bal.rates);
     const g30 = try plan.resolveAllocation(a, m, "30", .{});
     for (g30.rates) |r| try std.testing.expectEqual(@as(u8, 6), r);
+
+    // Higher quality tiers must fail closed instead of silently downgrading to a lower tier.
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, m, "max", .{}));
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, m, "tfq-max", .{}));
+    var low_only = m;
+    const low_profiles = [_]plan.PresetEntry{
+        .{ .name = "high", .default_rate_x2 = 8, .boundary_boost_x2 = 0, .prefer_mixed = false, .role_rates = &.{}, .tensor_rates = &.{} },
+        .{ .name = "tiny", .default_rate_x2 = 4, .boundary_boost_x2 = 0, .prefer_mixed = false, .role_rates = &.{}, .tensor_rates = &.{} },
+        .{ .name = "home", .default_rate_x2 = 6, .boundary_boost_x2 = 0, .prefer_mixed = false, .role_rates = &.{}, .tensor_rates = &.{} },
+    };
+    low_only.profiles = &low_profiles;
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, low_only, "ultra", .{}));
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, low_only, "tfq-ultra", .{}));
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, low_only, "compact", .{}));
+    try std.testing.expectError(error.UnknownTfq5Profile, plan.resolveAllocation(a, low_only, "tfq-compact", .{}));
+    const pro = try plan.resolveAllocation(a, low_only, "pro", .{});
+    for (pro.rates) |r| try std.testing.expectEqual(@as(u8, 8), r);
+    const mic = try plan.resolveAllocation(a, low_only, "micro", .{});
+    for (mic.rates) |r| try std.testing.expectEqual(@as(u8, 4), r);
 
     const uni = try plan.resolveAllocation(a, m, "3.0b", .{});
     for (uni.rates) |r| try std.testing.expectEqual(@as(u8, 6), r);

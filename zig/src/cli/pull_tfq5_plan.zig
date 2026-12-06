@@ -103,8 +103,10 @@ pub fn parseProfileSpec(raw: []const u8) !ProfileSpec {
         return .{ .uniform_rate_x2 = @intCast(x2) };
     }
     const stripped = stripTfqPrefix(s);
-    if (parseCodecGrade(stripped)) |r2| return .{ .uniform_rate_x2 = r2 };
     if (std.mem.indexOf(u8, s, "..") != null or stripped.len == 0) return error.BadTfq5Profile;
+    if (isAllDigits(stripped)) {
+        return .{ .uniform_rate_x2 = parseCodecGrade(stripped) orelse return error.BadTfq5Profile };
+    }
     return .{ .preset = stripped };
 }
 
@@ -113,6 +115,11 @@ fn stripTfqPrefix(s: []const u8) []const u8 {
         return s[4..];
     }
     return s;
+}
+
+fn isAllDigits(s: []const u8) bool {
+    for (s) |ch| if (!std.ascii.isDigit(ch)) return false;
+    return s.len > 0;
 }
 
 fn parseCodecGrade(s: []const u8) ?u8 {
@@ -297,6 +304,7 @@ fn pickPresetRate(t: TensorEntry, pr: PresetEntry, num_layers: u32) u8 {
 fn findPreset(profiles: []const PresetEntry, name: []const u8) ?PresetEntry {
     const key = stripTfqPrefix(name);
     for (profiles) |p| if (std.ascii.eqlIgnoreCase(p.name, key)) return p;
+    // Same-tier legacy aliases only; never silently downgrade to a lower quality tier.
     const alts: []const []const u8 = if (std.ascii.eqlIgnoreCase(key, "pro"))
         &.{"high"}
     else if (std.ascii.eqlIgnoreCase(key, "high"))
@@ -308,13 +316,7 @@ fn findPreset(profiles: []const PresetEntry, name: []const u8) ?PresetEntry {
     else if (std.ascii.eqlIgnoreCase(key, "mid") or std.ascii.eqlIgnoreCase(key, "home"))
         &.{ "balanced", "home" }
     else if (std.ascii.eqlIgnoreCase(key, "balanced"))
-        &.{"home"}
-    else if (std.ascii.eqlIgnoreCase(key, "max"))
-        &.{"ultra"}
-    else if (std.ascii.eqlIgnoreCase(key, "ultra"))
-        &.{ "max", "pro", "high" }
-    else if (std.ascii.eqlIgnoreCase(key, "compact") or std.ascii.eqlIgnoreCase(key, "nano"))
-        &.{ "micro", "tiny" }
+        &.{ "home", "mid" }
     else
         &.{};
     for (alts) |alt| {
