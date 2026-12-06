@@ -177,6 +177,19 @@ test "a paired vector is taken by the CUDA engine, which is handed it whole and 
     try std.testing.expectEqual(@as(f32, 0.25), (try serve.engine(a, given.model, "deepseek_v41", "cuda", given.g)).?.alpha);
 }
 
+test "the published Flash 1017 config.json (5120 hidden, 40 layers, hc 4) takes a paired vector" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try Fixture.make(a, .{ .config = .{ .present = false } });
+    defer f.tmp.cleanup();
+    try f.tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = @embedFile("flash1017_config") });
+    if (try f.refusal(a, "deepseek_v41", "cuda")) |why| {
+        std.debug.print("refused: {s}\n", .{why});
+        return error.UnexpectedRefusal;
+    }
+}
+
 test "no vector named leaves DeepSeek's startup as it was" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

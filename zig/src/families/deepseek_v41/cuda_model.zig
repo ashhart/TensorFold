@@ -58,15 +58,8 @@ pub const Options = struct {
     glp: ?*const glp_boot.Source = null,
 };
 
-/// TF_DSV41_LAYERS=<lo>-<hi>: load and run only that backbone prefix (a reference prefix's model; null: every layer)
-pub fn layersEnv(gpa: std.mem.Allocator) !?[]const u32 {
-    const lo, const hi = (try @import("sys").environment.range("TF_DSV41_LAYERS", @import("sys").environment.rawText("TF_DSV41_LAYERS"))) orelse return null;
-    const ls = try gpa.alloc(u32, @as(usize, hi) - lo + 1);
-    for (ls, 0..) |*l, i| l.* = lo + @as(u32, @intCast(i));
-    return ls;
-}
-
-// the other TF_DSV41_* readers, in model_env.zig beside their docs
+// the TF_DSV41_* readers, in model_env.zig beside their docs
+pub const layersEnv = @import("model_env.zig").layersEnv;
 pub const contextEnv = @import("model_env.zig").contextEnv;
 pub const ownPrefillEnv = @import("model_env.zig").ownPrefillEnv;
 
@@ -419,8 +412,7 @@ pub const Model = struct {
             // the drafter's blocks (the snapshot carries their rows: the RAM tier's measure)
             var dsb: [8]u32 = undefined;
             const ds_blocks: u32 = if (o.drafts) @intCast(dspark_emit.blocks(&m.cfg, &dsb).len) else 0;
-            const checkpoint = try glp_boot.checkpoint(io, &m.pack, if (cache) |*c| c else null, m.glp_policy, so.disk != null);
-            m.sessions = try sg.Sessions.init(gpa, io, &m.f, &bp, so, .{ .slots = m.slots, .ds_blocks = ds_blocks, .checkpoint = checkpoint });
+            m.sessions = try sg.Sessions.init(gpa, io, &m.f, &bp, so, .{ .slots = m.slots, .ds_blocks = ds_blocks, .checkpoint = try glp_boot.checkpoint(io, &m.pack, if (cache) |*c| c else null, m.glp_policy, so.disk != null) });
         }
         tr.step("engram host and sessions", cuda.usage(false));
         m.gt = .{ .f = &m.f, .prefill_rows = o.prefill_rows, .max_rows = nb, .own_prefill = o.own_prefill, .sessions = m.sessions };
