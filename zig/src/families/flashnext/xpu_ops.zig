@@ -1,6 +1,7 @@
 //! Qwen3.8 Flash Next device sub-block kernels and batched multi-stream verifyMulti on Intel Xe2.
 const std = @import("std");
 const ld = @import("xpu_load.zig");
+const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const st = @import("xpu_state.zig");
 const fwd = @import("xpu_forward.zig");
 
@@ -194,9 +195,7 @@ pub fn attnRank(r: *Runner, rk: usize, lw: *const LayerW, kc: *anyopaque, vc: *a
                 iq_s, pooled, sub_pos0_i, a.qsa_sc, nb_max, @as(i32, @intCast(sub)),
             });
         }
-        try d.launch(d.k.qsa_select, .{ .x = @intCast(sub) }, .{
-            a.qsa_sc, sub_pos0_i, a.qsa_ids, a.qsa_nkr, a.qsa_spr, nb_max,
-        });
+        try ctrl_fast.qsaSelect(d, a.qsa_fast, a.qsa_sc, sub_pos0, sub, a.qsa_ids, a.qsa_nkr, a.qsa_spr, nb_max);
 
         const max_nkeys = @min(sub_pos0 + sub, 2051);
         const ns = @max((max_nkeys + 31) / 32, 1);
@@ -229,8 +228,9 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     } else {
         try d.launch(d.k.router_mm, .{ .x = d.model.experts / 64 + 1, .y = @intCast((rows + 31) / 32) }, .{ a.mixed, lw.router, a.router_l, r_i });
     }
-    try d.launch(d.k.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
-    try d.launch(d.k.moe_compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
+    try d.launch(d.kf_ctrl.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
+    const compact = if (rows <= 16) d.kf_ctrl.moe_compact else d.k.moe_compact;
+    try d.launch(compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
 
     if (rows <= 16) {
         const max_p: u32 = @intCast(rows * @min(d.model.topk, shp.local_e));
@@ -269,7 +269,7 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
         });
         return;
     }
-    try d.launch(d.k.moe_combine, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
+    try d.launch(d.kf_ctrl.moe_combine, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
         a.moe_down, a.sh_out, a.active, a.row_list, a.wts, out_f32, @as(i32, @intFromBool(shp.sh_w > 0)), r_i,
     });
 }
@@ -388,7 +388,7 @@ pub fn attnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, ai: usize, seqs: 
                 iq_s, rs.pooled[ai], pos0_i, sc_s, nb_max, m_i,
             });
         }
-        try d.launch(d.k.qsa_select, .{ .x = @intCast(m) }, .{ sc_s, pos0_i, ids_s, nkr_s, spr_s, nb_max });
+        try ctrl_fast.qsaSelect(d, a.qsa_fast, sc_s, pos0, m, ids_s, nkr_s, spr_s, nb_max);
 
         const max_nkeys = @min(pos0 + m, 2051);
         const ns = @max((max_nkeys + 31) / 32, 1);
