@@ -6,6 +6,8 @@ const batch = prompt.batch;
 const pocket = @import("cuda_pocket.zig");
 const vocab = @import("cuda_prompt_wt.zig").vocab;
 const window_graph = @import("cuda_window_graph.zig");
+const loop_graphs = @import("cuda_loop_graphs.zig");
+const loop_pass = @import("cuda_loop_pass.zig");
 const Engine = prompt.Engine;
 const Seq = prompt.Seq;
 
@@ -13,7 +15,16 @@ const Seq = prompt.Seq;
 pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
     if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
     if (ids.len > @import("cuda_mtp.zig").max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
-    const key = window_graph.Key.init(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks);
+    // --loop-adapter: its scratch and each extra pass's Keep (spare states, logs) join the key (cuda_loop_graphs.zig)
+    if (e.loop != null and !loop_graphs.graphsOn()) return false;
+    var key = window_graph.Key.init(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks);
+    if (e.loop) |lp| {
+        try loop_pass.ready(lp, p.s.cap);
+        var d: loop_graphs.Digest = .{};
+        d.scratch(lp);
+        d.keep(hooks.keep);
+        key = loop_graphs.extend(key, d.final());
+    }
     try window_graph.stageWindow(p, ids, seq.fed);
     try e.graphs.window.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = p, .ids = ids, .pos0 = seq.fed });
     seq.fed += ids.len;
@@ -70,10 +81,17 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
     const media = for (wins) |w| {
         if (w.seq.media != null) break true;
     } else false;
-    if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media) {
+    if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
         // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
-        const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn);
+        var key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn);
+        if (e.loop) |lp| {
+            try loop_pass.ready(lp, s.cap);
+            var d: loop_graphs.Digest = .{};
+            d.scratch(lp);
+            for (lanes) |l| d.keep(l.keep);
+            key = loop_graphs.extend(key, d.final());
+        }
         try window_graph.stageWindow(&p, ids, 0);
         try e.graphs.shared.run(e.gpa, e.stream.*, key, window_graph.Chunk(batch.Pass(Tri)){ .p = &p, .ids = ids, .pos0 = 0 });
     } else try p.chunk(ids, 0, null);

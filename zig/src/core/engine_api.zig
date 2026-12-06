@@ -118,7 +118,6 @@ pub const Benchmark = @import("benchmark_info.zig").Snapshot;
 pub const Rerank = struct { yes: u32, no: u32 };
 
 pub const CudaPoolSizing = @import("cuda_pool_sizing.zig").CudaPoolSizing;
-
 pub const DraftKv = lanes.config.DraftKv;
 
 /// What the engine serves, fixed once it has loaded.
@@ -238,7 +237,6 @@ pub const Info = struct {
 
 pub const Admit = @import("engine_admission.zig").Admit;
 pub const Ledger = @import("engine_admission.zig").Ledger;
-
 pub const PromptCacheCapacity = @import("engine_cache_plan.zig").PromptCacheCapacity;
 pub const PromptCachePlan = @import("engine_cache_plan.zig").PromptCachePlan;
 
@@ -343,6 +341,9 @@ pub const Open = struct {
     vision: ?VisionOpen = null,
     /// --loops: passes over a looped model's recurrent block (Dory's; null: the checkpoint's own count).
     loops: ?u32 = null,
+    /// --loop-adapter: a Looped Qwen3.8-Flash-Next overlay (Flash Next on CUDA); --loop-passes its passes (null: 2).
+    loop_adapter: ?[]const u8 = null,
+    loop_passes: ?u32 = null,
     /// --myelin: live self-evolving Metal 4 kernel synthesis, 0-ULP verification, and hot-swap runtime.
     myelin: bool = false,
     myelin_cache_dir: ?[]const u8 = null,
