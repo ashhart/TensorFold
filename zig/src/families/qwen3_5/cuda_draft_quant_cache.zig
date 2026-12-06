@@ -274,6 +274,11 @@ test "drafter quant cache: indexed shards invalidate, unused files hit and quant
     try @import("cuda_draft_quant_cache_test.zig").indexed(openInner);
 }
 
+test "drafter quant cache: a nested indexed shard is keyed by its path, not an unused root file of its basename" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    try @import("cuda_draft_quant_cache_test.zig").nested(openInner);
+}
+
 test "drafter quant cache: unindexed file and config changes invalidate prepared weights" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     try @import("cuda_draft_quant_cache_test.zig").single(openInner);
