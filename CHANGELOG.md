@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Automatic serving can admit up to 64 parallel streams when each backend's measured cache and drafter budgets allow, with complete fixed-lane and drafted-stream memory accounting (#4821).
+
 - qmmf cuda: FP4/MXFP8 128x128 prompt tiles, FP4 fused-split/shared-down, and grouped shared gate/up (#6555). Thanks to @forlayo.
 
 - Add warp-major fused expert-planning CUDA kernels used for grouped MoE planning with 33 or more pairs, producing bit-identical groupings (#6277).
@@ -99,7 +101,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- serve: `--parallel auto`, the default when neither `--parallel` nor `TENSORFOLD_PARALLEL` is set, now asks for up to 64 streams instead of 8. Each engine fits the automatic count to its memory, cache budget and slot limit (CUDA Dory, Hy4 and Inkling 2; Metal; XPU Nemotron MTP; Muse; MiniMax; Llama) and starts with as many complete streams as fit, while an explicit `--parallel N` that cannot fit is still refused by name. A server started without the flag can therefore hold more streams, and keep less memory for the prompt cache, than before; read the startup capacity line for the accepted count, and pass `--parallel 8` for the old ceiling (#4821).
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
