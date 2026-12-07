@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: on 170-SM sm_120 cards MT2 takes 2-16-row windows over a whole cache through the whole window (#5849). Thanks to @jojomondag.
+
 - GLM CUDA: the EXL3 routed-expert loader reads `mul1` experts as well as `mcg` (checked bit for bit in float64), an all-EXL3 `mul1` checkpoint is refused with a reason naming what this build does not read yet, and docs/recipes/glm53-flash-single-spark.md tracks the single-GB10 recipe. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark).
 
 - metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
