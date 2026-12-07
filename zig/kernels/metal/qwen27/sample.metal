@@ -566,11 +566,8 @@ kernel void tf_q27_bf16_topk_sample_f64(const device Q27SliceCand* cands [[buffe
 // Safe 1-thread copy from a GPU pick handle into frame.ids[0]; a bad pick fails like the sync path.
 kernel void tf_q27_copy_pick_to_id(const device Q27Pick* picks [[buffer(0)]],
                                    device uint* ids [[buffer(1)]],
-                                   device uint* error_code [[buffer(3)]],
                                    constant Q27CopyArgs& p [[buffer(2)]]) {
   const Q27Pick pick = picks[p.from_slot];
-  if (pick.nonfinite != 0u) { error_code[0] = 1u; return; } // NonfiniteLogits
-  if (pick.token >= p.vocab) { error_code[0] = 2u; return; } // BadTopKResult
-  error_code[0] = 0u;
+  if (pick.nonfinite != 0u || pick.token >= p.vocab) return; // the pick itself carries the failure readHandle reports
   ids[0] = pick.token;
 }
