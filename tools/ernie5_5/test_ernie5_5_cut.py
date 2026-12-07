@@ -6,7 +6,7 @@ import unittest
 from itertools import pairwise
 from pathlib import Path
 
-from ernie5_5_cut import main
+from ernie5_5_cut import main, shard
 
 # shard: (name, bytes) in stored order; the second shard keeps some tensors, the others all or none
 SHARDS = {
@@ -105,18 +105,57 @@ class Cut(unittest.TestCase):
         with self.assertRaises(SystemExit):
             main([str(self.src), str(dst), '--layers', '3'])
 
-    def test_a_shard_named_outside_the_folder_is_refused_before_any_write(self):
-        index_path = self.src / 'model.safetensors.index.json'
-        index = json.loads(index_path.read_text())
-        name = 'model-00003-of-00003.safetensors'
-        write_shard(Path(self.tmp.name) / name, SHARDS[name])
-        index['weight_map'] = {k: '../' + v if v == name else v for k, v in index['weight_map'].items()}
-        index_path.write_text(json.dumps(index))
-        dst = Path(self.tmp.name) / 'out' / 'deep' / 'cut'
+    def reindex(self, old, new):
+        """The index with shard `old` named `new`."""
+        path = self.src / 'model.safetensors.index.json'
+        index = json.loads(path.read_text())
+        index['weight_map'] = {k: new if f == old else f for k, f in index['weight_map'].items()}
+        path.write_text(json.dumps(index))
+
+    def test_an_index_name_outside_the_folders_is_refused_before_any_write(self):
+        second = 'model-00002-of-00003.safetensors'  # the shard that is rewritten, not copied whole
+        root = Path(self.tmp.name)
+        victim = root / 'victim.safetensors'  # outside both folders: src/../victim and cut/../victim are this file
+        write_shard(victim, SHARDS[second])
+        before = victim.read_bytes()
+        source = {f: (self.src / f).read_bytes() for f in SHARDS}
+        dst = root / 'cut'
+        nested = self.src / 'sub'
+        nested.mkdir()
+        write_shard(nested / 'inner.safetensors', SHARDS[second])
+        for name in ('../victim.safetensors', str(victim), 'sub/inner.safetensors', '..', ''):
+            self.reindex(second, name)
+            with self.assertRaises(SystemExit, msg=name) as refusal:
+                main([str(self.src), str(dst), '--layers', '3'])
+            self.assertIn('plain file name', str(refusal.exception.code))
+            self.assertFalse(dst.exists(), name)
+            self.assertEqual(victim.read_bytes(), before, name)
+            self.reindex(name, second)
+        self.reindex(second, 'missing.safetensors')
         with self.assertRaises(SystemExit):
             main([str(self.src), str(dst), '--layers', '3'])
-        self.assertFalse((dst.parent / name).exists())
         self.assertFalse(dst.exists())
+        self.assertEqual({f: (self.src / f).read_bytes() for f in SHARDS}, source)
+
+    def test_a_linked_shard_is_read_through_its_link_and_never_written(self):
+        second = 'model-00002-of-00003.safetensors'
+        blob = Path(self.tmp.name) / 'blobs' / 'stored'  # a snapshot keeps its shards as links to stored files
+        blob.parent.mkdir()
+        (self.src / second).rename(blob)
+        (self.src / second).symlink_to(blob)
+        before = blob.read_bytes()
+        dst = Path(self.tmp.name) / 'cut'
+        main([str(self.src), str(dst), '--layers', '3'])
+        self.assertEqual(blob.read_bytes(), before)
+        self.assertFalse((dst / second).is_symlink())
+        self.assertEqual(set(read_shard(dst / second)), {'model.layers.2.self_attn.wq_a.weight', 'lm_head.weight'})
+
+    def test_a_shard_is_never_written_onto_an_existing_file(self):
+        for f in ('model-00001-of-00003.safetensors', 'model-00002-of-00003.safetensors'):  # copied whole, rewritten
+            before = (self.src / f).read_bytes()
+            with self.assertRaises(FileExistsError):
+                shard(self.src / f, self.src / f, 3)
+            self.assertEqual((self.src / f).read_bytes(), before, f)
 
 
 if __name__ == '__main__':
