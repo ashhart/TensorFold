@@ -202,6 +202,25 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .{ .name = "qwen27_memory", .module = q27_mem },
     });
     b.step("test-qwen27-living-memory-gpu", "Run Qwen27 Metal living weights teach/reload/restore/untaught parity on this Mac GPU, no models").dependOn(&b.addRunArtifact(living_mem_gpu).step);
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+    core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true }));
+    const moe_pocket = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/qwen3_5/moe_pocket.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "living", .module = living }, .{ .name = "core", .module = core }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const moe_pocket_run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/qwen35_moe_pocket_metal.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "living", .module = living }, .{ .name = "qwen35_moe_pocket", .module = moe_pocket } },
+    }) }));
+    moe_pocket_run.has_side_effects = true;
+    b.step("test-qwen35-moe-pocket-metal", "Qwen3.6-35B-A3B Living Weights Metal GPU gated pocket and exact group-64 MoE FD backward gate").dependOn(&moe_pocket_run.step);
 }
 /// The external drafter's retained features with recording Metal buffers and no GPU execution.
 pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
