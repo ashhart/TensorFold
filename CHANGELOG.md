@@ -390,6 +390,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#3686).
 - Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#6730, fixes #3686).
 - RoPE: centralize the remaining Gemma 4 and Qwen vision tables; `TF_CANONICAL_ROPE=1` opts into canonical FP32 words while defaults retain existing words (#1852).
+- RoPE: centralize the remaining Gemma 4 and Qwen vision tables; `TF_CANONICAL_ROPE=1` opts into canonical FP32 words while defaults retain existing words (#6729), addressing #1852.
 - serve and info: accept `REPO@REVISION` (a full commit SHA pins only its own snapshot) and serve a snapshot-only cache without refs/main. Thanks @joshuaswarren (#6614, #6390).
 
 - Flash Next HIP sparse attention now dispatches groups of 7-8 query heads per kv head to a dedicated 8-head specialization with lower LDS usage, and unused (#6307).
