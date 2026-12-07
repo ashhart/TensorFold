@@ -137,7 +137,7 @@ test "gemma4 q8 reg lane: the host model gives the row path's bytes, and wrong o
 test "gemma4 q8 reg lane: the kernel text is the modelled one and the core lane's own q8 unpack" {
     const a = std.testing.allocator;
     const family = tf.gemma4.contracts;
-    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8 };
+    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8, .q8_reg = true };
     const text = try family.fused.source(a, v.layout());
     defer a.free(text);
     const gemma = try squeezed(a, text);

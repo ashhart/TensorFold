@@ -87,3 +87,16 @@ test "lora zero skip: the scalar witness, xa 0 against a NaN or infinite b, is N
         try t.expectEqual(want, @as(u32, @bitCast(mirror(true, &xa, &b, y, 0.75)))); // finite b: the same bits
     }
 }
+
+test "lora zero skip: under a fused multiply-add a -0.0 sum survives a skipped rank, so a -0.0 y can flip sign" {
+    const xa = [_]f32{ 0x1p-100, 0.0 };
+    const b = [_]f32{ -0x1p-100, 1.0 };
+    var dense: f32 = 0;
+    for (xa, b) |x, w| dense = @mulAdd(f32, x, w, dense); // -0.0 after the underflow, then +0.0 + -0.0 = +0.0
+    const skipped: f32 = @mulAdd(f32, xa[0], b[0], 0); // the zero rank is not added: -0.0 stays
+    try t.expectEqual(@as(u32, 0), @as(u32, @bitCast(dense)));
+    try t.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(skipped)));
+    const y: f32 = -0.0;
+    try t.expectEqual(@as(u32, 0), @as(u32, @bitCast(y + dense)));
+    try t.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(y + skipped)));
+}
