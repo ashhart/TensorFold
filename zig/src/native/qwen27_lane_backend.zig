@@ -66,8 +66,26 @@ pub fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) 
     }
     const slot = try b.slotFor(s);
     if (gpu_ring_mod.State.canAsyncQueue(b, s, slot)) {
-        return try gpu_ring_mod.State.submitQueued(b, s, feed, position, slot);
+        const Step = struct {
+            b: *Metal,
+            s: *lanes.Stream,
+            feed: be.Feed,
+            position: u64,
+            slot: u32,
+            pub fn queued(c: @This()) anyerror!u64 {
+                return gpu_ring_mod.State.submitQueued(c.b, c.s, c.feed, c.position, c.slot);
+            }
+            pub fn sync(c: @This()) anyerror!u64 {
+                return stepSync(c.b, c.s, c.feed, c.position, c.slot);
+            }
+        };
+        return q.flight_fallback.queueOrStep(Step{ .b = b, .s = s, .feed = feed, .position = position, .slot = slot });
     }
+    return stepSync(b, s, feed, position, slot);
+}
+
+/// The synchronous decode step: drain the flights, feed the token, draw the next one on this thread.
+fn stepSync(b: *Metal, s: *lanes.Stream, feed: be.Feed, position: u64, slot: u32) anyerror!u64 {
     try b.gpu_ring.drain();
     const token = try b.value(feed);
     const before = b.runner.gpu_seconds;
