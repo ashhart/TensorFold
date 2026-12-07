@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HY-4 Flash (CUDA): serve the ModelOpt NVFP4 build alongside W8A16 (#5824, closes #3801).
+
 - API: cut tool calls match the stream, failed streamed responses are stored with status failed, `POST /v1/requests/{id}/cancel` works for background responses, and `/v1/messages/count_tokens` counts the fields `/v1/messages` renders.
 
 - Metal: opt-in ANE FlashNext prefill dispatch behind `TF_METAL_ANE_PREFILL=1` with bit-exact default-off path (#6467)
@@ -90,7 +92,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- Hy4-flash on CUDA: the ModelOpt NVFP4 build (`atakans/Hy4-flash-NVFP4`) serves on the W8A16 path, with NVFP4 dense, shared and routed experts and drafted runs token-equal to plain ones (#5824).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
