@@ -244,23 +244,23 @@ pub fn windowProfiled(m: *Model, queue: mtl.Queue, s: *const gpu.Scratch, rows: 
                     const m2 = if (L_.fp8_x_n >= 3) L_.fp8_x[2] else null;
                     const pt: u32 = if (r >= 3 and r <= 5) 4 else if (r == 1) 8 else 16;
                     kn.fast.fp8Gemv3(&K.k.fast_p, e, .{ .buf = s_.x }, L_.k.bytes, .{ .o0 = m0.outs, .o1 = m1.outs, .o2 = if (m2) |x| x.outs else 0, .ins = m0.ins, .rows = r, .x_stride = h, .y_stride = wt.proj_width, .sb_cols = m0.sb_cols, .yc0 = m0.y_col, .yc1 = m1.y_col, .yc2 = if (m2) |x| x.y_col else 0, .g0 = (m0.outs + pt - 1) / pt, .g1 = (m1.outs + pt - 1) / pt, .g2 = if (m2) |x| (x.outs + pt - 1) / pt else 0, .w0 = m0.w, .s0 = m0.s, .w1 = m1.w, .s1 = m1.s, .w2 = if (m2) |x| x.w else 0, .s2 = if (m2) |x| x.s else 0 }, .{ .buf = s_.proj }, null);
-                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.x }, L_.k.denseFor(L_.groups[ly.Layer.x_g], r), .{ .buf = s_.proj }, r, h, wt.proj_width, true);
+                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.x }, L_.k.denseFor(L_.groups[ly.Layer.x_g], r, K.dg.fast != null), .{ .buf = s_.proj }, r, h, wt.proj_width, true);
             }
             fn qB(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, r: u32, ql: u32, nh_: u32, qh: u32) !void {
                 if (r <= 8 and L_.fp8_q_b != null) {
                     const fm = L_.fp8_q_b.?;
                     kn.fast.fp8Gemv(&K.k.fast_p, e, .{ .buf = s_.q_resid }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = ql, .y_stride = nh_ * qh, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, .{ .buf = s_.q }, null, 2);
-                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.q_resid }, L_.k.denseFor(L_.groups[ly.Layer.q_b_g], r), .{ .buf = s_.q }, r, ql, nh_ * qh, true);
+                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.q_resid }, L_.k.denseFor(L_.groups[ly.Layer.q_b_g], r, K.dg.fast != null), .{ .buf = s_.q }, r, ql, nh_ * qh, true);
             }
             fn oProj(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, p_: *@import("../../core/pair_mesh.zig").Pair, r: u32, nv: u32, h: u32) !void {
                 const pk = p_.packTarget();
                 if (r <= 8 and L_.fp8_o != null) {
                     const fm = L_.fp8_o.?;
                     kn.fast.fp8OPack(&K.k.fast_p, e, .{ .buf = s_.o }, L_.k.bytes, .{ .outs = fm.outs, .ins = fm.ins, .rows = r, .x_stride = nv, .y_stride = h, .y_col = 0, .sb_cols = fm.sb_cols, .w_off = fm.w, .s_off = fm.s }, p_.part(), pk.info, pk.base, null);
-                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.o }, L_.k.denseFor(L_.groups[ly.Layer.o_g], r), p_.part(), r, nv, h, true);
+                } else try dg.encodeProject(&K.dg, e, .{ .buf = s_.o }, L_.k.denseFor(L_.groups[ly.Layer.o_g], r, K.dg.fast != null), p_.part(), r, nv, h, true);
             }
             fn dense(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, g: gpu.Groups, x: Ref, y: Ref, r: u32, xs: usize, ys: usize) !void {
-                try dg.encodeProject(&K.dg, e, x, L_.k.denseFor(g, r), y, r, xs, ys, true);
+                try dg.encodeProject(&K.dg, e, x, L_.k.denseFor(g, r, K.dg.fast != null), y, r, xs, ys, true);
             }
             fn prepIdx(e: mtl.ComputeEncoder, K: *const ly.Kernels, L_: *const ly.Layer, s_: *const gpu.Scratch, t_: Ref, mp_: kn.MlaArgs) !void {
                 if (L_.w.full) {

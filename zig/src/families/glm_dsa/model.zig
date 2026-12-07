@@ -284,7 +284,7 @@ pub const Model = struct {
                 e.barrier();
                 wrote_prob = fused_q4;
             } else {
-                try dg.encodeProject(&m.K.dg, e, x, v.k.denseFor(v.groups[0], rows), .{ .buf = m.logits }, rows, m.c.hidden, n, true);
+                try dg.encodeProject(&m.K.dg, e, x, v.k.denseFor(v.groups[0], rows, m.K.dg.fast != null), .{ .buf = m.logits }, rows, m.c.hidden, n, true);
                 e.barrier();
                 m.pair.argmax(e, .{ .buf = m.logits }, n, v.part[0], n, rows, picks);
                 e.barrier();
@@ -401,7 +401,7 @@ pub const Model = struct {
                     .pad0 = rows,
                 }, p.part(), pk.base, keep_meta);
                 prepacked = true;
-            } else if (rows <= 6 and pk.info[1] > 1 and L.k.fast_dense and t.eh == .rows and (t.eh_ins % 512 == 0) and (hid % 4 == 0)) {
+            } else if (m.K.dg.fast != null and rows <= 6 and pk.info[1] > 1 and L.k.fast_dense and t.eh == .rows and (t.eh_ins % 512 == 0) and (hid % 4 == 0)) {
                 try dg.encodeProjectPackBf16(&m.K.dg, e, .{ .buf = m.head.cat }, L.k.dense16(L.groups[ly.Layer.eh_g]), p.part(), rows, 2 * hid, hid, pk.info, pk.base);
                 prepacked = true;
             } else {

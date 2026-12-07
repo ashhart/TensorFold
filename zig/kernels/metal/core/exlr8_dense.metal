@@ -20,6 +20,7 @@ struct TfDenseRows {
 inline float tf_e4m3(uint code) {
   return tf_e8_value(code);
 }
+#if defined(TF_EXLR8_FAST_DENSE) || defined(TF_GLM_M3_FAST)
 // Four E4M3 codes as fp16 bits of their values times 2^-8; codes 0x7f and 0xff become signed quiet NaN, as in tf_e4m3.
 inline half4 tf_e4m3x4_scaled(uint q) {
   const uint lo = q & 0x007F007Fu, hi = (q >> 8) & 0x007F007Fu;
@@ -32,6 +33,7 @@ inline half4 tf_e4m3x4_scaled(uint q) {
 inline float4 tf_fp8x4(uint q) {
   return float4(tf_e4m3x4_scaled(q)) * 256.0f;
 }
+#endif
 
 // Lane `lane`'s four weights of matrix row o at chunk inputs 4 lane .. 4 lane + 3, chunk c (128 inputs from in0).
 inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c, uint lane, thread float (&w)[4]) {
@@ -74,8 +76,10 @@ inline void tf_dense_weights(const device uchar* W, TfDenseJob j, uint o, uint c
     }
     case TF_BF16: {
       const uint2 q = *reinterpret_cast<const device uint2*>(W + j.w + 2 * (ulong(o) * j.in_total + i));
-      w[0] = as_type<float>(q.x << 16); w[1] = as_type<float>(q.x & 0xFFFF0000u);
-      w[2] = as_type<float>(q.y << 16); w[3] = as_type<float>(q.y & 0xFFFF0000u);
+      w[0] = as_type<float>(q.x << 16);
+      w[1] = as_type<float>(q.x & 0xFFFF0000u);
+      w[2] = as_type<float>(q.y << 16);
+      w[3] = as_type<float>(q.y & 0xFFFF0000u);
       break;
     }
     default: {
@@ -105,6 +109,7 @@ inline float tf_dense_lanes(float v) {
   for (ushort d = 16; d > 0; d >>= 1) v += simd_shuffle_xor(v, d);
   return v;
 }
+#ifdef TF_EXLR8_FAST_DENSE
 inline uint tf_bf16x2(float a, float b) {
   return uint(as_type<ushort>(bfloat(a))) | (uint(as_type<ushort>(bfloat(b))) << 16);
 }
@@ -112,12 +117,14 @@ inline float4 tf_bf16x4(uint a, uint b) {
   return float4(as_type<float>(a << 16), as_type<float>(a & 0xFFFF0000u),
                 as_type<float>(b << 16), as_type<float>(b & 0xFFFF0000u));
 }
+#endif
 
 // A threadgroup is 8 Q rows of one job (Q a simdgroup, the same sums whatever Q); inputs 128 at a time via xs.
 template <uint R, uint Q>
 inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJob j, uint block, constant TfDenseRows& a,
                          device uchar* Y, uint sg, uint lane, uint tid, threadgroup float* xs) {
   const uint rows = min(a.rows, R), o0 = 8 * Q * block + Q * sg;
+#ifdef TF_EXLR8_FAST_DENSE
   if ((j.in0 & 127u) == 0u && (j.in_total & 15u) == 0u && (j.w & 15ul) == 0ul && (j.x_col % 4u) == 0u &&
       (a.x_stride % 4u) == 0u && (j.ins % 512u) == 0u &&
       (j.format == TF_FP8_BLOCK || j.format == TF_BF16 || j.format == TF_FP32)) {
@@ -246,6 +253,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
     }
     return;
   }
+#endif
   float acc[Q][R];
   for (uint q = 0; q < Q; ++q)
     for (uint r = 0; r < R; ++r) acc[q][r] = 0.0f;
@@ -285,6 +293,7 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
 }
 
 // One kernel a row capacity and rows a simdgroup; groups[g] = (job, 8 Q-row block of that job) for threadgroup g.
+#ifdef TF_EXLR8_FAST_DENSE
 #define TF_EXLR8_DENSE(R, Q, NAME)                                                                                       \
   kernel void NAME(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],                            \
                    const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],               \
@@ -295,6 +304,18 @@ inline void tf_dense_job(const device float* X, const device uchar* W, TfDenseJo
     const uint2 at = groups[g];                                                                                        \
     tf_dense_job<R, Q>(X, W, jobs[at.x], at.y, a, Y, sg, lane, tid, xs);                                               \
   }
+#else
+#define TF_EXLR8_DENSE(R, Q, NAME)                                                                                       \
+  kernel void NAME(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],                            \
+                   const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],               \
+                   constant TfDenseRows& a [[buffer(4)]], device uchar* Y [[buffer(5)]],                                \
+                   uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]],                  \
+                   uint tid [[thread_index_in_threadgroup]], uint g [[threadgroup_position_in_grid]]) {                 \
+    threadgroup float xs[R * 128];                                                                                     \
+    const uint2 at = groups[g];                                                                                        \
+    tf_dense_job<R, Q>(X, W, jobs[at.x], at.y, a, Y, sg, lane, tid, xs);                                               \
+  }
+#endif
 TF_EXLR8_DENSE(1, 4, tf_exlr8_dense_1)
 TF_EXLR8_DENSE(2, 4, tf_exlr8_dense_2)
 TF_EXLR8_DENSE(4, 4, tf_exlr8_dense_4)
@@ -304,6 +325,7 @@ TF_EXLR8_DENSE(1, 1, tf_exlr8_dense_narrow_1)
 TF_EXLR8_DENSE(2, 1, tf_exlr8_dense_narrow_2)
 TF_EXLR8_DENSE(4, 1, tf_exlr8_dense_narrow_4)
 
+#ifdef TF_EXLR8_FAST_DENSE
 // Fast R=1 Q=2 (2 sgs = 64t, 4 outs/TG) direct-X zero-barrier GEMV: optimal on cold DRAM for x_g, q_b, wq_b!
 kernel void tf_exlr8_dense_q2_1(const device float* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
                                 const device TfDenseJob* jobs [[buffer(2)]], const device uint2* groups [[buffer(3)]],
@@ -386,6 +408,7 @@ kernel void tf_exlr8_dense_q2_1(const device float* X [[buffer(0)]], const devic
   }
 }
 
+#endif
 // Qualification: rows [out0, out0 + outs) of job 0's matrix over its inputs as fp32, row-major, ins wide.
 kernel void tf_exlr8_dense_decode(const device uchar* W [[buffer(0)]], const device TfDenseJob* jobs [[buffer(1)]],
                                   device float* out [[buffer(2)]], uint lane [[thread_index_in_simdgroup]],

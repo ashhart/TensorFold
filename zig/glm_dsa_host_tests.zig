@@ -1,12 +1,14 @@
-//! GLM DSA host checks without shaders or a device: prompt kernel choice, E4M3 decode, loader cleanup and load limits.
+//! GLM DSA host checks without a device: prompt and decode kernel choice, E4M3 decode, loader cleanup, load limits.
 const std = @import("std");
 
 test {
     _ = @import("src/core/exlr8_prompt_pick.zig");
+    _ = @import("src/core/exlr8_decode_pick.zig");
     _ = @import("src/core/exlr8_e4m3_pack.zig");
     _ = @import("src/core/load_limit_gb.zig");
     _ = @import("src/core/tp_settings.zig");
     _ = @import("src/families/glm_dsa/fast_prompt.zig");
+    _ = @import("src/families/glm_dsa/fast_decode.zig");
     _ = @import("src/families/glm_dsa/workers.zig");
     _ = @import("src/families/glm_dsa/hf_store.zig");
     _ = @import("src/families/glm_dsa/ane_fallback.zig");
@@ -50,4 +52,56 @@ test "E4M3 Metal sources: every GLM DSA family expansion keeps NaN codes and dec
     }
     const moe_prompt = @embedFile("kernels/metal/glm_dsa/fp8_moe_prompt.metal");
     try std.testing.expectEqual(@as(usize, 3), count(moe_prompt, "] * 256.0f"));
+}
+
+/// `text` as the Metal compiler sees it without `macro`: every `#if...macro...` region dropped, its `#else` part kept.
+fn without(a: std.mem.Allocator, text: []const u8, macro: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var state: enum { keep, drop, keep_else } = .keep;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        if (state == .keep and std.mem.startsWith(u8, line, "#if") and std.mem.indexOf(u8, line, macro) != null) {
+            state = .drop;
+            continue;
+        }
+        if (state == .drop and std.mem.startsWith(u8, line, "#else")) {
+            state = .keep_else;
+            continue;
+        }
+        if (state != .keep and std.mem.startsWith(u8, line, "#endif")) {
+            state = .keep;
+            continue;
+        }
+        if (state == .drop) continue;
+        if (!first) try out.append(a, '\n');
+        first = false;
+        try out.appendSlice(a, line);
+    }
+    return out.toOwnedSlice(a);
+}
+
+test "EXLR8 dense decode library: without the fast decode opt-in it is main's source byte for byte" {
+    const a = std.testing.allocator;
+    const library = @embedFile("kernels/metal/core/exlr8_codebooks.h") ++ @embedFile("kernels/metal/core/exlr8_dense_v4.h") ++
+        @embedFile("kernels/metal/core/exlr8_dense.metal") ++ @embedFile("kernels/metal/core/exlr8_dense_mesh.metal");
+    const default = try without(a, library, "TF_EXLR8_FAST_DENSE");
+    defer a.free(default);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(default, &digest, .{});
+    // sha256 of main's codebooks, dense_v4 and dense sources, concatenated as the library compiles them
+    try std.testing.expectEqualStrings("7263a849eab395c2175f14b3fc32b2834375edf37314ae3916cc313fa2821b23", &std.fmt.bytesToHex(digest, .lower));
+    try std.testing.expectEqualStrings("#define TF_EXLR8_FAST_DENSE 1\n", @import("src/core/exlr8_decode_pick.zig").define);
+}
+
+test "GLM add-and-norm: without the fast decode opt-in only main's 256-thread strided sum is compiled" {
+    const a = std.testing.allocator;
+    const glue = try without(a, @embedFile("kernels/metal/glm_dsa/glue.metal"), "TF_GLM_DSA_FAST_DECODE");
+    defer a.free(glue);
+    const at = std.mem.indexOf(u8, glue, "kernel void glm_add_rms(") orelse return error.MissingKernel;
+    const end = std.mem.indexOfPos(u8, glue, at, "\n}\n") orelse return error.MissingKernel;
+    const body = glue[at..end];
+    try std.testing.expectEqual(@as(usize, 0), count(body, "float4"));
+    try std.testing.expectEqual(@as(usize, 1), count(body, "s = fma(v, v, s);"));
 }

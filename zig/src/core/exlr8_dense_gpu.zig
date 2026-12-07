@@ -27,11 +27,10 @@ pub const Tables = struct {
     q2: bool = false,
 };
 
-/// The rows a narrow (8 or 16 outs/TG, TG-cached) dispatch takes at most (covers depth-5 MTP r=6!).
-pub const narrow_rows = 6;
+const pick = @import("exlr8_decode_pick.zig");
 
-pub const Pipelines = struct {
-    project: [capacities.len]mtl.Pipeline,
+/// The opt-in decode kernels (TF_GLM_DSA_FAST_DECODE=1), compiled only into a library built with `pick.define`.
+pub const Fast = struct {
     q2_1: mtl.Pipeline,
     tg2_2: mtl.Pipeline,
     tg2_3: mtl.Pipeline,
@@ -47,12 +46,34 @@ pub const Pipelines = struct {
     pack_bf16_4: mtl.Pipeline,
     pack_bf16_5: mtl.Pipeline,
     pack_bf16_6: mtl.Pipeline,
+
+    fn load(device: mtl.Device, lib: mtl.Library) !Fast {
+        var f: Fast = undefined;
+        inline for (@typeInfo(Fast).@"struct".fields) |field| {
+            const name = comptime if (std.mem.eql(u8, field.name, "pack_bf16_1")) "tf_exlr8_dense_1_pack_bf16" else "tf_exlr8_dense_" ++ field.name;
+            @field(f, field.name) = try mtl.Pipeline.init(device, lib, name, false);
+        }
+        return f;
+    }
+
+    fn deinit(f: *const Fast) void {
+        inline for (@typeInfo(Fast).@"struct".fields) |field| @field(f, field.name).deinit();
+    }
+};
+
+pub const Pipelines = struct {
+    project: [capacities.len]mtl.Pipeline,
+    /// Main's narrow kernels, a row a simdgroup, for 1, 2 and 4 rows.
+    narrow: [3]mtl.Pipeline,
+    fast: ?Fast = null,
     decode: mtl.Pipeline,
 
-    pub fn load(device: mtl.Device) !Pipelines {
+    /// `fast`: also compile and take the opt-in decode kernels; otherwise the library is main's source alone.
+    pub fn load(device: mtl.Device, fast: bool) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const lib = try mtl.Library.fromSource(device, sources.core_exlr8_dense, mtl.CompileOptions.mlx());
+        const src = if (fast) pick.define ++ sources.core_exlr8_dense else sources.core_exlr8_dense;
+        const lib = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         defer lib.deinit();
         var project: [capacities.len]mtl.Pipeline = undefined;
         var made: usize = 0;
@@ -63,34 +84,25 @@ pub const Pipelines = struct {
             made += 1;
             if (q.simdWidth() != 32 or q.maxThreads() < 256) return error.UnsupportedExlr8Pipeline;
         }
-        return .{
-            .project = project,
-            .q2_1 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_q2_1", false),
-            .tg2_2 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_2", false),
-            .tg2_3 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_3", false),
-            .tg2_4 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_4", false),
-            .tg2_5 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_5", false),
-            .tg2_6 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_6", false),
-            .tg2_q2_4 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_q2_4", false),
-            .tg2_q2_5 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_q2_5", false),
-            .tg2_q2_6 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_tg2_q2_6", false),
-            .pack_bf16_1 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_1_pack_bf16", false),
-            .pack_bf16_2 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_pack_bf16_2", false),
-            .pack_bf16_3 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_pack_bf16_3", false),
-            .pack_bf16_4 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_pack_bf16_4", false),
-            .pack_bf16_5 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_pack_bf16_5", false),
-            .pack_bf16_6 = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_pack_bf16_6", false),
-            .decode = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_decode", false),
-        };
+        var narrow: [3]mtl.Pipeline = undefined;
+        for (capacities[0..3], &narrow) |r, *q| {
+            var name: [40]u8 = undefined;
+            q.* = try mtl.Pipeline.init(device, lib, try std.fmt.bufPrint(&name, "tf_exlr8_dense_narrow_{d}", .{r}), false);
+        }
+        const decode = try mtl.Pipeline.init(device, lib, "tf_exlr8_dense_decode", false);
+        return .{ .project = project, .narrow = narrow, .fast = if (fast) try Fast.load(device, lib) else null, .decode = decode };
+    }
+
+    /// The rows a narrow table serves: main's 1-4, or 1-6 with the fast decode kernels.
+    pub fn narrowRows(p: *const Pipelines) usize {
+        return pick.narrowRows(p.fast != null);
     }
 
     pub fn deinit(p: *Pipelines) void {
         for (p.project) |q| q.deinit();
-        inline for (.{
-            p.q2_1,        p.tg2_2,       p.tg2_3,       p.tg2_4,       p.tg2_5,       p.tg2_6,
-            p.tg2_q2_4,    p.tg2_q2_5,    p.tg2_q2_6,    p.pack_bf16_1, p.pack_bf16_2, p.pack_bf16_3,
-            p.pack_bf16_4, p.pack_bf16_5, p.pack_bf16_6, p.decode,
-        }) |q| q.deinit();
+        for (p.narrow) |q| q.deinit();
+        if (p.fast) |*f| f.deinit();
+        p.decode.deinit();
     }
 };
 
@@ -104,18 +116,28 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
     if (t.count == 0 or t.groups.length() < t.groups_off + t.count * 8) return error.InvalidExlr8Jobs;
     try fits(x, ((rows - 1) * x_stride + 128) * 4);
     try fits(y, ((rows - 1) * y_stride + 32) * @as(usize, if (y_f32) 4 else 2));
-    if (t.narrow and rows > narrow_rows) return error.InvalidExlr8Rows;
-    const use_fast = t.narrow and rows <= narrow_rows;
-    const pipe = if (use_fast) switch (rows) {
-        1 => p.q2_1,
-        2 => p.tg2_2,
-        3 => p.tg2_3,
-        4 => if (t.q2) p.tg2_q2_4 else p.tg2_4,
-        5 => if (t.q2) p.tg2_q2_5 else p.tg2_5,
-        else => if (t.q2) p.tg2_q2_6 else p.tg2_6,
-    } else p.project[job.capacity(rows)];
-    const grid_w: usize = if (use_fast and rows == 1) t.count * 2 else t.count;
-    const th: usize = if (use_fast and rows == 1) 64 else 256;
+    if (t.narrow and rows > p.narrowRows()) return error.InvalidExlr8Rows;
+    if (t.q2 and p.fast == null) return error.FastDecodeNotCompiled;
+    const kind = pick.dense(p.fast != null, t.narrow, t.q2, rows);
+    const pipe = switch (kind) {
+        .project => p.project[job.capacity(rows)],
+        .narrow => p.narrow[job.capacity(rows)],
+        .q2_1 => p.fast.?.q2_1,
+        .tg2 => switch (rows) {
+            2 => p.fast.?.tg2_2,
+            3 => p.fast.?.tg2_3,
+            4 => p.fast.?.tg2_4,
+            5 => p.fast.?.tg2_5,
+            else => p.fast.?.tg2_6,
+        },
+        .tg2_q2 => switch (rows) {
+            4 => p.fast.?.tg2_q2_4,
+            5 => p.fast.?.tg2_q2_5,
+            else => p.fast.?.tg2_q2_6,
+        },
+    };
+    const grid_w: usize = if (kind == .q2_1) t.count * 2 else t.count;
+    const th: usize = if (kind == .q2_1) 64 else 256;
     e.setPipeline(pipe);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(t.weights, 0, 1);
@@ -128,17 +150,18 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
 
 /// R=1..6 FP8_BLOCK projection with direct peer BF16 pack into `send_base` (skips mesh_pack_bf16 + barrier).
 pub fn encodeProjectPackBf16(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tables, y: Ref, rows: usize, x_stride: usize, y_stride: usize, pack_info: [4]u32, send_base: Ref) !void {
-    if (rows == 0 or rows > narrow_rows) return error.InvalidExlr8Rows;
+    const f = p.fast orelse return error.FastDecodeNotCompiled;
+    if (rows == 0 or rows > p.narrowRows()) return error.InvalidExlr8Rows;
     if (t.count == 0 or t.groups.length() < t.groups_off + t.count * 8) return error.InvalidExlr8Jobs;
     try fits(x, ((rows - 1) * x_stride + 128) * 4);
     try fits(y, ((rows - 1) * y_stride + 32) * 4);
     const pipe = switch (rows) {
-        1 => p.pack_bf16_1,
-        2 => p.pack_bf16_2,
-        3 => p.pack_bf16_3,
-        4 => p.pack_bf16_4,
-        5 => p.pack_bf16_5,
-        else => p.pack_bf16_6,
+        1 => f.pack_bf16_1,
+        2 => f.pack_bf16_2,
+        3 => f.pack_bf16_3,
+        4 => f.pack_bf16_4,
+        5 => f.pack_bf16_5,
+        else => f.pack_bf16_6,
     };
     const grid_w: usize = t.count;
     const th: usize = if (rows == 1) 128 else 256;

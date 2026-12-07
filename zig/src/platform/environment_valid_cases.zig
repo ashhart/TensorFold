@@ -7,6 +7,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_GLM_DRAFT_QUANT", .raw = "1", .n = 1 },
     .{ .name = "TF_GLM_DSA_FAST_PROMPT", .raw = "0", .n = 0 },
     .{ .name = "TF_GLM_DSA_FAST_PROMPT", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_DSA_FAST_DECODE", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DSA_FAST_DECODE", .raw = "1", .n = 1 },
     .{ .name = "TF_PAIR_WIRE", .raw = "fp32", .n = 0 },
     .{ .name = "TF_PAIR_WIRE", .raw = "bf16", .n = 1 },
     .{ .name = "TF_PAIR_WIRE", .raw = "int8", .n = 2 },

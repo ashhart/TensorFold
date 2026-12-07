@@ -292,6 +292,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_GLM_DRAFT_PROBS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_GLM_DFLASH2", .scope = .metal, .kind = .path, .forms = "a DFlash2 directory path without control characters, or 0 to disable" },
     .{ .name = "TF_GLM_DFLASH2_ANE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (default 1)" },
+    .{ .name = "TF_GLM_DSA_FAST_DECODE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (opt-in fast decode kernels whose results can differ; default 0)" },
     .{ .name = "TF_HY4_ENGRAM", .scope = .metal, .kind = .word, .words = &.{ "nvme", "ram", "gpu" }, .forms = "nvme, ram or gpu (where Hy4-flash's Engram tables live; default nvme)" },
     .{ .name = "TF_HY4_DRAFT_BITS", .scope = .metal, .kind = .u32, .only = &.{ 4, 8, 16 }, .forms = "4, 8 or 16 (Hy4-flash's DFly2 linears quantized at load; default 16, BF16)" },
     .{ .name = "TF_FLASHNEXT_PROMPT_BF16", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1)" },
@@ -353,7 +354,6 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_TOP_K", .scope = .flashnext, .kind = .u32, .forms = "a whole top-k count from 0 to 4294967295 (default 20)" },
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
-    .{ .name = "TF_GLM_LM_Q8", .scope = .metal, .kind = .flag, .forms = "0 or 1 (draft-only INT8 g64 lm_head instead of INT4 g64; default 0)" },
 } ++ @import("environment_deepseek.zig").rules(Rule);
 
 pub const rules = @import("environment_pair_rules.zig").rules ++ stock_rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule);

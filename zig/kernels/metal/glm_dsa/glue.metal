@@ -48,6 +48,7 @@ kernel void glm_add_rms(device float* h [[buffer(0)]], const device float* add [
                         uint lane [[thread_index_in_simdgroup]], uint nth [[threads_per_threadgroup]]) {
   threadgroup float part[32];
   const uint nsgs = nth >> 5;
+#ifdef TF_GLM_DSA_FAST_DECODE
   if (((a.width | a.x_stride | a.y_stride | a.part_stride) & 3u) == 0u) {
     const uint n4 = a.width >> 2, xs4 = a.x_stride >> 2, ys4 = a.y_stride >> 2, ps4 = a.part_stride >> 2;
     device float4* x4 = reinterpret_cast<device float4*>(h) + ulong(r) * xs4;
@@ -88,6 +89,7 @@ kernel void glm_add_rms(device float* h [[buffer(0)]], const device float* add [
     }
     return;
   }
+#endif
   device float* x = h + ulong(r) * a.x_stride;
   float s = 0.0f;
   for (uint i = t; i < a.width; i += nth) {

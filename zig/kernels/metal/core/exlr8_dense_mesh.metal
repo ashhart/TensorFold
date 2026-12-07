@@ -1,3 +1,4 @@
+#ifdef TF_EXLR8_FAST_DENSE
 // Fast R=2..6 (128t/256t, 8 or 16 outs/TG) spill-free GEMV w/ fused-X Q=2 reuse & optional peer BF16 pack.
 template <uint R, uint Q, bool PACK, uint SGS>
 inline void tf_dense_tg_impl(const device float* X, const device uchar* W, TfDenseJob j, uint block,
@@ -215,3 +216,4 @@ kernel void tf_exlr8_dense_1_pack_bf16(const device float* X [[buffer(0)]], cons
     if ((o0 + 2u) < j.outs) Y[at0 + 2u] = v2;
   }
 }
+#endif

@@ -579,3 +579,9 @@ GLM DSA prompt windows use the BF16-staged dense kernels and BF16 FP8 expert sta
 `TF_GLM_DSA_FAST_PROMPT=1` opts into the half-precision prompt kernels on Macs without tensor units;
 their results differ from the default.
 Any other value is refused at startup by name.
+
+GLM DSA decode uses main's EXLR8 dense and narrow projection kernels and main's 256-thread add-and-norm by default.
+`TF_GLM_DSA_FAST_DECODE=1` opts into the fast dense decode kernels (one to six rows), the direct FP8 GEMVs,
+the peer-packing projections, the fused UV attention and the widened add-and-norm; their results can differ from the default.
+The GLM DSA attention, indexer and merge kernels this family rewrote are not behind this setting.
+Any other value is refused at startup by name.

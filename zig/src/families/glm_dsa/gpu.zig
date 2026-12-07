@@ -117,12 +117,11 @@ pub const Packed = struct {
         return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups64, .count = g.count64, .groups_off = g.off64 };
     }
 
-    /// `dense` for a window of `rows`: fast spill-free GEMV for r=1..6 (Q=2 256t 16/TG on r=2..3 and wide r=4..6).
-    pub fn denseFor(k: *const Packed, g: Groups, rows: u32) dg.Tables {
-        if (rows > dg.narrow_rows) return k.dense(g);
-        if (rows == 2 or rows == 3 or (rows >= 4 and g.count16 >= 128)) {
-            return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups16, .count = g.count16, .groups_off = g.off16, .narrow = true, .q2 = true };
-        }
+    /// `dense` for `rows`: main's narrow tables for 1-4 rows, or with `fast` the 16-row-group GEMVs for 1-6.
+    pub fn denseFor(k: *const Packed, g: Groups, rows: u32, fast: bool) dg.Tables {
+        const t = @import("../../core/exlr8_decode_pick.zig").table(fast, rows, g.count16);
+        if (!t.narrow) return k.dense(g);
+        if (t.q2) return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups16, .count = g.count16, .groups_off = g.off16, .narrow = true, .q2 = true };
         return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups8, .count = g.count8, .groups_off = g.off8, .narrow = true };
     }
 

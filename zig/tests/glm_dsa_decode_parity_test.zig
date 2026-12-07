@@ -81,7 +81,7 @@ test "glm_dsa Metal decode: FP8 GEMV, GEMV3, O_PACK, and EXLR8 dense keep FP32 p
     const queue = try device.queue();
     defer queue.deinit();
     var c: g.config.Config = .{};
-    var K = try g.layer.Kernels.load(std.testing.allocator, device, &c);
+    var K = try g.layer.Kernels.loadWith(std.testing.allocator, device, &c, true); // the opt-in decode kernels under test
     defer K.deinit();
 
     const ins: u32 = 1024;
@@ -278,7 +278,7 @@ test "glm_dsa Metal decode: FP8 MoE GU, shared, and down+combine keep FP32 preci
     const queue = try device.queue();
     defer queue.deinit();
     var c: g.config.Config = .{};
-    var K = try g.layer.Kernels.load(std.testing.allocator, device, &c);
+    var K = try g.layer.Kernels.loadWith(std.testing.allocator, device, &c, true); // the opt-in decode kernels under test
     defer K.deinit();
 
     const hid: u32 = 512;
@@ -414,7 +414,7 @@ test "glm_dsa Metal decode: MLA attendDecode, merge_h4, merge_uv, and mla_uv kee
     const queue = try device.queue();
     defer queue.deinit();
     var c: g.config.Config = .{};
-    var K = try g.layer.Kernels.load(std.testing.allocator, device, &c);
+    var K = try g.layer.Kernels.loadWith(std.testing.allocator, device, &c, true); // the opt-in decode kernels under test
     defer K.deinit();
 
     const heads: u32 = 8;

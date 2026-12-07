@@ -25,15 +25,20 @@ pub const Kernels = struct {
     fast_prompt: bool = false,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, c: *const cfg.Config) !Kernels {
+        return loadWith(gpa, device, c, try @import("fast_decode.zig").read());
+    }
+
+    /// `fast_decode` (TF_GLM_DSA_FAST_DECODE=1): the opt-in decode kernels; otherwise main's dense and norm decode.
+    pub fn loadWith(gpa: std.mem.Allocator, device: mtl.Device, c: *const cfg.Config, fast_decode: bool) !Kernels {
         const fast = prompt_pick.compiled(try @import("fast_prompt.zig").read(), device.tensorUnits());
         const inv = try device.buffer(c.rope / 2 * 4, mtl.ResourceOptions.shared);
         for (inv.slice(f32, c.rope / 2), 0..) |*v, i| {
             v.* = @floatCast(1.0 / std.math.pow(f64, c.rope_theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(c.rope))));
         }
         return .{
-            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk, fast),
+            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk, fast, fast_decode),
             .op = try op.Pipelines.load(device),
-            .dg = try dg.Pipelines.load(device),
+            .dg = try dg.Pipelines.load(device, fast_decode),
             .pp = try pp.Pipelines.loadFast(gpa, device, fast),
             .inv = inv,
             .fast_prompt = fast,
@@ -202,7 +207,7 @@ fn rowsOf(s: *const gpu.Scratch) Ref {
 /// y (y_stride apart) = x (x_stride apart) times the linear's slice; a trellis one rotates x into `rot` first.
 pub fn linear(K: *const Kernels, L: *const Layer, e: mtl.ComputeEncoder, l: pack.Linear, g: gpu.Groups, x: Ref, x_stride: usize, rot: Ref, y: Ref, y_stride: usize, rows: u32) !void {
     switch (l) {
-        .rows => try dg.encodeProject(&K.dg, e, x, L.k.denseFor(g, rows), y, rows, x_stride, y_stride, true),
+        .rows => try dg.encodeProject(&K.dg, e, x, L.k.denseFor(g, rows, K.dg.fast != null), y, rows, x_stride, y_stride, true),
         .trellis => |t| {
             try op.encodeRotate(&K.op, e, x, L.k.signs, L.k.halves, rot, .{ .rows = rows, .x_stride = @intCast(x_stride), .x_f32 = 1, .r_stride = t.in, .sign = t.sign, .scale = t.scale }, t.in / 128, 1, null);
             e.barrier();
@@ -268,16 +273,17 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
         e.barrier();
     }
     const x_in = if (parts != null) ref(s.x) else x;
-    if (rows <= 8 and L.fp8_x_n >= 2) {
+    const fast = K.k.fast_decode;
+    if (fast and rows <= 8 and L.fp8_x_n >= 2) {
         const m0 = L.fp8_x[0].?;
         const m1 = L.fp8_x[1].?;
         const m2 = if (L.fp8_x_n >= 3) L.fp8_x[2] else null;
         kn.fast.fp8Gemv3(&K.k.fast_p, e, x_in, L.k.bytes, mat3Args(m0, m1, m2, rows, hid, wt.proj_width, m0.y_col, m1.y_col, if (m2) |m| m.y_col else 0), ref(s.proj), gate);
-    } else if (rows <= 8 and L.fp8_x_n == 1) {
+    } else if (fast and rows <= 8 and L.fp8_x_n == 1) {
         const fm = L.fp8_x[0].?;
         kn.fast.fp8Gemv(&K.k.fast_p, e, x_in, L.k.bytes, matArgs(fm, rows, hid, wt.proj_width, fm.y_col), ref(s.proj), gate, 1);
     } else {
-        try dg.encodeProject(&K.dg, e, x_in, L.k.denseFor(L.groups[Layer.x_g], rows), ref(s.proj), rows, hid, wt.proj_width, true);
+        try dg.encodeProject(&K.dg, e, x_in, L.k.denseFor(L.groups[Layer.x_g], rows, K.dg.fast != null), ref(s.proj), rows, hid, wt.proj_width, true);
     }
     e.barrier();
     const ma: kn.MlaArgs = .{ .rows = rows, .heads = nh, .slot_keys = s.context, .proj_stride = wt.proj_width, .q_stride = nh * c.qHead(), .kvb = a.kvb_w, .kvb_scale = a.kvb_s, .tree = tree_args };
@@ -291,7 +297,7 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
             if (a.wp_bf16_off != 0 and rows <= 16 and (hid % 2048 == 0)) {
                 kn.fast.wpBf16Decode(&K.k.fast_p, e, x_in, L.k.at(a.wp_bf16_off), .{ .rows = rows, .cols = c.i_heads, .hidden = hid, .proj_stride = wt.proj_width, .wp_col = wt.wp_col }, ref(s.proj), gate);
             } else if (a.wp != null) {
-                try dg.encodeProject(&K.dg, e, x_in, L.k.denseFor(L.groups[Layer.wp_g], rows), ref(s.proj), rows, hid, wt.proj_width, true);
+                try dg.encodeProject(&K.dg, e, x_in, L.k.denseFor(L.groups[Layer.wp_g], rows, K.dg.fast != null), ref(s.proj), rows, hid, wt.proj_width, true);
             }
         }
     } else {
@@ -299,15 +305,15 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
     }
     e.barrier();
     if (need_idx) {
-        if (rows <= 8 and L.fp8_wq_b != null) {
+        if (fast and rows <= 8 and L.fp8_wq_b != null) {
             kn.fast.fp8Gemv(&K.k.fast_p, e, ref(s.q_resid), L.k.bytes, matArgs(L.fp8_wq_b.?, rows, c.q_lora, c.i_heads * c.i_dim, 0), ref(s.qidx), gate, 3);
         } else {
-            try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
+            try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows, K.dg.fast != null), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
         }
         e.barrier();
         kn.indexScoresBlock(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), last_pos, gate);
     }
-    if (rows <= 8 and L.fp8_q_b != null) {
+    if (fast and rows <= 8 and L.fp8_q_b != null) {
         kn.fast.fp8Gemv(&K.k.fast_p, e, ref(s.q_resid), L.k.bytes, matArgs(L.fp8_q_b.?, rows, c.q_lora, nh * c.qHead(), 0), ref(s.q), gate, 2);
     } else {
         try linear(K, L, e, a.q_b, L.groups[Layer.q_b_g], ref(s.q_resid), c.q_lora, ref(s.rot), ref(s.q), nh * c.qHead(), rows);
@@ -316,18 +322,18 @@ pub fn attentionGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch,
     if (need_idx) kn.indexTopkOnly(&K.k, e, rowsOf(s), ia, ref(s.score), ref(s.keys), gate);
     kn.absorbGated(&K.k, e, ref(s.q), L.k.bytes, rowsOf(s), ma, ref(s.qlat), ref(s.qrope), ref(K.inv), gate);
     e.barrier();
-    const fuse_uv = L.k.fast_dense and c.nope == 192 and c.v_dim == 256 and c.kv_lora == 512;
+    const fuse_uv = fast and L.k.fast_dense and c.nope == 192 and c.v_dim == 256 and c.kv_lora == 512;
     const fused_uv = kn.attendDecode(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.partial), ref(s.olat), last_pos, if (fuse_uv) L.k.bytes else null, if (fuse_uv) ref(s.o) else null, gate);
     e.barrier();
     if (!fused_uv) {
-        try dg.encodeProject(&K.dg, e, ref(s.olat), L.k.denseFor(L.groups[Layer.uv_g], rows), ref(s.o), rows, nh * c.kv_lora, nh * c.v_dim, true);
+        try dg.encodeProject(&K.dg, e, ref(s.olat), L.k.denseFor(L.groups[Layer.uv_g], rows, K.dg.fast != null), ref(s.o), rows, nh * c.kv_lora, nh * c.v_dim, true);
         e.barrier();
     }
-    if (rows <= 8 and L.fp8_o != null and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
+    if (fast and rows <= 8 and L.fp8_o != null and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
         kn.fast.fp8OPack(&K.k.fast_p, e, ref(s.o), L.k.bytes, matArgs(L.fp8_o.?, rows, nh * c.v_dim, hid, 0), out, pack_info, pack_base, gate);
         return pack_info[1] > 1;
     }
-    if (rows <= 6 and pack_info[1] > 1 and L.k.fast_dense and a.o == .rows and (nh * c.v_dim % 512 == 0) and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
+    if (fast and rows <= 6 and pack_info[1] > 1 and L.k.fast_dense and a.o == .rows and (nh * c.v_dim % 512 == 0) and (hid % 4 == 0) and (rows > 1 or hid % 16 == 0)) {
         try dg.encodeProjectPackBf16(&K.dg, e, ref(s.o), L.k.dense16(L.groups[Layer.o_g]), out, rows, nh * c.v_dim, hid, pack_info, pack_base);
         return true;
     }
@@ -350,7 +356,8 @@ pub fn denseMlp(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mt
 pub fn denseMlpPack(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref, pack_info: [4]u32, pack_base: Ref) !bool {
     const m = L.w.mlp.dense;
     const n = c.localDense();
-    if (rows <= 8 and L.fp8_dgate != null and L.fp8_dup != null) {
+    const fast = K.k.fast_decode;
+    if (fast and rows <= 8 and L.fp8_dgate != null and L.fp8_dup != null) {
         kn.fast.fp8Gemv3(&K.k.fast_p, e, x, L.k.bytes, mat3Args(L.fp8_dgate.?, L.fp8_dup.?, null, rows, c.hidden, 2 * n, 0, n, 0), ref(s.gu), null);
     } else {
         try linear(K, L, e, m.gate, L.groups[Layer.dense_gate_g], x, c.hidden, ref(s.rot), ref(s.gu), 2 * n, rows);
@@ -360,7 +367,7 @@ pub fn denseMlpPack(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e
     e.barrier();
     kn.siluMul(&K.k, e, ref(s.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n }, ref(s.act), rows);
     e.barrier();
-    if (rows <= 8 and L.fp8_ddown != null and (c.hidden % 4 == 0) and (rows > 1 or c.hidden % 16 == 0)) {
+    if (fast and rows <= 8 and L.fp8_ddown != null and (c.hidden % 4 == 0) and (rows > 1 or c.hidden % 16 == 0)) {
         kn.fast.fp8OPack(&K.k.fast_p, e, ref(s.act), L.k.bytes, matArgs(L.fp8_ddown.?, rows, n, c.hidden, 0), out, pack_info, pack_base, null);
         return pack_info[1] > 1;
     }
@@ -399,13 +406,13 @@ pub fn routeGated(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: 
         } else if (fm.router_bf16_off != 0 and rows <= 16 and (c.hidden % 512 == 0)) {
             kn.routerBf16Decode(&K.k, e, x, L.k.at(fm.router_bf16_off), .{ .rows = rows, .experts = c.experts, .hidden = c.hidden }, ref(s.logits));
         } else {
-            try dg.encodeProject(&K.dg, e, x, L.k.denseFor(L.groups[Layer.router_g], rows), ref(s.logits), rows, c.hidden, c.experts, true);
+            try dg.encodeProject(&K.dg, e, x, L.k.denseFor(L.groups[Layer.router_g], rows, K.dg.fast != null), ref(s.logits), rows, c.hidden, c.experts, true);
         }
         e.barrier();
         kn.routePrompt(&K.k, e, ref(s.logits), L.k.at(m.bias), .{ .rows = rows, .experts = c.experts, .topk = c.topk, .scale = c.routed_scale }, pick orelse ref(r[0]), wts orelse ref(r[1]));
         return false;
     }
-    try dg.encodeProject(&K.dg, e, x, L.k.denseFor(L.groups[Layer.router_g], rows), ref(s.logits), rows, c.hidden, c.experts, true);
+    try dg.encodeProject(&K.dg, e, x, L.k.denseFor(L.groups[Layer.router_g], rows, K.dg.fast != null), ref(s.logits), rows, c.hidden, c.experts, true);
     e.barrier();
     const r = s.route;
     kn.route_select(e, K.k.select, ref(s.logits), L.k.at(m.bias), c.routed_scale, rows, .{ 0, c.experts }, kn.RouteOutputs(Ref){ .pick = pick orelse ref(r[0]), .wts = wts orelse ref(r[1]), .ids = ref(r[2]), .members = ref(r[3]), .count = ref(r[4]), .mine = ref(r[5]), .theirs = ref(r[6]), .counts = ref(r[7]), .word = ref(r[8]) });

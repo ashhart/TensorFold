@@ -23,9 +23,9 @@ fn floatsOf(expr: []const u8, rows: u32) !u32 {
     return rows * try std.fmt.parseInt(u32, e[2..], 10);
 }
 
-/// The floats TF_EXLR8_DENSE's `xs` declaration takes at a row capacity, read from the kernel source.
+/// The floats TF_EXLR8_DENSE's `xs` takes at a row capacity in the default library (the last, after the opt-in's).
 fn sourceFloats(source: []const u8, rows: u32) !u32 {
-    const macro = std.mem.indexOf(u8, source, "#define TF_EXLR8_DENSE(") orelse return error.NoDenseMacro;
+    const macro = std.mem.lastIndexOf(u8, source, "#define TF_EXLR8_DENSE(") orelse return error.NoDenseMacro;
     const decl = "threadgroup float xs[";
     const at = (std.mem.indexOfPos(u8, source, macro, decl) orelse return error.NoXs) + decl.len;
     const end = std.mem.indexOfPos(u8, source, at, "];") orelse return error.NoXs;
@@ -55,6 +55,7 @@ test "EXLR8 dense xs reader: both declaration forms, and a missing declaration r
     try std.testing.expectEqual(@as(u32, 4096), try floatsOf("(R <= 8 ? R * 512 : R * 256)", 8));
     try std.testing.expectEqual(@as(u32, 4096), try floatsOf("(R <= 8 ? R * 512 : R * 256)", 16));
     try std.testing.expectError(error.NoDenseMacro, sourceFloats("kernel void f() {}", 1));
+    try std.testing.expectEqual(@as(u32, 4 * 128), try sourceFloats(dense_source, 4));
     try std.testing.expectEqual(@as(?u32, null), capacityOf("EXLR8 tf_exlr8_dense_decode"));
     try std.testing.expectEqual(@as(?u32, 2), capacityOf("EXLR8 tf_exlr8_dense_narrow_2"));
 }

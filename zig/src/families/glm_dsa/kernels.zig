@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const frags = @import("../../core/frags.zig");
+const decode_pick = @import("../../core/exlr8_decode_pick.zig");
 const route = @import("../../core/moe_route.zig");
 pub const fast = @import("kernels_fast.zig");
 pub const TreeArgs = @import("tree.zig").TreeArgs;
@@ -81,16 +82,7 @@ pub const ExpertDesc = extern struct {
 pub const JobsArgs = extern struct { rows: u32, halves: u32, topk: u32, slots: u32, gu_cap: u32, pad0: u32 = 0, pad1: u32 = 0, pad2: u32 = 0 };
 pub const PromptJobsArgs = extern struct { rows: u32, halves: u32, topk: u32, slots: u32, gu_cap: u32, experts: u32, pad0: u32 = 0, pad1: u32 = 0 };
 
-pub const Fp8MoeArgs = extern struct {
-    rows: u32,
-    loc: u32,
-    hidden: u32,
-    topk: u32,
-    slots: u32,
-    experts: u32,
-    loc_blocks: u32,
-    hid_blocks: u32,
-};
+pub const Fp8MoeArgs = extern struct { rows: u32, loc: u32, hidden: u32, topk: u32, slots: u32, experts: u32, loc_blocks: u32, hid_blocks: u32 };
 
 pub const PromptRouteArgs = extern struct { rows: u32, experts: u32, topk: u32, scale: f32 };
 pub const RouterBf16Args = extern struct { rows: u32, experts: u32, hidden: u32, pad: u32 = 0 };
@@ -141,8 +133,9 @@ pub const Pipelines = struct {
     fp8_moe_prompt_gu: mtl.Pipeline,
     fp8_moe_prompt_down: mtl.Pipeline,
     fp8_moe_prompt_down_atomic: mtl.Pipeline,
+    fast_decode: bool, // TF_GLM_DSA_FAST_DECODE=1: glue's widened add-and-norm compiled, the fast decode paths taken
 
-    pub fn load(gpa: Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32, half: bool) !Pipelines {
+    pub fn load(gpa: Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32, half: bool, fast_decode: bool) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const opts = mtl.CompileOptions.mlx();
@@ -152,7 +145,9 @@ pub const Pipelines = struct {
         defer mlap.deinit();
         const idx = try mtl.Library.fromSource(device, sources.glm_dsa_index, opts);
         defer idx.deinit();
-        const glue = try mtl.Library.fromSource(device, sources.glm_dsa_glue, opts);
+        const glue_src = try std.mem.concat(gpa, u8, &.{ if (fast_decode) "#define TF_GLM_DSA_FAST_DECODE 1\n" else "", sources.glm_dsa_glue });
+        defer gpa.free(glue_src);
+        const glue = try mtl.Library.fromSource(device, glue_src, opts);
         defer glue.deinit();
         const jl = try mtl.Library.fromSource(device, sources.glm_dsa_moe_jobs, opts);
         defer jl.deinit();
@@ -160,10 +155,7 @@ pub const Pipelines = struct {
         defer fp8l.deinit();
         const fp8p_raw = try frags.source(device, gpa, sources.glm_dsa_fp8_moe_prompt);
         defer gpa.free(fp8p_raw);
-        const fp8p_src = if (half)
-            try std.mem.concat(gpa, u8, &.{ "#define TF_GLM_M3_FAST 1\n", fp8p_raw })
-        else
-            try gpa.dupe(u8, fp8p_raw);
+        const fp8p_src = try std.mem.concat(gpa, u8, &.{ if (half) "#define TF_GLM_M3_FAST 1\n" else "", fp8p_raw });
         defer gpa.free(fp8p_src);
         const fp8pl = try mtl.Library.fromSource(device, fp8p_src, opts);
         defer fp8pl.deinit();
@@ -172,6 +164,7 @@ pub const Pipelines = struct {
         const rl = try mtl.Library.fromSource(device, src, opts);
         defer rl.deinit();
         var p: Pipelines = undefined;
+        p.fast_decode = fast_decode;
         p.prep = try mtl.Pipeline.init(device, mla, "glm_mla_prep", false);
         p.prep_full = try mtl.Pipeline.init(device, mla, "glm_mla_prep_full", false);
         for (capacities, &p.absorb) |c, *q| {
@@ -461,8 +454,8 @@ pub fn addRms(p: *const Pipelines, e: mtl.ComputeEncoder, h: Ref, add: Ref, w: R
     inline for (.{ h, add, w }, 0..) |r, i| bind(e, i, r);
     e.setValue(a, 3);
     bind(e, 4, y);
-    const th: usize = if (((a.width | a.x_stride | a.y_stride | a.part_stride) & 3) == 0 and a.width >= 4096 and p.add_rms.maxThreads() >= 1024) 1024 else 256;
-    e.dispatchGroups(.{ .width = rows }, .{ .width = th });
+    const aligned = ((a.width | a.x_stride | a.y_stride | a.part_stride) & 3) == 0;
+    e.dispatchGroups(.{ .width = rows }, .{ .width = decode_pick.addRmsThreads(p.fast_decode, aligned, a.width, p.add_rms.maxThreads()) });
 }
 
 pub fn siluMul(p: *const Pipelines, e: mtl.ComputeEncoder, gu: Ref, a: GlueArgs, act: Ref, rows: u32) void {

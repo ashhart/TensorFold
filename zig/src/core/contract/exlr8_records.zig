@@ -13,9 +13,9 @@ fn metalRecord(comptime symbol: []const u8, threads: u32, shared: u32, m12: u32)
 const project_m12 = [_]u32{ 704, 640, 576, 448 };
 const dense_m12 = [_]u32{ 576, 576, 512, 448, 576 };
 const narrow_m12 = [_]u32{ 640, 576, 576 };
-/// Threadgroup bytes of a dense or narrow kernel's `xs` in exlr8_dense.metal: 512 floats a row up to 8 rows, then 256.
+/// Threadgroup bytes of a dense or narrow kernel's `xs` in the default exlr8_dense.metal library: 128 floats a row.
 pub fn denseShared(rows: u32) u32 {
-    return (if (rows <= 8) rows * 512 else rows * 256) * 4;
+    return rows * 128 * 4;
 }
 const capacities = [_]u32{ 1, 2, 4, 8, 16 };
 const splits = [_][2]u32{ .{ 1, 2 }, .{ 1, 4 }, .{ 2, 2 }, .{ 2, 4 }, .{ 4, 2 } };
