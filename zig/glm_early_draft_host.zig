@@ -87,7 +87,11 @@ fn nth(record: *const mtl.Record, id: mtl.objc.Id, wanted: usize) !*const mtl.Pa
 }
 
 fn bound(pass: *const mtl.Pass, expected: wts.Ref, offset: usize) !void {
-    const got = pass.buffers[0];
+    return boundAt(pass, 0, expected, offset);
+}
+
+fn boundAt(pass: *const mtl.Pass, index: usize, expected: wts.Ref, offset: usize) !void {
+    const got = pass.buffers[index];
     try std.testing.expect(got.buffer != null);
     try std.testing.expect(got.buffer.?.id == expected.buf.id);
     try std.testing.expectEqual(expected.off + offset, got.offset);
@@ -96,10 +100,26 @@ fn bound(pass: *const mtl.Pass, expected: wts.Ref, offset: usize) !void {
 fn externalEncode(_: *anyopaque, _: *Slots, _: mtl.CommandBuffer, _: mtl.ComputeEncoder, _: []const Win) void {}
 fn externalLand(_: *anyopaque, _: *Slots, _: bool) void {}
 
-fn checkCase(early: bool, external: bool) !void {
+fn checkCase(early: bool, external: bool, fused: bool) !void {
     var record: mtl.Record = .{ .gpa = a, .record_passes = true };
     defer record.deinit();
-    var e: Engine = undefined;
+    var e: Engine = .{
+        .gpa = a,
+        .device = record.device(),
+        .queue = record.queue(),
+        .event = .{},
+        .c = undefined,
+        .k = undefined,
+        .w = undefined,
+        .arena = undefined,
+        .s = undefined,
+        .sc = undefined,
+        .prompt_ids = undefined,
+        .pick_ring = undefined,
+        .pr = null,
+        .ep = null,
+        .ep_arena = undefined,
+    };
     e.gpa = a;
     e.device = record.device();
     e.queue = record.queue();
@@ -153,6 +173,7 @@ fn checkCase(early: bool, external: bool) !void {
     var kernels: Kernels = undefined;
     blank(&kernels);
     prepare(&weights, e.sc.normed, &next_id);
+    weights.embed.group = if (fused) 64 else 32;
     prepare(&kernels, e.sc.normed, &next_id);
     e.w = &weights;
     e.k = &kernels;
@@ -182,8 +203,8 @@ fn checkCase(early: bool, external: bool) !void {
     try slots.draftAll(&.{.{ .slot = 0, .prompt = false, .follow = &.{ 11, 12, 13 }, .depth = 2 }});
     try std.testing.expectEqual(@as(@TypeOf(slot.held_n), 2), slot.held_n);
     try std.testing.expectEqual(@as(@TypeOf(slot.s.mtp_pos), 10), slot.s.mtp_pos);
-    try std.testing.expectEqual(if (early) @as(usize, 2) else @as(usize, 5), count(&record, e.k.copy_u32.id));
-    try std.testing.expectEqual(if (early) @as(usize, 2) else @as(usize, 3), count(&record, e.k.qmv_x.id));
+    try std.testing.expectEqual(if (early) @as(usize, 2) else @as(usize, 7), count(&record, e.k.copy_u32.id));
+    try std.testing.expectEqual(@as(usize, 2), count(&record, e.k.qmv_x.id));
     const qr = try first(&record, e.k.qmv_qr.id);
     const qr_offset = if (early) 2 * @as(usize, e.c.q_lora) * 2 else 0;
     try bound(qr, e.sc.qr, qr_offset);
@@ -193,11 +214,14 @@ fn checkCase(early: bool, external: bool) !void {
     } else {
         try bound(add, slots.lasts, 0);
     }
-    const hnorm = try nth(&record, e.k.rms.id, 1);
-    if (early) {
-        try bound(hnorm, e.sc.hidden, 2 * @as(usize, e.c.hidden) * 2);
+    const input = if (early) e.sc.hidden else slots.rows;
+    const input_offset: usize = if (early) 2 * @as(usize, e.c.hidden) * 2 else 0;
+    if (fused) {
+        const prep = try first(&record, e.k.mtp_prep_4b.id);
+        try boundAt(prep, 6, input, input_offset);
     } else {
-        try bound(hnorm, slots.rows, 0);
+        const hnorm = try nth(&record, e.k.rms.id, 1);
+        try bound(hnorm, input, input_offset);
     }
     try std.testing.expectEqual(@as(usize, 0), record.waits);
     if (early and !external) {
@@ -219,7 +243,9 @@ fn checkCase(early: bool, external: bool) !void {
 }
 
 test "GLM Metal early draft: exact single-request bindings and early commit are opt-in" {
-    try checkCase(false, false);
-    try checkCase(true, false);
-    try checkCase(true, true);
+    for ([_]bool{ false, true }) |fused| {
+        try checkCase(false, false, fused);
+        try checkCase(true, false, fused);
+        try checkCase(true, true, fused);
+    }
 }
