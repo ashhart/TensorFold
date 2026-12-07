@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const src = @import("inkling2_metal");
 const plan = @import("experts_plan.zig");
+const unit_sums = @import("unit_sums.zig");
 
 pub const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 pub const Format = plan.Format;
@@ -68,7 +69,9 @@ pub const Pipelines = struct {
         var out = try loadSource(device, src.experts);
         errdefer out.deinit();
         try out.loadMma(device, src.experts_mma);
-        if (device.tensorUnits()) try out.loadUnits(device, src.experts_units);
+        // main's kernels serve every GPU unless TF_INKLING2_UNIT_SUMS=1 asks for the tensor-unit sums
+        const opted = try @import("sys").environment.read(bool, "TF_INKLING2_UNIT_SUMS", false);
+        if (unit_sums.load(device.tensorUnits(), opted)) try out.loadUnits(device, src.experts_units);
         return out;
     }
 
