@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
+
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
@@ -20,25 +22,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_CACHE=1` reuses verified quantized affine weight bytes at startup for an unchanged drafter, and quantizes normally on any miss; default off, adopted from #6065 (#6399). Thanks to @jojomondag.
 
-
-
-
-
 - Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
 
 - Validate Jacobian lens headers on load with structured bounds checks (#6857).
 
 - GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, four ranks): relay split-piece partials along both ring directions for a third fewer transmitted bytes while remaining bit-equal to `ring` (#6674).
-
-
-
-
-
-
-
-
-
-
 
 - Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
@@ -59,8 +47,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - cuda tfq5: decode split-K from the shape alone, so concurrent rows equal their solo runs (#6326) (#6482). Thanks to @jschmied.
 
 - CUDA kernels: GigaChat 4's GatedNorm (`tf_gc4_gated_norm`, in a new `gigachat4_norm` image): the RMSNorm and gate as the checkpoint's modeling code computes them, one row per block, under the kernel contract; nothing launches it yet, so served output is unchanged (#5444, refs #5336). Thanks to @atakann.
-
-
 
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926).
 
@@ -233,7 +219,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 - Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
 - Qwen3.5 on CUDA, opt-in and off by default: with `TF_QWEN35_GPU_ACCEPT=1` the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window. Unset, acceptance stays on the host and no tree-round kernel loads. A host test holds the round to the lanes' host acceptance on chains and trees; the two have not been compared on a GPU yet (#5931, refs #3628). Thanks to @bikepresentball.
-
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
@@ -551,7 +536,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
-- lanes: a non-binding grammar draft hint proposes forced continuation drafts for tool-call envelopes without ever masking a target draw; replies stay byte-identical, and three consecutive full-miss rounds bypass the hint (#6782).
 
 ## 1.3.10
 
