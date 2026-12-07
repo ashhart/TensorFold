@@ -262,7 +262,11 @@ pub const Engine = struct {
     /// A stream's caches for `cap` positions.
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
-        return cache.Caches.init(e.gpa, &e.driver, e.weights.model.dims, try e.kinds(&buf), cap, e.act, e.eos);
+        var c = try cache.Caches.init(e.gpa, &e.driver, e.weights.model.dims, try e.kinds(&buf), cap, e.act, e.eos);
+        errdefer c.deinit(e.gpa);
+        const m = &e.weights.model;
+        if (m.taps.n > 0) try c.attachTap(&e.driver, m.taps.ringBytes(m.dims.hidden));
+        return c;
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
@@ -270,14 +274,16 @@ pub const Engine = struct {
         // a stream's plan is made for its slot when the engine opens, before any room is measured
         var buf: [config.max_layers]bool = undefined;
         const ks = e.kinds(&buf) catch return std.math.maxInt(usize);
-        const l = cache.Layout.of(e.weights.model.dims, ks, cap, e.act);
+        const m = &e.weights.model;
+        const l = cache.Layout.of(m.dims, ks, cap, e.act);
         var head: usize = 0;
-        if (e.weights.model.mtp) |h| {
+        if (m.taps.n == 0) if (m.mtp) |h| {
             const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
             head = hl.bytes() + hl.cinBytes() + 4;
-        }
-        return l.bytes() + l.windowBytes() + l.cinBytes() + head +
-            cache.max_window * e.weights.model.dims.wide() * e.act.size();
+        };
+        const tap = if (m.taps.n > 0) std.mem.alignForward(usize, m.taps.ringBytes(m.dims.hidden), 8) + 8 else 0;
+        return l.bytes() + l.windowBytes() + l.cinBytes() + head + tap +
+            cache.max_window * m.dims.wide() * e.act.size();
     }
 
     /// The scratch for `o.chunk` rows, or the fallback's when the larger chunk admits fewer of the streams asked for.
@@ -422,7 +428,7 @@ pub const Engine = struct {
         // the next chunk staged while the last forward runs, in staging that forward's uploads no longer read
         const segs = [_]forward.Seg{.{ .c = c, .tokens = tokens, .pos = c.len, .marks = marks }};
         // the MTP head uploads its prompt rows after the forward: an upper stage that cannot hold them falls back
-        e.host.head_rows = if (e.weights.model.mtp != null) tokens.len else 0;
+        e.host.head_rows = if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) tokens.len else 0;
         defer e.host.head_rows = 0;
         const len = e.host.staging.bytes.len;
         const half = len / 2;

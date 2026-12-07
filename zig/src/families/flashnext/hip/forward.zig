@@ -155,6 +155,8 @@ pub const Staged = struct {
     ends: usize = 0,
     complete: usize = 0,
     local: usize = 0,
+    tap_slot: usize = 0,
+    tap_desc: usize = 0,
     words: usize = 0,
     scales: usize = 0,
     biases: usize = 0,
@@ -189,6 +191,8 @@ pub const Inputs = struct {
     ends: u64,
     complete: u64,
     local: u64,
+    tap_slot: u64 = 0,
+    tap_desc: u64 = 0,
     words: u64,
     scales: u64,
     biases: u64,
@@ -249,6 +253,7 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
     var rows: usize = 0;
     for (segs) |g| rows += g.tokens.len;
     const n16 = rows * ngram.heads;
+    const has_taps = window and m.taps.n > 0;
     var s: Staged = .{ .from = std.mem.alignForward(usize, host.used, 16) };
     var used: usize = 0;
     inline for (.{
@@ -257,6 +262,8 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
         .{ "ends", rows * 4 },
         .{ "complete", rows * 4 },
         .{ "local", n16 * 4 },
+        .{ "tap_slot", if (has_taps) rows * 4 else 0 },
+        .{ "tap_desc", if (has_taps) segs.len * 8 else 0 },
         .{ "words", n16 * t.wordBytes() },
         .{ "scales", n16 * t.tableBytes() },
         .{ "biases", n16 * t.tableBytes() },
@@ -281,7 +288,7 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
     var kept = false;
     defer if (!kept) host.gpa.free(hashed);
     var row: usize = 0;
-    for (segs) |g| {
+    for (segs, 0..) |g, si| {
         const n = g.tokens.len;
         for (g.tokens, 0..) |tok, r| {
             if (tok >= d.vocab) return error.InvalidToken; // embed reads the table at id unchecked
@@ -289,6 +296,13 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
             pos[row + r] = @intCast(g.pos + r);
             ends[row + r] = @intCast(g.pos + r + 1);
             complete[row + r] = @intCast((g.pos + r + 1) / d.index_ratio);
+        }
+        if (has_taps) {
+            if (g.c.tap_desc == 0) return error.NoTaps;
+            const slots = ints(span, s.tap_slot, rows);
+            for (0..n) |r| slots[row + r] = @intCast(si);
+            const descs: [*]u64 = @ptrCast(@alignCast(span[s.tap_desc..].ptr));
+            descs[si] = g.c.tap_desc;
         }
         t.hasher.ids(g.c.history, g.tokens, hashed[row..][0..n]);
         row += n;
@@ -344,6 +358,8 @@ pub fn send(o: Ops, host: *Host, s: Staged) !Inputs {
         .ends = dst + s.ends,
         .complete = dst + s.complete,
         .local = dst + s.local,
+        .tap_slot = dst + s.tap_slot,
+        .tap_desc = dst + s.tap_desc,
         .words = dst + s.words,
         .scales = dst + s.scales,
         .biases = dst + s.biases,
@@ -453,6 +469,35 @@ fn ple(
     }
 }
 
+/// Writes tapped layer `layer`'s attention-entry mix (`mixed`) into each segment's tap ring (graph-safe on windows).
+fn recordTap(o: Ops, m: *const model.Model, segs: []const Seg, in: Inputs, window: bool, mixed: Tensor, rows: usize, layer: usize) !void {
+    const ti = m.taps.of(layer) orelse return;
+    if (window) {
+        const p: hip.plan_ops.Plan = .{
+            .args = .{ .pos = in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 },
+            .rows = rows,
+            .slots = segs.len,
+        };
+        try hip.plan_ops.tap(o, mixed, p, m.dims.hidden, ti, m.taps.n, m.taps.rows);
+        return;
+    }
+    var off: usize = 0;
+    for (segs) |g| {
+        if (g.c.tap) |ring| try hip.plan_ops.tapRows(
+            o,
+            at(mixed, off * m.dims.hidden),
+            ring.base(),
+            g.tokens.len,
+            m.dims.hidden,
+            ti,
+            m.taps.n,
+            m.taps.rows,
+            g.pos,
+        );
+        off += g.tokens.len;
+    }
+}
+
 /// Every segment's rows through every layer: one stream's prompt chunk, or several streams' windows together.
 pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, window: bool, staged: Staged) !Out {
     var o = ops;
@@ -503,6 +548,7 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
         if (i == 0 or i == m.ple.layer) try hcNorm(o, m, h, null, null, x, layer.ahc.scale, rows);
         const inject = try take(o, m.act, rows * d.streams);
         const mixed = try hcPre(o, m, layer.ahc, x, rows, inject);
+        if (i > 0) try recordTap(o, m, segs, in, window, mixed, rows, i - 1);
         const branch = switch (layer.mixer) {
             .linear => |l| try mixers.linear(o, m, l, segs, i, mixed, rows, window),
             .sparse => |s| try mixers.sparse(
@@ -529,7 +575,9 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
     if (!window) for (segs) |g| {
         g.c.pooled = (g.pos + g.tokens.len) / d.index_ratio;
     };
-    return .{ .mixed = try hcPre(o, m, m.mix, x, rows, null), .streams = h };
+    const out_mixed = try hcPre(o, m, m.mix, x, rows, null);
+    if (m.layers.len > 0) try recordTap(o, m, segs, in, window, out_mixed, rows, m.layers.len - 1);
+    return .{ .mixed = out_mixed, .streams = h };
 }
 
 /// Streams a forward takes at once at most.

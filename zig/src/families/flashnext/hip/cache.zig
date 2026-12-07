@@ -108,6 +108,9 @@ pub const Caches = struct {
     history: [2]i64,
     /// The slot these caches fill in the engine's pool (every rank's the same): a round's graph is keyed by it.
     id: u32 = 0,
+    /// A drafter's tap ring (`ringBytes` + 8-byte self-pointer descriptor at `tap_desc`); null without a drafter.
+    tap: ?hip.DeviceBuffer = null,
+    tap_desc: u64 = 0,
 
     pub fn init(
         gpa: std.mem.Allocator,
@@ -154,7 +157,21 @@ pub const Caches = struct {
         c.history = .{ eos, eos };
     }
 
+    /// Allocates this stream's tap ring (`bytes`) with a trailing 8-byte device descriptor pointing to its base.
+    pub fn attachTap(c: *Caches, d: *const hip.Runtime, bytes: usize) !void {
+        if (bytes == 0 or c.tap != null) return;
+        const aligned = std.mem.alignForward(usize, bytes, 8);
+        var buf = try hip.DeviceBuffer.alloc(d, aligned + 8);
+        errdefer buf.free();
+        try buf.fill8(0);
+        const base = buf.base();
+        try buf.upload(aligned, std.mem.asBytes(&base));
+        c.tap = buf;
+        c.tap_desc = base + aligned;
+    }
+
     pub fn deinit(c: *Caches, gpa: std.mem.Allocator) void {
+        if (c.tap) |*t| t.free();
         c.cin.free();
         c.window.free();
         c.mem.free();
