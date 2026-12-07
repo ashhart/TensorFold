@@ -38,9 +38,11 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
             e.queue = record.queue();
             e.context = 4;
             e.resident = null;
+            e.dflash2 = null;
             e.m.c = .{ .hidden = 64, .layers = 1, .vocab = 32, .experts = 4, .topk = 1, .heads = 2, .dense_inter = 128, .moe_inter = 128, .q_lora = 64, .kv_lora = 64, .i_heads = 1, .i_topk = 4 };
             try buffers.fill(&e.m);
             try buffers.fill(&e.m.K);
+            try buffers.fill(&e.m.vocab);
             try buffers.fill(&e.m.vocab.k);
             try buffers.fill(&e.m.head);
             var layer: [1]g.layer.Layer = undefined;
@@ -48,6 +50,7 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
             layer[0].cache = try buffers.take(4 * 1152);
             layer[0].index_cache = try buffers.take(4 * 256);
             layer[0].desc = try buffers.take(64);
+            layer[0].fp8_moe = null;
             e.m.layers = &layer;
             e.m.mtp = null;
             if (mtp) {
@@ -56,17 +59,20 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
                 extra.cache = try buffers.take(4 * 1152);
                 extra.index_cache = try buffers.take(4 * 256);
                 extra.desc = null;
+                extra.fp8_moe = null;
                 e.m.mtp = extra;
             }
-            var pair: @import("src/core/pair.zig").Pair = undefined;
+            // the engine's mesh Pair; residency reads only its transport window buffer
+            var pair: @import("src/core/pair_mesh.zig").Pair = undefined;
             pair.wbuf = try buffers.take(64);
             e.pair = &pair;
             e.s = try g.gpu.Scratch.init(e.device, &e.m.c, e.context);
             defer e.s.deinit();
-            e.q = try g.gpu.Prompt.init(e.device, &e.m.c, e.context);
+            e.q = try g.gpu.Prompt.init(e.device, &e.m.c, e.context, false);
             defer e.q.deinit();
             for (&e.pass) |*p| try buffers.fill(p);
             e.xs = try buffers.take((2 * g.gpu.max_rows + 1) * e.m.c.hidden * 4);
+            for ([_]*mtl.Buffer{ &e.accept_meta, &e.compact_disp, &e.gate_meta, &e.gate_disp, &e.draft_rows, &e.draft_x }) |b| b.* = try buffers.take(64);
             var slots = [_]g.engine.Slot{.{ .used = true, .len = 1 }};
             e.slots = &slots;
             e.snaps = .empty;

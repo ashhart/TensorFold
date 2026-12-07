@@ -64,7 +64,7 @@ pub const families: []const api.Family = &.{
     .{ .model_type = "lfm3", .formats = &.{ "mlx-q4g32", "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" } },
     .{ .model_type = "lfm3_vl", .formats = &.{ "mlx-q4g32", "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" } },
     .{ .model_type = "lfm2_moe", .formats = &.{ "mlx-q4g64", "mlx-q6g64", "mlx-q8g64" } },
-    .{ .model_type = "glm_moe_dsa", .formats = &.{"exlr8"} },
+    .{ .model_type = "glm_moe_dsa", .formats = &.{ "fp8-block128", "exlr8" } },
     .{ .model_type = "gemma4", .formats = gemma4_widths },
     .{ .model_type = "gemma4_unified", .formats = gemma4_widths },
     .{ .model_type = "step5_vl", .formats = &.{"mlx-q2g128"} },
@@ -491,24 +491,25 @@ fn openGlm(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]co
     };
     return .{ .engine = h.engine(), .close = glm.close, .ctx = h };
 }
-/// GLM-5.3 (EXLR8) needs a pair: each Mac holds half of every expert and attention head (--speed-up names its link).
+/// GLM-5.3 (native HF FP8 block-128 or EXLR8) on 1..8 Macs (TP, PP, hybrid, or heterogeneous via --speed-up).
 fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
-    const settings = o.speed_up orelse {
-        problem.* = "GLM-5.3 (EXLR8) runs on two Macs: start both with --speed-up and each Mac's link settings (rank 0 serves)";
-        return null;
-    };
     const window: i64 = o.context orelse 16384;
-    if (window <= 0 or window > 262144) {
-        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside 1 to 262,144 tokens for GLM-5.3 (EXLR8)", .{window});
+    if (window <= 0 or window > 1048576) {
+        problem.* = try std.fmt.allocPrint(a, "--context {d} is outside 1 to 1,048,576 tokens for GLM-5.3", .{window});
         return null;
     }
     var ram: u64 = 0;
     var len: usize = 8;
     if (platform.c.sysctlbyname("hw.memsize", &ram, &len, null, 0) != 0) return error.NoRamSize;
+    const limit_text: ?[]const u8 = if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
+    const limit = tf.glm_dsa.load_limit_gb.fromText(limit_text, ram / 100 * 66) catch {
+        problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give GiB above 0, below 2^34, or unset it for 66% of RAM";
+        return null;
+    };
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const h = glm_dsa.open(gpa, io, o.dir, @intCast(window), settings, @max(1, @min(o.lanes, 16)), ram / 100 * 66, o.prompt_cache_gib, o.decode_share) catch |e| {
-        problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3 (EXLR8) engine cannot load {s}: {s}", .{ o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3 (EXLR8) engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
+    const h = glm_dsa.open(gpa, io, o.dir, @intCast(window), o.speed_up, @max(1, @min(o.lanes, 16)), limit, o.prompt_cache_gib, o.decode_share) catch |e| {
+        problem.* = if (linkProblem(e)) |link| try std.fmt.allocPrint(a, "the native GLM-5.3 engine cannot load {s}: {s}", .{ o.dir, link }) else try std.fmt.allocPrint(a, "the native GLM-5.3 engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
     };
     return .{ .engine = h.engine(), .close = glm_dsa.close, .ctx = h };

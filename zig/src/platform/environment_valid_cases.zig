@@ -3,6 +3,15 @@ const std = @import("std");
 
 pub const Case = struct { name: []const u8, raw: []const u8, n: u64 };
 pub const valid = [_]Case{
+    .{ .name = "TF_GLM_DRAFT_QUANT", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DRAFT_QUANT", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_DSA_FAST_PROMPT", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DSA_FAST_PROMPT", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_DSA_FAST_DECODE", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DSA_FAST_DECODE", .raw = "1", .n = 1 },
+    .{ .name = "TF_PAIR_WIRE", .raw = "fp32", .n = 0 },
+    .{ .name = "TF_PAIR_WIRE", .raw = "bf16", .n = 1 },
+    .{ .name = "TF_PAIR_WIRE", .raw = "int8", .n = 2 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },
@@ -520,6 +529,23 @@ pub const valid = [_]Case{
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "0", .n = 0 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4", .n = 4 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4294967295", .n = std.math.maxInt(u32) },
+    .{ .name = "TF_PAIR_Q8_MIN_ROWS", .raw = "0", .n = 0 },
+    .{ .name = "TF_PAIR_Q8_MIN_ROWS", .raw = "32", .n = 32 },
+    .{ .name = "TF_PAIR_FUSED_WAIT", .raw = "0", .n = 0 },
+    .{ .name = "TF_PAIR_FUSED_WAIT", .raw = "1", .n = 1 },
+    .{ .name = "TF_PAIR_INLINE_TX_MAX", .raw = "0", .n = 0 },
+    .{ .name = "TF_PAIR_INLINE_TX_MAX", .raw = "65536", .n = 65536 },
+    .{ .name = "TF_GLM_CONCURRENT", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_CONCURRENT", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_PROMPT_PROFILE", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_PROMPT_PROFILE", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_DRAFT_PROBS", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DRAFT_PROBS", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_DFLASH2", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DFLASH2_ANE", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DFLASH2_ANE", .raw = "1", .n = 1 },
+    .{ .name = "TF_GLM_LM_Q8", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_LM_Q8", .raw = "1", .n = 1 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.

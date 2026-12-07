@@ -284,7 +284,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
     defer device.deinit();
-    var g: Gpu = .{ .device = device, .queue = try device.queue(), .dp = try dg.Pipelines.load(device), .tp = try op.Pipelines.load(device) };
+    var g: Gpu = .{ .device = device, .queue = try device.queue(), .dp = try dg.Pipelines.load(device, false), .tp = try op.Pipelines.load(device) };
     defer g.queue.deinit();
     defer g.dp.deinit();
     defer g.tp.deinit();

@@ -13,6 +13,10 @@ fn metalRecord(comptime symbol: []const u8, threads: u32, shared: u32, m12: u32)
 const project_m12 = [_]u32{ 704, 640, 576, 448 };
 const dense_m12 = [_]u32{ 576, 576, 512, 448, 576 };
 const narrow_m12 = [_]u32{ 640, 576, 576 };
+/// Threadgroup bytes of a dense or narrow kernel's `xs` in the default exlr8_dense.metal library: 128 floats a row.
+pub fn denseShared(rows: u32) u32 {
+    return rows * 128 * 4;
+}
 const capacities = [_]u32{ 1, 2, 4, 8, 16 };
 const splits = [_][2]u32{ .{ 1, 2 }, .{ 1, 4 }, .{ 2, 2 }, .{ 2, 4 }, .{ 4, 2 } };
 pub const cuda = blk: {
@@ -35,7 +39,7 @@ pub const metal = blk: {
         else
             metalRecord(project, 256, rows * 128 * 8, project_m12[i]);
         const dense = std.fmt.comptimePrint("tf_exlr8_dense_{d}", .{rows});
-        result[i + 5] = metalRecord(dense, 256, rows * 128 * 4, dense_m12[i]);
+        result[i + 5] = metalRecord(dense, 256, denseShared(rows), dense_m12[i]);
     }
     for (splits, 0..) |split, i| {
         const symbol = std.fmt.comptimePrint("tf_exlr8_split_{d}_{d}", .{ split[0], split[1] });
@@ -53,7 +57,7 @@ pub const metal = blk: {
     result[17] = .{ .name = "EXLR8 tf_exlr8_dense_prompt", .threads = 64, .tg_memory = 10240, .offline = false };
     for ([_]u32{ 1, 2, 4 }, 0..) |rows, i| {
         const narrow = std.fmt.comptimePrint("tf_exlr8_dense_narrow_{d}", .{rows});
-        result[18 + i] = metalRecord(narrow, 256, rows * 128 * 4, narrow_m12[i]);
+        result[18 + i] = metalRecord(narrow, 256, denseShared(rows), narrow_m12[i]);
     }
     break :blk result;
 };
