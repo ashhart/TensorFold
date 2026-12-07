@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: opt-in grouped FP16 MMA TFQ3 routed MoE prefill (TF_FLASHNEXT_TFQ3_MMA) (#6469). Thanks to @AlexanderYW.
+
 - flashnext cuda: support MXFP8/NVFP4 dense, hyper-connections, lm_head, MTP and TP=2 cuts (#6554). Thanks to @forlayo.
 
 - Qwen4 on Metal leaves physical RAM for the memory-mapped PLE table: when you set nothing, automatic lanes, prompt cache and context shrink to fit, so 64 GB Macs stop paging in prefill; explicit settings and larger Macs are unchanged (#6494).
