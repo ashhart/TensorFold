@@ -124,6 +124,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
+- mlx_tf, Ergo on Metal: Ergo-dspark block-8 drafts, where greedy and seeded sampled replies keep the target's own tokens; TFQ5 shared experts load; an 8-row verify equals the one-row step across the ring wrap. The fma-order BF16 rows kernel and the one-row TFQ5 GEMV for verify rows up to 9 apply to Ergo only, so other families (DeepSeek and GLM BF16 prefill among them) run main's kernels unchanged, and only Ergo-dspark's proposal flushes wait up to 300 s (#6322). Thanks to @trozzelle.
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
