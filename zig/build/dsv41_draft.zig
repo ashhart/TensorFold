@@ -80,6 +80,7 @@ pub fn serverOn(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     });
     m.addImport("lanes", engine.import_table.get("lanes").?);
     m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
+    m.addImport("qwen4_release", @import("server.zig").qwen4Release(b, m, target, optimize));
     m.addOptions("build_options", build_options);
     // the server's json and the family's text side share the engine's serving module (one `dsv41_serve`)
     m.addImport("json", engine.import_table.get("dsv41_serve").?.import_table.get("json").?);
