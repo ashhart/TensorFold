@@ -136,19 +136,75 @@ __device__ __forceinline__ Tfq6LaneDesc tfq6_make_lane_desc(uint32_t r2, uint32_
             __uint_as_float(kUnit[r2])};
 }
 
-// Wave32 cooperative zero-LUT IH-4 SWAR decode: s_lo = lane (row g, cols t*4..+3), s_hi = lane + 32 (row g + 8).
-template <bool HIGH_RATE>
-__device__ __forceinline__ void tfq6_decode_steps_i8_dyn(const uint32_t* __restrict__ tw, const Tfq6LaneDesc& d,
-                                                         uint32_t lane, uint32_t& pk_lo, uint32_t& pk_hi) {
-    const uint32_t tw_n = d.p0 >> 24;
+// Burst-load four consecutive 16x16 packed TFQ6 tiles (RATE_KIND: 0=rate<=8, 1=rate9/36w, 2=rate>=10).
+template <int RATE_KIND>
+__device__ __forceinline__ void tfq6_load_tile4(const uint32_t* __restrict__ tile_p, uint64_t tw_step, uint32_t tw_n,
+                                                uint32_t lane, uint32_t (&w0)[4], uint32_t (&w1)[4]) {
+    if constexpr (RATE_KIND == 1) {
+        constexpr uint64_t kStep = 288ull;
+        const uint32_t* p = tile_p + lane;
+        w0[0] = p[0];
+        w0[1] = p[kStep];
+        w0[2] = p[kStep * 2ull];
+        w0[3] = p[kStep * 3ull];
+        w1[0] = 0u;
+        w1[1] = 0u;
+        w1[2] = 0u;
+        w1[3] = 0u;
+        if (lane < 4u) {
+            w1[0] = p[32u];
+            w1[1] = p[kStep + 32u];
+            w1[2] = p[kStep * 2ull + 32u];
+            w1[3] = p[kStep * 3ull + 32u];
+        }
+    } else if constexpr (RATE_KIND == 2) {
+        const uint32_t* p0 = tile_p;
+        const uint32_t* p1 = tile_p + tw_step;
+        const uint32_t* p2 = tile_p + tw_step * 2ull;
+        const uint32_t* p3 = tile_p + tw_step * 3ull;
+        w0[0] = p0[lane];
+        w0[1] = p1[lane];
+        w0[2] = p2[lane];
+        w0[3] = p3[lane];
+        w1[0] = 0u;
+        w1[1] = 0u;
+        w1[2] = 0u;
+        w1[3] = 0u;
+        if ((lane + 32u) < tw_n) {
+            w1[0] = p0[32u + lane];
+            w1[1] = p1[32u + lane];
+            w1[2] = p2[32u + lane];
+            w1[3] = p3[32u + lane];
+        }
+    } else {
+        const uint32_t* p0 = tile_p;
+        const uint32_t* p1 = tile_p + tw_step;
+        const uint32_t* p2 = tile_p + tw_step * 2ull;
+        const uint32_t* p3 = tile_p + tw_step * 3ull;
+        w0[0] = 0u;
+        w0[1] = 0u;
+        w0[2] = 0u;
+        w0[3] = 0u;
+        w1[0] = 0u;
+        w1[1] = 0u;
+        w1[2] = 0u;
+        w1[3] = 0u;
+        if (lane < tw_n) {
+            w0[0] = p0[lane];
+            w0[1] = p1[lane];
+            w0[2] = p2[lane];
+            w0[3] = p3[lane];
+        }
+    }
+}
+
+// Decode a preloaded 16x16 TFQ6 tile into packed signed-int8 quarters (RATE_KIND: 0=<=8, 1=rate9, 2=>=10).
+template <int RATE_KIND>
+__device__ __forceinline__ void tfq6_decode_loaded_i8(uint32_t w0, uint32_t w1, const Tfq6LaneDesc& d, uint32_t lane,
+                                                      uint32_t& pk_lo, uint32_t& pk_hi) {
     const uint32_t widx_lo = d.p0 & 0xFFu;
     const uint32_t widx_hi = (d.p0 >> 8) & 0xFFu;
     const uint32_t off = (d.p0 >> 16) & 0xFFu;
-    const uint32_t w0 = (HIGH_RATE || lane < tw_n) ? tw[lane] : 0u;
-    uint32_t w1 = 0u;
-    if constexpr (HIGH_RATE) {
-        if ((lane + 32u) < tw_n) w1 = tw[32u + lane];
-    }
 
     uint32_t t0_lo = __shfl(w0, static_cast<int>(widx_lo > 0u ? widx_lo - 1u : 0u), 32);
     if (widx_lo == 0u) t0_lo = TFQ6_SEED;
@@ -167,27 +223,45 @@ __device__ __forceinline__ void tfq6_decode_steps_i8_dyn(const uint32_t* __restr
     const uint32_t s4_hi = (a_hi & 0x0F0F0F0Fu) + ((a_hi >> 4) & 0x0F0F0F0Fu) + (b_hi_w & 0x0F0F0F0Fu) +
                            ((b_hi_w >> 4) & 0x0F0F0F0Fu);
 
-    const uint32_t fi_lo = d.p1 & 0xFFu;
-    const uint32_t fi_hi = (d.p1 >> 8) & 0xFFu;
-    const uint32_t f_sh = (d.p1 >> 16) & 0xFFu;
-    const uint32_t a_mul = d.p1 >> 24;
-    uint32_t f_lo = (__shfl(w0, static_cast<int>(fi_lo), 32) >> f_sh) & d.f_mask;
-    uint32_t f_hi;
-    if constexpr (!HIGH_RATE) {
-        f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & d.f_mask;
+    if constexpr (RATE_KIND == 1) {
+        // Rate 9 (4.5 bpw, tw_n = 36): compile-time constants eliminate all v_cmpx branches and VGPR multipliers.
+        const uint32_t fi_lo = 12u + (lane >> 3);
+        const uint32_t fi_hi = fi_lo + 4u;
+        const uint32_t f_sh = lane & 7u;
+        uint32_t f_lo = (__shfl(w0, static_cast<int>(fi_lo), 32) >> f_sh) & 0x01010101u;
+        uint32_t f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & 0x01010101u;
+        f_lo |= (((__shfl(w0, static_cast<int>(fi_lo + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
+                (((__shfl(w0, static_cast<int>(fi_lo + 16u), 32) >> f_sh) & 0x01010101u) << 2);
+        f_hi |= (((__shfl(w0, static_cast<int>(fi_hi + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
+                (((__shfl(w1, static_cast<int>(lane >> 3), 32) >> f_sh) & 0x01010101u) << 2);
+        const uint32_t u_lo = s4_lo * 3u + f_lo * 10u;
+        const uint32_t u_hi = s4_hi * 3u + f_hi * 10u;
+        pk_lo = (u_lo + 0x03030303u) ^ 0x80808080u;
+        pk_hi = (u_hi + 0x03030303u) ^ 0x80808080u;
     } else {
-        f_hi = (tfq6_shfl_w(w0, w1, fi_hi) >> f_sh) & d.f_mask;
-        if (tw_n <= 40u) {
+        const uint32_t tw_n = d.p0 >> 24;
+        const uint32_t fi_lo = d.p1 & 0xFFu;
+        const uint32_t fi_hi = (d.p1 >> 8) & 0xFFu;
+        const uint32_t f_sh = (d.p1 >> 16) & 0xFFu;
+        const uint32_t a_mul = d.p1 >> 24;
+        uint32_t f_lo = (__shfl(w0, static_cast<int>(fi_lo), 32) >> f_sh) & d.f_mask;
+        uint32_t f_hi;
+        if constexpr (RATE_KIND == 0) {
+            f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & d.f_mask;
+        } else if (tw_n == 40u) {
+            f_hi = (__shfl(w0, static_cast<int>(fi_hi), 32) >> f_sh) & d.f_mask;
             f_lo |= (((__shfl(w0, static_cast<int>(fi_lo + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                    (((tfq6_shfl_w(w0, w1, fi_lo + 16u) >> f_sh) & 0x01010101u) << 2);
+                    (((__shfl(w1, static_cast<int>((fi_lo + 16u) & 31u), 32) >> f_sh) & 0x01010101u) << 2);
             f_hi |= (((__shfl(w0, static_cast<int>(fi_hi + 8u), 32) >> f_sh) & 0x01010101u) << 1) |
-                    (((tfq6_shfl_w(w0, w1, fi_hi + 16u) >> f_sh) & 0x01010101u) << 2);
+                    (((__shfl(w1, static_cast<int>((fi_hi + 16u) & 31u), 32) >> f_sh) & 0x01010101u) << 2);
+        } else {
+            f_hi = (tfq6_shfl_w(w0, w1, fi_hi) >> f_sh) & d.f_mask;
         }
+        const uint32_t u_lo = s4_lo * a_mul + f_lo * d.b2;
+        const uint32_t u_hi = s4_hi * a_mul + f_hi * d.b2;
+        pk_lo = (u_lo + d.bias_swar) ^ 0x80808080u;
+        pk_hi = (u_hi + d.bias_swar) ^ 0x80808080u;
     }
-    const uint32_t u_lo = s4_lo * a_mul + f_lo * d.b2;
-    const uint32_t u_hi = s4_hi * a_mul + f_hi * d.b2;
-    pk_lo = (u_lo + d.bias_swar) ^ 0x80808080u;
-    pk_hi = (u_hi + d.bias_swar) ^ 0x80808080u;
 }
 
 __device__ __forceinline__ void tfq6_fwht128_simd4(float4& v, uint32_t lane) {
@@ -438,6 +512,22 @@ __device__ __forceinline__ float tfq6_activate(float g, float u, uint32_t mode, 
         if (!isnan(uv)) uv = fminf(fmaxf(uv, -p0), p0);
     }
     return tfq6_mul_sigmoid(gv, gv, uv);
+}
+
+// Apply scalar exact activation across float4 with one rolled copy (keeps I-cache small, zero scratch).
+__device__ __forceinline__ float4 tfq6_activate4(float4 vg, float4 vu, uint32_t act_mode, float p0, float p1) {
+    float4 va = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll 1
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const float gi = (i == 0u) ? vg.x : ((i == 1u) ? vg.y : ((i == 2u) ? vg.z : vg.w));
+        const float ui = (i == 0u) ? vu.x : ((i == 1u) ? vu.y : ((i == 2u) ? vu.z : vu.w));
+        const float ai = tfq6_activate(gi, ui, act_mode, p0, p1);
+        if (i == 0u) va.x = ai;
+        else if (i == 1u) va.y = ai;
+        else if (i == 2u) va.z = ai;
+        else va.w = ai;
+    }
+    return va;
 }
 
 }  // namespace rocm
