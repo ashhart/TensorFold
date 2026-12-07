@@ -26,6 +26,11 @@ pub const names = [_][]const u8{
     "mi_attention_00",
     "mi_attention_01",
     "mi_attention_11",
+    "mi_situ_v4",
+    "mi_gate_add_norm",
+    "mi_lora_a",
+    "mi_lora_b",
+    "mi_round_f32_bf16",
     "me_norm",
     "me_head",
     "me_attention",
@@ -90,8 +95,8 @@ pub const Kernels = struct {
         e.dispatchThreads(mtl.Size.of(tn * 4 * 32, (tm + 3) / 4 * 4, 2), mtl.Size.of(32, 4, 2));
     }
 
-    /// y [M, N] = bf16(x w^T + b): one split-K part's fp32 sums into `sum`, the bias, one rounding (N % 64 = 0).
-    pub fn linearBias(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, sum: Ref, y: Ref, M: usize, N: usize, K: usize) void {
+    /// sum [M, N] fp32 = x [M, K] w^T (one split-K part, N % 64 = 0); caller applies bias or LoRA and rounds once.
+    pub fn linearSums(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, sum: Ref, M: usize, N: usize, K: usize) void {
         std.debug.assert(N % 64 == 0);
         const tn = N / 64;
         const tm = (M + 63) / 64;
@@ -106,7 +111,42 @@ pub const Kernels = struct {
         e.setBuffer(sum.buf, sum.off, 3);
         const tiles = (tn << swz) * ((tm + (@as(usize, 1) << swz) - 1) >> swz);
         e.dispatchThreads(mtl.Size.of(tiles * 32, 2, 2), mtl.Size.of(32, 2, 2));
+    }
+
+    /// y [M, N] = bf16(x w^T + b): one split-K part's fp32 sums into `sum`, the bias, one rounding (N % 64 = 0).
+    pub fn linearBias(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, b: Ref, sum: Ref, y: Ref, M: usize, N: usize, K: usize) void {
+        k.linearSums(e, x, w, sum, M, N, K);
         bias(e, k.get("mi_bias"), sum, b, y, M, N);
+    }
+
+    /// low [rows, rank] fp32 (+)= x [rows, K] bf16 . a [rank, K]^T bf16.
+    pub fn loraA(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, a: Ref, low: Ref, rows: usize, rank: usize, K: usize, add: bool) void {
+        const params = extern struct { rows: u32, rank: u32, k: u32, add: u32 }{
+            .rows = @intCast(rows),
+            .rank = @intCast(rank),
+            .k = @intCast(K),
+            .add = @intFromBool(add),
+        };
+        Kernels.bind(e, k.get("mi_lora_a"), &.{ x, a, low }, params);
+        e.dispatchGroups(mtl.Size.of(rows, (rank + 7) / 8, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// sums [rows, n] fp32 += scale * low [rows, rank] fp32 . b [n, rank]^T fp32.
+    pub fn loraB(k: *const Kernels, e: mtl.ComputeEncoder, low: Ref, b: Ref, sum: Ref, rows: usize, n: usize, rank: usize, scale: f32) void {
+        const params = extern struct { rows: u32, n: u32, rank: u32, scale: f32 }{
+            .rows = @intCast(rows),
+            .n = @intCast(n),
+            .rank = @intCast(rank),
+            .scale = scale,
+        };
+        Kernels.bind(e, k.get("mi_lora_b"), &.{ low, b, sum }, params);
+        e.dispatchThreads(mtl.Size.of(n, rows, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// y [rows, width] bf16 = bf16(sum [rows, width] fp32), rounded once.
+    pub fn roundBf16(k: *const Kernels, e: mtl.ComputeEncoder, sum: Ref, y: Ref, rows: usize, width: usize) void {
+        Kernels.bind(e, k.get("mi_round_f32_bf16"), &.{ sum, y }, @as(u32, @intCast(width)));
+        e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
     }
 
     /// o = softmax(q k^T / sqrt(128)) v, every row to every row: q, k, v [count, L, 128], o rows [L, count * 128].
@@ -163,6 +203,19 @@ pub fn heads(e: mtl.ComputeEncoder, p: mtl.Pipeline, qr: Ref, kr: Ref, vr: Ref, 
 pub fn situ(e: mtl.ComputeEncoder, p: mtl.Pipeline, h: Ref, g: Ref, o: Ref, rows: usize, width: usize, stride: usize) void {
     Kernels.bind(e, p, &.{ h, g, o }, [2]u32{ @intCast(width), @intCast(stride) });
     e.dispatchThreads(mtl.Size.of(width, rows, 1), mtl.Size.of(256, 1, 1));
+}
+
+/// Vectorized bfloat4 situ for width % 4 == 0 and stride % 4 == 0; bit-exact to situ.
+pub fn situV4(e: mtl.ComputeEncoder, p: mtl.Pipeline, h: Ref, g: Ref, o: Ref, rows: usize, width: usize, stride: usize) void {
+    Kernels.bind(e, p, &.{ h, g, o }, [2]u32{ @intCast(width), @intCast(stride) });
+    e.dispatchThreads(mtl.Size.of(width / 4, rows, 1), mtl.Size.of(256, 1, 1));
+}
+
+/// Fused x += g * y followed by modulated RMSNorm into xn (width == 3072); bit-exact to gateAdd + norm.
+pub fn gateAddNorm(e: mtl.ComputeEncoder, p: mtl.Pipeline, x: Ref, y: Ref, g: Ref, w: Ref, s: Ref, b: Ref, xn: Ref, rows: usize, width: usize, eps: f32, modulated: bool) void {
+    const params = extern struct { width: u32, eps: f32, modulated: u32 }{ .width = @intCast(width), .eps = eps, .modulated = @intFromBool(modulated) };
+    Kernels.bind(e, p, &.{ x, y, g, w, s, b, xn }, params);
+    e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
 /// x [rows, width] += y gated by the vector g, in place.

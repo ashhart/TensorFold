@@ -105,6 +105,22 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = "--prefill-from serves Qwen3.8-27B only (#1594 step 2b): serve this model without it";
         return null;
     }
+    switch (tf.pipeline_registry.detect(a, io, o.dir)) {
+        .none => {},
+        .known => |p| {
+            if (tf.pipeline_registry.isMossImage(p)) return @import("moss_image_host_metal.zig").open(a, gpa, io, o, problem);
+            problem.* = tf.pipeline_registry.notServed(a, p) catch "a registered Diffusers pipeline is not served by this build";
+            return null;
+        },
+        .unknown => |name| {
+            problem.* = tf.pipeline_registry.unknownClass(a, name) catch "model_index.json names an unregistered pipeline";
+            return null;
+        },
+        .broken => |why| {
+            problem.* = why;
+            return null;
+        },
+    }
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
         return null;
