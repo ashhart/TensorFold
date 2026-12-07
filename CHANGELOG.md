@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri 1.1 on Metal: contexts past the capacity, up to index_pool_size. Thanks @jschmied.
+
 - Inkling 2 on CUDA: single-kernel sliding prompt attention (`tf_ink2_attn_slide`) fusing relative-bias computation and chunk merging for single-stream prompts (#6919). Thanks to @jschmied.
 
 - Qwen4: add Loop4-HC v3.0 host checks and Metal execution, with --loops refused for other Metal families. Thanks @0xBakeer. (#6566)
@@ -253,8 +255,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-
-- Kolibri 1.1 on Metal: the NVFP4 round trip, the index scores and exact row top-k with their attention lists, and the selection past the capacity (each indexed layer scores, picks and attends its own keys); dense MLP layers and bf16 attention projections ride the same path. Kolibri-1's existing bytes are unchanged; Metal stops at `index_topk` keys and refuses more by name (#5747).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
