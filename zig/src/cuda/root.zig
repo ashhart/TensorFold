@@ -70,6 +70,8 @@ pub const pair_experts = @import("experts_pair.zig");
 pub const affine_experts = @import("affine_experts.zig");
 /// GPTQ int4 g128 routed experts and the dense head (fn_int4.cu): the packer and the launches.
 pub const int4 = @import("int4.zig");
+/// FITQ A8 CUDA kernels (fitq_*.cu): repack, producer, dense decode/prefill, fused producers, routed experts.
+pub const fitq = @import("fitq.zig");
 pub const experts32 = @import("experts32.zig");
 pub const experts_waves = @import("experts_waves.zig");
 pub const sample = @import("sample.zig");

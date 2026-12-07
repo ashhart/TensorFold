@@ -66,6 +66,7 @@ pub const Sets = struct {
     release: *@import("contract_release.zig").Set,
     release_ex: *@import("contract_release_ex_set.zig").Set,
     qsa_cl: *@import("contract_qsa_select_cl.zig").Set,
+    fitq: *@import("contract_fitq_run.zig").Set,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -200,6 +201,8 @@ pub const Sets = struct {
         const release_ex = try @import("contract_release_ex_set.zig").Set.init(gpu, s, a, list);
         errdefer release_ex.deinit();
         const qsa_cl = try @import("contract_qsa_select_cl.zig").Set.init(gpu, s, a, list);
+        errdefer qsa_cl.deinit();
+        const fitq = try @import("contract_fitq_run.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -257,10 +260,12 @@ pub const Sets = struct {
             .release = release,
             .release_ex = release_ex,
             .qsa_cl = qsa_cl,
+            .fitq = fitq,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.fitq.deinit();
         sets.qsa_cl.deinit();
         sets.release_ex.deinit();
         sets.release.deinit();

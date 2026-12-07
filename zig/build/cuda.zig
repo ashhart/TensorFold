@@ -408,6 +408,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("cuda_contract_host.zig").steps(b, host, cuda, mods, step);
     @import("cuda_int4_host.zig").steps(b, host, cuda, mods.core);
     @import("route_topk_host.zig").steps(b, step, cuda);
+    @import("cuda_fitq_host.zig").steps(b, host, cuda, mods.core);
     const bolt = b.step("test-bolt-host", "Nemotron Bolt and shared lane host contracts");
     const cuda_target = b.resolveTargetQuery(.{ .cpu_arch = host.result.cpu.arch, .os_tag = .linux, .abi = .gnu });
     const check_cuda = runtime(b, cuda_target, .debug, &.{});
