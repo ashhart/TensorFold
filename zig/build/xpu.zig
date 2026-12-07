@@ -431,7 +431,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     source_options.addOption(bool, "gemma4", true);
     sources.addOptions("xpu_engine_options", source_options);
     const source_tests = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"draft sources:"} }));
-    // unknown-model inventory, LFM3 refusal and slide admission reach the POSIX XPU loader: not Windows
+    // unknown-model inventory, the LFM3 and Flash Next refusals and slide admission reach the POSIX loader: not Windows
     if (host.result.os.tag != .windows) {
         const inventory = b.step("test-xpu-refusal-host", "Unknown-model inventory with and without DPAS, without devices");
         inventory.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"capability audit: XPU unknown-model"} })).step);
@@ -446,6 +446,9 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
         const lfm3_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"lfm3 refusal:"} }));
         b.step("test-lfm3-xpu-refusal-host", "The XPU open refuses LFM3's ModelOpt NVFP4 and block FP8 exports by name, without devices").dependOn(&lfm3_refusal.step);
         step.dependOn(&lfm3_refusal.step);
+        const fn_refusal = b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"flashnext drafter refusal:"} }));
+        b.step("test-flashnext-xpu-drafter-refusal-host", "The XPU open refuses an external drafter for Flash Next before checkpoint or device access").dependOn(&fn_refusal.step);
+        step.dependOn(&fn_refusal.step);
         b.step("test-slide-xpu-host", "Unsupported XPU learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = sources, .filters = &.{"slide admission:"} })).step);
     }
     if (host.result.os.tag != .windows) {

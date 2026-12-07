@@ -247,7 +247,7 @@ test "Flash Next XPU keeps explicit --tp 1 and refuses invalid --tp before devic
     try std.testing.expect(std.mem.indexOf(u8, problem, "--tp 1, 2 or 4") != null);
 }
 
-test "draft sources: Flash Next XPU refuses an external DFlash2 request before checkpoint or device access" {
+test "flashnext drafter refusal: the XPU open refuses an external DFlash2 request before checkpoint or device access" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     for ([_][]const u8{ "qwen4_exp", "qwen4_moe" }) |family| {
