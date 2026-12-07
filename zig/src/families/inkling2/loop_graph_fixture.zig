@@ -93,6 +93,7 @@ pub fn frame(widths: []const usize, p0: usize) round.Frame {
     f.rows = 0;
     f.streams = widths.len;
     f.n_groups = 0;
+    f.n_spans = 0;
     for (widths, 0..) |n, i| {
         f.parts[i] = .{ .slot = i, .p0 = p0 + 7 * i, .row0 = f.rows, .n = n };
         f.rows += n;
