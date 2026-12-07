@@ -1908,7 +1908,8 @@ On CUDA, Nemotron, the Qwen3.5 hybrids, Flash Next, Gemma 4, Dory and Spark2.5 t
 `--checkpoint-slots` with the same store and cap as a Mac. At an eviction the engine thread stages a copy of the state
 into bounded host-memory chunks, waiting for the GPU work that produced it, then releases its RAM entry and goes on;
 the I/O thread writes and fsyncs the chunks while the engine decodes. Staging holds at most 1 GiB and eight jobs; each
-save keeps two fixed 4 MiB handoff slots plus metadata, not another whole state. A state whose new bytes (rows
+eviction save keeps two fixed 4 MiB handoff slots plus metadata. Normal write-behind still gathers files separately,
+with the existing permit and single oversized-file allowance. A state whose new bytes (rows
 neither on disk nor being written) do not fit what is free is not saved, and a later request for it prefills. When the
 engine closes, at a planned stop (SIGTERM or SIGINT) or an idle unload, it saves the states still in RAM, newest first,
 within the same disk cap and 20-second stop budget. While other streams run, a queued request whose state is on disk has
