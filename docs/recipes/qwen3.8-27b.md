@@ -292,6 +292,8 @@ The SM110 Qwen loader refuses `--slide`, DSpine `--drafter`, `TF_DSPINE_WINDOW`,
 
 Build the Volta product server with CUDA 12.x (`zig build -Dgpu=sm_70 -Dnvcc=/usr/local/cuda-12.9/bin/nvcc`; CUDA 13.x dropped `sm_70`). It serves dense Qwen3.5-family MLX affine 4-bit/group-64 text checkpoints (qualified on `mlx-community/Qwen3.5-2B-MLX-4bit` and `TensorFold/Qwen3.8-27B-MLX-4bit`) on one GPU with BF16 KV and optional DFlash2 (`z-lab/Qwen3.8-27B-DFlash2`), using `mma.sync.aligned.m8n8k4` kernels with per-row power-of-two scaling and FP32 accumulation (`qmm_volta.cu`, `qwen35_attn_volta.cuh`, `prefill_attention_volta.cuh`).
 
+Those kernels round activations and attention probabilities to FP16, where every other GPU keeps BF16, so a Volta run's tokens can differ from another GPU's. Set `TF_CUDA_VOLTA_FP16=1` to serve on `sm_70`; without it the server refuses at startup and names the setting.
+
 Remaining limitations are refused explicitly at build or startup: CUDA 13.x or mixed `sm_70,110` builds, other model families, multi-GPU (`--tp` / `--rank`), `--vision`, `--precision full`, `--kv-cache fp8`, `--prompt-precision int8`, `--mtp-drafts`, `--slide`, DSpine drafters, `--rope-yarn`, NVFP4/FP8/EXL3/TFQ/MoE checkpoints, and non-default KV-paging or tree-override switches (`TF_QWEN_KV_*`, `TF_NO_TREES`, `TF_DRAFT_NODES`). Release archives do not add `sm_70`.
 
 On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX 4-bit checkpoint as the portable option: the same

@@ -6,6 +6,7 @@ const modes = @import("cuda_sm70_modes.zig");
 
 pub fn check(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, o: native.Options) !void {
     if (try ctx.capability() != 70) return;
+    try modes.checkMath(70, try modes.optedIn());
     var now = modes.current(o.kv8, o.prompt_int8, o.rope_yarn != null);
     now.slide = o.slide;
     try modes.check(70, now);
