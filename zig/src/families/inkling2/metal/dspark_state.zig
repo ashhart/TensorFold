@@ -274,11 +274,11 @@ comptime {
     if (local_ring != 1152 or laneTokenBytes() != 4096) @compileError("DSpark ring geometry drift");
 }
 
-test "DSpark stream accounting includes sliding and global context without attention score scratch" {
+test "DSpark stream accounting includes sliding and global context; the unit attention's scores are counted apart" {
     try std.testing.expectEqual(@as(u64, 9_437_184 + 4608), laneFixedBytes());
     try std.testing.expectEqual(laneFixedBytes() + 128 * 4096, laneBytes(1));
     try std.testing.expectEqual(laneFixedBytes() + 1152 * 4096, laneBytes(1025));
-    try std.testing.expectEqual(@as(u64, 0), scoreBytes(1024, false));
+    try std.testing.expectEqual(@as(u64, 499_200), scoreBytes(1024));
     try std.testing.expect(Snap.bytes(0) >= exactSnapBytes(0, false));
     try std.testing.expect(Snap.bytes(1) >= exactSnapBytes(0, true));
     try std.testing.expect(Snap.bytes(1024) >= exactSnapBytes(1024, false));
