@@ -512,3 +512,25 @@ test "execution witness: drafted and undrafted engines read known once begun and
     reloaded.source().start();
     try t.expectEqualSlices(u8, &d1.digest, &settle(reloaded).known.digest);
 }
+
+test "execution witness: the serial loop's copy capacity is the resolved value the drafted witness records" {
+    const lanes_text = @embedFile("qwen27_lanes.zig");
+    const slots_text = @embedFile("qwen27_slots.zig");
+    const read = "environment.read(u32, \"TF_Q27_COPY_ROWS\", 48)";
+    // one resolution, at Metal.init; the serial loop and the witness both take that field
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, lanes_text, ".copy_rows = try platform." ++ read));
+    try t.expectEqual(@as(usize, 0), std.mem.count(u8, slots_text, "environment.read(u32, \"TF_Q27_COPY_ROWS\""));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, slots_text, "const cap = b.copy_rows;"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, @embedFile("qwen27_witness.zig"), ".copy_rows = h.back.copy_rows,"));
+    var facts = baseDraftFacts();
+    var a: [32]u8 = undefined;
+    var b: [32]u8 = undefined;
+    for ([_]u64{ 48, 0 }, [_]*[32]u8{ &a, &b }) |rows, out| {
+        facts.copy_rows = rows;
+        var h = std.crypto.hash.sha2.Sha256.init(.{});
+        const backend: witness.Qwen27 = .{ .draft = facts };
+        try backend.keep(&h, t.allocator, t.io);
+        h.final(out);
+    }
+    try t.expect(!std.mem.eql(u8, &a, &b));
+}
