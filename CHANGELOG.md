@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the model folder opens for loading, a decisive synthetic checkpoint is written tensor by tensor, and its weights go to one GPU, equal to the layer gates' packing; the family's CUDA modules become one root. Nothing serves it yet (#5991, refs #4926).
+
 - feat(fabric): add the leader step header as fabric/step (#3441). Thanks to @laudney.
 
 - Inkling 2 Mini DSpark on Metal: the block attends on the M5 tensor units, so a hold stays near flat in context (10.55 to 5.63 ms at 128K) (#4660). Thanks to @sethforprivacy.
