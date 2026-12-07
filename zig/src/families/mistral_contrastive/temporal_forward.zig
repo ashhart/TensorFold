@@ -44,7 +44,7 @@ pub fn runVideo(
     const e = cb.compute(.serial);
 
     for (w.temporal_blocks) |blk| {
-        k.layerNorm(e, s.resid, blk.norm1_w, blk.norm1_b, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, blk.norm1_w, blk.norm1_b, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         k.linearBias(e, blk.q, s.norm, s.q, total_rows);
         k.linearBias(e, blk.k, s.norm, s.k, total_rows);
         k.linearBias(e, blk.v, s.norm, s.v, total_rows);
@@ -54,7 +54,7 @@ pub fn runVideo(
         k.linearBias(e, blk.o, s.attn, s.norm, total_rows);
         k.addResidual(e, s.resid, 0, s.norm, total_rows * spec.vision_dim);
 
-        k.layerNorm(e, s.resid, blk.norm2_w, blk.norm2_b, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, blk.norm2_w, blk.norm2_b, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         k.linearBias(e, blk.c_fc, s.norm, s.gate, total_rows);
         k.geluExact(e, s.gate, total_rows * blk.c_fc.weight.n);
         k.linearBias(e, blk.c_proj, s.gate, s.norm, total_rows);
@@ -62,7 +62,7 @@ pub fn runVideo(
     }
 
     const pre_norm_out = if (w.temporal_norm_w) |nw| blk: {
-        k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, 1e-5);
+        k.layerNorm(e, s.resid, nw, w.temporal_norm_b.?, s.norm, total_rows, spec.vision_dim, spec.temporal_norm_eps);
         k.rmsNorm(e, s.norm, 0, w.contrastive_pre_norm, s.resid, total_rows, spec.vision_dim, spec.vision_norm_eps);
         break :blk s.resid;
     } else blk: {

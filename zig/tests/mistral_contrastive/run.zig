@@ -158,8 +158,8 @@ pub fn main(init: std.process.Init) !void {
     try e.runBatch(text_ids[0], .{ .items = &mixed_items, .ends = &.{}, .dimensions = d, .output = mixed, .tokens_out = &mixed_usage }, mixed);
     const expected_usage = [_]u32{ img0_prep.tokens, @intCast(text_ids[0].len), vprep.tokens };
     if (!std.mem.eql(u32, &mixed_usage, &expected_usage)) return error.MixedBatchTokenUsageMismatch;
-    for ([_][]const f32{img_embs[0..d], text_embs[0..d], vid_emb}, 0..) |want, row| {
-        if (!std.mem.eql(f32, want, mixed[row * d ..][0..d])) return error.MixedBatchEmbeddingMismatch;
+    for ([_][]const f32{ img_embs[0..d], text_embs[0..d], vid_emb }, 0..) |want, row| {
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(want), std.mem.sliceAsBytes(mixed[row * d ..][0..d]))) return error.MixedBatchEmbeddingMismatch;
     }
 
     if (min_cos < 0.999) return error.OracleQualificationFailed;
