@@ -140,10 +140,14 @@ pub fn Engine(comptime G: type) type {
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
+            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const expert_bytes = if (use_exl3) blk: {
                 if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
-            } else packed_expert_bytes orelse if (units) |s| s.bytes else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_bf16_moe) blk: {
+                if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
+            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
             const total = try std.math.add(usize, bytes, expert_bytes);
             var placed_options = e.o;
             placed_options.embedding = placement.embedding;
@@ -193,6 +197,9 @@ pub fn Engine(comptime G: type) type {
                 } else if (units) |*s| {
                     if (!@hasDecl(G, "loadExlr8")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadExlr8(a, s);
+                } else if (use_bf16_moe) {
+                    if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadBf16Moe(a, &e.reader, p);
                 } else if (@hasDecl(G, "loadExperts")) {
                     try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
                 } else return error.Qwen4RoutedLayer;
