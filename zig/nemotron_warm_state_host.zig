@@ -102,6 +102,8 @@ const Backend = struct {
     pool: st.Pool,
     cache: ?st.Cache = null,
     with_head: bool,
+    usage_enabled: bool = false,
+    wipe_kept: bool = false,
     residency: ?mtl.ResidencySet.Follow = null,
     next: u64 = 1,
     landed: u64 = 0,
@@ -154,6 +156,12 @@ const Ops = struct {
     pub fn decision(_: Ops, _: *lanes.Stream) ?usize {
         return null;
     }
+    pub fn marks(_: Ops, _: *lanes.Stream) []const u32 {
+        return &.{};
+    }
+    pub fn landed(_: Ops, _: *lanes.Stream, _: usize) !void {}
+    pub fn mark(_: Ops, _: *lanes.Stream, _: usize) void {}
+    pub fn end(_: Ops, _: *lanes.Stream, _: bool) void {}
     pub fn open(o: Ops, s: *lanes.Stream) !usize {
         try flight.checkpoint(s);
         try o.b.drain();
@@ -190,7 +198,7 @@ const Keep = struct {
             k.failed = true;
             return;
         }
-        k.saved = snap.save(k.b, &k.b.cache.?, at) catch {
+        k.saved = snap.save(k.b, &k.b.cache.?, at, false) catch {
             k.failed = true;
             return;
         };
