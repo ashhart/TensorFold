@@ -155,7 +155,7 @@ pub const Engine = struct {
             for (live.items) |s| {
                 if (s.finished or s.paused) continue;
                 // logprobs and grammars take verify windows: rows' logits are read, or bits made, before a forward
-                const windowed = (e.cfg.family_mtp and s.drafts) or !e.cfg.pipelined or s.logprobs != null or s.grammar != null;
+                const windowed = (e.cfg.family_mtp and s.drafts) or !e.cfg.pipelined or s.logprobs != null or s.grammar != null or (s.drafts and s.draft_hint != null);
                 const r = if (windowed) try e.familyRound(s, null) else try e.pipelinedRound(s);
                 if (r.rows > 0) s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
             }
@@ -294,7 +294,7 @@ pub const Engine = struct {
                 s.drafted += rows - 1;
                 s.accepted += kept;
                 // the proposal's own rows: the grammar's drafts after them are neither the proposer's nor the head's
-                const own_end = if (p.grammar_from > 0) p.grammar_from else rows;
+                const own_end = if (p.grammar_from > 0) p.grammar_from else if (p.hint_from > 0) p.hint_from else rows;
                 var own_kept: usize = 0;
                 for (path[1..]) |r| own_kept += @intFromBool(r < own_end);
                 const own: usize = own_end - 1;
@@ -315,6 +315,11 @@ pub const Engine = struct {
                 var kept_branch: u64 = 0; // the context's graft rows kept, then Recall's
                 var kept_recall: u64 = 0;
                 var recall_rows: u64 = 0;
+                if (p.hint_from > 0 and p.hint_from < rows) if (s.draft_hint) |h| {
+                    var hint_kept: usize = 0;
+                    for (path[1..]) |r| hint_kept += @intFromBool(r >= p.hint_from);
+                    h.observe(rows - p.hint_from, hint_kept);
+                };
                 if (p.branch_from > 0 and p.branch_from < rows) {
                     s.branch_rows += rows - p.branch_from;
                     for (@as(usize, p.branch_from)..rows) |r| recall_rows += @intFromBool(p.recallRow(r));
