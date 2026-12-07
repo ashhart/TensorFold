@@ -78,7 +78,7 @@ pub fn open(gpa: Allocator, io: std.Io, model: *const q.model.Model, dir: []cons
     const largest: u32 = @intCast(@min(@as(u64, o.image_tokens), c.max_pixels / (@as(u64, c.factor()) * c.factor())));
     const visual_prefixes = [_][]const u8{ tf.qwen_vl_tower.weights.prefix, "model.visual." };
     const tower_dir = if (model.weights.exlr8) try std.fs.path.join(a, &.{ dir, "dense" }) else dir;
-    v.tower = if (mc.looped or model.weights.exlr8)
+    v.tower = if (mc.looped or model.weights.exlr8 or mc.exl3)
         try Tower.loadWithPrefixes(gpa, io, model.device, tower_dir, c, largest, model.device, &visual_prefixes)
     else
         try Tower.load(gpa, io, model.device, tower_dir, c, largest);
