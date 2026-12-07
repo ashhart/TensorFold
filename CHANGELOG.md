@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
+
 - flashnext cuda: opt-in grouped FP16 MMA TFQ3 routed MoE prefill (TF_FLASHNEXT_TFQ3_MMA) (#6469). Thanks to @AlexanderYW.
 
 - flashnext cuda: support MXFP8/NVFP4 dense, hyper-connections, lm_head, MTP and TP=2 cuts (#6554). Thanks to @forlayo.
