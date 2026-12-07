@@ -72,7 +72,7 @@ const smoke_shapes = [_]c.Shape{
     .{ .rows = 11, .n = 128, .k = 512 },
 };
 
-// 10 served shapes so full deterministically covers every rate 3..12 on every production case.
+// 12 served shapes so full deterministically covers every rate 3..12 plus fused same_su m=1 (9,9) and (10,12).
 const full_shapes = [_]c.Shape{
     .{ .rows = 1, .n = 128, .k = 128 },
     .{ .rows = 1, .n = 128, .k = 256 },
@@ -84,6 +84,8 @@ const full_shapes = [_]c.Shape{
     .{ .rows = 11, .n = 256, .k = 512 },
     .{ .rows = 3, .n = 256, .k = 256 },
     .{ .rows = 1, .n = 512, .k = 2048 },
+    .{ .rows = 1, .n = 256, .k = 1024 },
+    .{ .rows = 1, .n = 256, .k = 1536 },
 };
 
 const batched_shapes = [_]c.Shape{
@@ -217,10 +219,12 @@ const Case = struct {
 
         const smoke_rates = [_]u32{ 7, 9, 12 };
         const idx_r: usize = @intCast(seed % 10);
-        self.rate_g = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[idx_r % 3] else @intCast(3 + idx_r);
-        self.rate_u = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[(idx_r + 1) % 3] else @intCast(3 + ((idx_r + 3) % 10));
-        self.rate_d = if (fill == .stress) 7 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
-        self.same_su = (seed & 1) == 0;
+        const fused_r9 = fill == .random and self.profile == .full and s.rows == 1 and s.n == 256 and s.k == 1024;
+        const fused_hi = fill == .random and self.profile == .full and s.rows == 1 and s.n == 256 and s.k == 1536;
+        self.rate_g = if (fill == .stress) 7 else if (fused_r9) 9 else if (fused_hi) 10 else if (self.profile == .smoke) smoke_rates[idx_r % 3] else @intCast(3 + idx_r);
+        self.rate_u = if (fill == .stress) 7 else if (fused_r9) 9 else if (fused_hi) 12 else if (self.profile == .smoke) smoke_rates[(idx_r + 1) % 3] else @intCast(3 + ((idx_r + 3) % 10));
+        self.rate_d = if (fill == .stress) 7 else if (fused_r9) 9 else if (fused_hi) 10 else if (self.profile == .smoke) smoke_rates[(idx_r + 2) % 3] else @intCast(3 + ((idx_r + 5) % 10));
+        self.same_su = if (fused_r9 or fused_hi) true else (seed & 1) == 0;
         self.has_sentinel = self.op == .down and fill == .random and !self.is_ctl and !self.is_batched;
         const multi_exp = fill == .random and !self.is_ctl and !self.is_batched and s.rows >= 2;
         self.x_div = if (self.op == .gu and multi_exp) 2 else 1;
