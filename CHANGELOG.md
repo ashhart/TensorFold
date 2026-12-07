@@ -4,17 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
+
 - GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, four ranks): relay split-piece partials along both ring directions for a third fewer transmitted bytes while remaining bit-equal to `ring` (#6674).
-
-
-
-
-
-
-
-
-
-
 
 - Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
@@ -35,8 +27,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - cuda tfq5: decode split-K from the shape alone, so concurrent rows equal their solo runs (#6326) (#6482). Thanks to @jschmied.
 
 - CUDA kernels: GigaChat 4's GatedNorm (`tf_gc4_gated_norm`, in a new `gigachat4_norm` image): the RMSNorm and gate as the checkpoint's modeling code computes them, one row per block, under the kernel contract; nothing launches it yet, so served output is unchanged (#5444, refs #5336). Thanks to @atakann.
-
-
 
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926).
 
@@ -209,7 +199,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
 - Qwen3.5 on CUDA, opt-in and off by default: with `TF_QWEN35_GPU_ACCEPT=1` the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window. Unset, acceptance stays on the host and no tree-round kernel loads. A host test holds the round to the lanes' host acceptance on chains and trees; the two have not been compared on a GPU yet (#5931, refs #3628). Thanks to @bikepresentball.
 
-
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
@@ -262,7 +251,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Qwen CUDA drafter: `TF_X_DRAFT_ATTN_KV=1` selects staged-key DFlash2 attention partials for four-to-one query/KV heads and blocks divisible by four; default off, device byte-equality and speed still to be qualified (#6398).
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 
