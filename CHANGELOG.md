@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 CUDA: 128x128 tiled prompt QKV with cp.async and zero idle blocks (#6894).
+
 - Gemma 4 E4B: Kindling AI's EXLR8 release now loads on Metal and CUDA, with its three profiles chosen by `--variant` (bit217 by default) and every file digest, record and block checksum checked at load. Thanks to Kindling AI for the format and the release (#6612).
 
 - Qwen4: `--drafter` now drafts with a DFlash2 checkpoint such as Qwen4-35B-A3B-Dflash2 on CUDA and Metal, in place of the MTP head, at the block's depth of 7. Its forward reads the target's own embedding, lm_head and tapped rows without a second copy, and replies are byte-identical to `--no-drafts`. `--drafter` with `--mtp-drafts` is refused (#6604).
