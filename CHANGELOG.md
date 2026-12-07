@@ -4,9 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Native Gemma 4 EXLR8 serving on Metal and CUDA with `--variant` profile selection (Kindling AI EXLR8 releases) (#6612).
-
-- HY-4 Flash (CUDA): serve the ModelOpt NVFP4 build alongside W8A16 (#5824, closes #3801).
+- Gemma 4 E4B: Kindling AI's EXLR8 release now loads on Metal and CUDA, with its three profiles chosen by `--variant` (bit217 by default) and every file digest, record and block checksum checked at load. Thanks to Kindling AI for the format and the release (#6612).
 
 - Qwen3.5 on Metal and CUDA reads Kindling AI's Ornith-1.5-9B EXLR8 release (`kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4`), where every text matrix is stored at K2, K3 and K4. `--variant k2`, `k3` or `k4` picks the manifest (default `k4`; a bit235 folder keeps bit235), and only the chosen width is read, record-checked and checksum-verified. Qwen3.8-27B bit235 places the same tensors as before, and other checkpoints load as before (#6645). Thanks to Kindling AI.
 
@@ -14,19 +12,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Native Metal Qwen4 TFQ Ultra: without `--context`, the pack starts with an 8,192-token window, as on CUDA, instead of the trained 1,048,576 tokens, whose state took about 26 GB per stream. An explicit `--context` is used as given (#6404).
 
-
-
 - flashnext cuda: opt-in grouped FP16 MMA TFQ3 routed MoE prefill (TF_FLASHNEXT_TFQ3_MMA) (#6469). Thanks to @AlexanderYW.
 
 - flashnext cuda: support MXFP8/NVFP4 dense, hyper-connections, lm_head, MTP and TP=2 cuts (#6554). Thanks to @forlayo.
 
 - dsv41 metal: bidirectional DSpark block attention kernel (#4902). Thanks to @swbiggart.
-
-
-
-
-
-
 
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
 
@@ -39,8 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 on Metal leaves physical RAM for the memory-mapped PLE table: when you set nothing, automatic lanes, prompt cache and context shrink to fit, so 64 GB Macs stop paging in prefill; explicit settings and larger Macs are unchanged (#6494).
 
 - `engines/mlx_tf`: Ergo's TFQ MoE prefill runs batches of 16 or more rows in one expert-bucketed pass, bit-equal to the per-row path.
-
-- HY-4 Flash (CUDA): serve the ModelOpt NVFP4 build alongside W8A16 (#5824, closes #3801).
 
 - API: cut tool calls match the stream, failed streamed responses are stored with status failed, `POST /v1/requests/{id}/cancel` works for background responses, and `/v1/messages/count_tokens` counts the fields `/v1/messages` renders.
 
@@ -209,11 +197,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-
-
-
-
-
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 
