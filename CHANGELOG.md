@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Server: opt-in `--stall-seconds N` withdraws health and request admission during a stalled round and counts episodes; `--stall-exit` exits with status 70 for a service manager restart. (#3165)
+- Server: opt-in `--stall-seconds N` marks a stalled lane-host engine unhealthy (`/health` 503, new requests refused, `tensorfold:engine_stalls_total` metric) while a round scope exceeds N seconds, and `--stall-exit` exits with status 70 for service-manager restart (#3165, fixes #3112).
 
 - Native Metal: share the prompt-cache room callback and host tests via core/cache_room.zig (#6960). Thanks to @BlivionIaG.
 
