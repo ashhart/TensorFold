@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
+
 - Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
 
 - Build (HIP): moved host test steps and server helpers from `zig/build/hip.zig` into `zig/build/hip_tools.zig` for lean-gate line headroom (#6903).
