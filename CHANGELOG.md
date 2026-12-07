@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: decode window attention (Qwen 3.5/3.8, Llama, MiniMax-M3, Spark 2.5, Step5 and LFM) merges and computes partials only over the chunks a row has keys in, with the same bytes (#3123).
+
 - HIP: bind lane threads via `hipSetDevice`, log HIP error names, and stop caching failed device binds (#6972). Thanks to @AbrahamCete.
 
 - Tokenizer: add native SentencePiece Unigram (`spiece.model`) and UMT5 prompt normalization (Part of #6719) (#6973). Thanks to @devopsfortunato.
@@ -18,8 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Flash Next on CUDA: `TF_FLASHNEXT_ROUTED_PLAN=1` removes the shared-only routed-plan item on one rank without changing expert selection, output bytes or the default path (#5415).
 
 - Metal native: unify family metadata and refusal gates in `metal_families` (#6983).
-
-
 
 - HIP: after the key proof, ROCm ranks send every byte on their command link in ChaCha20-Poly1305 records with one key per direction, so a host on the path can neither read nor change rank 0's commands; an unkeyed group on one host stays unsealed (#3075).
 
@@ -272,7 +272,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Read DeepSeek pack spans through bounded direct I/O with exact buffered fallback. (#1924)
 
 - Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
-- CUDA window attention skips empty decode chunks while preserving the all-chunk result byte for byte, with bounded-merge contract controls (#3123).
 
 - Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
 
