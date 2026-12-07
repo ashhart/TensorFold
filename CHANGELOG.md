@@ -4,11 +4,17 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- LFM3 on Metal: `TF_LFM3_PARALLEL_REPAIR=1` repairs extended-range attention with independent chunk partials merged in the serial order, so outputs match the serial repair byte for byte; off by default (#4505).
+
+- Grammar-constrained decoding: `TF_GRAMMAR_HEAD_SUBSET=1` computes vocabulary logits only for grammar-legal tokens (up to `TF_GRAMMAR_HEAD_SUBSET_MAX`, default 512) with the same per-row arithmetic, starting with Nemotron's Metal BF16 head; off by default (#4550).
+
 - DeepSeek V4.1 Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and hidden=5120 Metal GPU parity gate (#1569, #6779).
 
 - Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_CACHE=1` reuses verified quantized affine weight bytes at startup for an unchanged drafter, and quantizes normally on any miss; default off, adopted from #6065 (#6399). Thanks to @jojomondag.
+
+
 
 - Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
 
@@ -307,7 +313,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU: add a split-grid drafter attention candidate with serial score replay and a guarded byte comparison against the unchanged served kernel; device qualification remains pending (#6758, refs #4005).
 - MOSS-Image on CUDA: `tf-moss-image-generate` makes a picture from options alone, with the native prompt encoder and image decoder, and the same options, defaults and refusals as on Metal. `zig build compile-moss-generate-cuda` type-checks it without a GPU; it has not run on a GPU yet (part of #1531).
 - MOSS-Image on CUDA: `tf-moss-image-generate` makes a picture from options alone, with the native prompt encoder and image decoder, and the same options, defaults and refusals as on Metal. `zig build compile-moss-generate-cuda` type-checks it without a GPU; it has not run on a GPU yet (#6750, part of #1531).
-- LFM3 on Metal: `TF_LFM3_PARALLEL_REPAIR=1` replaces the serial replay of rows whose attention leaves the fast range with a parallel repair that merges the partials in the serial order, so output bytes are unchanged; default off, and unset or `0` keeps the inline replay. Device equality and timing are not yet run (#4505).
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
 
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
