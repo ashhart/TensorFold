@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- cuda common: row_stream.cuh, a shared decode weight stream; Inkling 2 gate, wo and head use it (exact) (#6698). Thanks to @jschmied.
+
 - Lanes: optional byte-exact lane preemption hooks under KV pressure, and an interior stop-boundary exactness gate (host tests).
 
 - Inkling 2 DSpark on CUDA: coalesced warp-per-row uint4 weight loads in tf_ink2_mini_hidden with lane-0 serial accumulation preserving bit-exact output and updated 5-SM kernel-contract records (#6635). Thanks to @shanedertrain.
