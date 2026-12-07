@@ -79,6 +79,69 @@ test "a parsed model tokenizes through the tokenizer with its charsmap, bytes an
     try std.testing.expectEqual(@as(?u32, 0), t.unk_id);
 }
 
+test "special, byte and unused spellings are not consumed as their ids" {
+    const a = std.testing.allocator;
+    const pieces = [_]spiece.Piece{
+        .{ .text = "<unk>", .kind = 2 },
+        .{ .text = "</s>", .kind = 3 },
+        .{ .text = "<0x41>", .kind = 6 },
+        .{ .text = "UNUSEDWORD", .kind = 5, .score = -1 },
+        .{ .text = "UDWORD", .kind = 4, .score = -100 },
+        .{ .text = "▁", .score = -2 },
+    };
+    const bytes = try spiece.buildModel(a, &pieces, .{}, .{});
+    defer a.free(bytes);
+    var t = try tokenizer.parseSpiece(a, bytes);
+    defer t.deinit();
+    const ids = try t.encode(a, "UNUSEDWORD");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, ids);
+    const used = try t.encode(a, "UDWORD");
+    defer a.free(used);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 4 }, used);
+    const unk = try t.encode(a, "<unk>");
+    defer a.free(unk);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 0, 0, 0, 0, 0 }, unk);
+    const eos = try t.encode(a, "</s>");
+    defer a.free(eos);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 0, 0, 0, 0 }, eos);
+    const fallback = try spiece.buildModel(a, &pieces, .{ .byte_fallback = true }, .{});
+    defer a.free(fallback);
+    var u = try tokenizer.parseSpiece(a, fallback);
+    defer u.deinit();
+    const spelling = try u.encode(a, "<0x41>");
+    defer a.free(spelling);
+    try std.testing.expectEqualSlices(u32, &.{ 5, 0, 0, 0, 0, 0, 0 }, spelling);
+}
+
+test "decoder flags follow add_dummy_prefix and escape_whitespaces" {
+    const a = std.testing.allocator;
+    const pieces = [_]spiece.Piece{
+        .{ .text = "<unk>", .kind = 2 },
+        .{ .text = "▁A", .score = -1 },
+    };
+    const plain = try spiece.buildModel(a, &pieces, .{}, .{ .name = "identity", .add_dummy_prefix = false, .remove_extra_whitespaces = false });
+    defer a.free(plain);
+    var t = try tokenizer.parseSpiece(a, plain);
+    defer t.deinit();
+    const ids = try t.encode(a, " A");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{1}, ids);
+    const text = try t.decode(a, ids, false);
+    defer a.free(text);
+    try std.testing.expectEqualStrings(" A", text);
+    const literal = try spiece.buildModel(a, &pieces, .{}, .{ .name = "identity", .add_dummy_prefix = false, .remove_extra_whitespaces = false, .escape_whitespaces = false });
+    defer a.free(literal);
+    var u = try tokenizer.parseSpiece(a, literal);
+    defer u.deinit();
+    const marker = try u.encode(a, "▁A");
+    defer a.free(marker);
+    try std.testing.expectEqualSlices(u32, &.{1}, marker);
+    const kept = try u.decode(a, marker, false);
+    defer a.free(kept);
+    try std.testing.expectEqualStrings("▁A", kept);
+}
+
 test "a charsmap-less nfkc spec normalizes, and the flags reach the normalizer" {
     const a = std.testing.allocator;
     const pieces = [_]spiece.Piece{
@@ -141,6 +204,9 @@ test "an empty model and a non-Unigram model are refused by the tokenizer" {
     var t = try tokenizer.parseSpiece(a, no_unk);
     defer t.deinit();
     try std.testing.expectEqual(@as(?u32, null), t.unk_id);
+    const wrong_unk = try spiece.buildModel(a, &pieces, .{ .unk_id = 5 }, .{});
+    defer a.free(wrong_unk);
+    try std.testing.expectError(error.InvalidTokenizer, tokenizer.parseSpiece(a, wrong_unk));
 }
 
 test "a corrupt charsmap in the normalizer is refused, never read out of bounds" {

@@ -19,102 +19,152 @@ fn byteSlots(pieces: []const []const u8) [256]?u32 {
     return ids;
 }
 
-fn encode(u: *const unigram.Unigram, a: std.mem.Allocator, text: []const u8) ![]u32 {
+fn expectIds(u: *const unigram.Unigram, a: std.mem.Allocator, text: []const u8, want: []const u32) !void {
     var ids: std.ArrayList(u32) = .empty;
-    errdefer ids.deinit(a);
+    defer ids.deinit(a);
     try u.encode(a, text, &ids);
-    return ids.toOwnedSlice(a);
+    try std.testing.expectEqualSlices(u32, want, ids.items);
 }
 
-fn decode(u: *const unigram.Unigram, a: std.mem.Allocator, ids: []const u32) ![]u8 {
+fn expectText(u: *const unigram.Unigram, a: std.mem.Allocator, ids: []const u32, want: []const u8) !void {
     var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
+    defer out.deinit(a);
     try u.decode(a, ids, &out, .{});
-    return out.toOwnedSlice(a);
+    try std.testing.expectEqualStrings(want, out.items);
 }
 
 test "the best path beats the longest piece" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = std.testing.allocator;
     var match: [7]bool = undefined;
-    const u = try build(a, &.{ "<unk>", "a", "b", "c", "ab", "bc", "abc" }, &.{ 0, -1, -1, -1, -2.5, -2.5, -3.5 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, try encode(&u, a, "abc"));
-    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 2, 3 }, try encode(&u, a, "abbc"));
+    var u = try build(a, &.{ "<unk>", "a", "b", "c", "ab", "bc", "abc" }, &.{ 0, -1, -1, -1, -2.5, -2.5, -3.5 }, all(true, &match), .{ .unk_id = 0 });
+    defer u.deinit(a);
+    try expectIds(&u, a, "abc", &.{ 1, 2, 3 });
+    try expectIds(&u, a, "abbc", &.{ 1, 2, 2, 3 });
 }
 
 test "equal scores keep the longer piece" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = std.testing.allocator;
     var match: [4]bool = undefined;
-    const u = try build(a, &.{ "<unk>", "a", "b", "ab" }, &.{ 0, -1, -1, -2 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualSlices(u32, &.{3}, try encode(&u, a, "ab"));
+    var u = try build(a, &.{ "<unk>", "a", "b", "ab" }, &.{ 0, -1, -1, -2 }, all(true, &match), .{ .unk_id = 0 });
+    defer u.deinit(a);
+    try expectIds(&u, a, "ab", &.{3});
 }
 
-test "multi-byte characters segment on codepoint boundaries" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var match: [5]bool = undefined;
-    const pieces = [_][]const u8{ "<unk>", "你", "好", "你好", "▁" };
-    const split = try build(a, &pieces, &.{ 0, -1, -1, -3, -4 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, try encode(&split, a, "你好"));
-    const whole = try build(a, &pieces, &.{ 0, -1, -1, -1.5, -4 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualSlices(u32, &.{3}, try encode(&whole, a, "你好"));
-    try std.testing.expectEqualSlices(u32, &.{ 4, 3 }, try encode(&whole, a, "▁你好"));
+test "a zero-penalty byte never ties a whole piece" {
+    const a = std.testing.allocator;
+    var match: [4]bool = undefined;
+    _ = all(true, &match);
+    match[0] = false;
+    match[3] = false;
+    const pieces = [_][]const u8{ "<unk>", "a", "ab", "<0x62>" };
+    var u = try build(a, &pieces, &.{ 0, -1, -2, 0 }, &match, .{ .unk_id = 0, .byte_fallback = true, .byte_ids = byteSlots(&pieces) });
+    defer u.deinit(a);
+    try expectIds(&u, a, "ab", &.{2});
+    try expectIds(&u, a, "b", &.{3});
 }
 
-test "byte fallback encodes unknown characters as <0xNN> and decodes them back" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const pieces = [_][]const u8{ "<unk>", "a", "▁", "<0xE4>", "<0xBD>", "<0xA0>" };
+test "an unknown character does not cut a multi-byte piece short" {
+    const a = std.testing.allocator;
     var match: [6]bool = undefined;
     _ = all(true, &match);
+    match[0] = false;
     match[3] = false;
     match[4] = false;
     match[5] = false;
-    const u = try build(a, &pieces, &.{ 0, -1, -2, 0, 0, 0 }, &match, .{ .unk_id = 0, .byte_fallback = true, .byte_ids = byteSlots(&pieces) });
-    try std.testing.expectEqualSlices(u32, &.{ 3, 4, 5 }, try encode(&u, a, "你"));
-    try std.testing.expectEqualSlices(u32, &.{ 1, 3, 4, 5, 1 }, try encode(&u, a, "a你a"));
-    try std.testing.expectEqualStrings("a你a", try decode(&u, a, &.{ 1, 3, 4, 5, 1 }));
-    try std.testing.expectEqualStrings("\u{fffd}", try decode(&u, a, &.{ 3, 4 }));
-    try std.testing.expectEqualStrings("a", try decode(&u, a, &.{ 2, 1 }));
+    const pieces = [_][]const u8{ "<unk>", "你好", "好", "<0xE4>", "<0xBD>", "<0xA0>" };
+    var u = try build(a, &pieces, &.{ 0, -2, -1, 0, 0, 0 }, &match, .{ .unk_id = 0, .byte_fallback = true, .byte_ids = byteSlots(&pieces) });
+    defer u.deinit(a);
+    try expectIds(&u, a, "你好", &.{1});
+    try expectIds(&u, a, "你", &.{ 3, 4, 5 });
+}
+
+test "multi-byte characters segment on codepoint boundaries" {
+    const a = std.testing.allocator;
+    var match: [5]bool = undefined;
+    const pieces = [_][]const u8{ "<unk>", "你", "好", "你好", "▁" };
+    var split = try build(a, &pieces, &.{ 0, -1, -1, -3, -4 }, all(true, &match), .{ .unk_id = 0 });
+    defer split.deinit(a);
+    try expectIds(&split, a, "你好", &.{ 1, 2 });
+    var whole = try build(a, &pieces, &.{ 0, -1, -1, -1.5, -4 }, all(true, &match), .{ .unk_id = 0 });
+    defer whole.deinit(a);
+    try expectIds(&whole, a, "你好", &.{3});
+    try expectIds(&whole, a, "▁你好", &.{ 4, 3 });
+}
+
+test "byte fallback encodes unknown characters as <0xNN> and decodes them back" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ "<unk>", "a", "▁", "<0xE4>", "<0xBD>", "<0xA0>" };
+    var match: [6]bool = undefined;
+    _ = all(true, &match);
+    match[0] = false;
+    match[3] = false;
+    match[4] = false;
+    match[5] = false;
+    var u = try build(a, &pieces, &.{ 0, -1, -2, 0, 0, 0 }, &match, .{ .unk_id = 0, .byte_fallback = true, .byte_ids = byteSlots(&pieces) });
+    defer u.deinit(a);
+    try expectIds(&u, a, "你", &.{ 3, 4, 5 });
+    try expectIds(&u, a, "a你a", &.{ 1, 3, 4, 5, 1 });
+    try expectText(&u, a, &.{ 1, 3, 4, 5, 1 }, "a你a");
+    try expectText(&u, a, &.{ 3, 4 }, "\u{fffd}");
+    try expectText(&u, a, &.{ 2, 1 }, "a");
+}
+
+test "a leading byte run does not eat the next piece's space" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ "<unk>", "▁world", "<0xE4>", "<0xBD>", "<0xA0>" };
+    var match: [5]bool = undefined;
+    _ = all(true, &match);
+    match[0] = false;
+    match[2] = false;
+    match[3] = false;
+    match[4] = false;
+    var u = try build(a, &pieces, &.{ 0, -1, 0, 0, 0 }, &match, .{ .unk_id = 0, .byte_fallback = true, .byte_ids = byteSlots(&pieces) });
+    defer u.deinit(a);
+    try expectText(&u, a, &.{ 2, 3, 4, 1 }, "你 world");
 }
 
 test "an unknown character is fused only when fuse_unk is set" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = std.testing.allocator;
     var match: [2]bool = undefined;
     const pieces = [_][]const u8{ "<unk>", "a" };
-    const fused = try build(a, &pieces, &.{ 0, -1 }, all(true, &match), .{ .unk_id = 0, .fuse_unk = true });
-    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 0 }, try encode(&fused, a, "xay"));
-    try std.testing.expectEqualSlices(u32, &.{0}, try encode(&fused, a, "xy"));
-    const apart = try build(a, &pieces, &.{ 0, -1 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualSlices(u32, &.{ 0, 0 }, try encode(&apart, a, "xy"));
+    var fused = try build(a, &pieces, &.{ 0, -1 }, all(true, &match), .{ .unk_id = 0, .fuse_unk = true });
+    defer fused.deinit(a);
+    try expectIds(&fused, a, "xay", &.{ 0, 1, 0 });
+    try expectIds(&fused, a, "xy", &.{0});
+    var apart = try build(a, &pieces, &.{ 0, -1 }, all(true, &match), .{ .unk_id = 0 });
+    defer apart.deinit(a);
+    try expectIds(&apart, a, "xy", &.{ 0, 0 });
 }
 
 test "a vocabulary without an unknown id cannot encode an unknown character" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = std.testing.allocator;
     var match: [1]bool = undefined;
-    const u = try build(a, &.{"a"}, &.{-1}, all(true, &match), .{});
-    try std.testing.expectEqualSlices(u32, &.{0}, try encode(&u, a, "a"));
-    try std.testing.expectError(error.UnknownTokenMissing, encode(&u, a, "b"));
+    var u = try build(a, &.{"a"}, &.{-1}, all(true, &match), .{});
+    defer u.deinit(a);
+    try expectIds(&u, a, "a", &.{0});
+    var ids: std.ArrayList(u32) = .empty;
+    defer ids.deinit(a);
+    try std.testing.expectError(error.UnknownTokenMissing, u.encode(a, "b", &ids));
     try std.testing.expectError(error.InvalidTokenizer, build(a, &.{}, &.{}, &.{}, .{}));
 }
 
+test "create refuses non-finite scores, an out-of-range unknown id and mismatched tables" {
+    const a = std.testing.allocator;
+    var match: [1]bool = undefined;
+    const one = [_][]const u8{"a"};
+    try std.testing.expectError(error.InvalidTokenizer, build(a, &one, &.{std.math.nan(f64)}, all(true, &match), .{}));
+    try std.testing.expectError(error.InvalidTokenizer, build(a, &one, &.{std.math.inf(f64)}, all(true, &match), .{}));
+    try std.testing.expectError(error.InvalidTokenizer, build(a, &one, &.{-1}, all(true, &match), .{ .unk_id = 1 }));
+    try std.testing.expectError(error.InvalidTokenizer, build(a, &one, &.{ -1, -2 }, all(true, &match), .{}));
+}
+
 test "decode turns Metaspace markers into spaces and strips the dummy prefix" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
+    const a = std.testing.allocator;
     var match: [4]bool = undefined;
     const pieces = [_][]const u8{ "<unk>", "▁Hello", "▁world", "!" };
-    const u = try build(a, &pieces, &.{ 0, -1, -1, -1 }, all(true, &match), .{ .unk_id = 0 });
-    try std.testing.expectEqualStrings("Hello world!", try decode(&u, a, &.{ 1, 2, 3 }));
+    var u = try build(a, &pieces, &.{ 0, -1, -1, -1 }, all(true, &match), .{ .unk_id = 0 });
+    defer u.deinit(a);
+    try expectText(&u, a, &.{ 1, 2, 3 }, "Hello world!");
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(a);
     try u.decode(a, &.{ 1, 2 }, &out, .{ .strip_leading_space = false });

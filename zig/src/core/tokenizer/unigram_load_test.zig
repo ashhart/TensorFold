@@ -34,7 +34,7 @@ test "a Unigram tokenizer.json encodes and decodes through Metaspace" {
     try std.testing.expectEqualStrings("Hello world", text);
 }
 
-test "a Metaspace decoder with prepend_scheme always keeps the first dummy space" {
+test "a Metaspace decoder drops the first dummy space for always and first" {
     const a = std.testing.allocator;
     const json =
         \\{"model":{"type":"Unigram","unk_id":0,"vocab":[["<unk>",0.0],["▁",-3.0],["▁Hello",-1.0],["▁world",-1.0]]},
@@ -45,7 +45,16 @@ test "a Metaspace decoder with prepend_scheme always keeps the first dummy space
     defer t.deinit();
     const text = try t.decode(a, &.{ 2, 3 }, false);
     defer a.free(text);
-    try std.testing.expectEqualStrings(" Hello world", text);
+    try std.testing.expectEqualStrings("Hello world", text);
+    const never =
+        \\{"model":{"type":"Unigram","unk_id":0,"vocab":[["<unk>",0.0],["▁",-3.0],["▁Hello",-1.0],["▁world",-1.0]]},
+        \\ "decoder":{"type":"Metaspace","replacement":"▁","prepend_scheme":"never"}}
+    ;
+    var u = try tokenizer.parse(a, never);
+    defer u.deinit();
+    const kept = try u.decode(a, &.{ 2, 3 }, false);
+    defer a.free(kept);
+    try std.testing.expectEqualStrings(" Hello world", kept);
 }
 
 test "Metaspace prepend_scheme always, first and never select the dummy prefix" {
@@ -117,6 +126,36 @@ test "a tokenizer.json Unigram segments emoji and punctuation without an unknown
     var t = try tokenizer.parse(a, json);
     defer t.deinit();
     try expectEncode(&t, a, "Hello, world! 😀", &.{ 2, 3, 4, 5, 1, 6 });
+}
+
+test "a <0xNN> spelling is literal text unless byte fallback claims it" {
+    const a = std.testing.allocator;
+    const literal =
+        \\{"model":{"type":"Unigram","unk_id":0,"byte_fallback":false,
+        \\ "vocab":[["<unk>",0.0],["▁",-2.0],["<0x41>",-1.0]]},
+        \\ "pre_tokenizer":{"type":"Metaspace","replacement":"▁","prepend_scheme":"always","split":true}}
+    ;
+    var t = try tokenizer.parse(a, literal);
+    defer t.deinit();
+    try expectEncode(&t, a, "<0x41>", &.{ 1, 2 });
+    const fallback =
+        \\{"model":{"type":"Unigram","unk_id":0,"byte_fallback":true,
+        \\ "vocab":[["<unk>",0.0],["▁",-2.0],["<0x41>",-1.0]]},
+        \\ "pre_tokenizer":{"type":"Metaspace","replacement":"▁","prepend_scheme":"always","split":true}}
+    ;
+    var u = try tokenizer.parse(a, fallback);
+    defer u.deinit();
+    try expectEncode(&u, a, "<0x41>", &.{ 1, 0, 0, 0, 0, 0, 0 });
+}
+
+test "an empty Precompiled charsmap is the identity normalizer" {
+    const a = std.testing.allocator;
+    var t = try tokenizer.parse(a,
+        \\{"normalizer":{"type":"Precompiled","precompiled_charsmap":""},
+        \\ "model":{"type":"WordLevel","unk_token":"a","vocab":{"a":0}}}
+    );
+    defer t.deinit();
+    try expectEncode(&t, a, "a", &.{0});
 }
 
 test "a Unigram without unk_id loads but cannot spell an unknown character" {
