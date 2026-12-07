@@ -27,7 +27,7 @@ fn mirror(x: []f64, w: []f64, k: usize, rows: usize, n: usize) void {
 
 /// A product's launched rows: the whole kernel runs whole 64-row tiles, past the rows a gate checks.
 fn launched(self: *const H3) usize {
-    return if (self.which == .product) (self.shape.rows + 63) / 64 * 64 else self.shape.rows;
+    return if (self.which == .product or self.which == .product_swiglu) (self.shape.rows + 63) / 64 * 64 else self.shape.rows;
 }
 
 /// Tile sizes: most whole, some short (the last rows of a segment), never empty.
@@ -233,9 +233,31 @@ pub fn prepare(self: *H3, s: c.Shape, fill: g.Fill, rng: std.Random) !bool {
             try self.output(launched(self) * s.n * 2);
             try self.baseOutput(launched(self) * s.n * 2);
         },
+        .product_swiglu, .product_swiglu_ragged => {
+            if (s.n % 64 != 0) return false;
+            const lo: f64 = if (stress) -4 else -1;
+            const x = try self.values(s.rows * s.k, lo, -lo, fill, rng, true, true);
+            const w = try self.values(2 * s.n * s.k, lo, -lo, fill, rng, true, false);
+            if (stress) {
+                // mirror value rows (fp32 cancels to 4, fp16/bf16 blow up) and keep gate positive (~4)
+                mirror(x, w[s.n * s.k ..], s.k, s.rows, s.n);
+                @memset(w[0 .. s.n * s.k], 0);
+                for (0..s.n) |o| for (0..4) |i| {
+                    w[o * s.k + i] = 1;
+                };
+            }
+            const pad = try self.values((launched(self) - s.rows) * s.k, lo, -lo, .random, rng, true, false);
+            self.in.a = x;
+            self.in.b = w;
+            try self.upload(if (pad.len == 0) x else try std.mem.concat(al, f64, &.{ x, pad }), true);
+            try self.upload(w, true);
+            try self.output(launched(self) * s.n * 2);
+            try self.baseOutput(launched(self) * 2 * s.n * 2);
+            try self.baseOutput(launched(self) * s.n * 2);
+        },
     }
     self.outs = switch (self.which) {
-        .rows_in, .rows_out, .swiglu, .swiglu_gate_first, .modulation, .product, .product_ragged => s.rows * s.n,
+        .rows_in, .rows_out, .swiglu, .swiglu_gate_first, .modulation, .product, .product_ragged, .product_swiglu, .product_swiglu_ragged => s.rows * s.n,
         .norm => 2 * s.rows * s.n,
         .final_norm, .gate_add, .gate_mix => s.rows * s.n,
         .heads => 3 * heads * slots * 128,
@@ -337,7 +359,23 @@ pub fn launch(self: *H3, e: mtl.ComputeEncoder) !void {
             e.dispatchGroups(mtl.Size.of(s.rows, heads, 1), mtl.Size.of(256, 1, 1));
         },
         .product, .product_ragged => product(self, e, self.pipe, 2, 6, 128),
+        .product_swiglu, .product_swiglu_ragged => productSwiglu(self, e, self.pipe, 2, 6, true),
     }
+}
+
+fn productSwiglu(self: *H3, e: mtl.ComputeEncoder, pipe: mtl.Pipeline, out: usize, swizzle: u5, gate_first: bool) void {
+    const s = self.shape;
+    const band = @as(usize, 1) << swizzle;
+    const tn = s.n / 64;
+    const tm = (launched(self) + 63) / 64;
+    var p: [16]i32 = @splat(0);
+    for ([_]usize{ launched(self), s.n, s.k, s.k, s.k, s.n, tn, tm, swizzle, s.k / 256, @intFromBool(gate_first) }, 0..) |v, i| p[i] = @intCast(v);
+    e.setPipeline(pipe);
+    bind(self, e, 0, 0);
+    bind(self, e, 1, 1);
+    e.setBytes(std.mem.asBytes(&p), 2);
+    bind(self, e, out, 3);
+    e.dispatchGroups(mtl.Size.of(tn * band, (tm + band - 1) / band, 1), mtl.Size.of(32, 4, 1));
 }
 
 /// block.zig's product launch: x, w, the sizes, d into buffer `out`; `swizzle` and `threads` as the kernel runs them.
@@ -358,7 +396,34 @@ fn product(self: *H3, e: mtl.ComputeEncoder, pipe: mtl.Pipeline, out: usize, swi
 
 /// The replaced MLX kernel's bytes on the prepared inputs, written to the scratch buffer.
 pub fn replaced(self: *H3) ![]const u8 {
-    const len = launched(self) * self.shape.n * 2;
+    const rows = launched(self);
+    const s = self.shape;
+    const len = rows * s.n * 2;
+    if (self.which == .product_swiglu or self.which == .product_swiglu_ragged) {
+        const out = self.rig.bytes(self.bufs[4], len);
+        @memset(out, 0xff);
+        const p = self.rig.begin();
+        const wide_n = 2 * s.n;
+        const band: usize = @as(usize, 1) << 6;
+        const tn = wide_n / 128;
+        const tm = (rows + 63) / 64;
+        var pp: [16]i32 = @splat(0);
+        for ([_]usize{ rows, wide_n, s.k, s.k, s.k, wide_n, tn, tm, 6, s.k / 256 }, 0..) |v, i| pp[i] = @intCast(v);
+        p.e.setPipeline(self.base.?);
+        bind(self, p.e, 0, 0);
+        bind(self, p.e, 1, 1);
+        p.e.setBytes(std.mem.asBytes(&pp), 2);
+        bind(self, p.e, 3, 3);
+        p.e.dispatchGroups(mtl.Size.of(tn * band, (tm + band - 1) / band, 1), mtl.Size.of(32, 4, 1));
+        p.e.barrier();
+        p.e.setPipeline(self.base_swiglu.?);
+        bind(self, p.e, 3, 0);
+        p.e.setValue([3]i32{ @intCast(rows), @intCast(s.n), 1 }, 1);
+        bind(self, p.e, 4, 2);
+        p.e.dispatchThreads(mtl.Size.of(s.n, rows, 1), mtl.Size.of(256, 1, 1));
+        try self.rig.finish(p);
+        return out;
+    }
     const out = self.rig.bytes(self.bufs[3], len);
     @memset(out, 0xff);
     const p = self.rig.begin();

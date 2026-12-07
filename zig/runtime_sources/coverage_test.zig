@@ -18,6 +18,8 @@ const exclusions = [_]Exclusion{
     .{ .path = "h3_kernels.gemm_ragged", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.gemm_32x64", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.gemm_32x64_ragged", .reason = "pipeline symbol, not Metal source" },
+    .{ .path = "h3_kernels.gemm_swiglu", .reason = "pipeline symbol, not Metal source" },
+    .{ .path = "h3_kernels.gemm_swiglu_ragged", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "h3_image_encoder_kernels.names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "h3_prompt_kernels.names", .reason = "pipeline symbols, not Metal source" },
