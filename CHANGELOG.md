@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip dsv41: the MoE route select for the backbone and the drafter, under the kernel contract (#6293). Thanks to @Shoestring-dev.
+
 - Flash Next on HIP: the indexer's top-k select cuts from the keys each thread already holds, with a histogram, instead of reading them again, and keeps the same selected keys and tie order; rows wider than a thread holds keep the old path (#3694).
 
 - HIP: burst-load TFQ6 MoE tiles and specialize rate-9 decode kernels (#6853).
