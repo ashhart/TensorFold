@@ -22,6 +22,8 @@ pub const Options = struct {
     prefetch_bytes: u64 = 0,
     /// Device bytes of one line (prefetch budget unit).
     line_bytes: u64 = 1,
+    /// Cap overflow passes (j > 0) so cold misses reuse scratch lines instead of flushing hot ones.
+    overflow_cap: usize = 0,
     /// Double buffering: experts (of this layer) whose lines a single-pass round should not evict when it has room
     protect: []const u16 = &.{},
 };
@@ -256,7 +258,8 @@ pub fn plan(
         at += take_held;
         // lines usable this pass: all but in-flight lines of experts outside this pass
         const usable = v.slots.len - blocked(v.*, r.ids[lo..at]);
-        const room = usable - take_held;
+        var room = usable - take_held;
+        if (!first and opt.overflow_cap > 0) room = @min(room, opt.overflow_cap);
         const n_new = @min(room, n_miss - mi);
         std.debug.assert(n_new > 0 or take_held > 0); // the capacity check above
         const hi = at + n_new;
@@ -289,7 +292,8 @@ pub fn plan(
             r.n_copies += 1;
         }
         // the device orders the next pass's copies after this pass's compute: these lines are resident from here on
-        for (r.copies[copy_lo..r.n_copies]) |c| offload.reapAt(v, layer, c.id, now) catch unreachable;
+        const stamp = if (!first and opt.overflow_cap > 0) 0 else now;
+        for (r.copies[copy_lo..r.n_copies]) |c| offload.reapAt(v, layer, c.id, stamp) catch unreachable;
         for (r.ids[lo..hi], r.lines[lo..hi]) |id, *ln| ln.* = @intCast(offload.lineOf(v.*, layer, id).?);
         r.passes[r.n_passes] = .{ .id_lo = @intCast(lo), .id_hi = @intCast(hi), .copy_lo = @intCast(copy_lo), .copy_hi = @intCast(r.n_copies) };
         r.n_passes += 1;
@@ -559,41 +563,6 @@ test "the shared expert and -1 are never staged; a pick above 512 is refused" {
     try testing.expectError(error.Length, f.go(&[_]i32{513}, 2, 2, .{}));
 }
 
-test "swap rounds prefetch the hottest non-held experts within the copy budget, only into colder lines" {
-    var f: Fix = .{};
-    try f.init(4, 16);
-    defer f.deinit();
-    const opt: Options = .{ .swap_every = 4, .prefetch_bytes = 200, .line_bytes = 100 };
-    // lifetime counts: 30 hot (5), 31 warm (3), never in a line yet
-    f.counts[3][30] = 5;
-    f.counts[3][31] = 3;
-    f.counts[3][32] = 1;
-    try f.go(&[_]i32{ 1, 2 }, 1, 1, opt);
-    try testing.expectEqual(@as(usize, 0), f.r.n_prefetch); // round 1: not a swap round
-    try f.go(&[_]i32{ 1, 2 }, 4, 4, opt);
-    // two empty lines, budget 2: 30 and 31 in flight
-    try testing.expectEqual(@as(usize, 2), f.r.n_prefetch);
-    try testing.expectEqual(@as(u16, 30), f.r.prefetch()[0].id);
-    try testing.expectEqual(@as(u16, 31), f.r.prefetch()[1].id);
-    try testing.expectEqual(Line.inflight, f.line[f.r.prefetch()[0].line]);
-    try testing.expect(!f.resident(30));
-    try offload.reapAt(&f.v, 3, 30, 5);
-    try offload.reapAt(&f.v, 3, 31, 5);
-    // round 8: 32 (count 1) is not hotter than any resident outside the round (30: 5, 31: 3) -> nothing evicted
-    try f.go(&[_]i32{ 1, 2 }, 8, 8, opt);
-    try testing.expectEqual(@as(usize, 0), f.r.n_prefetch);
-    // heat 32 above 31: it replaces 31, never 1 or 2 (in this round)
-    f.counts[3][32] = 9;
-    try f.go(&[_]i32{ 1, 2 }, 12, 12, opt);
-    try testing.expectEqual(@as(usize, 1), f.r.n_prefetch);
-    try testing.expectEqual(@as(u16, 31), f.r.prefetch()[0].evicted);
-}
-
-test "line budget: free memory after reserve and the family's other bytes, at least min lines a layer" {
-    const line: u64 = 1_843_200;
-    // 12 GiB free, 1 GiB reserve, 5.5 GiB for KV and scratch: 5.5 GiB / (48 x 1,843,200 B) = 66 lines a layer
-    try testing.expectEqual(@as(usize, 66), try linesFor(12 << 30, 1 << 30, (11 << 30) / 2, line, 48, 10));
-    try testing.expectEqual(@as(usize, 10), try linesFor(10 * 48 * line + 100, 100, 0, line, 48, 10));
-    try testing.expectError(error.PoolTooSmall, linesFor(10 * 48 * line - 1, 0, 0, line, 48, 10));
-    try testing.expectError(error.PoolTooSmall, linesFor(1 << 30, 2 << 30, 0, line, 48, 10));
+test {
+    _ = @import("exl3_round_test.zig");
 }
