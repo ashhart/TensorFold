@@ -192,7 +192,12 @@ const attn256_swaps = [_]Swap{.{
     .to = "constexpr int BQ = 64, BK = 32, D = 256, H = 16, GQA = 8, PW = 9856;",
 }};
 
-test "shape sources: the 35B glue, GDN, prompt and attention texts swap exactly the shape constants" {
+const mrope_swaps = [_]Swap{
+    .{ .from = "constexpr int NQ = 24;", .to = "constexpr int NQ = 16;" },
+    .{ .from = "constexpr int PW = 13952;", .to = "constexpr int PW = 9856;" },
+};
+
+test "shape sources: the 35B glue, GDN, prompt, attention and mrope texts swap exactly the shape constants" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -203,6 +208,17 @@ test "shape sources: the 35B glue, GDN, prompt and attention texts swap exactly 
     try std.testing.expectEqualStrings(try swapped(a, ks.flashnext_prompt, &prompt_swaps), try sources.prompt(a, small, ks.flashnext_prompt));
     try std.testing.expectEqualStrings(try swapped(a, ks.flashnext_attn, &sattn_swaps), try sources.sattn(a, small, ks.flashnext_attn));
     try std.testing.expectEqualStrings(try swapped(a, ks.flashnext_qmm6, &attn256_swaps), try sources.attn256(a, small, ks.flashnext_qmm6));
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    const big_mrope = try sources.mrope(failing.allocator(), big, ks.flashnext_mrope);
+    try std.testing.expectEqual(ks.flashnext_mrope.ptr, big_mrope.ptr);
+    try std.testing.expect(!failing.has_induced_failure);
+    const small_mrope = try sources.mrope(a, small, ks.flashnext_mrope);
+    try std.testing.expectEqualStrings(try swapped(a, ks.flashnext_mrope, &mrope_swaps), small_mrope);
+    for ([_][]const u8{ "NQ = 24;", "PW = 13952;" }) |stale| try std.testing.expect(std.mem.indexOf(u8, small_mrope, stale) == null);
+    const cached_mrope = try @import("rotary_cache.zig").source(a, small_mrope, true);
+    try std.testing.expect(std.mem.indexOf(u8, cached_mrope, "TF_ROPE_ENABLE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cached_mrope, "constexpr int NQ = 16;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cached_mrope, "constexpr int PW = 9856;") != null);
 }
 
 fn refused(a: std.mem.Allocator, adapter: anytype, text: []const u8, boundary: []const u8) !void {
@@ -228,6 +244,10 @@ test "shape sources: a moved, doubled or already adapted boundary is refused, ne
     try refused(a, sources.gdn, ks.flashnext_gdn, gdn_swaps[0].from);
     try refused(a, sources.sattn, ks.flashnext_attn, sattn_swaps[0].from);
     try refused(a, sources.attn256, ks.flashnext_qmm6, attn256_swaps[0].from);
+    try refused(a, sources.mrope, ks.flashnext_mrope, mrope_swaps[0].from);
+    try refused(a, sources.mrope, ks.flashnext_mrope, mrope_swaps[1].from);
+    const mrope_once = try sources.mrope(a, small, ks.flashnext_mrope);
+    try std.testing.expectError(error.HybridGeometrySourceChanged, sources.mrope(a, small, mrope_once));
     const counts = try std.mem.replaceOwned(u8, a, ks.flashnext_prompt, "threadgroup int counts[512];", "threadgroup int counts[511];");
     try std.testing.expectError(error.HybridGeometrySourceChanged, sources.prompt(a, small, counts));
     const twice = try std.mem.concat(a, u8, &.{ ks.flashnext_prompt, "\n// pf_offsets(\n" });

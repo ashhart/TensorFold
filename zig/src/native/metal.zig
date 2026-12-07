@@ -395,7 +395,7 @@ pub fn openFlashNext(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, prob
         return null;
     };
     const paired = o.speed_up != null or std.c.getenv("TF_FLASHNEXT_TP") != null;
-    if (tf.flashnext_engine.openRefusal(admitted, o.vision != null, paired, o.learn != null or o.learn_conversations, o.mtp_drafts, o.mtp_confidence)) |text| {
+    if (tf.flashnext_engine.openRefusal(admitted, paired, o.learn != null or o.learn_conversations, o.mtp_drafts, o.mtp_confidence)) |text| {
         problem.* = text;
         return null;
     }

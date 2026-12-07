@@ -91,9 +91,8 @@ pub fn checkWithAdmitted(gpa: std.mem.Allocator, io: std.Io, directory: []const 
 }
 
 /// Pre-load option refusals for an admitted checkpoint shape before opening any weight shard or device.
-pub fn openRefusal(admitted: Admitted, has_vision: bool, paired: bool, has_learn: bool, mtp_drafts: ?u32, mtp_confidence: ?f64) ?[]const u8 {
+pub fn openRefusal(admitted: Admitted, paired: bool, has_learn: bool, mtp_drafts: ?u32, mtp_confidence: ?f64) ?[]const u8 {
     if (admitted.shape.id == .qwen4_35b) {
-        if (has_vision) return "--vision is not supported for Qwen4-35B-A3B on Metal yet; serve plain text without --vision";
         if (paired) return "--speed-up (two Macs) is not supported for Qwen4-35B-A3B on Metal; serve on one Mac";
         if (has_learn) return "--learn is not supported for Qwen4-35B-A3B on Metal yet; serve without --learn or --learn-conversations";
     }

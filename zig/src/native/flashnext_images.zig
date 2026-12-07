@@ -9,9 +9,8 @@ const vp = tf.flashnext_replay.vis_prompt;
 const Tower = tf.qwen_vl_tower.Tower;
 const Allocator = std.mem.Allocator;
 
-/// The interleaved M-RoPE sections fn_attn_prep_mrope is written for, and the width it rotates.
-const sections = [3]usize{ 11, 11, 10 };
-const rotary = 64;
+/// Vision tower prefixes tried in order: standard `vision_tower.` first, then `model.vision_tower.` for MLX exports.
+const tower_prefixes = [_][]const u8{ tf.qwen_vl_tower.weights.prefix, "model.vision_tower." };
 
 pub const Vision = struct {
     gpa: Allocator,
@@ -43,6 +42,10 @@ pub fn open(gpa: Allocator, io: std.Io, eng: *fx.Engine, dir: []const u8, o: api
         return error.VisionOnPair;
     }
     const c = try configuration(io, dir, a, why);
+    if (c.out_hidden != eng.r.shape.hidden or eng.r.shape.hc_count != 4) {
+        why.* = "--vision: the image tower's output width or the text's M-RoPE sections do not match Flash Next's";
+        return error.VisionShape;
+    }
     const v = try gpa.create(Vision);
     errdefer gpa.destroy(v);
     const videos = c.video_token != null;
@@ -62,7 +65,7 @@ pub fn open(gpa: Allocator, io: std.Io, eng: *fx.Engine, dir: []const u8, o: api
         c: vl.Config,
         largest: u32,
         fn load(it: @This()) !*Tower {
-            return Tower.loadWith(it.gpa, it.io, it.eng.r.device, it.dir, it.c, it.largest, Factory{ .run = it.eng.r });
+            return Tower.loadWithPrefixes(it.gpa, it.io, it.eng.r.device, it.dir, it.c, it.largest, Factory{ .run = it.eng.r }, &tower_prefixes);
         }
     };
     v.tower = try memory.loadTower(*Tower, eng.r, try planned.memory.tower(), Build{
@@ -74,7 +77,7 @@ pub fn open(gpa: Allocator, io: std.Io, eng: *fx.Engine, dir: []const u8, o: api
         .largest = planned.largest,
     }, Build.load);
     errdefer v.tower.deinit();
-    v.prep = try vp.Prep.initCached(eng.r.device, gpa, eng.r.rotary_pipe != null);
+    v.prep = try vp.Prep.initForShape(eng.r.device, gpa, eng.r.shape, eng.r.rotary_pipe != null);
     std.log.info("flash next: image tower loaded ({d:.2} GiB with scratch for {d} tokens a pass; {d} image and {d} video tokens a request)", .{ @as(f64, @floatFromInt(v.tower.bytes)) / (1 << 30), planned.largest, o.image_tokens, if (videos) o.video_tokens else 0 });
     return v;
 }
@@ -97,7 +100,11 @@ fn configuration(io: std.Io, dir: []const u8, a: Allocator, why: *[]const u8) !v
         return error.NoVisionTower;
     };
     const mc = try tf.flashnext_config.parse(a, config);
-    if (c.out_hidden != tf.flashnext_replay.D or !mc.mrope_interleaved or !std.mem.eql(usize, &mc.mrope_section, &sections) or mc.rotary_dim != rotary) {
+    const sh = tf.flashnext_shape.matchConfig(&mc) catch {
+        why.* = "--vision: the image tower's output width or the text's M-RoPE sections do not match Flash Next's";
+        return error.VisionShape;
+    };
+    if (c.out_hidden != sh.hidden or sh.hc_count != 4 or !mc.mrope_interleaved or !std.mem.eql(usize, &mc.mrope_section, &sh.mrope_section) or mc.rotary_dim != sh.rotary_dim) {
         why.* = "--vision: the image tower's output width or the text's M-RoPE sections do not match Flash Next's";
         return error.VisionShape;
     }
@@ -115,7 +122,7 @@ fn plan(a: Allocator, c: vl.Config, o: api.VisionOpen) !Planned {
     if (largest == 0) return error.ImageTooLarge;
     const tower = try tf.qwen_vl_tower.tower.memoryPlan(a, c, largest);
     const total = try std.math.add(u64, o.image_tokens, if (videos) o.video_tokens else 0);
-    const row = tf.flashnext_replay.D * 2;
+    const row: u64 = @as(u64, c.out_hidden) * 2;
     return .{ .largest = largest, .memory = .{
         .source = tower.source,
         .weights = tower.weights,
@@ -138,33 +145,43 @@ pub fn budgetSettings(io: std.Io, dir: []const u8, vision: ?api.VisionOpen, pair
 
 /// The request's images through the tower (not those ending by `from`), framed standard (`standard`) or shifted.
 pub fn build(v: *Vision, eng: *fx.Engine, a: Allocator, images: []const api.Image, prompt_len: usize, from: usize, standard: bool) !*vp.VisPrompt {
+    if (images.len == 0) return error.BadImageSpans;
+    if (eng.r.shape.hc_count != 4) return error.VisionShape;
     const merge = v.c.merge;
     var total: usize = 0;
+    var uncached_total: usize = 0;
+    var uncached_most: usize = 0;
     const spans = try a.alloc(vp.Span, images.len);
     for (images, spans, 0..) |img, *s, i| {
         if (img.gh % merge != 0 or img.gw % merge != 0 or img.tokens * merge * merge != img.gh * img.gw) return error.ImageGrid;
         if (@as(usize, img.at) + img.tokens > prompt_len or (i > 0 and img.at < spans[i - 1].at + spans[i - 1].n)) return error.ImageOutOfPrompt;
-        s.* = .{ .at = img.at, .n = img.tokens, .mh = img.gh / merge, .mw = img.gw / merge, .row = @intCast(total) };
+        const cached = @as(usize, img.at) + img.tokens <= from;
+        s.* = .{ .at = img.at, .n = img.tokens, .mh = img.gh / merge, .mw = img.gw / merge, .row = if (cached) 0 else @intCast(uncached_total) };
         total += img.tokens;
+        if (!cached) {
+            uncached_total += img.tokens;
+            uncached_most = @max(uncached_most, img.tokens);
+        }
     }
     if (total > v.capacity) return error.ImageTooLarge;
-    const row = tf.flashnext_replay.D * 2;
-    var most: usize = 0;
-    for (spans) |s| most = @max(most, s.n);
-    const storage = try memory.outputs(mtl.Buffer, eng.r, total, most, row, mtl.ResourceOptions.shared);
-    const rows = storage.rows;
-    errdefer rows.deinit();
-    const out = storage.temporary;
-    defer out.deinit();
-    const t0 = std.c.mach_absolute_time();
-    for (images, spans) |img, s| { // one image a pass: the tower's host-written tables are one image's
-        if (s.at + s.n <= from) continue; // a restored state holds its rows
-        try v.tower.image(eng.r.queue, img.pixels, img.gh, img.gw, .{ .buf = out });
-        const src = out.contents();
-        const dst = rows.contents();
-        for (0..s.n) |k| for (0..4) |stream| @memcpy(dst[((s.row + k) * 4 + stream) * row ..][0..row], src[k * row ..][0..row]);
+    var rows: ?mtl.Buffer = null;
+    errdefer if (rows) |b| b.deinit();
+    if (uncached_total > 0) {
+        const row: usize = @as(usize, v.c.out_hidden) * 2;
+        const storage = try memory.outputs(mtl.Buffer, eng.r, uncached_total, uncached_most, row, mtl.ResourceOptions.shared);
+        rows = storage.rows;
+        const out = storage.temporary;
+        defer out.deinit();
+        const t0 = std.c.mach_absolute_time();
+        for (images, spans) |img, s| { // one image a pass: the tower's host-written tables are one image's
+            if (s.at + s.n <= from) continue; // a restored state holds its rows
+            try v.tower.image(eng.r.queue, img.pixels, img.gh, img.gw, .{ .buf = out });
+            const src = out.contents();
+            const dst = rows.?.contents();
+            for (0..s.n) |k| for (0..4) |stream| @memcpy(dst[((s.row + k) * 4 + stream) * row ..][0..row], src[k * row ..][0..row]);
+        }
+        std.log.info("flash next vision: {d} images, {d} tokens through the tower in {d:.1} ms", .{ images.len, uncached_total, @as(f64, @floatFromInt(std.c.mach_absolute_time() - t0)) / 24e3 });
     }
-    std.log.info("flash next vision: {d} images, {d} tokens through the tower in {d:.1} ms", .{ images.len, total, @as(f64, @floatFromInt(std.c.mach_absolute_time() - t0)) / 24e3 });
     const p = try a.create(vp.VisPrompt);
     const last = spans[spans.len - 1];
     const pos3 = if (standard) try vp.standardFrame(a, spans) else try vp.frame(a, spans);
@@ -184,7 +201,7 @@ pub fn key(a: Allocator, r: *const api.Request) ![]const u32 {
 /// The engine's prompt pass is over: its image rows go.
 pub fn release(eng: *fx.Engine, p: ?*vp.VisPrompt) void {
     eng.m.vis = null;
-    if (p) |q| q.rows.deinit();
+    if (p) |q| if (q.rows) |b| b.deinit();
 }
 
 /// Info.vision for a host: images, and videos when the checkpoint names a video token.
@@ -236,4 +253,111 @@ pub fn prepareVideo(v: *const Vision, a: Allocator, src: api.VideoSource, max_to
 pub fn prepare(v: *const Vision, io: std.Io, a: Allocator, bytes: []const u8, max_tokens: u32) anyerror!api.PreparedImage {
     const p = try vl.geometry.prepare(io, a, bytes, v.c, max_tokens);
     return .{ .pixels = p.pixels, .gh = p.gh, .gw = p.gw, .tokens = p.tokens, .hash = p.hash };
+}
+
+test "flashnext_images configuration accepts 35B and refuses mismatched out_hidden or missing vision_config" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    for ([_][]const u8{
+        "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_config.json",
+        "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json",
+    }) |fixture_path| {
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fixture_path, a, .limited(1 << 24));
+        defer a.free(cfg_bytes);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(dir);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg_bytes });
+        var why: []const u8 = "";
+        const c = try configuration(io, dir, arena.allocator(), &why);
+        try std.testing.expectEqual(@as(u32, 2048), c.out_hidden);
+        try std.testing.expectEqual(@as(?u32, 248057), c.video_token);
+        const bad_hidden = try std.mem.replaceOwned(u8, a, cfg_bytes, "\"out_hidden_size\": 2048", "\"out_hidden_size\": 2560");
+        defer a.free(bad_hidden);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bad_hidden });
+        why = "";
+        try std.testing.expectError(error.VisionShape, configuration(io, dir, arena.allocator(), &why));
+        try std.testing.expect(std.mem.indexOf(u8, why, "--vision:") != null);
+        const no_vis = try std.mem.replaceOwned(u8, a, cfg_bytes, "\"vision_config\":", "\"vision_ignored\":");
+        defer a.free(no_vis);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = no_vis });
+        why = "";
+        try std.testing.expectError(error.NoVisionTower, configuration(io, dir, arena.allocator(), &why));
+        try std.testing.expect(std.mem.indexOf(u8, why, "vision_config") != null);
+    }
+}
+
+test "flashnext_images plan prices 35B rows at 4096 bytes and preserves 64-token video fallback" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", a, .limited(1 << 24));
+    defer a.free(cfg_bytes);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const c = (try vl.Config.parse(arena.allocator(), cfg_bytes, null, null)).?;
+    const row: u64 = 2048 * 2;
+    const p_def = try plan(arena.allocator(), c, .{});
+    const def_total = @as(u64, (api.VisionOpen{}).image_tokens) + (api.VisionOpen{}).video_tokens;
+    try std.testing.expectEqual(def_total * 4 * row, p_def.memory.rows);
+    try std.testing.expectEqual(@as(u64, p_def.largest) * row, p_def.memory.temporary);
+    const p_vid = try plan(arena.allocator(), c, .{ .image_tokens = 0, .video_tokens = 64 });
+    try std.testing.expectEqual(@as(u32, 64), p_vid.largest);
+    try std.testing.expectEqual(@as(u64, 64) * 4 * row, p_vid.memory.rows);
+    try std.testing.expectEqual(@as(u64, 64) * row, p_vid.memory.temporary);
+}
+
+test "flashnext_images build guards empty spans, hc_count and skips Metal allocations on cached turns" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    var v: Vision = undefined;
+    v.c = .{
+        .depth = 1,
+        .hidden = 4,
+        .heads = 1,
+        .intermediate = 8,
+        .out_hidden = 2048,
+        .patch = 16,
+        .temporal = 2,
+        .merge = 2,
+        .positions = 4,
+        .image_token = 248056,
+        .vision_start = 248053,
+        .vision_end = 248054,
+        .min_pixels = 16,
+        .max_pixels = 1024,
+        .rescale = 1,
+        .mean = @splat(0),
+        .std = @splat(1),
+    };
+    v.capacity = 32;
+    v.prep = .{ .lib = undefined, .prep = undefined };
+    var run: tf.flashnext_replay.Run = undefined;
+    run.shape = tf.flashnext_shape.qwen4_35b;
+    var model: tf.flashnext_replay.Model = undefined;
+    var eng: fx.Engine = undefined;
+    eng.r = &run;
+    eng.m = &model;
+    try std.testing.expectError(error.BadImageSpans, build(&v, &eng, arena.allocator(), &.{}, 32, 0, true));
+    const imgs = [_]api.Image{
+        .{ .pixels = &.{}, .gh = 4, .gw = 6, .at = 3, .tokens = 6 },
+        .{ .pixels = &.{}, .gh = 4, .gw = 4, .at = 12, .tokens = 4 },
+    };
+    run.shape.hc_count = 2;
+    try std.testing.expectError(error.VisionShape, build(&v, &eng, arena.allocator(), &imgs, 32, 20, true));
+    run.shape = tf.flashnext_shape.qwen4_35b;
+    // All spans end by from=20: neither tower nor Metal buffer allocation runs.
+    for ([_]bool{ true, false }) |standard| {
+        const p = try build(&v, &eng, arena.allocator(), &imgs, 32, 20, standard);
+        try std.testing.expect(p.rows == null);
+        try std.testing.expectEqual(@as(usize, 2), p.spans.len);
+        try std.testing.expectEqual(@as(u32, 16), p.frame_end);
+        try std.testing.expectEqual(@as(i32, if (standard) -5 else 0), p.delta);
+        eng.m.vis = p;
+        release(&eng, p);
+        try std.testing.expect(eng.m.vis == null);
+    }
 }
