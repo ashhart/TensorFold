@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
+
 - hip dsv41: the MoE route select for the backbone and the drafter, under the kernel contract (#6293). Thanks to @Shoestring-dev.
 
 
