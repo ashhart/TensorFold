@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: bind lane threads via `hipSetDevice`, log HIP error names, and stop caching failed device binds (#6972). Thanks to @AbrahamCete.
+
 - Tokenizer: add native SentencePiece Unigram (`spiece.model`) and UMT5 prompt normalization (Part of #6719) (#6973). Thanks to @devopsfortunato.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
