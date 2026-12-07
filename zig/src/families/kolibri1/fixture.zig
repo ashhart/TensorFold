@@ -489,7 +489,7 @@ test "Kolibri fixture: a 1.1 checkpoint parses as kolibri1_1 and maps whole: a d
     const path = try std.fmt.allocPrint(testing.allocator, "{s}/.zig-cache/tmp/{s}", .{ cwd, tmp.sub_path });
     defer testing.allocator.free(path);
     const c = try config.Config.read(testing.allocator, testing.io, path);
-    try testing.expect(c.v11 and c.dense[0] and !c.dense[1] and c.kv_from[3].? == 1 and c.full[2] and c.max_context == 16384);
+    try testing.expect(c.v11 and c.dense[0] and !c.dense[1] and c.kv_from[3].? == 1 and c.full[2] and c.max_context == 32768);
     var ck = try core.checkpoint.Checkpoint.openModel(testing.allocator, testing.io, path);
     defer ck.close();
     var m = try names.map(testing.allocator, &ck, c);
