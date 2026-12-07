@@ -4,7 +4,7 @@ const limits = @import("limits.zig");
 
 const zero: limits.Usage = .{ .regs = 0, .static = 0, .bound = 0 };
 
-/// Usage zero (no nvcc 13.0 record yet); nvcc 13.3's five-SM receipts are in measurements/pending_133.zig.
+/// Pending: no nvcc 13.0 receipt (usage zero, refused on 13.0 images); 13.3 images read pending_133.zig's five SMs.
 pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "ricursive_dflash2_attn tf_rcd_attn_part", .symbol = "tf_rcd_attn_part", .image = "ricursive_dflash2_attn", .threads = 256, .dynamic = 65536, .opt_in = true, .min_sm = 80 }, .usage = .{ zero, zero, zero, zero, zero } },
     .{ .launch = .{ .name = "ricursive_dflash2_attn tf_rcd_attn_merge", .symbol = "tf_rcd_attn_merge", .image = "ricursive_dflash2_attn", .threads = 256, .min_sm = 80 }, .usage = .{ zero, zero, zero, zero, zero } },
