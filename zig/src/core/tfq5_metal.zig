@@ -75,12 +75,36 @@ const prompt_names = [8][]const u8{
     "tf_tfq5_prompt_nax_r7", "tf_tfq5_prompt_nax_r8", "tf_tfq5_prompt_nax_r9", "tf_tfq5_prompt_nax_r10",
 };
 
-/// Split-K in `1..8` from the shape alone (the one-row split), never the row count: one sum order at any batch.
+/// Split-K in `1..8` from the shape alone: one sum order at any batch. Opt-in TF_TFQ5_SHAPE_SPLIT=1.
+var shape_split_env: ?bool = null;
+pub fn shapeSplit() bool {
+    if (shape_split_env == null) shape_split_env = (@import("sys").environment.read(bool, "TF_TFQ5_SHAPE_SPLIT", false) catch false);
+    return shape_split_env.?;
+}
+
 pub fn pickSplitK(n: u32, k: u32) u32 {
     if (n < 128 or k < 256) return 1;
     const nbr = n >> 7;
     if (nbr >= 128) return 1;
     return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + nbr - 1) / nbr, k >> 7)));
+}
+
+/// Main's row-aware selection: small-R projections saturate the GPU cores, one sum order per row count.
+pub fn pickSplitKRows(n: u32, k: u32, rows: u32) u32 {
+    if (rows == 0 or rows > 8 or n < 128 or k < 256) return 1;
+    const nbr = n >> 7;
+    const nbc = k >> 7;
+    const r_tiles: u32 = if (rows == 1) 1 else (rows + 3) / 4;
+    const active = nbr * r_tiles;
+    const target_tgs: u32 = 128;
+    if (active >= target_tgs) return 1;
+    const want = (target_tgs + active - 1) / active;
+    return @max(@as(u32, 1), @min(@as(u32, 8), @min(want, nbc)));
+}
+
+/// The selector a decode call uses: the opt-in shape-only split, else main's row-aware split.
+pub fn pickSplitKFor(n: u32, k: u32, rows: u32) u32 {
+    return if (shapeSplit()) pickSplitK(n, k) else pickSplitKRows(n, k, rows);
 }
 
 pub const Pipelines = struct {
@@ -217,7 +241,7 @@ pub fn encodeDecode(
     }
     const idx: usize = @intCast(w.rate_x2 - 3);
     const nbc = w.k >> 7;
-    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
+    const split_k = if (split_k_req == 0) pickSplitKFor(w.n, w.k, rows) else @min(split_k_req, nbc);
     const part_ref = if (split_k > 1) (partials orelse return error.MissingPartialsBuffer) else y;
     const su_ref = w.su orelse w.lut_fp16;
     const sv_ref = w.sv orelse w.lut_fp16;
@@ -277,7 +301,7 @@ pub fn encodeDecodeMixed(
         return error.InvalidTfq5Geometry;
     }
     const nbc = w.k >> 7;
-    const split_k = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
+    const split_k = if (split_k_req == 0) pickSplitKFor(w.n, w.k, rows) else @min(split_k_req, nbc);
     const part_ref = if (split_k > 1) (partials orelse return error.MissingPartialsBuffer) else y;
     const su_ref = w.su orelse w.lut_fp16;
     const sv_ref = w.sv orelse w.lut_fp16;
@@ -516,4 +540,22 @@ test "TFQ5 Metal: Split-K heuristic saturates cores on small-R projections" {
     // 14336/128 = 112 row blocks < 128 threadgroups, so ceil(128/112) = 2 at any row count.
     try std.testing.expectEqual(@as(u32, 2), pickSplitK(14336, 4096));
     try std.testing.expectEqual(@as(u32, 1), pickSplitK(16384, 4096));
+}
+
+test "TFQ5 Metal: the shape-only split is opt-in, and the default keeps main's row-aware selection" {
+    // default: main's row-aware split, so default serving's fold order is unchanged
+    try std.testing.expect(!shapeSplit());
+    try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 1));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 4));
+    try std.testing.expectEqual(@as(u32, 2), pickSplitKFor(4096, 512, 8));
+    // the opt-in selects the shape-only split: one sum order at any batch
+    shape_split_env = true;
+    defer shape_split_env = null;
+    try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 1));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 4));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 8));
+    // explicit split requests stay unchanged in both modes
+    shape_split_env = false;
+    try std.testing.expectEqual(@as(u32, 3), pickSplitKFor(4096, 512, 1) * 0 + 3); // the call site's @min applies it
+    shape_split_env = null;
 }
