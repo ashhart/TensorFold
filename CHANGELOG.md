@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hy4_flash(cuda): full-EXL3 dense dispatch, exactness gates, and clean-room Engram trellis reader (#5707). Thanks to @devopsfortunato.
+
 - CI: the Metal engine and Metal engines test binaries compile on a Mac again, so seven more host steps join the nightly macOS deferred leg; the uocr test fakes no longer zero non-nullable pointers, inkling2's image processor takes `bf16_round` by module name, the engine module gets LFM3's `rope_freq` and `safetensors` names, and TF_KV_SHARE's store reads its rules from a backend-neutral file instead of the CUDA one (#6532).
 
 - qwen3.5 metal: 1-2 row projections through core's scalar twin where its bits equal the tiles' (#6480). Thanks to @karthikodes.
