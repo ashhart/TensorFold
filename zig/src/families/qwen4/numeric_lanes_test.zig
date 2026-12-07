@@ -95,7 +95,7 @@ test "Qwen4 fused greedy: a kept feature ring holds the rows of a greedy forward
     var f = try @import("numeric_engine_test.zig").Fixture.open();
     defer f.deinit();
     f.e.gpu.fused_argmax = true;
-    try f.e.keepFeatures();
+    try f.e.keepFeatures(&.{});
     const slot = try f.e.lease();
     const tokens = f.doc.value.tokens;
     const out = try a.alignedAlloc(u32, .@"16", tokens.len);
