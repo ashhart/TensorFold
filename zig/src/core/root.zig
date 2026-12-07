@@ -6,6 +6,7 @@ pub const chunked_write = @import("chunked_write.zig");
 pub const weight_only = @import("weight_only.zig");
 pub const profile = @import("profile");
 pub const safetensors = @import("safetensors.zig");
+pub const jacobian_lens = @import("jacobian_lens.zig");
 pub const gguf = @import("gguf.zig");
 pub const npy = @import("npy.zig");
 pub const exl3_format = @import("exl3_format.zig");
@@ -114,6 +115,7 @@ test {
     _ = audio;
     _ = mel;
     _ = safetensors;
+    _ = jacobian_lens;
     _ = gguf;
     _ = affine4_host;
     _ = rope_yarn;
