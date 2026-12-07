@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - feat(fabric): add the leader step header as fabric/step (#3441). Thanks to @laudney.
 
-- ERNIE 5.5 on CUDA: the model folder opens for loading, a decisive synthetic checkpoint is written tensor by tensor, and its weights go to one GPU, equal to the layer gates' packing; the family's CUDA modules become one root. Nothing serves it yet (#5991, refs #4926).
-
-- feat(fabric): add the leader step header as fabric/step (#3441). Thanks to @laudney.
-
-
-
 - docs: document TensorFold driver, client, and cluster virtualization boundaries (#6763)
 
 - `tools/bench_suite.py`: add public cross-backend benchmark suite and checksummed `tf-bench-pack-v1` prompt pack (#6740).
