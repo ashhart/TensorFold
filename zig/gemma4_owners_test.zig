@@ -18,3 +18,32 @@ test "packed pair second publication failure releases every buffer once" {
     for (mtl.releases[0..mtl.made]) |n| try std.testing.expectEqual(@as(usize, 1), n);
     try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries + mtl.queues);
 }
+test "PLE pipelines failing at each creation release every earlier pipeline and library" {
+    const kernels = @import("src/families/gemma4/kernels.zig");
+    const ple_steps = 6; // ple.metal's library and two pipelines, then dense.metal's library and two pipelines
+    for (0..ple_steps) |n| {
+        mtl.reset();
+        mtl.budget = n;
+        try std.testing.expectError(error.InjectedMetalFailure, kernels.Ple.init(std.testing.allocator, .{}, cfg.e4b));
+        try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries);
+    }
+    mtl.reset();
+    mtl.budget = ple_steps;
+    const ple = try kernels.Ple.init(std.testing.allocator, .{}, cfg.e4b);
+    try std.testing.expectEqual(@as(usize, 4), mtl.pipes);
+    ple.deinit();
+    try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries);
+    // the whole E4B set: its four layer kinds come first, so a failure inside the PLE pipelines releases them too
+    mtl.reset();
+    mtl.budget = std.math.maxInt(usize);
+    const all = try kernels.Kernels.init(std.testing.allocator, .{}, cfg.e4b, 4);
+    const steps = std.math.maxInt(usize) - mtl.budget.?;
+    all.deinit();
+    try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries);
+    for (steps - ple_steps..steps) |n| {
+        mtl.reset();
+        mtl.budget = n;
+        try std.testing.expectError(error.InjectedMetalFailure, kernels.Kernels.init(std.testing.allocator, .{}, cfg.e4b, 4));
+        try std.testing.expectEqual(@as(usize, 0), mtl.pipes + mtl.libraries);
+    }
+}

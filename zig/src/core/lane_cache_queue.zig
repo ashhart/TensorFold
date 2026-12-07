@@ -116,6 +116,8 @@ fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u3
 
 fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool, handoff: bool) void {
     const store = h.cache orelse return;
+    // A cancelled cut its own lookup would never resume is not kept (a planned pass's lone last row).
+    if (cancelled and !store.usable(at, job.request.chunks)) return;
     const previous_salt = store.salt;
     store.salt = job.request.cacheSalt();
     defer store.salt = previous_salt;
