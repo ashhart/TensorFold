@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
+
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
@@ -293,7 +295,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - GET /api/show no longer reads a request body twice, so GETs with a body answer immediately and the next request on a kept-alive connection arrives intact (#6331).
 
 - XPU checkpoint inspection validates the Qwen4 causal DFlash2 tensor layout and its borrowed target embeddings. (#6423).
-- Flash Next on CUDA: the model's shape (layers, widths, experts, heads) is now described from the checkpoint config, with today's compiled shapes as the default they resolve to; the kernels and served path are unchanged, and no other shape is wired yet.
 
 - A refused handover's 409 now comes from a typed failure code instead of matching the failure message text, so unrelated failures with similar text no longer (#6239).
 
