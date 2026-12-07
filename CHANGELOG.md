@@ -40,6 +40,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 - Qwen 3.5 (Metal): bound scalar twin inventory per block and unwind output allocations with per-chip exactness gate (#6480).
+- Qwen3.5 on Metal: one- and two-row projections run through core's scalar twin, for each shape only after a load-time check on the GPU finds its output bits equal to the tiles' (8 rows, one and two at a time); other shapes keep the tiles. The author's M4 Max receipt shows Qwen3.5-2B greedy decode 10% faster with identical tokens (#6480). Thanks to @karthikodes.
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
