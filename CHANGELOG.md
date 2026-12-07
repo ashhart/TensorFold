@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- docs: document TensorFold driver, client, and cluster virtualization boundaries (#6763)
+
 - `tools/bench_suite.py`: add public cross-backend benchmark suite and checksummed `tf-bench-pack-v1` prompt pack (#6740).
 
 - `tools/perf_receipt.py`: add TP>1 multi-rank group recording and concurrent/warm-cache/cold-cache workload receipt assembly (#6739).
