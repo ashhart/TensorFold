@@ -7,6 +7,7 @@ pub const glue = @import("glue.zig");
 pub const mv = @import("mv.zig");
 pub const mv_mma = @import("mv_mma.zig");
 pub const weights = @import("weights.zig");
+pub const fsr = @import("fsr.zig");
 pub const mapped = @import("mapped.zig");
 pub const model_weights = @import("model_weights.zig");
 pub const kv = @import("kv.zig");
@@ -54,6 +55,7 @@ pub const moe_exl3 = @import("moe_exl3.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
 
 test {
+    _ = fsr;
     _ = @import("published_admission_test.zig");
     std.testing.refAllDecls(@This());
     _ = ctx;
