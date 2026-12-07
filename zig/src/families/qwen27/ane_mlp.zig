@@ -81,12 +81,12 @@ pub const Share = struct {
 
     /// Signals `value` at the buffer's end and commits it, then opens the next behind the fence.
     pub fn signal(s: *Share, lane: *Lane, value: u64) !void {
-        return s.inner.signal(lane, value);
+        return s.inner.signal(lane, value, .concurrent);
     }
 
     /// The lane's later work waits for `value` (the program's output), between its encoders.
     pub fn wait(s: *Share, lane: *Lane, value: u64) void {
-        s.inner.wait(lane, value);
+        s.inner.wait(lane, value, .concurrent);
     }
 
     /// After a prompt chunk: the handoff buffers finished without error and the programs ran.
