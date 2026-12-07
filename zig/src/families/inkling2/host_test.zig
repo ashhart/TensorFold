@@ -22,6 +22,7 @@ test {
     _ = @import("metal/reset_batch_test.zig");
     _ = @import("prompt.zig");
     _ = @import("metal/prefill_chunks_test.zig");
+    _ = @import("metal/prefill_rows.zig");
     _ = @import("template_test.zig");
     _ = @import("tokenizer_test.zig");
     _ = @import("fp8_dense_test.zig");

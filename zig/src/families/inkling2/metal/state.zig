@@ -25,7 +25,8 @@ pub const StageConvSegsArgs = extern struct { width: u32, n_segs: u32, pairs: u3
 
 pub const window_rows = 16;
 pub const batch_rows = 32;
-pub const prompt_rows = 1024;
+pub const prefill_rows = @import("prefill_rows.zig");
+pub const prompt_rows = prefill_rows.wide_rows;
 pub const max_rows = 1024;
 pub const tap_rows = 3 + batch_rows;
 pub const max_segments = batch_rows;
