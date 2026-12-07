@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- myelin: a variant serves a dispatch size it was checked and timed at, on to 128 rows (#6605). Thanks to @MichaelARomig.
+
 - inkling2 cuda: Mini's prompt experts take 128-row items, one weight decode for 128 rows (#6529). Thanks to @jschmied.
 
 - Server: `TF_SSE_KEEPALIVE_DELTA=1` (default off) sends a direct chat stream's keepalive as a chunk with an empty content delta instead of an SSE comment, for clients that time out a long prompt fill when they see no data. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark)
