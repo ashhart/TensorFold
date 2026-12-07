@@ -398,3 +398,14 @@ test "Qwen4 native host: --no-drafts never binds or refuses --drafter, missing o
     try t.expectError(error.UnsupportedQwen4, H.open(a, t.io, o, &p));
     try t.expect(std.mem.startsWith(u8, p.name(), "DFlash2 config.json ("));
 }
+
+test "Qwen4 native host: keeps fitq in advertised formats and computes FITQ DFlash2 reserve" {
+    const nh = @import("native_host.zig");
+    var found_fitq = false;
+    for (nh.formats) |fmt| if (std.mem.eql(u8, fmt, "fitq")) {
+        found_fitq = true;
+    };
+    try t.expect(found_fitq);
+    try t.expect(nh.dflash2ReserveBytes(1, 16, 2048, 0) > (512 << 20));
+    try t.expect(nh.dflash2ReserveBytes(4, 16, 2048, 1 << 30) > nh.dflash2ReserveBytes(1, 16, 2048, 1 << 30));
+}

@@ -14,6 +14,8 @@ const P = struct {
     pub fn draftKernelBytes() usize {
         return F.cuda_dflash2_kernels.device_bytes;
     }
+    pub const Adapter = F.lanes_adapter.Adapter(Engine, Drawer, L);
+    pub const FitqDrafter = F.cuda_dflash2.Drafter(C, Engine, Adapter, L);
     a: std.mem.Allocator,
     driver: C.Driver,
     context: C.Context,
@@ -34,6 +36,7 @@ const P = struct {
         return p;
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
+        if (@hasDecl(G, "usesFitq") and G.usesFitq(a, io, dir)) return F.serve_context.tfp6_cuda_default;
         if (c.experts > 0) {
             if (@hasDecl(G, "usesTfp6") and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
             if (F.safetensors_moe.matches(a, io, dir, "qwen4_moe")) return F.serve_context.tfp6_cuda_default;
@@ -76,6 +79,9 @@ const P = struct {
     /// --drafter's DFlash2 kernels on the engine's stream; Inkling's images lend top-16 and tiled multi-row bf16 dots.
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
         return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
+    }
+    pub fn openFitqDrafter(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, e: *Engine, adapter: *Adapter) !*FitqDrafter {
+        return FitqDrafter.open(a, io, dir, e, adapter, C.kernels.fitq_qwen4_dflash2);
     }
     pub fn healthy(p: *const Self) bool {
         return p.context.healthy();

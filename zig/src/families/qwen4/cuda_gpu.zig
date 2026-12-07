@@ -12,6 +12,7 @@ pub fn Gpu(comptime C: type) type {
     const Exlr8 = if (@hasDecl(C, "exlr8")) @import("cuda_exlr8.zig").Experts(C) else void;
     const Exl3 = if (@hasDecl(C, "exl3_experts")) @import("cuda_exl3.zig").Weights(C) else void;
     const SafetensorsMoe = if (@hasDecl(C, "experts") and @hasDecl(C, "grouped") and @hasDecl(C, "modelopt")) @import("cuda_safetensors_experts.zig").Experts(C) else void;
+    const Fitq = if (@hasDecl(C, "fitq")) @import("cuda_fitq.zig").Engine(C) else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -22,6 +23,7 @@ pub fn Gpu(comptime C: type) type {
     return struct {
         const Self = @This();
         pub const Storage = B;
+        pub const Cuda = C;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
         /// The ANE prompt share exists only on the Metal backend.
@@ -32,6 +34,7 @@ pub fn Gpu(comptime C: type) type {
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
         safetensors_moe: ?SafetensorsMoe = null,
+        fitq: ?Fitq = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -121,12 +124,25 @@ pub fn Gpu(comptime C: type) type {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
         }
+        pub fn usesFitq(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return Fitq != void and @import("fitq_pack.zig").marked(io, dir);
+        }
+        pub fn fitqBytes(a: std.mem.Allocator, c: *const cfg.Config, r: *const @import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !usize {
+            if (Fitq == void) return error.Qwen4RoutedLayer;
+            return Fitq.bytes(a, c, r, rows, p);
+        }
+        pub fn loadFitq(g: *Self, a: std.mem.Allocator, r: *const @import("reader.zig").Reader, dense_names: []const []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (Fitq == void) return error.Qwen4RoutedLayer;
+            g.fitq = try Fitq.load(a, g, r, dense_names, rows, p);
+        }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
             try packed_experts.shared(g, layer, x, acts, out);
         }
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (Fitq != void) if (g.fitq) |*v|
+                return v.expertsForward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exl3 != void) if (g.exl3) |*v|
                 return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
             if (SafetensorsMoe != void) if (g.safetensors_moe) |*v|
@@ -141,6 +157,7 @@ pub fn Gpu(comptime C: type) type {
         fn drop(g: *Self) void {
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
+            if (Fitq != void) if (g.fitq) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
             if (SafetensorsMoe != void) if (g.safetensors_moe) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit();
@@ -194,9 +211,13 @@ pub fn Gpu(comptime C: type) type {
             return .{ .buffer = b, .len = b.len };
         }
         pub fn project(g: *Self, w: Model.Matrix, x: Tensor, y: Tensor) !void {
+            if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (Fitq != void) if (w.fitq_index) |idx| {
+                const fq_eng = if (g.fitq) |*v| v else return error.Qwen4ProjectionShape;
+                return fq_eng.project(g.backend.stream, idx, x, y);
+            };
             var p = w.params;
             p.rows = @intCast(x.rows);
-            if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
             if (Exl3 != void and w.exl3_halves != 0) {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(g.backend.stream, w, x, y);
@@ -205,7 +226,7 @@ pub fn Gpu(comptime C: type) type {
         }
         fn hcnWeight(w: Model.Matrix) bool {
             const p = w.params;
-            return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
+            return w.fitq_index == null and w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
         }
         pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
             return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
@@ -234,6 +255,7 @@ pub fn Gpu(comptime C: type) type {
             try C.launch.launch(g.hcn_k256.?, .{ .grid = .{ .x = 1024, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
+            if (w.fitq_index != null) return false;
             const proj = g.projection orelse return false;
             return proj.supportsFusedArgmax(w.params);
         }
