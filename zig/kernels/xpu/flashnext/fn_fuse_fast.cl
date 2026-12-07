@@ -1,5 +1,6 @@
 // Qwen3.8 Flash Next / Qwen4-35B fused MoE step kernels for Intel Xe2 (XPU_FUSE_STEP=1), 1..16 rows
 
+#pragma OPENCL FP_CONTRACT OFF
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
 #define KERNEL(N) __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(N, 1, 1))) kernel

@@ -1,5 +1,7 @@
 // Qwen3.8 Flash Next fast Q4-G32 kernels for Intel Xe2 (XPU_FAST_Q4=1): BF16 magic-bias unpack
 
+#pragma OPENCL FP_CONTRACT OFF
+
 #define KERNEL(N) __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(N, 1, 1))) kernel
 #define INLINE static inline __attribute__((always_inline))
 
