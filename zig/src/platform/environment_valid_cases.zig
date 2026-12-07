@@ -18,6 +18,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN_BYTEHINGE_EMBED", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN_BYTEHINGE_EMBED", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_QK", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_GPU_SEEDED_DRAW", .raw = "0", .n = 0 },
+    .{ .name = "TF_Q27_GPU_SEEDED_DRAW", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_QK", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_FLAT_GLUE", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_FLAT_GLUE", .raw = "1", .n = 1 },

@@ -148,6 +148,18 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         });
         const mods = @import("metal_targets.zig").metalEngineModules(b, b.graph.host, .Debug, draft_ids);
         const api = mods.engine.import_table.get("engine_api").?;
+        const ring_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("zig/tests/qwen27/gpu_ring_host.zig"),
+            .target = b.graph.host,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "tensorfold", .module = mods.engine },
+                .{ .name = "lanes", .module = mods.lanes },
+                .{ .name = "engine_api", .module = api },
+            },
+        }) }));
+        b.step("test-qwen27-gpu-ring-host", "Qwen27 Metal GPU next-token draw policy and lanes gpu_tokens parity on the CPU").dependOn(&ring_host.step);
+        test_step.dependOn(&ring_host.step);
         fullCacheHost(b, mods.engine, api, mods.metal, mods.living);
         b.step("test-sensenova-mtp-scratch-host", "SenseNova MTP scratch allocation sizes on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.engine, .filters = &.{"mtp scratch"} })).step);
         const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
