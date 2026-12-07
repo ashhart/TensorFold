@@ -502,6 +502,7 @@ test {
     _ = @import("xpu_host_cache_test.zig");
     _ = @import("xpu_gdn_exact_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");
+    _ = @import("xpu_q4fast_test.zig");
 }
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
