@@ -296,7 +296,8 @@ __device__ __forceinline__ double vs_uniform(unsigned long long seed, unsigned l
     unsigned long long x = vs_mix(seed + 0x9E3779B97F4A7C15ull);
     x = vs_mix(x ^ (pos * 0xD1B54A32D192ED03ull));
     x = vs_mix(x ^ id);
-    return (double)(x >> 11) * 0x1p-53 + 0x1p-54;
+    const double u = (double)(x >> 11) * 0x1p-53 + 0x1p-54;
+    return u < 1.0 - 0x1p-53 ? u : 1.0 - 0x1p-53;
 }
 
 __device__ __forceinline__ float vs_value(unsigned long long k) {

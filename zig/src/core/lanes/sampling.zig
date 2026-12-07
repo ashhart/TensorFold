@@ -84,13 +84,13 @@ pub fn keyBase(seed: u64, position: u64) u64 {
     return mix(mix(seed +% 0x9E3779B97F4A7C15) ^ (position *% 0xD1B54A32D192ED03));
 }
 
-/// Uniform (0, 1] double from the key's top 53 bits (Python `uniform`).
+/// Uniform (0, 1) double from the key's top 53 bits, clamped below 1.0 so Gumbel noise stays finite.
 pub fn uniform(seed: u64, position: u64, id: u64) f64 {
     return uniformOf(keyBits(seed, position, id));
 }
 
 fn uniformOf(x: u64) f64 {
-    return @as(f64, @floatFromInt(x >> 11)) * 0x1p-53 + 0x1p-54;
+    return @min(@as(f64, @floatFromInt(x >> 11)) * 0x1p-53 + 0x1p-54, 1.0 - 0x1p-53);
 }
 
 /// numpy's float64 pairwise sum (`np.add.reduce` on a contiguous row).
@@ -240,10 +240,23 @@ fn beneath(bounds: [skip_gaps.len]f64, d: f64, u: f64, x: f64, lead: f64) bool {
     return false;
 }
 
-test "seeds keep 63 bits and uniforms fall in (0, 1]" {
+test "seeds keep 63 bits and uniforms fall in (0, 1)" {
     try std.testing.expect(seedFor(&.{ 1, 2, 3 }, 0) < (@as(u64, 1) << 63));
     const u = uniform(7, 11, 13);
-    try std.testing.expect(u > 0.0 and u <= 1.0);
+    try std.testing.expect(u > 0.0 and u < 1.0);
+}
+
+test "keyed uniform clamps IEEE-754 tie-to-even 1.0 boundary below 1.0 so Gumbel scores stay finite" {
+    const a = std.testing.allocator;
+    const boundary_id: u64 = 0x87bb86890557797f;
+    try std.testing.expectEqual(std.math.maxInt(u64), keyBits(0, 0, boundary_id));
+    const u_hi = uniform(0, 0, boundary_id);
+    try std.testing.expectEqual(1.0 - 0x1p-53, u_hi);
+    try std.testing.expect(u_hi < 1.0 and std.math.isFinite(-log(-log(u_hi))));
+    const prev_mantissa: u64 = (@as(u64, 1) << 53) - 2;
+    try std.testing.expectEqual(@as(f64, @floatFromInt(prev_mantissa)) * 0x1p-53 + 0x1p-54, uniformOf(prev_mantissa << 11));
+    const s: Sampling = .{ .seed = 0, .temperature = 1.0, .top_k = 0, .top_p = 1.0 };
+    try std.testing.expectEqual(@as(u64, 1), try choose(a, &.{ 100.0, -1000.0 }, &.{ 1, boundary_id }, 0, s));
 }
 
 test "temperature 0 draws greedily, an exact tie going to the lower id" {
