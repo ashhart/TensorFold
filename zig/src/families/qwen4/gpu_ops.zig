@@ -27,9 +27,9 @@ pub fn Ops(comptime G: type) type {
         part: Group = .hc_attention,
         boundary: graph.Boundary = .attention,
         taps: ?Taps = null,
+        finished: usize = 0,
         /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
-        finished: usize = 0,
         fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
