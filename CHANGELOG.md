@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- feat(fabric): add the leader step header as fabric/step (#3441). Thanks to @laudney.
+
 - docs: document TensorFold driver, client, and cluster virtualization boundaries (#6763)
 
 - `tools/bench_suite.py`: add public cross-backend benchmark suite and checksummed `tf-bench-pack-v1` prompt pack (#6740).
