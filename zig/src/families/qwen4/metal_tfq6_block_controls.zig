@@ -51,6 +51,22 @@ test "Qwen4 TFP6 block controls: each fault edits the runtime library once, prod
     }
 }
 
+/// The block quantizer's FP32 words as the batched one's int8 bytes; unwritten stays 0xff, any other word is -128.
+pub fn quantBytes(words: []const u32, out: []u8) void {
+    for (words, out) |word, *byte| {
+        const x: f32 = @bitCast(word);
+        const whole = @abs(x) <= 127 and x == @trunc(x) and word != 0x80000000;
+        byte.* = if (word == 0xffffffff) 0xff else if (whole) @bitCast(@as(i8, @intFromFloat(x))) else 0x80;
+    }
+}
+
+test "Qwen4 TFP6 blocks: quantized FP32 words become the batched quantizer's int8 bytes or a byte it never stores" {
+    const words = [_]u32{ @bitCast(@as(f32, -127)), @bitCast(@as(f32, -1)), 0, @bitCast(@as(f32, 127)), 0xffffffff, @bitCast(@as(f32, 128)), @bitCast(@as(f32, 0.5)), 0x80000000, 0x7fc00000 };
+    var bytes: [words.len]u8 = undefined;
+    quantBytes(&words, &bytes);
+    try std.testing.expectEqualSlices(u8, &.{ 0x81, 0xff, 0, 0x7f, 0xff, 0x80, 0x80, 0x80, 0x80 }, &bytes);
+}
+
 /// Non-finite replacement outputs, including the quantizer's separate FP32 scale words.
 pub fn compare(got: []const u8, want: []const u8, quant_bytes: ?usize) ?[]const u8 {
     var planted = false;

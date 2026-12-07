@@ -303,9 +303,8 @@ pub const Probe = struct {
         const shape = switch (which) {
             0 => blk: {
                 e.setPipeline(p.pipes[0]);
-                const xq: rig_.Ref = if (p.kind == .quant) p.out[0] else p.xq;
                 const xsc: rig_.Ref = if (p.kind == .quant) p.out[1] else p.xsc;
-                set(e, &.{ p.vecs, first, second, p.x, if (down) p.x_shared else p.x, p.picks, xq, xsc });
+                set(e, &.{ p.vecs, first, second, p.x, if (down) p.x_shared else p.x, p.picks, p.xq, xsc });
                 at = 8;
                 break :blk grid(mtl.Size.of(k / 128, p.units() * projs, 1), 32, bad);
             },
@@ -335,6 +334,7 @@ pub const Probe = struct {
         e.barrier();
     }
     pub fn run(p: *Probe) !void {
+        if (p.kind == .quant) @memset(p.rig.bytes(p.xq, p.lens[0] * 4), 0xff);
         const pass = p.rig.begin();
         if (p.kind != .quant and p.rows > 1) p.bucket(pass.e);
         p.block(pass.e, 0, null);
@@ -343,6 +343,8 @@ pub const Probe = struct {
             p.block(pass.e, 2, null);
         }
         try p.rig.finish(pass);
+        // The quantizer stores each int8 as FP32 for the dot kernel; its contract is over the int8 those words hold.
+        if (p.kind == .quant) controls.quantBytes(@alignCast(std.mem.bytesAsSlice(u32, p.rig.bytes(p.xq, p.lens[0] * 4))), p.rig.bytes(p.out[0], p.lens[0]));
     }
 
     /// The batched kernels' bytes on the prepared inputs, laid out as the block outputs.
@@ -418,11 +420,15 @@ pub const Probe = struct {
         for (steps) |which| for (std.enums.values(Bad)) |bad| {
             if (bad == .depth and which != 1) continue;
             const targets: []const rig_.Ref = switch (which) {
-                0 => &.{ p.out[0], p.out[1] },
+                0 => &.{ p.xq, p.out[1] },
                 1 => &.{p.dot},
                 else => &.{ p.out[0], p.out[1] },
             };
-            const lens: []const usize = if (which == 1) &.{family.metal_tfq6_plan.blockBytes(p.rows, hidden, inter)[2]} else &p.lens;
+            const lens: []const usize = switch (which) {
+                0 => &.{ p.lens[0] * 4, p.lens[1] },
+                1 => &.{family.metal_tfq6_plan.blockBytes(p.rows, hidden, inter)[2]},
+                else => &p.lens,
+            };
             for (targets, lens) |ref, len| @memset(p.rig.bytes(ref, len), 0xff);
             const pass = p.rig.begin();
             p.block(pass.e, which, bad);

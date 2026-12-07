@@ -89,7 +89,7 @@ pub fn Experts(comptime M: type) type {
         layers: []Layer,
         pipes: [names.len]M.Pipeline,
         rows: usize,
-        /// The block plan's pipelines and work buffers (rows as int8, their scales, block dots); null on M5 or off.
+        /// The block plan's pipelines and work buffers (quantized rows, their scales, block dots); null on M5 or off.
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
         block_rows: usize = 0,
