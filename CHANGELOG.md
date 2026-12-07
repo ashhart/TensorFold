@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
+
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
 ## 1.4.0
 
@@ -207,7 +209,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - The benchmark clients reject malformed thinking-mode labels in `--compare-receipt` files before sending any requests.
 - Kolibri 1.1 on Metal: contexts up to index_topk keys, with every row equal between the two Metal paths. Thanks @jschmied.
-- Inkling 2 Mini on Metal: the forward encodes on a concurrent encoder with a barrier after every step a later launch reads, so launches that do not depend on each other (a visit's six input projections, its three norms, the K and V convolutions and their staging copies) run side by side. With the forward committed in pieces (`TF_INKLING2_COMMIT_VISITS`, default 8) only the first piece is concurrent; the pieces after it keep the serial encoder. No kernel or arithmetic changes (#5435). Thanks to @sethforprivacy.
 
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
