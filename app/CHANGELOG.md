@@ -8,14 +8,16 @@ See the [engine changelog](../CHANGELOG.md) for engine releases.
 These are highlights from changes merged after Desktop 1.0.0. They are available in builds from
 current source and are awaiting a packaged Desktop release.
 
+- Settings → **Engine advanced** picks a control vector file through the system file picker and sets its
+  strength; the engine gets `--glp` and `--glp-alpha` only when it lists `--glp` (Qwen3.8-27B on Metal). The pick,
+  the strength and the on/off state go through one serialized settings change, a refused strength keeps the saved
+  one, and a non-boolean on/off or a null strength is refused. Audits record state and strength, never the path.
+  [#1951](https://github.com/ashhart/TensorFold/pull/1951) Thanks @BlivionIaG.
 - Settings → **Activity** reads the engine request log: each request beside its reply, with tokens,
   timings and text. [#5541](https://github.com/ashhart/TensorFold/pull/5541)
 
 - With the built-in engine, a conversation's title is generated after the reply finishes, so the title request no longer
   shares the engine with your reply and slows it. [#4072](https://github.com/ashhart/TensorFold/pull/4072) Thanks @AIFlowML.
-- Choosing a control vector file applies it in the same serialized engine-settings change as its
-  strength and on/off state, so a pick made while one of those is pending keeps all three.
-  [#1951](https://github.com/ashhart/TensorFold/pull/1951)
 - Search in **Current conversation** ignores the project filter from **All saved conversations**.
   Switching back restores the selected project. [#3900](https://github.com/ashhart/TensorFold/pull/3900)
 - **Planning only** opens the model picker on **Local**. The regular model button opens **All**.
