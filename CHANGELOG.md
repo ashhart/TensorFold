@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf (Inkling 2): a prompt past the initial 32,768-token KV ring grows the global ring one K/V pair at a time, so the peak is the new ring plus one old pair instead of the old and new rings together, and a growth that still cannot allocate answers with the context and memory it needed instead of a bare 500 (#5778). Loading refuses with VramShortfall, naming the device-local memory the weights, prefill scratch and KV need against the heap less a 1 GiB driver reserve (`VULKAN_TF_VRAM_RESERVE_MIB`), before the first GPU allocation, and a warm pack cache that cannot be placed is reported instead of re-packed (#5776). A numeric `reasoning_effort` renders as the template writes it (0.5, not 0.50), `chat_template_kwargs.reasoning_effort` is read, and a request-level `thinking_budget` (off by default; not enforced with `--dspark`) closes the thought as the template does (#5777).
+
 - Tests: a fixed-seed host fuzz for structured output with drafting on; drafted replies equal plain ones and stay valid under the grammar, schema or tool spec.
 
 - HIP Flash Next: admit Qwen4-35B-A3B `mlx-q4g64` checkpoints (#6303).
@@ -12,7 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
 - Kolibri 1.1 on CUDA: contexts to the checkpoint's `max_position_embeddings`, 262,144 tokens, with `--context` (never past the checkpoint's declared maximum); without `--context` the window is 32,768, where it was 16,384. Past `index_pool_size` (16,384 keys) an indexed layer selects in two stages as the reference does: block summaries per key owner, each indexer's pool of 1,024 blocks, then its top 2,048 keys inside them. From layer 30 a prompt chunk runs only the rows the last row's logits and the next kept state need (8,193 for the last row), which is every row those layers can reach. An `index_compression` that does not divide `index_pool_size` is refused by name before any load. Prompts up to 16,384 tokens keep the one-stage selection (#5920). Thanks to @jschmied.
-- vulkan_tf, Inkling 2: add request `thinking_budget` (default off) to close thoughts after N tokens, enforce `VULKAN_TF_VRAM_RESERVE_MIB` (default 1024 MiB) on load pre-flight, and gate shortest-form numeric and `chat_template_kwargs` `reasoning_effort` behind `VULKAN_TF_INK2_EFFORT_TEMPLATE=1` (#5985, refs #5776, #5777, #5778, #5836).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
 
