@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Grammar-constrained decoding: `TF_GRAMMAR_HEAD_SUBSET=1` computes vocabulary logits only for grammar-legal tokens (up to `TF_GRAMMAR_HEAD_SUBSET_MAX`, default 512) with the same per-row arithmetic, starting with Nemotron's Metal BF16 head; off by default (#4550).
+
 - DeepSeek V4.1 Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and hidden=5120 Metal GPU parity gate (#1569, #6779).
 
 - Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
@@ -74,7 +76,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
-- Bolt on Metal: an opt-in grammar head projects only grammar-legal token rows. (#4550)
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
