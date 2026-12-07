@@ -5,6 +5,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
+- Flash Next on CUDA: `TF_FLASHNEXT_STATE_PAGES=1` keeps each paged stream's state and draft buffers on scattered lease pages; the default remains off (#2992).
+
+- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
+
+- MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
+
+
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
 

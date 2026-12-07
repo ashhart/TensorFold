@@ -260,6 +260,19 @@ test "environment: LFM2's and LFM3's page switches are exact 0 or 1, refused by 
     }
 }
 
+test "environment: TF_FLASHNEXT_STATE_PAGES is exact 0 or 1, refused when Flash Next loads, before any device work" {
+    const name = "TF_FLASHNEXT_STATE_PAGES";
+    for ([_][]const u8{ "off", "false", "no", "on", "true", "yes", "2", " 0", "1 ", "01" }) |raw| {
+        try t.expectError(error.InvalidEnvironment, e.parse(name, raw));
+        const why = (try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .flashnext = true })).?;
+        defer a.free(why);
+        try t.expect(std.mem.indexOf(u8, why, name) != null);
+        try t.expect((try e.refusal(a, Env{ .name = name, .raw = raw }, .{ .cuda = true })) == null);
+    }
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(try e.value(bool, name, "1", false));
+}
+
 test "environment: real settings are finite, keep their lower bound and optional cap, and read as floats" {
     try t.expectEqual(@as(f64, 3.25), try e.value(f64, "TF_DSV41_GRAPH_FLOOR_GIB", "3.25", 0));
     try t.expectEqual(@as(f64, 0), try e.value(f64, "TF_DSV41_GRAPH_FLOOR_GIB", "0", 1));
