@@ -28,6 +28,7 @@ const captureTap = f.captureTap;
 const widen = f.widen;
 const norm = f.norm;
 const project = f.project;
+const projectPrompt = f.projectPrompt;
 const bankAndReset = f.bankAndReset;
 const prepareAttentionInputs = f.prepareAttentionInputs;
 const postConv = f.postConv;
@@ -102,7 +103,7 @@ fn attendSegments(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v:
     try @import("forward_attention.zig").attendEach(m, e.*, s, v, segments, seg_meta, specs[0..segments.len], prep, proj_ref, scale_refs, meta_override, decode, original, prompt);
 }
 
-pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
+pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, prev_fused: bool, prev_fused_norm: bool, next_v: ?*const layer_plan.Visit, final_rows: usize, segments: []const Segment, seg_meta: []const SegMeta, rows: usize, taps: ?state.Ref, meta_override: ?attention.RowMeta, decode: bool, prompt: bool, trace: ?*prof.Profiler, scope: *prof.Profiler.Scope, visit_index: usize) !void {
     const lp = m.weight_plan.at(v.layer);
     const fused = fusedConv(segments, seg_meta);
     const gated = v.hasMessages();

@@ -94,9 +94,9 @@ test "assembled loop gates keep storage in kernel scope and position inputs in o
 }
 test "unchanged libraries and old prompt prefixes equal main; new depth suffix is pinned" {
     try extendedWith(ink.attention, 28563, "0969f2367a5955f0215ee82017fe536b85d5b9a5f763942383a4f90d1cda6f60", 4956, "fde4d381acc29e6035df13ac249f5e038d6aa76f118ced858fe377bb58ed5e01");
-    try extended(ink.prompt_attention, 39462, "7b0b4ae1ff79d5c59d11c1805e7f87ab74a3daf77828b44b517450b46603acfa");
-    try extended(ink.prompt_attention_pre_m5, 39486, "7feed44fa0e99da0576712e381e5bc999bef362923ebe8f255813a3c45420596");
-    try equal(ink.glue, 47218, "95a35aec011522752bffc2d682180591db1b7927223036e742bf2cc13a248b04");
+    try equal(ink.prompt_attention, 47872, "184882a669294b3f0d6a5dbfc2085cddb47867ff71911efc070c12e652868761");
+    try equal(ink.prompt_attention_pre_m5, 47896, "c182621c183b1a33b8ea3ebc34bb2995b72d5028b7fcf8de2d90f5a37177e618");
+    try equal(ink.glue, 47691, "f912c59cdbe2a7f52216cde7b700403a2a37757eeef9d6587402505fb66cb8d2");
     try equal(ink.experts, 40741, "5dff5235b0ff5b3c033113043969c3b4d857a9c1751733c5824f6967b0c0db10");
     try equal(ink.experts_units, 75820, "62306b93de9cbfe1ce27ea205762986ae76ca12dbcdc6b18ad65c8e2b322ebc4");
     try equal(ink.experts_mma, 54957, "dd04bd9b6cd695404966f9b182831a35a987fb7db81aaf44ee6c440d231bca86");
@@ -112,7 +112,7 @@ test "unchanged libraries and old prompt prefixes equal main; new depth suffix i
     try equal(ink.vision, 40124, "f3bccee002e5b0d7572dc25316538b384e397a4f5dba3f4ac99839e434d848c6");
     try equal(ink.inkling2_dflash2, 22370, "74a5e9a2324b5875a754e931243203bf19b426758fe6a2a524c62f6809f96dbd");
     try equal(ink.sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
-    try equal(ks.inkling2_glue, 26731, "93ef5c160698f9d4faa17efe377c6c4370ea7b52ec1fda8ed7c4f6edfb0c9627");
+    try equal(ks.inkling2_glue, 27084, "2156f0af99830ddf87b307fc14fe057e53c0bfa08fa930f270494a540bb5f029");
     try equal(ks.inkling2_sample, 10443, "747835e5a84d76d7d838958e2677aa5af62e4ebf2e612520bfc759e967d44c81");
     try equal(ks.lfm2_prompt_masked.source, 16617, "5b5edd3224410f5bebb192cb2781692e21a17baad26be73b8e842f2bee92b0f0");
     try equal(ks.inkling2_runtime, 7891, "9f3cff7027ad7b6b5229956688ae2f4b5e00af30e0bd1761a94f0c4c81fa7b01");
