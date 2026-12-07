@@ -265,3 +265,13 @@ test "mistral_contrastive processor parses defaults, overrides, and rejects inva
     s.processor = .{ .video_num_frames = max_video_frames + 1 };
     try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, s.validate());
 }
+
+test "mistral_contrastive dynamic heads and temporal epsilon survive rebase" {
+    const a = std.testing.allocator;
+    const s = try parse(a, "{\"model_type\":\"mistral_contrastive\",\"text_dim\":2048,\"text_num_attention_heads\":16,\"vision_dim\":1536,\"vision_num_attention_heads\":12,\"temporal_num_attention_heads\":12,\"temporal_norm_eps\":1e-6}");
+    try std.testing.expectEqual(@as(u32, 16), s.text_heads);
+    try std.testing.expectEqual(@as(u32, 12), s.vision_heads);
+    try std.testing.expectEqual(@as(f32, 1e-6), s.temporal_norm_eps);
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"text_dim\":1024,\"text_num_attention_heads\":14}"));
+    try std.testing.expectError(error.UnsupportedMistralContrastiveGeometry, parse(a, "{\"model_type\":\"mistral_contrastive\",\"temporal_norm_eps\":0}"));
+}

@@ -172,6 +172,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/metal_prompt_sources.zig").hostSteps(b, runtime_mods.metal, runtime_mods.engine, test_step);
     }
     @import("zig/build/h3_host.zig").tests(b, target, test_step);
+    @import("zig/build/mistral_contrastive_host.zig").tests(b, test_step);
     @import("zig/build/h3_image_prompt.zig").tests(b, target, test_step);
     @import("zig/build/h3_image_decoder.zig").compileHost(b, target);
     @import("zig/build/h3_image_contract.zig").steps(b, target, optimize);
