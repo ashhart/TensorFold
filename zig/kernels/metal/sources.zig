@@ -84,6 +84,8 @@ pub const core_exl3_projection = @embedFile("core/exl3_projection.metal");
 pub const core_exl3_nax = @embedFile("core/exl3_nax.metal");
 /// The EXL3 projection with its 2-16 row bodies and the gate/up pair's SwiGLU (`core/exl3_rows.metal`).
 pub const core_exl3_rows = core_exl3_projection ++ @embedFile("core/exl3_rows.metal");
+/// Native EXL3 quantizer Metal kernels (FWHT, factored 65,536-state Viterbi, LDLQ update).
+pub const exl3_quant = @import("exl3_quant/sources.zig");
 pub const core_exlr8_projection = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_projection.metal");
 pub const core_exlr8_dense = @embedFile("core/exlr8_codebooks.h") ++ @embedFile("core/exlr8_dense_v4.h") ++ @embedFile("core/exlr8_dense.metal");
 pub const core_exlr8_prompt = @embedFile("core/exlr8_prompt.metal");

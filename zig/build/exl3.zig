@@ -59,4 +59,5 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     gpu_run.setCwd(b.path("."));
     b.step("test-exl3-gpu", "EXL3 Metal arithmetic, row windows, routes and validation regressions")
         .dependOn(&gpu_run.step);
+    @import("exl3_quant.zig").metalTargets(b, target, optimize, metal, exl3_core, projection);
 }
