@@ -120,3 +120,108 @@ struct MiSitu {
 MI_ATTENTION(mi_attention_00, false, false)
 MI_ATTENTION(mi_attention_01, false, true)
 MI_ATTENTION(mi_attention_11, true, true)
+
+// Vectorized bfloat4 situ for width % 4 == 0: exact per-element bf16 arithmetic as mi_situ, 4x fewer threads.
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_situ_v4(
+    const device bfloat* h [[buffer(0)]], const device bfloat* g [[buffer(1)]], device bfloat* o [[buffer(2)]],
+    constant MiSitu& p [[buffer(3)]], uint2 at [[thread_position_in_grid]]) {
+  const uint col = at.x * 4;
+  const ulong src = ulong(at.y) * p.stride + col;
+  const ulong dst = ulong(at.y) * p.width + col;
+  const bfloat4 hv4 = *(const device bfloat4*)(h + src);
+  const bfloat4 gv4 = *(const device bfloat4*)(g + src);
+  bfloat4 out;
+  for (uint k = 0; k < 4; k++) {
+    const float gv = float(gv4[k]), hv = float(hv4[k]);
+    const float sig = mi_bf(1.0f / (1.0f + metal::precise::exp(-gv)));
+    const float left = mi_bf(mi_bf(4.0f * mi_bf(metal::precise::tanh(mi_bf(gv * 0.25f)))) * sig);
+    const float right = mi_bf(25.0f * mi_bf(metal::precise::tanh(mi_bf(hv * (1.0f / 25.0f)))));
+    out[k] = bfloat(left * right);
+  }
+  *(device bfloat4*)(o + dst) = out;
+}
+
+// Fused gate_add + modulated RMSNorm for width == 3072 (12 elements/thread at 256 threads): bit-exact to mi_gate_add + mi_norm.
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_gate_add_norm(
+    device bfloat* x [[buffer(0)]], const device bfloat* y [[buffer(1)]], const device bfloat* g [[buffer(2)]],
+    const device bfloat* w [[buffer(3)]], const device bfloat* s [[buffer(4)]], const device bfloat* b [[buffer(5)]],
+    device bfloat* xn [[buffer(6)]], constant MiRows& p [[buffer(7)]],
+    uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]],
+    uint n [[threads_per_threadgroup]], uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup float part[33];
+  device bfloat* xr = x + ulong(row) * p.width;
+  const device bfloat* yr = y + ulong(row) * p.width;
+  device bfloat* xnr = xn + ulong(row) * p.width;
+  bfloat vals[12];
+  float a = 0.0f;
+  uint k = 0;
+  for (uint i = t; i < p.width; i += n, k++) {
+    const bfloat xv = bfloat(float(xr[i]) + mi_bf(float(g[i]) * float(yr[i])));
+    xr[i] = xv;
+    vals[k] = xv;
+    const float xf = float(xv);
+    a += xf * xf;
+  }
+  const float inv = metal::precise::rsqrt(tf_vis_sum(a, part, n, lane, sg) / float(p.width) + p.eps);
+  k = 0;
+  for (uint i = t; i < p.width; i += n, k++) {
+    float v = mi_bf(mi_bf(float(vals[k]) * inv) * float(w[i]));
+    if (p.modulated) v = mi_bf(v * float(s[i])) + float(b[i]);
+    xnr[i] = bfloat(v);
+  }
+}
+
+struct MiLoraA {
+  uint rows;
+  uint rank;
+  uint k;
+  uint add;
+};
+
+// low [rows, rank] fp32 (+)= x [rows, k] bf16 . A [rank, k]^T bf16; one simdgroup per (row, c).
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_lora_a(
+    const device bfloat* x [[buffer(0)]], const device bfloat* a [[buffer(1)]], device float* low [[buffer(2)]],
+    constant MiLoraA& p [[buffer(3)]], uint2 tg [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) {
+  const uint row = tg.x;
+  const uint c = tg.y * 8 + sg;
+  if (row >= p.rows || c >= p.rank) return;
+  const device bfloat* xr = x + ulong(row) * p.k;
+  const device bfloat* ar = a + ulong(c) * p.k;
+  float sum = 0.0f;
+  for (uint i = lane; i < p.k; i += 32) sum += float(xr[i]) * float(ar[i]);
+  const float tot = simd_sum(sum);
+  if (lane == 0) {
+    const ulong dst = ulong(row) * p.rank + c;
+    low[dst] = p.add ? (low[dst] + tot) : tot;
+  }
+}
+
+struct MiLoraB {
+  uint rows;
+  uint n;
+  uint rank;
+  float scale;
+};
+
+// sums [rows, n] fp32 += scale * low [rows, rank] fp32 . B [n, rank]^T fp32.
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_lora_b(
+    const device float* low [[buffer(0)]], const device float* b [[buffer(1)]], device float* sums [[buffer(2)]],
+    constant MiLoraB& p [[buffer(3)]], uint2 at [[thread_position_in_grid]]) {
+  if (at.x >= p.n || at.y >= p.rows) return;
+  const device float* lr = low + ulong(at.y) * p.rank;
+  const device float* br = b + ulong(at.x) * p.rank;
+  float sum = 0.0f;
+  for (uint c = 0; c < p.rank; c++) sum = fma(lr[c], br[c], sum);
+  const ulong dst = ulong(at.y) * p.n + at.x;
+  sums[dst] += p.scale * sum;
+}
+
+// y [rows, width] bf16 = bf16(sums [rows, width] fp32), rounded once.
+[[max_total_threads_per_threadgroup(256)]] [[kernel]] void mi_round_f32_bf16(
+    const device float* sums [[buffer(0)]], device bfloat* y [[buffer(1)]],
+    constant uint& width [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
+  const ulong i = ulong(at.y) * width + at.x;
+  y[i] = bfloat(sums[i]);
+}
