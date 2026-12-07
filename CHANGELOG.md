@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- CUDA Flash Next: native projections add +0.0f to reduced slices in a register instead of a zero-slice memset, preserving output bits; `TF_FLASHNEXT_ROUND_PROFILE=1` reports pass times by part using stream events, off by default (#5704).
+- CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
 - Flash Next CUDA: opt-in TF_FLASHNEXT_WARM_ASYNC=1 runs next-chunk PLE read-ahead file hints on a scoped helper thread joined before each prompt chunk returns (#6329).
 
@@ -15,10 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM on CUDA with DFlash2: `TF_GLM_PRICED_WINDOWS=1` prices verify windows from timings measured at startup and lets the lane core pick how many drafted rows to verify from those costs and calibrated draft probabilities, instead of seed formulas and a fixed 0.7 cut; outputs unchanged, off by default (#4573).
 
 - GLM CUDA: skip native MTP prompt history when drafting with DFlash2 (#4695).
-
-
-
-
 
 - tfq5_metal: pick split-K from shape, not row count (concurrent=solo) (#6653). Thanks to @joshuaswarren.
 
@@ -34,8 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: 256-thread butterfly gate+route+plan for decode MoE (#6152). Thanks to @gilby.
 
-
-
 - Add TF_QWEN_STARTS_MERGE (default off) to run neighbouring request-start prompt chunks as one CUDA forward of up to 4,096 rows, keeping kept states and tokens (#6056).
 
 - CUDA on aarch64 Linux: `TF_CUDA_HOST_WFE=1` (off by default, needs FEAT_WFxT) lets the two-rank RoCE proxy and GLM's token readbacks wait with WFET instead of polling, so a decoding rank no longer keeps two host cores at 100% (#2922, refs #2783). Thanks to @jetnet.
@@ -44,29 +38,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
 
-
-
-
-
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
 
-
-
-
-
-
-
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
-
-
-
-
-
-
 
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
 
