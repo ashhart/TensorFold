@@ -313,3 +313,32 @@ test "buildArgmaxF32 emits subgroup barriers in scan loops and buildF32ToBf16 va
     defer a.free(bf_words);
     try spv.validateModule(bf_words);
 }
+
+test "buildF32ToBf16 keeps every NaN a quiet NaN and rounds finite values to nearest even" {
+    const bf = @import("kernels_head_builder.zig").f32ToBf16Bits;
+    const naive = struct {
+        fn f(bits: u32) u16 {
+            return @truncate((bits +% (0x7FFF + ((bits >> 16) & 1))) >> 16);
+        }
+    }.f;
+    const nans = [_]u32{ 0x7F80_0001, 0x7F80_7FFF, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF, 0xFF80_0001, 0xFFFF_FFFF };
+    for (nans) |n| {
+        const out = bf(n);
+        try std.testing.expect(out & 0x7F80 == 0x7F80 and out & 0x007F != 0);
+        try std.testing.expect(out & 0x0040 != 0);
+        try std.testing.expectEqual(n >> 31, @as(u32, out >> 15));
+    }
+    // The bias alone turns these NaNs into +Inf, -0 and +0: the control the guard exists for.
+    try std.testing.expectEqual(@as(u16, 0x7F80), naive(0x7F80_0001));
+    try std.testing.expectEqual(@as(u16, 0x8000), naive(0x7FFF_FFFF));
+    try std.testing.expectEqual(@as(u16, 0x0000), naive(0xFFFF_FFFF));
+    const finite = [_][2]u32{
+        .{ 0x3F80_0000, 0x3F80 }, .{ 0x3F80_8000, 0x3F80 }, .{ 0x3F81_8000, 0x3F82 }, .{ 0x3F80_8001, 0x3F81 },
+        .{ 0x7F7F_FFFF, 0x7F80 }, .{ 0x7F80_0000, 0x7F80 }, .{ 0xFF80_0000, 0xFF80 }, .{ 0x8000_0000, 0x8000 },
+        .{ 0x0000_0001, 0x0000 }, .{ 0xC2F6_E979, 0xC2F7 },
+    };
+    for (finite) |c| {
+        try std.testing.expectEqual(@as(u16, @intCast(c[1])), bf(c[0]));
+        try std.testing.expectEqual(naive(c[0]), bf(c[0]));
+    }
+}
