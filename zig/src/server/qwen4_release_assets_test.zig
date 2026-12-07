@@ -87,7 +87,8 @@ test "Qwen4 release assets: a tokenizer-compat copy with other bytes is refused 
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
     const dir = try std.fs.path.join(a, &.{ root, "model" });
     const exe = try std.fs.path.join(a, &.{ root, "bin", "tensorfold-native" });
-    for ([_][]const u8{ "tokenizer-compat/tokenizer.json", "tokenizer-compat/chat_template.jinja" }, [_][]const u8{ &pin_json, &pin_jinja }) |name, pin| {
+    for ([_][]const u8{ "tokenizer.json", "chat_template.jinja" }, [_][]const u8{ &pin_json, &pin_jinja }) |file, pin| {
+        const name = try std.fs.path.join(a, &.{ "tokenizer-compat", file });
         try model.writeFile(io, .{ .sub_path = name, .data = "other bytes" });
         var why: assets.Why = .{};
         try t.expectError(error.Qwen4TokenizerDigest, assets.loadAt(a, io, dir, exe, pins, &why));
@@ -117,7 +118,8 @@ test "Qwen4 release assets: a pack with no tokenizer-compat reads the bundled fi
     const exe = try std.fs.path.join(a, &.{ root, "bin", "tensorfold-native" });
     var why: assets.Why = .{};
     try t.expectError(error.FileNotFound, assets.loadAt(a, io, dir, exe, pins, &why));
-    try t.expect(std.mem.endsWith(u8, why.path, "share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json"));
+    const bundled = try std.fs.path.join(a, &.{ "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" });
+    try t.expect(std.mem.endsWith(u8, why.path, bundled));
     try writeBundled(tmp.dir, io, Files.json);
     const bundle = (try assets.loadAt(a, io, dir, exe, pins, &why)).?;
     try t.expectEqualStrings(Files.json, bundle.json);
