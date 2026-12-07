@@ -491,7 +491,7 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
     const wants = try a.dupe(Want, prepared.wants);
     charge += @intCast(range_count * @sizeOf(image.Range));
     if (!w.fitsEviction(charge)) return if (may_wait and w.busyEviction(charge)) error.StagingBusy else error.StagingFull;
-    j.* = .{ .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .began = prepared.began };
+    j.* = .{ .producer_done = .init(false), .streamed = true, .arena = arena, .id = r.next_job, .generation = w.generation.load(.acquire), .name = prepared.name, .at = e.at, .shared = e.shared, .eviction = true, .tokens = tokens, .spans = spans, .starts = starts, .wants = wants, .files = files, .bytes = bytes, .staged = charge, .verify = r.verify, .began = prepared.began };
     for (&j.chunks) |*c| c.bytes = try a.alloc(u8, io.chunk_bytes);
     w.submitEviction(j);
     stream(r, w, j, e.saved) catch |err| j.fail(err);
@@ -499,13 +499,17 @@ fn stageJob(r: *Rows, prepared: *const Job, may_wait: bool) !void {
 
 /// Gather on the engine until every file is handed off; Saved dies only after this returns.
 fn stream(r: *Rows, w: *io.Worker, j: *io.Job, saved: pc.Saved) !void {
+    defer j.producer_done.store(true, .release);
     var pieces: std.ArrayList(image.Range) = .empty;
     defer pieces.deinit(r.gpa);
     for (j.files, 0..) |*f, index| {
         var cursor: image.Cursor = .{};
         var off: u64 = 0;
         while (cursor.index < f.ranges.len) {
-            const c = try w.freeChunk(j);
+            const c = while (true) {
+                if (try w.tryFreeChunk(j)) |free| break free;
+                if (!slice.gatherSlice(r, slice.idle_slice_ns)) io.nap();
+            };
             pieces.clearRetainingCapacity();
             const n: usize = @intCast(try image.nextChunk(f.ranges, &cursor, c.bytes.len, &pieces, r.gpa));
             if (n == 0) break;
@@ -520,6 +524,7 @@ fn stream(r: *Rows, w: *io.Worker, j: *io.Job, saved: pc.Saved) !void {
 /// A staged job's fixed two-slot handoff and bookkeeping, never its full disk payload.
 fn charged(files: usize, wants: usize, bookkeeping: u64) u64 {
     return 2 * io.chunk_bytes + @sizeOf(io.Job) + files * @sizeOf(io.File) + wants * @sizeOf(Want) + bookkeeping + 4 * @sizeOf([]const u8);
+}
 
 /// The most staging a state of `at` tokens charges: none of its blocks on disk, spans and starts at most one a token.
 pub fn coldCharge(r: *const Rows, at: u32) !u64 {
