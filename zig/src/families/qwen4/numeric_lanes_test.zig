@@ -91,3 +91,17 @@ test "Qwen4 fused greedy: native owner and concurrent copied-draft streams equal
     const fused = try sharedRun(true);
     try t.expectEqualSlices(u32, &baseline, &fused);
 }
+test "Qwen4 fused greedy: a kept feature ring holds the rows of a greedy forward" {
+    var f = try @import("numeric_engine_test.zig").Fixture.open();
+    defer f.deinit();
+    f.e.gpu.fused_argmax = true;
+    try f.e.keepFeatures();
+    const slot = try f.e.lease();
+    const tokens = f.doc.value.tokens;
+    const out = try a.alignedAlloc(u32, .@"16", tokens.len);
+    defer a.free(out);
+    var p: @import("config.zig").Problem = .{};
+    try f.e.forwardGreedy(&.{.{ .state = &slot.state, .tokens = tokens }}, std.mem.sliceAsBytes(out), 0, &p);
+    try t.expect(f.e.gpu.fused_calls > 0);
+    for (tokens.len - @min(tokens.len, f.e.featureRows())..tokens.len) |pos| _ = try f.e.featureRow(slot, pos);
+}
