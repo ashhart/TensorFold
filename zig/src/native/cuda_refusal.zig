@@ -96,10 +96,8 @@ pub fn backend(o: api.Open) ?[]const u8 {
     if (o.speed_up != null) return "--speed-up links two Macs: serve without --speed-up on CUDA";
     if (o.prompt_cache_over_cap) return "--prompt-cache-over-cap lifts a Mac's 70% cap: on CUDA the prompt cache takes at most the memory the weights and streams leave, so serve without it";
     // Fish, Zonos3, Qwen4 and Unlimited-OCR-2 open outside family(), so their --tp is refused here
-    if (std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or std.mem.eql(u8, o.model_type, "unlimited-ocr"))
-        if (unranked(o)) |why| return why;
-    if (o.remote_prefill.produce != null and !std.mem.eql(u8, o.model_type, "qwen3_5"))
-        return "--mcdma-produce exports Qwen3.8-27B (qwen3_5) states only (#1594 step 2b)";
+    if (std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or std.mem.eql(u8, o.model_type, "unlimited-ocr")) if (unranked(o)) |why| return why;
+    if (o.remote_prefill.produce != null and !std.mem.eql(u8, o.model_type, "qwen3_5")) return "--mcdma-produce exports Qwen3.8-27B (qwen3_5) states only (#1594 step 2b)";
     return null;
 }
 
