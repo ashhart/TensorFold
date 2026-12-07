@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: the host files and the three shape-specialised kernels take one comptime Shape, the published checkpoint's constants and default dispatch unchanged, so a second Flash Next geometry is one more instantiation (#6727).
+
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
 - Inkling 2 Mini on Metal: the DSpark drafter is a backend of the shared lane host, and a prompt fills in stepped chunks on a concurrent encoder so other streams decode between chunks (256 rows by default, up to 1,024 with `TF_INK2_PREFILL_1024=1`). On an M5-class GPU, `TF_INKLING2_UNIT_SUMS=1` takes prompt projections, sliding-layer prompt attention, routed experts and logits on the tensor units; it is off by default, keeping main's reduction and sliding-layer kernels unchanged (#4749). Thanks to @sethforprivacy.
 
