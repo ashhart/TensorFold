@@ -64,6 +64,16 @@ on one host only, so `--write` keeps the `tool` and `test` scopes a row already 
 Every row was tagged by reading its reads and what the value then does. A line that only refuses a malformed value, or
 reports the setting's own value, does not count as logging.
 
+## Settings that can change tokens
+
+A tag says what a setting writes, logs or loads. It does not say whether replies keep their bytes. Each setting here
+is off by default, and unset it leaves the default path and its tokens as they are. Set, its output is not qualified to
+equal the default path's, so replies and tokens can change. [Environment validation](environment.md) has each row.
+
+- `TF_ANE_COLUMNS` (a non-zero count): Qwen3.8-27B and Flash Next on Metal run that many prompt columns on the Neural
+  Engine in fp16. On Flash Next these are whole 64-column groups of the prompt shared expert's gate and up columns.
+  The load line reports `exact_output_qualified=false`.
+
 ## Variables
 
 | Name | Scope | Tags |
