@@ -481,20 +481,17 @@ fn seconds(raw: ?[]const u8, default: f64) ?f64 {
     const limit = @as(f64, @floatFromInt(std.math.maxInt(i64))) / std.time.ns_per_s;
     return if (std.math.isFinite(x) and x >= 0 and x < limit) x else null;
 }
-
 /// ``--host`` as an address: an IP literal, else a name the resolver knows (localhost first).
 fn resolve(io: std.Io, host: []const u8, port: u16) ?std.Io.net.IpAddress {
     if (std.Io.net.IpAddress.parse(host, port)) |ip| return ip else |_| {}
     if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ .ip4 = .loopback(port) };
     return std.Io.net.IpAddress.resolve(io, host, port) catch null;
 }
-
 /// The serving line's thinking-off defaults when they differ from the sampling defaults: ``; thinking off: ...``.
 fn shownInstruct(a: Allocator, instruct: ?json.Value) []const u8 {
     const v = instruct orelse return "";
     return std.fmt.allocPrint(a, "; thinking off: {s}", .{shownSampling(a, v)}) catch "";
 }
-
 /// The serving line's sampling: greedy, or each default as ``name value``.
 fn shownSampling(a: Allocator, sampling: ?json.Value) []const u8 {
     const v = sampling orelse return "greedy";
@@ -518,13 +515,11 @@ fn shownSampling(a: Allocator, sampling: ?json.Value) []const u8 {
     }
     return std.mem.join(a, ", ", parts.items) catch "greedy";
 }
-
 /// The live ticker's status reader: the CURRENT engine (the idle unload and a model switch swap engines).
 fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) void {
     const srv: *server_mod.Server = @ptrCast(@alignCast(ctx));
     @import("model_switch_install.zig").readStatus(srv, out, stream_tokens);
 }
-
 test "the targets are the hard limit, or the fallbacks under an unlimited one" {
     var buf: [2]u64 = undefined;
     try std.testing.expectEqualSlices(u64, &.{524288}, fillTargets(524288, &buf));
