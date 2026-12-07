@@ -33,7 +33,7 @@ fn resolveHipcc(b: *std.Build, given: ?[]const u8) []const u8 {
     return names[0];
 }
 /// HIP's options as given, declared whether or not -Dhip=true builds anything with them.
-pub const Options = struct { hipcc: ?[]const u8, hip_include: ?[]const u8, hip_arch: ?[]const u8, device_lib: ?[]const u8, relax_branches: bool };
+pub const Options = struct { hipcc: ?[]const u8, hip_include: ?[]const u8, hip_arch: ?[]const u8, device_lib: ?[]const u8, relax_branches: bool, prefill_negative: bool };
 pub fn options(b: *std.Build) Options {
     return .{
         .hipcc = b.option([]const u8, "hipcc", "HIP compiler for model-free tests"),
@@ -41,6 +41,7 @@ pub fn options(b: *std.Build) Options {
         .hip_arch = b.option([]const u8, "hip-arch", "Exact GPU architecture for the probe code object"),
         .device_lib = b.option([]const u8, "hip-device-lib", "ROCm device bitcode directory (default <rocm>/lib/llvm/amdgcn/bitcode; Arch: <rocm>/amdgcn/bitcode)"),
         .relax_branches = b.option(bool, "hip-relax-branches", "Relax gfx1100 branches earlier (-amdgpu-s-branch-bits=15), for clang 21 (#1521)") orelse false,
+        .prefill_negative = b.option(bool, "prefill-negative", "Plant the original zero-weight times infinity failure") orelse false,
     };
 }
 const hip_tools = @import("hip_tools.zig");
@@ -297,6 +298,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .lighton_gpu = gpu.lighton,
         .lighton_host = host.lighton,
         .test_step = test_step,
+        .prefill_negative = o.prefill_negative,
     });
 }
 const checksExe = hip_tools.checksExe;
