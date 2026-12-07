@@ -21,3 +21,28 @@ pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "window_pages tf_wrows_prompt_512_p32_pg", .symbol = "tf_wrows_prompt_512_p32_pg", .image = "window_pages", .threads = 256, .dynamic = 81920, .opt_in = true }, .usage = .{ .{ .regs = 255, .static = 144, .bound = 256 }, .{ .regs = 255, .static = 144, .bound = 256 }, .{ .regs = 255, .static = 144, .bound = 256 }, .{ .regs = 255, .static = 144, .bound = 256 }, .{ .regs = 255, .static = 144, .bound = 256 } } },
     .{ .launch = .{ .name = "window_pages tf_wrows_put", .symbol = "tf_wrows_put", .image = "window_pages", .threads = 128 }, .usage = .{ .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 44, .static = 0, .bound = 128 }, .{ .regs = 44, .static = 0, .bound = 128 }, .{ .regs = 38, .static = 0, .bound = 128 }, .{ .regs = 38, .static = 0, .bound = 128 } } },
 };
+
+/// Later compilers need fresh measurements after the decode partials and merge changed.
+pub fn unmeasuredLater(name: []const u8, release: ?@import("limits.zig").Nvcc) bool {
+    const v = release orelse return false;
+    if (v.major < 13 or (v.major == 13 and v.minor < 2)) return false;
+    const mem = @import("std").mem;
+    for (cuda) |r| if (mem.eql(u8, r.launch.name, name))
+        return mem.startsWith(u8, r.launch.symbol, "tf_wrows_part_") or
+            mem.startsWith(u8, r.launch.symbol, "tf_wrows_merge_");
+    return false;
+}
+
+test "window rows retain release receipts and refuse stale later decode resources" {
+    const t = @import("std").testing;
+    var pending: usize = 0;
+    for (cuda) |r| {
+        try t.expectEqual(r.usage, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
+        try t.expectEqual(r.usage, registry.usageFor(r, null));
+        if (!unmeasuredLater(r.launch.name, .{ .major = 13, .minor = 2 })) continue;
+        pending += 1;
+        for ([_]@import("limits.zig").Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |v|
+            try t.expectEqual(registry.none, registry.usageFor(r, v));
+    }
+    try t.expectEqual(@as(usize, 8), pending);
+}
