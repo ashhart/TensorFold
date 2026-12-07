@@ -54,7 +54,6 @@ pub fn initEx(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, ma
     const gguf_owned = try a.dupe(u8, gguf_path);
     errdefer a.free(gguf_owned);
 
-
     var cache_path_opt: ?[]u8 = null;
     defer if (cache_path_opt) |cp| a.free(cp);
     if (os.getCacheDir(a)) |cdir| {

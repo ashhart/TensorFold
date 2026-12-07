@@ -533,5 +533,3 @@ pub const VkQueueFamilyProperties = extern struct {
     timestampValidBits: u32 = 0,
     minImageTransferGranularity: VkExtent3D = .{},
 };
-
-
