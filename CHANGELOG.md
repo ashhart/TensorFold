@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
+
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 
 - Qwen4: add Loop4-HC v3.0 host checks and Metal execution, with --loops refused for other Metal families. Thanks @0xBakeer. (#6566)
@@ -327,7 +329,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Flash Next CUDA lanes: `TF_FLASHNEXT_LANE_PRICES=1` times verify windows, shared passes and one chained draft step at load and lets those prices choose draft depths and shared budgets; unset or `0`, scheduling is the node-chance rule as before and nothing is timed (#5990). Thanks to @devopsfortunato.
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 - FITQ: a CPU reader, verifier and reference decoder for FITQ containers, `model.fitq` folder checks in `info` and at server start, and standalone `drafter.fitq` pairing with `--drafter`; folders without `model.fitq` are untouched (#6724, refs #6275). Thanks to @Morrowmake.
