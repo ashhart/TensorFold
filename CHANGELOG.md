@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
+
 - MiniMax-M3.1-Flash on Metal: `TF_MINIMAX_Q8_GROUPED=1` opts into grouped Q8 expert decode with the indexed kernel's output bits; default off (#5438).
 
 - Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
