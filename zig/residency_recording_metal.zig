@@ -57,6 +57,7 @@ pub const ane = struct {
     pub const Request = real.ane.Request;
     pub const Surface = struct { buffer: Buffer };
 };
+pub const ane_share = real.ane_share;
 pub const MappedFile = real.MappedFile;
 pub const clock = struct {
     pub fn seconds() f64 {
