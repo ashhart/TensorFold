@@ -33,6 +33,8 @@ pub const Options = struct {
     drafter: ?[]const u8 = null,
     /// XPU_DFLASH2_TAP_MODE: true (mixed, default) taps the next layer's attention input; false (mean) the streams.
     dflash2_tap_mixed: bool = true,
+    /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
+    ctrl_fast: bool = false,
 };
 
 pub const Engine = struct {
@@ -57,7 +59,7 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast);
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();

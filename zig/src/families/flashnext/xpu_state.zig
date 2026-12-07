@@ -117,7 +117,7 @@ pub const RankActs = struct {
     qsa_ids: *anyopaque, // [chunk_rows, 2052] i32
     qsa_nkr: *anyopaque, // [chunk_rows] i32
     qsa_spr: *anyopaque, // [chunk_rows] i32
-    qsa_fast: ctrl_fast.QsaScratch,
+    qsa_fast: ?ctrl_fast.QsaScratch, // radix select scratch, only when the fast kernels loaded
     pm: *anyopaque, // [chunk_rows, nq, 65] f32
     pl: *anyopaque, // [chunk_rows, nq, 65] f32
     po: *anyopaque, // [chunk_rows, nq, 65, 256] f32
@@ -196,7 +196,7 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .qsa_ids = try d.allocZero(attn_tile_rows * index_idw * 4),
         .qsa_nkr = try d.allocZero(attn_tile_rows * 4),
         .qsa_spr = try d.allocZero(attn_tile_rows * 4),
-        .qsa_fast = try ctrl_fast.allocQsa(d, attn_tile_rows, nb_max),
+        .qsa_fast = if (d.kf_ctrl != null) try ctrl_fast.allocQsa(d, attn_tile_rows, nb_max) else null,
         .pm = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * 4),
         .pl = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * 4),
         .po = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * head_dim * 4),
