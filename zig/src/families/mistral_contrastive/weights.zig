@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const ck = @import("../../core/checkpoint_metal.zig");
-const shards = @import("../../core/checkpoint.zig");
+const shards = @import("core").checkpoint;
 const cfg = @import("config.zig");
 
 pub const Dense = struct { buf: mtl.Buffer, off: usize, n: usize, k: usize };

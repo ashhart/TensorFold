@@ -116,3 +116,33 @@ test "video frame sampling matches numpy linspace.round" {
     defer a.free(s1);
     for (s1) |v| try std.testing.expectEqual(@as(u32, 0), v);
 }
+
+test "mistral_contrastive custom video preprocessing and incomplete frames" {
+    const t = std.testing;
+    const Mock = struct {
+        skip: bool = false,
+        fn take(ptr: *anyopaque, picks: []const u32, sink: api.FrameSink) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const rgb: [28 * 28 * 3]u8 = @splat(32);
+            for (picks, 0..) |_, i| {
+                if (self.skip and i == picks.len - 1) continue;
+                try sink.take(sink.ctx, i, &rgb, 28, 28, 28 * 3);
+            }
+        }
+        fn source(self: *@This()) api.VideoSource {
+            return .{ .frames = 4, .rate_num = 24, .rate_den = 1, .width = 28, .height = 28, .ctx = self, .decode = take };
+        }
+    };
+    var mock: Mock = .{};
+    const prep = try prepareWith(t.allocator, mock.source(), 8, 28, .squash);
+    defer t.allocator.free(prep.pixels);
+    try t.expectEqual(@as(u32, 8), prep.frames);
+    try t.expectEqual(@as(u32, 8), prep.tokens);
+    try t.expectEqual(@as(usize, 8 * 4 * 3 * 14 * 14), prep.pixels.len);
+    mock.skip = true;
+    try t.expectError(error.InvalidVideoFrameSize, prepareWith(t.allocator, mock.source(), 8, 28, .squash));
+    const indices = try sampleIndices(t.allocator, @as(u64, std.math.maxInt(u32)) + 1, 4);
+    defer t.allocator.free(indices);
+    try t.expectEqual(std.math.maxInt(u32), indices[3]);
+    try t.expectError(error.InvalidVideoFrame, sampleIndices(t.allocator, @as(u64, std.math.maxInt(u32)) + 2, 4));
+}
