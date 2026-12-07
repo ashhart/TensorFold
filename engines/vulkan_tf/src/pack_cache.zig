@@ -147,6 +147,7 @@ pub const PackCache = struct {
     pub const tryLoad = @import("pack_cache_read.zig").Methods.tryLoad;
     pub const tryLoadGguf = @import("pack_cache_read.zig").Methods.tryLoadGguf;
     pub const tryLoadPath = @import("pack_cache_read.zig").Methods.tryLoadPath;
+    pub const tryLoadPathChecked = @import("pack_cache_read.zig").Methods.tryLoadPathChecked;
     pub const tryLoadPathStreaming = @import("pack_cache_read.zig").Methods.tryLoadPathStreaming;
     pub const shouldUseStreamingCache = @import("pack_cache_read.zig").shouldUseStreamingCache;
     pub fn get(self: *const PackCache, name: []const u8) ?CachedTensor {

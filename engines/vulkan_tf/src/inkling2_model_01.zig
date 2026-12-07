@@ -223,7 +223,7 @@ pub fn initEx(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, ma
     };
     errdefer m.freeScratch();
 
-    const plan = allocation.scratchPlan(chunk_rows, m.w.vocab_size, m.w.unpadded_vocab, m.p.moe_bucket_build != null or m.p.moe_bucket_build_tiled != null, m.p.splitk_reduce != null);
+    const plan = allocation.Scratch.init(chunk_rows, m.w.vocab_size, m.w.unpadded_vocab, m.p.moe_bucket_build != null or m.p.moe_bucket_build_tiled != null, m.p.splitk_reduce != null);
     m.x_f16_stride = plan.x_f16_stride;
     inline for (@typeInfo(allocation.Scratch).@"struct".field_names) |name| {
         if (comptime @FieldType(allocation.Scratch, name) == allocation.Entry) {

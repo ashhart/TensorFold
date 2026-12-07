@@ -335,7 +335,7 @@ pub const Inkling2Weights = struct {
         }
 
         if (cache_path_opt) |cpath| {
-            if (try pack_cache.PackCache.tryLoadPath(a, ctx, cpath, fp, false)) |loaded| {
+            if (try pack_cache.PackCache.tryLoadPathChecked(a, ctx, cpath, fp, false)) |loaded| {
                 var pc = loaded;
                 if (w.tryBindPackCache(&pc, &specs)) {
                     w.weight_bytes += pc.total_bytes;
