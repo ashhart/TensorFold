@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
+
 - Flash Next on HIP: `TF_FLASHNEXT_HIP_TAIL_GRAPH=1` captures the decode round's post-verify copies, greedy argmax and serial draft head forwards in graphs on one-rank, one-stream runs with graphs on; no kernel or arithmetic change, off by default (#4536).
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
@@ -278,8 +280,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-
-- Persistent cache: use bounded eviction and restore buffers while preserving deferred per-file writes and exact state bytes. (#4531)
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
