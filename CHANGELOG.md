@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3 uneven 2-Mac tensor parallel: add weighted dyadic sharding (rangeWeighted/coverWeighted), 0-ULP canonical 1152/896 pair planning, and validated draft/loop policy enforcement (#5921, #6766).
+
 - Core/CLI: shared Diffusers pipeline registry and CLI admission for native diffusion pipelines (`pipeline_registry`, `cuda_pipeline`, `info`, `models`, `pull`) (#6707). Thanks @devopsfortunato.
 
 - core/lanes: add lazy JSON-escaped shadow copy proposer for suffix drafts (#6533). Thanks to @ZReich.
