@@ -73,6 +73,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
 
+- Tokenizer: SentencePiece Unigram models load from `tokenizer.json` or `spiece.model` through an f64 Viterbi best path, `PrecompiledCharsmap`/NFKC normalizers, Metaspace and `<0xNN>` byte fallback, with UMT5 `basic_clean`/`whitespace_clean` prompt normalization alongside them (#6719).
+
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
 
 - Flash Next CUDA: opt-in TF_FLASHNEXT_WARM_ASYNC=1 runs next-chunk PLE read-ahead file hints on a scoped helper thread joined before each prompt chunk returns (#6329).
