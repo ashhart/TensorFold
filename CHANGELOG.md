@@ -258,6 +258,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
+- Lane core: draft pricing (shared round prices, overheads and row costs, and each stream's own round times) is kept per context-length band (under 2K, 2K-8K, 8K-32K, 32K-128K and 128K or more tokens), and a band without its own measurements uses the nearest measured one, so long-context rounds no longer set the draft depth of short ones. It changes how many drafts a round asks for, not the tokens (#6276). Thanks to @Morrowmake.
+
 - CUDA router rows: up to 16 decode rows take a slice logits kernel that keeps the whole K slice in 99 KiB of shared memory, and top-k takes a warp selector. Both return the old kernels' sums and picks, and the kernel contract now checks them against the block selector, NaN rows included. 32- and 64-row logits tiles, an EP top-k and fused decode forms are added for callers that ask for them (#6278). Thanks to @Morrowmake.
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
