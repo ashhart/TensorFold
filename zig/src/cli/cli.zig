@@ -1,4 +1,4 @@
-//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`) and `log`.
+//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`, `exl3`) and `log`.
 const std = @import("std");
 const models = @import("models.zig");
 const info = @import("info.zig");
@@ -8,6 +8,7 @@ const pull_exlr8 = @import("pull_exlr8.zig");
 const pull_tfq5 = @import("pull_tfq5.zig");
 const rm = @import("rm.zig");
 const tfq3 = @import("tfq3.zig");
+const exl3_quant = @import("exl3_quant.zig");
 const journal_log = @import("journal_log.zig");
 const setup_agents = @import("setup_agents.zig");
 const tune = @import("tune.zig");
@@ -32,6 +33,8 @@ const usage =
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
+    \\       tensorfold exl3 quant MODEL --out DIR [--bits 4|3.5|...] [--codebook mul1|mcg|inst3] [--hessians DIR]
+    \\       tensorfold exl3 inspect DIR
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
     \\       tensorfold setup <claude-code|cursor|codex|opencode|aider|cline> [--url URL] [--model MODEL] [--json]
     \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
@@ -42,7 +45,7 @@ const usage =
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -137,6 +140,9 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     if (std.mem.eql(u8, args[0], "tfq3")) {
         return tfq3.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "exl3")) {
+        return exl3_quant.run(init.gpa, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
     if (std.mem.eql(u8, args[0], "setup")) {
         return setup_agents.run(args[1..], &out.interface, &err.interface);
     }
@@ -155,6 +161,7 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "merge", "dense", "adapter", "out", "--quantize", "shipped" }));
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
     try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
+    try std.testing.expect(wants(&.{ "exl3", "inspect", "dir" }));
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
     try std.testing.expect(wants(&.{ "setup", "claude-code" }));
     try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
