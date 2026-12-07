@@ -43,62 +43,8 @@ fn whole(text: []const u8) ?u64 {
     return std.fmt.parseInt(u64, t, 10) catch null;
 }
 
-/// One file a state's read takes: name, kind, position, payload, its image ranges and logical offset.
-pub const Piece = struct { name: Name, kind: file.Kind, at: u32, len: u64, first: usize, end: usize, off: u64 };
-
-/// Every file a disk state's read takes, in the order `read` scatters them, with their ranges of its image.
-pub const Plan = struct {
-    pieces: []Piece = &.{},
-    ranges: []image.Range = &.{},
-    bytes: u64 = 0, // logical layout: each payload at an aligned offset
-
-    /// The files of state `s`: its blocks, then its own file.
-    pub fn of(r: *const Rows, a: Allocator, s: *const rows_store.State) !Plan {
-        const parts = try r.parts(a, s.at);
-        defer a.free(parts);
-        var wants: std.ArrayList(write.Want) = .empty;
-        defer wants.deinit(a);
-        try r.blockNames(a, parts, s.tokens, s.spans, s.starts, s.at, &wants);
-        var pieces: std.ArrayList(Piece) = .empty;
-        errdefer pieces.deinit(a);
-        var ranges: std.ArrayList(image.Range) = .empty;
-        errdefer ranges.deinit(a);
-        var off: u64 = 0;
-        for (wants.items) |w| {
-            const first = ranges.items.len;
-            try image.blockRanges(parts, r.keying.block, w.window, w.k, &ranges, a);
-            try add(&pieces, a, .{ .name = w.name, .kind = .block, .at = 0, .len = image.total(ranges.items[first..]), .first = first, .end = ranges.items.len, .off = off }, &off);
-        }
-        const first = ranges.items.len;
-        try image.ownRanges(parts, s.at, r.keying.block, &ranges, a);
-        try add(&pieces, a, .{ .name = s.name, .kind = .state, .at = s.at, .len = image.total(ranges.items[first..]), .first = first, .end = ranges.items.len, .off = off }, &off);
-        const owned = try pieces.toOwnedSlice(a);
-        errdefer a.free(owned);
-        return .{ .pieces = owned, .ranges = try ranges.toOwnedSlice(a), .bytes = off };
-    }
-
-    fn add(pieces: *std.ArrayList(Piece), a: Allocator, p: Piece, off: *u64) !void {
-        try pieces.append(a, p);
-        off.* += std.mem.alignForward(u64, p.len, file.alignment);
-    }
-
-    pub fn deinit(p: *Plan, a: Allocator) void {
-        a.free(p.pieces);
-        a.free(p.ranges);
-        p.* = .{};
-    }
-
-    pub fn rangesOf(p: *const Plan, x: Piece) []const image.Range {
-        return p.ranges[x.first..x.end];
-    }
-
-    /// Whether `o` reads the same files, each of the same payload.
-    pub fn same(p: *const Plan, o: *const Plan) bool {
-        if (p.pieces.len != o.pieces.len) return false;
-        for (p.pieces, o.pieces) |x, y| if (!std.mem.eql(u8, &x.name, &y.name) or x.kind != y.kind or x.at != y.at or x.len != y.len) return false;
-        return true;
-    }
-};
+pub const Plan = @import("rows_prefetch_plan.zig").Plan;
+pub const Piece = @import("rows_prefetch_plan.zig").Piece;
 
 /// A file's extension in the store by its kind.
 pub fn ext(kind: file.Kind) []const u8 {
@@ -204,15 +150,11 @@ pub const Prefetch = struct {
         if (f.find(s.name) != null) return s.name;
         if (f.held_reads >= f.limits.reads) return null;
         var plan = Plan.of(r, f.gpa, s) catch return null;
-        var all_cached = true;
-        for (plan.pieces) |piece| if (r.read_cache.get(r.gpa, piece.name, piece.kind) == null) {
-            all_cached = false;
-            break;
-        };
-        if (all_cached) {
+        // Let the synchronous reader use every existing RAM hit, including a partially cached plan.
+        for (plan.pieces) |piece| if (r.read_cache.get(r.gpa, piece.name, piece.kind) != null) {
             plan.deinit(f.gpa);
             return null;
-        }
+        };
         if (buffers_bytes > f.limits.bytes -| f.held_bytes) {
             plan.deinit(f.gpa);
             return null;
@@ -529,7 +471,7 @@ pub const Prefetch = struct {
 
     const Block = struct { read: *Read, piece: Piece };
 
-    fn borrowBlock(f: *Prefetch, piece: Piece) ?Block {
+    pub fn borrowBlock(f: *Prefetch, piece: Piece) ?Block {
         if (piece.kind != .block) return null;
         f.lock();
         defer f.unlock();
@@ -539,7 +481,9 @@ pub const Prefetch = struct {
                 if (p.kind != .block or p.at != piece.at or p.len != piece.len) continue;
                 if (!std.mem.eql(u8, &p.name, &piece.name)) continue;
                 var complete = false;
-                for (rd.slots) |slot| if (slot.state != .empty and slot.off == p.off and slot.len == p.len) { complete = true; };
+                for (rd.slots) |slot| if (slot.state != .empty and slot.off == p.off and slot.len == p.len) {
+                    complete = true;
+                };
                 if (!complete) continue;
                 std.debug.assert(!rd.borrowed); // there is one I/O worker
                 rd.borrowed = true;
@@ -549,7 +493,7 @@ pub const Prefetch = struct {
         return null;
     }
 
-    fn returnBlock(f: *Prefetch, block: Block) void {
+    pub fn returnBlock(f: *Prefetch, block: Block) void {
         f.lock();
         defer f.unlock();
         const rd = block.read;
@@ -647,40 +591,8 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
     }
 }
 
-test "prefetch: forgetting a borrowed block preserves its bytes and charge until the copy returns" {
-    const t = std.testing;
-    const piece: Piece = .{ .name = @splat(7), .kind = .block, .at = 0, .len = 1, .first = 0, .end = 0, .off = 0 };
-    var f: Prefetch = .{ .gpa = t.allocator, .io = t.io, .limits = .{}, .dir = undefined, .block = 512 };
-    var transferred = false;
-    const pieces = try t.allocator.dupe(Piece, &.{piece});
-    errdefer if (!transferred) t.allocator.free(pieces);
-    const buf = try file.stage(t.allocator, file.alignment);
-    errdefer if (!transferred) t.allocator.free(buf);
-    const rd = try t.allocator.create(Read);
-    errdefer if (!transferred) t.allocator.destroy(rd);
-    buf[0] = 53;
-    rd.* = .{ .name = @splat(9), .plan = .{ .pieces = pieces, .bytes = buf.len }, .slots = .{ .{ .buf = buf, .len = 1, .state = .full }, .{} }, .phase = .ready, .since = 0 };
-    try f.reads.append(t.allocator, rd);
-    transferred = true;
-    defer f.reads.deinit(t.allocator);
-    f.held_reads = 1;
-    f.held_bytes = buffers_bytes;
-    const block = f.borrowBlock(piece) orelse {
-        f.forget(rd.name);
-        return error.BlockNotBorrowed;
-    };
-    f.forget(rd.name);
-    const held = f.snapshot().held_reads;
-    const got = block.read.payload(block.piece)[0];
-    f.returnBlock(block);
-    const released = f.snapshot();
-    try t.expectEqual(@as(usize, 1), held);
-    try t.expectEqual(@as(u8, 53), got);
-    try t.expectEqual(@as(usize, 0), released.held_reads);
-    try t.expectEqual(@as(u64, 1), released.counts.freed);
-}
-
 test {
+    _ = @import("rows_prefetch_borrow_test.zig");
     _ = @import("rows_prefetch_test.zig");
     _ = @import("rows_prefetch_stream_test.zig");
 }

@@ -43,6 +43,8 @@ pub fn steps(b: *std.Build) void {
             b.step("test-dsv41-diagnostic-integration-host", "DeepSeek trace, row and session integration without the full AOT enumeration").dependOn(&b.addRunArtifact(selected).step);
             const stall = b.addTest(.{ .root_module = root, .filters = &.{ "token recorder:", "round progress:", "snapshot stall:", "KV union stall:" } });
             b.step("test-dsv41-stall-host", "DeepSeek stall progress, recorder forwarding and refusal ownership without devices").dependOn(&b.addRunArtifact(stall).step);
+            const snapshots = b.addTest(.{ .root_module = root, .filters = &.{ "Snapshot state: blob allocation", "Snapshot state: parking peak" } });
+            b.step("test-rows-dsv41-snapshot-host", "Borrowed snapshot blobs preserve bytes and descriptors across allocation failures").dependOn(&b.addRunArtifact(snapshots).step);
             const startup = b.addTest(.{ .root_module = root, .filters = &.{"DeepSeek strict env:"} });
             b.step("test-dsv41-startup-env-host", "Actual DeepSeek startup environment checks before resources").dependOn(&b.addRunArtifact(startup).step);
         }
