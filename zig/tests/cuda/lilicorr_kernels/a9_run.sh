@@ -32,8 +32,7 @@
 #         this script. Exit 0 iff every face graded true.
 set -u
 LBL="${1:?usage: bash a9_run.sh <label> [repo_root]}"
-# The label names the scratch dir (/tmp/a9_<label>) and the logs next to this script: a label
-# carrying '/' or '..' would escape both. Only [A-Za-z0-9_-] passes.
+# Label names /tmp/a9_<label> and adjacent logs; allow only [A-Za-z0-9_-] so / or .. cannot escape.
 case "$LBL" in
   *[!A-Za-z0-9_-]*|'') echo "a9_run: label '$LBL' must be [A-Za-z0-9_-] only (it names the scratch dir and the logs)" >&2; exit 2 ;;
 esac
