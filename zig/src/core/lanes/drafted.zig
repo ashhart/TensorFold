@@ -548,4 +548,3 @@ pub const Drafted = struct {
         self(ptr).dropStream(s);
     }
 };
-
