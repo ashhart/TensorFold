@@ -584,7 +584,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
-    const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, a, &kernels, &affine4, cap);
 
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
     defer families.deinit();
