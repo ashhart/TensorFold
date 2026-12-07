@@ -15,6 +15,7 @@ pub const kda = @import("cuda").kda;
 pub const b16 = @import("cuda_b16.zig");
 pub const latent = @import("cuda_latent.zig");
 pub const sparse = @import("cuda_sparse.zig");
+pub const index_share = @import("cuda_index_share.zig");
 pub const index = @import("cuda_index.zig");
 pub const moe = @import("cuda_moe.zig");
 pub const kda_block = @import("cuda_kda_block.zig");
@@ -81,6 +82,7 @@ test {
     _ = @import("cuda_witness.zig");
     _ = @import("cuda_bi_test.zig");
     _ = @import("cuda_ranks_roce_test.zig");
+    _ = @import("cuda_index_share.zig");
     _ = @import("cuda_env.zig");
     _ = @import("cuda_taps_tp_test.zig");
     _ = @import("cuda_pdl.zig");

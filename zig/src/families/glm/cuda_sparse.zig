@@ -132,6 +132,9 @@ pub const Scratch = struct {
     at: u64,
     /// The rows of decode select bit words (bitsBytes) `ls` also holds; 0: none, and the wide select runs.
     bits_rows: usize = 0,
+    /// TF_GLM_INDEX_SHARE: these rows' scores at pre_scores, their first pre_nb blocks already there (a run's launch).
+    pre_scores: u64 = 0,
+    pre_nb: usize = 0,
 };
 
 /// A prompt chunk's indexer rows split across the ranks (TF_GLM_INDEX_SPLIT): a block each, the picks all-gathered.
@@ -172,14 +175,31 @@ pub fn selectTokensProfile(set: glue.Set, ops: cuda.Module, stream: cuda.Stream,
         }
         const nb = cdiv(scoreColumns(host_pos + a, n, np_max, g), 64);
         const scale: f32 = @floatCast(std.math.pow(f64, @floatFromInt(d), -0.5));
-        var sa: cuda.Args = .{};
-        inline for (.{ qi + a * heads * d * 2, wts + a * w_stride * 2, @as(i64, @intCast(w_stride)), pk, s.scores, at, @as(i64, @intCast(np_max)), @as(i64, @intCast(nb)), scale, headScale(heads), @as(i64, @intCast(heads)), @as(c_int, @intCast(loop)), t.pt, @as(i64, @intCast(t.ps)), @as(c_int, @intCast(g.pool)), @as(c_int, @intCast(g.rope)), g.inv }) |v| sa.add(v);
         if (d != 128 or heads > 32) return error.IndexShape;
         const quick = if (set.index) |k| if (k.takes(rows, np_max, pk, t.ps)) k else null else null;
         // a decode window's rows: the same scores from glm_index_scores (8 rows a CTA, key tiles staged once)
         const dec = if (set.dscore) |k| if (k.takesDecode(rows, np_max, nb, pk, t.ps)) k else null else null;
+        // TF_GLM_INDEX_SHARE: the first pre_nb blocks are in place; the rest score through views a page run along
+        const page_blocks = @import("cuda_cache_shape.zig").page_rows / g.pool / 64;
+        const pre = s.pre_scores != 0 and quick == null and split == null and a == 0 and n == rows and t.pt != 0 and page_blocks > 0;
+        const sc = if (pre) s.pre_scores else s.scores;
+        const from: usize = if (pre) @min(s.pre_nb, nb) else 0;
+        var at_s = at;
+        if (from > 0 and from < nb) {
+            var args: cuda.Args = .{};
+            args.add(at);
+            args.add(@as(c_int, -@as(c_int, @intCast(g.pool * 64 * from))));
+            args.add(s.at);
+            try cuda_pdl.launch(add, .{ .grid = .{}, .block = .{ .x = 32 } }, stream, &args);
+            at_s = s.at;
+        }
+        const out_s = sc + from * 64 * 4;
+        const pt_s = if (from > 0) t.pt + from / page_blocks * 4 else t.pt; // a page id is 4 bytes
+        const nb_s = nb - from;
+        var sa: cuda.Args = .{};
+        inline for (.{ qi + a * heads * d * 2, wts + a * w_stride * 2, @as(i64, @intCast(w_stride)), pk, out_s, at_s, @as(i64, @intCast(np_max)), @as(i64, @intCast(nb_s)), scale, headScale(heads), @as(i64, @intCast(heads)), @as(c_int, @intCast(loop)), pt_s, @as(i64, @intCast(t.ps)), @as(c_int, @intCast(g.pool)), @as(c_int, @intCast(g.rope)), g.inv }) |v| sa.add(v);
         var stamp = prof.span(profile, stream, .index_score);
-        if (quick) |k| try k.scores(stream, qi + a * heads * d * 2, wts + a * w_stride * 2, w_stride, pk, s.scores, at, n, np_max, nb, scale, headScale(heads), heads, t.pt, t.ps, g) else if (dec) |k| try k.scoresTiles(stream, qi + a * heads * d * 2, wts + a * w_stride * 2, w_stride, pk, s.scores, at, n, np_max, nb, scale, headScale(heads), heads, t.pt, t.ps, index_mod.decodeLoop(n, nb), g) else try cuda_pdl.launch(set.glue.scores, .{ .grid = .{ .x = @intCast(n), .y = @intCast(cdiv(nb, loop)) }, .block = .{ .x = 128 } }, stream, &sa);
+        if (nb_s == 0) {} else if (quick) |k| try k.scores(stream, qi + a * heads * d * 2, wts + a * w_stride * 2, w_stride, pk, s.scores, at, n, np_max, nb, scale, headScale(heads), heads, t.pt, t.ps, g) else if (dec) |k| try k.scoresTiles(stream, qi + a * heads * d * 2, wts + a * w_stride * 2, w_stride, pk, out_s, at_s, n, np_max, nb_s, scale, headScale(heads), heads, pt_s, t.ps, index_mod.decodeLoop(n, nb_s), g) else try cuda_pdl.launch(set.glue.scores, .{ .grid = .{ .x = @intCast(n), .y = @intCast(cdiv(nb_s, loop)) }, .block = .{ .x = 128 } }, stream, &sa);
         stamp.end();
         stamp = prof.span(profile, stream, .index_select);
         if (quick) |k| if (k.select) {
@@ -189,12 +209,12 @@ pub fn selectTokensProfile(set: glue.Set, ops: cuda.Module, stream: cuda.Stream,
         };
         const wide = wideSelect(n, np_max);
         if (wide and set.dsel and n <= s.bits_rows) {
-            try decodeSelect(set, stream, s.scores, s.pools + a * g.topk * 8, np_max, at, host_pos + a, n, s.ls, 0, g);
+            try decodeSelect(set, stream, sc, s.pools + a * g.topk * 8, np_max, at, host_pos + a, n, s.ls, 0, g);
             stamp.end();
             continue;
         }
         var sel: cuda.Args = .{};
-        inline for (.{ s.scores, s.pools + a * g.topk * 8, @as(i64, @intCast(np_max)), at, @as(c_int, @intCast(g.topk)), @as(c_int, @intCast(g.pool)) }) |v| sel.add(v);
+        inline for (.{ sc, s.pools + a * g.topk * 8, @as(i64, @intCast(np_max)), at, @as(c_int, @intCast(g.topk)), @as(c_int, @intCast(g.pool)) }) |v| sel.add(v);
         try cuda_pdl.launch(if (wide) set.glue.select_rows_wide else set.glue.select_rows, .{ .grid = .{ .x = @intCast(n) }, .block = .{ .x = if (wide) 1024 else 128 } }, stream, &sel);
         stamp.end();
     }

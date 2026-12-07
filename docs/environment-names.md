@@ -650,6 +650,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_HEAD_BITS` | release, tool, test | other |
 | `TF_GLM_HOST_CACHE` | release, tool, test | other |
 | `TF_GLM_INDEX_CUDA` | release, tool, test | other |
+| `TF_GLM_INDEX_SHARE` | release, tool, test | other |
 | `TF_GLM_INDEX_SPLIT` | release, tool, test | other |
 | `TF_GLM_KDA_DECODE_WIDE` | release, tool, test | other |
 | `TF_GLM_KDA_PAD` | release, tool, test | other |
