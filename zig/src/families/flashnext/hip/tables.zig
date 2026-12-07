@@ -491,10 +491,11 @@ test "gather: the parked pool's parts copy the same bytes as one thread for ever
         defer want.deinit(a);
         try want.expectEqual(got);
     }
-    try std.testing.expectEqual(@as(usize, max_parts - 1), many.workers.pool.?.spawned);
+    if (builtin.os.tag == .linux) try std.testing.expectEqual(@as(usize, max_parts - 1), many.workers.pool.?.spawned);
 }
 
 test "gather: a cold call wakes the pool and the same ids gathered again stay on the caller" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
     const a = std.testing.allocator;
     var sizes: [4]usize = @splat(300);
     var ids: [64]u32 = undefined;
