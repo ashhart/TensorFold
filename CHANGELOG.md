@@ -29,6 +29,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Core: planners for low-memory model placement and exact multi-disk expert striping are added with no caller yet, so serving does not change (#4423).
 
 - Qwen4 Metal: adds BF16 MoE serving (`qwen4_moe`/`qwen4_moe_text`), opt-in Metal 4 NAX and fused EXL3 MoE kernels (`moe_exl3_nax.metal`, `moe_exl3.metal`, behind `TF_METAL4=1`, default Metal 3 unchanged), `--vision` with 3D M-RoPE (`qwen4_vision.zig`), and presence/frequency penalty rows, contributed by @BobClawblaw (#7058).
+- CUDA DFlash 2: `TF_Q35_DFLASH_CONTEXT_HOLD=1` (default off) uses an 8-row proposal pass for a hold while every stream in the frame is under 16,384 tokens, and the 16-row pass otherwise; accepted tokens are unchanged (#5291).
 
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
