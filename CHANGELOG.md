@@ -116,6 +116,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
 
+- DeepSeek-V4.1 on Metal: one-row FP8 projections take the `f` row block, and wide projections whose K is not a whole number of 1024s move to the MMA tile from 6 rows instead of 5, as back-to-back layer timings measure. Every FP8 kernel gives the same bits, so tokens are unchanged. `TF_DSV41_TIMING_HOT=1` makes `time-dsv41-metal-real` replay a layer back to back after a spin (#3406). Thanks to @gilby.
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
 - Inkling 2 Mini on XPU (Intel Arc Pro B70): the XPU open names the model and refuses it until its engine lands; the Xe2 DPAS arithmetic is a host model checked against the card; the attention kernels (prep, bias table, decode, prompt, merge) are under the kernel contract with named baselines, byte-equal across decode, verify, prompt and stream groupings, not yet served (#5525, refs #5026).
