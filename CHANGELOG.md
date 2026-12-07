@@ -4,19 +4,17 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
+
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
 
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
 
 - DeepSeek V4.1 Flash Metal: add bounded 6-component MXFP4 SSD expert residency (FSR) with 32 GiB admission caps, uncached AIO prefetch, and 0-ULP Metal GPU parity (#3667, #6776).
 
-
-
 - CLI: `tensorfold info` now inspects packed Qwen4 MoE TFQ5 checkpoints before the Flash Next affine planner runs, reporting family, nested context length, stored shard bytes, and missing or invalid shard filenames (#6290). Thanks to @aakaash9.
 
 - Desktop app: Settings → Engine advanced can choose a control vector file, through the system file picker only, and a strength, which the app passes to the local engine as `--glp` and `--glp-alpha` at its next start; it is off until turned on and offered only when the engine lists `--glp` among its serve flags, a new file or strength restarts a loaded model, and audit records keep only the on/off state and strength, never the file's path (#1951). Thanks to @BlivionIaG.
-
-
 
 - GLM-5.3 AX (glm_ax): the host-only config, the MLX q4g64 weight map and named refusals, a first slice toward serving it (part of #5285). Thanks to @drowzeys.
 
@@ -108,13 +106,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 
-
-
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 
-- Qwen on CUDA: `TF_X_PROBE_CACHE=1` (default `0`, off) keeps the startup identity probe's hash and rate in a small local record and reuses it on a later start with the same build, checkpoint, prompt and drafter files, device, kept-state policy and process settings; `verify` probes again and logs whether the record matches. `TF_X_PROBE_CACHE_DIR` sets the folder. Starts without the setting run the probe as before (#6400). Thanks to @jojomondag.
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
@@ -177,43 +172,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
@@ -454,10 +412,7 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
-
 - GLM-5.3-Flash Metal: enable structured output and forced tool_choice on one Mac while keeping speed-up pairs refusing grammars (#6720). Thanks to @krunkosaurus.
-
-
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
