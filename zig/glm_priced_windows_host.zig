@@ -116,6 +116,20 @@ test "GLM priced windows: actual native publication body and startup cleanup com
     std.mem.doNotOptimizeAway(&glm.native.priceWindows);
 }
 
+test "GLM priced windows: the current stream-count cut remains authoritative when pricing is off" {
+    const Lane = struct { held_n: usize = 0, chances: [7]f64 = @splat(0.9) };
+    const requests = [_]struct { depth: usize }{.{ .depth = 7 }};
+    const knobs = try glm.dflash_draw.Knobs.parse(null, null, null, "1:0.95,4:0.5");
+    var off: Lane = .{};
+    var on: Lane = .{};
+    const cut = knobs.cutFor(1, 0.7);
+    glm.copy_policy.blockChancesWithCut(&requests, &[_]*Lane{&off}, false, cut);
+    glm.copy_policy.blockChancesWithCut(&requests, &[_]*Lane{&on}, true, cut);
+    try t.expectEqual(@as(f64, 0.9), off.chances[0]);
+    for (off.chances[1..]) |p| try t.expectEqual(@as(f64, 0), p);
+    for (on.chances) |p| try t.expectEqual(@as(f64, 0.9), p);
+}
+
 test "GLM priced windows: failed-race fallback releases scratch, resets form and idles, cleanup failure propagates" {
     const Owner = struct {
         order: usize = 0,
