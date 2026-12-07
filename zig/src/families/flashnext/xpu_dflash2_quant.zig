@@ -1,4 +1,4 @@
-//! ! Host quantization, Xe2 DPAS tile views, RoPE frequencies, TP gather math and weight loading for Flash Next
+//! Host quantization, Xe2 DPAS tile views, RoPE frequencies, TP gather math and weight loading for the drafter.
 const std = @import("std");
 const core = @import("core");
 const ld = @import("xpu_load.zig");
@@ -115,7 +115,7 @@ pub fn quantize(pool: ?*host_pool.Pool, src: []const u8, n: usize, k: usize, w: 
     if (parts > 1) try pool.?.run(parts, .{ .ctx = &job, .run = QuantJob.part }) else job.rows(0, n);
 }
 
-/// Output rows [lo, lo + len) of a tile-packed Q4 or dense BF16 matrix (`lo` a multiple of 16): a view at byte
+/// Output rows [lo, lo + len) of a tile-packed Q4 or dense BF16 matrix (`lo` a multiple of 16), as a view: no copy.
 pub fn rowView(q: Projection, lo: usize, len: usize) Projection {
     std.debug.assert(lo % 16 == 0 and lo + len <= q.n);
     if (q.s == null) return .{ .w = off(q.w.?, lo * q.k * 2), .n = len, .k = q.k };
@@ -129,7 +129,7 @@ pub fn viewOffsets(k: usize, lo: usize) struct { w: usize, sb: usize } {
     return .{ .w = (lo / 16) * groups * 64 * 4, .sb = (lo / 16) * groups * 16 * 2 };
 }
 
-/// TP > 1 drafting: the drafter runs on rank 0, every rank projects the draft rows on its contiguous LM-head slice
+/// TP > 1 drafting: the vocab splits into equal LM-head slices, and the block fits a verify window.
 pub fn tpCheck(vocab: usize, tp: usize, block: usize) !void {
     if (tp == 0 or vocab % tp != 0) return error.DrafterVocabSplit;
     if (block < 2 or block - 1 > ld.max_verify_rows or block > max_block) return error.DrafterBlockTooWide;
@@ -171,7 +171,7 @@ pub const Loader = struct {
         return l.d.upload(try l.bf16(name, shape));
     }
 
-    /// The named [rows[i], k] BF16 matrices stacked by rows, packed into the target image's DPAS tile layout
+    /// The named [rows[i], k] BF16 matrices stacked by rows: kept BF16 for an FP8 target, else packed as Q4 tiles.
     pub fn proj(l: *Loader, names: []const []const u8, rows: []const usize, k: usize) !Projection {
         var n: usize = 0;
         for (rows) |r| n += r;
