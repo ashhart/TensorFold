@@ -49,6 +49,7 @@ const qwen27 = [_]Record{
     nativeRecord("flashnext_fp8", "fn_moe_up_dpas", 256, 8320, 16),
     nativeRecord("flashnext_fp8", "fn_moe_down_1", 64, 256, 16),
     nativeRecord("flashnext_fp8", "fn_moe_down_dpas", 128, 8192, 16),
+    nativeRecord("flashnext_fp8", "fn_qsa_select", 256, 3104, 16),
     nativeRecord("flashnext_fp8", "fn_split_columns", 256, 0, 16),
     nativeRecord("flashnext_fp8", "fn_moe_combine_pair", 256, 0, 16),
     .{
