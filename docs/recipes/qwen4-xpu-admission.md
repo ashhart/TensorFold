@@ -7,6 +7,11 @@ SiLU, sigmoid output gates, FP32 recurrent state, unbiased attention, separate e
 RMS epsilon `1e-6`, rotary fraction `0.25` and default RoPE with theta `10000000`.
 Missing fields, wrong scalar types and incompatible values return `UnsupportedXpuFlashNextShape`.
 The published configuration remains admitted. The existing affine `qwen4_exp` path keeps its gate.
+The MLX affine 4-bit, group-32 checkpoint (`bits` 4, `group_size` 32 and `mode` `affine` when given, under
+`quantization_config` or `quantization`) passes the same gate and runs the `flashnext35` kernel image, which needs no
+build flag. Other bit widths, group sizes and modes return `UnsupportedQwen4XpuFormat`.
+On XPU, `--context` is capped at 262,144 tokens (default 16,384), below this checkpoint's 1,048,576-token
+`max_position_embeddings`.
 
 Host checks:
 
