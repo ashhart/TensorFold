@@ -142,15 +142,11 @@ pub const Engine = struct {
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        const mtp_root: ?[]const u8 = if (e.cfg.mtp.layers > 0 and index.hasMtp(map)) index.mtpRoot(map) else null;
-        if (e.cfg.mtp.layers > 0 and mtp_root == null)
-            std.log.warn("Flash Next HIP: config declares MTP layers, but index has no mtp.* tensors; serving without MTP drafting", .{});
-        e.weights = try loader.load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, mtp_root);
+        e.weights = try loader.load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, index.optionalMtpRoot(map, e.cfg.mtp.layers));
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
         const spelling = index.ngramSpelling(map);
-        const ngram_layout = try index.ngramLayout(map, &e.cfg);
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling, ngram_layout);
+        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling, try index.ngramLayout(map, &e.cfg));
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);
