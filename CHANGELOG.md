@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3 AX (glm_ax): the host-only config, the MLX q4g64 weight map and named refusals, a first slice toward serving it (part of #5285). Thanks to @drowzeys.
+
 - witness: admit drafted Qwen3.8-27B + DFlash2 on Metal (Part of #5177) (#6279). Thanks to @lxman.
 
 - Benchmark: canonicalize renamed `qwen4_moe` model types (`qwen4_moe`, `qwen4_moe_text`, `qwen4_moe_vision`) in `drafter.modelType` so `benchmark` admits the same checkpoints as `serve` and records the canonical family (#6701, fixes #6697). Thanks @joshuaswarren.
@@ -43,7 +45,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- glm_ax: host-only config, an MLX q4g64 weight map and named refusals for GLM-5.3 (#5922).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
