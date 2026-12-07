@@ -7,6 +7,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
 
 - Qwen3.5 CUDA: opt-in wide decode attention merge with one thread per head value (`TF_QWEN_MERGE_WIDE=1`, off by default) and full 8-32 head / 1-128 row contract coverage (#6185). Thanks @jojomondag.
+- Add opt-in GLPv3 control vectors for DeepSeek-V4.1 on CUDA and Inkling 2 on Metal, preserving default execution (#5330).
 
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
 
@@ -306,7 +307,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - CUDA: Ripple-65B-Preview drafts with the publisher's DFlash2 drafter on the two-GPU `--tp 2` path (`--drafter <dir>` on both ranks, BF16 weights as published, `--drafter-bits 0`; every other value is refused by name) (#2523). Thanks to @ajensenwaud.
 
-- CUDA and Metal: additive GLPv3 control vectors (`--glp FILE`, `--glp-alpha`) apply per-pass directions at DeepSeek-V4.1's `hc_fold_pre_engram` site and at Qwen3.8-27B's post-block residual site; with no vector loaded the launch list, kernels and saved-state identity are unchanged (#4273).
 - Fixed MiniMax and LFM2 tool-call parsing dropping a valid call that follows a junk opener (#6141).
 
 - Fixed streamed tool-call parsing dropping subsequent calls when an envelope contained unexpected text (#6106).

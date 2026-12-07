@@ -5,6 +5,7 @@ const fwd = @import("forward.zig");
 test "CUDA target reports a fully reused prompt and clears the receipt before a rejected request" {
     const ids = [_]u32{ 11, 22, 33 };
     var forward: fwd.Forward = undefined;
+    forward.opts = .{};
     forward.slot.pos = ids.len;
     forward.slot.pending = null;
     var gpu: target.GpuTarget = .{ .f = &forward, .resume_first = 99 };
