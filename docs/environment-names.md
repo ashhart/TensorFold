@@ -965,6 +965,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_COPY_MATCH` | tool, test | other |
 | `XPU_CTX` | tool | other |
 | `XPU_DEVICE_ID` | tool, test | other |
+| `XPU_DFLASH2_TAP_MODE` | tool, test | other |
 | `XPU_DRAFTER` | tool | loads |
 | `XPU_DUMP` | tool, test | writes-content |
 | `XPU_DUMP_H` | tool, test | writes-content |

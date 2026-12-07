@@ -150,15 +150,10 @@ pub fn Xpu(comptime S: type) type {
         /// What the round loop reads at setup: one stream; with a head, drafted windows of up to 16 rows.
         pub fn facts(self: *const Self) lanes.Model {
             if (comptime @hasDecl(S.Engine, "copy_only")) return .{ .exact_width = max_rows, .gpu_tokens = false, .mtp = false, .speculate = false, .speculate_early = false, .plain_guard = true, .window_costs = self.costs[0..max_rows], .hidden_rows = self.streams > 1, .batch_rows = max_rows, .draft_step_ms = self.mtp_ms, .max_streams = self.streams, .copy_match = self.copy_match };
-            if (self.plainSequences()) return .{
-                .exact_width = 1,
-                .gpu_tokens = false,
-                .plain_share = self.streams > 1,
-                .hidden_rows = self.streams > 1,
-                .batch_rows = max_rows,
-                .max_streams = self.streams,
-            };
+            if (self.plainSequences()) return .{ .exact_width = 1, .gpu_tokens = false, .plain_share = self.streams > 1, .hidden_rows = self.streams > 1, .batch_rows = max_rows, .max_streams = self.streams };
             if (!self.drafting()) return .{ .exact_width = 1, .gpu_tokens = false, .mtp = false, .speculate = false, .speculate_early = false, .max_streams = 1 };
+            const fixed_block = if (comptime @hasDecl(S.Engine, "fixedDraftBlock")) S.Engine.fixedDraftBlock(self.e) else false;
+            const max_drafts = if (comptime @hasDecl(S.Engine, "maxDrafts")) S.Engine.maxDrafts(self.e) else max_rows - 1;
             return .{
                 .exact_width = max_rows,
                 .gpu_tokens = false,
@@ -166,7 +161,7 @@ pub fn Xpu(comptime S: type) type {
                 .speculate = true,
                 .speculate_early = false,
                 .plain_guard = true, // a round drafts only when its depth beats the decode step on the measured costs
-                .drafts = if (@hasDecl(S.Engine, "maxDrafts")) S.Engine.maxDrafts(self.e) else max_rows - 1,
+                .drafts = max_drafts,
                 .draft_probabilities = has_probs,
                 .plain_streams = if (has_probs) 16 else 0,
                 .window_costs = self.costs[0..max_rows],
@@ -174,6 +169,10 @@ pub fn Xpu(comptime S: type) type {
                 .hidden_rows = self.streams > 1, // a round's windows of several streams, one after another
                 .batch_rows = if (@hasDecl(S.Engine, "verifyMulti")) max_rows else max_rows * self.streams,
                 .max_streams = self.streams,
+                .fixed_draft_block = fixed_block,
+                .allocate_shared_drafts = fixed_block,
+                .granted_depth = if (fixed_block) has_probs else false,
+                .draft_slack = if (fixed_block and has_probs) max_drafts else 0,
             };
         }
 

@@ -4,6 +4,7 @@ const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const host_cache = @import("xpu_host_cache.zig");
 const fwd = @import("xpu_forward.zig");
+const dflash2 = @import("xpu_dflash2.zig");
 
 const Runner = fwd.Runner;
 const linear_n = ld.linear_n;
@@ -57,6 +58,7 @@ pub const Seq = struct {
     win_rows: u32 = 0,
     win_history: [2]i64 = .{ 0, 0 },
     win_ids: [max_verify_rows]u32 = @splat(0),
+    df: dflash2.SeqState = .{}, // --drafter: DFlash2 context ring, open window taps, cursors
 };
 
 /// Prompt-cache snapshot at prompt position `at`.
@@ -76,6 +78,8 @@ pub const Snap = struct {
     mtp_pooled: [max_tp]?*anyopaque = @splat(null),
     last_streams: [max_tp]*anyopaque = undefined,
     host_slab: ?[]align(4096) u8 = null,
+    df_ring: ?*anyopaque = null, // --drafter: saved DFlash2 ring on rank 0
+    df_cur: dflash2.Cursor = .{},
 };
 
 /// Per-rank activation scratch sized for up to `chunk_rows` (64) rows.
@@ -242,7 +246,8 @@ pub fn seqBytesPerRank(r: *const Runner, cap: usize) usize {
     const ik_b = cap * index_dim * 2;
     const pl_b = ((cap + index_ratio - 1) / index_ratio) * index_dim * 2;
     const attn_total = r.shp.model.attention() + @as(usize, @intFromBool(r.has_mtp));
-    return r.shp.model.linear() * (conv_b + 2 * st_b + sproj_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 2 * max_verify_rows + 2) * r.shp.model.wide() * 2;
+    const base = r.shp.model.linear() * (conv_b + 2 * st_b + sproj_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 2 * max_verify_rows + 2) * r.shp.model.wide() * 2;
+    return base + if (r.df) |df| df.seqBytes() else 0;
 }
 
 pub fn initSeqValue(r: *Runner, cap: usize) !Seq {
@@ -285,6 +290,10 @@ pub fn initSeqValue(r: *Runner, cap: usize) !Seq {
         rs.mtp_out = try d.allocZero(r.shp.model.wide() * 2);
         s.ranks[rk] = rs;
         r.gpus[rk] = d.g;
+    }
+    if (r.df) |df| {
+        try df.initSeq(&r.devs[0], &s.df);
+        r.gpus[0] = r.devs[0].g;
     }
     return s;
 }
@@ -332,6 +341,10 @@ pub fn freeSeq(r: *Runner, s: *Seq) void {
         d.freeBuf(rs.mtp_out, r.shp.model.wide() * 2);
         r.gpus[rk] = d.g;
     }
+    if (r.df) |df| {
+        df.freeSeq(&r.devs[0], &s.df);
+        r.gpus[0] = r.devs[0].g;
+    }
     r.gpa.destroy(s);
 }
 
@@ -352,6 +365,7 @@ pub fn resetSeq(r: *Runner, s: *Seq) !void {
         }
         try d.zeroBuf(rs.ple_tail, ple_tail_n * r.shp.model.wide() * 2);
     }
+    if (r.df) |df| try df.resetSeq(&r.devs[0], &s.df);
     s.pos = 0;
     s.history = .{ r.eos, r.eos };
     s.win_open = false;
@@ -369,7 +383,7 @@ pub fn snapBytes(r: *const Runner, at: u32) u64 {
     const pl_b: u64 = @as(u64, (at + 3) / 4) * index_dim * 2;
     const attn_total: u64 = r.shp.model.attention() + @as(u64, @intFromBool(r.has_mtp));
     const per_rank = r.shp.model.linear() * (conv_b + st_b) + attn_total * (2 * kv_b + ik_b + pl_b) + (ple_tail_n + 1) * r.shp.model.wide() * 2;
-    return per_rank * @as(u64, r.tp);
+    return per_rank * @as(u64, r.tp) + if (r.df) |df| @as(u64, df.ringBytes()) else 0;
 }
 
 pub fn snapSave(r: *Runner, at: u32) !*Snap {
@@ -423,6 +437,13 @@ pub fn snapSave(r: *Runner, at: u32) !*Snap {
         }
         r.gpus[rk] = d.g;
     }
+    if (r.df) |df| {
+        const d0 = &r.devs[0];
+        sn.df_ring = try d0.allocBuf(df.ringBytes());
+        try d0.copy(sn.df_ring.?, s.df.ring.?, df.ringBytes());
+        sn.df_cur = s.df.cur;
+        r.gpus[0] = d0.g;
+    }
     try r.syncAll();
     return sn;
 }
@@ -457,6 +478,12 @@ pub fn snapRestore(r: *Runner, sn: *const Snap) !void {
             if (ik_b > 0) try d.copy(rs.mtp_ikc.?, sn.mtp_ikc[rk].?, ik_b);
             if (pl_b > 0) try d.copy(rs.mtp_pooled.?, sn.mtp_pooled[rk].?, pl_b);
         }
+    }
+    if (r.df) |df| {
+        if (sn.df_ring) |ring| {
+            try r.devs[0].copy(s.df.ring.?, ring, df.ringBytes());
+            s.df.cur = sn.df_cur;
+        } else try df.resetSeq(&r.devs[0], &s.df);
     }
     try r.syncAll();
     s.pos = sn.at;
@@ -499,5 +526,66 @@ pub fn snapDrop(r: *Runner, sn: *Snap) void {
         if (sn.mtp_pooled[rk]) |p| d.freeBuf(p, pl_b);
         r.gpus[rk] = d.g;
     }
+    if (sn.df_ring) |ring| {
+        if (r.df) |df| r.devs[0].freeBuf(ring, df.ringBytes());
+        r.gpus[0] = r.devs[0].g;
+    }
     r.gpa.destroy(sn);
+}
+
+/// --drafter: loads the DFlash2 drafter in `dir` onto rank 0 (TP 1, 2 or 4) and allocates `own.df`.
+pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool) !void {
+    if (r.has_mtp) return error.DrafterWithMtp;
+    const d0 = &r.devs[0];
+    const df = try dflash2.Drafter.load(r.gpa, r.io, r.ngram.pool, d0, dir, r.shp.model.hidden, r.shp.model.layers, vocab, r.chunk_cap, tap_mixed);
+    errdefer r.gpa.destroy(df);
+    if (r.tp > 1) try dflash2.tpCheck(vocab, r.tp, df.cfg.block);
+    r.gpus[0] = d0.g;
+    df.host_id = try allocHostSlice(i32, d0, r.gpus[0..r.tp], dflash2.max_block);
+    df.host_p = try allocHostSlice(f32, d0, r.gpus[0..r.tp], dflash2.max_block);
+    try df.initSeq(d0, &r.own.df);
+    r.gpus[0] = d0.g;
+    if (r.tp > 1) {
+        for (1..r.tp) |rk| try r.devs[rk].g.makeResident(df.h, dflash2.max_block * dflash2.hidden * 2);
+        for (0..r.tp) |rk| r.gpus[rk] = r.devs[rk].g;
+        try ze.Gpu.sharedEvents(r.gpus[0..r.tp], r.df_evs[0..r.tp]);
+        for (0..r.tp) |rk| r.devs[rk].g = r.gpus[rk];
+    }
+    r.df = df;
+}
+
+/// Up to `want` DFlash2 drafts after `anchor` at the bound stream's position `committed` (TP 1, 2 or 4).
+pub fn dflashPropose(r: *Runner, anchor: u32, committed: usize, want: usize, out: []u32, probs: []f64) !usize {
+    const df = r.df orelse return 0;
+    try fwd.ops.checkIds(&.{anchor});
+    if (r.tp == 1) return df.propose(&r.devs[0], &r.cur.df, r.weights[0].embed, r.weights[0].head, anchor, committed, want, out, probs);
+    const d0 = &r.devs[0];
+    const nd = try df.proposeHidden(d0, &r.cur.df, r.weights[0].embed, anchor, committed, @min(want, @min(out.len, probs.len)));
+    if (nd == 0) return 0;
+    defer {
+        for (1..r.tp) |rk| r.devs[rk].sync() catch {};
+        d0.sync() catch {};
+        for (r.df_evs[0..r.tp]) |ev| if (ev != null) {
+            ze.check(d0.g.api.zeEventHostReset(ev)) catch {};
+        };
+    }
+    const rows_b = nd * dflash2.hidden * 2;
+    try ze.check(d0.g.api.zeCommandListAppendSignalEvent(d0.list, r.df_evs[0]));
+    for (1..r.tp) |rk| {
+        const d = &r.devs[rk];
+        const a = &r.acts[rk];
+        try ze.check(d.g.api.zeCommandListAppendWaitOnEvents(d.list, 1, r.df_evs[0..1].ptr));
+        try d.copy(a.mixed, df.drafts(), rows_b);
+        try fwd.ops.linearBf16(d, r.weights[rk].head, a.mixed, a.shard_logits, nd);
+        try ze.check(d.g.api.zeCommandListAppendSignalEvent(d.list, r.df_evs[rk]));
+    }
+    try fwd.ops.linearBf16(d0, r.weights[0].head, df.drafts(), r.acts[0].shard_logits, nd);
+    try df.proposeSelector(d0, nd);
+    try ze.check(d0.g.api.zeCommandListAppendWaitOnEvents(d0.list, @intCast(r.tp - 1), r.df_evs[1..r.tp].ptr));
+    const vp = r.shp.vocab_per;
+    for (0..nd) |row| for (0..r.tp) |src_rk| {
+        const cp = dflash2.shardCopy(row, src_rk, vocab, vp);
+        try d0.copy(ld.off(df.logits, cp.dst), ld.off(r.acts[src_rk].shard_logits, cp.src), cp.len);
+    };
+    return df.proposeFinish(d0, anchor, nd, out, probs);
 }

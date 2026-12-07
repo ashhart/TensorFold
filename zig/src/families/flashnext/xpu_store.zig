@@ -180,11 +180,31 @@ pub const Kernels = struct {
     bf16_to_f32: ze.H,
 };
 
+/// The DFlash2 drafter (`--drafter`, `fn_dflash2.cl`, image flashnext_dflash2).
+pub const DFlash2Kernels = struct {
+    tap_hc_mean: ze.H,
+    tap_copy: ze.H,
+    embed_bf16: ze.H,
+    embed_q4: ze.H,
+    rmsnorm: ze.H,
+    add_rmsnorm: ze.H,
+    conv: ze.H,
+    ctx_kv: ze.H,
+    block_qkv: ze.H,
+    attend: ze.H,
+    attend_merge: ze.H,
+    silu_mul: ze.H,
+    topk_1: ze.H,
+    topk_2: ze.H,
+    walk: ze.H,
+};
+
 pub const Dev = struct {
     model: geometry.Shape,
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
+    kf_df2: ?DFlash2Kernels = null, // set by loadDFlash2 (`--drafter`)
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
@@ -248,6 +268,28 @@ pub const Dev = struct {
             .bf16_to_f32 = try d.loadK(m, "fn_bf16_to_f32", 256),
         };
         return d;
+    }
+
+    /// Load the DFlash2 drafter image (`--drafter`) into `d.kf_df2`.
+    pub fn loadDFlash2(d: *Dev) !void {
+        const m = try d.g.module(&kbin.flashnext_dflash2);
+        d.kf_df2 = .{
+            .tap_hc_mean = try d.loadK(m, "fn_df2_tap_hc_mean", 256),
+            .tap_copy = try d.loadK(m, "fn_df2_tap_copy", 256),
+            .embed_bf16 = try d.loadK(m, "fn_df2_embed_bf16", 256),
+            .embed_q4 = try d.loadK(m, "fn_df2_embed_q4", 256),
+            .rmsnorm = try d.loadK(m, "fn_df2_rmsnorm", 256),
+            .add_rmsnorm = try d.loadK(m, "fn_df2_add_rmsnorm", 256),
+            .conv = try d.loadK(m, "fn_df2_conv", 256),
+            .ctx_kv = try d.loadK(m, "fn_df2_ctx_kv", 16),
+            .block_qkv = try d.loadK(m, "fn_df2_block_qkv", 16),
+            .attend = try d.loadK(m, "fn_df2_attend", 128),
+            .attend_merge = try d.loadK(m, "fn_df2_attend_merge", 16),
+            .silu_mul = try d.loadK(m, "fn_df2_silu_mul", 256),
+            .topk_1 = try d.loadK(m, "fn_df2_topk16_stage1", 256),
+            .topk_2 = try d.loadK(m, "fn_df2_topk16_stage2", 256),
+            .walk = try d.loadK(m, "fn_df2_walk", 256),
+        };
     }
 
     fn loadK(d: *Dev, m: ze.H, name: [*:0]const u8, wg: u32) !ze.H {
