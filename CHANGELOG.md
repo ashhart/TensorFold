@@ -30,6 +30,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM-5.3-Flash on CUDA: a request whose prompt, reply and verify window cannot fit the engine, or whose KV pages cannot fit its table, is refused at admission with the backend's words instead of raising `PromptTooLong` inside the prompt pass and tearing down a TP pair (#6792).
 - vulkan_tf: the loader reports the device memory it needs before allocating, an out-of-memory request gets a clear 503, the KV grows only as far as a request needs, and numeric and kwargs reasoning effort reach the prompt (#5776, #5777, #5778).
 
+- Flash Next on CUDA: `TF_FLASHNEXT_ROUTED_PLAN=1` leaves the shared-only item out of one-rank routed expert plans, keeping selection, accumulation order, rounding and output bytes; default off (#5415).
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
