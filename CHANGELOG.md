@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
+
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
 
 - ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
@@ -21,7 +23,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
-- metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
 
