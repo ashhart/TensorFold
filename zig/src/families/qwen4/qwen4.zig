@@ -154,6 +154,7 @@ test {
     _ = @import("../../../tests/qwen4/ple_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("loop4hc_runtime_test.zig");
+    _ = @import("exl3_checkpoint_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");

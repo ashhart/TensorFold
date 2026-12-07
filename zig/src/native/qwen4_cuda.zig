@@ -144,6 +144,11 @@ test "Qwen4 EXL3 CUDA admission: default off refuses EXL3 and leaves non-EXL3 un
     defer exl3_dir.cleanup();
     try exl3_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}" });
     const exl3_path = try exl3_dir.dir.realPathFileAlloc(io, ".", a);
+    var mia_dir = std.testing.tmpDir(.{});
+    defer mia_dir.cleanup();
+    try mia_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":\"always\",\"bits\":3,\"expert_bpw\":2.6667,\"head_bits\":6,\"mtp_quantized\":true}}" });
+    const mia_path = try mia_dir.dir.realPathFileAlloc(io, ".", a);
+    try std.testing.expect(F.exl3_checkpoint.matches(a, io, mia_path, "qwen4_exp"));
 
     var bf16_dir = std.testing.tmpDir(.{});
     defer bf16_dir.cleanup();
