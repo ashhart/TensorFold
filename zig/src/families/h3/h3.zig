@@ -100,7 +100,6 @@ pub const Model = struct {
     kr: mtl.Buffer,
     vr: mtl.Buffer,
     cr: mtl.Buffer,
-    wide: mtl.Buffer,
     act: mtl.Buffer,
     // queries, keys and values in tile order, the tiles' means, scores, chosen tiles, pooled branch
     tq: mtl.Buffer,
@@ -186,9 +185,13 @@ pub const Model = struct {
 
         const all = try @import("source.zig").library(gpa, heads, self.slots(), self.tiles, options.defines);
         defer gpa.free(all);
-        const lib = try mtl.Library.fromSource(device, all, mtl.CompileOptions.mlx());
-        defer lib.deinit();
-        for (kernels.names, 0..) |kernel, i| self.pipelines[i] = try mtl.Pipeline.init(device, lib, kernel, false);
+        {
+            const pool = mtl.objc.Pool.push();
+            defer pool.pop();
+            const lib = try mtl.Library.fromSource(device, all, mtl.CompileOptions.mlx());
+            defer lib.deinit();
+            for (kernels.names, 0..) |kernel, i| self.pipelines[i] = try mtl.Pipeline.init(device, lib, kernel, false);
+        }
 
         self.prompt = try case.copy(u16, gpa, try case.at("text", .bf16, self.text * hidden), self.text * hidden);
         self.final_table = try self.held("final", .bf16, times * 2 * hidden);
@@ -224,9 +227,9 @@ pub const Model = struct {
         self.line = try device.buffer(rows * 4, shared);
         self.time = try device.buffer(rows * 4, shared);
         inline for (.{ "x", "y", "xn" }) |f| @field(self, f) = try device.buffer(rows * hidden * 2, shared);
-        inline for (.{ "qr", "kr", "vr", "cr" }) |f| @field(self, f) = try device.buffer(rows * inner * 2, shared);
+        self.qr = try device.buffer(rows * inner * 2, shared);
+        inline for (.{ "kr", "vr", "cr" }) |f| @field(self, f) = try device.buffer(if (self.base) 16 else rows * inner * 2, shared);
         self.qkv = try device.buffer(if (self.base) rows * 3 * inner * 2 else 16, shared);
-        self.wide = try device.buffer(rows * 2 * self.mlp * 2, shared);
         self.act = try device.buffer(rows * self.mlp * 2, shared);
         // padding slots are never written and must read as zeros
         const slot_bytes = heads * total * head_dim * 2;
@@ -280,7 +283,7 @@ pub const Model = struct {
         for (self.blocks) |b| b.tables.buffer.deinit();
         inline for (.{ "final_table", "final_norm", "w_video_in", "b_video_in", "w_video_out", "b_video_out", "cos", "sin", "slot", "sizes" }) |f| @field(self, f).buffer.deinit();
         if (self.audio > 0) inline for (.{ "w_audio_in", "b_audio_in", "w_audio_out", "b_audio_out" }) |f| @field(self, f).buffer.deinit();
-        inline for (.{ "row_of", "all_tiles", "line", "time", "x", "y", "xn", "qr", "kr", "vr", "cr", "qkv", "wide", "act", "tq", "tk", "tv", "qp", "kp", "vp", "coarse", "tile_scores", "chosen", "condition_latents", "video_latents", "audio_latents", "normed", "video_velocity", "audio_velocity" }) |f| @field(self, f).deinit();
+        inline for (.{ "row_of", "all_tiles", "line", "time", "x", "y", "xn", "qr", "kr", "vr", "cr", "qkv", "act", "tq", "tk", "tv", "qp", "kp", "vp", "coarse", "tile_scores", "chosen", "condition_latents", "video_latents", "audio_latents", "normed", "video_velocity", "audio_velocity" }) |f| @field(self, f).deinit();
         self.queue.deinit();
         self.gpa.free(self.blocks);
         self.gpa.free(self.prompt);
