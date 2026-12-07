@@ -1,6 +1,7 @@
 //! One stream (Python LaneStream) and the round loop's state for it (Python's dicts keyed by stream id).
 const std = @import("std");
 const grammar = @import("grammar.zig");
+const draft_hint = @import("draft_hint.zig");
 const shape = @import("shape.zig");
 const plan_lanes = @import("plan_lanes.zig");
 const Allocator = std.mem.Allocator;
@@ -147,6 +148,7 @@ pub const Spec = struct {
     logprobs: ?u8 = null, // the target's log probabilities for each committed token, with this many best tokens
     prompt_logprobs: ?u8 = null, // and for each prompt token after the first, with ranks (the prompt pass starts at 0)
     grammar: ?*grammar.Constraint = null, // structured output: the reply stays in it (the creator frees it)
+    draft_hint: ?*draft_hint.Hint = null, // non-binding draft hint: proposes drafts without masking draws
     decode_spans: []const [2]u32 = &.{}, // prompt rows an earlier reply decoded (Request.decode_spans), for backends that keep their bits
     images: []const Image = &.{}, // in prompt order; the backend's tower fills their rows
     audios: []const Audio = &.{}, // in prompt order; the backend's audio encoder fills their rows
@@ -187,6 +189,7 @@ pub const Stream = struct {
     shared_prefixes: []const u32,
     logprobs: ?u8 = null,
     grammar: ?*grammar.Constraint = null, // follows each committed token; its masks keep the draws inside it
+    draft_hint: ?*draft_hint.Hint = null, // follows committed tokens; proposes drafts without masking
     problem: []const u8 = "", // why a stream finished with `error` (static text)
     rows: std.ArrayList(Row) = .empty, // with `logprobs`: one a token of emitted(), in order
     prompt_logprobs: ?u8 = null,
@@ -296,6 +299,7 @@ pub const Stream = struct {
             .logprobs = spec.logprobs,
             .prompt_logprobs = spec.prompt_logprobs,
             .grammar = spec.grammar,
+            .draft_hint = if (spec.drafts) spec.draft_hint else null,
             .decode_spans = spec.decode_spans,
             .images = spec.images,
             .audios = spec.audios,
@@ -495,6 +499,7 @@ pub const Stream = struct {
                 }
             }
             s.context.appendAssumeCapacity(t);
+            if (s.draft_hint) |h| h.follow(t);
             if (rows.len > 0) s.rows.appendAssumeCapacity(rows[i]);
             landed += 1;
             if (@as(i64, t) == s.think_end) {
