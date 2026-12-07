@@ -539,9 +539,10 @@ pub const Store = struct {
         return avail >= need;
     }
 
-    /// Rebuilds NVMe entries on restart (ranks then intersect them), deltas on their bases' paths; returns how many.
+    /// Rebuilds NVMe entries on restart (single rank); split tiers use reconcileSplit with rank agreement.
     pub fn reconcile(s: *Store) !u32 {
         const d = s.disk orelse return 0;
+        if (d.opts.world > 1) return error.SplitReconcileRequiresPeer;
         var found: std.ArrayList(Disk.Found) = .empty;
         defer {
             for (found.items) |f| s.gpa.free(f.ids);
@@ -559,6 +560,11 @@ pub const Store = struct {
             s.index.get(r.id).extra.used = s.clock;
         }
         return @intCast(found.items.len);
+    }
+
+    /// Rebuilds NVMe entries across split ranks: agrees on shards held by every rank in rank 0's canonical order.
+    pub fn reconcileSplit(s: *Store, peer: ?@import("reconcile_split.zig").Peer) !u32 {
+        return @import("reconcile_split.zig").reconcile(s, peer);
     }
 
     /// Idle resident chats and the pool bytes held by entries alone.
