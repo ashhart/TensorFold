@@ -441,6 +441,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
+- server: benchmark family checks, receipts and chatOnly read the canonical `model_type`, so checkpoints declaring `qwen4_moe`/`_text`/`_vision` admit where serve already does (#6701, fixes #6697). Thanks to @joshuaswarren.
+
 - GLM-5.3-Flash Metal: enable structured output and forced tool_choice on one Mac while keeping speed-up pairs refusing grammars (#6720). Thanks to @krunkosaurus.
 
 
