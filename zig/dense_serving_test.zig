@@ -23,8 +23,8 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("52e80ad7b28b8824a8a9c0108b3e69fc8384ac499950a2b25a81645e2e05bf06", &hash(@embedFile("kernels/cuda/qwen35.cu")));
     // #1879's bytes: a comment names cuda_scratch.zig, where max_chunks moved; the code is unchanged
     try std.testing.expectEqualStrings("f9e4a040cf219aac8db211df25d264dba390fce4a7e8da45557652c6ff0f28ba", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
-    // 67711a6aa7's bytes: the opt-in DSpine draft kernels (#2633); default serving unchanged
-    try std.testing.expectEqualStrings("b6c9610f1c6415d755ecd32b5c36f53a11ccc0e86b3ffd84c18d428ca9f7728e", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
+    // opt-in DSpine (#2633) and LiLiCorr (#5102) draft kernels; default serving unchanged (GB10 sm_121 verified)
+    try std.testing.expectEqualStrings("d86063ba629d0ee545af7e15f689ee6e622fd851e6e331d5e0a1da35e5b7ec10", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
     try std.testing.expectEqualStrings("403cf841b89ad61da0818bdad8976ed4b286b3282c8c22df7171921b7e06eb6d", &hash(@embedFile("kernels/cuda/qwen35_keep.cu")));
     try std.testing.expectEqualStrings("d1a379a98cf7504a7ed3b3f2d24c8ab6a39fe5511bcded6449e598ce5c3c79e7", &hash(@embedFile("kernels/cuda/scan_rows.cu")));
 }
