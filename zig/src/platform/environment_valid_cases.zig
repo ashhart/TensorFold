@@ -54,8 +54,6 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_KOLIBRI_COUNTERS", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "0", .n = 0 },
     .{ .name = "TF_CUDA_POOL_AFTER_WARMUP", .raw = "1", .n = 1 },
-    .{ .name = "TF_CUDA_TFQ5_SHAPE_SPLITK", .raw = "0", .n = 0 },
-    .{ .name = "TF_CUDA_TFQ5_SHAPE_SPLITK", .raw = "1", .n = 1 },
     .{ .name = "TF_GRAMMAR_HEAD_SUBSET", .raw = "0", .n = 0 },
     .{ .name = "TF_GRAMMAR_HEAD_SUBSET", .raw = "1", .n = 1 },
     .{ .name = "TF_GRAMMAR_HEAD_SUBSET_MAX", .raw = "0", .n = 0 },
