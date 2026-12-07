@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3 on CUDA: a 1-row projection runs cuBLASLt's 1-row algorithm when 64 probe rows alone give the plan's bits, so Qwen3-ASR-0.6B decode goes from 86 to 141 tok/s on GB10 with tokens unchanged (#4734). Thanks @jschmied.
+
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Compact 2.50 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6476, refs #6427). Thanks to @supernovae.
 
 - Tensor Parallel & Build: stream executable SHA-256 in Flash Next and Hy4-flash rank identity so >= 256 MiB release binaries start under `--tp` without `error.StreamTooLong`, and pre-configure the TP mailbox module in `-Dgpu=<gpu>` product builds so `-Dgpu=spark -Dnvcc=...` no longer panics with `option "nvcc" declared twice` (#7096, closes #7088). Thanks to @jetnet.
@@ -527,9 +529,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on Metal: the DSpark drafter ingests concurrently, undo uses a GPU blit, and the drafter's gate and plan run fused, including the 128-expert plan; drafted tokens equal plain (#4901, refs #4767). Thanks to @swbiggart.
 
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
-
-- DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Qwen3 on CUDA: `TF_QWEN3_CUDA_ONE_ROW=1` (opt-in, off by default) lets a 1-row projection call run a 1-row cuBLASLt algorithm when it keeps one K order and gives the batch algorithm's bits on 64 seeded probe rows; the probe samples inputs and does not prove every input keeps its bits. Unset, empty or `0` keeps one algorithm a projection at every row count and builds no probe (#4734). Thanks to @jschmied.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
