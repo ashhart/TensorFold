@@ -41,6 +41,7 @@ test "Draft precision: DFlash projections preserve each role across row and stre
         var e = fixture.engine(&driver, gb10);
         var d: q.draft.Draft = undefined;
         d.attn_kv = null;
+        d.gather_vec = null;
         d.e = &e;
         d.xs = xs;
         for ([_]P.Role{ .prompt, .live, .proposal }) |role| {
@@ -180,6 +181,7 @@ test "Draft precision: GB10 family grouping DFlash QKV and MLP keep prompt roles
         var e = fixture.engine(&driver, gb10);
         var d: q.draft.Draft = undefined;
         d.attn_kv = null;
+        d.gather_vec = null;
         d.e = &e;
         d.xs = xs;
         for ([_]P.Role{ .prompt, .live, .proposal }) |role| {
@@ -211,6 +213,7 @@ test "Draft precision: GB10 family grouping new pairs preserve the other GPUs' s
         var e = fixture.engine(&driver, gb10);
         var d: q.draft.Draft = undefined;
         d.attn_kv = null;
+        d.gather_vec = null;
         d.e = &e;
         d.xs = xs;
         d.projection_role = .proposal;
