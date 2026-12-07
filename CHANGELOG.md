@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan engine on NVIDIA GB10: BF16 GEMM keeps its results across warps, runs native BF16 where the driver supports it, and the argmax hang and the first-dispatch crash on driver 580 are fixed.
+
 - Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
 - Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
@@ -165,8 +167,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
-- `engines/vulkan_tf`: shader memory operations on physical-storage, workgroup and cooperative-matrix pointers are marked non-private; command buffers end with a device-to-host barrier so host reads after a wait see GPU writes; the command pool is primed at startup; a failed command buffer or missing pipeline blocks dispatch; argmax scans four floats per lane with the same lowest-index tie rule. A native BF16 cooperative GEMM is available with `VULKAN_TF_NATIVE_BF16=1` on devices with `VK_KHR_shader_bfloat16`; unset keeps the FP16-emulated GEMM and its output bytes, and its F32-to-BF16 converter keeps NaNs as quiet NaNs. `bench.zig`, `kernels_inkling2.zig`, `kernels_math.zig`, `spv.zig`, `vk.zig` and other owners are split into files under 600 lines (moves only). Device runs are not yet done (#6108).
-- Vulkan: fix shader memory visibility, command failure handling and argmax scans; keep native BF16 GEMM behind `VULKAN_TF_NATIVE_BF16=1` (default off) and split shader owners into bounded modules. Device checks remain unrun (#6108).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
