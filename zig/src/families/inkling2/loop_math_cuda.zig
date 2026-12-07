@@ -258,7 +258,7 @@ fn qkvForm(rows: usize, c: usize, at: [9]u64) QkvForm {
     return if (rows > 128 and c % 32 == 0) .prompt else .tiles;
 }
 
-/// The QKV kernels: 16x16 tiles, decode's warps (rows <= 16), the prompt's 128x64 tiles (rows > 128); one sum order.
+/// The QKV kernels: 16x16 tiles, decode's warps (rows <= 16), the prompt's 128x128 tiles (rows > 128); one sum order.
 const QkvForm = enum { tiles, decode, prompt };
 
 fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usize, q_width: usize, kv_width: usize, form: QkvForm) !void {
@@ -271,8 +271,13 @@ fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usiz
         const f = k.qkv_rows_fns[if (rows == 1) 0 else if (rows <= 4) 1 else 2];
         return go(f, s, .{ .x = @intCast((widest + 31) / 32), .y = 3 }, 32, &a);
     }
-    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast((widest + 63) / 64), .z = 3 }, 256, &a);
+    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast(qkvPromptBlocks(q_width, kv_width)) }, 256, &a);
     try go(k.project_qkv_fn, s, .{ .x = @intCast((rows + 15) / 16), .y = @intCast((widest + 15) / 16), .z = 3 }, 256, &a);
+}
+
+/// The prompt kernel's grid y: q's 128-output blocks, then k's and v's, so no block is idle.
+fn qkvPromptBlocks(q_width: usize, kv_width: usize) usize {
+    return (q_width + 127) / 128 + 2 * ((kv_width + 127) / 128);
 }
 
 /// BF16-round FP32 then widen, preserving section 6.3 unlike rowdot(false); in/out may alias, no scratch, n=0 no-op.
@@ -307,6 +312,8 @@ test "projectQkv: which kernel a call takes" {
     try t.expectEqual(QkvForm.tiles, qkvForm(17, 2304, at));
     try t.expectEqual(QkvForm.tiles, qkvForm(128, 2304, at)); // a decode round's rows keep the 16x16 kernel
     try t.expectEqual(QkvForm.prompt, qkvForm(129, 2304, at));
+    try t.expectEqual(@as(usize, 24 + 2 * 8), qkvPromptBlocks(3072, 1024)); // Mini: 40 column blocks, none idle
+    try t.expectEqual(@as(usize, 1 + 2 * 1), qkvPromptBlocks(96, 32));
     try t.expectEqual(QkvForm.tiles, qkvForm(129, 2304 + 16, at)); // c % 32
     for (0..6) |i| { // an input or weight base 2 bytes off takes the 16x16 tiles, decode or prompt
         var off = at;
