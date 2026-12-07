@@ -24,7 +24,7 @@ test "a first window's carved planes: the pool gains their whole pages while the
     const carved: u64 = 2032 << 20;
     var pages: [2]usize = undefined;
     for ([_]u64{ 0, carved }, 0..) |c, i| {
-        const s = pool.served(l, 0, first, first, streamsRoom(.{ .carved_bytes = c }, 30 << 30));
+        const s = pool.served(l, 0, first, first, streamsRoom(.{ .carved_bytes = c }, 30 << 30), false);
         const p = try kv_pool.plan(s.layout.?, .{ .room = s.room, .engine = 0, .lanes = 5, .fixed = true, .cache = 16 << 30, .window = window });
         try std.testing.expectEqual(@as(u64, 16 << 30), p.copied); // the cache whole in both
         pages[i] = p.pages;
