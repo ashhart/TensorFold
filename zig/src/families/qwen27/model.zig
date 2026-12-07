@@ -176,6 +176,11 @@ pub const Model = struct {
             if (shard.local.looped) {
                 const repacked: *const fn ([]const u8, usize) bool = if (ws.head.kind == .affine) @import("loop_affine.zig").repackedAffine else @import("loop.zig").repackedSenseNova;
                 try m.checkpoint.addFileSplitPrefixes(m.device, file, "", &sn_prefixes, repacked);
+            } else if (shard.local.exl3) {
+                if (comptime @hasDecl(core, "exl3_projection")) {
+                    const exl3 = @import("exl3.zig");
+                    try m.checkpoint.addFileSplitPrefixes(m.device, file, "", &exl3.prefixes, exl3.deferred);
+                } else return error.UnqualifiedQwenFormat;
             } else {
                 try m.checkpoint.addFileSplit(m.device, file, "", "language_model.", wts.repacked);
             }
@@ -193,8 +198,9 @@ pub const Model = struct {
         errdefer if (m.idle_release) |owner| owner.deinit();
         packing.end();
         const pipelines = timing.span(.weight_pipelines);
-        m.kernels = .{ .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq };
+        m.kernels = .{ .allocator = a, .device = m.device, .raw_tiles = !m.device.tensorUnits(), .long_prompt = quant.longPrompt(std.mem.span(m.device.name()), m.device.tensorUnits()), .sn = if (shard.local.looped) core.sensenova_loop.linear_gpu.LinearGpu.init(a, m.device) else null, .sn_xs128_mode = shard.local.looped and ws.head.kind == .awq, .exl3 = if (comptime @hasDecl(core, "exl3_projection")) (if (shard.local.exl3) try @import("exl3.zig").Gpu.init(m.device) else null) else null };
         errdefer m.kernels.deinit();
+        if (comptime @hasDecl(core, "exl3_projection")) if (m.kernels.exl3) |*ex3| try ex3.repackWeights(a, m.device, &m.weights);
         if (ex) |r| {
             m.kernels.exlr8 = try @import("exlr8_gpu.zig").Runtime.init(a, m.device);
             if (r.plan.dims.text_only) m.kernels.exlr8.?.rows = try @import("exlr8_rows.zig").Runtime.init(m.device);
