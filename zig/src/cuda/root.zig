@@ -112,6 +112,8 @@ pub const tfq5_prompt = @import("tfq5_moe_prompt.zig");
 pub const tfq6 = @import("tfq6.zig");
 pub const tfq6_format = @import("tfq3_format.zig").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format.zig").tfq6_moe_layout;
+pub const ergo_kernels = @import("ergo_kernels.zig");
+pub const ergo = @import("ergo.zig");
 
 pub const arena = @import("arena.zig");
 pub const pack = @import("pack.zig");
@@ -188,6 +190,8 @@ test {
     _ = tfq5;
     _ = tfq5_prompt;
     _ = tfq6;
+    _ = ergo_kernels;
+    _ = ergo;
     _ = @import("modelopt.zig");
     _ = @import("ck.zig");
     _ = @import("tp_watch.zig");

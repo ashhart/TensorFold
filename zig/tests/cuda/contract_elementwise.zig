@@ -19,8 +19,10 @@ const glm_post_k = @import("contract_glm_gather_post.zig");
 const roce_sum_k = @import("contract_roce_sum.zig");
 
 const g = core.contract.gates;
+const ergo_k = @import("contract_ergo.zig");
 
 pub const Set = struct {
+    ergo: ergo_k.Set = .{},
     embed_rows: ?cuda.embed_rows.EmbedRows = null,
     affine4_pack: ?cuda.Module = null, // the tile entries' packers
     embeds: [embed_k.entries.len]embed_k.Embed = undefined,
@@ -73,9 +75,11 @@ pub const Set = struct {
         try self.glm_shared.add(gpu, s, ctl_mod, kernels);
         try self.glm_post.add(gpu, s, ctl_mod, kernels);
         try self.roce_sum.add(gpu, s, kernels);
+        try self.ergo.add(gpu, s, kernels);
     }
 
     pub fn deinit(self: *Set) void {
+        self.ergo.deinit();
         self.glm_shared.deinit();
         self.glm_post.deinit();
         self.roce_sum.deinit();
