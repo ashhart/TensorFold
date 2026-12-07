@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1: a load reads the pack's weight spans past the page cache (O_DIRECT through `core/direct_io`, in at most 8 MiB of aligned staging), so it no longer fills the cache it then has to release; `TF_LOAD_DIRECT=0` keeps reading through the page cache, a file system that refuses O_DIRECT falls back the same way, and existing prepared folders rebuild once (#1924, part of #1857).
+
 - flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
 
 - CUDA sm_120a and sm_121a: FP8 prompt MMA can use the full-rate mxf8f6f4 instruction with unit scales, bit-identical to the plain FP8 form (#5988). Thanks @joshuaswarren.
@@ -82,7 +84,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4: Kindling AI EXLR8 routed experts are served on Metal and CUDA; a mixed release takes an explicit `--variant` (#6625).
 
 - Qwen4 EXLR8: validate and run selected Kindling AI EXLR8 routed expert units, release manifests, `--variant` selection, and pinned `tokenizer-compat/` assets (#6625).
-- Read DeepSeek pack spans through bounded direct I/O with exact buffered fallback. (#1924)
 
 - Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
 
