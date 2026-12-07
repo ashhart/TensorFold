@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
+
+
 - cuda_dense: add decode step CUDA graphs and vectorized paged decode attention (#6285). Thanks to @Morrowmake.
 
 - GLM-5.3-Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and Metal GPU parity gate (#1567, #6778).
@@ -168,6 +170,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+
+
 
 
 
