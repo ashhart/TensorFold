@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
+
 - Hy4-flash on Metal: parked prompts and conversations now keep exact owned snapshots, including latent KV, sparse token/group indexes, history, logits and DFly2 continuation metadata; the native conversation disk store restores them under checkpoint, kernel, device, profile and layout identity checks, with rollback-safe partial-index reconstruction and explicit rejection of incomplete or incompatible states.
 
 - Inkling 2 Mini on CUDA: parked prompt state now has a persistent-store adapter covering the complete target layout, KV and convolution state, with identity, wholeness and truncation checks before reuse.
@@ -32,7 +34,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
-- ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
 
 - DeepSeek V4.1 sessions: a split-rank restart reconciles its NVMe session files, keeping only files every rank holds identically, in the same index and eviction order on every rank, each charged the logical bytes its park wrote. The file format moves to version 3; a restart keeps an older version's files on disk unread and counted, with one warning, and deletes only damaged files (#6765).
 
