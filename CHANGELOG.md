@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Native Metal Qwen4 decode does less work per token with the same tokens: QSA scores and select run only for rows past the selection window and only over their complete blocks, one-row projections are written in place instead of copied, embedding and PLE rows go up in one staged write, and a forward commits every four layers so the GPU starts while later layers encode. `TF_QWEN4_PROFILE` now also times native CUDA Qwen4 decode parts (#6403).
+
 - dsv41 metal: 256-thread butterfly gate+route+plan for decode MoE (#6152). Thanks to @gilby.
 
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
@@ -207,8 +209,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 - Add host-only Cosmos3 operator groundwork: typed geometry, explicitly bound projector tensors and an FP64 LayerNorm/2x2 spatial merge reference; checkpoint and device serving remain unqualified (#6760, refs #1269).
-
-- Native Qwen4: `TF_QWEN4_PROFILE=N` also times CUDA decode parts, with a pair of stream events around each part; it stays off by default and launches, their order and their stream are unchanged. Decode does less host work with the same kernels and arguments in the same order: on Metal and CUDA a one-row projection writes straight into its packed slice, the embedding goes up in one write, Metal commits a forward's command buffer every four layers, and Metal skips QSA scoring and selection while no row is past its dense blocks (#6403).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
