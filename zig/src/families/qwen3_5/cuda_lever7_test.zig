@@ -126,6 +126,42 @@ test "REV295 land replays exact keys, recaptures moved pointers, and leaves mixe
     try t.expectEqual([_]usize{ 2, 6, 1 }, .{ Graph.records, e.kernel_calls, e.draws.calls });
 }
 
+test "REV295 land frees the graphs of moved buffers and keeps at most land.most for one set" {
+    Graph.reset();
+    var d = Graph.driver();
+    const previous = cuda.copy_source.current();
+    cuda.copy_source.setCurrent(@ptrFromInt(0x3518));
+    defer cuda.copy_source.setCurrent(previous);
+    var e: LandEngine = .{
+        .gpa = t.allocator,
+        .stream = .{ .d = &d, .handle = @ptrFromInt(1) },
+        .lever7 = .{ .capture = true },
+        .tables = .{ .d = &d, .ptr = 0x4000, .len = 1024, .borrowed = true },
+    };
+    defer land.deinit(&e);
+    var pk: [land.most + 1]Draw = @splat(.{ .rule = null });
+    try land.run(&e, pk[0..1], 1);
+    try land.run(&e, pk[0..2], 2);
+    try t.expectEqual([_]usize{ 2, 0 }, .{ @as(usize, e.land_graphs.count()), Graph.destroyed });
+    // each moved buffer frees the graphs that named the old one: a long server holds one set's graphs
+    inline for (.{ "logits", "amax", "picks" }) |name| {
+        @field(e, name) += 0x1000;
+        try land.run(&e, pk[0..1], 1);
+        try t.expectEqual(@as(u32, 1), e.land_graphs.count());
+    }
+    e.tables.ptr += 0x1000;
+    try land.run(&e, pk[0..1], 1);
+    try t.expectEqual([_]usize{ 1, 5 }, .{ @as(usize, e.land_graphs.count()), Graph.destroyed });
+    // a replay of a kept key captures nothing and frees nothing
+    try land.run(&e, pk[0..1], 1);
+    try t.expectEqual([_]usize{ 6, 5 }, .{ Graph.records, Graph.destroyed });
+    // one buffer set's distinct row counts stop at land.most, then the cache starts over
+    for (2..land.most + 2) |n| try land.run(&e, pk[0..n], n);
+    try t.expect(e.land_graphs.count() <= land.most);
+    try t.expectEqual(@as(u32, 1), e.land_graphs.count());
+    try t.expectEqual(@as(usize, 5 + land.most), Graph.destroyed);
+}
+
 const KeepGeometry = struct {
     v_heads: usize = 2,
     pub fn deltas(_: KeepGeometry) usize {
