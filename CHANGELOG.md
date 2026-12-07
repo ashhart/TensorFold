@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA GLM: --checkpoint-slots bounds --learn-conversations' RAM-kept states (#6603) (#6615). Thanks to @joshuaswarren.
+
 - inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
 
 - Tests: drafted output equals plain when streams join, finish, cancel or reuse a slot while drafts are in flight (lane scheduler stress test).
