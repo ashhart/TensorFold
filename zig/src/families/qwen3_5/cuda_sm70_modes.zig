@@ -14,6 +14,16 @@ pub fn admitsGeometry(g: geometry.Geometry) bool {
     return !g.bits.mixed(g.layers);
 }
 
+/// sm_70's projections and attention probabilities pass through row-scaled FP16, so Qwen serves there only on opt-in.
+pub fn checkMath(sm: u32, fp16: bool) !void {
+    if (sm == 70 and !fp16) return error.QwenSm70Fp16NotOptedIn;
+}
+
+/// TF_CUDA_VOLTA_FP16: 0 (default) refuses sm_70 serving, 1 accepts its FP16 target math.
+pub fn optedIn() !bool {
+    return @import("sys").environment.read(bool, "TF_CUDA_VOLTA_FP16", false);
+}
+
 pub fn checkDevice(ctx: *const cuda.Context, now: Modes) !void {
     if (try ctx.capability() != 70) return;
     try check(70, now);
@@ -48,6 +58,8 @@ fn one(raw: ?[]const u8) bool {
 
 pub fn explain(err: anyerror) ?[]const u8 {
     return switch (err) {
+        error.QwenSm70Fp16NotOptedIn => "sm_70 rounds Qwen activations and attention probabilities to FP16, " ++
+            "so its tokens can differ from other GPUs; set TF_CUDA_VOLTA_FP16=1 to accept that",
         error.Sm70ProductDrafter => "sm_70 product: --drafter must point to a DFlash2 checkpoint",
         error.QwenSm70DrafterConfigUnreadable => "sm_70 product: could not read or parse --drafter config.json",
         error.QwenSm70FatbinsMissing => "sm_70 fatbins missing: rebuild with -Dgpu=sm_70 and CUDA 12.x",
@@ -108,4 +120,17 @@ test "SM70 accepts default BF16 modes and refuses unqualified options with expla
         error.QwenSm70MtpUnqualified,
         error.QwenSm70GeometryUnqualified,
     }) |err| try std.testing.expect(@import("cuda_native_explain.zig").explain(null, err) != null);
+}
+
+test "SM70 FP16 target math is refused unless TF_CUDA_VOLTA_FP16=1 opts in, and other GPUs are untouched" {
+    try std.testing.expectError(error.QwenSm70Fp16NotOptedIn, checkMath(70, false));
+    try checkMath(70, true);
+    for ([_]u32{ 80, 86, 89, 110, 120, 121 }) |sm| try checkMath(sm, false);
+    const environment = @import("sys").environment;
+    try std.testing.expect(!try environment.value(bool, "TF_CUDA_VOLTA_FP16", null, false));
+    try std.testing.expect(!try environment.value(bool, "TF_CUDA_VOLTA_FP16", "0", false));
+    try std.testing.expect(try environment.value(bool, "TF_CUDA_VOLTA_FP16", "1", false));
+    const why = explain(error.QwenSm70Fp16NotOptedIn).?;
+    try std.testing.expect(std.mem.indexOf(u8, why, "TF_CUDA_VOLTA_FP16=1") != null);
+    try std.testing.expect(@import("cuda_native_explain.zig").explain(null, error.QwenSm70Fp16NotOptedIn) != null);
 }
