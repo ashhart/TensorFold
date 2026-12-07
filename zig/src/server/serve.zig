@@ -17,25 +17,21 @@ const recall_routes = @import("recall_routes.zig");
 const witness = @import("witness.zig");
 const Allocator = std.mem.Allocator;
 const posix = platform.posix;
-
 var stop_requested: std.atomic.Value(bool) = .init(false);
 /// The signal that asked for the stop (0: none yet), for the shutdown line
 var stop_signal: std.atomic.Value(i32) = .init(0);
 /// Stop signals so far: a second one cuts the drain short
 var stop_count: std.atomic.Value(u32) = .init(0);
-
 fn onStop(sig: posix.SIG) callconv(.c) void {
     stop_signal.store(@intCast(@backingInt(sig)), .release);
     _ = stop_count.fetchAdd(1, .acq_rel);
     stop_requested.store(true, .release);
 }
-
 fn signalName(sig: i32) []const u8 {
     if (sig == @backingInt(posix.SIG.TERM)) return "SIGTERM";
     if (sig == @backingInt(posix.SIG.INT)) return "SIGINT";
     return "a stop signal";
 }
-
 /// SIGTERM and SIGINT stop the server cleanly; SIGHUP rereads the key file; SIGPIPE is ignored, as Python ignores it.
 pub fn installSignals(keys: bool) void {
     const stop: posix.Sigaction = .{ .handler = .{ .handler = onStop }, .mask = posix.sigemptyset(), .flags = 0 };
@@ -45,14 +41,11 @@ pub fn installSignals(keys: bool) void {
     posix.sigaction(.PIPE, &ignore, null);
     if (keys) auth.installHangup();
 }
-
 pub fn stopping() bool {
     return stop_requested.load(.acquire);
 }
-
 /// The hard limit macOS reads as unlimited.
 const rlim_infinity: u64 = platform.c.RLIM.INFINITY;
-
 /// Try the finite hard limit, else 65536 then 10240; never choose an unlimited soft limit.
 fn fillTargets(max: u64, out: *[2]u64) []const u64 {
     if (max != rlim_infinity) {
@@ -63,7 +56,6 @@ fn fillTargets(max: u64, out: *[2]u64) []const u64 {
     out[1] = 10240;
     return out;
 }
-
 /// Try raising the soft file limit above 1024; preserve limits on failure and return null if unchanged.
 fn raiseOpenFileLimit() ?[2]u64 {
     const limit = posix.getrlimit(.NOFILE) catch return null;
@@ -77,7 +69,6 @@ fn raiseOpenFileLimit() ?[2]u64 {
     }
     return null;
 }
-
 /// What a server needs besides its flags.
 pub const Setup = struct {
     engine: api.Engine,
@@ -129,29 +120,24 @@ pub const Setup = struct {
     /// A host test's stand-in allocator for the idle manager; null allocates one.
     idle_stub_make: ?@import("idle_unload.zig").StubMake = null,
 };
-
 /// `halt` (optional) ends the rounds at a boundary at the drain's deadline, so `close` never meets a running round.
 pub const EngineStop = struct {
     ctx: *anyopaque,
     halt: ?*const fn (ctx: *anyopaque, reason: []const u8) void = null,
     close: *const fn (ctx: *anyopaque) void,
 };
-
 fn env(s: Setup, name: []const u8) ?[]const u8 {
     const m = s.environ orelse return null;
     return m.get(name);
 }
-
 const ProfileEnvironment = struct {
     pub fn get(_: @This(), name: [:0]const u8) ?[]const u8 {
         return platform.getenv(name);
     }
 };
-
 pub fn validateEnvironment() !void {
     _ = try @import("tool_grammar.zig").autoAllEnv();
 }
-
 /// Serves until a stop signal; the process exit status.
 pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     var arena: std.heap.ArenaAllocator = .init(gpa);
