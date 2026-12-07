@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Desktop app: Settings → Engine advanced can choose a control vector file, through the system file picker only, and a strength, which the app passes to the local engine as `--glp` and `--glp-alpha` at its next start; it is off until turned on and offered only when the engine lists `--glp` among its serve flags, a new file or strength restarts a loaded model, and audit records keep only the on/off state and strength, never the file's path (#1951). Thanks to @BlivionIaG.
+
 - engines/mlx_tf: load Ergo TFQ5 shared experts before falling back to BF16 and guard malformed BF16 shapes (#6321). Thanks @trozzelle.
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
@@ -45,7 +47,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- Engine: `--glp` and `--glp-alpha` only when the engine lists `--glp`, with the control vector pick, strength and on/off state one serialized settings change; audits record state and strength, never the path (Desktop panel details in app/CHANGELOG.md) (#1951).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
