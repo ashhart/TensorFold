@@ -99,6 +99,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- serve: `--parallel auto`, the default when neither `--parallel` nor `TENSORFOLD_PARALLEL` is set, now asks for up to 64 streams instead of 8. Each engine fits the automatic count to its memory, cache budget and slot limit (CUDA Dory, Hy4 and Inkling 2; Metal; XPU Nemotron MTP; Muse; MiniMax; Llama) and starts with as many complete streams as fit, while an explicit `--parallel N` that cannot fit is still refused by name. A server started without the flag can therefore hold more streams, and keep less memory for the prompt cache, than before; read the startup capacity line for the accepted count, and pass `--parallel 8` for the old ceiling (#4821).
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
