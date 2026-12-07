@@ -864,6 +864,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_STAGE_WORLD` | release, tool, test | other |
 | `TF_STARTUP_RECEIPT` | release, tool | logs |
 | `TF_TEST_RECEIPTS` | test | logs |
+| `TF_TFQ5_SHAPE_SPLIT` | release, tool, test | other |
 | `TF_TIMING` | release, tool, test | logs |
 | `TF_TP_ALLOW_HOST_ONLY` | tool | other |
 | `TF_TP_DEVICE` | release, tool, test | other |
