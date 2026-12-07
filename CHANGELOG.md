@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- fabric/tp: add multi-rank direct-inbox, copy-engine, and low-latency mailbox paths (#6288). Thanks to @Morrowmake.
+
 - `engines/mlx_tf`: Ergo's TFQ MoE prefill runs batches of 16 or more rows in one expert-bucketed pass, bit-equal to the per-row path.
 
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
@@ -90,7 +92,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- Fabric TP: multi-rank direct-inbox and copy-engine RoCE paths, a low-latency mailbox transport with layout, emulation and host tests, and hardened tp_wait timer init and mailbox_n counter resets (#6288).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
