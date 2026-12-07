@@ -1,15 +1,30 @@
 //! DFlash2's config.json for the HIP engine, validated against the target and the HIP tap ring.
 const std = @import("std");
-const engine = @import("../engine/engine.zig");
-
-pub const Spec = @import("../model/view.zig").Spec;
 
 /// Rows behind a stream's newest chunk the target's tap ring keeps: the drafter's window fits in them.
-pub const tap_window = engine.tap_window;
+pub const tap_window = 2048;
 /// The selector's candidates a row keeps at most: its top-k must fit.
 pub const max_top = 20;
 /// Most drafter layers and taps the engine runs.
 pub const max_layers = 8;
+
+/// A drafter's tapped layers and ring depth, shared by every HIP family that fills a tap ring.
+pub const Taps = struct {
+    layers: [max_layers]u32 = undefined,
+    n: usize = 0,
+    rows: usize = 0,
+
+    /// The tap index of layer `layer`, or null when it is not tapped.
+    pub fn of(t: *const Taps, layer: usize) ?usize {
+        for (t.layers[0..t.n], 0..) |l, i| if (l == layer) return i;
+        return null;
+    }
+
+    /// Bytes of one stream's ring: `rows` rows of every tapped layer's `hidden` 16-bit values.
+    pub fn ringBytes(t: *const Taps, hidden: usize) usize {
+        return t.rows * t.n * hidden * 2;
+    }
+};
 
 /// What the drafter is checked against: the target's residual width, layers and vocabulary.
 pub const Target = struct {
@@ -17,8 +32,9 @@ pub const Target = struct {
     layers: usize,
     vocab: usize,
 
-    pub fn of(s: Spec) Target {
-        return .{ .hidden = s.hidden, .layers = s.n_layers, .vocab = s.vocab };
+    pub fn of(s: anytype) Target {
+        const layers = if (@hasField(@TypeOf(s), "n_layers")) s.n_layers else s.layers;
+        return .{ .hidden = s.hidden, .layers = layers, .vocab = s.vocab };
     }
 };
 
