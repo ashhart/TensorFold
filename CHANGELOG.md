@@ -177,6 +177,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
 - Metal kernels: pin fixed head pairs and host pair checks with bit-exact contract tests (#4599).
+- DeepSeek-V4.1 on Metal: prompt attention always runs two heads per simdgroup, and a config with an odd head count is refused before load; the Metal kernel contract checks the new kernel's output bytes against the old kernel's at 2, 4, 8 and 64 heads (#4599).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
