@@ -11,6 +11,11 @@ pub fn moeAdds(self: anytype, layer: usize, keep: LayerKeep) !void {
     if (add == null and keep.moe_branch == 0) return;
     const s = self.s;
     const n = self.rows;
+    if (self.pending_shared_direct) {
+        const glue = self.tri.own orelse return error.NativeGlueRequired;
+        try glue.sharedScatter(self.stream, s.shared_out, s.y, n, dims, s.slots);
+        self.pending_shared_direct = false;
+    }
     // a prompt pass's rank exchange (cuda_moe_exchange.zig) already left the sum in moe_f32
     if (!self.pending_f32) try sumSlots(self, 0, n);
     if (add) |m| try m.add(m.ctx, layer, s.mixed, s.picks, s.wts, s.moe_f32, n);

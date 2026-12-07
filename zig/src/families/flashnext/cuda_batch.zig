@@ -114,6 +114,7 @@ pub fn Pass(comptime Tri: type) type {
         prepared: bool = false,
         /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
         pending_f32: bool = false,
+        pending_shared_direct: bool = false,
         /// This layer's out projection leaves part's other slices alone; its writeback adds the zero slice once.
         zero_slices: bool = false,
         /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
@@ -170,6 +171,7 @@ pub fn Pass(comptime Tri: type) type {
                 return;
             }
             self.pending = null;
+            if (self.pending_shared_direct) return hc.writebackSharedDirect(self, h, pss, inj, rs, r0, n);
             if (self.pending_f32) {
                 // the fp32 branch rounded once, as MODE 2 rounds its sum (a slice of one)
                 self.pending_f32 = false;
@@ -587,7 +589,6 @@ pub fn Pass(comptime Tri: type) type {
         pub fn moeAdds(self: *Self, layer: usize, keep: LayerKeep) !void {
             return @import("cuda_batch_moe.zig").moeAdds(self, layer, keep);
         }
-
         pub fn head(self: *Self, logits_host: ?[]u8) !void {
             return @import("cuda_batch_head.zig").head(self, logits_host);
         }
