@@ -2,11 +2,11 @@
   "schema": 1,
   "pack_id": "tf-receipt-v1",
   "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
-  "generated_at_utc": "2026-12-06T20:35:42Z",
+  "generated_at_utc": "2026-12-07T00:14:14Z",
   "claim": "Copied recall spans preserve baseline tokens on the standard challenge pack.",
   "git": {
-    "base_sha": "4b0da958e1ecdf9c02c658fd9b8fa816491ed969",
-    "head_sha": "3a680abdcc1f8e07498b89c7dfc70521169d45c9"
+    "base_sha": "c8cfbb7f063318d0504a6a750c122b0be9dee864",
+    "head_sha": "3f9b95d501b37e005542bf1ec5d7eba56db65681"
   },
   "environment": {
     "chip": "gb10",
@@ -14,8 +14,8 @@
     "arch": "aarch64",
     "checkpoint_id": "mlx-community/Qwen3.5-2B-MLX-4bit@93760be4f1f69842a46bc13dbdc0f19e291392a3",
     "draft": true,
-    "base_binary_sha256": "83c4b59883b63887293d84cba3de91d3593b498c4ded89440b6496fa9de74506",
-    "head_binary_sha256": "a72da683fb2ead9d97e829177d777016c2a2bc381634950571d1fe61970e573a"
+    "base_binary_sha256": "042022c810cab314bd512cefd3360501766b3351c4085a606564b8339f0cce93",
+    "head_binary_sha256": "aae20058732edc0879f6fd7d796887aeb70be3505bb91a0027654aad9088505c"
   },
   "control": {
     "prompt_id": "prose_seeded",
@@ -41,29 +41,29 @@
     {
       "index": 0,
       "arm": "base",
-      "agg_tok_s": 192.291
+      "agg_tok_s": 192.987
     },
     {
       "index": 1,
       "arm": "head",
-      "agg_tok_s": 191.888
+      "agg_tok_s": 193.395
     },
     {
       "index": 2,
       "arm": "head",
-      "agg_tok_s": 192.275
+      "agg_tok_s": 193.345
     },
     {
       "index": 3,
       "arm": "base",
-      "agg_tok_s": 192.2
+      "agg_tok_s": 192.821
     }
   ],
   "summary": {
-    "mean_base_tok_s": 192.245,
-    "mean_head_tok_s": 192.082,
-    "gain_pct": -0.085,
-    "base_noise_pct": 0.047
+    "mean_base_tok_s": 192.904,
+    "mean_head_tok_s": 193.37,
+    "gain_pct": 0.242,
+    "base_noise_pct": 0.086
   },
   "prompts": {
     "prose_greedy": {
@@ -74,8 +74,8 @@
         "complete": true,
         "token_sha256": "75015b6412f2fa269812b9ba7f5bbca6a9e2798a22ce8581dbe111c846285655",
         "output_sha256": "a0b2d95f77a0ab13e78409b3c8730200944c96eeaa2aaa3e702c1f3015f1e427",
-        "tok_s": 189.722,
-        "ttft_s": 0.014
+        "tok_s": 190.926,
+        "ttft_s": 0.0144
       },
       "head": {
         "tokens": 128,
@@ -84,8 +84,8 @@
         "complete": true,
         "token_sha256": "75015b6412f2fa269812b9ba7f5bbca6a9e2798a22ce8581dbe111c846285655",
         "output_sha256": "a0b2d95f77a0ab13e78409b3c8730200944c96eeaa2aaa3e702c1f3015f1e427",
-        "tok_s": 190.581,
-        "ttft_s": 0.0155
+        "tok_s": 191.254,
+        "ttft_s": 0.0138
       },
       "token_equal": true
     },
@@ -97,8 +97,8 @@
         "complete": true,
         "token_sha256": "70938528af8aa1dd9c5edfd9ef1f3a928a586871a64e6c8a84cddb522120a3f5",
         "output_sha256": "d39488e048ce1e90735358dba846c213ed72e0564807056419f1119f1b2ad6e9",
-        "tok_s": 189.944,
-        "ttft_s": 0.015
+        "tok_s": 190.207,
+        "ttft_s": 0.0149
       },
       "head": {
         "tokens": 128,
@@ -107,8 +107,8 @@
         "complete": true,
         "token_sha256": "70938528af8aa1dd9c5edfd9ef1f3a928a586871a64e6c8a84cddb522120a3f5",
         "output_sha256": "d39488e048ce1e90735358dba846c213ed72e0564807056419f1119f1b2ad6e9",
-        "tok_s": 189.672,
-        "ttft_s": 0.0138
+        "tok_s": 191.008,
+        "ttft_s": 0.015
       },
       "token_equal": true
     },
@@ -120,8 +120,8 @@
         "complete": true,
         "token_sha256": "383d17d3aba1bda86ebd3554df1f898cb743be7d250da3ee0e480ad7f46c2a4b",
         "output_sha256": "8b50efc88b73edc1f28f40c5a03278b3f04b88813b3e02d192cb73814980bbd9",
-        "tok_s": 198.276,
-        "ttft_s": 0.0145
+        "tok_s": 199.419,
+        "ttft_s": 0.0147
       },
       "head": {
         "tokens": 128,
@@ -130,8 +130,8 @@
         "complete": true,
         "token_sha256": "383d17d3aba1bda86ebd3554df1f898cb743be7d250da3ee0e480ad7f46c2a4b",
         "output_sha256": "8b50efc88b73edc1f28f40c5a03278b3f04b88813b3e02d192cb73814980bbd9",
-        "tok_s": 198.338,
-        "ttft_s": 0.0142
+        "tok_s": 199.912,
+        "ttft_s": 0.0148
       },
       "token_equal": true
     },
@@ -143,8 +143,8 @@
         "complete": true,
         "token_sha256": "5d81401260b5227229b601d4c5f0f6902c622865ba1211246ced86ce01465867",
         "output_sha256": "40630bab47fc8b05dc62674c9941e44fbeb74c68dbe801a6f93f5b90fbed9a14",
-        "tok_s": 190.105,
-        "ttft_s": 0.0139
+        "tok_s": 189.25,
+        "ttft_s": 0.0142
       },
       "head": {
         "tokens": 64,
@@ -153,8 +153,8 @@
         "complete": true,
         "token_sha256": "5d81401260b5227229b601d4c5f0f6902c622865ba1211246ced86ce01465867",
         "output_sha256": "40630bab47fc8b05dc62674c9941e44fbeb74c68dbe801a6f93f5b90fbed9a14",
-        "tok_s": 189.251,
-        "ttft_s": 0.0141
+        "tok_s": 189.61,
+        "ttft_s": 0.0143
       },
       "token_equal": true
     },
@@ -168,5 +168,5 @@
     }
   },
   "exactness_sha256": "1a8bcb0e8d677ff989acd4f2752c271911a4d9bf49c7aa01a5fde3805ec25e2d",
-  "receipt_sha256": "70091164827161159483dff34a7a3d761057f68bcbe40c290ce9c3d69a56e900"
+  "receipt_sha256": "f2a5f550f3de02362cc1b9316e70645bca628fefd694a7edd1b812fcd2850900"
 }
