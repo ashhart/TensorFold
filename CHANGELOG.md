@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
+
 - Qwen4-35B-A3B: drafts with the checkpoint's own MTP head by default (`--mtp-drafts N`, 0 turns it off); drafted replies equal plain ones (#6409).
 
 - CUDA: GLM-5.3-Flash prompts served with a DFlash2 drafter no longer run the unused native MTP history pass; workers on the native drafter are unchanged (#4695). Thanks to @MaverickKB.
