@@ -48,6 +48,7 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
             if (!finished and ours(text[body..])) end = at;
             break;
         };
+        const was = pos;
         if (ours(text[body..e])) {
             if (schemas == null) schemas = try tool_params.schemas(a, tools);
             if (try block(a, text[body..e], &schemas.?)) |b| {
@@ -57,6 +58,18 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
                 rewrote = true;
             }
         }
+        // a block left as text: the code it opens holds later markup, as tool_parse's bound reads it; held until known
+        if (pos == was) switch (readCode(&code, text, body, e, finished)) {
+            .read => {},
+            .pending => {
+                if (oursFrom(text, at)) end = at;
+                break;
+            },
+            .past => |to| { // the closer is in code that has not ended: what follows is in it until `to`
+                at = std.mem.indexOfPos(u8, text, to, open) orelse break;
+                continue;
+            },
+        };
         code.jumpTo(e + close.len);
         at = std.mem.indexOfPos(u8, text, e + close.len, open) orelse break;
     }
@@ -76,6 +89,19 @@ fn oursFrom(text: []const u8, at: usize) bool {
     var i: ?usize = at;
     while (i) |o| : (i = std.mem.indexOfPos(u8, text, o + open.len, open)) if (ours(text[o + open.len ..])) return true;
     return false;
+}
+
+/// Each `<` in `[from, e)` through the scanner, as tool_parse_bounds.openedBefore checks it; `past`: code over `e`.
+fn readCode(code: *reply_code.Scanner, text: []const u8, from: usize, e: usize, finished: bool) union(enum) { read, pending, past: usize } {
+    var i = from;
+    while (std.mem.indexOfScalarPos(u8, text[0..e], i, '<')) |lt| switch (code.check(text, lt, finished)) {
+        .skip => |to| if (to > e) return .{ .past = to } else {
+            i = to;
+        },
+        .pending => return .pending,
+        .outside => i = lt + 1,
+    };
+    return .read;
 }
 
 fn skip(s: []const u8, from: usize) usize {
@@ -227,6 +253,39 @@ test "ERNIE 5.5 chat: markup in Markdown code stays the reply's bytes, whole and
     const after = try @import("tool_parse.zig").parse(a, try shared(a, quoted[0] ++ two_calls, tools, true), tools, null);
     try std.testing.expectEqual(@as(usize, 2), after.calls.?.len);
     try std.testing.expectEqualStrings(quoted[0] ++ "Two calls.", after.content);
+}
+
+/// Code a block left as text opens: a stray opener pairs with the first closer, inside the fence or span after it.
+const stray = [_][]const u8{
+    "Use <tool_call> as:\n~~~\n" ++ quoted_call ++ "\n" ++ quoted_call ++ "\n~~~\nDone.",
+    "Use <tool_call> as `" ++ quoted_call ++ " " ++ quoted_call ++ "` to add.",
+};
+const quoted_call = "<tool_call>\n<invoke name=\"add\"><parameter name=\"a\">1</parameter></invoke>\n</tool_call>";
+
+test "ERNIE 5.5 chat: code a block left as text opens holds the markup after it, whole and at every byte of a stream" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parse = @import("tool_parse.zig").parse;
+    const tools = (try json.parse(a, test_tools)).ok.array;
+    inline for (stray) |reply| {
+        // the finished reply: the reply's bytes, no call
+        try std.testing.expectEqualStrings(reply, try shared(a, reply, tools, true));
+        const whole = try parse(a, try shared(a, reply, tools, true), tools, null);
+        try std.testing.expect(whole.calls == null);
+        try std.testing.expectEqualStrings(reply, whole.content);
+        var s = try @import("tool_stream.zig").Streamer.init(a, tools);
+        var deltas: std.ArrayList(Value) = .empty;
+        for (1..reply.len + 1) |n| {
+            const seen = try shared(a, reply[0..n], tools, n == reply.len);
+            try std.testing.expect(std.mem.startsWith(u8, reply, seen)); // a prefix, never DSML
+            try s.feed(seen, &deltas);
+        }
+        try std.testing.expectEqual(@as(usize, 0), deltas.items.len); // no call streams
+        // a call after the code is still made
+        const after = try parse(a, try shared(a, reply ++ two_calls, tools, true), tools, null);
+        try std.testing.expectEqual(@as(usize, 2), after.calls.?.len);
+    }
 }
 
 test "ERNIE 5.5 chat: another family's reply in ERNIE's shape stays text, whole and at every byte of a stream" {
