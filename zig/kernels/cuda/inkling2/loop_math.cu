@@ -1,6 +1,7 @@
 // Inkling 2 Mini: raw block residuals, two-bank messages, rank-64 gates and three-input QKV projection.
 #include <cstdint>
 #include <cuda_bf16.h>
+#include "common/cp_async.cuh"
 
 namespace ink2l {
 
@@ -452,76 +453,82 @@ TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows1, 1)
 TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows4, 4)
 TF_INK2_QKV_ROWS(tf_ink2_loop_qkv_rows16, 16)
 
-// Prompt QKV, rows > 128, c % 32 == 0: 128x64 tiles, a thread 8 rows x 4 outputs, each one fmaf chain over k in order
-extern "C" __global__ void __launch_bounds__(256)
+// Prompt QKV, rows > 128, c % 32 == 0: 128x128 tiles, a thread 8 rows x 8 outputs, each one fmaf chain over k in order
+extern "C" __global__ void __launch_bounds__(256, 2)
     tf_ink2_loop_project_qkv_prompt(const uint16_t* __restrict__ uq, const uint16_t* __restrict__ uk,
                                     const uint16_t* __restrict__ uv, const uint16_t* __restrict__ wq,
                                     const uint16_t* __restrict__ wk, const uint16_t* __restrict__ wv,
                                     uint16_t* __restrict__ raw_q, uint16_t* __restrict__ raw_k,
                                     uint16_t* __restrict__ raw_v, int rows, int c, int q_width, int kv_width) {
-    constexpr int kRows = 128, kOuts = 64, kSlice = 32;
-    __shared__ __align__(16) float xs[kSlice][kRows];
-    __shared__ __align__(16) float ws[kSlice][kOuts];
-    const int role = blockIdx.z;  // q=0, k=1, v=2
+    constexpr int kRows = 128, kOuts = 128, kSlice = 16;
+    __shared__ __align__(16) float xs[2][kSlice][kRows];
+    __shared__ __align__(16) float ws[2][kSlice][kOuts];
+    __shared__ __align__(16) uint4 raw[2][256];  // a thread's x piece, then its w piece
+    // grid y: q's 128-output blocks, then k's, then v's (no idle blocks)
+    const int nq = (q_width + kOuts - 1) / kOuts, nkv = (kv_width + kOuts - 1) / kOuts;
+    const int by = static_cast<int>(blockIdx.y);
+    const int role = by < nq ? 0 : by < nq + nkv ? 1 : 2;  // q=0, k=1, v=2
     const int width = role == 0 ? q_width : kv_width;
     const int row0 = static_cast<int>(blockIdx.x) * kRows;
-    const int j0 = static_cast<int>(blockIdx.y) * kOuts;
-    if (j0 >= width) return;
+    const int j0 = (role == 0 ? by : role == 1 ? by - nq : by - nq - nkv) * kOuts;
     const uint16_t* x = role == 0 ? uq : role == 1 ? uk : uv;
     const uint16_t* w = role == 0 ? wq : role == 1 ? wk : wv;
     const int t = threadIdx.x, tj = t % 16, tr = t / 16;
-    // staging: x as 512 16-byte pieces (2 a thread), w as 256 (1 a thread); a row's 32 columns are 4 pieces
-    uint4 px[2], pw;
-    auto fetch = [&](int k0) {
-        for (int i = 0; i < 2; ++i) {
-            const int e = t + 256 * i, r = row0 + e / 4;
-            px[i] = r < rows ? __ldg(reinterpret_cast<const uint4*>(x + static_cast<size_t>(r) * c + k0) + e % 4)
-                             : make_uint4(0, 0, 0, 0);
-        }
-        const int j = j0 + t / 4;
-        pw = j < width ? __ldg(reinterpret_cast<const uint4*>(w + static_cast<size_t>(j) * c + k0) + t % 4)
-                       : make_uint4(0, 0, 0, 0);
+    // thread t stages tile row t / 2's 8 columns 8 (t % 2).. of x and of w; rows past the end read nothing (zeros)
+    const int r = row0 + t / 2, j = j0 + t / 2, part = 8 * (t % 2);
+    // the next 16-column slice is in flight while the block sums this one; a thread widens only its own pieces
+    auto issue = [&](int k0) {
+        tf_common::cp16z(&raw[0][t], r < rows ? x + static_cast<size_t>(r) * c + k0 + part : x, r < rows);
+        tf_common::cp16z(&raw[1][t], j < width ? w + static_cast<size_t>(j) * c + k0 + part : w, j < width);
+        tf_common::cp_commit();
     };
-    auto put = [](auto& tile, int k, int r, uint4 v) {  // 8 bf16 columns k..k+7 of tile row r, widened
-        const uint32_t u[4] = {v.x, v.y, v.z, v.w};
+    // column part + q of tile row e sits at e ^ 2 part: a warp's 16 rows x 2 parts hit 32 banks
+    auto put = [&](int b) {
+        tf_common::cp_wait<0>();
+        const uint4 vx = raw[0][t], vw = raw[1][t];
+        const uint32_t ux[4] = {vx.x, vx.y, vx.z, vx.w}, uw[4] = {vw.x, vw.y, vw.z, vw.w};
 #pragma unroll
-        for (int q = 0; q < 8; ++q) tile[k + q][r] = ink2l::bf(static_cast<uint16_t>(u[q >> 1] >> (16 * (q & 1))));
+        for (int q = 0; q < 8; ++q) {
+            xs[b][part + q][(t / 2) ^ (2 * part)] = ink2l::bf(static_cast<uint16_t>(ux[q >> 1] >> (16 * (q & 1))));
+            ws[b][part + q][(t / 2) ^ (2 * part)] = ink2l::bf(static_cast<uint16_t>(uw[q >> 1] >> (16 * (q & 1))));
+        }
     };
-    float acc[8][4];
+    float acc[8][8];
 #pragma unroll
     for (int i = 0; i < 8; ++i)
 #pragma unroll
-        for (int j = 0; j < 4; ++j) acc[i][j] = 0.0f;
-    fetch(0);
-    for (int k0 = 0; k0 < c; k0 += kSlice) {
-        __syncthreads();
-        for (int i = 0; i < 2; ++i) {
-            const int e = t + 256 * i;
-            put(xs, 8 * (e % 4), e / 4, px[i]);
-        }
-        put(ws, 8 * (t % 4), t / 4, pw);
-        __syncthreads();
-        if (k0 + kSlice < c) fetch(k0 + kSlice);
-#pragma unroll 8
+        for (int n = 0; n < 8; ++n) acc[i][n] = 0.0f;
+    issue(0);
+    put(0);
+    __syncthreads();
+    for (int k0 = 0, b = 0; k0 < c; k0 += kSlice, b ^= 1) {
+        const bool more = k0 + kSlice < c;
+        if (more) issue(k0 + kSlice);
+#pragma unroll
         for (int k = 0; k < kSlice; ++k) {
-            const float4 a0 = *reinterpret_cast<const float4*>(&xs[k][8 * tr]);
-            const float4 a1 = *reinterpret_cast<const float4*>(&xs[k][8 * tr + 4]);
-            const float4 b = *reinterpret_cast<const float4*>(&ws[k][4 * tj]);
-            const float a[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w}, bv[4] = {b.x, b.y, b.z, b.w};
+            const int s = 2 * (k & 8);
+            const float4 a0 = *reinterpret_cast<const float4*>(&xs[b][k][(8 * tr) ^ s]);
+            const float4 a1 = *reinterpret_cast<const float4*>(&xs[b][k][((8 * tr) ^ s) + 4]);
+            const float4 b0 = *reinterpret_cast<const float4*>(&ws[b][k][(4 * tj) ^ s]);
+            const float4 b1 = *reinterpret_cast<const float4*>(&ws[b][k][(64 + 4 * tj) ^ s]);
+            const float a[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+            const float bv[8] = {b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w};
 #pragma unroll
             for (int i = 0; i < 8; ++i)
 #pragma unroll
-                for (int j = 0; j < 4; ++j) acc[i][j] = __fmaf_rn(a[i], bv[j], acc[i][j]);
+                for (int n = 0; n < 8; ++n) acc[i][n] = __fmaf_rn(a[i], bv[n], acc[i][n]);
         }
+        if (more) put(b ^ 1);
+        __syncthreads();
     }
     uint16_t* out = role == 0 ? raw_q : role == 1 ? raw_k : raw_v;
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
         const int row = row0 + 8 * tr + i;
 #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const int col = j0 + 4 * tj + j;
-            if (row < rows && col < width) out[static_cast<size_t>(row) * width + col] = ink2l::tobf(acc[i][j]);
+        for (int n = 0; n < 8; ++n) {
+            const int col = j0 + 64 * (n / 4) + 4 * tj + n % 4;
+            if (row < rows && col < width) out[static_cast<size_t>(row) * width + col] = ink2l::tobf(acc[i][n]);
         }
     }
 }

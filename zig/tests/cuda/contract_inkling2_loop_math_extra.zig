@@ -38,6 +38,7 @@ const qkv_shapes = [_]c.Shape{
     .{ .rows = 130, .n = 96, .k = 64 },
     .{ .rows = 257, .n = 384, .k = mini_h },
     .{ .rows = 129, .n = 3072, .k = mini_h },
+    .{ .rows = 131, .n = 480, .k = 96 }, // q 4 and k/v 2 column blocks of 128, each with a part tile
     // either side of the 16/128-row switches, and k off the prompt kernel's 32-column slices (it falls back)
     .{ .rows = 127, .n = 96, .k = 64 },
     .{ .rows = 128, .n = 96, .k = 64 },
