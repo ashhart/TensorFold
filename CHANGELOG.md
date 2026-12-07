@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: entries being spilled to or restored from SSD are pinned against eviction; opt-in exact reply-end snapshots on LaneHost, Qwen4 and Flash Next Metal.
+
 - LFM3 on Metal: `TF_LFM3_PARALLEL_REPAIR=1` repairs extended-range attention with independent chunk partials merged in the serial order, so outputs match the serial repair byte for byte; off by default (#4505).
 
 - Grammar-constrained decoding: `TF_GRAMMAR_HEAD_SUBSET=1` computes vocabulary logits only for grammar-legal tokens (up to `TF_GRAMMAR_HEAD_SUBSET_MAX`, default 512) with the same per-row arithmetic, starting with Nemotron's Metal BF16 head; off by default (#4550).
@@ -137,7 +139,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
-- Prompt cache, lane host: spill-pinned entries finish active gathers and wait on a worker completion fence before eviction, restore pins the target disk state, and an opt-in reply-end snapshot hook (keep_reply, default off) captures the settled post-rollback reply state on Qwen4 and Flash Next Metal (#6685).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
