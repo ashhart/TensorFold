@@ -42,7 +42,7 @@ pub const most_batch = 64;
 const Ref = struct { buf: mtl.Buffer, off: usize = 0 };
 
 /// A pass's buffers: the stream, normed rows, q | k | v (and later w1's rows), heads, attention, FFN, outputs.
-const Views = struct { x: Ref, xn: Ref, wide: Ref, q: Ref, k: Ref, v: Ref, o: Ref, act: Ref, out: Ref, tok: Ref, cos: Ref, sin: Ref, origins: Ref };
+const Views = struct { x: Ref, xn: Ref, wide: Ref, q: Ref, k: Ref, v: Ref, o: Ref, act: Ref, out: [2]Ref, tok: Ref, cos: Ref, sin: Ref, origins: [2]Ref };
 
 pub const Decoder = struct {
     gpa: std.mem.Allocator,
@@ -140,7 +140,7 @@ pub const Decoder = struct {
         if (d.scratch) |s| s.deinit();
         d.scratch = null;
         const m = batch * n;
-        const sizes = [_]usize{ m * W * 2, m * W * 2, m * 2 * F * 2, m * W * 2, m * W * 2, m * W * 2, m * W * 2, m * F * 2, m * host.patch * 2, batch * h * w * host.channels * 2, n * vae.rotated * 2, n * vae.rotated * 2, batch * 8 };
+        const sizes = [_]usize{ m * W * 2, m * W * 2, m * 2 * F * 2, m * W * 2, m * W * 2, m * W * 2, m * W * 2, m * F * 2, m * host.patch * 2, m * host.patch * 2, batch * h * w * host.channels * 2, n * vae.rotated * 2, n * vae.rotated * 2, batch * 8, batch * 8 };
         var total: usize = 0;
         for (sizes) |s| total += std.mem.alignForward(usize, s, 256);
         const buf = try d.device.buffer(total, mtl.ResourceOptions.shared);
@@ -151,7 +151,7 @@ pub const Decoder = struct {
             r.* = .{ .buf = buf, .off = at };
             at += std.mem.alignForward(usize, s, 256);
         }
-        d.views = .{ .x = refs[0], .xn = refs[1], .wide = refs[2], .q = refs[3], .k = refs[4], .v = refs[5], .o = refs[6], .act = refs[7], .out = refs[8], .tok = refs[9], .cos = refs[10], .sin = refs[11], .origins = refs[12] };
+        d.views = .{ .x = refs[0], .xn = refs[1], .wide = refs[2], .q = refs[3], .k = refs[4], .v = refs[5], .o = refs[6], .act = refs[7], .out = .{ refs[8], refs[9] }, .tok = refs[10], .cos = refs[11], .sin = refs[12], .origins = .{ refs[13], refs[14] } };
         try host.rotary(h, w, d.theta, d.bits(d.views.cos, n * vae.rotated), d.bits(d.views.sin, n * vae.rotated));
         d.rows = rows;
         d.cols = cols;
@@ -172,19 +172,22 @@ pub const Decoder = struct {
 
     /// proj_out's rows [tiles * tokens, 768] (bf16 bits) after the last pass that ran the final stage.
     pub fn projected(d: *const Decoder) []const u16 {
-        return d.bits(d.views.out, d.batch * d.tokens * host.patch);
+        return d.projectedSlot(0);
     }
 
-    /// One command buffer: `stages` on the tiles whose first cells (row, column) are `origins`.
-    pub fn pass(d: *Decoder, origins: []const [2]u32, stages: Stages) !Timing {
+    fn projectedSlot(d: *const Decoder, slot: usize) []const u16 {
+        return d.bits(d.views.out[slot], d.batch * d.tokens * host.patch);
+    }
+
+    fn submit(d: *Decoder, origins: []const [2]u32, stages: Stages, slot: usize) !mtl.CommandBuffer {
         if (d.scratch == null or origins.len == 0 or origins.len > d.batch) return error.H3BadTiles;
         if (stages.from > stages.to or stages.to > d.plan.layers) return error.H3BadTiles;
-        const slots = @as([*][2]u32, @ptrCast(@alignCast(d.views.origins.buf.contents() + d.views.origins.off)))[0..origins.len];
+        const orig_ref = d.views.origins[slot];
+        const slots = @as([*][2]u32, @ptrCast(@alignCast(orig_ref.buf.contents() + orig_ref.off)))[0..origins.len];
         for (slots, origins) |*s, o| {
             if (o[0] + d.h > d.rows or o[1] + d.w > d.cols) return error.H3BadTiles;
             s.* = o;
         }
-        const started = mtl.clock.seconds();
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const cb = d.queue.commandBuffer();
@@ -192,22 +195,35 @@ pub const Decoder = struct {
         const s: Shape = .{ .tiles = @intCast(origins.len), .h = @intCast(d.h), .w = @intCast(d.w), .tokens = @intCast(d.tokens), .rows = @intCast(d.rows), .cols = @intCast(d.cols), .m = @intCast(origins.len * d.tokens) };
         const v = d.views;
         if (stages.embed) {
-            d.run(e, .post_quant, &.{ .{ .buf = d.latent.? }, v.origins, d.param(d.plan.head(.post_w)), d.param(d.plan.head(.post_b)), v.tok }, s, mtl.Size.of(host.channels, origins.len * d.h * d.w, 1), mtl.Size.of(host.channels, 8, 1), false);
+            d.run(e, .post_quant, &.{ .{ .buf = d.latent.? }, orig_ref, d.param(d.plan.head(.post_w)), d.param(d.plan.head(.post_b)), v.tok }, s, mtl.Size.of(host.channels, origins.len * d.h * d.w, 1), mtl.Size.of(host.channels, 8, 1), false);
             d.run(e, .embed, &.{ v.tok, d.param(d.plan.head(.embed_w)), d.param(d.plan.head(.embed_b)), d.param(d.plan.head(.registers)), v.x }, s, mtl.Size.of(W, s.m, 1), mtl.Size.of(256, 1, 1), false);
         }
         for (stages.from..stages.to) |i| d.layer(e, s, i);
         if (stages.final) {
             d.run(e, .layer_norm, &.{ v.x, d.param(d.plan.tail(.norm_w)), d.param(d.plan.tail(.norm_b)), v.xn }, s, mtl.Size.of(s.m, 1, 1), mtl.Size.of(256, 1, 1), true);
-            d.gemm(e, s, v.xn, d.plan.tail(.proj_w), d.plan.tail(.proj_b), null, v.out, host.patch, W);
+            d.gemm(e, s, v.xn, d.plan.tail(.proj_w), d.plan.tail(.proj_b), null, v.out[slot], host.patch, W);
         }
         e.end();
         cb.commit();
+        return cb.retain();
+    }
+
+    fn finish(cb: mtl.CommandBuffer) !f64 {
+        defer cb.release();
         cb.wait();
         if (cb.failure()) |msg| {
             std.log.err("h3 image decoder: a pass failed on the GPU: {s}", .{msg});
             return error.GpuFailure;
         }
-        return .{ .wall = mtl.clock.seconds() - started, .gpu = cb.gpuSeconds() };
+        return cb.gpuSeconds();
+    }
+
+    /// One command buffer: `stages` on the tiles whose first cells (row, column) are `origins`.
+    pub fn pass(d: *Decoder, origins: []const [2]u32, stages: Stages) !Timing {
+        const started = mtl.clock.seconds();
+        const cb = try d.submit(origins, stages, 0);
+        const gpu = try finish(cb);
+        return .{ .wall = mtl.clock.seconds() - started, .gpu = gpu };
     }
 
     fn param(d: *const Decoder, offset: usize) Ref {
@@ -255,8 +271,17 @@ pub const Decoder = struct {
         var assembly = try vae.Assembler.init(a, t.rows, t.cols, 3, out);
         const tile = try a.alloc(f32, 3 * t.h * t.w * vae.cell_pixels * vae.cell_pixels);
         const origins = try a.alloc([2]u32, per);
+        const started = mtl.clock.seconds();
         var took: Timing = .{};
+        if (t.total() == 0) return took;
+        const Pending = struct { cb: mtl.CommandBuffer, start: usize, count: usize, slot: usize };
+        var prev: ?Pending = null;
+        errdefer if (prev) |p| {
+            p.cb.wait();
+            p.cb.release();
+        };
         var k: usize = 0;
+        var slot: usize = 0;
         while (k < t.total()) {
             const n = @min(per, t.total() - k);
             for (origins[0..n], 0..) |*o, i| {
@@ -264,17 +289,34 @@ pub const Decoder = struct {
                 o.* = .{ @intCast(at.row), @intCast(at.col) };
             }
             if (d.give_way) |turn| took.paused += gpu_turn.yield(turn.io, turn.at);
-            const one = try d.pass(origins[0..n], .{ .to = layers });
-            took.wall += one.wall;
-            took.gpu += one.gpu;
-            const projected_rows = d.projected();
-            for (0..n) |i| {
-                try host.unpatchify(projected_rows[i * d.tokens * host.patch ..][0 .. t.h * t.w * host.patch], t.h, t.w, tile);
-                const at = t.at(k + i);
-                try assembly.place(at.r, at.c, tile);
+            const next_cb = try d.submit(origins[0..n], .{ .to = layers }, slot);
+            const next_pending: Pending = .{ .cb = next_cb, .start = k, .count = n, .slot = slot };
+            if (prev) |p| {
+                prev = next_pending;
+                took.gpu += try finish(p.cb);
+                const projected_rows = d.projectedSlot(p.slot);
+                for (0..p.count) |i| {
+                    try host.unpatchify(projected_rows[i * d.tokens * host.patch ..][0 .. t.h * t.w * host.patch], t.h, t.w, tile);
+                    const at = t.at(p.start + i);
+                    try assembly.place(at.r, at.c, tile);
+                }
+            } else {
+                prev = next_pending;
             }
             k += n;
+            slot ^= 1;
         }
+        if (prev) |p| {
+            prev = null;
+            took.gpu += try finish(p.cb);
+            const projected_rows = d.projectedSlot(p.slot);
+            for (0..p.count) |i| {
+                try host.unpatchify(projected_rows[i * d.tokens * host.patch ..][0 .. t.h * t.w * host.patch], t.h, t.w, tile);
+                const at = t.at(p.start + i);
+                try assembly.place(at.r, at.c, tile);
+            }
+        }
+        took.wall = mtl.clock.seconds() - started;
         return took;
     }
 };
