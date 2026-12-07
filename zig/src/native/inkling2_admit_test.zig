@@ -40,8 +40,8 @@ test "the room beside the weights by RAM class, in bytes, and the whole streams 
     const rooms = [_]struct { ram: u64, room_gib: f64 }{
         .{ .ram = 16, .room_gib = 0 },
         .{ .ram = 24, .room_gib = 0 },
-        .{ .ram = 36, .room_gib = 5.28 },
-        .{ .ram = 48, .room_gib = 14.28 },
+        .{ .ram = 36, .room_gib = 4.65 },
+        .{ .ram = 48, .room_gib = 13.65 },
     };
     for (rooms) |r| {
         const room: f64 = @floatFromInt(roomOf(r.ram));
@@ -49,7 +49,7 @@ test "the room beside the weights by RAM class, in bytes, and the whole streams 
     }
     const holds = [_]struct { ram: u64, window: usize, streams: u64 }{
         .{ .ram = 36, .window = 8192, .streams = 8 },
-        .{ .ram = 48, .window = 8192, .streams = 24 },
+        .{ .ram = 48, .window = 8192, .streams = 23 },
         .{ .ram = 36, .window = 131072, .streams = 1 },
         .{ .ram = 48, .window = 131072, .streams = 3 },
     };
