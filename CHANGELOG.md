@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan engine on NVIDIA GB10: BF16 GEMM keeps its results across warps, runs native BF16 where the driver supports it, and the argmax hang and the first-dispatch crash on driver 580 are fixed.
+
 - Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay (the core layers repeated T times, each extra pass on its own states, with MTP drafts, prompt-cache states and CUDA graphs); `--loop-passes 1` leaves the stock model untouched. Presence and frequency penalties are served on the lanes (`TF_FLASHNEXT_PENALTIES=0` refuses them as before) (#6324).
 
 - Qwen3.5 CUDA: opt-in wide decode attention merge with one thread per head value (`TF_QWEN_MERGE_WIDE=1`, off by default) and full 8-32 head / 1-128 row contract coverage (#6185). Thanks @jojomondag.
@@ -17,8 +19,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- `engines/vulkan_tf`: shader memory operations on physical-storage, workgroup and cooperative-matrix pointers are marked non-private; command buffers end with a device-to-host barrier so host reads after a wait see GPU writes; the command pool is primed at startup; a failed command buffer or missing pipeline blocks dispatch; argmax scans four floats per lane with the same lowest-index tie rule. A native BF16 cooperative GEMM is available with `VULKAN_TF_NATIVE_BF16=1` on devices with `VK_KHR_shader_bfloat16`; unset keeps the FP16-emulated GEMM and its output bytes, and its F32-to-BF16 converter keeps NaNs as quiet NaNs. `bench.zig`, `kernels_inkling2.zig`, `kernels_math.zig`, `spv.zig`, `vk.zig` and other owners are split into files under 600 lines (moves only). Device runs are not yet done (#6108).
-- Vulkan: fix shader memory visibility, command failure handling and argmax scans; keep native BF16 GEMM behind `VULKAN_TF_NATIVE_BF16=1` (default off) and split shader owners into bounded modules. Device checks remain unrun (#6108).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
