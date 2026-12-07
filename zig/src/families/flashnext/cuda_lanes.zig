@@ -110,29 +110,24 @@ pub fn Namespace(comptime Tri: type) type {
         pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
             return bytes.visionBytes(a, io, dir, rank, world);
         }
-
         pub fn healthy(ptr: *anyopaque) bool {
             if (of(ptr).ranks) |r| return r.healthy();
             return true;
         }
-
         pub fn benchmark(ptr: *anyopaque) struct { ranks: ?u32, group: ?[]const u8 } {
             const r = of(ptr).ranks;
             return .{ .ranks = if (r != null) 2 else 1, .group = if (r) |s| s.benchmark_group else null };
         }
-
         pub fn rankRoom(ptr: *anyopaque, local: u64) !u64 {
             if (of(ptr).ranks) |r| return r.room(local);
             return local;
         }
-
         /// A request this engine refuses, in words; with no engine (cuda.zig's open), a load it refuses.
         pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
             const words = @import("cuda_lanes_explain.zig");
             return if (ctx == null) words.open(err) else words.explain(err);
         }
         pub const explains_open = true;
-
         /// A stream's caches; with the head, its cache, a window's buffers and the drafts it holds for the next round.
         const Lane = struct {
             seq: prompt.Seq,
@@ -148,12 +143,10 @@ pub fn Namespace(comptime Tri: type) type {
             /// Kept states its current prompt chunk fills on the way, until the cache takes them
             prepared: [prompt.batch.max_marks]?*snap.Snap = .{ null, null },
         };
-
         const Parts = @import("cuda_lane_parts.zig").Parts;
         const seq_parts = @import("cuda_seq_parts.zig");
         const Ops = mtp.Ops(Tri);
         const snaps = @import("cuda_lanes_snap.zig").Snaps(Cuda);
-
         pub const Cuda = struct {
             gpa: std.mem.Allocator,
             context: usize,
