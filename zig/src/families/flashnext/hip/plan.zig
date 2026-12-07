@@ -14,8 +14,11 @@ pub const Layout = struct {
     bf16_split_elems: u64 = 0,
     bf16_kv_elems: u64 = 0,
     bf16_shared_elems: u64 = 0,
+    /// Exact device bytes of split `.tffp6` MoE sidecars across all layers (0 for MLX-packed experts).
+    tfq6_moe_bytes: u64 = 0,
+    bf16_ple: bool = false,
 
-    pub fn fromInventory(inv: index.Inventory) Layout {
+    pub fn fromInventory(inv: index.Inventory, tfq6_moe_bytes: u64) Layout {
         return .{
             .has_mtp = inv.has_mtp,
             .ngram = inv.ngram_layout,
@@ -24,6 +27,8 @@ pub const Layout = struct {
             .bf16_split_elems = inv.bf16_split_elems,
             .bf16_kv_elems = inv.bf16_kv_elems,
             .bf16_shared_elems = inv.bf16_shared_elems,
+            .tfq6_moe_bytes = tfq6_moe_bytes,
+            .bf16_ple = inv.bf16_ple,
         };
     }
 };
@@ -73,13 +78,18 @@ fn even(n: u64, world: u32) !u64 {
 }
 
 /// One decoder layer's bytes; `kind` names its mixer, as the config's layer types do.
-fn layer(c: *const Config, s: Spec, kind: config.Kind, world: u32, w: *Weights) !void {
+fn layer(c: *const Config, s: Spec, kind: config.Kind, world: u32, tfq6_moe: bool, w: *Weights) !void {
     const d: u64 = c.hidden;
     const wide: u64 = try c.wide();
     for (0..2) |_| w.replicated += 2 * affine(s, c.hc_lowrank, wide) + affine(s, c.hc_count, wide) + wide * bf16;
-    w.replicated += c.experts * d * bf16; // the router is stored in bf16
-    w.shared += 3 * affine(s, c.shared_width, d) + affine(s, 1, d);
-    w.split += try even(c.experts, world) * 3 * affine(s, c.expert_width, d);
+    if (tfq6_moe) {
+        // TFQ6 routers keep both bf16 rows16 and widened fp32 rows32 for E + 1 rows.
+        w.replicated += (c.experts + 1) * d * (bf16 + 4);
+    } else {
+        w.replicated += c.experts * d * bf16; // the router is stored in bf16
+        w.shared += 3 * affine(s, c.shared_width, d) + affine(s, 1, d);
+        w.split += try even(c.experts, world) * 3 * affine(s, c.expert_width, d);
+    }
     if (kind == .linear_attention) {
         const keys: u64 = try c.keyWidth();
         const values: u64 = try c.valueWidth();
@@ -110,8 +120,10 @@ pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weigh
     const wide: u64 = try c.wide();
     w.replicated += affine(s, c.vocab, d) + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
     w.split += affine(s, try even(c.vocab, world), d);
+    const tfq6_moe = layout.tfq6_moe_bytes > 0;
+    if (tfq6_moe) w.split += layout.tfq6_moe_bytes;
     for (0..c.layers) |i| {
-        try layer(c, s, try c.kind(i), world, &w);
+        try layer(c, s, try c.kind(i), world, tfq6_moe, &w);
         if (!c.ple[i]) continue;
         const heads: u64 = try c.ngramHeadCount();
         const cols: u64 = c.ple_dim / heads;
@@ -121,22 +133,26 @@ pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weigh
                 const rows = try tableRows(c);
                 const base = rows / c.ngram_shards;
                 const extra = rows % c.ngram_shards;
-                const lo = if (layout.fp8_ple) fp8Table(base, cols) else affine(s, base, cols);
-                const hi = if (layout.fp8_ple) fp8Table(base + 1, cols) else affine(s, base + 1, cols);
-                w.host += (c.ngram_shards - extra) * lo + extra * hi;
+                if (layout.bf16_ple) {
+                    w.host += rows * cols * bf16;
+                } else {
+                    const lo = if (layout.fp8_ple) fp8Table(base, cols) else affine(s, base, cols);
+                    const hi = if (layout.fp8_ple) fp8Table(base + 1, cols) else affine(s, base + 1, cols);
+                    w.host += (c.ngram_shards - extra) * lo + extra * hi;
+                }
             },
             .per_head => {
                 const ref = try config.pleRef(c);
                 for (ref.sizes) |n| {
                     const rn: u64 = @intCast(n);
-                    w.host += if (layout.fp8_ple) fp8Table(rn, cols) else affine(s, rn, cols);
+                    w.host += if (layout.bf16_ple) rn * cols * bf16 else if (layout.fp8_ple) fp8Table(rn, cols) else affine(s, rn, cols);
                 }
             },
         }
     }
     if (layout.has_mtp and c.mtp.layers > 0) {
         w.replicated += 2 * affine(s, d, d) + (d + wide) * bf16 + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
-        for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, kind, world, &w);
+        for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, kind, world, false, &w);
     }
     w.replicated += bf16Delta(s, layout.bf16_replicated_elems);
     w.shared += bf16Delta(s, layout.bf16_shared_elems);
@@ -274,4 +290,24 @@ test "weightsWith prices exact BF16 matrix deltas and FP8 PLE host tables above 
     const want_delta = key_elems * 2 - affine(q4, wide, c.ple_dim);
     try std.testing.expectEqual(base.device(0) + want_delta, mixed.device(0));
     try std.testing.expect(mixed.host > base.host);
+}
+
+test "weightsWith accounts for TFQ6 routers (bf16 + fp32), raw BF16 PLE, and unquantized embed/head" {
+    var c = try config.parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    const q4 = try Spec.init(4, 32);
+    const tfq6_bytes: u64 = 123_456_789;
+    const base = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .sharded });
+    const tfq6 = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .sharded, .tfq6_moe_bytes = tfq6_bytes, .bf16_ple = true });
+    // TFQ6 replaces MLX shared + routed experts with tfq6_moe_bytes and charges (E+1)*D*6 (bf16+fp32) per layer
+    const d: u64 = c.hidden;
+    const old_moe = c.layers * (3 * affine(q4, c.shared_width, d) + affine(q4, 1, d) + c.experts * 3 * affine(q4, c.expert_width, d));
+    const router_delta = c.layers * ((c.experts + 1) * d * 6 - c.experts * d * bf16);
+    try std.testing.expectEqual(base.device(0) - old_moe + tfq6_bytes + router_delta, tfq6.device(0));
+    try std.testing.expectEqual((try tableRows(&c)) * (c.ple_dim / (try c.ngramHeadCount())) * bf16, tfq6.host);
+    // Unquantized embed_tokens and lm_head charge bf16 instead of global MLX affine
+    const vocab_elems = @as(u64, c.vocab) * d;
+    const bf_io = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .sharded, .tfq6_moe_bytes = tfq6_bytes, .bf16_ple = true, .bf16_replicated_elems = vocab_elems, .bf16_split_elems = vocab_elems });
+    const io_delta = 2 * (c.vocab * d * bf16 - affine(q4, c.vocab, d));
+    try std.testing.expectEqual(tfq6.device(0) + io_delta, bf_io.device(0));
 }

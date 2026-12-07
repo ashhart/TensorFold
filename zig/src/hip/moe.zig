@@ -4,6 +4,7 @@ const std = @import("std");
 const ops = @import("ops/ops.zig");
 const kernels = @import("kernels.zig");
 const tuning = @import("tuning/tuning.zig");
+const tfq6 = @import("launches/tfq6.zig");
 
 const Ops = ops.Ops;
 const Tensor = ops.Tensor;
@@ -23,6 +24,8 @@ pub const Experts = struct {
     dims: usize,
     limit: f32 = 0,
     shared: ?Shared = null,
+    /// Present when routed and stacked shared experts live in a TFQ v6 layer (A16 or A8 Hadamard).
+    tfq6: ?tfq6.Layer = null,
 };
 
 /// The router's rows in fp32 (E + 1, D), the shared expert's gate last, and the experts.
@@ -137,6 +140,7 @@ pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool)
     const count: usize = cap;
     var tile: usize = undefined;
     if (r.remap != 0) {
+        if (ex.tfq6 != null) return error.BadShape;
         // every rank picks the same pairs, runs the ones it holds (the others group under an id past its experts)
         try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
         if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
@@ -233,6 +237,14 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     const expert_rows = expertRows(rows, r.top_k, r.count());
     // the gate and up's activation is the launch's epilogue when the tile takes the shape
     const n = live(pairs, r.rows, @min(cut, rows), count);
+    if (ex.tfq6) |layer| {
+        if (kind != .bf16 or x.kind != .bf16 or ex.shared != null) return error.BadShape;
+        const act_buf = try o.arena.take(pairs * ex.width * 2);
+        const y = try o.arena.of(f32, pairs * ex.dims);
+        try tfq6.moeGu(o.l.r, o.l.tfq6, layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
+        try tfq6.moeDown(o.l.r, o.l.tfq6, layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
+        return .{ .y = y };
+    }
     const act_t: Tensor = if (try o.projectRoutedAct(x, ex.fused, items, count, members, pairs, slots, @min(tile, rows), ex.limit)) |t| t else blk: {
         const both = try o.projectRouted(x, ex.fused, items, count, members, pairs, slots, @min(tile, rows), expert_rows, n);
         const act = try o.arena.take(pairs * ex.width * kind.size());
