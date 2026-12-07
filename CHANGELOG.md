@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: add Loop4-HC v3.0 host checks and Metal execution, with --loops refused for other Metal families. Thanks @0xBakeer. (#6566)
+
 - Qwen3.5/3.8 on CUDA: `TF_Q35_SKIP_XS=1` skips ModelOpt group-sum writes nothing reads, `TF_Q35_ACTIVE_TABLES=1` uploads only the active verify rows' tables, and `TF_Q35_CAPTURE=1` captures land/keep where safe; all off by default (#4518).
 
 - CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
@@ -299,7 +301,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Flash Next on XPU: Qwen4-35B-A3B MLX affine 4-bit, group-32 checkpoints pass the XPU geometry gate beside the FP8 one and run a 35B build of the Flash Next kernels (`flashnext35`), with logprobs as for FP8; other bit widths, group sizes and modes are refused with `UnsupportedQwen4XpuFormat`. `--context` stays capped at 262,144 tokens on XPU (default 16,384), below the checkpoint's 1,048,576 (#6746). Thanks to @tolewis.
 
 - XPU Flash Next: refuse external DFlash2 requests before loading instead of silently serving with the target MTP head (#6755, refs #6376).
-- Qwen4 on Metal: support Loop4-HC v3.0 sidecars with strict-FP32 kernels and `--loops` pass selection (#6566). Thanks to @0xBakeer.
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
 - Inkling 2 Mini on XPU (Intel Arc Pro B70): the XPU open names the model and refuses it until its engine lands; the Xe2 DPAS arithmetic is a host model checked against the card; the attention kernels (prep, bias table, decode, prompt, merge) are under the kernel contract with named baselines, byte-equal across decode, verify, prompt and stream groupings, not yet served (#5525, refs #5026).
