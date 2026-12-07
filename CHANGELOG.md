@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA sessions: preserve `.tfs` shards across restarts, reconcile split-rank NVMe tiers with rank agreement and logical budget parity, and keep `.tmp` cleanup on open (#6765, fixes #3175).
+
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
@@ -15,7 +17,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
-- DeepSeek V4.1 sessions: a split-rank restart reconciles its NVMe session files, keeping only files every rank holds identically, in the same index and eviction order on every rank, each charged the logical bytes its park wrote. The file format moves to version 3; a restart keeps an older version's files on disk unread and counted, with one warning, and deletes only damaged files (#6765).
 
 - GLM CUDA: the EXL3 routed-expert loader reads `mul1` experts as well as `mcg` (checked bit for bit in float64), an all-EXL3 `mul1` checkpoint is refused with a reason naming what this build does not read yet, and docs/recipes/glm53-flash-single-spark.md tracks the single-GB10 recipe. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark).
 
