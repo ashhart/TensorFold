@@ -395,13 +395,22 @@ static inline ulong splitmix64(ulong v) {
   return v ^ (v >> 31);
 }
 
-// Exact uniform53: (x >> 11) * 2^-53 + 2^-54 as IEEE-754 binary64.
+// Exact uniform53: (x >> 11) * 2^-53 + 2^-54 as IEEE-754 binary64, nearest-even rounded.
 static inline ulong uniform53_f64(ulong x) {
   ulong top = x >> 11; // 53 bits
   ulong v = (top << 1) | 1ULL; // 54-bit odd integer in [1, 2^54 - 1], exact value = v * 2^-54
   uint lz = uint(clz(v));
   int exp = (1023 - 54) + int(63u - lz);
-  ulong mant = (v << (lz + 1u)) >> 12;
+  // mantissa: nearest-even 53-bit round of the exact product; see the host test's derivation.
+  ulong mant;
+  if (lz >= 11u) {
+    mant = (v << (lz - 11u)) & 0xFFFFFFFFFFFFFULL;
+  } else {
+    mant = (v >> 1) + 1ULL; // the dropped bit is 1 and the half is 1: round up
+    if (((v >> 1) & 1ULL) == 0ULL) mant -= 1ULL; // ...to even, when the kept bit is 0
+    if (mant >= 0x20000000000000ULL) { mant >>= 1; exp += 1; }
+    mant &= 0xFFFFFFFFFFFFFULL;
+  }
   return (ulong(exp) << 52) | mant;
 }
 
@@ -554,10 +563,14 @@ kernel void tf_q27_bf16_topk_sample_f64(const device Q27SliceCand* cands [[buffe
   }
 }
 
-// Safe 1-thread copy from a GPU pick handle into frame.ids[0] (clamps nonfinite/out-of-range to 0).
+// Safe 1-thread copy from a GPU pick handle into frame.ids[0]; a bad pick fails like the sync path.
 kernel void tf_q27_copy_pick_to_id(const device Q27Pick* picks [[buffer(0)]],
                                    device uint* ids [[buffer(1)]],
+                                   device uint* error_code [[buffer(3)]],
                                    constant Q27CopyArgs& p [[buffer(2)]]) {
   const Q27Pick pick = picks[p.from_slot];
-  ids[0] = (pick.nonfinite == 0u && pick.token < p.vocab) ? pick.token : 0u;
+  if (pick.nonfinite != 0u) { error_code[0] = 1u; return; } // NonfiniteLogits
+  if (pick.token >= p.vocab) { error_code[0] = 2u; return; } // BadTopKResult
+  error_code[0] = 0u;
+  ids[0] = pick.token;
 }
