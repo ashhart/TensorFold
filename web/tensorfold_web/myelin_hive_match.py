@@ -31,11 +31,25 @@ def normalize_backend(raw: str | None) -> str:
     return val
 
 
+def hardware_named(pckg: dict[str, Any]) -> bool:
+    """A genome names its chip and its backend: `hardware.chip_norm` and `hardware.backend` are non-empty strings."""
+    hw = pckg.get("hardware")
+    if not isinstance(hw, dict):
+        return False
+    chip, backend = hw.get("chip_norm"), hw.get("backend")
+    if not (isinstance(chip, str) and isinstance(backend, str)):
+        return False
+    return normalize_chip(chip) != "unknown-chip" and bool(normalize_backend(backend))
+
+
 def target_matches_live(pckg: dict[str, Any], status: dict[str, Any]) -> tuple[str, int] | None:
     """Matches a genome's chip, backend and exact tensor signature against the live running model."""
-    hw = pckg.get("hardware") or {}
-    live_chip = normalize_chip(str(status.get("chip") or ""))
-    if hw.get("chip_norm") and live_chip and normalize_chip(str(hw["chip_norm"])) != live_chip:
+    live_raw = status.get("chip")
+    if not hardware_named(pckg) or not isinstance(live_raw, str) or normalize_chip(live_raw) == "unknown-chip":
+        return None  # a genome or an engine that names no chip matches nothing
+    hw = pckg["hardware"]
+    live_chip = normalize_chip(live_raw)
+    if normalize_chip(hw["chip_norm"]) != live_chip:
         return None
     pckg_backend = normalize_backend(str(hw.get("backend") or ""))
     inferred = (
