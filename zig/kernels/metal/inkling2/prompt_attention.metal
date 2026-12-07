@@ -108,7 +108,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 #else
-    // A tile is 64 keys from a multiple of 64 and a ring is a multiple of 64 rows, so a tile never wraps its ring.
+    // Tiles start at multiples of 64 and rings are multiples of 64 rows (attention_plan.attend), so none wraps.
     const device bfloat* tile_k = kc + hb + size_t(kt % a.ring) * D;
     const device bfloat* tile_v = vc + hb + size_t(kt % a.ring) * D;
     const int keys = int(tile_end - kt);
@@ -139,6 +139,7 @@ kernel void tf_ink2_attn_prompt(const device bfloat* q [[buffer(0)]], const devi
       }
       float peak[2] = {top[0], top[1]};
       const uint sub_lo = b_lo + ((kt - b_lo) / 1024) * 1024, sub_hi = sub_lo + 1023;
+      // A 64-key tile lies inside one 1,024-key fold; one ending EXTENT or more before both rows is live and unbiased.
       if (a.window == 0u && kt + KEYS - 1 + EXTENT <= far_pos) {
         for (uint f = 0; f < 4; ++f) for (uint e = 0; e < 8; ++e)
           score[f][e] = (e >> 2 ? row_b : row_a) < total ? (score[f][e] * a.scale + 0.0f) * LOG2E : -INFINITY;

@@ -8,6 +8,8 @@ const img = @import("images.zig");
 const SavedSnap = @import("drafter_snap.zig").Saved;
 
 pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
+    // TF_INKLING2_PREFILL_CHUNKS=1 keeps main's queued chunks with stable inputs, as it is on main.
+    if (self.prefill_chunks) return @import("prefill_feed.zig").feed(self, cache, ids, stream, pictures);
     var at: usize = 0;
     while (at < ids.len) at += try feedChunk(self, cache, ids[at..], stream, pictures, 0);
 }
