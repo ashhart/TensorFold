@@ -85,12 +85,15 @@ pub fn admitWithTfq6(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const con
     const is_tfq6 = tfq6_bytes > 0;
     if (is_tfq6 and world != 1) return refuse(a, problem, "Flash Next TFQ6 on HIP currently supports single-rank (--tp 1); requested --tp {d}", .{world});
     if (is_tfq6 and !bf16_act) return refuse(a, problem, "Flash Next TFQ6 on HIP requires BF16 activations; this GPU uses FP16", .{});
+    const max_experts: usize = if (is_tfq6) 1023 else 1024;
+    if (c.experts == 0 or c.experts > max_experts or c.topk == 0 or c.topk > 31)
+        return refuse(a, problem, "Flash Next on HIP supports 1..{d} experts and top-k 1..31; got {d}/{d}", .{ max_experts, c.experts, c.topk });
     if (spec.group != 32 and spec.group != 64)
         return refuse(a, problem, "Flash Next on HIP reads group-32 or group-64 MLX affine checkpoints; this one has groups of {d}", .{spec.group});
     if (c.ple_count != 1)
         return refuse(a, problem, "Flash Next on HIP expects 1 PLE layer; this checkpoint declares {d}", .{c.ple_count});
     const inv = (if (is_tfq6) index.admitHipTfq6(gpa, index_json, c) else index.admitHip(gpa, index_json, c)) catch |err| return refuse(a, problem, "the checkpoint's index lacks a Flash Next tensor ({s})", .{@errorName(err)});
-    if (!groupFits(c, spec.group, !inv.bf16_ple))
+    if (!groupFits(c, spec.group, !(inv.bf16_ple or inv.fp8_ple)))
         return refuse(a, problem, "Flash Next's matrix or PLE row widths are not divisible by group size {d}", .{spec.group});
     const w = plan.weightsWith(c, spec, world, plan.Layout.fromInventory(inv, tfq6_bytes)) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
     if (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or

@@ -501,6 +501,7 @@ pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Chec
     defer arena.deinit();
     const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root, .act = act, .tfq6_dir = tfq6 };
     const world_n: usize = if (rank) |r| r.world else 1;
+    if (tfq6 != null and world_n != 1) return error.UnevenSplit;
     const dims = try model.Dims.of(c, world_n);
     w.layers = try gpa.alloc(model.Layer, c.layers);
     var ple: ?model.Ple = null;
