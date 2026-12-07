@@ -85,6 +85,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
+- Dory on Metal: a native Metal backend serves Dory 1.0 4B (BF16 and EXL3 checkpoints, prefix cache, `--loops` 1 to 4 on macOS); prompt chunks follow host RAM (128 rows up to 18 GiB, 512 up to 36 GiB, 2048 above) and the Metal source inventory compiles the sliding ring of each tier. New family: no existing model's default changes (#6173).
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
 

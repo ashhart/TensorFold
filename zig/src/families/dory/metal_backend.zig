@@ -17,8 +17,6 @@ pub const Options = struct {
     streams: u32 = 4,
     budget: u64,
     r1_cascade: bool = false,
-    /// Per-stream external drafter KV bytes (e.g. 2DSD-DFlash NVFP4 rings), included in poolCappedLanes.
-    draft_lane_bytes: u64 = 0,
 };
 
 pub const Room = struct {
@@ -191,7 +189,7 @@ pub const Metal = struct {
             self.options.capacity,
             self.model.sliding_ring,
             self.options.r1_cascade,
-        ) + self.options.draft_lane_bytes;
+        );
         const fit: u32 = @intCast(@min(@as(u64, std.math.maxInt(u32)), @max(@as(u64, 1), self.options.budget / @max(per_stream, 1))));
         return @min(self.options.streams, fit);
     }

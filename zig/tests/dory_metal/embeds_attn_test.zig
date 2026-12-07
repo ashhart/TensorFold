@@ -384,22 +384,20 @@ test "Dory Metal batched multi-segment decode attention 0-ULP parity, planted 1-
         std.debug.print("[dory-metal planted 1-bit negative control] detected {d} ULP diff(s) as expected\n", .{diffs});
     }
 
-    // 3. P0 #4 poolCappedLanes (no double-added window_rows + includes draft_lane_bytes) and RAM-aware prompt_rows.
+    // 3. P0 #4 poolCappedLanes (no double-added window_rows) and RAM-aware prompt_rows.
     {
         const cap_full: usize = 64 + dory.state.window_rows;
         const one_stream = dory.state.cacheBytes(c, m.sched, cap_full, m.sliding_ring);
-        const draft_bytes: u64 = 4 << 20;
         const be = try dory.backend.Metal.init(gpa, m, .{
             .capacity = cap_full,
             .streams = 8,
-            .budget = (one_stream + draft_bytes) * 2 + 1024,
-            .draft_lane_bytes = draft_bytes,
+            .budget = one_stream * 2 + 1024,
         });
         defer be.deinit();
         try testing.expectEqual(@as(u32, 2), be.facts().max_streams);
         try testing.expect(be.prompt == null); // lazy prompt scratch: 0 bytes allocated before long prefill!
         try testing.expect(m.prompt_rows >= 128 and m.prompt_rows <= dory.state.prompt_rows);
-        std.debug.print("[dory-metal small-Mac safety] prompt_rows={d} batch_rows={d} poolCappedLanes(req=8, budget=2x+draft)={d} lazy_prompt=true\n", .{ m.prompt_rows, m.batch_rows, be.facts().max_streams });
+        std.debug.print("[dory-metal small-Mac safety] prompt_rows={d} batch_rows={d} poolCappedLanes(req=8, budget=2x)={d} lazy_prompt=true\n", .{ m.prompt_rows, m.batch_rows, be.facts().max_streams });
     }
 }
 

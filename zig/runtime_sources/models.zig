@@ -6,6 +6,28 @@ const Set = @import("set.zig").Set;
 const g4 = @import("../src/families/gemma4/kernels.zig");
 const gcfg = @import("../src/families/gemma4/config.zig");
 const gmm = @import("../src/families/gemma4/affine_mm.zig");
+/// The served Dory 1.0 4B geometry its Metal libraries are assembled for.
+pub const dory_config: @import("../src/families/dory/config.zig").Config = .{
+    .hidden = 2560,
+    .intermediate = 7168,
+    .vocab = 131072,
+    .heads = 16,
+    .kv_heads = 4,
+    .head_dim = 256,
+    .sublayers = 72,
+    .input = 16,
+    .recurrent = 40,
+    .output = 16,
+    .loops = 2,
+    .window = 1024,
+    .theta_sliding = 1e4,
+    .theta_full = 1e7,
+    .std = 0.0177,
+    .alpha_init = 0.05,
+    .gate_init = @sqrt(@as(f64, 2560)),
+    .positions = 262144,
+    .quant = .bf16,
+};
 pub fn add(s: *Set, device: mtl.Device) !void {
     const precise = mtl.CompileOptions{ .language = mtl.mlx().language, .math_functions = .precise };
     for ([_]gcfg.Geometry{ gcfg.dense31b, gcfg.unified12b }) |geo| {
@@ -57,30 +79,9 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.rawFrom("glm", "wide-kda-fg", &.{ ks.core_row_projection, kda }, try wide.kdaFgSource(s.a, kda));
     const dm = @import("../src/families/dory/metal_model.zig");
     const dory_st = @import("../src/families/dory/metal_state.zig");
-    const dory_cfg: @import("../src/families/dory/config.zig").Config = .{
-        .hidden = 2560,
-        .intermediate = 7168,
-        .vocab = 131072,
-        .heads = 16,
-        .kv_heads = 4,
-        .head_dim = 256,
-        .sublayers = 72,
-        .input = 16,
-        .recurrent = 40,
-        .output = 16,
-        .loops = 2,
-        .window = 1024,
-        .theta_sliding = 1e4,
-        .theta_full = 1e7,
-        .std = 0.0177,
-        .alpha_init = 0.05,
-        .gate_init = @sqrt(@as(f64, 2560)),
-        .positions = 262144,
-        .quant = .bf16,
-    };
-    const dory_ring = dory_st.slidingRing(dory_cfg.window, dory_st.prompt_rows);
     try s.addFrom("dory", "glue", &.{ks.dory_glue}, try dm.glueSource(s.a, 256), precise);
-    for ([_]bool{ false, true }) |sliding| try s.rawFrom("dory", if (sliding) "attention-sliding" else "attention-full", if (device.tensorUnits()) &.{ ks.dory_attention_gqa_nax, ks.dory_attention_nax, ks.nax } else &.{ks.dory_prompt_attention_pre_m5}, try dm.attentionSource(device, s.a, dory_cfg, dory_ring, sliding));
+    // The loader sizes the sliding ring from promptRowsForRam, so each RAM tier's ring is its own library.
+    for (dory_st.prompt_row_tiers) |rows| for ([_]bool{ false, true }) |sliding| try s.rawFrom("dory", if (sliding) "attention-sliding" else "attention-full", if (device.tensorUnits()) &.{ ks.dory_attention_gqa_nax, ks.dory_attention_nax, ks.nax } else &.{ks.dory_prompt_attention_pre_m5}, try dm.attentionSource(device, s.a, dory_config, dory_st.slidingRing(dory_config.window, rows), sliding));
     if (device.tensorUnits()) try s.rawFrom("dory", "exl3-nax", &.{ ks.dory_exl3_nax, ks.nax }, try dm.exl3NaxSource(s.a));
     if (device.tensorUnits()) try s.rawFrom("dory", "fp8-head-nax", &.{ ks.dory_fp8_head_nax, ks.nax }, dm.Fp8HeadPipes.naxSource());
     try s.rawFrom("dory", "exl3-pre-m5-4sg", &.{ks.dory_exl3_pre_m5}, try dm.exl3M3Source(s.a, false));

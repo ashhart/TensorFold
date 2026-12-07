@@ -48,13 +48,16 @@ pub fn streamBytes(c: Config, context: usize, ring: usize) usize {
     return (s.cacheCount(.full) * context + s.cacheCount(.sliding) * ring) * tokenBytes(c);
 }
 
+/// Every prompt chunk width promptRowsForRam picks, smallest first; Metal's source inventory registers a ring for each.
+pub const prompt_row_tiers = [_]usize{ 128, 512, 2048 };
+
 /// Prompt chunk rows chosen from host RAM: 128 on <=18 GiB, 512 on <=36 GiB, else 2048 (0 means unknown -> 2048).
 pub fn promptRowsForRam(ram_bytes: u64) usize {
     const gib: u64 = 1 << 30;
-    if (ram_bytes == 0) return 2048;
-    if (ram_bytes <= 18 * gib) return 128;
-    if (ram_bytes <= 36 * gib) return 512;
-    return 2048;
+    if (ram_bytes == 0) return prompt_row_tiers[2];
+    if (ram_bytes <= 18 * gib) return prompt_row_tiers[0];
+    if (ram_bytes <= 36 * gib) return prompt_row_tiers[1];
+    return prompt_row_tiers[2];
 }
 
 /// Caps concurrent streams to what the Metal memory budget holds (0 when even one stream does not fit).
@@ -113,6 +116,12 @@ test "promptRowsForRam scales prefill chunking by host RAM" {
     try testing.expectEqual(@as(usize, 512), promptRowsForRam(36 * gib));
     try testing.expectEqual(@as(usize, 2048), promptRowsForRam(48 * gib));
     try testing.expectEqual(@as(usize, 2048), promptRowsForRam(96 * gib));
+    var seen: [prompt_row_tiers.len]bool = @splat(false);
+    for (0..257) |g| {
+        const rows = promptRowsForRam(@as(u64, g) * gib);
+        seen[std.mem.indexOfScalar(usize, &prompt_row_tiers, rows) orelse return error.UntieredPromptRows] = true;
+    }
+    try testing.expectEqual([_]bool{ true, true, true }, seen);
 }
 
 test "poolCappedLanes caps concurrent streams to budget and refuses when below one stream" {
