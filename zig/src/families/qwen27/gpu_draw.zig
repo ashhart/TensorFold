@@ -157,13 +157,12 @@ pub const Ops = struct {
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(64, 1, 1));
     }
 
-    /// The pick's error code lands in `nf_buf[slot]`: 0 ok, 1 nonfinite, 2 out of range.
+    /// Copies a valid pick into `ids`; a bad pick leaves `ids` alone and is reported from the pick itself.
     pub fn encodeCopyPickToId(o: *const Ops, e: mtl.ComputeEncoder, picks: mtl.Buffer, from_slot: u32, ids: Ref, vocab: u32) void {
         e.setPipeline(o.copy_id_pipe);
         e.setBuffer(picks, 0, 0);
         e.setBuffer(ids.buffer, ids.offset, 1);
         e.setValue(CopyArgs{ .from_slot = from_slot, .vocab = vocab }, 2);
-        e.setBuffer(o.nf_buf, from_slot * @sizeOf(u32), 3);
         e.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
 };

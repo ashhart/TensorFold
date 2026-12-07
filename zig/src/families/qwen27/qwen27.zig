@@ -18,6 +18,7 @@ pub const simd_attention = @import("simd_attention.zig");
 pub const decode_round = @import("decode_round.zig");
 pub const gpu_draw = @import("gpu_draw.zig");
 pub const async_step = @import("async_step.zig");
+pub const flight_fallback = @import("flight_fallback.zig");
 pub const slot_pages = @import("slot_pages.zig");
 pub const forward = @import("forward.zig");
 /// The MTP draft head's forward (mtp-4bit.safetensors beside the checkpoint).
