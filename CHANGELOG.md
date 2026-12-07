@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 on Metal: the DSpark drafter ingests concurrently, undo uses a GPU blit, and the drafter's gate and plan run fused, including the 128-expert plan; drafted tokens equal plain (#4901, refs #4767). Thanks to @swbiggart.
+
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
