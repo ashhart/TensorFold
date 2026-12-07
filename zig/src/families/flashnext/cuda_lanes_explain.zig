@@ -41,7 +41,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try t.expect(open(e) != null);
             try t.expectEqualStrings(explain(error.UnsupportedLearningFormat).?, open(error.UnsupportedLearningFormat).?);
             try t.expectEqualStrings(explain(error.FlashNextCarveoutUnsupported).?, open(error.FlashNextCarveoutUnsupported) orelse return error.TestUnexpectedResult);
-            // generic errors other load paths raise at one GPU too, and a request's out-of-memory, keep cuda.zig's own words
+            // Generic one-GPU and request OOM errors retain cuda.zig's messages.
             for ([_]anyerror{ error.UnsupportedQuantization, error.BadRank, error.OutOfDeviceMemory, error.PromptTooLong }) |e|
                 try t.expect(open(e) == null);
         }
