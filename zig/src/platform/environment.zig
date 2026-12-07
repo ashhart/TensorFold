@@ -4,7 +4,7 @@ pub const valid_cases = @import("environment_valid_cases.zig");
 const sys = @import("sys.zig");
 const words = @import("environment_words.zig");
 pub const Error = error{InvalidEnvironment};
-pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub, other };
+pub const Scope = enum { common, cuda, metal, xpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub };
 pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, word_set, pair };
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
@@ -243,8 +243,8 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QWEN_LAZY_SAVE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_LAZY_SAVE_VERIFY", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_QWEN_STARTS_MERGE", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .other, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
-    .{ .name = "TF_QWEN4_FUSED_ARGMAX", .scope = .other, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact fused BF16 LM-head greedy argmax on Metal and CUDA)" },
+    .{ .name = "TF_QWEN4_FAST_PROJ", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact-order vectorized Qwen4 weight-only projection kernels on Metal and CUDA)" },
+    .{ .name = "TF_QWEN4_FUSED_ARGMAX", .scope = .common, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables exact fused BF16 LM-head greedy argmax on Metal and CUDA)" },
     .{ .name = "TF_GLM_PROMPT_STEPS", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_SHARED", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0)" },
