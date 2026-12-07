@@ -30,6 +30,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
     }
     for (0..3) |i| try add(a, &list, try std.fmt.allocPrint(a, "draw-{d}", .{i}), try @import("metal_draw.zig").source(a, i, @import("../flashnext/replay_glue_source.zig").text));
+    try add(a, &list, "draw-penalty", @import("metal_draw.zig").penalty_source);
     // TFP6 experts: NAX (MLX's language), the batched and block libraries under Metal 3.1, and both routers.
     const tfq6 = @import("metal_tfq6_sources.zig");
     try add(a, &list, "tfq6-nax", tfq6.source);
@@ -65,7 +66,9 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
             const gdn = try @import("metal_gdn.zig").source(a, c.key_heads, c.value_heads, gate);
             for (std.enums.values(@import("gdn_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "gdn-{d}-{t}-{t}", .{ geometry, gate, control }), try @import("gdn_control_source.zig").metal(a, gdn, control));
         }
-        const qsa = try @import("metal_attention_source.zig").source(a, .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget });
+        const qsa_g: @import("cuda_attention.zig").Geometry = .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget };
+        const qsa = try @import("metal_attention_source.zig").source(a, qsa_g);
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-mrope-{d}", .{geometry}), try @import("metal_attention_source.zig").mropeSource(a, qsa_g));
         const control = @import("qsa_control_source.zig");
         for (std.enums.values(control.Control)) |fault| {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-front-{d}-{t}", .{ geometry, fault }), try control.frontend(a, qsa, fault));

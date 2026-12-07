@@ -6,6 +6,17 @@ pub fn State(comptime B: type) type {
     return struct {
         const Self = @This();
         pub const View = struct { buffer: B.Buffer, offset: usize, len: usize };
+        pub const VisionSpan = struct { at: u32, n: u32, row: u32 };
+        pub const Vision = struct {
+            rows: B.Buffer,
+            spans: []const VisionSpan,
+            pos3: []const i32,
+            frame_end: u32,
+            delta: i32,
+            pub fn atPos(v: *const Vision, pos: usize) [3]i32 {
+                return if (pos < v.frame_end) v.pos3[pos * 3 ..][0..3].* else @splat(@as(i32, @intCast(pos)) + v.delta);
+            }
+        };
         const Phase = enum { empty, ready, working, verified, poisoned };
         a: std.mem.Allocator,
         backend: *B,
@@ -20,6 +31,7 @@ pub fn State(comptime B: type) type {
         rows: usize = 0,
         phase: Phase = .empty,
         base_valid: bool = false,
+        vision: ?Vision = null,
         recorded: [cfg.max_layers]bool = @splat(false),
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
         pub fn openWithLayout(a: std.mem.Allocator, backend: *B, c: *const cfg.Config, layout: layout_.Layout, window: usize, budget: u64) !Self {
@@ -54,6 +66,7 @@ pub fn State(comptime B: type) type {
             s.base_pos = 0;
             s.rows = 0;
             s.base_valid = false;
+            s.vision = null;
             s.phase = .ready;
         }
         pub fn layers(s: *const Self) usize {

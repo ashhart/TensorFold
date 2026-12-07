@@ -390,7 +390,17 @@ pub fn Gpu(comptime M: type) type {
                 const buffer = try scratch.take(1, (z.bytes[i] + 3) / 4, .f32);
                 v[i] = try view(Attention.View, buffer);
             }
-            try k.encode(g.backend.commands.?, p, v);
+            if (comptime @hasField(@TypeOf(state.*), "vision")) {
+                if (state.vision) |*vis| {
+                    const plan = try @import("attention_plan.zig").Plan.init(k.geometry, p);
+                    var pos3_buf: [128 * 3]i32 = undefined;
+                    var bpos3_buf: [64 * 3]i32 = undefined;
+                    if (p.rows > 128 or plan.pool_count > 64) return error.Qwen4AttentionBuffer;
+                    for (0..p.rows) |r| pos3_buf[r * 3 ..][0..3].* = vis.atPos(p.start + r);
+                    for (0..plan.pool_count) |j| bpos3_buf[j * 3 ..][0..3].* = vis.atPos((plan.first_pool + j) * g.c.index_ratio);
+                    try k.encodeMrope(g.backend.commands.?, p, v, .{ .pos3 = pos3_buf[0 .. p.rows * 3], .block_pos3 = bpos3_buf[0 .. plan.pool_count * 3] });
+                } else try k.encode(g.backend.commands.?, p, v);
+            } else try k.encode(g.backend.commands.?, p, v);
             if (g.trace != null) {
                 try g.note(layer, "self_attn", "query", v[6], x.rows, g.c.heads * 256, .bf16, 0);
                 try g.note(layer, "self_attn", "key", v[7], x.rows, g.c.kv_heads * 256, .bf16, 0);

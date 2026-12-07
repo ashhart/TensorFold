@@ -3,8 +3,11 @@ const std = @import("std");
 const cfg = @import("config.zig");
 pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4" };
 pub fn refusal(o: anytype) ?[]const u8 {
+    return refusalFor(o, .cuda);
+}
+pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) ?[]const u8 {
     if (o.tp != 1 or o.rank != 0) return "Qwen4: --tp and --rank need the single-device path (1 and 0)";
-    if (o.vision != null) return "Qwen4: --vision needs a published dense image schema";
+    if (o.vision != null and backend != .metal) return "Qwen4: --vision needs a published dense image schema";
     if (o.kv8) return "Qwen4: --kv-cache fp8 is unsupported; the exact cache stores bf16";
     if (o.prompt_int8) return "Qwen4: --prompt-precision int8 is unsupported; activations stay bf16";
     if (o.precision) |p| if (p != .full) return "Qwen4: --precision checkpoint is unsupported; use full for bf16 activations";
@@ -33,6 +36,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
     const has_draft = @hasDecl(P, "DraftKernels");
     const Dflash = if (has_draft) @import("dflash2_serve.zig").Serve(P, E, A, L) else void;
+    const has_vision = @hasDecl(P, "Vision");
+    const Vis = if (has_vision) P.Vision else void;
     return struct {
         const Self = @This();
         a: std.mem.Allocator,
@@ -50,6 +55,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         io: std.Io = undefined,
         bound: ?@import("dflash2.zig").Bound = null,
         dflash: if (has_draft) ?*Dflash else void = if (has_draft) null else {},
+        vis: if (has_vision) ?*Vis else void = if (has_vision) null else {},
         wrap: L.drafted.Drafted = undefined,
         wrap_ready: bool = false,
         drawer_ready: bool = false,
@@ -137,7 +143,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var streams: usize = o.lanes;
             while (streams > 0) : (streams -= 1) {
                 const rows = @min(@as(usize, 128), streams * 16);
-                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts);
+                const vis_bytes: u64 = if (comptime has_vision and @hasDecl(P, "visionBytes"))
+                    if (o.vision) |vo| try platform.visionBytes(a, io, o.dir, c.hidden, streams, vo, p) else 0
+                else
+                    0;
+                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts) + vis_bytes;
                 if (draw > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -163,6 +173,13 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
             h.adapter_ready = true;
+            var vision_offer: ?Api.Vision = null;
+            if (o.vision) |vo| {
+                if (comptime !has_vision) return p.reject("Qwen4: --vision requires the Metal backend");
+                h.vis = try platform.openVision(a, io, o.dir, e.c.hidden, e.o.streams, vo, p);
+                h.adapter.vision = h.vis.?.hook();
+                vision_offer = h.vis.?.offer();
+            }
             h.hooks = .{ .adapter = &h.adapter };
             h.store = Api.prompt_cache.Store.init(a, h.hooks.snapshots(), .{ .lookahead = 0, .chunk = 16, .warm = .on }, cache);
             h.store_ready = true;
@@ -203,7 +220,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var state = e.slots[0].state;
             state.pos = 1;
             const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (c.quant.mode == .exl3) "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows" else if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = 16, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (c.quant.mode == .exl3) "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows" else if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
@@ -280,6 +297,10 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 b.deinit(h.io);
                 h.bound = null;
             }
+            if (comptime has_vision) if (h.vis) |v| {
+                v.deinitDrained();
+                h.vis = null;
+            };
             if (h.adapter_ready) {
                 h.hooks.reclaimDrained();
                 h.adapter.deinitDrained();

@@ -20,11 +20,14 @@ pub fn Kernels(comptime metal: type) type {
     return struct {
         const Self = @This();
         pub const View = struct { buffer: metal.Buffer, offset: usize = 0, len: usize };
+        pub const Mrope = struct { pos3: []const i32, block_pos3: []const i32 };
         pub const names = generation.names;
         device: metal.Device,
         geometry: qsa.Geometry,
         pipes: [6]metal.Pipeline = undefined,
+        mrope_pipes: [2]metal.Pipeline = undefined,
         count: usize = 0,
+        mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
             const text = try source(a, g);
             defer a.free(text);
@@ -38,10 +41,20 @@ pub fn Kernels(comptime metal: type) type {
                 const n: usize = if (i == 3) 1024 else if (i == 1) 128 else 256;
                 if (out.pipes[i].maxThreads() < n or out.pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
             }
+            const mrope_text = try generation.mropeSource(a, g);
+            defer a.free(mrope_text);
+            const mrope_lib = try metal.Library.fromSource(device, mrope_text, metal.CompileOptions.mlx());
+            defer mrope_lib.deinit();
+            for ([_][]const u8{ "qwen4_attn_prep_mrope", "qwen4_idx_pool_mrope" }, [_]usize{ 256, 128 }, 0..) |name, n, i| {
+                out.mrope_pipes[i] = try metal.Pipeline.init(device, mrope_lib, name, false);
+                out.mrope_count += 1;
+                if (out.mrope_pipes[i].maxThreads() < n or out.mrope_pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
+            }
             return out;
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            for (k.mrope_pipes[0..k.mrope_count]) |pipe| pipe.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
             k.* = undefined;
         }
@@ -52,6 +65,9 @@ pub fn Kernels(comptime metal: type) type {
             e.setBytes(std.mem.sliceAsBytes(values), index);
         }
         pub fn encode(k: *const Self, session: anytype, p: qsa.Call, v: [18]View) !void {
+            return k.encodeMrope(session, p, v, null);
+        }
+        pub fn encodeMrope(k: *const Self, session: anytype, p: qsa.Call, v: [18]View, mrope: ?Mrope) !void {
             const g = k.geometry;
             const z = try sizes(g, p);
             const plan = try Plan.init(g, p);
@@ -73,9 +89,16 @@ pub fn Kernels(comptime metal: type) type {
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
             };
             var e = try session.encoder();
-            e.setPipeline(k.pipes[0]);
-            bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], v[7], v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
-            ints(e, plan.positions[0..p.rows], 1);
+            if (mrope) |mr| {
+                if (mr.pos3.len < p.rows * 3) return error.Qwen4AttentionBuffer;
+                e.setPipeline(k.mrope_pipes[0]);
+                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], v[7], v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
+                ints(e, mr.pos3[0 .. p.rows * 3], 1);
+            } else {
+                e.setPipeline(k.pipes[0]);
+                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], v[7], v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
+                ints(e, plan.positions[0..p.rows], 1);
+            }
             e.setBytes(std.mem.asBytes(&p.eps), 5);
             e.dispatchGroups(metal.Size.of(1, g.heads + g.kv + g.index_heads, p.rows), metal.Size.of(256, 1, 1));
             e.barrier();
@@ -88,12 +111,22 @@ pub fn Kernels(comptime metal: type) type {
             }
             e = try session.encoder();
             if (plan.pool_count > 0) {
-                e.setPipeline(k.pipes[1]);
-                bind(e, &.{ v[11], v[4], v[5] }, &.{ 0, 2, 4 });
                 const first: i32 = @intCast(plan.first_pool);
-                e.setBytes(std.mem.asBytes(&first), 1);
-                e.setBytes(std.mem.asBytes(&p.eps), 3);
-                e.setBuffer(v[12].buffer, v[12].offset + plan.first_pool * g.index_dim * 2, 5);
+                if (mrope) |mr| {
+                    if (mr.block_pos3.len < plan.pool_count * 3) return error.Qwen4AttentionBuffer;
+                    e.setPipeline(k.mrope_pipes[1]);
+                    bind(e, &.{ v[11], v[4], v[5] }, &.{ 0, 2, 4 });
+                    e.setBytes(std.mem.asBytes(&first), 1);
+                    e.setBytes(std.mem.asBytes(&p.eps), 3);
+                    e.setBuffer(v[12].buffer, v[12].offset + plan.first_pool * g.index_dim * 2, 5);
+                    ints(e, mr.block_pos3[0 .. plan.pool_count * 3], 6);
+                } else {
+                    e.setPipeline(k.pipes[1]);
+                    bind(e, &.{ v[11], v[4], v[5] }, &.{ 0, 2, 4 });
+                    e.setBytes(std.mem.asBytes(&first), 1);
+                    e.setBytes(std.mem.asBytes(&p.eps), 3);
+                    e.setBuffer(v[12].buffer, v[12].offset + plan.first_pool * g.index_dim * 2, 5);
+                }
                 e.dispatchGroups(metal.Size.of(1, plan.pool_count, 1), metal.Size.of(128, 1, 1));
                 e.barrier();
             }
