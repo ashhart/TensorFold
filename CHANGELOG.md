@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
+
 - speculative: add budget-bounded comb speculative tree planner (#6764)
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
@@ -26,7 +28,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 
-- Qwen on CUDA: `TF_X_PROBE_CACHE=1` (default `0`, off) keeps the startup identity probe's hash and rate in a small local record and reuses it on a later start with the same build, checkpoint, prompt and drafter files, device, kept-state policy and process settings; `verify` probes again and logs whether the record matches. `TF_X_PROBE_CACHE_DIR` sets the folder. Starts without the setting run the probe as before (#6400). Thanks to @jojomondag.
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
