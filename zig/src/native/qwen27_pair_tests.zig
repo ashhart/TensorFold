@@ -248,6 +248,10 @@ test "qwen27 pair: rank 1 reads a .tree and a .commit off the link, and refuses 
     try pair_mod.encode(&sent, gpa, .{ .commit = .{ .slot = 0, .path = &.{ 0, 2 } } });
     try post(&zero, @backingInt(pair_mod.Kind.commit), sent.items);
     try std.testing.expectEqualSlices(u32, &.{ 0, 2 }, (try replayed(&one, &got, 1)).commit.path);
+    // a chunk whose local pass failed on rank 0: rank 1 reads the round named abandoned, as `Link.abandon` sends it
+    try pair_mod.encode(&sent, gpa, .{ .abandon = 0 });
+    try post(&zero, @backingInt(pair_mod.Kind.abandon), sent.items);
+    try std.testing.expectEqual(@as(u32, 0), (try replayed(&one, &got, 1)).abandon);
     // the same tree for slot 1, on a rank 1 whose runner holds one slot: refused before the slot indexes anything
     try pair_mod.encode(&sent, gpa, .{ .tree = .{ .slot = 1, .ids = &ids, .parents = @ptrCast(&parents) } });
     try post(&zero, @backingInt(pair_mod.Kind.tree), sent.items);
@@ -259,8 +263,9 @@ test "qwen27 pair: rank 1 reads a .tree and a .commit off the link, and refuses 
         .{ .commit, &.{ 0, 2, 0 } },
         .{ .step, &.{0} },
         .{ .chunk, &.{ 0, 1, 2, 0, 11 } },
+        .{ .abandon, &.{ 0, 7 } },
     };
-    const why = [_]anyerror{ error.CommandLength, error.CommandLength, error.CommandLength, error.CommandLength, error.CommandFlag };
+    const why = [_]anyerror{ error.CommandLength, error.CommandLength, error.CommandLength, error.CommandLength, error.CommandFlag, error.CommandLength };
     for (bad, why) |frame, err| {
         try post(&zero, @backingInt(frame[0]), frame[1]);
         try std.testing.expectError(err, replayed(&one, &got, 1));

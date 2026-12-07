@@ -55,6 +55,7 @@ fn replay(b: *lb.Metal, command: pair_mod.Command) void {
             b.round = null;
         },
         .end => {},
+        .abandon => |slot| std.log.warn("qwen27 rank 1: rank 0 abandoned its chunk on slot {d}: the round's rows are this half's until the next begin restores it", .{slot}),
     }
 }
 
@@ -82,7 +83,7 @@ pub fn watch(p: *lb.Pair, quit: *const std.atomic.Value(bool)) void {
     }
 }
 
-/// Beats the watchdog may miss before the peer counts as gone: twelve 250 ms intervals, longer than any seam.
+/// Twelve 250 ms beats before the peer counts as gone; the watchdog's own thread beats, never the GPU-waiting one.
 const link_silence_s: f64 = 3.0;
 
 /// The link is not a serving state: name the half that is gone, then end the process the supervisor watches.
