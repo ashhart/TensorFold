@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next TFQ3 on CUDA: decode windows of 2 to 16 rows route and build their dedup lists in parallel, with the same tokens as before (#5506, thanks @abm9111).
+
 - hip dsv41: the MoE route select for the backbone and the drafter, under the kernel contract (#6293). Thanks to @Shoestring-dev.
 
 - Flash Next on HIP: the indexer's top-k select cuts from the keys each thread already holds, with a histogram, instead of reading them again, and keeps the same selected keys and tie order; rows wider than a thread holds keep the old path (#3694).
@@ -188,8 +190,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-
-- Flash Next TFQ3 on Metal: a 2-16 row decode window routes each row in the rotation kernel's spare group and builds its deduplicated expert lists in parallel (`fn_pw_dedup_par`), with picks, weights and lists byte-identical to the old path so tokens do not change; `FZ_TFQ3_SERIAL_ROUTE=1` keeps the old sequential route. The contributor's A-B-B-A run on an M3 Ultra reports drafted decode -6.8 % a round and +8.0 % tok/s with every token hash equal; one-row decode is unchanged (#5506).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
