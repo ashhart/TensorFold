@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .myelin_hive_daemon import HiveDaemon
-from .myelin_hive_match import normalize_backend, normalize_chip, target_matches_live
+from .myelin_hive_match import hardware_named, normalize_backend, normalize_chip, target_matches_live
 
 SCHEMA = "myelin.pckg.v2"
 VOTE_SCHEMA = "myelin.vote.v2"
@@ -106,6 +106,8 @@ def verify_pckg(pckg: dict[str, Any], trusted: frozenset[str], crypto: Any) -> t
         return False, "code_sha256 mismatch (payload tampered)"
     if (pckg.get("proof") or {}).get("bit_exact") is not True:
         return False, "only genomes whose output bytes matched their baseline are accepted"
+    if not hardware_named(pckg):
+        return False, "hardware.chip_norm and hardware.backend are required: a genome is for one chip and one backend"
     pub = str(pckg.get("publisher_pubkey") or "").lower()
     sig = str(pckg.get("signature") or "")
     if not (pub and sig):
