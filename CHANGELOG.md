@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- engines/mlx_tf: load Ergo TFQ5 shared experts before falling back to BF16 and guard malformed BF16 shapes (#6321). Thanks @trozzelle.
+
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
 - Server: hostile HTTP bodies and checkpoints hit fixed bounds (pickle caps, a linear DFloat11 pattern matcher that refuses patterns over 2,048 bytes by name); checkpoints main loads keep the same files, identity and witness.
@@ -364,7 +366,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
-- `mlx_tf` Ergo: shared experts load zero-copy from TFQ5 shards when present, else from transposed BF16 safetensors with explicit shape validation that refuses malformed layouts instead of reading past them (#6321). Thanks to @trozzelle.
 
 ## 1.3.10
 
