@@ -23,6 +23,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay (the core layers repeated T times, each extra pass on its own states, with MTP drafts, prompt-cache states and CUDA graphs); `--loop-passes 1` leaves the stock model untouched. Presence and frequency penalties are served on the lanes (`TF_FLASHNEXT_PENALTIES=0` refuses them as before) (#6324).
 
+- GLM-5.3-Flash on CUDA: a request whose prompt, reply and verify window cannot fit the engine, or whose KV pages cannot fit its table, is refused at admission with the backend's words instead of raising `PromptTooLong` inside the prompt pass and tearing down a TP pair (#6792).
+
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.

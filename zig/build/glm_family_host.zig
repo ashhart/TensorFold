@@ -127,6 +127,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const admission_run = b.addRunArtifact(b.addTest(.{ .root_module = admission, .filters = &.{"GLM CUDA admission:"} }));
     b.step("test-glm-admission-host", "Real GLM admission capabilities through the lane worker without GPU work").dependOn(&admission_run.step);
     step.dependOn(&admission_run.step);
+    const admit_refuse_run = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM CUDA admission:"} }));
+    b.step("test-glm-admit-refuse-host", "GLM's window and page admission refusals before any pass or rank step, without a GPU").dependOn(&admit_refuse_run.step);
+    step.dependOn(&admit_refuse_run.step);
     const bridge = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_glm_page_disk.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "glm_cuda", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "engine_api", .module = api } } });
     const page_native = b.createModule(.{ .root_source_file = b.path("zig/glm_page_disk_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "page_bridge", .module = bridge }, .{ .name = "engine_api", .module = api }, .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
     const page_native_run = b.addRunArtifact(b.addTest(.{ .root_module = page_native, .filters = &.{"page disk GLM:"} }));

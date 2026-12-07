@@ -141,6 +141,12 @@ pub fn kvNeed(p: *anyopaque, prompt: u32, max_tokens: u32) @import("engine_api")
     return .{ .one = .{ .n = pages_mod.need(pages.layout, prompt, max_tokens) } };
 }
 
+/// Why a request can never fit (past the window or the KV table): refused at admission, before any rank step.
+pub fn refuse(p: *anyopaque, prompt: u32, max_tokens: u32) ?[]const u8 {
+    const own: *Owned = @ptrCast(@alignCast(p));
+    return own.lanes.refuse(prompt, max_tokens);
+}
+
 /// The page pool the load ledger watches: rank 0's, the one that takes and gives pages for every rank.
 pub fn kvPool(p: *anyopaque) ?kv.Source {
     const own: *Owned = @ptrCast(@alignCast(p));
@@ -589,4 +595,10 @@ test "the plan's window, the context and a verify window, takes the pages of a s
     for ([_]usize{ 8192, 8191, 245_760, 524_288 - 33, 524_288 - 32, 524_288 - 31, 1_048_576, 2_097_152, 2_097_152 + 1 }) |context| {
         try std.testing.expectEqual(pages_mod.tableLen(capacity(context)), l.pages(context + window_rows));
     }
+}
+
+// Enough words for every offered frame pair and image, even with a small text context.
+pub const linkCapacity = @import("cuda_link.zig").linkCapacity;
+test "a small text context still sizes the link for every offered media span" {
+    try std.testing.expectEqual(@as(usize, 792), try linkCapacity(64, .{ .image_tokens = 2048, .max_images = 8, .video_tokens = 4096, .max_videos = 2, .max_frames = 256 }));
 }
