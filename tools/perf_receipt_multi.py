@@ -50,6 +50,8 @@ def record_rank_group(args):
         raise ValueError("--world-size must be >= 1")
     if args.concurrency < 1:
         raise ValueError("--concurrency must be >= 1")
+    if args.rounds < 1:
+        raise ValueError("--rounds must be >= 1")
     _validate_sha(args.base_sha, "base_sha")
     _validate_sha(args.head_sha, "head_sha")
     for label, text in (("claim", args.claim), ("chip", args.chip), ("checkpoint_id", args.checkpoint_id), ("topology", args.topology)):

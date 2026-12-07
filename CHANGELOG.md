@@ -30,7 +30,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tools/bench_suite.py`: add public cross-backend benchmark suite and checksummed `tf-bench-pack-v1` prompt pack (#6740).
 
-- `tools/perf_receipt.py`: add TP>1 multi-rank group recording and concurrent/warm-cache/cold-cache workload receipt assembly (#6739).
+- `tools/perf_receipt.py`: add TP>1 multi-rank group recording and concurrent/warm-cache/cold-cache workload receipt assembly; `record-group` refuses `--rounds` below 1 before any request, where 0 or a negative count failed with a KeyError (#6739).
 
 - Server: async `/v1/videos` jobs with per-key ownership, a bounded queue, TTL and LRU retention and cancellation, sized by `--video-store-mib`, `--video-ttl-seconds`, `--video-max-jobs` and `--video-queue-depth`. Thanks @devopsfortunato. (#6535)
 

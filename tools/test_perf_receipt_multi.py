@@ -125,5 +125,17 @@ class MultiRankReceiptTests(unittest.TestCase):
             self.assertEqual(prm.verify_assembled(loaded, expect_world_size=2, expect_workload="concurrent"), [])
 
 
+    def test_record_group_refuses_rounds_below_one_before_any_request(self):
+        with tempfile.TemporaryDirectory() as td:
+            for arm in ("head", "base"):
+                for rounds in ("0", "-1"):
+                    argv = ["record-group", "--arm", arm, "--url", "http://127.0.0.1:9", "--rank-group", "rank-0",
+                            "--world-size", "2", "--topology", "tp=2", "--checkpoint-id", "org/model@rev1",
+                            "--chip", "chip", "--claim", "claim", "--base-sha", BASE_SHA, "--head-sha", HEAD_SHA,
+                            "--rounds", rounds, "--out", str(Path(td) / "r.json")]
+                    with self.assertRaisesRegex(ValueError, "--rounds must be >= 1"):
+                        prm.main(argv)
+            self.assertFalse((Path(td) / "r.json").exists())
+
 if __name__ == "__main__":
     unittest.main()
