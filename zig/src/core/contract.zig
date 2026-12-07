@@ -7,6 +7,8 @@ pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
 /// A probe and its kernel published together: see contract/register.zig.
 pub const register = @import("contract/register.zig").register;
+/// Two allocated launch texts, both or neither: see contract/text_pair.zig.
+pub const textPair = @import("contract/text_pair.zig").textPair;
 pub const attention_pv = @import("contract/attention_pv.zig");
 pub const rows = @import("contract/rows.zig");
 pub const reference_threads = @import("contract/reference_threads.zig");
@@ -108,5 +110,6 @@ test {
 pub const q27_stack_sums = @import("contract/q27_stack_sums.zig");
 test {
     _ = @import("contract/register.zig");
+    _ = @import("contract/text_pair.zig");
     _ = q27_stack_sums;
 }

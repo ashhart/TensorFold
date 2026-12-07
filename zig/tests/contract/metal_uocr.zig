@@ -43,11 +43,22 @@ pub fn towerPipeline(a: std.mem.Allocator, device: mtl.Device, name: []const u8)
     return mtl.Pipeline.init(device, lib, name, false);
 }
 
+const TowerTexts = struct {
+    device: mtl.Device,
+
+    pub fn first(t: TowerTexts, a: std.mem.Allocator) ![]u8 {
+        return towerSource(a, t.device);
+    }
+
+    pub fn second(_: TowerTexts, a: std.mem.Allocator) ![]u8 {
+        return tf.frags.precision.source(a, false, sources.core_qwen_vision, sources.nax, false);
+    }
+};
+
+/// Both tower texts or neither: a failed pre-M5 expansion frees this GPU's text.
 pub fn towerTexts(a: std.mem.Allocator, device: mtl.Device) !Texts {
-    return .{
-        .here = try towerSource(a, device),
-        .pre_m5 = try tf.frags.precision.source(a, false, sources.core_qwen_vision, sources.nax, false),
-    };
+    const pair = try contract.textPair(a, TowerTexts{ .device = device });
+    return .{ .here = pair[0], .pre_m5 = pair[1] };
 }
 
 /// The served widths (the release's config): decoder residual, heads, head width, router, experts, dense; SAM, CLIP.
