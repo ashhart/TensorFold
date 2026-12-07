@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2(metal_exl3): 2-band single-weight-read path in EXL3 v3 decode kernel (#5897). Thanks to @grantoverton.
+
 - Lanes: optional byte-exact lane preemption hooks under KV pressure, and an interior stop-boundary exactness gate (host tests).
 
 - myelin: a variant serves a dispatch size it was checked and timed at, on to 128 rows (#6605). Thanks to @MichaelARomig.
