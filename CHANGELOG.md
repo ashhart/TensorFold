@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
+
 - Inkling 2 Mini on XPU (Intel Arc Pro B70): the XPU open names the model and refuses it until its engine lands; the Xe2 DPAS arithmetic is a host model checked against the card; the attention kernels (prep, bias table, decode, prompt, merge) are under the kernel contract with named baselines, byte-equal across decode, verify, prompt and stream groupings, not yet served (#5525, refs #5026).
 
 - DeepSeek-V4.1: `TF_DSV41_LANE_ALLOC=1` uses the lane core's measured-width and copy-window allocator (priced copy trimming, root copies, live row costs) instead of a fixed cost table, with every rank making the same choice; target verification is unchanged, so tokens are identical; off by default (#4524).
@@ -53,7 +55,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal (Hunyuan-4 Flash): Macs before M5 load and serve the MLX 4-bit build; the routed experts take the full 512-row prompt frame, with the same bytes per row.
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
-- `serve`: a DFlash2 drafter folder (its config.json has `dflash_config`) given as the model is refused in one line before its text loads. The line names the tokenizer files it looked for when the folder has none, and says what to pull and serve with `--drafter`. Other folders and `--drafter` serve as before, so no served token changes (#5830).
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
