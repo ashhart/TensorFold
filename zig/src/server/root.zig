@@ -474,7 +474,6 @@ test {
 
 test {
     _ = @import("slide_pin_cli.zig");
-    _ = @import("cli_learn_test.zig");
 }
 
 test {
