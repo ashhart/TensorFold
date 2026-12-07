@@ -1,4 +1,4 @@
-//! ! Qwen3.8 Flash Next (qwen4_exp) XPU Engine adapter for `native/xpu_lane.zig` and standalone `xpu-flashnext`.
+//! Qwen3.8 Flash Next (qwen4_exp) XPU Engine adapter for `native/xpu_lane.zig` and standalone `xpu-flashnext`.
 const std = @import("std");
 pub const ple = @import("xpu_ple.zig");
 pub const ld = @import("xpu_load.zig");
@@ -31,7 +31,7 @@ pub const Options = struct {
     host_cache: bool = false,
     /// --drafter / XPU_DRAFTER: a DFlash2 drafter folder; it drafts instead of the MTP head (TP 1, 2 or 4).
     drafter: ?[]const u8 = null,
-    /// XPU_DFLASH2_TAP_MODE: true (mixed, default) captures next layer's attention input; false (mean) averages the
+    /// XPU_DFLASH2_TAP_MODE: true (mixed, default) taps the next layer's attention input; false (mean) the streams.
     dflash2_tap_mixed: bool = true,
 };
 
@@ -96,7 +96,7 @@ pub const Engine = struct {
         return e.r.df != null;
     }
 
-    /// --drafter: in-place passes until the next call belong to a prompt of `len` tokens, so only its last window
+    /// --drafter: in-place passes until the next call belong to a prompt of `len` tokens; only its last window is kept.
     pub fn draftPromptLen(e: *Engine, len: usize) void {
         if (e.r.df) |df| df.skip_below = len -| df.cfg.window;
     }
