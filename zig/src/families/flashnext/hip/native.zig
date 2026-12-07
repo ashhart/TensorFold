@@ -82,7 +82,12 @@ pub fn admit(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Conf
     if (!groupFits(c, spec.group))
         return refuse(a, problem, "Flash Next's matrix or PLE row widths are not divisible by group size {d}", .{spec.group});
     const inv = index.admitHip(gpa, index_json, c) catch |err| return refuse(a, problem, "the checkpoint's index lacks a Flash Next tensor ({s})", .{@errorName(err)});
-    const w = plan.weightsWith(c, spec, world, .{ .has_mtp = inv.has_mtp, .ngram = inv.ngram_layout }) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
+    const w = plan.weightsWith(c, spec, world, plan.Layout.fromInventory(inv)) catch |err| return refuse(
+        a,
+        problem,
+        "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})",
+        .{ world, @errorName(err) },
+    );
     if (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or
         ((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0)
         return refuse(a, problem, "--tp {d} splits Flash Next's output projection widths below group size {d}", .{ world, spec.group });

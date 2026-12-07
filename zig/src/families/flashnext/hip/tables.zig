@@ -6,6 +6,7 @@ const config = @import("../config.zig");
 const tensors = @import("tensors.zig");
 const ngram = @import("ngram.zig");
 const host_pages = @import("../host_pages.zig");
+const tables_fp8 = @import("tables_fp8.zig");
 /// The parked workers a gather spreads over: no backend in them, so the CUDA n-gram reader shares them.
 const pool = @import("../host_pool.zig");
 
@@ -183,18 +184,35 @@ const Parts = struct {
 
 pub const Tables = struct {
     rows: Rows,
+    /// Present when PLE n-gram tables are stored as FP8 E4M3 and decoded via a host BF16 LUT.
+    fp8: ?tables_fp8.Rows = null,
     hasher: ngram.Hasher,
     /// The gather's parked workers and its pages' advice; freed on deinit.
     workers: Workers,
     /// The spans the warmer covers, on the arena `init` was given.
     live: []const []const u8,
 
+    /// Whether the PLE n-gram tables are FP8 E4M3 decoded directly to BF16 on the host.
+    pub fn isFp8(t: Tables) bool {
+        return t.fp8 != null;
+    }
+    /// Per-head embedding width (`ple_dim / heads`) for both MLX and FP8 tables.
+    pub fn rowDims(t: Tables) usize {
+        return if (t.fp8) |f| f.dims else t.rows.dims;
+    }
     pub fn wordBytes(t: Tables) usize {
-        return t.rows.wordBytes();
+        return if (t.fp8) |f| f.rowBytes() else t.rows.wordBytes();
+    }
+    pub fn tableBytes(t: Tables) usize {
+        return if (t.fp8 != null) 0 else t.rows.tableBytes();
     }
 
-    pub fn tableBytes(t: Tables) usize {
-        return t.rows.tableBytes();
+    fn finish(a: std.mem.Allocator, io: std.Io, c: *const config.Config, rows: Rows, fp8: ?tables_fp8.Rows, live: []const []const u8) !Tables {
+        errdefer a.free(live);
+        var t: Tables = .{ .rows = rows, .fp8 = fp8, .hasher = try ngram.Hasher.init(c), .workers = .{ .warmer = try host_pages.Warmer.init(a, live) }, .live = live };
+        errdefer t.workers.warmer.deinit(a);
+        t.workers.pool = try pool.Pool.create(a, io);
+        return t;
     }
 
     /// Scale and bias dtype (`bf16` or `f16`), checked to match each other and any earlier shard.
@@ -219,7 +237,7 @@ pub const Tables = struct {
     }
 
     /// The tables of PLE layer `layer` (sharded or per-head), with the gather's workers and page advice.
-    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, io: std.Io, c: *const config.Config, layer: usize, spelling: []const u8, layout: @import("../index.zig").NgramLayout) !Tables {
+    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, io: std.Io, c: *const config.Config, layer: usize, spelling: []const u8, layout: @import("../index.zig").NgramLayout, act: @import("model.zig").Kind) !Tables {
         const heads = try c.ngramHeadCount();
         const dims = c.ple_dim / heads;
         const ref = try config.pleRef(c);
@@ -233,6 +251,11 @@ pub const Tables = struct {
         const starts = try a.alloc(usize, count + 1);
         starts[0] = 0;
         const prefix = try tensors.Prefix.detect(ck);
+        if (try tables_fp8.Rows.tryInit(a, ck, c, layer, prefix, spelling, layout)) |fp8| {
+            if (act != .bf16) return error.UnsupportedActivation;
+            const empty_rows: Rows = .{ .shards = &.{}, .starts = &.{0}, .wide = 0, .narrow = 0, .extra = 0, .dims = fp8.dims, .bits = 8, .group = 1 };
+            return finish(a, io, c, empty_rows, fp8, try fp8.spans(a));
+        }
         var spec: ?@import("../spec.zig").Spec = null;
         var table_dtype: ?core.checkpoint.DType = null;
         for (shards, 0..) |*s, i| {
@@ -257,12 +280,7 @@ pub const Tables = struct {
         }
         const sizes = Rows.split(starts);
         const r: Rows = .{ .shards = shards, .starts = starts, .wide = sizes.wide, .narrow = sizes.narrow, .extra = sizes.extra, .dims = dims, .bits = (spec orelse return error.UnexpectedNgramTable).bits, .group = spec.?.group, .table_dtype = table_dtype orelse return error.UnexpectedNgramTable };
-        const live = try r.spans(a);
-        errdefer a.free(live);
-        var t: Tables = .{ .rows = r, .hasher = try ngram.Hasher.init(c), .workers = .{ .warmer = try host_pages.Warmer.init(a, live) }, .live = live };
-        errdefer t.workers.warmer.deinit(a);
-        t.workers.pool = try pool.Pool.create(a, io);
-        return t;
+        return finish(a, io, c, r, null, try r.spans(a));
     }
 
     /// The parked workers freed and the advice's pages forgotten.
@@ -273,13 +291,15 @@ pub const Tables = struct {
         t.* = undefined;
     }
 
-    /// Each id's packed words, scales and biases copied into the three staging slices, in id order.
+    /// Each id's packed words, scales and biases (or decoded BF16 rows for FP8) copied into staging, in id order.
     pub fn gather(t: *Tables, ids: []const u32, words: []u8, scales: []u8, biases: []u8) !void {
+        if (t.fp8) |*f| return f.gather(ids, words);
         return t.rows.gather(&t.workers, ids, words, scales, biases);
     }
 
     /// Every byte a gather reads at runtime: the pages a checkpoint release must leave mapped.
     pub fn spans(t: *const Tables, a: std.mem.Allocator) ![]const []const u8 {
+        if (t.fp8) |*f| return f.spans(a);
         return t.rows.spans(a);
     }
 };
