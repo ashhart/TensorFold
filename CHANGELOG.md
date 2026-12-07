@@ -66,6 +66,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
+- Inkling 2 Mini on CUDA: the persistent prompt-store adapter (complete target layout, KV and convolution state) now has its identity, wholeness and truncation host tests compiled and run in `test-inkling2-cuda-host` (#5647).
 
 - XPU Qwen4 FP8: reject activation, normalization, recurrent-state and RoPE settings that differ from the fixed W8A16 kernels before loading weights (#6317).
 - XPU DFlash2: let shared lane depth selection compare drafts with each stream's measured plain decode cost (#6387).
@@ -911,7 +912,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - `tensorfold info --hexagon FILE.gguf` checks a Gemma 4 E4B IT Q4_0 GGUF export against the Hexagon layout (architecture, text geometry and all 666 tensors) without the Qualcomm SDK; a match reports device execution as unverified, and a mismatch names the reason and exits with status 2 (#5475, thanks @tgerighty).
 
-- Inkling 2 Mini on CUDA: parked prompt state now has a persistent-store adapter covering the complete target layout, KV and convolution state, with identity, wholeness and truncation checks before reuse.
 - Qwen3.8-27B on Metal: Q and K head norm and RoPE run as one `q27_qk_norm_rope` dispatch instead of two head-norm launches, the barrier between them and two RoPE launches, on every chip and pass, keys-only prompt tails included; on an M5 Ultra every cache row and `qa` byte and the served replies match the previous path (#2955, part of #2940).
 
 - CUDA: drafted Qwen3.8-27B now sends a draft hold with any wide stream through the full head in one pass by default, winning back the 1.3.7 loss at 4 greedy streams (+2.3% to +3.1% on two GB10s) with identical tokens; `TF_QWEN_DRAFT_FULL_HEAD=0` restores the split path (#5490, fixes #4439).
