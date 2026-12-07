@@ -132,9 +132,23 @@ extern "C" __global__ void tf_lesson_latch(float* score, const float* need, unsi
     }
 }
 
-// y[r, j] += scale xa[r] . b[:, j], skipping +-0 xa ranks: the dense loop's bytes for finite b, sum not -0.0 (FMA).
+// y[r, j] += scale xa[r] . b[:, j] (y rows `y_stride` apart, bf16 or fp32); grid (out / 256, rows).
 extern "C" __global__ void __launch_bounds__(256) tf_train_lora_out(const float* xa, const float* b, void* y, long long y_stride,
                                                                    int y_f32, int rows, int n_out, int rank, float scale) {
+    const int j = blockIdx.x * 256 + threadIdx.x, r = blockIdx.y;
+    if (j >= n_out || r >= rows) return;
+    float s = 0;
+    for (int q = 0; q < rank; q++) s += xa[(size_t)r * rank + q] * b[(size_t)q * n_out + j];
+    const size_t at = (size_t)r * y_stride + j;
+    if (y_f32)
+        static_cast<float*>(y)[at] += scale * s;
+    else
+        static_cast<bf16*>(y)[at] = b16(f32(static_cast<bf16*>(y)[at]) + scale * s);
+}
+
+// TF_LORA_ZERO_SKIP=1: tf_train_lora_out skipping +-0 xa ranks; its bytes only for finite b (no 0 * NaN/Inf b added).
+extern "C" __global__ void __launch_bounds__(256) tf_train_lora_out_skip(const float* xa, const float* b, void* y, long long y_stride,
+                                                                        int y_f32, int rows, int n_out, int rank, float scale) {
     const int j = blockIdx.x * 256 + threadIdx.x, r = blockIdx.y, tid = threadIdx.x;
     if (r >= rows) return;
     const float* xr = xa + (size_t)r * rank;
