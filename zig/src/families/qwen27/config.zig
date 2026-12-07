@@ -54,6 +54,7 @@ pub const Config = struct {
     mhc_iterations: u32 = 0,
     mhc_pre_scale: f32 = 1.0,
     shift_norms: bool = false,
+    exl3: bool = false,
     rope: yarn.Rope = .plain,
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.
     experts: usize = 0,
@@ -229,8 +230,8 @@ pub const Mode = enum { full, mlp };
 /// Split the even dimensions: heads, GQA groups, GDN heads, MLP width and vocabulary; embeddings and norms stay whole.
 pub fn split(c: *Config, rank: u32, ranks: u32, mode: Mode) !Shard {
     if (ranks < 2 or ranks > 8 or rank >= ranks) return error.BadShard;
-    // routed experts and looped mHC run on one Mac only: no rank split is qualified
-    if (c.moe() or c.looped) return error.BadShard;
+    // routed experts, looped mHC and EXL3 run on one Mac only: no rank split is qualified
+    if (c.moe() or c.looped or c.exl3) return error.BadShard;
     if (c.intermediate % ranks != 0 or c.vocab % ranks != 0) return error.BadShard;
     if (mode == .full and (c.heads % ranks != 0 or c.kv_heads % ranks != 0 or c.k_heads % ranks != 0 or c.v_heads % ranks != 0 or c.hidden % ranks != 0)) return error.BadShard;
     const global = c.*;
@@ -436,6 +437,12 @@ pub fn parseWithOptionsWhy(gpa: std.mem.Allocator, json: []const u8, generation:
         var full: [max_layers]bool = undefined;
         try layer_pattern.read(full[0..c.layers], t);
         for (c.kinds[0..c.layers], full[0..c.layers]) |*k, f| k.* = if (f) .attention else .linear;
+        if (!routed) if (root.get("quantization_config")) |qv| if (qv == .object) {
+            if (qv.object.get("quant_method")) |qm| if (qm == .string and std.ascii.eqlIgnoreCase(qm.string, "exl3")) {
+                c.exl3 = true;
+                c.shift_norms = true;
+            };
+        };
     }
     // generation_config.json is parsed before config.json's ids: only when both are bad does the refusal differ
     const gen = if (generation) |text| try std.json.parseFromSlice(std.json.Value, gpa, text, .{}) else null;
