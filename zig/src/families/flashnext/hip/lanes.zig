@@ -53,9 +53,6 @@ pub const Lane = struct {
     id: u32 = 0,
 };
 
-/// The engine this thread's HIP calls go to.
-threadlocal var bound: ?*Engine = null;
-
 pub const Fx = struct {
     gpa: std.mem.Allocator,
     e: *Engine,
@@ -192,10 +189,7 @@ pub const Fx = struct {
 
     pub fn of(ptr: *anyopaque) *Fx {
         const f: *Fx = @ptrCast(@alignCast(ptr));
-        if (bound != f.e) {
-            f.e.ctx.makeCurrent() catch |err| std.log.err("hipSetDevice on the lane thread: {s}", .{@errorName(err)});
-            bound = f.e;
-        }
+        serve.backend.bind(&f.e.ctx);
         return f;
     }
 

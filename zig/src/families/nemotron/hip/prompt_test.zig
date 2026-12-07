@@ -37,7 +37,7 @@ fn synchronize(handle: hip.abi.Stream) callconv(.c) hip.abi.Result {
     return if (r.sync_error) 1 else 0;
 }
 
-fn current(_: hip.abi.Context) callconv(.c) hip.abi.Result {
+fn setDevice(_: hip.abi.Device) callconv(.c) hip.abi.Result {
     return 0;
 }
 
@@ -166,7 +166,7 @@ fn run(final: bool, rows: usize, world: usize, hook: bool, cancel_inside: bool, 
     });
     defer s.deinit(T.allocator);
     var r: Record = .{ .flag = &flag, .cancel_inside = cancel_inside };
-    Inert.runtime.api.hipCtxSetCurrent = current;
+    Inert.runtime.api.hipSetDevice = setDevice;
     Inert.runtime.api.hipStreamSynchronize = synchronize;
     var e: RecordedEngine = .{
         .rec = &r,
