@@ -10,10 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Mini: NVFP4 expert decode unpacks codes by bit placement and packs BF16 pairs with one conversion; every output bit equals the previous decode, and a (#6085).
 
-- HIP: bind lane threads via `hipSetDevice`, log HIP error names, and stop caching failed device binds (#6972). Thanks to @AbrahamCete.
-
-- Tokenizer: add native SentencePiece Unigram (`spiece.model`) and UMT5 prompt normalization (Part of #6719) (#6973). Thanks to @devopsfortunato.
-
 - Hy4-flash on CUDA: the memory estimate sizes the NVFP4 build as it loads (45.98 GiB a rank at TP=2, was 74.80 GiB), so admission and the cache budget read the right weights (#5837).
 
 - Tokenizer: SentencePiece Unigram models load from `tokenizer.json` or `spiece.model` through an f64 Viterbi best path, `PrecompiledCharsmap`/NFKC normalizers, Metaspace and `<0xNN>` byte fallback, with UMT5 `basic_clean`/`whitespace_clean` prompt normalization alongside them (#6719).
