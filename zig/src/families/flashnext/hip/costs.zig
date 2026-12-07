@@ -3,7 +3,8 @@ const std = @import("std");
 const lanes = @import("lanes");
 const serve = @import("hip_serve");
 const cache = @import("cache.zig");
-const Engine = @import("engine.zig").Engine;
+const engine_mod = @import("engine.zig");
+const Engine = engine_mod.Engine;
 const forward = @import("forward.zig");
 
 const shared = serve.costs;
@@ -43,7 +44,6 @@ const Rig = struct {
     e: *Engine,
     caches: []cache.Caches = &.{},
     made: usize = 0,
-    leased0: bool = false,
     segs: []forward.Seg = &.{},
     tokens: []u32 = &.{},
     reqs: []draw.Request = &.{},
@@ -57,28 +57,16 @@ const Rig = struct {
         r.tokens = try gpa.alloc(u32, most);
         r.reqs = try gpa.alloc(draw.Request, most);
         r.drawn = try gpa.alloc(u32, most);
-        // Reuse pre-allocated slot 0 when available so a tight 1-stream budget does not double-allocate.
-        const cap = std.mem.alignForward(usize, at + cache.max_window + 1, 64);
-        if (streams > 0 and e.pool.slots.items.len > 0 and e.pool.slots.items[0] != null) {
-            r.caches[0] = try e.lease(0);
-            r.leased0 = true;
-            r.made = 1;
-        }
+        // Lease real pooled slots so Engine.choose captures and replays real HIP graphs without eager overhead bias.
         while (r.made < streams) : (r.made += 1) {
-            r.caches[r.made] = try e.caches(cap);
-            r.caches[r.made].id = @intCast(r.made);
+            r.caches[r.made] = try e.lease(@intCast(r.made));
         }
         return r;
     }
 
     fn deinit(r: *Rig) void {
         r.e.stream.synchronize() catch {};
-        if (r.leased0 and r.made > 0) {
-            r.e.unlease(r.caches[0]);
-            for (r.caches[1..r.made]) |*c| c.deinit(r.gpa);
-        } else {
-            for (r.caches[0..r.made]) |*c| c.deinit(r.gpa);
-        }
+        for (r.caches[0..r.made]) |c| r.e.unlease(c);
         r.gpa.free(r.drawn);
         r.gpa.free(r.reqs);
         r.gpa.free(r.tokens);
@@ -86,7 +74,7 @@ const Rig = struct {
         r.gpa.free(r.caches);
     }
 
-    /// Mean ms of a verify round and greedy draw over `widths` windows.
+    /// Mean ms of a verify round and greedy draw over `widths` windows (replaying captured HIP graphs when enabled).
     pub fn time(r: *Rig, widths: []const usize) !f64 {
         const total = fillRound(r.tokens, r.reqs, widths, r.e.cfg.vocab);
         var from: usize = 0;
@@ -95,14 +83,17 @@ const Rig = struct {
             from += w;
         }
         const n = shared.runs(total);
+        // Engine.choose runs eager on call 0, captures on call 1, and replays from call 2 onward.
+        const warm = @max(n.warm, 2);
         var spent: u64 = 0;
-        for (0..n.warm + n.reps) |i| {
+        for (0..warm + n.reps) |i| {
             for (widths, 0..) |_, j| r.caches[j].pooled = at / r.e.cfg.index_ratio;
             const t0 = nowNs();
-            const done = try r.e.round(r.segs[0..widths.len], .eager);
+            const pick = try r.e.choose(r.segs[0..widths.len]);
+            const done = try r.e.round(r.segs[0..widths.len], pick);
             try r.e.drawer.draw(r.e.ops(&r.e.arena), r.e.stream, done.logits, r.reqs[0..total], r.drawn[0..total], false);
             try r.e.stream.synchronize();
-            if (i >= n.warm) spent += nowNs() - t0;
+            if (i >= warm) spent += nowNs() - t0;
         }
         return @as(f64, @floatFromInt(spent)) / @as(f64, @floatFromInt(n.reps)) / 1e6;
     }
@@ -141,16 +132,27 @@ pub fn forwards(r: anytype, streams: usize, batch_rows: usize, out: *Costs) !voi
     }
 }
 
-/// Measures Flash Next target window and shared-round costs on scratch caches with current taps active.
+/// Measures Flash Next target window and shared-round costs on pooled slots with current taps active.
 pub fn measure(gpa: std.mem.Allocator, e: *Engine, streams: usize, out: *Costs) !void {
-    var n_streams = @min(@max(streams, 1), shared.most_streams, forward.max_segs);
+    if (e.o.capacity < at + cache.max_window) return;
+    var n_streams: usize = @min(@max(streams, 1), 4, shared.most_streams, forward.max_segs);
     if (e.weights.model.gdn) |g| n_streams = @min(n_streams, g.plans.len);
     const batch_rows = @min(n_streams * cache.max_window, e.drawer.rows);
+    const saved_captured = e.graphs.captured;
+    const saved_replayed = e.graphs.replayed;
     const saved_rounds = e.graphs.rounds;
+    const saved_capture = e.graphs.capture_ns;
     const saved_submit = e.graphs.submit_ns;
     defer {
+        e.stream.synchronize() catch {};
+        e.graphs.deinit();
+        e.graphs = engine_mod.Graphs.init(e.gpa);
+        e.graphs.captured = saved_captured;
+        e.graphs.replayed = saved_replayed;
         e.graphs.rounds = saved_rounds;
+        e.graphs.capture_ns = saved_capture;
         e.graphs.submit_ns = saved_submit;
+        e.chosen = null;
     }
     e.chosen = null;
     var r: Rig = try .init(gpa, e, n_streams, batch_rows);
