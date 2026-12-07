@@ -149,7 +149,7 @@ const BatchEngine = struct {
     bp: BatchBuffers = .{},
     m: u8 = 0,
     pieces: u8 = 0,
-    settings: struct { split: bool = false, ring: bool = false, kda_wide: bool = false } = .{},
+    settings: struct { split: bool = false, ring: bool = false, bi: bool = false, kda_wide: bool = false } = .{},
     drafter: ?*BatchDrafter = null,
     share: struct { vocab: @import("cuda_shard.zig").Span } = .{ .vocab = .{ .lo = 0, .hi = 2 } },
     c: struct { hidden: usize = 4096 } = .{},
@@ -175,6 +175,7 @@ const BatchForward = struct {
     pieces: ?*u8,
     split: bool,
     ring: bool,
+    bi: bool,
     kda_wide: bool,
     taps: ?u8,
     pub fn run(f: *BatchForward, _: []const i32) !void {
@@ -291,16 +292,33 @@ test "GLM prefill ledger: Engine.verifyShared polls several complete windows wit
     e.m.dscore = null;
     e.m.mla = null;
     e.m.tfq3 = null;
+    e.m.tfq5 = null;
+    e.m.tfq5_prefill = .fp16;
+    e.m.mul1 = null;
+    e.m.priced_windows = false;
+    e.m.moe_direct = false;
     inline for (@typeInfo(@TypeOf(e.m.glue)).@"struct".field_names) |name| {
         @field(e.m.glue, name).d = &d;
         @field(e.m.glue, name).handle = @ptrFromInt(1);
     }
     e.prefill_trace = trace;
     e.profiling_prompt = null;
+    e.profs = @splat(null);
+    e.prompt_profs = @splat(null);
     e.drafter = null;
+    e.shared_side = null;
     e.l2pf = null;
     e.group = null;
     e.images = null;
+    e.pair = null;
+    e.graphs = null;
+    e.pages = null;
+    e.prompt_logprobs = null;
+    e.prompt_bufs = null;
+    e.waiter = .{};
+    e.processor_rows = .{};
+    e.drawing_draft = false;
+    e.slot = 0;
     e.local = &.{};
     e.structured = false;
     e.seqs.items = &seq_ptrs;
@@ -322,6 +340,10 @@ test "GLM prefill ledger: Engine.verifyShared polls several complete windows wit
     lib.api.ncclAllGather = Fake.gather;
     e.lib = &lib;
     e.comm = null;
+    const tp = @import("tp");
+    var tp_backend: tp.group.Backend = .{ .d = &d, .lib = &lib, .comm = null, .rank = 0, .world = 1 };
+    e.backend = &tp_backend;
+    e.collective = tp_backend.collective();
     const ids: [1]u32 = .{1};
     var left: [1]u32 = undefined;
     var right: [1]u32 = undefined;
