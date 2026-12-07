@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
+
 - Qwen3.5/3.8 on CUDA: `TF_Q35_SKIP_XS=1` skips ModelOpt group-sum writes nothing reads, `TF_Q35_ACTIVE_TABLES=1` uploads only the active verify rows' tables, and `TF_Q35_CAPTURE=1` captures land/keep where safe; all off by default (#4518).
 
 - CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
