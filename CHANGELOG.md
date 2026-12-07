@@ -29,6 +29,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- Checkpoints and HTTP: a request body read that runs out of memory closes its keep-alive connection; a folder with no index and no `model.safetensors` reads its numbered `model-N-of-M.safetensors` shards; DFloat11 patterns match in one pass and a pattern over 2,048 bytes is refused by name; the PyTorch pickle reader stops at 2,000,000 opcodes and at stack, memo and container budgets (#5925).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
