@@ -27,6 +27,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- Server: `--stall-seconds N` (off by default) marks a lane-host or DeepSeek-V4.1 engine unavailable while one engine-loop round stays open past N seconds; new requests and scoring are refused until the round ends, and `/metrics` counts `engine_stalls_total`. With `--stall-exit` the server exits with status 70 instead, so a service manager can restart it (#3165, #3112).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
