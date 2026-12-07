@@ -172,6 +172,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+- Flash Next on Metal: opt-in Neural Engine share of the prompt shared expert's gate and up columns (`TF_ANE_COLUMNS=N`, whole 64-column groups; default 0, off, with stock weights and no tensor-parallel peer). Not exact when on: the share runs in fp16 and its output is not qualified to equal the GPU path's, so tokens can change; unset keeps the GPU path. Thanks @joshuaswarren (#6467).
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
