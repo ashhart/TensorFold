@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: support MXFP8/NVFP4 dense, hyper-connections, lm_head, MTP and TP=2 cuts (#6554). Thanks to @forlayo.
+
 - The benchmark clients reject malformed thinking-mode labels in `--compare-receipt` files before sending any requests.
 - Kolibri 1.1 on Metal: contexts up to index_topk keys, with every row equal between the two Metal paths. Thanks @jschmied.
 
@@ -12,8 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
-
-
 
 - cuda_dense: add decode step CUDA graphs and vectorized paged decode attention (#6285). Thanks to @Morrowmake.
 
@@ -70,7 +70,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- Flash Next on CUDA: load MXFP8 and NVFP4 dense, shared, hyper-connection and output projections with stored scales and two-rank cuts (#6554). Thanks to @forlayo.
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
@@ -91,28 +90,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 
-
-
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 
@@ -178,31 +156,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
@@ -443,8 +396,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
 - GLM-5.3-Flash Metal: enable structured output and forced tool_choice on one Mac while keeping speed-up pairs refusing grammars (#6720). Thanks to @krunkosaurus.
-
-
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
