@@ -142,6 +142,7 @@ test "paged grouped prompts: every current attention route receives the sequence
     buffers[0].ptr = 0xb000;
     var p: P = undefined;
     p.tri = .{};
+    p.lora = null; // undefined skips field defaults: no looped overlay on this pass
     p.s = &s;
     p.k = &k;
     p.stream = .{ .d = &driver, .handle = null };
