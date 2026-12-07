@@ -134,6 +134,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
+- vulkan_tf: on discrete GPUs, Inkling 2 MoE prefill sorts each layer's expert buckets in 2 dispatches instead of 3 by folding the par_bucket prefix into the scatter pass, with the same bucket order; unified-memory devices keep the 3-dispatch path. The device check is `vulkan_tf bench` on a discrete GPU. `bench.zig`, `inkling2.zig` and `kernels_inkling2_prefill.zig` are split into files of at most 600 lines, and the host tests resolve every name their stubs re-export (#6680). Thanks to @joshuaswarren.
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
 

@@ -160,6 +160,13 @@ test "validate all 36 wave 22 inkling2 prefill and burst spirv modules" {
             try std.testing.expectEqual(@as(u32, 1), st.v4u32_align16_loads);
             try std.testing.expectEqual(@as(u32, 5), st.max_push_slot);
         }
+        // Fused prefix+scatter: slots 0-8, total_tiles 1 + indirect grids 6 + tile_meta 3 + scatter 10 stores.
+        if (std.mem.eql(u8, c.name, "moe_bucket_par_scatter_meta")) {
+            try std.testing.expectEqual(@as(u32, 2), st.ret_count);
+            try std.testing.expectEqual(@as(u32, 1), st.v4u32_align16_loads);
+            try std.testing.expectEqual(@as(u32, 8), st.max_push_slot);
+            try std.testing.expectEqual(@as(u32, 20), st.psb_u32_store_count);
+        }
         if (std.mem.eql(u8, c.name, "moe_bucket_gemv_gu_situ") or std.mem.eql(u8, c.name, "moe_bucket_gemv_gu_situ_m4")) {
             try std.testing.expectEqual(@as(u32, 2), st.ret_count);
             try std.testing.expectEqual(@as(u32, 2), st.v4u32_align16_loads);

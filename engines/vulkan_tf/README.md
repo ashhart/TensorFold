@@ -30,6 +30,8 @@ python3 tests/test_suite.py --unit-only
 
 The sparse-KV test skips unless `VULKAN_TF_TEST_PAGED_KV=1` enables its device check.
 
+On discrete GPUs the Inkling 2 MoE bucket sort runs as 2 dispatches (`ink2_moe_bucket_par_scatter_meta`) instead of the 3 that unified-memory devices keep. The host tests check its bucket order on the CPU against the 3-dispatch path and pin its SPIR-V slots and stores; only `vulkan_tf bench` (section 9b) runs both kernels on a device and fails when their outputs differ, so run it on a discrete GPU after changing either path.
+
 ## Usage
 
 ```sh

@@ -1,6 +1,7 @@
 //! Host checks import each engine test owner without creating a Vulkan device.
 test {
     _ = @import("batch.zig");
+    _ = @import("bench.zig");
     _ = @import("c_api.zig");
     _ = @import("config.zig");
     _ = @import("convert.zig");
