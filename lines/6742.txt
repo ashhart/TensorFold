@@ -1,1 +1,1 @@
-- Inkling 2 Mini Metal: 1024-row prompt prefill with bounded cache taps, 128-thread 0-ULP decode attention, and concurrent forward pass (#6742).
+- Inkling 2 Mini Metal: 1024-row prompt prefill with bounded cache taps, a 128-thread decode attention that keeps the scalar kernel's BF16 roundings and accumulation order, and a concurrent forward pass; the kernel contract now gates the cached decode entry too (#6742).

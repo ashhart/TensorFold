@@ -7,6 +7,7 @@ const controls = @import("metal_inkling2_attention_controls.zig");
 const ref = @import("metal_inkling2_attention_ref.zig");
 const sources = @import("inkling2_metal");
 const plan = @import("tensorfold").inkling2_metal_host.attention.planning;
+const relbias = @import("tensorfold").inkling2_metal_host.attention.relbias;
 const c = contract.spec;
 const g = contract.gates;
 const Which = controls.Which;
@@ -64,6 +65,11 @@ fn spec(w: Which) c.Spec {
             s.served = &global_shapes;
             s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
         },
+        .decode_fast_cached_global => {
+            s.name = "metal inkling2 attention decode fast cached global tf_ink2_attn_decode_fast_cached";
+            s.served = &global_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
         .sliding_prompt => {
             s.name = "metal inkling2 attention sliding prompt tf_ink2_attn_sliding_prompt";
             s.served = &sliding_prompt_shapes;
@@ -106,6 +112,7 @@ pub const Probe = struct {
     main: mtl.Pipeline,
     merge_lib: ?mtl.Library = null,
     merge: mtl.Pipeline = undefined,
+    table: ?mtl.Pipeline = null, // the cached decode's relative-bias table, as production projects it
     base: ?ref.Baseline = null,
     fused: bool = false,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
@@ -126,6 +133,7 @@ pub const Probe = struct {
     meta: [3]rig_.Ref = undefined,
     po: rig_.Ref = undefined,
     pml: rig_.Ref = undefined,
+    tab: rig_.Ref = undefined,
     base_tab: rig_.Ref = undefined,
     base_po: rig_.Ref = undefined,
     base_pml: rig_.Ref = undefined,
@@ -148,8 +156,10 @@ pub const Probe = struct {
             merge = try mtl.Pipeline.init(device, merge_lib orelse lib, "tf_ink2_merge", false);
         }
         errdefer if (fused) merge.deinit();
+        const table: ?mtl.Pipeline = if (w == .decode_fast_cached_global) try mtl.Pipeline.init(device, lib, "tf_ink2_rel_table", false) else null;
+        errdefer if (table) |pipe| pipe.deinit();
         const base = if (fused and (m == .none or m == .sliding_prompt_no_p_bf16 or m == .decode_fast_no_p_bf16)) try ref.Baseline.init(a, device, w) else null;
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = w, .mutation = m, .lib = lib, .main = main, .merge_lib = merge_lib, .merge = merge, .base = base, .fused = fused };
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = w, .mutation = m, .lib = lib, .main = main, .merge_lib = merge_lib, .merge = merge, .table = table, .base = base, .fused = fused };
     }
     fn hostFree(p: *Probe) void {
         inline for (.{ "q", "kc", "vc", "sink", "gate", "rel", "proj", "qs", "rs", "pos" }) |f| {
@@ -162,6 +172,7 @@ pub const Probe = struct {
         p.rig.deinit();
         if (p.base) |*b| b.deinit();
         if (p.fused) p.merge.deinit();
+        if (p.table) |pipe| pipe.deinit();
         if (p.merge_lib) |loaded| loaded.deinit();
         p.main.deinit();
         p.lib.deinit();
@@ -194,7 +205,7 @@ pub const Probe = struct {
         p.rig.reset();
         p.shape = s;
         p.fill = fill;
-        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or p.which == .decode_fast_global or controls.isPrompt(p.which);
+        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or p.which == .decode_fast_global or p.which == .decode_fast_cached_global or controls.isPrompt(p.which);
         const sliding = p.which == .prep_sliding or p.which == .decode_sliding or p.which == .decode_fast_sliding or p.which == .sliding_prompt;
         const ring: u32 = if (p.which == .sliding_prompt)
             plan.ringFor(1024, @intCast(s.rows))
@@ -304,6 +315,7 @@ pub const Probe = struct {
             const parts = rows * H * stride;
             p.po = try p.rig.scratch(parts * D * 4);
             p.pml = try p.rig.scratch(parts * 8);
+            if (p.table != null) p.tab = try p.rig.scratch(relbias.scratchBytes(rows));
             p.out[0] = try p.rig.output(p.count() * 2);
             if (p.base != null) {
                 p.base_tab = try p.rig.scratch(rows * H * EXTENT * 2);
@@ -329,6 +341,15 @@ pub const Probe = struct {
             e.dispatchGroups(mtl.Size.of(rows, H + 2 * KV, 1), mtl.Size.of(32, 1, 1));
         } else {
             const stride = plan.slotsFor(p.layer, p.shape.k);
+            if (p.table) |table| { // production's order: the table, a barrier, then the cached decode reads it
+                e.setPipeline(table);
+                for ([_]rig_.Ref{ p.refs[3], p.refs[4], p.meta[0], p.tab }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+                e.setValue(relbias.Args{ .heads = H, .kv_heads = KV }, 4);
+                const grid = try relbias.grid(rows);
+                e.dispatchGroups(mtl.Size.of(grid[0], grid[1], grid[2]), mtl.Size.of(32, 1, 1));
+                e.barrier();
+                e.setPipeline(p.main);
+            }
             for (p.refs[0..5], 0..) |r, i| e.setBuffer(r.buf, r.off, i);
             e.setBuffer(p.meta[2].buf, p.meta[2].off, 5);
             e.setBuffer(p.po.buf, p.po.off, 6);
@@ -348,8 +369,12 @@ pub const Probe = struct {
             } else {
                 e.setBuffer(p.meta[0].buf, p.meta[0].off, 8);
                 e.setBuffer(p.meta[1].buf, p.meta[1].off, 9);
-                e.setValue(plan.AttnArgs{ .heads = H, .kv_heads = KV, .ring = ring, .window = p.layer.window, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc }, 10);
-                const df = p.which == .decode_fast_sliding or p.which == .decode_fast_global;
+                const args = plan.AttnArgs{ .heads = H, .kv_heads = KV, .ring = ring, .window = p.layer.window, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc };
+                if (p.table != null) {
+                    e.setBuffer(p.tab.buf, p.tab.off, 10);
+                    e.setValue(args, 11);
+                } else e.setValue(args, 10);
+                const df = p.which == .decode_fast_sliding or p.which == .decode_fast_global or p.which == .decode_fast_cached_global;
                 e.dispatchGroups(mtl.Size.of(rows * H, stride, 1), mtl.Size.of(if (df) plan.decode_fast_threads else 32, 1, 1));
             }
             e.barrier();
