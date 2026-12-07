@@ -68,6 +68,8 @@ pub fn timed(io: Io, address: *const net.IpAddress, via: ?route.Proxy, deadline:
 
 pub const Resolver = *const fn (?*anyopaque, net.HostName, *Io.Queue(net.HostName.LookupResult), net.HostName.LookupOptions) net.HostName.LookupError!void;
 pub const TimedLookupError = net.HostName.LookupError || Io.Timeout.Error || Io.ConcurrentError;
+/// Capacity of intermediate DNS lookup queues: large enough for multi-address CDNs (16+ IPv4/IPv6 + canonical name).
+pub const lookup_queue_capacity: usize = 128;
 
 pub fn nativeLookup(userdata: ?*anyopaque, name: net.HostName, results: *Io.Queue(net.HostName.LookupResult), options: net.HostName.LookupOptions) net.HostName.LookupError!void {
     return threaded_vtable.netLookup(userdata, name, results, options);
@@ -81,11 +83,12 @@ fn runResolver(resolve: Resolver, userdata: ?*anyopaque, name: net.HostName, res
 /// Resolves until `deadline`, then cancels and drains; an uncooperative resolver delays reporting but is awaited.
 pub fn lookupTimed(resolve: Resolver, userdata: ?*anyopaque, io: Io, name: net.HostName, results: *Io.Queue(net.HostName.LookupResult), options: net.HostName.LookupOptions, deadline: Io.Clock.Timestamp) TimedLookupError!void {
     defer results.close(io);
-    var buf: [16]net.HostName.LookupResult = undefined;
+    var buf: [lookup_queue_capacity]net.HostName.LookupResult = undefined;
     var native_results: Io.Queue(net.HostName.LookupResult) = .init(&buf);
     var done: Io.Event = .unset;
     var future = try io.concurrent(runResolver, .{ resolve, userdata, name, &native_results, options, &done, io });
     done.waitTimeout(io, .{ .deadline = deadline }) catch |err| {
+        native_results.close(io);
         future.cancel(io) catch {};
         future.await(io) catch {}; // the resolver has returned and every borrowed buffer is dead here
         return err;
@@ -108,9 +111,13 @@ fn lookup(userdata: ?*anyopaque, name: net.HostName, results: *Io.Queue(net.Host
         return;
     }
     const deadline = route.hostDeadline(io, name.bytes, options.port) orelse connectDeadline(io);
-    var buf: [16]net.HostName.LookupResult = undefined;
+    return lookupWith(nativeLookup, userdata, io, name, results, options, deadline);
+}
+
+pub fn lookupWith(resolve: Resolver, userdata: ?*anyopaque, io: Io, name: net.HostName, results: *Io.Queue(net.HostName.LookupResult), options: net.HostName.LookupOptions, deadline: Io.Clock.Timestamp) net.HostName.LookupError!void {
+    var buf: [lookup_queue_capacity]net.HostName.LookupResult = undefined;
     var found: Io.Queue(net.HostName.LookupResult) = .init(&buf);
-    lookupTimed(nativeLookup, userdata, io, name, &found, options, deadline) catch |err| {
+    lookupTimed(resolve, userdata, io, name, &found, options, deadline) catch |err| {
         results.close(io);
         switch (err) {
             error.Timeout => {
