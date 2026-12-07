@@ -264,8 +264,7 @@ kernel void tf_train_lora_out(const device float* xa [[buffer(0)]],
   y[at] = bfloat(float(y[at]) + scale * s);
 }
 
-// TF_LORA_ZERO_SKIP=1: tf_train_lora_out skipping +-0 xa ranks (no 0 * NaN/Inf b added). Finite b: its bytes, except
-// a sum fused-multiply-add rounded to -0.0 stays -0.0 over a skipped rank (dense: +0.0 there), so a -0.0 y can flip sign.
+// TF_LORA_ZERO_SKIP=1 skips +-0 xa ranks (no 0*NaN/Inf b); finite b: bytes but an FMA -0.0 sum can flip y's sign.
 kernel void tf_train_lora_out_skip(const device float* xa [[buffer(0)]],
                                    const device float* b [[buffer(1)]],
                                    device bfloat* y [[buffer(2)]],

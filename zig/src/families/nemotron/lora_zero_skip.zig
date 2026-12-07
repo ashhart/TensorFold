@@ -2,9 +2,7 @@
 
 /// main's kernel: every rank's xa * b is added, so a NaN or infinite learned b reaches y even where xa is 0.
 pub const dense = "tf_train_lora_out";
-/// The opt-in kernel: a rank whose xa is +-0 is skipped, so a NaN or infinite b there no longer reaches y. With finite b
-/// it writes the dense bytes except one sign corner: a sum a fused multiply-add rounded to -0.0 stays -0.0 across a
-/// skipped rank where the dense sum becomes +0.0, so a y of -0.0 can come out with the opposite sign bit to dense.
+/// Skips +-0 xa ranks: a NaN/Inf b there no longer reaches y; finite b keeps dense bytes but the FMA -0.0 sign corner.
 pub const sparse = "tf_train_lora_out_skip";
 
 /// The switch, read once as a model's kernels load: exactly 0 or 1, default off; any other value refuses the load.
