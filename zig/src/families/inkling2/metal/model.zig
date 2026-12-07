@@ -247,13 +247,16 @@ fn loadWeights(m: *Model, io: std.Io, dir: []const u8) !Weights {
     return w;
 }
 
+/// TF_INKLING2_FEWER_LAUNCHES unset or blank: main's separate projection routes and role gates.
+pub const fewer_launches_default = false;
+
 pub const Model = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
     config: cfg.Config,
-    /// Visit projections and decode role gates are fused unless explicitly disabled.
-    fewer_launches: bool = true,
+    /// Fused visit projections and decode role gates: opt-in until device byte equality with main is shown.
+    fewer_launches: bool = fewer_launches_default,
     checkpoint: ck.Checkpoint,
     weights: Weights,
     weight_plan: layer_plan.Plan,
@@ -302,7 +305,7 @@ pub const Model = struct {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
         m.gpa = gpa;
-        m.fewer_launches = try @import("sys").environment.read(bool, "TF_INKLING2_FEWER_LAUNCHES", true);
+        m.fewer_launches = try @import("sys").environment.read(bool, "TF_INKLING2_FEWER_LAUNCHES", fewer_launches_default);
         const config_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(config_path);
         const text = try std.Io.Dir.cwd().readFileAlloc(io, config_path, gpa, .limited(1 << 24));

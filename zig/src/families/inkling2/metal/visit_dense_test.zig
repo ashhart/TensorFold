@@ -185,7 +185,7 @@ fn loadGpuModel(device: mtl.Device) !GpuModel {
 }
 
 fn randomBf16(slice: []u16, rng: std.Random) void {
-    for (slice) |*v| v.* = 0x3f00 | (rng.int(u8) & 0x3f) | (@as(u16, rng.int(u1)) << 15);
+    for (slice) |*v| v.* = @as(u16, 0x3f00) | (@as(u16, rng.int(u8)) & 0x3f) | (@as(u16, rng.int(u1)) << 15);
 }
 
 fn checkRows(device: mtl.Device, queue: mtl.Queue, model: *GpuModel, rows: usize) !void {
@@ -400,4 +400,18 @@ test "main dense6 routes keep precedence for every row and control setting" {
             }
         }
     }
+}
+
+test "Inkling visit fusion is opt-in: unset keeps main's separate projection routes and role gates" {
+    const model_file = @import("model.zig");
+    try t.expect(!model_file.fewer_launches_default);
+    const info = @typeInfo(model_file.Model).@"struct";
+    var seen = false;
+    inline for (info.field_names, info.field_attrs) |name, attrs| {
+        if (comptime std.mem.eql(u8, name, "fewer_launches")) {
+            try t.expect(!@as(*const bool, @ptrCast(@alignCast(attrs.default_value_ptr.?))).*);
+            seen = true;
+        }
+    }
+    try t.expect(seen);
 }
