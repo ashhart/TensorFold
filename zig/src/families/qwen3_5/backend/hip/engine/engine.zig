@@ -1,5 +1,4 @@
 //! One loaded model on one HIP device: the kernel library, a stream, scratch and the pinned buffers rounds go through.
-
 const std = @import("std");
 const hip = @import("hip");
 const view = @import("../model/view.zig");
@@ -25,7 +24,6 @@ const config = @import("../../../weights/config.zig");
 const table = @import("../../../weights/table.zig");
 const vision = @import("vision.zig");
 const fsr_trace = @import("fsr_trace.zig");
-
 pub const Options = struct {
     vision: ?@import("engine_api").VisionOpen = null,
     /// Most positions a stream's caches hold (its prompt, its reply and a window's rows).
