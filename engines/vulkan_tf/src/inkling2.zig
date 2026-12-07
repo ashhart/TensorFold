@@ -147,7 +147,9 @@ pub const source_files = [_][]const u8{
     @embedFile("inkling2_model_08.zig"),
 };
 
+// Resolves every re-export above, so a name moved or renamed in a part fails the host tests.
 test {
+    std.testing.refAllDecls(@This());
     _ = @import("inkling2_01.zig");
     _ = @import("inkling2_02.zig");
     _ = @import("inkling2_03.zig");
