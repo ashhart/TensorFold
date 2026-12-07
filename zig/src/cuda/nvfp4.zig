@@ -167,7 +167,7 @@ pub const Prompt = struct {
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
         const capability = try d.currentCapability();
         const physical_sms: usize = @intCast(@max(sms, 1));
-        const requested = try sys.environment.read(bool, "TF_QMMF_PROMPT16_SMALLM", true);
+        const requested = try smallmRequested();
         var fp8_smallm: ?Function = null;
         if (requested and capability == 120 and physical_sms == 82) {
             const function = try mod.function(fp8_smallm_symbol);
@@ -175,6 +175,11 @@ pub const Prompt = struct {
             fp8_smallm = function;
         }
         return .{ .mod = mod, .fp4 = fp4, .fp8 = fp8, .fp8_smallm = fp8_smallm, .fp4_f32 = fp4_f32, .bf16 = bf16, .bf16_f32 = bf16_f32, .lean = lean, .lean_f32 = lean_f32, .lean_swiglu = lean_swiglu, .capability = capability, .sms = physical_sms, .smallm_enabled = requested and fp8_smallm != null };
+    }
+
+    /// TF_QMMF_PROMPT16_SMALLM from its text: off unless exactly 1, as no served model is qualified on the 16-row tile.
+    pub fn smallmRequested() !bool {
+        return sys.environment.read(bool, "TF_QMMF_PROMPT16_SMALLM", false);
     }
 
     pub fn unload(p: *Prompt) void {
@@ -365,4 +370,23 @@ test "scale tiles keep a column's four scales of each 64 inputs together" {
     packScales(&out, &s, n, k);
     try std.testing.expectEqual(s[1 * 8 + 4 + 2], out[((0 * 2 + 1) * 64 + 1) * 4 + 2]); // row 1, group 1, quarter 2
     try std.testing.expectEqual(@as(u8, 0), out[((0 * 2 + 0) * 64 + 5) * 4]); // row 5: padding
+}
+
+test "env defaults: TF_QMMF_PROMPT16_SMALLM is off unless set to 1" {
+    const name = "TF_QMMF_PROMPT16_SMALLM";
+    const saved = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer if (saved) |v| {
+        _ = sys.env.setenv(name, v, 1);
+        std.testing.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    _ = sys.env.unsetenv(name);
+    try std.testing.expect(!try Prompt.smallmRequested());
+    for ([_]struct { raw: [:0]const u8, on: bool }{ .{ .raw = "", .on = false }, .{ .raw = "0", .on = false }, .{ .raw = "1", .on = true } }) |c| {
+        try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, c.raw, 1));
+        try std.testing.expectEqual(c.on, try Prompt.smallmRequested());
+    }
+    try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, "2", 1));
+    try std.testing.expectError(error.InvalidEnvironment, Prompt.smallmRequested());
 }

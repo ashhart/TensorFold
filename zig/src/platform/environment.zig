@@ -114,7 +114,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_DRAFT_NODES", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size node count (capped by the drafter's window)" },
     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
-    .{ .name = "TF_QMMF_PROMPT16_SMALLM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (0 keeps the classic FP8 prompt tile; default 1 enables the 16-row tile only on SM120 with 82 physical SMs and admitted shapes)" },
+    .{ .name = "TF_QMMF_PROMPT16_SMALLM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 keeps the classic FP8 prompt tile; 1 enables the 16-row tile only on SM120 with 82 physical SMs and admitted shapes)" },
     .{ .name = "TF_HY4_MEM_FLOOR_GIB", .scope = .cuda, .kind = .size, .forms = "whole GiB of MemAvailable below which the Hy4-flash CUDA loader stops (default 10)" },
     .{ .name = "TF_HY4_ENGRAM_DIR", .scope = .cuda, .kind = .path, .forms = "a directory path without control characters holding packed Hy4-flash Engram files" },
     .{ .name = "TF_HY4_ENGRAM_MODE", .scope = .cuda, .kind = .word, .words = &.{ "nvme", "resident" }, .forms = "nvme or resident (where Hy4-flash's CUDA Engram tables live; default nvme)" },
