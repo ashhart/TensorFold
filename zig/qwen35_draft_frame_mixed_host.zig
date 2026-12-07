@@ -214,6 +214,7 @@ fn mixedHeadContract(block: usize, wide_even: bool) !void {
     head.npad = head.n;
     e.head = .{ .a4 = head };
     var d: q.draft.Draft = undefined;
+    d.gather_vec = null;
     d.e = &e;
     d.c = config();
     d.c.block = block;
