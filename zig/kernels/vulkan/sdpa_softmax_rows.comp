@@ -1,7 +1,9 @@
 // Prefill attention softmax, in place over the f32 scores of sdpa_scores_tile:
 // one 256-thread workgroup per (head, row).
-// Arithmetic is sdpa_decode_native.comp's: strided max scan and 256-lane tree, strided exp-sum and tree, then
-// probs = exp(score - max) * (1 / sum), each lane writing only its own slots.
+// Arithmetic is sdpa_decode_native.comp's: strided max scan and 256-lane tree, strided exp-sum and tree.
+// The weights stay unnormalized (exp(score - max)); the row's denominator lands in the denoms
+// buffer and sdpa_pv_tile divides by it after the 16-key partial sums, matching the decode kernel
+// and the composed baseline bit-for-bit.
 
 #version 460
 
@@ -10,6 +12,10 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer Scores {
   float values[];
 } score_data;
+
+layout(set = 0, binding = 1, std430) writeonly buffer Denoms {
+  float values[];
+} denoms;
 
 layout(push_constant) uniform Params {
   uint count;
@@ -58,7 +64,10 @@ void main() {
   barrier();
   for (uint stride = 128u; stride > 0u; stride >>= 1u) {
     if (thread < stride) {
-      s_tree[thread] = max(s_tree[thread], s_tree[thread + stride]);
+      float other = s_tree[thread + stride];
+      if (isnan(other) || other > s_tree[thread]) {
+        s_tree[thread] = other;
+      }
     }
     barrier();
   }
@@ -77,10 +86,12 @@ void main() {
     }
     barrier();
   }
-  float normalizer = 1.0 / s_tree[0];
+  if (thread == 0u) {
+    denoms.values[head * rows + row] = s_tree[0];
+  }
   barrier();
 
   for (uint index = thread; index < key_end; index += 256u) {
-    score_data.values[base + index] = exp(score_data.values[base + index] - row_max) * normalizer;
+    score_data.values[base + index] = exp(score_data.values[base + index] - row_max);
   }
 }

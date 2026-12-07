@@ -30,7 +30,7 @@ pub const theta: f32 = 1e7;
 pub const scale: f32 = 1.0 / 16.0;
 // Totals past shared_stream_keys use the -DSTREAM_GLOBAL images and an f32 score stream; longer prefixes refuse.
 pub const max_visible_keys: u64 = 8192;
-/// kStreamKeys: s_qrow (256) + s_stream (7168) + s_tree (256) + reduced (1) f32 words; the stream arm stages scores past it.
+/// kStreamKeys: s_qrow (256) + s_stream (7168) + s_tree (256) + reduced (1) f32 words.
 pub const shared_stream_keys: u64 = 7168;
 const sdpa_shared_bytes: u64 = 30724;
 /// Longest prefill chunk the tiled path takes (forward.zig max_prefill_rows) and the scratch its scores need.
@@ -87,6 +87,7 @@ pub const Attention = struct {
     pv_bf16: dispatch.Pipeline,
     pv_f32: dispatch.Pipeline,
     score_scratch: Buffer,
+    denom_scratch: Buffer,
     // The i32 base position is read by each rope dispatch; setBasePosition writes it between operations.
     offsets: Buffer,
 
@@ -117,6 +118,7 @@ pub const Attention = struct {
             .pv_bf16 = undefined,
             .pv_f32 = undefined,
             .score_scratch = undefined,
+            .denom_scratch = undefined,
             .offsets = try Buffer.init(dev, .device, 4),
         };
         errdefer a.offsets.deinit();
@@ -143,13 +145,14 @@ pub const Attention = struct {
         errdefer a.scores_bf16.deinit();
         a.scores_f32q = try dispatch.Pipeline.init(dev, shaders.sdpa_scores_tile_f32q, .{ .bindings = 3, .push_bytes = params.push_bytes, .writes = 1 << 2 });
         errdefer a.scores_f32q.deinit();
-        a.softmax_rows = try dispatch.Pipeline.init(dev, shaders.sdpa_softmax_rows, .{ .bindings = 1, .push_bytes = params.push_bytes, .writes = 1 << 0 });
+        a.softmax_rows = try dispatch.Pipeline.init(dev, shaders.sdpa_softmax_rows, .{ .bindings = 2, .push_bytes = params.push_bytes, .writes = (1 << 0) | (1 << 1) });
         errdefer a.softmax_rows.deinit();
-        a.pv_bf16 = try dispatch.Pipeline.init(dev, shaders.sdpa_pv_tile_bf16, .{ .bindings = 3, .push_bytes = params.push_bytes, .writes = 1 << 2 });
+        a.pv_bf16 = try dispatch.Pipeline.init(dev, shaders.sdpa_pv_tile_bf16, .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 });
         errdefer a.pv_bf16.deinit();
-        a.pv_f32 = try dispatch.Pipeline.init(dev, shaders.sdpa_pv_tile_f32, .{ .bindings = 3, .push_bytes = params.push_bytes, .writes = 1 << 2 });
+        a.pv_f32 = try dispatch.Pipeline.init(dev, shaders.sdpa_pv_tile_f32, .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 });
         errdefer a.pv_f32.deinit();
         a.score_scratch = try Buffer.init(dev, .device, score_scratch_words * 4);
+        a.denom_scratch = try Buffer.init(dev, .device, query_heads * tile_max_rows * 4);
         return a;
     }
 
@@ -170,6 +173,7 @@ pub const Attention = struct {
         a.pv_bf16.deinit();
         a.pv_f32.deinit();
         a.score_scratch.deinit();
+        a.denom_scratch.deinit();
         a.offsets.deinit();
     }
 
@@ -247,11 +251,13 @@ pub const Attention = struct {
             .single => false,
             .tiled => plan.rows <= tile_max_rows,
         }) return a.attendTiled(cmds, y, queries, cache_keys, cache_values, plan, capacity, timeout_ns);
-        const long = plan.total_keys > shared_stream_keys;
+        // The caller's stream switches to STREAM_GLOBAL: same arithmetic, with scores a gate can read.
+        const long = plan.total_keys > shared_stream_keys or stream != null;
         var bindings: [5]dispatch.Binding = .{ queries.bind(), cache_keys.bind(), cache_values.bind(), y.bind(), undefined };
         const pipe = if (long) blk: {
             const s = stream orelse return error.Invalid;
             if (s.kind != .f32) return error.Invalid;
+            if (s.elements < plan.rows *| query_heads *| plan.total_keys) return error.Invalid;
             if (s.overlaps(y) or s.overlaps(queries) or s.overlaps(cache_keys) or s.overlaps(cache_values)) return error.Aliased;
             bindings[4] = s.bind();
             break :blk if (queries.kind == .f32) &a.sdpa_f32q_long else &a.sdpa_bf16_long;
@@ -286,6 +292,7 @@ pub const Attention = struct {
             .out_strides = .{ @intCast(query_heads * head_dim), @intCast(max_visible_keys), 0, 0 }, // [1] = score row stride
         };
         const scores = try View.init(&a.score_scratch, .f32, 0, score_scratch_words);
+        const denoms = try View.init(&a.denom_scratch, .f32, 0, query_heads * tile_max_rows);
         const f32q = queries.kind == .f32;
         const sp = if (f32q) &a.scores_f32q else &a.scores_bf16;
         const pv = if (f32q) &a.pv_f32 else &a.pv_bf16;
@@ -293,9 +300,9 @@ pub const Attention = struct {
         const key_tiles: u32 = (plan.total_keys + 15) / 16;
         try sp.bind(&.{ queries.bind(), cache_keys.bind(), scores.bind() });
         try sp.run(cmds, std.mem.asBytes(&p), .{ key_tiles, row_blocks, @intCast(kv_heads) }, timeout_ns);
-        try a.softmax_rows.bind(&.{scores.bind()});
+        try a.softmax_rows.bind(&.{ scores.bind(), denoms.bind() });
         try a.softmax_rows.run(cmds, std.mem.asBytes(&p), .{ @intCast(query_heads), plan.rows, 1 }, timeout_ns);
-        try pv.bind(&.{ scores.bind(), cache_values.bind(), y.bind() });
+        try pv.bind(&.{ scores.bind(), cache_values.bind(), y.bind(), denoms.bind() });
         try pv.run(cmds, std.mem.asBytes(&p), .{ @intCast(head_dim / 16), row_blocks, @intCast(kv_heads) }, timeout_ns);
     }
 
