@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `TF_SSE_KEEPALIVE_DELTA=1` (default off) sends a direct chat stream's keepalive as a chunk with an empty content delta instead of an SSE comment, for clients that time out a long prompt fill when they see no data. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark)
+
 - Tests: every model-file loader refuses a 40-file malformed-model corpus without crashing or over-allocating.
 
 - Hy4-flash on Metal: parked prompts and conversations now keep exact owned snapshots, including latent KV, sparse token/group indexes, history, logits and DFly2 continuation metadata; the native conversation disk store restores them under checkpoint, kernel, device, profile and layout identity checks, with rollback-safe partial-index reconstruction and explicit rejection of incomplete or incompatible states.
