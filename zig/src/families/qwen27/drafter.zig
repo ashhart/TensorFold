@@ -4,7 +4,7 @@ const core = @import("core");
 const df = @import("dflash/runtime_model.zig");
 const ds = @import("dspine/runtime.zig");
 const Target = @import("model.zig").Model;
-const Tree = @import("dflash/selector.zig").Tree;
+const Tree = @import("dflash").selector.Tree;
 const Ring = @import("tap_ring.zig").Ring;
 pub const Ref = core.draft_ops.Ref;
 
@@ -93,7 +93,7 @@ pub const Any = union(Kind) {
             inline else => |m| m.propose(pending, nodes),
         };
     }
-    pub fn proposeOptions(d: *Any, pending: u32, options: @import("dflash/selector.zig").Options) !Tree {
+    pub fn proposeOptions(d: *Any, pending: u32, options: @import("dflash").selector.Options) !Tree {
         return switch (d.*) {
             .dflash2 => |m| m.proposeOptions(pending, options),
             .dspine => |m| m.propose(pending, options.nodes),
@@ -142,7 +142,7 @@ pub const Any = union(Kind) {
 /// The drafter at `draft_dir` binds the target at `target_dir`: refused before either loads.
 pub fn admit(a: std.mem.Allocator, io: std.Io, target_dir: []const u8, draft_dir: []const u8) !void {
     switch (try kindOf(a, io, draft_dir)) {
-        .dflash2 => _ = try @import("dflash/config.zig").admit(a, io, target_dir, draft_dir),
+        .dflash2 => _ = try @import("dflash/admit.zig").admit(a, io, target_dir, draft_dir),
         .dspine => {
             const target = try readConfig(a, io, target_dir, 16 << 20);
             defer a.free(target);

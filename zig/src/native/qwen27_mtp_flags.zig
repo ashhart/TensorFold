@@ -30,12 +30,12 @@ pub const Refused = struct { err: anyerror, why: []const u8 };
 /// Why --drafter is refused before the target or the drafter loads.
 pub fn drafterRefusal(a: std.mem.Allocator, dir: []const u8, drafter: []const u8, err: anyerror) ![]const u8 {
     if (err == error.DraftForAnotherTarget) return std.fmt.allocPrint(a, "--drafter {s} drafts for another target: its width, vocabulary or tapped layers do not fit {s} (DraftForAnotherTarget)", .{ drafter, dir });
-    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes z-lab/Qwen3.8-27B-DFlash2 as released, for Qwen3.8-27B", .{ drafter, dir, @errorName(err) });
+    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes DFlash2 or DSpine for Qwen3.8-27B, or a DFlash drafter made for this target", .{ drafter, dir, @errorName(err) });
 }
 
 /// The MTP head's device check, then its weights from `file` beside the checkpoint; `why` names a refusal.
 pub fn openHead(model: anytype, io: std.Io, dir: []const u8, drafts: ?u32, pages: bool, file: []const u8, a: std.mem.Allocator, why: *[]const u8) !void {
-    if (deviceRefusal(drafts, model.device.tensorUnits(), pages)) |r| {
+    if (releaseDeviceRefusal(drafts, model.device.tensorUnits(), pages, model.weights.exlr8)) |r| {
         why.* = r.why;
         return r.err;
     }
