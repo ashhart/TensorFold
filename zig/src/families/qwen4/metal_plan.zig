@@ -35,9 +35,15 @@ pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, c
 pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !Inventory {
     _ = try admission.check(c, .metal, p);
     const uses_tfp6 = c.experts > 0 and tfp6.hasFirst(a, io, dir);
-    const experts = if (uses_tfp6) try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p) else try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     var reader = try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
+    const uses_bf16_moe = !uses_tfp6 and c.quant.mode != .exl3 and @import("metal_bf16_moe.zig").matches(&reader, c);
+    const experts = if (uses_tfp6)
+        try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
+    else if (uses_bf16_moe)
+        try @import("metal_bf16_moe.zig").bytes(&reader, c, p)
+    else
+        try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
     const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
     return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .embedding = embedding };

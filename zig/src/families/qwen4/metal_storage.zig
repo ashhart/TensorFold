@@ -2,6 +2,7 @@
 pub fn Backend(comptime metal: type) type {
     return struct {
         const Self = @This();
+        pub const Metal = metal;
         pub const Buffer = metal.Buffer;
         device: metal.Device,
         queue: metal.Queue,

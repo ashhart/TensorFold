@@ -15,7 +15,7 @@ pub const affine_widths = blk: {
 };
 
 /// Flash Next's: the MLX affine widths, and TFQ3 when the checkpoint holds its .tffpw records (tfq3_files.hasRecords).
-pub const flashnext_formats = affine_widths.* ++ [_][]const u8{ @import("flashnext_memory").tfq3_files.format, "exlr8" };
+pub const flashnext_formats = affine_widths.* ++ [_][]const u8{ @import("flashnext_memory").tfq3_files.format, "exlr8", "bf16", "exl3" };
 
 /// Qwen3.5 dense: MLX affine widths plus EXL3 checkpoints.
 pub const qwen35_formats = affine_widths.* ++ [_][]const u8{"exl3"};
@@ -66,6 +66,8 @@ pub const entries = [_]Entry{
     .{ .model_type = "kimi_k31", .formats = &.{"mxfp4"} },
     .{ .model_type = "qwen4", .formats = @import("qwen4").family.native_host.formats },
     .{ .model_type = "qwen4_text", .formats = @import("qwen4").family.native_host.formats },
+    .{ .model_type = "qwen4_moe", .formats = @import("qwen4").family.native_host.formats },
+    .{ .model_type = "qwen4_moe_text", .formats = @import("qwen4").family.native_host.formats },
     .{ .model_type = "fish_omni", .formats = &.{ "fp8-block128", "nvfp4" } },
     .{ .model_type = "nemotron_h", .formats = affine_widths, .name = "Nemotron", .one_mac = true, .v3_slide = true },
     .{ .model_type = "nemotron_h_puzzle", .formats = affine_widths, .name = "Nemotron 3.5 Bolt", .one_mac = true },
