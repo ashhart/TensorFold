@@ -12,12 +12,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
 
-- Qwen4 on Metal leaves physical RAM for the memory-mapped PLE table: when you set nothing, automatic lanes, prompt cache and context shrink to fit, so 64 GB Macs stop paging in prefill; explicit settings and larger Macs are unchanged (#6494).
-
-- simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
-
-- Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
-
 - flashnext cuda: opt-in grouped FP16 MMA TFQ3 routed MoE prefill (TF_FLASHNEXT_TFQ3_MMA) (#6469). Thanks to @AlexanderYW.
 
 - flashnext cuda: support MXFP8/NVFP4 dense, hyper-connections, lm_head, MTP and TP=2 cuts (#6554). Thanks to @forlayo.
@@ -29,8 +23,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - fabric/tp: add multi-rank direct-inbox, copy-engine, and low-latency mailbox paths (#6288). Thanks to @Morrowmake.
 
 - qmmf cuda: FP4/MXFP8 128x128 prompt tiles, FP4 fused-split/shared-down, and grouped shared gate/up (#6555). Thanks to @forlayo.
-
-- `engines/mlx_tf`: Ergo's TFQ MoE prefill runs batches of 16 or more rows in one expert-bucketed pass, bit-equal to the per-row path.
 
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
 
