@@ -162,9 +162,9 @@ fn attempt(s: *pc.Store, prompt: []const u32, born: u32, starts: []const u32, sp
     e.* = .{ .tokens = &.{}, .at = st.at, .saved = undefined, .bytes = bytes, .born = born, .used = s.clock, .last = &.{}, .shared = st.shared };
     var ok = false;
     defer if (!ok) {
-        s.gpa.free(e.tokens);
+        @import("prompt_cache_lifetime.zig").freeTokens(s, e.tokens);
         s.gpa.free(e.decode_spans);
-        s.gpa.free(e.last);
+        @import("prompt_cache_lifetime.zig").freeTokens(s, e.last);
         s.gpa.destroy(e);
     };
     e.tokens = s.gpa.dupe(u32, st.tokens) catch return have;

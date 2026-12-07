@@ -15,7 +15,7 @@ pub fn expired(s: *pc.Store, saved: pc.Saved) void {
 
 /// Deadline-stamp the entries a `keep_seconds` request kept under the salt: serials past `since`.
 pub fn confine(s: *pc.Store, since: u64, keep_s: u32) void {
-    const until = @import("rows_io.zig").wallMs() + @as(i64, keep_s) * 1000;
+    const until = @import("rows_io.zig").monoMs() + @as(i64, keep_s) * 1000;
     for (s.entries.items) |e| if (!e.expired and e.salt == s.salt and e.serial > since) {
         e.deadline_ms = until;
     };
@@ -24,7 +24,7 @@ pub fn confine(s: *pc.Store, since: u64, keep_s: u32) void {
 /// A confidential keep past its keep_seconds is expired now; its drop wipes the kept state.
 pub fn sweepDeadlines(s: *pc.Store) void {
     if (!s.confidential_keep) return;
-    const now = @import("rows_io.zig").wallMs();
+    const now = @import("rows_io.zig").monoMs();
     for (s.entries.items) |e| if (!e.expired and e.deadline_ms != 0 and now >= e.deadline_ms) {
         e.expired = true;
         e.removed_as = .expired;

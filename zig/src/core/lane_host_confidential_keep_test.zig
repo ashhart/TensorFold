@@ -155,3 +155,61 @@ test "confidential keep: a state past its keep_seconds is dropped before the nex
     const entry = r.store.entries.items[0];
     try std.testing.expect(entry.deadline_ms > 1); // a fresh deadline, so the stale state went first
 }
+
+const fill = @import("lane_host_fill.zig");
+
+test "confidential keep: a lent state past its deadline reborrows null and fills cold" {
+    const pa = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    var cfg = try lanes.Config.init(a, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
+    defer cfg.deinit(a);
+    var target: lanes.fake.Fake = .{ .gpa = a, .prefill_chunks = 3 };
+    defer target.deinit();
+    var clock: lanes.fake.FixedClock = .{};
+    var core = lanes.Engine.init(a, &cfg, target.stepped(), clock.clock());
+    defer core.deinit();
+    var snaps: Snaps = .{ .f = &target };
+    var store = pc.Store.init(a, .{ .ptr = &snaps, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .min_prompt = 0 }, 100);
+    defer store.deinit();
+    store.confidential_keep = true;
+    const req: api.Request = .{ .prompt = &pa, .max_tokens = 2, .history_len = 4, .keep_s = 30 };
+    { // its first pass keeps the state at 4 tokens, deadline-stamped
+        var h = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+        h.cache = &store;
+        try h.start();
+        defer h.stop();
+        var reply: Reply = .{};
+        try h.engine().submit(1, &req, .{ .ctx = &reply, .event = Reply.event });
+        _ = try reply.wait();
+        reply.ids.deinit(a);
+    }
+    var h = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 }); // its steps run on this thread
+    h.cache = &store;
+    defer h.stop();
+    var reply: Reply = .{};
+    try h.engine().submit(2, &req, .{ .ctx = &reply, .event = Reply.event });
+    try std.testing.expect(h.admitOne());
+    const job = h.filling.items[0];
+    const lent = job.lent orelse return error.NotLent; // admitted on the kept state, lent back until its first call
+    store.entries.items[0].deadline_ms = 1; // keep_seconds passed while it waited in the fill queue
+    _ = fill.step(&h, 0); // the reborrow sweep expires and reclaims it; the lookup falls back cold
+    try std.testing.expectEqual(@as(u32, 0), job.stream.reuse.at);
+    for (store.entries.items) |e| try std.testing.expect(e.serial != lent); // an expired state is never served again
+    try h.start();
+    _ = try reply.wait();
+    reply.ids.deinit(a);
+}
+
+test "confidential keep: an idle host reclaims a kept state within a sweep interval" {
+    var r: Rig = undefined;
+    try Rig.open(&r);
+    try r.host.start();
+    defer r.close();
+    const pa = [_]u32{ 1, 2, 3, 4, 5, 6 };
+    const req: api.Request = .{ .prompt = &pa, .max_tokens = 2, .history_len = 4, .keep_s = 30 };
+    var got = try r.run(1, &req);
+    got.ids.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), r.store.entries.items.len);
+    r.store.entries.items[0].deadline_ms = 1; // its keep_seconds have passed
+    std.Io.sleep(std.testing.io, .fromMilliseconds(400), .awake) catch {}; // the 100 ms idle loop collects it
+    try std.testing.expectEqual(@as(usize, 0), r.store.entries.items.len);
+}
