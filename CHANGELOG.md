@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
+
 - CLI: `tensorfold info` now inspects packed Qwen4 MoE TFQ5 checkpoints before the Flash Next affine planner runs, reporting family, nested context length, stored shard bytes, and missing or invalid shard filenames (#6290). Thanks to @aakaash9.
 
 - Desktop app: Settings → Engine advanced can choose a control vector file, through the system file picker only, and a strength, which the app passes to the local engine as `--glp` and `--glp-alpha` at its next start; it is off until turned on and offered only when the engine lists `--glp` among its serve flags, a new file or strength restarts a loaded model, and audit records keep only the on/off state and strength, never the file's path (#1951). Thanks to @BlivionIaG.
