@@ -39,6 +39,7 @@ test {
     _ = @import("rows_flush_retain_test.zig");
     _ = @import("rows_others_test.zig");
     _ = @import("lane_stall.zig");
+    _ = @import("lane_host_forget_test.zig");
 }
 
 test {

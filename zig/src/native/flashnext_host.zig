@@ -12,6 +12,7 @@ const pc = api.prompt_cache;
 const cache_fit = @import("cache_fit.zig");
 const cache_setup = @import("flashnext_cache_setup.zig");
 const disk = @import("flashnext_disk.zig");
+const ms = @import("flashnext_host_time.zig").ms;
 const Snaps = @import("flashnext_snaps.zig").Snaps;
 const Resident = @import("resident.zig").Resident;
 const images = @import("flashnext_images.zig");
@@ -31,6 +32,7 @@ const Job = struct {
     restore_ns: i96 = 0, // the cache's lookup and restore before the prompt pass
     keep_ns: i96 = 0, // the cache's saves at the pass's marks
     key: []const u32 = &.{}, // the cache's words for its states: the prompt, or with images its image-keyed words
+    forget_generation: u64 = 0, // the host's taken drop/flush generation when this job was submitted
 };
 /// The engine's thread owns the GPU; requests wait their turn, foreground first, each in arrival order.
 pub const Host = struct {
@@ -66,6 +68,7 @@ pub const Host = struct {
     saved: std.ArrayList(u32) = .empty, // this request's marks the cache kept (speed-up: rank 1 drops the others)
     learned: ?api.prompt_imprint.Imprint = null, // --learn: shared states on disk, read back by later servers
     disk: api.ImprintDisk = .{}, // the Mac app's questions about kept states, and the disk writer's quiet
+    forget_generation: u64 = 0, // taken drops/flushes; captured by every queued job under `mutex`
     served: u64 = 0, // requests taken from the queue: a new one restarts the writer's quiet
     vis: ?*images.Vision = null, // --vision: the image tower and its prompt rows
     const Mark = struct { at: i96, tokens: u64 };
@@ -126,6 +129,7 @@ pub const Host = struct {
         const job = h.gpa.create(Job) catch return error.Busy;
         job.* = .{ .id = id, .request = request, .sink = sink, .queued = h.now() };
         h.lock();
+        job.forget_generation = h.forget_generation;
         defer h.unlock();
         if (h.closing or (if (h.health_source) |source| !source.read(source.ctx) else false)) {
             h.gpa.destroy(job);
@@ -338,11 +342,13 @@ pub const Host = struct {
     /// What a reply finishes with: h.finish frees the job and lets the server free its request, so serve calls it last.
     const Fin = struct { reason: api.Reason = .failed, stats: api.Stats = .{}, message: []const u8 = "" };
 
-    fn serve(h: *Host, job: *Job) void {
+    pub fn serve(h: *Host, job: *Job) void {
+        const r = job.request;
+        if (h.info_.warm_turns and !r.promptOnly() and r.max_tokens == 0 and job.forget_generation != h.forget_generation)
+            return h.finish(job, .cancelled, .{}, "");
         if (job.request.structure != null) return @import("flashnext_constraint.zig").serve(h, job);
         var fin: Fin = .{};
         defer h.finish(job, fin.reason, fin.stats, fin.message); // after every defer below: they read the job and its request
-        const r = job.request;
         job.began = h.now();
         if (h.eng.followsPeer()) {
             emit(job, .{ .prefilled = 0 });
@@ -422,10 +428,6 @@ pub const Host = struct {
         fin.stats = .{ .rounds = res.rounds, .drafted = res.drafted, .accepted = res.accepted, .min_rows = res.min_rows, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .queued_seconds = @as(f64, @floatFromInt(@max(0, job.began - job.queued))) / 1e9, .prompt_cache = if (h.cache != null) plan.why.ended(job.cached) else null };
     }
 };
-
-fn ms(ns: i96) f64 {
-    return @as(f64, @floatFromInt(ns)) / 1e6;
-}
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
 pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, reclaim_others: bool = false, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };

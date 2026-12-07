@@ -25,21 +25,24 @@ pub fn answer(gpa: Allocator, io: std.Io, a: Allocator, engine: api.Engine, ms: 
 
 /// A full flush at `retain == 0`; otherwise retain that many newest complete states on the store's existing clock.
 pub fn answerRetaining(gpa: Allocator, io: std.Io, a: Allocator, engine: api.Engine, ms: u32, retain: u32) !Reply {
+    return answerInner(null, gpa, io, a, engine, ms, retain);
+}
+
+/// The route's operation also serializes warm submission until this flush proceeds or is withdrawn.
+pub fn answerRetainingOn(srv: *Server, a: Allocator, ms: u32, retain: u32) !Reply {
+    return answerInner(srv, srv.gpa, srv.io, a, srv.engine, ms, retain);
+}
+
+fn answerInner(srv: ?*Server, gpa: Allocator, io: std.Io, a: Allocator, engine: api.Engine, ms: u32, retain: u32) !Reply {
     // the ask lives in the server's memory: once the engine holds it past a 503, it leaks rather than be freed under it
     const ask = try gpa.create(Ask);
     ask.* = .{ .op = .flush, .retain = retain };
+    var submitted = false;
+    errdefer if (!submitted) gpa.destroy(ask); // includes OOM while constructing a refused 501
     const t0 = std.Io.Clock.awake.now(io);
-    if (!engine.imprintAsk(ask)) {
-        gpa.destroy(ask);
-        return .{ .status = 501, .body = try failure(a, "this engine keeps no prompt states it can drop", "invalid_request_error", "not_supported") };
-    }
-    if (!ask.wait(io, ms)) {
-        const withdrawn = ask.withdraw(); // not yet taken: it never runs, and admissions go on at once
-        if (withdrawn or !ask.wait(io, ms)) {
-            log.line("prompt cache flush: the engine did not answer in {d} s", .{ms / 1000});
-            const why = if (withdrawn) "the requests in flight did not end in time: the flush was withdrawn and nothing was dropped" else "the engine did not finish the flush in time";
-            return .{ .status = 503, .body = try failure(a, why, "server_error", "timeout") };
-        }
+    if (try holdInner(srv, io, a, engine, ask, ms, "flush", &submitted)) |refused| {
+        if (refused.status == 501) gpa.destroy(ask);
+        return refused;
     }
     defer gpa.destroy(ask);
     const o = try json.newObject(a);
@@ -53,7 +56,45 @@ pub fn answerRetaining(gpa: Allocator, io: std.Io, a: Allocator, engine: api.Eng
     return .{ .status = 200, .body = .{ .object = o } };
 }
 
-fn failure(a: Allocator, message: []const u8, kind: []const u8, code: []const u8) !json.Value {
+/// A flush or drop put to `engine` and waited for: null once answered, else its 501 (untaken) or 503 (left to it).
+pub fn hold(io: std.Io, a: Allocator, engine: api.Engine, ask: *Ask, ms: u32, what: []const u8) !?Reply {
+    var submitted = false;
+    return holdInner(null, io, a, engine, ask, ms, what, &submitted);
+}
+
+/// The server route's hold, with warm eligibility preserved unless the operation was actually taken.
+pub fn holdOn(srv: *Server, a: Allocator, ask: *Ask, ms: u32, what: []const u8, submitted: *bool) !?Reply {
+    return holdInner(srv, srv.io, a, srv.engine, ask, ms, what, submitted);
+}
+
+fn holdInner(srv: ?*Server, io: std.Io, a: Allocator, engine: api.Engine, ask: *Ask, ms: u32, what: []const u8, submitted: *bool) !?Reply {
+    submitted.* = false;
+    const queued = if (srv) |s| @import("warm.zig").beginForget(s, ask) else engine.imprintAsk(ask);
+    if (!queued) {
+        const none = "this engine keeps no prompt states it can drop";
+        return .{ .status = 501, .body = try failure(a, none, "invalid_request_error", "not_supported") };
+    }
+    submitted.* = true;
+    var proceeded = false;
+    defer if (srv) |s| @import("warm.zig").endForget(s, proceeded);
+    if (ask.wait(io, ms)) {
+        proceeded = true;
+        return null;
+    }
+    const withdrawn = ask.withdraw(); // not yet taken: it never runs, and admissions go on at once
+    if (!withdrawn and ask.wait(io, ms)) {
+        proceeded = true;
+        return null;
+    }
+    proceeded = !withdrawn; // a taken 503 still runs; only a withdrawn one leaves warming untouched
+    log.line("prompt cache {s}: the engine did not answer in {d} s", .{ what, ms / 1000 });
+    const late = "the requests in flight did not end in time: it was withdrawn and nothing was dropped";
+    const slow = "the engine did not finish in time";
+    const why = try std.fmt.allocPrint(a, "{s}: {s}", .{ what, if (withdrawn) late else slow });
+    return .{ .status = 503, .body = try failure(a, why, "server_error", "timeout") };
+}
+
+pub fn failure(a: Allocator, message: []const u8, kind: []const u8, code: []const u8) !json.Value {
     const err = try json.newObject(a);
     try err.put(a, "message", .{ .string = message });
     try err.put(a, "type", .{ .string = kind });
@@ -114,7 +155,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator) void {
         error.OutOfMemory => 0, // no retention count was read: main dropped the body and flushed all
         error.InvalidRetain => return routes.sendValue(conn, a, 400, failure(a, "retain must be a nonnegative 32-bit integer", "invalid_request_error", "invalid_request_error") catch return),
     };
-    const got = answerRetaining(srv.gpa, srv.io, a, srv.engine, wait_ms, retain) catch return conn.sendError(a, 500, "out of memory", null) catch {};
+    const got = answerRetainingOn(srv, a, wait_ms, retain) catch return conn.sendError(a, 500, "out of memory", null) catch {};
     routes.sendValue(conn, a, got.status, got.body);
 }
 

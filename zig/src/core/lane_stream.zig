@@ -16,6 +16,9 @@ pub fn freeProposer(h: *LaneHost, job: *Job) void {
 /// An admitted job's stream (its kept prefix looked up, its drafter): false when it failed (the job is finished).
 pub fn open(h: *LaneHost, job: *Job) bool {
     const r = job.request;
+    // A taken drop/flush invalidates warm work queued before it, before any lookup or backend prefill can recreate it.
+    if (h.info_.warm_turns and !r.promptOnly() and r.max_tokens == 0 and job.forget_generation != h.forget_generation)
+        return !h.cancel(job);
     // A family may skip image warm passes before any cache lookup or backend call.
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
     if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass
@@ -79,7 +82,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         job.frame = f;
         if (f != 0) {
             job.key = h.gpa.dupe(u32, r.cacheKey()) catch return !h.drop(job, "out of memory");
-            job.key[0] = 0x8000_0000 | @as(u32, @truncate(std.hash.Wyhash.hash(f, std.mem.asBytes(&job.key[0])) & 0x7fff_ffff));
+            job.key[0] = @import("cache_images.zig").framed(job.key[0], f);
         }
     };
     if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught) reuse = kept(h, job);

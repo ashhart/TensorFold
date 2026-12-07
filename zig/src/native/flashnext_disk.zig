@@ -6,6 +6,7 @@ const fx = tf.flashnext_engine;
 const snap = tf.flashnext_snapshot;
 const learned = tf.flashnext_learned;
 const rows = api.prompt_cache.rows;
+const frameKey = tf.flashnext_replay.vis_prompt.frameKey;
 const Allocator = std.mem.Allocator;
 
 /// The prompt cache's kept state: the snapshot and its name on both Macs of a pair (key 0: read back from disk).
@@ -18,7 +19,7 @@ pub fn ask(comptime H: type) *const fn (*anyopaque, *api.ImprintAsk) bool {
             const h: *H = @ptrCast(@alignCast(ctx));
             h.lock();
             defer h.unlock();
-            if (h.closing or (a.op == .flush and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // no store: 501
+            if (h.closing or (a.op.holds() and h.cache == null) or !h.disk.push(h.gpa, a)) return false; // 501
             h.wake.signal(h.io);
             return true;
         }
@@ -36,7 +37,16 @@ pub fn idleStep(h: anytype) bool {
     defer h.gpa.free(asks);
     defer flushes.deinit(h.gpa);
     for (asks) |a| a.answer(store, .{ .starts = false, .spans = false }); // its lookups pass neither
-    for (flushes.items) |a| a.answer(store, .{});
+    var proceeded: u64 = 0; // claim every taken hold before any answer can release its caller
+    for (flushes.items) |a| proceeded += @intFromBool(a.take());
+    if (proceeded > 0) {
+        h.lock();
+        h.forget_generation +%= proceeded;
+        h.unlock();
+    }
+    for (flushes.items) |a| if (a.claim.load(.acquire) == .taken) {
+        a.answerTaken(store, .{ .starts = false, .spans = false, .frame = frameKey }); // as images.key
+    };
     if (flushes.items.len > 0) if (store) |s| { // a reply's end publishes these; with none to come, the flush does
         h.lock();
         h.cache_status = api.prompt_cache.status.PromptCache(s);
@@ -271,4 +281,117 @@ test "Flash Next disk: the served window sizes the eviction allowance past the d
     try std.testing.expect(whole > 1 << 30);
     try std.testing.expectEqual(@as(u64, 1 << 30), r.staging_bytes); // the sliced cap stays bounded
     try std.testing.expectEqual(@max(1 << 30, @min(whole, store.budget)), rows.write.slice.evictionAllowance(r));
+}
+
+const PublicationHost = struct {
+    gpa: Allocator,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    disk: api.ImprintDisk = .{},
+    cache: ?api.prompt_cache.Store,
+    queued: std.ArrayList(*u8) = .empty,
+    closing: bool = false,
+    served: u64 = 0,
+    forget_generation: u64 = 0,
+    cache_status: ?api.Status.PromptCache = null,
+    disk_status: ?api.Status.DiskCache = null,
+
+    fn lock(h: *PublicationHost) void {
+        h.mutex.lockUncancelable(h.io);
+    }
+    fn unlock(h: *PublicationHost) void {
+        h.mutex.unlock(h.io);
+    }
+    fn now(_: *PublicationHost) i96 {
+        return 0;
+    }
+};
+
+const PublicationMemory = struct {
+    states: [2]u32 = undefined,
+    next: usize = 0,
+
+    fn of(ptr: *anyopaque) *PublicationMemory {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn bytes(_: *anyopaque, at: u32) u64 {
+        return 64 + 4 * @as(u64, at);
+    }
+    fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+        const m = of(ptr);
+        if (m.next == m.states.len) return error.NoSnapshotSlot;
+        const saved = &m.states[m.next];
+        m.next += 1;
+        saved.* = at;
+        return saved;
+    }
+    fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) anyerror!void {}
+    fn drop(_: *anyopaque, _: api.prompt_cache.Saved) void {}
+    fn snapshots(m: *PublicationMemory) api.prompt_cache.Snapshots {
+        return .{ .ptr = m, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } };
+    }
+};
+
+const Publication = struct {
+    base: api.prompt_cache.Snapshots,
+    host: *PublicationHost,
+    first: *const api.ImprintAsk,
+    observed: ?u64 = null,
+
+    fn of(ptr: *anyopaque) *Publication {
+        return @ptrCast(@alignCast(ptr));
+    }
+    fn bytes(ptr: *anyopaque, at: u32) u64 {
+        const p = of(ptr);
+        return p.base.vtable.bytes(p.base.ptr, at);
+    }
+    fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!api.prompt_cache.Saved {
+        const p = of(ptr);
+        return p.base.vtable.save(p.base.ptr, owner, at);
+    }
+    fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: api.prompt_cache.Saved) anyerror!void {
+        const p = of(ptr);
+        return p.base.vtable.restore(p.base.ptr, owner, saved);
+    }
+    fn drop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+        const p = of(ptr);
+        if (p.first.done.load(.acquire)) p.observed = p.host.forget_generation;
+        p.base.vtable.drop(p.base.ptr, saved);
+    }
+};
+
+test "Flash Next disk: two taken drops publish before their completions release callers" {
+    const a = std.testing.allocator;
+    const x = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8 };
+    const y = [_]u32{ 2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5 };
+    var memory: PublicationMemory = .{};
+    var h: PublicationHost = .{
+        .gpa = a,
+        .io = std.testing.io,
+        .cache = api.prompt_cache.Store.init(a, memory.snapshots(), .{ .min_prompt = 0 }, 1 << 20),
+    };
+    defer {
+        h.disk.close(a);
+        h.queued.deinit(a);
+        h.cache.?.deinit();
+    }
+    try std.testing.expect(h.cache.?.keep(&x, 8, null, &.{}, &.{}));
+    try std.testing.expect(h.cache.?.keep(&y, 8, null, &.{}, &.{}));
+    var first: api.ImprintAsk = .{ .op = .drop, .prompt = &x };
+    var second: api.ImprintAsk = .{ .op = .drop, .prompt = &y };
+    var publication: Publication = .{ .base = memory.snapshots(), .host = &h, .first = &first };
+    h.cache.?.family = .{
+        .ptr = &publication,
+        .vtable = &.{
+            .bytes = Publication.bytes,
+            .save = Publication.save,
+            .restore = Publication.restore,
+            .drop = Publication.drop,
+        },
+    };
+    try std.testing.expect(h.disk.push(a, &first));
+    try std.testing.expect(h.disk.push(a, &second));
+    try std.testing.expect(idleStep(&h));
+    try std.testing.expect(first.done.load(.acquire) and second.done.load(.acquire));
+    try std.testing.expectEqual(@as(?u64, 2), publication.observed);
 }

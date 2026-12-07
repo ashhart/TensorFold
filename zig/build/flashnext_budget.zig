@@ -24,7 +24,7 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_batch_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
     const legacy = b.createModule(.{ .root_source_file = b.path("zig/src/native/flashnext_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } } });
     legacy.addImport("lanes", lanes);
-    b.step("test-flashnext-driver-host", "Single-driver completion and drain regressions without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = legacy, .filters = &.{ "status after a reply finishes", "a drained Flash Next host" } })).step);
+    b.step("test-flashnext-driver-host", "Single-driver completion and drain regressions without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = legacy, .filters = &.{ "status after a reply finishes", "a drained Flash Next host", "imprint forget: Flash Next" } })).step);
     host.addImport("lanes", lanes);
     const legacy_object = b.addObject(.{ .name = "flashnext-legacy-host", .root_module = b.createModule(.{ .root_source_file = b.path("zig/flashnext_legacy_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "host", .module = legacy }} }) });
     _ = legacy_object.getEmittedBin();

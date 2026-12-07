@@ -13,10 +13,10 @@ const posix = @import("sys").posix;
 const t = std.testing;
 const Allocator = std.mem.Allocator;
 
-const key_text = "app[inference]: infer-secret\nmonitor[read]: read-secret\nboth[inference,read]: both-secret\n" ++
+pub const key_text = "app[inference]: infer-secret\nmonitor[read]: read-secret\nboth[inference,read]: both-secret\n" ++
     "ops[admin]: admin-secret\nlegacy: legacy-secret\n";
-const restricted = [_][]const u8{ "infer-secret", "both-secret", "read-secret" };
-const full_keys = [_][]const u8{ "admin-secret", "legacy-secret" };
+pub const restricted = [_][]const u8{ "infer-secret", "both-secret", "read-secret" };
+pub const full_keys = [_][]const u8{ "admin-secret", "legacy-secret" };
 
 const Text = struct {
     const table = blk: {
@@ -38,7 +38,7 @@ const Text = struct {
     }
 };
 
-const Engine = struct {
+pub const Engine = struct {
     calls: std.atomic.Value(u32) = .init(0),
     reads: std.atomic.Value(u32) = .init(0),
     flushes: std.atomic.Value(u32) = .init(0),
@@ -72,7 +72,7 @@ const Engine = struct {
     }
 };
 
-const Harness = struct {
+pub const Harness = struct {
     srv: *server.Server = undefined,
     listener: listener.Listener = undefined,
     accept: std.Thread = undefined,
@@ -81,7 +81,7 @@ const Harness = struct {
     cors_origins: []const []const u8 = &.{},
     confidential: bool = false,
 
-    fn start(h: *Harness, engine: *Engine, keys: *auth.Store) !void {
+    pub fn start(h: *Harness, engine: *Engine, keys: *auth.Store) !void {
         h.srv = try server.Server.init(t.allocator, t.io, engine.engine(), Text.model(), .{
             .served_name = "m",
             .model_ids = &.{"m"},
@@ -97,7 +97,7 @@ const Harness = struct {
         errdefer h.listener.close();
         h.accept = try std.Thread.spawn(.{}, server.Server.serve, .{ h.srv, h.listener, &h.stop });
     }
-    fn deinit(h: *Harness) void {
+    pub fn deinit(h: *Harness) void {
         h.stop.store(true, .release);
         h.accept.join();
         var waited: usize = 0;
@@ -153,14 +153,14 @@ const Harness = struct {
             try out.appendSlice(a, buffer[0..@intCast(n)]);
         }
     }
-    fn ask(h: *Harness, a: Allocator, method: []const u8, path: []const u8, key: []const u8, body: []const u8) ![]const u8 {
+    pub fn ask(h: *Harness, a: Allocator, method: []const u8, path: []const u8, key: []const u8, body: []const u8) ![]const u8 {
         const header = if (key.len > 0) try std.fmt.allocPrint(a, "Authorization: Bearer {s}\r\n", .{key}) else "";
         const raw = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\n{s}Content-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ method, path, header, body.len, body });
         return h.exchange(a, raw);
     }
 };
 
-fn expectStatus(reply: []const u8, code: u16) !void {
+pub fn expectStatus(reply: []const u8, code: u16) !void {
     var prefix: [32]u8 = undefined;
     const expected = try std.fmt.bufPrint(&prefix, "HTTP/1.1 {d} ", .{code});
     if (!std.mem.startsWith(u8, reply, expected)) {
@@ -169,7 +169,7 @@ fn expectStatus(reply: []const u8, code: u16) !void {
     }
 }
 
-fn payload(a: Allocator, reply: []const u8) !json.Value {
+pub fn payload(a: Allocator, reply: []const u8) !json.Value {
     const split = std.mem.indexOf(u8, reply, "\r\n\r\n") orelse return error.NoBody;
     return switch (try json.parse(a, reply[split + 4 ..])) {
         .ok => |v| v,
@@ -177,7 +177,7 @@ fn payload(a: Allocator, reply: []const u8) !json.Value {
     };
 }
 
-fn start(file: *KeyFile, keys: *auth.Store, engine: *Engine, h: *Harness) !void {
+pub fn start(file: *KeyFile, keys: *auth.Store, engine: *Engine, h: *Harness) !void {
     var problem: []const u8 = "";
     keys.* = try auth.Store.init(t.allocator, &.{}, "", file.path, false, &problem);
     errdefer keys.deinit();
