@@ -504,7 +504,10 @@ pub fn Engine(comptime G: type) type {
                 .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
             };
             _ = try graph.forward(&ops, geometry, &batch, tokens);
-            if (e.features) try e.keepRows(items, ops.hidden orelse return error.Qwen4ResidualMissing);
+            if (e.features) {
+                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
+            }
             try e.gpu.submit();
             for (items) |item| (try e.own(item.state)).has_logits = false;
         }
