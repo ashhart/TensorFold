@@ -239,6 +239,7 @@ pub fn setFor(release: ?limits.Nvcc) limits.Nvcc {
 }
 /// A record's usage on every SM for images built by `release` (null: an image that names no compiler, cuda's).
 pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
+    if (@import("window_rows_records.zig").unmeasuredLater(r.launch.name, release)) return none;
     if (@import("exl3_prompt_pending.zig").owns(r.launch.name)) return none;
     if (release) |v| if (v.major == 13 and v.minor == 0) if (@import("measurements/main_130.zig").lookup(r.launch.name)) |u| return u;
     var u = r.usage;
@@ -505,6 +506,7 @@ test {
     _ = @import("glm_l2pf_pending.zig");
     _ = @import("exl3_prompt_pending.zig");
     _ = @import("registry_pending_test.zig");
+    _ = @import("window_rows_records.zig");
     _ = @import("flashnext_pages_pending.zig");
     _ = @import("flashnext_attn_lanes_pending.zig");
     _ = @import("flashnext_loop_records.zig");
