@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: exact-order dense projections and a fused greedy head on Metal and CUDA behind TF_QWEN4_FAST_PROJ and TF_QWEN4_FUSED_ARGMAX, off by default; same tokens.
+
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
 
 - Inkling 2 on Metal: each visit's six input projections run as one launch and the three attention-role gates as one on one-row decode, 288 fewer launches per token with identical output (`TF_INKLING2_FEWER_LAUNCHES=0` restores the separate launches).
@@ -37,8 +39,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
-- Qwen4 on Metal and CUDA: two opt-ins, both off by default. `TF_QWEN4_FAST_PROJ=1` runs vectorized weight-only projection kernels that keep the current summation order, and `TF_QWEN4_FUSED_ARGMAX=1` picks the greedy token inside the BF16 LM-head projection. The kernel contract checks both for byte equality with the kernels they replace (#6412).
-- Qwen4 on Metal and CUDA: two opt-ins, both off by default. `TF_QWEN4_FAST_PROJ=1` runs vectorized weight-only projection kernels that keep the current summation order, and `TF_QWEN4_FUSED_ARGMAX=1` picks the greedy token inside the BF16 LM-head projection. The kernel contract checks both for byte equality with the kernels they replace, and records the new CUDA launches' nvcc 13.0 registers and shared memory on sm_80, 86, 89, 120 and 121. A greedy forward keeps the MTP drafter's rows like the plain one (#6412).
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
