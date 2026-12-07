@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: a dense MLP (layers 0 to 2) stored as bf16 is read as bf16 in any checkpoint, not only an EXL3 one, where a ModelOpt checkpoint that left those layers unquantized was refused by the module's name; checkpoints whose dense layers are NVFP4 or MXFP8 load as before (#3680). Thanks to @Bizuayeu.
+
 - Inkling 2 Mini on Metal (NVFP4 build): greedy decode takes the GPU's argmax pick instead of scanning the full logits on the CPU; tokens are unchanged.
 
 - inkling2(metal_exl3): 2-band single-weight-read path in EXL3 v3 decode kernel (#5897). Thanks to @grantoverton.
