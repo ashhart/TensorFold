@@ -63,11 +63,11 @@ fn cell(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, history: usi
     try check(k);
     const pm = median(parallel[0..pi]);
     const sm = median(serial[0..si]);
-    std.debug.print("{\"kind\":\"LFM3_RANGE_BENCH\",\"history\":{d},\"rows\":17,\"shared\":{},\"forced\":{},\"scope\":\"partial+merge+repair complete-command wall seconds\",\"abba_cycles\":4,\"bf16_bytes_equal\":true,\"parallel_seconds\":[", .{ history, shared, forced });
+    std.debug.print("{{\"kind\":\"LFM3_RANGE_BENCH\",\"history\":{d},\"rows\":17,\"shared\":{},\"forced\":{},\"scope\":\"partial+merge+repair complete-command wall seconds\",\"abba_cycles\":4,\"bf16_bytes_equal\":true,\"parallel_seconds\":[", .{ history, shared, forced });
     samples(parallel[0..pi]);
     std.debug.print("],\"serial_seconds\":[", .{});
     samples(serial[0..si]);
-    std.debug.print("],\"parallel_median_seconds\":{d:.9},\"serial_median_seconds\":{d:.9},\"serial_over_parallel\":{d:.6}}\n", .{ pm, sm, sm / pm });
+    std.debug.print("],\"parallel_median_seconds\":{d:.9},\"serial_median_seconds\":{d:.9},\"serial_over_parallel\":{d:.6}}}\n", .{ pm, sm, sm / pm });
 }
 
 pub fn main(init: std.process.Init) !void {
