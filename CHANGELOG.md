@@ -5,6 +5,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
+- serve: `--parallel auto`, the default when neither `--parallel` nor `TENSORFOLD_PARALLEL` is set, now asks for up to 64 streams instead of 8. Each engine fits the automatic count to its memory, cache budget and slot limit (CUDA Dory, Hy4 and Inkling 2; Metal; XPU Nemotron MTP; Muse; MiniMax; Llama) and starts with as many complete streams as fit, while an explicit `--parallel N` that cannot fit is still refused by name. A server started without the flag can therefore hold more streams, and keep less memory for the prompt cache, than before; read the startup capacity line for the accepted count, and pass `--parallel 8` for the old ceiling (#4821).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
 
