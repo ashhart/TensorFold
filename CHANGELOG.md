@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Serving: add hybrid-state handoffs with remote-prefix accounting and same-backend validation (#2648).
 - Metal: ZONOS3 Mini text to speech, cloning, edits, steering and LACI on Metal, with 41 contracted kernels and 139 passing reference checks (#3732, refs #3615). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: add LACI duration targets (`duration_seconds` and `duration_adjust_rate`) with rate-bucket pace monitoring and automatic retakes to match requested clip lengths (#3885). Thanks to @BobClawblaw.
