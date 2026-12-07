@@ -9,6 +9,8 @@ const plan = @import("plan.zig");
 const Spec = @import("../spec.zig").Spec;
 const Engine = @import("engine.zig").Engine;
 const cache = @import("cache.zig");
+const costs_mod = @import("costs.zig");
+const facts_mod = @import("facts.zig");
 const lanes_mod = @import("lanes.zig");
 const lanes_taps = @import("lanes_taps.zig");
 const worker = @import("worker.zig");
@@ -265,6 +267,7 @@ const Owned = struct {
     fx: *lanes_mod.Fx,
     startup: []const u8,
     draft: ?*Draft = null,
+    costs: costs_mod.Costs = .{},
 
     fn release(p: *anyopaque) void {
         const own: *Owned = @ptrCast(@alignCast(p));
@@ -354,9 +357,9 @@ pub fn open(
 ) anyerror!Loaded {
     var steps: hip.Startup = .{ .link = if (dev.group) |g| g.link() else null };
     const p = try prepare(a, gpa, io, dev, dir, o, &steps, problem);
+    errdefer p.e.deinit();
     var draft_owned = true;
     errdefer if (draft_owned) if (p.draft) |d| d.deinit();
-    errdefer p.e.deinit();
     if (p.fit < o.streams and o.fixed) return steps.refuseAll(
         a,
         problem,
@@ -375,10 +378,18 @@ pub fn open(
     errdefer own.free();
     // rank 0 serves only once every follower is ready behind it
     _ = try steps.together(a, .{ 0, 0 }, .first, problem);
-    if (dev.group) |g| own.fx.withLink(g.link());
+    if (dev.group) |g| own.fx.withLink(g.link()) else if (own.draft) |d| {
+        costs_mod.measure(gpa, own.e, streams, &own.costs) catch |err| {
+            std.log.warn("lane costs not timed: {s}", .{@errorName(err)});
+            own.costs = .{};
+        };
+        for (own.costs.window[0..own.costs.windows]) |c| d.setCost(c.width, c.ms);
+    }
+    var facts = own.fx.facts();
+    facts_mod.applyCosts(&facts, &own.costs);
     return .{
         .backend = own.fx.backend(),
-        .facts = own.fx.facts(),
+        .facts = facts,
         .rows = cache.max_window,
         .ctx = own,
         .deinit = Owned.release,
