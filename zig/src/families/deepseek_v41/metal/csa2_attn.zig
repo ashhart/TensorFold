@@ -233,3 +233,13 @@ pub fn encodeDsparkPipe(dp: mtl.Pipeline, e: mtl.ComputeEncoder, q: Ref, ring: R
     e.setValue(DsparkArgs{ .asks = asks, .n = n, .heads = heads, .window = win, .scale = scale() }, 6);
     e.dispatchGroups(mtl.Size.of(heads, asks, 1), mtl.Size.of(32 * n, 1, 1));
 }
+
+test "prompt accepts complete pairs of checkpoint heads" {
+    const Config = @import("dsv41").config.Config;
+    const release = try Config.parseMetadata(std.testing.allocator, @embedFile("../fixtures/flash1017-config.json"));
+    try shape.check(release.heads);
+    try shape.check(2);
+    try std.testing.expectError(error.UnsupportedAttentionHeadCount, shape.check(0));
+    try std.testing.expectError(error.UnsupportedAttentionHeadCount, shape.check(1));
+    try std.testing.expectError(error.UnsupportedAttentionHeadCount, shape.check(release.heads - 1));
+}
