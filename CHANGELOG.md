@@ -9,6 +9,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Housekeeping: comments, docs and test names refer to pull requests by number or plain words instead of internal codes; no behaviour change (#5950).
 
 - EXL3 Metal Quantizer: add native Metal EXL3 quantizer kernels (FWHT, Viterbi, LDLQ), C-ABI library, `tensorfold exl3` CLI, and Python conversion tools (#7017). Thanks to @BobClawblaw.
+- Flash Next on XPU: `XPU_CTRL_FAST=1` (default 0) runs the QSA top-512 select as a four-launch radix select (16 parts by 2,048 bins) past 512 complete blocks, and router top-k, MoE combine and MoE compact up to 16 rows on new control kernels. Host tests hold the select to the stock one bit for bit, ties, negatives, NaN and Inf included, and the `flashnext35_ctrlfast` contract compares it on the card with an independent host sort and a planted control; no device run of the contract or of serving is on record. Unset, no fast kernels load, no radix scratch is allocated and every launch is main's (#6770). Thanks to @tolewis.
 
 - GLM Metal: use MTLSharedEvent for paired expert transfers, eliminating CPU stalls between streams (#3293, fixes #3158). Thanks to @jcscocca.
 
@@ -53,7 +54,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
 
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
-
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
 - Inkling 2 Mini on Metal: the DSpark drafter is a backend of the shared lane host, and a prompt fills in stepped chunks on a concurrent encoder so other streams decode between chunks (256 rows by default, up to 1,024 with `TF_INK2_PREFILL_1024=1`). On an M5-class GPU, `TF_INKLING2_UNIT_SUMS=1` takes prompt projections, sliding-layer prompt attention, routed experts and logits on the tensor units; it is off by default, keeping main's reduction and sliding-layer kernels unchanged (#4749). Thanks to @sethforprivacy.
 - Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
@@ -405,8 +405,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Flash Next: a step of 1 to 16 rows runs the Gated DeltaNet update as one fused kernel (`fn_gdn_exact.cl`) instead of four launches, in the same arithmetic order, so it is built to give the same bits as before; 17 or more rows keep the four-launch path. The fused kernel compiles with `FP_CONTRACT OFF` and no `-cl-mad-enable`, and host tests compare its order with the old one (#6769). Thanks to @tolewis.
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
-
-- Flash Next on XPU: `XPU_CTRL_FAST=1` (default 0) runs the QSA top-512 select as a four-launch radix select (16 parts by 2,048 bins) past 512 complete blocks, and router top-k, MoE combine and MoE compact up to 16 rows on new control kernels. Host tests hold the select to the stock one bit for bit, ties, negatives, NaN and Inf included, and the `flashnext35_ctrlfast` contract compares it on the card with an independent host sort and a planted control; no device run of the contract or of serving is on record. Unset, no fast kernels load, no radix scratch is allocated and every launch is main's (#6770). Thanks to @tolewis.
 
 - Inkling 2 Mini Metal: buffers for 1024-row prompt prefill with bounded cache taps, a 128-thread decode attention that keeps the scalar kernel's BF16 roundings and accumulation order, and a concurrent forward pass; the kernel contract now gates the cached decode entry too. Prompt chunks stay at 256 rows unless TF_INK2_PREFILL_1024=1 (default off) until a device run shows the same tokens (#6742).
 
