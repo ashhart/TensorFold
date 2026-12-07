@@ -290,10 +290,12 @@ pub const Methods = struct {
             sampling.frequency_penalty != 0.0 or sampling.presence_penalty != 0.0;
         const is_greedy = (sampling.temperature <= 1e-6) and !has_penalties;
 
+        var think = @import("think_budget.zig").ofRequest(self.a, obj, self.tok, self.backend == .inkling2, self.backend == .inkling2 and self.backend.inkling2.hasDSpark());
         const gen_opts = model_mod.GenOptions{
             .max_tokens = max_tokens_clamped,
             .sampling = sampling,
             .stop_on_eos = true,
+            .think = if (think) |*b| b else null,
         };
 
         var stats: model_mod.GenStats = .{};
