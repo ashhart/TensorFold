@@ -42,6 +42,7 @@ pub fn Placed(comptime B: type) type {
             biases: B.Buffer,
             params: wo.Params,
             exl3_halves: u16 = 0,
+            exl3_codebook: exl3.Codebook = .mul1,
         };
         a: std.mem.Allocator,
         storage: std.heap.ArenaAllocator,
@@ -198,13 +199,14 @@ pub fn Placed(comptime B: type) type {
                 if (self.dry) return;
                 const p: wo.Params = .{ .rows = 1, .n = @intCast(n), .k = @intCast(k), .format = .bf16, .group = 64, .scale_kind = .bf16 };
                 var problem: cfg.Problem = .{};
-                const halves = try exl3.matrixHalves(self.reader.header, name, n, k, &problem);
+                const spec = try exl3.matrixSpec(self.reader.header, name, n, k, self.c.quant.exl3_codebook, &problem);
                 try self.matrices.put(mem, try mem.dupe(u8, name), .{
                     .weight = trellis,
                     .scales = suh,
                     .biases = svh,
                     .params = p,
-                    .exl3_halves = halves,
+                    .exl3_halves = spec.halves,
+                    .exl3_codebook = spec.codebook,
                 });
                 return;
             }
@@ -277,7 +279,7 @@ pub fn Placed(comptime B: type) type {
         /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.
         pub fn rowBytes(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
             if (self.packedTable(name)) {
-                if (self.c.quant.mode == .exl3) return null;
+                if (self.reader.stats.packed_ple == .exl3) return null;
                 return (try self.packedRow(name, id, len)).row;
             }
             const w = try self.tensor(name, "weight");
@@ -295,7 +297,7 @@ pub fn Placed(comptime B: type) type {
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
             if (self.packedTable(name)) {
-                if (self.c.quant.mode == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
+                if (self.reader.stats.packed_ple == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
                 const at = try self.packedRow(name, id, out.len);
                 const part = at.part;
                 const row = at.row;

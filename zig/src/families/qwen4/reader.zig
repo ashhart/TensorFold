@@ -23,7 +23,7 @@ pub const Reader = struct {
         var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
-        if (c.quant.mode == .exl3 and c.ple_count > 0) {
+        if (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir)) {
             try ck.add(dir, exl3.sidecar);
             const file = &ck.files.items[ck.files.items.len - 1];
             try exl3.sidecarMetadata(a, file, p);
@@ -59,9 +59,11 @@ pub const Reader = struct {
         var buf: [320]u8 = undefined;
         return r.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ stem, suffix }));
     }
-    pub fn exl3Parts(r: *Reader, stem: []const u8, n: usize, k: usize, p: *cfg.Problem) !struct { parts: exl3_load.Parts, halves: u16 } {
+    pub fn exl3Parts(r: *Reader, stem: []const u8, n: usize, k: usize, codebook: exl3.Codebook, p: *cfg.Problem) !struct { parts: exl3_load.Parts, halves: u16, codebook: exl3.Codebook } {
+        const spec = try exl3.matrixSpec(r.header, stem, n, k, codebook, p);
         return .{
-            .halves = try exl3.matrixHalves(r.header, stem, n, k, p),
+            .halves = spec.halves,
+            .codebook = spec.codebook,
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
     }
@@ -70,6 +72,11 @@ pub const Reader = struct {
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {
                 const t = try r.get(name);
                 if (!t.is(.i32, &.{}) or std.mem.readInt(u32, t.bytes[0..4], .little) != @import("core").exl3_format.Mul1Mul)
+                    return p.reject(name);
+            }
+            if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mcg")) {
+                const t = try r.get(name);
+                if (!t.is(.i32, &.{}) or std.mem.readInt(u32, t.bytes[0..4], .little) != @import("core").exl3_format.McgMul)
                     return p.reject(name);
             }
             if (std.mem.endsWith(u8, name, ".input_scale") or std.mem.endsWith(u8, name, ".input_scale_2") or std.mem.endsWith(u8, name, ".weight_scale_2") or
@@ -84,7 +91,7 @@ pub const Reader = struct {
         for (0..c.layers) |layer| if (c.ple[layer]) {
             var b: [256]u8 = undefined;
             const heads = (c.ngram - 1) * c.ngram_heads;
-            const exl3_ple = c.quant.mode == .exl3;
+            const exl3_ple = r.stats.packed_ple == .exl3;
             const stem = try std.fmt.bufPrint(&b, "{s}layers.{d}.ple.ple_embedding{s}", .{
                 r.namespace.prefix(), layer, if (exl3_ple) ".ngram_embedding" else "",
             });
