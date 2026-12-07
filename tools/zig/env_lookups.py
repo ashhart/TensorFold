@@ -141,7 +141,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/platform/tune_catalog.zig", "environment.parse(k.name,value)"): "registry",
     ("zig/src/platform/optional_libraries.zig", "Sys.getenv(name)"): ("TENSORFOLD_LIBTURBOJPEG", "TENSORFOLD_LIBWEBP",
                                                                     "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_AOTRITON",
-                                                                    "MCDMA_RPC_LIBRARY"),
+                                                                    "MCDMA_RPC_LIBRARY", "TENSORFOLD_LIBMP3LAME",
+                                                                    "TENSORFOLD_LIBOPUS", "TENSORFOLD_LIBFDKAAC"),
     ("zig/src/platform/win_clock.zig", "c.getenv(name)"): (),
     ("zig/src/server/serve.zig", "platform.getenv(name)"): "profile",
 }
