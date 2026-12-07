@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
+
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
@@ -190,7 +192,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - The benchmark clients reject malformed thinking-mode labels in `--compare-receipt` files before sending any requests.
 - Kolibri 1.1 on Metal: contexts up to index_topk keys, with every row equal between the two Metal paths. Thanks @jschmied.
-- Inkling 2 Mini on Metal: the forward encodes on a concurrent encoder with a barrier after every step a later launch reads, so launches that do not depend on each other (a visit's six input projections, its three norms, the K and V convolutions and their staging copies) run side by side. With the forward committed in pieces (`TF_INKLING2_COMMIT_VISITS`, default 8) only the first piece is concurrent; the pieces after it keep the serial encoder. No kernel or arithmetic changes (#5435). Thanks to @sethforprivacy.
 
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
