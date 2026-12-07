@@ -87,6 +87,7 @@ pub const Switch = struct {
     plan_make: ?*const fn (a: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
     /// The backend's process-owned ledger, per domain; null: no release evidence and a switch refuses.
     owned: ?*const fn () api.Owned = null,
+    released_open: ?*const fn (a: Allocator, dir: []const u8, model_type: []const u8, args: cli_args.Args) anyerror!api.Open = null,
     /// The candidate plan of the sequence under way: its documented persistent pools are the release rule's allowance.
     plan: ?api.Plan = null,
     /// TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S, read once at startup.
