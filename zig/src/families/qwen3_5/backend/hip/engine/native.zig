@@ -167,6 +167,7 @@ fn prepare(
         .world = o.world,
         .group = dev.group,
         .startup = steps,
+        .fsr_trace = o.fsr_trace,
     }) catch |err| return switch (err) {
         error.PeerRefused, error.LinkFailed => steps.stoppedBy(a, problem),
         error.WeightsDoNotFit => steps.refuseAll(
