@@ -329,6 +329,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on Metal: each visit's six input projections run as one launch and the three attention-role gates as one on one-row decode, 288 fewer launches per token with identical output (`TF_INKLING2_FEWER_LAUNCHES=0` restores the separate launches).
 
 - Qwen4 on Metal and CUDA: before a prefill window stages its PLE n-gram rows, the engine advises the OS of every row's mapped pages (`madvise(MADV_WILLNEED)`), so a table larger than the page cache can page in rows together instead of one fault at a time; rows and tokens are unchanged, and `TF_PLE_READAHEAD=0` turns it off for comparison (#6489).
+- Inkling 2 on CUDA: on SM120 GPUs, the two full BF16 prompt projections (2304 to 3072 and 3072 to 2304) at 2,048-row chunks use a 64x16-tile row-dot kernel with the staged kernel's rounding and summation order; other GPUs, shapes and decode keep their kernels, and its compiler usage records stay pending until an SM120 run of the fixed source (#6391).
+
 - ERNIE 5.5 on CUDA: MoE layers on the model and the decode round, the routed experts uploaded as stored, unsplit and on two virtual ranks with the same bytes; the MoE layer gate runs the family's forward. Nothing serves it yet (#6155, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: the split on two real ranks, each running its half and gathering the other's fp32 partials over NCCL, byte-identical to one rank on the release cut to 8 layers; `tools/ernie5_5/ernie5_5_cut.py` cuts a release by layers. Nothing serves it yet (#6206, refs #4926). Thanks to @Bizuayeu.
