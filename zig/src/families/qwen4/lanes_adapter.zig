@@ -135,7 +135,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            const head_rows: @import("arena.zig").HeadRows = if (E.Gpu.kind == .cuda and l.e.trace == null) .last else .all;
+            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) .last else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
             try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
