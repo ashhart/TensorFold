@@ -213,31 +213,20 @@ pub const Sampler = struct {
         }
     }
 
-    /// Launches `tf_draw` for `rules.len` whole rows in `full`, each row under its own rule and position `firsts[i]`.
+    /// Launch rows under each stream's own rule and position; the shared caller owns the completion barrier.
     pub fn launchMany(s: *Sampler, stream: cuda.Stream, rules: []const Rule, firsts: []const u64) !void {
-        std.debug.assert(rules.len == firsts.len and rules.len <= s.rows);
+        std.debug.assert(rules.len == firsts.len and rules.len <= s.rows and rules.len <= window_rows);
         const n = rules.len;
         if (n == 0) return;
+        var metas: [window_rows]i32 = undefined;
+        for (firsts, metas[0..n]) |first, *meta| {
+            std.debug.assert(first >= 1);
+            meta.* = @intCast(first - 1);
+        }
         try s.rule.uploadAsync(0, std.mem.sliceAsBytes(rules), stream.handle);
-        var metas: [32][4]i32 = undefined;
-        std.debug.assert(n <= metas.len);
-        for (firsts, 0..) |f, i| {
-            std.debug.assert(f >= 1);
-            metas[i] = .{ @intCast(f - 1), 0, 0, 0 };
-        }
         try s.meta.uploadAsync(0, std.mem.sliceAsBytes(metas[0..n]), stream.handle);
-        const V = s.vocab;
-        for (0..n) |i| {
-            var args: cuda.Args = .{};
-            args.add(s.full.ptr + i * V * 2);
-            args.add(@as(u32, @intCast(V)));
-            args.add(s.rule.ptr + i * @sizeOf(Rule));
-            args.add(s.meta.ptr + i * 16);
-            args.add(@as(i32, 0));
-            args.add(s.tok.ptr + i * 4);
-            args.add(s.prob.ptr + i * 4);
-            try cuda.launch.launch(s.tf_draw, .{ .grid = .{ .x = 1 }, .block = .{ .x = 1024 } }, stream, &args);
-        }
+        const scratch = if (s.stage.len >= n * cuda.sample.Draws.row_scratch) s.stage.ptr else null;
+        try s.draws.drawRows(stream, s.full.ptr, s.vocab, s.rule.ptr, s.meta.ptr, s.tok.ptr, n, scratch);
     }
 
     /// Structured output: each of `rows` whole rows in `full` keeps its allowed tokens (`words` u32 a row at `bits`).
