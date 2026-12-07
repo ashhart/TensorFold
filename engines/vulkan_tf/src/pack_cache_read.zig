@@ -35,7 +35,7 @@ pub const Methods = struct {
         const fp = computeFingerprint(a, model_dir, c);
         const path = cacheFilePath(a, fp) catch return null;
         defer a.free(path);
-        return tryLoadPath(a, ctx, path, fp, force_zero_copy);
+        return tryLoadPathChecked(a, ctx, path, fp, force_zero_copy);
     }
 
     pub fn tryLoadGguf(a: std.mem.Allocator, ctx: *gpu.Context, gguf_path: []const u8, file_size: u64, c: cfg_mod.ModelConfig, force_zero_copy: bool) !?PackCache {
@@ -43,10 +43,14 @@ pub const Methods = struct {
         const fp = computeGgufFingerprint(gguf_path, file_size, c);
         const path = cacheFilePath(a, fp) catch return null;
         defer a.free(path);
-        return tryLoadPath(a, ctx, path, fp, force_zero_copy);
+        return tryLoadPathChecked(a, ctx, path, fp, force_zero_copy);
     }
 
-    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) !?PackCache {
+    pub fn tryLoadPath(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) ?PackCache {
+        return tryLoadPathChecked(a, ctx, path, expected_fingerprint, force_zero_copy) catch null;
+    }
+
+    pub fn tryLoadPathChecked(a: std.mem.Allocator, ctx: *gpu.Context, path: []const u8, expected_fingerprint: ?u64, force_zero_copy: bool) !?PackCache {
         if (shouldUseStreamingCache(is_windows, force_zero_copy, ctx.caps)) {
             return tryLoadPathStreaming(a, ctx, path, expected_fingerprint);
         }

@@ -11,7 +11,7 @@ fn createBuffer(_: vk.VkDevice, _: *const vk.VkBufferCreateInfo, _: ?*const anyo
     return vk.VK_ERROR_OUT_OF_DEVICE_MEMORY;
 }
 fn load(ctx: *gpu.Context, path: []const u8, fp: u64) !?pack.PackCache {
-    const result = pack.PackCache.tryLoadPath(a, ctx, path, fp, false);
+    const result = pack.PackCache.tryLoadPathChecked(a, ctx, path, fp, false);
     if (comptime @typeInfo(@TypeOf(result)) == .error_union) return try result;
     return result;
 }
