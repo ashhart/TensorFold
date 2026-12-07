@@ -10,6 +10,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
 
+- Cancellation: a cancelled prefill keeps the completed prefix so the next request resumes from the exact row instead of starting over, across the native families (GLM, Step-5, Gemma 4, Nemotron, Muse Spark, LFM2-MoE, dots_mocr, uocr) and prompt-cache marks; HIP Flash Next saves keeps through the stream's reuse hooks and CUDA carries the planned proposal routing through LaneHost (#4422).
 - Bench evidence and cancellation: a cancelled prefill keeps its completed prefix for exact resume across the native families (llama, spark25, dory, MiniMax-M3, nemotron parse, GLM, GLM-DSA, Gemma 4, Nemotron, Muse Spark, LFM2-MoE, dots_mocr, uocr); LaneHost's decode trace records each job's emitted rows for the benchmarks while status and scheduling are unchanged; partial native traces are tolerated, the prompt cache's RAM rollback fault count is fixed, and stale LFM3 XPU carry is cleared on snapshot restore (#4421).
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
 

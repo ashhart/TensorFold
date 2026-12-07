@@ -2,6 +2,8 @@
 const std = @import("std");
 const check = @import("draft_sources_check.zig").check;
 const present = @import("draft_sources_check.zig").present;
+const lanes = @import("lanes");
+const Host = @import("cuda.zig").Host;
 
 test "draft sources: CUDA Nemotron and Bolt copy switch and loaded MTP head" {
     const n = @import("nemotron");
@@ -109,4 +111,14 @@ test "draft sources: CUDA Flash Next follows the loaded checkpoint head" {
     try check(b.facts(), null, true, false);
     b.head = present(@TypeOf(b.head.?));
     try check(b.facts(), null, true, true);
+}
+
+test "draft sources: CUDA host preserves the calibrated proposal service identity" {
+    var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
+    defer target.deinit();
+    var service: lanes.proposal_head.Service = undefined;
+    var h: Host = undefined;
+    h.inner = target.backend();
+    h.inner.proposal_head = &service;
+    try std.testing.expect(h.backend().proposal_head.? == &service and h.backend().vtable.proposal_draft == null); // legacy stays legacy until planned callbacks exist
 }
