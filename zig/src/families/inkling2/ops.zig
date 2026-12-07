@@ -50,6 +50,8 @@ pub const Kernels = struct {
     rowdot_tiles_bf16: cuda.Function,
     rowdot_tiles_bf16_reference: cuda.Function,
     prompt_64x16: ?cuda.Function = null,
+    /// Serving dispatches prompt_64x16 only where it was timed (servesPrompt64x16); the contract checks it on every SM.
+    prompt_64x16_served: bool = false,
     prompt_tail: cuda.Function,
     embed: cuda.Function,
     mix: cuda.Function,
@@ -78,7 +80,8 @@ pub const Kernels = struct {
             .rowdot_tiles = try rows_mod.function("tf_ink2_rowdot_tiles"),
             .rowdot_tiles_bf16 = try rows_mod.function("tf_ink2_rowdot_tiles_bf16_staged"),
             .rowdot_tiles_bf16_reference = try rows_mod.function("tf_ink2_rowdot_tiles_bf16"),
-            .prompt_64x16 = if (try d.currentCapability() == 120) try rows_mod.function("tf_ink2_rowdot_bf16_64x16") else null,
+            .prompt_64x16 = try rows_mod.function("tf_ink2_rowdot_bf16_64x16"),
+            .prompt_64x16_served = servesPrompt64x16(try d.currentCapability()),
             .prompt_tail = try rows_mod.function("tf_ink2_prompt_tail"),
             .embed = try mod.function("tf_ink2_embed"),
             .mix = try mod.function("tf_ink2_mix"),
@@ -144,6 +147,18 @@ pub fn mixRoles(k: *const Kernels, s: cuda.Stream, roles: []const MixArgs) !void
     try go(k.mix_roles, s, .{ .x = @intCast(roles[0].rows), .z = @intCast(roles.len) }, 512, &a);
 }
 
+/// The 64x16 prompt kernel serves SM120 only, where it was timed; every other SM keeps the staged 32x16 kernel.
+pub fn servesPrompt64x16(capability: u32) bool {
+    return capability == 120;
+}
+
+/// The kernels as the contract runs them: the 64x16 prompt kernel dispatched on any SM whose image holds it.
+pub fn contractKernels(k: *const Kernels) Kernels {
+    var c = k.*;
+    c.prompt_64x16_served = c.prompt_64x16 != null;
+    return c;
+}
+
 /// Tiles: fp32 outs from 32 rows, bf16 outs past 128 rows (prompt chunks) and 32+ outputs; both need 16-byte bases.
 fn tiled(rows: usize, j: usize, c: usize, x: u64, w: u64, out_bf16: bool) bool {
     if (c % 128 != 0 or x % 16 != 0 or w % 16 != 0) return false;
@@ -163,7 +178,7 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
     if (tiled(rows, j, c, x, w, out_bf16)) { // 32 x 16 tiles, the same sums in the same order
         for ([_]i32{ int(rows), int(j), int(c), @intFromBool(sigmoid) }) |v| a.add(v);
         if (out_bf16 and !sigmoid and rows == 2048 and ((j == 3072 and c == 2304) or (j == 2304 and c == 3072)))
-            if (k.prompt_64x16) |f| return go(f, s, .{ .x = @intCast(rows / 64), .y = @intCast(j / 16) }, 256, &a);
+            if (k.prompt_64x16_served) if (k.prompt_64x16) |f| return go(f, s, .{ .x = @intCast(rows / 64), .y = @intCast(j / 16) }, 256, &a);
         const f = if (out_bf16) k.rowdot_tiles_bf16 else k.rowdot_tiles;
         return go(f, s, .{ .x = @intCast((rows + 31) / 32), .y = @intCast((j + 15) / 16) }, 256, &a);
     }
