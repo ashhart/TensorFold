@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip dsv41: the MoE route select for the backbone and the drafter, under the kernel contract (#6293). Thanks to @Shoestring-dev.
+
 - Flash Next on HIP: the indexer's top-k select cuts from the keys each thread already holds, with a histogram, instead of reading them again, and keeps the same selected keys and tie order; rows wider than a thread holds keep the old path (#3694).
 
 - HIP: burst-load TFQ6 MoE tiles and specialize rate-9 decode kernels (#6853).
@@ -180,7 +182,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Qwen3.8-27B: opt-in prefix decode attention (`XPU_ATTN_PREF=N`; unset or 0 keeps main's `attn_decode` and `attn_merge`, checked on a recording driver) and an optional FP32 per-channel bias epilogue for the int4 GEMMs (`XPU_BIASCORR_FILE`; unset opens no sidecar). The four new launches are in the kernel contract as `later_pending` until an Intel GPU receipt is recorded. Both can change answers: `XPU_ATTN_PREF` sums attention in a different order, and a sidecar adds its vectors to the GEMM outputs (#5028). Thanks to @SergiioB.
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
-- DeepSeek-V4.1 on HIP: the MoE route select for the backbone (384 experts, 6 picks) and the drafter (128 experts, 3 picks) is a kernel group under the kernel contract, with the arithmetic of Metal's route select and records for gfx1030, gfx1100, gfx1151 and gfx1201. Nothing launches it outside its tests yet (#6293). Thanks to @Shoestring-dev.
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
