@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: skip native MTP prompt history when drafting with DFlash2 (#4695).
+
 - CUDA kernels: GigaChat 4's GatedNorm (`tf_gc4_gated_norm`, in a new `gigachat4_norm` image): the RMSNorm and gate as the checkpoint's modeling code computes them, one row per block, under the kernel contract; nothing launches it yet, so served output is unchanged (#5444, refs #5336). Thanks to @atakann.
 
 - qwen3_5 cuda: draft acceptance on the GPU via the shared tree round (#3628) (#5931). Thanks to @bikepresentball.
