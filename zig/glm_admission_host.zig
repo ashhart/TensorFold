@@ -3,6 +3,7 @@ const std = @import("std");
 const glm = @import("glm");
 const lanes = @import("lanes");
 const api = @import("engine_api");
+const cuda_admit = @import("cuda_admit");
 const a = std.testing.allocator;
 const Stream = lanes.Stream;
 const Backend = lanes.backend.Backend;
@@ -149,4 +150,15 @@ test "GLM CUDA admission: whole-prompt mode retains its batch callback" {
     const caps = real.backend().vtable;
     try std.testing.expect(caps.prefill_many != null);
     try std.testing.expect(caps.prefill_step == null);
+}
+
+test "GLM CUDA admission: both GLM families wire the refusal in paged and non-paged modes" {
+    var ctx: u8 = 0;
+    const loaded = .{ .ctx = @as(*anyopaque, &ctx) };
+    inline for ([_]type{ glm.native, glm.native_dsa }) |F| {
+        const paged = cuda_admit.of(F, loaded, true).?; // paged: the family's pool fit check and its refusal
+        try std.testing.expect(paged.refuse != null);
+        const windowed = cuda_admit.of(F, loaded, false).?; // no pool: a fit that always holds, and still its refusal
+        try std.testing.expect(windowed.refuse != null);
+    }
 }
