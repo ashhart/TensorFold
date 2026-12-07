@@ -9,6 +9,7 @@ const dspark = @import("dspark.zig");
 const Model = engine.Model;
 const Kernels = engine.Kernels;
 const prompt_rows = engine.prompt_rows;
+const pass_rows = engine.pass_rows;
 const window_rows = engine.window_rows;
 const round_rows = engine.round_rows;
 const token_ring = 1024;
@@ -232,7 +233,10 @@ pub const Backend = struct {
         const prompt = s.prompt();
         const at = l.fill.?;
         if (s.isCancelled()) return error.Cancelled;
-        var end = @min(prompt.len, (at / prompt_rows + 1) * prompt_rows);
+        // A drafter's tap buffers hold prompt_rows rows; TFQ checkpoints keep prompt_rows passes too (wide: ModelOpt).
+        const wide = b.m.s.taps == 0 and b.m.taps == 0 and b.k.tfq3 == null and b.k.tfq5 == null;
+        const step = if (wide) pass_rows else prompt_rows;
+        var end = @min(prompt.len, (at / step + 1) * step);
         for (s.reuse.marks) |mark| {
             if (mark > at and mark < end) end = mark;
         }

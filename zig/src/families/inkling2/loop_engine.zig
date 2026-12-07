@@ -12,7 +12,10 @@ const round = @import("loop_round.zig");
 const dspark = @import("dspark.zig");
 const kept_state = @import("kept_state.zig");
 
+/// An attention call's rows at most: a prompt pass's attention runs in calls cut on this grid (loop_round.zig).
 pub const prompt_rows: usize = 2048;
+/// A prompt pass's rows: the row-wise kernels read each weight once for all of them (a drafter's taps keep 2048).
+pub const pass_rows: usize = 8192;
 pub const window_rows: usize = 16;
 /// A shared forward's rows at most: several streams' windows in one pass (loop_round.zig).
 pub const round_rows: usize = 128;
@@ -365,13 +368,13 @@ pub const Model = struct {
         const h: usize = c.hidden;
         const q: usize = @as(usize, c.global.q) * c.global.dim;
         const kv: usize = @as(usize, c.local.kv) * c.local.dim;
-        const rows = prompt_rows;
-        const rel_rows = rows * c.global.q * attention.extent;
+        const rows = pass_rows;
+        const rel_rows = prompt_rows * c.global.q * attention.extent;
         const local = attention.Layer.sliding(c.window, @intCast(@min(prompt_rows, context)));
         const global = attention.Layer.global(@intCast(context));
         const local_slots = attention.slotsFor(local, context);
         const global_slots = attention.slotsFor(global, context);
-        const part_slots = @max(rows * c.local.q * local_slots, rows * c.global.q * global_slots);
+        const part_slots = prompt_rows * @max(c.local.q * local_slots, c.global.q * global_slots);
         m.s = .{
             .ids = try m.alloc(rows * 4),
             .pos = try m.alloc(rows * 4),
@@ -491,7 +494,7 @@ pub const Model = struct {
 
     /// One prompt chunk or one decode window of the current slot. `record` keeps every convolution input for rollback.
     pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, tokens: []const u32, p0: usize, head0: usize, heads: usize, record: bool) !void {
-        if (tokens.len == 0 or tokens.len > prompt_rows or (!record and heads > window_rows)) return error.BadLoopRows;
+        if (tokens.len == 0 or tokens.len > pass_rows or (!record and heads > window_rows)) return error.BadLoopRows;
         if (record and tokens.len > window_rows) return error.WindowTooWide;
         return round.forward(m, k, s, &.{.{ .slot = m.slot, .p0 = p0, .tokens = tokens }}, head0, heads, record);
     }
