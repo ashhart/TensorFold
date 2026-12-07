@@ -1,5 +1,4 @@
 //! TP over processes until #552: rank 0's Leader sends each step (header, ids, slot) first; other ranks `follow` it.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const cuda_pdl = @import("cuda_pdl.zig");
@@ -78,11 +77,9 @@ pub const Link = struct {
         try l.post(bytes);
         try l.waiter.synchronize(l.stream);
     }
-
     fn post(l: *Link, bytes: usize) !void {
         try l.lib.check(l.lib.api.ncclBroadcast(l.buf.ptr, l.buf.ptr, bytes, .u8, 0, l.comm, l.stream.handle), "ncclBroadcast");
     }
-
     /// Rank 0: the step and ids to every rank; up to `put_ids` ids go by `put` unwaited, longer ones upload and wait.
     pub fn send(l: *Link, put: cuda.Function, h: Header, ids: []const u32) !void {
         if (ids.len > l.ids.len) return error.TooManyIds;
@@ -109,13 +106,11 @@ pub const Link = struct {
             try l.bcast(64 + ids.len * 4);
         }
     }
-
     /// `bytes` at `ptr` from rank 0 into every rank's `ptr` (image rows: the follower's buffer is the same size).
     pub fn rows(l: *Link, ptr: u64, bytes: usize) !void {
         if (bytes == 0) return;
         try l.lib.check(l.lib.api.ncclBroadcast(ptr, ptr, bytes, .u8, 0, l.comm, l.stream.handle), "ncclBroadcast");
     }
-
     /// `bytes` after the header from rank `root` into every rank's buffer (a disk step's take: cuda_disk_ranks).
     pub fn from(l: *Link, root: u32, bytes: usize) !void {
         if (bytes == 0) return;
@@ -123,7 +118,6 @@ pub const Link = struct {
         try l.lib.check(l.lib.api.ncclBroadcast(l.buf.ptr + 64, l.buf.ptr + 64, bytes, .u8, @intCast(root), l.comm, l.stream.handle), "ncclBroadcast");
         try l.stream.synchronize();
     }
-
     /// Other ranks: the next step and its ids (valid until the next receive).
     pub fn receive(l: *Link) !struct { h: Header, ids: []const u32 } {
         try l.bcast(first_bytes);
@@ -140,15 +134,12 @@ pub const Link = struct {
         return .{ .h = h, .ids = l.ids[0..h.n] };
     }
 };
-
 /// A prompt step's outcome (Leader.chunk): the first token once it ends the prompt, and the rows it took.
 pub const Chunk = struct { first: ?u32, rows: usize };
-
 /// Rank 0's engine: every step goes to the other ranks first.
 pub const Leader = struct {
     e: *Engine,
     link: *Link,
-
     /// Versioned descriptors and readiness precede masks; an empty table clears an earlier active operation.
     pub fn processors(x: Leader, stage: *const repetition.Stage) !void {
         const descriptors = stage.descriptors();
@@ -170,7 +161,6 @@ pub const Leader = struct {
         if (!try processor_wire.vote(x.e, false)) return error.ProcessorRefused;
         if (descriptors.len != 0) try x.link.rows(x.e.processor_rows.masks.?.ptr, descriptors.len * stage.words * 4);
     }
-
     /// The step on the bound stream's sequence (its slot) to every rank.
     fn send(x: Leader, h: Header, ids: []const u32) !void {
         var hh = h;
@@ -181,24 +171,20 @@ pub const Leader = struct {
         }
         try x.link.send(x.e.m.glue.put_words, hh, ids);
     }
-
     /// A prompt step's flags: 1 when its rows go through the head (the other ranks join each pass's broadcasts).
     fn rows(x: Leader) u32 {
         return @intFromBool(x.e.prompt_logprobs != null);
     }
-
     /// No stream is left, or rank 0's tower is about to run: the other ranks sleep on their lines until the next step.
     pub fn idle(x: Leader) !void {
         if (x.link.asleep or !cuda.tp_watch.open()) return;
         try x.send(.{ .kind = @backingInt(Kind.idle) }, &.{});
         x.link.asleep = true;
     }
-
     /// The stream's sequence for the steps that follow (each step names it, so the other ranks bind it too).
     pub fn bind(x: Leader, slot: u32) !void {
         try x.e.bind(slot);
     }
-
     /// Frees a stream's sequence on every rank.
     pub fn release(x: Leader, slot: u32) !void {
         try x.flush();
@@ -206,7 +192,6 @@ pub const Leader = struct {
         try x.send(.{ .kind = @backingInt(Kind.release) }, &.{});
         x.e.release(slot);
     }
-
     /// States rank 0 dropped since the last step, so the other ranks free theirs (ids that fit one step at a time).
     fn flush(x: Leader) !void {
         const d = &x.e.dropped;
