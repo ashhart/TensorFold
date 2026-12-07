@@ -85,8 +85,7 @@ test "EXL3 admission matches both model_type spellings and only the EXL3 quantiz
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = case[0] });
         try std.testing.expect(matches(a, io, dir, case[1]));
     }
-    // a declared EXL3 shape without the codebook still names the gate: the config parser
-    // refuses it later, but the opt-in is required either way, so it is not a non-match here
+    // A declared EXL3 checkpoint still requires opt-in before the config parser rejects a missing codebook.
     for ([_][]const u8{ plain, mlx, bits }) |config| {
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
         try std.testing.expect(!matches(a, io, dir, "qwen4_exp"));
