@@ -15,6 +15,8 @@ pub const Key = struct {
 };
 
 pub const Graphs = std.AutoHashMapUnmanaged(Key, cuda.graph.Exec);
+/// The most land graphs kept for one set of buffers; a capture past it starts the cache over.
+pub const most = 128;
 
 pub fn key(e: anytype, total: usize, sampled: bool) Key {
     return .{ .logits = e.logits, .tables = e.tables.ptr, .amax = e.amax, .picks = e.picks, .total = total, .sampled = @intFromBool(sampled) };
@@ -35,6 +37,7 @@ pub fn deinit(e: anytype) void {
 pub fn run(e: anytype, pk: anytype, total: usize) !void {
     if (!e.lever7.capture or !lever7.uniformDraws(pk)) return kernels(e, pk, total);
     const k = key(e, total, pk[0].rule != null);
+    if (!e.land_graphs.contains(k)) evict(e, k);
     const gop = try e.land_graphs.getOrPut(e.gpa, k);
     if (!gop.found_existing) {
         errdefer _ = e.land_graphs.remove(k);
@@ -49,6 +52,24 @@ pub fn run(e: anytype, pk: anytype, total: usize) !void {
         gop.value_ptr.* = try captured.instantiate();
     }
     try gop.value_ptr.launchOn(e.stream);
+}
+
+/// Before a capture: free the graphs of buffers that moved, which no later key names, and start over at `most`.
+fn evict(e: anytype, k: Key) void {
+    while (stale(e, k)) |entry| {
+        entry.value_ptr.deinit();
+        e.land_graphs.removeByPtr(entry.key_ptr);
+    }
+    if (e.land_graphs.count() >= most) clear(e);
+}
+
+fn stale(e: anytype, k: Key) ?Graphs.Entry {
+    var it = e.land_graphs.iterator();
+    while (it.next()) |entry| {
+        const o = entry.key_ptr.*;
+        if (o.logits != k.logits or o.tables != k.tables or o.amax != k.amax or o.picks != k.picks) return entry;
+    }
+    return null;
 }
 
 fn kernels(e: anytype, pk: anytype, total: usize) !void {
