@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1: a load reads the pack's weight spans past the page cache (O_DIRECT through `core/direct_io`, in at most 8 MiB of aligned staging), so it no longer fills the cache it then has to release; `TF_LOAD_DIRECT=0` keeps reading through the page cache, a file system that refuses O_DIRECT falls back the same way, and existing prepared folders rebuild once (#1924, part of #1857).
+
 - Grammar-constrained decoding: `TF_GRAMMAR_HEAD_SUBSET=1` computes vocabulary logits only for grammar-legal tokens (up to `TF_GRAMMAR_HEAD_SUBSET_MAX`, default 512) with the same per-row arithmetic, starting with Nemotron's Metal BF16 head; off by default (#4550).
 
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
@@ -40,7 +42,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4: Kindling AI EXLR8 routed experts are served on Metal and CUDA; a mixed release takes an explicit `--variant` (#6625).
 
 - Qwen4 EXLR8: validate and run selected Kindling AI EXLR8 routed expert units, release manifests, `--variant` selection, and pinned `tokenizer-compat/` assets (#6625).
-- Read DeepSeek pack spans through bounded direct I/O with exact buffered fallback. (#1924)
 
 - Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
 
