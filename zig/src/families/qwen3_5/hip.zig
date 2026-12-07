@@ -31,10 +31,10 @@ pub const slicing = @import("weights/slicing.zig");
 pub const reduce = @import("hip").reduce;
 pub const native_engine = @import("backend/hip/engine/native.zig");
 /// The DFlash2 drafter's config.json and weights for the HIP engine.
-pub const draft_config = @import("backend/hip/draft/config.zig");
-pub const draft_weights = @import("backend/hip/draft/weights.zig");
+pub const draft_config = @import("hip_serve").draft_config;
+pub const draft_weights = @import("hip_serve").draft_weights;
 /// The DFlash2 drafter behind core/lanes/drafter.zig, on the HIP target's tap ring.
-pub const draft = @import("backend/hip/draft/draft.zig");
+pub const draft = @import("hip_serve").draft;
 /// The tokenizer, for the drafter check's prompts.
 pub const tokenizer = @import("core").tokenizer;
 /// The registry entries of the native server: the dense and the sparse checkpoints.
@@ -63,8 +63,6 @@ test {
     _ = @import("backend/hip/forward/state_fault_test.zig");
     _ = plan;
     _ = slicing;
-    _ = @import("backend/hip/draft/config_test.zig");
-    _ = @import("backend/hip/draft/weights_test.zig");
     _ = @import("backend/hip/forward/prompt_tail.zig");
     _ = @import("backend/hip/forward/prompt_tail_test.zig");
     _ = draft;

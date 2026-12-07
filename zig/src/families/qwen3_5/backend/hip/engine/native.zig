@@ -14,7 +14,7 @@ const hip_lanes = @import("hip_lanes.zig");
 const joint = @import("joint_readout.zig");
 const refusals = @import("native_refusals.zig");
 const config = @import("../../../weights/config.zig");
-const draft = @import("../draft/draft.zig");
+const draft = @import("hip_serve").draft;
 const Draft = draft.Draft;
 
 /// MLX affine widths; a dense checkpoint adds ModelOpt's two, the sparse family none.

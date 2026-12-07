@@ -38,10 +38,10 @@ pub fn bytes(ptr: *anyopaque, at: u32) u64 {
     var buf: [64]bool = undefined;
     const kinds = f.e.kinds(&buf) catch return std.math.maxInt(u64);
     const main = cache.Layout.of(f.e.weights.model.dims, kinds, 64, f.e.act).stateBytes(at);
-    const head = if (f.e.weights.model.mtp) |h|
+    const head = if (f.e.weights.model.taps.n == 0) if (f.e.weights.model.mtp) |h|
         cache.Layout.of(h.dims, &.{false}, 64, f.e.act).stateBytes(at)
     else
-        0;
+        0 else 0;
     return main + head;
 }
 
