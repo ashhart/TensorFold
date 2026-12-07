@@ -46,6 +46,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6386).
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6756, part of #6386).
 - Flash Next on HIP: `TF_FLASHNEXT_HIP_TAIL_GRAPH=1` captures the decode round's post-verify copies, greedy argmax and serial draft head forwards in graphs on one-rank, one-stream runs with graphs on; no kernel or arithmetic change, off by default (#4536).
+- Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
+
 - Server: opt-in `--stall-seconds N` marks a stalled lane-host engine unhealthy (`/health` 503, new requests refused, `tensorfold:engine_stalls_total` metric) while a round scope exceeds N seconds, and `--stall-exit` exits with status 70 for service-manager restart (#3165, fixes #3112).
 
 - Kolibri 1.1: contexts to 32,768 with the two-stage indexer, and the prefill exit. Thanks @jschmied.

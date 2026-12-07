@@ -1,5 +1,4 @@
-//! The stitched MLX8 loader's planes: each part's three planes are owned until the
-//! concatenations finish, and every failure frees what the call acquired.
+//! The stitched MLX8 loader: each part's planes are owned until concatenated, and a failure frees what it took.
 const std = @import("std");
 const wt = @import("cuda_prompt_wt.zig");
 
