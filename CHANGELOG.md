@@ -202,6 +202,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 CUDA: report exact input-table residency and support explicit BF16 device or mapped-host embedding placement; unset keeps existing row lookup (#6381).
 - Qwen4: ordinary prefill projects only its last requested LM-head row; all-row verification, logprobs and traces retain their logits (#6569).
 - Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#3686).
+- Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#6730, fixes #3686).
 - serve and info: accept `REPO@REVISION` (a full commit SHA pins only its own snapshot) and serve a snapshot-only cache without refs/main. Thanks @joshuaswarren (#6614, #6390).
 
 - Flash Next HIP sparse attention now dispatches groups of 7-8 query heads per kv head to a dedicated 8-head specialization with lower LDS usage, and unused (#6307).
