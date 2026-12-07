@@ -8,7 +8,10 @@ const Parsed = @import("embedding_request.zig").Parsed;
 pub const unset_tokens: u32 = std.math.maxInt(u32);
 
 fn itemIsEmpty(parsed: Parsed, idx: usize) bool {
-    if (parsed.items.len > 0) return switch (parsed.items[idx]) { .text => |span| span.start == span.end, else => false };
+    if (parsed.items.len > 0) return switch (parsed.items[idx]) {
+        .text => |span| span.start == span.end,
+        else => false,
+    };
     return parsed.ends[idx] == (if (idx == 0) 0 else parsed.ends[idx - 1]);
 }
 
@@ -20,7 +23,9 @@ fn resolveUsageTokens(cx: *errors.Cx, parsed: Parsed, n: usize, engine_tokens: ?
         var first_zero: ?usize = null;
         var total: usize = 0;
         for (et, 0..) |count, i| {
-            if (count == unset_tokens) { if (first_unset == null) first_unset = i; } else {
+            if (count == unset_tokens) {
+                if (first_unset == null) first_unset = i;
+            } else {
                 any_written = true;
                 if (count == 0 and first_zero == null) first_zero = i;
                 total = std.math.add(usize, total, count) catch return cx.refuse("embedding token usage overflows");
