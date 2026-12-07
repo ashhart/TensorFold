@@ -260,7 +260,7 @@ pub const Methods = struct {
         }
         const avail_tokens: usize = @as(usize, max_ctx) - prompt_ids.len;
         const max_tokens_clamped: u32 = @intCast(@min(max_tokens, avail_tokens));
-        self.ctx.requested_context = @intCast(prompt_ids.len);
+        if (self.ctx) |ctx| ctx.requested_context = @intCast(prompt_ids.len);
         if (self.backend == .inkling2) {
             const ink2 = self.backend.inkling2;
             if (ink2.global_pages == null and prompt_ids.len > ink2.global_ring)
