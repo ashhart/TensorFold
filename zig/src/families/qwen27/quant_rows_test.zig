@@ -114,7 +114,10 @@ test "a 300-row prompt pass through a 4/5-bit stack equals its rows one at a tim
     stack.gn = runs[0].linear.gn + runs[1].linear.gn;
     stack.raw = null;
     stack.runs = &runs;
-    try expectRowsEqual(r.device, &r.kern, stack);
+    for ([_]bool{ false, true }) |on| {
+        r.kern.stack_rows = on;
+        try expectRowsEqual(r.device, &r.kern, stack);
+    }
 }
 
 test "a 300-row prompt pass through a 5-bit matrix on simd_qmm_bits tiles equals its rows one at a time" {

@@ -11,6 +11,103 @@ pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
 
+test "qwen27 quant: mixed-stack default retains per-row dispatch and batching requires explicit opt-in" {
+    for ([_]?bool{ null, false, true }) |setting| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device(), .prompt = true };
+        defer k.deinit();
+        if (setting) |on| k.stack_rows = on;
+        var first = matrix(&r, 128);
+        first.bits = 5;
+        var second = matrix(&r, 128);
+        second.bits = 6;
+        const runs = [_]projection.Run{ .{ .linear = first, .first = 0 }, .{ .linear = second, .first = 128 } };
+        var stack = matrix(&r, 256);
+        stack.runs = &runs;
+        const ref: quant.Ref = .{ .buffer = r.virtual() };
+        try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = 3 }, ref, ref, 3);
+        if (setting orelse false) {
+            try t.expectEqual(@as(usize, 4), r.count);
+            try t.expectEqualStrings("q27_stack", r.launches[1].name);
+            try t.expectEqualStrings("q27_stack", r.launches[3].name);
+            try t.expectEqual(@as(usize, 3), r.launches[0].rows);
+            try t.expectEqual(@as(usize, 3), r.launches[2].rows);
+        } else {
+            try t.expectEqual(@as(usize, 6), r.count);
+            try t.expect(k.stage == null);
+            for (r.launches[0..r.count], 0..) |call, i| {
+                try t.expect(!std.mem.eql(u8, call.name, "q27_stack"));
+                try t.expectEqual(@as(usize, 1), call.rows);
+                try t.expectEqual((i % 3 * 256 + i / 3 * 128) * 2, call.bindings[4].?.offset);
+            }
+        }
+    }
+}
+
+test "qwen27 quant: prompt staging joins residency before use and leaves before resize or teardown" {
+    const Follow = struct {
+        bytes: usize = 0,
+        joins: usize = 0,
+        leaves: usize = 0,
+        fn join(ptr: *anyopaque, b: mtl.Buffer) void {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            f.bytes += b.length();
+            f.joins += 1;
+        }
+        fn leave(ptr: *anyopaque, b: mtl.Buffer) void {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            f.bytes -= b.length();
+            f.leaves += 1;
+        }
+    };
+    var r: mtl.Record = .{};
+    var k = quant.Kernels{ .allocator = a, .device = r.device() };
+    var alive = true;
+    defer if (alive) k.deinit();
+    var follow: Follow = .{};
+    const hook: mtl.ResidencySet.Follow = .{ .ctx = &follow, .join = Follow.join, .leave = Follow.leave };
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 64);
+    k.setResident(hook);
+    try t.expectEqual(@as(usize, 64), follow.bytes);
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 128);
+    try t.expectEqual(@as(usize, 128), follow.bytes);
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 64);
+    try t.expectEqual(@as(usize, 2), follow.joins);
+    var p = matrix(&r, 128);
+    p.bits = 5;
+    p.bytes = true;
+    try launch(&k, &r, p, 1);
+    try t.expectEqual(@as(usize, 128 + 320), follow.bytes);
+    try launch(&k, &r, p, 3);
+    try t.expectEqual(@as(usize, 128 + 960), follow.bytes);
+    k.setResident(null);
+    try t.expectEqual(@as(usize, 0), follow.bytes);
+    try t.expectEqual(follow.joins, follow.leaves);
+    k.setResident(hook);
+    try t.expectEqual(@as(usize, 128 + 960), follow.bytes);
+    k.deinit();
+    alive = false;
+    try t.expectEqual(@as(usize, 0), follow.bytes);
+    try t.expectEqual(follow.joins, follow.leaves);
+    try t.expectEqual(@as(usize, 0), r.live_bytes);
+}
+
+test "qwen27 quant: widening five-bit rows preserves every code across word and row boundaries" {
+    const width = 64;
+    var words: [2 * width * 5 / 32]u32 = @splat(0);
+    var expected: [2 * width]u8 = undefined;
+    for (0..2) |row| for (0..width) |col| {
+        const code: u32 = @intCast((row * 13 + col * 7) % 32);
+        const at = row * width * 5 + col * 5;
+        words[at / 32] |= code << @intCast(at % 32);
+        if (at % 32 > 27) words[at / 32 + 1] |= code >> @intCast(32 - at % 32);
+        expected[row * width + col] = @intCast(code);
+    };
+    var actual: [2 * width]u8 = undefined;
+    projection.widenCodes(.{ .words = &words, .scales = &.{}, .biases = &.{}, .rows = 2 }, width, 5, &actual);
+    try t.expectEqualSlices(u8, &expected, &actual);
+}
+
 fn matrix(r: *mtl.Record, n: u32) projection.Linear {
     return .{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = n, .k = 5120, .tile = 32, .slices = 1 };
 }
