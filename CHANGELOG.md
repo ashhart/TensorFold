@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
+
 - Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
 
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
@@ -480,7 +482,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
-- lanes: a non-binding grammar draft hint proposes forced continuation drafts for tool-call envelopes without ever masking a target draw; replies stay byte-identical, and three consecutive full-miss rounds bypass the hint (#6782).
 
 ## 1.3.10
 
