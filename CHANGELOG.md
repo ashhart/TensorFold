@@ -330,6 +330,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4 on Metal and CUDA: before a prefill window stages its PLE n-gram rows, the engine advises the OS of every row's mapped pages (`madvise(MADV_WILLNEED)`), so a table larger than the page cache can page in rows together instead of one fault at a time; rows and tokens are unchanged, and `TF_PLE_READAHEAD=0` turns it off for comparison (#6489).
 - Inkling 2 on CUDA: on SM120 GPUs, the two full BF16 prompt projections (2304 to 3072 and 3072 to 2304) at 2,048-row chunks use a 64x16-tile row-dot kernel with the staged kernel's rounding and summation order; other GPUs, shapes and decode keep their kernels, and its compiler usage records stay pending until an SM120 run of the fixed source (#6391).
+- Inkling 2 on CUDA: on SM120 GPUs, the two full BF16 prompt projections (2304 to 3072 and 3072 to 2304) at 2,048-row chunks use a 64x16-tile row-dot kernel with the staged kernel's rounding and summation order; other GPUs, shapes and decode keep their kernels. The kernel contract checks the new kernel's bytes on every GPU, and its compiler usage records sm_121 (161 registers, nvcc 13.0) and stays pending elsewhere until an SM120 run of the fixed source (#6391). Thanks to @Maharajahu.
 
 - ERNIE 5.5 on CUDA: MoE layers on the model and the decode round, the routed experts uploaded as stored, unsplit and on two virtual ranks with the same bytes; the MoE layer gate runs the family's forward. Nothing serves it yet (#6155, refs #4926). Thanks to @Bizuayeu.
 
