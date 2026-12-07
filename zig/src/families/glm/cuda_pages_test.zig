@@ -537,3 +537,44 @@ test "capacity keeps a verify window past the context and a multiple of 64" {
     try expectEqual(@as(usize, 330624), native.capacity(330529));
     try expect(native.capacity(330529) % 64 == 0);
 }
+
+test "GLM CUDA admission: a request within a table and pool is not refused; past either it is" {
+    var f: Fake = undefined;
+    try f.init(std.testing.allocator);
+    const l = try pages_mod.layout(std.testing.allocator, &f.e, 0);
+    const p = try f.pool(l, 3, 8, true);
+    defer f.deinit(p);
+    try expect(!p.tableRefusal(600, 100)); // 2 pages of a table of 8 and a pool of 8
+    try expect(p.tableRefusal(4096, 0)); // 9 pages: past the window's table (openWith's PromptTooLong)
+}
+
+test "GLM CUDA admission: a page inside the table but past the pool is refused" {
+    var f: Fake = undefined;
+    try f.init(std.testing.allocator);
+    const l = try pages_mod.layout(std.testing.allocator, &f.e, 0);
+    const p = try f.pool(l, 3, 2, true);
+    defer f.deinit(p);
+    try expect(!p.tableRefusal(600, 100)); // 2 pages: the pool's whole count still fits
+    try expect(p.tableRefusal(1000, 100)); // 3 pages: inside the table, past the pool
+}
+
+test "GLM CUDA admission: a zero-page parent refuses nothing on the pool bound (the sharded layout's shape)" {
+    var f: Fake = undefined;
+    try f.init(std.testing.allocator);
+    const l = try pages_mod.layout(std.testing.allocator, &f.e, 0);
+    const p = try f.pool(l, 1, 0, true);
+    defer f.deinit(p);
+    try expectEqual(@as(usize, 0), p.pool.total());
+    try expect(!p.tableRefusal(600, 100)); // no false refusal from a zero-page parent: its parts decide
+    try expect(p.tableRefusal(4096, 0)); // the table still bounds it
+}
+
+test "GLM CUDA admission: a follower's pool bounds a request as rank 0's does" {
+    var f: Fake = undefined;
+    try f.init(std.testing.allocator);
+    const l = try pages_mod.layout(std.testing.allocator, &f.e, 0);
+    const p = try f.pool(l, 3, 8, false);
+    defer f.deinit(p);
+    try expect(!p.tableRefusal(600, 100));
+    try expect(p.tableRefusal(4096, 0));
+}

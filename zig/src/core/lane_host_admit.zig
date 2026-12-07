@@ -17,6 +17,7 @@ pub fn pick(h: *LaneHost) ?usize {
     if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
     // a stale device takes no reply: `learn.refuse` ends the queued ones instead
     if (h.stale.load(.acquire)) return hold(h, .engine_unavailable);
+    if (refusedAt(h)) |at| return at; // past the window or a table: refused now, even while every lane is busy
     if (h.queued.items.len == 0 or h.admitted.items.len >= @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes)) return hold(h, .engine_busy);
     prefix.release(h); // requests whose awaited cut is in (or will not come) go on first
     const now: i96 = if (h.priority_age_ns > 0) std.Io.Clock.awake.now(h.io).toNanoseconds() else 0;
@@ -25,6 +26,19 @@ pub fn pick(h: *LaneHost) ?usize {
         if (!prefix.waits(h, h.queued.items[at])) return at;
         h.queued.items[at].wait_reason = .prefix_cut;
     }
+}
+
+/// Why queued `job` can never fit this engine (null: it may when a lane frees): the backend's own words.
+pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
+    const a = h.info_.admit orelse return null;
+    const refuse = a.refuse orelse return null;
+    return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+}
+
+/// The first queued request that can never fit (null: none), refused before any pass or rank collective.
+pub fn refusedAt(h: *const LaneHost) ?usize {
+    for (h.queued.items, 0..) |job, at| if (refusal(h, job) != null) return at;
+    return null;
 }
 
 /// Every queued job waits for `why`; no job is picked.

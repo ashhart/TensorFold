@@ -33,6 +33,14 @@ pub fn need(l: kv.Layout, prompt: usize, max_tokens: usize) usize {
     return l.need(prompt, max_tokens, fw.window_rows);
 }
 
+/// A request's pages with the row count widened, or null when it overflows `u64` (it can never fit).
+pub fn needPages(l: kv.Layout, prompt: usize, max_tokens: usize) ?usize {
+    const rows = std.math.add(u64, prompt, max_tokens) catch return null;
+    const all = std.math.add(u64, rows, fw.window_rows) catch return null;
+    if (all > std.math.maxInt(u64) - @as(u64, l.page_tokens)) return null;
+    return l.pages(all) + l.runPages();
+}
+
 /// The engine's own sequence (slot 0) when it pages, bound: its fixed part and table, no rows until its pool places it.
 pub fn ownSequence(e: *Engine) !void {
     if (e.seqs.items.len == 0) try e.seqs.append(e.gpa, null);
@@ -197,6 +205,14 @@ pub const Pages = struct {
         const n = need(p.layout, prompt, max_tokens);
         for (p.used) |u| if (!u) return p.pool.fitsAny(n); // past a class: the lane host refuses it (kvNeed)
         return false;
+    }
+
+    /// Whether a request can never fit: past a stream's table or the pool's pages (a zero-page pool refuses nothing).
+    pub fn tableRefusal(p: *const Pages, prompt: usize, max_tokens: usize) bool {
+        const n = needPages(p.layout, prompt, max_tokens) orelse return true;
+        if (n > tableLen(p.e.capacity)) return true;
+        const total = p.pool.total();
+        return total > 0 and n > total;
     }
 
     /// Rank 0: paged slot `slot` takes the pages of a prompt, its reply and a last window; LaneMemory: not yet.
