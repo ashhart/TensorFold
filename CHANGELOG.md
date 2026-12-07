@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal native: unify family metadata and refusal gates in `metal_families` (#6983).
+
 - HIP: after the key proof, ROCm ranks send every byte on their command link in ChaCha20-Poly1305 records with one key per direction, so a host on the path can neither read nor change rank 0's commands; an unkeyed group on one host stays unsealed (#3075).
 
 - Rank links prove a shared key before protocol bytes; keyed HIP links seal later records and release them on startup failure (#3075).
