@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay (the core layers repeated T times, each extra pass on its own states, with MTP drafts, prompt-cache states and CUDA graphs); `--loop-passes 1` leaves the stock model untouched. Presence and frequency penalties are served on the lanes (`TF_FLASHNEXT_PENALTIES=0` refuses them as before) (#6324).
+
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
 
 - flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
@@ -347,7 +349,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Flash Next on CUDA: `--loop-adapter FILE` with `--loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay (MTP drafts, prompt-cache states, CUDA graphs and pending DeltaNet rows included), and the lanes serve `presence_penalty` and `frequency_penalty` (`TF_FLASHNEXT_PENALTIES=0` refuses a nonzero penalty as before); without `--loop-adapter` and without a penalty, tokens are unchanged (#6324).
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
