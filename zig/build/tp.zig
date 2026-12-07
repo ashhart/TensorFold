@@ -106,6 +106,8 @@ pub fn add(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     const rank_auth = b.createModule(.{ .root_source_file = b.path("zig/src/platform/rank_auth.zig"), .target = host, .optimize = .debug, .link_libc = true });
     const rank_auth_tests = b.addRunArtifact(b.addTest(.{ .root_module = rank_auth }));
     b.step("test-rank-auth-host", "The rank links' key proof over loopback: ranks, strangers, replays and key files").dependOn(&rank_auth_tests.step);
+    const rank_seal = b.createModule(.{ .root_source_file = b.path("zig/src/platform/rank_seal.zig"), .target = host, .optimize = .debug, .link_libc = true });
+    b.step("test-rank-seal-host", "Rank record encryption, tamper refusal and key files without sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = rank_seal })).step);
     tp_step.dependOn(&rank_auth_tests.step);
     test_step.dependOn(&rank_auth_tests.step);
     tp_step.dependOn(cli_step);
