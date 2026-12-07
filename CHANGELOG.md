@@ -5,7 +5,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Tokenizer: add native SentencePiece Unigram (`spiece.model`) and UMT5 prompt normalization (Part of #6719) (#6973). Thanks to @devopsfortunato.
-
+- Tokenizer: SentencePiece Unigram models load from `tokenizer.json` or `spiece.model` through an f64 Viterbi best path, `PrecompiledCharsmap`/NFKC normalizers, Metaspace and `<0xNN>` byte fallback, with UMT5 `basic_clean`/`whitespace_clean` prompt normalization alongside them (#6719).
 - HIP: add prefill non-finite kernel contract check and negative control (#6728, fixing #1821).
 
 - Flash Next on CUDA: `TF_FLASHNEXT_ROUTED_PLAN=1` removes the shared-only routed-plan item on one rank without changing expert selection, output bytes or the default path (#5415).
@@ -74,8 +74,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
 - dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
-
-- Tokenizer: SentencePiece Unigram models load from `tokenizer.json` or `spiece.model` through an f64 Viterbi best path, `PrecompiledCharsmap`/NFKC normalizers, Metaspace and `<0xNN>` byte fallback, with UMT5 `basic_clean`/`whitespace_clean` prompt normalization alongside them (#6719).
 
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
 
