@@ -155,7 +155,7 @@ pub const Add = struct {
             a_bits[case.at.a + i] = pair[0];
             b_bits[case.at.b + i] = pair[1];
             // The shader's own pipeline, evaluated on the host: f32 add, one RNE bf16 store.
-            want[i] = if (fix) c.toBf16(c.fromBf16(pair[0]) + c.fromBf16(pair[1])) else add_bits.store(add_bits.mainAdd(pair[0], pair[1]) orelse return error.MainUndefined);
+            want[i] = if (fix) c.toBf16(c.fromBf16(pair[0]) + c.fromBf16(pair[1])) else add_bits.store(add_bits.mainAdd(pair[0], pair[1], false));
         }
         return .{ .a = a, .case = case, .a_bits = a_bits, .b_bits = b_bits, .out = out, .want = want };
     }

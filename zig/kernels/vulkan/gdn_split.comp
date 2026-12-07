@@ -17,8 +17,8 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #else
 #define SPLIT_IO uint16_t
 #define SPLIT_LOAD(x) bf16_load(x)
-#define SPLIT_RND(x) bf16_load(bf16_rne(x))
-#define SPLIT_STORE(x) bf16_rne(x)
+#define SPLIT_RND(x) bf16_load(bf16_store(x))
+#define SPLIT_STORE(x) bf16_store(x)
 #endif
 
 layout(set = 0, binding = 0, std430) readonly buffer ConvOut { SPLIT_IO v[]; } conv_out;
@@ -58,20 +58,18 @@ float bf16_load(uint16_t bits) {
   return uintBitsToFloat(uint(bits) << 16u);
 }
 
-// Round f32 down to bf16, nearest even: keep the top 16 bits, then carry one
-// when the dropped half rounds up — strictly over halfway, or exactly halfway
-// with an odd kept bit. A NaN keeps its class and sets the quiet bit.
-uint16_t bf16_rne(float value) {
+// Round an f32 accumulator to BF16, ties to even: the high half-word is kept,
+// and the low half rounds it up past the half-way point, or on a tie when the
+// kept lsb is odd. A NaN keeps its sign and class with the quiet bit raised.
+uint16_t bf16_store(float value) {
   uint bits = floatBitsToUint(value);
-  if (isnan(value)) {
-    return uint16_t((bits >> 16) | 0x40u);
+  uint high = bits >> 16u;
+  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
+    return uint16_t(high | 0x0040u);
   }
-  uint kept = bits >> 16;
-  uint dropped = bits & 0xffffu;
-  if (dropped > 0x8000u || (dropped == 0x8000u && (kept & 1u) != 0u)) {
-    kept += 1u;
-  }
-  return uint16_t(kept);
+  uint low = bits & 0xffffu;
+  bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
+  return uint16_t(high + (up ? 1u : 0u));
 }
 
 
