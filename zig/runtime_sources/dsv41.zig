@@ -5,7 +5,7 @@ const ks = @import("kernel_sources").dsv41;
 const Set = @import("set.zig").Set;
 const xm = @import("../src/families/deepseek_v41/metal/experts_mma.zig");
 pub fn add(s: *Set, device: mtl.Device) !void {
-    inline for (.{ "fp8_mma", "fp8_rows", "fp8_tile", "csa2_attn", "topk512", "glue", "glue_tmp", "fused", "fold", "compress", "mv", "cand", "index", "engram", "hc" }) |name| {
+    inline for (.{ "fp8_mma", "fp8_rows", "fp8_tile", "csa2_attn", "topk512", "glue", "glue_tmp", "fused", "fold", "compress", "mv", "cand", "index", "engram", "hc", "pocket" }) |name| {
         const text = @field(ks, name);
         if (comptime std.mem.eql(u8, name, "csa2_attn") or std.mem.eql(u8, name, "fused") or std.mem.eql(u8, name, "compress") or std.mem.eql(u8, name, "cand") or std.mem.eql(u8, name, "index"))
             try s.rawFrom("deepseek-v41", name, &.{ ks.segs_h, text }, text)

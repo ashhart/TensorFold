@@ -46,6 +46,7 @@ pub const vision_prep = @import("vision_prep.zig");
 pub const vision_rows = @import("vision_rows.zig");
 pub const vision_prepare = @import("vision_prepare.zig");
 pub const boot = @import("boot.zig");
+pub const pocket = @import("pocket.zig");
 pub const calib = @import("calib.zig");
 pub const exl3_lane = @import("exl3_lane.zig");
 pub const experts_exl3 = @import("experts_exl3.zig");
@@ -71,4 +72,8 @@ test {
     _ = @import("round_prof.zig");
     _ = pool;
     _ = pool_bufs;
+}
+
+test {
+    _ = pocket;
 }

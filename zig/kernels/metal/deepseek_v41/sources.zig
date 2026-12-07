@@ -52,3 +52,5 @@ pub const markov = @embedFile("markov.metal");
 pub const keyed = @embedFile("keyed.metal");
 /// DeepSeek V4.1's vision tower: epilogues, RoPE, attention, SwiGLU, the aligner's unshuffle and the stream merge.
 pub const vision = @embedFile("vision.metal");
+/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
+pub const pocket = @embedFile("pocket.metal");
