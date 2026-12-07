@@ -11,6 +11,7 @@ const frags = @import("../../core/frags.zig");
 const st = @import("state.zig");
 const weights = @import("weights.zig");
 const vision = @import("vision.zig");
+const grouped_slots = @import("grouped_slots.zig");
 
 /// Nemotron's generated keyed sampler (its vocabulary compiled in; this model's replaces it).
 fn sampler() ?ks.nemotron.Kernel {
@@ -69,7 +70,7 @@ pub const Model = struct {
         defer pool.pop();
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
-        m.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .glue = undefined, .rows = undefined, .prompt_attn = undefined, .index_nax = undefined, .sample = undefined, .sample_full = undefined, .mm = undefined, .tap = undefined, .draft_vec = undefined, .grouped = undefined }; // its defaults: create applies none
+        m.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .glue = undefined, .rows = undefined, .prompt_attn = undefined, .index_nax = undefined, .sample = undefined, .sample_full = undefined, .mm = undefined, .tap = undefined, .draft_vec = undefined, .grouped = undefined, .q8_grouped = false }; // its defaults: create applies none
         m.gpa = gpa;
         m.mms = 0;
         m.vision = null;
@@ -146,14 +147,16 @@ pub const Model = struct {
             defer gpa.free(text);
             const lib = try mtl.Library.fromSource(m.device, text, mtl.CompileOptions.mlx());
             defer lib.deinit();
-            m.grouped[0] = try mtl.Pipeline.init(m.device, lib, "mm_experts_grouped_q3", false);
-            errdefer m.grouped[0].deinit();
-            m.grouped[1] = try mtl.Pipeline.init(m.device, lib, "mm_experts_grouped_q4", false);
-            errdefer m.grouped[1].deinit();
-            if (m.q8_grouped) m.grouped[2] = try mtl.Pipeline.init(m.device, lib, "mm_experts_grouped_q8", false);
+            const Make = struct {
+                d: mtl.Device,
+                l: mtl.Library,
+                fn one(k: @This(), n: [:0]const u8) anyerror!mtl.Pipeline {
+                    return mtl.Pipeline.init(k.d, k.l, n, false);
+                }
+            };
+            try grouped_slots.create(mtl.Pipeline, &m.grouped, m.q8_grouped, Make{ .d = m.device, .l = lib }, Make.one);
         }
-        errdefer for (m.grouped[0..2]) |p| p.deinit();
-        errdefer if (m.q8_grouped) m.grouped[2].deinit();
+        errdefer grouped_slots.release(mtl.Pipeline, &m.grouped, m.q8_grouped);
         errdefer for (m.mm[0..m.mms]) |f| for (f.pipes) |p| p.deinit();
         try m.addMm(m.weights.head);
         for (m.weights.layers) |l| {
@@ -225,8 +228,7 @@ pub const Model = struct {
         m.index_nax.deinit();
         m.tap.deinit();
         m.draft_vec.deinit();
-        for (m.grouped[0..2]) |p| p.deinit();
-        if (m.q8_grouped) m.grouped[2].deinit();
+        grouped_slots.release(mtl.Pipeline, &m.grouped, m.q8_grouped);
         m.sample.deinit();
         m.sample_full.deinit();
         m.rows.deinit();
