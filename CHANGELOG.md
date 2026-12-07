@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.8-27B Metal Living Weights (`--slide`): residency tracking, DFlash2 tap-ring sync, checked snapshot layout validation, and end-to-end Metal GPU tests (#6743).
+
 - cuda common: row_stream.cuh, a shared decode weight stream; Inkling 2 gate, wo and head use it (exact) (#6698). Thanks to @jschmied.
 
 - Lanes: optional byte-exact lane preemption hooks under KV pressure, and an interior stop-boundary exactness gate (host tests).
