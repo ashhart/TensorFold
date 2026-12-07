@@ -38,8 +38,9 @@ recent timings and compiler/exactness failure messages; it never sends user prom
 
 A genome is a kernel's source with its target shape, dispatch fields, chip, timings and receipt hash, signed with
 Ed25519 (`cryptography`). The signature covers every field but `signature` and the node's local notes, including the
-genome id and the publisher key. A genome id already stored with other content is refused, never replaced. A node
-accepts only genomes signed by keys it pins, plus its own key.
+genome id and the publisher key. A genome id already stored with other content is refused, never replaced. A genome
+must name its chip and its backend (`hardware.chip_norm`, `hardware.backend`): one missing either is refused, and it
+matches no running model. A node accepts only genomes signed by keys it pins, plus its own key.
 
 Turning the Hive on creates this machine's key file (`hive_ed25519.hex`, owner-only from the first byte) the first time
 it signs. A published genome carries the chip name, the model's architecture name, the kernel source, timings and this
