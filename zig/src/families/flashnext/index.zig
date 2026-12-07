@@ -50,6 +50,8 @@ pub const Policy = struct {
     allow_optional_mtp: bool = false,
     require_quantized_ple: bool = false,
     allow_fp8_ple: bool = false,
+    allow_bf16_ple: bool = false,
+    tfq6_moe: bool = false,
 };
 
 const hip_policy: Policy = .{
@@ -57,6 +59,14 @@ const hip_policy: Policy = .{
     .allow_optional_mtp = true,
     .require_quantized_ple = true,
     .allow_fp8_ple = true,
+};
+const hip_tfq6_policy: Policy = .{
+    .allow_hf_nested = true,
+    .allow_optional_mtp = true,
+    .require_quantized_ple = true,
+    .allow_fp8_ple = true,
+    .allow_bf16_ple = true,
+    .tfq6_moe = true,
 };
 /// The index walk; `Runtime` is widths.Widths when each matrix's width is checked, void when only names are.
 fn Check(comptime Runtime: type) type {
@@ -139,13 +149,15 @@ fn Check(comptime Runtime: type) type {
                 try c.hc(cfg, try std.fmt.bufPrint(&buf, "{s}.{s}", .{ stem, suffix }), true);
             }
             try c.proj(stem, "mlp.gate", null, 0);
-            try c.proj(stem, "mlp.shared_expert_gate", &c.bf16_shared_elems, d);
-            for ([_][]const u8{ "mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", "mlp.shared_expert.down_proj" }) |s|
-                try c.proj(stem, s, &c.bf16_shared_elems, @as(u64, cfg.shared_width) * d);
-            if (!tfq3_routed) {
-                const exp_elems = @as(u64, cfg.experts) * @as(u64, cfg.expert_width) * d;
-                for ([_][]const u8{ "mlp.switch_mlp.gate_proj", "mlp.switch_mlp.up_proj", "mlp.switch_mlp.down_proj" }) |s|
-                    try c.proj(stem, s, &c.bf16_split_elems, exp_elems);
+            try c.proj(stem, "mlp.shared_expert_gate", if (c.policy.tfq6_moe) null else &c.bf16_shared_elems, d);
+            if (!c.policy.tfq6_moe) {
+                for ([_][]const u8{ "mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", "mlp.shared_expert.down_proj" }) |s|
+                    try c.proj(stem, s, &c.bf16_shared_elems, @as(u64, cfg.shared_width) * d);
+                if (!tfq3_routed) {
+                    const exp_elems = @as(u64, cfg.experts) * @as(u64, cfg.expert_width) * d;
+                    for ([_][]const u8{ "mlp.switch_mlp.gate_proj", "mlp.switch_mlp.up_proj", "mlp.switch_mlp.down_proj" }) |s|
+                        try c.proj(stem, s, &c.bf16_split_elems, exp_elems);
+                }
             }
             if (kind == .linear_attention) {
                 const keys: u64 = try cfg.keyWidth();
@@ -172,8 +184,15 @@ fn Check(comptime Runtime: type) type {
             }
         }
 
-        /// An n-gram table shard: returns true for FP8 (per-tensor/128-row scale), false for MLX affine.
-        fn table(c: *C, stem: []const u8, row: usize, shared_fp8_scale: bool) !bool {
+        /// An n-gram table shard: returns true for FP8, false for MLX affine or uniform raw BF16 when allowed.
+        fn table(c: *C, stem: []const u8, row: usize, shared_fp8_scale: bool, raw_bf16: bool) !bool {
+            if (raw_bf16) {
+                var buf: [256]u8 = undefined;
+                for ([_][]const u8{ "scales", "biases", "weight_scale", "weight_scale_inv" }) |s|
+                    if (c.map.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ stem, s })) != null) return error.IncompleteFlashAffine;
+                try c.part(stem, "weight");
+                return false;
+            }
             if (c.policy.allow_fp8_ple) {
                 var buf: [256]u8 = undefined;
                 const has_sc = c.map.get(try std.fmt.bufPrint(&buf, "{s}.weight_scale", .{stem})) != null;
@@ -202,16 +221,10 @@ fn Check(comptime Runtime: type) type {
             return error.UnsupportedFlashAffineKernel;
         }
 
-        fn ple(c: *C, cfg: *const Config, stem: []const u8, shards: usize, spelling: []const u8, row: usize) !void {
+        fn ple(c: *C, cfg: *const Config, stem: []const u8, shards: usize, spelling: []const u8, row: usize) !bool {
             const wide: u64 = try cfg.wide();
-            for ([_][]const u8{ "conv1d.weight", "norm_conv.weight", "norm_key.weight", "norm_query.weight" }) |s| {
-                try c.part(stem, s);
-            }
-            const consts = [_][]const u8{
-                "ple_embedding.layer_multipliers",
-                "ple_embedding.ngram_heads_offsets",
-                "ple_embedding.ngram_heads_vocab_sizes",
-            };
+            for ([_][]const u8{ "conv1d.weight", "norm_conv.weight", "norm_key.weight", "norm_query.weight" }) |s| try c.part(stem, s);
+            const consts = [_][]const u8{ "ple_embedding.layer_multipliers", "ple_embedding.ngram_heads_offsets", "ple_embedding.ngram_heads_vocab_sizes" };
             var present: usize = 0;
             for (consts) |suffix| {
                 var cbuf: [256]u8 = undefined;
@@ -225,15 +238,29 @@ fn Check(comptime Runtime: type) type {
             const shared_name = try std.fmt.bufPrint(&sbuf, "{s}.ple_embedding.ngram_embedding.weight_scale", .{stem});
             const shared_fp8 = c.policy.allow_fp8_ple and c.map.get(shared_name) != null;
             if (shared_fp8) try c.take(shared_name);
+            var raw_bf16 = false;
+            if (c.policy.allow_bf16_ple and !shared_fp8 and shards > 0) {
+                var n0: [256]u8 = undefined;
+                const s0 = try std.fmt.bufPrint(&n0, "{s}.ple_embedding.ngram_embedding.{s}0", .{ stem, spelling });
+                var b0: [256]u8 = undefined;
+                const has_meta = c.map.get(try std.fmt.bufPrint(&b0, "{s}.scales", .{s0})) != null or
+                    c.map.get(try std.fmt.bufPrint(&b0, "{s}.biases", .{s0})) != null or
+                    c.map.get(try std.fmt.bufPrint(&b0, "{s}.weight_scale", .{s0})) != null or
+                    c.map.get(try std.fmt.bufPrint(&b0, "{s}.weight_scale_inv", .{s0})) != null;
+                raw_bf16 = !has_meta;
+            }
             var buf: [256]u8 = undefined;
             var name: [256]u8 = undefined;
             for (0..shards) |i| {
                 const sub = try std.fmt.bufPrint(&buf, "ple_embedding.ngram_embedding.{s}{d}", .{ spelling, i });
-                const is_fp8 = try c.table(try std.fmt.bufPrint(&name, "{s}.{s}", .{ stem, sub }), row, shared_fp8);
-                if (c.fp8_ple) |want| {
-                    if (is_fp8 != want) return error.IncompleteFlashAffine;
-                } else c.fp8_ple = is_fp8;
+                const is_fp8 = try c.table(try std.fmt.bufPrint(&name, "{s}.{s}", .{ stem, sub }), row, shared_fp8, raw_bf16);
+                if (!raw_bf16) {
+                    if (c.fp8_ple) |want| {
+                        if (is_fp8 != want) return error.IncompleteFlashAffine;
+                    } else c.fp8_ple = is_fp8;
+                }
             }
+            return raw_bf16;
         }
     };
 }
@@ -363,6 +390,7 @@ pub const Inventory = struct {
     ngram_layout: NgramLayout = .sharded,
     bare_text: bool = false,
     fp8_ple: bool = false,
+    bf16_ple: bool = false,
     bf16_replicated_elems: u64 = 0,
     bf16_split_elems: u64 = 0,
     bf16_kv_elems: u64 = 0,
@@ -376,6 +404,11 @@ pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !
 /// Admits a checkpoint index under HIP rules (HF nested prefix, FP8 PLE, quantized PLE, optional MTP).
 pub fn admitHip(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
     return admitWith(void, gpa, bytes, config, null, null, null, hip_policy);
+}
+
+/// Admits a split HIP TFQ v6 checkpoint index (experts in `moe_L*.tffp6`, optional raw BF16 PLE, MTP skipped).
+pub fn admitHipTfq6(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
+    return admitWith(void, gpa, bytes, config, null, null, null, hip_tfq6_policy);
 }
 
 /// Each required matrix at its own module width, refused by name when no device kernel reads that width yet.
@@ -415,6 +448,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
     if (try c.matrix(roots.head)) c.bf16_split_elems += vocab_elems;
     try c.hc(config, try std.fmt.bufPrint(&top, "{s}hyper_connection_mixer", .{roots.model}), false);
     var stem: [128]u8 = undefined;
+    var bf16_ple = false;
     for (0..config.layers) |i| {
         const layer = try std.fmt.bufPrint(&stem, "{s}layers.{d}", .{ roots.model, i });
         const has_tfq3 = if (tfq3) |t| (i < tfq3_files.max_layers and t.layers[i]) else false;
@@ -423,12 +457,12 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
             var buf: [160]u8 = undefined;
             const heads = try config.ngramHeadCount();
             const ple_stem = try std.fmt.bufPrint(&buf, "{s}.ple", .{layer});
-            try c.ple(config, ple_stem, try ngramTableCount(config, layout), spelling, config.ple_dim / heads);
+            bf16_ple = try c.ple(config, ple_stem, try ngramTableCount(config, layout), spelling, config.ple_dim / heads);
         }
     }
     const is_35b = if (shape_mod.matchConfig(config)) |s| s.id == .qwen4_35b else |_| false;
     // A 35B or HIP checkpoint may ship text-only; once any MTP tensor is listed the whole head is required.
-    const check_mtp = config.mtp.layers > 0 and (if (policy.allow_optional_mtp) hasMtp(map.object) else (!is_35b or hasMtp(map.object)));
+    const check_mtp = !policy.tfq6_moe and config.mtp.layers > 0 and (if (policy.allow_optional_mtp) hasMtp(map.object) else (!is_35b or hasMtp(map.object)));
     if (check_mtp) {
         const root = mtpRoot(map.object);
         for ([_][]const u8{ "fc_embedding", "fc_hidden" }) |suffix| {
@@ -453,6 +487,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         .ngram_layout = layout,
         .bare_text = roots.top_level,
         .fp8_ple = c.fp8_ple orelse false,
+        .bf16_ple = bf16_ple,
         .bf16_replicated_elems = c.bf16_replicated_elems,
         .bf16_split_elems = c.bf16_split_elems,
         .bf16_kv_elems = c.bf16_kv_elems,
@@ -551,40 +586,10 @@ test "top-level model.*/lm_head.* checkpoints with plain shards admit while stri
     const hf_fused_hc = try std.mem.replaceOwned(u8, a, hf_nested, "layers.0.attn_hyper_connection.block_inject_weight.", "layers.0.attn_hyper_connection.other.");
     defer a.free(hf_fused_hc);
     try std.testing.expect((try admitHip(a, hf_fused_hc, &c)).required_names < prefixed.required_names);
-    const fp8_mix_1 = try std.mem.replaceOwned(u8, a, hf_nested, "ngram_embedding.shard_0.scales", "ngram_embedding.shard_0.weight_scale_inv");
-    defer a.free(fp8_mix_1);
-    const fp8_mix = try std.mem.replaceOwned(u8, a, fp8_mix_1, "ngram_embedding.shard_0.biases", "ngram_embedding.shard_0.unused");
-    defer a.free(fp8_mix);
-    try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, fp8_mix, &c));
-    // uniform FP8 PLE (per-shard weight_scale_inv or shared weight_scale) is admitted and flagged
-    var fp8_all = try a.dupe(u8, hf_nested);
-    defer a.free(fp8_all);
-    for (0..c.ngram_shards) |si| {
-        var b1: [64]u8 = undefined;
-        var b2: [64]u8 = undefined;
-        const tmp1 = try std.mem.replaceOwned(u8, a, fp8_all, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.scales", .{si}), try std.fmt.bufPrint(&b2, "ngram_embedding.shard_{d}.weight_scale_inv", .{si}));
-        defer a.free(tmp1);
-        const tmp2 = try std.mem.replaceOwned(u8, a, tmp1, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.biases", .{si}), try std.fmt.bufPrint(&b2, "ngram_embedding.shard_{d}.unused", .{si}));
-        a.free(fp8_all);
-        fp8_all = tmp2;
-    }
-    try std.testing.expect((try admitHip(a, fp8_all, &c)).fp8_ple);
-    const fp8_shared_s = try std.mem.replaceOwned(u8, a, fp8_all, "ngram_embedding.shard_0.weight_scale_inv", "ngram_embedding.weight_scale");
-    defer a.free(fp8_shared_s);
-    try std.testing.expect((try admitHip(a, fp8_shared_s, &c)).fp8_ple);
-    const fp8_ambig = try std.mem.replaceOwned(u8, a, fp8_all, "ngram_embedding.shard_0.unused", "ngram_embedding.shard_0.weight_scale");
-    defer a.free(fp8_ambig);
-    try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, fp8_ambig, &c));
-    // dense BF16 projection in a category still validates later projections and counts exact elements
-    const dense_k1 = try std.mem.replaceOwned(u8, a, bytes, "model.hyper_connection_mixer.input_mix_weight_down.scales", "model.hyper_connection_mixer.input_mix_weight_down.unused_s");
-    defer a.free(dense_k1);
-    const dense_k2 = try std.mem.replaceOwned(u8, a, dense_k1, "model.hyper_connection_mixer.input_mix_weight_down.biases", "model.hyper_connection_mixer.input_mix_weight_down.unused_b");
-    defer a.free(dense_k2);
-    const inv_dense = try admit(a, dense_k2, &c);
-    try std.testing.expectEqual(@as(u64, c.hc_lowrank) * (try c.wide()), inv_dense.bf16_replicated_elems);
-    const dense_miss = try std.mem.replaceOwned(u8, a, dense_k2, "model.hyper_connection_mixer.input_mix_weight_up.weight", "model.hyper_connection_mixer.input_mix_weight_up.missing");
-    defer a.free(dense_miss);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, dense_miss, &c));
+}
+
+test {
+    _ = @import("index_tfq6_test.zig");
 }
 
 /// Returns the MTP tensor root when config declares MTP layers and the index holds them.
