@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Automatic serving can admit up to 64 parallel streams when each backend's measured cache and drafter budgets allow, with complete fixed-lane and drafted-stream memory accounting (#4821).
 
+
+
 - Nemotron on CUDA: an opt-in LiLiCorr external drafter (`--drafter`) with stream-map ownership fixes, absorb chunk-cap guards, staged open ownership, one-stream admission refusal and host-scorer leak discipline; off unless a LiLiCorr checkpoint is given. Thanks @bikepresentball (#5102).
 - Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
 
