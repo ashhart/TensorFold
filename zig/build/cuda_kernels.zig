@@ -344,3 +344,18 @@ test "catalog: each kernel name once; tfq5 and ck_lane take sm_<n>a on sm_120 an
         try std.testing.expectEqual(Profile{ .number = 89, .arch_specific = false }, profile(k, Target.parse("89")).?);
     }
 }
+
+test "the Qwen4 shape recompiles keep their Flash Next source's flags and add one shape define" {
+    var seen: usize = 0;
+    for (kernels) |q| {
+        if (!std.mem.endsWith(u8, q.name, "_qwen4") or !std.mem.startsWith(u8, q.name, "flashnext_")) continue;
+        const base = for (kernels) |k| {
+            if (std.mem.eql(u8, k.name, q.src.?)) break k;
+        } else return error.MissingSource;
+        try std.testing.expectEqual(base.flags.len + 1, q.flags.len);
+        for (base.flags, q.flags[0..base.flags.len]) |a, b| try std.testing.expectEqualStrings(a, b);
+        try std.testing.expect(std.mem.startsWith(u8, q.flags[base.flags.len], "-DFLASHNEXT_"));
+        seen += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), seen);
+}
