@@ -362,10 +362,12 @@ pub fn runInkling2GenerateEx(
         };
     } else {
         while (generated < max_toks) {
+            if (opts.think) |b| next_tok = b.pick(next_tok); // a spent thinking budget's close replaces the draw
             if (opts.stop_on_eos and next_tok == ms.eos_id) break;
             if (cb) |f| {
                 if (!f(user_data, next_tok)) break;
             }
+            if (opts.think) |b| b.commit(next_tok);
             if (has_penalties) try recent.append(a, next_tok);
             generated += 1;
             if (generated >= max_toks) break;

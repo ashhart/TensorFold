@@ -7,4 +7,5 @@ test {
     _ = @import("inkling2_alloc_test.zig");
     _ = @import("pack_cache_placement_test.zig");
     _ = @import("inkling2_request_test.zig");
+    _ = @import("think_budget.zig");
 }

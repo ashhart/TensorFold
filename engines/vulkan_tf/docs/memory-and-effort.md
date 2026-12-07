@@ -9,3 +9,7 @@ Contiguous global KV grows to the capacity requested by the caller. It copies ea
 A device out-of-memory error includes the context and allocation bytes. Before streaming starts, the server returns HTTP 503 with `type` and `code` set to `out_of_memory`. If streaming already started, it sends an SSE error and `[DONE]`, without a second HTTP header.
 
 `reasoning_effort` accepts its existing named levels and numeric values. Numeric `0.5` renders as `0.5`. Effort in `chat_template_kwargs.reasoning_effort` is also read. A valid top-level effort takes precedence, followed by effort in template kwargs, then the existing top-level and nested `enable_thinking` hints. Omitted effort and named-level text retain their previous formatting. Correcting numeric or previously ignored nested effort changes those explicit prompts; identical output is not claimed for the formerly incorrect prompts.
+
+When `VK_EXT_memory_budget` is unavailable, the load pre-flight falls back to device-local heap capacity less `VULKAN_TF_VRAM_RESERVE_MIB` (default 1024 MiB, `0` for none).
+
+A request `thinking_budget` (positive token count, off by default) closes an Inkling 2 plain-decode thought after that many tokens. Shortest-form numeric `reasoning_effort` and `chat_template_kwargs.reasoning_effort` require `VULKAN_TF_INK2_EFFORT_TEMPLATE=1` (unset keeps prior formatting).
