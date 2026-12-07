@@ -130,6 +130,22 @@ pub fn buildF32ToF16(a: std.mem.Allocator) ![]u32 {
     return try b.finish();
 }
 
+/// Host form of f32ToBf16Nan: round to nearest even; a NaN stays a quiet NaN with its sign and top payload.
+pub fn f32ToBf16Bits(bits: u32) u16 {
+    if (bits & 0x7FFF_FFFF > 0x7F80_0000) return @truncate((bits >> 16) | 0x0040);
+    return @truncate((bits +% (0x7FFF + ((bits >> 16) & 1))) >> 16);
+}
+
+/// The rounding bias alone carries NaNs with low payload bits into Inf, and all-ones NaNs into a signed zero.
+fn f32ToBf16Nan(b: *Builder, x: u32) u32 {
+    const tu32 = b.typeU32();
+    const bits = b.bitcast(tu32, x);
+    const is_nan = b.uGt(b.and32(bits, b.constU32(0x7FFF_FFFF)), b.constU32(0x7F80_0000));
+    const quiet = b.or32(b.shr32(bits, b.constU32(16)), b.constU32(0x0040));
+    const rounded = b.uConvert(tu32, b.f32ToBf16(x));
+    return b.uConvert(b.typeU16(), b.select(tu32, is_nan, quiet, rounded));
+}
+
 pub fn buildF32ToBf16(a: std.mem.Allocator) ![]u32 {
     var b = Builder.init(a, 256, 1, 1);
     defer b.deinit();
@@ -145,10 +161,10 @@ pub fn buildF32ToBf16(a: std.mem.Allocator) ![]u32 {
     b.ifEnd(oob);
     var if_vec = b.ifBegin(b.uLe(b.uadd(base, b.constU32(4)), n_elems));
     const v4 = b.loadV4F32A(b.addU64(src, b.shlU64(b.u32ToU64(base), 2)), 4);
-    const b0 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 0)));
-    const b1 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 1)));
-    const b2 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 2)));
-    const b3 = b.uConvert(tu32, b.f32ToBf16(b.compositeExtract(tf32, v4, 3)));
+    const b0 = b.uConvert(tu32, f32ToBf16Nan(&b, b.compositeExtract(tf32, v4, 0)));
+    const b1 = b.uConvert(tu32, f32ToBf16Nan(&b, b.compositeExtract(tf32, v4, 1)));
+    const b2 = b.uConvert(tu32, f32ToBf16Nan(&b, b.compositeExtract(tf32, v4, 2)));
+    const b3 = b.uConvert(tu32, f32ToBf16Nan(&b, b.compositeExtract(tf32, v4, 3)));
     const p0 = b.or32(b0, b.shl32(b1, b.constU32(16)));
     const p1 = b.or32(b2, b.shl32(b3, b.constU32(16)));
     const dst_addr = b.addU64(dst, b.shlU64(b.u32ToU64(base), 1));
@@ -157,7 +173,7 @@ pub fn buildF32ToBf16(a: std.mem.Allocator) ![]u32 {
     inline for (0..3) |t| {
         const idx = if (t == 0) base else b.uadd(base, b.constU32(t));
         const ok = b.ifBegin(b.uLt(idx, n_elems));
-        b.storeU16(b.addrU16(dst, idx), b.f32ToBf16(b.loadF32(b.addrF32(src, idx))));
+        b.storeU16(b.addrU16(dst, idx), f32ToBf16Nan(&b, b.loadF32(b.addrF32(src, idx))));
         b.ifEnd(ok);
     }
     b.ifEnd(if_vec);
