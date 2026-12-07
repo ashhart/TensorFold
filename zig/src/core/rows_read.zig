@@ -85,18 +85,26 @@ fn drain(r: *Rows, f: *prefetch.Prefetch, rd: *prefetch.Read, plan: *const prefe
     defer ranges.deinit(r.gpa);
     var retained: ?[]u8 = null;
     defer if (retained) |bytes| r.gpa.free(bytes);
+    const Retained = struct { bytes: []u8, name: Name, kind: file.Kind };
+    var checked: ?Retained = null;
+    defer if (checked) |owned| r.gpa.free(owned.bytes);
     var piece: usize = 0;
     var cursor: image.Cursor = .{};
     var done: u64 = 0;
     while (piece < plan.pieces.len and plan.pieces[piece].len == 0) piece += 1;
     while (true) {
-        const chunk = f.next(rd) catch |err| {
+        const incoming = f.next(rd) catch |err| {
             if (rd.failed_piece) |fp| {
                 const p = plan.pieces[fp];
                 return bad(r, p.name, prefetch.ext(p.kind), err);
             }
             return err;
-        } orelse break;
+        };
+        if (checked) |owned| {
+            checked = null;
+            r.read_cache.rememberOwned(r.gpa, owned.name, owned.kind, owned.bytes);
+        }
+        const chunk = incoming orelse break;
         if (piece == plan.pieces.len or chunk.piece != piece or chunk.off != plan.pieces[piece].off + done) {
             f.recycle(rd, chunk);
             return error.RowsRead;
@@ -119,7 +127,7 @@ fn drain(r: *Rows, f: *prefetch.Prefetch, rd: *prefetch.Read, plan: *const prefe
         if (done != p.len) continue;
         if (retained) |bytes| {
             retained = null;
-            r.read_cache.rememberOwned(r.gpa, p.name, p.kind, bytes);
+            checked = .{ .bytes = bytes, .name = p.name, .kind = p.kind };
         }
         piece += 1;
         while (piece < plan.pieces.len and plan.pieces[piece].len == 0) piece += 1;
@@ -128,7 +136,6 @@ fn drain(r: *Rows, f: *prefetch.Prefetch, rd: *prefetch.Read, plan: *const prefe
     }
     if (piece != plan.pieces.len) return error.RowsRead;
 }
-
 
 /// Whether a family refused what a file holds (words that differ, of another world or layout; a size or range unfit).
 fn refused(err: anyerror) bool {

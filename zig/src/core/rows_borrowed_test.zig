@@ -41,6 +41,8 @@ fn restored(x: *fixture.Fixture, tokens: []const u32, at: u32) !void {
 const Keep = struct {
     x: *fixture.Fixture,
     tokens: []const u32,
+    at: u32 = 1000,
+    idle_step: bool = true,
     waiting: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     earlier_published: bool = false,
@@ -52,9 +54,17 @@ const Keep = struct {
         k.heard.signal_text = "1000 borrowed tokens";
         notes.sink = &k.heard;
         defer notes.sink = null;
-        k.x.keep(k.tokens, 1000) catch |err| {
-            k.err = err;
-        };
+        if (k.idle_step) {
+            k.x.keep(k.tokens, k.at) catch |err| {
+                k.err = err;
+            };
+        } else {
+            k.x.f.prompt = k.tokens;
+            k.x.f.at = k.at;
+            t.expect(k.x.s.keep(k.tokens, k.at, null, k.x.f.starts, k.x.f.spans)) catch |err| {
+                k.err = err;
+            };
+        }
         for (k.x.r.states.items) |state| if (state.at == 900) {
             k.earlier_published = true;
             break;
@@ -74,7 +84,7 @@ const Keep = struct {
 
 test "borrowed spill: a newest keep waits for the earlier write and restores after its rows expire" {
     for ([_]bool{ false, true }) |oversized| for ([_]rows.Spill{ .off, .finish, .evicted }) |spill| {
-        const x = try fixture.Fixture.open("borrowed-busy", spill, false, 1 << 20);
+        const x = try fixture.Fixture.open("borrowed-busy", spill, false, 9 << 20);
         defer x.close();
         var image = x.r.img.*;
         image.transient = transient;
@@ -83,7 +93,12 @@ test "borrowed spill: a newest keep waits for the earlier write and restores aft
         defer hold.release.store(true, .release);
         x.r.file_io = hold.io();
         const tokens = fixture.prompt(73);
-        try x.keep(&tokens, 900);
+        var earlier: Keep = .{ .x = x, .tokens = &tokens, .at = 900, .idle_step = false };
+        const earlier_thread = try std.Thread.spawn(.{}, Keep.run, .{&earlier});
+        defer {
+            hold.release.store(true, .release);
+            earlier_thread.join();
+        }
         try fixture.Gate.wait(&hold.entered);
         const used = x.r.worker.?.bytes();
         // One image fills the permit; a shared prefix can stage later, while a cold image needs the fallback.
@@ -96,6 +111,7 @@ test "borrowed spill: a newest keep waits for the earlier write and restores aft
         hold.release.store(true, .release);
         thread.join();
         try t.expect(try waiting);
+        if (earlier.err) |err| return err;
         if (keep.err) |err| return err;
         try t.expect(keep.earlier_published);
         const reason = if (oversized) "StagingFull" else "StagingBusy";
@@ -153,9 +169,14 @@ test "borrowed spill: the startup ceiling names the whole-image allowance a spil
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const tokens = fixture.prompt(221);
-    try x.keep(&tokens, 1000);
+    var staging: Keep = .{ .x = x, .tokens = &tokens, .idle_step = false };
+    const staging_thread = try std.Thread.spawn(.{}, Keep.run, .{&staging});
+    defer {
+        hold.release.store(true, .release);
+        staging_thread.join();
+    }
     try fixture.Gate.wait(&hold.entered);
-    // A borrowed keep stages its whole image past the sliced cap, and the ceiling the plan names covers it.
+    // A borrowed keep stages its bounded handoff past the sliced cap, and the ceiling the plan names covers it.
     const held = x.r.worker.?.bytes();
     try t.expect(held > x.r.staging_bytes);
     try t.expect(x.r.staging_bytes + held <= rows.write.hostBytes(x.r));
@@ -191,7 +212,7 @@ const SameKeep = struct {
         k.heard.signal_text = "waiting for the earlier write";
         notes.sink = &k.heard;
         defer notes.sink = null;
-        k.x.keep(k.tokens, 1000) catch |err| {
+        k.x.keep(k.tokens, 200) catch |err| {
             k.err = err;
         };
     }
@@ -209,7 +230,7 @@ const FixedDisk = struct {
 
 test "borrowed spill: a same-name keep waits for the older write instead of losing its save" {
     var hold: fixture.Gate = .{ .mode = .first_fails };
-    const x = try fixture.Fixture.open("borrowed-same-name", .off, false, 1 << 20);
+    const x = try fixture.Fixture.open("borrowed-same-name", .off, false, 9 << 20);
     defer x.close();
     defer hold.release.store(true, .release);
     x.r.admission.clock = FixedDisk.tick;
@@ -219,7 +240,7 @@ test "borrowed spill: a same-name keep waits for the older write instead of losi
     x.r.img = &image;
     x.r.file_io = hold.io();
     const tokens = fixture.prompt(77);
-    try x.keep(&tokens, 1000); // A stages a whole image and holds in its first append
+    try x.keep(&tokens, 200); // One file fits a slot, so source ownership ends before the held append
     try fixture.Gate.wait(&hold.entered);
     x.s.remove(0); // A leaves RAM; its write in flight will fail after release
     var keep: SameKeep = .{ .x = x, .tokens = &tokens };

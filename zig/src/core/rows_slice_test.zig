@@ -35,9 +35,9 @@ fn entryAt(x: *Fixture, at: u32) usize {
     unreachable;
 }
 
-test "rows slice: a cold save larger than the per-file permit hashes equal to whole staging and restores" {
+test "rows slice: a cold save larger than the per-file permit hashes equal to bounded eviction staging and restores" {
     for ([_]bool{ false, true }) |planned| for ([_]bool{ false, true }) |verify| {
-        const whole = try Fixture.open("slice-whole", .evicted, false, 1 << 20);
+        const whole = try Fixture.open("slice-whole", .evicted, false, 9 << 20);
         defer whole.close();
         const sliced = try Fixture.open("slice-cap", .off, false, 6000);
         defer sliced.close();
@@ -320,6 +320,8 @@ test "rows slice: an eviction beside an active sliced job uses its separate allo
 test "rows slice: an eviction sharing an abandoned sliced job's blocks still publishes with no MissingBlock" {
     const x = try Fixture.sized("slice-evict-abandoned", .finish, false, 6000, 1100);
     defer x.close();
+    // One shared 512-token block and the own-state file fit the bounded two-slot handoff while I/O is held.
+    x.r.keying.block = 512;
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
@@ -353,6 +355,8 @@ test "rows slice: an eviction sharing an abandoned sliced job's blocks still pub
 test "rows slice: an eviction that gathers a live sliced job's blocks too publishes each block once" {
     const x = try Fixture.sized("slice-evict-shared", .finish, false, 6000, 1100);
     defer x.close();
+    // One shared 512-token block and the own-state file fit the bounded two-slot handoff while I/O is held.
+    x.r.keying.block = 512;
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
@@ -403,8 +407,8 @@ test "rows slice: hostBytes and startup plan name the sliced cap plus every whol
     // Both branches qualify the sliced cap's own oversized-file rule; the whole-image pool is separate.
     try t.expectEqualStrings("staging permits up to 1 MiB host RAM, shared by every save, one gathering at a time; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra", s1);
     try t.expect(std.mem.indexOf(u8, s1, "eviction") == null);
-    try t.expectEqualStrings("staging permits up to 2 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 1 MiB eviction; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s2);
-    try t.expectEqualStrings("staging permits up to 2 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 1 MiB borrowed whole images; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s3);
+    try t.expectEqualStrings("staging permits up to 10 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 9 MiB eviction; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s2);
+    try t.expectEqualStrings("staging permits up to 10 MiB host RAM, shared by every save, one gathering at a time (1 MiB sliced + 9 MiB borrowed whole images; one file over the sliced cap may go alone in its pool, and retained restore scratch is extra)", s3);
     // A MiB ceiling rounds up: a one-byte permit is never named as zero.
     const tiny = try Fixture.sized("slice-plan-tiny", .off, false, 1, 0);
     defer tiny.close();
