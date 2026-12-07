@@ -295,6 +295,8 @@ pub const valid = [_]Case{
     .{ .name = "XPU_VERIFY_TEST", .raw = "1", .n = 1 },
     .{ .name = "XPU_FLASHNEXT_WARM", .raw = "0", .n = 0 },
     .{ .name = "XPU_FLASHNEXT_WARM", .raw = "1", .n = 1 },
+    .{ .name = "XPU_HOST_CACHE", .raw = "0", .n = 0 },
+    .{ .name = "XPU_HOST_CACHE", .raw = "1", .n = 1 },
     .{ .name = "XPU_DEVICE_ID", .raw = "0xe223", .n = 0xe223 },
     .{ .name = "XPU_DEVICE_ID", .raw = "57891", .n = 57891 },
     .{ .name = "LFM3_FUSE", .raw = "7", .n = 7 },

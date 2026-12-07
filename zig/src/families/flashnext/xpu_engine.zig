@@ -2,6 +2,7 @@
 const std = @import("std");
 pub const ple = @import("xpu_ple.zig");
 pub const ld = @import("xpu_load.zig");
+pub const host_cache = @import("xpu_host_cache.zig");
 pub const fwd = @import("xpu_forward.zig");
 
 pub fn nowNs() u64 {
@@ -27,6 +28,7 @@ pub const Options = struct {
     solo_rows: u32 = ld.default_solo_rows,
     mtp_drafts: u32 = 6,
     mtp_conf: f64 = -0.4,
+    host_cache: bool = false,
 };
 
 pub const Engine = struct {
@@ -51,7 +53,7 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp, cap_in);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp, cap_in, o.host_cache);
         e.* = .{
             .gpa = gpa,
             .r = runner,
@@ -69,6 +71,10 @@ pub const Engine = struct {
         e.seqs[0] = &e.own;
         e.r.bind(&e.own);
         return e;
+    }
+
+    pub fn cacheName(e: *const Engine) []const u8 {
+        return if (e.r.host_cache) "host" else "vram";
     }
 
     pub fn maxDrafts(e: *const Engine) u32 {
@@ -437,4 +443,5 @@ test "Qwen4 FP8 rank geometry" {
 test {
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
+    _ = @import("xpu_host_cache_test.zig");
 }

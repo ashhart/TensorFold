@@ -2,6 +2,7 @@
 const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
+const host_cache = @import("xpu_host_cache.zig");
 const fwd = @import("xpu_forward.zig");
 
 const Runner = fwd.Runner;
@@ -74,6 +75,7 @@ pub const Snap = struct {
     mtp_ikc: [max_tp]?*anyopaque = @splat(null),
     mtp_pooled: [max_tp]?*anyopaque = @splat(null),
     last_streams: [max_tp]*anyopaque = undefined,
+    host_slab: ?[]align(4096) u8 = null,
 };
 
 /// Per-rank activation scratch sized for up to `chunk_rows` (64) rows.
@@ -359,6 +361,7 @@ pub fn resetSeq(r: *Runner, s: *Seq) !void {
 // Prompt Cache Snapshots
 
 pub fn snapBytes(r: *const Runner, at: u32) u64 {
+    if (r.host_cache) return host_cache.slabLayout(r.shp, r.tp, r.has_mtp, at);
     const conv_b: u64 = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b: u64 = r.shp.nv * 128 * 128 * 4;
     const kv_b: u64 = @as(u64, at) * r.shp.nkv * head_dim * 2;
@@ -374,7 +377,12 @@ pub fn snapSave(r: *Runner, at: u32) !*Snap {
     if (s.pos != at or s.win_open) return error.SnapshotOutOfStep;
     try r.syncAll();
     const sn = try r.gpa.create(Snap);
+    errdefer r.gpa.destroy(sn);
     sn.* = .{ .at = at, .history = s.history };
+    if (r.host_cache) {
+        try host_cache.saveHost(r, sn, s, at);
+        return sn;
+    }
     const conv_b = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b = r.shp.nv * 128 * 128 * 4;
     const kv_b = @as(usize, at) * r.shp.nkv * head_dim * 2;
@@ -422,6 +430,7 @@ pub fn snapSave(r: *Runner, at: u32) !*Snap {
 pub fn snapRestore(r: *Runner, sn: *const Snap) !void {
     const s = r.cur;
     try r.syncAll();
+    if (sn.host_slab != null) return host_cache.restoreHost(r, sn, s);
     const conv_b = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b = r.shp.nv * 128 * 128 * 4;
     const kv_b = @as(usize, sn.at) * r.shp.nkv * head_dim * 2;
@@ -457,6 +466,13 @@ pub fn snapRestore(r: *Runner, sn: *const Snap) !void {
 }
 
 pub fn snapDrop(r: *Runner, sn: *Snap) void {
+    if (sn.host_slab) |slab| {
+        r.syncAll() catch {};
+        std.heap.page_allocator.free(slab);
+        sn.host_slab = null;
+        r.gpa.destroy(sn);
+        return;
+    }
     r.syncAll() catch {};
     const conv_b = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b = r.shp.nv * 128 * 128 * 4;
