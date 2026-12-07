@@ -53,6 +53,7 @@ pub const rules = [_]Rule{
     .{ .name = "XPU_VERIFY_TEST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs stand-in verify checks)" },
     .{ .name = "XPU_FLASHNEXT_WARM", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (0 skips host PLE warmup; 1 forces it)" },
     .{ .name = "XPU_HOST_CACHE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 keeps prompt-cache snapshots in host RAM, not VRAM; default 0)" },
+    .{ .name = "XPU_L0_REPLAY", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 replays recorded Level Zero command lists for single-card 1..16-row Flash Next passes; default 0)" },
     .{ .name = "XPU_DEVICE_ID", .scope = .xpu, .kind = .positive, .base = 0, .forms = "a nonzero PCI device id in decimal or 0x hex" },
     .{ .name = "LFM3_FUSE", .scope = .xpu, .kind = .u32, .forms = "a whole fusion mask from 0 to 4294967295" },
     .{ .name = "TF_SLIDE_POCKET_KEY", .scope = .slide, .kind = .word, .words = &.{ "auto", "reply", "subject", "both" }, .forms = "auto, reply, subject or both" },

@@ -29,6 +29,8 @@ pub const Options = struct {
     mtp_drafts: u32 = 6,
     mtp_conf: f64 = -0.4,
     host_cache: bool = false,
+    /// XPU_L0_REPLAY=1: recorded Level Zero command-list replay for single-card 1..16-row passes; off by default.
+    l0_replay: bool = false,
 };
 
 pub const Engine = struct {
@@ -53,7 +55,7 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp, cap_in, o.host_cache);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp, cap_in, o.host_cache, o.l0_replay);
         e.* = .{
             .gpa = gpa,
             .r = runner,
