@@ -126,6 +126,7 @@ const Rig = struct {
         r.c.rank = 0;
         r.c.failed = false;
         r.c.round_graph = null;
+        r.c.roce = null;
         r.c.comm = @ptrFromInt(0x1000);
         r.c.link = .{ .fd = r.pair[0] };
         r.c.timeout_ms = 1000;
@@ -344,4 +345,31 @@ test "shared expert composition keeps whole direct slots and split full-K output
     try std.testing.expectEqual(@as(usize, 0x600), recorded()[Rec.n - 1].f);
     try std.testing.expectEqual(qmmf_id, recorded()[Rec.n - 2].f);
     for (recorded()) |c| try std.testing.expect(c.f != strided_id);
+}
+
+test "split out lane column-parallel cut runs local half-K matmulF32 and one FP32 sum without gathers or copies" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    var r: Rig = undefined;
+    try r.init();
+    defer r.deinit();
+    const z: cuda.DeviceBuffer = .{ .d = &r.d, .ptr = 0, .len = 0 };
+    for ([_]usize{ 1, 4, 64, 256 }) |n| for (0..2) |rank| {
+        r.c.rank = rank;
+        const cut = try Cut.init(out_k, 2, rank);
+        var lw: Layer = undefined;
+        lw.heads = .half;
+        lw.dense_cut = cut;
+        lw.out = .{ .w = z, .s = z, .b = z, .n = dims, .k = out_k / 2, .native = cuda.modelopt.bf16Weight(0x2000, dims, out_k / 2) };
+        var p = r.pass(n, true);
+        Rec.n = 0;
+        try std.testing.expectEqual(@as(usize, 1), try split_lane.out(&p, x_at, 0x20, &lw));
+        const calls = recorded();
+        try std.testing.expect(calls.len == 2 or calls.len == 3);
+        try std.testing.expectEqual(qmmf_id, calls[0].f);
+        try std.testing.expectEqual(@as(i64, x_at), calls[0].a[0]);
+        try std.testing.expectEqual(@as(i64, @intCast(dims * 1_000_000 + out_k / 2)), calls[0].a[4]);
+        try std.testing.expectEqual(@as(i64, out_k / 2), calls[0].a[5]);
+        try std.testing.expectEqual(Call{ .kind = .sum, .a = .{ @intCast(part_at), @intCast(part_at), @intCast(n * dims), @backingInt(nccl.DataType.f32), @backingInt(nccl.RedOp.sum), 0 } }, calls[calls.len - 1]);
+        for (calls) |c| try std.testing.expect(c.kind != .gather and c.f != copy_id);
+    };
 }
