@@ -409,3 +409,34 @@ test "Mini Metal fills a prompt a chunk a call to the whole pass's first row and
     try std.testing.expectEqual(whole_first, try b.read(try b.first(&stepped, ids.len)));
     try expectFirstRow(whole_row, try b.firstRow(&stepped));
 }
+
+test "Mini Metal releases a stepped prompt's cache and budget when it is cancelled between two steps" {
+    const dir = try checkpoint();
+    const ids = prompt(64, 7);
+    const cuts = [_]u32{ 20, 41 };
+    const model = try Model.load(gpa, io, dir);
+    defer model.deinit();
+    const target = try backend.Metal.init(gpa, model, .{ .capacity = context, .streams = 2, .budget = 2 * st.cacheBytes(context) });
+    defer target.deinit();
+    const b = target.backend();
+    const Flag = struct {
+        var cancelled = false;
+        fn check(_: *anyopaque) bool {
+            return cancelled;
+        }
+    };
+    var dummy: u8 = 0;
+    Flag.cancelled = false;
+    var s = try lanes.Stream.init(gpa, .{ .id = "cut", .prompt = &ids, .max_new = made, .drafts = false, .chunks = &cuts, .cancel_check = .{ .ptr = &dummy, .check = Flag.check } });
+    defer s.deinit(gpa);
+    defer b.release(&s);
+    const held = target.held;
+    try std.testing.expect(!try b.vtable.prefill_step.?(b.ptr, &s, 0));
+    try std.testing.expectEqual(@as(u32, 20), s.fill_at.load(.monotonic));
+    try std.testing.expect(target.held > held);
+    try std.testing.expect(target.caches.contains(&s));
+    Flag.cancelled = true;
+    try std.testing.expectError(error.Cancelled, b.vtable.prefill_step.?(b.ptr, &s, 0));
+    try std.testing.expect(!target.caches.contains(&s));
+    try std.testing.expectEqual(held, target.held);
+}

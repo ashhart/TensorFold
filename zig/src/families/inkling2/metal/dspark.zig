@@ -498,7 +498,7 @@ fn nowNs() i128 {
 test "Mini taps and block depth match checkpoint section eight" {
     try std.testing.expectEqualSlices(u32, &.{ 5, 23, 41, 48 }, &tap_list);
     try std.testing.expectEqual(@as(u32, 48), tap_list[3]);
-    try std.testing.expectEqual(attention_units.scoreBytes(1024), Drafter.scoreBytes(1024));
+    try std.testing.expectEqual(attention_units.scoreBytes(1024), Drafter.scoreBytes(1024, true));
 }
 
 test "DSpark exposes batched priced chances, sampled fallback, and copy_first" {

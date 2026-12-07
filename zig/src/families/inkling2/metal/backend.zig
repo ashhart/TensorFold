@@ -124,6 +124,7 @@ pub const Metal = struct {
         if (!self.prepared) return error.UnpreparedInkling2Taps;
         const cache = try self.cacheOf(stream);
         var tp = cache.tap;
+        // A prompt's rows may sit in the fill tap; a stale one is refused by generation, and the first error is kept.
         const off = st.featureOffset(tp, start, count, self.tap_gen) catch |err| blk: {
             tp = cache.fill_tap;
             break :blk st.featureOffset(tp, start, count, self.tap_gen) catch return err;
@@ -176,7 +177,7 @@ pub const Metal = struct {
         return draws.draw(self.gpa, l, self.values, sampling, position, mask);
     }
 
-    fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
+    pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
         return prefill.feed(self, cache, ids, stream, pictures);
     }
 
