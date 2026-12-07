@@ -375,10 +375,7 @@ pub fn ngramTableCount(config: *const Config, layout: NgramLayout) !usize {
 
 /// Number of n-gram table tensors stored for `s` and `layout`.
 pub fn ngramTableCountForShape(s: shape_mod.Shape, layout: NgramLayout) usize {
-    return switch (layout) {
-        .sharded => s.ngram_shards,
-        .per_head => s.ngramTotalHeads(),
-    };
+    return if (layout == .per_head) s.ngramTotalHeads() else s.ngram_shards;
 }
 
 pub const Inventory = struct {

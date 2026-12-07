@@ -13,7 +13,6 @@ const head_mod = @import("head.zig");
 const mixers = @import("mixers.zig");
 const index = @import("../index.zig");
 const gdn = @import("gdn_replay.zig");
-const tfq6_pack = @import("tfq6_pack.zig");
 
 pub const Options = struct {
     device: c_int = 0,
@@ -143,18 +142,11 @@ pub const Engine = struct {
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        const has_tfq6 = try tfq6_pack.marked(io, dir);
-        if (has_tfq6 and o.world > 1) return error.UnsupportedFormat;
-        if (has_tfq6 and e.act != .bf16) return error.UnsupportedActivation;
-        const mtp_root = if (has_tfq6) blk: {
-            if (e.cfg.mtp.layers > 0) std.log.warn("Flash Next HIP: TFQ6 checkpoint skips MTP drafting", .{});
-            break :blk null;
-        } else index.optionalMtpRoot(map, e.cfg.mtp.layers);
-        e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, mtp_root, if (has_tfq6) .{ .io = io, .dir = dir } else null);
+        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, map);
+        e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.mtp_root, if (tfq6.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
-        const spelling = index.ngramSpelling(map);
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling, try index.ngramLayout(map, &e.cfg), e.act, has_tfq6);
+        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.has_tfq6);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);

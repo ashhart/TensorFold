@@ -219,8 +219,6 @@ pub const Rows = struct {
             const local_sc: ?Tensor = if (ck.has(sc_name)) try ck.get(sc_name) else null;
             const local_si: ?Tensor = if (ck.has(si_name)) try ck.get(si_name) else null;
             if (want_dtype == .bf16) {
-                if (ck.has(try std.fmt.allocPrint(a, "{s}.scales", .{stem})) or ck.has(try std.fmt.allocPrint(a, "{s}.biases", .{stem})))
-                    return error.BadFp8Table;
                 s.* = try openShard(a, w, n, dims, local_sc, local_si);
             } else {
                 const picked = try pickShardScale(local_sc, local_si, shared_scale);

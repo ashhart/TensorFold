@@ -3,7 +3,20 @@ const std = @import("std");
 const core = @import("core");
 const hip = @import("hip");
 const config = @import("../config.zig");
+const index = @import("../index.zig");
 const model = @import("model.zig");
+
+/// Single-device TFQ6 gate and MTP root selection shared by `engine.zig`.
+pub fn openCheck(io: std.Io, dir: []const u8, world: usize, act: model.Kind, mtp_layers: usize, map: std.json.ObjectMap) !struct { has_tfq6: bool, mtp_root: ?[]const u8 } {
+    const has_tfq6 = try marked(io, dir);
+    if (has_tfq6 and world > 1) return error.UnsupportedFormat;
+    if (has_tfq6 and act != .bf16) return error.UnsupportedActivation;
+    if (has_tfq6) {
+        if (mtp_layers > 0) std.log.warn("Flash Next HIP: TFQ6 checkpoint skips MTP drafting", .{});
+        return .{ .has_tfq6 = true, .mtp_root = null };
+    }
+    return .{ .has_tfq6 = false, .mtp_root = index.optionalMtpRoot(map, mtp_layers) };
+}
 
 const Allocator = std.mem.Allocator;
 const quant = core.quant;
@@ -398,4 +411,41 @@ test "tfq6_pack: shardBytes validates header alignment/sections and routerRows r
     defer a.free(rq);
     try std.testing.expectEqual(@as(f32, 1.0), rq[0]); // 0 * 2 + 1
     try std.testing.expectEqual(@as(f32, 3.0), rq[1]); // 1 * 2 + 1
+}
+
+test "admitWithTfq6 caps experts at 1023, topk at 31, and exempts FP8 PLE rows from MLX group size" {
+    const native = @import("native.zig");
+    const a = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var c = try config.parse(a, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    var problem: []const u8 = "";
+    var e1024 = c;
+    e1024.experts = 1024;
+    try std.testing.expectError(error.Refused, native.admitWithTfq6(arena.allocator(), a, &e1024, "{}", 1, 0, 1, 1 << 40, 1, true, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "1..1023") != null);
+    var k32 = c;
+    k32.topk = 32;
+    try std.testing.expectError(error.Refused, native.admitWithTfq6(arena.allocator(), a, &k32, "{}", 1, 0, 1, 1 << 40, 1, true, &problem));
+    // 125B geometry has ple_dim/heads = 160 (not divisible by group=64), which FP8 PLE must still admit
+    var fp8_c = c;
+    fp8_c.global_affine = .{ .bits = 4, .group = 64 };
+    const bytes = @embedFile("../fixtures/index.json");
+    const no_sw = try std.mem.replaceOwned(u8, a, bytes, ".mlp.switch_mlp.", ".mlp.moved_sw.");
+    defer a.free(no_sw);
+    const no_sh = try std.mem.replaceOwned(u8, a, no_sw, ".mlp.shared_expert.", ".mlp.moved_sh.");
+    defer a.free(no_sh);
+    var fp8_idx = try a.dupe(u8, no_sh);
+    defer a.free(fp8_idx);
+    for (0..c.ngram_shards) |si| {
+        var b1: [48]u8 = undefined;
+        var b2: [48]u8 = undefined;
+        const t1 = try std.mem.replaceOwned(u8, a, fp8_idx, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.scales", .{si}), try std.fmt.bufPrint(&b2, "ngram_embedding.shard_{d}.weight_scale", .{si}));
+        defer a.free(t1);
+        const t2 = try std.mem.replaceOwned(u8, a, t1, try std.fmt.bufPrint(&b1, "ngram_embedding.shard_{d}.biases", .{si}), try std.fmt.bufPrint(&b2, "ngram_embedding.shard_{d}.unused", .{si}));
+        a.free(fp8_idx);
+        fp8_idx = t2;
+    }
+    _ = try native.admitWithTfq6(arena.allocator(), a, &fp8_c, fp8_idx, 1, 0, 1, 1 << 40, 1024, true, &problem);
 }
