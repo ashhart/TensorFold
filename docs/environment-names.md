@@ -631,6 +631,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_KDA_DECODE_WIDE` | release, tool, test | other |
 | `TF_GLM_KDA_PAD` | release, tool, test | other |
 | `TF_GLM_KEEP_SEQS` | release, tool, test | other |
+| `TF_GLM_KEYED_DRAFTS` | release, tool, test | other |
 | `TF_GLM_KV_HOST` | release, tool, test | other |
 | `TF_GLM_KV_HOST_GIB` | release, tool, test | other |
 | `TF_GLM_KV_HOST_SHARED` | release, tool, test | other |
