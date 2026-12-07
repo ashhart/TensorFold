@@ -19,6 +19,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Server: `serve --workspace DIR --workspace-state DIR` (off by default) lets `POST /v1/completions` reuse a workspace's prompt tokens across revisions, each bound to its source file's bytes (#4425).
 
 - Intel Arc Pro B70 (XPU): serve Qwen4 TFQ Ultra 4.50 across one to four cards with calibrated TFQ6 packed experts and contract gates (#6454, refs #6427, #6488). Thanks to @supernovae.
+- GLM-5.3-Flash on CUDA, TP=2: opt-in `TF_GLM_PREFILL_TRACE=PATH` writes a per-rank cold-prefill stage ledger (attention, experts, MTP, exchanges, host gaps); tokens are unchanged, and unset keeps the untraced launches (#5418).
 
 - GLM on CUDA: `TF_GLM_INDEX_SHARE=1` (default off) scores shared kept-prefix index pools once per run across a decode window's streams, cutting per-step time by 15.3%-22.2% at TP=4 on GB10 with identical tokens (#7060). Thanks to @Bizuayeu.
 

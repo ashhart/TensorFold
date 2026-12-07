@@ -274,8 +274,9 @@ pub const Engine = struct {
         e.w.deinit();
         e.pieces.deinit();
         e.m.deinit();
-        e.stream.deinit();
+        // The ledger closes while its stream lives, so events still in flight can complete before the receipt.
         @import("cuda_prefill_trace.zig").close(e.prefill_trace);
+        e.stream.deinit();
         e.gpa.free(e.spans);
         e.gpa.destroy(e.backend);
         const gpa = e.gpa;
