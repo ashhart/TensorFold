@@ -7,12 +7,12 @@ const Row = struct { symbol: []const u8, regs: [5]u32, static: [5]u32 };
 
 /// All bound at 128 threads; argmax_part_m8 and _m16 also keep an 8-byte stack frame on sm_80, 86 and 89.
 pub const rows = [_]Row{
-    .{ .symbol = "tf_qwen4_bf16_argmax_join", .regs = .{ 22, 20, 20, 22, 22 }, .static = .{ 64, 64, 64, 1088, 1088 } },
-    .{ .symbol = "tf_qwen4_bf16_argmax_part_m1", .regs = .{ 80, 80, 80, 56, 56 }, .static = .{ 64, 64, 64, 1088, 1088 } },
-    .{ .symbol = "tf_qwen4_bf16_argmax_part_m16", .regs = .{ 168, 168, 168, 168, 168 }, .static = .{ 1024, 1024, 1024, 2048, 2048 } },
-    .{ .symbol = "tf_qwen4_bf16_argmax_part_m2", .regs = .{ 64, 64, 64, 64, 64 }, .static = .{ 128, 128, 128, 1152, 1152 } },
-    .{ .symbol = "tf_qwen4_bf16_argmax_part_m4", .regs = .{ 72, 72, 72, 78, 78 }, .static = .{ 256, 256, 256, 1280, 1280 } },
-    .{ .symbol = "tf_qwen4_bf16_argmax_part_m8", .regs = .{ 96, 96, 96, 128, 128 }, .static = .{ 512, 512, 512, 1536, 1536 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_join", .regs = .{ 22, 20, 20, 22, 22 }, .static = .{ 64, 64, 64, 64, 64 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m1", .regs = .{ 80, 80, 80, 56, 56 }, .static = .{ 64, 64, 64, 64, 64 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m16", .regs = .{ 168, 168, 168, 168, 168 }, .static = .{ 1024, 1024, 1024, 1024, 1024 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m2", .regs = .{ 64, 64, 64, 64, 64 }, .static = .{ 128, 128, 128, 128, 128 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m4", .regs = .{ 72, 72, 72, 78, 78 }, .static = .{ 256, 256, 256, 256, 256 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m8", .regs = .{ 96, 96, 96, 128, 128 }, .static = .{ 512, 512, 512, 512, 512 } },
     .{ .symbol = "tf_qwen4_fast_bf16_gen_m1", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
     .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_nan", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
     .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_repeat", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
