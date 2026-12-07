@@ -16,7 +16,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
         text = try std.mem.concat(a, u8, &.{ text[0..at], text[end..] });
     }
     for ([_][]const u8{ "simd_sum", "threadgroup_barrier", "atomic_" }) |s| if (std.mem.indexOf(u8, text, s) != null) return error.CrossThreadKernel;
-    return std.mem.concat(a, u8, &.{ "#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\nnamespace dflash2 {\n", text, runners });
+    return std.mem.concat(a, u8, &.{ "#define TF_METAL_STRICT_BFLOAT 1\n#include \"hc_native_support.h\"\nnamespace dflash2 {\nusing ulong = uint64_t;\n", text, runners });
 }
 const runners =
     \\} // namespace dflash2
