@@ -54,14 +54,13 @@ pub fn held(ptr: *anyopaque, s: *lanes.Stream, _: @import("std").mem.Allocator) 
 pub fn blockChances(requests: anytype, records: anytype, priced: bool) !void {
     const dflash = @import("dflash.zig");
     const cut = if (priced) @as(f64, 0) else try dflash.confidence();
+    blockChancesWithCut(requests, records, priced, cut);
+}
+
+/// The current drafter's stream-count policy supplies its cut; pricing only bypasses that cut when selected.
+pub fn blockChancesWithCut(requests: anytype, records: anytype, priced: bool, cut: f64) void {
     for (requests, records) |r, l| {
-        l.held_n = @min(r.depth, dflash.BLOCK - 1);
-        if (priced) continue;
-        var chain: f64 = 1;
-        for (l.chances[0..l.held_n], 0..) |*c, j| {
-            chain *= c.*;
-            if (j > 0 and chain < cut) c.* = 0;
-            if (c.* == 0) chain = 0;
-        }
+        l.held_n = @min(r.depth, @import("dflash.zig").BLOCK - 1);
+        if (!priced) @import("dflash_draw.zig").holdChain(l.chances[0..l.held_n], cut);
     }
 }

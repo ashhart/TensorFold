@@ -568,7 +568,6 @@ pub const Forward = struct {
             if (!b.prefill) try m.draft.project(f.set(), &f.m.q4, if (f.m.tfq3) |*x| x else null, f.stream, b.fnormed, b.fxs, b.logits, 1);
         }
     }
-
     /// forward.commit: keep the first `keep` rows; window KDA layers take new states (replayed if fewer), conv shifted.
     pub fn commit(f: *const Forward, keep: usize) !void {
         for (f.ranks) |r| {
