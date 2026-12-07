@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
+
 - Amazon Ergo (1.1T MXFP4): add native family config, OCP MXFP4 E2M1/E8M0 layout and row-invariant reference, named single-Mac refusal, and 0-ULP 176/80 canonical 2-Mac pair planning (#5951, #6768).
 
 
