@@ -10,3 +10,7 @@ pub fn linkCapacity(cap: usize, media: ?images_mod.Limits) !usize {
     const words = std.math.mul(usize, spans, 3) catch return error.TooManyImages;
     return @max(cap, words);
 }
+
+test "a small text context still sizes the link for every offered media span" {
+    try std.testing.expectEqual(@as(usize, 792), try linkCapacity(64, .{ .image_tokens = 2048, .max_images = 8, .video_tokens = 4096, .max_videos = 2, .max_frames = 256 }));
+}
