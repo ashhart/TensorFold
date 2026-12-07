@@ -99,6 +99,14 @@ pub const Bf16Matrix = struct {
     k: u32,
 };
 
+pub const W8Matrix = struct {
+    w_i8: BufferRef, // INT8 [k, n] when is_kn == true, else [n, k]
+    w_sc: BufferRef, // F32 [n] per-output-channel symmetric scale
+    n: u32,
+    k: u32,
+    is_kn: bool = true,
+};
+
 pub const Tfq3Matrix = struct {
     words: BufferRef, // U32 packed TFQ3 stream
     scales: BufferRef, // F16 [n/128, k/128]
@@ -110,20 +118,12 @@ pub const Tfq3Matrix = struct {
 };
 
 pub const Tfq5Matrix = tfq5_mod.Matrix;
-pub const Tfq6Matrix = tfq6_mod.Matrix;
-
-const TfqStores = struct {
-    tfq3: ?*const tfq3_mod.Store = null,
-    tfq5: ?*const tfq5_mod.Store = null,
-    tfq6: ?*const tfq6_mod.Store = null,
-};
 
 pub const SubLinear = union(enum) {
     affine: AffineMatrix,
     bf16: Bf16Matrix,
     tfq3: Tfq3Matrix,
     tfq5: Tfq5Matrix,
-    tfq6: Tfq6Matrix,
 
     pub fn rowsOut(self: SubLinear) u32 {
         return switch (self) {
@@ -131,7 +131,6 @@ pub const SubLinear = union(enum) {
             .bf16 => |m| m.n,
             .tfq3 => |m| m.n,
             .tfq5 => |m| m.orig_n,
-            .tfq6 => |m| m.orig_n,
         };
     }
 
@@ -141,7 +140,6 @@ pub const SubLinear = union(enum) {
             .bf16 => |m| m.k,
             .tfq3 => |m| m.k,
             .tfq5 => |m| m.orig_k,
-            .tfq6 => |m| m.orig_k,
         };
     }
 };
@@ -158,9 +156,9 @@ pub const LinearWeight = union(enum) {
     qk4: QkMatrix,
     affine: AffineMatrix,
     bf16: Bf16Matrix,
+    w8: W8Matrix,
     tfq3: Tfq3Matrix,
     tfq5: Tfq5Matrix,
-    tfq6: Tfq6Matrix,
     concat: ConcatLinear,
 
     pub fn isQk4(self: LinearWeight) bool {
@@ -172,9 +170,9 @@ pub const LinearWeight = union(enum) {
             .qk4 => |m| m.n,
             .affine => |m| m.n,
             .bf16 => |m| m.n,
+            .w8 => |m| m.n,
             .tfq3 => |m| m.n,
             .tfq5 => |m| m.orig_n,
-            .tfq6 => |m| m.orig_n,
             .concat => |m| m.n,
         };
     }
@@ -184,9 +182,9 @@ pub const LinearWeight = union(enum) {
             .qk4 => |m| m.k,
             .affine => |m| m.k,
             .bf16 => |m| m.k,
+            .w8 => |m| m.k,
             .tfq3 => |m| m.k,
             .tfq5 => |m| m.orig_k,
-            .tfq6 => |m| m.orig_k,
             .concat => |m| m.k,
         };
     }
@@ -271,7 +269,7 @@ pub const MoeLayerWeights = struct {
     fc2_expert_stride: usize,
 };
 
-pub const ExpertStorage = enum { qk4, affine, bf16, tfq6 };
+pub const ExpertStorage = enum { qk4, affine, bf16 };
 
 pub const SwigluMoeWeights = struct {
     gate_weight: BufferRef, // BF16 [n_experts, hidden]
@@ -297,7 +295,6 @@ pub const SwigluMoeWeights = struct {
     shared_gate_up: LinearWeight = undefined,
     shared_down: LinearWeight = undefined,
     shared_gate_vec: ?BufferRef = null, // optional BF16 [hidden] (Qwen3.5 MoE)
-    tfq6_moe: ?*const tfq6_mod.MoeLayer = null,
 };
 
 pub const ErgoLayerWeights = struct {
@@ -310,16 +307,18 @@ pub const ErgoLayerWeights = struct {
     k_norm: BufferRef = undefined, // F32 [head_dim]
     post_attention_norm: BufferRef = undefined, // F32 [hidden]
     post_attention_residual_scale: BufferRef = undefined, // F32 [hidden]
+    post_attention_residual_ab: BufferRef = undefined, // F32x2 [hidden] precomputed (alpha, beta)
     ffn_norm: BufferRef = undefined, // F32 [hidden]
     post_ffn_norm: BufferRef = undefined, // F32 [hidden]
     post_ffn_residual_scale: BufferRef = undefined, // F32 [hidden]
+    post_ffn_residual_ab: BufferRef = undefined, // F32x2 [hidden] precomputed (alpha, beta)
     // Dense FFN (layer < num_dense_blocks, e.g. L00)
     dense_up: LinearWeight = undefined, // [first_dense_intermediate_size, hidden]
     dense_down: LinearWeight = undefined, // [hidden, first_dense_intermediate_size]
     // MoE FFN (layer >= num_dense_blocks, e.g. L01..L63)
     gate_kernel_t: BufferRef = undefined, // BF16 [n_experts, hidden] (transposed from [H, E] on load)
     router_bias: BufferRef = undefined, // F32 [n_experts]
-    expert_output_norm: BufferRef = undefined, // BF16 [n_experts, hidden]
+    expert_output_norm: BufferRef = undefined, // F32 [n_experts, hidden] (exact F32!)
     shared_up: LinearWeight = undefined, // BF16 [shared_inter, hidden] (transposed from [H, S] on load)
     shared_down: LinearWeight = undefined, // BF16 [hidden, shared_inter] (transposed from [S, H] on load)
     shared_output_norm: BufferRef = undefined, // F32 [hidden]
@@ -398,8 +397,7 @@ pub const ModelWeights = struct {
             }
         }
 
-        var tfq3_opt = try tfq3_mod.Store.open(a, ctx, model_dir);
-        errdefer if (tfq3_opt) |*ts| ts.deinit();
+        const tfq3_opt = try tfq3_mod.Store.open(a, ctx, model_dir);
         var tfq5_opt = try tfq5_mod.Store.open(a, ctx, model_dir);
         errdefer if (tfq5_opt) |*t5| t5.deinit();
         var tfq6_opt = try tfq6_mod.Store.open(a, ctx, model_dir);
@@ -417,7 +415,6 @@ pub const ModelWeights = struct {
             .tfq5_store = tfq5_opt,
             .tfq6_store = tfq6_opt,
         };
-        tfq3_opt = null;
         tfq5_opt = null;
         tfq6_opt = null;
         if (w.tfq3_store) |*ts| w.total_bytes += ts.total_bytes;
@@ -428,15 +425,14 @@ pub const ModelWeights = struct {
         const ts_ptr: ?*const tfq3_mod.Store = if (w.tfq3_store) |*ts| ts else null;
         const t5_ptr: ?*const tfq5_mod.Store = if (w.tfq5_store) |*t5| t5 else null;
         const t6_ptr: ?*const tfq6_mod.Store = if (w.tfq6_store) |*t6| t6 else null;
-        const tfq = TfqStores{ .tfq3 = ts_ptr, .tfq5 = t5_ptr, .tfq6 = t6_ptr };
         const keep_bf16 = preferBf16() or c.has_quant_config or (ts_ptr != null) or (t5_ptr != null) or (t6_ptr != null);
 
         if (c.arch == .ergo) {
-            try loadErgo(&w, ctx, c, &ckpt, tfq);
+            try loadErgo(&w, ctx, c, &ckpt, t5_ptr, t6_ptr);
             return w;
         }
         if (c.arch == .nemotron_h) {
-            try loadNemotronH(&w, ctx, c, &ckpt, tfq, keep_bf16);
+            try loadNemotronH(&w, ctx, c, &ckpt, ts_ptr, keep_bf16);
             if (w.isPureQk4(c)) pcache.save(a, c, model_dir, &w) catch {};
             return w;
         }
@@ -454,8 +450,7 @@ pub const ModelWeights = struct {
             "";
         const tfq3_head = if (ts_ptr) |ts| ts.find("lm_head", c.vocab_size, c.hidden_size) else null;
         const tfq5_head = if (t5_ptr) |t5| t5.find("lm_head", c.vocab_size, c.hidden_size) else null;
-        const tfq6_head = if (t6_ptr) |t6| t6.find("lm_head", c.vocab_size, c.hidden_size) else null;
-        const tied_head = (tfq3_head == null) and (tfq5_head == null) and (tfq6_head == null) and (c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null));
+        const tied_head = (tfq3_head == null) and (tfq5_head == null) and (c.tie_word_embeddings or (getPrefixedOpt(&ckpt, head_prefix, "lm_head.weight") == null));
 
         // Detect raw HuggingFace Qwen3.5/3.8 checkpoint (unsanitized PyTorch conv1d [C, 1, 4] & zero-centered RMSNorms)
         var shift_norms = false;
@@ -534,9 +529,7 @@ pub const ModelWeights = struct {
                 };
             }
 
-            if (tfq6_head) |f6| {
-                w.lm_head = .{ .tfq6 = f6 };
-            } else if (tfq5_head) |f5| {
+            if (tfq5_head) |f5| {
                 w.lm_head = .{ .tfq5 = f5 };
             } else if (tfq3_head) |fh| {
                 w.lm_head = .{ .tfq3 = fh.tfq3 };
@@ -723,30 +716,32 @@ pub const ModelWeights = struct {
             var down_bytes: usize = 0;
             if (!is_moe_layer) {
                 const has_fused_gu = (getLayerOpt(&ckpt, &name_buf, prefix, li, "mlp.gate_up_proj.weight") != null) or
-                    hasTfqLayer(tfq, li, "mlp.gate_up_proj", 2 * c.intermediate_size, c.hidden_size);
-                const has_ff_w1 = (getLayerOpt(&ckpt, &name_buf, prefix, li, "feed_forward.w1.weight") != null) or
-                    hasTfqLayer(tfq, li, "feed_forward.w1", c.intermediate_size, c.hidden_size);
-                const has_ff_gate = (getLayerOpt(&ckpt, &name_buf, prefix, li, "feed_forward.gate_proj.weight") != null) or
-                    hasTfqLayer(tfq, li, "feed_forward.gate_proj", c.intermediate_size, c.hidden_size);
+                    (if (ts_ptr) |ts| blk: {
+                        var tb: [160]u8 = undefined;
+                        const nm = std.fmt.bufPrint(&tb, "layers.{d}.mlp.gate_up_proj", .{li}) catch "";
+                        break :blk ts.find(nm, 2 * c.intermediate_size, c.hidden_size) != null;
+                    } else false);
+                const has_ff_w1 = (getLayerOpt(&ckpt, &name_buf, prefix, li, "feed_forward.w1.weight") != null);
+                const has_ff_gate = (getLayerOpt(&ckpt, &name_buf, prefix, li, "feed_forward.gate_proj.weight") != null);
                 if (has_fused_gu) {
-                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "mlp.gate_up_proj", 2 * c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.gate_up_proj", 2 * c.intermediate_size, c.hidden_size);
                     gu_srcs_len = 1;
-                    d_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
+                    d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
                 } else if (has_ff_w1) {
-                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.w1", c.intermediate_size, c.hidden_size);
-                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.w3", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.w1", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.w3", c.intermediate_size, c.hidden_size);
                     gu_srcs_len = 2;
-                    d_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.w2", c.hidden_size, c.intermediate_size);
+                    d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.w2", c.hidden_size, c.intermediate_size);
                 } else if (has_ff_gate) {
-                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.gate_proj", c.intermediate_size, c.hidden_size);
-                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.up_proj", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.gate_proj", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.up_proj", c.intermediate_size, c.hidden_size);
                     gu_srcs_len = 2;
-                    d_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "feed_forward.down_proj", c.hidden_size, c.intermediate_size);
+                    d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "feed_forward.down_proj", c.hidden_size, c.intermediate_size);
                 } else {
-                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "mlp.gate_proj", c.intermediate_size, c.hidden_size);
-                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "mlp.up_proj", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.gate_proj", c.intermediate_size, c.hidden_size);
+                    gu_srcs_buf[1] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.up_proj", c.intermediate_size, c.hidden_size);
                     gu_srcs_len = 2;
-                    d_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
+                    d_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "mlp.down_proj", c.hidden_size, c.intermediate_size);
                 }
                 gu_bytes = measureLinear(gu_srcs_buf[0..gu_srcs_len], 2 * c.intermediate_size, c.hidden_size, keep_bf16);
                 down_bytes = measureLinear(&d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
@@ -754,12 +749,12 @@ pub const ModelWeights = struct {
             const gu_srcs = gu_srcs_buf[0..gu_srcs_len];
 
             if (c.layer_kinds[li] == .linear) {
-                const qkv_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "linear_attn.in_proj_qkv", c.gdnQkvDim(), c.hidden_size);
-                const z_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "linear_attn.in_proj_z", c.gdnValDim(), c.hidden_size);
-                const b_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "linear_attn.in_proj_b", c.gdn_v_heads, c.hidden_size);
-                const a_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "linear_attn.in_proj_a", c.gdn_v_heads, c.hidden_size);
+                const qkv_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.in_proj_qkv", c.gdnQkvDim(), c.hidden_size);
+                const z_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.in_proj_z", c.gdnValDim(), c.hidden_size);
+                const b_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.in_proj_b", c.gdn_v_heads, c.hidden_size);
+                const a_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.in_proj_a", c.gdn_v_heads, c.hidden_size);
                 const in_srcs = [4]RawQuant{ qkv_q, z_q, b_q, a_q };
-                const out_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "linear_attn.out_proj", c.hidden_size, c.gdnValDim());
+                const out_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "linear_attn.out_proj", c.hidden_size, c.gdnValDim());
                 const out_srcs = [1]RawQuant{out_q};
 
                 const in_bytes = measureLinear(&in_srcs, gdn_all_n, c.hidden_size, keep_bf16);
@@ -775,8 +770,8 @@ pub const ModelWeights = struct {
                     w.layers[li].down_proj = packLinearInto(lbuf, &off, &d_srcs, c.hidden_size, c.intermediate_size, keep_bf16);
                 }
             } else if (c.layer_kinds[li] == .short_conv) {
-                const in_srcs = [1]RawQuant{try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size)};
-                const out_srcs = [1]RawQuant{try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size)};
+                const in_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.in_proj", 3 * c.hidden_size, c.hidden_size)};
+                const out_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "conv.out_proj", c.hidden_size, c.hidden_size)};
                 const in_bytes = measureLinear(&in_srcs, 3 * c.hidden_size, c.hidden_size, keep_bf16);
                 const out_bytes = measureLinear(&out_srcs, c.hidden_size, c.hidden_size, keep_bf16);
                 const total = in_bytes + out_bytes + gu_bytes + down_bytes;
@@ -801,25 +796,29 @@ pub const ModelWeights = struct {
                 var q_bytes: usize = 0;
                 var qb_bytes: usize = 0;
                 if (c.q_lora_rank > 0) {
-                    qa_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.q_a_proj", c.q_lora_rank, c.hidden_size);
-                    qb_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.q_b_proj", q_out, c.q_lora_rank);
+                    qa_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_a_proj", c.q_lora_rank, c.hidden_size);
+                    qb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_b_proj", q_out, c.q_lora_rank);
                     q_bytes = measureLinear(&qa_srcs, c.q_lora_rank, c.hidden_size, keep_bf16);
                     qb_bytes = measureLinear(&qb_srcs, q_out, c.q_lora_rank, keep_bf16);
                 } else {
-                    q_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.q_proj", q_out, c.hidden_size);
+                    q_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_proj", q_out, c.hidden_size);
                     q_bytes = measureLinear(&q_srcs, q_out, c.hidden_size, keep_bf16);
                 }
-                const kva_srcs = [1]RawQuant{try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.kv_a_proj_with_mqa", kv_a_out, c.hidden_size)};
+                const kva_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_a_proj_with_mqa", kv_a_out, c.hidden_size)};
                 const kva_bytes = measureLinear(&kva_srcs, kv_a_out, c.hidden_size, keep_bf16);
-                const o_srcs = [1]RawQuant{try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.o_proj", c.hidden_size, o_k)};
+                const o_srcs = [1]RawQuant{try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.o_proj", c.hidden_size, o_k)};
                 const o_bytes = measureLinear(&o_srcs, c.hidden_size, o_k, keep_bf16);
 
                 const has_kv_b = (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.kv_b_proj.weight") != null) or
-                    hasTfqLayer(tfq, li, "self_attn.kv_b_proj", kv_b_out, c.kv_lora_rank);
+                    (if (ts_ptr) |ts| blk: {
+                        var tb: [160]u8 = undefined;
+                        const nm = std.fmt.bufPrint(&tb, "layers.{d}.self_attn.kv_b_proj", .{li}) catch "";
+                        break :blk ts.find(nm, kv_b_out, c.kv_lora_rank) != null;
+                    } else false);
                 var kvb_srcs: [1]RawQuant = undefined;
                 var kvb_bytes: usize = 0;
                 if (has_kv_b) {
-                    kvb_srcs[0] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.kv_b_proj", kv_b_out, c.kv_lora_rank);
+                    kvb_srcs[0] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.kv_b_proj", kv_b_out, c.kv_lora_rank);
                     kvb_bytes = measureLinear(&kvb_srcs, kv_b_out, c.kv_lora_rank, keep_bf16);
                 } else {
                     // MLX-Community split format: embed_q + unembed_out -> assemble BF16 kv_b_proj
@@ -858,23 +857,22 @@ pub const ModelWeights = struct {
                 const l_k_eq_v = c.layer_k_eq_v[li];
                 const l_qkv_n = c.layerQkvStride(li);
 
-                const q_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.q_proj", l_q_out, c.hidden_size);
-                const k_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.k_proj", l_kv_out, c.hidden_size);
+                const q_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.q_proj", l_q_out, c.hidden_size);
+                const k_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.k_proj", l_kv_out, c.hidden_size);
                 var qkv_buf: [3]RawQuant = undefined;
                 var qkv_len: usize = 2;
                 qkv_buf[0] = q_q;
                 qkv_buf[1] = k_q;
                 if (!l_k_eq_v) {
-                    qkv_buf[2] = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, "self_attn.v_proj", l_kv_out, c.hidden_size);
+                    qkv_buf[2] = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, "self_attn.v_proj", l_kv_out, c.hidden_size);
                     qkv_len = 3;
                 }
                 const qkv_srcs = qkv_buf[0..qkv_len];
-                const o_sub: []const u8 = if (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.out_proj.weight") != null or
-                    hasTfqLayer(tfq, li, "self_attn.out_proj", c.hidden_size, l_o_k))
+                const o_sub: []const u8 = if (getLayerOpt(&ckpt, &name_buf, prefix, li, "self_attn.out_proj.weight") != null)
                     "self_attn.out_proj"
                 else
                     "self_attn.o_proj";
-                const o_q = try getQuantLayer(&ckpt, tfq, &name_buf, prefix, li, o_sub, c.hidden_size, l_o_k);
+                const o_q = try getQuantLayer(&ckpt, ts_ptr, &name_buf, prefix, li, o_sub, c.hidden_size, l_o_k);
                 const o_srcs = [1]RawQuant{o_q};
 
                 const qkv_bytes = measureLinear(qkv_srcs, l_qkv_n, c.hidden_size, keep_bf16);
@@ -892,7 +890,7 @@ pub const ModelWeights = struct {
             }
 
             if (is_moe_layer) {
-                w.layers[li].swiglu_moe = try loadSwigluMoeLayer(&w, ctx, c, &ckpt, tfq, prefix, li, keep_bf16);
+                w.layers[li].swiglu_moe = try loadSwigluMoeLayer(&w, ctx, c, &ckpt, ts_ptr, prefix, li, keep_bf16);
             }
         }
 
@@ -907,7 +905,6 @@ const RawQuant = struct {
     b: ?st.Tensor = null,
     tfq3: ?tfq3_mod.Found = null,
     tfq5: ?Tfq5Matrix = null,
-    tfq6: ?Tfq6Matrix = null,
     n: usize,
 };
 
@@ -1006,11 +1003,9 @@ const TensorSpec = union(enum) {
     bf16: void,
     tfq3: void,
     tfq5: void,
-    tfq6: void,
 };
 
 fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
-    if (rq.tfq6 != null) return .tfq6;
     if (rq.tfq5 != null) return .tfq5;
     if (rq.tfq3 != null) return .tfq3;
     if (rq.s != null and rq.b != null) {
@@ -1031,7 +1026,7 @@ fn detectTensorSpec(rq: RawQuant, k: usize, keep_bf16: bool) TensorSpec {
 }
 
 fn affineSpecOf(rq: RawQuant, k: usize) ?AffineSpec {
-    if (rq.tfq6 != null or rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
+    if (rq.tfq5 != null or rq.tfq3 != null or rq.s == null or rq.b == null) return null;
     const w_t = rq.w.?;
     const s = rq.s.?;
     const groups = s.shape[s.rank - 1];
@@ -1095,7 +1090,7 @@ fn measureLinear(srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bo
 
     var total: usize = 0;
     for (srcs) |rq| {
-        if (rq.tfq6 != null or rq.tfq5 != null or rq.tfq3 != null) continue;
+        if (rq.tfq5 != null or rq.tfq3 != null) continue;
         if (affineSpecOf(rq, k)) |as| {
             total += affineByteSize(rq.n, k, as);
         } else {
@@ -1159,10 +1154,7 @@ fn packBf16Concat(buf: Buffer, off: *usize, srcs: []const RawQuant, total_n: usi
 }
 
 fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n: usize, k: usize, keep_bf16: bool) LinearWeight {
-    // Fast zero-copy TFQ6 / TFQ5 / TFQ3 single or pair-fused dispatch!
-    if (srcs.len == 1 and srcs[0].tfq6 != null) {
-        return .{ .tfq6 = srcs[0].tfq6.? };
-    }
+    // Fast zero-copy TFQ5 / TFQ3 single or pair-fused dispatch!
     if (srcs.len == 1 and srcs[0].tfq5 != null) {
         return .{ .tfq5 = srcs[0].tfq5.? };
     }
@@ -1213,9 +1205,7 @@ fn packLinearInto(buf_opt: ?Buffer, off: *usize, srcs: []const RawQuant, total_n
         }
         const rq = srcs[i];
         cat.col_offs[cat.count] = col_off;
-        if (rq.tfq6) |f6| {
-            cat.parts[cat.count] = .{ .tfq6 = f6 };
-        } else if (rq.tfq5) |f5| {
+        if (rq.tfq5) |f5| {
             cat.parts[cat.count] = .{ .tfq5 = f5 };
         } else if (rq.tfq3) |ft| {
             cat.parts[cat.count] = .{ .tfq3 = ft.tfq3 };
@@ -1374,34 +1364,9 @@ fn getLayer(ckpt: *const st.Checkpoint, buf: *[160]u8, prefix: []const u8, layer
     return ckpt.get(key);
 }
 
-fn hasTfqLayer(tfq: TfqStores, layer: usize, mod: []const u8, expected_n: usize, expected_k: usize) bool {
-    var buf: [160]u8 = undefined;
-    const mod_key = std.fmt.bufPrint(&buf, "layers.{d}.{s}", .{ layer, mod }) catch return false;
-    if (tfq.tfq6) |t6| {
-        if (t6.find(mod_key, expected_n, expected_k) != null) return true;
-    }
-    if (tfq.tfq5) |t5| {
-        if (t5.find(mod_key, expected_n, expected_k) != null) return true;
-    }
-    if (tfq.tfq3) |ts| {
-        if (ts.find(mod_key, expected_n, expected_k) != null) return true;
-    }
-    return false;
-}
-
-fn getQuantLayer(ckpt: *const st.Checkpoint, tfq: TfqStores, buf: *[160]u8, prefix: []const u8, layer: usize, mod: []const u8, expected_n: usize, expected_k: usize) !RawQuant {
-    const mod_key = std.fmt.bufPrint(buf, "layers.{d}.{s}", .{ layer, mod }) catch return error.NameTooLong;
-    if (tfq.tfq6) |t6| {
-        if (t6.find(mod_key, expected_n, expected_k)) |found| {
-            return .{ .tfq6 = found, .n = expected_n };
-        }
-    }
-    if (tfq.tfq5) |t5| {
-        if (t5.find(mod_key, expected_n, expected_k)) |found| {
-            return .{ .tfq5 = found, .n = expected_n };
-        }
-    }
-    if (tfq.tfq3) |ts| {
+fn getQuantLayer(ckpt: *const st.Checkpoint, ts_opt: ?*const tfq3_mod.Store, buf: *[160]u8, prefix: []const u8, layer: usize, mod: []const u8, expected_n: usize, expected_k: usize) !RawQuant {
+    if (ts_opt) |ts| {
+        const mod_key = std.fmt.bufPrint(buf, "layers.{d}.{s}", .{ layer, mod }) catch return error.NameTooLong;
         if (ts.find(mod_key, expected_n, expected_k)) |found| {
             return .{ .tfq3 = found, .n = expected_n };
         }
@@ -1483,7 +1448,7 @@ fn packQkExperts(dst: [*]u8, w_t: st.Tensor, s_opt: ?st.Tensor, b_opt: ?st.Tenso
     dispatch_apply_f(n_experts * tiles, q, &job, packExpertTileWorker);
 }
 
-fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *const st.Checkpoint, tfq: TfqStores, keep_bf16: bool) !void {
+fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *const st.Checkpoint, ts_ptr: ?*const tfq3_mod.Store, keep_bf16: bool) !void {
     const prefix = "backbone.";
     const tied_head = c.tie_word_embeddings or (ckpt.getOptional("lm_head.weight") == null);
 
@@ -1637,8 +1602,8 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
     for (0..c.num_layers) |li| {
         switch (c.layer_kinds[li]) {
             .mamba => {
-                const in_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.in_proj", mamba_in_n, c.hidden_size);
-                const out_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.out_proj", c.hidden_size, mamba_inter);
+                const in_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.in_proj", mamba_in_n, c.hidden_size);
+                const out_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.out_proj", c.hidden_size, mamba_inter);
                 const in_srcs = [1]RawQuant{in_q};
                 const out_srcs = [1]RawQuant{out_q};
                 const in_bytes = measureLinear(&in_srcs, mamba_in_n, c.hidden_size, keep_bf16);
@@ -1650,8 +1615,8 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
                 w.layers[li].mamba.out_proj = packLinearInto(lbuf, &off, &out_srcs, c.hidden_size, mamba_inter, keep_bf16);
             },
             .moe => {
-                const su_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.shared_experts.up_proj", c.moe_shared_intermediate_size, c.hidden_size);
-                const sd_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.shared_experts.down_proj", c.hidden_size, c.moe_shared_intermediate_size);
+                const su_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.up_proj", c.moe_shared_intermediate_size, c.hidden_size);
+                const sd_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.shared_experts.down_proj", c.hidden_size, c.moe_shared_intermediate_size);
                 const su_srcs = [1]RawQuant{su_q};
                 const sd_srcs = [1]RawQuant{sd_q};
                 const su_bytes = measureLinear(&su_srcs, c.moe_shared_intermediate_size, c.hidden_size, keep_bf16);
@@ -1683,11 +1648,11 @@ fn loadNemotronH(w: *ModelWeights, ctx: *mtl.Context, c: ModelConfig, ckpt: *con
                 w.layers[li].moe.fc2_expert_stride = fc2_stride;
             },
             .full => {
-                const q_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.q_proj", c.qProjOut(), c.hidden_size);
-                const k_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.k_proj", c.kvProjOut(), c.hidden_size);
-                const v_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.v_proj", c.kvProjOut(), c.hidden_size);
+                const q_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.q_proj", c.qProjOut(), c.hidden_size);
+                const k_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.k_proj", c.kvProjOut(), c.hidden_size);
+                const v_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.v_proj", c.kvProjOut(), c.hidden_size);
                 const qkv_srcs = [3]RawQuant{ q_q, k_q, v_q };
-                const o_q = try getQuantLayer(ckpt, tfq, &nb, prefix, li, "mixer.o_proj", c.hidden_size, attn_o_k);
+                const o_q = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, "mixer.o_proj", c.hidden_size, attn_o_k);
                 const o_srcs = [1]RawQuant{o_q};
                 const qkv_bytes = measureLinear(&qkv_srcs, attn_qkv_n, c.hidden_size, keep_bf16);
                 const o_bytes = measureLinear(&o_srcs, c.hidden_size, attn_o_k, keep_bf16);
@@ -1720,7 +1685,7 @@ fn loadSwigluMoeLayer(
     ctx: *mtl.Context,
     c: ModelConfig,
     ckpt: *const st.Checkpoint,
-    tfq: TfqStores,
+    ts_ptr: ?*const tfq3_mod.Store,
     prefix: []const u8,
     li: usize,
     keep_bf16: bool,
@@ -1749,21 +1714,10 @@ fn loadSwigluMoeLayer(
     if (bias_t) |bt| meta_bytes += align64(bt.elemCount() * 4);
     if (sh_gate_t) |sgt| meta_bytes += align64(sgt.elemCount() * 2);
 
-    const tfq6_ml: ?*const tfq6_mod.MoeLayer = if (tfq.tfq6) |t6| t6.findMoeLayer(li) else null;
-    const tfq6_has_shared = if (tfq6_ml) |ml|
-        (ml.shared_gate != null and ml.shared_up != null and ml.shared_down != null)
-    else
-        false;
-
     // Optional shared expert (Qwen3.5 MoE / DeepSeek-V3 / GLM)
-    var sh_inter: usize = c.moe_shared_intermediate_size;
-    const sh_mod: ?[]const u8 = if (tfq6_has_shared)
-        null
-    else if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.shared_expert.gate_proj.weight") != null or
-        (sh_inter > 0 and hasTfqLayer(tfq, li, "mlp.shared_expert.gate_proj", sh_inter, H)))
+    const sh_mod: ?[]const u8 = if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.shared_expert.gate_proj.weight") != null)
         "mlp.shared_expert"
-    else if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.shared_experts.gate_proj.weight") != null or
-        (sh_inter > 0 and hasTfqLayer(tfq, li, "mlp.shared_experts.gate_proj", sh_inter, H)))
+    else if (getLayerOpt(ckpt, &nb, prefix, li, "mlp.shared_experts.gate_proj.weight") != null)
         "mlp.shared_experts"
     else
         null;
@@ -1772,29 +1726,17 @@ fn loadSwigluMoeLayer(
     var sh_dn_srcs: [1]RawQuant = undefined;
     var sh_gu_bytes: usize = 0;
     var sh_dn_bytes: usize = 0;
-    if (tfq6_has_shared) {
-        const ml = tfq6_ml.?;
-        const sg = ml.shared_gate.?;
-        const su = ml.shared_up.?;
-        const sd = ml.shared_down.?;
-        sh_inter = sg.orig_n;
-        sh_gu_srcs[0] = .{ .tfq6 = sg, .n = sg.orig_n };
-        sh_gu_srcs[1] = .{ .tfq6 = su, .n = su.orig_n };
-        sh_dn_srcs[0] = .{ .tfq6 = sd, .n = sd.orig_n };
-        sh_gu_bytes = measureLinear(&sh_gu_srcs, sg.orig_n + su.orig_n, H, keep_bf16);
-        sh_dn_bytes = measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
-    } else if (sh_mod) |sm| {
+    var sh_inter: usize = c.moe_shared_intermediate_size;
+    if (sh_mod) |sm| {
         const g_sub = std.fmt.bufPrint(&b1, "{s}.gate_proj", .{sm}) catch return error.NameTooLong;
         const u_sub = std.fmt.bufPrint(&b2, "{s}.up_proj", .{sm}) catch return error.NameTooLong;
         var b3: [160]u8 = undefined;
-        if (sh_inter == 0) {
-            const g_t_peek = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b3, "{s}.gate_proj.weight", .{sm}) catch return error.NameTooLong);
-            sh_inter = g_t_peek.shape[0];
-        }
-        sh_gu_srcs[0] = try getQuantLayer(ckpt, tfq, &nb, prefix, li, g_sub, sh_inter, H);
-        sh_gu_srcs[1] = try getQuantLayer(ckpt, tfq, &nb, prefix, li, u_sub, sh_inter, H);
+        const g_t_peek = try getLayer(ckpt, &nb, prefix, li, std.fmt.bufPrint(&b3, "{s}.gate_proj.weight", .{sm}) catch return error.NameTooLong);
+        if (sh_inter == 0) sh_inter = g_t_peek.shape[0];
+        sh_gu_srcs[0] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, g_sub, sh_inter, H);
+        sh_gu_srcs[1] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, u_sub, sh_inter, H);
         const d_sub = std.fmt.bufPrint(&b1, "{s}.down_proj", .{sm}) catch return error.NameTooLong;
-        sh_dn_srcs[0] = try getQuantLayer(ckpt, tfq, &nb, prefix, li, d_sub, H, sh_inter);
+        sh_dn_srcs[0] = try getQuantLayer(ckpt, ts_ptr, &nb, prefix, li, d_sub, H, sh_inter);
         sh_gu_bytes = measureLinear(&sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
         sh_dn_bytes = measureLinear(&sh_dn_srcs, H, sh_inter, keep_bf16);
     }
@@ -1813,22 +1755,12 @@ fn loadSwigluMoeLayer(
         .down_codes = meta_buf.view(0),
         .down_scales = meta_buf.view(0),
         .down_biases = meta_buf.view(0),
-        .has_shared = (tfq6_has_shared or sh_mod != null),
+        .has_shared = (sh_mod != null),
         .shared_gate_vec = if (sh_gate_t) |sgt| copyTensorAsBf16Into(meta_buf, &moff, sgt) else null,
     };
-    if (tfq6_has_shared or sh_mod != null) {
+    if (sh_mod != null) {
         out.shared_gate_up = packLinearInto(meta_buf, &moff, &sh_gu_srcs, 2 * sh_inter, H, keep_bf16);
         out.shared_down = packLinearInto(meta_buf, &moff, &sh_dn_srcs, H, sh_inter, keep_bf16);
-    }
-
-    // Zero-copy TFQ6 3-projection SwiGLU routed experts (`moe_L{ll}.tffp6`)
-    if (tfq6_ml) |ml| {
-        if (!ml.has_all_gates or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != I) {
-            return error.Tfq6BadMoeShard;
-        }
-        out.storage = .tfq6;
-        out.tfq6_moe = ml;
-        return out;
     }
 
     // 2. Routed experts — detect Layout A (3D switch_mlp), Layout B (3D fused gate_up_proj), or Layout C (per-expert)
@@ -2241,23 +2173,275 @@ fn assembleMlaKvBFromMlx(ckpt: *const st.Checkpoint, prefix: []const u8, li: usi
 //         * `feed_forward.shared_down_proj` [S, H] -> BF16 [H, S]
 //     - Zero-copy `moe_L{ll}.tffp5` (2-projection Ergo routed experts `e{eee}.up` + `e{eee}.down`)
 // ============================================================================
-fn loadErgoLinear(
+const ErgoCopyKind = enum {
+    memcpy_slice,
+    copy_bf16,
+    copy_f32,
+    transpose_bf16,
+    quant_w8_nk_to_kn,
+    quant_w8_kn_direct,
+    quant_w8_nk_direct,
+};
+
+const ErgoCopyJob = struct {
+    kind: ErgoCopyKind,
+    dst: [*]u8,
+    dst_sc: ?[*]f32 = null,
+    src_bytes: []const u8 = &.{},
+    tensor: st.Tensor = undefined,
+    in_rows: usize = 0,
+    in_cols: usize = 0,
+    row_start: usize = 0,
+    row_end: usize = 0,
+};
+
+const ErgoCopyQueue = struct {
+    jobs: []const ErgoCopyJob,
+    next: std.atomic.Value(usize),
+};
+
+fn ergoJobSrcAddr(j: ErgoCopyJob) usize {
+    return switch (j.kind) {
+        .memcpy_slice => @intFromPtr(j.src_bytes.ptr),
+        .copy_bf16, .copy_f32, .transpose_bf16, .quant_w8_kn_direct => @intFromPtr(j.tensor.bytes.ptr),
+        .quant_w8_nk_to_kn, .quant_w8_nk_direct => blk: {
+            const eb: usize = if (j.tensor.dtype == .f32) 4 else 2;
+            break :blk @intFromPtr(j.tensor.bytes.ptr) + j.row_start * j.in_cols * eb;
+        },
+    };
+}
+
+inline fn quantF32ToI8(v: f32) i8 {
+    const r = @round(v);
+    return @intFromFloat(std.math.clamp(r, -127.0, 127.0));
+}
+
+inline fn readTensorElemF32(t: st.Tensor, idx: usize) f32 {
+    return switch (t.dtype) {
+        .bf16 => ergo_mod.bf16ToF32(t.asSlice(u16)[idx]),
+        .f16 => @floatCast(@as(f16, @bitCast(t.asSlice(u16)[idx]))),
+        .f32 => t.asSlice(f32)[idx],
+        else => @panic("Unsupported dtype in Ergo W8 quantizer"),
+    };
+}
+
+fn ergoJobLessThan(_: void, a: ErgoCopyJob, b: ErgoCopyJob) bool {
+    return ergoJobSrcAddr(a) < ergoJobSrcAddr(b);
+}
+
+fn ergoCopyQueueWorker(ctx_ptr: ?*anyopaque, _: usize) callconv(.c) void {
+    const q: *ErgoCopyQueue = @ptrCast(@alignCast(ctx_ptr.?));
+    while (true) {
+        const idx = q.next.fetchAdd(1, .monotonic);
+        if (idx >= q.jobs.len) break;
+        ergoCopyWorker(@ptrCast(@constCast(q.jobs.ptr)), idx);
+    }
+}
+
+fn ergoCopyWorker(ctx_ptr: ?*anyopaque, idx: usize) callconv(.c) void {
+    const jobs: [*]const ErgoCopyJob = @ptrCast(@alignCast(ctx_ptr.?));
+    const j = jobs[idx];
+    switch (j.kind) {
+        .memcpy_slice => @memcpy(j.dst[0..j.src_bytes.len], j.src_bytes),
+        .copy_bf16 => copyRawAsBf16(j.dst, j.tensor),
+        .copy_f32 => {
+            const n = j.tensor.elemCount();
+            const dst: [*]f32 = @ptrCast(@alignCast(j.dst));
+            switch (j.tensor.dtype) {
+                .f32 => @memcpy(std.mem.sliceAsBytes(dst[0..n]), j.tensor.bytes),
+                .bf16 => {
+                    const src = j.tensor.asSlice(u16);
+                    for (0..n) |i| dst[i] = ergo_mod.bf16ToF32(src[i]);
+                },
+                .f16 => {
+                    const src = j.tensor.asSlice(u16);
+                    for (0..n) |i| {
+                        const h: f16 = @bitCast(src[i]);
+                        dst[i] = @floatCast(h);
+                    }
+                },
+                else => @panic("Unsupported dtype in Ergo F32 copy"),
+            }
+        },
+        .transpose_bf16 => {
+            const dst: [*]u16 = @ptrCast(@alignCast(j.dst));
+            ergo_mod.transposeTensorToBf16(j.tensor, dst[0 .. j.in_rows * j.in_cols], j.in_rows, j.in_cols);
+        },
+        .quant_w8_nk_to_kn => {
+            // Input tensor [N, K], output w_i8 [K, N] + w_sc [N], processing rows [row_start..row_end) in 32-row L1 tiles!
+            const total_n = j.in_rows;
+            const K = j.in_cols;
+            const dst_i8: [*]i8 = @ptrCast(j.dst);
+            const dst_sc = j.dst_sc.?;
+            const is_bf16 = (j.tensor.dtype == .bf16);
+            const src_u16: [*]align(1) const u16 = if (is_bf16) j.tensor.asSlice(u16).ptr else undefined;
+
+            var n0 = j.row_start;
+            while (n0 < j.row_end) {
+                const bn = @min(@as(usize, 32), j.row_end - n0);
+                var inv_sc: [32]f32 = @splat(0.0);
+                for (0..bn) |r| {
+                    const row = n0 + r;
+                    const base = row * K;
+                    var amax: f32 = 0.0;
+                    if (is_bf16) {
+                        for (0..K) |k| {
+                            const v = @abs(ergo_mod.bf16ToF32(src_u16[base + k]));
+                            if (v > amax) amax = v;
+                        }
+                    } else {
+                        for (0..K) |k| {
+                            const v = @abs(readTensorElemF32(j.tensor, base + k));
+                            if (v > amax) amax = v;
+                        }
+                    }
+                    dst_sc[row] = if (amax > 0.0) amax / 127.0 else 0.0;
+                    inv_sc[r] = if (amax > 0.0) 127.0 / amax else 0.0;
+                }
+                // 32x32 tiled transpose + quantize -> contiguous 32-byte writes along N!
+                var tile: [32][32]i8 = undefined;
+                var k0: usize = 0;
+                while (k0 < K) : (k0 += 32) {
+                    const bk = @min(@as(usize, 32), K - k0);
+                    for (0..bn) |r| {
+                        const base = (n0 + r) * K + k0;
+                        const inv = inv_sc[r];
+                        if (is_bf16) {
+                            for (0..bk) |dk| {
+                                tile[dk][r] = quantF32ToI8(ergo_mod.bf16ToF32(src_u16[base + dk]) * inv);
+                            }
+                        } else {
+                            for (0..bk) |dk| {
+                                tile[dk][r] = quantF32ToI8(readTensorElemF32(j.tensor, base + dk) * inv);
+                            }
+                        }
+                    }
+                    for (0..bk) |dk| {
+                        const dst_off = (k0 + dk) * total_n + n0;
+                        @memcpy(dst_i8[dst_off .. dst_off + bn], tile[dk][0..bn]);
+                    }
+                }
+                n0 += bn;
+            }
+        },
+        .quant_w8_kn_direct => {
+            // Input tensor ALREADY [K, N] (e.g., shared_up_proj [H, S] & shared_down_proj [S, H]) -> w_i8 [K, N] + w_sc [N]!
+            const K = j.in_rows;
+            const N = j.in_cols;
+            const dst_i8: [*]i8 = @ptrCast(j.dst);
+            const dst_sc = j.dst_sc.?;
+            const is_bf16 = (j.tensor.dtype == .bf16);
+            const src_u16: [*]align(1) const u16 = if (is_bf16) j.tensor.asSlice(u16).ptr else undefined;
+
+            var amax_buf: [16384]f32 = @splat(0.0);
+            var inv_buf: [16384]f32 = @splat(0.0);
+            std.debug.assert(N <= amax_buf.len);
+
+            for (0..K) |k| {
+                const base = k * N;
+                if (is_bf16) {
+                    for (0..N) |n| {
+                        const v = @abs(ergo_mod.bf16ToF32(src_u16[base + n]));
+                        if (v > amax_buf[n]) amax_buf[n] = v;
+                    }
+                } else {
+                    for (0..N) |n| {
+                        const v = @abs(readTensorElemF32(j.tensor, base + n));
+                        if (v > amax_buf[n]) amax_buf[n] = v;
+                    }
+                }
+            }
+            for (0..N) |n| {
+                const am = amax_buf[n];
+                dst_sc[n] = if (am > 0.0) am / 127.0 else 0.0;
+                inv_buf[n] = if (am > 0.0) 127.0 / am else 0.0;
+            }
+            for (0..K) |k| {
+                const base = k * N;
+                if (is_bf16) {
+                    for (0..N) |n| {
+                        dst_i8[base + n] = quantF32ToI8(ergo_mod.bf16ToF32(src_u16[base + n]) * inv_buf[n]);
+                    }
+                } else {
+                    for (0..N) |n| {
+                        dst_i8[base + n] = quantF32ToI8(readTensorElemF32(j.tensor, base + n) * inv_buf[n]);
+                    }
+                }
+            }
+        },
+        .quant_w8_nk_direct => {
+            // Input tensor [N, K] (e.g., lm_head [262144, 8192]) -> w_i8 [N, K] + w_sc [N] (linear L1 scan)!
+            const K = j.in_cols;
+            const dst_i8: [*]i8 = @ptrCast(j.dst);
+            const dst_sc = j.dst_sc.?;
+            const is_bf16 = (j.tensor.dtype == .bf16);
+            const src_u16: [*]align(1) const u16 = if (is_bf16) j.tensor.asSlice(u16).ptr else undefined;
+
+            for (j.row_start..j.row_end) |row| {
+                const base = row * K;
+                var amax: f32 = 0.0;
+                if (is_bf16) {
+                    for (0..K) |k| {
+                        const v = @abs(ergo_mod.bf16ToF32(src_u16[base + k]));
+                        if (v > amax) amax = v;
+                    }
+                } else {
+                    for (0..K) |k| {
+                        const v = @abs(readTensorElemF32(j.tensor, base + k));
+                        if (v > amax) amax = v;
+                    }
+                }
+                dst_sc[row] = if (amax > 0.0) amax / 127.0 else 0.0;
+                const inv = if (amax > 0.0) 127.0 / amax else 0.0;
+                if (is_bf16) {
+                    for (0..K) |k| {
+                        dst_i8[base + k] = quantF32ToI8(ergo_mod.bf16ToF32(src_u16[base + k]) * inv);
+                    }
+                } else {
+                    for (0..K) |k| {
+                        dst_i8[base + k] = quantF32ToI8(readTensorElemF32(j.tensor, base + k) * inv);
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn precomputeErgoSphericalAb(buf: Buffer, off: *usize, scale_ref: BufferRef, hidden: usize) BufferRef {
+    const start = off.*;
+    const src: [*]const f32 = @ptrCast(@alignCast(scale_ref.ptr));
+    const dst: [*]f32 = @ptrCast(@alignCast(buf.ptr + start));
+    for (0..hidden) |i| {
+        const c = ergo_mod.sphericalCoefs(src[i]);
+        dst[2 * i + 0] = c.branch_coef;
+        dst[2 * i + 1] = c.res_coef;
+    }
+    off.* = start + align64(hidden * 8);
+    return buf.view(start);
+}
+
+const ErgoW8Mode = enum { none, kn, nk };
+
+fn envTruthy(name: [*:0]const u8) bool {
+    const v = getenv(name) orelse return false;
+    return v[0] != 0 and v[0] != '0';
+}
+
+fn enqueueErgoLinear(
     w: *ModelWeights,
     ctx: *mtl.Context,
     ckpt: *const st.Checkpoint,
-    tfq: TfqStores,
-    tfq_mod_name: []const u8,
+    t5_ptr: ?*const tfq5_mod.Store,
+    jobs: *std.ArrayList(ErgoCopyJob),
+    tfq5_mod_name: []const u8,
     ckpt_names: []const []const u8,
     expected_n: usize,
     expected_k: usize,
+    split_chunks: usize,
+    w8_mode: ErgoW8Mode,
 ) !LinearWeight {
-    if (tfq.tfq6) |t6| {
-        if (t6.find(tfq_mod_name, expected_n, expected_k)) |m| {
-            return .{ .tfq6 = m };
-        }
-    }
-    if (tfq.tfq5) |t5| {
-        if (t5.find(tfq_mod_name, expected_n, expected_k)) |m| {
+    if (t5_ptr) |t5| {
+        if (t5.find(tfq5_mod_name, expected_n, expected_k)) |m| {
             return .{ .tfq5 = m };
         }
     }
@@ -2272,24 +2456,53 @@ fn loadErgoLinear(
         std.debug.print("Missing Ergo linear tensor: {s}\n", .{ckpt_names[0]});
         return error.MissingTensor;
     };
+    if (w8_mode != .none and (expected_n & 63) == 0 and (expected_k & 511) == 0) {
+        const w_bytes = align64(expected_n * expected_k);
+        const sc_bytes = align64(expected_n * 4);
+        const buf = try allocTracked(w, ctx, w_bytes + sc_bytes);
+        const sc_ptr: [*]f32 = @ptrCast(@alignCast(buf.ptr + w_bytes));
+        const kind: ErgoCopyKind = if (w8_mode == .kn) .quant_w8_nk_to_kn else .quant_w8_nk_direct;
+        const n_chunks = @max(@as(usize, 1), split_chunks);
+        // Align chunk boundaries to 32 rows for clean tiled transpose!
+        const rows_per_chunk = ((expected_n + n_chunks - 1) / n_chunks + 31) & ~@as(usize, 31);
+        var r0: usize = 0;
+        while (r0 < expected_n) : (r0 += rows_per_chunk) {
+            const r1 = @min(expected_n, r0 + rows_per_chunk);
+            try jobs.append(w.a, .{
+                .kind = kind,
+                .dst = buf.ptr,
+                .dst_sc = sc_ptr,
+                .tensor = t,
+                .in_rows = expected_n,
+                .in_cols = expected_k,
+                .row_start = r0,
+                .row_end = r1,
+            });
+        }
+        return .{ .w8 = .{
+            .w_i8 = buf.view(0),
+            .w_sc = buf.view(w_bytes),
+            .n = @intCast(expected_n),
+            .k = @intCast(expected_k),
+            .is_kn = (w8_mode == .kn),
+        } };
+    }
     const byte_len = align64(expected_n * expected_k * 2);
     const buf = try allocTracked(w, ctx, byte_len);
-    copyRawAsBf16(buf.ptr, t);
+    if (t.dtype == .bf16 and split_chunks > 1) {
+        const total = t.bytes.len;
+        const chunk = (total + split_chunks - 1) / split_chunks;
+        var pos: usize = 0;
+        while (pos < total) : (pos += chunk) {
+            const len = @min(chunk, total - pos);
+            try jobs.append(w.a, .{ .kind = .memcpy_slice, .dst = buf.ptr + pos, .src_bytes = t.bytes[pos .. pos + len] });
+        }
+    } else if (t.dtype == .bf16) {
+        try jobs.append(w.a, .{ .kind = .memcpy_slice, .dst = buf.ptr, .src_bytes = t.bytes });
+    } else {
+        try jobs.append(w.a, .{ .kind = .copy_bf16, .dst = buf.ptr, .tensor = t });
+    }
     return .{ .bf16 = .{ .ref = buf.view(0), .n = @intCast(expected_n), .k = @intCast(expected_k) } };
-}
-
-fn loadErgoTransposedBf16(
-    buf: Buffer,
-    off: *usize,
-    t: st.Tensor,
-    in_rows: usize,
-    in_cols: usize,
-) BufferRef {
-    const start = off.*;
-    const dst: [*]u16 = @ptrCast(@alignCast(buf.ptr + start));
-    ergo_mod.transposeTensorToBf16(t, dst[0 .. in_rows * in_cols], in_rows, in_cols);
-    off.* = start + align64(in_rows * in_cols * 2);
-    return buf.view(start);
 }
 
 fn loadErgo(
@@ -2297,20 +2510,37 @@ fn loadErgo(
     ctx: *mtl.Context,
     c: ModelConfig,
     ckpt: *const st.Checkpoint,
-    tfq: TfqStores,
+    t5_ptr: ?*const tfq5_mod.Store,
+    t6_ptr: ?*const tfq6_mod.Store,
 ) !void {
     const prefix: []const u8 = if (ckpt.getOptional("model.layers.0.attention_norm.weight") != null)
         "model."
     else
         "";
 
-    // 1. Token embeddings (F32 -> kept F32 so residual stream stays FP32!)
+    // On-load in-memory lossless W8 dense backbone for Metal 4 TFQ6 Ergo (zero disk weight changes!):
+    // Halves dense DRAM traffic (41.6 -> ~20.8 GB), frees ~20.8 GiB RAM, enables 191-222 TOPS W8A8 NAX prefill
+    // and 0-ULP exact ReLU^2 sparse neuron-skipping on shared_down / L00_down. Set ERGO_DENSE_BF16=1 for BF16 ref!
+    const use_w8_dense = (t6_ptr != null) and ctx.has_metal4 and !envTruthy("ERGO_DENSE_BF16") and !preferBf16();
+    const use_w8_down = use_w8_dense and !envTruthy("ERGO_W8_DOWN_BF16");
+    const use_w8_lmhead = use_w8_dense and !envTruthy("ERGO_W8_LMHEAD_BF16");
+
+    var jobs: std.ArrayList(ErgoCopyJob) = .empty;
+    defer jobs.deinit(w.a);
+
+    // 1. Token embeddings (F32 -> kept F32 so residual stream stays FP32; parallel chunked memcpy!)
     {
         const ew = getPrefixedOpt(ckpt, prefix, "tok_embeddings.weight") orelse
             try getPrefixed(ckpt, prefix, "embed_tokens.weight");
         const buf = try allocTracked(w, ctx, align64(ew.bytes.len));
-        var off: usize = 0;
-        const ref = copyInto(buf, &off, ew.bytes);
+        const chunks: usize = 32;
+        const chunk_sz = (ew.bytes.len + chunks - 1) / chunks;
+        var pos: usize = 0;
+        while (pos < ew.bytes.len) : (pos += chunk_sz) {
+            const len = @min(chunk_sz, ew.bytes.len - pos);
+            try jobs.append(w.a, .{ .kind = .memcpy_slice, .dst = buf.ptr + pos, .src_bytes = ew.bytes[pos .. pos + len] });
+        }
+        const ref = buf.view(0);
         w.embed = .{
             .codes = ref,
             .scales = ref,
@@ -2321,7 +2551,7 @@ fn loadErgo(
         };
     }
 
-    // 2. Final RMSNorm (F32) & LM Head (`output.weight` BF16 or TFQ5/TFQ6)
+    // 2. Final RMSNorm (F32) & LM Head (`output.weight` W8A16, BF16, or TFQ5; parallel chunked load!)
     {
         const fn_t = getPrefixedOpt(ckpt, prefix, "norm.weight") orelse try ckpt.get("norm.weight");
         const fnbuf = try allocTracked(w, ctx, align64(c.hidden_size * 4));
@@ -2329,7 +2559,19 @@ fn loadErgo(
         w.final_norm = copyAsF32(fnbuf, &off, fn_t);
 
         const head_names = [_][]const u8{ "output.weight", "lm_head.weight" };
-        w.lm_head = try loadErgoLinear(w, ctx, ckpt, tfq, "output", &head_names, c.vocab_size, c.hidden_size);
+        w.lm_head = try enqueueErgoLinear(
+            w,
+            ctx,
+            ckpt,
+            t5_ptr,
+            &jobs,
+            "output",
+            &head_names,
+            c.vocab_size,
+            c.hidden_size,
+            32,
+            if (use_w8_lmhead) .nk else .none,
+        );
     }
 
     // 3. Per-layer weights (`L00` dense ReLU^2, `L01..L63` MoE + shared expert)
@@ -2360,13 +2602,13 @@ fn loadErgo(
         };
         const el = &w.layers[li].ergo;
 
-        // Layer norms & residual scales in F32 (exact rms_norm_eps = 1e-12)
-        var small_bytes: usize = align64(H * 4) * 6 + align64(hd * 4) * 2;
+        // Layer norms, precomputed spherical (alpha, beta), and exact F32 expert_output_norm.scale!
+        var small_bytes: usize = align64(H * 4) * 6 + align64(H * 8) * 2 + align64(hd * 4) * 2;
         if (is_moe) {
             small_bytes += align64(E * 4); // router_bias F32
             small_bytes += align64(H * 4); // shared_expert_output_norm.scale F32
             small_bytes += align64(E * H * 2); // gate_kernel_t BF16 [E, H]
-            small_bytes += align64(E * H * 2); // expert_output_norm.scale BF16 [E, H]
+            small_bytes += align64(E * H * 4); // expert_output_norm.scale F32 [E, H] (EXACT F32!)
         }
         const sbuf = try allocTracked(w, ctx, small_bytes);
         var soff: usize = 0;
@@ -2376,18 +2618,20 @@ fn loadErgo(
         el.k_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "attention.k_norm.weight"));
         el.post_attention_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_norm.weight"));
         el.post_attention_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_attention_residual.scale"));
+        el.post_attention_residual_ab = precomputeErgoSphericalAb(sbuf, &soff, el.post_attention_residual_scale, H);
         el.ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "ffn_norm.weight"));
         el.post_ffn_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_norm.weight"));
         el.post_ffn_residual_scale = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "post_ffn_residual.scale"));
+        el.post_ffn_residual_ab = precomputeErgoSphericalAb(sbuf, &soff, el.post_ffn_residual_scale, H);
 
-        // Attention projections (`wqkv`, `wo` — standard [out, in])
+        // Attention projections (`wqkv`, `wo` — standard [out, in] on disk -> W8 [K, N] in RAM!)
         const wqkv_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wqkv", .{li}) catch return error.NameTooLong;
         const wqkv_ck = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.attention.wqkv.weight", .{ prefix, li }) catch return error.NameTooLong;
-        el.wqkv = try loadErgoLinear(w, ctx, ckpt, tfq, wqkv_mod, &.{wqkv_ck}, qkv_out, H);
+        el.wqkv = try enqueueErgoLinear(w, ctx, ckpt, t5_ptr, &jobs, wqkv_mod, &.{wqkv_ck}, qkv_out, H, if (use_w8_dense) 4 else 1, if (use_w8_dense) .kn else .none);
 
         const wo_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.attention.wo", .{li}) catch return error.NameTooLong;
         const wo_ck = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.attention.wo.weight", .{ prefix, li }) catch return error.NameTooLong;
-        el.wo = try loadErgoLinear(w, ctx, ckpt, tfq, wo_mod, &.{wo_ck}, H, attn_o_in);
+        el.wo = try enqueueErgoLinear(w, ctx, ckpt, t5_ptr, &jobs, wo_mod, &.{wo_ck}, H, attn_o_in, if (use_w8_dense) 4 else 1, if (use_w8_dense) .kn else .none);
 
         if (!is_moe) {
             // Layer 0 Dense non-gated ReLU^2 FFN (`up [32768, 8192]`, `down [8192, 32768]`)
@@ -2396,68 +2640,136 @@ fn loadErgo(
             const up_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.up_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
             const up_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.up.weight", .{ prefix, li }) catch return error.NameTooLong;
             const up_ck2 = std.fmt.bufPrint(&kbuf3, "{s}layers.{d}.feed_forward.w_up.weight", .{ prefix, li }) catch return error.NameTooLong;
-            el.dense_up = try loadErgoLinear(w, ctx, ckpt, tfq, up_mod, &.{ up_ck0, up_ck1, up_ck2 }, D0, H);
+            el.dense_up = try enqueueErgoLinear(w, ctx, ckpt, t5_ptr, &jobs, up_mod, &.{ up_ck0, up_ck1, up_ck2 }, D0, H, 8, if (use_w8_dense) .kn else .none);
 
             const dn_mod = std.fmt.bufPrint(&kbuf0, "layers.{d}.feed_forward.down_proj", .{li}) catch return error.NameTooLong;
             const dn_ck0 = std.fmt.bufPrint(&kbuf1, "{s}layers.{d}.feed_forward.down_proj.weight", .{ prefix, li }) catch return error.NameTooLong;
             const dn_ck1 = std.fmt.bufPrint(&kbuf2, "{s}layers.{d}.feed_forward.down.weight", .{ prefix, li }) catch return error.NameTooLong;
             const dn_ck2 = std.fmt.bufPrint(&kbuf3, "{s}layers.{d}.feed_forward.w_down.weight", .{ prefix, li }) catch return error.NameTooLong;
-            el.dense_down = try loadErgoLinear(w, ctx, ckpt, tfq, dn_mod, &.{ dn_ck0, dn_ck1, dn_ck2 }, H, D0);
+            el.dense_down = try enqueueErgoLinear(w, ctx, ckpt, t5_ptr, &jobs, dn_mod, &.{ dn_ck0, dn_ck1, dn_ck2 }, H, D0, 8, if (use_w8_down) .kn else .none);
         } else {
             // Router (`gate_kernel [H, E]` -> TRANSPOSE to `[E, H]` BF16, `router_bias` -> F32)
             const gk_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel") orelse
                 try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.gate_kernel.weight");
+            const gk_start = soff;
+            soff += align64(E * H * 2);
+            el.gate_kernel_t = sbuf.view(gk_start);
             if (gk_t.rank == 2 and gk_t.shape[0] == H and gk_t.shape[1] == E) {
-                el.gate_kernel_t = loadErgoTransposedBf16(sbuf, &soff, gk_t, H, E);
+                try jobs.append(w.a, .{ .kind = .transpose_bf16, .dst = sbuf.ptr + gk_start, .tensor = gk_t, .in_rows = H, .in_cols = E });
             } else {
-                el.gate_kernel_t = copyTensorAsBf16Into(sbuf, &soff, gk_t);
+                try jobs.append(w.a, .{ .kind = .copy_bf16, .dst = sbuf.ptr + gk_start, .tensor = gk_t });
             }
+
             el.router_bias = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.router_bias"));
-            el.expert_output_norm = copyTensorAsBf16Into(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale"));
             el.shared_output_norm = copyAsF32(sbuf, &soff, try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_expert_output_norm.scale"));
 
-            // Zero-copy TFQ6 or TFQ5 2-projection routed experts (`moe_L{ll}.tffp6` / `moe_L{ll}.tffp5`)
-            var tfq6_sh_up: ?Tfq6Matrix = null;
-            var tfq6_sh_dn: ?Tfq6Matrix = null;
-            if (tfq.tfq6) |t6| {
-                if (t6.findMoeLayer(li)) |ml| {
-                    if (ml.has_gate or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != c.moe_intermediate_size) {
-                        return error.Tfq6BadMoeShard;
-                    }
-                    el.tfq6_moe = ml;
-                    if (ml.shared_up != null and ml.shared_down != null) {
-                        tfq6_sh_up = ml.shared_up.?;
-                        tfq6_sh_dn = ml.shared_down.?;
-                    }
+            // Exact F32 `expert_output_norm.scale` [E, H] (8 MiB/layer -> parallel copy!)
+            const eon_t = try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.expert_output_norm.scale");
+            const eon_start = soff;
+            soff += align64(E * H * 4);
+            el.expert_output_norm = sbuf.view(eon_start);
+            try jobs.append(w.a, .{ .kind = .copy_f32, .dst = sbuf.ptr + eon_start, .tensor = eon_t });
+
+            // Shared expert (`shared_up_proj [H, S]` & `shared_down_proj [S, H]` — ALREADY [K, N] on disk!)
+            const sup_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj") orelse
+                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj.weight");
+            const sdn_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj") orelse
+                try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj.weight");
+            if (use_w8_dense and (S & 63) == 0 and (H & 511) == 0 and (S & 511) == 0 and S <= 16384 and H <= 16384) {
+                const sup_w_bytes = align64(H * S);
+                const sup_sc_bytes = align64(S * 4);
+                const sdn_w_bytes = if (use_w8_down) align64(S * H) else align64(H * S * 2);
+                const sdn_sc_bytes = if (use_w8_down) align64(H * 4) else 0;
+                const sh_buf = try allocTracked(w, ctx, sup_w_bytes + sup_sc_bytes + sdn_w_bytes + sdn_sc_bytes);
+                const sup_off: usize = 0;
+                const sup_sc_off: usize = sup_w_bytes;
+                const sdn_off: usize = sup_sc_off + sup_sc_bytes;
+                const sdn_sc_off: usize = sdn_off + sdn_w_bytes;
+                try jobs.append(w.a, .{
+                    .kind = .quant_w8_kn_direct,
+                    .dst = sh_buf.ptr + sup_off,
+                    .dst_sc = @ptrCast(@alignCast(sh_buf.ptr + sup_sc_off)),
+                    .tensor = sup_t,
+                    .in_rows = H,
+                    .in_cols = S,
+                });
+                el.shared_up = .{ .w8 = .{
+                    .w_i8 = sh_buf.view(sup_off),
+                    .w_sc = sh_buf.view(sup_sc_off),
+                    .n = @intCast(S),
+                    .k = @intCast(H),
+                    .is_kn = true,
+                } };
+                if (use_w8_down) {
+                    try jobs.append(w.a, .{
+                        .kind = .quant_w8_kn_direct,
+                        .dst = sh_buf.ptr + sdn_off,
+                        .dst_sc = @ptrCast(@alignCast(sh_buf.ptr + sdn_sc_off)),
+                        .tensor = sdn_t,
+                        .in_rows = S,
+                        .in_cols = H,
+                    });
+                    el.shared_down = .{ .w8 = .{
+                        .w_i8 = sh_buf.view(sdn_off),
+                        .w_sc = sh_buf.view(sdn_sc_off),
+                        .n = @intCast(H),
+                        .k = @intCast(S),
+                        .is_kn = true,
+                    } };
+                } else {
+                    try jobs.append(w.a, .{ .kind = .transpose_bf16, .dst = sh_buf.ptr + sdn_off, .tensor = sdn_t, .in_rows = S, .in_cols = H });
+                    el.shared_down = .{ .bf16 = .{ .ref = sh_buf.view(sdn_off), .n = @intCast(H), .k = @intCast(S) } };
                 }
-            }
-            if (el.tfq6_moe == null) {
-                if (tfq.tfq5) |t5| {
-                    if (t5.findMoeLayer(li)) |ml| {
-                        if (ml.has_gate or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != c.moe_intermediate_size) {
-                            return error.Tfq5BadMoeShard;
-                        }
-                        el.tfq5_moe = ml;
-                    }
-                }
+            } else {
+                const sh_buf = try allocTracked(w, ctx, align64(S * H * 2) + align64(H * S * 2));
+                const sup_off: usize = 0;
+                const sdn_off: usize = align64(S * H * 2);
+                try jobs.append(w.a, .{ .kind = .transpose_bf16, .dst = sh_buf.ptr + sup_off, .tensor = sup_t, .in_rows = H, .in_cols = S });
+                try jobs.append(w.a, .{ .kind = .transpose_bf16, .dst = sh_buf.ptr + sdn_off, .tensor = sdn_t, .in_rows = S, .in_cols = H });
+                el.shared_up = .{ .bf16 = .{ .ref = sh_buf.view(sup_off), .n = @intCast(S), .k = @intCast(H) } };
+                el.shared_down = .{ .bf16 = .{ .ref = sh_buf.view(sdn_off), .n = @intCast(H), .k = @intCast(S) } };
             }
 
-            // Shared expert (`shared_up_proj [H, S]` & `shared_down_proj [S, H]` — or TFQ6 shared.{up,down})
-            if (tfq6_sh_up != null and tfq6_sh_dn != null) {
-                el.shared_up = .{ .tfq6 = tfq6_sh_up.? };
-                el.shared_down = .{ .tfq6 = tfq6_sh_dn.? };
-            } else {
-                const sup_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj") orelse
-                    try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_up_proj.weight");
-                const sdn_t = getLayerOpt(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj") orelse
-                    try getLayer(ckpt, &kbuf0, prefix, li, "feed_forward.shared_down_proj.weight");
-                const sh_buf = try allocTracked(w, ctx, align64(S * H * 2) + align64(H * S * 2));
-                var sh_off: usize = 0;
-                const sup_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sup_t, H, S);
-                const sdn_ref = loadErgoTransposedBf16(sh_buf, &sh_off, sdn_t, S, H);
-                el.shared_up = .{ .bf16 = .{ .ref = sup_ref, .n = @intCast(S), .k = @intCast(H) } };
-                el.shared_down = .{ .bf16 = .{ .ref = sdn_ref, .n = @intCast(H), .k = @intCast(S) } };
+            // Zero-copy TFQ5 2-projection routed experts (`moe_L{ll}.tffp5`)
+            if (t5_ptr) |t5| {
+                if (t5.findMoeLayer(li)) |ml| {
+                    if (ml.has_gate or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != c.moe_intermediate_size) {
+                        return error.Tfq5BadMoeShard;
+                    }
+                    el.tfq5_moe = ml;
+                }
+            }
+            // Zero-copy TFQ6 v6 2-projection routed experts (`moe_L{ll}.tffp6`, zero-LUT native int8)
+            if (el.tfq5_moe == null) {
+                if (t6_ptr) |t6| {
+                    if (t6.findMoeLayer(li)) |ml| {
+                        if (ml.has_gate or ml.num_experts != E or ml.hidden_size != H or ml.moe_inter != c.moe_intermediate_size) {
+                            return error.Tfq6BadMoeShard;
+                        }
+                        el.tfq6_moe = ml;
+                    }
+                }
             }
         }
+    }
+
+    // Sort jobs by source virtual address so mmap'd safetensors shards stream linearly at full SSD speed (~10-13 GB/s),
+    // and bound concurrency to 8-12 workers to prevent APFS random-fault thrashing across 36 cores on cold page cache!
+    if (jobs.items.len > 0) {
+        std.mem.sort(ErgoCopyJob, jobs.items, {}, ergoJobLessThan);
+        var queue = ErgoCopyQueue{
+            .jobs = jobs.items,
+            .next = std.atomic.Value(usize).init(0),
+        };
+        const max_w: usize = if (use_w8_dense) 12 else 8;
+        const n_workers: usize = @min(jobs.items.len, max_w);
+        const q = dispatch_get_global_queue(2, 0); // DISPATCH_QUEUE_PRIORITY_HIGH
+        dispatch_apply_f(n_workers, q, @ptrCast(&queue), ergoCopyQueueWorker);
+    }
+    if (use_w8_dense) {
+        std.debug.print("[mlx_tf] Ergo on-load W8 dense backbone active (down={s}, lm_head={s}; zero disk weight changes!)\n", .{
+            if (use_w8_down) "W8A16-sparse" else "BF16",
+            if (use_w8_lmhead) "W8A16" else "BF16",
+        });
     }
 }

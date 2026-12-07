@@ -71,7 +71,7 @@ const NormParams = extern struct { rows: u32, hidden: u32, sums_stride: u32, eps
 const MlpActParams = extern struct { rows: u32, inter: u32, sums_stride: u32 };
 const RowSumsParams = extern struct { rows: u32, width: u32, sums_stride: u32 };
 const DynConvParams = extern struct { rows: u32, width: u32, conv_group: u32, block: u32, branch: u32, sums_stride: u32, eps: f32 };
-const DflashPrepParams = extern struct { rows: u32, num_heads: u32, num_kv_heads: u32, qkv_stride: u32, is_ctx: u32, base_pos: u32, window: u32, eps: f32 };
+const DflashPrepParams = extern struct { rows: u32, num_heads: u32, num_kv_heads: u32, qkv_stride: u32, is_ctx: u32, base_pos: u32, window: u32, eps: f32, branch_len: u32 = 0 };
 const DflashAttnParams = extern struct { block_rows: u32, trained_block: u32, num_heads: u32, num_kv_heads: u32, ctx_begin: u32, ctx_end: u32, window: u32, sums_stride: u32, scale: f32 };
 const Bf16LinearParams = extern struct { rows: u32, n: u32, k: u32 };
 const TopkParams = extern struct { rows: u32, vocab: u32, spans: u32 };

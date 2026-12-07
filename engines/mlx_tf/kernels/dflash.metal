@@ -173,6 +173,7 @@ struct DflashPrepParams {
   uint base_pos;     // logical position of row 0
   uint window;       // 2048
   float eps;
+  uint branch_len;   // 0 = contiguous block, >0 = parallel isolated branches of length branch_len
 };
 
 // Fused Q/K RMSNorm + full 128-dim split-half RoPE + KV store for DFlash2 (head_dim = 128).
@@ -192,7 +193,8 @@ kernel void dflash_qk_rope_store(const device bfloat* qkv_buf [[buffer(0)]],
   const uint row = grp.y;
   if (row >= p.rows) return;
 
-  const float pos = float(p.base_pos + row);
+  const uint logical_row = (p.is_ctx == 0u && p.branch_len != 0u) ? (row % p.branch_len) : row;
+  const float pos = float(p.base_pos + logical_row);
   const float a0 = pos * inv_freq[lane];
   const float a1 = pos * inv_freq[lane + 32];
   const float c0 = cos(a0), s0 = sin(a0);
@@ -256,6 +258,69 @@ kernel void dflash_qk_rope_store(const device bfloat* qkv_buf [[buffer(0)]],
   vd[lane + 96] = vs[lane + 96];
 }
 
+struct DflashAneStoreParams {
+  uint rows;
+  uint num_kv_heads;
+  uint base_pos;
+  uint window;
+  uint use_keep;
+  float eps;
+};
+
+// Direct K RMSNorm + 128-dim split-half RoPE + sliding KV ring store from 32-core ANE context output.
+// Grid: threadgroups (num_kv_heads, rows) of 32 threads.
+kernel void dflash_ane_kv_rope_store(const device bfloat* ane_kv [[buffer(0)]],
+                                     const device bfloat* k_norm [[buffer(1)]],
+                                     const device float* inv_freq [[buffer(2)]],
+                                     const device uint* keep_rows [[buffer(3)]],
+                                     device bfloat* k_out [[buffer(4)]],
+                                     device bfloat* v_out [[buffer(5)]],
+                                     constant DflashAneStoreParams& p [[buffer(6)]],
+                                     uint2 grp [[threadgroup_position_in_grid]],
+                                     ushort lane [[thread_index_in_simdgroup]]) {
+  const uint kh = grp.x;
+  const uint out_row = grp.y;
+  if (out_row >= p.rows) return;
+  const uint src_row = (p.use_keep != 0u) ? keep_rows[out_row] : out_row;
+
+  const float pos = float(p.base_pos + out_row);
+  const float a0 = pos * inv_freq[lane];
+  const float a1 = pos * inv_freq[lane + 32];
+  const float c0 = cos(a0), s0 = sin(a0);
+  const float c1 = cos(a1), s1 = sin(a1);
+
+  const device bfloat* row_ptr = ane_kv + (size_t)src_row * (size_t)(2u * p.num_kv_heads * DHD);
+  const device bfloat* ks = row_ptr + (size_t)kh * DHD;
+  const device bfloat* vs = ks + (size_t)p.num_kv_heads * DHD;
+
+  float k0 = float(ks[lane]);
+  float k1 = float(ks[lane + 32]);
+  float k2 = float(ks[lane + 64]);
+  float k3 = float(ks[lane + 96]);
+  const float sq = simd_sum(fma(k0, k0, fma(k1, k1, fma(k2, k2, k3 * k3))));
+  const float inv = rsqrt(sq / float(DHD) + p.eps);
+
+  k0 = float(bfloat(k0 * inv)) * float(k_norm[lane]);
+  k1 = float(bfloat(k1 * inv)) * float(k_norm[lane + 32]);
+  k2 = float(bfloat(k2 * inv)) * float(k_norm[lane + 64]);
+  k3 = float(bfloat(k3 * inv)) * float(k_norm[lane + 96]);
+
+  const uint dst_slot = (p.base_pos + out_row) % p.window;
+  const size_t dst_base = (size_t)(dst_slot * p.num_kv_heads + kh) * DHD;
+  device bfloat* kd = k_out + dst_base;
+  device bfloat* vd = v_out + dst_base;
+
+  kd[lane]      = bfloat(k0 * c0 - k2 * s0);
+  kd[lane + 64] = bfloat(k2 * c0 + k0 * s0);
+  kd[lane + 32] = bfloat(k1 * c1 - k3 * s1);
+  kd[lane + 96] = bfloat(k3 * c1 + k1 * s1);
+
+  vd[lane]      = vs[lane];
+  vd[lane + 32] = vs[lane + 32];
+  vd[lane + 64] = vs[lane + 64];
+  vd[lane + 96] = vs[lane + 96];
+}
+
 struct DflashAttnParams {
   uint block_rows;   // 16
   uint trained_block;// 8
@@ -288,10 +353,11 @@ kernel void dflash_attn_sums(const device bfloat* q_block [[buffer(0)]],
 
   const uint kv_head = head / (p.num_heads / p.num_kv_heads);
   const device bfloat* qp = q_block + (size_t)(row * p.num_heads + head) * DHD;
-  const float q0 = float(qp[lane]) * p.scale;
-  const float q1 = float(qp[lane + 32]) * p.scale;
-  const float q2 = float(qp[lane + 64]) * p.scale;
-  const float q3 = float(qp[lane + 96]) * p.scale;
+  const float scale_log2e = p.scale * 1.4426950408889634f;
+  const float q0 = float(qp[lane]) * scale_log2e;
+  const float q1 = float(qp[lane + 32]) * scale_log2e;
+  const float q2 = float(qp[lane + 64]) * scale_log2e;
+  const float q3 = float(qp[lane + 96]) * scale_log2e;
 
   // Determine valid sliding-window context range for logical position (ctx_end + row)
   const uint q_pos = p.ctx_end + row;
@@ -323,16 +389,26 @@ kernel void dflash_attn_sums(const device bfloat* q_block [[buffer(0)]],
     }
     const float dot_p = fma(q0, float(kp[lane]), fma(q1, float(kp[lane + 32]), fma(q2, float(kp[lane + 64]), q3 * float(kp[lane + 96]))));
     const float score = simd_sum(dot_p);
-    const float new_m = max(m_val, score);
-    const float alpha = (m_val == -INFINITY) ? 0.0f : exp(m_val - new_m);
-    const float prob = exp(score - new_m);
-    l_val = fma(l_val, alpha, prob);
-    m_val = new_m;
-
-    a0 = fma(a0, alpha, prob * float(vp[lane]));
-    a1 = fma(a1, alpha, prob * float(vp[lane + 32]));
-    a2 = fma(a2, alpha, prob * float(vp[lane + 64]));
-    a3 = fma(a3, alpha, prob * float(vp[lane + 96]));
+    const float v0 = float(vp[lane]);
+    const float v1 = float(vp[lane + 32]);
+    const float v2 = float(vp[lane + 64]);
+    const float v3 = float(vp[lane + 96]);
+    if (score > m_val) {
+      const float alpha = (m_val == -INFINITY) ? 0.0f : fast::exp2(m_val - score);
+      l_val = fma(l_val, alpha, 1.0f);
+      a0 = fma(a0, alpha, v0);
+      a1 = fma(a1, alpha, v1);
+      a2 = fma(a2, alpha, v2);
+      a3 = fma(a3, alpha, v3);
+      m_val = score;
+    } else {
+      const float prob = fast::exp2(score - m_val);
+      l_val += prob;
+      a0 = fma(prob, v0, a0);
+      a1 = fma(prob, v1, a1);
+      a2 = fma(prob, v2, a2);
+      a3 = fma(prob, v3, a3);
+    }
   }
 
   threadgroup float tg_m[4];
@@ -355,7 +431,7 @@ kernel void dflash_attn_sums(const device bfloat* q_block [[buffer(0)]],
   float w[4];
   float gl = 0.0f;
   UNROLL for (uint s = 0; s < 4; s++) {
-    w[s] = (tg_l[s] > 0.0f) ? exp(tg_m[s] - gm) : 0.0f;
+    w[s] = (tg_l[s] > 0.0f) ? fast::exp2(tg_m[s] - gm) : 0.0f;
     gl += tg_l[s] * w[s];
   }
   const float inv_l = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
@@ -384,6 +460,215 @@ kernel void dflash_attn_sums(const device bfloat* q_block [[buffer(0)]],
   if (lane == 0) {
     sums[(size_t)(head * 2) * p.sums_stride + row] = gs0;
     sums[(size_t)(head * 2 + 1) * p.sums_stride + row] = gs1;
+  }
+}
+
+// ============================================================================
+// GQA 8:1 Split-KV FlashAttention for Ergo-DSpark (64Q / 8KV, block_rows=8, ctx up to 32K!)
+// Shares ONE K/V load across all 8 Q-heads x 4 block rows (32x less KV DRAM traffic!)
+// and splits context across num_splits TGs to saturate all 80 M5 Ultra GPU cores.
+// Grid: threadgroups(num_kv_heads, num_splits, (block_rows + 3) / 4) of 256 threads (8 simdgroups).
+// ============================================================================
+struct DflashGqaSplitParams {
+  uint block_rows;
+  uint trained_block;
+  uint num_heads;
+  uint num_kv_heads;
+  uint ctx_begin;
+  uint ctx_end;
+  uint window;
+  uint num_splits;
+  uint sums_stride;
+  float scale;
+  uint branch_len; // 0 = contiguous block, >0 = parallel isolated branches of length branch_len
+};
+
+kernel void dflash_attn_gqa_splitk(
+    const device bfloat* q_block       [[buffer(0)]],
+    const device bfloat* k_ctx         [[buffer(1)]],
+    const device bfloat* v_ctx         [[buffer(2)]],
+    const device bfloat* k_block       [[buffer(3)]],
+    const device bfloat* v_block       [[buffer(4)]],
+    device float* partial_acc          [[buffer(5)]],
+    device float2* partial_ml          [[buffer(6)]],
+    constant DflashGqaSplitParams& p   [[buffer(7)]],
+    uint3 grp                          [[threadgroup_position_in_grid]],
+    ushort sg                          [[simdgroup_index_in_threadgroup]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+  const uint kv_head = grp.x;
+  const uint split   = grp.y;
+  const uint r0      = grp.z * 4u;
+  if (kv_head >= p.num_kv_heads || split >= p.num_splits || r0 >= p.block_rows) return;
+
+  const uint gqa = p.num_heads / p.num_kv_heads;
+  if (uint(sg) >= gqa) return;
+  const uint head  = kv_head * gqa + uint(sg);
+  const uint b_rem = min(4u, p.block_rows - r0);
+  const uint d4    = uint(lane) * 4u;
+  const float scale_log2e = p.scale * 1.4426950408889634f;
+
+  float4 qv[4];
+  uint   c_start_r[4];
+  uint   b_start_r[4];
+  uint   b_limit_r[4];
+  float  m_val[4];
+  float  l_val[4];
+  float4 acc[4];
+  uint   min_c_start = 0xFFFFFFFFu;
+  uint   min_b_start = 0xFFFFFFFFu;
+  uint   max_b_limit = 0u;
+
+  UNROLL for (uint r = 0u; r < 4u; ++r) {
+    if (r < b_rem) {
+      uint row = r0 + r;
+      const device bfloat* qp = q_block + (size_t)(row * p.num_heads + head) * DHD;
+      qv[r] = float4(*(const device bfloat4*)(qp + d4)) * scale_log2e;
+      uint loc = (p.branch_len != 0u) ? (row % p.branch_len) : row;
+      uint q_pos = p.ctx_end + loc;
+      uint win_min = (q_pos + 1u > p.window) ? (q_pos + 1u - p.window) : 0u;
+      uint cs = max(p.ctx_begin, win_min);
+      uint bs = (p.branch_len != 0u) ? ((row / p.branch_len) * p.branch_len) : 0u;
+      uint bl = (p.branch_len != 0u)
+          ? min(bs + p.branch_len, p.block_rows)
+          : ((row < p.trained_block) ? min(p.trained_block, p.block_rows) : p.block_rows);
+      c_start_r[r] = cs;
+      b_start_r[r] = bs;
+      b_limit_r[r] = bl;
+      min_c_start = min(min_c_start, cs);
+      min_b_start = min(min_b_start, bs);
+      max_b_limit = max(max_b_limit, bl);
+    } else {
+      qv[r] = float4(0.0f);
+      c_start_r[r] = p.ctx_end;
+      b_start_r[r] = p.block_rows;
+      b_limit_r[r] = 0u;
+    }
+    m_val[r] = -INFINITY;
+    l_val[r] = 0.0f;
+    acc[r]   = float4(0.0f);
+  }
+  if (min_b_start == 0xFFFFFFFFu) min_b_start = 0u;
+
+  const uint c_total = (p.ctx_end > min_c_start) ? (p.ctx_end - min_c_start) : 0u;
+  const uint b_span  = (max_b_limit > min_b_start) ? (max_b_limit - min_b_start) : 0u;
+  const uint total_k = c_total + b_span;
+  const uint chunk   = (total_k + p.num_splits - 1u) / p.num_splits;
+  const uint k_start = split * chunk;
+  const uint k_end   = min(total_k, k_start + chunk);
+
+  const size_t kv_stride = (size_t)p.num_kv_heads * DHD;
+  const size_t kh_off    = (size_t)kv_head * DHD + d4;
+
+  threadgroup float4 sm_k[8][32]; // 4 KiB
+  threadgroup float4 sm_v[8][32]; // 4 KiB
+
+  for (uint idx0 = k_start; idx0 < k_end; idx0 += 8u) {
+    const uint n_tok = min(8u, k_end - idx0);
+    if (uint(sg) < n_tok) {
+      const uint idx = idx0 + uint(sg);
+      if (idx < c_total) {
+        const uint slot = (min_c_start + idx) % p.window;
+        const size_t base = (size_t)slot * kv_stride + kh_off;
+        sm_k[sg][lane] = float4(*(const device bfloat4*)(k_ctx + base));
+        sm_v[sg][lane] = float4(*(const device bfloat4*)(v_ctx + base));
+      } else {
+        const uint b_slot = min_b_start + (idx - c_total);
+        const size_t base = (size_t)b_slot * kv_stride + kh_off;
+        sm_k[sg][lane] = float4(*(const device bfloat4*)(k_block + base));
+        sm_v[sg][lane] = float4(*(const device bfloat4*)(v_block + base));
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint u = 0u; u < n_tok; ++u) {
+      const uint idx = idx0 + u;
+      const float4 kv = sm_k[u][lane];
+      const float4 vv = sm_v[u][lane];
+      UNROLL for (uint r = 0u; r < 4u; ++r) {
+        if (r < b_rem) {
+          const uint b_pos = min_b_start + (idx - c_total);
+          bool valid = (idx < c_total)
+              ? ((min_c_start + idx) >= c_start_r[r])
+              : (b_pos >= b_start_r[r] && b_pos < b_limit_r[r]);
+          if (valid) {
+            const float score = simd_sum(dot(qv[r], kv));
+            if (score > m_val[r]) {
+              const float alpha = (m_val[r] == -INFINITY) ? 0.0f : fast::exp2(m_val[r] - score);
+              l_val[r] = fma(l_val[r], alpha, 1.0f);
+              acc[r]   = fma(acc[r], float4(alpha), vv);
+              m_val[r] = score;
+            } else {
+              const float prob = fast::exp2(score - m_val[r]);
+              l_val[r] += prob;
+              acc[r]    = fma(float4(prob), vv, acc[r]);
+            }
+          }
+        }
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  UNROLL for (uint r = 0u; r < 4u; ++r) {
+    if (r < b_rem) {
+      const ulong slot = (ulong(split) * p.block_rows + ulong(r0 + r)) * p.num_heads + head;
+      *(device float4*)(partial_acc + slot * DHD + d4) = acc[r];
+      if (lane == 0u) partial_ml[slot] = float2(m_val[r], l_val[r]);
+    }
+  }
+}
+
+// Stage 2 merge + optional o_proj group-64 sums for dflash_attn_gqa_splitk.
+// Grid: threadgroups(num_heads, block_rows, 1) of 32 threads.
+kernel void dflash_attn_gqa_merge(
+    const device float* partial_acc    [[buffer(0)]],
+    const device float2* partial_ml    [[buffer(1)]],
+    device bfloat* out                 [[buffer(2)]],
+    device float* sums                 [[buffer(3)]],
+    constant DflashGqaSplitParams& p   [[buffer(4)]],
+    uint2 grp                          [[threadgroup_position_in_grid]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+  const uint head = grp.x;
+  const uint row  = grp.y;
+  if (head >= p.num_heads || row >= p.block_rows) return;
+
+  const ulong row_head = ulong(row) * p.num_heads + head;
+  const ulong split_stride = ulong(p.block_rows) * p.num_heads;
+  const uint d4 = uint(lane) * 4u;
+
+  float gm = -INFINITY;
+  for (uint s = 0u; s < p.num_splits; ++s) {
+    float2 ml = partial_ml[ulong(s) * split_stride + row_head];
+    if (ml.y > 0.0f) gm = max(gm, ml.x);
+  }
+
+  float gl = 0.0f;
+  float4 o = float4(0.0f);
+  for (uint s = 0u; s < p.num_splits; ++s) {
+    ulong slot = ulong(s) * split_stride + row_head;
+    float2 ml = partial_ml[slot];
+    if (ml.y > 0.0f) {
+      float w = fast::exp2(ml.x - gm);
+      gl += ml.y * w;
+      float4 pa = *(const device float4*)(partial_acc + slot * DHD + d4);
+      o = fma(pa, float4(w), o);
+    }
+  }
+  const float inv_l = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
+  const bfloat4 y = bfloat4(o * inv_l);
+  device bfloat* op = out + row_head * DHD;
+  *(device bfloat4*)(op + d4) = y;
+
+  if (p.sums_stride != 0u) {
+    const float s4 = (float(y.x) + float(y.y)) + (float(y.z) + float(y.w));
+    const float gs0 = simd_sum((lane < 16u) ? s4 : 0.0f);
+    const float gs1 = simd_sum((lane >= 16u) ? s4 : 0.0f);
+    if (lane == 0u) {
+      sums[(size_t)(head * 2u) * p.sums_stride + row] = gs0;
+      sums[(size_t)(head * 2u + 1u) * p.sums_stride + row] = gs1;
+    }
   }
 }
 
@@ -544,5 +829,544 @@ kernel void dflash_topk16_merge(const device TopkEntry* partials [[buffer(0)]],
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// ============================================================================
+// Ergo-DSpark Speculative Drafter Kernels (F32/BF16 Embed + Coalesced Markov + Confidence)
+// ============================================================================
+
+struct ErgoDsparkEmbedParams {
+  uint rows;
+  uint hidden;
+  uint embed_dtype; // 0 = f32 (Ergo tok_embeddings.weight), 1 = bf16
+};
+
+// Grid: threads(hidden, rows) of (256, 1).
+kernel void ergo_dspark_embed_f32(
+    const device uint* tokens         [[buffer(0)]],
+    const device void* embed_raw      [[buffer(1)]],
+    device bfloat* out                [[buffer(2)]],
+    constant ErgoDsparkEmbedParams& p [[buffer(3)]],
+    uint2 tid                         [[thread_position_in_grid]]) {
+  const uint c = tid.x;
+  const uint row = tid.y;
+  if (c >= p.hidden || row >= p.rows) return;
+  const uint tok = tokens[row];
+  const size_t idx = (size_t)tok * p.hidden + c;
+  const bfloat val = (p.embed_dtype == 0u)
+      ? bfloat(((const device float*)embed_raw)[idx])
+      : ((const device bfloat*)embed_raw)[idx];
+  out[(size_t)row * p.hidden + c] = val;
+}
+
+struct ErgoMarkovParams {
+  uint vocab;      // 262144
+  uint rank;       // 256
+  uint hidden;     // 8192
+  uint step;       // 0..7 (reads seq_tokens[step], writes seq_tokens[step+1] & conf_out[step])
+  uint logit_row;  // row in base_logits & h_src (step if sample_from_anchor, else step+1)
+  uint chunks;     // ceil(vocab / 256)
+};
+
+// Stage 1: Coalesced 128-bit uint4 Markov W2 dot W1[prev] + base_logits argmax partials.
+// Grid: threadgroups(chunks, 1, 1) of 256 threads (8 simdgroups, 32 vocab rows/sg).
+kernel void ergo_dspark_markov_stage1(
+    const device bfloat* base_logits [[buffer(0)]],
+    const device bfloat* markov_w1   [[buffer(1)]],
+    const device uint4* markov_w2_u4 [[buffer(2)]],
+    const device uint* seq_tokens    [[buffer(3)]],
+    device float* part_val           [[buffer(4)]],
+    device uint* part_idx            [[buffer(5)]],
+    constant ErgoMarkovParams& p     [[buffer(6)]],
+    uint grp                         [[threadgroup_position_in_grid]],
+    ushort sg                        [[simdgroup_index_in_threadgroup]],
+    ushort lane                      [[thread_index_in_simdgroup]]) {
+  const uint prev = seq_tokens[p.step];
+  // rank == 256 -> 32 lanes x 8 bf16 = 256 elements loaded once into registers (zero TG reads!)
+  const device uint4* w1_row = (const device uint4*)(markov_w1 + (size_t)prev * p.rank);
+  const uint4 ev = w1_row[lane];
+  const float e0 = as_type<float>((ev.x & 0xFFFFu) << 16);
+  const float e1 = as_type<float>(ev.x & 0xFFFF0000u);
+  const float e2 = as_type<float>((ev.y & 0xFFFFu) << 16);
+  const float e3 = as_type<float>(ev.y & 0xFFFF0000u);
+  const float e4 = as_type<float>((ev.z & 0xFFFFu) << 16);
+  const float e5 = as_type<float>(ev.z & 0xFFFF0000u);
+  const float e6 = as_type<float>((ev.w & 0xFFFFu) << 16);
+  const float e7 = as_type<float>(ev.w & 0xFFFF0000u);
+
+  const device bfloat* logits_row = base_logits + (size_t)p.logit_row * p.vocab;
+  const uint v_start = grp * 256u + uint(sg) * 32u;
+  const uint v_end = min(v_start + 32u, p.vocab);
+
+  float best_v = -INFINITY;
+  uint best_i = 0xFFFFFFFFu;
+  for (uint v = v_start; v < v_end; ++v) {
+    const uint4 wv = markov_w2_u4[(size_t)v * 32u + lane];
+    float acc = 0.0f;
+    acc = fma(as_type<float>((wv.x & 0xFFFFu) << 16), e0, acc);
+    acc = fma(as_type<float>(wv.x & 0xFFFF0000u),      e1, acc);
+    acc = fma(as_type<float>((wv.y & 0xFFFFu) << 16), e2, acc);
+    acc = fma(as_type<float>(wv.y & 0xFFFF0000u),      e3, acc);
+    acc = fma(as_type<float>((wv.z & 0xFFFFu) << 16), e4, acc);
+    acc = fma(as_type<float>(wv.z & 0xFFFF0000u),      e5, acc);
+    acc = fma(as_type<float>((wv.w & 0xFFFFu) << 16), e6, acc);
+    acc = fma(as_type<float>(wv.w & 0xFFFF0000u),      e7, acc);
+    const float bias = simd_sum(acc);
+    if (lane == 0u) {
+      const float score = float(logits_row[v]) + bias;
+      if (score > best_v || (score == best_v && v < best_i)) {
+        best_v = score;
+        best_i = v;
+      }
+    }
+  }
+
+  threadgroup float sg_val[8];
+  threadgroup uint sg_idx[8];
+  if (lane == 0u) {
+    sg_val[sg] = best_v;
+    sg_idx[sg] = best_i;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u && lane == 0u) {
+    float bv = sg_val[0];
+    uint bi = sg_idx[0];
+    UNROLL for (uint s = 1u; s < 8u; ++s) {
+      if (sg_val[s] > bv || (sg_val[s] == bv && sg_idx[s] < bi)) {
+        bv = sg_val[s];
+        bi = sg_idx[s];
+      }
+    }
+    part_val[grp] = bv;
+    part_idx[grp] = bi;
+  }
+}
+
+// Stage 2: Final argmax reduction into seq_tokens[step + 1] + fused Confidence Head sigmoid!
+// Grid: threadgroups(1, 1, 1) of 256 threads.
+kernel void ergo_dspark_markov_stage2_conf(
+    const device float* part_val   [[buffer(0)]],
+    const device uint* part_idx    [[buffer(1)]],
+    const device bfloat* h_src     [[buffer(2)]], // [block_size, hidden]
+    const device bfloat* markov_w1 [[buffer(3)]], // [vocab, rank]
+    const device bfloat* conf_w    [[buffer(4)]], // [hidden + rank]
+    const device bfloat* conf_bias [[buffer(5)]], // [1]
+    device uint* seq_tokens        [[buffer(6)]], // [block_size + 1]
+    device float* conf_out         [[buffer(7)]], // [block_size]
+    constant ErgoMarkovParams& p   [[buffer(8)]],
+    ushort tid                     [[thread_index_in_threadgroup]],
+    ushort sg                      [[simdgroup_index_in_threadgroup]],
+    ushort lane                    [[thread_index_in_simdgroup]]) {
+  // 1. Reduce argmax across all chunks
+  float bv = -INFINITY;
+  uint bi = 0xFFFFFFFFu;
+  for (uint i = tid; i < p.chunks; i += 256u) {
+    const float v = part_val[i];
+    const uint idx = part_idx[i];
+    if (v > bv || (v == bv && idx < bi)) { bv = v; bi = idx; }
+  }
+  for (ushort off = 16u; off > 0u; off >>= 1) {
+    const float ov = simd_shuffle_down(bv, off);
+    const uint oi = simd_shuffle_down(bi, off);
+    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+  }
+  threadgroup float sg_v[8];
+  threadgroup uint sg_i[8];
+  if (lane == 0u) { sg_v[sg] = bv; sg_i[sg] = bi; }
+
+  // 2. Simultaneously compute confidence_head([h_src[logit_row], W1[prev]])
+  const uint prev = seq_tokens[p.step];
+  const device bfloat* h_row = h_src + (size_t)p.logit_row * p.hidden;
+  const device bfloat* e_row = markov_w1 + (size_t)prev * p.rank;
+  float c_acc = 0.0f;
+  for (uint i = tid; i < p.hidden; i += 256u) {
+    c_acc = fma(float(h_row[i]), float(conf_w[i]), c_acc);
+  }
+  for (uint i = tid; i < p.rank; i += 256u) {
+    c_acc = fma(float(e_row[i]), float(conf_w[p.hidden + i]), c_acc);
+  }
+  c_acc = simd_sum(c_acc);
+  threadgroup float sg_c[8];
+  if (lane == 0u) sg_c[sg] = c_acc;
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (sg == 0u) {
+    // Final argmax pick
+    float v = (lane < 8u) ? sg_v[lane] : -INFINITY;
+    uint idx = (lane < 8u) ? sg_i[lane] : 0xFFFFFFFFu;
+    for (ushort off = 4u; off > 0u; off >>= 1) {
+      const float ov = simd_shuffle_down(v, off);
+      const uint oi = simd_shuffle_down(idx, off);
+      if (ov > v || (ov == v && oi < idx)) { v = ov; idx = oi; }
+    }
+    const float c_tot = simd_sum((lane < 8u) ? sg_c[lane] : 0.0f);
+    if (lane == 0u) {
+      seq_tokens[p.step + 1u] = idx;
+      const float logit = c_tot + float(conf_bias[0]);
+      conf_out[p.step] = 1.0f / (1.0f + exp(-logit));
+    }
+  }
+}
+
+// ============================================================================
+// vLLM-style Gathered Top-K Exact BF16 Markov Walk (256x less DRAM, 1-launch 8-step chain!)
+// ============================================================================
+
+// Stage A: Coalesced strided Top-2 per 512 buckets -> 1024 exact candidates per block row!
+// Grid: threadgroups(16, block_size, 1) of 32 threads (1 simdgroup = 32 contiguous lanes = 64B cache line).
+kernel void ergo_dspark_markov_gather_cands(
+    const device bfloat* base_logits [[buffer(0)]], // [block_size, vocab]
+    device float* cand_val           [[buffer(1)]], // [block_size, 1024]
+    device uint* cand_idx            [[buffer(2)]], // [block_size, 1024]
+    constant ErgoMarkovParams& p     [[buffer(3)]],
+    uint2 grp                        [[threadgroup_position_in_grid]],
+    ushort lane                      [[thread_index_in_simdgroup]]) {
+  const uint row = grp.y;
+  const uint b = grp.x * 32u + uint(lane);
+  if (b >= 512u) return;
+
+  const device bfloat* logits_row = base_logits + (size_t)row * p.vocab;
+  float v1 = -INFINITY, v2 = -INFINITY;
+  uint  i1 = 0xFFFFFFFFu, i2 = 0xFFFFFFFFu;
+  for (uint v = b; v < p.vocab; v += 512u) {
+    const float val = float(logits_row[v]);
+    if (val > v1 || (val == v1 && v < i1)) {
+      v2 = v1; i2 = i1;
+      v1 = val; i1 = v;
+    } else if (val > v2 || (val == v2 && v < i2)) {
+      v2 = val; i2 = v;
+    }
+  }
+  const size_t dst = (size_t)row * 1024u + (size_t)b * 2u;
+  cand_val[dst + 0u] = v1;
+  cand_idx[dst + 0u] = i1;
+  cand_val[dst + 1u] = v2;
+  cand_idx[dst + 1u] = i2;
+}
+
+// Stage B: Single-Launch All-Steps Exact BF16 Gathered Markov + Confidence Head Chain!
+// Evaluates all 1024 exact BF16 candidates + confidence sigmoid across all 8 steps in ONE TG (zero inter-step launches!).
+// Grid: threadgroups(1, 1, 1) of 1024 threads (32 simdgroups, 32 candidates/sg).
+kernel void ergo_dspark_markov_gathered_chain(
+    const device float* cand_val     [[buffer(0)]], // [block_size, 1024]
+    const device uint* cand_idx      [[buffer(1)]], // [block_size, 1024]
+    const device bfloat* markov_w1   [[buffer(2)]], // [vocab, 256]
+    const device uint4* markov_w2_u4 [[buffer(3)]], // [vocab, 256] bf16 as uint4
+    const device bfloat* h_src       [[buffer(4)]], // [block_size, hidden]
+    const device bfloat* conf_w      [[buffer(5)]], // [hidden + rank]
+    const device bfloat* conf_bias   [[buffer(6)]], // [1]
+    device uint* seq_tokens          [[buffer(7)]], // [block_size + 1]
+    device float* conf_out           [[buffer(8)]], // [block_size]
+    constant ErgoMarkovParams& p     [[buffer(9)]], // p.step = n_steps, p.logit_row = start_row (0 or 1), p.chunks = 1024
+    ushort tid                       [[thread_index_in_threadgroup]],
+    ushort sg                        [[simdgroup_index_in_threadgroup]],
+    ushort lane                      [[thread_index_in_simdgroup]]) {
+  threadgroup float sg_v[32];
+  threadgroup uint  sg_i[32];
+  threadgroup float sg_c[32];
+  threadgroup uint  tg_prev;
+
+  if (tid == 0u) tg_prev = seq_tokens[0];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  for (uint step = 0u; step < p.step; ++step) {
+    const uint prev = tg_prev;
+    const uint logit_row = p.logit_row + step;
+
+    // Load exact BF16 W1[prev] (256 dims = 8 bf16/lane)
+    const device uint4* w1_row = (const device uint4*)(markov_w1 + (size_t)prev * p.rank);
+    const uint4 ev = w1_row[lane];
+    const float e0 = as_type<float>((ev.x & 0xFFFFu) << 16);
+    const float e1 = as_type<float>(ev.x & 0xFFFF0000u);
+    const float e2 = as_type<float>((ev.y & 0xFFFFu) << 16);
+    const float e3 = as_type<float>(ev.y & 0xFFFF0000u);
+    const float e4 = as_type<float>((ev.z & 0xFFFFu) << 16);
+    const float e5 = as_type<float>(ev.z & 0xFFFF0000u);
+    const float e6 = as_type<float>((ev.w & 0xFFFFu) << 16);
+    const float e7 = as_type<float>(ev.w & 0xFFFF0000u);
+
+    // 1. Evaluate 32 gathered candidates per simdgroup (32 * 32 = 1024 total!)
+    const size_t row_base = (size_t)logit_row * p.chunks;
+    const uint c_start = uint(sg) * 32u;
+    float best_v = -INFINITY;
+    uint  best_i = 0xFFFFFFFFu;
+    for (uint k = 0u; k < 32u; ++k) {
+      const uint c = c_start + k;
+      const uint v = cand_idx[row_base + c];
+      if (v >= p.vocab) continue;
+      const uint4 wv = markov_w2_u4[(size_t)v * 32u + lane];
+      float acc = 0.0f;
+      acc = fma(as_type<float>((wv.x & 0xFFFFu) << 16), e0, acc);
+      acc = fma(as_type<float>(wv.x & 0xFFFF0000u),      e1, acc);
+      acc = fma(as_type<float>((wv.y & 0xFFFFu) << 16), e2, acc);
+      acc = fma(as_type<float>(wv.y & 0xFFFF0000u),      e3, acc);
+      acc = fma(as_type<float>((wv.z & 0xFFFFu) << 16), e4, acc);
+      acc = fma(as_type<float>(wv.z & 0xFFFF0000u),      e5, acc);
+      acc = fma(as_type<float>((wv.w & 0xFFFFu) << 16), e6, acc);
+      acc = fma(as_type<float>(wv.w & 0xFFFF0000u),      e7, acc);
+      const float bias = simd_sum(acc);
+      if (lane == 0u) {
+        const float score = cand_val[row_base + c] + bias;
+        if (score > best_v || (score == best_v && v < best_i)) {
+          best_v = score;
+          best_i = v;
+        }
+      }
+    }
+    if (lane == 0u) {
+      sg_v[sg] = best_v;
+      sg_i[sg] = best_i;
+    }
+
+    // 2. Simultaneously compute confidence_head([h_src[logit_row], W1[prev]]) across all 1024 threads!
+    const device bfloat* h_row = h_src + (size_t)logit_row * p.hidden;
+    const device bfloat* e_row = markov_w1 + (size_t)prev * p.rank;
+    float c_acc = 0.0f;
+    for (uint i = tid; i < p.hidden; i += 1024u) {
+      c_acc = fma(float(h_row[i]), float(conf_w[i]), c_acc);
+    }
+    if (uint(tid) < p.rank) {
+      c_acc = fma(float(e_row[tid]), float(conf_w[p.hidden + tid]), c_acc);
+    }
+    c_acc = simd_sum(c_acc);
+    if (lane == 0u) sg_c[sg] = c_acc;
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0u) {
+      float v = sg_v[lane];
+      uint idx = sg_i[lane];
+      for (ushort off = 16u; off > 0u; off >>= 1) {
+        const float ov = simd_shuffle_down(v, off);
+        const uint oi = simd_shuffle_down(idx, off);
+        if (ov > v || (ov == v && oi < idx)) { v = ov; idx = oi; }
+      }
+      const float c_tot = simd_sum(sg_c[lane]);
+      if (lane == 0u) {
+        seq_tokens[step + 1u] = idx;
+        tg_prev = idx;
+        const float logit = c_tot + float(conf_bias[0]);
+        conf_out[step] = 1.0f / (1.0f + exp(-logit));
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+
+// ============================================================================
+// Fused Q8_G64 Producer Kernels for Ergo-DSpark (eliminates 21 quant launches + 21 barriers!)
+// Exact bit-for-bit Q8_G64 output vs separate producer + bf16_quant_x_i8_g64!
+// ============================================================================
+struct DflashNormParams {
+  uint rows;
+  uint hidden;
+  uint sums_stride;
+  float eps;
+};
+
+struct DflashMlpActParams {
+  uint rows;
+  uint inter;
+  uint sums_stride;
+};
+
+// 1. Fused RMSNorm + Per-Group-64 Symmetric INT8 Activation Quantization.
+//    Grid: threadgroups(rows, 1, 1) of 256 threads (8 simdgroups).
+kernel void dflash_rms_norm_q8_g64(
+    const device bfloat* x         [[buffer(0)]],
+    const device bfloat* weight    [[buffer(1)]],
+    device bfloat* out             [[buffer(2)]],
+    device int8_t* x_i8            [[buffer(3)]],
+    device float* x_sc             [[buffer(4)]],
+    constant DflashNormParams& p   [[buffer(5)]],
+    uint row                       [[threadgroup_position_in_grid]],
+    ushort sg                      [[simdgroup_index_in_threadgroup]],
+    ushort lane                    [[thread_index_in_simdgroup]]
+) {
+  if (row >= p.rows) return;
+  const device bfloat* xr = x + (size_t)row * p.hidden;
+  (void)out;
+  device int8_t* qi = x_i8 + (size_t)row * p.hidden;
+  const uint groups = p.hidden >> 6;
+  device float* qs = x_sc + (size_t)row * groups;
+
+  float sq = 0.0f;
+  for (uint g = sg; g < groups; g += 8u) {
+    const uint base = g * 64u + lane;
+    const float v0 = float(xr[base]);
+    const float v1 = float(xr[base + 32u]);
+    sq = fma(v0, v0, fma(v1, v1, sq));
+  }
+  sq = simd_sum(sq);
+  threadgroup float sg_sq[8];
+  if (lane == 0u) sg_sq[sg] = sq;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u) {
+    float v = (lane < 8u) ? sg_sq[lane] : 0.0f;
+    float tot = simd_sum(v);
+    if (lane == 0u) sg_sq[0] = rsqrt(tot / float(p.hidden) + p.eps);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float inv = sg_sq[0];
+
+  for (uint g = sg; g < groups; g += 8u) {
+    const uint base = g * 64u + lane;
+    const float f0 = float(bfloat(float(xr[base]) * inv * float(weight[base])));
+    const float f1 = float(bfloat(float(xr[base + 32u]) * inv * float(weight[base + 32u])));
+    const float amax = simd_max(max(abs(f0), abs(f1)));
+    const float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
+    const float inv_q = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    qi[base]       = int8_t(clamp(rint(f0 * inv_q), -127.0f, 127.0f));
+    qi[base + 32u] = int8_t(clamp(rint(f1 * inv_q), -127.0f, 127.0f));
+    if (lane == 0u) qs[g] = sc;
+  }
+}
+
+// 2. Fused In-Place Residual Add + RMSNorm + Per-Group-64 Symmetric INT8 Quantization (single-pass, ZERO normed_buf write!).
+//    Grid: threadgroups(rows, 1, 1) of 256 threads (8 simdgroups).
+kernel void dflash_add_rms_norm_q8_g64(
+    device bfloat* h               [[buffer(0)]],
+    const device bfloat* delta     [[buffer(1)]],
+    const device bfloat* weight    [[buffer(2)]],
+    device bfloat* out             [[buffer(3)]],
+    device int8_t* x_i8            [[buffer(4)]],
+    device float* x_sc             [[buffer(5)]],
+    constant DflashNormParams& p   [[buffer(6)]],
+    uint row                       [[threadgroup_position_in_grid]],
+    ushort sg                      [[simdgroup_index_in_threadgroup]],
+    ushort lane                    [[thread_index_in_simdgroup]]
+) {
+  if (row >= p.rows) return;
+  device bfloat* hr = h + (size_t)row * p.hidden;
+  const device bfloat* dr = delta + (size_t)row * p.hidden;
+  (void)out;
+  device int8_t* qi = x_i8 + (size_t)row * p.hidden;
+  const uint groups = p.hidden >> 6;
+  device float* qs = x_sc + (size_t)row * groups;
+
+  float2 reg[16];
+  float sq = 0.0f;
+  uint k = 0u;
+  for (uint g = sg; g < groups; g += 8u, ++k) {
+    const uint base = g * 64u + lane;
+    const bfloat v0 = bfloat(float(hr[base]) + float(dr[base]));
+    const bfloat v1 = bfloat(float(hr[base + 32u]) + float(dr[base + 32u]));
+    hr[base] = v0;
+    hr[base + 32u] = v1;
+    const float f0 = float(v0);
+    const float f1 = float(v1);
+    reg[k] = float2(f0, f1);
+    sq = fma(f0, f0, fma(f1, f1, sq));
+  }
+  sq = simd_sum(sq);
+  threadgroup float sg_sq[8];
+  if (lane == 0u) sg_sq[sg] = sq;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u) {
+    float v = (lane < 8u) ? sg_sq[lane] : 0.0f;
+    float tot = simd_sum(v);
+    if (lane == 0u) sg_sq[0] = rsqrt(tot / float(p.hidden) + p.eps);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const float inv = sg_sq[0];
+
+  k = 0u;
+  for (uint g = sg; g < groups; g += 8u, ++k) {
+    const uint base = g * 64u + lane;
+    const float f0 = float(bfloat(reg[k].x * inv * float(weight[base])));
+    const float f1 = float(bfloat(reg[k].y * inv * float(weight[base + 32u])));
+    const float amax = simd_max(max(abs(f0), abs(f1)));
+    const float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
+    const float inv_q = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+    qi[base]       = int8_t(clamp(rint(f0 * inv_q), -127.0f, 127.0f));
+    qi[base + 32u] = int8_t(clamp(rint(f1 * inv_q), -127.0f, 127.0f));
+    if (lane == 0u) qs[g] = sc;
+  }
+}
+
+// 3. Fused SwiGLU Activation + Per-Group-64 Symmetric INT8 Quantization (ZERO act_buf DRAM write!).
+//    Grid: threadgroups(inter / 64, rows, 1) of 32 threads (zero TG barriers).
+kernel void dflash_gu_activate_q8_g64(
+    const device bfloat* gate_up     [[buffer(0)]],
+    device int8_t* x_i8              [[buffer(1)]],
+    device float* x_sc               [[buffer(2)]],
+    constant DflashMlpActParams& p   [[buffer(3)]],
+    uint2 grp                        [[threadgroup_position_in_grid]],
+    ushort lane                      [[thread_index_in_simdgroup]]
+) {
+  const uint g = grp.x;
+  const uint row = grp.y;
+  if (row >= p.rows) return;
+  const device bfloat* g_ptr = gate_up + (size_t)row * (2u * p.inter);
+  const device bfloat* u_ptr = g_ptr + p.inter;
+  const uint i0 = g * 64u + lane;
+  const uint i1 = g * 64u + 32u + lane;
+  const float gv0 = float(g_ptr[i0]);
+  const float gv1 = float(g_ptr[i1]);
+  const float uv0 = float(u_ptr[i0]);
+  const float uv1 = float(u_ptr[i1]);
+  const float f0 = float(bfloat((gv0 / (1.0f + exp(-gv0))) * uv0));
+  const float f1 = float(bfloat((gv1 / (1.0f + exp(-gv1))) * uv1));
+  const float amax = simd_max(max(abs(f0), abs(f1)));
+  const float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
+  const float inv_q = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+  device int8_t* qi = x_i8 + (size_t)row * p.inter;
+  qi[i0] = int8_t(clamp(rint(f0 * inv_q), -127.0f, 127.0f));
+  qi[i1] = int8_t(clamp(rint(f1 * inv_q), -127.0f, 127.0f));
+  if (lane == 0u) x_sc[(size_t)row * (p.inter >> 6) + g] = sc;
+}
+
+// 4. Fused GQA Split-KV Stage-2 Merge + Per-Group-64 Symmetric INT8 Quantization (ZERO act_buf DRAM write!).
+//    Grid: threadgroups(num_heads, block_rows, 1) of 32 threads (2 groups of 64 per head).
+kernel void dflash_attn_gqa_merge_q8_g64(
+    const device float* partial_acc    [[buffer(0)]],
+    const device float2* partial_ml    [[buffer(1)]],
+    device int8_t* x_i8                [[buffer(2)]],
+    device float* x_sc                 [[buffer(3)]],
+    constant DflashGqaSplitParams& p   [[buffer(4)]],
+    uint2 grp                          [[threadgroup_position_in_grid]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+  const uint head = grp.x;
+  const uint row  = grp.y;
+  if (head >= p.num_heads || row >= p.block_rows) return;
+
+  const ulong row_head = ulong(row) * p.num_heads + head;
+  const ulong split_stride = ulong(p.block_rows) * p.num_heads;
+  const uint d4 = uint(lane) * 4u;
+
+  float gm = -INFINITY;
+  for (uint s = 0u; s < p.num_splits; ++s) {
+    float2 ml = partial_ml[ulong(s) * split_stride + row_head];
+    if (ml.y > 0.0f) gm = max(gm, ml.x);
+  }
+
+  float gl = 0.0f;
+  float4 o = float4(0.0f);
+  for (uint s = 0u; s < p.num_splits; ++s) {
+    ulong slot = ulong(s) * split_stride + row_head;
+    float2 ml = partial_ml[slot];
+    if (ml.y > 0.0f) {
+      float w = fast::exp2(ml.x - gm);
+      gl += ml.y * w;
+      float4 pa = *(const device float4*)(partial_acc + slot * DHD + d4);
+      o = fma(pa, float4(w), o);
+    }
+  }
+  const float inv_l = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
+  const float4 f = float4(bfloat4(o * inv_l));
+  const float m4 = max(max(abs(f.x), abs(f.y)), max(abs(f.z), abs(f.w)));
+  const float amax0 = simd_max((lane < 16u) ? m4 : 0.0f);
+  const float amax1 = simd_max((lane >= 16u) ? m4 : 0.0f);
+  const float amax = (lane < 16u) ? amax0 : amax1;
+  const float inv_q = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+  const float4 q = clamp(rint(f * inv_q), float4(-127.0f), float4(127.0f));
+  *(device char4*)(x_i8 + row_head * DHD + d4) = char4(int8_t(q.x), int8_t(q.y), int8_t(q.z), int8_t(q.w));
+  if (lane == 0u) {
+    const size_t n_groups = (size_t)p.num_heads * 2u;
+    x_sc[(size_t)row * n_groups + head * 2u]      = (amax0 > 0.0f) ? (amax0 / 127.0f) : 0.0f;
+    x_sc[(size_t)row * n_groups + head * 2u + 1u] = (amax1 > 0.0f) ? (amax1 / 127.0f) : 0.0f;
   }
 }

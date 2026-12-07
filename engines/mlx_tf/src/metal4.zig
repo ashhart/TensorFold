@@ -153,7 +153,7 @@ pub const BackendApi = enum {
 };
 
 pub const Context = struct {
-    pub const max_cmd_buffers = 32;
+    pub const max_cmd_buffers = 512;
     pub const constants_ring_bytes = 2 * 1024 * 1024; // 2 MiB constant bump ring
 
     api: BackendApi = .metal3_serial,
@@ -166,11 +166,15 @@ pub const Context = struct {
     last_m3_cb: ?Id = null,
     arg_table: ?Id = null,
     shared_event: ?Id = null,
+    gpu_cpu_ev: ?Id = null,
+    cpu_gpu_ev: ?Id = null,
     residency: ?Id = null,
+    residency_requested: bool = false,
     constants_buf: ?Buffer = null,
     constants_bump: usize = 0,
     tick: u64 = 0,
     waited_tick: u64 = 0,
+    sme_tick: u64 = 0,
     timeline: ?*Timeline = null,
     stats: Stats = .{},
     has_metal4: bool = false,
@@ -232,6 +236,8 @@ pub const Context = struct {
                     ctx.queue = q_opt;
                     ctx.allocator = a_opt;
                     ctx.shared_event = ev_opt;
+                    ctx.gpu_cpu_ev = objc.send(?Id, device, "newSharedEvent", .{});
+                    ctx.cpu_gpu_ev = objc.send(?Id, device, "newSharedEvent", .{});
                     ctx.arg_table = tbl_opt;
                     if (ctx.residency) |res| {
                         objc.send(void, q_opt.?, "addResidencySet:", .{res});
@@ -260,12 +266,15 @@ pub const Context = struct {
     }
 
     pub fn deinit(self: *Context) void {
+        self.endResidency();
         if (self.last_m3_cb) |cb| objc.release(cb);
         if (self.constants_buf) |cb| cb.deinit();
         for (self.cmd_buffers) |cb_opt| {
             if (cb_opt) |cb| objc.release(cb);
         }
         if (self.residency) |r| objc.release(r);
+        if (self.cpu_gpu_ev) |e| objc.release(e);
+        if (self.gpu_cpu_ev) |e| objc.release(e);
         if (self.shared_event) |e| objc.release(e);
         if (self.arg_table) |t| objc.release(t);
         if (self.allocator) |a| objc.release(a);
@@ -317,6 +326,28 @@ pub const Context = struct {
     pub fn commitResidency(self: *Context) void {
         const res = self.residency orelse return;
         objc.send(void, res, "commit", .{});
+    }
+
+    /// Pin the committed residency set so macOS keeps GPU allocations wired across idle server intervals
+    /// instead of unwiring hundreds of GiB after ~3s idle and paying a 6-8s re-wiring stall on every turn.
+    pub fn requestResidency(self: *Context) void {
+        const res = self.residency orelse return;
+        objc.send(void, res, "commit", .{});
+        if (!self.residency_requested and objc.responds(res, "requestResidency")) {
+            objc.send(void, res, "requestResidency", .{});
+            self.residency_requested = true;
+        }
+    }
+
+    /// Release explicit residency pin before shutdown.
+    pub fn endResidency(self: *Context) void {
+        if (!self.residency_requested) return;
+        if (self.residency) |res| {
+            if (objc.responds(res, "endResidency")) {
+                objc.send(void, res, "endResidency", .{});
+            }
+        }
+        self.residency_requested = false;
     }
 
     /// Release a temporary GPU buffer and remove it from the residency set so memory is never leaked.
@@ -431,9 +462,40 @@ pub const Context = struct {
             return;
         }
         if (self.waited_tick == self.tick) return;
-        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 30_000) });
+        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 180_000) });
         if (!ok) return error.GpuTimeout;
         self.waited_tick = self.tick;
+    }
+
+    pub fn nextSmeTick(self: *Context) u64 {
+        self.sme_tick += 1;
+        return self.sme_tick;
+    }
+
+    pub fn signalGpuToCpu(self: *Context, val: u64) void {
+        if (self.queue) |q| {
+            if (self.gpu_cpu_ev) |ev| {
+                objc.send(void, q, "signalEvent:value:", .{ ev, val });
+            }
+        }
+    }
+
+    pub fn waitCpuOnGpu(self: *Context, val: u64) void {
+        if (self.queue) |q| {
+            if (self.cpu_gpu_ev) |ev| {
+                objc.send(void, q, "waitForEvent:value:", .{ ev, val });
+            }
+        }
+    }
+
+    pub fn waitSharedEventCpu(ev: ?*anyopaque, val: u64) callconv(.c) void {
+        const id: Id = ev orelse return;
+        _ = objc.send(bool, id, "waitUntilSignaledValue:timeoutMS:", .{ val, @as(u64, 60_000) });
+    }
+
+    pub fn signalSharedEventCpu(ev: ?*anyopaque, val: u64) callconv(.c) void {
+        const id: Id = ev orelse return;
+        objc.send(void, id, "setSignaledValue:", .{val});
     }
 };
 
@@ -517,6 +579,16 @@ pub const Encoder = struct {
 
     pub fn dispatchGroups(self: *Encoder, groups: Size, threads: Size) void {
         objc.send(void, self.id, "dispatchThreadgroups:threadsPerThreadgroup:", .{ groups, threads });
+        self.ctx.stats.dispatches += 1;
+        self.dirty = true;
+    }
+
+    pub fn dispatchGroupsIndirect(self: *Encoder, buf: Buffer, offset: usize, threads: Size) void {
+        if (self.is_m4) {
+            objc.send(void, self.id, "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:", .{ buf.gpu_addr + offset, threads });
+        } else {
+            objc.send(void, self.id, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", .{ buf.id, offset, threads });
+        }
         self.ctx.stats.dispatches += 1;
         self.dirty = true;
     }

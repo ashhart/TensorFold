@@ -1,19 +1,35 @@
 // TensorFold TFQ v6 (TFP6, format version 6) — Zero-LUT Pure-ALU Native Signed int8
+
 // Apple Silicon Metal 3.1 + Metal 4 NAX (`mpp::tensor_ops::matmul2d`) Inference Kernels.
+
 //
+
 // Normative Format Invariants (`FORMAT_V6.md`):
+
 //   - ZERO external codebook file: every weight is synthesized in 32-bit integer ALU registers
+
 //     via decorrelated Irwin-Hall n=4 (IH-4) SWAR with 8 prime-root multipliers:
+
 //       TFQ6_M0 = {0x6A09E667, 0xBB67AE85, 0x3C6EF373, 0xA54FF53B} (primes 2, 3, 5, 7)
+
 //       TFQ6_M1 = {0x510E527F, 0x9B05688D, 0x1F83D9AB, 0x5BE0CD19} (primes 11, 13, 17, 19)
+
 //       TFQ6_SEED = 0x9E375A5A, L = 18, ror18_7
+
 //   - All 10 rates (`rate_x2 in 3..12` = 1.5..6.0 bpw) decode directly into exact zero-centered
+
 //     signed `int8_t in [-125, +125]` with ZERO LUT, ZERO overflow, and ZERO `X_sum` bias.
+
 //   - 128x128 super-blocks of 64 independent 16x16 tiles (`8*tc8 + tr8` column-tile-major order).
+
 //   - Orthonormal 1D/2D Sylvester FWHT-128 (`scale = 1 / sqrt(128) = 0.08838834764831845f`).
+
 //   - Supports `FLAG_HAS_SU` (1), `FLAG_HAS_SV` (2), `FLAG_PER_ROWBLK_RATE` (4), `FLAG_A8_HADAMARD` (8).
+
 //   - Metal 4 (`__METAL_VERSION__ >= 400`) uses hardware NAX `int8 x int8 -> int32` `matmul2d`
+
 //     (`8x128x128` for MTP M=2..8, `64x128x128` for Prefill M>=16, `16x128x128` for Batched MoE);
+
 //     Metal 3.1 (`-std=metal3.1`) falls back cleanly to bit-exact `int32` inner products.
 #include <metal_stdlib>
 #if __METAL_VERSION__ >= 400
@@ -73,7 +89,9 @@ inline float tfq6_unit_f32(uint r2) {
 }
 
 // ============================================================================
+
 // ABI Parameter Structs (verified with comptime @sizeOf in src/tfq6.zig)
+
 // ============================================================================
 struct Tfq6Params {
     uint rows;
@@ -160,7 +178,9 @@ union Tfq6MoeA8Tg16 {
 };
 
 // ============================================================================
+
 // Core Primitives: ror18_7, FWHT-128, Exact FMA/INT32 Dots, Pure-ALU IH-4 SWAR
+
 // ============================================================================
 inline uint tfq6_ror18_7(uint x) {
     return insert_bits(x >> 7u, x, 11u, 7u);
@@ -179,7 +199,9 @@ inline void tfq6_fwht128_simd4(thread float4& v, ushort lane) {
 }
 
 // Exact int8 x int8 dot-product accumulated in FP32 FMA:
+
 // Max magnitude across one 128-element super-block is 128 * 125 * 127 = 2,032,000 < 2^24 (16,777,216),
+
 // so every partial sum and the reduced 128-element dot are 100% bit-exact identical to int32 (0 ULP vs NAX)!
 inline float tfq6_fma8_i8_exact(char4 w0, char4 w1, char4 x0, char4 x1, float acc) {
     acc = fma(float(w0.x), float(x0.x), acc);
@@ -194,6 +216,7 @@ inline float tfq6_fma8_i8_exact(char4 w0, char4 w1, char4 x0, char4 x1, float ac
 }
 
 // Deterministic FP32 FMA reduction order shared by M=1, M=2..8, M=16, and Batched MoE
+
 // so M=1 and A16 batched rows produce 0 bit diffs (0 ULP).
 inline float tfq6_fma8_exact(char4 w0, char4 w1, float4 x0, float4 x1, float acc) {
     acc = fma(float(w0.x), x0.x, acc);
@@ -241,6 +264,7 @@ inline void tfq6_store4_padded(device T_OUT* row_ptr, uint r0, uint orig_n, usho
 }
 
 // Compile-time specialized pure-ALU IH-4 SWAR decoder for fixed rate_x2 (3..12),
+
 // or dynamic uniform-rate decoder when FIXED_RATE == 0u (handles ALL 10 rates & mixed rowblk).
 template <uint FIXED_RATE>
 inline void tfq6_decode_lane8(const device uint* w, uint r2_dyn, ushort lane, thread char4& w0, thread char4& w1) {
@@ -389,10 +413,15 @@ inline const device uint* tfq6_resolve_expert_rb(
 }
 
 // ============================================================================
+
 // 1. Fused RMSNorm + Optional Residual Add + su + FWHT-128 + Per-Group128 A8 Quant
+
 //    Writes ONE shared pre-rotated int8 buffer (X_I8 + X_SC) reused across
+
 //    grouped projections ([qkv, z], [q, k, v], [gate, up])!
+
 //    Grid: threadgroups(P.rows, 1, 1) of 256 threads (8 simdgroups).
+
 // ============================================================================
 kernel void tfq6_rmsnorm_fwht128_a8(
     device bfloat* H              [[buffer(0)]],
@@ -482,6 +511,7 @@ kernel void tfq6_rmsnorm_fwht128_a8(
     }
 }
 
+
 // Fused RMSNorm + optional residual add + su + FWHT-128 -> FP32 X_ROT for A16 grouped projections.
 kernel void tfq6_rmsnorm_fwht128_a16(
     device bfloat* H              [[buffer(0)]],
@@ -564,8 +594,11 @@ kernel void tfq6_rmsnorm_fwht128_a16(
 }
 
 // ============================================================================
+
 // 2. Standalone Input su + FWHT-128 (+ Dynamic A8 INT8 Quant) Kernels
+
 //    Grid: threadgroups(P.k / 128, P.rows, max(1u, P.n_experts)) of 32 threads.
+
 // ============================================================================
 template <typename T_IN>
 kernel void tfq6_fwht128_x_a16_impl(
@@ -635,9 +668,13 @@ template [[host_name("tfq6_fwht128_x_a8_f16")]]   [[kernel]] decltype(tfq6_fwht1
 template [[host_name("tfq6_fwht128_x_a8_f32")]]   [[kernel]] decltype(tfq6_fwht128_x_a8_impl<float>)   tfq6_fwht128_x_a8_impl<float>;
 
 // ============================================================================
+
 // 3. Super-Block 2D Dequantization Kernel (`tfq6_dequant_f32`)
+
 //    Decodes all 10 rates (and mixed rowblk) + 2D FWHT-128 + sv/su -> FP32 [orig_n, orig_k].
+
 //    Grid: threadgroups(P.n / 128, P.k / 128, 1) of 256 threads (8 simdgroups).
+
 // ============================================================================
 kernel void tfq6_dequant_f32(
     const device uint* W              [[buffer(0)]],
@@ -663,8 +700,11 @@ kernel void tfq6_dequant_f32(
     float sc_u = float(scales[ulong(rb) * n_bc + bc]) * tfq6_unit_f32(r2);
 
     // 16 KiB TG SRAM holds 128x128 int8 -> transform rows -> transform cols -> write FP32.
+
     // To stay <= 32 KiB TG SRAM (128*128*4 = 64 KiB exceeds 32 KiB!), decode into int8_t sm_b[16384]
+
     // (16 KiB), run 1D row FWHT-128 into int16_t sm_r[16384]? Max row FWHT of int8 in [-125,125] is
+
     // 128 * 125 = 16,000 <= 32,767 -> FITS EXACTLY IN signed short (`int16_t`) with ZERO overflow!!
     threadgroup short sm_r[128 * 128]; // 32 KiB exact (max |val| = 16000 <= 32767)!
 
@@ -729,10 +769,15 @@ kernel void tfq6_dequant_f32(
 }
 
 // ============================================================================
+
 // 4. Dense A16 Solo Decode (M=1, 512B TG SRAM) & Batched MTP/Prefill (0 Bit Diffs!)
+
 //    Grid:
+
 //      M=1 : threadgroups(P.n / 128, 1, max(1u, P.n_experts)) of 256 threads
+
 //      M>1 : threadgroups(P.n / 128, (P.rows + 7) / 8, max(1u, P.n_experts)) of 256 threads
+
 // ============================================================================
 template <uint FIXED_RATE, typename T_OUT>
 kernel void tfq6_decode_m1_a16_impl(
@@ -904,10 +949,15 @@ kernel void tfq6_decode_mtp_a16_impl(
 }
 
 // ============================================================================
+
 // 5. Dense Normative A8 INT8 Kernels:
+
 //    - M=1   : exact int32 register SWAR dot (0 bit diffs vs M=4 & M=64 NAX!)
+
 //    - M=2..8: Metal 4 8x128x128 NAX matmul2d (int8 x int8 -> int32), Metal 3.1 exact int32 fallback
+
 //    - M>=16 : Metal 4 64x128x128 NAX matmul2d (int8 x int8 -> int32), Metal 3.1 exact int32 fallback
+
 // ============================================================================
 template <uint FIXED_RATE, typename T_OUT>
 kernel void tfq6_decode_m1_a8_impl(
@@ -975,6 +1025,7 @@ kernel void tfq6_decode_m1_a8_impl(
         tfq6_store4_padded(OUT + ulong(e) * P.ldo, r0, P.orig_n, lane, v, P.add_res);
     }
 }
+
 
 template <uint FIXED_RATE, typename T_OUT>
 kernel void tfq6_decode_mtp_a8_impl(
@@ -1339,8 +1390,11 @@ template [[host_name("tfq6_prefill_a8_f32_r7")]]      [[kernel]] decltype(tfq6_p
 template [[host_name("tfq6_prefill_a8_f32_r8")]]      [[kernel]] decltype(tfq6_prefill_a8_impl<8u, float>)      tfq6_prefill_a8_impl<8u, float>;
 
 // ============================================================================
+
 // 6. Solo / Small-M Routed MoE Helpers & Kernels (2-Proj Ergo + 3-Proj SwiGLU)
+
 //    All 10 rates (3..12) + FLAG_PER_ROWBLK_RATE + exact FP32 FMA matching batched!
+
 // ============================================================================
 inline float4 tfq6_moe_eval_rowblk_f32(
     const device uint* W_rb,
@@ -1409,6 +1463,7 @@ inline float4 tfq6_moe_eval_rowblk_f32(
 }
 
 // Solo / small-M 2-proj Ergo MoE: up_proj + ReLU(x)^2 -> BF16
+
 // Grid: threadgroups(P.n / 128, P.top_k, P.rows) of 256 threads.
 kernel void tfq6_moe_up_relu2_bf16(
     const device uint* W               [[buffer(0)]],
@@ -1453,8 +1508,11 @@ kernel void tfq6_moe_up_relu2_bf16(
     }
 }
 
+
 // Solo / small-M 3-proj GLM/Inkling MoE: gate + up + SiLU(gate) * up -> BF16
+
 // Reuses rotated X in TG SRAM whenever gate & up share su_off!
+
 // Grid: threadgroups(P.n / 128, P.top_k, P.rows) of 256 threads.
 kernel void tfq6_moe_gate_up_silu_bf16(
     const device uint* W                    [[buffer(0)]],
@@ -1584,6 +1642,7 @@ kernel void tfq6_moe_gate_up_silu_bf16(
 }
 
 // Solo / small-M parallel routed expert down_proj -> FP32 or BF16 [rows, top_k, orig_n]
+
 // Grid: threadgroups(P.n / 128, P.top_k, P.rows) of 256 threads.
 template <typename T_OUT>
 kernel void tfq6_moe_down_impl(
@@ -1632,6 +1691,7 @@ template [[host_name("tfq6_moe_down_f32")]]  [[kernel]] decltype(tfq6_moe_down_i
 template [[host_name("tfq6_moe_down_bf16")]] [[kernel]] decltype(tfq6_moe_down_impl<bfloat>) tfq6_moe_down_impl<bfloat>;
 
 // Solo / small-M 3-proj routed expert down_proj + FP32 weighted top-k sum -> BF16
+
 // Grid: threadgroups(P.n / 128, P.rows, 1) of 256 threads.
 kernel void tfq6_moe_down_sum_bf16(
     const device uint* W               [[buffer(0)]],
@@ -1683,14 +1743,23 @@ kernel void tfq6_moe_down_sum_bf16(
 }
 
 // ============================================================================
+
 // 7. Batched Expert-Tiled MoE Kernels (GPU Bucketing + A16 Exact & A8 NAX-i8)
+
 //    - tfq6_moe_bucket_tokens         : GPU-resident bucketing (<= 512 experts)
+
 //    - tfq6_moe_up_relu2_batched      : 2-proj Ergo A16 exact (0 bit diffs vs solo!)
+
 //    - tfq6_moe_gu_swiglu_batched     : 3-proj GLM/Inkling A16 exact (0 bit diffs vs solo!)
+
 //    - tfq6_moe_down_batched          : Ergo / GLM down_proj A16 exact -> FP32 (0 bit diffs!)
+
 //    - tfq6_moe_up_relu2_batched_a8   : 2-proj Ergo A8 Metal 4 16x128x128 NAX / M3.1 int32
+
 //    - tfq6_moe_gu_swiglu_batched_a8  : 3-proj GLM/Inkling A8 Metal 4 16x128x128 NAX / M3.1 int32
+
 //    - tfq6_moe_down_batched_a8       : down_proj A8 Metal 4 16x128x128 NAX / M3.1 int32 -> FP32
+
 // ============================================================================
 kernel void tfq6_moe_bucket_tokens(
     const device uint* expert_inds  [[buffer(0)]],
@@ -1798,6 +1867,7 @@ inline void tfq6_moe_exact_proj_pass(
 }
 
 // Batched 2-proj Ergo MoE: up_proj + ReLU(x)^2 -> BF16 (0 bit diffs vs tfq6_moe_up_relu2_bf16!)
+
 // Grid: threadgroups(max_tiles, P.n / 128, 1) of 256 threads.
 kernel void tfq6_moe_up_relu2_batched(
     const device uint* W               [[buffer(0)]],
@@ -1852,7 +1922,9 @@ kernel void tfq6_moe_up_relu2_batched(
 }
 
 // Batched 3-proj GLM/Inkling MoE: gate + up + SiLU(gate)*up -> BF16 (0 bit diffs vs solo!)
+
 // Reuses rotated X across gate & up whenever gate.su_off == up.su_off!
+
 // Grid: threadgroups(max_tiles, P.n / 128, 1) of 256 threads.
 kernel void tfq6_moe_gu_swiglu_batched(
     const device uint* W                    [[buffer(0)]],
@@ -1988,7 +2060,9 @@ kernel void tfq6_moe_gu_swiglu_batched(
     }
 }
 
+
 // Batched routed expert down_proj -> FP32 or BF16 [rows, top_k, orig_n] (0 bit diffs vs solo!)
+
 // Grid: threadgroups(max_tiles, P.n / 128, 1) of 256 threads.
 template <typename T_OUT>
 kernel void tfq6_moe_down_batched_impl(
@@ -2242,6 +2316,7 @@ kernel void tfq6_moe_up_relu2_batched_a8(
 }
 
 // Batched A8 INT8 3-proj GLM/Inkling MoE: gate + up + SiLU(gate)*up -> BF16
+
 // Uses Metal 4 16x128x128 NAX matmul2d (or Metal 3.1 exact int32) and shares sm_a when gate.su_off == up.su_off!
 kernel void tfq6_moe_gu_swiglu_batched_a8(
     const device uint* W                    [[buffer(0)]],
@@ -2500,3 +2575,241 @@ kernel void tfq6_moe_down_batched_a8_impl(
 
 template [[host_name("tfq6_moe_down_batched_a8")]]      [[kernel]] decltype(tfq6_moe_down_batched_a8_impl<float>)  tfq6_moe_down_batched_a8_impl<float>;
 template [[host_name("tfq6_moe_down_batched_a8_bf16")]] [[kernel]] decltype(tfq6_moe_down_batched_a8_impl<bfloat>) tfq6_moe_down_batched_a8_impl<bfloat>;
+
+
+// SMALL_BATCH_ERGO_A8_FAST V3
+// Pre-rotates X once per (slot, bc) into x_i8[slot, K] + x_sc[slot, n_bc], then runs low-TG
+// (~2.5 KiB total) FP32-FMA register-direct A8 MoE with hoisted rate_x2 specialization!
+constant constexpr uint TFQ6_MOE_SMALL_BM = 4u;
+
+kernel void tfq6_moe_prep_x_a8(
+    const device bfloat* X_in          [[buffer(0)]],
+    const device half* su_sv           [[buffer(1)]],
+    const device Tfq6ExpertDesc* descs [[buffer(2)]],
+    const device uint* expert_inds     [[buffer(3)]],
+    device int8_t* X_I8_OUT            [[buffer(4)]],
+    device float* X_SC_OUT             [[buffer(5)]],
+    constant Tfq6MoeParams& P          [[buffer(6)]],
+    uint2 gid                          [[threadgroup_position_in_grid]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+    uint bc = gid.x;
+    uint sl = gid.y;
+    uint n_bc = P.k >> 7;
+    if (bc >= n_bc || sl >= P.rows * P.top_k) return;
+
+    uint e = expert_inds[sl];
+    Tfq6ExpertDesc desc = descs[e];
+    bool has_su = ((desc.flags & TFQ6_FLAG_HAS_SU) != 0u) && (desc.su_off != TFQ6_NO_VEC);
+    uint c0 = bc * 128u;
+    uint src_row = (P.add_res != 0u) ? (sl / P.top_k) : sl;
+    float4 vx = tfq6_load4_padded(X_in + ulong(src_row) * P.orig_k, c0, P.orig_k, lane);
+    if (has_su) {
+        const device half* su_ptr = su_sv + desc.su_off + c0;
+        vx *= float4(float(su_ptr[lane]), float(su_ptr[lane + 32u]), float(su_ptr[lane + 64u]), float(su_ptr[lane + 96u]));
+    }
+    tfq6_fwht128_simd4(vx, lane);
+    float amax = simd_max(max(max(fabs(vx.x), fabs(vx.y)), max(fabs(vx.z), fabs(vx.w))));
+    float sc = (amax > 0.0f) ? (amax / 127.0f) : 0.0f;
+    float inv_sc = (amax > 0.0f) ? (1.0f / sc) : 0.0f;
+    device int8_t* dst = X_I8_OUT + ulong(sl) * P.k + c0;
+    dst[lane]       = int8_t(clamp(rint(vx.x * inv_sc), -127.0f, 127.0f));
+    dst[lane + 32u] = int8_t(clamp(rint(vx.y * inv_sc), -127.0f, 127.0f));
+    dst[lane + 64u] = int8_t(clamp(rint(vx.z * inv_sc), -127.0f, 127.0f));
+    dst[lane + 96u] = int8_t(clamp(rint(vx.w * inv_sc), -127.0f, 127.0f));
+    if (lane == 0u) X_SC_OUT[ulong(sl) * n_bc + bc] = sc;
+}
+
+template <uint FIXED_RATE>
+inline void tfq6_moe_small_kloop_pre(
+    const device uint* W_rb,
+    const device half* sc_row,
+    uint r2_dyn,
+    const device int8_t* X_i8,
+    const device float* X_sc,
+    const threadgroup uint* sm_slots,
+    threadgroup float* sm_out,
+    constant Tfq6MoeParams& P,
+    uint nb,
+    ushort sg,
+    ushort lane
+) {
+    uint r2 = (FIXED_RATE >= 3u) ? FIXED_RATE : r2_dyn;
+    uint n_bc = P.k >> 7;
+    uint tw = 4u * r2;
+    float unit = tfq6_unit_f32(r2);
+    uint row_in_tile = uint(lane) >> 1;
+    uint col8 = (uint(lane) & 1u) * 8u;
+    if (nb == 1u) {
+        uint sl0 = sm_slots[0];
+        const device int8_t* x0_base = X_i8 + ulong(sl0) * P.k;
+        const device float* xs0_base = X_sc + ulong(sl0) * n_bc;
+        float acc0 = 0.0f;
+        for (uint bc = 0u; bc < n_bc; ++bc) {
+            ulong blk_w = ulong(bc) * (64ul * ulong(tw));
+            const device int8_t* x_bc = x0_base + bc * 128u;
+            float bacc0 = 0.0f;
+            TFQ6_UNROLL for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
+                char4 w0, w1;
+                tfq6_decode_lane8<FIXED_RATE>(W_rb + blk_w + ulong(8u * tc8 + uint(sg)) * ulong(tw), r2, lane, w0, w1);
+                const device char4* xp = reinterpret_cast<const device char4*>(x_bc + tc8 * 16u + col8);
+                bacc0 = tfq6_fma8_i8_exact(w0, w1, xp[0], xp[1], bacc0);
+            }
+            float s0 = bacc0 + simd_shuffle_xor(bacc0, 1);
+            if ((lane & 1u) == 0u) acc0 = fma(s0, float(sc_row[bc]) * unit * xs0_base[bc], acc0);
+        }
+        if ((lane & 1u) == 0u) sm_out[uint(sg) * 16u + row_in_tile] = acc0;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        return;
+    }
+
+    float acc[TFQ6_MOE_SMALL_BM] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    for (uint bc = 0u; bc < n_bc; ++bc) {
+        ulong blk_w = ulong(bc) * (64ul * ulong(tw));
+        float bacc[TFQ6_MOE_SMALL_BM] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        TFQ6_UNROLL for (uint tc8 = 0u; tc8 < 8u; ++tc8) {
+            char4 w0, w1;
+            tfq6_decode_lane8<FIXED_RATE>(W_rb + blk_w + ulong(8u * tc8 + uint(sg)) * ulong(tw), r2, lane, w0, w1);
+            uint xoff = bc * 128u + tc8 * 16u + col8;
+            for (uint m = 0u; m < nb; ++m) {
+                const device char4* xp = reinterpret_cast<const device char4*>(X_i8 + ulong(sm_slots[m]) * P.k + xoff);
+                bacc[m] = tfq6_fma8_i8_exact(w0, w1, xp[0], xp[1], bacc[m]);
+            }
+        }
+        float wsc = float(sc_row[bc]) * unit;
+        for (uint m = 0u; m < nb; ++m) {
+            float s = bacc[m] + simd_shuffle_xor(bacc[m], 1);
+            if ((lane & 1u) == 0u) acc[m] = fma(s, wsc * X_sc[ulong(sm_slots[m]) * n_bc + bc], acc[m]);
+        }
+    }
+    if ((lane & 1u) == 0u) {
+        for (uint m = 0u; m < nb; ++m) sm_out[m * 128u + uint(sg) * 16u + row_in_tile] = acc[m];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+inline void tfq6_moe_small_dispatch_rate_pre(
+    const device uint* W_rb,
+    const device half* sc_row,
+    uint r2,
+    const device int8_t* X_i8,
+    const device float* X_sc,
+    const threadgroup uint* sm_slots,
+    threadgroup float* sm_out,
+    constant Tfq6MoeParams& P,
+    uint nb,
+    ushort sg,
+    ushort lane
+) {
+    switch (r2) {
+        case 4u:  tfq6_moe_small_kloop_pre<4u>(W_rb, sc_row, 4u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 5u:  tfq6_moe_small_kloop_pre<5u>(W_rb, sc_row, 5u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 6u:  tfq6_moe_small_kloop_pre<6u>(W_rb, sc_row, 6u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 7u:  tfq6_moe_small_kloop_pre<7u>(W_rb, sc_row, 7u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 8u:  tfq6_moe_small_kloop_pre<8u>(W_rb, sc_row, 8u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 9u:  tfq6_moe_small_kloop_pre<9u>(W_rb, sc_row, 9u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        case 10u: tfq6_moe_small_kloop_pre<10u>(W_rb, sc_row, 10u, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+        default:  tfq6_moe_small_kloop_pre<0u>(W_rb, sc_row, r2, X_i8, X_sc, sm_slots, sm_out, P, nb, sg, lane); break;
+    }
+}
+
+kernel void tfq6_moe_up_relu2_small_a8(
+    const device uint* W               [[buffer(0)]],
+    const device half* scales          [[buffer(1)]],
+    const device half* su_sv           [[buffer(2)]],
+    const device uchar* rb_rates       [[buffer(3)]],
+    const device ulong* rb_woffs       [[buffer(4)]],
+    const device Tfq6ExpertDesc* descs [[buffer(5)]],
+    const device int8_t* X_i8          [[buffer(6)]],
+    const device float* X_sc           [[buffer(7)]],
+    const device Tfq6MoeTile* tiles    [[buffer(8)]],
+    const device uint* bucket_slots    [[buffer(9)]],
+    device bfloat* ACT_OUT             [[buffer(10)]],
+    constant Tfq6MoeParams& P          [[buffer(11)]],
+    uint2 gid                          [[threadgroup_position_in_grid]],
+    ushort tid                         [[thread_index_in_threadgroup]],
+    ushort sg                          [[simdgroup_index_in_threadgroup]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+    uint rb = gid.y;
+    uint r0 = rb * 128u;
+    if (r0 >= P.n) return;
+    Tfq6MoeTile tl = tiles[gid.x];
+    if (tl.nb == 0u || tl.nb > TFQ6_MOE_SMALL_BM) return;
+
+    Tfq6ExpertDesc desc = descs[tl.expert];
+    uint n_bc = P.k >> 7;
+    uint r2 = 6u;
+    const device uint* W_rb = tfq6_resolve_expert_rb(W, rb_rates, rb_woffs, desc, rb, n_bc, r2);
+    const device half* sc_row = scales + ulong(desc.sc_off) + ulong(rb) * n_bc;
+    bool has_sv = ((desc.flags & TFQ6_FLAG_HAS_SV) != 0u) && (desc.sv_off != TFQ6_NO_VEC);
+    const device half* sv_ptr = has_sv ? (su_sv + desc.sv_off) : su_sv;
+
+    threadgroup float sm_out[TFQ6_MOE_SMALL_BM * 128u];
+    threadgroup uint  sm_slots[TFQ6_MOE_SMALL_BM];
+    if (uint(tid) < tl.nb) sm_slots[tid] = bucket_slots[tl.off + uint(tid)];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    tfq6_moe_small_dispatch_rate_pre(W_rb, sc_row, r2, X_i8, X_sc, sm_slots, sm_out, P, tl.nb, sg, lane);
+
+    if (uint(sg) < tl.nb) {
+        const threadgroup float* ys = sm_out + uint(sg) * 128u;
+        float4 v = float4(ys[lane], ys[lane + 32u], ys[lane + 64u], ys[lane + 96u]);
+        tfq6_fwht128_simd4(v, lane);
+        if (has_sv) {
+            v *= float4(float(sv_ptr[r0 + lane]), float(sv_ptr[r0 + lane + 32u]), float(sv_ptr[r0 + lane + 64u]), float(sv_ptr[r0 + lane + 96u]));
+        }
+        float4 r = max(v, float4(0.0f));
+        tfq6_store4_padded(ACT_OUT + ulong(sm_slots[uint(sg)]) * P.orig_n, r0, P.orig_n, lane, r * r, 0u);
+    }
+}
+
+kernel void tfq6_moe_down_small_a8(
+    const device uint* W               [[buffer(0)]],
+    const device half* scales          [[buffer(1)]],
+    const device half* su_sv           [[buffer(2)]],
+    const device uchar* rb_rates       [[buffer(3)]],
+    const device ulong* rb_woffs       [[buffer(4)]],
+    const device Tfq6ExpertDesc* descs [[buffer(5)]],
+    const device int8_t* ACT_i8        [[buffer(6)]],
+    const device float* ACT_sc         [[buffer(7)]],
+    const device Tfq6MoeTile* tiles    [[buffer(8)]],
+    const device uint* bucket_slots    [[buffer(9)]],
+    device float* Y_OUT                [[buffer(10)]],
+    constant Tfq6MoeParams& P          [[buffer(11)]],
+    uint2 gid                          [[threadgroup_position_in_grid]],
+    ushort tid                         [[thread_index_in_threadgroup]],
+    ushort sg                          [[simdgroup_index_in_threadgroup]],
+    ushort lane                        [[thread_index_in_simdgroup]]
+) {
+    uint rb = gid.y;
+    uint r0 = rb * 128u;
+    if (r0 >= P.n) return;
+    Tfq6MoeTile tl = tiles[gid.x];
+    if (tl.nb == 0u || tl.nb > TFQ6_MOE_SMALL_BM) return;
+
+    Tfq6ExpertDesc desc = descs[tl.expert];
+    uint n_bc = P.k >> 7;
+    uint r2 = 6u;
+    const device uint* W_rb = tfq6_resolve_expert_rb(W, rb_rates, rb_woffs, desc, rb, n_bc, r2);
+    const device half* sc_row = scales + ulong(desc.sc_off) + ulong(rb) * n_bc;
+    bool has_sv = ((desc.flags & TFQ6_FLAG_HAS_SV) != 0u) && (desc.sv_off != TFQ6_NO_VEC);
+    const device half* sv_ptr = has_sv ? (su_sv + desc.sv_off) : su_sv;
+
+    threadgroup float sm_out[TFQ6_MOE_SMALL_BM * 128u];
+    threadgroup uint  sm_slots[TFQ6_MOE_SMALL_BM];
+    if (uint(tid) < tl.nb) sm_slots[tid] = bucket_slots[tl.off + uint(tid)];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    tfq6_moe_small_dispatch_rate_pre(W_rb, sc_row, r2, ACT_i8, ACT_sc, sm_slots, sm_out, P, tl.nb, sg, lane);
+
+    if (uint(sg) < tl.nb) {
+        const threadgroup float* ys = sm_out + uint(sg) * 128u;
+        float4 v = float4(ys[lane], ys[lane + 32u], ys[lane + 64u], ys[lane + 96u]);
+        tfq6_fwht128_simd4(v, lane);
+        if (has_sv) {
+            v *= float4(float(sv_ptr[r0 + lane]), float(sv_ptr[r0 + lane + 32u]), float(sv_ptr[r0 + lane + 64u]), float(sv_ptr[r0 + lane + 96u]));
+        }
+        tfq6_store4_padded(Y_OUT + ulong(sm_slots[uint(sg)]) * P.orig_n, r0, P.orig_n, lane, v, 0u);
+    }
+}

@@ -702,7 +702,7 @@ pub const ModelConfig = struct {
                             cfg.quant_format = .tfq3;
                         } else if (std.mem.eql(u8, mv.string, "tfq5")) {
                             cfg.quant_format = .tfq5;
-                        } else if (std.mem.eql(u8, mv.string, "tfq6")) {
+                        } else if (std.mem.eql(u8, mv.string, "tfq6") or std.mem.eql(u8, mv.string, "tfp6")) {
                             cfg.quant_format = .tfq6;
                         }
                     }
@@ -785,10 +785,8 @@ pub const ModelConfig = struct {
             }
         }
         if (is_ergo) {
-            if (cfg.eos_count == 0) {
-                addEos(&cfg, 1);
-                addEos(&cfg, 248);
-            }
+            addEos(&cfg, 1); // Ergo <eos>
+            addEos(&cfg, 248); // Ergo <ctrl100> turn end
         } else if (is_nemotron) {
             addEos(&cfg, 2);
             addEos(&cfg, 11); // Nemotron-3.5 <|im_end|>

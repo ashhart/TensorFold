@@ -6,9 +6,12 @@ extern "c" fn close(fd: c_int) c_int;
 extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
 extern "c" fn mmap(addr: ?*anyopaque, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) ?*anyopaque;
 extern "c" fn munmap(addr: *anyopaque, len: usize) c_int;
+extern "c" fn madvise(addr: *anyopaque, len: usize, advice: c_int) c_int;
 
 const prot_read: c_int = 1;
 const map_shared: c_int = 1;
+const madv_sequential: c_int = 2; // Darwin <sys/mman.h> MADV_SEQUENTIAL
+const madv_dontneed: c_int = 4; // Darwin <sys/mman.h> MADV_DONTNEED (demote copied safetensors pages in UBC!)
 const seek_end: c_int = 2;
 
 pub const Error = error{
@@ -28,10 +31,12 @@ pub fn mapFile(a: std.mem.Allocator, path: []const u8) ![]const u8 {
     if (size <= 0) return error.InvalidCheckpoint;
     const ptr = mmap(null, @intCast(size), prot_read, map_shared, fd, 0);
     if (ptr == null or @intFromPtr(ptr) == std.math.maxInt(usize)) return error.MapFailed;
+    _ = madvise(ptr.?, @intCast(size), madv_sequential);
     return @as([*]const u8, @ptrCast(ptr.?))[0..@intCast(size)];
 }
 
 pub fn unmapFile(bytes: []const u8) void {
+    _ = madvise(@ptrCast(@constCast(bytes.ptr)), bytes.len, madv_dontneed);
     _ = munmap(@ptrCast(@constCast(bytes.ptr)), bytes.len);
 }
 

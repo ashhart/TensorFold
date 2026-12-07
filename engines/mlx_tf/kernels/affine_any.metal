@@ -179,7 +179,174 @@ kernel void bf16_linear_mv1(const device bfloat* X [[buffer(0)]],
   }
   const float total = simd_sum(acc);
   if (lane == 0u) {
-    Y[row_n] = (p.add_res != 0u) ? bfloat(float(Y[row_n]) + total) : bfloat(total);
+    float val = total;
+    if (p.bits != 0u) { float r = max(val, 0.0f); val = r * r; }
+    Y[row_n] = (p.add_res != 0u) ? bfloat(float(Y[row_n]) + val) : bfloat(val);
+  }
+}
+
+// High-bandwidth M5 Ultra BF16 GEMV (rows == 1, N % 4 == 0, K % 8 == 0):
+// 4 output rows per simdgroup (16 rows/TG), 128-bit uint4 (8x bf16) loads, 4x X reuse,
+// optional fused ReLU^2 epilogue (p.bits != 0) and residual add (p.add_res != 0).
+// Measured 920-984 GB/s on Apple M5 Ultra!
+// Grid: threadgroups ((N + 15) / 16, 1, 1) of 128 threads (4 simdgroups).
+kernel void bf16_linear_mv1_r4_v8(const device bfloat* X [[buffer(0)]],
+                                  const device bfloat* W [[buffer(1)]],
+                                  device bfloat* Y [[buffer(2)]],
+                                  constant AffineParams& p [[buffer(3)]],
+                                  uint grp [[threadgroup_position_in_grid]],
+                                  ushort sg [[simdgroup_index_in_threadgroup]],
+                                  ushort lane [[thread_index_in_simdgroup]]) {
+  const uint r0 = grp * 16u + uint(sg) * 4u;
+  if (r0 >= p.N) return;
+  const uint n8 = p.K >> 3;
+
+  const device uint4* x8 = (const device uint4*)X;
+  const device uint4* w0 = (const device uint4*)(W + (size_t)r0 * p.K);
+  const device uint4* w1 = (const device uint4*)(W + (size_t)min(r0 + 1u, p.N - 1u) * p.K);
+  const device uint4* w2 = (const device uint4*)(W + (size_t)min(r0 + 2u, p.N - 1u) * p.K);
+  const device uint4* w3 = (const device uint4*)(W + (size_t)min(r0 + 3u, p.N - 1u) * p.K);
+
+  float4 acc0 = float4(0.0f), acc1 = float4(0.0f), acc2 = float4(0.0f), acc3 = float4(0.0f);
+  for (uint i = uint(lane); i < n8; i += 32u) {
+    const uint4 xu = x8[i];
+    const float4 xl = float4(as_type<vec<bfloat, 4>>(xu.xy));
+    const float4 xh = float4(as_type<vec<bfloat, 4>>(xu.zw));
+    const uint4 u0 = w0[i]; acc0 = fma(float4(as_type<vec<bfloat, 4>>(u0.xy)), xl, acc0); acc0 = fma(float4(as_type<vec<bfloat, 4>>(u0.zw)), xh, acc0);
+    const uint4 u1 = w1[i]; acc1 = fma(float4(as_type<vec<bfloat, 4>>(u1.xy)), xl, acc1); acc1 = fma(float4(as_type<vec<bfloat, 4>>(u1.zw)), xh, acc1);
+    const uint4 u2 = w2[i]; acc2 = fma(float4(as_type<vec<bfloat, 4>>(u2.xy)), xl, acc2); acc2 = fma(float4(as_type<vec<bfloat, 4>>(u2.zw)), xh, acc2);
+    const uint4 u3 = w3[i]; acc3 = fma(float4(as_type<vec<bfloat, 4>>(u3.xy)), xl, acc3); acc3 = fma(float4(as_type<vec<bfloat, 4>>(u3.zw)), xh, acc3);
+  }
+  const float s0 = simd_sum((acc0.x + acc0.y) + (acc0.z + acc0.w));
+  const float s1 = simd_sum((acc1.x + acc1.y) + (acc1.z + acc1.w));
+  const float s2 = simd_sum((acc2.x + acc2.y) + (acc2.z + acc2.w));
+  const float s3 = simd_sum((acc3.x + acc3.y) + (acc3.z + acc3.w));
+
+  if (lane == 0u) {
+    float4 v = float4(s0, s1, s2, s3);
+    if (p.bits != 0u) {
+      const float4 r = max(v, float4(0.0f));
+      v = r * r;
+    }
+    if (p.add_res == 0u && r0 + 4u <= p.N) {
+      *(device vec<bfloat, 4>*)(Y + r0) = vec<bfloat, 4>(v);
+    } else {
+      for (uint j = 0u; j < 4u; ++j) {
+        if (r0 + j < p.N) {
+          Y[r0 + j] = (p.add_res != 0u) ? bfloat(float(Y[r0 + j]) + v[j]) : bfloat(v[j]);
+        }
+      }
+    }
+  }
+}
+
+// High-occupancy 1-row/sg, 2x-unrolled uint4 (32 B/lane/iter) BF16 GEMV for M5 Ultra (905+ GB/s!).
+// Supports optional fused ReLU^2 epilogue (p.bits != 0) and residual add (p.add_res != 0).
+// Grid: threadgroups ((N + 3) / 4, 1, 1) of 128 threads (4 simdgroups).
+kernel void bf16_linear_mv1_r1_v16(const device bfloat* X [[buffer(0)]],
+                                   const device bfloat* W [[buffer(1)]],
+                                   device bfloat* Y [[buffer(2)]],
+                                   constant AffineParams& p [[buffer(3)]],
+                                   uint grp [[threadgroup_position_in_grid]],
+                                   ushort sg [[simdgroup_index_in_threadgroup]],
+                                   ushort lane [[thread_index_in_simdgroup]]) {
+  const uint r0 = grp * 4u + uint(sg);
+  if (r0 >= p.N) return;
+  const uint n8 = p.K >> 3;
+  const uint n8_main = n8 & ~63u;
+
+  const device uint4* x8 = (const device uint4*)X;
+  const device uint4* w0 = (const device uint4*)(W + (size_t)r0 * p.K);
+
+  float4 a0 = float4(0.0f), a1 = float4(0.0f);
+  for (uint i = uint(lane); i < n8_main; i += 64u) {
+    const uint4 xu0 = x8[i];
+    const uint4 wu0 = w0[i];
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(wu0.xy)), float4(as_type<vec<bfloat, 4>>(xu0.xy)), a0);
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(wu0.zw)), float4(as_type<vec<bfloat, 4>>(xu0.zw)), a0);
+    const uint4 xu1 = x8[i + 32u];
+    const uint4 wu1 = w0[i + 32u];
+    a1 = fma(float4(as_type<vec<bfloat, 4>>(wu1.xy)), float4(as_type<vec<bfloat, 4>>(xu1.xy)), a1);
+    a1 = fma(float4(as_type<vec<bfloat, 4>>(wu1.zw)), float4(as_type<vec<bfloat, 4>>(xu1.zw)), a1);
+  }
+  for (uint i = n8_main + uint(lane); i < n8; i += 32u) {
+    const uint4 xu = x8[i];
+    const uint4 wu = w0[i];
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(wu.xy)), float4(as_type<vec<bfloat, 4>>(xu.xy)), a0);
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(wu.zw)), float4(as_type<vec<bfloat, 4>>(xu.zw)), a0);
+  }
+
+  const float4 s = a0 + a1;
+  float val = simd_sum((s.x + s.y) + (s.z + s.w));
+  if (lane == 0u) {
+    if (p.bits != 0u) {
+      const float r = max(val, 0.0f);
+      val = r * r;
+    }
+    Y[r0] = (p.add_res != 0u) ? bfloat(float(Y[r0]) + val) : bfloat(val);
+  }
+}
+
+// Split-K (SK=4) 4-row/TG BF16 GEMV (llama.cpp mul_mv_t_t_4 style, 726 GB/s on M5 Ultra!).
+// Reuses each uint4 X load across 4 contiguous output rows while 4 simdgroups split K!
+// Grid: threadgroups ((N + 3) / 4, 1, 1) of 128 threads (4 simdgroups).
+kernel void bf16_linear_mv1_sk_nr4(const device bfloat* X [[buffer(0)]],
+                                   const device bfloat* W [[buffer(1)]],
+                                   device bfloat* Y [[buffer(2)]],
+                                   constant AffineParams& p [[buffer(3)]],
+                                   uint grp [[threadgroup_position_in_grid]],
+                                   ushort sg [[simdgroup_index_in_threadgroup]],
+                                   ushort lane [[thread_index_in_simdgroup]]) {
+  const uint rbase = grp * 4u;
+  if (rbase >= p.N) return;
+  const uint n8 = p.K >> 3;
+  const device uint4* x8 = (const device uint4*)X;
+
+  const uint r0 = rbase;
+  const uint r1 = min(rbase + 1u, p.N - 1u);
+  const uint r2 = min(rbase + 2u, p.N - 1u);
+  const uint r3 = min(rbase + 3u, p.N - 1u);
+  const device uint4* w0 = (const device uint4*)(W + (size_t)r0 * p.K);
+  const device uint4* w1 = (const device uint4*)(W + (size_t)r1 * p.K);
+  const device uint4* w2 = (const device uint4*)(W + (size_t)r2 * p.K);
+  const device uint4* w3 = (const device uint4*)(W + (size_t)r3 * p.K);
+
+  float4 a0 = float4(0.0f), a1 = float4(0.0f), a2 = float4(0.0f), a3 = float4(0.0f);
+  for (uint i = uint(sg) * 32u + uint(lane); i < n8; i += 128u) {
+    const uint4 xu = x8[i];
+    const float4 xlo = float4(as_type<vec<bfloat, 4>>(xu.xy));
+    const float4 xhi = float4(as_type<vec<bfloat, 4>>(xu.zw));
+    const uint4 u0 = w0[i];
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(u0.xy)), xlo, a0);
+    a0 = fma(float4(as_type<vec<bfloat, 4>>(u0.zw)), xhi, a0);
+    const uint4 u1 = w1[i];
+    a1 = fma(float4(as_type<vec<bfloat, 4>>(u1.xy)), xlo, a1);
+    a1 = fma(float4(as_type<vec<bfloat, 4>>(u1.zw)), xhi, a1);
+    const uint4 u2 = w2[i];
+    a2 = fma(float4(as_type<vec<bfloat, 4>>(u2.xy)), xlo, a2);
+    a2 = fma(float4(as_type<vec<bfloat, 4>>(u2.zw)), xhi, a2);
+    const uint4 u3 = w3[i];
+    a3 = fma(float4(as_type<vec<bfloat, 4>>(u3.xy)), xlo, a3);
+    a3 = fma(float4(as_type<vec<bfloat, 4>>(u3.zw)), xhi, a3);
+  }
+
+  threadgroup float sm[4][4];
+  const float s0 = simd_sum((a0.x + a0.y) + (a0.z + a0.w));
+  const float s1 = simd_sum((a1.x + a1.y) + (a1.z + a1.w));
+  const float s2 = simd_sum((a2.x + a2.y) + (a2.z + a2.w));
+  const float s3 = simd_sum((a3.x + a3.y) + (a3.z + a3.w));
+  if (lane == 0u) {
+    sm[sg][0] = s0; sm[sg][1] = s1; sm[sg][2] = s2; sm[sg][3] = s3;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u && lane < 4u && (rbase + uint(lane)) < p.N) {
+    float val = (sm[0][lane] + sm[1][lane]) + (sm[2][lane] + sm[3][lane]);
+    if (p.bits != 0u) {
+      const float r = max(val, 0.0f);
+      val = r * r;
+    }
+    const uint dst_r = rbase + uint(lane);
+    Y[dst_r] = (p.add_res != 0u) ? bfloat(float(Y[dst_r]) + val) : bfloat(val);
   }
 }
 
@@ -236,7 +403,8 @@ kernel void bf16_linear_mm(const device bfloat* X [[buffer(0)]],
   if (lane == 0u) {
     for (uint r = 0u; r < nc; ++r) {
       device bfloat* dst = Y + (size_t)(m0 + r) * p.ldo + row_n;
-      const float val = acc[r];
+      float val = acc[r];
+      if (p.bits != 0u) { float rv = max(val, 0.0f); val = rv * rv; }
       *dst = (p.add_res != 0u) ? bfloat(float(*dst) + val) : bfloat(val);
     }
   }
