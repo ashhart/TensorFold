@@ -36,16 +36,27 @@ pub fn merge(residual: []const f64, branch: []const f64, post: []const f64, mix:
     const wide = std.math.mul(usize, streams, branch.len) catch return error.BadMaxwellMhc;
     const coefficients = std.math.mul(usize, streams, streams) catch return error.BadMaxwellMhc;
     if (streams < 2 or streams > 8 or branch.len == 0 or residual.len != wide or out.len != wide or
-        mix.len != coefficients) return error.BadMaxwellMhc;
+        mix.len != coefficients or overlaps(branch, out)) return error.BadMaxwellMhc;
+    // The coefficients are copied first, so post or mix may share storage with out; residual may be out itself.
+    var gain: [8]f64 = undefined;
+    var weight: [64]f64 = undefined;
+    @memcpy(gain[0..streams], post);
+    @memcpy(weight[0..coefficients], mix);
     for (branch, 0..) |value, h| {
         var input: [8]f64 = undefined;
         for (0..streams) |i| input[i] = residual[i * branch.len + h];
         for (0..streams) |o| {
             var sum: f64 = 0;
-            for (0..streams) |i| sum += mix[i * streams + o] * input[i];
-            out[o * branch.len + h] = sum + post[o] * value;
+            for (0..streams) |i| sum += weight[i * streams + o] * input[i];
+            out[o * branch.len + h] = sum + gain[o] * value;
         }
     }
+}
+
+fn overlaps(a: []const f64, b: []const f64) bool {
+    const a0 = @intFromPtr(a.ptr);
+    const b0 = @intFromPtr(b.ptr);
+    return a0 < b0 + b.len * @sizeOf(f64) and b0 < a0 + a.len * @sizeOf(f64);
 }
 
 test "sigmoid-bias routing ranks corrected scores and combines uncorrected weights" {
@@ -72,4 +83,17 @@ test "selected attention excludes future keys and mHC preserves coefficient orie
     var inplace = [_]f64{ 1, 2, 10, 20 };
     try merge(&inplace, &.{ 3, 4 }, &.{ 2, 1 }, &.{ 1, 0, 0.5, 0.5 }, &inplace);
     try std.testing.expectEqualSlices(f64, &merged, &inplace);
+}
+
+test "mHC merge reads its post and mix coefficients before it writes an output that shares their storage" {
+    const want = [_]f64{ 12, 20, 8, 14 };
+    var shared = [_]f64{ 2, 1, 0, 0 };
+    try merge(&.{ 1, 2, 10, 20 }, &.{ 3, 4 }, shared[0..2], &.{ 1, 0, 0.5, 0.5 }, &shared);
+    try std.testing.expectEqualSlices(f64, &want, &shared);
+    shared = .{ 1, 0, 0.5, 0.5 };
+    try merge(&.{ 1, 2, 10, 20 }, &.{ 3, 4 }, &.{ 2, 1 }, &shared, &shared);
+    try std.testing.expectEqualSlices(f64, &want, &shared);
+    shared = .{ 3, 4, 0, 0 };
+    try std.testing.expectError(error.BadMaxwellMhc, merge(&.{ 1, 2, 10, 20 }, shared[0..2], &.{ 2, 1 }, &.{ 1, 0, 0.5, 0.5 }, &shared));
+    try std.testing.expectEqualSlices(f64, &.{ 3, 4, 0, 0 }, &shared);
 }
