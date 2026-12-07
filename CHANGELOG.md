@@ -423,6 +423,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - MOSS-Image on CUDA: `tf-moss-image-generate` makes a picture from options alone, with the native prompt encoder and image decoder, and the same options, defaults and refusals as on Metal. `zig build compile-moss-generate-cuda` type-checks it without a GPU; it has not run on a GPU yet (part of #1531).
 - MOSS-Image on CUDA: `tf-moss-image-generate` makes a picture from options alone, with the native prompt encoder and image decoder, and the same options, defaults and refusals as on Metal. `zig build compile-moss-generate-cuda` type-checks it without a GPU; it has not run on a GPU yet (#6750, part of #1531).
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6386).
+- XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6756, part of #6386).
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.
 
 - Web and desktop app: Web's model downloads accept only catalog checkpoints and their drafters, check repository IDs before touching the cache, and fetch the exact commit they sized; the desktop app accepts only signed JSON update manifests, and manual update checks need the operator role (#5937).
