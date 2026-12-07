@@ -1,4 +1,4 @@
-//! ! Host checks of the FlashNext DFlash2 drafter (xpu_dflash2.zig, fn_dflash2.cl) without a device: the Q4-G32
+//! Host checks of the Flash Next DFlash2 drafter without a device: Q4-G32 packing, ring cursors, RoPE and TP splits.
 const std = @import("std");
 const ld = @import("xpu_load.zig");
 const df2 = @import("xpu_dflash2.zig");

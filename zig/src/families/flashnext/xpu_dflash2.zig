@@ -1,4 +1,4 @@
-//! ! RadixArk/Qwen4-35B-A3B-Dflash2 (z-lab DFlash2DraftModel) as the FlashNext XPU drafter (`--drafter`
+//! RadixArk/Qwen4-35B-A3B-Dflash2 (z-lab DFlash2DraftModel) as the Flash Next XPU drafter (`--drafter`, `XPU_DRAFTER`).
 const std = @import("std");
 const core = @import("core");
 const ze = @import("ze");
@@ -47,7 +47,7 @@ pub const Cursor = struct {
     from: usize = 0,
     end: usize = 0,
 
-    /// The first row of an `n`-row pass at `pos0` worth absorbing: rows below `skip_below` (a prompt's rows older
+    /// The first row of an `n`-row pass at `pos0` worth absorbing: not below `skip_below`, nor older than the ring.
     pub fn firstRow(pos0: usize, n: usize, skip_below: usize, ring: usize) usize {
         const keep = @max(skip_below, (pos0 + n) -| ring);
         return @min(n, keep -| pos0);
@@ -137,7 +137,7 @@ pub const Drafter = struct {
     /// Rows of a prompt below this position are not absorbed (Engine.prefillSpan: the prompt's last window).
     skip_below: usize = 0,
 
-    /// Loads `dir` (config.json, model.safetensors) onto `d` for a target of `target_layers` layers, `dims` hidden
+    /// Loads `dir` (config.json, model.safetensors) onto `d` for a target of `target_layers` layers and `dims` hidden.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, d: *Dev, dir: []const u8, dims: usize, target_layers: usize, vocab: usize, chunk_cap: usize, tap_mixed: bool) !*Drafter {
         const cfg_path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
         defer gpa.free(cfg_path);
@@ -349,7 +349,7 @@ pub const Drafter = struct {
         ss.cur.absorbed(pos0, n, lo);
     }
 
-    /// Up to `want` (at most block - 1) greedy drafts after `anchor` at position `committed`, with the target's embed
+    /// Up to `want` (at most block - 1) greedy drafts after `anchor` at `committed`, with the target's embed and head.
     pub fn propose(df: *Drafter, d: *Dev, ss: *SeqState, ew: ld.EmbedW, head: Projection, anchor: u32, committed: usize, want: usize, out: []u32, probs: []f64) !usize {
         if (head.n != df.vocab) return 0;
         const nd = try df.proposeHidden(d, ss, ew, anchor, committed, @min(want, @min(out.len, probs.len)));
@@ -418,7 +418,7 @@ pub const Drafter = struct {
         try ops.linearBf16(d, df.hp, df.drafts(), df.hid, nd);
     }
 
-    /// With the full-vocabulary logits of the `nd` draft rows in `logits` and the selector's projection queued:
+    /// With the `nd` draft rows' logits in `logits` and the selector queued: top 16, the walk, the drafts read back.
     pub fn proposeFinish(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
         const c = df.cfg;
         const k = d.kf_df2.?;

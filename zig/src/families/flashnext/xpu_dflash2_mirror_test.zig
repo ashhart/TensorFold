@@ -1,4 +1,4 @@
-//! ! Host mirrors of fn_dflash2.cl (tap mean, grouped dynamic conv, causal sliding attention mask and chunked
+//! Host mirrors of fn_dflash2.cl: tap mean, grouped dynamic conv, attention mask, chunked attention, top 16, walk.
 const std = @import("std");
 const df2 = @import("xpu_dflash2.zig");
 const t = std.testing;
@@ -112,7 +112,7 @@ test "dflash2 mirror: the attention mask is the reference's causal sliding mask 
     };
 }
 
-/// fn_df2_attend and fn_df2_attend_merge for one (row, head): 16-key tiles with a base-2 online softmax in chunks of
+/// fn_df2_attend and fn_df2_attend_merge for one (row, head): 16-key tiles, base-2 online softmax, 128-key chunks.
 fn attendMirror(q: []const f32, keys: []const []const f32, vals: []const []const f32, mask: []const bool, out: []f32) void {
     const scale: f32 = 0.12751743074;
     var qs: [128]f32 = undefined;
