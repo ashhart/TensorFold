@@ -495,6 +495,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
+- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps the previous add) the bf16 vector add handles mixed normal and subnormal inputs without overflow, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
+
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 - vulkan_tf: on discrete GPUs, Inkling 2 MoE prefill sorts each layer's expert buckets in 2 dispatches instead of 3 by folding the par_bucket prefix into the scatter pass, with the same bucket order; unified-memory devices keep the 3-dispatch path. The device check is `vulkan_tf bench` on a discrete GPU. `bench.zig`, `inkling2.zig` and `kernels_inkling2_prefill.zig` are split into files of at most 600 lines, and the host tests resolve every name their stubs re-export (#6680). Thanks to @joshuaswarren.
 
@@ -767,8 +769,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Molmo3-4B has native host config and F32 tensor layout checks (#6292).
 
 - `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
-
-- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps the previous add) the bf16 vector add handles mixed normal and subnormal inputs without overflow, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579).
 
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
 
