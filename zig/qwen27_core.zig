@@ -56,3 +56,4 @@ pub const recurrent_workspace = @import("src/core/recurrent_workspace.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
 pub const exlr8 = @import("src/core/exlr8.zig");
 pub const exlr8_projection = @import("src/core/exlr8_projection.zig");
+pub const exlr8_dense_gpu = @import("src/core/exlr8_dense_gpu.zig");
