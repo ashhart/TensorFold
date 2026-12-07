@@ -291,6 +291,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Read DeepSeek pack spans through bounded direct I/O with exact buffered fallback. (#1924)
 
 - Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
+- CUDA window attention skips empty decode chunks while preserving the all-chunk result byte for byte, with bounded-merge contract controls (#3123).
+
+- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
 
 - engines/mlx_tf: bit-exact 9-row Ergo verifyChain across ring wrap and Ergo-dspark block-8 speculative decoding with exact greedy and seeded sampled parity (#6322). Thanks @trozzelle.
 
