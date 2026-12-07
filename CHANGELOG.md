@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2: admit the published Kortexa EXL3 checkpoint pack (#6804).
+
 - Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
 
 - Validate Jacobian lens headers on load with structured bounds checks (#6857).
