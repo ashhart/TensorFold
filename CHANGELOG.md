@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
+
 - TFQ readers refuse wrapped shard-header offsets and counts, with shard-bounds coverage in both engines' focused host step. Thanks @joshuaswarren. (#6136)
 
 - Qwen3.8-27B Metal Living Weights (`--slide`): residency tracking, DFlash2 tap-ring sync, checked snapshot layout validation, and end-to-end Metal GPU tests (#6743).
