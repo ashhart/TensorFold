@@ -205,15 +205,18 @@ pub fn sampler(
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "living", .module = living }, .{ .name = "core", .module = core }, .{ .name = "kernel_sources", .module = sources } },
     });
-    const pocket_test = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+    const pocket_tests = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_pocket_metal.zig"),
         .target = target,
         .optimize = .Debug,
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "living", .module = living }, .{ .name = "glm_pocket", .module = glm_pocket } },
-    }) }));
+    });
+    const pocket_test = b.addRunArtifact(b.addTest(.{ .root_module = pocket_tests }));
     pocket_test.has_side_effects = true;
     b.step("test-glm-pocket-metal", "GLM-5.3-Flash Living Weights Metal GPU SwiGLU pocket and exact shard gate").dependOn(&pocket_test.step);
+    const pocket_host = b.addTest(.{ .root_module = pocket_tests, .filters = &.{ "glm pocket family", "glm pocket shard" } });
+    b.step("test-glm-pocket-host", "GLM-5.3-Flash pocket layout and shard bounds without a GPU").dependOn(&b.addRunArtifact(pocket_host).step);
 }
 
 /// The length policy and its environment reader run without Objective-C or a Metal device.
