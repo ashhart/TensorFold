@@ -35,6 +35,8 @@ pub const Options = struct {
     dflash2_tap_mixed: bool = true,
     /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
     ctrl_fast: bool = false,
+    /// XPU_L0_REPLAY=1: recorded Level Zero command-list replay for single-card 1..16-row passes; off by default.
+    l0_replay: bool = false,
 };
 
 pub const Engine = struct {
@@ -59,7 +61,7 @@ pub const Engine = struct {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
-        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast);
+        const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.l0_replay);
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();

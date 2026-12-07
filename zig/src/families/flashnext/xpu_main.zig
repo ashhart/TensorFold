@@ -29,6 +29,7 @@ pub fn main(init: std.process.Init) !void {
     const drafter: ?[]const u8 = try env.path("XPU_DRAFTER", @import("sys").getenv("XPU_DRAFTER"));
     const tap_mixed = (try env.read(u32, "XPU_DFLASH2_TAP_MODE", 1)) == 1;
     const ctrl_fast: bool = try env.read(bool, "XPU_CTRL_FAST", false);
+    const l0_replay: bool = try env.read(bool, "XPU_L0_REPLAY", false);
 
     var bench_lens: std.ArrayList(usize) = .empty;
     defer bench_lens.deinit(gpa);
@@ -61,6 +62,7 @@ pub fn main(init: std.process.Init) !void {
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
         .ctrl_fast = ctrl_fast,
+        .l0_replay = l0_replay,
     });
     defer e.deinit();
     e.r.ngram.waitWarm();
