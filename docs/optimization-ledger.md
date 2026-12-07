@@ -705,10 +705,10 @@ below; these are estimates for planning a port, not results.
 
 41. **Small-row FP8 prompt tile.** The shared CUDA prompt launcher can select a 16×128 tile for per-tensor FP8
     weights only when K=5120, N=1024, 17≤M≤128, compute capability is SM120, the runtime reports 82 physical SMs,
-    and `TF_QMMF_PROMPT16_SMALLM` is enabled. Only the RTX 5090 Mobile synthetic kernel path is qualified so far;
-    this does not qualify any served model family, another SM120 device, or SM121/GB10. Exact-byte checks cover
-    dispatch boundaries and poisoned output guards. The synthetic benchmark reports hot-cache and rotating-weight
-    timings; no model checkpoint or end-to-end TTFT/token results are qualified. [#4951]
+    and `TF_QMMF_PROMPT16_SMALLM=1` is set (off by default). Only the RTX 5090 Mobile synthetic kernel path is
+    qualified so far; this does not qualify any served model family, another SM120 device, or SM121/GB10. Exact-byte
+    checks cover dispatch boundaries and poisoned output guards. The synthetic benchmark reports hot-cache and
+    rotating-weight timings; no model checkpoint or end-to-end TTFT/token results are qualified. [#4951]
 
 [#458]: https://github.com/ashhart/TensorFold/pull/458
 [#468]: https://github.com/ashhart/TensorFold/pull/468
