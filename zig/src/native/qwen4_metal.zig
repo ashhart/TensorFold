@@ -27,7 +27,14 @@ const P = struct {
         p.a = a;
         const device = try M.Device.init();
         errdefer device.deinit();
-        const queue = try device.queue();
+        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", false);
+        const queue = if (want_m4) blk: {
+            if (device.queue4()) |q| {
+                std.log.info("qwen4 metal: Metal 4 command queue", .{});
+                break :blk q;
+            } else |_| {}
+            break :blk try device.queue();
+        } else try device.queue();
         p.commands = M.CommandSession.init(a, queue);
         p.storage = .{ .device = device, .queue = queue, .commands = &p.commands };
         return p;
