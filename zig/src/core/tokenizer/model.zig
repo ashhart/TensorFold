@@ -327,7 +327,8 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
         }
         if (model.byte_fallback) model.byte_ids = unigram.byteIds(vocab);
         const match = try keep.alloc(bool, unigram_pieces.items.len);
-        for (match, unigram_pieces.items) |*slot, piece| slot.* = unigram.byteOf(piece) == null;
+        for (match, unigram_pieces.items) |*slot, piece| slot.* = !(model.byte_fallback and unigram.byteOf(piece) != null);
+        if (unk_id) |id| match[id] = false;
         const built = try keep.create(unigram.Unigram);
         built.* = try unigram.Unigram.create(keep, unigram_pieces.items, unigram_scores.items, match, .{ .unk_id = unk_id, .byte_fallback = model.byte_fallback, .fuse_unk = model.fuse_unk, .byte_ids = model.byte_ids });
         model.unigram = built;
