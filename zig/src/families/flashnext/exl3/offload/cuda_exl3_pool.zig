@@ -58,6 +58,12 @@ pub fn passesFor(lines: usize) usize {
     return 2 + (shape.experts + lines - 1) / lines;
 }
 
+/// Cap overflow passes during decode/verify (rows <= 24) so cold misses do not flush hot lines.
+pub fn overflowCap(lines: usize, rows: usize) usize {
+    if (rows > 24 or lines <= min_lines) return 0;
+    return @max(min_lines, lines / 4);
+}
+
 pub const Stats = struct {
     rounds: u64 = 0,
     passes: u64 = 0,
@@ -259,6 +265,7 @@ pub const Pool = struct {
             .swap_cap = p.opt.swap_cap,
             .prefetch_bytes = p.opt.prefetch_bytes,
             .line_bytes = p.lines.layout.line_bytes,
+            .overflow_cap = overflowCap(p.opt.lines, rows),
             .protect = if (p.opt.double_buffer) p.prev[0..p.prev_n] else &.{},
             .observe = observe,
         };
@@ -360,4 +367,11 @@ test "exl3: the pool's round stamp and number wrap at 2^32 instead of trapping" 
     p.nextRound();
     try std.testing.expectEqual(@as(u32, 1), p.now);
     try std.testing.expectEqual(@as(u32, 1), p.round_no);
+}
+
+test "exl3: overflowCap protects hot decode lines and leaves prefill chunks full-width" {
+    try std.testing.expectEqual(@as(usize, 0), overflowCap(10, 8));
+    try std.testing.expectEqual(@as(usize, 10), overflowCap(32, 16));
+    try std.testing.expectEqual(@as(usize, 16), overflowCap(64, 24));
+    try std.testing.expectEqual(@as(usize, 0), overflowCap(32, 25));
 }
