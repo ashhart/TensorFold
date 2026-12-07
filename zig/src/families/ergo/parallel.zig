@@ -52,7 +52,7 @@ pub const PairPlan = struct {
     }
 };
 
-/// Named admission guard: a 1.1T MXFP4 checkpoint cannot fit one Mac and explicitly refuses single-host loads.
+/// Synthetic-only admission guard, not a served admission: the sample geometry's estimate refuses one host by name.
 pub fn checkAdmission(cfg: Config, host_ram_bytes: []const u64) !void {
     try cfg.validate();
     if (host_ram_bytes.len == 0) return error.NoHostsAvailable;
