@@ -49,7 +49,7 @@ pub const Share = struct {
     /// Reserve the full priced share less only the footprint growth observed across its successful construction.
     pub fn cacheBytes(s: *const Share, c: Config) !u64 {
         const total = try totalBytes(c, s.columns, s.slices, @import("ane_policy.zig").build_runtime_overhead);
-        return total -| (s.footprint_growth orelse s.inner.footprint_growth orelse 0);
+        return total -| (s.footprint_growth orelse 0);
     }
 
     /// Every layer's program from the affine rows (w = q * scale + bias, rounded once to fp16), columns [0, c).
