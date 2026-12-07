@@ -198,3 +198,4 @@ pub const hc_pointwise_cuda_adapter = @import("hc_pointwise_cuda_impl.zig").Adap
 pub const hc_pointwise_metal_adapter = @import("hc_pointwise_metal_impl.zig").Adapter;
 pub const hc_pointwise_contract = @import("contract/hc_pointwise.zig");
 pub const dflash_checkpoint = @import("dflash_checkpoint.zig");
+pub const fsr_trace = @import("fsr/trace.zig");

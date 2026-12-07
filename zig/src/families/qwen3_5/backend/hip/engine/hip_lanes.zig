@@ -484,7 +484,10 @@ pub const Hip = struct {
             chained[n] = lane;
             n += 1;
         }
-        try head.chains(&h.e.lib, h.e.stream, m, jobs[0..n], h.e.headGraphs());
+        if (h.e.route_trace) |tr| tr.begin(n, true);
+        const tap: ?hip.ops.RouteTap = if (h.e.route_trace) |tr| tr.tap() else null;
+        try head.chainsTapped(&h.e.lib, h.e.stream, m, jobs[0..n], h.e.headGraphs(), tap);
+        if (h.e.route_trace) |tr| try tr.flush(.mtp, n, n);
         var k: usize = 0;
         for (requests) |r| {
             if (r.depth == 0) continue;

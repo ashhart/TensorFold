@@ -37,3 +37,9 @@ pub fn download(src: DeviceBuffer, offset: usize, out: []u8, stream: abi.Stream)
     if (out.len == 0 or stream == counting) return;
     try runtime.check(src.r.api.hipMemcpyDtoHAsync(out.ptr, @ptrFromInt(src.base() + offset), out.len, stream));
 }
+
+/// `out.len` bytes from raw device address `src` into host `out`, queued on `stream`.
+pub fn downloadAddr(r: *const runtime.Runtime, src: u64, out: []u8, stream: abi.Stream) runtime.Error!void {
+    if (out.len == 0 or stream == counting) return;
+    try runtime.check(r.api.hipMemcpyDtoHAsync(out.ptr, @ptrFromInt(src), out.len, stream));
+}

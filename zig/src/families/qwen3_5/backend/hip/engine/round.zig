@@ -109,7 +109,7 @@ pub fn choose(e: *Engine, rows: []const Rows, forced: ?Pick) !Pick {
     const st = &e.round;
     const shape = try shapeOf(e, rows);
     st.chosen = .{ .pick = .eager, .entry = null, .shape = shape };
-    if (!e.o.graphs) {
+    if (!e.o.graphs or e.route_trace != null) {
         if ((forced orelse .eager) != .eager) return error.GraphsDisagree;
         return .eager;
     }
@@ -154,10 +154,12 @@ pub fn verify(e: *Engine, rows: []const Rows, reqs: []const draw.Request, out: [
     st.layout = l;
     const p: hip.plan_ops.Plan = .{ .args = st.buffer.args(l), .rows = c.shape.rows, .slots = c.shape.slots };
     const r: win.Round = .{ .plan = p, .tokens = st.buffer.dev.base() + 4 * l.tokens, .span = c.shape.span, .inputs = st.snaps, .positions3 = st.buffer.dev.base() + 4 * l.rope, .rotary = st.buffer.dev.base() + 4 * l.rotary };
+    if (e.route_trace) |tr| tr.begin(total, false);
     const done = try run(e, c, r);
     e.graphs.rounds += 1;
     e.graphs.submit_ns += nowNs() - began;
     try e.drawRows(o, done.y, total, reqs, out, m.tp == null);
+    if (e.route_trace) |tr| try tr.flush(if (rows.len > 1) .batch else .decode, total, rows.len);
     st.last = .{ .plan = p, .keep_at = 4 * l.keep, .hidden = done.hidden.ptr };
     return .{ .hidden = done.hidden };
 }
