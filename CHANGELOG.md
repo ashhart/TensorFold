@@ -78,7 +78,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- GLM-5.3-Flash on Metal: a Living Weights shared-expert SwiGLU pocket (kernels, an FP32 host reference, TP rank slices and a `pocket.safetensors` sidecar that reloads bit for bit), with a Metal gate (`test-glm-pocket-metal`): an untaught pocket dispatches nothing, and 1-row and 8-row results are equal. No serving path calls it yet. A save refuses more than 128 neurons a layer, as a load does, and each save writes its own temporary file (#6778, refs #1567).
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
@@ -165,6 +164,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+
+
 
 
 
