@@ -20,6 +20,7 @@ const Fake = struct {
     fn backend(f: *Fake) Backend {
         var real: glm.lanes.Lanes = undefined;
         real.whole = false;
+        real.steps = null;
         const caps = real.backend().vtable;
         f.table = f.target.backend().vtable.*;
         f.table.prefill = whole;

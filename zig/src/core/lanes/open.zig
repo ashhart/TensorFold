@@ -74,11 +74,12 @@ fn addPass(e: *Engine, many: *const fn (ptr: *anyopaque, ss: []const *Stream) an
     };
 }
 
-/// Whether `s` may join a batched prompt pass beside chunked fills: bounded by `many_rows` (512 while decoding).
+/// Whether `s` may join a batched prompt pass: `many_rows` (512 while decoding), resumed with `many_resumed`.
 pub fn batchable(e: *const Engine, s: *const Stream) bool {
     const n = e.backend.vtable.many_rows;
     const limit = if (e.live.items.len > 0) @min(n, 512) else n;
-    return limit > 0 and s.prompt_len <= limit and s.images.len == 0 and s.reuse.saved == null;
+    const rows = if (s.reuse.saved != null) s.prompt_len -| s.reuse.at else s.prompt_len;
+    return limit > 0 and rows <= limit and s.images.len == 0 and (s.reuse.saved == null or e.backend.vtable.many_resumed);
 }
 
 fn addEach(e: *Engine, ss: []const *Stream, errs: []?anyerror, done: []bool) void {
