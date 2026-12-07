@@ -7,26 +7,26 @@
 namespace tf {
 namespace rocm {
 
+static constexpr uint32_t TFQ6_MOE_BM4 = 4u;
+
 struct Tfq6MoeA8Sm {
     alignas(16) uint32_t a8[TFQ6_MOE_BM][32];
     alignas(16) float xsc[TFQ6_MOE_BM];
-    alignas(16) float y[TFQ6_MOE_BM][128];
+    alignas(16) float y[TFQ6_MOE_BM4][128];
 };
 
 union Tfq6MoeA16DownSm {
     alignas(16) float x[TFQ6_MOE_BM][128];
-    alignas(16) float y[TFQ6_MOE_BM][128];
+    alignas(16) float y[TFQ6_MOE_BM4][128];
 };
 
 struct Tfq6MoeA16GuSm {
     alignas(16) float x[TFQ6_MOE_BM][128];
-    alignas(16) float y[TFQ6_MOE_BM][128];
+    alignas(16) float y[TFQ6_MOE_BM4][128];
 };
 
-template <bool Cond, typename T, typename F>
-struct Tfq6Cond { using type = T; };
-template <typename T, typename F>
-struct Tfq6Cond<false, T, F> { using type = F; };
+template <bool Cond, typename T, typename F> struct Tfq6Cond { using type = T; };
+template <typename T, typename F> struct Tfq6Cond<false, T, F> { using type = F; };
 
 // Decode 4 preloaded tiles into int32 dot accumulators using preloaded activation words x[0..3].
 template <int RATE_KIND>
@@ -65,10 +65,8 @@ __device__ __forceinline__ void tfq6_a8_block_step_m1(const uint32_t* __restrict
     int32_t dl = 0, dh = 0;
     tfq6_a8_dot4_tiles<RATE_KIND>(w0_a, w1_a, d, xa, lane, dl, dh);
     tfq6_a8_dot4_tiles<RATE_KIND>(w0_b, w1_b, d, xb, lane, dl, dh);
-    dl += __shfl_xor(dl, 1, 32);
-    dl += __shfl_xor(dl, 2, 32);
-    dh += __shfl_xor(dh, 1, 32);
-    dh += __shfl_xor(dh, 2, 32);
+    dl += __shfl_xor(dl, 1, 32); dl += __shfl_xor(dl, 2, 32);
+    dh += __shfl_xor(dh, 1, 32); dh += __shfl_xor(dh, 2, 32);
     acc_lo = fmaf(static_cast<float>(dl), sc, acc_lo);
     acc_hi = fmaf(static_cast<float>(dh), sc, acc_hi);
 }
@@ -112,36 +110,29 @@ __device__ __forceinline__ void tfq6_a8_gu_block_step_m1(
         tfq6_a8_dot4_tiles<RATE_KIND>(gw0, gw1, gd, xpk, lane, gdl, gdh);
         tfq6_a8_dot4_tiles<RATE_KIND>(uw0, uw1, ud, xpk, lane, udl, udh);
     }
-    gdl += __shfl_xor(gdl, 1, 32);
-    gdl += __shfl_xor(gdl, 2, 32);
-    gdh += __shfl_xor(gdh, 1, 32);
-    gdh += __shfl_xor(gdh, 2, 32);
-    udl += __shfl_xor(udl, 1, 32);
-    udl += __shfl_xor(udl, 2, 32);
-    udh += __shfl_xor(udh, 1, 32);
-    udh += __shfl_xor(udh, 2, 32);
-    g_lo = fmaf(static_cast<float>(gdl), gsc, g_lo);
-    g_hi = fmaf(static_cast<float>(gdh), gsc, g_hi);
-    u_lo = fmaf(static_cast<float>(udl), usc, u_lo);
-    u_hi = fmaf(static_cast<float>(udh), usc, u_hi);
+    gdl += __shfl_xor(gdl, 1, 32); gdl += __shfl_xor(gdl, 2, 32);
+    gdh += __shfl_xor(gdh, 1, 32); gdh += __shfl_xor(gdh, 2, 32);
+    udl += __shfl_xor(udl, 1, 32); udl += __shfl_xor(udl, 2, 32);
+    udh += __shfl_xor(udh, 1, 32); udh += __shfl_xor(udh, 2, 32);
+    g_lo = fmaf(static_cast<float>(gdl), gsc, g_lo); g_hi = fmaf(static_cast<float>(gdh), gsc, g_hi);
+    u_lo = fmaf(static_cast<float>(udl), usc, u_lo); u_hi = fmaf(static_cast<float>(udh), usc, u_hi);
 }
 
-// Accumulate one 128-col block `bc` for `nb` rows (`2..TFQ6_MOE_BM`), 4-tile burst preload, zero v_movrel.
-template <int RATE_KIND>
+// Accumulate one 128-col block `bc` for `nb` rows (`2..BM`), 4-tile burst preload, zero v_movrel.
+template <int RATE_KIND, uint32_t BM>
 __device__ __forceinline__ void tfq6_a8_block_step(const uint32_t* __restrict__ row_w,
                                                    const uint16_t* __restrict__ row_sc, uint32_t bc,
                                                    const Tfq6LaneDesc& d, const uint32_t (*a8)[32],
                                                    const float* xsc, uint32_t a8_base, uint32_t nb, uint32_t warp,
-                                                   uint32_t lane, float (&acc_lo)[TFQ6_MOE_BM],
-                                                   float (&acc_hi)[TFQ6_MOE_BM]) {
+                                                   uint32_t lane, float (&acc_lo)[BM], float (&acc_hi)[BM]) {
     const uint32_t t = lane & 3u, tw_n = (RATE_KIND == 1) ? 36u : d.tw();
     const uint64_t tw_step = (RATE_KIND == 1) ? 288ull : static_cast<uint64_t>(8u) * tw_n;
     const uint32_t* tile_p =
         row_w + static_cast<uint64_t>(bc) * (static_cast<uint64_t>(tw_n) << 6) + static_cast<uint64_t>(warp) * tw_n;
     const float fsc = tfq6_half_to_f32(row_sc[bc]) * d.unit;
-    int32_t d_lo[TFQ6_MOE_BM], d_hi[TFQ6_MOE_BM];
+    int32_t d_lo[BM], d_hi[BM];
 #pragma unroll
-    for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) { d_lo[m] = 0; d_hi[m] = 0; }
+    for (uint32_t m = 0u; m < BM; ++m) { d_lo[m] = 0; d_hi[m] = 0; }
 #pragma unroll 1
     for (uint32_t b4 = 0u; b4 < 2u; ++b4) {
         uint32_t w0[4], w1[4];
@@ -152,7 +143,7 @@ __device__ __forceinline__ void tfq6_a8_block_step(const uint32_t* __restrict__ 
             tfq6_decode_loaded_i8<RATE_KIND>(w0[j], w1[j], d, lane, pk_lo, pk_hi);
             const uint32_t xidx = (b4 * 4u + j) * 4u + t;
 #pragma unroll
-            for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+            for (uint32_t m = 0u; m < BM; ++m) {
                 if (m < nb) {
                     const uint32_t xpk = a8[a8_base + m][xidx];
                     d_lo[m] = tfq6_sdot4(pk_lo, xpk, d_lo[m]);
@@ -162,13 +153,11 @@ __device__ __forceinline__ void tfq6_a8_block_step(const uint32_t* __restrict__ 
         }
     }
 #pragma unroll
-    for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+    for (uint32_t m = 0u; m < BM; ++m) {
         if (m < nb) {
             int32_t dl = d_lo[m], dh = d_hi[m];
-            dl += __shfl_xor(dl, 1, 32);
-            dl += __shfl_xor(dl, 2, 32);
-            dh += __shfl_xor(dh, 1, 32);
-            dh += __shfl_xor(dh, 2, 32);
+            dl += __shfl_xor(dl, 1, 32); dl += __shfl_xor(dl, 2, 32);
+            dh += __shfl_xor(dh, 1, 32); dh += __shfl_xor(dh, 2, 32);
             const float sc = fsc * xsc[a8_base + m];
             acc_lo[m] = fmaf(static_cast<float>(dl), sc, acc_lo[m]);
             acc_hi[m] = fmaf(static_cast<float>(dh), sc, acc_hi[m]);
@@ -176,15 +165,14 @@ __device__ __forceinline__ void tfq6_a8_block_step(const uint32_t* __restrict__ 
     }
 }
 
+template <uint32_t BM>
 __device__ __forceinline__ void tfq6_a8_step(const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
                                              uint32_t bc, uint32_t rate_x2, const Tfq6LaneDesc& d,
                                              const uint32_t (*a8)[32], const float* xsc, uint32_t a8_base, uint32_t nb,
-                                             uint32_t warp, uint32_t lane, float (&acc_lo)[TFQ6_MOE_BM],
-                                             float (&acc_hi)[TFQ6_MOE_BM]) {
-    if (rate_x2 == 9u) tfq6_a8_block_step<1>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
-    else if (rate_x2 <= 8u)
-        tfq6_a8_block_step<0>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
-    else tfq6_a8_block_step<2>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
+                                             uint32_t warp, uint32_t lane, float (&acc_lo)[BM], float (&acc_hi)[BM]) {
+    if (rate_x2 == 9u) tfq6_a8_block_step<1, BM>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
+    else if (rate_x2 <= 8u) tfq6_a8_block_step<0, BM>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
+    else tfq6_a8_block_step<2, BM>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
 }
 
 __device__ __forceinline__ void tfq6_a8_stage(const void* __restrict__ x_in, uint64_t x_base, uint32_t col,
@@ -225,12 +213,9 @@ __device__ __forceinline__ void tfq6_a16_block_step_m1(const uint32_t* __restric
             bh = tfq6_fma4_asc(tfq6_unpack_i8_f4(pk_hi), vx, bh);
         }
     }
-    bl += __shfl_xor(bl, 1, 32);
-    bl += __shfl_xor(bl, 2, 32);
-    bh += __shfl_xor(bh, 1, 32);
-    bh += __shfl_xor(bh, 2, 32);
-    acc_lo = fmaf(bl, fsc, acc_lo);
-    acc_hi = fmaf(bh, fsc, acc_hi);
+    bl += __shfl_xor(bl, 1, 32); bl += __shfl_xor(bl, 2, 32);
+    bh += __shfl_xor(bh, 1, 32); bh += __shfl_xor(bh, 2, 32);
+    acc_lo = fmaf(bl, fsc, acc_lo); acc_hi = fmaf(bh, fsc, acc_hi);
 }
 
 __device__ __forceinline__ void tfq6_a16_step_m1(const uint32_t* __restrict__ row_w,
@@ -243,20 +228,20 @@ __device__ __forceinline__ void tfq6_a16_step_m1(const uint32_t* __restrict__ ro
 }
 
 // Accumulate one 128-col block `bc` for `nb` rows without INT8 input quantization (4-tile burst, zero v_movrel).
-template <int RATE_KIND>
+template <int RATE_KIND, uint32_t BM>
 __device__ __forceinline__ void tfq6_a16_block_step(const uint32_t* __restrict__ row_w,
                                                     const uint16_t* __restrict__ row_sc, uint32_t bc,
                                                     const Tfq6LaneDesc& d, const float (*x_sm)[128], uint32_t x_base,
                                                     uint32_t nb, uint32_t warp, uint32_t lane,
-                                                    float (&acc_lo)[TFQ6_MOE_BM], float (&acc_hi)[TFQ6_MOE_BM]) {
+                                                    float (&acc_lo)[BM], float (&acc_hi)[BM]) {
     const uint32_t t = lane & 3u, tw_n = (RATE_KIND == 1) ? 36u : d.tw();
     const uint64_t tw_step = (RATE_KIND == 1) ? 288ull : static_cast<uint64_t>(8u) * tw_n;
     const uint32_t* tile_p =
         row_w + static_cast<uint64_t>(bc) * (static_cast<uint64_t>(tw_n) << 6) + static_cast<uint64_t>(warp) * tw_n;
     const float fsc = tfq6_half_to_f32(row_sc[bc]) * d.unit;
-    float b_lo[TFQ6_MOE_BM], b_hi[TFQ6_MOE_BM];
+    float b_lo[BM], b_hi[BM];
 #pragma unroll
-    for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) { b_lo[m] = 0.0f; b_hi[m] = 0.0f; }
+    for (uint32_t m = 0u; m < BM; ++m) { b_lo[m] = 0.0f; b_hi[m] = 0.0f; }
 #pragma unroll 1
     for (uint32_t b4 = 0u; b4 < 2u; ++b4) {
         uint32_t w0[4], w1[4];
@@ -268,7 +253,7 @@ __device__ __forceinline__ void tfq6_a16_block_step(const uint32_t* __restrict__
             const float4 w_lo = tfq6_unpack_i8_f4(pk_lo), w_hi = tfq6_unpack_i8_f4(pk_hi);
             const uint32_t xoff = (b4 * 4u + j) * 16u + t * 4u;
 #pragma unroll
-            for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+            for (uint32_t m = 0u; m < BM; ++m) {
                 if (m < nb) {
                     const float4 vx = *reinterpret_cast<const float4*>(x_sm[x_base + m] + xoff);
                     b_lo[m] = tfq6_fma4_asc(w_lo, vx, b_lo[m]);
@@ -278,27 +263,24 @@ __device__ __forceinline__ void tfq6_a16_block_step(const uint32_t* __restrict__
         }
     }
 #pragma unroll
-    for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+    for (uint32_t m = 0u; m < BM; ++m) {
         if (m < nb) {
             float bl = b_lo[m], bh = b_hi[m];
-            bl += __shfl_xor(bl, 1, 32);
-            bl += __shfl_xor(bl, 2, 32);
-            bh += __shfl_xor(bh, 1, 32);
-            bh += __shfl_xor(bh, 2, 32);
-            acc_lo[m] = fmaf(bl, fsc, acc_lo[m]);
-            acc_hi[m] = fmaf(bh, fsc, acc_hi[m]);
+            bl += __shfl_xor(bl, 1, 32); bl += __shfl_xor(bl, 2, 32);
+            bh += __shfl_xor(bh, 1, 32); bh += __shfl_xor(bh, 2, 32);
+            acc_lo[m] = fmaf(bl, fsc, acc_lo[m]); acc_hi[m] = fmaf(bh, fsc, acc_hi[m]);
         }
     }
 }
 
+template <uint32_t BM>
 __device__ __forceinline__ void tfq6_a16_step(const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc,
                                               uint32_t bc, uint32_t rate_x2, const Tfq6LaneDesc& d,
                                               const float (*x_sm)[128], uint32_t x_base, uint32_t nb, uint32_t warp,
-                                              uint32_t lane, float (&acc_lo)[TFQ6_MOE_BM],
-                                              float (&acc_hi)[TFQ6_MOE_BM]) {
-    if (rate_x2 == 9u) tfq6_a16_block_step<1>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
-    else if (rate_x2 <= 8u) tfq6_a16_block_step<0>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
-    else tfq6_a16_block_step<2>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
+                                              uint32_t lane, float (&acc_lo)[BM], float (&acc_hi)[BM]) {
+    if (rate_x2 == 9u) tfq6_a16_block_step<1, BM>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
+    else if (rate_x2 <= 8u) tfq6_a16_block_step<0, BM>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
+    else tfq6_a16_block_step<2, BM>(row_w, row_sc, bc, d, x_sm, x_base, nb, warp, lane, acc_lo, acc_hi);
 }
 
 __device__ __forceinline__ void tfq6_a16_stage(const void* __restrict__ x_in, uint64_t x_base, uint32_t col,
@@ -318,7 +300,7 @@ __device__ __forceinline__ void tfq6_stage_row(const void* __restrict__ x_in, ui
     else tfq6_a16_stage(x_in, x_base, col, in_f32, su_sv, su_off, use_su, sm.x, slot, lane);
 }
 
-// Single-projection strip over `nb` rows (`1..8`), writing pre-FWHT accumulators to `y_out_sm`.
+// Single-projection strip over `nb` rows (`1..BM`), writing pre-FWHT accumulators to `y_out_sm`.
 template <bool A8, bool SKIP_SU, typename StageBuf>
 __device__ __forceinline__ void tfq6_proj_strip(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, const uint16_t* __restrict__ su_sv,
@@ -350,23 +332,31 @@ __device__ __forceinline__ void tfq6_proj_strip(
         if (t == 0u) { y_out_sm[0][warp * 16u + g] = acc_lo; y_out_sm[0][warp * 16u + g + 8u] = acc_hi; }
         __syncthreads();
     } else {
-        float acc_lo[TFQ6_MOE_BM], acc_hi[TFQ6_MOE_BM];
+        float acc_lo[TFQ6_MOE_BM4], acc_hi[TFQ6_MOE_BM4];
 #pragma unroll
-        for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) { acc_lo[m] = 0.0f; acc_hi[m] = 0.0f; }
-        for (uint32_t bc = 0u; bc < nbc; ++bc) {
-            if (warp < nb)
-                tfq6_stage_row<A8>(x_in, static_cast<uint64_t>(s_src[warp]) * x_stride, bc * 128u + lane * 4u, in_f32,
-                                   su_sv, su_off, use_su, sm, warp, lane);
+        for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) { acc_lo[m] = 0.0f; acc_hi[m] = 0.0f; }
+        const uint32_t w_bc = warp >> 2, w_m = warp & 3u;
+        for (uint32_t bc = 0u; bc < nbc; bc += 2u) {
+            if (w_m < nb && bc + w_bc < nbc)
+                tfq6_stage_row<A8>(x_in, static_cast<uint64_t>(s_src[w_m]) * x_stride, (bc + w_bc) * 128u + lane * 4u,
+                                   in_f32, su_sv, su_off, use_su, sm, warp, lane);
             __syncthreads();
-            if constexpr (A8)
-                tfq6_a8_step(row_w, row_sc, bc, rate_x2, d, sm.a8, sm.xsc, 0u, nb, warp, lane, acc_lo, acc_hi);
-            else tfq6_a16_step(row_w, row_sc, bc, rate_x2, d, sm.x, 0u, nb, warp, lane, acc_lo, acc_hi);
-            if (bc + 1u < nbc) __syncthreads();
+            const uint32_t clen = (nbc - bc < 2u) ? (nbc - bc) : 2u;
+#pragma unroll 1
+            for (uint32_t k = 0u; k < clen; ++k) {
+                if constexpr (A8)
+                    tfq6_a8_step<TFQ6_MOE_BM4>(row_w, row_sc, bc + k, rate_x2, d, sm.a8, sm.xsc, k * 4u, nb, warp, lane,
+                                               acc_lo, acc_hi);
+                else
+                    tfq6_a16_step<TFQ6_MOE_BM4>(row_w, row_sc, bc + k, rate_x2, d, sm.x, k * 4u, nb, warp, lane, acc_lo,
+                                                acc_hi);
+            }
+            if (bc + 2u < nbc) __syncthreads();
         }
         __syncthreads();
         if (t == 0u) {
 #pragma unroll
-            for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+            for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) {
                 if (m < nb) { y_out_sm[m][warp * 16u + g] = acc_lo[m]; y_out_sm[m][warp * 16u + g + 8u] = acc_hi[m]; }
             }
         }
@@ -392,12 +382,18 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
 
     using StageSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm, Tfq6MoeA16GuSm>::type;
     __shared__ StageSm sm;
-    __shared__ alignas(16) float y_up[TFQ6_MOE_BM][128];
+    __shared__ alignas(16) float y_up[TFQ6_MOE_BM4][128];
     __shared__ Tfq6ExpertMeta s_em;
-    __shared__ uint32_t s_src[TFQ6_MOE_BM], s_dst[TFQ6_MOE_BM];
+    __shared__ uint32_t s_src[TFQ6_MOE_BM4], s_dst[TFQ6_MOE_BM4];
 
     const uint32_t tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
+    const uint32_t nrows = static_cast<uint32_t>(nrows_i);
     if (tid == 0u) s_em = metas[eid];
+    if (tid < (nrows < TFQ6_MOE_BM4 ? nrows : TFQ6_MOE_BM4)) {
+        const uint32_t pair = static_cast<uint32_t>(members[first + static_cast<int32_t>(tid)]);
+        s_dst[tid] = pair;
+        s_src[tid] = pair / x_div;
+    }
     __syncthreads();
     if (s_em.gate_rate_x2 < 3u || s_em.gate_rate_x2 > 12u || s_em.up_rate_x2 < 3u || s_em.up_rate_x2 > 12u)
         __builtin_trap();
@@ -410,16 +406,17 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
     const uint16_t* g_sc = scales + s_em.gate_sc_off + static_cast<uint64_t>(br) * nbc;
     const uint32_t* u_rw = words + s_em.up_word_off + static_cast<uint64_t>(br) * nbc * (256ull * s_em.up_rate_x2);
     const uint16_t* u_sc = scales + s_em.up_sc_off + static_cast<uint64_t>(br) * nbc;
-    const uint32_t nrows = static_cast<uint32_t>(nrows_i);
 
-    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM) {
-        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM) ? (nrows - m0) : TFQ6_MOE_BM;
-        if (tid < nb) {
-            const uint32_t pair = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
-            s_dst[tid] = pair;
-            s_src[tid] = pair / x_div;
+    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM4) {
+        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM4) ? (nrows - m0) : TFQ6_MOE_BM4;
+        if (m0 > 0u) {
+            if (tid < nb) {
+                const uint32_t pair = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
+                s_dst[tid] = pair;
+                s_src[tid] = pair / x_div;
+            }
+            __syncthreads();
         }
-        __syncthreads();
 
         if (same_su) {
             const uint32_t g = lane >> 2, t = lane & 3u;
@@ -449,10 +446,13 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
                                 tfq6_a8_gu_block_step_m1<2>(g_rw, g_sc, gd, u_rw, u_sc, ud, bc_k, sm.a8, sm.xsc, k,
                                                             warp, lane, g_lo, g_hi, u_lo, u_hi);
                             } else {
-                                tfq6_a8_step_m1(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.a8, sm.xsc, k, warp, lane,
-                                                g_lo, g_hi);
-                                tfq6_a8_step_m1(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.a8, sm.xsc, k, warp, lane,
-                                                u_lo, u_hi);
+#pragma unroll 1
+                                for (uint32_t p = 0u; p < 2u; ++p) {
+                                    tfq6_a8_step_m1(p == 0u ? g_rw : u_rw, p == 0u ? g_sc : u_sc, bc_k,
+                                                    p == 0u ? s_em.gate_rate_x2 : s_em.up_rate_x2, p == 0u ? gd : ud,
+                                                    sm.a8, sm.xsc, k, warp, lane, p == 0u ? g_lo : u_lo,
+                                                    p == 0u ? g_hi : u_hi);
+                                }
                             }
                         } else {
                             tfq6_a16_step_m1(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.x, k, warp, lane, g_lo, g_hi);
@@ -463,56 +463,60 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
                 }
                 __syncthreads();
                 if (t == 0u) {
-                    sm.y[0][warp * 16u + g] = g_lo;
-                    sm.y[0][warp * 16u + g + 8u] = g_hi;
-                    y_up[0][warp * 16u + g] = u_lo;
-                    y_up[0][warp * 16u + g + 8u] = u_hi;
+                    sm.y[0][warp * 16u + g] = g_lo; sm.y[0][warp * 16u + g + 8u] = g_hi;
+                    y_up[0][warp * 16u + g] = u_lo; y_up[0][warp * 16u + g + 8u] = u_hi;
                 }
                 __syncthreads();
             } else {
-                float g_lo[TFQ6_MOE_BM], g_hi[TFQ6_MOE_BM], u_lo[TFQ6_MOE_BM], u_hi[TFQ6_MOE_BM];
+                float g_lo[TFQ6_MOE_BM4], g_hi[TFQ6_MOE_BM4], u_lo[TFQ6_MOE_BM4], u_hi[TFQ6_MOE_BM4];
 #pragma unroll
-                for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
-                    g_lo[m] = 0.0f;
-                    g_hi[m] = 0.0f;
-                    u_lo[m] = 0.0f;
-                    u_hi[m] = 0.0f;
-                }
-                for (uint32_t bc = 0u; bc < nbc; ++bc) {
-                    if (warp < nb)
-                        tfq6_stage_row<A8>(x, static_cast<uint64_t>(s_src[warp]) * x_stride, bc * 128u + lane * 4u,
-                                           in_f32, su_sv, s_em.gate_su_off, use_su, sm, warp, lane);
+                for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) { g_lo[m] = 0.0f; g_hi[m] = 0.0f; u_lo[m] = 0.0f; u_hi[m] = 0.0f; }
+                const uint32_t w_bc = warp >> 2, w_m = warp & 3u;
+                for (uint32_t bc = 0u; bc < nbc; bc += 2u) {
+                    if (w_m < nb && bc + w_bc < nbc)
+                        tfq6_stage_row<A8>(x, static_cast<uint64_t>(s_src[w_m]) * x_stride,
+                                           (bc + w_bc) * 128u + lane * 4u, in_f32, su_sv, s_em.gate_su_off, use_su, sm,
+                                           warp, lane);
                     __syncthreads();
-                    if constexpr (A8) {
-                        tfq6_a8_step(g_rw, g_sc, bc, s_em.gate_rate_x2, gd, sm.a8, sm.xsc, 0u, nb, warp, lane, g_lo,
-                                     g_hi);
-                        tfq6_a8_step(u_rw, u_sc, bc, s_em.up_rate_x2, ud, sm.a8, sm.xsc, 0u, nb, warp, lane, u_lo,
-                                     u_hi);
-                    } else {
-                        tfq6_a16_step(g_rw, g_sc, bc, s_em.gate_rate_x2, gd, sm.x, 0u, nb, warp, lane, g_lo, g_hi);
-                        tfq6_a16_step(u_rw, u_sc, bc, s_em.up_rate_x2, ud, sm.x, 0u, nb, warp, lane, u_lo, u_hi);
+                    const uint32_t clen = (nbc - bc < 2u) ? (nbc - bc) : 2u;
+#pragma unroll 1
+                    for (uint32_t k = 0u; k < clen; ++k) {
+                        const uint32_t bc_k = bc + k, slot = k * 4u;
+                        if constexpr (A8) {
+                            tfq6_a8_step<TFQ6_MOE_BM4>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.a8, sm.xsc, slot, nb,
+                                                       warp, lane, g_lo, g_hi);
+                            tfq6_a8_step<TFQ6_MOE_BM4>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.a8, sm.xsc, slot, nb,
+                                                       warp, lane, u_lo, u_hi);
+                        } else {
+                            tfq6_a16_step<TFQ6_MOE_BM4>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.x, slot, nb, warp,
+                                                        lane, g_lo, g_hi);
+                            tfq6_a16_step<TFQ6_MOE_BM4>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.x, slot, nb, warp,
+                                                        lane, u_lo, u_hi);
+                        }
                     }
-                    if (bc + 1u < nbc) __syncthreads();
+                    if (bc + 2u < nbc) __syncthreads();
                 }
                 __syncthreads();
                 if (t == 0u) {
 #pragma unroll
-                    for (uint32_t m = 0u; m < TFQ6_MOE_BM; ++m) {
+                    for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) {
                         if (m < nb) {
-                            sm.y[m][warp * 16u + g] = g_lo[m];
-                            sm.y[m][warp * 16u + g + 8u] = g_hi[m];
-                            y_up[m][warp * 16u + g] = u_lo[m];
-                            y_up[m][warp * 16u + g + 8u] = u_hi[m];
+                            sm.y[m][warp * 16u + g] = g_lo[m]; sm.y[m][warp * 16u + g + 8u] = g_hi[m];
+                            y_up[m][warp * 16u + g] = u_lo[m]; y_up[m][warp * 16u + g + 8u] = u_hi[m];
                         }
                     }
                 }
                 __syncthreads();
             }
         } else {
-            tfq6_proj_strip<A8, SKIP_SU>(g_rw, g_sc, su_sv, s_em.gate_su_off, g_su, x, x_stride, in_f32, s_src, nbc,
-                                         s_em.gate_rate_x2, nb, sm, sm.y, warp, lane);
-            tfq6_proj_strip<A8, SKIP_SU>(u_rw, u_sc, su_sv, s_em.up_su_off, u_su, x, x_stride, in_f32, s_src, nbc,
-                                         s_em.up_rate_x2, nb, sm, y_up, warp, lane);
+#pragma unroll 1
+            for (uint32_t p = 0u; p < 2u; ++p) {
+                tfq6_proj_strip<A8, SKIP_SU>(p == 0u ? g_rw : u_rw, p == 0u ? g_sc : u_sc, su_sv,
+                                             p == 0u ? s_em.gate_su_off : s_em.up_su_off, p == 0u ? g_su : u_su, x,
+                                             x_stride, in_f32, s_src, nbc,
+                                             p == 0u ? s_em.gate_rate_x2 : s_em.up_rate_x2, nb, sm,
+                                             p == 0u ? sm.y : y_up, warp, lane);
+            }
         }
 
         if (warp < nb) {
@@ -526,7 +530,7 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
             const float4 va = tfq6_activate4(vg, vu, act_mode, param0, param1);
             tfq6_store4_y(act_out, static_cast<uint64_t>(s_dst[warp]) * inter, col, va, out_f32);
         }
-        if (m0 + TFQ6_MOE_BM < nrows) __syncthreads();
+        if (m0 + TFQ6_MOE_BM4 < nrows) __syncthreads();
     }
 }
 
@@ -558,8 +562,10 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
     using DownSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm, Tfq6MoeA16DownSm>::type;
     __shared__ DownSm sm;
     __shared__ Tfq6ExpertMeta s_em;
-    __shared__ uint32_t s_pair[TFQ6_MOE_BM];
+    __shared__ uint32_t s_pair[TFQ6_MOE_BM4];
     if (tid == 0u) s_em = metas[eid];
+    if (tid < (nrows < TFQ6_MOE_BM4 ? nrows : TFQ6_MOE_BM4))
+        s_pair[tid] = static_cast<uint32_t>(members[first + static_cast<int32_t>(tid)]);
     __syncthreads();
     if (s_em.down_rate_x2 < 3u || s_em.down_rate_x2 > 12u) __builtin_trap();
 
@@ -568,10 +574,12 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
     const uint32_t* d_rw = words + s_em.down_word_off + static_cast<uint64_t>(br) * nbc * (256ull * s_em.down_rate_x2);
     const uint16_t* d_sc = scales + s_em.down_sc_off + static_cast<uint64_t>(br) * nbc;
 
-    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM) {
-        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM) ? (nrows - m0) : TFQ6_MOE_BM;
-        if (tid < nb) s_pair[tid] = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
-        __syncthreads();
+    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM4) {
+        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM4) ? (nrows - m0) : TFQ6_MOE_BM4;
+        if (m0 > 0u) {
+            if (tid < nb) s_pair[tid] = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
+            __syncthreads();
+        }
 
         tfq6_proj_strip<A8, false>(d_rw, d_sc, su_sv, s_em.down_su_off, d_su, act_in, inter, in_f32, s_pair, nbc,
                                    s_em.down_rate_x2, nb, sm, sm.y, warp, lane);
@@ -582,7 +590,7 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
             vy = tfq6_mul_su(vy, su_sv, s_em.down_sv_off, col, d_sv);
             tfq6_store4_y(y_out, static_cast<uint64_t>(s_pair[warp]) * dims, col, vy, out_f32);
         }
-        if (m0 + TFQ6_MOE_BM < nrows) __syncthreads();
+        if (m0 + TFQ6_MOE_BM4 < nrows) __syncthreads();
     }
 }
 
