@@ -524,8 +524,6 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer for (&glm_routers) |*x| x.deinit();
     for (&glm_routers) |*x| try kernels.append(a, x.kernel());
     const glm_fns = try glm.glue.Kernels.load(glm_glue);
-    const glm6251 = try @import("contract_glm6251.zig").Group.create(a, gpu, s, glm_glue, &kernels);
-    defer glm6251.destroy();
     const glm_wide = try @import("contract_glm_wide_expert.zig").Suite.create(gpu, s, &kernels);
     defer glm_wide.destroy();
     var glm_lat = glm_pages_k.LatWrite{ .rig = .{ .gpu = gpu, .s = s }, .f = glm_fns.lat_write };
@@ -587,7 +585,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
-    const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
+    const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap, glm_glue);
     defer families.deinit();
     if (opt.words.len == 0) try families.repetition.group.verifyExtraCases();
     // int4's gates are family registrations, so `kernel-contract int4` selects them; the skipped-slot check is not one

@@ -70,8 +70,10 @@ pub const Sets = struct {
     release_ex: *@import("contract_release_ex_set.zig").Set,
     qsa_cl: *@import("contract_qsa_select_cl.zig").Set,
     fitq: *@import("contract_fitq_run.zig").Set,
+    glm6251: *@import("contract_glm6251.zig").Group,
 
-    pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
+    /// Each set's kernels appended to `list`, in this order; `glm_glue` stays loaded until after deinit.
+    pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32, glm_glue: cuda.Module) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
         errdefer bf16_experts.deinit();
         const flashnext_scale_idx = try @import("contract_flashnext_scale_index.zig").Set.init(gpu, s, a, list);
@@ -212,6 +214,9 @@ pub const Sets = struct {
         const qsa_cl = try @import("contract_qsa_select_cl.zig").Set.init(gpu, s, a, list);
         errdefer qsa_cl.deinit();
         const fitq = try @import("contract_fitq_run.zig").Set.init(gpu, s, a, list);
+        errdefer fitq.deinit();
+        const glm6251 = try @import("contract_glm6251.zig").Group.create(a, gpu, s, glm_glue, list);
+        errdefer glm6251.destroy();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -273,10 +278,12 @@ pub const Sets = struct {
             .qsa_cl = qsa_cl,
             .fitq = fitq,
             .flashnext_scale_idx = flashnext_scale_idx,
+            .glm6251 = glm6251,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.glm6251.destroy();
         sets.fitq.deinit();
         sets.qsa_cl.deinit();
         sets.release_ex.deinit();
