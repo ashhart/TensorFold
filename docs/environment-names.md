@@ -345,6 +345,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_BRANCHES` | tool, test | other |
 | `TF_DSV41_BRANCHES_PRIO` | tool, test | other |
 | `TF_DSV41_BRANCHES_ROWS` | tool, test | other |
+| `TF_DSV41_C1_CONCAVE_COPY` | tool, test | other |
 | `TF_DSV41_CALIB` | tool, test | writes |
 | `TF_DSV41_CALIB_BUDGET_MS` | tool, test | other |
 | `TF_DSV41_CALIB_CYCLE` | tool, test | other |
@@ -360,6 +361,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_COEF_LATE` | tool, test | other |
 | `TF_DSV41_CONTEXT` | tool, test | other |
 | `TF_DSV41_COPY_DRAFTER` | tool, test | other |
+| `TF_DSV41_COPY_LOGISTIC` | tool, test | other |
 | `TF_DSV41_DECODE_TP_LANES` | tool | other |
 | `TF_DSV41_DECODE_TP_PREFILL` | tool | other |
 | `TF_DSV41_DECODE_TP_PROF_ROWS` | tool, test | other |
@@ -421,6 +423,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_GRAPH_LOG` | tool, test | logs |
 | `TF_DSV41_GRAPH_ROWS_MAX` | tool, test | other |
 | `TF_DSV41_GREEDY_GPU` | tool, test | other |
+| `TF_DSV41_HYBRID_CONTAINS` | tool, test | other |
+| `TF_DSV41_HYBRID_MAX_ROWS` | tool, test | other |
+| `TF_DSV41_HYBRID_SPARK` | tool, test | other |
 | `TF_DSV41_IMAGES` | tool, test | other |
 | `TF_DSV41_INDEX_BOUND` | tool, test | other |
 | `TF_DSV41_INDEX_BUDGET_MIB` | tool, test | other |
