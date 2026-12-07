@@ -13,6 +13,7 @@ const load = @import("load.zig");
 const worker = @import("worker.zig");
 const snapshot = @import("snapshot.zig");
 const states = @import("lanes_states.zig");
+const lanes_taps = @import("lanes_taps.zig");
 const ngram = @import("ngram.zig");
 const pc = @import("engine_api").prompt_cache;
 
@@ -49,6 +50,8 @@ pub const Lane = struct {
     pending: ?struct { tokens: [cache.max_window]u32, rows: usize } = null,
     first_row: ?[]u16 = null,
     id: u32 = 0,
+    /// First position recorded in `caches.tap` (the prompt-cache resume point, or 0 for a fresh lane).
+    tapped_from: usize = 0,
 };
 
 pub const Fx = struct {
@@ -90,10 +93,10 @@ pub const Fx = struct {
             .streams = streams,
             .ones = try hip.DeviceBuffer.fromHost(&e.driver, std.mem.sliceAsBytes(host)),
             .draft_ids = &.{},
-            .drafts = facts_mod.capDrafts(e.o.policy.mtp.drafts),
+            .drafts = if (e.weights.model.taps.n > 0) 0 else facts_mod.capDrafts(e.o.policy.mtp.drafts),
         };
         errdefer f.ones.free();
-        if (e.weights.model.mtp != null) f.draft_ids = try load.draftIds(gpa);
+        if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) f.draft_ids = try load.draftIds(gpa);
         return f;
     }
 
@@ -160,6 +163,8 @@ pub const Fx = struct {
             .draft = draftFn,
             .tree = heldFn,
             .release = releaseFn,
+            .prepare_features = prepareFeaturesFn,
+            .features = featuresFn,
         } };
     }
 
@@ -247,14 +252,14 @@ pub const Fx = struct {
         while (f.slotBusy(slot, gop.key_ptr.*)) slot += 1;
         const caches = try e.lease(slot);
         errdefer e.unlease(caches);
-        var head: ?cache.Caches = if (m.mtp) |*h| try head_mod.caches(
+        var head: ?cache.Caches = if (m.taps.n == 0) if (m.mtp) |*h| try head_mod.caches(
             f.gpa,
             &e.driver,
             h,
             total,
             e.act,
             e.eos,
-        ) else null;
+        ) else null else null;
         errdefer if (head) |*h| h.deinit(f.gpa);
         var streams = try hip.DeviceBuffer.alloc(&e.driver, cache.max_window * m.dims.wide() * m.act.size());
         errdefer streams.free();
@@ -281,6 +286,7 @@ pub const Fx = struct {
                 if (!s.reuse_failed) fill.at = kept.at;
             }
         }
+        lane.tapped_from = fill.at;
         s.cached = @intCast(fill.at);
         return lane;
     }
@@ -507,6 +513,16 @@ pub const Fx = struct {
         const kv = f.lanes.fetchRemove(s) orelse return;
         if (f.link != null) f.send(&.{ @backingInt(worker.Op.release), kv.value.id }) catch {};
         f.free(kv.value);
+    }
+
+    fn prepareFeaturesFn(ptr: *anyopaque, taps: []const u32) anyerror!void {
+        try lanes_taps.prepareFeatures(of(ptr), taps);
+    }
+
+    fn featuresFn(ptr: *anyopaque, s: *lanes.Stream, taps: []const u32, start: u64, count: u32) anyerror!be.Features {
+        const f = of(ptr);
+        const lane = f.lanes.get(s) orelse return error.UnknownStream;
+        return lanes_taps.features(f, lane, taps, start, count);
     }
 };
 

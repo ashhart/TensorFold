@@ -2,6 +2,7 @@
 const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
+const serve = @import("hip_serve");
 const config = @import("../config.zig");
 const index = @import("../index.zig");
 const plan = @import("plan.zig");
@@ -9,11 +10,15 @@ const Spec = @import("../spec.zig").Spec;
 const Engine = @import("engine.zig").Engine;
 const cache = @import("cache.zig");
 const lanes_mod = @import("lanes.zig");
+const lanes_taps = @import("lanes_taps.zig");
 const worker = @import("worker.zig");
-const serve = @import("hip_serve");
 const tfq6_pack = @import("tfq6_pack.zig");
 
+const Draft = serve.draft.Draft;
+
 pub const model_type = "qwen4_exp";
+/// Single-rank Flash Next accepts a DFlash2 drafter via --drafter.
+pub const takes_drafter = true;
 /// Most MTP drafts `--mtp-drafts` may ask of the head.
 pub const mtp_max_drafts = @import("facts.zig").mtp_max_drafts;
 /// The checkpoints the plan admits: MLX affine (2- to 8-bit, g32/g64), split TFQ6, and ModelOpt NVFP4.
@@ -37,6 +42,8 @@ pub const Loaded = struct {
     streams: usize,
     startup: []const u8,
     offer: serve.Offer = .{},
+    /// The DFlash2 drafter --drafter loaded, its taps already filling the streams' rings (null: none).
+    drafter: ?lanes.drafter.Drafter = null,
 };
 
 pub const Refused = error{Refused};
@@ -182,8 +189,16 @@ fn engineOf(
     });
 }
 
+/// The DFlash2 drafter in `dir` on `e`, its taps set before stream sizing, frames of up to `streams`.
+fn openDraft(gpa: std.mem.Allocator, io: std.Io, e: *Engine, dir: []const u8, streams: usize) !*Draft {
+    const c = try serve.draft_config.Config.read(gpa, io, dir, serve.draft_config.Target.of(e.weights.model.dims));
+    try lanes_taps.setTaps(e, c.tapLayers());
+    errdefer lanes_taps.setTaps(e, &.{}) catch {};
+    return Draft.init(gpa, io, lanes_taps.draftTarget(e), dir, @min(@max(streams, 1), serve.draft.max_streams));
+}
+
 /// One rank's engine at the window every rank took, and the streams every rank's memory holds.
-const Prepared = struct { e: *Engine, window: usize, fit: usize, per: usize, room: u64, shared: bool = false };
+const Prepared = struct { e: *Engine, window: usize, fit: usize, per: usize, room: u64, shared: bool = false, draft: ?*Draft = null };
 
 /// Every rank, in steps over the link: rank 0's window, this rank's admission and engine, then the streams that fit.
 fn prepare(
@@ -214,7 +229,14 @@ fn prepare(
         ),
     };
     errdefer e.deinit();
-    // the streams the memory left after the weights and the scratch holds at the window
+    const d: ?*Draft = if (o.drafter) |dir_d| openDraft(gpa, io, e, dir_d, o.streams) catch |err| return steps.refuseAll(
+        a,
+        problem,
+        "the native HIP engine cannot load the drafter {s} ({s})",
+        .{ dir_d, @errorName(err) },
+    ) else null;
+    errdefer if (d) |x| x.deinit();
+    // the streams the memory left after the weights, drafter and scratch holds at the window
     const pool = hip.admission.budget(gpa, io, e.ctx) catch |err| return steps.refuseAll(
         a,
         problem,
@@ -222,7 +244,7 @@ fn prepare(
         .{@errorName(err)},
     );
     const room = pool.room(hip.usage(false).device);
-    const per = e.streamBytes(capacity(mine.window));
+    const per = e.streamBytes(capacity(mine.window)) + if (d) |x| x.streamBytes() else 0;
     // the least over the ranks: a follower takes a stream's caches when rank 0 begins it
     const fit: usize = @intCast((try steps.together(a, .{ room / per, 0 }, .least, problem))[0]);
     // every rank holds the same least, so every rank refuses here alike
@@ -234,7 +256,7 @@ fn prepare(
         .{ mine.window, gibs(per), gibs(room) },
     );
     const shared = hip.admission.sharesHost(gpa, io, e.ctx);
-    return .{ .e = e, .window = mine.window, .fit = fit, .per = per, .room = room, .shared = shared };
+    return .{ .e = e, .window = mine.window, .fit = fit, .per = per, .room = room, .shared = shared, .draft = d };
 }
 
 const Owned = struct {
@@ -242,6 +264,7 @@ const Owned = struct {
     e: *Engine,
     fx: *lanes_mod.Fx,
     startup: []const u8,
+    draft: ?*Draft = null,
 
     fn release(p: *anyopaque) void {
         const own: *Owned = @ptrCast(@alignCast(p));
@@ -253,6 +276,7 @@ const Owned = struct {
     /// Everything but the engine.
     fn free(own: *Owned) void {
         own.fx.deinit();
+        if (own.draft) |d| d.deinit();
         own.gpa.free(own.startup);
         own.gpa.destroy(own);
     }
@@ -287,6 +311,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
     errdefer fx.deinit();
     // the first stream's caches at load: a first prompt otherwise waits on allocating and clearing them
     try p.e.makeFirstSlot();
+    if (p.draft) |d| try d.reserve(streams);
     // kept prompt states live in host memory: --prompt-cache-gib, else 16 GiB (on shared pages, what the streams leave)
     fx.keepPrompts(promptCacheBytes(o.cache_gib, p.shared, p.room, p.per * streams));
     var why: [96]u8 = undefined;
@@ -296,7 +321,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
         "";
     const startup = try std.fmt.allocPrint(
         gpa,
-        "HIP {s} device {d}, rank {d} of {d}: Flash Next, {d:.2} GiB on the device, " ++
+        "HIP {s} device {d}, rank {d} of {d}: Flash Next, {d:.2} GiB on the device{s}, " ++
             "{d} stream{s} of {d} positions, {d:.2} GiB each; prompts in {d}-row chunks{s}",
         .{
             hip.kernels.arch,
@@ -304,6 +329,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
             o.rank,
             o.world,
             gibs(hip.usage(false).device),
+            if (p.draft != null) " with its DFlash2 drafter" else "",
             streams,
             if (streams == 1) "" else "s",
             capacity(p.window),
@@ -312,7 +338,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
             narrowed,
         },
     );
-    own.* = .{ .gpa = gpa, .e = p.e, .fx = fx, .startup = startup };
+    own.* = .{ .gpa = gpa, .e = p.e, .fx = fx, .startup = startup, .draft = p.draft };
     return own;
 }
 
@@ -328,6 +354,8 @@ pub fn open(
 ) anyerror!Loaded {
     var steps: hip.Startup = .{ .link = if (dev.group) |g| g.link() else null };
     const p = try prepare(a, gpa, io, dev, dir, o, &steps, problem);
+    var draft_owned = true;
+    errdefer if (draft_owned) if (p.draft) |d| d.deinit();
     errdefer p.e.deinit();
     if (p.fit < o.streams and o.fixed) return steps.refuseAll(
         a,
@@ -343,6 +371,7 @@ pub fn open(
         "the native HIP engine cannot start Flash Next's lanes ({s})",
         .{@errorName(err)},
     );
+    draft_owned = false;
     errdefer own.free();
     // rank 0 serves only once every follower is ready behind it
     _ = try steps.together(a, .{ 0, 0 }, .first, problem);
@@ -356,6 +385,7 @@ pub fn open(
         .streams = streams,
         .startup = own.startup,
         .offer = .{ .cache = own.fx.promptCache() },
+        .drafter = if (own.draft) |d| d.drafter() else null,
     };
 }
 
