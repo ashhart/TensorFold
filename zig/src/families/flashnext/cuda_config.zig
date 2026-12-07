@@ -158,9 +158,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return null;
         }
 
-        /// FP8 is the official Qwen4-35B-A3B export; Flash Next's are modelopt/affine/tfq3.
+        /// The shape half of the FP8 gate (read also needs isFp8): only Qwen4-35B-A3B ships an FP8 export.
         pub fn fp8Admitted() bool {
-            return flashnext_geom.admitsFp8(S);
+            return flashnext_geom.hasFp8Export(S);
         }
 
         pub fn isFp8(qc: ?std.json.ObjectMap) bool {
@@ -522,7 +522,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer arena.deinit();
             const gpa = arena.allocator();
             try std.testing.expect(!fp8Admitted()); // flashnext: no fp8 export
-            try std.testing.expect(flashnext_geom.admitsFp8(flashnext_geom.qwen4_moe));
+            try std.testing.expect(flashnext_geom.hasFp8Export(flashnext_geom.qwen4_moe));
             try std.testing.expect(!isFp8(null));
             var qc: std.json.ObjectMap = .empty;
             try std.testing.expect(!isFp8(qc));
