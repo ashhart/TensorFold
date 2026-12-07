@@ -4,6 +4,14 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and Metal GPU parity gate (#1567, #6778).
+
+- Server: hostile HTTP bodies and checkpoints hit fixed bounds (pickle caps, a linear DFloat11 pattern matcher that refuses patterns over 2,048 bytes by name); checkpoints main loads keep the same files, identity and witness.
+
+- Tests: drafted output equals plain when streams join, finish, cancel or reuse a slot while drafts are in flight (lane scheduler stress test).
+
+- Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
+
 - Qwen4: Kindling AI EXLR8 routed experts are served on Metal and CUDA; a mixed release takes an explicit `--variant` (#6625).
 
 - Qwen4 EXLR8: validate and run selected Kindling AI EXLR8 routed expert units, release manifests, `--variant` selection, and pinned `tokenizer-compat/` assets (#6625).
@@ -76,7 +84,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- GLM-5.3-Flash on Metal: a Living Weights shared-expert SwiGLU pocket (kernels, an FP32 host reference, TP rank slices and a `pocket.safetensors` sidecar that reloads bit for bit), with a Metal gate (`test-glm-pocket-metal`): an untaught pocket dispatches nothing, and 1-row and 8-row results are equal. No serving path calls it yet. A save refuses more than 128 neurons a layer, as a load does, and each save writes its own temporary file (#6778, refs #1567).
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
@@ -163,6 +170,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+
+
 
 
 
