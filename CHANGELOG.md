@@ -127,6 +127,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on Metal: each visit's six input projections run as one launch and the three attention-role gates as one on one-row decode, 288 fewer launches per token with identical output (`TF_INKLING2_FEWER_LAUNCHES=0` restores the separate launches).
 
 - Qwen4 on Metal and CUDA: before a prefill window stages its PLE n-gram rows, the engine advises the OS of every row's mapped pages (`madvise(MADV_WILLNEED)`), so a table larger than the page cache can page in rows together instead of one fault at a time; rows and tokens are unchanged, and `TF_PLE_READAHEAD=0` turns it off for comparison (#6489).
+- ERNIE 5.5 on CUDA: MoE layers on the model and the decode round, the routed experts uploaded as stored, unsplit and on two virtual ranks with the same bytes; the MoE layer gate runs the family's forward. Nothing serves it yet (#6155, refs #4926). Thanks to @Bizuayeu.
+
+- ERNIE 5.5 on CUDA: the split on two real ranks, each running its half and gathering the other's fp32 partials over NCCL, byte-identical to one rank on the release cut to 8 layers; `tools/ernie5_5/ernie5_5_cut.py` cuts a release by layers. Nothing serves it yet (#6206, refs #4926). Thanks to @Bizuayeu.
+
+- ERNIE 5.5 on CUDA: the HCA state on rings as wide as a call reads and the DSA latent rows on core KV pool pages, a stream opened for its own prompt and reply, every step's logits byte-identical off and on the pages on the release cut to 8 layers. Nothing serves it yet (#6449, refs #4926). Thanks to @Bizuayeu.
+
+- ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
+
+- ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
