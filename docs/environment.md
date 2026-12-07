@@ -237,6 +237,8 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_DSV41_LAYER_HASH` | DeepSeek-V4.1 on CUDA: optional path prefix without control characters; each rank exclusively creates `PREFIX.rankN.jsonl` and traced programs run eagerly; unset or blank is off |
 | `XPU_HOST_CACHE` | Flash Next on XPU: exactly `0` or `1`; default 0. `1` keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all (default 2), copied through a 32 MiB pinned buffer on each GPU; no GPU memory is held back for the cache, so more streams can fit. A restore copies the saved bytes back unchanged |
 | `XPU_A8_BITS` | Exactly `4` or `8`, for the XPU quantization study; unset keeps the study's existing setting |
+| `XPU_DRAFTER` | A DFlash2 drafter folder path without control characters, read by the standalone `xpu-flashnext` runner (the server takes `--drafter`); set, Flash Next drafts with it instead of the MTP head; unset or blank keeps MTP drafts |
+| `XPU_DFLASH2_TAP_MODE` | Flash Next on XPU with a DFlash2 drafter: exactly `mean` or `mixed`; default `mixed` feeds the drafter the next layer's attention input, `mean` the mean of the four streams. It changes only what the drafter proposes; the target checks every draft |
 | `LFM3_FUSE` | Whole u32 fusion mask; default 7 |
 | `TF_SLIDE_POCKET_KEY` | Exactly `auto`, `reply`, `subject` or `both`; default `auto` |
 | `TF_SLIDE_FIT_GIB` | Whole native-size nonnegative GiB count; default 4 |
