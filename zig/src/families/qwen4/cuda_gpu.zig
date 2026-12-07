@@ -50,6 +50,7 @@ pub fn Gpu(comptime C: type) type {
         /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
         rope: ?C.DeviceBuffer = null,
+        pos_override: ?struct { buffer: C.DeviceBuffer, offset: usize } = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
         marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
@@ -327,6 +328,10 @@ pub fn Gpu(comptime C: type) type {
         fn stateView(v: anytype) Tensor {
             return .{ .buffer = v.buffer, .offset = v.offset, .rows = 1, .width = (v.len + 3) / 4, .kind = .f32 };
         }
+        /// Binds a pre-uploaded device i32 position buffer so indexed attention avoids per-layer HtoD uploads.
+        pub fn setPosOverride(g: *Self, buffer: ?C.DeviceBuffer, offset: usize) void {
+            g.pos_override = if (buffer) |b| .{ .buffer = b, .offset = offset } else null;
+        }
         pub fn indexed(g: *Self, scratch: *Scratch, w: Model.Indexed, state: anytype, layer: usize, x: Tensor, y: Tensor) !void {
             var problem: cfg.Problem = .{};
             const geometry = try @import("cuda_attention.zig").Geometry.of(g.c, &problem);
@@ -355,8 +360,13 @@ pub fn Gpu(comptime C: type) type {
                 buffers[i] = span.buffer;
                 views[i] = .{ .buffer = &buffers[i], .offset = span.offset, .len = span.len };
             }
-            const start: i32 = @intCast(state.base_pos);
-            try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            if (g.pos_override) |ov| {
+                buffers[1] = ov.buffer;
+                views[1] = .{ .buffer = &buffers[1], .offset = ov.offset, .len = 4 };
+            } else {
+                const start: i32 = @intCast(state.base_pos);
+                try g.backend.write(buffers[1], views[1].offset, std.mem.asBytes(&start));
+            }
             try g.attention.?.encode(g.backend.stream, geometry, p, views);
             if (g.trace != null) {
                 try g.note(layer, "self_attn", "rotary_frequencies", views[6], 1, @max(@as(usize, 1), g.c.rotary / 2), .f32, 0);

@@ -9,6 +9,7 @@ const metal_loop = @import("metal_loop4hc.zig");
 const cascade_cfg = @import("hc_cascade_config.zig");
 const cascade_fwd = @import("hc_cascade_forward.zig");
 const state_layout_mod = @import("state_layout.zig");
+const cuda_graph = @import("cuda_graph.zig");
 pub fn Engine(comptime G: type) type {
     const B = G.Storage;
     const Placed = @import("device_weights.zig").Placed(B);
@@ -17,6 +18,8 @@ pub fn Engine(comptime G: type) type {
     const State_ = @import("state.zig").State(B);
     const Batch = @import("batch_state.zig").Batch(State_);
     const LoopWeights = loop_w.DeviceWeights(B);
+    const has_cuda_graph = @hasDecl(G, "Cuda") and @hasDecl(G.Cuda, "keyed_graph");
+    const GraphRunner = if (has_cuda_graph) cuda_graph.Runner(B, G.Cuda.keyed_graph.Cache(cuda_graph.Key, cuda_graph.max_graphs)) else void;
     return struct {
         const Self = @This();
         pub const Storage = B;
@@ -54,6 +57,8 @@ pub fn Engine(comptime G: type) type {
         tap_count: usize = 0,
         absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
         expert_identity: ?[32]u8 = null,
+        graph_runner: if (has_cuda_graph) ?GraphRunner else void = if (has_cuda_graph) null else {},
+        graph_taps: if (has_cuda_graph) ?B.Buffer else void = if (has_cuda_graph) null else {},
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
@@ -253,6 +258,7 @@ pub fn Engine(comptime G: type) type {
                 slot.* = .{ .state = state, .last = last };
                 e.created += 1;
             }
+            if (comptime has_cuda_graph) e.graph_runner = try GraphRunner.init(b, &e.c, o.streams, e.plan.rows);
             return e;
         }
         fn atLeast(e: *const Self, stage: Stage) bool {
@@ -260,6 +266,7 @@ pub fn Engine(comptime G: type) type {
         }
         /// Cold construction queues no inference; normal teardown proves completion before entering here.
         fn drop(e: *Self) void {
+            cuda_graph.deinitEngine(has_cuda_graph, e);
             if (e.stage == .slots) {
                 for (e.slots[0..e.created]) |*slot| {
                     if (slot.rows) |r| e.backend.release(r);
@@ -376,55 +383,22 @@ pub fn Engine(comptime G: type) type {
                 for (items) |item| item.state.base_valid = false;
                 e.gpu.discard();
             }
-            try e.scratch.rewind(0);
-            try batch.begin();
             const Ops = @import("gpu_ops.zig").Ops(G);
-            var patches: [64]Ops.EmbedPatch = undefined;
-            var patch_count: usize = 0;
-            var patch_off: usize = 0;
-            for (items) |item| {
-                if (item.state.vision) |vis| {
-                    const p0 = item.state.base_pos;
-                    const n = item.tokens.len;
-                    for (vis.spans) |sp| {
-                        const lo = @max(p0, sp.at);
-                        const hi = @min(p0 + n, @as(usize, sp.at) + sp.n);
-                        if (lo < hi) {
-                            if (patch_count >= patches.len) return error.Qwen4BatchRows;
-                            patches[patch_count] = .{ .dst_row = patch_off + (lo - p0), .src = vis.rows, .src_row = sp.row + (lo - sp.at), .count = hi - lo };
-                            patch_count += 1;
-                        }
-                    }
-                }
-                patch_off += item.tokens.len;
-            }
-            var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            var patch_buf: [64]Ops.EmbedPatch = undefined;
+            const patches = try cuda_graph.collectEmbedPatches(Ops.EmbedPatch, items, &patch_buf);
+            var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches };
             if (comptime @hasField(G, "last_state_only")) e.gpu.last_state_only = last_only;
             defer if (comptime @hasField(G, "last_state_only")) {
                 e.gpu.last_state_only = false;
             };
-            var keeper: Keeper = .{ .e = e, .items = items };
-            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
-            const logits = if (e.loop4hc) |*rt| blk: {
-                if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
-                break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
-            } else if (e.hc_cascade) |*rt|
-                try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
-            else
-                try graph.forward(&ops, geometry, &batch, tokens);
-            if (e.features) {
-                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
-                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
-            }
+            const logits = if (comptime has_cuda_graph) blk: {
+                if (patches.len == 0 and e.trace == null and profile == null and e.loop4hc == null and e.hc_cascade == null and selection == .all) {
+                    if (e.graph_runner) |*gr|
+                        break :blk try cuda_graph.forwardGraphed(e, gr, &ops, geometry, &batch, items, tokens, count);
+                }
+                break :blk try e.forwardEager(&ops, geometry, &batch, items, tokens, head_rows, apply_bridges, is_prefill);
+            } else try e.forwardEager(&ops, geometry, &batch, items, tokens, head_rows, apply_bridges, is_prefill);
             try ops.at(.draw);
-            off = 0;
-            for (items) |item| {
-                const slot = try e.own(item.state);
-                const row = off + item.tokens.len - 1;
-                if (row >= head_rows.start and row - head_rows.start < head_rows.count)
-                    try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + (row - head_rows.start) * e.c.vocab * 2, e.plan.last_logits);
-                off += item.tokens.len;
-            }
             try after.encode(&e.gpu, logits, items);
             if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
             try e.gpu.submit();
@@ -435,6 +409,22 @@ pub fn Engine(comptime G: type) type {
                 (try e.own(item.state)).has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
                 off += item.tokens.len;
             }
+        }
+        fn forwardEager(e: *Self, ops: *@import("gpu_ops.zig").Ops(G), geometry: anytype, batch: *Batch, items: []const Segment, tokens: []const u32, head_rows: anytype, apply_bridges: bool, is_prefill: bool) !Tensor {
+            try e.scratch.rewind(0);
+            try batch.begin();
+            var keeper: Keeper = .{ .e = e, .items = items };
+            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
+            const logits = if (e.loop4hc) |*rt| blk: {
+                if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
+                break :blk try @import("loop4hc_forward.zig").forward(ops, rt, batch, tokens, apply_bridges);
+            } else if (e.hc_cascade) |*rt| try cascade_fwd.dispatch(ops, e, rt, geometry, batch, tokens, items, is_prefill) else try graph.forward(ops, geometry, batch, tokens);
+            if (e.features) {
+                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
+            }
+            try cuda_graph.copyOutputs(e, logits, items, head_rows);
+            return logits;
         }
         /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
         fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
@@ -469,13 +459,16 @@ pub fn Engine(comptime G: type) type {
             @memcpy(e.taps[0..taps.len], taps);
             e.tap_count = taps.len;
             const bytes = try std.math.mul(usize, e.featureRows(), e.featureRowBytes());
+            if (comptime has_cuda_graph) if (e.graph_taps == null) {
+                e.graph_taps = try e.backend.allocate(try std.math.mul(usize, e.plan.rows, e.featureRowBytes()));
+            };
             for (e.slots) |*slot| if (slot.rows == null) {
                 slot.rows = try e.backend.allocate(bytes);
             };
             e.features = true;
         }
         /// Copies each item's rows of `h` (`width` bytes a row) to its ring positions in the plane at `plane`.
-        fn keepPlane(e: *Self, items: []const Segment, h: Tensor, plane: usize, width: usize) !void {
+        pub fn keepPlane(e: *Self, items: []const Segment, h: Tensor, plane: usize, width: usize) !void {
             const ring = e.featureRows();
             var off: usize = 0;
             for (items) |item| {

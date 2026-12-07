@@ -30,6 +30,9 @@ pub fn Ops(comptime G: type) type {
         layer_mark: usize = 0,
         head_rows: arena_.HeadRows = .all,
         embed_patches: []const EmbedPatch = &.{},
+        preloaded_embed: ?Tensor = null,
+        preloaded_ple: ?*const [cfg.max_layers]?Tensor = null,
+        graph_pos_buf: ?B.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
@@ -97,6 +100,12 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);
+            if (o.preloaded_embed) |h| {
+                try o.note(null, "", "embed", h);
+                o.hidden = h;
+                o.layer_mark = o.scratch.used;
+                return h;
+            }
             const h = try o.take(tokens.len, hidden * streams);
             const bytes = try std.math.mul(usize, hidden, 2);
             if (o.model.weights.input.buffer) |table| {
@@ -399,12 +408,12 @@ pub fn Ops(comptime G: type) type {
             const out = try o.take(x.rows, o.model.c.heads * o.model.c.head_dim);
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
-                for (state.segments()) |seg| {
+                for (state.segments(), 0..) |seg, seg_idx| {
                     const n = seg.tokens.len;
-                    try o.gpu.indexed(o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n));
+                    try @import("cuda_graph.zig").indexedWithPos(G, o.gpu, o.scratch, w, seg.state, state_slot, try input.subRows(off, n), try out.subRows(off, n), o.graph_pos_buf, seg_idx);
                     off += n;
                 }
-            } else try o.gpu.indexed(o.scratch, w, state, state_slot, input, out);
+            } else try @import("cuda_graph.zig").indexedWithPos(G, o.gpu, o.scratch, w, state, state_slot, input, out, o.graph_pos_buf, 0);
             try state.captured(state_slot);
             try o.note(phys_layer, "self_attn", "gated", out);
             const y = try o.project(w.out, out);
@@ -418,14 +427,7 @@ pub fn Ops(comptime G: type) type {
             const w = o.model.layers[phys_layer].ple orelse return error.Qwen4PleMissing;
             try o.at(.ple);
             const c = o.model.c;
-            const embedding = try o.take(tokens.len, c.ple_dim);
-            if (@hasDecl(@TypeOf(state.*), "segments")) {
-                var off: usize = 0;
-                for (state.segments()) |seg| {
-                    try o.lexicalRows(w, seg.state.history(), seg.tokens, embedding, off);
-                    off += seg.tokens.len;
-                }
-            } else try o.lexicalRows(w, state.history(), tokens, embedding, 0);
+            const embedding = try @import("cuda_graph.zig").loadPle(o, phys_layer, w, state, tokens);
             try o.note(phys_layer, "ple", "embedding", embedding);
             const projections = try o.pack(embedding, &.{ w.key, w.value });
             try o.note(phys_layer, "ple", "projections", projections);
@@ -450,7 +452,7 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.
-        fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
+        pub fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
             const heads = (c.ngram - 1) * c.ngram_heads;
             const width = c.ple_dim / heads;

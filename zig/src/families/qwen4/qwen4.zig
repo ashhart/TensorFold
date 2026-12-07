@@ -48,6 +48,7 @@ pub const dflash2_bits = @import("../../../tests/contract/qwen4_dflash2_bits.zig
 pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
+pub const cuda_graph = @import("cuda_graph.zig");
 pub const reader = @import("reader.zig");
 pub const node_gate = @import("node_gate.zig");
 pub const device_gate = @import("device_gate.zig");
@@ -115,6 +116,7 @@ test {
     _ = @import("rotary_table.zig");
     _ = @import("node_capture_test.zig");
     _ = @import("cuda_node_test.zig");
+    _ = @import("cuda_graph_test.zig");
     _ = @import("cuda_experts.zig");
     _ = @import("config_test.zig");
     _ = @import("weights_test.zig");
