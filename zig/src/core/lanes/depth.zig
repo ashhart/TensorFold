@@ -149,7 +149,7 @@ pub const Rule = struct {
         return r.ownCosts(w);
     }
 
-    /// The stream's own round times by depth and context bucket (plain_guard's, and a copy's price: lanes/copy_price.zig).
+    /// The stream's own round times by depth and context bucket (plain_guard's, and a copy's: lanes/copy_price.zig).
     pub fn ownCosts(r: *Rule, w: Who) !*Table {
         _ = try r.rates(w);
         return w.state.*.?.selectMs(w.ctx_bucket);
