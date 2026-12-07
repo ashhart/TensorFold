@@ -4,8 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: a fixed-seed host fuzz for structured output with drafting on; drafted replies equal plain ones and stay valid under the grammar, schema or tool spec.
+
 - CUDA: decode window attention (Qwen 3.5/3.8, Llama, MiniMax-M3, Spark 2.5, Step5 and LFM) merges and computes partials only over the chunks a row has keys in, with the same bytes (#3123).
-- Tests: structured-output requests (guided grammar, JSON schema, strict tool and plain replies) fuzz through the production lane host with fixed seeds, checking queued arrivals, cancellation, backend slot reuse and an independent prefix/schema oracle; no engine behavior changes (#5875).
 
 - HIP: bind lane threads via `hipSetDevice`, log HIP error names, and stop caching failed device binds (#6972). Thanks to @AbrahamCete.
 
