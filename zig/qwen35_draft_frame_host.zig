@@ -34,6 +34,7 @@ extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
 test "Draft frames: the actual drafter advertises batched holds" {
     var d: q.draft.Draft = undefined;
+    d.attn_kv = null;
     var target: q.engine.Engine = undefined;
     target.g.hidden = 256; // the drafter's facts read the target's shape: this small one keeps its copy match
     target.g.layers = 1;
@@ -209,6 +210,7 @@ fn actualFrame(block: usize) !void {
     e.draws.topk_slices_fn = function(&driver, 9);
     e.draws.topk_merge_fn = function(&driver, 12);
     var d: q.draft.Draft = undefined;
+    d.attn_kv = null;
     d.projection_role = .proposal;
     d.full_head = false;
     d.graphs = .{};
@@ -527,6 +529,7 @@ test "Draft frames: the geometry refusal precedes the request's own state" {
 test "Draft frames: enlarged frame byte counts reject overflow" {
     try std.testing.expectError(error.Overflow, q.draft.frame.stagedBytes(std.math.maxInt(usize)));
     var d: q.draft.Draft = undefined;
+    d.attn_kv = null;
     d.projection_role = .proposal;
     d.frame_streams = 128;
     d.scratch_one = 0;
