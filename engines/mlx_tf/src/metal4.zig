@@ -424,6 +424,11 @@ pub const Context = struct {
     }
 
     pub fn waitIdle(self: *Context) Error!void {
+        return self.waitIdleWithin(30_000);
+    }
+
+    /// waitIdle with the caller's bound on a Metal 4 flush, in milliseconds.
+    pub fn waitIdleWithin(self: *Context, timeout_ms: u64) Error!void {
         if (!self.isMetal4()) {
             if (self.last_m3_cb) |cb| {
                 objc.send(void, cb, "waitUntilCompleted", .{});
@@ -431,7 +436,7 @@ pub const Context = struct {
             return;
         }
         if (self.waited_tick == self.tick) return;
-        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, @as(u64, 300_000) });
+        const ok = objc.send(bool, self.shared_event.?, "waitUntilSignaledValue:timeoutMS:", .{ self.tick, timeout_ms });
         if (!ok) return error.GpuTimeout;
         self.waited_tick = self.tick;
     }
