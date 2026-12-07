@@ -4,7 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- TensorFold Web: VoiceOver and keyboard navigation announce and reach the workspace's panes and lists, focus returns after drawers close, the models screen describes local speed history, and chat notices align. Thanks @taylorarndt (#4719).
+- TensorFold Web: screen readers and keyboards get clearer navigation: focus follows the route, code-block Copy buttons are named and keep focus, engine facts are a table, settings groups have headings, and `docs/web.md` notes quieter installs with `UV_NO_PROGRESS=1` (#4719). Thanks @taylorarndt.
+
 - GLM CUDA: refuse over-window and over-table requests cleanly at admission before lane dispatch (fixes #6792) (#6975). Thanks to @devopsfortunato.
 - GLM-5.3-Flash on CUDA: a request whose prompt, reply and verify window cannot fit the engine, or whose KV pages cannot fit its table, is refused at admission with the backend's words instead of raising `PromptTooLong` inside the prompt pass and tearing down a TP pair (#6792).
 - vulkan_tf: the loader reports the device memory it needs before allocating, an out-of-memory request gets a clear 503, the KV grows only as far as a request needs, and numeric and kwargs reasoning effort reach the prompt (#5776, #5777, #5778).
