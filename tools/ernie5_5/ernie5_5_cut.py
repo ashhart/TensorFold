@@ -29,8 +29,24 @@ def config(src, layers):
     return c
 
 
+def shard_paths(src, dst, files):
+    """Each index shard name with its source file and new path; refuses a name or file that could reach elsewhere."""
+    out = dst.resolve()
+    paths = []
+    for f in files:
+        if not isinstance(f, str) or f in ('', '.', '..') or '/' in f or '\\' in f or Path(f).name != f:
+            raise SystemExit(f'{f!r}: an index shard name must be a plain file name inside the checkpoint folder')
+        s = (src / f).resolve()  # a snapshot's link to its stored file is followed: the source is only read
+        if not s.is_file():
+            raise SystemExit(f'{f}: the shard is not a file in {src}')
+        if s == out or out in s.parents:
+            raise SystemExit(f'{f}: the shard is stored inside the new folder {dst}')
+        paths.append((f, s, out / f))
+    return paths
+
+
 def shard(src, dst, layers):
-    """Writes `src`'s kept tensors to `dst` in their stored order, contiguous; returns their names and data bytes."""
+    """Writes `src`'s kept tensors to the new file `dst` in stored order, contiguous; returns names and data bytes."""
     with open(src, 'rb') as f:
         n = struct.unpack('<Q', f.read(8))[0]
         head = json.loads(f.read(n))
@@ -40,7 +56,8 @@ def shard(src, dst, layers):
     if not names:
         return [], 0
     if len(names) == len(head):
-        shutil.copyfile(src, dst)
+        with open(src, 'rb') as f, open(dst, 'xb') as g:  # 'x': never onto an existing file, the source least of all
+            shutil.copyfileobj(f, g, CHUNK)
         return names, size
     out, at = ({'__metadata__': meta} if meta is not None else {}), 0
     for k in names:
@@ -49,7 +66,7 @@ def shard(src, dst, layers):
         at += e - b
     text = json.dumps(out, separators=(',', ':')).encode()
     text += b' ' * (-len(text) % 8)
-    with open(src, 'rb') as f, open(dst, 'wb') as g:
+    with open(src, 'rb') as f, open(dst, 'xb') as g:
         g.write(struct.pack('<Q', len(text)) + text)
         for k in names:
             b, e = head[k]['data_offsets']
@@ -79,14 +96,11 @@ def main(argv=None):
         raise SystemExit(f'{a.dst} exists')
     c = config(a.src, a.layers)
     index = json.loads((a.src / 'model.safetensors.index.json').read_text(encoding='utf-8'))
-    files = sorted(set(index['weight_map'].values()))
-    for f in files:
-        if f in ('', '..') or Path(f).name != f:
-            raise SystemExit(f'the index names shard {f!r}: shards are files in the folder itself')
+    paths = shard_paths(a.src, a.dst, sorted(set(index['weight_map'].values())))  # all checked before any write
     a.dst.mkdir(parents=True)
     weight_map, total = {}, 0
-    for f in files:
-        names, size = shard(a.src / f, a.dst / f, a.layers)
+    for f, src, dst in paths:
+        names, size = shard(src, dst, a.layers)
         weight_map.update(dict.fromkeys(names, f))
         total += size
     if set(weight_map) != {k for k in index['weight_map'] if kept(k, a.layers)}:
