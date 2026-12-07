@@ -12,6 +12,8 @@ pub fn Gpu(comptime M: type) type {
     const Tfp6 = if (@hasDecl(core, "tfq5_store") and @hasDecl(core, "tfq6_format")) packed_moe.Experts(M) else void;
     const Exlr8 = if (@hasDecl(M, "Pipeline")) @import("metal_exlr8.zig").Experts(M) else void;
     const Exl3 = if (@hasDecl(core, "exl3_projection")) @import("metal_exl3.zig").Weights(M, core.exl3_projection) else void;
+    const bf16_moe = @import("metal_bf16_moe.zig");
+    const Bf16Moe = if (@hasDecl(M, "Pipeline")) bf16_moe.Experts(M) else void;
     const Projection = core.weight_only_metal_adapter(core.weight_only, M);
     const Activation = core.hc_activation_metal_adapter(core.hc_activation, M);
     const Pointwise = core.hc_pointwise_metal_adapter(core.hc_pointwise, M);
@@ -34,6 +36,7 @@ pub fn Gpu(comptime M: type) type {
         tfp6: ?Tfp6 = null,
         exlr8: ?Exlr8 = null,
         exl3: ?Exl3 = null,
+        bf16_moe: ?Bf16Moe = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -106,6 +109,17 @@ pub fn Gpu(comptime M: type) type {
             if (Exl3 == void) return error.Qwen4RoutedLayer;
             g.exl3 = try Exl3.load(a, reader, g, rows, p);
         }
+        pub fn usesBf16Moe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
+            return Bf16Moe != void and bf16_moe.matches(reader, c);
+        }
+        pub fn bf16MoeBytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, p: *cfg.Problem) !usize {
+            if (Bf16Moe == void) return error.Qwen4RoutedLayer;
+            return bf16_moe.bytes(reader, c, p);
+        }
+        pub fn loadBf16Moe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, p: *cfg.Problem) !void {
+            if (Bf16Moe == void) return error.Qwen4RoutedLayer;
+            g.bf16_moe = try Bf16Moe.load(a, reader, g, p);
+        }
         pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and packed_moe.hasFirst(a, io, dir);
         }
@@ -130,6 +144,8 @@ pub fn Gpu(comptime M: type) type {
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (Exl3 != void) if (g.exl3) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
+            if (Bf16Moe != void) if (g.bf16_moe) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Exlr8 != void) if (g.exlr8) |*v|
                 return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
             if (Tfp6 != void) if (g.tfp6) |*v|
@@ -142,6 +158,7 @@ pub fn Gpu(comptime M: type) type {
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
             if (Exl3 != void) if (g.exl3) |*e| e.deinit();
+            if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             inline for (.{ "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (comptime has_ane) {
                 if (g.share) |s| s.deinit();
