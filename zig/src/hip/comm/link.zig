@@ -10,6 +10,7 @@ const Field = agree_.Field;
 const Fault = agree_.Fault;
 const auth = @import("sys").rank_auth;
 const Seal = auth.seal.Seal;
+const seal_allocator = if (@import("builtin").is_test) std.testing.allocator else std.heap.page_allocator;
 
 pub const Error = error{
     SocketFailed,
@@ -102,6 +103,7 @@ pub const Link = struct {
         var link: Link = .{ .rank = rank, .world = world };
         if (rank == 0) {
             try link.lead(&addr, hello, fault, secret, formation_ms);
+            errdefer link.close();
             for (0..world - 1) |i| {
                 try link.peer(i).write(std.mem.asBytes(&Answer{}));
                 try link.peer(i).write(std.mem.asBytes(&id));
@@ -123,7 +125,7 @@ pub const Link = struct {
         errdefer _ = posix.system.close(link.fds[0]);
         const session = try auth.connect(link.fds[0], secret, .rocm, rank, world, proof_ms);
         const lead_ = try Peer.init(link.fds[0], &session, true, secret.keyed);
-        errdefer if (lead_.seal) |s| std.heap.page_allocator.destroy(s);
+        errdefer if (lead_.seal) |s| seal_allocator.destroy(s);
         link.seals[0] = lead_.seal;
         try lead_.write(std.mem.asBytes(&hello));
         var answer: Answer = undefined;
@@ -167,6 +169,9 @@ pub const Link = struct {
         const formation_until = auth.nowMs() +| formation_ms;
         var taken: [max_world]bool = @splat(false);
         taken[0] = true;
+        errdefer for (1..l.world) |r| {
+            if (taken[r]) l.peer(r - 1).deinit();
+        };
         var refused: ?Fault = null;
         var arrived: usize = 0;
         var linger_until: u64 = 0;
@@ -174,18 +179,12 @@ pub const Link = struct {
             const left = formation_until -| auth.nowMs();
             if (left == 0) {
                 if (refused != null) break;
-                for (1..l.world) |r| {
-                    if (taken[r]) _ = posix.system.close(l.fds[r - 1]);
-                }
                 return error.LinkClosed;
             }
             const wait: i32 = @intCast(@min(left, if (refused == null) @as(u64, std.math.maxInt(i32)) else @min(linger_until -| auth.nowMs(), linger_ms)));
             const maybe_fd = try accept(server, wait);
             if (maybe_fd == null) {
                 if (refused != null) break;
-                for (1..l.world) |r| {
-                    if (taken[r]) _ = posix.system.close(l.fds[r - 1]);
-                }
                 return error.LinkClosed;
             }
             const fd = maybe_fd.?;
@@ -207,7 +206,10 @@ pub const Link = struct {
                 if (field) |f| {
                     refused = .{ .field = f, .rank = h.rank };
                     linger_until = auth.nowMs() + linger_ms;
-                    for (1..l.world) |r| if (taken[r]) tell(l.peer(r - 1), refused.?);
+                    for (1..l.world) |r| {
+                        if (taken[r]) tell(l.peer(r - 1), refused.?);
+                        taken[r] = false;
+                    }
                 } else {
                     taken[h.rank] = true;
                     l.fds[h.rank - 1] = fd;
@@ -278,13 +280,13 @@ const Peer = struct {
     /// The seal is kept off the stack: a link's sockets outlive the call that opens them.
     fn init(fd: posix.socket_t, session: *const auth.Key, connector: bool, keyed: bool) Error!Peer {
         if (!keyed) return .{ .fd = fd, .seal = null };
-        const seal = try std.heap.page_allocator.create(Seal);
+        const seal = try seal_allocator.create(Seal);
         seal.* = .init(session, connector);
         return .{ .fd = fd, .seal = seal };
     }
 
     fn deinit(p: Peer) void {
-        if (p.seal) |s| std.heap.page_allocator.destroy(s);
+        if (p.seal) |s| seal_allocator.destroy(s);
         _ = posix.system.close(p.fd);
     }
 
