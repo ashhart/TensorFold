@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
         defer store.deinit(io);
         const loaded = try g.tfq5_weights.loadLayer(a, io, device, model, &store, tfq5_tables.?, &c, L, &pk);
         w = loaded.w;
-        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared);
+        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared, false);
         layer.tfq5 = loaded.tfq5;
     } else {
         var manifest = try ex.manifest.Manifest.load(a, io, try std.fmt.allocPrint(a, "{s}/manifests/exlr8-manifest-home.json", .{model}));
@@ -117,7 +117,7 @@ pub fn main(init: std.process.Init) !void {
         var xl = if (c.isMoe(L)) try ex.experts.Layer.open(a, io, model, @intCast(L)) else undefined;
         defer if (c.isMoe(L)) xl.close(io);
         w = try g.weights.load(a, io, model, &c, &manifest, L, &pk, &xl);
-        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared);
+        layer = try g.layer.Layer.init(a, device, w, &pk, 1, T, mtl.ResourceOptions.shared, false);
     }
     defer layer.deinit(a);
     var K = try g.layer.Kernels.load(a, device, &c);

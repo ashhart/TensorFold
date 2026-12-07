@@ -3,6 +3,8 @@ const std = @import("std");
 
 pub const Case = struct { name: []const u8, raw: []const u8, n: u64 };
 pub const valid = [_]Case{
+    .{ .name = "TF_GLM_DSA_FAST_PREFILL", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_DSA_FAST_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "0", .n = 0 },
     .{ .name = "TF_TP_HOST_SYNC", .raw = "1", .n = 1 },
     .{ .name = "TF_CUDA_QWEN_PROMPT_STAGES2", .raw = "0", .n = 0 },

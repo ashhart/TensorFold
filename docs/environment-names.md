@@ -606,6 +606,7 @@ reports the setting's own value, does not count as logging.
 | `TF_GLM_DRAFT_EDGE` | release, tool, test | other |
 | `TF_GLM_DRAFT_NOISE` | release, tool, test | other |
 | `TF_GLM_DRAFT_SPLIT` | release, tool, test | other |
+| `TF_GLM_DSA_FAST_PREFILL` | release, tool, test | other |
 | `TF_GLM_DSCORES` | release, tool, test | other |
 | `TF_GLM_DSEL` | release, tool, test | other |
 | `TF_GLM_EXPERT_FORM` | release, tool, test | other |
@@ -778,7 +779,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
-| `TF_QWEN4_PROFILE` | release, tool | logs |
+| `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |

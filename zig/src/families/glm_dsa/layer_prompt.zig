@@ -68,7 +68,7 @@ pub fn attention(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *
     const w_qb_bytes = @as(usize, tg_qb.m4_outs) * @as(usize, tg_qb.m4_ins) * 2;
     const w_uk_bytes = @as(usize, nh) * c.kv_lora * c.nope * 2;
     const use_abs_m4 = if (q.w_bf16) |wb|
-        K.k.has_nax and a.q_b == .rows and c.nope == 192 and c.kv_lora == 512 and
+        (c.fast_prefill and K.k.has_nax) and a.q_b == .rows and c.nope == 192 and c.kv_lora == 512 and
             pp.m4Ready(&K.pp, tg_qb, ref(q.rot), ref(wb), rows) and (w_qb_bytes + w_uk_bytes <= wb.length())
     else
         false;
@@ -100,19 +100,19 @@ pub fn attention(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *
         e.barrier();
     } else {
         try linearM4(K, L, q, e, a.q_b, L.groups[L_.q_b_g], ref(q.q_resid), c.q_lora, ref(q.qq), nh * c.qHead(), rows);
-        if (L.w.full and last_pos >= 2048) try pp.encodeDense(&K.pp, e, ref(q.q_resid), L.k.dense(L.groups[L_.wq_b_g]), ref(q.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
+        if (L.w.full and (!c.fast_prefill or last_pos >= 2048)) try pp.encodeDense(&K.pp, e, ref(q.q_resid), L.k.dense(L.groups[L_.wq_b_g]), ref(q.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
         e.barrier();
-        if (L.w.full and (!K.k.has_nax or last_pos >= 2048)) {
+        if (L.w.full and (!(c.fast_prefill and K.k.has_nax) or last_pos >= 2048)) {
             kn.indexTopk(&K.k, e, ref(q.qidx), ref(q.proj), ref(L.index_cache.?), t, ia, ref(q.score), ref(K.inv), ref(q.keys), last_pos);
             e.barrier();
         }
-        if (K.k.has_nax) {
+        if ((c.fast_prefill and K.k.has_nax)) {
             kn.absorbNax(&K.k, e, ref(q.qq), L.k.bytes, t, ma, ref(q.z), ref(q.arot), ref(K.inv));
             e.barrier();
         }
     }
 
-    if (K.k.has_nax) {
+    if ((c.fast_prefill and K.k.has_nax)) {
         if (last_pos >= 768 and last_pos < 2048 and (nh % 32 == 0)) {
             kn.attendM4(&K.k, e, ref(q.z), t, ref(L.cache), ma, ref(q.olat));
         } else if (pos0 < 2048 and last_pos >= 2048 and (2048 - pos0) >= 512 and (nh % 32 == 0)) {
@@ -181,7 +181,19 @@ pub fn denseMlp(K: *const ly.Kernels, L: *const L_, q: *const gpu.Prompt, e: mtl
 }
 
 /// The router's logits for the window's rows at once, then one-dispatch top-k and weights into q.pick and q.wts8.
-pub fn route(K: *const ly.Kernels, L: *const L_, _: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref) !void {
+pub fn route(K: *const ly.Kernels, L: *const L_, s: *const gpu.Scratch, q: *const gpu.Prompt, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref) !void {
+    if (!c.fast_prefill) {
+        const m = L.w.mlp.moe;
+        try pp.encodeDense(&K.pp, e, x, L.k.dense(L.groups[L_.router_g]), ref(q.logits), rows, c.hidden, c.experts, true);
+        e.barrier();
+        const r = s.route;
+        var k: u32 = 0;
+        while (k < rows) : (k += R) {
+            kn.route_select(e, K.k.select, at(q.logits, k, c.experts), L.k.at(m.bias), c.routed_scale, @min(R, rows - k), .{ 0, c.experts }, kn.RouteOutputs(Ref){ .pick = at(q.pick, k, c.topk), .wts = at(q.wts8, k, c.topk), .ids = ref(r[2]), .members = ref(r[3]), .count = ref(r[4]), .mine = ref(r[5]), .theirs = ref(r[6]), .counts = ref(r[7]), .word = ref(r[8]) });
+            e.barrier();
+        }
+        return;
+    }
     const m = L.w.mlp.moe;
     try pp.encodeDense(&K.pp, e, x, L.k.dense(L.groups[L_.router_g]), ref(q.logits), rows, c.hidden, c.experts, true);
     e.barrier();

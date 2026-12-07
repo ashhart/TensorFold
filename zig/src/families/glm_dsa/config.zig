@@ -32,6 +32,7 @@ pub const Config = struct {
     /// This Mac's rank of `ranks`: its attention heads, dense rows, expert halves and vocabulary rows.
     rank: u32 = 0,
     ranks: u32 = 1,
+    fast_prefill: bool = false,
 
     pub fn isMoe(c: *const Config, i: u32) bool {
         return i >= c.dense_layers;

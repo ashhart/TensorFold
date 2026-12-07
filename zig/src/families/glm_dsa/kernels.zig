@@ -112,13 +112,16 @@ pub const Pipelines = struct {
     moe_jobs: mtl.Pipeline,
     moe_jobs_prompt: mtl.Pipeline,
     has_nax: bool,
+    fast_prefill: bool = false,
 
-    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
+    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32, fast_prefill: bool) !Pipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         const opts = mtl.CompileOptions.mlx();
         const mla = try mtl.Library.fromSource(device, sources.glm_dsa_mla, opts);
         defer mla.deinit();
+        const exact_mla = try mtl.Library.fromSource(device, if (fast_prefill) sources.glm_dsa_mla else sources.glm_dsa_mla_exact, opts);
+        defer exact_mla.deinit();
         const mla_nax_src = try frags.source(device, gpa, sources.glm_dsa_mla_nax);
         defer gpa.free(mla_nax_src);
         const mla_nax = try mtl.Library.fromSource(device, mla_nax_src, opts);
@@ -127,6 +130,8 @@ pub const Pipelines = struct {
         defer idx.deinit();
         const glue = try mtl.Library.fromSource(device, sources.glm_dsa_glue, opts);
         defer glue.deinit();
+        const exact_glue = try mtl.Library.fromSource(device, if (fast_prefill) sources.glm_dsa_glue else sources.glm_dsa_glue_exact, opts);
+        defer exact_glue.deinit();
         const jl = try mtl.Library.fromSource(device, sources.glm_dsa_moe_jobs, opts);
         defer jl.deinit();
         const src = try route.source(gpa, .{ .hidden = hidden, .experts = experts, .topk = topk });
@@ -135,31 +140,32 @@ pub const Pipelines = struct {
         defer rl.deinit();
         var p: Pipelines = undefined;
         p.has_nax = device.tensorUnits();
-        p.prep = try mtl.Pipeline.init(device, mla, "glm_mla_prep", false);
+        p.fast_prefill = fast_prefill;
+        p.prep = try mtl.Pipeline.init(device, exact_mla, "glm_mla_prep", false);
         for (capacities, &p.absorb) |c, *q| {
             var name: [32]u8 = undefined;
-            q.* = try mtl.Pipeline.init(device, mla, try std.fmt.bufPrint(&name, "glm_mla_absorb_{d}", .{c}), false);
+            q.* = try mtl.Pipeline.init(device, exact_mla, try std.fmt.bufPrint(&name, "glm_mla_absorb_{d}", .{c}), false);
         }
         p.absorb_nax = try mtl.Pipeline.init(device, mla_nax, "glm_mla_absorb_nax", false);
         p.dequant_uk_bf16 = try mtl.Pipeline.init(device, mla_nax, "glm_mla_dequant_uk_bf16", false);
         p.absorb_m4 = try mtl.Pipeline.init(device, mla_nax, "glm_mla_absorb_m4", false);
-        p.attend = try mtl.Pipeline.init(device, mla, "glm_mla_attend", false);
+        p.attend = try mtl.Pipeline.init(device, exact_mla, "glm_mla_attend", false);
         p.attend_short = try mtl.Pipeline.init(device, mla, "glm_mla_attend_short", false);
         p.attend_8sg = try mtl.Pipeline.init(device, mla, "glm_mla_attend_8sg", false);
         p.attend_nax = try mtl.Pipeline.init(device, mla_nax, "glm_mla_attend_nax", false);
         p.attend_m4 = try mtl.Pipeline.init(device, mla_nax, "glm_mla_attend_m4", false);
         p.dequant_uv_bf16 = try mtl.Pipeline.init(device, mla_nax, "glm_mla_dequant_uv_bf16", false);
         p.uv_m4 = try mtl.Pipeline.init(device, mla_nax, "glm_mla_uv_m4", false);
-        p.merge = try mtl.Pipeline.init(device, mla, "glm_mla_merge", false);
+        p.merge = try mtl.Pipeline.init(device, exact_mla, "glm_mla_merge", false);
         p.index_key = try mtl.Pipeline.init(device, idx, "glm_index_key", false);
         p.index_scores = try mtl.Pipeline.init(device, idx, "glm_index_scores", false);
         p.index_scores_block = try mtl.Pipeline.init(device, idx, "glm_index_scores_block", false);
         p.topk = try mtl.Pipeline.init(device, idx, "glm_index_topk", false);
-        p.embed = try mtl.Pipeline.init(device, glue, "glm_embed", false);
+        p.embed = try mtl.Pipeline.init(device, exact_glue, "glm_embed", false);
         p.embed_bf16 = try mtl.Pipeline.init(device, glue, "glm_embed_bf16", false);
-        p.add_rms = try mtl.Pipeline.init(device, glue, "glm_add_rms", false);
-        p.silu_mul = try mtl.Pipeline.init(device, glue, "glm_silu_mul", false);
-        p.gather = try mtl.Pipeline.init(device, glue, "glm_gather", false);
+        p.add_rms = try mtl.Pipeline.init(device, exact_glue, "glm_add_rms", false);
+        p.silu_mul = try mtl.Pipeline.init(device, exact_glue, "glm_silu_mul", false);
+        p.gather = try mtl.Pipeline.init(device, exact_glue, "glm_gather", false);
         p.moe_combine_add = try mtl.Pipeline.init(device, glue, "glm_moe_combine_add", false);
         p.argmax_solo = try mtl.Pipeline.init(device, glue, "glm_argmax_solo", false);
         p.argmax_solo_conf = try mtl.Pipeline.init(device, glue, "glm_argmax_solo_conf", false);
@@ -373,7 +379,7 @@ pub fn indexTopkOnly(p: *const Pipelines, e: mtl.ComputeEncoder, rows: Ref, a: I
 /// Every row's top-k list in position order; scores are needed only past the all-visible prefix.
 pub fn indexTopk(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj: Ref, cache: Ref, rows: Ref, a: IndexArgs, score: Ref, inv: Ref, keys: Ref, last_pos: u32) void {
     // last_pos is the maximum zero-based position; top-k keeps every visible key through position 2047.
-    if (last_pos >= 2048) {
+    if (!p.fast_prefill or last_pos >= 2048) {
         indexScoresBlock(p, e, q, proj, cache, rows, a, score, inv, last_pos);
         e.barrier();
     }

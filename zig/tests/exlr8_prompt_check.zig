@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
     defer xl.close(io);
     var pk = ex.pack.Pack.init(a);
     const w = try g.weights.load(a, io, model, &c, &manifest, L_n, &pk, &xl);
-    const L = try g.layer.Layer.init(a, device, w, &pk, 1, 64, mtl.ResourceOptions.shared);
+    const L = try g.layer.Layer.init(a, device, w, &pk, 1, 64, mtl.ResourceOptions.shared, false);
     const P = try op.Pipelines.load(device);
     const Q = try pp.Pipelines.load(a, device);
     const halves = c.localHalves();

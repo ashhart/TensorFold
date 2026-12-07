@@ -109,7 +109,7 @@ pub const Model = struct {
             std.log.err("glm_dsa: layer {d} would take this Mac past its load limit ({d:.1} of {d:.1} GB)", .{ n, @as(f64, @floatFromInt(m.device.allocated() + p.bytes.items.len + caches)) / 1e9, @as(f64, @floatFromInt(m.limit)) / 1e9 });
             return error.OverLoadLimit;
         }
-        var l = try ly.Layer.init(m.gpa, device, loaded.w, &p, slots, context, mtl.ResourceOptions.private);
+        var l = try ly.Layer.init(m.gpa, device, loaded.w, &p, slots, context, mtl.ResourceOptions.private, m.c.fast_prefill);
         l.tfq5 = loaded.tfq5;
         m.bytes += l.k.bytes.length() + l.cache.length() + (if (l.index_cache) |b| b.length() else 0) + if (l.tfq5) |om| om.bytes else 0;
         return l;
@@ -119,7 +119,7 @@ pub const Model = struct {
         var vp = try tf5w.loadVocabPack(gpa, store, c);
         defer vp.pack.deinit();
         var v: Vocab = .{ .k = undefined, .embed_fp8 = vp.embed_w, .embed_scale = 0, .embed_bf16 = true, .head_w = vp.head_w, .head_bf16 = vp.head_bf16, .groups = undefined, .norm = vp.norm, .part = vp.part };
-        v.k = try gpu.Packed.init(gpa, device, &vp.pack, &.{.{ .lo = vp.head_job, .hi = vp.head_job + 1 }}, &v.groups);
+        v.k = try gpu.Packed.init(gpa, device, &vp.pack, &.{.{ .lo = vp.head_job, .hi = vp.head_job + 1 }}, &v.groups, c.fast_prefill);
         return v;
     }
 
@@ -134,7 +134,7 @@ pub const Model = struct {
             std.log.err("glm_dsa: layer {d} would take this Mac past its load limit ({d:.1} of {d:.1} GB)", .{ n, @as(f64, @floatFromInt(m.device.allocated() + p.bytes.items.len + caches)) / 1e9, @as(f64, @floatFromInt(m.limit)) / 1e9 });
             return error.OverLoadLimit;
         }
-        const l = try ly.Layer.init(m.gpa, device, w, &p, slots, context, mtl.ResourceOptions.private);
+        const l = try ly.Layer.init(m.gpa, device, w, &p, slots, context, mtl.ResourceOptions.private, m.c.fast_prefill);
         m.bytes += l.k.bytes.length() + l.cache.length() + if (l.index_cache) |b| b.length() else 0;
         return l;
     }
@@ -150,7 +150,7 @@ pub const Model = struct {
         var v: Vocab = .{ .k = undefined, .embed_fp8 = try p.vector(emb.data[0].bytes), .embed_scale = try p.vector(emb.data[1].bytes), .groups = undefined, .norm = try p.vector((f.get("norm.weight") orelse return error.MissingGlmTensor).bytes), .part = part };
         const head = try p.linear(try ex.dense.Matrix.get(&f, "lm_head"), .{ part[0], part[1] }, .{ 0, c.hidden });
         if (head != .rows) return error.UnsupportedGlmHead;
-        v.k = try gpu.Packed.init(gpa, device, &p, &.{.{ .lo = head.rows.job, .hi = head.rows.job + 1 }}, &v.groups);
+        v.k = try gpu.Packed.init(gpa, device, &p, &.{.{ .lo = head.rows.job, .hi = head.rows.job + 1 }}, &v.groups, c.fast_prefill);
         return v;
     }
 

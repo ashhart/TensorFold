@@ -126,6 +126,7 @@ kernel void glm_moe_combine_add(const device float* ey [[buffer(0)]], const devi
 }
 
 // Single-Mac greedy argmax over logits[r, 0..n) with base id lo (ties broken to the lower id).
+[[max_total_threads_per_threadgroup(1024)]]
 kernel void glm_argmax_solo(const device float* logits [[buffer(0)]], constant uint4& dims [[buffer(1)]],
                             device uint* picks [[buffer(2)]], uint r [[threadgroup_position_in_grid]],
                             uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
@@ -158,6 +159,7 @@ kernel void glm_argmax_solo(const device float* logits [[buffer(0)]], constant u
 }
 
 // Single-Mac greedy argmax + exact top-1 softmax probability in one pass (for confidence-gated MTP drafting).
+[[max_total_threads_per_threadgroup(1024)]]
 kernel void glm_argmax_solo_conf(const device float* logits [[buffer(0)]], constant uint4& dims [[buffer(1)]],
                                  device uint* picks [[buffer(2)]], device float* conf [[buffer(3)]],
                                  uint r [[threadgroup_position_in_grid]],

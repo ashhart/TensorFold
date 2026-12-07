@@ -16,7 +16,7 @@ fn upload(device: mtl.Device, bytes: []const u8) !mtl.Buffer {
 }
 
 /// A run of dense groups in the layer's group buffers: 32-row, 8-row (1-16 rows), and 128-row (NAX) blocks.
-pub const Groups = struct { off: usize, count: usize, off8: usize = 0, count8: usize = 0, off128: usize = 0, count128: usize = 0, fast: bool = false, m4_job: u32 = 0, m4_njobs: u32 = 0, m4_outs: u32 = 0, m4_ins: u32 = 0, m4_i8: bool = false, m4_sub_outs: [4]u32 = .{ 0, 0, 0, 0 }, m4_sub_ycol: [4]u32 = .{ 0, 0, 0, 0 }, m4_sub_fmt: [4]u8 = .{ 0, 0, 0, 0 } };
+pub const Groups = struct { off: usize, count: usize, m4_allowed: bool = false, off8: usize = 0, count8: usize = 0, off128: usize = 0, count128: usize = 0, fast: bool = false, m4_job: u32 = 0, m4_njobs: u32 = 0, m4_outs: u32 = 0, m4_ins: u32 = 0, m4_i8: bool = false, m4_sub_outs: [4]u32 = .{ 0, 0, 0, 0 }, m4_sub_ycol: [4]u32 = .{ 0, 0, 0, 0 }, m4_sub_fmt: [4]u8 = .{ 0, 0, 0, 0 } };
 
 pub const Packed = struct {
     bytes: mtl.Buffer,
@@ -30,7 +30,7 @@ pub const Packed = struct {
     groups128: mtl.Buffer,
     group_list: std.ArrayList([2]u32) = .empty,
 
-    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, p: *const pack.Pack, dispatches: []const pack.Range, out: []Groups) !Packed {
+    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, p: *const pack.Pack, dispatches: []const pack.Range, out: []Groups, fast_prefill: bool) !Packed {
         var k: Packed = undefined;
         k.group_list = .empty;
         var list8: std.ArrayList([2]u32) = .empty;
@@ -38,6 +38,7 @@ pub const Packed = struct {
         var list128: std.ArrayList([2]u32) = .empty;
         defer list128.deinit(gpa);
         for (dispatches, out) |r, *g| {
+            g.* = .{ .off = 0, .count = 0, .m4_allowed = fast_prefill };
             g.off = k.group_list.items.len * 8;
             g.off8 = list8.items.len * 8;
             g.off128 = list128.items.len * 8;
@@ -52,8 +53,8 @@ pub const Packed = struct {
                 for (0..(dj.outs + 31) / 32) |b| try k.group_list.append(gpa, .{ @intCast(j), @intCast(b) });
                 for (0..(dj.outs + 7) / 8) |b| try list8.append(gpa, .{ @intCast(j), @intCast(b) });
             }
-            g.fast = fast_ok;
-            if (nax_ok) {
+            g.fast = fast_prefill and fast_ok;
+            if (fast_prefill and nax_ok) {
                 for (r.lo..r.hi) |j| {
                     for (0..(p.dense_jobs.items[j].outs + 127) / 128) |b| try list128.append(gpa, .{ @intCast(j), @intCast(b) });
                 }
@@ -61,7 +62,7 @@ pub const Packed = struct {
             g.count = k.group_list.items.len - g.off / 8;
             g.count8 = list8.items.len - g.off8 / 8;
             g.count128 = list128.items.len - g.off128 / 8;
-            if (nax_ok and r.hi > r.lo and r.hi - r.lo <= 4) {
+            if (fast_prefill and nax_ok and r.hi > r.lo and r.hi - r.lo <= 4) {
                 const j0 = p.dense_jobs.items[r.lo];
                 var ok = (j0.x_col == 0 and j0.y_col == 0 and (j0.ins % 64 == 0));
                 var all_i8 = (j0.ins % 128 == 0 and j0.ins >= 512);
@@ -108,13 +109,13 @@ pub const Packed = struct {
     }
 
     pub fn dense(k: *const Packed, g: Groups) dg.Tables {
-        return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups, .count = g.count, .groups_off = g.off, .fast = g.fast, .groups128 = k.groups128, .count128 = g.count128, .groups128_off = g.off128, .m4_job = g.m4_job, .m4_njobs = g.m4_njobs, .m4_outs = g.m4_outs, .m4_ins = g.m4_ins, .m4_i8 = g.m4_i8, .m4_sub_outs = g.m4_sub_outs, .m4_sub_ycol = g.m4_sub_ycol, .m4_sub_fmt = g.m4_sub_fmt };
+        return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups, .count = g.count, .groups_off = g.off, .fast = g.fast, .groups128 = k.groups128, .count128 = g.count128, .groups128_off = g.off128, .m4_allowed = g.m4_allowed, .m4_job = g.m4_job, .m4_njobs = g.m4_njobs, .m4_outs = g.m4_outs, .m4_ins = g.m4_ins, .m4_i8 = g.m4_i8, .m4_sub_outs = g.m4_sub_outs, .m4_sub_ycol = g.m4_sub_ycol, .m4_sub_fmt = g.m4_sub_fmt };
     }
 
     /// `dense` for a window of `rows`: a row a simdgroup for 1-16 rows (zero-TG weight-first when fast).
     pub fn denseFor(k: *const Packed, g: Groups, rows: u32) dg.Tables {
         if (rows > dg.narrow_rows) return k.dense(g);
-        return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups8, .count = g.count8, .groups_off = g.off8, .narrow = true, .fast = g.fast };
+        return .{ .weights = k.bytes, .jobs = k.dense_jobs, .groups = k.groups8, .count = g.count8, .groups_off = g.off8, .narrow = true, .fast = g.fast, .m4_allowed = g.m4_allowed };
     }
 
     pub fn trellis(k: *const Packed, t: pack.Trellis) op.Tables {
@@ -202,7 +203,7 @@ pub const Prompt = struct {
             .{ &q.dispatch, 4096 },
         };
         inline for (sizes) |e| e[0].* = try device.buffer(@max(e[1], 16), mtl.ResourceOptions.shared);
-        q.w_bf16 = if (device.tensorUnits()) blk: {
+        q.w_bf16 = if (c.fast_prefill and device.tensorUnits()) blk: {
             const max_w = @max(@as(usize, c.hidden) * @max(nh * c.v_dim, c.localDense()), @as(usize, c.q_lora) * nh * c.qHead()) * 2;
             break :blk try device.buffer(@max(max_w, 16), mtl.ResourceOptions.private);
         } else null;

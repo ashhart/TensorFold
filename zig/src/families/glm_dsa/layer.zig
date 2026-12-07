@@ -31,7 +31,7 @@ pub const Kernels = struct {
             v.* = @floatCast(1.0 / std.math.pow(f64, c.rope_theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(c.rope))));
         }
         return .{
-            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk),
+            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk, c.fast_prefill),
             .op = try op.Pipelines.load(device),
             .dg = try dg.Pipelines.load(device),
             .pp = try pp.Pipelines.load(gpa, device),
@@ -83,7 +83,7 @@ pub const Layer = struct {
     }
 
     /// `storage`: private for serving; shared lets a check read the caches back.
-    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, w: wt.Layer, p: *const pack.Pack, slots: u32, context: u32, storage: usize) !Layer {
+    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, w: wt.Layer, p: *const pack.Pack, slots: u32, context: u32, storage: usize, fast_prefill: bool) !Layer {
         const a = w.attn;
         var d: [10]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
         d[x_g] = a.x_jobs;
@@ -106,7 +106,7 @@ pub const Layer = struct {
         }
         if (w.mtp) |t| d[eh_g] = one(t.eh);
         var l: Layer = .{ .w = w, .k = undefined, .groups = undefined, .cache = undefined, .index_cache = null };
-        l.k = try gpu.Packed.init(gpa, device, p, &d, &l.groups);
+        l.k = try gpu.Packed.init(gpa, device, p, &d, &l.groups, fast_prefill);
         l.cache = try device.buffer(@as(usize, slots) * context * 576 * 2, storage);
         if (w.full) l.index_cache = try device.buffer(@as(usize, slots) * context * 128 * 2, storage);
         if (w.mlp == .moe and w.mlp.moe.experts.len > 0) l.desc = try descs(device, w.mlp.moe);
@@ -180,12 +180,12 @@ pub fn attention(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: m
     if (L.w.full) kn.indexKey(&K.k, e, ref(s.proj), L.k.at(a.k_norm), L.k.at(a.k_bias), ref(K.inv), rowsOf(s), ia, ref(L.index_cache.?));
     e.barrier();
     try linear(K, L, e, a.q_b, L.groups[Layer.q_b_g], ref(s.q_resid), c.q_lora, ref(s.rot), ref(s.q), nh * c.qHead(), rows);
-    if (L.w.full and last_pos >= 2048) try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
+    if (L.w.full and (!c.fast_prefill or last_pos >= 2048)) try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
     e.barrier();
-    if (L.w.full and last_pos >= 2048) kn.indexTopk(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), ref(s.keys), last_pos);
+    if (L.w.full and (!c.fast_prefill or last_pos >= 2048)) kn.indexTopk(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), ref(s.keys), last_pos);
     kn.absorb(&K.k, e, ref(s.q), L.k.bytes, rowsOf(s), ma, ref(s.qlat), ref(s.qrope), ref(K.inv));
     e.barrier();
-    kn.attendFast(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.olat));
+    if (c.fast_prefill) kn.attendFast(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.olat)) else kn.attend(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.partial), ref(s.olat));
     e.barrier();
     try dg.encodeProject(&K.dg, e, ref(s.olat), L.k.denseFor(L.groups[Layer.uv_g], rows), ref(s.o), rows, nh * c.kv_lora, nh * c.v_dim, true);
     e.barrier();

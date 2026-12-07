@@ -398,3 +398,6 @@ pub const inkling2_tfq3 = @import("inkling2/tfq3_sources.zig").tfq3;
 pub const glm_dflash_opt = @embedFile("glm_dflash_opt.metal");
 /// Qwen27 flat activation shares the production specialization with its contract.
 pub const q27_mlp_xs = @embedFile("qwen27/mlp_xs.metal");
+
+pub const glm_dsa_mla_exact = @embedFile("glm_dsa/mla_exact.metal");
+pub const glm_dsa_glue_exact = @embedFile("glm_dsa/glue_exact.metal");

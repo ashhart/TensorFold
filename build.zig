@@ -139,6 +139,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/glm_tfq3_host.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
         @import("zig/build/myelin_compile.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
         @import("zig/build/step5_host.zig").steps(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
+        @import("zig/build/glm_dsa_precision.zig").compileSteps(b, step5_mods.metal, step5_mods.engine);
         @import("zig/build/qwen35_cache_host.zig").compileHost(b, step5_mods.metal, step5_mods.engine, step5_mods.lanes);
     } else if (target.result.os.tag == .macos) {
         const cross_mods = metalEngineModules(b, target, .Debug, draft_ids);

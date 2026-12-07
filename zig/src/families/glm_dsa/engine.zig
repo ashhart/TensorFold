@@ -66,6 +66,7 @@ pub const Engine = struct {
     draft_gpu_ms: f64 = 0,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, settings: ?[]const u8, layers: ?u32, mtp: bool, context: u32, streams: u32, limit: u64) !*Engine {
+        const fast_prefill = try @import("sys").environment.read(bool, "TF_GLM_DSA_FAST_PREFILL", false);
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = undefined, .io = undefined, .device = undefined, .queue = undefined, .pair = undefined, .m = undefined, .s = undefined, .slots = undefined, .pass = undefined, .xs = undefined, .q = undefined, .context = undefined }; // its defaults: create applies none
@@ -81,6 +82,7 @@ pub const Engine = struct {
         const text = try std.Io.Dir.cwd().readFileAlloc(io, cfg_path, gpa, .limited(1 << 20));
         defer gpa.free(text);
         var c = try cfg.parse(gpa, text);
+        c.fast_prefill = fast_prefill;
         if (e.pair) |p| try cfg.split(&c, p.rank, 2) else try cfg.split(&c, 0, 1);
         e.context = context;
         const cap = @min(limit, e.device.maxWorkingSet());

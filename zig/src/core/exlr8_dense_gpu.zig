@@ -30,6 +30,7 @@ pub const Tables = struct {
     count128: usize = 0,
     groups128_off: usize = 0,
     /// Single- or contiguous multi-job metadata for 120-TFLOPS Metal 4 matmul2d path (m4_outs > 0 when eligible).
+    m4_allowed: bool = false,
     m4_job: u32 = 0,
     m4_njobs: u32 = 0,
     m4_outs: u32 = 0,

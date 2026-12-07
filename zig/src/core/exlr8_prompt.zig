@@ -118,7 +118,7 @@ pub fn encodeIndirect(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: 
 /// Row-stored matrices (any format but fp32) over the window's `rows` on NAX tensor units.
 pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.Tables, y: op.Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool) !void {
     if (rows == 0 or t.count == 0) return error.InvalidExlr8Rows;
-    if (p.has_nax and rows > 16 and t.count128 > 0) {
+    if (t.m4_allowed and p.has_nax and rows > 16 and t.count128 > 0) {
         if (t.groups128) |g128| {
             e.setPipeline(p.dense_nax);
             e.setBuffer(x.buf, x.off, 0);
@@ -131,7 +131,7 @@ pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.
             return;
         }
     }
-    const use64 = rows > job_rows;
+    const use64 = t.m4_allowed and rows > job_rows;
     e.setPipeline(if (use64) p.dense64 else p.dense);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(t.weights, 0, 1);
@@ -147,7 +147,7 @@ pub fn encodeDense(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.
 }
 
 pub fn m4Ready(p: *const Pipelines, t: dg.Tables, x_bf16: op.Ref, w_bf16: op.Ref, rows: usize) bool {
-    if (!p.has_nax or rows < 128 or t.m4_outs == 0 or t.m4_ins == 0 or t.m4_njobs == 0) return false;
+    if (!t.m4_allowed or !p.has_nax or rows < 128 or t.m4_outs == 0 or t.m4_ins == 0 or t.m4_njobs == 0) return false;
     const w_bytes = @as(usize, t.m4_outs) * @as(usize, t.m4_ins) * 2;
     const x_bytes = rows * @as(usize, t.m4_ins) * 2;
     return w_bf16.off + w_bytes <= w_bf16.buf.length() and x_bf16.off + x_bytes <= x_bf16.buf.length();
@@ -155,6 +155,7 @@ pub fn m4Ready(p: *const Pipelines, t: dg.Tables, x_bf16: op.Ref, w_bf16: op.Ref
 
 /// Cast X -> bf16 only (when W was already dequanted concurrently with an earlier pass).
 pub fn encodeDenseM4CastX(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.Tables, x_bf16: op.Ref, rows: usize, x_stride: usize) void {
+    std.debug.assert(t.m4_allowed);
     const args: M4DenseArgs = .{
         .rows = @intCast(rows),
         .outs = t.m4_outs,
@@ -175,6 +176,7 @@ pub fn encodeDenseM4CastX(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref,
 
 /// Phase 1 of Metal 4 dense prefill: cast X -> bf16 (if `cast_x`) and dequantize W (1..4 contiguous jobs) -> bf16.
 pub fn encodeDenseM4Prep(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.Tables, x_bf16: op.Ref, w_bf16: op.Ref, rows: usize, x_stride: usize, cast_x: bool) void {
+    std.debug.assert(t.m4_allowed);
     if (cast_x) encodeDenseM4CastX(p, e, x, t, x_bf16, rows, x_stride);
     var args: M4DenseArgs = .{
         .rows = @intCast(rows),
@@ -200,6 +202,7 @@ pub fn encodeDenseM4Prep(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, 
 
 /// Phase 2 of Metal 4 dense prefill: 120-TFLOPS matmul2d from pre-cast `x_bf16` and pre-dequanted `w_bf16`.
 pub fn encodeDenseM4Run(p: *const Pipelines, e: mtl.ComputeEncoder, t: dg.Tables, x_bf16: op.Ref, w_bf16: op.Ref, y: op.Ref, rows: usize, y_stride: usize, y_f32: bool) void {
+    std.debug.assert(t.m4_allowed);
     const args: M4DenseArgs = .{
         .rows = @intCast(rows),
         .outs = t.m4_outs,
@@ -219,13 +222,14 @@ pub fn encodeDenseM4Run(p: *const Pipelines, e: mtl.ComputeEncoder, t: dg.Tables
 }
 
 pub fn m4I8Ready(p: *const Pipelines, t: dg.Tables, x_q: op.Ref, w_q: op.Ref, rows: usize) bool {
-    if (!p.has_nax or !t.m4_i8 or rows < 256 or t.m4_outs == 0 or t.m4_ins == 0 or t.m4_njobs == 0) return false;
+    if (!t.m4_allowed or !p.has_nax or !t.m4_i8 or rows < 256 or t.m4_outs == 0 or t.m4_ins == 0 or t.m4_njobs == 0) return false;
     const w_bytes = ((@as(usize, t.m4_outs) * @as(usize, t.m4_ins) + 255) & ~@as(usize, 255)) + @as(usize, t.m4_outs) * 4;
     const x_bytes = ((rows * @as(usize, t.m4_ins) + 255) & ~@as(usize, 255)) + rows * 4;
     return w_q.off + w_bytes <= w_q.buf.length() and x_q.off + x_bytes <= x_q.buf.length();
 }
 
 pub fn encodeDenseM4I8CastX(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.Tables, x_q: op.Ref, rows: usize, x_stride: usize, x_is_bf16: bool) void {
+    std.debug.assert(t.m4_allowed);
     const args: M4DenseArgs = .{
         .rows = @intCast(rows),
         .outs = t.m4_outs,
@@ -245,6 +249,7 @@ pub fn encodeDenseM4I8CastX(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Re
 }
 
 pub fn encodeDenseM4I8Prep(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref, t: dg.Tables, x_q: op.Ref, w_q: op.Ref, rows: usize, x_stride: usize, cast_x: bool) void {
+    std.debug.assert(t.m4_allowed);
     if (cast_x) encodeDenseM4I8CastX(p, e, x, t, x_q, rows, x_stride, false);
     var args: M4DenseArgs = .{
         .rows = @intCast(rows),
@@ -278,6 +283,7 @@ pub fn encodeDenseM4I8Prep(p: *const Pipelines, e: mtl.ComputeEncoder, x: op.Ref
 }
 
 pub fn encodeDenseM4I8Run(p: *const Pipelines, e: mtl.ComputeEncoder, t: dg.Tables, x_q: op.Ref, w_q: op.Ref, y: op.Ref, rows: usize, y_stride: usize, y_f32: bool) void {
+    std.debug.assert(t.m4_allowed);
     const args: M4DenseArgs = .{
         .rows = @intCast(rows),
         .outs = t.m4_outs,

@@ -32,6 +32,12 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) return device.tensorUnits();
+    if (std.mem.startsWith(u8, d.name, "GLM DSA ")) {
+        if (std.mem.indexOf(u8, d.name, " tensor ") != null) return device.tensorUnits();
+        if (std.mem.indexOf(u8, d.name, " simd ") != null) return !device.tensorUnits();
+        if (std.mem.endsWith(u8, d.name, " tf_exlr8_dense_prompt_64")) return true;
+        if (std.mem.indexOf(u8, d.name, " mla-nax ") != null or std.mem.indexOf(u8, d.name, " dense ") != null) return device.tensorUnits();
+    }
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "q27 cache ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
@@ -54,6 +60,11 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "GLM DSA ")) {
+        if (!assemble) return undefined;
+        const raw = if (std.mem.indexOf(u8, d.name, " draft ") != null) sources.glm_dsa_dflash2 else if (std.mem.indexOf(u8, d.name, " glue ") != null) sources.glm_dsa_glue else if (std.mem.indexOf(u8, d.name, " mla ") != null) sources.glm_dsa_mla else if (std.mem.indexOf(u8, d.name, " route ") != null) try tf.moe_route.source(a, .{ .hidden = 6144, .experts = 256, .topk = 8 }) else if (std.mem.indexOf(u8, d.name, " moe ") != null) sources.core_tfq5_moe_fast else if (std.mem.indexOf(u8, d.name, " mla-nax ") != null) sources.glm_dsa_mla_nax else if (std.mem.indexOf(u8, d.name, " dense ") != null) try std.mem.concat(a, u8, &.{ sources.core_exlr8_dense, sources.core_exlr8_dense_prompt }) else sources.core_exlr8_dense;
+        return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "q27 cache ") or std.mem.startsWith(u8, d.name, "q27 stack ") or std.mem.startsWith(u8, d.name, "q27 qk ") or std.mem.startsWith(u8, d.name, "q27 mixed ")) {
         if (!assemble) return undefined;
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);
