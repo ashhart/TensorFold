@@ -8,6 +8,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 - Server: `--stall-seconds N` (off by default) marks a lane-host or DeepSeek-V4.1 engine unavailable while one engine-loop round stays open past N seconds; new requests and scoring are refused until the round ends, and `/metrics` counts `engine_stalls_total`. With `--stall-exit` the server exits with status 70 instead, so a service manager can restart it (#3165, #3112).
+- Server: opt-in `--stall-seconds N` withdraws health and request admission during a stalled round and counts episodes; `--stall-exit` exits with status 70 for a service manager restart. (#3165)
 
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
 
