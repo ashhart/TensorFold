@@ -6,10 +6,10 @@ const ck = @import("../checkpoint.zig");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
 const Kernels = @import("kernels.zig").Kernels;
-const Frame = @import("../dflash/runtime_frame.zig").Frame;
+const Frame = @import("dflash").runtime_frame.Frame;
 const Tiled = @import("../dflash/runtime_backend.zig").Tiled;
 const Target = @import("../model.zig").Model;
-const Tree = @import("../dflash/selector.zig").Tree;
+const Tree = @import("dflash").selector.Tree;
 pub const Ref = core.draft_ops.Ref;
 const simd = core.row_projection.simd;
 const options = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -21,7 +21,7 @@ pub fn backbone(name: []const u8, rank: usize) bool {
     return rank == 2 and std.mem.endsWith(u8, name, ".weight") and !std.mem.startsWith(u8, name, "selected_prefix_bridge.");
 }
 
-pub const Cache = @import("../dflash/caches.zig").Pair(mtl.Buffer);
+pub const Cache = @import("dflash").caches.Pair(mtl.Buffer);
 const Context = @import("../dflash/runtime_model.zig").Context;
 
 /// One stream's drafter state: its taps ring and K/V, the model's own or a parked lane Context's.

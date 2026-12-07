@@ -1,4 +1,4 @@
-//! Qwen3.8-27B on the lane host: DFlash2 drafts up to TF_Q27_DRAFT_SLOTS admitted streams (DSpine one), when loaded.
+//! Qwen3.8-27B on the lane host: DFlash2 or DSpine drafts up to TF_Q27_DRAFT_SLOTS streams, when loaded.
 const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
@@ -271,12 +271,6 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     const h = try attach(gpa, io, model, null, with, a, why);
     h.owns_model = true;
     return h;
-}
-
-/// Why --drafter is refused before the target or the drafter loads.
-fn drafterRefusal(a: Allocator, dir: []const u8, drafter: []const u8, err: anyerror) ![]const u8 {
-    if (err == error.DraftForAnotherTarget) return std.fmt.allocPrint(a, "--drafter {s} drafts for another target: its width, vocabulary or tapped layers do not fit {s} (DraftForAnotherTarget)", .{ drafter, dir });
-    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes z-lab/Qwen3.8-27B-DFlash2 or tencent/Qwen3.8-27B-DSpine-b16 as released, for Qwen3.8-27B", .{ drafter, dir, @errorName(err) });
 }
 
 /// A loaded model served as `open` serves one, `drafter` bound in place of `o.drafter`; both stay the caller's.

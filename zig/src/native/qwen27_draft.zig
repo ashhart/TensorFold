@@ -87,10 +87,13 @@ pub const Draft = struct {
 };
 
 /// Draft-model KV metadata for startup and status routes; reads only loaded dimensions.
-pub fn draftKv(draft: ?*df.runtime_model.Model, mtp: bool, head_kv: usize) ?api.DraftKv {
-    if (draft) |d| {
-        const c = d.graph.config;
-        return .{ .bytes = @as(usize, c.layers) * (c.window + 16) * c.kvWidth() * 4, .dtype = .bf16 };
-    }
+pub fn draftKv(draft: ?Any, mtp: bool, head_kv: usize) ?api.DraftKv {
+    if (draft) |d| return switch (d) {
+        .dflash2 => |m| blk: {
+            const c = m.graph.config;
+            break :blk .{ .bytes = @as(usize, c.layers) * (c.window + 16) * c.kvWidth() * 4, .dtype = .bf16 };
+        },
+        .dspine => |m| .{ .bytes = m.graph.shape.layers * (m.rows + m.graph.shape.block) * q.dspine.config.kvWidth(m.graph.shape) * 4, .dtype = .bf16 },
+    };
     return if (mtp) .{ .bytes = head_kv, .dtype = .bf16 } else null;
 }

@@ -42,6 +42,7 @@ pub fn steps(b: *std.Build) void {
     owners.addImport("engine_api", api);
     _ = @import("qwen27.zig").engineModules(b, b.graph.host, recording, sources, owners);
     owners.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = b.graph.host }));
+    b.step("test-qwen27-dspine-residency-host", "DSpine live allocation inventory and lazy residency hooks without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = owners, .filters = &.{"residency owner Qwen27: DSpine"} })).step);
     b.step("test-metal-residency-owners-host", "Actual family allocations against the recorded residency inventory").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = owners, .filters = &.{"residency owner"} })).step);
 }
 
