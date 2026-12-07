@@ -13,11 +13,11 @@ pub fn runs(on: bool, tensor_units: bool) bool {
     return on and !tensor_units;
 }
 
-/// Bytes of the block plan's work buffers for `rows` rows: quantized rows, their scales, block dots.
+/// Bytes of the block plan's work buffers for `rows` rows: quantized rows (as FP32), their scales, block dots.
 pub fn blockBytes(rows: usize, hidden: usize, inter: usize) [3]usize {
     const units = rows * (top + 1);
     return .{
-        units * @max(2 * hidden, inter),
+        units * @max(2 * hidden, inter) * 4,
         units * @max(2 * (hidden / 128), inter / 128) * 4,
         units * @max(2 * inter * (hidden / 128), hidden * (inter / 128)) * 4,
     };
@@ -61,10 +61,10 @@ test "Qwen4 TFP6 block plan: unused scratch is zero and the used plan keeps its 
     for ([_]usize{ 1, 16, 32, 128 }) |rows| {
         try t.expectEqual(@as(usize, 0), scratch(2048, 512, rows, false));
     }
-    try t.expectEqual(@as(usize, 627840), scratch(2048, 512, 1, true));
-    try t.expectEqual(@as(usize, 10045440), scratch(2048, 512, 16, true));
-    try t.expectEqual(@as(usize, 20090880), scratch(2048, 512, 32, true));
-    try t.expectEqual(@as(usize, 20090880), scratch(2048, 512, 128, true));
+    try t.expectEqual(@as(usize, 738432), scratch(2048, 512, 1, true));
+    try t.expectEqual(@as(usize, 11814912), scratch(2048, 512, 16, true));
+    try t.expectEqual(@as(usize, 23629824), scratch(2048, 512, 32, true));
+    try t.expectEqual(@as(usize, 23629824), scratch(2048, 512, 128, true));
 }
 
 test "Qwen4 TFP6 block plan: admission at main's exact threshold, switch off, NAX and before M5" {
