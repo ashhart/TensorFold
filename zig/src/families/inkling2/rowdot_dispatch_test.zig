@@ -26,6 +26,7 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
     var k: ops.Kernels = undefined;
     k.prompt_64x16 = .{ .d = &d, .handle = @ptrFromInt(15) };
+    k.prompt_64x16_served = true;
     k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
     k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
     k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
@@ -54,13 +55,25 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
         try std.testing.expectEqual([3]u32{ @intCast(if (tiled) (c.rows + 31) / 32 else c.rows), @intCast((c.outs + (if (tiled) @as(usize, 15) else 7)) / (if (tiled) @as(usize, 16) else 8)), 1 }, Fake.grid);
         if (tiled) try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]) else try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
     };
-    k.prompt_64x16 = null; // not SM120: both prompt shapes fall back to the staged 32x16 kernel and its grid
+    // not SM120 (sm_121 here): the image holds the kernel, serving keeps the staged 32x16 kernel and its grid
+    k.prompt_64x16_served = ops.servesPrompt64x16(121);
     for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
         try std.testing.expectEqual(@as(usize, 13), Fake.function);
         try std.testing.expectEqual([3]u32{ 64, @intCast(shape[0] / 16), 1 }, Fake.grid);
         try std.testing.expectEqualSlices(u64, &.{ 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], 0 }, &Fake.args);
+        // the contract still runs the 64x16 kernel there, so its served shapes are checked, not refused
+        const checked = ops.contractKernels(&k);
+        try ops.rowdot(&checked, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
+        try std.testing.expectEqual(@as(usize, 15), Fake.function);
+        try std.testing.expectEqual([3]u32{ 32, @intCast(shape[0] / 16), 1 }, Fake.grid);
     }
+    k.prompt_64x16 = null; // an image without the kernel: serving and the contract both take the staged kernel
+    const bare = ops.contractKernels(&k);
+    try ops.rowdot(&bare, stream, 0x1000, 0x2000, 0x3000, 2048, 3072, 2304, true, false);
+    try std.testing.expectEqual(@as(usize, 13), Fake.function);
+    for ([_]u32{ 80, 86, 89, 90, 100, 110, 121 }) |cap| try std.testing.expect(!ops.servesPrompt64x16(cap));
+    try std.testing.expect(ops.servesPrompt64x16(120));
 }
 
 test "rowdot dispatch streams 8 MiB+ weights below the tiles at every row count" {
