@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: first-touch residency before residency sets and command-queue epoch recovery after a GPU fault; HIP gfx11: branchless exact E4M3 decode in place of the LDS table.
+
 - metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
 
 - witness: admit drafted Qwen3.8-27B + DFlash2 on Metal (Part of #5177) (#6279). Thanks to @lxman.
