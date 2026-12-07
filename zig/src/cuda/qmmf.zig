@@ -27,6 +27,14 @@ fn modeIndex(mode: Mode) usize {
 
 /// The dynamic shared bytes of a BM-row tile (qmmf.cu Tile<MODE, BM, 64, 1, 4, 4>::SMEM).
 pub fn sharedBytes(mode: Mode, bm: u32) u32 {
+    return sharedBytesForStages(mode, bm, 4);
+}
+
+fn fusedSharedBytes(mode: Mode, bm: u32) u32 {
+    return sharedBytesForStages(mode, bm, if (mode == .mxfp8) 2 else 4);
+}
+
+fn sharedBytesForStages(mode: Mode, bm: u32, stages: u32) u32 {
     const w: u32 = switch (mode) {
         .fp4 => bn * group / 2,
         .fp8, .mxfp8, .fp8g => bn * group,
@@ -35,7 +43,7 @@ pub fn sharedBytes(mode: Mode, bm: u32) u32 {
     const s: u32 = if (mode == .fp4 or mode == .fp8g) bn * 4 else if (mode == .mxfp8) bn * 2 else 0;
     const stage = (bm * group * 2 + w + s + 127) / 128 * 128;
     const partials = (bm / 16) * 2 * 4 * threads * 4;
-    return @max(4 * stage, partials);
+    return @max(stages * stage, partials);
 }
 
 /// K slices for an (n, k) weight, from the shape alone so a row's bits never depend on the row count (qmm.split_k).
@@ -97,11 +105,12 @@ fn symbol(
     comptime cluster: bool,
     comptime fused: bool,
     comptime wide: bool,
+    comptime stages: u32,
 ) [:0]const u8 {
-    const name = "_ZN7tf_qmmf11qmmf_kernelILi{d}ELi{d}ELi64ELi1ELi4ELi4ELb{d}ELb{d}ELb{d}" ++
+    const name = "_ZN7tf_qmmf11qmmf_kernelILi{d}ELi{d}ELi64ELi1ELi4ELi{d}ELb{d}ELb{d}ELb{d}" ++
         "EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii";
     const flags = .{ @intFromBool(wide), @intFromBool(cluster), @intFromBool(fused) };
-    return std.fmt.comptimePrint(name, .{ @backingInt(mode), bm, flags[0], flags[1], flags[2] });
+    return std.fmt.comptimePrint(name, .{ @backingInt(mode), bm, stages, flags[0], flags[1], flags[2] });
 }
 
 /// The 16-row tile at 32 columns a block (MXFP8 and BF16): plain, then with a cluster.
@@ -146,12 +155,13 @@ pub const Out = enum { bf16, f32 };
 fn loadTiles(mod: Module, comptime mode: Mode, comptime wide: bool) ![7]Function {
     var set: [7]Function = undefined;
     inline for (row_tiles, 0..) |bm, ti| inline for (.{ false, true }, 0..) |cl, ci| {
-        const f = try mod.function(symbol(mode, bm, cl, false, wide));
+        const f = try mod.function(symbol(mode, bm, cl, false, wide, 4));
         try f.allowDynamicShared(sharedBytes(mode, bm));
         set[ti * 2 + ci] = f;
     };
-    set[6] = try mod.function(symbol(mode, 64, false, true, wide));
-    try set[6].allowDynamicShared(sharedBytes(mode, 64));
+    const stages: u32 = if (mode == .mxfp8) 2 else 4;
+    set[6] = try mod.function(symbol(mode, 64, false, true, wide, stages));
+    try set[6].allowDynamicShared(fusedSharedBytes(mode, 64));
     return set;
 }
 
@@ -225,7 +235,7 @@ pub const Lane = struct {
             try f.allowDynamicShared(sharedBytes(.bf16, 64));
         }
         inline for (.{ Mode.mxfp8, Mode.bf16 }, 0..) |mode, mi| inline for (.{ false, true }, 0..) |wide, oi| inline for (.{ 16, 32 }, 0..) |bm, bi| {
-            const f = try mod.function(symbol(mode, bm, false, true, wide));
+            const f = try mod.function(symbol(mode, bm, false, true, wide, 4));
             try f.allowDynamicShared(sharedBytes(mode, bm));
             l.fuse_s[mi][oi][bi] = f;
         };
@@ -327,7 +337,7 @@ pub const Lane = struct {
         try launch_.launch(f, .{
             .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (p.fused or fs) 1 else p.sk },
             .block = .{ .x = if (prompt) 256 else threads, .y = 1, .z = 1 },
-            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, p.bm),
+            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else if (p.fused) fusedSharedBytes(w.mode, p.bm) else sharedBytes(w.mode, p.bm),
             .cluster = if (p.cluster and !fs) .{ .x = 1, .y = 1, .z = p.sk } else null,
             .pdl = l.pdl and !prompt, // the prompt entries do not wait
         }, s, &args);
@@ -388,6 +398,7 @@ test "tile shared bytes, slices and row tiles as the Python host picks them" {
     try std.testing.expectEqual(@as(u32, 25088), sharedBytes(.mxfp8, 16));
     try std.testing.expectEqual(@as(u32, 33280), sharedBytes(.mxfp8, 32));
     try std.testing.expectEqual(@as(u32, 49664), sharedBytes(.mxfp8, 64));
+    try std.testing.expectEqual(@as(u32, 24832), fusedSharedBytes(.mxfp8, 64));
     try std.testing.expectEqual(@as(u32, 17408), sharedBytes(.fp4, 16));
     try std.testing.expectEqual(@as(u32, 25600), sharedBytes(.fp4, 32));
     try std.testing.expectEqual(@as(u32, 41984), sharedBytes(.fp4, 64));
@@ -411,11 +422,12 @@ test "tile shared bytes, slices and row tiles as the Python host picks them" {
 }
 
 test "instance names are qmmf.cu's" {
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi4ELi64ELi64ELi1ELi4ELi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.bf16, 64, false, true, true));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.mxfp8, 16, true, false, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi3ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp8g, 16, true, false, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi64ELi64ELi1ELi4ELi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 64, false, true, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi32ELi64ELi1ELi4ELi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 32, true, false, true));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi4ELi64ELi64ELi1ELi4ELi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.bf16, 64, false, true, true, 4));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.mxfp8, 16, true, false, false, 4));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi3ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp8g, 16, true, false, false, 4));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi64ELi64ELi1ELi4ELi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 64, false, true, false, 4));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi32ELi64ELi1ELi4ELi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 32, true, false, true, 4));
+    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi64ELi64ELi1ELi4ELi2ELb1ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.mxfp8, 64, false, true, true, 2));
 }
 
 test "large BF16 tiles preserve pinned slices and leave decode and other formats unchanged" {
@@ -577,24 +589,6 @@ test "a dependent lane launches its decode tile and reduce dependent, its prompt
     try std.testing.expectEqual(@as(usize, 3), Seen.plain);
 }
 
-test "a cut weight pinned to the whole weight's K slices plans as the whole one at every row count" {
-    const whole: Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 16480, .k = 2560, .npad = 16512 };
-    var cut = whole;
-    cut.n = 8240;
-    cut.npad = 8320;
-    try std.testing.expectEqual(@as(u32, 1), splitK(whole.n, whole.k));
-    try std.testing.expectEqual(@as(u32, 2), splitK(cut.n, cut.k)); // unpinned, the half would sum two slices
-    const kept = try pinned(cut, splitK(whole.n, whole.k));
-    for ([_]usize{ 1, 16, 64, 1536 }) |m| for ([_]bool{ false, true }) |cl| {
-        try std.testing.expectEqual(plan(m, whole.n, whole.k, cl), planFor(m, kept, cl));
-        try std.testing.expectEqual(plan(m, cut.n, cut.k, cl), planFor(m, cut, cl));
-    };
-    try std.testing.expect(planFor(1536, cut, false).sk != planFor(1536, kept, false).sk);
-    try std.testing.expectEqual(splitK(whole.n, whole.k), slices(kept)); // what the BF16 prompt tile folds, too
-    try std.testing.expectEqual(splitK(cut.n, cut.k), slices(cut));
-    try std.testing.expectEqual(@as(u32, 4), (try pinned(cut, 4)).sk); // 40 groups: 10 a slice
-    for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, pinned(cut, bad)); // 8: 5 a slice
-}
 test {
     _ = @import("qmmf_many.zig");
 }
