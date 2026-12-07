@@ -78,6 +78,8 @@ fn promptOnce(bytes: []u8, sync_fails: bool, upload_fails: bool) !void {
     tabs.rows.dims = 2;
     tabs.rows.bits = 4;
     tabs.rows.group = 2;
+    tabs.rows.table_dtype = .bf16;
+    tabs.fp8 = null;
     tabs.hasher = .{ .ref = ref, .per = 8 };
     const e = try t.allocator.create(Engine);
     defer t.allocator.destroy(e);

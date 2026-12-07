@@ -9,6 +9,23 @@ const Config = config.Config;
 pub const Layout = struct {
     has_mtp: bool = true,
     ngram: index.NgramLayout = .sharded,
+    fp8_ple: bool = false,
+    bf16_replicated_elems: u64 = 0,
+    bf16_split_elems: u64 = 0,
+    bf16_kv_elems: u64 = 0,
+    bf16_shared_elems: u64 = 0,
+
+    pub fn fromInventory(inv: index.Inventory) Layout {
+        return .{
+            .has_mtp = inv.has_mtp,
+            .ngram = inv.ngram_layout,
+            .fp8_ple = inv.fp8_ple,
+            .bf16_replicated_elems = inv.bf16_replicated_elems,
+            .bf16_split_elems = inv.bf16_split_elems,
+            .bf16_kv_elems = inv.bf16_kv_elems,
+            .bf16_shared_elems = inv.bf16_shared_elems,
+        };
+    }
 };
 
 /// Where a checkpoint's text weights live on a rank of `world`.
@@ -37,6 +54,18 @@ fn affine(s: Spec, n: u64, k: u64) u64 {
 }
 
 const bf16 = 2;
+
+/// Extra bytes for `elems` stored as BF16 dense (2 B/elem) instead of MLX affine `s`.
+fn bf16Delta(s: Spec, elems: u64) u64 {
+    const dense_b = elems * bf16;
+    const aff_b = elems * s.bits / 8 + 4 * (elems / s.group);
+    return dense_b -| aff_b;
+}
+
+/// Conservative bytes of one FP8 n-gram shard (1 B/elem codes plus 128-row f32 block scales).
+fn fp8Table(rows: u64, cols: u64) u64 {
+    return rows * cols + ((rows + 127) / 128) * 4;
+}
 
 fn even(n: u64, world: u32) !u64 {
     if (n % world != 0) return error.UnevenSplit;
@@ -92,11 +121,16 @@ pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weigh
                 const rows = try tableRows(c);
                 const base = rows / c.ngram_shards;
                 const extra = rows % c.ngram_shards;
-                w.host += (c.ngram_shards - extra) * affine(s, base, cols) + extra * affine(s, base + 1, cols);
+                const lo = if (layout.fp8_ple) fp8Table(base, cols) else affine(s, base, cols);
+                const hi = if (layout.fp8_ple) fp8Table(base + 1, cols) else affine(s, base + 1, cols);
+                w.host += (c.ngram_shards - extra) * lo + extra * hi;
             },
             .per_head => {
                 const ref = try config.pleRef(c);
-                for (ref.sizes) |n| w.host += affine(s, @intCast(n), cols);
+                for (ref.sizes) |n| {
+                    const rn: u64 = @intCast(n);
+                    w.host += if (layout.fp8_ple) fp8Table(rn, cols) else affine(s, rn, cols);
+                }
             },
         }
     }
@@ -104,6 +138,10 @@ pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weigh
         w.replicated += 2 * affine(s, d, d) + (d + wide) * bf16 + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
         for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, kind, world, &w);
     }
+    w.replicated += bf16Delta(s, layout.bf16_replicated_elems);
+    w.shared += bf16Delta(s, layout.bf16_shared_elems);
+    w.split += bf16Delta(s, layout.bf16_split_elems / world) +
+        bf16Delta(s, layout.bf16_kv_elems / @min(world, c.kv_heads));
     return w;
 }
 
@@ -217,4 +255,23 @@ test "weightsWith and tokenBytesWith omit absent MTP and charge unpadded per-hea
     try std.testing.expect(no_mtp.host <= with_mtp.host);
     // without MTP, tokenBytesWith counts only the 12 target sparse attention layers
     try std.testing.expectEqual(@as(u64, 12 * (2 * 2 * 256 * 2 + 256 + 64)), try tokenBytesWith(&c, 1, 2, false));
+}
+
+test "weightsWith prices exact BF16 matrix deltas and FP8 PLE host tables above Q4 affine" {
+    var c = try config.parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    const q4 = try Spec.init(4, 32);
+    const base = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .sharded });
+    const wide: u64 = try c.wide();
+    // Only PLE key_proj is BF16 while value_proj stays Q4: charge key_proj's exact delta alone.
+    const key_elems = wide * @as(u64, c.ple_dim);
+    const mixed = try weightsWith(&c, q4, 1, .{
+        .has_mtp = false,
+        .ngram = .sharded,
+        .fp8_ple = true,
+        .bf16_replicated_elems = key_elems,
+    });
+    const want_delta = key_elems * 2 - affine(q4, wide, c.ple_dim);
+    try std.testing.expectEqual(base.device(0) + want_delta, mixed.device(0));
+    try std.testing.expect(mixed.host > base.host);
 }
