@@ -28,7 +28,6 @@ pub const Args = struct {
     log_json: bool = false, // --log-json: access, ended and refused lines as one JSON object each
     context: ?i64 = null,
     profile: api.profile.Profile = .stable,
-    variant: ?[]const u8 = null,
     max_frames: ?u32 = null,
     silence: api.speech_guard.Config = .{},
     cfg: @import("drama_cfg.zig").Flags = .{},
