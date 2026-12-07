@@ -10,6 +10,7 @@ pub fn of(comptime F: type, loaded: anytype, paged: bool) ?api.Admit {
     return .{
         .ctx = loaded.ctx,
         .fits = if (paged) fits else fitsAlways, // no pool to wait for: every request it may take fits now
+        .need = if (comptime @hasDecl(F, "kvNeed")) (if (paged) F.kvNeed else null) else null,
         .refuse = if (comptime @hasDecl(F, "refuse")) F.refuse else null,
     };
 }
