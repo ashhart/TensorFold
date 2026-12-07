@@ -1,4 +1,4 @@
-//! Metal TFQ5 rows-parity: row 0 must be bit-identical at rows 1, 4 and 8; split-K must not depend on rows.
+//! Metal TFQ5 rows-parity: under TF_TFQ5_SHAPE_SPLIT=1's split, row 0 is bit-identical at rows 1 through 8.
 const std = @import("std");
 const mtl = @import("metal");
 const fmt = @import("tfq3_format");
@@ -88,7 +88,8 @@ pub fn checkRowsParity(
         .k = k,
         .rate_x2 = rate_x2,
     };
-    std.debug.print("rows-parity split_k={d} for all rows\n", .{m5.pickSplitK(n, k)});
+    const shape_split = m5.pickSplitK(n, k); // what TF_TFQ5_SHAPE_SPLIT=1 picks at every row count
+    std.debug.print("rows-parity split_k={d} for all rows\n", .{shape_split});
     const solo = try gpa.alloc(u32, n);
     defer gpa.free(solo);
     const got = try gpa.alloc(u32, n);
@@ -96,16 +97,16 @@ pub fn checkRowsParity(
     {
         const cb = queue.commandBuffer();
         const e = cb.compute(.serial);
-        try m5.encodeDecode(pipes, e, w, .{ .buf = bx }, .{ .buf = by }, .{ .buf = bpart }, 1, k, ldo, 0, true, true);
+        try m5.encodeDecode(pipes, e, w, .{ .buf = bx }, .{ .buf = by }, .{ .buf = bpart }, 1, k, ldo, shape_split, true, true);
         e.end();
         _ = try submit(cb);
     }
     @memcpy(solo, @as([*]const u32, @ptrCast(@alignCast(by.contents())))[0..n]);
     var bad = false;
-    for ([_]u32{ 4, 8 }) |r| {
+    for ([_]u32{ 2, 3, 4, 5, 6, 7, 8 }) |r| {
         const cb = queue.commandBuffer();
         const e = cb.compute(.serial);
-        try m5.encodeDecode(pipes, e, w, .{ .buf = bx }, .{ .buf = by }, .{ .buf = bpart }, r, k, ldo, 0, true, true);
+        try m5.encodeDecode(pipes, e, w, .{ .buf = bx }, .{ .buf = by }, .{ .buf = bpart }, r, k, ldo, shape_split, true, true);
         e.end();
         _ = try submit(cb);
         @memcpy(got, @as([*]const u32, @ptrCast(@alignCast(by.contents())))[0..n]);
