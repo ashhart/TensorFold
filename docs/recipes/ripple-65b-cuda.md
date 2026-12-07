@@ -106,6 +106,18 @@ budget.
 
 ## Not done
 
+Comb topology belongs in `core/lanes/comb.zig`, alongside shared target acceptance. `comb.plan` takes the
+drafter's chain, its second candidate at each depth and a draft-node budget that excludes the pending row.
+It retains the chain first, then runner-up leaves in depth order. Each leaf has the same parent as its chain
+candidate and no continuation; duplicate siblings are omitted. The returned tokens and draft-parent indices
+use the existing `Backend.tree` convention. The caller owns both allocations.
+
+`zig build test-comb-host` checks topology, every budget boundary, duplicate siblings, allocation failure,
+and target acceptance at every chain depth, including a runner-up followed by the target's bonus token.
+This is a host planner. It adds no CUDA drafter, selects no new verify width and changes no served path.
+Ripple DFlash2 integration still needs serial-versus-tree logits, token, KV and rollback checks on the same
+checkpoint and GPU, with greedy and seeded draws, partial acceptance, cancellation and concurrent streams.
+
 Structured output (`response_format`) and forced tool calls (`tool_choice` `"required"` or a named function) are not
 supported on CUDA yet: the server refuses them, because the CUDA family has no masked sampling. Tool calls with
 `tool_choice` `"auto"` work. No quality suite was run. Past 131,072 tokens, only the one near-cap prompt above was
