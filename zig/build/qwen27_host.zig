@@ -38,6 +38,9 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     test_step.dependOn(&dflash_argmax.step);
     const phase_trace = b.createModule(.{ .root_source_file = b.path("zig/src/metal/phase_trace.zig"), .target = b.graph.host });
     b.step("test-qwen27-phase-trace-host", "Timestamp arithmetic and disabled trace without GPU work").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = phase_trace })).step);
+    const flight_fallback = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/flight_fallback.zig"), .target = b.graph.host }) }));
+    b.step("test-qwen27-flight-fallback-host", "A queued decode flight that cannot stage takes the sync step, without a GPU").dependOn(&flight_fallback.step);
+    test_step.dependOn(&flight_fallback.step);
     const metrics = b.createModule(.{ .root_source_file = b.path("zig/src/metal/pass_metrics.zig"), .target = b.graph.host });
     b.step("test-qwen27-pass-metrics-host", "Pass timing and forwarding allocator without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = metrics })).step);
     const submission = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen27/submission.zig"), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = real_metal }} });
