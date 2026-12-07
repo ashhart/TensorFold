@@ -218,7 +218,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     // the server goldens and Cortheon's fuzz step here when the target is not macOS, whose Metal build defines them
     if (server_steps) {
         golden_build.step(b, host, server_tests, native_modules.api, mods.tokenizer, template, native_modules.engines);
-        @import("cortheon_fuzz.zig").add(b, host, native_modules.api, mods.tokenizer, template, mods.core);
+        @import("cortheon_fuzz.zig").add(b, host, native_modules.api, mods.tokenizer, template, mods.core, build_options);
         @import("stream_scan_bench.zig").add(b, host, native_modules.api, mods.tokenizer, template, mods.core);
         // the PDF render worker from this host's CUDA tensorfold-native, as metal_targets.zig has it; POSIX only
         if (host.result.os.tag != .windows) {
