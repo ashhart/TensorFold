@@ -125,3 +125,20 @@ test "the target geometry comes from either HIP model spec shape" {
     const d: FlashDims = .{ .hidden = 2048, .layers = 40, .vocab = 248320 };
     try std.testing.expectEqual(config.Target{ .hidden = 2048, .layers = 40, .vocab = 248320 }, config.Target.of(d));
 }
+
+test "is_causal defaults to false, accepts booleans, and refuses non-boolean values" {
+    const omitted = try Config.parse(gpa, stock, q27);
+    try std.testing.expect(!omitted.causal);
+
+    const non_causal = try edited("\"vocab_size\": 248320}", "\"is_causal\": false, \"vocab_size\": 248320}");
+    defer gpa.free(non_causal);
+    try std.testing.expect(!(try Config.parse(gpa, non_causal, q27)).causal);
+
+    const causal = try edited("\"vocab_size\": 248320}", "\"is_causal\": true, \"vocab_size\": 248320}");
+    defer gpa.free(causal);
+    try std.testing.expect((try Config.parse(gpa, causal, q27)).causal);
+
+    try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": 1, \"vocab_size\": 248320}");
+    try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": \"true\", \"vocab_size\": 248320}");
+    try refused(error.BadDraftConfig, "\"vocab_size\": 248320}", "\"is_causal\": null, \"vocab_size\": 248320}");
+}

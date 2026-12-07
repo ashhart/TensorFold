@@ -26,6 +26,7 @@ const head = dops.head;
 pub const Layout = struct {
     ids: usize, // u32 a frame row
     pos: usize, // i32 a frame row
+    mask: usize, // u32 a frame row: block keys visible when causal
     ks: usize, // i32 a draft row: the selector's top-k
     segs: usize, // a Segment a stream
     absorb: usize, // i32 an absorbed row's position, `window` rows
@@ -41,7 +42,8 @@ pub const Layout = struct {
         var l: Layout = undefined;
         l.ids = 0;
         l.pos = l.ids + 4 * rows;
-        l.ks = l.pos + 4 * rows;
+        l.mask = l.pos + 4 * rows;
+        l.ks = l.mask + 4 * rows;
         l.segs = a(usize, l.ks + 4 * drafts, 8);
         l.absorb = l.segs + @sizeOf(context.Segment) * streams;
         l.top_ids = a(usize, l.absorb + 4 * c.window, 8);
@@ -51,6 +53,11 @@ pub const Layout = struct {
         return l;
     }
 };
+
+/// Device pointer to the per-row block attention mask when causal, else null for full-block attention.
+pub fn attentionMask(causal: bool, dev: u64, l: Layout) ?u64 {
+    return if (causal) dev + l.mask else null;
+}
 
 /// What the launches read: the drafter, the target's model (embedding, head), the activation kind.
 pub const Net = struct {
@@ -153,8 +160,8 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
         const parts = dops.Partials.at(try o.arena.take(dops.Partials.bytes(B, c.heads)), B, c.heads);
         var shape = at;
         shape.layer = i;
-        // the ring holds absorbed rows only (block keys come from k32 and v); no mask: a row sees its whole block
-        try dops.attention(o, q32, k32, v, null, dev + l.segs, shape, parts, att);
+        // the ring holds absorbed rows only (block keys come from k32 and v); causal masks block rows past local
+        try dops.attention(o, q32, k32, v, attentionMask(c.causal, dev, l), dev + l.segs, shape, parts, att);
         const attn = try o.project(att, w.o, B, false);
         try dops.dynConv(o, attn, dyn, w.attn_base, h, h2, B, hd, c.group, 1, block);
         try o.rms(h2, w.post_norm, x, B, hd, c.eps);
@@ -189,11 +196,18 @@ test "the scalars' layout keeps every region apart and aligned" {
     c.topk = 16;
     c.rank = 256;
     const l = Layout.of(c, 3);
-    try std.testing.expect(l.pos >= l.ids + 4 * 24 and l.ks >= l.pos + 4 * 24 and l.segs >= l.ks + 4 * 21);
+    try std.testing.expect(l.pos >= l.ids + 4 * 24 and l.mask >= l.pos + 4 * 24 and l.ks >= l.mask + 4 * 24);
+    try std.testing.expect(l.segs >= l.ks + 4 * 21);
     try std.testing.expect(l.absorb >= l.segs + 24 * 3 and l.top_ids >= l.absorb + 4 * 2048);
     try std.testing.expect(l.top_vals >= l.top_ids + 4 * 21 * 16 and l.hp >= l.top_vals + 2 * 21 * 16);
     try std.testing.expect(l.total >= l.hp + 2 * 21 * 256);
     for ([_]usize{ l.segs, l.top_ids, l.hp }) |o| try std.testing.expectEqual(@as(usize, 0), o % 8);
+    try std.testing.expectEqual(@as(usize, 0), l.mask % 4);
+    try std.testing.expectEqual(@as(?u64, null), attentionMask(false, 0x10000, l));
+    try std.testing.expectEqual(@as(?u64, 0x10000 + l.mask), attentionMask(true, 0x10000, l));
+    const at: dops.Attention = .{ .rows = 24, .block_rows = 8, .heads = 16, .kv_heads = 2, .ring_rows = 2064, .window = 2048, .layer = 0 };
+    try std.testing.expect(at.check(true));
+    try std.testing.expect(at.check(false));
 }
 
 test "a frame refuses a block under two rows or past the config's, before it takes or launches anything" {
