@@ -204,7 +204,8 @@ pub fn many(h: *LaneHost) bool {
     var began: std.ArrayList(i96) = .empty;
     defer began.deinit(h.gpa);
     var took = false;
-    while (true) {
+    const cap = h.core.backend.vtable.many_max;
+    while (cap == 0 or jobs.items.len < cap) { // the rest stay queued: their own pass delivers sooner
         const job = switch (h.takeJob()) {
             .none => break,
             .failed => {

@@ -132,6 +132,10 @@ pub const Backend = struct {
         many_rows: u32 = 0,
         /// Streams one prefill_many pass takes at most (0: all it is given; past its own limit it says false).
         many_streams: u32 = 0,
+        /// prefill_many also takes prompts resuming a kept state (TF_GLM_MULTI_FILL); false: they fill by chunks.
+        many_resumed: bool = false,
+        /// Streams one prefill_many call takes at most, the rest left queued for the next (0: max_together).
+        many_max: u8 = 0,
         /// Draw the first token from the prompt's last row at `position`; a handle to it.
         first: *const fn (ptr: *anyopaque, s: *Stream, position: u64) anyerror!u64,
         /// Feed one token and queue the draw of the next at `position` (a one-token round); a handle to it.
