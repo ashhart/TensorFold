@@ -300,7 +300,8 @@ pub const Rowdot = struct {
         if (self.short and !self.tiles) return self.plain(rig.s, self.out, self.shape.k - 32);
         if (!self.tiles) return self.plain(rig.s, self.out, self.shape.k);
         const x = if (self.short) self.planted else self.dev[0];
-        try ops.rowdot(self.kern, rig.s, x, self.dev[1], self.tile_out, self.tile_rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
+        const kern = if (self.prompt_64x16) ops.contractKernels(self.kern) else self.kern.*;
+        try ops.rowdot(&kern, rig.s, x, self.dev[1], self.tile_out, self.tile_rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
         if (self.tile_out != self.out) {
             const b: cuda.DeviceBuffer = .{ .d = rig.gpu.d, .ptr = self.out, .len = self.outBytes(), .borrowed = true };
             try b.copyFrom(0, self.tile_out, self.outBytes(), rig.s.handle);
