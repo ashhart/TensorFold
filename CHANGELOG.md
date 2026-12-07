@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
+
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
