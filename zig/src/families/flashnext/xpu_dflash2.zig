@@ -19,6 +19,7 @@ pub const quantGroup = quant.quantGroup;
 pub const dequant = quant.dequant;
 pub const QuantJob = quant.QuantJob;
 pub const quantize = quant.quantize;
+pub const targetCheck = quant.targetCheck;
 pub const rowView = quant.rowView;
 pub const viewOffsets = quant.viewOffsets;
 pub const tpCheck = quant.tpCheck;
@@ -134,6 +135,7 @@ pub const Drafter = struct {
     out_p: *anyopaque, // [16] f32
     host_id: []i32 = &.{},
     host_p: []f32 = &.{},
+    evs: [ld.max_tp]ze.H = @splat(null), // TP > 1: rank 0's drafts reach the other ranks
     /// Rows of a prompt below this position are not absorbed (Engine.prefillSpan: the prompt's last window).
     skip_below: usize = 0,
 
@@ -149,6 +151,10 @@ pub const Drafter = struct {
         if ((vocab + topk_groups - 1) / topk_groups > topk_slice) return error.DrafterVocabMismatch;
         // a tap is read right after the next layer's attention readout, so the last target layer cannot be one
         for (cfg.tapList()) |t| if (t + 1 >= target_layers) return error.DrafterTapOutOfRange;
+        quant.targetCheck(d.model.fp8) catch |err| {
+            std.log.err("dflash2 drafter: the target is 4-bit; the drafter runs only with the FP8 target, which reads its BF16 weights as they are", .{});
+            return err;
+        };
         try d.loadDFlash2();
 
         const st_path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors" });
@@ -304,6 +310,12 @@ pub const Drafter = struct {
         if (ss.ring) |p| d.freeBuf(p, df.ringBytes());
         if (ss.vtaps) |p| d.freeBuf(p, df.vtapsBytes());
         ss.* = .{};
+    }
+
+    /// A pass's tap rows: the context taps from row `firstRow` in place, else the verify window's taps from row 0.
+    pub fn passTaps(df: *const Drafter, ss: *const SeqState, inplace: bool, pos0: usize, rows: usize) ?struct { taps: *anyopaque, row0: usize } {
+        if (inplace) return .{ .taps = df.taps, .row0 = Cursor.firstRow(pos0, rows, df.skip_below, df.ring) };
+        return .{ .taps = ss.vtaps orelse return null, .row0 = 0 };
     }
 
     /// No context: the cursors restart and the ring holds zeros.
