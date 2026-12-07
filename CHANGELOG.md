@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
+
 - MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
 
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
@@ -47,7 +49,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: `TF_DSV41_LANE_ALLOC=1` uses the lane core's measured-width and copy-window allocator (priced copy trimming, root copies, live row costs) instead of a fixed cost table, with every rank making the same choice; target verification is unchanged, so tokens are identical; off by default (#4524).
 
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
-- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` makes one prompt dispatch for each gate, up and down projection of a layer over all nonempty experts, keeping each expert's tiles and output bytes; unset or `0` keeps the per-expert calls (#5440).
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
 
