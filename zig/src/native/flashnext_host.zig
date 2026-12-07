@@ -591,6 +591,7 @@ test "a drained Flash Next host is unhealthy before another submit" {
 }
 
 test {
+    _ = images;
     _ = @import("flashnext_host_close_test.zig");
     _ = @import("flashnext_reply_keep.zig");
 }

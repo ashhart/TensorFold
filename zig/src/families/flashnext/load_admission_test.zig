@@ -242,7 +242,7 @@ test "bare text FSR options refuse by name while resident and prefixed metadata 
     }
 }
 
-test "inspect and check admit the pinned 4-bit 35B metadata as text-only and refuse malformed variants" {
+test "inspect and check admit the pinned 4-bit 35B metadata and refuse malformed variants" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try fixture(tmp, q35_4bit_config, q35_4bit_index);
@@ -252,12 +252,11 @@ test "inspect and check admit the pinned 4-bit 35B metadata as text-only and ref
     try std.testing.expectEqual(shape.Id.qwen4_35b, admitted.shape.id);
     try std.testing.expect(!admitted.has_mtp);
     try std.testing.expectEqual(admitted, try admission.checkAdmitted(a, io, dir));
-    try std.testing.expect(admission.openRefusal(admitted, false, false, false, null, null) == null);
-    try std.testing.expect(admission.openRefusal(admitted, true, false, false, null, null) != null);
-    try std.testing.expect(admission.openRefusal(admitted, false, true, false, null, null) != null);
-    try std.testing.expect(admission.openRefusal(admitted, false, false, true, null, null) != null);
-    try std.testing.expect(admission.openRefusal(admitted, false, false, false, 2, null) != null);
-    try std.testing.expect(admission.openRefusal(admitted, false, false, false, null, 0.5) != null);
+    try std.testing.expect(admission.openRefusal(admitted, false, false, null, null) == null);
+    try std.testing.expect(admission.openRefusal(admitted, true, false, null, null) != null);
+    try std.testing.expect(admission.openRefusal(admitted, false, true, null, null) != null);
+    try std.testing.expect(admission.openRefusal(admitted, false, false, 2, null) != null);
+    try std.testing.expect(admission.openRefusal(admitted, false, false, null, 0.5) != null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "model-00001-of-00007.safetensors", .{}));
     try std.testing.expectError(error.FileNotFound, tmp.dir.openDir(io, "zig-pack", .{}));
 
@@ -286,7 +285,7 @@ test "inspect and check admit the pinned 4-bit 35B metadata as text-only and ref
     try std.testing.expectError(error.IncompleteFlashAffine, admission.check(a, io, d2));
 }
 
-test "inspect admits the pinned 35B metadata as text-only without touching any shard or pack directory" {
+test "inspect admits the pinned 35B metadata without touching any shard or pack directory" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try fixture(tmp, q35_config, q35_index);
@@ -309,7 +308,7 @@ test "inspect reports the 125B fixture with its MTP head" {
     try std.testing.expect(admitted.has_mtp);
 }
 
-test "check admits the pinned 35B metadata as text-only without touching any shard or pack directory" {
+test "check admits the pinned 35B metadata without touching any shard or pack directory" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try fixture(tmp, q35_config, q35_index);
@@ -322,16 +321,17 @@ test "check admits the pinned 35B metadata as text-only without touching any sha
 }
 
 test "openRefusal rejects unsupported 35B modes and missing MTP options before load" {
-    const s35: admission.Admitted = .{ .shape = shape.qwen4_35b, .has_mtp = false };
-    try std.testing.expect(admission.openRefusal(s35, false, false, false, null, null) == null);
-    try std.testing.expect(admission.openRefusal(s35, false, false, false, 0, null) == null);
-    try std.testing.expect(admission.openRefusal(s35, true, false, false, null, null) != null);
-    try std.testing.expect(admission.openRefusal(s35, false, true, false, null, null) != null);
-    try std.testing.expect(admission.openRefusal(s35, false, false, true, null, null) != null);
-    try std.testing.expect(admission.openRefusal(s35, false, false, false, 2, null) != null);
-    try std.testing.expect(admission.openRefusal(s35, false, false, false, null, 0.5) != null);
+    for ([_]bool{ false, true }) |bare| {
+        const s35: admission.Admitted = .{ .shape = shape.qwen4_35b, .has_mtp = false, .bare_text = bare };
+        try std.testing.expect(admission.openRefusal(s35, false, false, null, null) == null);
+        try std.testing.expect(admission.openRefusal(s35, false, false, 0, null) == null);
+        try std.testing.expect(admission.openRefusal(s35, true, false, null, null) != null);
+        try std.testing.expect(admission.openRefusal(s35, false, true, null, null) != null);
+        try std.testing.expect(admission.openRefusal(s35, false, false, 2, null) != null);
+        try std.testing.expect(admission.openRefusal(s35, false, false, null, 0.5) != null);
+    }
     const s125: admission.Admitted = .{ .shape = shape.flashnext_125b, .has_mtp = true };
-    try std.testing.expect(admission.openRefusal(s125, true, true, true, 2, 0.5) == null);
+    try std.testing.expect(admission.openRefusal(s125, true, true, 2, 0.5) == null);
 }
 
 test "a 35B index with a partial MTP head is refused for the missing tensors" {

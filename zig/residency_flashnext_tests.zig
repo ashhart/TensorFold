@@ -191,6 +191,55 @@ test "Flash Next vision memory: metadata prices tower alignment once and both im
     try std.testing.expect(plan.weights >= plan.source and plan.scratch > 0);
 }
 
+test "Flash Next vision memory: Qwen4-35B-A3B out_hidden=2048 tower plan and outputs match its 4096-byte row width" {
+    const Config = @import("src/core/qwen_vl/config.zig").Config;
+    const base: Config = .{
+        .depth = 1,
+        .hidden = 4,
+        .heads = 1,
+        .intermediate = 8,
+        .out_hidden = 2560,
+        .patch = 2,
+        .temporal = 2,
+        .merge = 2,
+        .positions = 4,
+        .image_token = 1,
+        .vision_start = 2,
+        .vision_end = 3,
+        .min_pixels = 16,
+        .max_pixels = 1024,
+        .rescale = 1,
+        .mean = @splat(0),
+        .std = @splat(1),
+    };
+    var c35 = base;
+    c35.out_hidden = 2048;
+    const tower = @import("src/core/qwen_vl/tower.zig");
+    const plan_125 = try tower.memoryPlan(a, base, 8);
+    const plan_35 = try tower.memoryPlan(a, c35, 8);
+    try std.testing.expectEqual(try tower.planBytes(a, c35, 8), plan_35.weights + plan_35.scratch);
+    try std.testing.expect(plan_35.weights >= plan_35.source and plan_35.weights < plan_125.weights and plan_35.scratch == plan_125.scratch);
+    var record: mtl.Record = .{ .gpa = a };
+    defer record.deinit();
+    const shape35 = @import("flashnext_memory").shape.qwen4_35b;
+    const row: usize = shape35.hidden * 2;
+    try std.testing.expectEqual(@as(usize, 4096), row);
+    var run: fz.Run = .{ .arena = a, .device = record.device(), .queue = record.queue(), .shape = shape35, .load_limit = @import("flashnext_memory").margin + 5 * row };
+    defer {
+        while (run.held.items.len > 0) run.release(run.held.items[run.held.items.len - 1]);
+        run.held.deinit(a);
+    }
+    try std.testing.expectError(error.FlashNextMemoryShortfall, fz.vision_memory.outputs(mtl.Buffer, &run, 2, 1, row, mtl.ResourceOptions.shared));
+    try std.testing.expectError(error.FlashNextMemoryShortfall, fz.vision_memory.outputs(mtl.Buffer, &run, 1, 2, row, mtl.ResourceOptions.shared));
+    try std.testing.expectEqual(@as(usize, 0), record.device().allocated());
+    const out = try fz.vision_memory.outputs(mtl.Buffer, &run, 1, 1, row, mtl.ResourceOptions.shared);
+    try std.testing.expectEqual(@as(usize, 4 * row), out.rows.length());
+    try std.testing.expectEqual(@as(usize, row), out.temporary.length());
+    out.temporary.deinit();
+    out.rows.deinit();
+    try record.allFreed();
+}
+
 test "Flash Next vision memory: both native entries budget metadata before loading and the builder uses guarded factories" {
     inline for (.{ @embedFile("src/native/flashnext_host.zig"), @embedFile("src/native/flashnext_batch_host.zig") }) |source| {
         const at = std.mem.indexOf(u8, source, "pub fn openConfigured(").?;
@@ -202,7 +251,7 @@ test "Flash Next vision memory: both native entries budget metadata before loadi
     try std.testing.expect(std.mem.indexOf(u8, source, "memory.loadTower(*Tower") != null);
     try std.testing.expect(std.mem.indexOf(u8, source, "memory.outputs(mtl.Buffer, eng.r") != null);
     try std.testing.expect(std.mem.indexOf(u8, source, "eng.r.device.buffer(") == null);
-    try std.testing.expect(std.mem.indexOf(u8, source, "Tower.loadWith(") != null);
+    try std.testing.expect(std.mem.indexOf(u8, source, "Tower.loadWithPrefixes(") != null);
 }
 
 test "Flash Next cleanup: actual constructor prefix unwinds a later guard refusal and retries on the same device" {
@@ -235,4 +284,5 @@ test "Flash Next cleanup: actual constructor prefix unwinds a later guard refusa
 
 test {
     _ = @import("src/families/flashnext/owned_test.zig");
+    _ = @import("src/core/qwen_vl/weights.zig");
 }

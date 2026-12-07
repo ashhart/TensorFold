@@ -311,9 +311,9 @@ pub const Hooks = struct {
         var ce: [2]variants.Const = undefined;
         const ev = try variants.oneRow(s.p.r, "qa_embed_rows@embed", variants.width(&ce, "BITS", "GS", m.embed_w));
         try s.p.r.callRows("qa_embed_rows@embed", s.rows, &.{ b.ids, m.embed[0], m.embed[1], m.embed[2] }, &.{b.h[0]}, ev);
-        if (m.vis) |v| for (v.spans) |sp| if (vis_prompt.VisPrompt.overlap(sp, s.pos, s.rows)) |o| { // the image rows
+        if (m.vis) |v| if (v.rows) |rows_buf| for (v.spans) |sp| if (vis_prompt.VisPrompt.overlap(sp, s.pos, s.rows)) |o| { // the image rows
             const row = s.p.r.shape.wide() * 2; // the embedding's row: a copy for each of the four streams
-            s.p.copyWords(.{ .b = v.rows, .off = o[1] * row }, b.h[0].at(o[0] * row), o[2] * row / 4);
+            s.p.copyWords(.{ .b = rows_buf, .off = o[1] * row }, b.h[0].at(o[0] * row), o[2] * row / 4);
         };
     }
     pub fn wait(_: *Hooks, i: usize) segments.Wait {
