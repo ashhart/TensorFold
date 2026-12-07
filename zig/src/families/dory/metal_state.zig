@@ -6,6 +6,7 @@ const schedule = @import("schedule.zig");
 const memory = @import("memory.zig");
 
 pub const promptRowsForRam = memory.promptRowsForRam;
+pub const prompt_row_tiers = memory.prompt_row_tiers;
 
 const Config = config.Config;
 const Schedule = schedule.Schedule;
@@ -16,8 +17,8 @@ pub const window_rows: usize = 16;
 pub const batch_rows: usize = 64;
 /// Maximum shared decode/verify batch rows across all Mac tiers (n=16 drafted streams x 16 rows on 128+ GiB hosts).
 pub const max_batch_rows: usize = 256;
-/// Widest prompt chunk on 32 GB+ hosts.
-pub const prompt_rows: usize = 2048;
+/// Widest prompt chunk: promptRowsForRam's top tier (over 36 GiB, or RAM unknown); the model holds the one it picked.
+pub const prompt_rows: usize = prompt_row_tiers[prompt_row_tiers.len - 1];
 /// GPU top-k sampler slice count and max-k matching nemotron_sample.metal / inkling2/sample.metal.
 pub const sample_slices: usize = 32;
 pub const sample_kmax: usize = 64;
