@@ -9,7 +9,7 @@ const a = t.allocator;
 const MiB = 1 << 20;
 const rules: pc.Rules = .{ .min_prompt = 0, .min_gap = 1, .lookahead = 1 };
 
-fn options(root: []const u8, cap: u64, reclaim: ?bool) rows.Options {
+fn options(root: []const u8, cap: u64, reclaim: bool) rows.Options {
     return .{ .sync_writes = true, .root = root, .identity = 853, .cap = cap, .floor = 0, .daily = 1 << 40, .lookahead = 1, .reclaim_others = reclaim };
 }
 
@@ -38,7 +38,7 @@ test "learn cap: a fresh identity saves under the cap whatever an older identity
     var prompt: [3000]u32 = undefined;
     for (&prompt, 0..) |*token, i| token.* = @intCast(29 + i % 983);
     var f: fake.Fake = .{ .gpa = a, .prompt = &prompt };
-    const r = try rows.Rows.open(a, f.snapshots(), options(root, 1024 * MiB, null)); // the default
+    const r = try rows.Rows.open(a, f.snapshots(), options(root, 1024 * MiB, false)); // the default
     defer r.deinit();
     var s = pc.Store.init(a, f.snapshots(), rules, 1 << 30);
     defer s.deinit();
