@@ -35,7 +35,8 @@ const Harness = struct {
             .planned = planned,
             .spill = spill,
             .sync_writes = sync,
-            .staging_bytes = 2 << 20,
+            // Async spills admit the fixed two-slot handoff; sync and ordinary sliced fixtures keep their limits.
+            .staging_bytes = if (!sync and spill != .off) 9 << 20 else 2 << 20,
             .cadence = policy,
         });
         return h;
@@ -236,7 +237,7 @@ test "rows cadence leak: deferred planned starts are released on spill, failed w
         try t.expectEqual(@as(usize, 0), h.r.cadence.deferred.items.len);
         try t.expectEqual(@as(u64, 2), h.r.counts.writes);
     }
-    // 2. Spill promotion hits failed write (sync GatherFailed and async I/O failure): cloned starts must not leak.
+    // 2. Spill promotion hits a synchronous or streamed gather failure: cloned starts must not leak.
     for ([_]bool{ true, false }) |sync| {
         const h = try Harness.open(if (sync) "leak-fail-sync" else "leak-fail-async", .finish, sync, true, policy);
         defer h.close();
@@ -247,6 +248,7 @@ test "rows cadence leak: deferred planned starts are released on spill, failed w
         try t.expect(h.r.cadence.deferred.items[0].starts.len > 0);
         h.f.gathers = 0;
         h.s.remove(1);
+        if (!sync) try waits.published(h.r); // streamed gather failures are accounted when the worker completes
         try t.expectEqual(@as(usize, 0), h.r.cadence.deferred.items.len);
         try t.expect(h.r.counts.failed > 0 or h.r.counts.skipped > 0);
     }

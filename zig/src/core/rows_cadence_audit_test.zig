@@ -45,7 +45,8 @@ const Harness = struct {
             .planned = planned,
             .spill = spill,
             .sync_writes = sync,
-            .staging_bytes = 4 << 20,
+            // Async spills admit the fixed two-slot handoff; sync and ordinary sliced fixtures keep their limits.
+            .staging_bytes = if (!sync and spill != .off) 9 << 20 else 4 << 20,
             .cadence = policy,
         });
         return h;
