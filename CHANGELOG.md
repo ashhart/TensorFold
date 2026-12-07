@@ -19,6 +19,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- DeepSeek-V4.1: 89 more runtime settings, `TF_TP_KERNEL_IMAGE` among them, are checked by the shared environment validator when the family opens on CUDA or Metal, before assets or GPU memory; a malformed value is refused by name with its accepted forms. Defaults and documented values are unchanged. Text outside a setting's accepted forms, which some readers ignored or read as on or off, is now refused at startup. The calibration, asset and Engram rows are now checked when DeepSeek opens, not at every Metal start (#3557).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
