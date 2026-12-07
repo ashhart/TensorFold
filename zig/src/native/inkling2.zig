@@ -40,25 +40,25 @@ const AttachedDrafter = union(enum) {
     }
     fn streamFixed(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark_host.fitFor(dspark.Drafter).fixed,
+            .dspark => dspark_host.fit().fixed,
             .dflash2 => dflash2.streamBytes(),
         };
     }
     fn streamToken(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark_host.fitFor(dspark.Drafter).lane,
+            .dspark => dspark_host.fit().lane,
             .dflash2 => 0,
         };
     }
     fn sharedToken(a: AttachedDrafter) u64 {
         return switch (a) {
-            .dspark => dspark_host.fitFor(dspark.Drafter).shared,
+            .dspark => |d| dspark.Drafter.scoreBytes(1, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
             .dflash2 => 0,
         };
     }
     fn reservedBytes(a: AttachedDrafter, streams: u64, window: usize) u64 {
         return switch (a) {
-            .dspark => streams * dspark_host.laneBytes(window) + dspark.Drafter.scoreBytes(window) - dspark.Drafter.scoreBytes(0),
+            .dspark => |d| streams * dspark_host.laneBytes(window) + dspark.Drafter.scoreBytes(window, d.units.held()) - dspark.Drafter.scoreBytes(0, d.units.held()),
             .dflash2 => streams * dflash2.streamBytes(),
         };
     }
