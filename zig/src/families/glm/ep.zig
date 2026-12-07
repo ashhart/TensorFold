@@ -8,12 +8,10 @@ const Pass = @import("pass.zig").Pass;
 const settings = @import("../../core/tp_settings.zig");
 const control = @import("ep_control.zig");
 const Ref = @import("weights.zig").Ref;
-
 pub const Settings = settings.Settings;
 pub const readSettings = settings.read;
 pub const Identity = control.Identity;
 pub const Request = control.Request;
-
 const D = 4096;
 const TOPK = 8;
 const MAXR = 16;
@@ -38,11 +36,9 @@ const post_timeout = 30 * 24_000_000;
 const transfer_budget_ns = std.time.ns_per_s; // one native send and its flush
 const arrival_budget_ns = 10 * std.time.ns_per_s; // the peer reaching the same exchange, then its send
 const failed_event = std.math.maxInt(u64);
-
 fn recvAt(x: u64) usize {
     return RECV + @as(usize, @intCast(x % 2)) * SLOT;
 }
-
 fn sendAt(x: u64) usize {
     return SEND + @as(usize, @intCast(x % 2)) * (PAGE + SLOT) + PAGE;
 }
@@ -55,9 +51,7 @@ const MINE = L_COUNT + 256;
 const THEIRS = MINE + MAXP * 4;
 const COUNTS = THEIRS + MAXP * 4; // [mine, theirs]
 const LISTS = COUNTS + 256;
-
 const source = @import("kernel_sources").glm_ep;
-
 pub const Ep = struct {
     benchmark_group: ?[]const u8 = null,
     rank: u32,
@@ -211,7 +205,6 @@ pub const Ep = struct {
     pub fn submit(t: *Ep) void {
         t.submitted.store(t.x, .release);
     }
-
     fn list(t: *const Ep, off: usize) Ref {
         return .{ .buf = t.lists, .off = off };
     }
@@ -603,4 +596,3 @@ test "a paired load that fails after the link is up closes the link: its unwind 
     const unwind = std.mem.indexOfPos(u8, src, up, "errdefer if (e.ep) |ep| ep.deinit(gpa);") orelse return error.TestNoUnwind; // main: none
     try std.testing.expect(unwind < warm);
 }
-
