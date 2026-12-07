@@ -61,6 +61,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 
+- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps the previous add) the bf16 vector add handles mixed normal and subnormal inputs without overflow, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
+
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
@@ -306,8 +308,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Molmo3-4B has native host config and F32 tensor layout checks (#6292).
 
 - `pull` and `start` name the path and the setting (HF_HUB_CACHE, HF_HOME or the default) when part of the model cache folder is a file, instead of a bare NotDir.
-
-- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps the previous add) the bf16 vector add handles mixed normal and subnormal inputs without overflow, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579).
 
 - macOS host checks: the qwen35 cache check's host module imports living (#6071). Thanks to @joshuaswarren.
 

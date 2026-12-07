@@ -778,7 +778,7 @@ reports the setting's own value, does not count as logging.
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
-| `TF_QWEN4_PROFILE` | release, tool | logs |
+| `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
@@ -875,7 +875,7 @@ reports the setting's own value, does not count as logging.
 | `TF_TP_STATS` | release, tool, test | logs |
 | `TF_TP_TRACE` | release, tool, test | logs |
 | `TF_TP_WORLD` | release, tool, test | other |
-| `TF_VULKAN_BF16_ADD_FIX` | release, tool, test | other |
+| `TF_VULKAN_BF16_ADD_FIX` | test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |
