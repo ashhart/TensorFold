@@ -384,7 +384,17 @@ pub const Server = struct {
         const a = srv.arena.allocator();
         problem.* = blk: {
             const dir = std.Io.Dir.cwd();
-            const tok = srv.config.release_tokenizer_json orelse (dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "tokenizer.json" }) catch break :blk "out of memory", a, .limited(256 << 20)) catch break :blk "the checkpoint has no tokenizer.json");
+            const tok = srv.config.release_tokenizer_json orelse blk_tok: {
+                for ([_][]const []const u8{
+                    &.{ srv.config.model_dir, "tokenizer.json" },
+                    &.{ srv.config.model_dir, "tokenizer-compat", "tokenizer.json" },
+                    &.{ srv.config.model_dir, "tokenizer", "tokenizer.json" },
+                }) |parts| {
+                    const p = std.fs.path.join(a, parts) catch break :blk "out of memory";
+                    if (dir.readFileAlloc(srv.io, p, a, .limited(256 << 20))) |bytes| break :blk_tok bytes else |_| {}
+                }
+                break :blk "the checkpoint has no tokenizer.json";
+            };
             const cfg_text = dir.readFileAlloc(srv.io, std.fs.path.join(a, &.{ srv.config.model_dir, "config.json" }) catch break :blk "out of memory", a, .limited(16 << 20)) catch break :blk "the checkpoint has no config.json";
             const cfg = switch (json.parse(a, cfg_text) catch break :blk "out of memory") {
                 .ok => |v| v,
