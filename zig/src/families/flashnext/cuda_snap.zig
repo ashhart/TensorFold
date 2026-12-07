@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next prompt states for the shared prompt cache: one stream's caches after `at` tokens, copied on the device.
+        //! Flash Next prompt states for the shared prompt cache.
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -24,12 +24,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A state's shape for its disk image (cuda_disk.zig, one rank, the whole layer): layer counts and bytes a row.
         pub const shape = .{ .linear = wt.linear_n, .attn = wt.attn_n, .conv = sizes.convBytes(.full), .state = sizes.stateBytes(.full), .kv_row = Heads.full.kvRow(), .index_row = index_row, .ratio = wt.index_ratio, .tail = tail_bytes };
 
-        /// One attention cache's first `at` key, value and indexer-key rows at heads `h`, and the pooled blocks they complete.
+        /// One attention cache's first `at` key, value and indexer-key rows.
         fn attnBytes(at: usize, h: Heads) usize {
             return at * (2 * h.kvRow() + index_row) + at / wt.index_ratio * index_row;
         }
 
-        /// Device bytes a state at the model's heads `h` after `at` tokens takes: fixed DeltaNet pieces, attention by token.
+        /// Device bytes a state at the model's heads after `at` tokens takes.
         pub fn bytes(at: usize, head: bool, h: Heads) usize {
             return bytesOf(at, head, h, no_extra);
         }
@@ -38,12 +38,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Extra = [2]usize;
         pub const no_extra: Extra = .{ 0, 0 };
 
-        /// The slots `seq` holds past the model's own layers: the extra passes' states and caches (none without an adapter).
+        /// Slots `seq` holds past model layers: extra passes states and caches (none without adapter).
         pub fn extraOf(seq: *const prompt.Seq) Extra {
             return .{ seq.conv.len -| wt.linear_n, seq.kc.len -| wt.attn_n };
         }
 
-        /// `bytes` with `x` extra slots: each DeltaNet one a layer's conv window and state, each attention one its rows.
+        /// `bytes` with `x` extra slots: DeltaNet conv window + state, attention rows.
         pub fn bytesOf(at: usize, head: bool, h: Heads, x: Extra) usize {
             const own = (wt.linear_n + x[0]) * (sizes.convBytes(h) + sizes.stateBytes(h)) + (wt.attn_n + x[1]) * attnBytes(at, h) + tail_bytes;
             return own + if (head) attnBytes(at, head_heads) else 0;
@@ -58,11 +58,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             head: bool,
             /// The model's heads its pieces hold (the saved sequence's): a sequence of other heads cannot take it.
             heads: Heads = .full,
-            /// The extra passes' slots past the model's own (--loop-adapter): only a sequence with the same takes it; no disk.
+            /// Extra pass slots past model layers (--loop-adapter): matching sequence only; no disk.
             extra: Extra = no_extra,
         };
 
-        /// Where a kept state's pieces sit in its buffer (move's order) for a pass's marks (Hooks.marks): whole heads only.
+        /// Where a kept state's pieces sit in its buffer (move's order).
         pub const layout = struct {
             const conv_bytes = sizes.convBytes(.full);
             const state_bytes = sizes.stateBytes(.full);
@@ -85,10 +85,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const Way = enum { save, restore, rows };
 
-        /// A piece `move` copies: `layers` buffers of `n` bytes, rows of `row` bytes (0: whole) a `per`-position block each.
+        /// A piece `move` copies: `layers` buffers of `n` bytes.
         pub const Piece = struct { layers: usize, n: usize, row: usize = 0, per: usize = 1 };
 
-        /// `move`'s pieces in order at `at` and the model's heads `h` (the disk image's at full): DeltaNet, attention, tail.
+        /// `move`'s pieces in order at `at` and the model's heads.
         pub const Order = struct { p: [11]Piece, len: usize };
 
         pub fn order(at: usize, head: bool, h: Heads) Order {
@@ -106,7 +106,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .p = o, .len = if (head) 11 else 7 };
         }
 
-        /// An attention cache's pieces for `at` rows: complete pooled blocks only (the rest pool again as later rows land).
+        /// An attention cache's pieces for `at` rows: complete pooled blocks only.
         fn attnOrder(layers: usize, at: usize, h: Heads) [4]Piece {
             return .{
                 .{ .layers = layers, .n = at * h.kvRow(), .row = h.kvRow() },
@@ -138,7 +138,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (p.n == 0) continue;
                     if (n == out.len) return error.SnapShape;
                     of[n] = @intCast(pi);
-                    // the model's caches on the stream's pages; the head's too in a pool lane (the layer after the model's)
+                    // the model's caches on the stream's pages; the head's too in a pool lane
                     const head = pi >= 7 and d != null and d.?.pg.pt != 0;
                     if ((pi >= 2 and pi < 6) or head) if (seq.paged) |*pg| {
                         const part: pages.Part = @fromBackingInt(@intCast(if (head) pi - 7 else pi - 2));
@@ -162,7 +162,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return pi < 2 or pi == 6;
         }
 
-        /// The parts to (`save`, `rows`) or from the buffer at `base` on `stream`; `.rows`: the ones it takes, at kept offsets.
+        /// The parts to or from the buffer at `base` on `stream`.
         fn move(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, base: u64, at: usize, way: Way) !void {
             var store: [max_parts]W.Part = undefined;
             var of: [max_parts]u8 = undefined;
@@ -203,7 +203,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return snap;
         }
 
-        /// A kept state for position `at` that a pass running past it fills (Hooks.marks); `finish` adds the attention rows.
+        /// A kept state for position `at` that a pass running past it fills.
         pub fn prepare(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, history: [2]i64, head: bool, heads: Heads) !*Snap {
             const snap = try gpa.create(Snap);
             errdefer gpa.destroy(snap);
@@ -219,7 +219,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try move(stream, seq, d, snap.buf.ptr, snap.at, .rows);
         }
 
-        /// `seq` (and the head's cache, with `d`) becomes `snap`'s state; refused before any copy when it cannot hold it.
+        /// `seq` becomes `snap`'s state; refused when it cannot hold it.
         pub fn restore(stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft, snap: *const Snap) !void {
             if (snap.at > seq.cap) return error.SequenceTooShort;
             if (!snap.heads.eql(seq.heads)) return error.SnapShape;

@@ -31,7 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             n += 1;
             t.n = @intCast(n);
             try rollJobs(o, &t, keep);
-            // --loop-adapter: each extra pass's DeltaNet slots past linear_n move on the same way (their own saved rows)
+            // --loop-adapter: extra pass DeltaNet slots past linear_n move the same way (own saved rows)
             if (d.loop) |*x| {
                 var u: parts.RollJobs = .{};
                 for (0..x.slots.len) |j| {
@@ -98,16 +98,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// The replay of `keep` kept rows; its ~146 launches as one graph on each rank, keyed by every buffer they touch.
+        /// The replay of `keep` kept rows; its ~146 launches as one graph.
         pub fn replay(e: *prompt.Engine, s: *parts.Scratch, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
             return graphed(e, s, seq, d, keep, Replay{ .e = e, .st = e.stream.*, .s = s, .seq = seq, .d = d, .keep = keep });
         }
 
-        /// `r` (no collective runs in it) as the engine's rollback graph for these buffers and rows, or eagerly when off.
+        /// `r` as the engine's rollback graph for these buffers and rows.
         pub fn graphed(e: anytype, s: *const parts.Scratch, seq: anytype, d: anytype, keep: usize, r: anytype) !void {
             if (!window_graph.enabled()) return r.run();
             var key: window_graph.RollbackKey = .init(seq, d, keep, s);
-            // --loop-adapter: the extra slots' states are in the key already; each extra pass's Keep (saved rows) joins it
+            // --loop-adapter: extra slot states are already in key; each extra pass Keep (saved rows) joins
             if (looped(d)) {
                 if (!loop_graphs.graphsOn()) return r.run();
                 var g: loop_graphs.Digest = .{};

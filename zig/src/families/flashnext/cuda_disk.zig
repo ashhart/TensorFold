@@ -99,7 +99,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// A state from a stream that did not draft lacks the head's rows: off disk.
                 pub fn whole(c: *const Target, st: *const State) bool {
-                    // a state with --loop-adapter's extra slots has no disk image (partsOf names the model's own layers)
+                    // a state with --loop-adapter extra slots has no disk image (partsOf names model layers)
                     return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and std.meta.eql(st.extra, snap.no_extra);
                 }
 
@@ -131,7 +131,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 // TF_FLASHNEXT_CHUNK_SOLO and _CHUNK as resolved: a pass's rows alone, and beside a decoding stream
                 e.chunk,
                 e.busy_chunk,
-                // TF_FLASHNEXT_GDN_FUSED, _GDN_CHAIN_TPR in bit 1 and _ROUTED_PLAN in bit 2 (unset leaves the key as it was)
+                // TF_FLASHNEXT_GDN_FUSED, _GDN_CHAIN_TPR (bit 1) and _ROUTED_PLAN (bit 2)
                 @intFromBool(f.gdn_fused) | @as(u64, @intFromBool(f.gdn_chain_tpr)) << 1 | @as(u64, @intFromBool(f.routed_plan)) << 2,
                 // TF_FLASHNEXT_HC_FUSE, TF_FLASHNEXT_READOUT_FUSED in bit 1, TF_FLASHNEXT_TFQ3_MMA in bit 2
                 @intFromBool(f.hc_fuse) | @as(u64, @intFromBool(f.readout_fused)) << 1 | @as(u64, @intFromBool(f.tfq3_mma)) << 2,

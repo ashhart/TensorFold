@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! --loop-adapter with window, shared and rollback graphs and pending rows: the switches and what a graph key adds.
+        //! --loop-adapter with window, shared, rollback graphs and pending rows: switches and key digest.
         const std = @import("std");
         const parts = @import("cuda_batch_state.zig").NS(S);
         const st = @import("cuda_loop_state.zig");
@@ -18,7 +18,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_LOOP_LATE", true) catch true;
         }
 
-        /// Whether pending DeltaNet rows can serve: one GPU, and at two loop passes or more only with TF_FLASHNEXT_LOOP_LATE.
+        /// Whether pending DeltaNet rows serve: one GPU, and at >=2 loop passes only with TF_FLASHNEXT_LOOP_LATE.
         pub fn lateFits(tp: usize, loop_adapter: bool, passes: usize, loop_late: bool) bool {
             return tp == 1 and (!loop_adapter or passes <= 1 or loop_late);
         }
@@ -39,7 +39,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 for (k.loop) |*x| d.h.update(std.mem.asBytes(&x.layers));
             }
 
-            /// The adapter's scratch: a pass's kernels take these pointers (grown, they move and the graph must follow).
+            /// Adapter scratch: pass kernels take these pointers (grown, they move and graph must follow).
             pub fn scratch(d: *Digest, lp: *const st.Loop) void {
                 const s = &lp.scratch;
                 d.add(s.rows);
@@ -54,7 +54,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// `key` (window_graph's Key, SharedKey or RollbackKey) with the adapter's values: a slot of its own, `moving` mixed.
+        /// `key` (Key, SharedKey or RollbackKey) with adapter values: its own slot, `moving` mixed in.
         pub fn extend(key: anytype, moving: u64) @TypeOf(key) {
             var k = key;
             var shape: std.hash.Wyhash = .init(0x100b);

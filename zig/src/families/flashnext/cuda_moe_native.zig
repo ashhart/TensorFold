@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The MoE pass's native experts: NVFP4 or block-FP8 pairs (whole experts a rank at --tp), shared on rank 0, rank sum.
+        //! The MoE pass's native experts: NVFP4 or block-FP8 pairs, shared on rank 0.
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mixed = @import("cuda_mixed_experts.zig").NS(S);
@@ -59,7 +59,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return;
             }
             const owned = &native.experts;
-            // The last id is skipped by routed kernels. At one rank the opt-in leaves it out of the routed plan entirely.
+            // Last id is skipped by routed kernels; at one rank the opt-in leaves it out of the routed plan.
             const routed_only = self.k.forms.routed_plan and native.world == 1;
             const e = owned.count + @as(usize, @intFromBool(!routed_only));
             const item_pairs = pairs - @as(usize, @intFromBool(routed_only)) * n;
@@ -88,12 +88,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        /// One rank's down kernel and sharedScatter write every MoE slot; another rank needs y cleared for the rank sum.
+        /// Rank 0 down/sharedScatter write every MoE slot; other ranks need y cleared for the rank sum.
         pub fn clearsY(world: usize, rank: usize) bool {
             return world != 1 or rank != 0;
         }
 
-        /// `picks` as this rank's expert ids into `out`: its own experts from 0, every other id (and the shared slot) `count`.
+        /// `picks` as this rank's expert ids into `out`: its own experts from 0.
         fn ownPicks(self: anytype, picks: u64, out: u64, pairs: usize, first: usize, count: usize) !u64 {
             var a: cuda.Args = .{};
             a.add(picks);

@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The batched pass's kernels, scratch, a sequence's view, and the hooks a verify window or the MTP head passes.
+        //! The batched pass's kernels, scratch, a sequence's view, and the pass hooks.
         const std = @import("std");
         const cuda = @import("cuda");
         const gdn = @import("cuda_gdn.zig").NS(S);
@@ -51,7 +51,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const pocket_stride: usize = 128;
         /// Prompt rows one fused attention launch takes (their selections staged att_rows at a time).
         pub const fused_rows: usize = 1024;
-        /// Lanes one attention launch takes at once (fn_lanes MAX); the table: [lane][4] cache addresses, ints, row lanes.
+        /// Lanes one attention launch takes at once (fn_lanes MAX); the table of addresses.
         pub const attn_lanes: usize = 32;
         pub const lanes_ptrs: usize = (wt.layers_n / 4) * attn_lanes * 4 * 8;
         pub const lanes_bytes: usize = lanes_ptrs + (4 * attn_lanes + att_rows) * 4;
@@ -66,7 +66,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const qmm_smem: u32 = 9472;
         /// fn_gdn_chain_tpr's staged rows: 2 x 16 steps of q, k, v (128 fp32 each) and g, beta.
         pub const chain_tpr_smem: u32 = 2 * 16 * (3 * 128 * 4 + 16);
-        /// fn_gdn_fused's shared memory (its SMEM): two chain stages, two readout batches, the conv rows and 16 norm scales.
+        /// fn_gdn_fused's shared memory (SMEM): chain stages, readout batches, conv rows, scales.
         pub const gdn_fused_smem: u32 = chain_tpr_smem + 2 * 16 * 128 * 4 + 16 * 2 * 128 * 4 + 16 * 4;
         /// fn_gdn_fused's block: 256 chain threads and 128 producer threads.
         pub const gdn_fused_threads: u32 = 384;
@@ -85,7 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Which rows get the head: the last (a prompt), every row (a verify window or a round), or none.
         pub const Logits = enum { last, all, none };
 
-        /// A read-out's kept tensors (fn_back's HcKept): h and normed [rows, wide], v fp32 [rows, low (+ 4)], up, inject.
+        /// A read-out's kept tensors (fn_back's HcKept): h, normed, v fp32, up, inject.
         pub const HcKeep = struct { h: u64 = 0, normed: u64 = 0, v: u64 = 0, up: u64 = 0, inject: u64 = 0 };
 
         /// A layer's kept tensors, row strides their own widths; 0 leaves one out.
@@ -100,7 +100,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             log_ctl: u64 = 0,
             attn_hc: HcKeep = .{},
             mlp_hc: HcKeep = .{},
-            /// The mixer's and the MoE's branches [rows, dims] bf16 as the write-backs add them (the MoE's with its pocket).
+            /// The mixer's and MoE's branches [rows, dims] bf16 as the write-backs add them.
             mix_branch: u64 = 0,
             moe_branch: u64 = 0,
             /// The MoE layer (fn_back's MoeKept): its input [rows, dims] bf16, experts and weights [rows, 11].
@@ -114,7 +114,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             gated: u64 = 0,
         };
 
-        /// What a pass keeps: a drafted window's rollback (cuda_mtp.zig), or a training pass's tensors with the final mixer's.
+        /// What a pass keeps: a drafted window's rollback (cuda_mtp.zig), or a trainer's.
         pub const Keep = struct {
             layers: [layers_n]LayerKeep = @splat(.{}),
             mixer: HcKeep = .{},
@@ -124,7 +124,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A sequence of a training pass (Pass.spans): its first row and its rows.
         pub const Span = struct { at: usize, rows: usize };
 
-        /// Adds to a layer's fp32 MoE output `out` [rows, dims] (the slots' sum) before its rounding, from its input and slots.
+        /// Adds to a layer's fp32 MoE output `out` [rows, dims] before rounding.
         pub const MoeAdd = struct {
             ctx: *anyopaque,
             add: *const fn (ctx: *anyopaque, layer: usize, x: u64, ids: u64, wts: u64, out: u64, rows: usize) anyerror!void,
@@ -146,17 +146,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Device [rows, vocab] bf16 for `.all` (else the pass's own buffer for the last row).
             logits_out: u64 = 0,
             keep: ?*Keep = null,
-            /// Device [rows, wide] bf16: every row's streams after the last MoE write-back (the MTP head's input); 0: none.
+            /// Device [rows, wide] bf16: rows' streams after the last write-back; 0: none.
             streams: u64 = 0,
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
             /// The rows are prompt tokens (a fill), not a decode or verify window.
             prompt: bool = false,
-            /// The last row's scores also in seq.logits (a sync, a vocab-row copy); drafted windows' draws read device rows.
+            /// The last row's scores also in seq.logits (a sync, a vocab-row copy).
             host_logits: bool = true,
-            /// Prompt cache marks inside this pass (TF_FLASHNEXT_KEEP_INPASS): each one's states go to its kept state's buffer.
+            /// Prompt cache marks inside this pass: each one's states go to its kept buffer.
             marks: [max_marks]Mark = .{ .{}, .{} },
-            /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best around the pass, in its graph when it has one.
+            /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best in its graph.
             tail: ?*const @import("cuda_graph_tail.zig").NS(S).Tail = null,
         };
 
@@ -166,7 +166,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// One log row of a layer: k [nk, dk], v [nv, dv], decay and beta [nv, 2], fp32.
         pub const late_row_bytes: usize = (gdn.nk * gdn.dk + gdn.nv * gdn.dv + gdn.nv * 2) * 4;
 
-        /// A rolled-back lane's windows for fn_late_roll (fn_roll::Job, by value): its conv windows and the n-gram tail.
+        /// A rolled-back lane's windows for fn_late_roll (fn_roll::Job): conv, n-gram tail.
         pub const RollJob = extern struct { win: u64 = 0, hist: u64 = 0, rows: u64 = 0, stride: c_longlong = 0, taps: c_int = 0, c: c_int = 0 };
         pub const roll_jobs_max = 40;
         pub const RollJobs = extern struct { j: [roll_jobs_max]RollJob = @splat(.{}), n: c_int = 0 };
@@ -175,7 +175,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             std.debug.assert(@sizeOf(RollJob) == 40 and @sizeOf(RollJobs) == 1608);
         }
 
-        /// A prompt cache mark inside a pass: the stream's position `at` and the kept state's device buffer (base 0: none).
+        /// A prompt cache mark: the stream's position `at` and kept state's buffer (0: none).
         pub const Mark = struct { at: usize = 0, base: u64 = 0 };
         pub const max_marks = 2;
 
@@ -207,12 +207,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// Pinned bytes' uploads and the fence that says when the bytes may change (`Q`: `Uploads`, or a test's stand-in).
+        /// Pinned bytes' uploads and the fence that says when the bytes may change.
         pub fn Staging(comptime Q: type) type {
             return struct {
                 const Self = @This();
                 q: Q,
-                /// An upload was queued after the event's last record (a copy or the record failed): only a drain covers it.
+                /// An upload was queued after the event's last record: only a drain covers it.
                 open: bool = false,
 
                 /// Queues a copy from the staged bytes; until `fence` records behind it, `ready` drains the stream.
@@ -227,7 +227,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     g.open = false;
                 }
 
-                /// Returns once no queued upload reads the staged bytes: the event's wait, or a drain if one came after it.
+                /// Returns once no queued upload reads the staged bytes.
                 pub fn ready(g: *Self) !void {
                     if (!g.open) return g.q.wait();
                     try g.q.drain();
@@ -247,7 +247,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             cap: usize,
             /// A row's expert slots: the checkpoint's top-k and the shared one.
             slots: usize = slots,
-            /// The shared expert's stream (cuda_batch_side.zig); null: it runs after the routed experts on the pass's stream.
+            /// The shared expert's stream (cuda_batch_side.zig); null: after the routed experts.
             side: ?shared.Side = null,
             bufs: std.ArrayList(cuda.DeviceBuffer) = .empty,
             ids: u64 = 0,
@@ -308,7 +308,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             shared_out: u64 = 0,
             y: u64 = 0,
             branch: u64 = 0,
-            /// A layer's MoE output in fp32 [cap + 1, dims] when something adds to it, and the pocket's activations [cap, 128].
+            /// A layer's MoE output in fp32 [cap + 1, dims] when something adds to it.
             moe_f32: u64 = 0,
             pocket_act: u64 = 0,
             ple_emb: u64 = 0,
@@ -320,16 +320,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             ple_pss: u64 = 0,
             ple_nrow: u64 = 0,
             logits: u64 = 0,
-            /// A split head's local columns before the gather, or the grouped draft head's scores: head_rows * vocab bytes.
+            /// A split head's local columns, or the grouped draft head's scores.
             head_local: u64 = 0,
             head_rows: usize = 0,
-            /// hc_part's bytes (hcPartRows): a read-out that would write more refuses (Pass.readoutKeep / readoutNative).
+            /// hc_part's bytes (hcPartRows): a read-out that would write more refuses.
             hc_part_bytes: usize = 0,
             inv: u64 = 0,
             dummy: u64 = 0,
-            /// Pinned host copies of what a pass uploads (ids, positions, n-gram rows and sums), owned until the copies land.
+            /// Pinned host copies of what a pass uploads, owned until the copies land.
             host: ?cuda.HostBuffer = null,
-            /// The uploads from `host` and the event recorded after a pass's last one: the next pass waits before writing it.
+            /// The uploads from `host` and the event after the last one.
             staging: ?Staging(Uploads) = null,
 
             fn add(s: *Scratch, gpa: std.mem.Allocator, d: *const cuda.Driver, len: usize) !u64 {
@@ -348,7 +348,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return .{ 0, pos, emb, xs, tab, tab + lanes_bytes };
             }
 
-            /// Waits until the last pass's uploads have read `host` (they are queued behind its kernels), so it may change.
+            /// Waits until the last pass's uploads have read `host`, so it may change.
             pub fn ready(s: *Scratch) !void {
                 if (s.staging) |*g| try g.ready();
             }
@@ -358,7 +358,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try s.staging.?.upload(dst, src);
             }
 
-            /// Marks `host` read once the stream reaches here: every upload queued before this point has copied its bytes.
+            /// Marks `host` read once the stream reaches here.
             pub fn uploaded(s: *Scratch) !void {
                 if (s.staging) |*g| try g.fence();
             }
@@ -503,7 +503,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn free(s: *Scratch, gpa: std.mem.Allocator) void {
                 if (s.staging) |*g| {
-                    // no queued upload may still read `host`; a wait that fails has lost the context, and its copies with it
+                    // no queued upload may still read `host`; a failed wait lost the context
                     g.ready() catch {};
                     g.q.event.deinit();
                 }
@@ -539,7 +539,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const scoreStride = sizes.scoreStride;
         pub const scoreBytes = sizes.scoreBytes;
-        /// One stream's rows in a shared pass from `pos` on its own caches, and its window's rollback, hidden rows and scores.
+        /// One stream's rows in a shared pass, and its window's rollback and scores.
         pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0 };
 
         /// The engine's resident weights the pass reads.

@@ -90,7 +90,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (!p.open) return;
                 p.mark(part);
                 p.open = false;
-                // Elapsed refuses an event still pending: wait on the closing one first; if that fails, drop only its segment.
+                // Elapsed refuses a pending event: wait on closing event first; on failure drop that segment.
                 const closed = if (p.ev[p.at].synchronize()) |_| true else |_| false;
                 for (0..p.at) |i| {
                     if (!closed and i + 1 == p.at) {
