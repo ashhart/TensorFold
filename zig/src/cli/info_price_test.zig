@@ -68,7 +68,7 @@ test "info prices a Qwen3.8-27B start from serve's charge: context, streams and 
 }
 
 /// The GiB figure of a "startup budget: X GiB" line.
-fn gibOf(text: []const u8) f64 {
+pub fn gibOf(text: []const u8) f64 {
     const at = (std.mem.indexOf(u8, text, "startup budget: ") orelse return 0) + "startup budget: ".len;
     const end = std.mem.indexOfScalarPos(u8, text, at, ' ') orelse return 0;
     return std.fmt.parseFloat(f64, text[at..end]) catch 0;
