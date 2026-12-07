@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4 EXL3 (CUDA and Metal): support MCG (`0xCBAC1FED`) and 3inst codebooks alongside MUL1, mixed per-expert bit widths, inline BF16 PLE n-gram shards, and exact CUDA upload-slab sizing for `Mia-AiLab/Qwen4-35B-A3B-EXL3-*` 16GB/24GB checkpoints (#6966).
 
+
+
 - TensorFold Web: screen readers and keyboards get clearer navigation: focus follows the route, code-block Copy buttons are named and keep focus, engine facts are a table, settings groups have headings, and `docs/web.md` notes quieter installs with `UV_NO_PROGRESS=1` (#4719). Thanks @taylorarndt.
 
 - GLM CUDA: refuse over-window and over-table requests cleanly at admission before lane dispatch (fixes #6792) (#6975). Thanks to @devopsfortunato.
