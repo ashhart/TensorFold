@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27: 8-bit g64 weights on the reg kernel, at the lane kernel's K split (#6099). Thanks to @MichaelARomig.
+
 - ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
 
 - Tests: every model-file loader refuses a 40-file malformed-model corpus without crashing or over-allocating.
