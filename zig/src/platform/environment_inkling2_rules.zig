@@ -1,5 +1,5 @@
 //! Inkling 2 Mini Metal EXL3 profile, logging and drafter environment rules.
-pub fn rules(comptime Rule: type) [22]Rule {
+pub fn rules(comptime Rule: type) [23]Rule {
     return .{
         .{ .name = "TF_EXL3_DISP", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs EXL3 dispatch and barrier totals; default 0)" },
         .{ .name = "TF_INK_AUTO_DRAFTER", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 auto-loads a bundled Inkling 2 Mini drafter/ or dflash2/ DFlash2 sidecar when --drafter is omitted; default 1)" },
@@ -23,5 +23,6 @@ pub fn rules(comptime Rule: type) [22]Rule {
         .{ .name = "TF_INK_STAGE_MS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 splits pass stages into separate command buffers for stagems logging; default 0)" },
         .{ .name = "TF_INK_STAGE_MS_PREFILL", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 extends TF_INK_STAGE_MS per-stage GPU timing to prefill chunks past 16 rows; default 0)" },
         .{ .name = "TF_INK_TAIL_HASH", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 logs prefill tail hidden hash; default 0)" },
+        .{ .name = "TF_INKLING2_UNIT_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 takes Inkling 2 Mini's prompt projections, sliding-layer prompt attention, routed experts, depth mix and logits on the M5 opt-in kernels; default 0 keeps main's kernels)" },
     };
 }
