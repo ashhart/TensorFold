@@ -419,3 +419,16 @@ test "qwen27 memory: startup reserve includes mixed-stack and byte-sum prompt st
     try std.testing.expect(s9 >= 512 * 12288 * 2 + 512 * (12288 / 64) * 4);
     try std.testing.expect(s27 > s9);
 }
+
+test "qwen27 memory: default keeps main admission bytes and each opt-in adds only its own scratch" {
+    var f = fixture();
+    const base = try memory.runnerBytes(f.config, f.context, f.slots, f.current_rows, f.shared, f.ring, f.planes);
+    try std.testing.expectEqual(base, try f.cost(f.current_rows, f.slots));
+    f.stack_rows = true;
+    const stage = memory.quantStageBytesFor(f.config, f.current_rows, true, false);
+    try std.testing.expectEqual(base + stage, try f.cost(f.current_rows, f.slots));
+    f.five_bytes = true;
+    try std.testing.expectEqual(base + memory.quantStageBytes(f.config, f.current_rows), try f.cost(f.current_rows, f.slots));
+    f.stack_rows = false;
+    try std.testing.expectEqual(base + memory.quantStageBytesFor(f.config, f.current_rows, false, true), try f.cost(f.current_rows, f.slots));
+}

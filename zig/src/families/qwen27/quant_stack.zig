@@ -9,13 +9,30 @@ pub const Stack = extern struct { rows: u32, width: u32, stride: u32, offset: u3
 
 /// The stage buffer, grown to at least `bytes`.
 pub fn staging(k: *Kernels, bytes: usize) !Ref {
-    if (bytes > k.stage_bytes) {
+    return .{ .buffer = try ensure(k, &k.stage, &k.stage_bytes, bytes), .offset = 0 };
+}
+
+/// Grow an owned prompt scratch buffer without losing its current residency declaration.
+pub fn ensure(k: *Kernels, slot: *?mtl.Buffer, capacity: *usize, bytes: usize) !mtl.Buffer {
+    if (bytes > capacity.*) {
         const b = try k.device.buffer(bytes, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
-        if (k.stage) |old| old.deinit();
-        k.stage = b;
-        k.stage_bytes = bytes;
+        if (slot.*) |old| {
+            if (k.residency) |f| f.leave(f.ctx, old);
+            old.deinit();
+        }
+        slot.* = b;
+        capacity.* = bytes;
+        if (k.residency) |f| f.join(f.ctx, b);
     }
-    return .{ .buffer = k.stage.?, .offset = 0 };
+    return slot.*.?;
+}
+
+/// Apply attachment, replacement and teardown to both lazily allocated prompt buffers.
+pub fn follow(k: *const Kernels, hook: ?mtl.ResidencySet.Follow) void {
+    for ([_]?mtl.Buffer{ k.stage, k.sums_stage }) |slot| if (slot) |b| {
+        if (k.residency) |f| f.leave(f.ctx, b);
+        if (hook) |f| f.join(f.ctx, b);
+    };
 }
 
 /// Rows of `p.width` values at `x` into `y` at a stride of `p.stride` (bf16 bits kept), between barriers.

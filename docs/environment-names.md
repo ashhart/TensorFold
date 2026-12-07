@@ -806,6 +806,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_Q27_DFLASH_ABSORB_BATCH` | release, tool, test | other |
 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | release, tool, test | other |
 | `TF_Q27_DRAFT_SLOTS` | release, tool, test | other |
+| `TF_Q27_STACK_ROWS` | release, tool, test | other |
 | `TF_Q27_FIVE_BYTES` | release, tool, test | other |
 | `TF_Q27_FLAT_GLUE` | release, tool, test | other |
 | `TF_Q27_GEMM` | release, tool, test | other |

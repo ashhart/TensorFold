@@ -33,7 +33,7 @@ pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projectio
             try k.exlr8.?.encode(input_encoder, w, .{ .buf = x.buffer, .off = x.offset }, .{ .buf = yr.buffer, .off = yr.offset }, rows, p.n);
             continue;
         };
-        if (k.prompt and rows > 1) { // all prompt rows in one lane product, then placed at the stack's stride
+        if (k.stack_rows and k.prompt and rows > 1) { // all prompt rows in one lane product, then placed at the stack's stride
             const width = run.linear.n;
             const stage = try quant_stack.staging(k, @as(usize, rows) * width * 2);
             try k.quantOne(input_encoder, run.linear, x, xs, dims, stage, rows, 0, .{ 0, 0 });
