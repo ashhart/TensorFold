@@ -137,7 +137,12 @@ pub const Normalizer = union(enum) {
         if (std.mem.eql(u8, kind, "NFKD")) return .nfkd;
         if (std.mem.eql(u8, kind, "Replace")) return .{ .replace = .{ .pattern = try Pattern.parse(a, field(v, "pattern")), .content = string(v, "content") orelse return error.InvalidTokenizer } };
         if (std.mem.eql(u8, kind, "Prepend")) return .{ .prepend = string(v, "prepend") orelse return error.InvalidTokenizer };
-        if (std.mem.eql(u8, kind, "Precompiled")) return .{ .precompiled = try precompiled.Map.parse(try precompiled.Map.decodeBase64(a, string(v, "precompiled_charsmap") orelse return error.InvalidTokenizer)) };
+        if (std.mem.eql(u8, kind, "Precompiled")) {
+            const text = string(v, "precompiled_charsmap") orelse return error.InvalidTokenizer;
+            // HF tokenizers treats an empty charsmap as the identity normalizer.
+            if (text.len == 0) return .{ .sequence = &.{} };
+            return .{ .precompiled = try precompiled.Map.parse(try precompiled.Map.decodeBase64(a, text)) };
+        }
         if (std.mem.eql(u8, kind, "Strip")) return .{ .strip = .{ .left = flag(v, "strip_left", true), .right = flag(v, "strip_right", true) } };
         return error.UnsupportedNormalizer;
     }
@@ -511,7 +516,7 @@ pub const Decoder = union(enum) {
                     var i: usize = 0;
                     while (i < t.len) {
                         const c = unicode.decodeAt(t, i);
-                        if (c.cp != m.replacement) try text.appendSlice(a, t[i .. i + c.len]) else if (n != 0 or m.scheme == .always) try text.append(a, ' ');
+                        if (c.cp != m.replacement) try text.appendSlice(a, t[i .. i + c.len]) else if (n != 0 or m.scheme == .never) try text.append(a, ' ');
                         i += c.len;
                     }
                     o.* = text.items;

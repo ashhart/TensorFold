@@ -115,6 +115,7 @@ pub const SentencePiece = struct {
 
     pub fn apply(n: *const SentencePiece, a: Allocator, s: []const u8) Error![]const u8 {
         if (s.len == 0) return a.dupe(u8, s);
+        if (n.map == null and !n.nfkc and !std.unicode.utf8ValidateSlice(s)) return error.InvalidTokenizer;
         var owned = false;
         const text = if (n.map) |m| blk: {
             owned = true;
@@ -141,9 +142,9 @@ pub const SentencePiece = struct {
             }
             i += d.len;
         }
-        if (n.remove_extra_whitespaces) {
+        if (n.remove_extra_whitespaces and previous_space) {
             const space = if (n.escape_whitespaces) "\u{2581}" else " ";
-            if (std.mem.endsWith(u8, out.items, space)) out.shrinkRetainingCapacity(out.items.len - space.len);
+            if (out.items.len >= space.len and std.mem.endsWith(u8, out.items, space)) out.shrinkRetainingCapacity(out.items.len - space.len);
         }
         if (n.add_dummy_prefix and out.items.len > 0) try out.insertSlice(a, 0, if (n.escape_whitespaces) "\u{2581}" else " ");
         return out.toOwnedSlice(a);

@@ -35,6 +35,7 @@ test "the SentencePiece normalizer removes, escapes and prefixes spaces" {
         .{ "  Ａ  b  ", "▁A▁b" },
         .{ "Ａ", "▁A" },
         .{ "a\u{3000}b", "▁a▁b" },
+        .{ "hello▁", "▁hello▁" },
     };
     for (cases) |case| {
         const out = try spec.apply(a, case[0]);
