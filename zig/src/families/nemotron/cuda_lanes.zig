@@ -341,9 +341,7 @@ pub const Cuda = struct {
             if (self.e.tap_ring == 0) return error.TapsNotArmed;
             if (taps.len != self.e.n_draft_taps) return error.TapsMismatch;
             for (taps, self.e.draft_taps[0..taps.len]) |t, armed| if (t != armed) return error.TapsMismatch;
-            // the ring view is position-addressed - the drafter's gather reads slot (start + i) %
-            // tap_rows (qwen35_draft.cu's tf_q35d_gather_taps), so a span across the ring's end
-            // wraps there - but a span wider than the ring's rows aliases its own slots: refuse it
+            // Ring view wraps at (start + i) % tap_rows, so a span wider than tap_rows aliases slots; refuse it.
             if (count > self.e.tap_rows) return error.RowsNotHeld;
             return .{ .buffer = self.e.tap_ring, .offset = start, .rows = count, .row_bytes = @intCast(self.e.n_draft_taps * self.e.c.hidden * 2), .space = .device, .dtype = .bf16 };
         }
