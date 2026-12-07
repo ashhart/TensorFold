@@ -54,3 +54,5 @@ pub const tree_commit_gpu = @import("tree_commit_gpu");
 pub const tree_slots = @import("src/core/tree_slots.zig");
 pub const recurrent_workspace = @import("src/core/recurrent_workspace.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
+pub const exlr8 = @import("src/core/exlr8.zig");
+pub const exlr8_projection = @import("src/core/exlr8_projection.zig");
