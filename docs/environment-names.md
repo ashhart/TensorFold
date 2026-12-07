@@ -823,6 +823,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
+| `TF_QWEN4_PROFILE` | release, tool | logs |
 | `TF_QWEN_BYTEHINGE_EMBED` | release, tool, test | other |
 | `TF_QWEN_DECODE_W2` | release, tool, test | other |
 | `TF_QWEN_DRAFT_FULL_HEAD` | release, tool, test | other |
