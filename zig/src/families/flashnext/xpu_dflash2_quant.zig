@@ -129,6 +129,11 @@ pub fn viewOffsets(k: usize, lo: usize) struct { w: usize, sb: usize } {
     return .{ .w = (lo / 16) * groups * 64 * 4, .sb = (lo / 16) * groups * 16 * 2 };
 }
 
+/// The drafter stays BF16, and only the FP8 target's kernels read dense BF16 tiles: a 4-bit target is refused.
+pub fn targetCheck(target_fp8: bool) !void {
+    if (!target_fp8) return error.DrafterNeedsFp8Target;
+}
+
 /// TP > 1 drafting: the vocab splits into equal LM-head slices, and the block fits a verify window.
 pub fn tpCheck(vocab: usize, tp: usize, block: usize) !void {
     if (tp == 0 or vocab % tp != 0) return error.DrafterVocabSplit;
@@ -171,33 +176,19 @@ pub const Loader = struct {
         return l.d.upload(try l.bf16(name, shape));
     }
 
-    /// The named [rows[i], k] BF16 matrices stacked by rows: kept BF16 for an FP8 target, else packed as Q4 tiles.
+    /// The named [rows[i], k] BF16 matrices stacked by rows, kept BF16 (the drafter loads only on an FP8 target).
     pub fn proj(l: *Loader, names: []const []const u8, rows: []const usize, k: usize) !Projection {
+        try targetCheck(l.d.model.fp8);
         var n: usize = 0;
         for (rows) |r| n += r;
-        if (l.d.model.fp8) {
-            const raw_all = try l.gpa.alloc(u8, n * k * 2);
-            defer l.gpa.free(raw_all);
-            var at: usize = 0;
-            for (names, rows) |name, r| {
-                const src = try l.bf16(name, &.{ r, k });
-                @memcpy(raw_all[at * k * 2 ..][0 .. r * k * 2], src);
-                at += r;
-            }
-            return weights.dense(l.gpa, l.d, raw_all, n, k);
-        }
-        const w = try l.gpa.alloc(u32, n * k / 8);
-        defer l.gpa.free(w);
-        const s = try l.gpa.alloc(u16, n * k / 32);
-        defer l.gpa.free(s);
-        const b = try l.gpa.alloc(u16, n * k / 32);
-        defer l.gpa.free(b);
+        const raw_all = try l.gpa.alloc(u8, n * k * 2);
+        defer l.gpa.free(raw_all);
         var at: usize = 0;
         for (names, rows) |name, r| {
             const src = try l.bf16(name, &.{ r, k });
-            try quantize(l.pool, src, r, k, w[at * k / 8 ..][0 .. r * k / 8], s[at * k / 32 ..][0 .. r * k / 32], b[at * k / 32 ..][0 .. r * k / 32]);
+            @memcpy(raw_all[at * k * 2 ..][0 .. r * k * 2], src);
             at += r;
         }
-        return weights.packAndUploadQ4(l.gpa, l.pool, l.d, std.mem.sliceAsBytes(w), std.mem.sliceAsBytes(s), std.mem.sliceAsBytes(b), n, k);
+        return weights.dense(l.gpa, l.d, raw_all, n, k);
     }
 };
