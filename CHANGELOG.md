@@ -28,6 +28,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 - Add host-only Cosmos3 operator groundwork: typed geometry, explicitly bound projector tensors and an FP64 LayerNorm/2x2 spatial merge reference; checkpoint and device serving remain unqualified (#6760, refs #1269).
+- Inkling 2 Mini on Metal: the forward encodes on a concurrent encoder with a barrier after every step a later launch reads, so launches that do not depend on each other (a visit's six input projections, its three norms, the K and V convolutions and their staging copies) run side by side. With the forward committed in pieces (`TF_INKLING2_COMMIT_VISITS`, default 8) only the first piece is concurrent; the pieces after it keep the serial encoder. No kernel or arithmetic changes (#5435). Thanks to @sethforprivacy.
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
