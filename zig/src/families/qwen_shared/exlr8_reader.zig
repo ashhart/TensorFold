@@ -228,7 +228,7 @@ pub fn ReaderFor(comptime ex: type, comptime schema: type) type {
                 why.set(e.file, e.stored, "record disagrees with selected profile or family shape");
                 return error.QwenExlr8Shape;
             }
-            if (!@hasDecl(schema, "validateMatrix") or (m.record.format == .trellis and m.record.rotation != 0)) for (0..m.record.in / 128) |block| {
+            if (m.record.format == .trellis and m.record.rotation != 0) for (0..m.record.in / 128) |block| {
                 const bytes = m.data[1].bytes;
                 const first: f16 = @bitCast(std.mem.readInt(u16, bytes[block * 256 ..][0..2], .little));
                 for (0..128) |i| {
