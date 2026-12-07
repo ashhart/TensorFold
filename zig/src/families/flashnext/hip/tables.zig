@@ -237,7 +237,7 @@ pub const Tables = struct {
     }
 
     /// The tables of PLE layer `layer` (sharded or per-head), with the gather's workers and page advice.
-    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, io: std.Io, c: *const config.Config, layer: usize, spelling: []const u8, layout: @import("../index.zig").NgramLayout, act: @import("model.zig").Kind) !Tables {
+    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, io: std.Io, c: *const config.Config, layer: usize, spelling: []const u8, layout: @import("../index.zig").NgramLayout, act: @import("model.zig").Kind, allow_bf16: bool) !Tables {
         const heads = try c.ngramHeadCount();
         const dims = c.ple_dim / heads;
         const ref = try config.pleRef(c);
@@ -251,7 +251,7 @@ pub const Tables = struct {
         const starts = try a.alloc(usize, count + 1);
         starts[0] = 0;
         const prefix = try tensors.Prefix.detect(ck);
-        if (try tables_fp8.Rows.tryInit(a, ck, c, layer, prefix, spelling, layout)) |fp8| {
+        if (try tables_fp8.Rows.tryInit(a, ck, c, layer, prefix, spelling, layout, allow_bf16)) |fp8| {
             if (act != .bf16) return error.UnsupportedActivation;
             const empty_rows: Rows = .{ .shards = &.{}, .starts = &.{0}, .wide = 0, .narrow = 0, .extra = 0, .dims = fp8.dims, .bits = 8, .group = 1 };
             return finish(a, io, c, empty_rows, fp8, try fp8.spans(a));

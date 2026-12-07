@@ -33,10 +33,11 @@ pub const Lut = struct {
     }
 };
 
-/// Scale storage for one FP8 n-gram shard: per-tensor LUT (ModelOpt) or 128-row FP32 `weight_scale_inv` (HF FP8).
+/// Scale storage for one host n-gram shard: per-tensor FP8 LUT, 128-row FP8 block scales, or raw BF16.
 pub const ScaleMode = union(enum) {
     per_tensor: Lut,
     block_128: []const f32,
+    bf16_raw: void,
 };
 
 /// One mapped FP8 n-gram shard and its validated scaling parameters.
@@ -86,11 +87,12 @@ pub const Rows = struct {
         for (ids, 0..) |id, i| {
             const at = try r.locate(id);
             const sh = r.shards[at.shard];
-            const src = sh.codes[at.row * r.dims ..][0..r.dims];
             const dst = out[i * rb ..][0..rb];
             switch (sh.scale) {
-                .per_tensor => |*lut| lut.decodeRowBytes(src, dst),
+                .bf16_raw => @memcpy(dst, sh.codes[at.row * rb ..][0..rb]),
+                .per_tensor => |*lut| lut.decodeRowBytes(sh.codes[at.row * r.dims ..][0..r.dims], dst),
                 .block_128 => |scales| {
+                    const src = sh.codes[at.row * r.dims ..][0..r.dims];
                     const blk = at.row / 128;
                     if (blk >= scales.len) return error.BadFp8Table;
                     const s = scales[blk];
@@ -127,10 +129,16 @@ pub const Rows = struct {
         return v;
     }
 
-    /// Validates one FP8 shard and opens its per-tensor or 128-row block scale (refuses dual scales).
+    /// Validates one FP8 or raw BF16 shard and opens its scaling parameters (refuses dual or mismatched scales).
     pub fn openShard(a: std.mem.Allocator, w: Tensor, rows: usize, dims: usize, scale_tensor: ?Tensor, scale_inv: ?Tensor) !Shard {
-        if (w.dtype != .f8_e4m3 or w.rank != 2 or w.shape[0] != rows or w.shape[1] != dims)
-            return error.UnexpectedNgramTable;
+        if (w.rank != 2 or w.shape[0] != rows or w.shape[1] != dims) return error.UnexpectedNgramTable;
+        if (w.dtype == .bf16) {
+            if (scale_tensor != null or scale_inv != null) return error.BadFp8Table;
+            const size = std.math.mul(usize, try std.math.mul(usize, rows, dims), 2) catch return error.UnexpectedNgramTable;
+            if (w.bytes.len != size) return error.UnexpectedNgramTable;
+            return .{ .codes = w.bytes, .rows = rows, .scale = .bf16_raw };
+        }
+        if (w.dtype != .f8_e4m3) return error.UnexpectedNgramTable;
         const size = std.math.mul(usize, rows, dims) catch return error.UnexpectedNgramTable;
         if (w.bytes.len != size) return error.UnexpectedNgramTable;
         if (scale_tensor != null and scale_inv != null) return error.BadFp8Table;
@@ -160,18 +168,22 @@ pub const Rows = struct {
         return error.BadFp8Table;
     }
 
-    /// Opens FP8 shards when shard 0's weight is `f8_e4m3`, returning null for MLX-quantized tables.
-    pub fn tryInit(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, c: *const config.Config, layer: usize, prefix: tensors.Prefix, spelling: []const u8, layout: index.NgramLayout) !?Rows {
+    /// Opens host FP8 or raw BF16 (when `allow_bf16`) shards, returning null for MLX tables.
+    pub fn tryInit(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, c: *const config.Config, layer: usize, prefix: tensors.Prefix, spelling: []const u8, layout: index.NgramLayout, allow_bf16: bool) !?Rows {
         var lb0: [128]u8 = undefined;
         var nb0: [256]u8 = undefined;
         const stem0 = try tensors.ple.table(&nb0, try prefix.layerName(&lb0, layer), spelling, 0);
         const w0 = try ck.get(try std.fmt.allocPrint(a, "{s}.weight", .{stem0}));
+        if (w0.dtype == .bf16) {
+            if (!allow_bf16) return error.UnexpectedNgramTable;
+            return try init(a, ck, c, layer, prefix, spelling, layout, .bf16);
+        }
         if (w0.dtype != .f8_e4m3) return null;
-        return try init(a, ck, c, layer, prefix, spelling, layout);
+        return try init(a, ck, c, layer, prefix, spelling, layout, .f8_e4m3);
     }
 
-    /// Opens all FP8 shards of PLE layer `layer` (sharded or per-head) into `a` and advises random reads.
-    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, c: *const config.Config, layer: usize, prefix: tensors.Prefix, spelling: []const u8, layout: index.NgramLayout) !Rows {
+    /// Opens all FP8 or raw BF16 shards of PLE layer `layer` (sharded or per-head) into `a` and advises random reads.
+    pub fn init(a: std.mem.Allocator, ck: *core.checkpoint.Checkpoint, c: *const config.Config, layer: usize, prefix: tensors.Prefix, spelling: []const u8, layout: index.NgramLayout, want_dtype: core.checkpoint.DType) !Rows {
         const heads = try c.ngramHeadCount();
         const dims = c.ple_dim / heads;
         const ref = try config.pleRef(c);
@@ -188,6 +200,7 @@ pub const Rows = struct {
         const layer_stem = try prefix.layerName(&lb, layer);
         const shared_scale_name = try std.fmt.allocPrint(a, "{s}.ple.ple_embedding.ngram_embedding.weight_scale", .{layer_stem});
         const shared_scale: ?Tensor = if (ck.has(shared_scale_name)) try ck.get(shared_scale_name) else null;
+        if (want_dtype == .bf16 and shared_scale != null) return error.BadFp8Table;
         for (shards, 0..) |*s, i| {
             var nb: [256]u8 = undefined;
             const stem = try a.dupe(u8, try tensors.ple.table(&nb, layer_stem, spelling, i));
@@ -196,6 +209,7 @@ pub const Rows = struct {
             starts[i + 1] = starts[i] + n;
             const w_name = try std.fmt.allocPrint(a, "{s}.weight", .{stem});
             const w = try ck.get(w_name);
+            if (w.dtype != want_dtype) return error.UnexpectedNgramTable;
             try ck.adviseRandom(w_name);
             const sc_name = try std.fmt.allocPrint(a, "{s}.weight_scale", .{stem});
             const si_name = try std.fmt.allocPrint(a, "{s}.weight_scale_inv", .{stem});
@@ -204,8 +218,14 @@ pub const Rows = struct {
             if (ck.has(mlx_sc) or ck.has(mlx_bi)) return error.BadFp8Table;
             const local_sc: ?Tensor = if (ck.has(sc_name)) try ck.get(sc_name) else null;
             const local_si: ?Tensor = if (ck.has(si_name)) try ck.get(si_name) else null;
-            const picked = try pickShardScale(local_sc, local_si, shared_scale);
-            s.* = try openShard(a, w, n, dims, picked.sc, picked.si);
+            if (want_dtype == .bf16) {
+                if (ck.has(try std.fmt.allocPrint(a, "{s}.scales", .{stem})) or ck.has(try std.fmt.allocPrint(a, "{s}.biases", .{stem})))
+                    return error.BadFp8Table;
+                s.* = try openShard(a, w, n, dims, local_sc, local_si);
+            } else {
+                const picked = try pickShardScale(local_sc, local_si, shared_scale);
+                s.* = try openShard(a, w, n, dims, picked.sc, picked.si);
+            }
         }
         const split = @import("tables.zig").Rows.split(starts);
         return .{ .shards = shards, .starts = starts, .wide = split.wide, .narrow = split.narrow, .extra = split.extra, .dims = dims };
@@ -288,4 +308,29 @@ test "FP8 PLE per-tensor LUT and 128-row block scales decode bit-identically and
     var bad_w = w0;
     bad_w.dtype = .u8;
     try std.testing.expectError(error.UnexpectedNgramTable, Rows.openShard(a, bad_w, rows0, dims, sc0_t, null));
+}
+
+test "raw BF16 PLE shards copy exact row bytes and refuse extra scales" {
+    const a = std.testing.allocator;
+    const dims: usize = 64;
+    const n_rows: usize = 3;
+    const raw = try a.alloc(u16, n_rows * dims);
+    defer a.free(raw);
+    for (raw, 0..) |*v, i| v.* = @intCast(0x3f80 ^ (i & 0x7f));
+    const w: Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ n_rows, dims, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(raw) };
+    const sh = try Rows.openShard(a, w, n_rows, dims, null, null);
+    try std.testing.expectEqual(ScaleMode.bf16_raw, sh.scale);
+    const sc_val: f32 = 1.0;
+    const sc_t: Tensor = .{ .dtype = .f32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.asBytes(&sc_val) };
+    try std.testing.expectError(error.BadFp8Table, Rows.openShard(a, w, n_rows, dims, sc_t, null));
+    const shards = [_]Shard{sh};
+    const starts = [_]usize{ 0, n_rows };
+    const split = @import("tables.zig").Rows.split(&starts);
+    const r: Rows = .{ .shards = &shards, .starts = &starts, .wide = split.wide, .narrow = split.narrow, .extra = split.extra, .dims = dims };
+    const ids = [_]u32{ 2, 0 };
+    const out = try a.alloc(u8, ids.len * r.rowBytes() + 1);
+    defer a.free(out);
+    try r.gather(&ids, out[1..]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(raw[2 * dims .. 3 * dims]), out[1 .. 1 + dims * 2]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(raw[0..dims]), out[1 + dims * 2 .. 1 + 2 * dims * 2]);
 }

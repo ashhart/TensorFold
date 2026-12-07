@@ -35,6 +35,7 @@ test {
     @import("std").testing.refAllDecls(tables.Tables);
     _ = tables;
     _ = @import("hip/tables_fp8.zig");
+    _ = @import("hip/tfq6_pack.zig");
     _ = @import("hip/tensors.zig");
     @import("std").testing.refAllDecls(lanes.Fx);
     @import("std").testing.refAllDecls(head);

@@ -5,6 +5,7 @@ const core = @import("core");
 const config = @import("../config.zig");
 const tensors = @import("tensors.zig");
 const model = @import("model.zig");
+const tfq6_pack = @import("tfq6_pack.zig");
 
 const quant = core.quant;
 const Tensor = core.checkpoint.Tensor;
@@ -36,6 +37,9 @@ pub const Weights = struct {
     }
 };
 
+/// Directory and I/O handle when routed and shared experts load from split `.tffp6` sidecars.
+pub const Tfq6Source = struct { io: std.Io, dir: []const u8 };
+
 const Loader = struct {
     a: Allocator,
     t: *const Tables,
@@ -49,6 +53,8 @@ const Loader = struct {
     mtp_root: ?[]const u8,
     /// Device activation kind (`.bf16` enables stored BF16 dense projections when `K % 128 == 0`).
     act: model.Kind,
+    /// Optional sidecar source when routed and shared experts load from `.tffp6` shards.
+    tfq6_dir: ?Tfq6Source = null,
 
     fn key(l: *const Loader, comptime fmt: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(l.a, fmt, args);
@@ -244,7 +250,7 @@ const Loader = struct {
         };
     }
 
-    fn layer(l: *const Loader, base: []const u8, c: *const config.Config, kind: config.Kind, whole: bool) !model.Layer {
+    fn layer(l: *const Loader, idx: usize, base: []const u8, c: *const config.Config, kind: config.Kind, whole: bool) !model.Layer {
         return .{
             .ahc = try l.hc(try l.named(base, tensors.hc.attn), true),
             .mhc = try l.hc(try l.named(base, tensors.hc.mlp), true),
@@ -252,7 +258,10 @@ const Loader = struct {
                 .linear_attention => .{ .linear = try l.linear(base, c) },
                 .sparse_attention => .{ .sparse = try l.sparse(base, c, whole) },
             },
-            .moe = try l.moe(base, c, whole),
+            .moe = if (!whole) if (l.tfq6_dir) |src|
+                try tfq6_pack.loadRouted(l.a, src.io, l.up, l.t, src.dir, idx, base, c)
+            else
+                try l.moe(base, c, whole) else try l.moe(base, c, whole),
         };
     }
 
@@ -477,6 +486,11 @@ test "the MTP head's HIP names follow the index's root, so oMLX's top-level mtp.
 
 /// One rank's weights (`rank` null: the whole model) from `ck`; rank 0 also holds the MTP head when `mtp_root` is set.
 pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8) !Weights {
+    return loadWith(gpa, d, ck, c, rank, act, mtp_root, null);
+}
+
+/// `load`, optionally reading MoE experts from split `moe_L*.tffp6` sidecars in `tfq6`.
+pub fn loadWith(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoint, c: *const config.Config, rank: ?Rank, act: model.Kind, mtp_root: ?[]const u8, tfq6: ?Tfq6Source) !Weights {
     try @import("../readout_fused.zig").refuse("HIP", @import("../readout_fused.zig").requested());
     try @import("../fused_split.zig").refuse("HIP", try @import("../fused_split.zig").on());
     var w: Weights = .{ .gpa = gpa };
@@ -485,7 +499,7 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     const prefix = try tensors.Prefix.detect(ck);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root, .act = act };
+    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root, .act = act, .tfq6_dir = tfq6 };
     const world_n: usize = if (rank) |r| r.world else 1;
     const dims = try model.Dims.of(c, world_n);
     w.layers = try gpa.alloc(model.Layer, c.layers);
@@ -502,7 +516,7 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
             try std.fmt.bufPrint(&at[0], "{s}.", .{name}),
             if (i + 1 < c.layers and !c.ple[i + 1]) try std.fmt.bufPrint(&at[1], "{s}.", .{try prefix.layerName(&buf, i + 1)}) else null,
         );
-        w.layers[i] = try l.layer(try prefix.layerName(&buf, i), c, try c.kind(i), false);
+        w.layers[i] = try l.layer(i, try prefix.layerName(&buf, i), c, try c.kind(i), false);
         if (c.ple[i]) ple = try l.ple(i);
     }
     direct.mapped();
@@ -528,7 +542,7 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
             .h_norm = try l.scale(nm.norm_hidden),
             .fc_e = try l.put(try l.proj(nm.fc_embedding), false),
             .fc_h = try l.put(try l.proj(nm.fc_hidden), false),
-            .layer = try l.layer(nm.layer0, c, c.mtp.kinds[0], true),
+            .layer = try l.layer(0, nm.layer0, c, c.mtp.kinds[0], true),
             .mix = try l.hc(nm.mixer, false),
             .dims = try model.Dims.of(c, 1),
             .draft = draft_proj,
@@ -550,25 +564,16 @@ test "stackRows stacks dense float weights and refuses mismatched tags or shapes
     try std.testing.expectEqual(@as(usize, 4), stacked.dense.weight.shape[1]);
     const want_vals = [_]f32{ 1, 2, 3, 4, 5, 6, 7, 8 };
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), stacked.dense.weight.bytes);
-    // mixed BF16 + F32 dense pairs widen cleanly to F32; non-float dtypes or mismatched widths are refused
     const bf_vals = [_]u16{ 0x40a0, 0x40c0, 0x40e0, 0x4100 }; // 5, 6, 7, 8 in bf16
     const d_bf: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bf_vals) } } };
-    const mixed = try stackRows(a, d_top, d_bf);
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), mixed.dense.weight.bytes);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), (try stackRows(a, d_top, d_bf)).dense.weight.bytes);
     const bad_dtype: Host = .{ .dense = .{ .weight = .{ .dtype = .u8, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals)[0..4] } } };
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_dtype));
     const bad_width: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 2, 2, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals) } } };
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_width));
-    // mismatched Host union tags (.mlx vs .dense) are refused cleanly
     const words = [_]i32{ 0, 1, 2, 3 };
     const scales = [_]u16{0x3f80};
-    const mlx_host: Host = .{ .mlx = .{
-        .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&words) },
-        .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) },
-        .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) },
-        .bits = 4,
-        .group = 64,
-    } };
+    const mlx_host: Host = .{ .mlx = .{ .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&words) }, .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) }, .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 1, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&scales) }, .bits = 4, .group = 64 } };
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, mlx_host));
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, mlx_host, d_bot));
 }
@@ -579,13 +584,7 @@ test "checkShape, hcSupported, and canKeepBf16 validate dense shapes, HC formats
     try checkShape(dense_ok, .{ .n = 248320, .k = 2048 });
     try std.testing.expectError(error.UnexpectedShape, checkShape(.{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2049, 1, 1, 1 }, .bytes = empty } } }, .{ .n = 248320, .k = 2048 }));
     try std.testing.expectError(error.UnexpectedShape, checkShape(.{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 1, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } }, .{ .n = 248320, .k = 2048 }));
-    const mlx_hc: Host = .{ .mlx = .{
-        .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 260, 1024, 1, 1, 1 }, .bytes = empty },
-        .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty },
-        .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty },
-        .bits = 4,
-        .group = 64,
-    } };
+    const mlx_hc: Host = .{ .mlx = .{ .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 260, 1024, 1, 1, 1 }, .bytes = empty }, .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty }, .biases = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty }, .bits = 4, .group = 64 } };
     try checkShape(mlx_hc, .{ .n = 260, .k = 8192 });
     try std.testing.expectError(error.UnexpectedShape, checkShape(mlx_hc, .{ .n = 256, .k = 8192 }));
     try hcSupported(mlx_hc, .bf16);
