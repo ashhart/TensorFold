@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
+
 - Inkling 2: admit the published Kortexa EXL3 checkpoint pack (#6804).
 
 - Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
@@ -13,8 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
 
 - Flash Next CUDA Living Weights: the first served pass with a pocket no longer reads uninitialised row scales (it crashed with an illegal address after the first slide round).
-
-
 
 - Qwen3.5 on Metal and CUDA reads Kindling AI's Ornith-1.5-9B EXLR8 release (`kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4`), where every text matrix is stored at K2, K3 and K4. `--variant k2`, `k3` or `k4` picks the manifest (default `k4`; a bit235 folder keeps bit235), and only the chosen width is read, record-checked and checksum-verified. Qwen3.8-27B bit235 places the same tensors as before, and other checkpoints load as before (#6645). Thanks to Kindling AI.
 
@@ -130,7 +130,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on Metal: each visit's six input projections run as one launch and the three attention-role gates as one on one-row decode, 288 fewer launches per token with identical output (`TF_INKLING2_FEWER_LAUNCHES=0` restores the separate launches).
 
 - Qwen4 on Metal and CUDA: before a prefill window stages its PLE n-gram rows, the engine advises the OS of every row's mapped pages (`madvise(MADV_WILLNEED)`), so a table larger than the page cache can page in rows together instead of one fault at a time; rows and tokens are unchanged, and `TF_PLE_READAHEAD=0` turns it off for comparison (#6489).
-- HIP Qwen3.5 MoE: add optional `--fsr-route-trace` output for routed expert IDs on one rank (#6783).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
