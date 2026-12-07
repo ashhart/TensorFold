@@ -381,6 +381,7 @@ pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *fields.Problem) !
     // neither table nor config: the publisher's BF16 weights (a decision backbone, dense only)
     const bf16 = !modelopt and !exl3 and qv == null;
     if (bf16 and moe or loop_model and !bf16) return error.UnsupportedQwenQuantization;
+    if (bf16) try @import("cuda_bf16_format.zig").admit(root, t, moe);
     var g: Geometry = .{
         .hidden = try integer(text, "hidden_size"),
         .intermediate = try integer(text, if (moe) "moe_intermediate_size" else "intermediate_size"),
@@ -437,7 +438,13 @@ pub fn parseWhy(gpa: std.mem.Allocator, bytes: []const u8, p: *fields.Problem) !
         g.loop_deltas = plan.deltas;
         g.loop_attentions = plan.attentions;
     }
-    if (modelopt or bf16) {
+    if (bf16) {
+        if (g.pocket != 0) return error.UnsupportedLearningFormat;
+        g.bits = .{ .embed = 16, .head = 16, .proj = @splat(@splat(16)) };
+        g.kinds = .{ .modelopt = true, .head = .bf16, .proj = @splat(@splat(.bf16)) };
+        return g;
+    }
+    if (modelopt) {
         if (g.pocket > 0) return error.UnsupportedLearningFormat;
         const mo = @import("cuda_modelopt.zig");
         g.kinds = if (bf16) try mo.plain(g) else try mo.kinds(gpa, bytes, g);
@@ -550,37 +557,6 @@ test "the 35B-A3B's routed experts: 256 of width 512, 8 a row, the shared one th
     try std.testing.expectError(error.UnsupportedQwenQuantization, parse(std.testing.allocator, two));
 }
 
-test "a mixed checkpoint's widths by module, under any spelling; other groups and modes refused" {
-    const text =
-        \\{"model_type":"qwen3_5","quantization":{"group_size":64,"bits":2,"mode":"affine",
-        \\   "language_model.model.embed_tokens":{"group_size":64,"bits":8},
-        \\   "language_model.model.layers.0.linear_attn.in_proj_a":{"group_size":64,"bits":5},
-        \\   "model.layers.1.self_attn.v_proj":{"group_size":64,"bits":6},
-        \\   "language_model.model.layers.1.mlp.down_proj":{"group_size":64,"bits":3}},
-        \\ "text_config":{"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
-        \\ "head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,"linear_conv_kernel_dim":4,
-        \\ "hidden_size":2048,"intermediate_size":6144,"num_hidden_layers":2,"vocab_size":248320,"linear_num_key_heads":16,
-        \\ "linear_num_value_heads":16,"num_attention_heads":8,"num_key_value_heads":2,"rms_norm_eps":1e-06,
-        \\ "max_position_embeddings":262144,"tie_word_embeddings":true,
-        \\ "layer_types":["linear_attention","full_attention"],
-        \\ "rope_parameters":{"rope_type":"default","rope_theta":10000000,"partial_rotary_factor":0.25}}}
-    ;
-    const g = try parse(std.testing.allocator, text);
-    try std.testing.expectEqual(@as(u8, 8), g.bits.embed);
-    try std.testing.expectEqual(@as(u8, 8), g.bits.head); // tied: the embedding's width
-    try std.testing.expectEqual(@as(u8, 5), g.bits.of(0, .a));
-    try std.testing.expectEqual(@as(u8, 2), g.bits.of(0, .qkv));
-    try std.testing.expectEqual(@as(u8, 6), g.bits.of(1, .v));
-    try std.testing.expectEqual(@as(u8, 3), g.bits.of(1, .down));
-    try std.testing.expectEqual(@as(u8, 2), g.bits.of(1, .gate));
-    try std.testing.expect(g.bits.mixed(g.layers));
-    const g32 = try std.mem.replaceOwned(u8, std.testing.allocator, text, "\"group_size\":64,\"bits\":3", "\"group_size\":32,\"bits\":3");
-    defer std.testing.allocator.free(g32);
-    try std.testing.expectError(error.UnsupportedQwenQuantization, parse(std.testing.allocator, g32));
-    const gptq = try std.mem.replaceOwned(u8, std.testing.allocator, text, "\"mode\":\"affine\"", "\"mode\":\"gptq\"");
-    defer std.testing.allocator.free(gptq);
-    try std.testing.expectError(error.UnsupportedQwenQuantization, parse(std.testing.allocator, gptq));
-}
 test "fp8 caches take e4m3 rows and a scale each: 520 bytes a position and head against bf16's 1024" {
     var g: Geometry = .{ .hidden = 2048, .intermediate = 6144, .layers = 4, .vocab = 248320, .k_heads = 16, .v_heads = 16, .q_heads = 8, .kv_heads = 2, .eps = 1e-6, .tied = true, .context = 4096, .linear = @splat(true) };
     g.linear[3] = false;
@@ -595,6 +571,7 @@ test {
     _ = @import("cuda_modelopt.zig");
     _ = @import("cuda_exl3_admission_test.zig");
     _ = @import("cuda_bf16_admission_test.zig");
+    _ = @import("cuda_geometry_mixed_width_test.zig");
     _ = @import("cuda_rope.zig");
     _ = @import("loop_geometry_test.zig");
 }

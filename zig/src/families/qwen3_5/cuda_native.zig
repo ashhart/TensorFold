@@ -33,8 +33,8 @@ pub const vision = @import("cuda_vision.zig");
 pub const slide = @import("cuda_slide.zig");
 pub const linked = slide.linked;
 pub const model_type = "qwen3_5";
-/// MLX's 4-bit tables, EXL3, TFQ3; ModelOpt's MIXED_PRECISION (nvidia/Qwen3.8-27B-NVFP4) and single-format NVFP4.
-pub const formats: []const []const u8 = &.{ "mlx-q4g64", "exl3", "tfq3", "tfq5", "modelopt-mixed", "modelopt-nvfp4" };
+/// MLX 4-bit, EXL3, TFQ3/TFQ5 and dense BF16; ModelOpt mixed-precision and single-format NVFP4.
+pub const formats: []const []const u8 = &.{ "mlx-q4g64", "exl3", "tfq3", "tfq5", "bf16", "modelopt-mixed", "modelopt-nvfp4" };
 pub const default_context: i64 = 32768;
 /// A plain BF16 checkpoint's preflight counts its text tensors, not the tower and MTP in its shards.
 pub const textWeightBytes = @import("cuda_bf16_bytes.zig").textWeightBytes;
@@ -82,7 +82,6 @@ pub const Room = @import("cuda_mtp.zig").Room;
 pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null };
 /// The window --context may ask for: the config's, or the YaRN window its block or --rope-yarn makes.
 pub const contextCeiling = plan.contextCeiling;
-
 /// What the native server drives: the lane backend, the facts its round loop reads, and how to free it.
 pub const Loaded = struct {
     learns: ?*E.Engine = null,
@@ -115,7 +114,6 @@ pub const Loaded = struct {
     /// A Clef checkpoint's readouts (the engine then answers only those); null for every other checkpoint.
     readouts: ?lanes.readout.Info = null,
 };
-
 pub const cacheBytes = plan.cacheBytes;
 pub const cacheBytesWithTaps = plan.cacheBytesWithTaps;
 /// The pool's layout with a drafter (`extra` bytes a stream): its ring and target taps in the run, the rest fixed.
@@ -127,7 +125,6 @@ pub fn pagedLayout(p: *anyopaque, extra: u64) ?kv_pool.Layout {
     l.extra = @intCast(extra -| in_run);
     return pages_mod.layout(l.e, l.capacity, l.page_tokens, ring, l.extra);
 }
-
 /// The pool beside the first stream's window (engine_paged: for it too): `streams` more lanes and `pages` pages.
 pub fn attach(p: *anyopaque, streams: u32, pages: usize) !void {
     const l: *Lanes = @ptrCast(@alignCast(p));
@@ -143,25 +140,21 @@ pub fn attach(p: *anyopaque, streams: u32, pages: usize) !void {
     if (l.share_snaps > 0 and streams > 0) l.prefix = try prefix_mod.Prefix.init(l.gpa, l.e, l.pages.?, l.share_snaps);
     if (l.prefix != null and prefix_mod.fewSnapshots(l.share_snaps, streams + 1)) std.log.warn("TF_QWEN_KV_SHARE={d} keeps under 4 recurrent-state snapshots a stream at --parallel {d}: live streams evict each other's before a resume; set it to {d} or more", .{ l.share_snaps, streams + 1, 4 * (streams + 1) });
 }
-
 pub const kvHostRefusal = kv_host_mod.refusal;
 /// Host bytes are absent before any geometry or cap read when the switch is unset.
 pub fn kvHostRoom(p: *anyopaque) !u64 {
     return kv_host_mod.room(@as(*Lanes, @ptrCast(@alignCast(p))));
 }
-
 /// The lane host's admission: the first stream's window is free, or a lane and the request's pages are.
 pub fn fits(p: *anyopaque, prompt: u32, max_tokens: u32) bool {
     const l: *Lanes = @ptrCast(@alignCast(p));
     if (l.pool.items.len > 0 and !l.paged_only) return true;
     return if (l.pages) |pg| pg.fits(prompt, max_tokens) else true;
 }
-
 /// The pool the lane host's ledger admits this family's promises by (#1943).
 pub fn ledgerPool(p: *anyopaque) ?*@import("core").kv_pool.Pool {
     return if (@as(*Lanes, @ptrCast(@alignCast(p))).pages) |pg| &pg.pool else null;
 }
-
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     const clef = try decide.check(gpa, io, dir, .{ .drafter = o.drafter != null, .slide = o.slide, .vision = o.vision != null, .kv8 = o.kv8, .prompt_int8 = o.prompt_int8 });
     var loaded = try openLanes(gpa, io, ctx, dir, kernels, o);
@@ -182,6 +175,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
 /// `open` without the decision-only refusals: the runners open a BF16 backbone with a test readout through it.
 pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     if (kernels != null) return error.QwenHasNoCapturedKernels;
+    const geometry = try E.Geometry.read(gpa, io, dir);
+    const bf16_chat = if (geometry.bf16 and o.vision != null) try decide.chat(gpa, io, dir, geometry.hidden) else false;
+    try @import("cuda_bf16_format.zig").options(geometry.bf16, o.vision != null and !bf16_chat, o.prompt_int8, o.slide);
     if (o.slide and o.kv8) return error.UnsupportedLearningFormat;
     try @import("cuda_sm110_open.zig").check(gpa, io, ctx, o);
     const page_tokens = try pages_mod.paging();
@@ -241,7 +237,6 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .engine_paged = engine_paged,
     };
 }
-
 /// What the embedding planner knows before loading: current room, speculative mode, and requested residency.
 fn fitOf(o: Options) @import("cuda_host_embed.zig").Fit {
     return @import("cuda_host_embed.zig").fromRoom(o.room, o.context, o.drafts, o.drafter, o.mtp_drafts, o.embedding_residency, o.embedding_residency_explicit, o.prompt_int8);
@@ -264,6 +259,7 @@ pub const Opened = drafter_open.Opened;
 pub const openDrafter = drafter_open.openDrafter;
 pub const finishDrafterOpen = drafter_open.finishDrafterOpen;
 pub const explain = @import("cuda_native_explain.zig").explain;
+
 fn release(p: *anyopaque) void {
     @as(*Lanes, @ptrCast(@alignCast(p))).deinit();
 }
@@ -384,8 +380,13 @@ pub const Lanes = struct {
         break :blk v;
     };
 
+    const scoring_vtable: be.Backend.VTable = blk: {
+        var v = text_vtable;
+        v.prompt_rows = true;
+        break :blk v;
+    };
     fn backend(self: *Lanes) be.Backend {
-        return @import("cuda_prefill_trace.zig").wrapBackend(Lanes, .{ .ptr = self, .round_observer = if (self.trace) |x| x.observer() else null, .first_before_draft = true, .penalties = true, .chunk_invariant = true, .vtable = if (self.readout.readout != null) &read_vtable else &text_vtable });
+        return @import("cuda_prefill_trace.zig").wrapBackend(Lanes, .{ .ptr = self, .round_observer = if (self.trace) |x| x.observer() else null, .first_before_draft = true, .penalties = true, .chunk_invariant = true, .vtable = if (self.readout.readout != null) &read_vtable else if (self.e.g.bf16) &scoring_vtable else &text_vtable });
     }
 
     /// Readout streams from now on fill through `r` (one rank; before the first stream): the backend to hand on.

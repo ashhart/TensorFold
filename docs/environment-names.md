@@ -279,9 +279,12 @@ reports the setting's own value, does not count as logging.
 | `TF_CUDA_CARVEOUT_SOCKET` | release, tool, test | loads |
 | `TF_CUDA_CARVEOUT_SOURCE` | release, tool, test | other |
 | `TF_CUDA_DEVICE` | release, tool, test | other |
+| `TF_CUDA_GDN_CHAIN_NORM` | release, tool, test | other |
 | `TF_CUDA_MEMORY_RECEIPTS` | release, tool, test | logs |
+| `TF_CUDA_MOE_EXPERT_FIRST` | release, tool, test | other |
 | `TF_CUDA_POOL_AFTER_WARMUP` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
+| `TF_CUDA_PROMPT_BF16` | release, tool, test | other |
 | `TF_CUDA_QWEN_PROMPT_STAGES2` | release, tool, test | other |
 | `TF_CUDA_SCHED` | release, tool, test | other |
 | `TF_CUDA_SEGMENTS` | release, tool, test | other |

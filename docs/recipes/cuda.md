@@ -108,6 +108,13 @@ format ([prompt precision](#prompt-precision)):
 
 ## Native prompt controls
 
+Qwen dense/MoE, Nemotron ModelOpt and Dory BF16 projections use the shared BF16 prompt tile from 1,024 rows.
+`TF_CUDA_PROMPT_BF16=1` selects the tile; unset, blank or 0 retains main's lane projections.
+`TF_CUDA_GDN_CHAIN_NORM=1` and `TF_CUDA_MOE_EXPERT_FIRST=1` opt into their prompt replacements.
+All three default off pending current-head device equality; malformed values are refused by name.
+The threshold is fixed. The prompt module always binds its required BF16 symbols, including with the switch off.
+Flash Next keeps its own prompt selection and controls.
+
 For Nemotron, the native `tensorfold run` command on a CUDA build accepts `--device N` to choose a CUDA ordinal. If
 the flag is absent, it uses `TF_CUDA_DEVICE`, then device 0. `--segments N` enables
 staggered prompt work for 1 through 4 whole 2,048-row chunks; without the flag it
