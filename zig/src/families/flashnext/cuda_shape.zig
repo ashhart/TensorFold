@@ -212,8 +212,8 @@ pub fn select(hidden: ?i64, layers: ?i64, experts: ?i64) ?Shape {
     return null;
 }
 
-/// Whether `s` is the Qwen4-35B-A3B export, whose official quantisation is block FP8.
-pub fn admitsFp8(s: Shape) bool {
+/// Whether `s` is the shape of an official block-FP8 export (Qwen4-35B-A3B); the checkpoint's own tag still decides.
+pub fn hasFp8Export(s: Shape) bool {
     return isQwen4Moe(s);
 }
 
@@ -259,9 +259,9 @@ test "qwen4_moe's derived widths follow their formulas and select() picks each s
     try std.testing.expectEqual(@as(?Shape, null), select(null, 40, 256));
 }
 
-test "admitsFp8 is true only for qwen4_moe" {
-    try std.testing.expect(!admitsFp8(flashnext));
-    try std.testing.expect(admitsFp8(qwen4_moe));
+test "hasFp8Export is true only for qwen4_moe" {
+    try std.testing.expect(!hasFp8Export(flashnext));
+    try std.testing.expect(hasFp8Export(qwen4_moe));
     try std.testing.expect(!isQwen4Moe(flashnext));
     try std.testing.expect(isQwen4Moe(qwen4_moe));
 }

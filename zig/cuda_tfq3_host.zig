@@ -141,7 +141,8 @@ test "CUDA TFQ3 host: standalone heads keep absolute signs across large row boun
 }
 
 test "CUDA TFQ3 host: top-5 shared geometry selects 1280 and top-10 keeps 640" {
-    const loader = @import("flashnext_tfq3");
+    const tfq3 = @import("flashnext_tfq3");
+    const loader = tfq3.NS(tfq3.flashnext_geom.flashnext);
     const five = try loader.sharedGeometry(1280);
     try t.expectEqual(@as(usize, 1280), five.width);
     try t.expectEqualDeep([3][2]usize{ .{ 1280, 2560 }, .{ 1280, 2560 }, .{ 2560, 1280 } }, five.projections);
