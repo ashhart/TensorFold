@@ -112,7 +112,9 @@ pub const source_files = [_][]const u8{
     @embedFile("kernels_inkling2_prefill_34.zig"),
 };
 
+// Resolves every re-export above, so a name moved or renamed in a part fails the host tests.
 test {
+    @import("std").testing.refAllDecls(@This());
     _ = @import("kernels_inkling2_prefill_01.zig");
     _ = @import("kernels_inkling2_prefill_02.zig");
     _ = @import("kernels_inkling2_prefill_03.zig");
