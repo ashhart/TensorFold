@@ -45,9 +45,10 @@ pub const Model = struct {
         m.weights = try weights.load(&m.checkpoint, config.tied);
         m.kernels = try kernels.load(m.device);
         errdefer m.kernels.deinit();
+        // The override is refused before the twin loads, so a bad value needs no unwind of its pipelines.
+        const ane_columns = try ane_policy.columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
         m.twins = try twin.load(m.device, &m.kernels, &m.weights);
         m.ane = null;
-        const ane_columns = try ane_policy.columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"));
         if (ane_policy.requested(ane_columns) and mtl.ane.available()) {
             m.ane = ane_share.init(gpa, m.device, m.queue, &m.checkpoint, ane_columns) catch |err| blk: {
                 std.log.warn("qwen35: the Neural Engine's prompt share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
