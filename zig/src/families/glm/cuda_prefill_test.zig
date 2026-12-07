@@ -330,3 +330,39 @@ test "GLM prefill ledger: event failures and capacity exhaustion preserve real l
         }
     }
 }
+test "GLM prefill ledger: the solo head and routed experts reach the ledger with the profiler off" {
+    Fake.calls = .empty;
+    defer Fake.calls.deinit(t.allocator);
+    Fake.failure = .none;
+    Fake.clock = 0;
+    Fake.creates = 0;
+    Fake.live = 0;
+    Fake.ready = false;
+    Fake.bad_time = false;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try prefix(tmp);
+    defer t.allocator.free(dir);
+    const path = try std.fmt.allocPrint(t.allocator, "{s}/solo", .{dir});
+    defer t.allocator.free(path);
+    var d = Fake.driver();
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    const trace = try ledger.Trace.init(&d, t.io, path, 0, 2, &.{.{ .kind = .dsa, .ffn = .moe }});
+    defer trace.deinit();
+    const prof = @import("cuda_prof.zig");
+    // TF_GLM_PROF=0 leaves Forward.prof null: cuda_moe.body's .experts and Forward.finish's .head still record.
+    const chunk = ledger.enter(trace, stream, 3, 0, 8, 8, false);
+    inline for (.{ .experts, .head }) |stage| {
+        const scope = prof.span(null, stream, stage);
+        Fake.clock += 1;
+        scope.end();
+    }
+    chunk.end();
+    var seen: [2]bool = .{ false, false };
+    for (trace.entries.items) |e| switch (e.row.stage) {
+        .experts => seen[0] = true,
+        .head => seen[1] = true,
+        else => {},
+    };
+    try t.expect(seen[0] and seen[1]);
+}
