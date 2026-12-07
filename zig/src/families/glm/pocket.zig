@@ -74,6 +74,7 @@ pub fn forwardRef(
     hidden: usize,
     used: usize,
 ) void {
+    std.debug.assert(used <= max_pocket); // z_buf holds max_pocket neurons
     if (used == 0) return;
     for (0..rows) |r| {
         const rs = row_scales[r];
@@ -119,7 +120,7 @@ pub fn saveShard(
     for (layers, 0..) |slot, l| {
         const p = slot orelse continue;
         if (p.used == 0) continue;
-        if (p.used > p.cap or p.gate.len != p.cap * hidden or p.up.len != p.cap * hidden or p.down.len != p.cap * hidden) {
+        if (p.used > p.cap or p.used > max_pocket or p.gate.len != p.cap * hidden or p.up.len != p.cap * hidden or p.down.len != p.cap * hidden) {
             return error.BadPocket;
         }
         const n = p.used * hidden;
@@ -166,12 +167,19 @@ pub fn saveShard(
         pos += it.bytes.len;
     }
 
-    const tmp_path = try std.fs.path.join(al, &.{ dir, "pocket.safetensors.tmp" });
+    const tmp_path = try std.fs.path.join(al, &.{ dir, try tmpName(al) });
     const final_path = try std.fs.path.join(al, &.{ dir, shard_filename });
     const cwd = std.Io.Dir.cwd();
     try cwd.writeFile(io, .{ .sub_path = tmp_path, .data = out });
     try cwd.rename(tmp_path, cwd, final_path, io);
     return total;
+}
+
+var tmp_serial = std.atomic.Value(u32).init(0);
+
+/// A save's own temporary name (process id and a serial), so two saves into one folder never share a file.
+pub fn tmpName(a: Allocator) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}.tmp-{d}-{d}", .{ shard_filename, std.c.getpid(), tmp_serial.fetchAdd(1, .monotonic) });
 }
 
 /// Loads exact FP32 pocket tensors back from `pocket.safetensors` bit-for-bit across restarts.
