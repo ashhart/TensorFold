@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on CUDA: template tf_ink2_mix_rows by query count (NQ=1..3) with a zero-spill register-cached single-pass norm path and dynamic fallback, preserving exact bits while cutting the second global-memory pass on wide prompt/verify mixes (#6089). Thanks to @ZReich.
+
+- ERNIE 5.5 on CUDA: the HCA state on rings as wide as a call reads and the DSA latent rows on core KV pool pages, a stream opened for its own prompt and reply, every step's logits byte-identical off and on the pages on the release cut to 8 layers. Nothing serves it yet (#6449, refs #4926).
+
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926).
 
 - Inkling 2 CUDA: 128x128 tiled prompt QKV with cp.async and zero idle blocks (#6894).
