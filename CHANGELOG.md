@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
+
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
 
 - Inkling 2: admit the published Kortexa EXL3 checkpoint pack (#6804).
