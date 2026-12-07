@@ -163,3 +163,45 @@ test "openFlashNext refuses a 35B vision out_hidden_size mismatch before weight 
         }
     }
 }
+
+test "Metal capabilities: open refuses unsupported --variant, --drafter and --vision before load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    for ([_][]const u8{ "spark2_5", "nemotron_h" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .variant = "v1" }, &why)) == null);
+        try std.testing.expectEqualStrings("--variant selects an EXLR8 manifest; this family has no native variant selector", why);
+    }
+    for ([_][]const u8{ "nemotron_h", "spark2_5", "sensenova_loop", "inkling2" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .drafter = "d" }, &why)) == null);
+        try std.testing.expectStringStartsWith(why, "--drafter is supported for ");
+    }
+    for ([_][]const u8{ "spark2_5", "llama", "nemotron_h", "glm_moe_dsa" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .vision = .{} }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ", not {s} checkpoints", .{t}));
+    }
+    for ([_]struct { t: []const u8, name: []const u8 }{
+        .{ .t = "spark2_5", .name = "Spark-X2.6" },
+        .{ .t = "ricursive", .name = "Ripple" },
+        .{ .t = "nemotron_h_puzzle", .name = "Nemotron 3.5 Bolt" },
+    }) |c| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = c.t, .speed_up = "pair.json" }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ": serve {s} without it", .{c.name}));
+    }
+    for ([_]struct { t: []const u8, name: []const u8 }{
+        .{ .t = "glm_moe_dsa", .name = "GLM-5.3 (EXLR8)" },
+        .{ .t = "flint", .name = "Flint" },
+    }) |c| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = c.t, .learn = "/l" }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ": serve {s} without --learn, --learn-dir or --learn-gib", .{c.name}));
+    }
+    var why: []const u8 = "";
+    try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
+    try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
+}

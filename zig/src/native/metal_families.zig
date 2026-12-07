@@ -22,17 +22,29 @@ pub const gemma4_widths: []const []const u8 = &.{ "mlx-q2g64", "mlx-q3g64", "mlx
 
 /// Capability metadata and pre-load refusal switches for one registered Metal `model_type`.
 pub const Entry = struct {
+    /// Model identifier from `config.json` (`model_type`).
     model_type: []const u8,
+    /// Quantization formats advertised in `capabilities`.
     formats: []const []const u8,
+    /// Default human-readable name for refusal messages when `one_mac` or `refuses_learn` is set.
     name: ?[]const u8 = null,
+    /// Override name when the checkpoint resolves to the dense 27B engine (`qwen3_5` -> `"Qwen3.8-27B"`).
     dense_name: ?[]const u8 = null,
+    /// Single-Mac family whose `--speed-up` pair startup must be refused before loading weights.
     one_mac: bool = false,
+    /// Refuses `--learn` (`nemotron_h*` uses `one_mac` without this; `glm_moe_dsa` sets this without `one_mac`).
     refuses_learn: bool = false,
+    /// Accepts `--drafter` (dense non-SenseNova checkpoints also allow `--drafter` via `supportsDrafter`).
     drafter: bool = false,
+    /// Accepts `--vision` (`qwen3_5` stays false so non-dense 2B refuses while dense 27B returns in `openQwen27`).
     vision: bool = false,
+    /// Accepts `--variant` EXLR8 manifest selection (`supportsVariant` also admits dense checkpoints).
     variant: bool = false,
+    /// Supports v3 folded-memory `--slide` alongside legacy learners.
     v3_slide: bool = false,
+    /// Supports Qwen `--mtp-drafts` / `--mtp-confidence` when `dense` is true.
     qwen_mtp: bool = false,
+    /// Refuses `--recall` before checkpoint load (`qwen4_exp`).
     refuses_recall: bool = false,
 };
 
@@ -106,6 +118,7 @@ pub const families: []const api.Family = blk: {
     break :blk &done;
 };
 
+/// Returns the registered metadata entry for `model_type`, or `null` when unknown.
 pub fn find(model_type: []const u8) ?Entry {
     for (entries) |entry| if (std.mem.eql(u8, entry.model_type, model_type)) return entry;
     return null;
@@ -116,43 +129,52 @@ pub fn isGemma4(model_type: []const u8) bool {
     return std.mem.eql(u8, model_type, "gemma4") or std.mem.eql(u8, model_type, "gemma4_unified");
 }
 
+/// Selects the dense display name when `dense` is true and configured, otherwise the default family name.
 pub fn displayName(entry: Entry, dense: bool) ?[]const u8 {
     return if (dense) entry.dense_name orelse entry.name else entry.name;
 }
 
+/// Returns the display name when `model_type` refuses `--speed-up` on one Mac, else `null`.
 pub fn oneMacName(model_type: []const u8, dense: bool) ?[]const u8 {
     const entry = find(model_type) orelse return null;
     if (!entry.one_mac) return null;
     return displayName(entry, dense);
 }
 
+/// Returns the display name when `model_type` refuses `--learn`, else `null` (`nemotron_h*` supports learning).
 pub fn learnRefusalName(model_type: []const u8, dense: bool) ?[]const u8 {
     const entry = find(model_type) orelse return null;
     if (!entry.refuses_learn) return null;
     return displayName(entry, dense);
 }
 
+/// Whether `--drafter` is supported for `model_type` (dense non-SenseNova checkpoints also allow it).
 pub fn supportsDrafter(model_type: []const u8, dense: bool) bool {
     if (dense and !q27_eng.isSenseNova(model_type)) return true;
     return if (find(model_type)) |entry| entry.drafter else false;
 }
 
+/// Whether late-dispatched hosts accept `--vision` for `model_type` (dense `qwen3_5` exits earlier in `openQwen27`).
 pub fn supportsVision(model_type: []const u8) bool {
     return if (find(model_type)) |entry| entry.vision else false;
 }
 
+/// Whether `--variant` EXLR8 manifest selection is supported for `model_type`.
 pub fn supportsVariant(model_type: []const u8, dense: bool) bool {
     return dense or (if (find(model_type)) |entry| entry.variant else false);
 }
 
+/// Whether `model_type` supports v3 folded-memory `--slide`.
 pub fn supportsV3Slide(model_type: []const u8) bool {
     return if (find(model_type)) |entry| entry.v3_slide else false;
 }
 
+/// Whether `model_type` allows Qwen `--mtp-drafts` / `--mtp-confidence`.
 pub fn supportsQwenMtp(model_type: []const u8, dense: bool) bool {
     return dense and (if (find(model_type)) |entry| entry.qwen_mtp else false);
 }
 
+/// Whether `model_type` refuses `--recall` before checkpoint load.
 pub fn refusesRecall(model_type: []const u8) bool {
     return if (find(model_type)) |entry| entry.refuses_recall else false;
 }
