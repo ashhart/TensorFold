@@ -87,6 +87,7 @@ test {
     _ = metal_control;
     if (@hasDecl(@import("core"), "tfq6_format")) _ = metal_tfq6_layout;
     _ = @import("ane_policy.zig");
+    _ = @import("ane_policy_test.zig");
     _ = @import("ane_share.zig");
     _ = @import("rotary_table.zig");
     _ = @import("node_capture_test.zig");
