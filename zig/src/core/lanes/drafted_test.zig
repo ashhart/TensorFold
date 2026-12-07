@@ -341,7 +341,6 @@ pub const p1 = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5 };
 const p2 = [_]u32{ 2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9 };
 pub const long = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4 };
 pub const sampled: Sampling = .{ .seed = 5, .temperature = 0.7, .top_k = 0, .top_p = 0.95 };
-
 test "drafts off on the wrapped backend never reach the drafter" {
     for ([_]?Sampling{ null, sampled }) |s| {
         const off = try run(&.{.{ .prompt = &p1, .sampling = s, .drafts = false }}, .wrapped, false);
@@ -353,7 +352,6 @@ test "drafts off on the wrapped backend never reach the drafter" {
         try std.testing.expectEqual(@as(u32, 0), h.opens + h.absorbs + h.holds + h.helds + h.releases);
     }
 }
-
 test "shared rounds commit what each stream commits alone, and reach the drafter as one batch" {
     const together = try run(&.{ .{ .prompt = &p1 }, .{ .prompt = &p2, .sampling = sampled, .max_new = 30 } }, .wrapped, true);
     defer freeOut(together);
@@ -366,7 +364,6 @@ test "shared rounds commit what each stream commits alone, and reach the drafter
     try std.testing.expect(together.head.widest_hold >= 2); // both streams' drafts in one hold
     try std.testing.expect(together.head.helds <= together.rounds); // at most one readback a verify
 }
-
 test "a restored prompt, part or whole: the drafter starts past it and the output is the one-token decode" {
     for ([_]u32{ 12, long.len }) |at| {
         for ([_]?Sampling{ null, sampled }) |s| {
