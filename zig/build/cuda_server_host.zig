@@ -144,7 +144,11 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     b.step("test-ocr-host", "OCR route readers, shared page steps and dialects without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"ocr "} })).step);
     const stall = b.step("test-lane-stall-host", "--stall-seconds: blocked lane health, admission, recovery and exit, and SSE keepalives, without a device");
     stall.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{ "lane sentinel", "a silent engine" } })).step);
-    stall.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{"lane sentinel"} })).step);
+    const stall_core = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.api, .filters = &.{"lane sentinel"} }));
+    stall.dependOn(&stall_core.step);
+    const stall_state = b.step("test-lane-stall-state-host", "Stall health, admission, counters and exit decisions without listening sockets");
+    stall_state.dependOn(&stall_core.step);
+    stall_state.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"lane sentinel"} })).step);
     const server_bin = b.addTest(.{ .root_module = server_tests });
     var server_runs: [8]*std.Build.Step.Run = undefined;
     inline for (0..server_runs.len) |shard_i| {

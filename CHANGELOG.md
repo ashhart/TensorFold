@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Server: `--stall-seconds N` (off by default) marks a lane-host or DeepSeek-V4.1 engine unavailable while one engine-loop round stays open past N seconds; new requests and scoring are refused until the round ends, and `/metrics` counts `engine_stalls_total`. With `--stall-exit` the server exits with status 70 instead, so a service manager can restart it (#3165, #3112).
+- Server: opt-in `--stall-seconds N` withdraws health and request admission during a stalled round and counts episodes; `--stall-exit` exits with status 70 for a service manager restart. (#3165)
 
 - Native Metal: share the prompt-cache room callback and host tests via core/cache_room.zig (#6960). Thanks to @BlivionIaG.
 
