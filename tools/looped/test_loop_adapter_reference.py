@@ -6,7 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError:
+    raise unittest.SkipTest("numpy is required for loop_adapter_reference tests")
 import loop_adapter_reference as ref
 
 
