@@ -168,12 +168,13 @@ fn evaluateAbba(
     min_gain_pct: f64,
 ) !CandidateEval {
     const a1 = try probe.measure(current_overrides);
-    if (!isValidResult(a1)) {
-        return .{ .passed = false, .reason = .invalid_metric, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = 0, .b2_tok_s = 0, .a2_tok_s = 0 };
-    }
+    // Hashes first: a kept-settings hash failure invalidates the sweep even when its rate is unusable.
     const a1_exact = checkExact(baseline, a1);
     if (a1_exact != .none) {
         return .{ .passed = false, .reason = a1_exact, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = 0, .b2_tok_s = 0, .a2_tok_s = 0, .current_mismatch = true };
+    }
+    if (!isValidResult(a1)) {
+        return .{ .passed = false, .reason = .invalid_metric, .mean_gain_pct = 0, .mean_b_tok_s = 0, .a1_tok_s = a1.median_tok_s, .b1_tok_s = 0, .b2_tok_s = 0, .a2_tok_s = 0 };
     }
     const b1 = try probe.measure(trial_overrides);
     const b1_exact = checkExact(baseline, b1);
