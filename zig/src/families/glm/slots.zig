@@ -15,7 +15,7 @@ const Fence = @import("../../core/fence.zig").Fence;
 const Masks = @import("../../core/grammar_mask.zig").Masks;
 const slot_masks = @import("slot_masks.zig");
 const warmup = @import("warmup.zig");
-const draw_rule = @import("draw_rule.zig");
+const slots_drafts = @import("slots_drafts.zig");
 const lanes = @import("lanes");
 const rp = @import("round_prof.zig");
 
@@ -84,6 +84,7 @@ pub const Slots = struct {
     masks: ?Masks = null, // structured output's bits: a window's rows and a first token's, made at the first grammar
 
     const Open = struct { cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder, pool: mtl.objc.Pool };
+    const draftDraws = slots_drafts.draftDraws;
 
     /// `n` slots: the engine's caches first (no generate while they serve), the rest sharing its projections.
     pub fn init(gpa: std.mem.Allocator, e: *Engine, n: u32) !Slots {
@@ -551,21 +552,6 @@ pub const Slots = struct {
             mtp.drafts(&y, enc, e.sc.m_x, n, sl.picks);
             sl.hold(enc, order[0..n], reqs, level);
         }
-    }
-
-    /// Level `level`'s rules in `order`: a sampled stream's keyed draw at the row its draft fills, else the argmax.
-    fn draftDraws(sl: *const Slots, d: *fwd.Draws, order: []const u32, reqs: []const Draft, level: u32) ?*const fwd.Draws {
-        const e = sl.e;
-        if (!e.keyed_drafts or e.ep != null) return null;
-        var any = false;
-        d.n = order.len;
-        for (order, d.rules[0..order.len]) |k, *rule| { // the window's row keys: the cache's length + 1 + level
-            const r = reqs[k];
-            const p = r.sampling orelse lanes.Sampling{ .seed = 0, .temperature = 0 };
-            rule.* = if (p.temperature > 0) draw_rule.draftRule(p, sl.length(r.slot) + 1 + level, e.draft_vocab) else draw_rule.Rule.greedy(e.draft_vocab);
-            any = any or p.temperature > 0;
-        }
-        return if (any) d else null;
     }
 
     /// Level `level`'s picks (one a stream, in `order`) into each stream's held drafts.
