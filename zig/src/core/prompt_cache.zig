@@ -101,7 +101,7 @@ pub const Entry = struct {
     branched: bool = false, // resumed again after a later prompt kept a longer state extending it: never superseded
     intermediate: bool = false, // any kept state at a ladder position: once superseded, goes after other copies but before any newest state
     expired: bool = false, // hidden from lookups immediately, reclaimed only at safe host boundaries
-    deadline_ms: i64 = 0, // confidential keep: the wall-ms it expires at, wiped on collection (0: no deadline)
+    deadline_ms: i64 = 0, // confidential keep: the monotonic-ms it expires at, wiped on collection (0: no deadline)
     removed_as: @import("prompt_cache_miss.zig").Reason = .evicted, // what the removal ring records when this entry goes
     gone: why.Reason = .evicted, // what its removal tells a later miss: set where `expired` is
     borrowers: u32 = 0, // outstanding lookups: released by resumed or release, never evicted while borrowed
@@ -215,6 +215,7 @@ pub const Store = struct {
     /// The live entry `serial` names, borrowed again; null when it has been evicted or expired since.
     pub fn reborrow(s: *Store, serial: u64) ?*Entry {
         if (serial == 0) return null; // no entry the index holds has it: an unnumbered one is never lent
+        lifetime.sweepDeadlines(s); // a deferred reborrow after keep_seconds takes the cold-lookup fallback
         for (s.entries.items) |e| if (e.serial == serial and !e.expired) {
             e.borrowers += 1;
             return e;
