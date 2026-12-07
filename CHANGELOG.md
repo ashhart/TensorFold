@@ -138,7 +138,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- GLM on Metal: `TF_GLM_STARTUP_WARMUP=1` (opt-in, off by default) drains residency through one waited probe before readiness and, when the checkpoint's MTP head is the drafter, runs the served draft, ahead and verify path once; startup only, with no request output (#4503).
+- GLM on Metal: opt in to a waited residency probe and served MTP warm-up before readiness with `TF_GLM_STARTUP_WARMUP=1` (#4503).
 
 - Inkling 2 Mini DSpark on Metal: the block attends on the M5 tensor units, so a hold stays near flat in context (10.55 to 5.63 ms at 128K) (#4660). Thanks to @sethforprivacy.
 
