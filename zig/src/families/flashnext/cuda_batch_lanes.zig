@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! A shared pass's lanes: what a lane may hold, what its rollback may keep, and attention in one launch a kernel.
+        //! A shared pass's lanes: what a lane may hold, and attention in one launch a kernel.
         const std = @import("std");
         const cuda = @import("cuda");
         const state = @import("cuda_batch_state.zig").NS(S);
@@ -16,7 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const att_rows = state.att_rows;
         const lanes_n = state.attn_lanes;
 
-        /// Lanes whose rows add up to `n`, each window within its cache and the attention block, keeping a rollback at most.
+        /// Lanes whose rows add up to `n`, each window within its cache and attention block.
         pub fn checkLanes(lanes: []const Lane, n: usize) error{UnexpectedTensor}!void {
             var total: usize = 0;
             for (lanes) |l| {
@@ -27,7 +27,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (total != n) return error.UnexpectedTensor;
         }
 
-        /// A drafted window's rollback (the DeltaNet rows, history and end states alone), not a training pass's tensors.
+        /// A drafted window's rollback (DeltaNet rows, history and end states) alone.
         pub fn rollbackOnly(k: *const Keep) bool {
             if (!std.meta.eql(k.mixer, HcKeep{})) return false;
             for (k.layers) |lk| {
@@ -42,7 +42,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// TF_FLASHNEXT_ATTN_LANES=1: a shared round's attention in one launch a kernel for every lane (else a lane at a time).
+        /// TF_FLASHNEXT_ATTN_LANES=1: attention in one launch a kernel for every lane.
         pub fn attnLanesOn() bool {
             // the startup check refused every malformed value already, so a plain default stands here
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_ATTN_LANES", false) catch false;
@@ -68,7 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (0..rows) |r| ints[4 * lanes_n + row0 + r] = @intCast(i);
         }
 
-        /// Whether a round's `n` rows take attn: 2 to 32 lanes of decode rows, text on contiguous whole-head caches, our glue.
+        /// Whether a round's `n` rows take attn: 2 to 32 lanes of decode rows.
         pub fn useAttn(pass: anytype, n: usize) bool {
             if (comptime !@hasDecl(@TypeOf(pass.tri), "lanesGlue")) return false;
             if (!attnLanesOn() or pass.lanes.len < 2 or pass.lanes.len > lanes_n or n > att_rows) return false;

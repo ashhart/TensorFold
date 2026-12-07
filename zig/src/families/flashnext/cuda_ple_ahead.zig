@@ -181,7 +181,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 g.format = fmt;
                 var async_h = warmAsync(&g, &tokens, 4, tokens.len);
                 try std.testing.expect(async_h.slot != null and g.ahead != null);
-                // Nested empty-range call (e.g. Engine.forward on a single chunk from cuda_lanes.step) is a clean no-op.
+                // Nested empty-range call (e.g. Engine.forward from cuda_lanes.step) is a clean no-op.
                 var nested = warmAsync(&g, &tokens, tokens.len, tokens.len);
                 try std.testing.expect(nested.slot == null);
                 nested.join();

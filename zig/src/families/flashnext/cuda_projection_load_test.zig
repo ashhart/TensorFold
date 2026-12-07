@@ -474,7 +474,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqualSlices(u8, n_whole_b.scales[4..16], n_cut.scales[8..20]);
             var diff: FakeNvfp4 = .{ .gs_b = 0.5 };
             try std.testing.expectError(error.UnexpectedTensor, source.stitchCutNvfp4(a, &diff, "root", &parts, &ranges, 5, 64));
-            // Per-part loaders retain distinct weight_scale_2 values (0.25 and 0.5) without recalibrating codes or scales.
+            // Per-part loaders keep distinct weight_scale_2 (0.25 and 0.5) without recalibrating codes.
             var raw_parts = try source.readNvfp4Parts(a, &diff, "root", &parts);
             defer raw_parts.deinit(a);
             try std.testing.expect(!raw_parts.same_scale and raw_parts.len == 2 and raw_parts.n == 8 and raw_parts.k == 64);
