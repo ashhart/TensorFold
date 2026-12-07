@@ -28,8 +28,12 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `INKLING2_VISION_GEMM_KIND` | `bf16_nt` | metal | device-only | `bf16f_nt` (equal); `score_nt` (equal); `prob_nn` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:15-19,66-104` |
 | inkling2 | `INKLING2_VISION_SMALL_ROWS` | `tiled` | metal | device-only | `rows` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:34-55,66-92` |
 | inkling2 | `INKLING2_VISION_TILE_LAYOUT` | `aligned_m_n` | metal | device-only | `ragged_m` (equal); `ragged_n` (equal); `ragged_m_n` (equal) | `zig/src/families/inkling2/metal/vision_gemm.zig:39-46,82-92` |
+| inkling2 | `TF_INK2_GPU_TOKENS` | `0` | metal | device-only | `1` (equal) | `zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68` |
 | inkling2 | `TF_INKLING2_BATCH_RESET` | `0` | metal | batch-reset | `unset` (equal); `1` (equal) | `zig/src/families/inkling2/metal/model.zig:307; zig/src/families/inkling2/metal/reset.zig:35-44; zig/src/families/inkling2/metal/forward.zig:173-179` |
+| inkling2 | `TF_INKLING2_COMMIT_VISITS` | unset | metal | device-only | `0` (equal); `4` (equal); `16` (equal); `48` (equal) | `zig/src/families/inkling2/metal/commit.zig:4` |
 | inkling2 | `TF_INKLING2_DRAFT_HEAD_Q4` | `0` | metal | q4-env-parser | `unset` (equal); `1` (different: Q4 affine draft unembedding is explicitly approximate and can change draft proposals, acceptance, and sampled final tokens; target math is unchanged) | `zig/src/families/inkling2/metal/draft_head_q4.zig:48-50,99-104; zig/src/families/inkling2/metal/dspark_kernels.zig:58-104` |
+| inkling2 | `TF_INKLING2_PREFILL_CHUNKS` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/backend.zig:61` |
+| inkling2 | `TF_INKLING2_RELBIAS` | unset | metal | device-only | `0` (equal); `32768` (equal) | `zig/src/families/inkling2/metal/model.zig:312; zig/src/families/inkling2/metal/relbias_plan.zig:11` |
 | qwen35 | `QWEN27_METAL_ANE_DENSE_SINGLE_RANK` | `not_single_rank` | metal | host ane_policy plus dense/single-rank model eligibility arithmetic | `single_rank_dense` (different: Eligibility routes the dense MLP through ANE precision/accumulation, which may change emitted tokens.) | `zig/src/families/qwen27/ane_policy.zig:20` |
 | qwen35 | `QWEN27_METAL_FLAT_GDN_SHAPE` | `generic` | metal | device-only: Round.usesVectors is private and the host graph has no flat/general pipeline recorder; Metal kernels run on device | `flat_128x128_taps4` (equal) | `zig/src/families/qwen27/gdn.zig:125` |
 | qwen35 | `QWEN27_METAL_JOIN_GEOMETRY` | `m5_or_tensor_units` | metal | device-only: pre-M5, non-tensor-unit, group<=8 join selection constructs Metal pipelines | `pre_m5_group_le_8` (equal) | `zig/src/families/qwen27/attention_join.zig:16` |
@@ -87,8 +91,10 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN35_CHUNK` | `128` | metal | host strict chunk value, served-context bound and chunk planning | `1` (equal); `256` (equal) | `zig/src/native/qwen35.zig:59` |
 | qwen35 | `TF_QWEN35_CHUNK_SOLO` | unset | cuda | host rowsOf exact 4096/8192 selector plus scratchRows/passRows planning | `4096` (equal); `8192` (equal) | `zig/src/families/qwen3_5/cuda_solo.zig:16` |
 | qwen35 | `TF_QWEN35_METAL_KV_PAGES` | `0` | metal | host strict flag and KV-page configuration reader; Metal model execution | `1` (equal) | `zig/src/native/qwen35.zig:51` |
+| qwen35 | `TF_QWEN_BYTEHINGE_EMBED` | `0` | cuda | device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only | `1` (equal) | `zig/src/families/qwen3_5/cuda_host_embed.zig:65` |
 | qwen35 | `TF_QWEN_DECODE_W2` | `0` | cuda | attention-shape | `1` (equal) | `zig/src/families/qwen3_5/cuda_shapes.zig:51; zig/src/families/qwen3_5/cuda_mt2.zig:17` |
 | qwen35 | `TF_QWEN_DRAFT_FULL_HEAD` | `1` | cuda | host fullHeadEnabled plus mixedHeadEligible; split/full proposal paths preserve target replies | `0` (equal) | `zig/src/families/qwen3_5/cuda_draft_support.zig:38` |
+| qwen35 | `TF_QWEN_INT8_TILES` | `0` | cuda | device-only: the smaller prompt tile is chosen per projection on a 170-SM card and runs tf_w4a8_prefill's body on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_prompt_int8.zig:21` |
 | qwen35 | `TF_QWEN_KEEP_LATE` | `0` | cuda | host nullable strict reader and cache scan semantics; raw injection avoids the production one-time cache | `1` (equal) | `zig/src/families/qwen3_5/cuda_cache.zig:19` |
 | qwen35 | `TF_QWEN_KV_HOST` | unset | cuda | host mapped raw comparison, geometry/refusal and allocation-failure tests; mapped KV execution on discrete CUDA | `0` (equal); `1` (equal) | `zig/src/families/qwen3_5/cuda_kv_host.zig:5` |
 | qwen35 | `TF_QWEN_KV_HOST_GIB` | unset | cuda | host bytes raw budget parsing and allocation refusal boundaries | `1` (equal); `64` (equal) | `zig/src/families/qwen3_5/cuda_kv_host.zig:11` |
@@ -97,7 +103,10 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_QWEN_KV_PAGE_TEST` | unset | cuda | host testPage debug override plus runtime page validation and SM110 refusal | `1` (equal); `256` (equal) | `zig/src/families/qwen3_5/cuda_cache.zig:73` |
 | qwen35 | `TF_QWEN_KV_SHARE` | unset | cuda | host sharedPrefixCount raw value plus startup/page compatibility | `0` (equal); `4` (equal) | `zig/src/families/qwen3_5/cuda_prefix.zig:14` |
 | qwen35 | `TF_QWEN_KV_SNAPSHOT_GPU` | `0` | cuda | host snapshotOnGpu profile comparison and shared-prefix placement policy | `1` (equal) | `zig/src/families/qwen3_5/cuda_prefix.zig:70` |
+| qwen35 | `TF_QWEN_LAZY_SAVE` | `0` | cuda | device-only: kept key/value rows stay in the CUDA cache that wrote them; save and restore copy device state | `1` (equal) | `zig/src/families/qwen3_5/cuda_keep.zig:41` |
+| qwen35 | `TF_QWEN_LAZY_SAVE_VERIFY` | `0` | cuda | device-only: every lazy save also reaches the host and a rowless restore is compared with it on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_keep.zig:42` |
 | qwen35 | `TF_QWEN_PDL` | unset | cuda | host nullable reader plus cuda_launch_config; production reader is atomic-cached, so raw injection avoids stale state | `0` (equal); `1` (equal) | `zig/src/families/qwen3_5/cuda_pdl.zig:19` |
+| qwen35 | `TF_QWEN_PROMPT_COOP` | `0` | cuda | device-only: the shared-fold prompt kernel is chosen per chunk on a 170-SM card over an e4m3 cache on CUDA | `1` (equal) | `zig/src/families/qwen3_5/cuda_prompt_coop.zig:59` |
 | qwen35 | `TF_QWEN_PROMPT_SPLITK` | `0` | cuda | host strict value, split/tile planning and scratchBytes; cached mode is not mutated globally | `1` (equal) | `zig/src/families/qwen3_5/cuda_prompt_split.zig:49` |
 | qwen35 | `TF_QWEN_PROMPT_SPLITK_VERIFY` | `0` | cuda | host verification reader and split/tile comparison dispatch | `1` (equal) | `zig/src/families/qwen3_5/cuda_prompt_split.zig:54` |
 | qwen35 | `TF_QWEN_REQUEST_STARTS` | unset | cuda | host requestStarts raw comparison and cuts/resume startup compatibility | `0` (equal); `1` (equal) | `zig/src/families/qwen3_5/cuda_request_starts.zig:5` |
@@ -130,6 +139,8 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | --- | --- | --- |
 | inkling2 | `INKLING2_LOAD_LIMIT_GB` | Operational residency and context memory cap in native/inkling2.zig; changes admission and budgets, never kernel arithmetic |
 | inkling2 | `TENSORFOLD_CUDA_KERNELS` | Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector |
+| inkling2 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
+| inkling2 | `TF_INK2_PROF` | Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path. |
 | inkling2 | `TF_INKLING2_CKPT` | Real checkpoint manifest fixture path used to exercise single-directory and split Small layouts, not kernel dispatch |
 | inkling2 | `TF_INKLING2_DIR` | Real Small reference model directory used by model and forward tests, not a production arithmetic selector |
 | inkling2 | `TF_INKLING2_DSPARK_DIR` | DSpark checkpoint fixture directory used by native admission tests; drafter selection is covered separately |
@@ -150,6 +161,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_CUDA_POOL_AFTER_WARMUP` | Idle DFlash pool resize/rollback resource lifecycle, not an arithmetic path selector. |
 | qwen35 | `TF_CUDA_PREFILL_TRACE` | Prompt-stage ledger recording only; does not select a different kernel. |
 | qwen35 | `TF_CUDA_SCHED` | Host-thread GPU wait policy only; no model kernel arithmetic is selected. |
+| qwen35 | `TF_EXPLAIN` | Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged. |
 | qwen35 | `TF_FLASHNEXT_CHUNK` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_FACT_ROWS` | Flash Next family setting, not a Qwen path. |
 | qwen35 | `TF_FLASHNEXT_GDN_CHAIN_TPR` | Flash Next family setting, not a Qwen path. |
