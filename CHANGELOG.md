@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
+
 - Flash Next on CUDA: fork the shared expert onto the side stream during prompt fill for overlap without changing outputs (#5785). Thanks to @shadowcodex.
 
 - Flash Next on Metal: shape-generic `--vision` admission, weight loading, and residency sizing for Qwen4-35B-A3B checkpoints (#6908). Thanks to @mrv777.
@@ -135,8 +137,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
-- Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` lets 2-16 row windows take the fused MLP pipelines in the verify pass (one-row windows keep their existing fused path; unset or `0` keeps every other window unfused, and malformed values are refused by name) (#4624).
-- Gemma 4 on Metal: opt in to fused MLP verification for 2-16 rows with `TF_GEMMA4_FUSE_ROWS=1`; the default and one-row path stay unchanged (#4624).
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
