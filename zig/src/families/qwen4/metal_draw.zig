@@ -1,6 +1,17 @@
 //! Sampling and greedy picks reuse the maintained Metal kernels; metadata copies follow the inference queue.
 const std = @import("std");
 const edit = @import("../flashnext/geometry_source.zig");
+pub const penalty_source =
+    \\#include <metal_stdlib>
+    \\using namespace metal;
+    \\kernel void q4_penalize_rows(device bfloat* logits [[buffer(0)]], device const uint* row [[buffer(1)]],
+    \\    device const uint* tok [[buffer(2)]], device const float* sub [[buffer(3)]],
+    \\    constant uint2& c [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    \\  if (i >= c.y) return;
+    \\  device bfloat* x = logits + ulong(row[i]) * c.x + tok[i];
+    \\  *x = bfloat(float(*x) - sub[i]);
+    \\}
+;
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
     return switch (index) {
         0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron_sample.metal")),
@@ -20,6 +31,10 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
         output: B.Buffer = undefined,
         meta: B.Buffer = undefined,
         pipes: [3]M.Pipeline = undefined,
+        pen_pipe: ?M.Pipeline = null,
+        pen_rows: ?B.Buffer = null,
+        pen_toks: ?B.Buffer = null,
+        pen_subs: ?B.Buffer = null,
         count: usize = 0,
         buffers: usize = 0,
         pub const bytes = drawBytes;
@@ -45,10 +60,52 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
             return out;
         }
         pub fn deinitDrained(d: *Self) void {
+            if (d.pen_subs) |b| d.backend.release(b);
+            if (d.pen_toks) |b| d.backend.release(b);
+            if (d.pen_rows) |b| d.backend.release(b);
+            if (d.pen_pipe) |pipe| pipe.deinit();
             if (d.buffers == 2) d.backend.release(d.output);
             if (d.buffers > 0) d.backend.release(d.meta);
             for (d.pipes[0..d.count]) |pipe| pipe.deinit();
             d.* = undefined;
+        }
+        fn stagePenaltyBuf(d: *Self, slot: *?B.Buffer, raw: []const u8) !B.Buffer {
+            if (slot.* == null or slot.*.?.length() < raw.len) {
+                if (slot.*) |old_b| {
+                    try d.backend.drain();
+                    d.backend.release(old_b);
+                    slot.* = null;
+                }
+                slot.* = try d.backend.allocate(@max(raw.len, 256));
+            }
+            try d.backend.write(slot.*.?, 0, raw);
+            return slot.*.?;
+        }
+        pub fn penalize(d: *Self, logits: Tensor, entries: *const L.penalty_rows.Entries) !void {
+            const n = entries.len();
+            if (n == 0) return;
+            if (logits.width != d.vocab or logits.kind != .bf16) return error.Qwen4DrawShape;
+            if (d.pen_pipe == null) {
+                const lib = try M.Library.fromSource(d.backend.device, penalty_source, M.CompileOptions.mlx());
+                defer lib.deinit();
+                const pipe = try M.Pipeline.init(d.backend.device, lib, "q4_penalize_rows", false);
+                errdefer pipe.deinit();
+                if (pipe.maxThreads() < 256 or pipe.simdWidth() != 32) return error.Qwen4DrawThreads;
+                d.pen_pipe = pipe;
+            }
+            const rows_b = try d.stagePenaltyBuf(&d.pen_rows, std.mem.sliceAsBytes(entries.rows.items));
+            const toks_b = try d.stagePenaltyBuf(&d.pen_toks, std.mem.sliceAsBytes(entries.toks.items));
+            const subs_b = try d.stagePenaltyBuf(&d.pen_subs, std.mem.sliceAsBytes(entries.subs.items));
+            const e = try d.backend.commands.?.encoder();
+            const c = [2]u32{ @intCast(d.vocab), @intCast(n) };
+            e.setPipeline(d.pen_pipe.?);
+            e.setBuffer(logits.buffer, logits.offset, 0);
+            e.setBuffer(rows_b, 0, 1);
+            e.setBuffer(toks_b, 0, 2);
+            e.setBuffer(subs_b, 0, 3);
+            e.setBytes(std.mem.asBytes(&c), 4);
+            e.dispatchThreads(M.Size.of(n, 1, 1), M.Size.of(256, 1, 1));
+            e.barrier();
         }
         pub fn close(d: *Self) !void {
             try d.backend.drain();

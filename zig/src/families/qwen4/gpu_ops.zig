@@ -12,6 +12,7 @@ pub fn Ops(comptime G: type) type {
     return struct {
         const Self = @This();
         pub const Tensor = Scratch.Tensor;
+        pub const EmbedPatch = struct { dst_row: usize, src: B.Buffer, src_row: usize, count: usize };
         gpu: *G,
         model: *Model,
         scratch: *Scratch,
@@ -24,6 +25,7 @@ pub fn Ops(comptime G: type) type {
         hidden: ?Tensor = null,
         layer_mark: usize = 0,
         head_rows: arena_.HeadRows = .all,
+        embed_patches: []const EmbedPatch = &.{},
         trace: ?@import("node_trace.zig").Sink(B) = null,
         trace_layer: ?usize = null,
         trace_scope: []const u8 = "",
@@ -90,26 +92,30 @@ pub fn Ops(comptime G: type) type {
         pub fn embed(o: *Self, tokens: []const u32, hidden: usize, streams: usize) !Tensor {
             try o.at(.embed);
             const h = try o.take(tokens.len, hidden * streams);
+            const bytes = try std.math.mul(usize, hidden, 2);
             if (o.model.weights.input.buffer) |table| {
-                const bytes = try std.math.mul(usize, hidden, 2);
                 for (tokens, 0..) |token, r| {
                     if (token >= o.model.c.vocab) return error.TokenOutOfRange;
                     for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (r * streams + s) * bytes, table, token * bytes, bytes);
                 }
-                try o.note(null, "", "embed", h);
-                o.hidden = h;
-                o.layer_mark = o.scratch.used;
-                return h;
+            } else {
+                // Every stream's copy of every row goes up in one staged write.
+                const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
+                defer o.host.free(rows);
+                for (tokens, 0..) |token, r| {
+                    const first = rows[r * streams * hidden ..][0..hidden];
+                    try o.model.weights.lookup(o.model.embedding, token, first, o.problem);
+                    for (1..streams) |s| @memcpy(rows[(r * streams + s) * hidden ..][0..hidden], first);
+                }
+                try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
             }
-            // Every stream's copy of every row goes up in one staged write.
-            const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
-            defer o.host.free(rows);
-            for (tokens, 0..) |token, r| {
-                const first = rows[r * streams * hidden ..][0..hidden];
-                try o.model.weights.lookup(o.model.embedding, token, first, o.problem);
-                for (1..streams) |s| @memcpy(rows[(r * streams + s) * hidden ..][0..hidden], first);
+            for (o.embed_patches) |pt| {
+                for (0..pt.count) |k| {
+                    const dst_r = pt.dst_row + k;
+                    const src_off = (pt.src_row + k) * bytes;
+                    for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (dst_r * streams + s) * bytes, pt.src, src_off, bytes);
+                }
             }
-            try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
             try o.note(null, "", "embed", h);
             o.hidden = h;
             o.layer_mark = o.scratch.used;
