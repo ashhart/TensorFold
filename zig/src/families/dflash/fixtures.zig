@@ -48,7 +48,7 @@ pub const Store = struct {
         for (s.keys, s.tensors) |key, t| if (std.mem.eql(u8, key, name)) return t;
         return error.MissingTensor;
     }
-    fn dims(toy_config: Config, name: []const u8) Dimensions {
+    pub fn dims(toy_config: Config, name: []const u8) Dimensions {
         const t = toy_config;
         if (std.mem.eql(u8, name, "fc.weight")) return .{ .values = .{ t.hidden, t.tapWidth(), 1, 1, 1 }, .rank = 2 };
         if (std.mem.eql(u8, name, "candidate_selector.hidden_projection.weight")) return .{ .values = .{ t.rank, t.hidden, 1, 1, 1 }, .rank = 2 };

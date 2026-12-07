@@ -38,6 +38,7 @@ pub const G = struct {
     pub const Storage = B;
     pub const kind = @import("../../src/families/qwen4/native_admission.zig").Backend.cuda;
     probability_bf16: bool = true,
+    fail_submit: bool = false, // tests: every submit fails after discarding its work
     trace: ?@import("../../src/families/qwen4/node_trace.zig").Sink(B) = null,
     b: *B,
     c: *const cfg.Config,
@@ -50,6 +51,7 @@ pub const G = struct {
     }
     pub fn submit(g: *G) !void {
         g.discard();
+        if (g.fail_submit) return error.PlantedSubmit;
     }
     pub fn discard(g: *G) void {
         if (g.arena) |*arena| arena.deinit();

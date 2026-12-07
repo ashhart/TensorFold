@@ -502,3 +502,7 @@ export fn qwen4Exlr8CudaContractOpen(gpu: *const @import("tests/cuda/check.zig")
 export fn qwen4Exlr8CudaContractClose(s: *Exlr8CudaSuite) void {
     s.destroy(std.heap.page_allocator);
 }
+export fn qwen4MetalDflash2Probe(device: *const metal.Device, queue: *const metal.Queue) bool {
+    @import("tests/contract/metal_qwen4_dflash2.zig").run(std.heap.page_allocator, device.*, queue.*, "qwen4 dflash2") catch return false;
+    return true;
+}

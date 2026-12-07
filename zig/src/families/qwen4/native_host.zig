@@ -8,7 +8,7 @@ pub fn refusal(o: anytype) ?[]const u8 {
     if (o.kv8) return "Qwen4: --kv-cache fp8 is unsupported; the exact cache stores bf16";
     if (o.prompt_int8) return "Qwen4: --prompt-precision int8 is unsupported; activations stay bf16";
     if (o.precision) |p| if (p != .full) return "Qwen4: --precision checkpoint is unsupported; use full for bf16 activations";
-    if (o.drafter != null) return "Qwen4: --drafter needs a published draft-model schema; a pack's own MTP head drafts by default";
+    if (o.drafts and o.drafter != null and o.mtp_drafts != null) return "Qwen4: --drafter and --mtp-drafts each choose the drafter; give one";
     if (o.mtp_confidence != null) return "Qwen4: --mtp-confidence is unsupported; the MTP head drafts at a fixed depth";
     if (o.mtp_drafts) |n| if (n > 15) return "Qwen4: --mtp-drafts must be 0 (off) through 15";
     if (o.slide) return "Qwen4: --slide is unsupported";
@@ -29,6 +29,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
     const Mtp = @import("mtp_drafter.zig").Drafter(E, A, L);
     const Hooks = @import("lane_snapshots.zig").Hooks(A, Api.prompt_cache);
+    // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
+    const has_draft = @hasDecl(P, "DraftKernels");
+    const Dflash = if (has_draft) @import("dflash2_serve.zig").Serve(P, E, A, L) else void;
     return struct {
         const Self = @This();
         a: std.mem.Allocator,
@@ -43,6 +46,9 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         core: L.Engine = undefined,
         host: Api.LaneHost = undefined,
         mtp: ?*Mtp = null,
+        io: std.Io = undefined,
+        bound: ?@import("dflash2.zig").Bound = null,
+        dflash: if (has_draft) ?*Dflash else void = if (has_draft) null else {},
         wrap: L.drafted.Drafted = undefined,
         wrap_ready: bool = false,
         drawer_ready: bool = false,
@@ -82,7 +88,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open, p: *cfg.Problem) !Api.Opened {
             if (!recover()) return error.Qwen4RetainedOwner;
             const h = try a.create(Self);
-            h.* = .{ .a = a };
+            h.* = .{ .a = a, .io = io };
             errdefer h.finish() catch {
                 retain(h);
             };
@@ -100,6 +106,12 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
+            if (o.drafts) if (o.drafter) |dir| {
+                // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
+                const tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
+                h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (tfp6) .tfp6 else .safetensors, has_draft, p);
+            };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
             const room = try platform.room(a, io);
@@ -124,7 +136,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var streams: usize = o.lanes;
             while (streams > 0) : (streams -= 1) {
                 const rows = @min(@as(usize, 128), streams * 16);
-                const draw = try D.bytes(c.vocab, rows, streams);
+                const draw = try D.bytes(c.vocab, rows, streams) + drafterBytes(h, streams, o.drafts);
                 if (draw > room - cache) {
                     if (o.lanes_fixed) {
                         if (@hasDecl(P, "fitHint")) P.fitHint(a, io, o, &c, room, p);
@@ -134,7 +146,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
-                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = 16, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                 h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                     if (err == error.Qwen4PathDoesNotFit) {
                         if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
@@ -157,8 +169,17 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
+            // DFlash2 drafts lone rounds at the block's full depth; shared Qwen4 MoE rounds stay plain, as default MTP
+            if (has_draft and o.drafts) if (h.bound) |*b| {
+                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                h.dflash.?.drafter.lone_only = true;
+                h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
+                h.wrap_ready = true;
+                facts = h.wrap.facts(facts);
+                backend = h.wrap.backend();
+            };
             // A pack's own MTP head drafts by default; without one (or refused by name) copied drafts remain.
-            if (o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
+            if (!h.wrap_ready and o.drafts and c.mtp_layers > 0 and (o.mtp_drafts orelse default_mtp_depth) > 0) mtp: {
                 var why: cfg.Problem = .{};
                 const room_now = platform.room(a, io) catch 0;
                 // the default reads the prompt in long head passes; an explicit depth keeps a pass a prompt step
@@ -180,7 +201,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             h.core_ready = true;
             var state = e.slots[0].state;
             state.pos = 1;
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .prefill_step = 16, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
@@ -192,6 +214,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 if (selection.reserve_unmet) std.log.warn("{s}", .{message}) else std.log.info("{s}", .{message});
             };
             return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
+        }
+        fn drafterBytes(h: *Self, streams: usize, drafts: bool) usize {
+            if (!has_draft or !drafts) return 0;
+            const b = if (h.bound) |*b| b else return 0;
+            return Dflash.deviceBytes(&b.graph, streams);
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));
@@ -242,6 +269,14 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             if (h.mtp) |m| {
                 m.deinitDrained();
                 h.mtp = null;
+            }
+            if (has_draft) if (h.dflash) |d| {
+                d.deinit();
+                h.dflash = null;
+            };
+            if (h.bound) |*b| {
+                b.deinit(h.io);
+                h.bound = null;
             }
             if (h.adapter_ready) {
                 h.hooks.reclaimDrained();

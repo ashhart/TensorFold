@@ -69,6 +69,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen4_gdn", .flags = glue },
     .{ .name = "qwen4_hc", .flags = glue },
     .{ .name = "qwen4_ple", .flags = glue },
+    .{ .name = "qwen4_dflash2", .flags = glue }, // ours: Qwen4's DFlash2 draft conv, RoPE and head-major gather
     .{ .name = "attn_train", .flags = &.{"-O3"} },
     .{ .name = "qwen27_train", .flags = &.{"-O3"} },
     .{ .name = "gdn_train", .flags = &.{ "-O3", "--fmad=false" } },
