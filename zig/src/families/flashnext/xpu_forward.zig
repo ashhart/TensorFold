@@ -7,6 +7,7 @@ const ple = @import("xpu_ple.zig");
 const ld = @import("xpu_load.zig");
 pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
+pub const dflash2 = @import("xpu_dflash2.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
 
@@ -46,6 +47,8 @@ pub const Runner = struct {
     draft_ids: []u32 = &.{},
     has_mtp: bool = false,
     host_cache: bool = false,
+    df: ?*dflash2.Drafter = null, // --drafter: DFlash2 drafter on rank 0 (TP 1, 2 or 4)
+    df_evs: [max_tp]ze.H = @splat(null),
     // Shared USM host staging for zero-sync DMA uploads & fast small readbacks
     host_ids: []i32 = &.{},
     host_ple: []u16 = &.{},
@@ -161,6 +164,7 @@ pub const Runner = struct {
         for (0..r.tp) |rk| r.devs[rk].deinit();
         r.ngram.deinit();
         if (r.draft_ids.len > 0) r.gpa.free(r.draft_ids);
+        if (r.df) |df| r.gpa.destroy(df);
         for (0..r.tp) |rk| r.gpus[rk] = r.devs[rk].g;
         ze.Gpu.closePeers(r.gpus[0..r.tp]);
         r.gpa.destroy(r);
@@ -180,6 +184,8 @@ pub const Runner = struct {
     pub const snapSave = st.snapSave;
     pub const snapRestore = st.snapRestore;
     pub const snapDrop = st.snapDrop;
+    pub const loadDrafter = st.loadDrafter;
+    pub const dflashPropose = st.dflashPropose;
     pub const gdnRank = ops.gdnRank;
     pub const attnRank = ops.attnRank;
     pub const moeRank = ops.moeRank;
@@ -198,6 +204,8 @@ pub const Runner = struct {
         if (!inplace and rows > max_verify_rows) return error.WindowTooWide;
 
         const pos0: usize = s.pos;
+        const df_taps: ?*anyopaque = if (r.df) |df| (if (inplace) df.taps else s.df.vtaps) else null;
+        const df_row0: usize = if (r.df) |df| (if (inplace) dflash2.Cursor.firstRow(pos0, rows, df.skip_below, df.ring) else 0) else 0;
         if (!inplace) {
             s.win_pos0 = s.pos;
             s.win_rows = @intCast(rows);
@@ -265,6 +273,7 @@ pub const Runner = struct {
                 const lw = &r.weights[rk].layers[l];
                 try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
             }
+            if (df_taps) |taps| if (r.df.?.tapSlotForNextLayer(l)) |ti| try r.df.?.captureTap(&r.devs[0], r.acts[0].h, r.acts[0].mixed, taps, rows, ti, df_row0);
             for (0..r.tp) |rk| {
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
@@ -348,6 +357,7 @@ pub const Runner = struct {
             try r.syncAll();
             r.last_rows = 0;
         }
+        if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, rows, df.skip_below);
         if (inplace) {
             s.pos += @intCast(rows);
             s.win_open = false;
@@ -409,6 +419,7 @@ pub const Runner = struct {
             // Keep last accepted row's streams in `last_streams` as well
             try d.copy(rs.last_streams, off(rs.verify_streams, (k - 1) * r.shp.model.wide() * 2), r.shp.model.wide() * 2);
         }
+        if (r.df) |df| try df.absorb(&r.devs[0], &s.df, s.df.vtaps.?, s.win_pos0, k, 0);
 
         if (kept < s.win_rows) {
             var hist = s.win_history;
