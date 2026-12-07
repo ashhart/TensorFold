@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- lanes: scale unobserved shared draft tails and time 17..32 shared rows on M1-M4 (#6475). Thanks to @lxman.
+
+- lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
+
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
@@ -11,6 +15,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
+
+
 
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
 
@@ -574,7 +580,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 - Linux Neural Engine: a `/dev/accel` ABI-2 backend alongside the macOS path — enumeration gated on the driver version, buffers mapped through the driver's own offset, program load deduped by digest, blocking execute, fixtures split under 600 lines; acceptance evidence is the contributor's ABI-2 host run (all 256 output lanes bit-exact against the fp64 oracle) (#6311). Thanks to @joshuaswarren.
-- lanes: unobserved shared-draft tail depths price from the nearest fresh shallower rate (trimmed rows cool re-probing), and qwen27 cost startup times the 17..32-row shared windows on non-tensor devices — draft-row pricing only, emitted tokens unchanged (#6475). Thanks to @lxman.
 
 ## 1.3.10
 
