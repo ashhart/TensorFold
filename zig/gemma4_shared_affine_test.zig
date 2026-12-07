@@ -103,14 +103,14 @@ test "landed Metal source bytes are pinned without shader compilation" {
     {
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(ks.core_affine_mm, &hash, .{});
-        // GLM's opt-in nonfinite raw MMA; Hy4's mapped experts and rounded SiLU stay behind caller defines
-        try std.testing.expectEqualStrings("7a3cd96f8415a55b441c1c3b77474f86e8284013c8154574d5b8b7afb7752ba8", &std.fmt.bytesToHex(hash, .lower));
+        // GLM's opt-in nonfinite groups go to the header's epilogue; Hy4's experts and SiLU stay behind caller defines
+        try std.testing.expectEqualStrings("a2116fd1a30b2de885aa159c56a3e4d3bae663d38b66c2c7162761a1fe6a4395", &std.fmt.bytesToHex(hash, .lower));
     }
     {
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(ks.core_affine_nonfinite, &hash, .{});
-        // GLM's raw g128 accumulator and 128-element nonfinite scan
-        try std.testing.expectEqualStrings("bb82cb52a977c1b3fb9d52eef2185904b8c97bb675884dd38b79172c4c0efe4a", &std.fmt.bytesToHex(hash, .lower));
+        // GLM's raw g128 accumulator, 128-element nonfinite scan and the smaller groups' nonfinite epilogue
+        try std.testing.expectEqualStrings("54411ffe816beb5a9730bfeb829850e7a888d31674ac25a2ed2ba709b14ebbbb", &std.fmt.bytesToHex(hash, .lower));
     }
     {
         var hash: [32]u8 = undefined;
