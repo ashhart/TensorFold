@@ -60,7 +60,7 @@ pub fn apply(e: anytype, p: anytype, prepared: Prepared, w: grammar.Window) !voi
     if (p.kind != .forced and w.rows.len == 1) p.kind = if (w.extra.len > 0) .grammar else .none;
 }
 pub fn constrain(e: anytype, p: anytype) !void {
-    if (p.stream.grammar == null) return;
+    if (p.stream.grammar == null) return @import("draft_hint.zig").attach(e, p);
     const prepared = try prepare(e, p);
     var profile: timing.Profile = .{ .clock = e.clock };
     defer timing.record(e, p.stream, profile);
