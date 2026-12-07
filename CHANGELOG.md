@@ -4,7 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Rank links prove a shared key before protocol bytes; keyed HIP links seal later records and release them on startup failure (#3075).
+- HIP: after the key proof, ROCm ranks send every byte on their command link in ChaCha20-Poly1305 records with one key per direction, so a host on the path can neither read nor change rank 0's commands; an unkeyed group on one host stays unsealed (#3075).
+
 - TensorFold Web: screen readers and keyboards get clearer navigation: focus follows the route, code-block Copy buttons are named and keep focus, engine facts are a table, settings groups have headings, and `docs/web.md` notes quieter installs with `UV_NO_PROGRESS=1` (#4719). Thanks @taylorarndt.
 
 - GLM CUDA: refuse over-window and over-table requests cleanly at admission before lane dispatch (fixes #6792) (#6975). Thanks to @devopsfortunato.
