@@ -184,6 +184,13 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-delta-slots-contract-host", "FP64 DeltaNet and slot corruption controls without shaders").dependOn(&delta.step);
     step.dependOn(&delta.step);
+    const exlr8_shared = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/exlr8_dense_shared_test.zig"),
+        .target = b.graph.host,
+        .imports = &.{.{ .name = "contract", .module = contract }},
+    }) }));
+    b.step("test-exlr8-dense-shared-host", "EXLR8 dense records declare the threadgroup bytes their Metal source allocates").dependOn(&exlr8_shared.step);
+    step.dependOn(&exlr8_shared.step);
     const nvfp4_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/drama3_nvfp4_ref.zig"),
         .target = b.graph.host,
