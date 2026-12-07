@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.5/3.8 on CUDA: `TF_Q35_SKIP_XS=1` skips ModelOpt group-sum writes nothing reads, `TF_Q35_ACTIVE_TABLES=1` uploads only the active verify rows' tables, and `TF_Q35_CAPTURE=1` captures land/keep where safe; all off by default (#4518).
+
 - CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
 
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
@@ -300,8 +302,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
-
-- Qwen3.5 on CUDA: three opt-in switches, all default off. `TF_Q35_SKIP_XS=1` skips ModelOpt norm and glue group-sum writes that no projection reads; `TF_Q35_ACTIVE_TABLES=1` uploads only the table spans a text forward reads; `TF_Q35_CAPTURE=1` replays uniform draw landings and prefix keeps from CUDA graphs, keeping landing graphs only for the current buffers and at most 128 of them. Each runs the same kernels on the same inputs; device equality and timing are not yet run (#4518).
 
 - DeepSeek V4.1 sessions: a split-rank restart reconciles its NVMe session files, keeping only files every rank holds identically, in the same index and eviction order on every rank, each charged the logical bytes its park wrote. The file format moves to version 3; a restart keeps an older version's files on disk unread and counted, with one warning, and deletes only damaged files (#6765).
 - CUDA sm_120a and sm_121a: FP8 MMA runs through the `mxf8f6f4` kind with unit e8m0 scales, which the new `fp8_mma_exact` device test compares bit for bit against the plain form; the contributor's RTX 5060 Ti receipt has 4/4 prompts token-equal and decode within noise (-0.07%, noise 0.09%), and the `tf_ck8_128c` sm_121 record is 103 registers as a GB10 on nvcc 13.0.88 measured (#5988). Thanks to @joshuaswarren.
