@@ -14,3 +14,11 @@ test "dense read cost: hidden and slot variants have distinct graph keys" {
         }
     }
 }
+
+test {
+    _ = @import("cuda_lever7.zig");
+    _ = @import("cuda_tables_upload.zig");
+    _ = @import("cuda_land.zig");
+    _ = @import("cuda_keep_capture.zig");
+    _ = @import("cuda_lever7_test.zig");
+}
