@@ -238,6 +238,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_LEARN_RECLAIM_OTHERS` | release, tool, test | learns |
 | `TENSORFOLD_LFM2_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_LFM3_KV_PAGES` | release, tool, test | other |
+| `TENSORFOLD_LIBFDKAAC` | release, tool, test | loads |
+| `TENSORFOLD_LIBMP3LAME` | release, tool, test | loads |
+| `TENSORFOLD_LIBOPUS` | release, tool, test | loads |
 | `TENSORFOLD_LIBPDFIUM` | release, tool, test | loads |
 | `TENSORFOLD_LIBTURBOJPEG` | release, tool, test | loads |
 | `TENSORFOLD_LIBWEBP` | release, tool, test | loads |

@@ -23,7 +23,7 @@ const Lame = struct {
     lame_close: *const fn (Gfp) callconv(.c) c_int,
 };
 
-const Opus = struct {
+pub const Opus = struct {
     opus_encoder_create: *const fn (i32, c_int, c_int, *c_int) callconv(.c) ?*anyopaque,
     opus_encoder_ctl: *const fn (?*anyopaque, c_int, ...) callconv(.c) c_int,
     opus_encode: *const fn (?*anyopaque, [*]const i16, c_int, [*]u8, i32) callconv(.c) i32,
@@ -189,9 +189,8 @@ fn oggOpus(a: Allocator, pcm: []const i16, sample_rate: u32) Error![]u8 {
     return oggOpusWith(a, pcm, sample_rate, opusFns(a) orelse return error.NoLibrary);
 }
 
-/// The Ogg Opus packet loop over an injectable encoder table, so a host test can drive the
-/// padding and bounds faces without the library.
-fn oggOpusWith(a: Allocator, pcm: []const i16, sample_rate: u32, f: Opus) Error![]u8 {
+/// The Ogg Opus packet loop over an injectable encoder table, so host tests run it without the library.
+pub fn oggOpusWith(a: Allocator, pcm: []const i16, sample_rate: u32, f: Opus) Error![]u8 {
     const at48 = try resample(a, pcm, sample_rate, opus_rate);
     defer a.free(at48);
     var err: c_int = 0;
@@ -231,19 +230,30 @@ fn oggOpusWith(a: Allocator, pcm: []const i16, sample_rate: u32, f: Opus) Error!
     var held: [a_page][]const u8 = undefined;
     var n_held: usize = 0;
     var used: usize = 0;
+    var laced: usize = 0;
     var block: [frame]i16 = undefined;
     for (0..packets) |i| {
         const from = i * frame;
-        // a final packet can start at or past the resampled length (the flush padding): copy only
-        // the samples that exist, then zero the rest of the frame, never slicing past the end
+        // a flush packet can start at or past the resampled end: copy the samples that exist, zero the rest
         const have = if (from < at48.len) @min(frame, at48.len - from) else 0;
         if (have > 0) @memcpy(block[0..have], at48[from..][0..have]);
         @memset(block[have..], 0);
         const got = f.opus_encode(st, &block, frame, store.ptr + used, 1275);
         if (got <= 0) return error.EncodeFailed;
-        held[n_held] = store[used..][0..@intCast(got)];
+        var packet = store[used..][0..@intCast(got)];
+        // a page laces at most 255 values: a packet that would pass them starts the next page
+        if (laced + laces(packet.len) > 255) {
+            try page(a, &out, 0, i * frame, &seq, held[0..n_held]);
+            std.mem.copyForwards(u8, store[0..packet.len], packet);
+            packet = store[0..packet.len];
+            n_held = 0;
+            used = 0;
+            laced = 0;
+        }
+        held[n_held] = packet;
         n_held += 1;
-        used += @intCast(got);
+        used += packet.len;
+        laced += laces(packet.len);
         const last = i + 1 == packets;
         if (n_held == a_page or last) {
             // a page's granule is the samples its last packet completes; the last page's ends the stream exactly
@@ -251,14 +261,23 @@ fn oggOpusWith(a: Allocator, pcm: []const i16, sample_rate: u32, f: Opus) Error!
             try page(a, &out, if (last) 0x04 else 0, granule, &seq, held[0..n_held]);
             n_held = 0;
             used = 0;
+            laced = 0;
         }
     }
     return out.toOwnedSlice(a);
 }
 
+/// The lacing values one packet takes: a 255 for each whole 255 bytes, then the rest (0 to 254).
+fn laces(len: usize) usize {
+    return len / 255 + 1;
+}
+
 /// One Ogg page holding whole packets (at most 255 lacing values).
 fn page(a: Allocator, out: *std.ArrayList(u8), flags: u8, granule: u64, seq: *u32, packets: []const []const u8) Allocator.Error!void {
     var lacing: [255]u8 = undefined;
+    var need: usize = 0;
+    for (packets) |p| need += laces(p.len);
+    std.debug.assert(need <= lacing.len); // oggOpusWith starts a new page before a packet would pass 255
     var n: usize = 0;
     for (packets) |p| {
         var left = p.len;
@@ -430,8 +449,7 @@ test "opus flush padding copies only existing samples, never slicing past the re
         fn create(_: i32, _: c_int, _: c_int, _: *c_int) callconv(.c) ?*anyopaque {
             return @ptrFromInt(0x1000);
         }
-        // the production call is always ctl(st, get_lookahead, *i32); the variadic shim reads
-        // that pointer with the same ABI the encoder uses
+        // production calls ctl(st, get_lookahead, *i32); the variadic shim reads that pointer as the encoder does
         fn ctl(_: ?*anyopaque, request: c_int, ...) callconv(.c) c_int {
             var ap = @cVaStart();
             defer @cVaEnd(&ap);
@@ -456,8 +474,7 @@ test "opus flush padding copies only existing samples, never slicing past the re
     const f: Opus = .{ .opus_encoder_create = Fake.create, .opus_encoder_ctl = Fake.ctl, .opus_encode = Fake.encode, .opus_encoder_destroy = Fake.destroy };
     Fake.calls_ptr = &calls;
     Fake.blocks_ptr = &blocks;
-    // 800 samples at 48 kHz with 312 lookahead: 1112 total, two 960-sample packets; the second
-    // starts at 960, past the 800-sample source, so the pre-repair slice was out of bounds
+    // 800 samples and 312 lookahead: two 960-sample packets, the second past the source (the old slice's fault)
     const pcm: [800]i16 = @splat(0x1234);
     const got = try oggOpusWith(a, &pcm, 48000, f);
     defer a.free(got);
