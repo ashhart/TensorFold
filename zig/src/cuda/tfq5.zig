@@ -104,33 +104,23 @@ pub const DenseWeight = struct {
 
 pub const PrefillKind = enum { fp16, fp8 };
 
-/// Picks a Split-K factor in `1..8` that saturates SMs for small output-block counts while bounding partials.
-pub fn pickSplitK(n: u32, k: u32, rows: usize) u32 {
-    if (rows == 0 or rows > 4 or n < 128 or k < 256) return 1;
-    const nbr: u32 = n >> 7;
-    const nbc: u32 = k >> 7;
-    const target_blocks: u32 = 128;
-    const active: u32 = nbr * @as(u32, @intCast(rows));
-    if (active >= target_blocks) return 1;
-    const want = (target_blocks + active - 1) / active;
-    return @max(@as(u32, 1), @min(@as(u32, 8), @min(want, nbc)));
-}
-
-/// Opt-in split from the shape alone (main's one-row split), never the row count: one sum order at any batch.
-pub fn pickSplitKShape(n: u32, k: u32) u32 {
+/// The decode split from the shape alone (one row's SM fill), never the row count: one sum order at any batch.
+pub fn pickSplitK(n: u32, k: u32) u32 {
     if (n < 128 or k < 256) return 1;
     const nbr: u32 = n >> 7;
     if (nbr >= 128) return 1;
     return @max(@as(u32, 1), @min(@as(u32, 8), @min((128 + nbr - 1) / nbr, k >> 7)));
 }
 
-/// The decode split: main's row-count split unless `TF_CUDA_TFQ5_SHAPE_SPLITK=1` chose the shape's.
-pub fn splitFor(shape_only: bool, n: u32, k: u32, rows: usize) u32 {
-    return if (shape_only) pickSplitKShape(n, k) else pickSplitK(n, k, rows);
+/// Rows per `tf_tfq5_decode_rows_*` block (0: one-row blocks); free to follow the row count, no sum order uses it.
+pub fn rowsPerBlock(n: u32, split_k: u32, rows: usize) u32 {
+    const per_row: usize = @max(@as(usize, 1), @as(usize, n >> 7) * split_k);
+    if (rows <= 1 or per_row * rows <= one_row_blocks_max) return 0;
+    const groups = @min(rows, (128 + per_row - 1) / per_row);
+    return @intCast(@min(@as(usize, 8), (rows + groups - 1) / groups));
 }
-
-pub const shape_split_env = "TF_CUDA_TFQ5_SHAPE_SPLITK";
-pub const shape_split_default = false;
+/// One-row blocks while all rows fit in this many blocks; past it, the fewest row groups that still give 128 blocks.
+pub const one_row_blocks_max: usize = 300;
 
 fn rateIndex(rate_x2: u8) !usize {
     if (!tfq5.validRateX2(rate_x2)) return error.InvalidTfq5Rate;
@@ -140,6 +130,10 @@ fn rateIndex(rate_x2: u8) !usize {
 const decode_names = [8][:0]const u8{
     "tf_tfq5_decode_r3", "tf_tfq5_decode_r4", "tf_tfq5_decode_r5", "tf_tfq5_decode_r6",
     "tf_tfq5_decode_r7", "tf_tfq5_decode_r8", "tf_tfq5_decode_r9", "tf_tfq5_decode_r10",
+};
+const decode_rows_names = [8][:0]const u8{
+    "tf_tfq5_decode_rows_r3", "tf_tfq5_decode_rows_r4", "tf_tfq5_decode_rows_r5", "tf_tfq5_decode_rows_r6",
+    "tf_tfq5_decode_rows_r7", "tf_tfq5_decode_rows_r8", "tf_tfq5_decode_rows_r9", "tf_tfq5_decode_rows_r10",
 };
 const prefill_f16_names = [8][:0]const u8{
     "tf_tfq5_prefill_f16_r3", "tf_tfq5_prefill_f16_r4", "tf_tfq5_prefill_f16_r5", "tf_tfq5_prefill_f16_r6",
@@ -157,9 +151,11 @@ pub const Kernels = struct {
     fwht_x: Function,
     reduce_sv: Function,
     decode: [8]Function,
+    decode_rows: [8]Function,
     prefill_f16: [8]Function,
     prefill_fp8: [8]Function,
     decode_mixed: Function,
+    decode_rows_mixed: Function,
     prefill_f16_mixed: Function,
     prefill_fp8_mixed: Function,
     moe_gu: Function,
@@ -171,18 +167,20 @@ pub const Kernels = struct {
     partials_floats: usize = 0,
     moe_act: ?DeviceBuffer = null,
     moe_act_floats: usize = 0,
-    /// Default off: decode keeps main's row-count split, so default tokens equal main's.
-    shape_split: bool = shape_split_default,
+    /// Benches only: rows per multi-row block (0 = one-row blocks) in place of `rowsPerBlock`.
+    rows_per_block: ?u32 = null,
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.tfq5);
         errdefer mod.unload();
         var dec: [8]Function = undefined;
+        var dec_rows: [8]Function = undefined;
         var pf16: [8]Function = undefined;
         var pf8: [8]Function = undefined;
         for (0..8) |i| {
             dec[i] = try mod.function(decode_names[i]);
+            dec_rows[i] = try mod.function(decode_rows_names[i]);
             pf16[i] = try mod.function(prefill_f16_names[i]);
             pf8[i] = try mod.function(prefill_fp8_names[i]);
         }
@@ -192,15 +190,16 @@ pub const Kernels = struct {
             .fwht_x = try mod.function("tf_tfq5_fwht_x"),
             .reduce_sv = try mod.function("tf_tfq5_reduce_sv"),
             .decode = dec,
+            .decode_rows = dec_rows,
             .prefill_f16 = pf16,
             .prefill_fp8 = pf8,
             .decode_mixed = try mod.function("tf_tfq5_decode_mixed"),
+            .decode_rows_mixed = try mod.function("tf_tfq5_decode_rows_mixed"),
             .prefill_f16_mixed = try mod.function("tf_tfq5_prefill_f16_mixed"),
             .prefill_fp8_mixed = try mod.function("tf_tfq5_prefill_fp8_mixed"),
             .moe_gu = try mod.function("tf_tfq5_moe_gu_swiglu"),
             .moe_down = try mod.function("tf_tfq5_moe_down"),
             .moe_own_picks = try mod.function("tf_tfq5_moe_own_picks"),
-            .shape_split = try @import("sys").environment.read(bool, shape_split_env, shape_split_default),
         };
     }
 
@@ -236,7 +235,7 @@ pub const Kernels = struct {
         k.* = undefined;
     }
 
-    /// Warp-level Split-K decode (uniform or `FLAG_PER_ROWBLK_RATE` mixed; `split_k == 0` picks automatic Split-K).
+    /// Warp-level Split-K decode (uniform or `FLAG_PER_ROWBLK_RATE` mixed; `split_k == 0` picks the shape's split).
     pub fn matvecDecode(
         k: *const Kernels,
         stream: Stream,
@@ -250,97 +249,47 @@ pub const Kernels = struct {
         in_f32: bool,
         out_f32: bool,
     ) !void {
-        if (w.isMixed()) return k.matvecDecodeMixed(stream, w, x, ldx, out, ldo, rows, split_k_req, in_f32, out_f32);
         if (rows == 0 or w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.k or ldo < w.n) {
             return error.InvalidTfq5Geometry;
         }
-        const idx = try rateIndex(w.rate_x2);
+        const mixed = w.isMixed();
+        const idx = if (mixed) 0 else try rateIndex(w.rate_x2);
         const nbc: u32 = w.k >> 7;
-        const split_k: u32 = if (split_k_req == 0) splitFor(k.shape_split, w.n, w.k, rows) else @min(split_k_req, nbc);
+        const split_k: u32 = if (split_k_req == 0) pickSplitK(w.n, w.k) else @min(split_k_req, nbc);
         const parts_ptr: u64 = if (split_k > 1) blk: {
             const need = try std.math.mul(usize, rows * @as(usize, w.n), split_k);
             if (need > k.partials_floats) return error.Tfq5ScratchNotReserved;
             break :blk (k.partials orelse return error.Tfq5ScratchNotReserved).ptr;
         } else 0;
-
-        {
-            var a: launch_.Args = .{};
-            a.add(w.words);
-            a.add(w.scales);
-            a.add(w.lut_fp16);
-            a.add(w.su);
-            a.add(w.sv);
-            a.add(x);
-            a.add(out);
-            a.add(parts_ptr);
-            a.add(w.n);
-            a.add(w.k);
-            a.add(@as(u32, @intCast(ldx)));
-            a.add(@as(u32, @intCast(ldo)));
-            a.add(split_k);
-            a.add(@as(u32, @intFromBool(in_f32)));
-            a.add(@as(u32, @intFromBool(out_f32)));
-            try launch_.launch(
-                k.decode[idx],
-                .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = @intCast(rows) }, .block = .{ .x = 256 } },
-                stream,
-                &a,
-            );
-        }
-        if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, ldo, rows, split_k, out_f32);
-    }
-
-    /// Warp-level Split-K decode for a `FLAG_PER_ROWBLK_RATE` mixed-width tensor.
-    pub fn matvecDecodeMixed(
-        k: *const Kernels,
-        stream: Stream,
-        w: DenseWeight,
-        x: u64,
-        ldx: usize,
-        out: u64,
-        ldo: usize,
-        rows: usize,
-        split_k_req: u32,
-        in_f32: bool,
-        out_f32: bool,
-    ) !void {
-        if (!w.isMixed()) return error.InvalidTfq5Rate;
-        if (rows == 0 or w.n == 0 or w.k == 0 or (w.n % 128) != 0 or (w.k % 128) != 0 or ldx < w.k or ldo < w.n) {
-            return error.InvalidTfq5Geometry;
-        }
-        const nbc: u32 = w.k >> 7;
-        const split_k: u32 = if (split_k_req == 0) splitFor(k.shape_split, w.n, w.k, rows) else @min(split_k_req, nbc);
-        const parts_ptr: u64 = if (split_k > 1) blk: {
-            const need = try std.math.mul(usize, rows * @as(usize, w.n), split_k);
-            if (need > k.partials_floats) return error.Tfq5ScratchNotReserved;
-            break :blk (k.partials orelse return error.Tfq5ScratchNotReserved).ptr;
-        } else 0;
-        {
-            var a: launch_.Args = .{};
-            a.add(w.words);
-            a.add(w.scales);
-            a.add(w.lut_fp16);
-            a.add(w.su);
-            a.add(w.sv);
-            a.add(x);
-            a.add(out);
-            a.add(parts_ptr);
+        const per_block: u32 = if (rows == 1) 0 else @min(k.rows_per_block orelse rowsPerBlock(w.n, split_k, rows), 8);
+        var a: launch_.Args = .{};
+        a.add(w.words);
+        a.add(w.scales);
+        a.add(w.lut_fp16);
+        a.add(w.su);
+        a.add(w.sv);
+        a.add(x);
+        a.add(out);
+        a.add(parts_ptr);
+        if (mixed) {
             a.add(w.rowblk_rates);
             a.add(w.rowblk_word_offs);
-            a.add(w.n);
-            a.add(w.k);
-            a.add(@as(u32, @intCast(ldx)));
-            a.add(@as(u32, @intCast(ldo)));
-            a.add(split_k);
-            a.add(@as(u32, @intFromBool(in_f32)));
-            a.add(@as(u32, @intFromBool(out_f32)));
-            try launch_.launch(
-                k.decode_mixed,
-                .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = @intCast(rows) }, .block = .{ .x = 256 } },
-                stream,
-                &a,
-            );
         }
+        a.add(w.n);
+        a.add(w.k);
+        a.add(@as(u32, @intCast(ldx)));
+        a.add(@as(u32, @intCast(ldo)));
+        a.add(split_k);
+        a.add(@as(u32, @intFromBool(in_f32)));
+        a.add(@as(u32, @intFromBool(out_f32)));
+        const r32: u32 = @intCast(rows);
+        if (per_block > 0) {
+            a.add(r32);
+            a.add(per_block);
+        }
+        const f = if (per_block > 0) (if (mixed) k.decode_rows_mixed else k.decode_rows[idx]) else if (mixed) k.decode_mixed else k.decode[idx];
+        const z: u32 = if (per_block > 0) (r32 + per_block - 1) / per_block else r32;
+        try launch_.launch(f, .{ .grid = .{ .x = w.n >> 7, .y = split_k, .z = z }, .block = .{ .x = 256 } }, stream, &a);
         if (split_k > 1) try k.launchReduceSv(stream, parts_ptr, w.sv, out, w.n, ldo, rows, split_k, out_f32);
     }
 
@@ -566,35 +515,15 @@ test "CUDA TFQ5: DenseWeight.sliceRows Col-TP offsets (uniform and mixed) and Sp
     try std.testing.expectEqual(@as(u64, 0x500000 + 256 * 2), sm.sv);
     try std.testing.expectEqual(@as(u64, 0x600000 + 2), sm.rowblk_rates);
     try std.testing.expectEqual(@as(u64, 0x601000 + 2 * 8), sm.rowblk_word_offs);
-    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336, 1));
-    try std.testing.expectEqual(@as(u32, 1), pickSplitK(14336, 4096, 8));
-    // tfq6's contract: no rows means no work, not a divide by zero
-    try std.testing.expectEqual(@as(u32, 1), pickSplitK(4096, 14336, 0));
-    try std.testing.expectEqual(@as(u32, 4), pickSplitKShape(4096, 14336));
-    try std.testing.expectEqual(@as(u32, 8), pickSplitKShape(1024, 1024));
-    try std.testing.expectEqual(@as(u32, 1), pickSplitKShape(16384, 4096));
-    try std.testing.expectEqual(@as(u32, 1), pickSplitKShape(0, 14336));
-    try std.testing.expectEqual(@as(u32, 8), pickSplitKShape(128, 1024));
-}
-
-test "CUDA TFQ5: default-off shape split keeps main's row-count split at every shape and row count" {
-    const env = @import("sys").environment;
-    try std.testing.expect(!shape_split_default and !try env.value(bool, shape_split_env, null, shape_split_default));
-    try std.testing.expect(!try env.value(bool, shape_split_env, "0", shape_split_default));
-    try std.testing.expect(try env.value(bool, shape_split_env, "1", shape_split_default));
-    for ([_][]const u8{ "", "true", "on", "2" }) |v| try std.testing.expectError(error.InvalidEnvironment, env.value(bool, shape_split_env, v, false));
-    var differ: usize = 0;
-    var n: u32 = 0;
-    while (n <= 32768) : (n += 128) {
-        var kk: u32 = 0;
-        while (kk <= 16384) : (kk += 128) for (0..9) |rows| {
-            try std.testing.expectEqual(pickSplitK(n, kk, rows), splitFor(false, n, kk, rows));
-            if (rows > 0) try std.testing.expectEqual(pickSplitK(n, kk, 1), splitFor(true, n, kk, rows));
-            if (splitFor(true, n, kk, rows) != splitFor(false, n, kk, rows)) differ += 1;
-        };
-    }
-    // the opt-in really changes 2-8 row launches, so the default arm above is not vacuous
-    try std.testing.expect(differ > 0);
-    try std.testing.expectEqual(@as(u32, 1), splitFor(false, 128, 256, 5));
-    try std.testing.expectEqual(@as(u32, 2), splitFor(true, 128, 256, 5));
+    try std.testing.expectEqual(@as(u32, 4), pickSplitK(4096, 14336));
+    try std.testing.expectEqual(@as(u32, 8), pickSplitK(1024, 1024));
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(16384, 4096));
+    // no divide by zero: n below 128 returns first; n = 128 is the smallest divisor
+    try std.testing.expectEqual(@as(u32, 1), pickSplitK(0, 14336));
+    try std.testing.expectEqual(@as(u32, 8), pickSplitK(128, 1024));
+    try std.testing.expectEqual(@as(u32, 0), rowsPerBlock(3584, 5, 2)); // 280 one-row blocks
+    try std.testing.expectEqual(@as(u32, 4), rowsPerBlock(3584, 5, 4));
+    try std.testing.expectEqual(@as(u32, 4), rowsPerBlock(1024, 8, 8)); // 64 blocks a row: two groups
+    try std.testing.expectEqual(@as(u32, 8), rowsPerBlock(248320, 1, 8));
+    for (1..9) |rows| try std.testing.expect(rowsPerBlock(128, 1, rows) <= 8);
 }
