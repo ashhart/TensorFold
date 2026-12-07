@@ -1,4 +1,4 @@
-const flashnext_geom = @import("cuda_shape.zig");
+pub const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
