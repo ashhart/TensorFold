@@ -650,6 +650,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_PAIR_EXPERTS` | release, tool, test | other |
 | `TF_GLM_PDL` | release, tool, test | other |
 | `TF_GLM_PREFILL_REDUCE` | release, tool, test | other |
+| `TF_GLM_PRICED_WINDOWS` | release, tool, test | other |
 | `TF_GLM_PROF` | release, tool, test | logs |
 | `TF_GLM_PROMPT_K` | release, tool, test | other |
 | `TF_GLM_PROMPT_PAIR` | release, tool, test | other |
