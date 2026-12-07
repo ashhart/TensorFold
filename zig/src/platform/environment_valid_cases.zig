@@ -92,9 +92,6 @@ pub const valid = [_]Case{
     .{ .name = "TENSORFOLD_PRIORITY_AGE_MS", .raw = " 30000\t", .n = 30000 },
     .{ .name = "TENSORFOLD_PULL_CONNECT_SECONDS", .raw = " 30\t", .n = 30 },
     .{ .name = "TENSORFOLD_PULL_STALL_SECONDS", .raw = "4294967295", .n = std.math.maxInt(u32) },
-    .{ .name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", .raw = " 120\t", .n = 120 },
-    .{ .name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", .raw = "1", .n = 1 },
-    .{ .name = "TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S", .raw = "600", .n = 600 },
     .{ .name = "TENSORFOLD_RESTORE_PREFETCH", .raw = " 0\t", .n = 0 },
     .{ .name = "TENSORFOLD_RESTORE_PREFETCH", .raw = "65537", .n = 65537 },
     .{ .name = "TENSORFOLD_RESTORE_PREFETCH_GIB", .raw = "16777217", .n = 16777217 },
@@ -580,7 +577,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "0", .n = 0 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4", .n = 4 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4294967295", .n = std.math.maxInt(u32) },
-} ++ @import("environment_inkling2_valid.zig").cases(Case);
+} ++ @import("environment_inkling2_valid.zig").cases(Case) ++ @import("environment_switch_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.
 pub const gx_shared_defaults = [_]struct { backend: []const u8, generation: u32 = 0, enabled: bool }{
