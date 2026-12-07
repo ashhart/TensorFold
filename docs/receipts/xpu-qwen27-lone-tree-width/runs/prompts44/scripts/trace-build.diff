@@ -36,7 +36,7 @@ index 8354fe5588..7825a60a51 100644
 +    if (std.c.getenv("XPU_LONE_FORCE")) |v| return .{ .nodes = @min(std.fmt.parseInt(u32, std.mem.span(v), 10) catch 15, @as(u32, @intCast(chance.len))) };
      return .{ .nodes = pick.counts[0], .trial = pick.trial };
  }
- 
+
 @@ -129,8 +141,26 @@ pub fn lone(comptime D: type, comptime now: fn () f64, b: anytype, d: *D.Drafter
      try b.runner.d.sync(); // the round as the stream pays it, taps included
      const ms = (now() - t0) * 1e3;
@@ -75,5 +75,5 @@ index 97043606a9..6b77fa280c 100644
 -        return .{ .exact_width = 16, .mtp = head, .speculate = head, .speculate_early = false, .drafts = if (head) b.block - 1 else 0, .mtp_step_ms = if (head) draft_step_ms else 0, .draft_streams = head, .window_costs = b.costs[0..b.timed], .hidden_rows = true, .streams_exact = true, .batch_rows = 16, .max_streams = b.slots, .lone_copies = false, .lone_cost_tile = dflash2.lone_tile };
 +        return .{ .exact_width = 16, .mtp = head, .speculate = head, .speculate_early = false, .drafts = if (head) b.block - 1 else 0, .mtp_step_ms = if (head) draft_step_ms else 0, .draft_streams = head, .window_costs = b.costs[0..b.timed], .hidden_rows = true, .streams_exact = true, .batch_rows = 16, .max_streams = b.slots, .lone_copies = false, .lone_cost_tile = if (std.c.getenv("XPU_LONE_TILE")) |t| std.fmt.parseInt(u32, std.mem.span(t), 10) catch dflash2.lone_tile else dflash2.lone_tile };
      }
- 
+
      /// Each window width's cost on a scratch context in the last slot, for the round loop's depth rule
