@@ -16,8 +16,10 @@ pub const Limits = struct { routed: f32, shared: f32, dense: f32 };
 /// MLA's rope pairs: rope_interleave true is exllamav3's RopeStyle.GPTJ (adjacent pairs), false NeoX (halves).
 pub const RopeStyle = enum { gptj, neox };
 
-/// A linear's format: bf16, FP8 128x128 blocks, ModelOpt NVFP4; EXL3 (#832) adds a variant and a weights_proj reader.
-pub const Quant = enum { bf16, fp8_block128, nvfp4 };
+/// A linear's format: bf16, FP8 128x128 blocks, ModelOpt NVFP4, or EXL3 (exllamav3's trellis, main's shared kernels).
+pub const Quant = enum { bf16, fp8_block128, nvfp4, exl3 };
+/// An EXL3 pack's codebook, as its quantization_config names it (cuda.exl3.Codebook's tags).
+pub const Codebook = enum { mul1, mcg, inst3 };
 
 /// Why parse refused the config, one sentence for the caller's log line (tests read it too).
 pub const Why = struct {
@@ -73,6 +75,7 @@ pub const Config = struct {
     eos_n: u32,
     bos: ?u32,
     quant: Quant,
+    codebook: ?Codebook = null, // an EXL3 pack's declared codebook, which each marker must match; null: markers decide
     plain_text: [8192]u8, // modules_to_not_convert (FP8) or ignore / exclude_modules (ModelOpt), packed
     plain_ends: [512]u16, // plain_ends[i] ends entry i
     plain_n: u32,
@@ -303,6 +306,7 @@ fn modelopt(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
 
 fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     c.quant = .bf16;
+    c.codebook = null;
     c.plain_n = 0;
     const qv = o.get("quantization_config") orelse return;
     if (qv == .null) return;
@@ -314,12 +318,24 @@ fn quantization(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
     const method = text(q, "quant_method") orelse "";
     if (std.mem.eql(u8, method, "fp8")) return fp8Block(q, c, why);
     if (std.ascii.eqlIgnoreCase(method, "modelopt")) return modelopt(q, c, why);
-    if (std.ascii.eqlIgnoreCase(method, "exl3")) {
-        why.set("EXL3: Ling's EXL3 weights need the shared EXL3 module (tracker #832), not this loader yet", .{});
-        return error.Exl3;
-    }
-    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks or ModelOpt NVFP4", .{if (method.len > 0) method else "without quant_method"});
+    if (std.ascii.eqlIgnoreCase(method, "exl3")) return exl3(q, c, why);
+    why.set("quantization {s}: the loader reads bf16, FP8 128x128 blocks, ModelOpt NVFP4 or EXL3", .{if (method.len > 0) method else "without quant_method"});
     return error.Quant;
+}
+
+/// exllamav3's packs: a quantized linear holds `.trellis` (bits in its shape); the loader tells which by the tensors.
+fn exl3(q: std.json.ObjectMap, c: *Config, why: *Why) !void {
+    if (text(q, "codebook")) |book| {
+        const books = [_]struct { []const u8, Codebook }{ .{ "mul1", .mul1 }, .{ "mcg", .mcg }, .{ "3inst", .inst3 } };
+        for (books) |x| (if (std.mem.eql(u8, book, x[0])) {
+            c.codebook = x[1];
+        });
+        if (c.codebook == null) {
+            why.set("EXL3 codebook {s}: the shared EXL3 kernels take mul1, mcg or 3inst", .{book});
+            return error.Exl3;
+        }
+    }
+    c.quant = .exl3;
 }
 
 fn tokens(o: std.json.ObjectMap, c: *Config, why: *Why) !void {
@@ -503,15 +519,7 @@ fn normWidth(w: u32) bool {
 
 /// Every shape the kernels take fixed, refused at load before anything is allocated or launched.
 fn geometry(o: std.json.ObjectMap, c: *const Config, why: *Why) !void {
-    // KDA: glm_kda.cu's 128-wide heads and 4 taps (a 3-row conv window); one key and value head per query head
-    if (c.kda_dim != fixed.kda_dim) {
-        why.set("head_dim {d}: the KDA kernels take {d}-wide heads", .{ c.kda_dim, fixed.kda_dim });
-        return error.KdaGeometry;
-    }
-    if (c.conv != fixed.conv) {
-        why.set("short_conv_kernel_size {d}: the KDA kernels take {d} taps", .{ c.conv, fixed.conv });
-        return error.KdaGeometry;
-    }
+    // KDA: one key and value head per query head; head_dim and taps are cuda.kda.geometry's, at the family's open
     const kv_heads = if (o.get("num_key_value_heads")) |_| try int(o, "num_key_value_heads", why) else c.kda_heads;
     if (c.kda_heads == 0 or kv_heads != c.kda_heads) {
         why.set("{d} attention heads, {d} key/value heads: the engine runs one key/value head per query head", .{ c.kda_heads, kv_heads });

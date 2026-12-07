@@ -495,3 +495,8 @@ expand_v forms reading the next head's weights, the chunks the next head's queri
 page z as chunk z, the per-rank merge one chunk short, and the sink merge with every sink left out). The sink merge's
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
+
+CUDA also checks Ling-3.1-flash's own kernels (`tf-cuda-test ling-contract`): ling_glue's residual add, MoE combine (by
+slot and by expert), row copy and expanded prompt MLA rows (`tf_ling_pattn`), and ling_act's SwiGLU in Ling's order at
+both blocks with its 64-sums. The shared kernels the family calls (the mla image, the EXL3 finish-after, the
+group-limited top-k) are checked with their own images.
