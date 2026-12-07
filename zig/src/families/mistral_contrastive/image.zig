@@ -3,7 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const cfg = @import("config.zig");
 pub const Transform = cfg.Transform;
-const picture = @import("../../core/picture/picture.zig");
+const picture = @import("core").picture;
 
 pub const image_target: u32 = 448;
 pub const video_target: u32 = 224;
@@ -51,7 +51,7 @@ pub fn resizeChwNormalized(a: std.mem.Allocator, rgb: []const u8, src_w: u32, sr
             } else if (sx >= 1.0) {
                 const x0 = @as(f64, @floatFromInt(dx)) * sx;
                 const x1 = x0 + sx;
-                var acc = [3]f32{0, 0, 0};
+                var acc = [3]f32{ 0, 0, 0 };
                 for (@as(usize, @intFromFloat(@floor(x0)))..@min(@as(usize, @intFromFloat(@ceil(x1))), src_w)) |x| {
                     const weight: f32 = @floatCast(@min(@as(f64, @floatFromInt(x + 1)), x1) - @max(@as(f64, @floatFromInt(x)), x0));
                     inline for (0..3) |c| acc[c] += weight * @as(f32, @floatFromInt(row[x * 3 + c]));
@@ -80,14 +80,20 @@ pub fn resizeChwNormalized(a: std.mem.Allocator, rgb: []const u8, src_w: u32, sr
         } else if (sy >= 1.0) {
             const y0 = @as(f64, @floatFromInt(dy)) * sy;
             const y1 = y0 + sy;
-            for (0..dst_w) |dx| inline for (0..3) |c| { chw[c * plane + dy * dst_w + dx] = 0; };
+            for (0..dst_w) |dx| inline for (0..3) |c| {
+                chw[c * plane + dy * dst_w + dx] = 0;
+            };
             for (@as(usize, @intFromFloat(@floor(y0)))..@min(@as(usize, @intFromFloat(@ceil(y1))), src_h)) |y| {
                 const weight: f32 = @floatCast(@min(@as(f64, @floatFromInt(y + 1)), y1) - @max(@as(f64, @floatFromInt(y)), y0));
                 if (weight <= 0) continue;
-                for (0..dst_w) |dx| inline for (0..3) |c| { chw[c * plane + dy * dst_w + dx] += weight * horiz[y * hstride + dx * 3 + c]; };
+                for (0..dst_w) |dx| inline for (0..3) |c| {
+                    chw[c * plane + dy * dst_w + dx] += weight * horiz[y * hstride + dx * 3 + c];
+                };
             }
             const inv: f32 = @floatCast(1.0 / sy);
-            for (0..dst_w) |dx| inline for (0..3) |c| { chw[c * plane + dy * dst_w + dx] = (chw[c * plane + dy * dst_w + dx] * inv - mean[c]) * inv_std[c]; };
+            for (0..dst_w) |dx| inline for (0..3) |c| {
+                chw[c * plane + dy * dst_w + dx] = (chw[c * plane + dy * dst_w + dx] * inv - mean[c]) * inv_std[c];
+            };
         } else {
             const fy = std.math.clamp((@as(f64, @floatFromInt(dy)) + 0.5) * sy - 0.5, 0.0, @as(f64, @floatFromInt(src_h - 1)));
             const y0: usize = @intFromFloat(@floor(fy));
@@ -125,7 +131,6 @@ pub fn centerCropChw(a: std.mem.Allocator, chw: []const f32, src_h: u32, src_w: 
     }
     return out;
 }
-
 
 /// Pack CLIP-normalized CHW [3, dst_h, dst_w] into patch rows [gh * gw, 588] matching patch_conv [out, 3, 14, 14].
 pub fn packPatches(a: std.mem.Allocator, chw: []const f32, dst_h: u32, dst_w: u32) ![]f32 {
