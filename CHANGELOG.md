@@ -184,6 +184,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
+- Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 
 - Inkling 2 Mini DSpark on Metal: the block attends on the M5 tensor units, so a hold stays near flat in context (10.55 to 5.63 ms at 128K) (#4660). Thanks to @sethforprivacy.
 

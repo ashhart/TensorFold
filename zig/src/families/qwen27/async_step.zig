@@ -127,7 +127,6 @@ pub const FlightRing = struct {
         try appendBytes(stage, &cursor, std.mem.sliceAsBytes(attention_plan.paths), r.scratch.get(.paths).buffer, 0, &ops, r.allocator);
         try appendBytes(stage, &cursor, std.mem.sliceAsBytes(attention_plan.positions), r.scratch.get(.positions).buffer, 0, &ops, r.allocator);
         if (attention_plan.pairs > 0) try appendBytes(stage, &cursor, std.mem.sliceAsBytes(attention_plan.mates), r.scratch.get(.mates).buffer, 0, &ops, r.allocator);
-        r.scratch.uploaded = attn.fingerprint(attention_plan);
 
         // 4. Per-attention-layer Binding meta + caches buffers.
         for (0..r.bindings.len) |ai| {
@@ -138,6 +137,8 @@ pub const FlightRing = struct {
             try appendBytes(stage, &cursor, cache_bytes, r.bindings[ai].get(.caches).buffer, 0, &ops, r.allocator);
             try appendBytes(stage, &cursor, std.mem.sliceAsBytes(&staged.meta), r.bindings[ai].get(.meta).buffer, 0, &ops, r.allocator);
         }
+        // set once every upload is staged, so a stage overflow leaves no fingerprint for bytes never copied
+        r.scratch.uploaded = attn.fingerprint(attention_plan);
 
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
