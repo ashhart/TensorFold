@@ -62,6 +62,8 @@ fn sparse(f: *Fake, cache: u64, scales: u64, p: latent.Partials, rows: usize) !v
 }
 
 test "GLM latent contract: fetch8 refuses each misaligned cache before dense, sparse or fused dispatch" {
+    const saved = latent.contract_checks.setFused(true); // TF_GLM_FUSED_SPARSE=1 for this test
+    defer _ = latent.contract_checks.setFused(saved);
     var f: Fake = undefined;
     for ([_]usize{ 1, 64, 641 }) |rows| {
         for (1..8) |offset| {
@@ -85,6 +87,8 @@ test "GLM latent contract: fetch8 refuses each misaligned cache before dense, sp
 }
 
 test "GLM latent contract: partials capacity boundary cannot launch an overflowing nonfused call" {
+    const saved = latent.contract_checks.setFused(true); // TF_GLM_FUSED_SPARSE=1 for this test
+    defer _ = latent.contract_checks.setFused(saved);
     var f: Fake = undefined;
     for ([_]u64{ 0, 0x3000 }) |scales| {
         f.init();
@@ -112,7 +116,51 @@ test "GLM latent contract: partials capacity boundary cannot launch an overflowi
     try t.expect(latent.fuses(partials, 4, std.math.maxInt(usize)));
 }
 
+test "GLM latent contract: TF_GLM_FUSED_SPARSE is off by default; off keeps main's partials and chunks + merge" {
+    const env = @import("sys").env;
+    const saved = latent.contract_checks.setFused(null);
+    defer _ = latent.contract_checks.setFused(saved);
+    _ = env.unsetenv("TF_GLM_FUSED_SPARSE");
+    defer _ = env.unsetenv("TF_GLM_FUSED_SPARSE");
+    try t.expect(!latent.fusedSparse());
+    for ([_][:0]const u8{ "0", "1" }) |raw| {
+        _ = latent.contract_checks.setFused(null);
+        _ = env.setenv("TF_GLM_FUSED_SPARSE", raw, 1);
+        try t.expectEqual(raw[0] == '1', latent.fusedSparse());
+    }
+    // Main's 512-wide prefill partials: four 512-row dense chunks or one sparse call of a 1024-row segment.
+    const dense_rows: usize = 4 * 512;
+    const sparse_rows = latent.chunksFor(2048) * 1024;
+    try t.expectEqual(@max(dense_rows, sparse_rows), latent.partialRows(dense_rows, sparse_rows, false));
+    try t.expectEqual(dense_rows, latent.partialRows(dense_rows, sparse_rows, true));
+    var main_p = partials;
+    main_p.rows = latent.partialRows(dense_rows, sparse_rows, false);
+    var f: Fake = undefined;
+    _ = latent.contract_checks.setFused(false);
+    for ([_]u64{ 0, 0x3000 }) |scales| {
+        for ([_]usize{ 641, 1024 }) |rows| {
+            f.init();
+            try sparse(&f, 0x2000, scales, main_p, rows);
+            try t.expectEqual(@as(usize, 2), Sink.count);
+            try t.expectEqual(if (scales == 0) id("chunks_32") else id("chunks_32_fp8"), Sink.calls[0].id);
+            try t.expectEqual([3]u32{ @intCast(rows), 1, 4 }, Sink.calls[0].grid);
+            try t.expectEqual(id("merge"), Sink.calls[1].id);
+        }
+        // Off, a call past a smaller allocation is refused before any launch, never fused or overflowed.
+        f.init();
+        try t.expectError(error.PartialsOverflow, sparse(&f, 0x2000, scales, partials, 641));
+        try t.expectEqual(@as(usize, 0), Sink.count);
+    }
+    _ = latent.contract_checks.setFused(true);
+    f.init();
+    try sparse(&f, 0x2000, 0, partials, 641);
+    try t.expectEqual(@as(usize, 1), Sink.count);
+    try t.expectEqual(id("chunks_32_fused"), Sink.calls[0].id);
+}
+
 test "GLM latent contract: fused sparse grids and shared bounds cover both head tiles and cache formats" {
+    const saved = latent.contract_checks.setFused(true); // TF_GLM_FUSED_SPARSE=1 for this test
+    defer _ = latent.contract_checks.setFused(saved);
     var f: Fake = undefined;
     var p = partials;
     p.rows = 1;

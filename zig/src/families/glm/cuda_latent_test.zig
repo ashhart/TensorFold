@@ -181,6 +181,8 @@ test "GLM latent: GLM-5.3-Flash's absorb, chunks and merge keep their kernels, g
     try t.expectEqual([3]u32{ 64, 1, 5 }, Launch.seen[0].grid);
     try t.expectEqual(@as(u64, 1), Launch.seen[0].args[12]);
     Launch.n = 0;
+    const saved = latent.contract_checks.setFused(true); // TF_GLM_FUSED_SPARSE=1: fused when partials overflow
+    defer _ = latent.contract_checks.setFused(saved);
     const pf: latent.Partials = .{ .po = 0x70, .pm = 0x71, .pl = 0x72, .rows = 256 };
     try latent.sparseAttention(set, f.stream(), 0x40, 0x50, .{}, 0xa0, 0xb0, 2051, pf, 0x80, 64, 32, 512, 0.0625);
     try t.expectEqual(@as(usize, 1), Launch.n);

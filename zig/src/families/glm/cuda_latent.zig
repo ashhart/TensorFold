@@ -186,12 +186,27 @@ pub fn sparseAttention(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, 
 
 pub fn sparseAttentionFormat(set: glue.Set, stream: cuda.Stream, qa: u64, cache: u64, scales: u64, t: Table, tokens: u64, counts: u64, w: usize, p: Partials, out: u64, rows: usize, heads: usize, lw: usize, scale: f32) !void {
     const nch = chunksFor(w);
-    if (lw == latent_width and fuses(p, nch, rows)) {
+    if (lw == latent_width and fusedSparse() and fuses(p, nch, rows)) {
         if (scales != 0 and t.pt != 0) return error.Fp8OnPages;
         return fused(set, stream, qa, cache, scales, tokens, counts, w, out, rows, heads, lw, nch, scale, headBlock(rows));
     }
+    if (fuses(p, nch, rows)) return error.PartialsOverflow; // off: never launch chunks past the allocation
     try chunks(set, stream, qa, cache, scales, t, 0, tokens, counts, p, rows, heads, lw, nch, w, scale, headBlockFor(rows, lw), true);
     try merge(set, stream, p, out, counts, rows, heads, lw, nch, true);
+}
+
+/// TF_GLM_FUSED_SPARSE (default off): a 512-wide prefill sizes partials for dense calls; a larger sparse call fuses.
+var fused_sparse: ?bool = null;
+pub fn fusedSparse() bool {
+    if (fused_sparse) |v| return v;
+    const on = @import("sys").environment.read(bool, "TF_GLM_FUSED_SPARSE", false) catch false;
+    fused_sparse = on;
+    return on;
+}
+
+/// Partial rows: `dense` (nch * part_rows) alone only when a fused prefill takes the larger sparse calls.
+pub fn partialRows(dense: usize, sparse: usize, fused_prefill: bool) usize {
+    return if (fused_prefill) dense else @max(dense, sparse);
 }
 
 /// Whether a sparse call of `rows` rows over `nch` chunks merges in the kernel: its partials would not fit `p`.
@@ -247,5 +262,12 @@ pub const contract_checks = if (@import("builtin").is_test) struct {
         absorb_mma = enabled;
         defer absorb_mma = saved;
         return mmaRows(rows, ptrs);
+    }
+
+    /// Sets the cached TF_GLM_FUSED_SPARSE value and returns the old one, for a scoped opt-in.
+    pub fn setFused(v: ?bool) ?bool {
+        const saved = fused_sparse;
+        fused_sparse = v;
+        return saved;
     }
 } else void;

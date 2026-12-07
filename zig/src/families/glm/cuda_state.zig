@@ -255,7 +255,7 @@ pub const Buffers = struct {
         const part_rows = if (prefill) @min(rows, dsa_block.prompt_att_rows) else seg;
         const nch = latent.chunksFor(@min(capacity, dense_reach) + seg);
         const width: usize = c.keyWidth(); // a token list (sparse.Geometry.width)
-        const partial_rows = if (prefill and row == latent.latent_width) nch * part_rows else @max(nch * part_rows, latent.chunksFor(width) * seg); // dense calls, or one sparse (fused on prefill)
+        const partial_rows = latent.partialRows(nch * part_rows, latent.chunksFor(width) * seg, prefill and row == latent.latent_width and latent.fusedSparse()); // dense calls, or one sparse
         const np_max = capacity / c.kpool;
         const sel = selectLs(rows, prefill, seg, np_max);
         var mm: usize = 4;
