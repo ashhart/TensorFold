@@ -5,7 +5,6 @@ const la = @import("loop_adapter.zig");
 const st = @import("cuda_loop_state.zig");
 const wt = @import("cuda_prompt_wt.zig");
 const hc = @import("cuda_batch_hc.zig");
-const zs = @import("cuda_zero_slice.zig");
 const parts = @import("cuda_batch_state.zig");
 const marks = @import("cuda_batch_marks.zig");
 const batch_lanes = @import("cuda_batch_lanes.zig");
@@ -87,18 +86,17 @@ pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, threa
             try self.writeback(0, n);
             try self.readoutKeep(lw.attn_hc, 0, n, keep.attn_hc);
         }
-        self.zero_slices = false;
         if (lw.linear) {
             try self.gdnBlock(lw, layer, wt.linearIndex(layer), keep);
         } else {
             try self.attnBlockKeep(lw, wt.attnIndex(layer), keep);
         }
-        const sl = zs.slices(false, s.cap, n, self.out_slices);
+        const rs = n * dims;
         if (hc.fuses(self, lw.mlp_hc, n, keep.mlp_hc)) {
-            try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+            try self.tri.hcWritebackNorm(s.h, s.h, s.pss, s.part, s.inj, s.dummy, s.dummy, lw.mlp_hc.scale.ptr, s.norm, eps, rs, n, dims, streams, 4, 1, 1, self.out_slices);
             try hc.readoutNative(self, lw.mlp_hc, 0, n);
         } else {
-            try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", sl.stride, n, dims, streams, 4, 1, 1, sl.count);
+            try self.tri.hcWriteback(s.h, s.h, s.pss, s.part, "*fp32", s.inj, s.dummy, "*bf16", s.dummy, "*bf16", rs, n, dims, streams, 4, 1, 1, self.out_slices);
             try self.readoutKeep(lw.mlp_hc, 0, n, keep.mlp_hc);
         }
         try self.moeBlockKeep(lw, keep);
