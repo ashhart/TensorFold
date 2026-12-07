@@ -4,6 +4,12 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hub: `serve REPO@REVISION` resolves the named revision from the local cache, falls back to the newest complete snapshot only without one, and refuses a bare `.` revision; `pull` and `serve` share one cache walk (#6405). Thanks to @joshuaswarren.
+
+- DeepSeek-V4.1: a load reads the pack's weight spans past the page cache (O_DIRECT through `core/direct_io`, in at most 8 MiB of aligned staging), so it no longer fills the cache it then has to release; `TF_LOAD_DIRECT=0` keeps reading through the page cache, a file system that refuses O_DIRECT falls back the same way, and existing prepared folders rebuild once (#1924, part of #1857).
+
+- CUDA sm_120a and sm_121a: FP8 prompt MMA can use the full-rate mxf8f6f4 instruction with unit scales, bit-identical to the plain FP8 form (#5988). Thanks @joshuaswarren.
+
 - Prompt cache: entries being spilled to or restored from SSD are pinned against eviction; opt-in exact reply-end snapshots on LaneHost, Qwen4 and Flash Next Metal.
 
 - LFM3 on Metal: `TF_LFM3_PARALLEL_REPAIR=1` repairs extended-range attention with independent chunk partials merged in the serial order, so outputs match the serial repair byte for byte; off by default (#4505).
@@ -15,6 +21,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_CACHE=1` reuses verified quantized affine weight bytes at startup for an unchanged drafter, and quantizes normally on any miss; default off, adopted from #6065 (#6399). Thanks to @jojomondag.
+
+
 
 
 
