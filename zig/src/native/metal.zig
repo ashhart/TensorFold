@@ -141,10 +141,6 @@ const Host = struct {
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
     defer report.deinit();
-    if (o.variant != null and !isGemma4(o.model_type)) {
-        problem.* = "--variant: this family has no checkpoint manifest profiles";
-        return null;
-    }
     if (fsr_options.refuse(o, problem)) return null;
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
@@ -337,7 +333,7 @@ const recall_refusal = "--recall drafts from a record in the lane engine's round
 /// Refused before any weights load: absent family learners and unsupported disk-state options.
 fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     const t = o.model_type;
-    if (o.variant != null) return "--variant selects a Qwen4 EXLR8 manifest; this family has no native variant selector";
+    if (o.variant != null and !isGemma4(t)) return "--variant selects a Qwen4 or Gemma 4 EXLR8 manifest; this family has no native variant selector";
     const loop_sn = q27_eng.isSenseNova(t);
     if (o.kv8) return "--kv-cache fp8 keeps fp8 caches on CUDA; the Metal engines keep bf16: serve without it";
     if (o.prompt_int8) return prompt_int8_refusal;
