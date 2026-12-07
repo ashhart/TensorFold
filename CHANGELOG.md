@@ -26,6 +26,15 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: bidirectional DSpark block attention kernel (#4902). Thanks to @swbiggart.
 
+- Qwen-VL vision on CUDA: host image prep drops four redundant passes — `picture.finish` copies an unwarped RGB picture's bytes, `patchify` and RADIO read one normalization table per channel as patches are cut, and two or more images join in bf16 at the tower without a second fp32 buffer; each path is byte-identical to the one it replaces (#6873, refs #3149).
+
+
+
+
+
+
+
+
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
 
 - Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
