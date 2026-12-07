@@ -20,7 +20,7 @@ test "host slab layout: 64-byte-aligned, non-overlapping and exact across 125B a
     const shapes = [_]ld.geometry.Shape{ ld.geometry.flash_next, ld.geometry.qwen4_fp8 };
     for (shapes) |model| {
         for ([_]usize{ 1, 2, 4 }) |tp| {
-            if (model.fp8 and tp == 1) continue;
+            if (model.format == .fp8 and tp == 1) continue;
             const shp = try ld.TpShape.forModel(model, tp);
             for ([_]bool{ false, true }) |has_mtp| {
                 for ([_]u32{ 0, 1, 3, 4, 1024, 65536 }) |at| {
