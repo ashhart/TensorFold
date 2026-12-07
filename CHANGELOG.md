@@ -69,6 +69,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Added TF_QWEN_MLP_SEG (default off) to run the dense MLP gate and up projections of 1-16-row decode windows as one segmented launch off GB10 on CUDA, leaving (#6163).
 
 - Inkling 2 CUDA: Mini prompt passes take 8192 rows while attention and row dots keep 2048-row calls, same bits (8K TTFT -5.7%) (#6922).
+- Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
 
 - GLM-5.3-Flash on CUDA: with `TF_GLM_KV_SPLIT=1`, admission counts each KV owner class on its own and chooses a stream's owner once inside the reservation, and a request larger than one whole class is refused by name even while other streams run (#3676, part of #2444). Thanks to @jschmied.
 
