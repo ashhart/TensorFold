@@ -1,6 +1,8 @@
 // Prefill attention output for one kv head, tiled: a workgroup sums 16 queries (4 query heads x 4 rows) over 16 value
 // dimensions, so every V tile is read once for 16 queries instead of once per (head, row) workgroup.
-// Per-output order is sdpa_decode_native.comp's: ascending key, probability * widened bf16 V, one RNE store.
+// Per-output order is sdpa_decode_native.comp's: ascending key, unnormalized weight * widened bf16 V folded through
+// 16-key partial sums, one division by the row's softmax denominator, one RNE store. A single-key row transports
+// V[0] bit-for-bit; the w=1 multiply would flush a subnormal or -0 V through arithmetic.
 // The accumulation skips keys past a row's causal bound: a zeroed probability times a non-finite future V is NaN.
 // The last pass of the three-kernel prefill SDPA: sdpa_scores_tile, sdpa_softmax_rows, sdpa_pv_tile.
 
@@ -24,6 +26,9 @@ layout(set = 0, binding = 2, std430) writeonly buffer Output {
   uint16_t values[];
 #endif
 } output_data;
+layout(set = 0, binding = 3, std430) readonly buffer Denoms {
+  float values[];
+} denoms;
 
 layout(push_constant) uniform Params {
   uint count;
@@ -115,8 +120,20 @@ void main() {
       s_v[i] = v;
     }
     barrier();
-    for (uint kk = 0u; kk < KC; ++kk) {
-      if (k0 + kk < bound) acc = fma(s_p[ty * KC + kk], s_v[kk * DT + tx], acc);
+    for (uint kb = 0u; kb < KC; kb += 16u) {
+      if (k0 + kb + 16u <= bound) {
+        float b = 0.0;
+        for (uint kk = 0u; kk < 16u; ++kk) {
+          b += s_p[ty * KC + kb + kk] * s_v[(kb + kk) * DT + tx];
+        }
+        acc += b;
+      } else {
+        for (uint kk = 0u; kk < 16u; ++kk) {
+          if (k0 + kb + kk < bound) {
+            acc += s_p[ty * KC + kb + kk] * s_v[(kb + kk) * DT + tx];
+          }
+        }
+      }
     }
     barrier();
   }
@@ -124,7 +141,19 @@ void main() {
   uint head = kv_head * repeats + ty / rows_per_block;
   uint row = row0 + ty % rows_per_block;
   if (row < rows) {
-    output_data.values[params.output_offset + head * params.shape[0] +
-        row * params.out_strides[0] + d0 + tx] = OUT_STORE(1.0 * acc);
+    uint o = params.output_offset + head * params.shape[0] +
+        row * params.out_strides[0] + d0 + tx;
+    if (bound == 1u && !isnan(s_p[ty * KC]) && !isinf(s_p[ty * KC])) {
+      // One visible key: transport V[0] verbatim like sdpa_decode_native.comp.
+      uint16_t v0 = value_data.values[params.aux_offset +
+          kv_head * params.in_strides[1] + (d0 + tx) * params.in_strides[3]];
+#ifdef F32_OUT
+      output_data.values[o] = bf16_load(v0);
+#else
+      output_data.values[o] = v0;
+#endif
+    } else {
+      output_data.values[o] = OUT_STORE(acc / denoms.values[head * rows + row]);
+    }
   }
 }
