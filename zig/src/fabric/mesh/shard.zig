@@ -34,12 +34,29 @@ pub const Range = struct {
 };
 
 pub const Error = error{ BadGroup, NotOnUnits, EmptyShare, Uneven, ReplicaMismatch };
+pub const WeightsError = Error || error{ BadWeights, NotPowerOfTwo };
 
 pub const max_world = 256;
 
 /// The rank's range of `extent` elements, or the first of BadGroup, NotOnUnits, ReplicaMismatch, Uneven, EmptyShare.
 pub fn range(d: Decl, extent: u64, g: Group) Error!Range {
+    const ones: [max_world]u64 = @splat(1);
+    return rangeWeighted(d, extent, g, ones[0..@min(g.world, max_world)]) catch |err| switch (err) {
+        error.BadWeights, error.NotPowerOfTwo => return error.BadGroup,
+        else => |e| return e,
+    };
+}
+
+/// The rank's range under per-rank capacity weights (e.g. uneven 512 GB + 256 GB pairs).
+pub fn rangeWeighted(d: Decl, extent: u64, g: Group, weights: []const u64) WeightsError!Range {
     if (g.world == 0 or g.world > max_world or g.rank >= g.world) return error.BadGroup;
+    if (weights.len != g.world) return error.BadWeights;
+    var total_w: u128 = 0;
+    for (weights) |w| {
+        if (w == 0 and d.empty == .any) return error.BadWeights;
+        total_w += w;
+    }
+    if (total_w == 0) return error.BadWeights;
     if (d.unit == 0 or extent % d.unit != 0 or extent / d.unit > std.math.maxInt(u32)) return error.NotOnUnits;
     if (d.kind == .replicated) return .{ .lo = 0, .hi = extent };
     const units: u32 = @intCast(extent / d.unit);
@@ -50,12 +67,45 @@ pub fn range(d: Decl, extent: u64, g: Group) Error!Range {
     }
     if (d.rule == .even and units % g.world != 0) return error.Uneven;
     if (d.empty == .any and units < g.world) return error.EmptyShare;
-    const ones: [max_world]u64 = @splat(1);
     var out: [max_world]canon.Range = undefined;
-    canon.partition(units, ones[0..g.world], out[0..g.world]);
+    canon.partition(units, weights, out[0..g.world]);
+    if (d.rule == .even) {
+        const want = units / g.world;
+        for (out[0..g.world]) |part| if (part.len() != want) return error.Uneven;
+    }
+    if (d.empty == .any) {
+        for (out[0..g.world]) |part| if (part.len() == 0) return error.EmptyShare;
+    }
     const r = out[g.rank];
     if (r.len() == 0) return error.EmptyShare;
     return .{ .lo = @as(u64, r.begin) * d.unit, .hi = @as(u64, r.end) * d.unit };
+}
+
+/// Packed segment ranges under per-rank capacity weights.
+pub fn rangesWeighted(d: Decl, extent: u64, g: Group, weights: []const u64, out: []Range) WeightsError![]const Range {
+    if (d.segments.len == 0) {
+        out[0] = try rangeWeighted(d, extent, g, weights);
+        return out[0..1];
+    }
+    var base: u64 = 0;
+    for (d.segments, out[0..d.segments.len]) |w, *r| {
+        const one = try rangeWeighted(d, w, g, weights);
+        const end = std.math.add(u64, base, w) catch return error.NotOnUnits;
+        if (end > extent) return error.NotOnUnits;
+        r.* = .{ .lo = base + one.lo, .hi = base + one.hi };
+        base = end;
+    }
+    if (base != extent) return error.NotOnUnits;
+    return out[0..d.segments.len];
+}
+
+/// Maximal aligned dyadic intervals covering rank `g.rank`'s weighted share for exact canon.reduce.
+pub fn coverWeighted(d: Decl, extent: u64, g: Group, weights: []const u64, out: []canon.Range) WeightsError!usize {
+    const r = try rangeWeighted(d, extent, g, weights);
+    const units: u32 = @intCast(extent / d.unit);
+    if (!std.math.isPowerOfTwo(units)) return error.NotPowerOfTwo;
+    const unit_range: canon.Range = .{ .begin = @intCast(r.lo / d.unit), .end = @intCast(r.hi / d.unit) };
+    return canon.cover(unit_range, out);
 }
 
 /// One range per segment of a packed output, each offset by the segments before it (`extent` is their sum).
@@ -129,4 +179,29 @@ test "segments cut each part and keep their offsets" {
     try testing.expectError(error.NotOnUnits, ranges(d, 15, tensorGroup(1, 2), &out));
     const big: Decl = .{ .kind = .column, .unit = 1 << 31, .segments = &.{ 1 << 63, 1 << 63 } };
     try testing.expectError(error.NotOnUnits, ranges(big, 0, tensorGroup(0, 1), &out));
+}
+
+test "weighted uneven cuts and canonical dyadic cover preserve exact tiling across ranks" {
+    const d: Decl = .{ .kind = .row, .unit = 64 };
+    // GLM-5.3 2048 intermediate split 1152 / 896 across a 512 GB + 256 GB pair (weights 9 : 7)
+    try testing.expectEqual(Range{ .lo = 0, .hi = 1152 }, try rangeWeighted(d, 2048, tensorGroup(0, 2), &.{ 9, 7 }));
+    try testing.expectEqual(Range{ .lo = 1152, .hi = 2048 }, try rangeWeighted(d, 2048, tensorGroup(1, 2), &.{ 9, 7 }));
+    // Even rule refuses uneven weights
+    const even: Decl = .{ .kind = .column, .unit = 1, .rule = .even };
+    try testing.expectError(error.Uneven, rangeWeighted(even, 64, tensorGroup(0, 2), &.{ 9, 7 }));
+    try testing.expectError(error.BadWeights, rangeWeighted(d, 2048, tensorGroup(0, 2), &.{ 0, 0 }));
+    try testing.expectError(error.BadWeights, rangeWeighted(d, 2048, tensorGroup(0, 2), &.{1}));
+    // Dyadic cover for [0, 18) and [18, 32) yields 5 aligned intervals tiling [0, 32)
+    var c0: [16]canon.Range = undefined;
+    var c1: [16]canon.Range = undefined;
+    const n0 = try coverWeighted(d, 2048, tensorGroup(0, 2), &.{ 9, 7 }, &c0);
+    const n1 = try coverWeighted(d, 2048, tensorGroup(1, 2), &.{ 9, 7 }, &c1);
+    try testing.expectEqual(@as(usize, 2), n0);
+    try testing.expectEqual(@as(usize, 3), n1);
+    try testing.expectEqual(canon.Range{ .begin = 0, .end = 16 }, c0[0]);
+    try testing.expectEqual(canon.Range{ .begin = 16, .end = 18 }, c0[1]);
+    try testing.expectEqual(canon.Range{ .begin = 18, .end = 20 }, c1[0]);
+    try testing.expectEqual(canon.Range{ .begin = 20, .end = 24 }, c1[1]);
+    try testing.expectEqual(canon.Range{ .begin = 24, .end = 32 }, c1[2]);
+    try testing.expectError(error.NotPowerOfTwo, coverWeighted(d, 192 * 64, tensorGroup(0, 2), &.{ 9, 7 }, &c0));
 }

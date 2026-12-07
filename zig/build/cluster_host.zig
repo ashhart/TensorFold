@@ -23,6 +23,18 @@ pub fn steps(b: *std.Build) void {
     const peers = b.step("test-cluster-exchange-host", "A peer's exchange parts and the canonical tree they must tile, without a GPU");
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exchange })).step);
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = canon_mod })).step);
+    const mesh_mod = @import("mesh.zig").module(b, host, .debug, canon_mod);
+    const mesh_run = b.addRunArtifact(b.addTest(.{ .root_module = mesh_mod }));
+    b.step("test-mesh-shard-host", "Mesh group and weighted uneven shard partition/cover checks, without a GPU").dependOn(&mesh_run.step);
+    peers.dependOn(&mesh_run.step);
+    const glm_pair = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/glm_pair_plan.zig"),
+        .target = host,
+        .imports = &.{ .{ .name = "canon", .module = canon_mod }, .{ .name = "mesh", .module = mesh_mod } },
+    });
+    const glm_pair_run = b.addRunArtifact(b.addTest(.{ .root_module = glm_pair }));
+    b.step("test-glm-pair-uneven-host", "GLM-5.3 uneven 2-Mac TP canonical reduction and draft/loop policy, without a GPU").dependOn(&glm_pair_run.step);
+    peers.dependOn(&glm_pair_run.step);
     const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
     const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "sys", .module = sys }, .{ .name = "canon", .module = canon_mod } } });
