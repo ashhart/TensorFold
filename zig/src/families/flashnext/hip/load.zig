@@ -225,6 +225,7 @@ const Loader = struct {
     }
 
     fn moe(l: *const Loader, base: []const u8, c: *const config.Config, whole: bool) !model.Routed {
+        if (c.quant_format == .modelopt_nvfp4) return @import("load_nvfp4.zig").routed(l.a, l.t, l.up.uploader(), base, c, if (whole) null else l.rank, l.act);
         var r = try quant.experts.routed(l.a, l.t, try l.key("{s}.{s}", .{ base, tensors.moe.prefix }), .{ .experts = c.experts, .hidden = c.hidden, .top_k = c.topk });
         if (!whole) if (l.rank) |rk| try quant.experts.sliceRank(l.a, &r, rk);
         const u = l.up.uploader();
@@ -241,7 +242,6 @@ const Loader = struct {
                 .count = r.experts.count,
                 .width = r.experts.width,
                 .dims = r.experts.dims,
-                // a shared expert of another width than the stack: its own projections, run beside the routed launch
                 .shared = if (r.experts.separate) |s| hip.moe.Shared{
                     .gate_up = try quant.view(try quant.upload(u, .{ .mlx = s.gate_up }), false),
                     .down = try quant.view(try quant.upload(u, .{ .mlx = s.down }), false),

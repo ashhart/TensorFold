@@ -29,6 +29,25 @@ struct Nvfp4 {
     float global = 1.0f;  // the checkpoint's second scale, applied to the widened group scale
 };
 
+// Routed ModelOpt NVFP4 experts: stacked codes/scales and per-expert global scale(s), dispatched over hip.moe items.
+struct Nvfp4Routed {
+    const void* x;          // (rows, k) row major, bf16
+    const uint32_t* words;  // (experts, n, k / 8) row major: 4-bit codes, 8 to a word
+    GroupTable scale;       // (experts, n, k / 16), E4M3's values as BF16
+    const float* globals;   // (experts) or (experts * 2) fp32 per-expert global scale(s)
+    float* out;             // (pairs, n) fp32
+    const int* items;       // (count, 3): (expert_id, first_member, item_rows)
+    const int* members;     // (pairs): pair index for each slot in an item
+    int x_div;              // slots per token (x row = pair / x_div)
+    int m;                  // dispatch selector (1 = col1, >1 = block); block loops all nrows in 64-row strips
+    int n;                  // output cols per expert
+    int k;                  // input cols per expert
+    int group;              // 16
+    int split_globals;      // 0: globals[e], 1: col < n/2 ? globals[2*e] : globals[2*e + 1]
+    int experts;            // number of local experts in words/scale/globals
+};
+static_assert(sizeof(Nvfp4Routed) == 96, "Nvfp4Routed ABI size mismatch");
+
 
 }  // namespace rocm
 }  // namespace tf

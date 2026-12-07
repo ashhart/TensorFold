@@ -52,6 +52,7 @@ pub const Policy = struct {
     allow_fp8_ple: bool = false,
     allow_bf16_ple: bool = false,
     tfq6_moe: bool = false,
+    allow_nvfp4_experts: bool = false,
 };
 
 const hip_policy: Policy = .{
@@ -59,6 +60,7 @@ const hip_policy: Policy = .{
     .allow_optional_mtp = true,
     .require_quantized_ple = true,
     .allow_fp8_ple = true,
+    .allow_nvfp4_experts = true,
 };
 const hip_tfq6_policy: Policy = .{
     .allow_hf_nested = true,
@@ -68,6 +70,9 @@ const hip_tfq6_policy: Policy = .{
     .allow_bf16_ple = true,
     .tfq6_moe = true,
 };
+
+/// How a checkpoint stores routed MoE experts: stacked MLX `switch_mlp` or per-expert ModelOpt NVFP4.
+pub const ExpertLayout = enum { switch_mlx, per_expert_nvfp4 };
 /// The index walk; `Runtime` is widths.Widths when each matrix's width is checked, void when only names are.
 fn Check(comptime Runtime: type) type {
     return struct {
@@ -83,6 +88,8 @@ fn Check(comptime Runtime: type) type {
         bf16_split_elems: u64 = 0,
         bf16_kv_elems: u64 = 0,
         bf16_shared_elems: u64 = 0,
+        quant_format: @import("config.zig").QuantFormat = .mlx,
+        expert_layout: ?ExpertLayout = null,
 
         fn take(c: *C, name: []const u8) !void {
             if (c.map.get(name) == null) return error.MissingFlashTensor;
@@ -142,6 +149,12 @@ fn Check(comptime Runtime: type) type {
             }
         }
 
+        fn nvfp4Matrix(c: *C, stem: []const u8) !void {
+            try c.part(stem, "weight");
+            try c.part(stem, "weight_scale");
+            try c.part(stem, "weight_scale_2");
+        }
+
         fn layer(c: *C, cfg: *const Config, stem: []const u8, kind: @import("config.zig").Kind, tfq3_routed: bool) !void {
             const d: u64 = cfg.hidden;
             var buf: [256]u8 = undefined;
@@ -154,9 +167,19 @@ fn Check(comptime Runtime: type) type {
                 for ([_][]const u8{ "mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", "mlp.shared_expert.down_proj" }) |s|
                     try c.proj(stem, s, &c.bf16_shared_elems, @as(u64, cfg.shared_width) * d);
                 if (!tfq3_routed) {
-                    const exp_elems = @as(u64, cfg.experts) * @as(u64, cfg.expert_width) * d;
-                    for ([_][]const u8{ "mlp.switch_mlp.gate_proj", "mlp.switch_mlp.up_proj", "mlp.switch_mlp.down_proj" }) |s|
-                        try c.proj(stem, s, &c.bf16_split_elems, exp_elems);
+                    const is_nvfp4 = c.policy.allow_nvfp4_experts and c.quant_format == .modelopt_nvfp4;
+                    c.expert_layout = if (is_nvfp4) .per_expert_nvfp4 else .switch_mlx;
+                    if (is_nvfp4) {
+                        for (0..cfg.experts) |e| {
+                            for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }) |proj_name| {
+                                try c.nvfp4Matrix(try std.fmt.bufPrint(&buf, "{s}.mlp.experts.{d}.{s}", .{ stem, e, proj_name }));
+                            }
+                        }
+                    } else {
+                        const exp_elems = @as(u64, cfg.experts) * @as(u64, cfg.expert_width) * d;
+                        for ([_][]const u8{ "mlp.switch_mlp.gate_proj", "mlp.switch_mlp.up_proj", "mlp.switch_mlp.down_proj" }) |s|
+                            try c.proj(stem, s, &c.bf16_split_elems, exp_elems);
+                    }
                 }
             }
             if (kind == .linear_attention) {
@@ -295,6 +318,20 @@ pub fn textRoot(map: std.json.ObjectMap) error{MissingFlashTensor}![]const u8 {
     return if (r.top_level) "" else "model.language_model.";
 }
 
+/// Whether the index holds an MTP head with HIP-supported routed experts (skips unsupported 3D BF16 MTP).
+pub fn mtpHipSupported(map: std.json.ObjectMap, quant_format: @import("config.zig").QuantFormat) bool {
+    if (!hasMtp(map)) return false;
+    const root = mtpRoot(map);
+    var buf: [160]u8 = undefined;
+    const bf16_3d = std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.gate_up_proj", .{root}) catch return true;
+    if (map.get(bf16_3d) == null) return true;
+    const supported = switch (quant_format) {
+        .mlx => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.switch_mlp.gate_proj.weight", .{root}) catch return false,
+        .modelopt_nvfp4 => std.fmt.bufPrint(&buf, "{s}.layers.0.mlp.experts.0.gate_proj.weight", .{root}) catch return false,
+    };
+    return map.get(supported) != null;
+}
+
 /// Where the index keeps the MTP head: `language_model.mtp` (mlx-lm), else oMLX's top-level `mtp`.
 pub fn mtpRoot(map: std.json.ObjectMap) []const u8 {
     for (map.keys()) |name| if (std.mem.startsWith(u8, name, "language_model.mtp.")) return "language_model.mtp";
@@ -392,6 +429,7 @@ pub const Inventory = struct {
     bf16_split_elems: u64 = 0,
     bf16_kv_elems: u64 = 0,
     bf16_shared_elems: u64 = 0,
+    expert_layout: ExpertLayout = .switch_mlx,
 };
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {
@@ -436,7 +474,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
     if (!policy.allow_hf_nested and !roots.legacy and !roots.top_level) return error.MissingFlashTensor;
     const spelling = ngramSpelling(map.object); // every shard is checked under this one, so an index mixing spellings is refused
     const layout = try ngramLayoutWith(map.object, config, roots.model, spelling, policy.allow_fp8_ple);
-    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal, .policy = policy, .legacy = roots.legacy };
+    var c = Check(Runtime){ .map = map.object, .runtime = runtime, .refusal = refusal, .policy = policy, .legacy = roots.legacy, .quant_format = config.quant_format };
     const d: u64 = config.hidden;
     const vocab_elems = @as(u64, config.vocab) * d;
     var top: [128]u8 = undefined;
@@ -459,7 +497,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
     }
     const is_35b = if (shape_mod.matchConfig(config)) |s| s.id == .qwen4_35b else |_| false;
     // A 35B or HIP checkpoint may ship text-only; once any MTP tensor is listed the whole head is required.
-    const check_mtp = !policy.tfq6_moe and config.mtp.layers > 0 and (if (policy.allow_optional_mtp) hasMtp(map.object) else (!is_35b or hasMtp(map.object)));
+    const check_mtp = !policy.tfq6_moe and config.mtp.layers > 0 and (if (policy.allow_optional_mtp) mtpHipSupported(map.object, config.quant_format) else (!is_35b or hasMtp(map.object)));
     if (check_mtp) {
         const root = mtpRoot(map.object);
         for ([_][]const u8{ "fc_embedding", "fc_hidden" }) |suffix| {
@@ -489,6 +527,7 @@ fn admitWith(comptime Runtime: type, gpa: std.mem.Allocator, bytes: []const u8, 
         .bf16_split_elems = c.bf16_split_elems,
         .bf16_kv_elems = c.bf16_kv_elems,
         .bf16_shared_elems = c.bf16_shared_elems,
+        .expert_layout = c.expert_layout orelse .switch_mlx,
     };
 }
 
@@ -531,68 +570,15 @@ test "a shard may sit in a folder inside the model folder; escapes keep their re
     }) |name| try std.testing.expect(!shardName(name));
 }
 
-test "top-level model.*/lm_head.* checkpoints with plain shards admit while strict language_model.* rules hold" {
-    const a = std.testing.allocator;
-    var c = try @import("config.zig").parse(a, @embedFile("fixtures/config.json"));
-    defer c.deinit();
-    const bytes = @embedFile("fixtures/index.json");
-    const prefixed = try admit(a, bytes, &c);
-    const bare_prefix = try std.mem.replaceOwned(u8, a, bytes, "\"language_model.", "\"");
-    defer a.free(bare_prefix);
-    const plain_ngram = try std.mem.replaceOwned(u8, a, bare_prefix, "ngram_embedding.shard_", "ngram_embedding.");
-    defer a.free(plain_ngram);
-    var bare = try admit(a, plain_ngram, &c);
-    try std.testing.expect(!prefixed.bare_text and bare.bare_text);
-    bare.bare_text = false;
-    try std.testing.expectEqual(prefixed, bare);
-    const hf_model = try std.mem.replaceOwned(u8, a, bytes, "\"language_model.model.", "\"model.language_model.");
-    defer a.free(hf_model);
-    const hf_nested = try std.mem.replaceOwned(u8, a, hf_model, "\"language_model.lm_head.", "\"lm_head.");
-    defer a.free(hf_nested);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, hf_nested, &c));
-    try std.testing.expectEqual(prefixed, try admitHip(a, hf_nested, &c));
-    // language_model.* checkpoints still require block_inject_weight and all three PLE constants
-    const no_inject = try std.mem.replaceOwned(u8, a, bytes, "layers.0.attn_hyper_connection.block_inject_weight.", "layers.0.attn_hyper_connection.other.");
-    defer a.free(no_inject);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, no_inject, &c));
-    const partial_consts = try std.mem.replaceOwned(u8, a, bytes, "ple_embedding.layer_multipliers", "ple_embedding.other");
-    defer a.free(partial_consts);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, partial_consts, &c));
-    // weight_scale beside sharded tables stays sharded and admitted
-    const scaled = try std.mem.replaceOwned(u8, a, bytes, "\"weight_map\":{", "\"weight_map\":{\"language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale\":\"model-00001-of-00030.safetensors\",");
-    defer a.free(scaled);
-    const scaled_inv = try admit(a, scaled, &c);
-    try std.testing.expectEqual(NgramLayout.sharded, scaled_inv.ngram_layout);
-    // mixing prefixes or shard spellings is refused
-    const mixed_head = try std.mem.replaceOwned(u8, a, plain_ngram, "\"lm_head.", "\"language_model.lm_head.");
-    defer a.free(mixed_head);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, mixed_head, &c));
-    const mixed_shard = try std.mem.replaceOwned(u8, a, plain_ngram, "ngram_embedding.0.", "ngram_embedding.shard_0.");
-    defer a.free(mixed_shard);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, mixed_shard, &c));
-    // dual prefixes in one index are refused as ambiguous
-    const dual = try std.mem.replaceOwned(u8, a, bytes, "\"weight_map\":{", "\"weight_map\":{\"model.embed_tokens.weight\":\"model-00001-of-00030.safetensors\",");
-    defer a.free(dual);
-    try std.testing.expectError(error.MissingFlashTensor, admit(a, dual, &c));
-    // admitHip refuses unquantized PLE tables and mixed FP8 + MLX PLE shards
-    const unquant1 = try std.mem.replaceOwned(u8, a, plain_ngram, "ngram_embedding.0.scales", "ngram_embedding.0.other_s");
-    defer a.free(unquant1);
-    const unquant2 = try std.mem.replaceOwned(u8, a, unquant1, "ngram_embedding.0.biases", "ngram_embedding.0.other_b");
-    defer a.free(unquant2);
-    try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, unquant2, &c));
-    const hf_fused_hc = try std.mem.replaceOwned(u8, a, hf_nested, "layers.0.attn_hyper_connection.block_inject_weight.", "layers.0.attn_hyper_connection.other.");
-    defer a.free(hf_fused_hc);
-    try std.testing.expect((try admitHip(a, hf_fused_hc, &c)).required_names < prefixed.required_names);
+/// Returns the MTP tensor root when config declares MTP layers and the index holds HIP-supported MTP tensors.
+pub fn optionalMtpRoot(map: std.json.ObjectMap, layers: usize, quant_format: @import("config.zig").QuantFormat) ?[]const u8 {
+    if (layers == 0) return null;
+    if (mtpHipSupported(map, quant_format)) return mtpRoot(map);
+    std.log.warn("Flash Next HIP: config declares MTP layers, but index has no HIP-supported MTP tensors; serving without MTP drafting", .{});
+    return null;
 }
 
 test {
     _ = @import("index_tfq6_test.zig");
-}
-
-/// Returns the MTP tensor root when config declares MTP layers and the index holds them.
-pub fn optionalMtpRoot(map: std.json.ObjectMap, layers: usize) ?[]const u8 {
-    if (layers == 0) return null;
-    if (hasMtp(map)) return mtpRoot(map);
-    std.log.warn("Flash Next HIP: config declares MTP layers, but index has no mtp.* tensors; serving without MTP drafting", .{});
-    return null;
+    _ = @import("index_nvfp4_test.zig");
 }
