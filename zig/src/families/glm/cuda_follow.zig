@@ -41,7 +41,6 @@ pub const Words = extern struct { w: [96]u32 };
 const inline_ids = 48;
 const first_bytes = 64 + inline_ids * 4;
 pub const put_ids = 96 - 16;
-
 /// The most ids one step carries (a prompt at the engine's capacity).
 pub const Link = struct {
     d: *const cuda.Driver,
@@ -54,7 +53,6 @@ pub const Link = struct {
     wait: bool, // TF_GLM_LINK_WAIT=1: every step uploaded and waited for, as before the put
     waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: the step broadcast's parked wait
     asleep: bool = false, // rank 0: the other ranks sleep on their lines (cuda.tp_watch) until its next step
-
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, stream: cuda.Stream, asked_ids: usize) !Link {
         const max_ids = @max(asked_ids, prompt_wire.words);
         const buf = try cuda.DeviceBuffer.alloc(d, 64 + max_ids * 4);
@@ -65,20 +63,17 @@ pub const Link = struct {
         const wait = try @import("sys").environment.read(bool, "TF_GLM_LINK_WAIT", false);
         return .{ .d = d, .lib = lib, .comm = comm, .stream = stream, .buf = buf, .ids = try gpa.alloc(u32, max_ids), .gpa = gpa, .wait = wait };
     }
-
     /// Rank 0, before it serves: whether the other ranks begin asleep; at TP its kept states' disk steps cross here.
     pub fn lead(l: *Link, asleep: bool, world: usize) void {
         l.asleep = asleep;
         if (world > 1) @import("cuda_disk_ranks.zig").link = l;
     }
-
     pub fn deinit(l: *Link) void {
         if (@import("cuda_disk_ranks.zig").link == l) @import("cuda_disk_ranks.zig").link = null;
         l.gpa.free(l.ids);
         l.buf.free();
         l.waiter.deinit();
     }
-
     fn bcast(l: *Link, bytes: usize) !void {
         try l.post(bytes);
         try l.waiter.synchronize(l.stream);

@@ -68,7 +68,6 @@ pub const Sampler = struct {
     meta: cuda.DeviceBuffer,
     tok: cuda.DeviceBuffer,
     waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: the draw's parked wait
-    prob: cuda.DeviceBuffer,
     repetition_draw: ?cuda.Function = null,
     repetition_greedy: ?cuda.Function = null,
 
@@ -93,7 +92,6 @@ pub const Sampler = struct {
 
     pub fn deinit(s: *Sampler) void {
         s.waiter.deinit();
-        s.prob.free();
         s.tok.free();
         s.meta.free();
         s.rule.free();
