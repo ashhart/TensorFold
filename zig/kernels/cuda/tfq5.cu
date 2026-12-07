@@ -1,6 +1,7 @@
 // TensorFold TFQ5 (1.5..5.0 bpw Weyl-Golden-Angle 16-bit Gaussian Trellis) CUDA Kernels.
 #include "tfq5_common.cuh"
 #include "tfq5_moe.cuh"
+#include "tfq5_rows.cuh"
 
 // Batched input su * FWHT-128 -> fp16 x_rot for prefill GEMM.
 extern "C" __global__ __launch_bounds__(32) void tf_tfq5_fwht_x(
@@ -122,6 +123,52 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_decode_mixed(
         case 10u: tfq5_decode_impl<10>(sm, words, scales, su, sv, x, out, partials, N, C, ldx, ldo, split_k, in_f32, out_f32, base); break;
         default: break;
     }
+}
+
+#define DEFINE_TFQ5_ROWS_KERNEL(R) \
+extern "C" __global__ __launch_bounds__(256) void tf_tfq5_decode_rows_r##R( \
+    const uint32_t* words, const uint16_t* scales, const uint16_t* lut_f16, \
+    const uint16_t* su, const uint16_t* sv, const void* x, void* out, float* partials, \
+    uint32_t N, uint32_t C, uint32_t ldx, uint32_t ldo, uint32_t split_k, uint32_t in_f32, uint32_t out_f32, \
+    uint32_t rows, uint32_t per_block \
+) { \
+    __shared__ Tfq5RowsSmem sm; \
+    reinterpret_cast<uint4*>(sm.lut)[threadIdx.x] = __ldg(&reinterpret_cast<const uint4*>(lut_f16)[threadIdx.x]); \
+    __syncthreads(); \
+    uint64_t base = static_cast<uint64_t>(blockIdx.x) * (C >> 7) * (256ull * R); \
+    tfq5_decode_rows_impl<R>(sm, words, scales, su, sv, x, out, partials, N, C, ldx, ldo, split_k, in_f32, out_f32, \
+        rows, per_block, base); \
+}
+DEFINE_TFQ5_ROWS_KERNEL(3)
+DEFINE_TFQ5_ROWS_KERNEL(4)
+DEFINE_TFQ5_ROWS_KERNEL(5)
+DEFINE_TFQ5_ROWS_KERNEL(6)
+DEFINE_TFQ5_ROWS_KERNEL(7)
+DEFINE_TFQ5_ROWS_KERNEL(8)
+DEFINE_TFQ5_ROWS_KERNEL(9)
+DEFINE_TFQ5_ROWS_KERNEL(10)
+
+// Mixed-rate (FLAG_PER_ROWBLK_RATE) form of tf_tfq5_decode_rows_r*.
+extern "C" __global__ __launch_bounds__(256) void tf_tfq5_decode_rows_mixed(
+    const uint32_t* words, const uint16_t* scales, const uint16_t* lut_f16,
+    const uint16_t* su, const uint16_t* sv, const void* x, void* out, float* partials,
+    const uint8_t* rowblk_rates, const uint64_t* rowblk_word_offs,
+    uint32_t N, uint32_t C, uint32_t ldx, uint32_t ldo, uint32_t split_k, uint32_t in_f32, uint32_t out_f32,
+    uint32_t rows, uint32_t per_block
+) {
+    __shared__ Tfq5RowsSmem sm;
+    reinterpret_cast<uint4*>(sm.lut)[threadIdx.x] = __ldg(&reinterpret_cast<const uint4*>(lut_f16)[threadIdx.x]);
+    __syncthreads();
+    uint32_t r = rowblk_rates[blockIdx.x];
+    uint64_t base = rowblk_word_offs[blockIdx.x];
+#define TFQ5_ROWS_CASE(R) case R##u: tfq5_decode_rows_impl<R>(sm, words, scales, su, sv, x, out, partials, N, C, ldx, \
+        ldo, split_k, in_f32, out_f32, rows, per_block, base); break;
+    switch (r) {
+        TFQ5_ROWS_CASE(3) TFQ5_ROWS_CASE(4) TFQ5_ROWS_CASE(5) TFQ5_ROWS_CASE(6)
+        TFQ5_ROWS_CASE(7) TFQ5_ROWS_CASE(8) TFQ5_ROWS_CASE(9) TFQ5_ROWS_CASE(10)
+        default: break;
+    }
+#undef TFQ5_ROWS_CASE
 }
 
 // Per-128-row-block mixed rate (FLAG_PER_ROWBLK_RATE) FP16 MMA prefill with single shared SMEM block.

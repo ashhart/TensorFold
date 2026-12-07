@@ -127,6 +127,7 @@ fn testRateParity(
         .rate_x2 = @intCast(rate_x2),
     };
 
+    try mixed_tests.expectRowsEqualSolo(gpu, k5, stream, w, dx_bf16.ptr, "uniform decode");
     const pw = tf5fmt.buildCanonicalPwV5();
     const check_rows = [_]usize{ 0, 1, 16, 63, 64, 128 };
     var ref_rows: [check_rows.len][256]f64 = undefined;
@@ -298,7 +299,7 @@ pub fn run(gpu: check.Gpu) !void {
     const sm: u32 = @intCast(try gpu.ctx.capability());
     var k5 = try tf5.Kernels.load(gpu.d);
     defer k5.unload();
-    try k5.reserve(512 * 512, 2 * 512 * 8);
+    try k5.reserve(512 * 512, 8 * 512 * 8);
     var tables = try tf5.uploadCanonicalTables(gpu.d);
     defer tables.deinit();
     var stream = try cuda.Stream.init(gpu.d, false);
@@ -372,7 +373,7 @@ pub fn bench(gpu: check.Gpu) !void {
                 .rate_x2 = @intCast(rate_x2),
             };
             const wt_bytes: f64 = @floatFromInt(nw * 4 + ns * 2);
-            const split_k = tf5.pickSplitKShape(sh.n, sh.k);
+            const split_k = tf5.pickSplitK(sh.n, sh.k);
 
             for (0..10) |_| try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, 1, split_k, false, false);
             try stream.synchronize();
@@ -415,7 +416,7 @@ pub fn bench(gpu: check.Gpu) !void {
     try benchRows(gpu, &k5, tables, stream);
 }
 
-/// Qwen3.5-0.8B's projections at rate 10 and 1-8 rows: the shape's split against main's row-count split.
+/// Qwen3.5-0.8B's projections, rate 10, 1-8 rows, cold L2, median of 9: old row split vs the shape split's row blocks.
 fn benchRows(gpu: check.Gpu, k5: *tf5.Kernels, tables: tf5.UploadedTables, stream: cuda.Stream) !void {
     const Shape = struct { n: u32, k: u32 };
     const shapes = [_]Shape{ .{ .n = 4096, .k = 1024 }, .{ .n = 512, .k = 1024 }, .{ .n = 1024, .k = 2048 }, .{ .n = 3584, .k = 1024 }, .{ .n = 1024, .k = 3584 }, .{ .n = 6144, .k = 1024 }, .{ .n = 2048, .k = 1024 }, .{ .n = 248320, .k = 1024 } };
@@ -437,29 +438,49 @@ fn benchRows(gpu: check.Gpu, k5: *tf5.Kernels, tables: tf5.UploadedTables, strea
     defer ev0.deinit();
     var ev1 = try cuda.Event.init(gpu.d, true);
     defer ev1.deinit();
+    const arm_names = [_][]const u8{ "row split", "auto", "1/blk", "2/blk", "4/blk", "8/blk" };
+    const arms = arm_names.len;
     for (shapes) |sh| {
         const nw: usize = @intCast(try tf5fmt.tensorU32Words(sh.n, sh.k, 10));
-        var dw = try cuda.DeviceBuffer.alloc(gpu.d, nw * 4);
-        defer dw.free();
-        try dw.fill8(0x55, stream.handle);
-        var ds = try cuda.DeviceBuffer.alloc(gpu.d, @as(usize, @intCast(tf5fmt.matScales(sh.n, sh.k))) * 2);
-        defer ds.free();
-        try ds.fill8(0x30, stream.handle);
-        const w: tf5.DenseWeight = .{ .words = dw.ptr, .scales = ds.ptr, .lut_fp16 = tables.lutFp16Ptr(), .lut_e4m3 = tables.lutE4m3Ptr(), .su = dsu.ptr, .sv = dsv.ptr, .n = sh.n, .k = sh.k, .rate_x2 = 10 };
-        for ([_]usize{ 1, 2, 3, 4, 8 }) |rows| {
-            var us: [2]f64 = .{ 0, 0 };
-            for (0..8) |round| for ([_]usize{ 0, 1, 1, 0 }) |arm| {
-                const iters: usize = 40;
+        const ns: usize = @intCast(tf5fmt.matScales(sh.n, sh.k));
+        const wbytes: usize = nw * 4 + ns * 2;
+        const copies: usize = @min(256, (64 << 20) / wbytes + 1);
+        var bufs: [256][2]cuda.DeviceBuffer = undefined;
+        for (0..copies) |i| {
+            bufs[i][0] = try cuda.DeviceBuffer.alloc(gpu.d, nw * 4);
+            try bufs[i][0].fill8(0x55, stream.handle);
+            bufs[i][1] = try cuda.DeviceBuffer.alloc(gpu.d, ns * 2);
+            try bufs[i][1].fill8(0x30, stream.handle);
+        }
+        defer for (0..copies) |i| {
+            bufs[i][0].free();
+            bufs[i][1].free();
+        };
+        for ([_]usize{ 1, 2, 3, 4, 5, 8 }) |rows| {
+            var t: [arms][9]f64 = undefined;
+            for (0..10) |round| for (0..arms) |j| {
+                const arm = (j + round) % arms;
+                const iters: usize = @max(copies, 32);
+                k5.rows_per_block = ([_]?u32{ 0, null, 0, 2, 4, 8 })[arm];
+                const split = if (arm == 0) rows_k.rowSplit(sh.n, sh.k, rows) else tf5.pickSplitK(sh.n, sh.k);
                 try ev0.record(stream);
-                for (0..iters) |_| {
-                    const split = if (arm == 1) tf5.pickSplitKShape(sh.n, sh.k) else rows_k.rowSplit(sh.n, sh.k, rows);
+                for (0..iters) |i| {
+                    const w: tf5.DenseWeight = .{ .words = bufs[i % copies][0].ptr, .scales = bufs[i % copies][1].ptr, .lut_fp16 = tables.lutFp16Ptr(), .lut_e4m3 = tables.lutE4m3Ptr(), .su = dsu.ptr, .sv = dsv.ptr, .n = sh.n, .k = sh.k, .rate_x2 = 10 };
                     try k5.matvecDecode(stream, w, dx.ptr, sh.k, dy.ptr, sh.n, rows, split, false, false);
                 }
                 try ev1.record(stream);
                 try ev1.synchronize();
-                if (round > 0) us[arm] += @as(f64, try ev0.elapsedMs(ev1)) * 1000.0 / @as(f64, @floatFromInt(iters * 2 * 7));
+                if (round > 0) t[arm][round - 1] = @as(f64, try ev0.elapsedMs(ev1)) * 1000.0 / @as(f64, @floatFromInt(iters));
             };
-            std.debug.print("RESULT TFQ5 rows n={d} k={d} rows={d}: main {d:.2}us (split {d}) | shape split {d:.2}us (split {d}) | {d:.1}%\n", .{ sh.n, sh.k, rows, us[0], rows_k.rowSplit(sh.n, sh.k, rows), us[1], tf5.pickSplitKShape(sh.n, sh.k), (us[1] / us[0] - 1) * 100 });
+            const floor_us = @as(f64, @floatFromInt(wbytes)) / 273e3;
+            std.debug.print("RESULT TFQ5 rows n={d} k={d} rows={d} floor {d:.2}us (split row {d} shape {d}, auto {d}/blk):", .{ sh.n, sh.k, rows, floor_us, rows_k.rowSplit(sh.n, sh.k, rows), tf5.pickSplitK(sh.n, sh.k), tf5.rowsPerBlock(sh.n, tf5.pickSplitK(sh.n, sh.k), rows) });
+            for (0..arms) |arm| {
+                std.mem.sort(f64, &t[arm], {}, std.sort.asc(f64));
+                const us = t[arm][4];
+                std.debug.print(" | {s} {d:.2}us {d:.0}GB/s", .{ arm_names[arm], us, @as(f64, @floatFromInt(wbytes)) / us / 1e3 });
+            }
+            std.debug.print("\n", .{});
         }
     }
+    k5.rows_per_block = null;
 }
