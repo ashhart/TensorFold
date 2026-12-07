@@ -77,7 +77,8 @@ pub fn walkLayout(c: *const cfg.Config, ns: Namespace, packed_ple: PackedPle, sh
 /// The MTP head's bare `mtp.` tensors, walked only by the drafter's loader; plain decoding never reads them.
 pub fn walkMtp(c: *const cfg.Config, sink: anytype, p: *cfg.Problem) !void {
     if (c.experts == 0) return p.reject("mtp");
-    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8 };
+    // tfp6 off: the head's matrices keep the recipes the config declares, as before the V2b exceptions
+    var w = Walker(@TypeOf(sink)){ .c = c, .sink = sink, .p = p, .packed_ple = .scaled_fp8, .tfp6 = false };
     try w.proj("mtp", "fc_embedding", c.hidden, c.hidden);
     try w.proj("mtp", "fc_hidden", c.hidden, c.hidden);
     try w.raw("mtp", "pre_fc_norm_embedding.weight", .norm, &.{c.hidden});
