@@ -7,12 +7,10 @@ const rowp = @import("../../core/row_projection.zig");
 const ks = @import("kernel_sources");
 const fused = @import("fused_lane.zig");
 const cfg = @import("config.zig");
-
 const shared = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
 
 /// A buffer and an offset into it.
 pub const Ref = lane.Ref;
-
 const fast: lane.Format = .{ .bits = cfg.widths.fast.bits, .group = cfg.group };
 
 /// One packed linear (members of one width along N); with `y_stride`, it writes columns col.. of a stack's rows.
@@ -59,7 +57,6 @@ pub const Stack = struct {
     n: usize = 0,
     /// gate|up in one run, its rows interleaved in 16-row blocks (gemma_geglu's mode 1); split, gate then up.
     interleaved: bool = false,
-
     pub fn list(s: *const Stack) []const Linear {
         return s.runs[0..s.count];
     }
@@ -67,7 +64,6 @@ pub const Stack = struct {
 
 /// A linear as core/affine_mm reads it (prompt chunks): MLX's words, scales and biases, copied to aligned storage.
 pub const Mlx = struct { w: Ref, s: Ref, b: Ref, n: u32, k: u32, bits: u8 = 4 };
-
 pub const LayerInput = struct { gate: Linear, project: Linear, norm: Ref };
 pub const ModelInput = struct { table: @import("exlr8_types.zig").Lookup, project: Linear, norm: Ref };
 pub const Layer = struct {
@@ -123,7 +119,6 @@ pub fn fusedLayout(geo: cfg.Geometry, x: Linear, fuse: u8, multi: bool) fused.La
     }
     return f;
 }
-
 pub const Weights = struct {
     /// The geometry's layers first; the rest unset.
     layers: [cfg.max_layers]Layer,
@@ -138,7 +133,6 @@ pub const Weights = struct {
     /// Bytes the row path's aliases save: the per-member copies (`mlxCopy`) main also made without tensor units.
     aliased: u64 = 0,
     ple: ?ModelInput = null,
-
     pub fn deinit(w: *Weights, gpa: std.mem.Allocator) void {
         for (w.owned.items) |b| b.deinit();
         w.owned.deinit(gpa);
@@ -179,7 +173,6 @@ pub const Stage = struct {
         base: [*]const u8,
         bytes: usize,
         shape: @FieldType(ckpt.Deferred, "shape"),
-
         pub fn host(v: View, comptime T: type) []const T {
             return @as([*]const T, @ptrCast(@alignCast(v.base)))[0 .. v.bytes / @sizeOf(T)];
         }
@@ -214,11 +207,9 @@ pub const Stage = struct {
         s.used = at + d.bytes;
         return .{ .base = s.mem[at..].ptr, .bytes = d.bytes, .shape = d.shape };
     }
-
     pub fn reset(s: *Stage) void {
         s.used = 0;
     }
-
     pub fn deinit(s: *Stage) void {
         s.gpa.free(s.mem);
         s.* = .{ .gpa = s.gpa };
