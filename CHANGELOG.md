@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: opt-in `--stall-seconds N` marks a stalled lane-host engine unhealthy (`/health` 503, new requests refused, `tensorfold:engine_stalls_total` metric) while a round scope exceeds N seconds, and `--stall-exit` exits with status 70 for service-manager restart (#3165, fixes #3112).
+
 - CLI: `tensorfold info` now inspects packed Qwen4 MoE TFQ5 checkpoints before the Flash Next affine planner runs, reporting family, nested context length, stored shard bytes, and missing or invalid shard filenames (#6290). Thanks to @aakaash9.
 
 - GLM-5.3-Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and Metal GPU parity gate (#1567, #6778).
@@ -27,7 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- Server: `--stall-seconds N` (off by default) marks a lane-host or DeepSeek-V4.1 engine unavailable while one engine-loop round stays open past N seconds; new requests and scoring are refused until the round ends, and `/metrics` counts `engine_stalls_total`. With `--stall-exit` the server exits with status 70 instead, so a service manager can restart it (#3165, #3112).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
