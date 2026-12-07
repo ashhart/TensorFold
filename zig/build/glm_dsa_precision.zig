@@ -5,6 +5,12 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"GLM DSA precision:"} }));
     b.step("test-glm-dsa-precision-host", "Default F32 dispatch and strict opt-in at both GLM prompt precision seams").dependOn(&run.step);
     all.dependOn(&run.step);
+    const counting = b.createModule(.{ .root_source_file = b.path("zig/glm_dsa_counting_metal.zig") });
+    const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+    const drafter = b.createModule(.{ .root_source_file = b.path("zig/glm_dsa_dflash2_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = counting }, .{ .name = "kernel_sources", .module = sources } } });
+    const drafter_run = b.addRunArtifact(b.addTest(.{ .root_module = drafter, .filters = &.{"GLM DSA DFlash2:"} }));
+    b.step("test-glm-dsa-dflash2-host", "DFlash2 drafter loading frees all it took at every failed step and refuses malformed geometry, without a device").dependOn(&drafter_run.step);
+    all.dependOn(&drafter_run.step);
 }
 
 pub fn compileSteps(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module) void {

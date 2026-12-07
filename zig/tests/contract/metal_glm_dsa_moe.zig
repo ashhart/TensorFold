@@ -19,6 +19,8 @@ pub const Probe = struct {
     rate: u32,
     prompt: bool,
     bad: bool,
+    /// The opt-in INT8 prompt arm; the default prompt arm keeps the stored LUT and FP16 activations on every GPU.
+    int8: bool = false,
     name: []const u8,
     pipes: ?fast.FastPipelines = null,
     rows: usize = 0,
@@ -64,7 +66,7 @@ pub const Probe = struct {
         p.a.free(p.decoded);
         p.decoded = &.{};
         p.rows = s.rows;
-        if (p.pipes == null) p.pipes = try fast.FastPipelines.load(p.a, p.rig.device);
+        if (p.pipes == null) p.pipes = try fast.FastPipelines.load(p.a, p.rig.device, p.int8);
         var rng = std.Random.DefaultPrng.init(seed);
         const random = rng.random();
         var words: std.ArrayList(u32) = .empty;
@@ -87,7 +89,7 @@ pub const Probe = struct {
         p.lut = try p.rig.input(std.mem.asBytes(&table.lut_fp16));
         var lut = table.lut_fp16;
         p.lut_scale = 1;
-        const int8 = p.prompt and p.rig.device.tensorUnits();
+        const int8 = p.int8;
         if (int8) {
             var maximum: f64 = 0;
             for (lut) |h| maximum = @max(maximum, @abs(@as(f16, @bitCast(h))));
@@ -149,7 +151,7 @@ pub const Probe = struct {
                 var out: [D]f64 = undefined;
                 var m: [D]f64 = undefined;
                 const base = e * 3 * D * D;
-                reference_.expert(.{ p.decoded[base..][0 .. D * D], p.decoded[base + D * D ..][0 .. D * D], p.decoded[base + 2 * D * D ..][0 .. D * D] }, &input, 0.0625 * p.lut_scale, p.prompt, p.prompt and p.rig.device.tensorUnits(), &out, &m);
+                reference_.expert(.{ p.decoded[base..][0 .. D * D], p.decoded[base + D * D ..][0 .. D * D], p.decoded[base + 2 * D * D ..][0 .. D * D] }, &input, 0.0625 * p.lut_scale, p.prompt, p.int8, &out, &m);
                 for (&result, &magnitude, out, m) |*v, *mv, f, mf| {
                     v.* += 0.5 * f;
                     mv.* += 0.5 * mf;
@@ -172,9 +174,13 @@ pub const Probe = struct {
 pub const Suite = struct {
     probes: std.ArrayList(*Probe) = .empty,
     pub fn collect(s: *Suite, a: std.mem.Allocator, d: mtl.Device, q: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !void {
-        for (0..9) |rate_index| for ([_]bool{ false, true }) |prompt| for ([_]bool{ false, true }) |bad| {
+        // decode, the default prompt arm, and the opt-in INT8 prompt arm where the GPU has tensor units
+        for (0..9) |rate_index| for ([_][]const u8{ "decode", "prompt", "prompt int8" }, 0..) |arm, arm_index| for ([_]bool{ false, true }) |bad| {
+            const prompt = arm_index != 0;
+            const int8 = arm_index == 2;
+            if (int8 and !d.tensorUnits()) continue;
             const rate: u32 = if (rate_index == 0) 0 else @intCast(rate_index + 2);
-            const name = try std.fmt.allocPrint(a, "{s}glm dsa tfq5 rate{d} {s}", .{ if (bad) "control: " else "", rate, if (prompt) "prompt" else "decode" });
+            const name = try std.fmt.allocPrint(a, "{s}glm dsa tfq5 rate{d} {s}", .{ if (bad) "control: " else "", rate, arm });
             if (only) |filter| if (std.mem.indexOf(u8, name, filter) == null) {
                 a.free(name);
                 continue;
@@ -182,7 +188,7 @@ pub const Suite = struct {
             try s.probes.ensureUnusedCapacity(a, 1);
             try kernels.ensureUnusedCapacity(a, 1);
             const p = try a.create(Probe);
-            p.* = .{ .a = a, .rig = .{ .a = a, .device = d, .queue = q }, .rate = rate, .prompt = prompt, .bad = bad, .name = name };
+            p.* = .{ .a = a, .rig = .{ .a = a, .device = d, .queue = q }, .rate = rate, .prompt = prompt, .bad = bad, .int8 = int8, .name = name };
             s.probes.appendAssumeCapacity(p);
             kernels.appendAssumeCapacity(p.kernel());
         };

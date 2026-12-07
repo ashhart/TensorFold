@@ -90,12 +90,15 @@ pub const FastPipelines = struct {
     swiglu_fwht_prompt: mtl.Pipeline,
     swiglu_fwht_i8_prompt: mtl.Pipeline,
     scatter_combine_prompt: mtl.Pipeline,
+    /// The prompt kernels were built for tensor units: they requantize the LUT and activations to INT8.
     has_nax: bool,
 
-    pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !FastPipelines {
+    /// Only an explicit `int8_prompt` on tensor units builds the INT8 prompt kernels; else the stored LUT and FP16.
+    pub fn load(gpa: std.mem.Allocator, device: mtl.Device, int8_prompt: bool) !FastPipelines {
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const text = try frags.source(device, gpa, sources.core_tfq5_moe_fast);
+        const units = int8_prompt and device.tensorUnits();
+        const text = try frags.precision.source(gpa, units, sources.core_tfq5_moe_fast, sources.nax, false);
         defer gpa.free(text);
         const lib = try mtl.Library.fromSource(device, text, mtl.CompileOptions.mlx());
         defer lib.deinit();
@@ -174,7 +177,7 @@ pub const FastPipelines = struct {
             .swiglu_fwht_prompt = swiglu_fwht_prompt,
             .swiglu_fwht_i8_prompt = swiglu_fwht_i8_prompt,
             .scatter_combine_prompt = scatter_combine_prompt,
-            .has_nax = device.tensorUnits(),
+            .has_nax = units,
         };
     }
 

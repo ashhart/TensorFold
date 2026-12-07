@@ -56,6 +56,18 @@ pub const TapSink = struct {
     }
 };
 
+/// Each pipeline's field, its kernel, and whether it comes from the shared top-k library.
+const pipe_kernels = .{
+    .{ "tap_win", "df2_tap_win", false },                   .{ "tap_ring", "df2_tap_ring", false },
+    .{ "embed", "df2_embed_bf16", false },                  .{ "quant_q4", "df2_quant_q4", false },
+    .{ "q4_gemm", "df2_q4_gemm", false },                   .{ "bf16_gemm", "df2_bf16_gemm", false },
+    .{ "rmsnorm", "df2_rmsnorm", false },                   .{ "conv2", "df2_conv2", false },
+    .{ "conv2_resid_norm", "df2_conv2_resid_norm", false }, .{ "silu_mul", "df2_silu_mul", false },
+    .{ "kv_append", "df2_kv_append", false },               .{ "qkv_prep", "df2_qkv_prep", false },
+    .{ "attend", "df2_attend", false },                     .{ "attend_merge", "df2_attend_merge", false },
+    .{ "topk", "glm_draft_topk", true },                    .{ "walk", "df2_walk", false },
+};
+
 const Pipes = struct {
     tap_win: mtl.Pipeline,
     tap_ring: mtl.Pipeline,
@@ -82,28 +94,19 @@ const Pipes = struct {
         defer lib.deinit();
         const tlib = try mtl.Library.fromSource(device, sources.glm_draft_topk, opts);
         defer tlib.deinit();
-        return .{
-            .tap_win = try mtl.Pipeline.init(device, lib, "df2_tap_win", false),
-            .tap_ring = try mtl.Pipeline.init(device, lib, "df2_tap_ring", false),
-            .embed = try mtl.Pipeline.init(device, lib, "df2_embed_bf16", false),
-            .quant_q4 = try mtl.Pipeline.init(device, lib, "df2_quant_q4", false),
-            .q4_gemm = try mtl.Pipeline.init(device, lib, "df2_q4_gemm", false),
-            .bf16_gemm = try mtl.Pipeline.init(device, lib, "df2_bf16_gemm", false),
-            .rmsnorm = try mtl.Pipeline.init(device, lib, "df2_rmsnorm", false),
-            .conv2 = try mtl.Pipeline.init(device, lib, "df2_conv2", false),
-            .conv2_resid_norm = try mtl.Pipeline.init(device, lib, "df2_conv2_resid_norm", false),
-            .silu_mul = try mtl.Pipeline.init(device, lib, "df2_silu_mul", false),
-            .kv_append = try mtl.Pipeline.init(device, lib, "df2_kv_append", false),
-            .qkv_prep = try mtl.Pipeline.init(device, lib, "df2_qkv_prep", false),
-            .attend = try mtl.Pipeline.init(device, lib, "df2_attend", false),
-            .attend_merge = try mtl.Pipeline.init(device, lib, "df2_attend_merge", false),
-            .topk = try mtl.Pipeline.init(device, tlib, "glm_draft_topk", false),
-            .walk = try mtl.Pipeline.init(device, lib, "df2_walk", false),
-        };
+        var p: Pipes = undefined;
+        var made: usize = 0;
+        // a pipeline that fails to build releases the ones made before it
+        errdefer inline for (pipe_kernels, 0..) |k, i| if (i < made) @field(p, k[0]).deinit();
+        inline for (pipe_kernels) |k| {
+            @field(p, k[0]) = try mtl.Pipeline.init(device, if (k[2]) tlib else lib, k[1], false);
+            made += 1;
+        }
+        return p;
     }
 
     fn deinit(p: *Pipes) void {
-        inline for (.{ p.tap_win, p.tap_ring, p.embed, p.quant_q4, p.q4_gemm, p.bf16_gemm, p.rmsnorm, p.conv2, p.conv2_resid_norm, p.silu_mul, p.kv_append, p.qkv_prep, p.attend, p.attend_merge, p.topk, p.walk }) |q| q.deinit();
+        inline for (pipe_kernels) |k| @field(p, k[0]).deinit();
     }
 };
 
@@ -114,6 +117,15 @@ pub const SlotState = struct {
     tap_ring: mtl.Buffer,
     from: u32 = 0,
     end: u32 = 0,
+
+    /// A stream's two key/value rings and tap ring: all three, or none kept.
+    fn init(device: mtl.Device, kv_bytes: usize, tap_bytes: usize) !SlotState {
+        const rk = try device.buffer(kv_bytes, mtl.ResourceOptions.private);
+        errdefer rk.deinit();
+        const rv = try device.buffer(kv_bytes, mtl.ResourceOptions.private);
+        errdefer rv.deinit();
+        return .{ .rk = rk, .rv = rv, .tap_ring = try device.buffer(tap_bytes, mtl.ResourceOptions.private) };
+    }
 
     fn deinit(s: *SlotState) void {
         s.rk.deinit();
@@ -194,9 +206,15 @@ pub const Drafter = struct {
         const kvw = c.kv_heads * c.head_dim;
         const dyn_w = 4 * (c.hidden / c.group);
         d.slots = try gpa.alloc(SlotState, streams);
+        errdefer gpa.free(d.slots);
         const kv_bytes = @as(usize, c.layers) * c.ring() * kvw * 2;
         const tr_bytes = @as(usize, c.window) * c.ntaps * c.hidden * 2;
-        for (d.slots) |*sl| sl.* = .{ .rk = try device.buffer(kv_bytes, mtl.ResourceOptions.private), .rv = try device.buffer(kv_bytes, mtl.ResourceOptions.private), .tap_ring = try device.buffer(tr_bytes, mtl.ResourceOptions.private) };
+        var slots_made: usize = 0;
+        errdefer for (d.slots[0..slots_made]) |*sl| sl.deinit();
+        for (d.slots) |*sl| {
+            sl.* = try SlotState.init(device, kv_bytes, tr_bytes);
+            slots_made += 1;
+        }
         const B: usize = c.block;
         const nblk: usize = c.ring() / 128 + 1;
         const priv = mtl.ResourceOptions.private;
@@ -217,8 +235,12 @@ pub const Drafter = struct {
         };
         var total: u64 = d.w.bytes;
         for (d.slots) |sl| total += sl.rk.length() + sl.rv.length() + sl.tap_ring.length();
+        var allocs_made: usize = 0;
+        // a scratch buffer that fails frees the scratch made before it, then the slots, weights and pipelines above
+        errdefer inline for (allocs, 0..) |a, i| if (i < allocs_made) a[0].*.deinit();
         inline for (allocs) |a| {
             a[0].* = try device.buffer(a[1], a[2]);
+            allocs_made += 1;
             total += a[0].*.length();
         }
         d.bytes = total;

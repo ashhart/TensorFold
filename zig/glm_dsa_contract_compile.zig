@@ -20,6 +20,7 @@ export fn compileGlmDsaContracts() void {
     @import("tests/contract/metal_glm_dsa_route.zig").collect(&route, null) catch {};
     route.deinit();
     const e = tf.glm_dsa.engine.Engine.load(std.heap.page_allocator, undefined, "", null, null, false, 128, 1, 0) catch return;
+    e.attachDrafter("", false) catch {}; // the drafter's loading and its failure cleanup compile here too
     _ = e.chunk(0, 0, 128, false) catch {};
     e.window(&.{}, &.{}) catch {};
     e.deinit();

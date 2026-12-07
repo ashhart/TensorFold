@@ -36,7 +36,7 @@ pub const Kernels = struct {
             .dg = try dg.Pipelines.load(device),
             .pp = try pp.Pipelines.load(gpa, device),
             .tfq5_moe = try tf5m.MoePipelines.load(device),
-            .tfq5_fast = try tf5f.FastPipelines.load(gpa, device),
+            .tfq5_fast = try tf5f.FastPipelines.load(gpa, device, c.tfq5PromptInt8(device.tensorUnits())),
             .inv = inv,
         };
     }

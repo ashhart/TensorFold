@@ -70,3 +70,32 @@ test "GLM DSA precision: finite source witnesses distinguish both opt-in convers
     try std.testing.expectEqual(@as(f32, 0), code);
     try std.testing.expectEqual(@as(u32, 0x3a800000), @as(u32, @bitCast(old)));
 }
+
+test "GLM DSA precision: stored TFQ5 prompt experts keep the stored LUT and FP16 activations unless the opt-in is set" {
+    for ([_]?[]const u8{ null, "", "  ", "0" }) |raw| {
+        const config: c.Config = .{ .fast_prefill = try env.value(bool, "TF_GLM_DSA_FAST_PREFILL", raw, false) };
+        for ([_]bool{ false, true }) |tensor_units| try std.testing.expect(!config.tfq5PromptInt8(tensor_units));
+    }
+    const opted: c.Config = .{ .fast_prefill = try env.value(bool, "TF_GLM_DSA_FAST_PREFILL", "1", false) };
+    try std.testing.expect(opted.tfq5PromptInt8(true));
+    try std.testing.expect(!opted.tfq5PromptInt8(false)); // the INT8 kernels need tensor units
+    // the loader builds the INT8 prompt kernels from that answer alone, and the layer passes it in
+    const loader = @embedFile("src/core/tfq5_metal_moe.zig");
+    const once = struct {
+        fn in(text: []const u8, needle: []const u8) !void {
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, needle));
+        }
+    }.in;
+    try once(loader, "const units = int8_prompt and device.tensorUnits();");
+    try once(loader, "frags.precision.source(gpa, units, sources.core_tfq5_moe_fast, sources.nax, false)");
+    try once(loader, ".has_nax = units,");
+    try once(loader, "device.tensorUnits()");
+    try once(@embedFile("src/families/glm_dsa/layer.zig"), "tf5f.FastPipelines.load(gpa, device, c.tfq5PromptInt8(device.tensorUnits()))");
+    // in the kernels the INT8 LUT and activations exist only without TF_SIMD_FRAGS, the text the default never builds
+    const kernels = @embedFile("kernels/metal/core/tfq5_moe_fast_nax.metal");
+    const int8_arm = std.mem.indexOf(u8, kernels, "#ifndef TF_SIMD_FRAGS").?;
+    const stored_arm = std.mem.indexOfPos(u8, kernels, int8_arm, "#else").?;
+    const lut = std.mem.indexOf(u8, kernels, "sm.lut[i] = lut_i8[i];").?;
+    try std.testing.expect(int8_arm < lut and lut < stored_arm);
+    try once(kernels[stored_arm..], "tfq5mf_nax_prompt_impl<RATE_X2, 32, 8, IS_DOWN>(words, scales, nullptr, metas, lut2048, reinterpret_cast<const device half*>(x_rot_raw)");
+}

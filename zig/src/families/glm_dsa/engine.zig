@@ -114,7 +114,10 @@ pub const Engine = struct {
     /// Attaches a standalone DFlash2 speculative block-diffusion drafter (`bf16=false` uses fast Q4_g32).
     pub fn attachDrafter(e: *Engine, dir: []const u8, bf16: bool) !void {
         if (e.pair != null) return error.UnsupportedDFlash2Pair;
-        if (e.drafter) |old| old.deinit();
+        if (e.drafter) |old| {
+            e.m.bytes -= old.bytes; // the replaced drafter's bytes leave the model's count with its buffers
+            old.deinit();
+        }
         e.drafter = null;
         try e.m.initDraftHeadFor(e.queue, !bf16);
         const d = try df2.Drafter.load(e.gpa, e.io, e.device, e.queue, dir, &e.m.c, @intCast(e.slots.len), bf16);
