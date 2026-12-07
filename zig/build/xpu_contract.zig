@@ -68,8 +68,7 @@ pub fn runner(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     xpu.addImport("core", core);
 
     const files = b.addWriteFiles();
-    // one inventory serves generation, the prebuilt copy and the embedded module: a mismatch is a
-    // host structural test failure, not a missing file at runner start
+    // one inventory for generation, the prebuilt copy and the embedded module: a mismatch fails a host test
     const embedded = [_][]const u8{ "glue", "tp", "decode", "contract_attn_upstream", "contract_merge_upstream", "contract_controls", "contract_gate_controls", "flashnext_fp8", "inkling2_attention", "contract_inkling2_upstream", "contract_inkling2_controls", "contract_probe", "contract_inkling2_prep_rsqrt", "contract_inkling2_prep_sqrt" };
     if (prebuilt) |dir| {
         for (embedded) |name| {
