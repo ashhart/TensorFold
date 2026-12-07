@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
+
 - Flash Next CUDA: opt-in TF_FLASHNEXT_WARM_ASYNC=1 runs next-chunk PLE read-ahead file hints on a scoped helper thread joined before each prompt chunk returns (#6329).
 
 - Ricursive: Ripple's EXL3 packs load through main's shared EXL3 code (#2514). Thanks @ajensenwaud.
@@ -13,10 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM on CUDA with DFlash2: `TF_GLM_PRICED_WINDOWS=1` prices verify windows from timings measured at startup and lets the lane core pick how many drafted rows to verify from those costs and calibrated draft probabilities, instead of seed formulas and a fixed 0.7 cut; outputs unchanged, off by default (#4573).
 
 - GLM CUDA: skip native MTP prompt history when drafting with DFlash2 (#4695).
-
-
-
-
 
 - tfq5_metal: pick split-K from shape, not row count (concurrent=solo) (#6653). Thanks to @joshuaswarren.
 
@@ -32,8 +30,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: 256-thread butterfly gate+route+plan for decode MoE (#6152). Thanks to @gilby.
 
-
-
 - Add TF_QWEN_STARTS_MERGE (default off) to run neighbouring request-start prompt chunks as one CUDA forward of up to 4,096 rows, keeping kept states and tokens (#6056).
 
 - CUDA on aarch64 Linux: `TF_CUDA_HOST_WFE=1` (off by default, needs FEAT_WFxT) lets the two-rank RoCE proxy and GLM's token readbacks wait with WFET instead of polling, so a decoding rank no longer keeps two host cores at 100% (#2922, refs #2783). Thanks to @jetnet.
@@ -42,29 +38,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
 
-
-
-
-
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
 
-
-
-
-
-
-
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
-
-
-
-
-
-
 
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
 
@@ -345,7 +325,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- DeepSeek-V4.1 on Metal: DSpark drafting gains a bidirectional block attention kernel, concurrent ingest with a GPU blit undo, a GPU Markov chain with exact top-K candidates (`TF_DSV41_MARKOV_TOPK`, default 64, `0` turns it off), filtered behind-the-verify picks with nucleus speculation (`TF_DSV41_SPEC_NUCLEUS`) and a draft width that adapts per slot up to `TF_DSV41_DSPARK_BLOCK` (default 7, `0` keeps the checkpoint's block of 5). These change drafts only; replies are unchanged (#4904). Thanks to @swbiggart.
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 - FITQ: a CPU reader, verifier and reference decoder for FITQ containers, `model.fitq` folder checks in `info` and at server start, and standalone `drafter.fitq` pairing with `--drafter`; folders without `model.fitq` are untouched (#6724, refs #6275). Thanks to @Morrowmake.
