@@ -302,8 +302,8 @@ pub const ane_share = struct {
         pub fn next(_: *Share, _: usize, _: u32) [2]u64 {
             return .{ 0, 0 };
         }
-        pub fn signal(_: *Share, _: anytype, _: u64) !void {}
-        pub fn wait(_: *Share, _: anytype, _: u64) void {}
+        pub fn signal(_: *Share, _: anytype, _: u64, _: enum { serial, concurrent }) !void {}
+        pub fn wait(_: *Share, _: anytype, _: u64, _: enum { serial, concurrent }) void {}
         pub fn drain(_: *Share) !void {}
     };
 };
