@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps main's add) the bf16 vector add stays correctly rounded when a normal operand meets a subnormal on a device that flushes subnormals, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
+
 - Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
 
 - Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches (#4883).
@@ -437,7 +439,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
-- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps main's add) the bf16 vector add stays correctly rounded when a normal operand meets a subnormal on a device that flushes subnormals, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 - vulkan_tf: on discrete GPUs, Inkling 2 MoE prefill sorts each layer's expert buckets in 2 dispatches instead of 3 by folding the par_bucket prefix into the scatter pass, with the same bucket order; unified-memory devices keep the 3-dispatch path. The device check is `vulkan_tf bench` on a discrete GPU. `bench.zig`, `inkling2.zig` and `kernels_inkling2_prefill.zig` are split into files of at most 600 lines, and the host tests resolve every name their stubs re-export (#6680). Thanks to @joshuaswarren.
