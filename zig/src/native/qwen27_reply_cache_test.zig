@@ -338,7 +338,7 @@ fn keepEndGeneration(keepEnd: anytype) !void {
     defer stream.deinit(a);
     stream.reuse.generation = 7;
     try stream.context.appendSlice(a, tokens[100..]);
-    keepEnd(&store, a, &stream, 119);
+    keepEnd(&store, false, a, &stream, 119);
     try t.expectEqual(@as(u64, 7), probe.seen);
     try t.expectEqual(@as(u64, 99), store.request_gen);
 }
