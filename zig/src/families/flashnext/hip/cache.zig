@@ -157,11 +157,33 @@ pub const Caches = struct {
         c.history = .{ eos, eos };
     }
 
+    /// Device bytes reserved for a tap ring of `ring_bytes` plus its trailing 8-byte device descriptor.
+    pub fn tapBytes(ring_bytes: usize) usize {
+        return if (ring_bytes == 0) 0 else std.mem.alignForward(usize, ring_bytes, 8) + 8;
+    }
+
+    /// Initializes stream caches and attaches a tap ring when `tap_ring_bytes` is nonzero.
+    pub fn initWithTap(
+        gpa: std.mem.Allocator,
+        d: *const hip.Runtime,
+        dims: Dims,
+        kinds: []const bool,
+        cap: usize,
+        act: hip.ops.Kind,
+        eos: i64,
+        tap_ring_bytes: usize,
+    ) !Caches {
+        var c = try init(gpa, d, dims, kinds, cap, act, eos);
+        errdefer c.deinit(gpa);
+        if (tap_ring_bytes > 0) try c.attachTap(d, tap_ring_bytes);
+        return c;
+    }
+
     /// Allocates this stream's tap ring (`bytes`) with a trailing 8-byte device descriptor pointing to its base.
     pub fn attachTap(c: *Caches, d: *const hip.Runtime, bytes: usize) !void {
         if (bytes == 0 or c.tap != null) return;
         const aligned = std.mem.alignForward(usize, bytes, 8);
-        var buf = try hip.DeviceBuffer.alloc(d, aligned + 8);
+        var buf = try hip.DeviceBuffer.alloc(d, tapBytes(bytes));
         errdefer buf.free();
         try buf.fill8(0);
         const base = buf.base();
