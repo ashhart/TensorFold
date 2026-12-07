@@ -19,6 +19,12 @@ pub const Exlr8Weight = if (@hasDecl(core, "exlr8") and @hasDecl(core, "exlr8_pr
     bf16: core.sensenova_loop.linear_gpu.Bf16Matrix,
     rows: Exlr8Rows,
 } else void;
+pub const Exl3Bf16Mat = struct { weight: mtl.Buffer, offset: usize = 0, n: u32, k: u32 };
+pub const Exl3NaxRepack = if (@hasDecl(core, "exl3_nax")) struct { kind: core.exl3_nax.FastKind, buf: mtl.Buffer, offset: usize } else void;
+pub const Exl3Entry = if (@hasDecl(core, "exl3_projection")) struct { mat: core.exl3_projection.Matrix, nax: ?Exl3NaxRepack = null } else void;
+pub const Exl3Mat = if (@hasDecl(core, "exl3_projection")) union(enum) { exl3: Exl3Entry, bf16: Exl3Bf16Mat } else void;
+pub const Exl3Run = if (@hasDecl(core, "exl3_projection")) struct { mat: Exl3Mat, first: u32 } else void;
+pub const Exl3Linear = if (@hasDecl(core, "exl3_projection")) struct { runs: []const Exl3Run, n: u32, k: u32 } else void;
 
 /// A device matrix; `runs` non-empty means fused members of different widths. `gn`: the checkpoint's rows (0 = `n`).
 pub const Linear = struct {
@@ -35,6 +41,7 @@ pub const Linear = struct {
     gn: usize = 0,
     sn: ?SnLinear = null,
     exlr8: ?Exlr8Weight = null,
+    exl3: ?Exl3Linear = null,
     plain: bool = false, // 4-bit g64 words left in lane_projection.weight_layout for qk, not reordered for tf_lane_reg
     reg_copy: ?Ref = null, // the same words in reg_layout beside them, which only the A/B tools make
 };
