@@ -427,6 +427,7 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - A refused handover's 409 now comes from a typed failure code instead of matching the failure message text, so unrelated failures with similar text no longer (#6239).
 
+- DeepSeek-V4.1 Metal: add bit-exact 1-SG SWA-only and 2-SG short-context decode attention kernels (#6151)
 - Build: the `-Ddist-mlx-tf-binary` help text and its missing-option message name the qualified Qwen4-enabled `mlx_tf` executable they need (#6392).
 - Native Metal Qwen4: `TF_QWEN4_PROFILE=N` logs each layer part's GPU and host-encode milliseconds per decode token every N tokens. It is off by default and diagnostic only: the same kernels run in the same order.
 
