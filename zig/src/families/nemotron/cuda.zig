@@ -95,3 +95,7 @@ test {
 test {
     _ = @import("cuda_usage_test.zig");
 }
+
+test {
+    _ = @import("lora_zero_skip_test.zig");
+}
