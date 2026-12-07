@@ -10,20 +10,29 @@ const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
 const Wait = @import("wait_reason.zig").Wait;
 
-/// The queued job to admit (its index), or null to hold, each job held stores why; the caller holds the lock.
-pub fn pick(h: *LaneHost) ?usize {
+/// A queued request that can never fit: where it is and the backend's reason.
+pub const Refused = struct { at: usize, why: []const u8 };
+
+/// The picked job: one to admit, or one that can never fit and why; null from `pick` holds every queued job.
+pub const Pick = union(enum) {
+    admit: usize,
+    refuse: Refused,
+};
+
+/// The job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
+pub fn pick(h: *LaneHost) ?Pick {
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
     if (h.disk.holding()) return null; // a flush waits for the requests in flight: nothing starts or is read ahead
-    if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
     // a stale device takes no reply: `learn.refuse` ends the queued ones instead
     if (h.stale.load(.acquire)) return hold(h, .engine_unavailable);
-    if (refusedAt(h)) |at| return at; // past the window or a table: refused now, even while every lane is busy
+    if (refusedAt(h)) |r| return .{ .refuse = r }; // past the window or a table: refused before any read ahead
+    if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
     if (h.queued.items.len == 0 or h.admitted.items.len >= @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes)) return hold(h, .engine_busy);
     prefix.release(h); // requests whose awaited cut is in (or will not come) go on first
     const now: i96 = if (h.priority_age_ns > 0) std.Io.Clock.awake.now(h.io).toNanoseconds() else 0;
     while (true) { // a request that waits for a cut another prompt is filling stays queued, passed over
         const at = chooseAt(h, now) orelse return null;
-        if (!prefix.waits(h, h.queued.items[at])) return at;
+        if (!prefix.waits(h, h.queued.items[at])) return .{ .admit = at };
         h.queued.items[at].wait_reason = .prefix_cut;
     }
 }
@@ -35,14 +44,14 @@ pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
     return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
 }
 
-/// The first queued request that can never fit (null: none), refused before any pass or rank collective.
-pub fn refusedAt(h: *const LaneHost) ?usize {
-    for (h.queued.items, 0..) |job, at| if (refusal(h, job) != null) return at;
+/// The first queued request that can never fit and its reason (null: none), refused before any pass or rank collective.
+fn refusedAt(h: *const LaneHost) ?Refused {
+    for (h.queued.items, 0..) |job, at| if (refusal(h, job)) |why| return .{ .at = at, .why = why };
     return null;
 }
 
 /// Every queued job waits for `why`; no job is picked.
-fn hold(h: *LaneHost, why: Wait) ?usize {
+fn hold(h: *LaneHost, why: Wait) ?Pick {
     for (h.queued.items) |j| j.wait_reason = why;
     return null;
 }
