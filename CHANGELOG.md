@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
+
 - engines/mlx_tf: bit-exact 9-row Ergo verifyChain across ring wrap and Ergo-dspark block-8 speculative decoding with exact greedy and seeded sampled parity (#6322). Thanks @trozzelle.
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
@@ -126,7 +128,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
-- Myelin Web UI, idle self-synthesizer, and signed Global Hive with owner-only defaults and pinned publishers (#5861).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
