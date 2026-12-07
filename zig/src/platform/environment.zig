@@ -49,12 +49,10 @@ pub const Rule = struct {
     pair_default: u32 = 8,
     zero_ok: bool = false,
     step: u64 = 1,
-
     pub fn matches(r: Rule, scope: Scope) bool {
         return r.scope == scope or r.also == scope;
     }
 };
-
 pub fn isReal(kind: Kind) bool {
     return kind == .real or kind == .positive_real or kind == .signed_real;
 }
