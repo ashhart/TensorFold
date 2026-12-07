@@ -85,6 +85,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal (Hunyuan-4 Flash): Macs before M5 load and serve the MLX 4-bit build; the routed experts take the full 512-row prompt frame, with the same bytes per row.
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
+- Execution witness: drafted Qwen3.8-27B with a stock DFlash2 drafter on Metal attests as `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2`, hashing both checkpoints and binding the drafter's resolved settings; `--drafter` stays `feature_excluded` on every other path. The serial loop takes its copied-row limit (`TF_Q27_COPY_ROWS`) from the one value the witness records (#6279, part of #5177). Thanks to @lxman.
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
