@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal (NVFP4 build): greedy decode takes the GPU's argmax pick instead of scanning the full logits on the CPU; tokens are unchanged.
+
 - inkling2(metal_exl3): 2-band single-weight-read path in EXL3 v3 decode kernel (#5897). Thanks to @grantoverton.
 
 - Qwen3.8-27B Metal Living Weights (`--slide`): residency tracking, DFlash2 tap-ring sync, checked snapshot layout validation, and end-to-end Metal GPU tests (#6743).
