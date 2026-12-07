@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- vulkan_tf: the loader reports the device memory it needs before allocating, an out-of-memory request gets a clear 503, the KV grows only as far as a request needs, and numeric and kwargs reasoning effort reach the prompt (#5776, #5777, #5778).
+
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
@@ -285,7 +287,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
 
 - CUDA router rows: up to 16 decode rows take a slice logits kernel that keeps the whole K slice in 99 KiB of shared memory, and top-k takes a warp selector. Both return the old kernels' sums and picks, and the kernel contract now checks them against the block selector, NaN rows included. 32- and 64-row logits tiles, an EP top-k and fused decode forms are added for callers that ask for them (#6278). Thanks to @Morrowmake.
-- Vulkan: report device memory pressure, preserve valid warm-cache placement errors, grow Inkling global KV transactionally and honor request effort hints (#5836).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
