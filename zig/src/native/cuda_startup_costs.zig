@@ -66,6 +66,7 @@ test "startup costs: a sweep's shared rounds reach the shared table, and a sweep
     var window: [4]Cost = undefined;
     for (&window, 1..) |*c, w| c.* = .{ .width = @intCast(w), .ms = 100 + @as(f64, @floatFromInt(w)) };
     const shared = [_]Cost{ .{ .width = 8, .ms = 106 }, .{ .width = 16, .ms = 110 } };
+    const target_shared = [_]Cost{ .{ .width = 8, .ms = 240 }, .{ .width = 16, .ms = 320 } };
     const Sweep = struct {
         facts: lanes.drafter.Facts,
         fn run(p: *anyopaque) anyerror!lanes.drafter.Facts {
@@ -73,15 +74,15 @@ test "startup costs: a sweep's shared rounds reach the shared table, and a sweep
         }
     };
     const S = struct { facts: lanes.Model, prepare: ?Prepare };
-    for ([_]bool{ true, false }) |with_shared| {
+    for ([_]bool{ true, false }) |with_shared| for ([_]bool{ false, true }) |target_priced| {
         var sweep: Sweep = .{ .facts = .{ .depth = 3, .step_ms = 1, .window_costs = &window, .lane_costs = &window, .shared_costs = if (with_shared) &shared else &.{} } };
-        const model: lanes.Model = .{ .exact_width = 4, .batch_rows = 16 };
+        const model: lanes.Model = .{ .exact_width = 4, .batch_rows = 16, .shared_costs = if (target_priced) &target_shared else &.{} };
         var s: S = .{ .facts = model, .prepare = .{ .ctx = &sweep, .run = Sweep.run } };
         var cfg = try lanes.Config.init(a, model, 4, 3);
         defer cfg.deinit(a);
         try calibrate(&s, a, &cfg);
         // past the widest window: the timed shared round, or the widest window scaled by rows
-        try std.testing.expectApproxEqAbs(@as(f64, if (with_shared) 110 else 104.0 * 16.0 / 4.0), cfg.shared_costs.get(16).?, 1e-9);
+        try std.testing.expectApproxEqAbs(@as(f64, if (with_shared) 110 else if (target_priced) 320 else 104.0 * 16.0 / 4.0), cfg.shared_costs.get(16).?, 1e-9);
         try std.testing.expectApproxEqAbs(@as(f64, 103), cfg.shared_costs.get(3).?, 1e-9);
-    }
+    };
 }
