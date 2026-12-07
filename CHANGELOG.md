@@ -267,6 +267,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - speculative: add budget-bounded comb speculative tree planner (#6764)
 
 - Qwen3.5 CUDA: opt-in wide decode attention merge with one thread per head value (`TF_QWEN_MERGE_WIDE=1`, off by default) and full 8-32 head / 1-128 row contract coverage (#6185). Thanks @jojomondag.
+- TensorFold Web: VoiceOver and keyboard navigation announce and reach the workspace's panes and lists, focus returns after drawers close, the models screen describes local speed history, and chat notices align. Thanks @taylorarndt (#4719).
 
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
 
