@@ -230,4 +230,14 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     // tensorfold-dsv41 over Metal: the native server with this family's lane engine (the CUDA pair's macOS twin)
     const exe = @import("dsv41_draft.zig").serverOn(b, b.graph.host, .ReleaseSafe, engine(b, metal, sources, .ReleaseFast));
     b.step("dsv41-metal-serve", "Install tensorfold-dsv41 over Metal (DeepSeek-V4.1 release checkpoints on this Mac)").dependOn(&b.addInstallArtifact(exe, .{}).step);
+    const pocket_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/pocket_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "core", .module = p.host.import_table.get("core").? } },
+    });
+    const pocket_run = b.addRunArtifact(b.addTest(.{ .root_module = pocket_mod }));
+    pocket_run.has_side_effects = true;
+    b.step("test-dsv41-metal-pocket", "DeepSeek-V4.1 Metal: Living Weights shared-expert SwiGLU pocket GPU parity and shard restart").dependOn(&pocket_run.step);
 }
