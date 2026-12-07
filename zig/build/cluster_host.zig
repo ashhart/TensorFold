@@ -44,4 +44,12 @@ pub fn steps(b: *std.Build) void {
         const m = b.createModule(.{ .root_source_file = b.path(root), .target = host, .link_libc = true });
         handoff.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     }
+    const ergo_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ergo/ergo.zig"),
+        .target = host,
+        .imports = &.{.{ .name = "canon", .module = canon_mod }},
+    });
+    const ergo_run = b.addRunArtifact(b.addTest(.{ .root_module = ergo_mod }));
+    b.step("test-ergo-host", "Ergo 1.1T MXFP4 config, layout, row invariance, and 176/80 canonical pair tests, without a GPU").dependOn(&ergo_run.step);
+    peers.dependOn(&ergo_run.step);
 }
