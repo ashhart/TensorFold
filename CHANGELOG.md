@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
+
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
 
 - DeepSeek V4.1 Flash Metal: add bounded 6-component MXFP4 SSD expert residency (FSR) with 32 GiB admission caps, uncached AIO prefetch, and 0-ULP Metal GPU parity (#3667, #6776).
