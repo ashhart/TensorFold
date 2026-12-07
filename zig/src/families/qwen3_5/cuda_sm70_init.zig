@@ -7,7 +7,9 @@ const prompt = @import("cuda_prompt.zig");
 
 /// Load only the six Volta-compatible modules and resolve the dense affine-4 + attention path.
 pub fn load(e: *E.Engine, d: *const cuda.Driver) !void {
-    if (!@import("cuda_sm70_modes.zig").admitsGeometry(e.g)) return error.QwenSm70GeometryUnqualified;
+    const sm70 = @import("cuda_sm70_modes.zig");
+    try sm70.checkMath(70, try sm70.optedIn());
+    if (!sm70.admitsGeometry(e.g)) return error.QwenSm70GeometryUnqualified;
     const kk = cuda.kernels;
     const images = [_][]const u8{ kk.qmm_volta, kk.qwen35, kk.sample, kk.qwen35_keep, kk.prefill_attention_volta, kk.gdn_prefill };
     for (images) |img| if (img.len == 0) return error.QwenSm70FatbinsMissing;
