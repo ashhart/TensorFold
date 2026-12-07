@@ -162,6 +162,7 @@ pub const Metal = struct {
         @import("qwen27_phase_trace.zig").destroy(b.gpa, b.phase_trace);
         b.dropRound();
         b.dropTree();
+        for (0..b.first_logits.len) |i| backend_fns.dropFirstRow(b, @intCast(i));
         b.freeContexts();
         b.fills.deinit(b.gpa);
         b.pens.deinit(b.gpa);
@@ -178,10 +179,18 @@ pub const Metal = struct {
     pub const unbind = slots.unbind;
     const ready = slots.ready;
     pub const refill = slots.refill;
+    fn vtableFor(sn_features: bool, first_rows: bool) *const be.Backend.VTable {
+        const S = struct {
+            fn make(comptime sn: bool, comptime lp: bool) be.Backend.VTable {
+                const feat = @import("sensenova_features.zig");
+                return .{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = if (sn) feat.prefillFeaturesFn else null, .first = firstFn, .first_masked = firstMaskedFn, .first_row = if (lp) firstRowFn else null, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = if (sn) feat.prepareFeaturesFn else features.prepare, .features = if (sn) feat.featuresFn else features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true };
+            }
+            const t = [2][2]be.Backend.VTable{ .{ make(false, false), make(false, true) }, .{ make(true, false), make(true, true) } };
+        };
+        return &S.t[@intFromBool(sn_features)][@intFromBool(first_rows)];
+    }
     pub fn backend(b: *Metal) be.Backend {
-        const feat = @import("sensenova_features.zig"); // SenseNova-Loop's head keeps its own taps; else the 27B's
-        if (b.sn_features) return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = feat.prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .first_row = firstRowFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = feat.prepareFeaturesFn, .features = feat.featuresFn, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
-        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .first = firstFn, .first_masked = firstMaskedFn, .first_row = firstRowFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = features.prepare, .features = features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
+        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = vtableFor(b.sn_features, b.runner.reduce == null) };
     }
     /// What the round loop reads at setup: up to TF_Q27_DRAFT_SLOTS streams draft trees; every stream verifies copies.
     pub fn facts(b: *const Metal) lanes.Model {

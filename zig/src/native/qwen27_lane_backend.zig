@@ -61,6 +61,7 @@ pub fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []c
 /// The prompt's last row for a logprobs stream: the saved copy the first token was drawn from.
 pub fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
     const b = self(ptr);
+    if (b.runner.reduce != null) return error.LogprobsUnsupported;
     const slot = try b.slotFor(s);
     const saved = b.first_logits[slot] orelse return error.NoLogits;
     return lanes.logprob.bf16Row(saved, b.first_pick[slot], s.logprobs orelse 0);
@@ -69,6 +70,7 @@ pub fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
 /// Keep the prompt's last logits row and the drawn token on the slot (a later round overwrites the frame).
 pub fn saveFirstRow(b: *Metal, s: *const lanes.Stream, slot: u32, token: u32) !void {
     if (s.logprobs == null) return;
+    if (b.runner.reduce != null) return error.LogprobsUnsupported;
     const logits = b.runner.model.frame.get(.logits);
     const vocab: usize = @intCast(b.runner.model.config.vocab);
     const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
@@ -197,6 +199,7 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw) try b.argmaxRows(0, total);
     var any_lp = false;
     for (windows, out) |w, o| any_lp = any_lp or w.stream.logprobs != null or o.rows.len > 0;
+    if (any_lp and r.reduce != null) return error.LogprobsUnsupported;
     const lp_logits = if (any_lp) blk: {
         const l = b.runner.model.frame.get(.logits);
         const words: [*]const u16 = @ptrCast(@alignCast(l.buffer.contents() + l.offset));
