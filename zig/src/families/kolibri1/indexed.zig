@@ -78,6 +78,12 @@ pub fn scores(e: Entry, i: usize) bool {
     return e.select_owner != null and (e.select_owner.? == i or e.pool_owner != null);
 }
 
+/// The pool layer i reads past index_pool_size, and whether it selects that pool itself; an unset owner is refused.
+pub fn poolRead(e: Entry, i: usize) error{UnsettledPoolOwner}!struct { owner: u32, selects: bool } {
+    const owner = e.pool_owner orelse return error.UnsettledPoolOwner;
+    return .{ .owner = owner, .selects = owner == i };
+}
+
 /// Checks that read a forward's picks afterwards (every row, every scoring layer) set this before the model opens.
 pub var keep_picks = false;
 
@@ -188,10 +194,11 @@ pub const Indexed = struct {
     fn pick(x: *const Indexed, s: cuda.Stream, m: *const fwd.Model, i: usize, r0: usize, t: usize, top: u64, picked: u64) !void {
         const c = m.c;
         const e = x.roles[i];
-        const keys = e.index_key_owner.?;
+        const keys = e.index_key_owner orelse return error.UnsettledKeyOwner;
         if (x.pool) |*p| {
-            if (e.pool_owner.? == i) try p.select(s, m, x, i, keys, r0, t); // its own pool (T2 L184-185)
-            try p.fine(s, m, x, e.pool_owner.?, cache(m, keys), top, picked, r0, t);
+            const read = try poolRead(e, i);
+            if (read.selects) try p.select(s, m, x, i, keys, r0, t); // its own pool (T2 L184-185)
+            try p.fine(s, m, x, read.owner, cache(m, keys), top, picked, r0, t);
         } else {
             // round_q: routing queries as NVFP4, as the reference (kolibri1_1 L162 @3df5bbbfa2)
             const sh: sr.Scores = .{ .rows = t, .h = x.heads, .qs = c.heads * c.head_dim, .ld = m.context, .sink = x.p.sink, .local = x.p.local, .scale = @floatCast(x.p.scale), .round_q = true };
@@ -267,4 +274,12 @@ test "kolibri1_1 split: rows under 2,184 keys attend every key, rows past it the
     try std.testing.expect(past.mode() == .past and past.ranges == 1);
     try std.testing.expectEqual(Range{ .from = 0, .to = 5 }, past.past[0]); // one range: any chain lengths
     try std.testing.expect(Split.lone(true).mode() == .past and Split.lone(false).mode() == .dense);
+}
+
+test "kolibri1_1 indexed: a scoring layer with no pool owner is refused by name, not unwrapped" {
+    try std.testing.expectError(error.UnsettledPoolOwner, poolRead(.{ .kv_owner = 4, .select_owner = 4, .index_key_owner = 4 }, 4));
+    const own = try poolRead(.{ .kv_owner = 4, .select_owner = 4, .pool_owner = 4, .index_key_owner = 4 }, 4);
+    try std.testing.expect(own.selects and own.owner == 4);
+    const reuse = try poolRead(.{ .kv_owner = 14, .select_owner = 4, .pool_owner = 4, .index_key_owner = 4 }, 14);
+    try std.testing.expect(!reuse.selects and reuse.owner == 4);
 }

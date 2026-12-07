@@ -318,6 +318,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Native Qwen4: `TF_QWEN4_PROFILE=N` also times CUDA decode parts, with a pair of stream events around each part; it stays off by default and launches, their order and their stream are unchanged. Decode does less host work with the same kernels and arguments in the same order: on Metal and CUDA a one-row projection writes straight into its packed slice, the embedding goes up in one write, Metal commits a forward's command buffer every four layers, and Metal skips QSA scoring and selection while no row is past its dense blocks (#6403).
 
+- Kolibri 1.1 on CUDA past `index_pool_size` (16,384): each indexer keeps block summaries of its keys and a pool of 1,024 blocks, and picks its top 2,048 tokens within them; from layer 30 a prompt chunk keeps only the rows later layers need; context goes to 32,768. The new `sparse_pool` kernels are under the kernel contract with a planted control each, and `sparse_rows` now takes its score rule from `common/index_rows.cuh`. A config whose `index_compression` does not divide `index_pool_size` is refused by name before loading, and a scoring layer with no pool owner is refused by name instead of unwrapped (#5796). Thanks to @jschmied.
+
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
