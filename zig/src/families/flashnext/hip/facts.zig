@@ -2,6 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const hip = @import("hip");
+const serve = @import("hip_serve");
 const cache = @import("cache.zig");
 
 /// MTP drafts the HIP head takes at most: the window's rows less its pending token.
@@ -28,13 +29,26 @@ pub fn factsFor(exact_width: u32, streams: usize, drafting: bool, drafts: u32) l
         .speculate = drafting,
         .speculate_early = false,
         .drafts = drafts,
-        .shared_mtp_cap = shared_chain_drafts,
+        .shared_mtp_cap = if (drafting) shared_chain_drafts else 0,
         .hidden_rows = true,
         .batch_rows = @intCast(exact_width * streams),
         .max_streams = @intCast(streams),
         .draft_streams = drafting,
         .shared_heads = false, // no shared-round price table: a shared round would draft untimed at the widest grant
     };
+}
+
+/// Applies measured target window and shared-round costs to `m` (no-op when unmeasured).
+pub fn applyCosts(m: *lanes.Model, c: *const serve.costs.Costs) void {
+    if (c.windows > 0) {
+        m.window_costs = c.window[0..c.windows];
+        m.plain_guard = true;
+        m.copy_guard = true;
+    }
+    if (c.shareds > 0) {
+        m.shared_costs = c.shared[0..c.shareds];
+        m.window_costs_lone = true;
+    }
 }
 
 test "the shared round's copy window: the lane core takes three copies, a lone stream the whole window" {
@@ -70,4 +84,21 @@ test "the facts cap shared chains at three, and the default policy asks the lane
     defer deep.deinit(a);
     try std.testing.expectEqual(@as(u32, 7), deep.most_drafts);
     try std.testing.expectEqual(@as(u32, 3), deep.shared_mtp_cap);
+}
+
+test "without built-in MTP drafting, shared_mtp_cap stays zero so external drafters are not capped at three" {
+    const a = std.testing.allocator;
+    const plain = factsFor(cache.max_window, 2, false, 0);
+    try std.testing.expectEqual(@as(u32, 0), plain.shared_mtp_cap);
+    var cfg = try lanes.Config.init(a, plain, cache.max_window, cache.max_window - 1);
+    defer cfg.deinit(a);
+    try std.testing.expectEqual(@as(u32, 0), cfg.shared_mtp_cap);
+
+    // Unmeasured costs leave facts unchanged.
+    var untouched = plain;
+    const empty: serve.costs.Costs = .{};
+    applyCosts(&untouched, &empty);
+    try std.testing.expect(!untouched.plain_guard and !untouched.copy_guard and !untouched.window_costs_lone);
+    try std.testing.expectEqual(@as(usize, 0), untouched.window_costs.len);
+    try std.testing.expectEqual(@as(usize, 0), untouched.shared_costs.len);
 }
