@@ -901,6 +901,7 @@ reports the setting's own value, does not count as logging.
 | `XPU_FLASHNEXT_WARM` | tool, test | other |
 | `XPU_FP64_REF` | tool | logs |
 | `XPU_GEMM_ZEBIN` | tool | loads |
+| `XPU_HOST_CACHE` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
 | `XPU_KV_INT8` | tool, test | other |
 | `XPU_MTP` | tool, test | other |

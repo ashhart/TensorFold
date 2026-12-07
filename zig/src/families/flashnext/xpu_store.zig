@@ -185,6 +185,8 @@ pub const Dev = struct {
     k: Kernels,
     staging: []u8 = &.{},
     staging_used: usize = 0,
+    snap_staging: []u8 = &.{},
+    snap_staging_used: usize = 0,
     allocated: usize = 0,
 
     pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
@@ -336,6 +338,15 @@ pub const Dev = struct {
     pub fn copy(d: *Dev, dst: *anyopaque, src: *const anyopaque, bytes: usize) !void {
         if (bytes == 0) return;
         try ze.check(d.g.api.zeCommandListAppendMemoryCopy(d.list, dst, src, bytes, null, 0, null));
+    }
+
+    pub fn deinit(d: *Dev) void {
+        if (d.snap_staging.len > 0) {
+            d.sync() catch {};
+            d.g.free(d.snap_staging.ptr);
+            d.snap_staging = &.{};
+            d.snap_staging_used = 0;
+        }
     }
 
     pub fn launch(d: *Dev, k: ze.H, groups: ze.GroupCount, args: anytype) !void {

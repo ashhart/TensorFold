@@ -25,6 +25,7 @@ pub fn main(init: std.process.Init) !void {
     const chunk: u32 = try env.read(u32, "XPU_CHUNK", @intCast(eng.ld.default_solo_rows));
     const mtp_depth: u32 = try env.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try env.read(f64, "XPU_MTP_CONF", -0.4);
+    const host_cache: bool = try env.read(bool, "XPU_HOST_CACHE", false);
 
     var bench_lens: std.ArrayList(usize) = .empty;
     defer bench_lens.deinit(gpa);
@@ -53,6 +54,7 @@ pub fn main(init: std.process.Init) !void {
         .solo_rows = chunk,
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
+        .host_cache = host_cache,
     });
     defer e.deinit();
     e.r.ngram.waitWarm();
