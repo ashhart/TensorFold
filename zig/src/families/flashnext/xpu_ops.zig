@@ -228,9 +228,9 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     } else {
         try d.launch(d.k.router_mm, .{ .x = d.model.experts / 64 + 1, .y = @intCast((rows + 31) / 32) }, .{ a.mixed, lw.router, a.router_l, r_i });
     }
-    try d.launch(d.kf_ctrl.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
-    const compact = if (rows <= 16) d.kf_ctrl.moe_compact else d.k.moe_compact;
-    try d.launch(compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
+    const ck = ctrl_fast.moeKernels(d, rows);
+    try d.launch(ck.route_topk, .{ .x = @intCast(rows) }, .{ a.router_l, a.picks, a.wts });
+    try d.launch(ck.moe_compact, .{ .x = 1 }, .{ a.picks, a.active, a.exp_grp, a.n_act, a.row_list, r_i, first_e, local_e });
 
     if (rows <= 16) {
         const max_p: u32 = @intCast(rows * @min(d.model.topk, shp.local_e));
@@ -269,7 +269,7 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
         });
         return;
     }
-    try d.launch(d.kf_ctrl.moe_combine, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
+    try d.launch(ck.moe_combine, .{ .x = d.model.hidden / 256, .y = @intCast(rows) }, .{
         a.moe_down, a.sh_out, a.active, a.row_list, a.wts, out_f32, @as(i32, @intFromBool(shp.sh_w > 0)), r_i,
     });
 }
