@@ -141,7 +141,7 @@ pub fn Cache(comptime Kind: type, comptime family: []const u8) type {
             // captured before the host side moves on: a failed capture leaves the step to run plain
             const nodes = capture(stream, en, step) catch |err| {
                 c.broken = true;
-                std.log.err(family ++ ": decode graph capture failed ({t}): step graphs off, steps run without them", .{err});
+                std.log.warn(family ++ ": decode graph capture failed ({t}): step graphs off, steps run without them", .{err});
                 return false;
             };
             en.words = try c.gpa.?.realloc(en.words, key.len);
