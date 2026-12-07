@@ -1,5 +1,5 @@
 //! Valid parse cases for Inkling 2 Mini Metal EXL3 rules.
-pub fn cases(comptime Case: type) [36]Case {
+pub fn cases(comptime Case: type) [38]Case {
     return .{
         .{ .name = "TF_EXL3_DISP", .raw = "0", .n = 0 },
         .{ .name = "TF_EXL3_DISP", .raw = "1", .n = 1 },
@@ -37,5 +37,7 @@ pub fn cases(comptime Case: type) [36]Case {
         .{ .name = "TF_INK_STAGE_MS_PREFILL", .raw = "1", .n = 1 },
         .{ .name = "TF_INK_TAIL_HASH", .raw = "0", .n = 0 },
         .{ .name = "TF_INK_TAIL_HASH", .raw = "1", .n = 1 },
+        .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "0", .n = 0 },
+        .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "1", .n = 1 },
     };
 }
