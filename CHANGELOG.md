@@ -250,6 +250,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
 
 - CUDA router rows: up to 16 decode rows take a slice logits kernel that keeps the whole K slice in 99 KiB of shared memory, and top-k takes a warp selector. Both return the old kernels' sums and picks, and the kernel contract now checks them against the block selector, NaN rows included. 32- and 64-row logits tiles, an EP top-k and fused decode forms are added for callers that ask for them (#6278). Thanks to @Morrowmake.
+- GLM CUDA: opt in to measured DFlash2 window prices and prefix calibration with `TF_GLM_PRICED_WINDOWS=1`; defaults retain existing allocation (#4573).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
