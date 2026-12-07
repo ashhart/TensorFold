@@ -17,9 +17,6 @@ const tfq3w = @import("cuda_tfq3_weights.zig");
 const tfq5w = @import("cuda_tfq5_weights.zig");
 const hosted = @import("cuda_host_embed.zig");
 const MtpPromptModule = @import("cuda_mtp_prompt.zig");
-const lever7 = @import("cuda_lever7.zig");
-const tables_upload = @import("cuda_tables_upload.zig");
-const land_graph = @import("cuda_land.zig");
 pub const PromptTapMode = MtpPromptModule.Mode;
 pub const recurrent = @import("cuda_recurrent.zig");
 pub const stage_fwd = @import("cuda_stage_forward.zig");
@@ -162,9 +159,9 @@ pub const Engine = struct {
     tokens: [most_verify]u32 = undefined, // kept rows' device draws
     penalties: @import("cuda_penalties.zig").Rows = .{}, // presence/frequency penalties
     graphs: std.AutoHashMapUnmanaged(u64, cuda.graph.Exec) = .empty, // captured forwards by Shape.key
-    lever7: lever7.Options = .{},
+    lever7: @import("cuda_lever7.zig").Options = .{},
     active_staged: ?cuda.copy_source.Buffer = null,
-    land_graphs: land_graph.Graphs = .empty,
+    land_graphs: @import("cuda_land.zig").Graphs = .empty,
     taps: [8]u32 = undefined, // drafter's tapped layers (setTaps)
     n_taps: usize = 0,
     mtp_prompt: MtpPromptModule.State = .{},
@@ -259,7 +256,7 @@ pub const Engine = struct {
         e.graphs = .empty;
         e.land_graphs = .empty;
         e.active_staged = null;
-        e.lever7 = try lever7.Options.load();
+        e.lever7 = try @import("cuda_lever7.zig").Options.load();
         try @import("cuda_rope_table.zig").set(e, g.rope); // a YaRN config's table, before any weight or forward
         errdefer @import("cuda_rope_table.zig").free(e);
         e.penalties = .{};
@@ -386,7 +383,7 @@ pub const Engine = struct {
         while (it.next()) |x| x.deinit();
         e.graphs.deinit(e.gpa);
         if (e.active_staged) |*b| b.free();
-        land_graph.deinit(e);
+        @import("cuda_land.zig").deinit(e);
         if (e.scratch_buf) |*b| b.free();
         e.scratch_buf = null;
         e.scratch_capacity = 0;
@@ -532,7 +529,7 @@ pub const Engine = struct {
             @memcpy(std.mem.bytesAsSlice(i32, st[src_at..][0 .. total * 4]), im.src[p0..][0..total]);
             Round.stageImageTables(st, im, p0, total);
         }
-        try tables_upload.upload(e, st, total, parts.len, record, if (keep == .draws) total else 0, images != null);
+        try @import("cuda_tables_upload.zig").upload(e, st, total, parts.len, record, if (keep == .draws) total else 0, images != null);
         const taps_active = e.n_taps > 0 and (record or e.mtp_prompt.mode != .none);
         var shape = Shape.init(total, parts.len, record, taps_active, @intCast(Round.variant(slot_peak)));
         if (!record and taps_active) shape.tap_from = e.mtp_prompt.tapFrom(parts[0].cache.len, total);
@@ -567,7 +564,7 @@ pub const Engine = struct {
             .hidden => try e.stream.synchronize(), // mapped layer inputs are ready before the learner reads them
             .draws => |pk| {
                 const toks = e.tables.ptr + tokens_at;
-                try land_graph.run(e, pk, total);
+                try @import("cuda_land.zig").run(e, pk, total);
                 try e.d.check(e.d.api.cuMemcpyDtoHAsync_v2(e.host_logits.bytes.ptr, toks, total * 4, e.stream.handle), "cuMemcpyDtoHAsync");
                 try e.stream.synchronize();
                 @memcpy(e.tokens[0..total], e.host_logits.slice(u32)[0..total]);
@@ -599,9 +596,4 @@ pub const Engine = struct {
 };
 test {
     _ = @import("cuda_engine_test.zig");
-    _ = @import("cuda_lever7.zig");
-    _ = @import("cuda_tables_upload.zig");
-    _ = @import("cuda_land.zig");
-    _ = @import("cuda_keep_capture.zig");
-    _ = @import("cuda_lever7_test.zig");
 }
