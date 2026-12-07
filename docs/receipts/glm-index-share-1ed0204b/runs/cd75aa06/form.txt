@@ -1,0 +1,24 @@
+2026-12-08 08:46:58 t2wh serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 08:46:58 t2wh want look timed head-cd75aa0647 off 2: glm: windows (timed): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 08:49:17 t2c0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 08:49:17 t2c0 want share kept head-cd75aa0647 off 2: glm: windows (kept): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 08:54:07 t2c1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 08:54:07 t2c1 want share kept head-cd75aa0647 on 2: glm: windows (kept): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 08:58:56 t2c2 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 08:58:56 t2c2 want share kept head-cd75aa0647 on 2: glm: windows (kept): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:03:46 t2c3 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:03:46 t2c3 want share kept head-cd75aa0647 on 2: glm: windows (kept): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:08:35 t2c4 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:08:35 t2c4 want share kept head-cd75aa0647 on 2: glm: windows (kept): 36.31 ms at 1 row, 59.80 at 4, 175.25 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:13:47 t4wh serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:13:47 t4wh want look timed head-cd75aa0647 off 4: glm: windows (timed): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:16:16 t4c0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:16:16 t4c0 want share kept head-cd75aa0647 off 4: glm: windows (kept): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:20:59 t4c1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:20:59 t4c1 want share kept head-cd75aa0647 on 4: glm: windows (kept): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:25:42 t4c2 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:25:42 t4c2 want share kept head-cd75aa0647 on 4: glm: windows (kept): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:30:24 t4c3 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:30:24 t4c3 want share kept head-cd75aa0647 on 4: glm: windows (kept): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 09:35:06 t4c4 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 09:35:06 t4c4 want share kept head-cd75aa0647 on 4: glm: windows (kept): 24.39 ms at 1 row, 37.08 at 4, 102.17 at 32, a draft 1.33 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
