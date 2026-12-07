@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Ricursive: Ripple's EXL3 packs load through main's shared EXL3 code (#2514). Thanks @ajensenwaud.
+
 - GLM-5.3-Flash on CUDA: a dense MLP (layers 0 to 2) stored as bf16 is read as bf16 in any checkpoint, not only an EXL3 one, where a ModelOpt checkpoint that left those layers unquantized was refused by the module's name; checkpoints whose dense layers are NVFP4 or MXFP8 load as before (#3680). Thanks to @Bizuayeu.
 
 - GLM on CUDA with DFlash2: `TF_GLM_PRICED_WINDOWS=1` prices verify windows from timings measured at startup and lets the lane core pick how many drafted rows to verify from those costs and calibrated draft probabilities, instead of seed formulas and a fixed 0.7 cut; outputs unchanged, off by default (#4573).
@@ -200,7 +202,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-- Ripple on CUDA: opt-in DFlash2 drafting and the measured 5.0-bit EXL3 pack preserve plain serving, with shared draft calibration and host coverage (#2514). Thanks @jrb-ai and @ajensenwaud.
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
