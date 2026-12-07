@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri-1 on CUDA: `--drafter` loads the published EAGLE-3 drafter (`josch15366/Kolibri-1-EAGLE3-drafter`) through the lane core, running on the shared CUDA operators, and its draft rounds are priced from passes timed at load; every draft is verified by the target, so replies are the same as without it, and it is off unless asked (#3590). Thanks to @jschmied.
+
 - qmmf cuda: FP4/MXFP8 128x128 prompt tiles, FP4 fused-split/shared-down, and grouped shared gate/up (#6555). Thanks to @forlayo.
 
 - Add warp-major fused expert-planning CUDA kernels used for grouped MoE planning with 33 or more pairs, producing bit-identical groupings (#6277).
@@ -88,7 +90,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
-- Kolibri-1 CUDA: load the published EAGLE-3 drafter through shared lane verification, retain per-stream tap state across restores, and price shared draft work against plain rounds (#3590).
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
