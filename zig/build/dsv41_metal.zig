@@ -15,6 +15,9 @@ pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
     });
     const core = host.import_table.get("core").?;
     pkg.addImport("core", core); // the picture decoder image input reads
+    const fsr_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/fsr/fsr.zig"), .target = b.graph.host, .optimize = optimize, .link_libc = true });
+    if (b.graph.host.result.os.tag == .macos) fsr_mod.addCSourceFile(.{ .file = b.path("zig/src/core/fsr/aio_abi.c") });
+    pkg.addImport("fsr", fsr_mod);
     const exl3_proj = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_metal_exports.zig"),
         .target = b.graph.host,
@@ -149,6 +152,10 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const pool_run = b.addRunArtifact(b.addTest(.{ .root_module = pool_mod }));
     pool_run.has_side_effects = true;
     b.step("test-dsv41-metal-pool", "DeepSeek-V4.1 Metal: slots sharing one pool of positions, bit-equal to unpooled serial").dependOn(&pool_run.step);
+    const fsr_mod_test = b.createModule(.{ .root_source_file = b.path("zig/tests/dsv41_metal/fsr_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "dsv41_metal", .module = p.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = p.host } } });
+    const fsr_run = b.addRunArtifact(b.addTest(.{ .root_module = fsr_mod_test }));
+    fsr_run.has_side_effects = true;
+    b.step("test-dsv41-metal-fsr", "DeepSeek-V4.1 Metal: bounded uncached SSD expert pool equals resident 0-ULP on GPU").dependOn(&fsr_run.step);
     // the release-checkpoint steps (TF_DSV41_REAL) stay opt-in, so the umbrella holds the default device suites
     const all = b.step("test-dsv41-metal-all", "DeepSeek-V4.1 Metal: every device test step on this GPU (layer, served, vision)");
     all.dependOn(step);
