@@ -129,6 +129,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Gemma 4 E4B: Kindling AI's EXLR8 release now loads on Metal and CUDA, with its three profiles chosen by `--variant` (bit217 by default) and every file digest, record and block checksum checked at load. Thanks to Kindling AI for the format and the release (#6612).
 
 - Qwen4: `--drafter` now drafts with a DFlash2 checkpoint such as Qwen4-35B-A3B-Dflash2 on CUDA and Metal, in place of the MTP head, at the block's depth of 7. Its forward reads the target's own embedding, lm_head and tapped rows without a second copy, and replies are byte-identical to `--no-drafts`. `--drafter` with `--mtp-drafts` is refused (#6604).
+- Metal: Qwen4-35B-A3B 4-bit and 8-bit MLX checkpoints now serve `--vision` on Flash Next, reading both `vision_tower.*` (5D) and `model.vision_tower.*` (flat 2D) towers and skipping image output buffer allocations on cached turns (#6908, refs #6584).
 
 - Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
 
