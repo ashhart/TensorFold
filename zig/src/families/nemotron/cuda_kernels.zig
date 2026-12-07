@@ -268,8 +268,7 @@ pub const Ops = struct {
         return o.k.draws.draw(o.s, logits, vocab, rule, meta, offset, out, rows, ids, prob);
     }
 
-    /// The drafter's tap ring (tf_nem_tap): residual rows land at their ring positions; keep_rows bounds the writes.
-    /// The kernel reads each row in 8-bf16 uint4 steps, so `d` must ride the 8-grid.
+    /// Drafter tap ring (tf_nem_tap): residual rows land at ring positions (keep_rows bounds writes; d % 8 == 0).
     pub fn draftTap(o: Ops, h: u64, r: u64, ring: u64, meta: u64, ring_rows: usize, taps: usize, tap: usize, row0: usize, rows: usize, keep_rows: usize, d: usize) !void {
         if (d % 8 != 0) return error.UnsupportedWidth; // a width off the 8-grid makes the last uint4 read past its row
         var a: cuda.Args = .{};

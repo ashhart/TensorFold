@@ -87,10 +87,11 @@ test "round profile off reads zero clocks: disabled gate, all profiled sites" {
 
         // profiled section spans a strictly positive, representable elapsed.
         fn burn(s: *u32) void {
-            var acc: u64 = 0;
+            var acc: u64 = s.*;
+            const vp: *volatile u64 = &acc;
             var i: u32 = 0;
-            while (i < 300_000) : (i += 1) acc +%= @as(u64, i) *% 0x9e3779b97f4a7c15;
-            s.* +%= @intCast(acc & 1); // the shift-out keeps the loop from folding away
+            while (i < 300_000) : (i += 1) vp.* +%= @as(u64, i) *% 0x9e3779b97f4a7c15;
+            s.* +%= @intCast(vp.* & 1); // volatile prevents ReleaseSafe/ReleaseFast from folding the loop to O(1)
         }
         fn taps(_: *anyopaque) []const u32 {
             return &.{0};
