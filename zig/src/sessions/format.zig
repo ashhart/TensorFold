@@ -1,4 +1,4 @@
-//! A session file (format 2): a header, then segments of 4 KiB-aligned chunks, each with its own SHA-256.
+//! A session file (format 3): a header, then segments of 4 KiB-aligned chunks, each with its own SHA-256.
 
 const std = @import("std");
 const Sha256 = std.crypto.hash.sha2.Sha256;
@@ -136,7 +136,8 @@ pub const Layout = struct {
         if (bytes.len < @sizeOf(Head)) return error.BadHeader;
         var h: Head = undefined;
         @memcpy(std.mem.asBytes(&h), bytes[0..@sizeOf(Head)]);
-        if (!std.mem.eql(u8, &h.magic, &magic) or h.version != version) return error.BadHeader;
+        if (!std.mem.eql(u8, &h.magic, &magic)) return error.BadHeader;
+        if (h.version != version) return error.UnsupportedSessionVersion;
         const want = @sizeOf(Head) + @as(u64, h.nseg) * @sizeOf(Seg) + @as(u64, h.ndigest) * @sizeOf(Digest32);
         if (h.head_bytes != want or bytes.len < want) return error.BadHeader;
         var check: [32]u8 = undefined;
@@ -263,4 +264,17 @@ test "security: duplicate blob names, including NUL-truncated collisions, are re
         l.encode(&buf);
         try std.testing.expectError(error.BadHeader, Layout.decode(gpa, &buf, 1 << 20));
     }
+}
+
+test "a file of another format version is refused by name, a damaged magic as a bad header" {
+    const gpa = std.testing.allocator;
+    const head: Head = .{ .key = @splat(1), .compat = @splat(2), .tag = 3, .kind = 0, .page = 256, .world = 1, .rank = 0, .first_page = 0, .npages = 1, .nseg = 0, .ndigest = 0, .pos = 0 };
+    var l = try Layout.build(gpa, head, &.{.{ .name = segName("ids"), .kind = .ids, .family = 0, .nbytes = 4096, .chunk = 4096 }});
+    defer l.deinit(gpa);
+    var buf: [8192]u8 = undefined;
+    l.encode(&buf);
+    std.mem.writeInt(u32, buf[@offsetOf(Head, "version")..][0..4], 2, .little);
+    try std.testing.expectError(error.UnsupportedSessionVersion, Layout.decode(gpa, &buf, 1 << 20));
+    buf[0] ^= 0x40;
+    try std.testing.expectError(error.BadHeader, Layout.decode(gpa, &buf, 1 << 20));
 }
