@@ -57,10 +57,13 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-serve-line-host", "The DeepSeek start-up line names the resolved serving settings").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/serve_line.zig"), .target = b.graph.host }) })).step);
     const planner = module(b, b.graph.host, "cuda_test.zig", false);
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
+    b.step("test-dsv41-receipts-host", "CUDA prompt receipts through the actual target without device calls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"CUDA target reports"} })).step);
+    b.step("test-dsv41-default-host", "Main no-file program, buffer, receipt and startup contracts without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{ "default path:", "CUDA target reports" } })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
     const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));
     const host_step = b.step("test-dsv41-cuda-host", "DeepSeek launch plans and binding contracts without device calls");
+    host_step.dependOn(@import("dsv41_glp.zig").steps(b));
     host_step.dependOn(&host.step);
     host_step.dependOn(&binding_tests.step);
     host_step.dependOn(&common_tests.step);
@@ -70,6 +73,20 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-sm-host", "Check SM refusal before image load with a fake driver and inert images").dependOn(&sm_run.step);
     const forms = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_prepare.zig"), .target = b.graph.host, .optimize = .Debug }) }));
     host_step.dependOn(&forms.step);
+    if (b.graph.host.result.os.tag == .linux) {
+        const flags = b.step("test-dsv41-glp-cli", "Worker strength refusals reach stderr before checkpoint or device work");
+        const cli = b.addExecutable(.{ .name = "tf-dsv41-glp-flags-host", .root_module = module(b, b.graph.host, "tool_main.zig", true) });
+        const cases = [_][]const u8{ "-1", "not-a-number", "nan", "inf", "1" };
+        for (cases) |alpha| {
+            const check = b.addRunArtifact(cli);
+            check.addArgs(&.{ "follow", "missing-pack", "missing-assets", "--glp-alpha", alpha });
+            check.setEnvironmentVariable("TF_TP_WORLD", "invalid");
+            check.expectExitCode(1);
+            check.expectStdErrMatch("--glp-alpha");
+            flags.dependOn(&check.step);
+        }
+        host_step.dependOn(flags);
+    }
     const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
     const cross = b.addTest(.{ .root_module = module(b, target, "cuda_test.zig", true) });
     _ = cross.getEmittedBin();

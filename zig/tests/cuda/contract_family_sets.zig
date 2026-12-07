@@ -55,6 +55,7 @@ pub const Sets = struct {
     ripple: *@import("contract_ricursive_tp2.zig").Set,
     ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
     sparse_rows: *@import("contract_sparse_rows.zig").Set,
+    glp: *@import("contract_glp.zig").Set,
 
     /// Each set's kernels appended to `list`, in this order.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
@@ -168,6 +169,9 @@ pub const Sets = struct {
         const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
         errdefer ripple_draft.deinit();
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_rows.deinit();
+        const glp = try @import("contract_glp.zig").Set.init(gpu, s, a, list);
+        errdefer glp.deinit();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -214,6 +218,7 @@ pub const Sets = struct {
             .ripple = ripple,
             .ripple_draft = ripple_draft,
             .sparse_rows = sparse_rows,
+            .glp = glp,
         };
     }
 
@@ -227,6 +232,7 @@ pub const Sets = struct {
         sets.topk_rows.deinit();
         sets.hy4_engram_fp8.deinit();
         sets.hy4_ihc_hc.deinit();
+        sets.glp.deinit();
         sets.zonos3.deinit();
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();

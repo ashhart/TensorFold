@@ -36,6 +36,9 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const steer = b.addRunArtifact(b.addTest(.{ .root_module = module(b, target, .debug, "zig/src/families/inkling2/metal/steer_test.zig") }));
+    b.step("test-inkling2-steer-host", "GLP visit geometry, exact rounding and shader registration without a device").dependOn(&steer.step);
+    test_step.dependOn(&steer.step);
     const depth = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_depth_host.zig"), .target = target, .optimize = .Debug }) }));
     b.step("test-inkling2-decode-depth-host", "Frozen main arithmetic, ordered fold witnesses and bounded depth geometry").dependOn(&depth.step);
     test_step.dependOn(&depth.step);

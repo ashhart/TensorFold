@@ -26,6 +26,24 @@ fn hashValue(h: *std.crypto.hash.sha2.Sha256, item: anytype) void {
     switch (@typeInfo(T)) {
         .@"struct" => if (@hasDecl(T, "items")) hashValue(h, item.items()) else {
             inline for (@typeInfo(T).@"struct".field_names) |field| {
+                // Off-path keeps the pre-GLP options digest; an active vector binds its file digest, alpha and layers.
+                if (comptime T == @import("block.zig").Options and std.mem.eql(u8, field, "glp")) {
+                    if (@field(item, field)) |plan| {
+                        bytes(h, "glp");
+                        h.update(&plan.file_sha256);
+                        const alpha_bits: u32 = @bitCast(if (plan.alpha == 0) @as(f32, 0) else plan.alpha);
+                        h.update(std.mem.asBytes(&alpha_bits));
+                        var n_layers: [8]u8 = undefined;
+                        std.mem.writeInt(u64, &n_layers, plan.layers.len, .little);
+                        h.update(&n_layers);
+                        for (plan.layers) |l| {
+                            var id_bytes: [4]u8 = undefined;
+                            std.mem.writeInt(u32, &id_bytes, l.id, .little);
+                            h.update(&id_bytes);
+                        }
+                    }
+                    continue;
+                }
                 bytes(h, field);
                 hashValue(h, @field(item, field));
             }

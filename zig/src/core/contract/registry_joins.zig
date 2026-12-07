@@ -151,6 +151,7 @@ pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_r
     @import("inkling2_loop_metal_records.zig").records ++
     @import("inkling2_runtime_metal_records.zig").records ++
     @import("inkling2_tree_metal_records.zig").records ++
+    @import("inkling2_steer_metal_records.zig").records ++
     @import("inkling2_dspark_metal_records.zig").records ++
     @import("inkling2_dspark_units_metal_records.zig").records ++
     @import("inkling2_vision_metal_records.zig").records ++
@@ -199,7 +200,8 @@ pub const all_cuda = @import("qmmf_prompt_records.zig").records ++
 pub const dsv41_pending = @import("registry_union.zig").extra(
     landed_cuda,
     @import("dsv41_pending_1.zig").records ++
-        @import("dsv41_pending_2.zig").records,
+        @import("dsv41_pending_2.zig").records ++
+        @import("glp_cuda_records.zig").records,
 );
 
 test {
@@ -216,6 +218,7 @@ test {
     _ = @import("inkling2_loop_metal_records.zig");
     _ = @import("inkling2_runtime_metal_records.zig");
     _ = @import("inkling2_tree_metal_records.zig");
+    _ = @import("inkling2_steer_metal_records.zig");
     _ = @import("inkling2_dspark_metal_records.zig");
     _ = @import("inkling2_dspark_units_metal_records.zig");
     _ = @import("inkling2_sample_metal_records.zig");
@@ -228,6 +231,7 @@ test {
     _ = @import("qmmf_many_records.zig");
     _ = @import("hy4_route_rows_records.zig");
     _ = @import("hy4_engram_fp8_records.zig");
+    _ = @import("glp_cuda_records.zig"); // its own test: unmeasured additive GLP launches refuse qualification
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");
 }

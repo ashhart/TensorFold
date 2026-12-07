@@ -133,17 +133,17 @@ pub const GpuTarget = struct {
         const t = self_(p);
         const bits = t.takeFirst(slot);
         if (!available(p, slot)) return error.SlotUnavailable;
+        t.last_resumed[slot] = 0;
+        t.last_miss[slot] = null;
+        errdefer t.last_resumed[slot] = 0;
         if (t.rows) |b| try b.beginPrefill(slot) else if (slot != 0) return error.Slots;
         if (t.f.opts.trace) try @import("layer_hash_forward.zig").begin(t.f, slot, ids);
         _ = t.takeReplayed(slot);
         const keyed = try t.keyedOf(sampling);
         t.tree.clear();
-        if (slot < t.last_resumed.len) {
-            t.last_resumed[slot] = 0;
-            t.last_miss[slot] = null;
-        }
         if (t.resume_first) |first| if (t.f.slot.pos == ids.len and t.f.slot.pending == null) {
             if (t.prompt_row != null) return error.LogprobsNoHeadSnapshot;
+            t.last_resumed[slot] = ids.len;
             return first;
         };
         // the request's pool pages, then a saved entry that prefixes the prompt: the slot continues, the rest prefills
