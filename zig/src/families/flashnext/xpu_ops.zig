@@ -3,6 +3,7 @@ const std = @import("std");
 const ld = @import("xpu_load.zig");
 const st = @import("xpu_state.zig");
 const fwd = @import("xpu_forward.zig");
+const q4fast = @import("xpu_q4fast.zig");
 
 const Runner = fwd.Runner;
 const RankSeq = st.RankSeq;
@@ -33,6 +34,7 @@ pub fn checkIds(ids: []const u32) !void {
 
 pub fn linearBf16(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: usize) !void {
     if (q.n == 0 or rows == 0) return;
+    if (try q4fast.linear(d, q, x, y, rows, false)) return;
     const k_i: i32 = @intCast(q.k);
     const n_i: i32 = @intCast(q.n);
     const r_i: i32 = @intCast(rows);
@@ -51,6 +53,7 @@ pub fn linearBf16(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: us
 
 pub fn linearF32(d: *Dev, q: Projection, x: *anyopaque, y: *anyopaque, rows: usize) !void {
     if (q.n == 0 or rows == 0) return;
+    if (try q4fast.linear(d, q, x, y, rows, true)) return;
     const k_i: i32 = @intCast(q.k);
     const n_i: i32 = @intCast(q.n);
     const r_i: i32 = @intCast(rows);
@@ -91,6 +94,7 @@ fn outputPartials(r: *Runner, rk: usize, q: ld.ColumnProjection, x: *anyopaque, 
 
 pub fn hcReadout(d: *Dev, a: *RankActs, hc: HcW, h_ptr: *anyopaque, br_ptr: *anyopaque, inj_in: *anyopaque, has_br: i32, rows: usize) !void {
     try d.launch(d.k.hc_writeback_norm, .{ .x = 4, .y = @intCast(rows) }, .{ h_ptr, br_ptr, inj_in, hc.scale, a.norm, eps, has_br });
+    if (try q4fast.hcReadout(d, a, hc, rows)) return;
     const ndn_i: i32 = @intCast(hc.n_down);
     const r_i: i32 = @intCast(rows);
     if (rows <= 16) {
@@ -219,6 +223,7 @@ pub fn moeRank(r: *Runner, rk: usize, lw: *const LayerW, rows: usize, out_f32: *
     const d = &r.devs[rk];
     const a = &r.acts[rk];
     const shp = r.shp;
+    if (try q4fast.moeRank(d, a, lw, shp, rk, rows, out_f32)) return;
     const r_i: i32 = @intCast(rows);
     const first_e: i32 = @intCast(rk * shp.local_e);
     const local_e: i32 = @intCast(shp.local_e);

@@ -6,6 +6,7 @@ const norms = @import("cuda_norms.zig");
 const kbin = @import("xpu_flashnext_kernels");
 
 pub const geometry = @import("xpu_shape.zig");
+const q4fast = @import("xpu_q4fast.zig");
 
 pub const layers_n: usize = geometry.flash_next.layers;
 pub const linear_n: usize = geometry.flash_next.linear();
@@ -185,6 +186,8 @@ pub const Dev = struct {
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
+    kf_q4: ?q4fast.Q4FastKernels = null,
+    kf_fuse: ?q4fast.FuseKernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
