@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 CUDA: Mini prompt passes take 8192 rows while attention and row dots keep 2048-row calls, same bits (8K TTFT -5.7%) (#6922).
+
 - GLM-5.3-Flash on CUDA: with `TF_GLM_KV_SPLIT=1`, admission counts each KV owner class on its own and chooses a stream's owner once inside the reservation, and a request larger than one whole class is refused by name even while other streams run (#3676, part of #2444). Thanks to @jschmied.
 
 - Flash Next on CUDA: `--loop-adapter FILE --loop-passes T` serves a Looped Qwen3.8-Flash-Next overlay (the core layers repeated T times, each extra pass on its own states, with MTP drafts, prompt-cache states and CUDA graphs); `--loop-passes 1` leaves the stock model untouched. Presence and frequency penalties are served on the lanes (`TF_FLASHNEXT_PENALTIES=0` refuses them as before) (#6324).
