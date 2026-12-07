@@ -219,13 +219,14 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     if (comptime @import("builtin").is_test and @hasDecl(mtl, "recordForward")) return mtl.recordForward(m, s, segments, ids, options, sample.encodeForwardDraw);
     const rows = ids.len;
     if (!options.logits and (options.all or options.draw != null or options.draws.len > 0)) return error.Inkling2SkippedLogits;
-    if (rows == 0 or rows > s.rows or (options.all and rows > state.batch_rows) or segments.len == 0 or segments.len > state.max_segments or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
+    if (rows == 0 or rows > s.rows or segments.len == 0 or segments.len > state.max_segments) return error.Inkling2RowsExceeded;
+    // A segment wider than a window stages in the scratch from row 0, so it must be the pass's only one.
+    if (segments.len != 1) for (segments) |seg| if (seg.rows > state.window_rows) return error.Inkling2StagedSegments;
+    if ((options.all and rows > state.batch_rows) or (!options.all and segments.len != 1)) return error.Inkling2RowsExceeded;
     const final = try sample.validatedFinalPlan(finalPlan(rows, options.all, options.taps != null), options.meta != null and (segments.len != 1 or rows != 1 or segments[0].parents != null), options.draw, options.draws, options.all, segments.len);
     var seg_meta: [state.max_segments]SegMeta = undefined;
     var total: usize = 0;
     var base: usize = 0;
-    // A segment wider than a window stages in the scratch from row 0, so it must be the pass's only one.
-    if (segments.len != 1) for (segments) |seg| if (seg.rows > state.window_rows) return error.Inkling2StagedSegments;
     for (segments, 0..) |seg, si| {
         if (seg.rows == 0 or seg.rows > state.max_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
         if (seg.rows > state.window_rows and seg.cache.pending != null) return error.Inkling2CacheTransaction;
