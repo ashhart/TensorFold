@@ -185,9 +185,7 @@ pub fn validate(c: *const Config) Error!void {
         c.hidden % 128 != 0) return error.UnsupportedInkling2Experts;
     if (c.real_vocab == 0 or c.real_vocab > c.vocab or c.context == 0) return error.BadInkling2Config;
     if (c.loop) |l| if (l.gate_rank != 64) return error.UnsupportedInkling2Loop; // the loop kernels' gate width
-    // the compiled message kernel attends over at most four bank sources (loop.cu's kMaxSources):
-    // a core aligned to the block leaves first/last blocks out, so the bank holds the core's inner
-    // block boundaries plus the pass's output; more than four refuses before weights or state
+    // loop.cu's message kernel holds four bank sources (inner block boundaries plus the pass output): refuse more
     if (c.loop) |_| {
         const plan = visit_plan.of(c.layers, c.block_layers, c.loop);
         if (plan.bankSources() > 4) return error.UnsupportedInkling2Loop;
@@ -206,7 +204,7 @@ test "inkling2 shape: the release's shape, 40 sliding and 8 global layers, eos f
     try std.testing.expectEqual(@as(u32, 6), c.group());
     try std.testing.expectEqual(@as(u32, 1048576), c.context);
     try std.testing.expectEqualSlices(u32, &.{200006}, c.stops());
-    try std.testing.expectEqual(@as(f32, 128000), c.log_floor);
+    try std.testing.expectEqual(@as(f32, 8192), c.log_floor); // the fixture's log_scaling_n_floor, as config_test reads it
     try std.testing.expectEqual(@as(f32, 22.627416997969522), c.qk_clip);
     // at TP=2 a rank holds 4 key heads: 16 KiB a token, 16 GiB at 1M
     try std.testing.expectEqual(@as(u64, 16384), c.tokenBytes(4));
@@ -254,35 +252,37 @@ test "inkling2 shape: Mini makes 48 visits, and its loop runs only at the loop k
 }
 
 test "inkling2 shape: the message kernel's four-source bank cap refuses a wider loop core at admission" {
-    // the published Mini fixture: 24 layers, block 6, core 6..18, 2 passes; the bank holds the
-    // core's inner block boundaries (12) plus the pass's output: 3 sources, inside the cap
+    // Mini's 24 layers, 3 passes, core one block in from each end: 24 / b - 3 inner boundaries plus the pass output
     const mini = @embedFile("fixtures/mini_config.json");
-    const c = try parse(std.testing.allocator, mini);
-    var plan = visit_plan.of(c.layers, c.block_layers, c.loop);
-    try std.testing.expectEqual(@as(u32, 3), plan.bankSources());
-    // the accepted-but-unsupported core: 24 layers, block 3, core 3..21, 3 passes; the bank holds
-    // the core's inner boundaries (6,9,12,15,18) plus the pass's output: 6 sources, over the cap
-    const wide = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 3");
-    defer std.testing.allocator.free(wide);
-    const wide2 = try std.mem.replaceOwned(u8, std.testing.allocator, wide, "\"core_start\": 6", "\"core_start\": 3");
-    defer std.testing.allocator.free(wide2);
-    const wide3 = try std.mem.replaceOwned(u8, std.testing.allocator, wide2, "\"core_end\": 18", "\"core_end\": 21");
-    defer std.testing.allocator.free(wide3);
-    try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, wide3));
-    // boundary: 2 sources (one inner boundary plus the pass output) loads
-    const pass1 = try std.mem.replaceOwned(u8, std.testing.allocator, wide, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 3");
-    defer std.testing.allocator.free(pass1);
-    const ok2 = try parse(std.testing.allocator, pass1);
-    var plan2 = visit_plan.of(ok2.layers, ok2.block_layers, ok2.loop);
-    try std.testing.expectEqual(@as(u32, 2), plan2.bankSources());
-    // boundary: exactly 4 sources (three inner boundaries plus the pass output) loads
-    const block12 = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 12");
-    defer std.testing.allocator.free(block12);
-    const ok4 = try parse(std.testing.allocator, block12);
-    var plan4 = visit_plan.of(ok4.layers, ok4.block_layers, ok4.loop);
-    try std.testing.expectEqual(@as(u32, 4), plan4.bankSources());
-    // boundary: 5 sources (four inner boundaries plus the pass output) refuses
-    const block9 = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", "\"n_layers_per_attn_res_block\": 9");
-    defer std.testing.allocator.free(block9);
-    try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, block9));
+    const Case = struct { block: u32, sources: u32 };
+    const cases = [_]Case{
+        .{ .block = 6, .sources = 2 }, // the published Mini: core 6..18, boundary 12
+        .{ .block = 4, .sources = 4 }, // core 4..20, boundaries 8, 12, 16: exactly the cap, loads
+        .{ .block = 3, .sources = 6 }, // core 3..21, boundaries 6 to 18: over the cap, refused
+    };
+    for (cases) |x| {
+        var inner: u32 = 0;
+        var k = 2 * x.block;
+        while (k < 24 - x.block) : (k += x.block) inner += 1;
+        try std.testing.expectEqual(x.sources, inner + 1); // counted here, apart from visits.zig
+        var buf: [3][64]u8 = undefined;
+        const block = try std.fmt.bufPrint(&buf[0], "\"n_layers_per_attn_res_block\": {d}", .{x.block});
+        const start = try std.fmt.bufPrint(&buf[1], "\"core_start\": {d}", .{x.block});
+        const end = try std.fmt.bufPrint(&buf[2], "\"core_end\": {d}", .{24 - x.block});
+        const a = try std.mem.replaceOwned(u8, std.testing.allocator, mini, "\"n_layers_per_attn_res_block\": 6", block);
+        defer std.testing.allocator.free(a);
+        const b = try std.mem.replaceOwned(u8, std.testing.allocator, a, "\"core_start\": 6", start);
+        defer std.testing.allocator.free(b);
+        const bytes = try std.mem.replaceOwned(u8, std.testing.allocator, b, "\"core_end\": 18", end);
+        defer std.testing.allocator.free(bytes);
+        const plan = visit_plan.of(24, x.block, .{ .core_start = x.block, .core_end = 24 - x.block, .passes = 3, .gate_rank = 64 });
+        try std.testing.expectEqual(x.sources, plan.bankSources());
+        if (x.sources > 4) {
+            try std.testing.expectError(error.UnsupportedInkling2Loop, parse(std.testing.allocator, bytes));
+        } else {
+            const c = try parse(std.testing.allocator, bytes);
+            try std.testing.expectEqual(x.block, c.block_layers);
+            try std.testing.expectEqual(x.sources, visit_plan.of(c.layers, c.block_layers, c.loop).bankSources());
+        }
+    }
 }

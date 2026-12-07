@@ -50,4 +50,5 @@ test {
     _ = @import("prefill_chunks_test.zig");
     _ = @import("metal/launch_fusion_test.zig");
     _ = @import("visits.zig");
+    _ = @import("shape.zig");
 }
