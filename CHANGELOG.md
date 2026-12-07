@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
+
 - GLM-5.3-Flash on Metal: a sampled stream's MTP drafts are drawn with the stream's own keyed rule (seed, top-k, top-p, min-p, at half its temperature) at the position each draft would fill, instead of the MTP head's argmax, so a draft is often the token the target's draw there picks; replies are the same, greedy streams and the two-Mac pair keep argmax drafts, and `TF_GLM_KEYED_DRAFTS=0` restores the argmax (#3402).
 
 - Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
@@ -27,13 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - dsv41 metal: bidirectional DSpark block attention kernel (#4902). Thanks to @swbiggart.
 
 - Qwen-VL vision on CUDA: host image prep drops four redundant passes — `picture.finish` copies an unwarped RGB picture's bytes, `patchify` and RADIO read one normalization table per channel as patches are cut, and two or more images join in bf16 at the tower without a second fp32 buffer; each path is byte-identical to the one it replaces (#6873, refs #3149).
-
-
-
-
-
-
-
 
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
 
@@ -70,9 +65,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CLI: `tensorfold info` now inspects packed Qwen4 MoE TFQ5 checkpoints before the Flash Next affine planner runs, reporting family, nested context length, stored shard bytes, and missing or invalid shard filenames (#6290). Thanks to @aakaash9.
 
 - Desktop app: Settings → Engine advanced can choose a control vector file, through the system file picker only, and a strength, which the app passes to the local engine as `--glp` and `--glp-alpha` at its next start; it is off until turned on and offered only when the engine lists `--glp` among its serve flags, a new file or strength restarts a loaded model, and audit records keep only the on/off state and strength, never the file's path (#1951). Thanks to @BlivionIaG.
-
-
-- Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
 - GLM-5.3 AX (glm_ax): the host-only config, the MLX q4g64 weight map and named refusals, a first slice toward serving it (part of #5285). Thanks to @drowzeys.
 
