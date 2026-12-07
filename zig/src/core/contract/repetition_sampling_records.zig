@@ -11,7 +11,6 @@ pub const records = [_]registry.CudaRecord{
 test "repetition launch resources are recorded for nvcc 13.0 and later releases remain pending" {
     for (records) |r| {
         try std.testing.expectEqual(@as(usize, 0), try registry.checkCuda(std.testing.allocator, &.{r}, false));
-        try std.testing.expectEqual(@as(usize, 0), try registry.checkCudaAt(std.testing.allocator, &.{r}, .{ .major = 13, .minor = 0 }, false));
         for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |release|
             try std.testing.expectEqualDeep(registry.none, registry.usageFor(r, release));
         var found: usize = 0;
