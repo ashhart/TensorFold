@@ -89,6 +89,7 @@ test "Draft precision: DFlash real absorb adapter forwards both row roles and re
     e.stream = .{ .d = &driver, .handle = null };
     var d: q.draft.Draft = undefined;
     d.attn_kv = null;
+    d.gather_vec = null;
     d.gpa = T.allocator;
     d.io = T.io;
     d.e = &e;

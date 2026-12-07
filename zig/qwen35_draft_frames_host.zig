@@ -356,6 +356,7 @@ test "Draft frames: a ModelOpt hold runs fused-tile frames, and a failed frame c
     e.draws.topk_merge_fn = handleFor(&driver, 12);
     var d: q.draft.Draft = undefined;
     d.attn_kv = null;
+    d.gather_vec = null;
     d.projection_role = .proposal;
     d.frame_streams = 128;
     d.scratch_one = 0;
