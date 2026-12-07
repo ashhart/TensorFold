@@ -702,6 +702,8 @@ below; these are estimates for planning a port, not results.
     Its z-gridded gate joins three independent decode role gates, with each role's original reduction body.
     At one row, main's 48 projection dispatches plus 72 role gates become 48 plus 24: 48 launches saved per decode.
     Higher-row projection gaps save five launches per visit; above 32 rows and the disabled control keep main.
+    Default off (`TF_INKLING2_FEWER_LAUNCHES=1` opts in): the fused route runs the matvec body where main ran
+    simdgroup-matrix projections, so byte equality with main is a device question.
     Device byte equality, token/state equality and timing remain unrun on the rebased head.
 
     | Family | Gain (measured) | Where |
