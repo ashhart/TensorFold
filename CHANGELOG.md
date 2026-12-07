@@ -22,6 +22,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
+- Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` lets 2-16 row windows take the fused MLP pipelines in the verify pass (one-row windows keep their existing fused path; unset or `0` keeps every other window unfused, and malformed values are refused by name) (#4624).
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
