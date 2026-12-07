@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4 Metal: ordinary prefill projects only its last LM-head row, matching CUDA (#6962). Thanks to @hobbesd.
 
-- Qwen4 Metal: store TFQ6 expert block quantized rows as FP32 for the dot kernel, keeping identical bits (#6961). Thanks to @hobbesd.
-
-- Qwen4 Metal: ordinary prefill projects only its last LM-head row, matching CUDA (#6962). Thanks to @hobbesd.
-
-
-
 - Added TF_QWEN_MLP_SEG (default off) to run the dense MLP gate and up projections of 1-16-row decode windows as one segmented launch off GB10 on CUDA, leaving (#6163).
 
 - Inkling 2 CUDA: Mini prompt passes take 8192 rows while attention and row dots keep 2048-row calls, same bits (8K TTFT -5.7%) (#6922).
