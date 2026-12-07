@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on Metal: a sampled stream's MTP drafts are drawn with the stream's own keyed rule (seed, top-k, top-p, min-p, at half its temperature) at the position each draft would fill, instead of the MTP head's argmax, so a draft is often the token the target's draw there picks; replies are the same, greedy streams and the two-Mac pair keep argmax drafts, and `TF_GLM_KEYED_DRAFTS=0` restores the argmax (#3402).
+
 - Hub: `serve REPO@REVISION` resolves the named revision from the local cache, falls back to the newest complete snapshot only without one, and refuses a bare `.` revision; `pull` and `serve` share one cache walk (#6405). Thanks to @joshuaswarren.
 
 - DeepSeek-V4.1: a load reads the pack's weight spans past the page cache (O_DIRECT through `core/direct_io`, in at most 8 MiB of aligned staging), so it no longer fills the cache it then has to release; `TF_LOAD_DIRECT=0` keeps reading through the page cache, a file system that refuses O_DIRECT falls back the same way, and existing prepared folders rebuild once (#1924, part of #1857).
@@ -122,7 +124,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
-- GLM-5.3-Flash on Metal: sampled streams draw their MTP drafts with the stream's own keyed rule at the position each draft fills, so drafts often match the target's draw there; drafts are still verify-only proposals, every reply equals its plain one under the keyed and argmax paths, and `TF_GLM_KEYED_DRAFTS=0` restores argmax (#3402).
 
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
 
