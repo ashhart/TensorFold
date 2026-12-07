@@ -124,3 +124,28 @@ test "flashnext xpu prefill: permuted magic-bias DPAS matches exact FP64 Q4-G32 
         seen_k[k] = true;
     }
 }
+
+test "flashnext xpu prefill: the kernel sources turn contraction off and compile without -cl-mad-enable" {
+    const t = std.testing;
+    const build = @embedFile("xpu_build_zig");
+    try t.expect(std.mem.indexOf(u8, build, "    const opts = \"-cl-std=CL3.0 -cl-intel-256-GRF-per-thread\";\n") != null);
+    for ([_]struct { []const u8, []const u8, [2][]const u8 }{
+        .{ @embedFile("fn_prefill_fast_cl"), "fn_prefill_fast.cl", .{
+            "        .{ \"flashnext_prefillfast\", \"zig/kernels/xpu/flashnext/fn_prefill_fast.cl\", \"\" },\n",
+            "        .{ \"flashnext35_prefillfast\", \"zig/kernels/xpu/flashnext/fn_prefill_fast.cl\", \" -DFN_SHAPE_35\" },\n",
+        } },
+    }) |k| {
+        // the pragma comes before any code: only comment lines and blank lines stand above it
+        const at = std.mem.indexOf(u8, k[0], "#pragma OPENCL FP_CONTRACT OFF\n") orelse return error.ContractionPragmaMissing;
+        var above = std.mem.splitScalar(u8, k[0][0..at], '\n');
+        while (above.next()) |line| try t.expect(line.len == 0 or std.mem.startsWith(u8, line, "//"));
+        try t.expect(std.mem.indexOf(u8, k[0], "FP_CONTRACT ON") == null);
+        // both shapes' compile rows are the exact ones below, and no other row compiles this file
+        for (k[2]) |row| try t.expectEqual(@as(usize, 1), std.mem.count(u8, build, row));
+        const quoted = try std.fmt.allocPrint(t.allocator, "{s}\", \"", .{k[1]});
+        defer t.allocator.free(quoted);
+        try t.expectEqual(@as(usize, 2), std.mem.count(u8, build, quoted));
+    }
+    var lines = std.mem.splitScalar(u8, build, '\n');
+    while (lines.next()) |line| if (std.mem.indexOf(u8, line, "_fast.cl\", \"") != null) try t.expect(std.mem.indexOf(u8, line, "-cl-mad-enable") == null);
+}
