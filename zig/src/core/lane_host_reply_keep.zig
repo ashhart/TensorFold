@@ -67,6 +67,11 @@ fn wrapFn(comptime name: []const u8, comptime FnPtr: type) FnPtr {
     const info = @typeInfo(@typeInfo(FnPtr).pointer.child).@"fn";
     const R, const P = .{ info.return_type.?, info.param_types };
     return switch (P.len) {
+        1 => &struct {
+            fn f(p: *anyopaque) R {
+                return call(name, p, .{});
+            }
+        }.f,
         2 => &struct {
             fn f(p: *anyopaque, a: P[1].?) R {
                 return call(name, p, .{a});
