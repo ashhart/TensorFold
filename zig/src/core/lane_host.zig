@@ -381,18 +381,20 @@ pub const LaneHost = struct {
     /// The next queued request a lane is free for, moved to the admitted list (`failed`: it was finished instead).
     pub fn takeJob(h: *LaneHost) Taken {
         h.lock();
-        // a request past a whole class is refused first: no lane need free; else none free, or a pool's head waits
-        const at = admit.refused(h) orelse admit.pick(h) orelse {
+        // a request past a whole class is refused first; else pick refuses over-window/table or chooses a runnable job
+        const at = if (admit.refused(h)) |r| r else switch (admit.pick(h) orelse {
             h.unlock();
             return .none;
+        }) {
+            .admit => |a| a,
+            .refuse => |r| { // it can never fit: finished here, before any pass or rank step; its reason was computed once
+                const job = h.queued.orderedRemove(r.at);
+                h.load.failures[@backingInt(load.Failure.prompt_too_large)] += 1;
+                h.unlock();
+                h.finish(job, .failed, r.why);
+                return .failed;
+            },
         };
-        if (admit.refusal(h, h.queued.items[at])) |why| { // it can never fit: finished here, before any pass or rank step
-            const job = h.queued.orderedRemove(at);
-            h.load.failures[@backingInt(load.Failure.prompt_too_large)] += 1;
-            h.unlock();
-            h.finish(job, .failed, why);
-            return .failed;
-        }
         if (ledger.never(h, h.queued.items[at])) |why| { // past the budget alone or a class: no release makes it fit
             const job = h.queued.orderedRemove(at);
             h.load.failures[@backingInt(load.Failure.prompt_too_large)] += 1;

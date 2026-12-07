@@ -59,12 +59,14 @@ const short_prompt = [_]u32{ 3, 1, 4, 1, 5, 9, 2, 6 };
 const long_prompt: [64]u32 = @splat(7);
 
 const refuse_why = "this request can never fit this engine: its prompt and reply pass the window";
-/// A backend whose longs never fit and say why at admission; shorts fit and run.
+/// A backend whose longs never fit and say why at admission; shorts fit and run. `calls` counts refusal asks.
 const Refuse = struct {
+    var calls = std.atomic.Value(usize).init(0);
     fn fits(_: *anyopaque, prompt: u32, _: u32) bool {
         return prompt < long_prompt.len;
     }
     fn refuse(_: *anyopaque, prompt: u32, _: u32) ?[]const u8 {
+        _ = calls.fetchAdd(1, .monotonic);
         return if (prompt >= long_prompt.len) refuse_why else null;
     }
 };
@@ -82,6 +84,7 @@ test "a request that can never fit is refused at admission in the backend's word
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 2, .admit = .{ .ctx = &unused, .fits = Refuse.fits, .refuse = Refuse.refuse } });
     try host.start();
     defer host.stop();
+    Refuse.calls.store(0, .monotonic);
     const e = host.engine();
     const big: Request = .{ .prompt = &long_prompt, .max_tokens = 4 };
     var box: Box = .{};
@@ -90,6 +93,7 @@ test "a request that can never fit is refused at admission in the backend's word
     try std.testing.expectEqualStrings(refuse_why, box.message);
     try std.testing.expectEqual(@as(u64, 1), host.load.failures[@backingInt(load.Failure.prompt_too_large)]);
     try std.testing.expectEqual(@as(u32, 0), target.lanes.count()); // no stream and no pass started
+    try std.testing.expectEqual(@as(usize, 1), Refuse.calls.load(.monotonic)); // asked once: pick carried the reason to takeJob
 }
 
 test "a request that can never fit is refused while every lane is busy, and queued work still runs" {

@@ -22,6 +22,7 @@ pub const attach = native.attach;
 pub const share_states = native.share_states;
 pub const priceWindows = native.priceWindows;
 pub const fits = native.fits;
+pub const refuse = native.refuse;
 pub const kvPool = native.kvPool;
 pub const Place = native.Place;
 pub const place = native.place;
