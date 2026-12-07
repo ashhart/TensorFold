@@ -33,6 +33,7 @@ pub const Head = struct {
             try head.makeIds(device);
             return head;
         };
+        if (source.exl3 != null or source.sn != null) return head;
         if (source.tile != 32 or source.k % source.group != 0 or source.runs.len > 0) return error.BadDraftHead;
         const k: usize = source.k;
         const row = k * source.bits / 8; // whole 32-row tiles in the lane layout, rows in the raw one

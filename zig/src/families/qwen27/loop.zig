@@ -434,7 +434,7 @@ fn loadSnLinear(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoi
                 first += mat.n;
             },
             .awq => try loadAwqRun(a, ck, stage, sn_gpu, owned, parts[i..j], k, &runs, &first),
-            .affine => return error.UnqualifiedQwenFormat,
+            .affine, .exl3 => return error.UnqualifiedQwenFormat,
         }
         i = j;
     }
