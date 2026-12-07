@@ -181,6 +181,7 @@ pub const Engine = struct {
         e.sized = false;
         e.stopped = false;
         e.blas = null;
+        e.route_trace = null;
         // rounds and the draft head's batches replay graphs unless the policy says `graphs=off`, at any world size
         e.o.graphs = o.graphs and o.policy.graphsOn();
         e.graphs = round_graphs.Graphs.init(gpa);
