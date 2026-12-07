@@ -41,6 +41,8 @@ pub fn steps(b: *std.Build) void {
             b.step("test-dsv41-device-host", "Host checks of actual row and device plans, no device work").dependOn(&b.addRunArtifact(tests).step);
             const selected = b.addTest(.{ .root_module = root, .filters = &.{ "layer hash:", "Draft state:", "row mode:", "session protocol:", "restore identity:" } });
             b.step("test-dsv41-diagnostic-integration-host", "DeepSeek trace, row and session integration without the full AOT enumeration").dependOn(&b.addRunArtifact(selected).step);
+            const snapshots = b.addTest(.{ .root_module = root, .filters = &.{ "Snapshot state: blob allocation", "Snapshot state: parking peak" } });
+            b.step("test-rows-dsv41-snapshot-host", "Borrowed snapshot blobs preserve bytes and descriptors across allocation failures").dependOn(&b.addRunArtifact(snapshots).step);
             const startup = b.addTest(.{ .root_module = root, .filters = &.{"DeepSeek strict env:"} });
             b.step("test-dsv41-startup-env-host", "Actual DeepSeek startup environment checks before resources").dependOn(&b.addRunArtifact(startup).step);
         }

@@ -43,8 +43,7 @@ pub const Cache = struct {
     pub fn allocate(c: *Cache, gpa: std.mem.Allocator, bytes: u64) ?[]u8 {
         c.configure();
         if (c.floor_bytes == 0 or !c.room(gpa)) return null;
-        const free = c.available() orelse return null;
-        if (bytes > free -| c.floor_bytes or bytes > std.math.maxInt(usize)) return null;
+        if (bytes > std.math.maxInt(usize)) return null;
         return gpa.alloc(u8, @intCast(bytes)) catch null;
     }
 
