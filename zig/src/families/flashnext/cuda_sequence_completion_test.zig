@@ -99,8 +99,6 @@ test "Flash Next completion: allocation refusals drain fills before every constr
         e.eos = 1;
         e.round_graph = .{};
         e.heads = .full;
-    e.loop = null;
-        e.loop = null;
         e.loop = null;
         e.carve = null;
         try t.expectError(error.OutOfDeviceMemory, e.newSeq(4));
@@ -125,6 +123,7 @@ test "Flash Next completion: failed asynchronous fill and an interrupted prefill
         e.eos = 1;
         e.round_graph = .{};
         e.heads = .full;
+        e.loop = null;
         e.carve = null;
         try t.expectError(error.NotReady, e.newSeq(4));
         try t.expectEqual(Fake.allocations, Fake.frees);
@@ -140,6 +139,7 @@ test "Flash Next completion: failed asynchronous fill and an interrupted prefill
     e.eos = 1;
     e.round_graph = .{};
     e.heads = .full;
+    e.loop = null;
     e.carve = null;
     var seq = try e.newSeq(4);
     // Model a queued prefill kernel writing every owned sequence buffer before request refusal.
