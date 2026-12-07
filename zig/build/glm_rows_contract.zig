@@ -26,7 +26,6 @@ pub fn host(b: *std.Build, sources: *std.Build.Module) *std.Build.Step {
     const ownership_step = b.step("test-glm-kernel-ownership-host", "Actual GLM loader pipelines are all released once on both capability paths");
     ownership_step.dependOn(&ownership_run.step);
     step.dependOn(ownership_step);
-    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     const draft_metal = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host });
     const fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = b.graph.host, .link_libc = true });
     fabric.addImport("verbs", @import("tp.zig").verbsModule(b, b.graph.host, .debug));
