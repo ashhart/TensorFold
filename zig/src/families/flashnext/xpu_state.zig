@@ -542,13 +542,16 @@ pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool) !void {
     if (r.tp > 1) try dflash2.tpCheck(vocab, r.tp, df.cfg.block);
     r.gpus[0] = d0.g;
     df.host_id = try allocHostSlice(i32, d0, r.gpus[0..r.tp], dflash2.max_block);
+    errdefer d0.g.free(@ptrCast(df.host_id.ptr));
     df.host_p = try allocHostSlice(f32, d0, r.gpus[0..r.tp], dflash2.max_block);
+    errdefer d0.g.free(@ptrCast(df.host_p.ptr));
     try df.initSeq(d0, &r.own.df);
+    errdefer df.freeSeq(d0, &r.own.df);
     r.gpus[0] = d0.g;
     if (r.tp > 1) {
         for (1..r.tp) |rk| try r.devs[rk].g.makeResident(df.h, dflash2.max_block * dflash2.hidden * 2);
         for (0..r.tp) |rk| r.gpus[rk] = r.devs[rk].g;
-        try ze.Gpu.sharedEvents(r.gpus[0..r.tp], r.df_evs[0..r.tp]);
+        try ze.Gpu.sharedEvents(r.gpus[0..r.tp], df.evs[0..r.tp]);
         for (0..r.tp) |rk| r.devs[rk].g = r.gpus[rk];
     }
     r.df = df;
@@ -565,23 +568,23 @@ pub fn dflashPropose(r: *Runner, anchor: u32, committed: usize, want: usize, out
     defer {
         for (1..r.tp) |rk| r.devs[rk].sync() catch {};
         d0.sync() catch {};
-        for (r.df_evs[0..r.tp]) |ev| if (ev != null) {
+        for (df.evs[0..r.tp]) |ev| if (ev != null) {
             ze.check(d0.g.api.zeEventHostReset(ev)) catch {};
         };
     }
     const rows_b = nd * dflash2.hidden * 2;
-    try ze.check(d0.g.api.zeCommandListAppendSignalEvent(d0.list, r.df_evs[0]));
+    try ze.check(d0.g.api.zeCommandListAppendSignalEvent(d0.list, df.evs[0]));
     for (1..r.tp) |rk| {
         const d = &r.devs[rk];
         const a = &r.acts[rk];
-        try ze.check(d.g.api.zeCommandListAppendWaitOnEvents(d.list, 1, r.df_evs[0..1].ptr));
+        try ze.check(d.g.api.zeCommandListAppendWaitOnEvents(d.list, 1, df.evs[0..1].ptr));
         try d.copy(a.mixed, df.drafts(), rows_b);
         try fwd.ops.linearBf16(d, r.weights[rk].head, a.mixed, a.shard_logits, nd);
-        try ze.check(d.g.api.zeCommandListAppendSignalEvent(d.list, r.df_evs[rk]));
+        try ze.check(d.g.api.zeCommandListAppendSignalEvent(d.list, df.evs[rk]));
     }
     try fwd.ops.linearBf16(d0, r.weights[0].head, df.drafts(), r.acts[0].shard_logits, nd);
     try df.proposeSelector(d0, nd);
-    try ze.check(d0.g.api.zeCommandListAppendWaitOnEvents(d0.list, @intCast(r.tp - 1), r.df_evs[1..r.tp].ptr));
+    try ze.check(d0.g.api.zeCommandListAppendWaitOnEvents(d0.list, @intCast(r.tp - 1), df.evs[1..r.tp].ptr));
     const vp = r.shp.vocab_per;
     for (0..nd) |row| for (0..r.tp) |src_rk| {
         const cp = dflash2.shardCopy(row, src_rk, vocab, vp);

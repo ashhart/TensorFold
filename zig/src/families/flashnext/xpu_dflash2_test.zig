@@ -263,3 +263,8 @@ test "dflash2 dense: rowView offsets dense BF16 tile matrices by lo * k * 2 byte
     try t.expectEqual(@as(usize, 512), v.n);
     try t.expectEqual(@as(usize, 2048), v.k);
 }
+
+test "dflash2 target: a 4-bit target refuses the drafter by name, and an FP8 target takes it" {
+    try t.expectError(error.DrafterNeedsFp8Target, df2.targetCheck(false));
+    try df2.targetCheck(true);
+}
