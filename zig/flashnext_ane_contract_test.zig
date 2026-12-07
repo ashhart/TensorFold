@@ -155,3 +155,39 @@ test "Flash Next ANE contract: the Metal runner collects the suite and both laun
     };
     try t.expectEqual(@as(usize, 2), found);
 }
+
+test "Flash Next ANE contract: the collector's enumeration is 18 cases and every case names a registered launch" {
+    const suite = @embedFile("tests/contract/metal_flashnext_ane.zig");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, suite, "for (m.variants) |v| for (m.controlsOf(v)) |control| {"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, suite, "try s.kernels.append(s.a, case.kernel());"));
+    var total: usize = 0;
+    var production: usize = 0;
+    var covered = [_]usize{ 0, 0 };
+    for (m.variants) |v| for (m.controlsOf(v)) |control| {
+        var buf: [160]u8 = undefined;
+        const name = m.label(&buf, v, control);
+        const bare = if (std.mem.startsWith(u8, name, "control: ")) name["control: ".len..] else name;
+        try t.expectEqual(control != .production, bare.len != name.len);
+        var launches: usize = 0;
+        for (contract.registry.all_metal) |d| {
+            if (!std.mem.startsWith(u8, d.name, "flashnext ane ") or !std.mem.startsWith(u8, bare, d.name) or bare[d.name.len] != ' ') continue;
+            launches += 1;
+            if (control == .production) covered[@backingInt(v.kind)] += 1;
+        }
+        try t.expectEqual(@as(usize, 1), launches);
+        total += 1;
+        if (control == .production) production += 1;
+    };
+    try t.expectEqual(@as(usize, 9 * m.geometries.len), total);
+    try t.expectEqual(@as(usize, 3 * m.geometries.len), production);
+    try t.expectEqual(@as(usize, m.geometries.len), covered[@backingInt(m.Kind.pack)]);
+    try t.expectEqual(@as(usize, 2 * m.geometries.len), covered[@backingInt(m.Kind.merge)]);
+}
+
+test "Flash Next ANE default-off: the shared down projection's width is the expert width on every admitted shape" {
+    const shape = @import("flashnext_memory").shape;
+    for ([_]@TypeOf(shape.flashnext_125b){ shape.flashnext_125b, shape.qwen4_35b }) |s| try t.expectEqual(s.expert_width, s.shared_width);
+    const prompt = @embedFile("src/families/flashnext/replay_prompt.zig");
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, prompt, "p.qmm(b.sa, .{ L.ex[15], L.ex[16], L.ex[17] }, s.shared_width, d, rows,"));
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, prompt, "p.qmm(b.mixed, .{ L.ex[6], L.ex[7], L.ex[8] }, d, ew, rows, b.sg, 0);"));
+}
