@@ -33,6 +33,7 @@ test "CUDA routed plan: one-rank opt-in removes only the shared placeholder's gr
     k.forms = .{};
     k.router = undefined;
     k.router.plan_small = .{ .d = &driver, .handle = @ptrFromInt(route_id) };
+    k.router.plan_wm = null;
     for (&k.fp8.fns, 0..) |*set, i| {
         for (set, 0..) |*f, j| f.* = .{ .d = &driver, .handle = @ptrFromInt(10 + i * 3 + j) };
     }
