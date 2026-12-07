@@ -160,7 +160,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
             // the weights are in: the n-gram table into the page cache behind them
             own.engine.ngram.warm();
-            // the carveout's planes: counted out of the first window unless another cache may hold them (slide, page tests)
+            // Exclude carved planes from the first window unless another cache can claim them (slide/page tests).
             var carved_bytes: u64 = 0;
             if (carveout) |c| {
                 const plan = carve.Plan.of(c, window, own.engine.heads);

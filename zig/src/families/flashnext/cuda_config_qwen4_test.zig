@@ -9,6 +9,22 @@ const widths = @import("cuda_widths.zig").NS(flashnext_geom.qwen4_moe);
 const published = @embedFile("qwen4_fp8_config");
 const published_sha256 = "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f";
 
+test "qwen4 fp8 config: default Flash Next specialization retains main geometry" {
+    const previous = @import("geometry.zig").today;
+    const selected = flashnext_geom.flashnext;
+    inline for (.{ "layers", "dims", "streams", "low", "vocab", "experts", "slots", "moe_w", "q_heads", "kv_heads", "head_dim", "index_heads", "index_dim" }) |field| {
+        try std.testing.expectEqual(@field(previous, field), @field(selected, field));
+    }
+    try std.testing.expectEqual(previous.linear, selected.linear_n);
+    try std.testing.expectEqual(previous.attn, selected.attn_n);
+    try std.testing.expectEqual(previous.key_heads, selected.nk);
+    try std.testing.expectEqual(previous.value_heads, selected.nv);
+    try std.testing.expectEqual(previous.wide(), selected.wide);
+    try std.testing.expectEqual(previous.projN(), selected.proj_n);
+    try std.testing.expectEqual(previous.outK(), selected.out_k);
+    try std.testing.expectEqual(@as(f32, 1e-6), selected.eps);
+}
+
 test "qwen4 fp8 config: the fixture is the published file, byte for byte" {
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(published, &digest, .{});
