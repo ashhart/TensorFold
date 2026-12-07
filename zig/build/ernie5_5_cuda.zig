@@ -1,5 +1,12 @@
 //! ERNIE CUDA family tests run on the host without loading a GPU driver.
 const std = @import("std");
+pub fn compile(b: *std.Build, runner: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/ernie5_5_compile.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    var imports = runner.import_table.iterator();
+    while (imports.next()) |e| root.addImport(e.key_ptr.*, e.value_ptr.*);
+    const object = b.addObject(.{ .name = "ernie5_5-compile", .root_module = root });
+    b.step("compile-ernie5_5-cuda-host", "Type-check actual ERNIE device checks without device execution or images").dependOn(&object.step);
+}
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module) *std.Build.Module {
     const st = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/ernie5_5_synth_st.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
     return b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "safetensors", .module = st } } });
