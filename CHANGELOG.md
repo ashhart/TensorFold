@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
+
 - Validate Jacobian lens headers on load with structured bounds checks (#6857).
 
 - Gemma 4 E4B: Kindling AI's EXLR8 release now loads on Metal and CUDA, with its three profiles chosen by `--variant` (bit217 by default) and every file digest, record and block checksum checked at load. Thanks to Kindling AI for the format and the release (#6612).
