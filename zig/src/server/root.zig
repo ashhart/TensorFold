@@ -26,6 +26,7 @@ test {
     _ = @import("drafter_test.zig");
     _ = @import("fitq_drafter_test.zig");
     _ = @import("imprint_forget_test.zig");
+    _ = @import("auth_scope_forget_http_test.zig");
     _ = @import("startup_receipt.zig");
     _ = @import("kimi_prompt_test.zig");
     _ = @import("kimi_text_test.zig");

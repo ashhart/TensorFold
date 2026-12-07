@@ -144,7 +144,7 @@ fn nextTurn(srv: *Server, a: Allocator, began: u64) !void {
     const message = try json.newObject(a);
     try message.put(a, "role", .{ .string = "assistant" });
     try message.put(a, "content", .{ .string = "ok" });
-    warm.reply(srv, input, .{ .object = message }, null, false, null, 14, began);
+    warm.reply(srv, input, .{ .object = message }, null, false, null, 14, false, began);
 }
 
 test "security: prompt cache flush: a keyless server answers only a direct loopback caller" {
