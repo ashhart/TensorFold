@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- CUDA Flash Next: native projections add +0.0f to reduced slices in a register instead of a zero-slice memset, preserving output bits; `TF_FLASHNEXT_ROUND_PROFILE=1` reports pass times by part using stream events, off by default (#5704).
+- CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
 - dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
 
