@@ -359,6 +359,8 @@ pub const valid = [_]Case{
     .{ .name = "XPU_HOST_CACHE", .raw = "1", .n = 1 },
     .{ .name = "XPU_DEVICE_ID", .raw = "0xe223", .n = 0xe223 },
     .{ .name = "XPU_DEVICE_ID", .raw = "57891", .n = 57891 },
+    .{ .name = "TF_XPU_FAST_PREFILL", .raw = "0", .n = 0 },
+    .{ .name = "TF_XPU_FAST_PREFILL", .raw = "1", .n = 1 },
     .{ .name = "LFM3_FUSE", .raw = "7", .n = 7 },
     .{ .name = "TF_SLIDE_POCKET_KEY", .raw = "auto", .n = 0 },
     .{ .name = "TF_SLIDE_POCKET_KEY", .raw = "reply", .n = 1 },

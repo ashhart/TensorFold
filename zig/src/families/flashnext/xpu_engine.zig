@@ -445,4 +445,5 @@ test {
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
     _ = @import("xpu_gdn_exact_test.zig");
+    _ = @import("xpu_prefill_test.zig");
 }
