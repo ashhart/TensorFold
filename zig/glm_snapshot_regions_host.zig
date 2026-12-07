@@ -181,3 +181,47 @@ test "GLM snapshots: with TF_GLM_KV_SPLIT and every row on every rank, a plan's 
         try t.expectEqualSlices(u8, bytes[0].items, bytes[1].items);
     }
 }
+
+test "GLM snapshots: split restore preserves the slot's page ids and both tables on every rank" {
+    var d = rec.init();
+    for (0..2) |rank| for ([_]bool{ false, true }) |mtp| {
+        var f: Fixture = undefined;
+        try f.init(&d, rank, 2, mtp);
+        defer f.deinit();
+        const g = Geometry.of(f.e.c);
+        var kv = try cuda.DeviceBuffer.alloc(&d, ids.len * g.page());
+        defer kv.free();
+        var seq = f.seq;
+        seq.st = try pagedSeq(&d, &f, kv.ptr, true);
+        defer seq.st.deinit();
+        f.e.cur = &seq;
+        try f.e.prepareSnapshots(3 * f.e.stateBytes(4096));
+        for ([_]usize{ 511, 1537, 4096 }) |pos| {
+            const head: ?usize = if (mtp) pos + 7 else null;
+            for (rec.bytes(seq.st.arena.buf.ptr, seq.st.arena.buf.len), 0..) |*b, i| b.* = @truncate(i * 7 + pos);
+            for (rec.bytes(kv.ptr, kv.len), 0..) |*b, i| b.* = @truncate(i * 13 + pos);
+            try seq.st.restoreHost(f.e.stream, pos, head orelse pos, &.{@as(u1, @truncate(pos))}, .{ 0, 0 });
+            const plan = try Plan.init(&seq.st, &f.e.c, pos, head, 0);
+            var expected: std.ArrayList(u8) = .empty;
+            defer expected.deinit(t.allocator);
+            try gather(&plan, &expected);
+            const kept = try f.e.keepState();
+            @memset(rec.bytes(seq.st.arena.buf.ptr, seq.st.arena.buf.len), 0);
+            @memset(rec.bytes(kv.ptr, kv.len), 0);
+            @memset(rec.bytes(seq.st.table, ids.len * 4), 0xA5);
+            @memset(rec.bytes(seq.st.ltable, ids.len * 4), 0x5C);
+            try f.e.restoreState(kept);
+            var restored: std.ArrayList(u8) = .empty;
+            defer restored.deinit(t.allocator);
+            try gather(&plan, &restored);
+            try t.expectEqualSlices(u8, expected.items, restored.items);
+            try t.expectEqualSlices(u32, &ids, seq.st.pages);
+            for (rec.bytes(seq.st.table, ids.len * 4)) |b| try t.expectEqual(@as(u8, 0xA5), b);
+            for (rec.bytes(seq.st.ltable, ids.len * 4)) |b| try t.expectEqual(@as(u8, 0x5C), b);
+            try t.expectEqual(pos, seq.st.pos);
+            f.e.dropState(kept);
+            f.e.dropped.clearRetainingCapacity();
+        }
+        f.e.cur = &f.seq;
+    };
+}

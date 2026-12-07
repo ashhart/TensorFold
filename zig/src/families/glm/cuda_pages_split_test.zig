@@ -15,6 +15,7 @@ const F = struct {
     var next: u64 = 1 << 30;
     var live: usize = 0;
     var puts: usize = 0;
+    var fail_put_at: usize = 0;
     var at: [16]u64 = @splat(0); // a table's address, and its words below
     var words: [16][32]u32 = undefined;
     var fills: std.ArrayList([2]u64) = .empty; // (address, words) of each NaN fill
@@ -38,6 +39,7 @@ const F = struct {
     fn put(dst: u64, src: ?*const anyopaque, n: usize) callconv(.c) cuda.abi.Result {
         const ids: [*]const u32 = @ptrCast(@alignCast(src.?));
         puts += 1;
+        if (puts == fail_put_at) return cuda.abi.error_not_ready;
         for (&at, &words) |*a, *w| if (a.* == 0 or (dst >= a.* and dst < a.* + 128)) {
             if (a.* == 0) a.* = dst;
             @memcpy(w[(dst - a.*) / 4 ..][0 .. n / 4], ids[0 .. n / 4]);
@@ -64,6 +66,7 @@ pub const Fake = struct {
     pub fn init(f: *Fake, split: bool) !void {
         F.live = 0;
         F.puts = 0;
+        F.fail_put_at = 0;
         F.at = @splat(0);
         F.fills.clearRetainingCapacity();
         f.d = undefined;
@@ -313,5 +316,33 @@ test "GLM KV split: full GLM's shared caches and padded page keep exact region s
     for (ids, 0..) |id, i| {
         try expectEqual([2]u64{ base + id * pooled, pooled / 4 }, F.fills.items[2 * i]);
         try expectEqual([2]u64{ base + 16 * pooled + id * latent, latent / 4 }, F.fills.items[2 * i + 1]);
+    }
+}
+
+test "GLM KV split: a failed second table upload releases the leader lease and follower owner before retry" {
+    for ([_]bool{ true, false }) |leader| {
+        var f: Fake = undefined;
+        try f.init(true);
+        const p = try f.pool(3, 16, leader);
+        defer f.deinit(p);
+        F.fail_put_at = F.puts + 2;
+        if (leader) {
+            try std.testing.expectError(error.NotReady, p.openOn(1, 600, 100, 1));
+        } else {
+            try std.testing.expectError(error.NotReady, p.mapOwned(1, &.{ 1, 3 }, 0, 1));
+        }
+        try expect(!p.used[1] and f.st(1).pages.len == 0 and f.st(1).capacity == 0);
+        try expectEqual(@as(u32, 0), p.leases[1].owner);
+        try expectEqual(@as(usize, 0), p.leases[1].ids.items.len);
+        try expectEqual(@as(usize, 8), p.pool.classFree(1));
+        try expectEqual(@as(usize, 0), p.pool.classPromised(1));
+        F.fail_put_at = 0;
+        if (leader) {
+            _ = try p.openOn(1, 600, 100, 1);
+        } else {
+            try p.mapOwned(1, &.{ 1, 3 }, 0, 1);
+        }
+        p.close(1);
+        try expectEqual(@as(u32, 0), p.leases[1].owner);
     }
 }

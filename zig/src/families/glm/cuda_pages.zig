@@ -231,6 +231,7 @@ pub const Pages = struct {
         if (owner >= p.pool.classes) return error.BadStep;
         const l = &p.leases[slot];
         l.owner = owner; // every id it takes is of this class
+        errdefer l.owner = 0;
         try p.pool.promise(l, n - adopted.len);
         errdefer p.pool.finish(l);
         if (adopted.len > 0) {
@@ -257,6 +258,7 @@ pub const Pages = struct {
         for (ids) |id| if (id % p.pool.classes != owner) return error.ResidueMismatch;
         const l = &p.leases[slot];
         l.owner = owner;
+        errdefer l.owner = 0;
         l.ids.clearRetainingCapacity();
         try l.ids.appendSlice(p.gpa, ids);
         errdefer l.ids.clearRetainingCapacity();
