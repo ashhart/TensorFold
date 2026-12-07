@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: open EXLR8 release folders (all but the routed experts) (#6562).
+
 - Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
 
 - qwen3_5 cuda: on 170-SM sm_120 cards MT2 takes 2-16-row windows over a whole cache through the whole window (#5849). Thanks to @jojomondag.
