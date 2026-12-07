@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
+
 - speculative: add budget-bounded comb speculative tree planner (#6764)
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
