@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the model folder opens for loading, a decisive synthetic checkpoint is written tensor by tensor, and its weights go to one GPU, equal to the layer gates' packing; the family's CUDA modules become one root. Nothing serves it yet (#5991, refs #4926).
+
 - GLM-5.3 AX (glm_ax): the host-only config, the MLX q4g64 weight map and named refusals, a first slice toward serving it (part of #5285). Thanks to @drowzeys.
 
 - hy4_flash(cuda): full-EXL3 dense dispatch, exactness gates, and clean-room Engram trellis reader (#5707). Thanks to @devopsfortunato.
