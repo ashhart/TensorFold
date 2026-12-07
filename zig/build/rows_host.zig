@@ -5,6 +5,15 @@ pub fn tests(b: *std.Build, api: *std.Build.Module, all: *std.Build.Step) void {
     const filter = b.option([]const u8, "rows-filter", "One spill lifecycle host regression") orelse "rows_";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{filter} }));
     b.step("test-rows-host", "Spill lifecycle and file exactness without a GPU").dependOn(&run.step);
+    const probe = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/probe_hash.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "engine_api", .module = api }},
+    }), .filters = &.{"kept probe:"} }));
+    b.step("test-rows-probe-host", "Bounded native kept-image hashes equal the complete image without a GPU").dependOn(&probe.step);
+    all.dependOn(&probe.step);
     const cadence = b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"rows cadence"} }));
     b.step("test-rows-cadence-host", "Opt-in imprint write cadence floor, coalescing, tips and leaks without a GPU").dependOn(&cadence.step);
     all.dependOn(&run.step);

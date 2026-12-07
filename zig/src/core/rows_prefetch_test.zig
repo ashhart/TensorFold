@@ -256,7 +256,7 @@ test "prefetch: a state read ahead restores equal to a synchronous read and to a
     try t.expectEqual(@as(u64, 1), counts(f).used);
 }
 
-test "prefetch: distinct queued restores read their shared immutable blocks from disk only once" {
+test "prefetch: streamed restores retain checked shared blocks only in the admitted RAM cache" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -265,44 +265,44 @@ test "prefetch: distinct queued restores read their shared immutable blocks from
     defer rmTree(dir);
     const first = try written(a, dir, 1);
     const second = try writtenWithTail(a, dir, 1, 17);
-
     var x: Server = .{};
     try x.open(dir);
     defer x.close();
+    const cache = &x.r.read_cache;
+    cache.configured = true;
+    cache.floor_bytes = 1;
+    cache.test_gauge = struct {
+        fn read() ?u64 {
+            return std.math.maxInt(u64);
+        }
+    }.read;
     const f = try prefetch.make(x.r, t.io, .{ .reads = 2 });
     const one = x.start(f, first) orelse return error.NotReadAhead;
-    const two = x.start(f, second) orelse return error.NotReadAhead;
-    try t.expect(!std.mem.eql(u8, &one, &two));
-    try t.expectEqual(@as(?prefetch.Phase, .ready), settled(f, one));
-    try t.expectEqual(@as(?prefetch.Phase, .ready), settled(f, two));
-
-    var first_plan = try prefetch.Plan.of(x.r, gpa, &x.r.states.items[x.r.find(one).?]);
-    defer first_plan.deinit(gpa);
-    var second_plan = try prefetch.Plan.of(x.r, gpa, &x.r.states.items[x.r.find(two).?]);
-    defer second_plan.deinit(gpa);
-    var full_disk: u64 = 0;
-    var shared_disk: u64 = 0;
-    for (second_plan.pieces) |piece| {
+    try available(f, one);
+    const first_state = try rows.read.read(x.r, x.r.find(one).?);
+    x.s.family.vtable.drop(x.s.family.ptr, first_state);
+    try t.expect(cache.entries.count() > 0);
+    // A partially cached plan must keep its shared-block hits rather than reading those files again.
+    try t.expectEqual(@as(?Name, null), x.start(f, second));
+    const state = x.r.best(second, &.{}, &.{}, 0) orelse return error.NoSharedState;
+    var plan = try prefetch.Plan.of(x.r, gpa, &x.r.states.items[state]);
+    defer plan.deinit(gpa);
+    var expected: u64 = 0;
+    for (plan.pieces) |piece| {
+        if (cache.get(x.r.gpa, piece.name, piece.kind) != null) continue;
         var name_buf: [1200]u8 = undefined;
         const path = try rows.file.path(&name_buf, x.r.dir, &rows.chain.hex(piece.name), prefetch.ext(piece.kind), false);
         var opened = try rows.file.open(path, piece.kind, piece.name);
         defer opened.close();
-        const bytes = opened.trailer.payload + opened.trailer.meta + @sizeOf(rows.file.Trailer);
-        full_disk += bytes;
-        if (piece.kind != .block) continue;
-        for (first_plan.pieces) |earlier| {
-            if (earlier.kind != .block or !std.mem.eql(u8, &earlier.name, &piece.name)) continue;
-            shared_disk += bytes;
-            break;
-        }
+        expected += opened.trailer.payload + opened.trailer.meta + @sizeOf(rows.file.Trailer);
     }
-    try t.expect(shared_disk > 0 and shared_disk < full_disk);
-    emptyDir(x.r.dir);
+    try t.expect(expected > 0);
+    const before = x.r.counts.read;
     const got = try request(a, &x.s, &x.f, second, 1404);
     try t.expectEqual(@as(u32, 1400), got.from);
     try t.expect(x.f.restored_ok);
     try t.expectEqual(fresh(second), got.sum);
-    try t.expectEqual(full_disk - shared_disk, x.r.counts.read);
+    try t.expectEqual(expected, x.r.counts.read - before);
 }
 
 test "prefetch: cancellation before, during and after the read frees each read exactly once" {
