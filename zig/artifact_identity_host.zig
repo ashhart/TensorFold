@@ -177,6 +177,7 @@ test "artifact identity: admission: an unmarked supplied pack is refused by ever
 }
 
 const Mutation = enum { payload, swap, index, shape, dtype, tokenizer, tfq3, tables };
+pub const disk_checkpoint_identity = @import("src/core/disk_checkpoint_identity.zig");
 
 fn restart(comptime mutation: Mutation) !void {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
