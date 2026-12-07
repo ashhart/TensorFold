@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
+
 - cuda_dense: add decode step CUDA graphs and vectorized paged decode attention (#6285). Thanks to @Morrowmake.
 
 - GLM-5.3-Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and Metal GPU parity gate (#1567, #6778).
@@ -66,7 +68,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
 - XPU Flash Next: a step of 1 to 16 rows runs the Gated DeltaNet update as one fused kernel (`fn_gdn_exact.cl`) instead of four launches, in the same arithmetic order, so it is built to give the same bits as before; 17 or more rows keep the four-launch path. The fused kernel compiles with `FP_CONTRACT OFF` and no `-cl-mad-enable`, and host tests compare its order with the old one (#6769). Thanks to @tolewis.
-- `engines/vulkan_tf`: Ergo follows its reference's rounding on the split emitters. Global layers multiply Q and K by `qk_scale`, the square root of `global_attention_scale` rounded to BF16, and round each after; router weights divide by the sum plus 1e-20, take the routed factor and then round to BF16; local rotary cos and sin come from FP64 range reduction narrowed to FP32. Ergo pipelines need `shaderFloat64` and are refused on devices without it. Other models' shaders are unchanged. Device equality on a Vulkan GPU is not yet run (#6118).
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
 
@@ -167,6 +168,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+
+
 
 
 
