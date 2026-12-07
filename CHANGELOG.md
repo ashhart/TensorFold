@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Benchmark: canonicalize renamed `qwen4_moe` model types (`qwen4_moe`, `qwen4_moe_text`, `qwen4_moe_vision`) in `drafter.modelType` so `benchmark` admits the same checkpoints as `serve` and records the canonical family (#6701, fixes #6697). Thanks @joshuaswarren.
+
 - Qwen4: Kindling AI EXLR8 routed experts are served on Metal and CUDA; a mixed release takes an explicit `--variant` (#6625).
 
 - Qwen4 EXLR8: validate and run selected Kindling AI EXLR8 routed expert units, release manifests, `--variant` selection, and pinned `tokenizer-compat/` assets (#6625).
@@ -78,25 +80,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
@@ -161,21 +144,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 - Maxwell RFC: add explicitly mapped component weight loading and host attention, sigmoid-bias routing and mHC merge references; serving remains unregistered (#3767).
 
@@ -414,7 +382,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
-- server: benchmark family checks, receipts and chatOnly read the canonical `model_type`, so checkpoints declaring `qwen4_moe`/`_text`/`_vision` admit where serve already does (#6701, fixes #6697). Thanks to @joshuaswarren.
 
 ## 1.3.10
 
