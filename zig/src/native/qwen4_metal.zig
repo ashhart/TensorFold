@@ -10,6 +10,7 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.metal_draw.Drawer(M, L, B);
+    pub const Vision = @import("qwen4_vision.zig").Vision;
     pub const DraftKernels = F.metal_dflash2_kernels.Kernels(M, @import("tensorfold").draft_ops, @import("tensorfold").bf16_topk_gpu);
     pub fn draftKernelBytes() usize {
         return F.metal_dflash2_kernels.device_bytes;
@@ -67,6 +68,12 @@ const P = struct {
     pub fn drawer(p: *Self, a: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
         return Drawer.load(a, &p.storage, vocab, rows, streams);
     }
+    pub fn visionBytes(_: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !u64 {
+        return Vision.planBytes(a, io, dir, hidden, slots, vo, prob);
+    }
+    pub fn openVision(p: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, hidden: usize, slots: usize, vo: Api.VisionOpen, prob: *F.Problem) !*Vision {
+        return Vision.open(a, io, p.storage.device, p.storage.queue, dir, hidden, slots, vo, prob);
+    }
     pub fn healthy(_: *const Self) bool {
         return true;
     }
@@ -103,7 +110,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
-    if (F.native_host.refusal(o)) |why| {
+    if (F.native_host.refusalFor(o, .metal)) |why| {
         problem.* = why;
         return null;
     }
