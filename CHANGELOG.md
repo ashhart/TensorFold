@@ -412,6 +412,7 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
+- `vulkan_tf` Inkling-2: `VULKAN_TF_INK2_SLOTS` (1..16) keeps bounded per-session KV/drafter context slots that switch on the paged-KV pool, with startup admission against the device-local heap, `/v1/slots` and `/v1/slots/release`, and 503 when every slot is pinned (#6704). Thanks to @joshuaswarren.
 
 ## 1.3.10
 
