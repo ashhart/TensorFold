@@ -108,6 +108,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
+- GLM-5.3-Flash on Metal: sampled streams draw their MTP drafts with the stream's own keyed rule at the position each draft fills, so drafts often match the target's draw there; drafts are still verify-only proposals, every reply equals its plain one under the keyed and argmax paths, and `TF_GLM_KEYED_DRAFTS=0` restores argmax (#3402).
 
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
 
