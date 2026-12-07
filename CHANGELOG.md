@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3.5 metal: 1-2 row projections through core's scalar twin where its bits equal the tiles' (#6480). Thanks to @karthikodes.
+
 - Server: hostile HTTP bodies and checkpoints hit fixed bounds (pickle caps, a linear DFloat11 pattern matcher that refuses patterns over 2,048 bytes by name); checkpoints main loads keep the same files, identity and witness.
 
 - Hy4-flash CUDA: DFly2's default top-k layout now includes the local window and all six causal draft columns, rounded to the kernel's four-column writes, so the not-yet-served draft path does not retain stale indices. (#5428)
@@ -31,8 +33,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- Qwen 3.5 (Metal): bound scalar twin inventory per block and unwind output allocations with per-chip exactness gate (#6480).
-- Qwen3.5 on Metal: one- and two-row projections run through core's scalar twin, for each shape only after a load-time check on the GPU finds its output bits equal to the tiles' (8 rows, one and two at a time); other shapes keep the tiles. The author's M4 Max receipt shows Qwen3.5-2B greedy decode 10% faster with identical tokens (#6480). Thanks to @karthikodes.
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
