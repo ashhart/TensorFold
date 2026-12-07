@@ -36,9 +36,15 @@ test "qwen27 memory: an eight-tap fusing drafter's prompt taps cost what its pla
 
 /// Lazy prompt-chunk staging buffers owned by quant_gpu.Kernels: mixed-stack placement and 5-bit byte group sums.
 pub fn quantStageBytes(c: Config, rows: u32) usize {
+    return quantStageBytesFor(c, rows, true, true);
+}
+
+/// Default admission keeps main's bytes; only enabled prompt representations reserve their scratch.
+pub fn quantStageBytesFor(c: Config, rows: u32, stack_rows: bool, five_bytes: bool) usize {
     const stack_n = @max(c.intermediate, @max(c.qDim(), @max(c.gdnQkvDim(), c.zbaDim())));
     const sums_k = @max(c.hidden, @max(c.intermediate, c.qDim()));
-    return buffers([_]usize{ @as(usize, rows) * stack_n * 2, @as(usize, rows) * (sums_k / 64) * 4 });
+    return (if (stack_rows) buffers([_]usize{@as(usize, rows) * stack_n * 2}) else 0) +
+        (if (five_bytes) buffers([_]usize{@as(usize, rows) * (sums_k / 64) * 4}) else 0);
 }
 
 /// Frame bytes already belong to the model; these are the runner's future bytes at its peak (`planes`: its tap planes).
@@ -58,7 +64,7 @@ pub fn runnerBytesTaps(c: Config, context: u32, slots: u32, rows: u32, shared: b
     const bindings = attention * buffers([_]usize{ (planning.global_words + planning.max_streams * planning.stream_words) * 4, planning.max_streams * 16, rows * 16 });
     const before = if (slots > 1) buffers([_]usize{budget.state}) else 0;
     const taps = buffers([_]usize{@as(usize, rows) * tap_row});
-    return kv + bindings + before + taps + quantStageBytes(c, rows) + buffers(scratch.sizes) + buffers(budget.allocationSizes()) + slots * (ring + (256 << 20));
+    return kv + bindings + before + taps + buffers(scratch.sizes) + buffers(budget.allocationSizes()) + slots * (ring + (256 << 20));
 }
 
 pub const Fit = struct {
@@ -70,11 +76,13 @@ pub const Fit = struct {
     /// The runner's tap planes: the 27B's five, or the drafter's own count.
     planes: usize = 5,
     tap_row: usize = 0, // tapRowBytes for the drafter's taps; 0: five raw planes
+    stack_rows: bool = false,
+    five_bytes: bool = false,
     current_rows: u32,
     left: usize,
 
     pub fn cost(f: Fit, rows: u32, slots: u32) !usize {
-        return (try runnerBytesTaps(f.config, f.context, slots, rows, f.shared, f.ring, if (f.tap_row > 0) f.tap_row else tapRowBytes(f.config.hidden, f.planes, false))) + (frameBytes(f.config, rows) -| frameBytes(f.config, f.current_rows));
+        return (try runnerBytesTaps(f.config, f.context, slots, rows, f.shared, f.ring, if (f.tap_row > 0) f.tap_row else tapRowBytes(f.config.hidden, f.planes, false))) + quantStageBytesFor(f.config, rows, f.stack_rows, f.five_bytes) + (frameBytes(f.config, rows) -| frameBytes(f.config, f.current_rows));
     }
 
     pub fn choose(f: Fit, requested: u32, explicit: bool) !u32 {

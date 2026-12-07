@@ -459,3 +459,11 @@ test "environment: each stage ring setting is refused by name past its rank boun
     try t.expectEqual(@as(?u64, 64), try e.parse("TF_STAGE_PEERS", peers[0 .. 64 * 4 - 1]));
     try t.expectError(error.InvalidEnvironment, e.parse("TF_STAGE_PEERS", peers[0 .. 65 * 4 - 1]));
 }
+
+test "environment: Qwen27 stack rows is a separate strict default-off opt-in" {
+    const name = "TF_Q27_STACK_ROWS";
+    try t.expect(!try e.value(bool, name, null, false));
+    try t.expect(!try e.value(bool, name, "0", false));
+    try t.expect(try e.value(bool, name, "1", false));
+    try t.expectError(error.InvalidEnvironment, e.value(bool, name, "true", false));
+}

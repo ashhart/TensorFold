@@ -13,7 +13,6 @@ const quant_stack = @import("quant_stack.zig");
 pub const Ref = projection.Ref;
 /// Group sums the input's producer wrote: XS[group * stride + row], in the lane projection's order.
 pub const Sums = struct { ref: Ref, stride: u32 };
-
 /// Whether plain matrices take qk; off, a reg copy takes tf_lane_reg, else tf_lane_pair: every choice, the same words.
 pub var qk_rows: bool = true;
 pub const Key = quant_source.Key;
@@ -42,6 +41,7 @@ pub const Kernels = struct {
     pair_twins: std.AutoHashMapUnmanaged([2]usize, bool) = .empty,
     /// Set around prompt chunks: prompt rows take projection.promptSplit, decoded rows the decode split.
     prompt: bool = false,
+    stack_rows: bool = false, // TF_Q27_STACK_ROWS: mixed-stack prompt batching is an explicit opt-in
     /// Set on `longPrompt` chips: chunks past a short entry's capacity take one dispatch on a separate long key.
     long_prompt: bool = false,
     lanes: std.AutoHashMapUnmanaged(Key, lane.Projection) = .empty,
@@ -85,6 +85,7 @@ pub const Kernels = struct {
             if (hook) |f| mtl.resident.fields.apply(p, f, true);
         }
         if (comptime @hasDecl(@import("core"), "exlr8")) if (k.exlr8) |r| r.resident(k.residency, hook);
+        quant_stack.follow(k, hook);
         k.residency = hook;
     }
 

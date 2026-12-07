@@ -163,7 +163,9 @@ pub const ComputeEncoder = struct {
         e.r.launches[e.r.count] = .{ .name = e.r.name, .threads = threads, .width = e.r.width, .bindings = e.r.bindings, .pipeline = e.r.current, .rows = e.r.rows, .grid = grid, .stride = e.r.sums_stride, .barriers = e.r.barriers, .xs = e.r.xs, .input = e.r.bindings[0], .output = e.r.bindings[5] };
         e.r.count += 1;
     }
-    pub fn dispatchThreads(_: ComputeEncoder, _: Size, _: Size) void {}
+    pub fn dispatchThreads(e: ComputeEncoder, grid: Size, threads: Size) void {
+        if (std.mem.eql(u8, e.r.name, "q27_stack")) e.dispatchGroups(grid, threads);
+    }
     pub fn barrier(e: ComputeEncoder) void {
         e.r.barriers += 1;
     }

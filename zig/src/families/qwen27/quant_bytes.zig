@@ -29,12 +29,7 @@ pub fn product(k: *Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Lin
     }
     const groups = p.k / 64;
     const need = @as(usize, groups) * rows * 4;
-    if (need > k.sums_bytes) {
-        const b = try k.device.buffer(need, mtl.ResourceOptions.private | mtl.ResourceOptions.untracked);
-        if (k.sums_stage) |old| old.deinit();
-        k.sums_stage = b;
-        k.sums_bytes = need;
-    }
+    _ = try @import("quant_stack.zig").ensure(k, &k.sums_stage, &k.sums_bytes, need);
     var span = profile.begin(k.profiler, input_encoder, .dense);
     span.shape = .{ .n = p.n, .k = p.k, .sk = sk, .bits = 8 };
     errdefer span.cancel();
@@ -127,3 +122,17 @@ const byte_source =
     \\  }
     \\}
 ;
+
+test "byte-code matrices avoid register ordering; lane matrices remain its control" {
+    const gw = @import("gpu_weights.zig");
+    const lane_proj = @import("core").lane_projection;
+    var jobs: std.ArrayList(lane_proj.Order) = .empty;
+    defer jobs.deinit(std.testing.allocator);
+    const bytes: projection.Linear = .{ .words = .{ .buffer = undefined }, .pairs = .{ .buffer = undefined }, .n = 32, .k = 64, .tile = 32, .slices = 1, .bits = 5, .group = 64, .bytes = true };
+    try gw.regJobs(std.testing.allocator, &jobs, bytes);
+    try std.testing.expectEqual(@as(usize, 0), jobs.items.len);
+    var lanes = bytes;
+    lanes.bytes = false;
+    try gw.regJobs(std.testing.allocator, &jobs, lanes);
+    try std.testing.expectEqual(@as(usize, 1), jobs.items.len);
+}
