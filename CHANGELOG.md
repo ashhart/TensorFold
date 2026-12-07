@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: with `TF_GLM_KV_SPLIT=1`, admission counts each KV owner class on its own and chooses a stream's owner once inside the reservation, and a request larger than one whole class is refused by name even while other streams run (#3676, part of #2444). Thanks to @jschmied.
+
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
 - dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
@@ -333,7 +335,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- GLM on CUDA: `TF_GLM_KV_SPLIT=1` (opt-in, off by default) takes each stream's KV pages from one owner class and keeps a page's pooled keys and latent rows in two regions, each with its own table. Every rank must agree on the setting, and it is refused by name at one rank, without pages or with host pages. The kernel contract runs GLM's eight paged cases on the two regions, each with a control given the other table (#3676, part of #2444). Thanks to @wojo and @jschmied.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 - Qwen CUDA drafter: `TF_X_DRAFT_ATTN_KV=1` selects staged-key DFlash2 attention partials for four-to-one query/KV heads and blocks divisible by four; default off, device byte-equality and speed still to be qualified (#6398).
