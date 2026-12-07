@@ -31,7 +31,7 @@ pub fn steps(b: *std.Build) void {
     const lm = b.createModule(.{ .root_source_file = b.path("zig/qwen4_projection_limits_host.zig"), .target = b.graph.host });
     lm.addImport("gpu_memory", @import("gpu_memory.zig").module(b, b.graph.host));
     const limits = b.addTest(.{ .root_module = lm, .filters = &.{"weight-only fast limits:"} });
-    b.step("test-qwen4-fast-limits-host", "Missing native compiler receipts remain missing").dependOn(&b.addRunArtifact(limits).step);
+    b.step("test-qwen4-fast-limits-host", "Fast projection launches against their nvcc 13.0 receipts on every pinned SM").dependOn(&b.addRunArtifact(limits).step);
     const run = b.addSystemCommand(&.{"python3"});
     run.addFileArg(b.path("tools/zig/qwen4_projection_order_test.py"));
     b.step("test-qwen4-projection-order-host", "Source expression trees and per-output operation order").dependOn(&run.step);
