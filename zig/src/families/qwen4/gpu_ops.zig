@@ -271,7 +271,7 @@ pub fn Ops(comptime G: type) type {
             try o.note(layer, "ple", "residual", h);
             return h;
         }
-        /// One window's rows into `embedding`, written once; ple_readahead (TF_PLE_READAHEAD) advises their pages first.
+        /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
             const width = c.ple_dim / ((c.ngram - 1) * c.ngram_heads);
