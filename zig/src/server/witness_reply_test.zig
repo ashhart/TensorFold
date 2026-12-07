@@ -162,6 +162,13 @@ test "execution witness reply: a bias-only request change moves request_sha256, 
     const plain = (try post(&h, a, "/v1/completions", ids_prompt)).get("execution_witness").?;
     try t.expect(plain.get("request").?.get("logit_bias") == null);
     try expectConsistent(plain);
+    for ([_][]const u8{ ",\"logit_bias\":{}", ",\"logit_bias\":null" }) |extra| {
+        const body = try std.fmt.allocPrint(a, "{s}{s}}}", .{ open_body, extra });
+        const unchanged = (try post(&h, a, "/v1/completions", body)).get("execution_witness").?;
+        try t.expectEqualStrings(plain.strField("request_sha256").?, unchanged.strField("request_sha256").?);
+        try t.expectEqualStrings(plain.strField("binding").?, unchanged.strField("binding").?);
+        try t.expect(unchanged.get("request").?.get("logit_bias") == null);
+    }
     const biased = (try post(&h, a, "/v1/completions", open_body ++ ",\"logit_bias\":{\"17\":-2.5}}")).get("execution_witness").?;
     const entries = biased.get("request").?.get("logit_bias").?.array;
     try t.expectEqual(@as(usize, 1), entries.len);

@@ -101,6 +101,7 @@ test "logit_bias: unsupported requests refuse by name before submission, even ze
 }
 
 test "logit_bias: accepted sparse entries carry sorted IDs, signed scores and a hard ban" {
+    try check(true, null, ",\"logit_bias\":{\"1\":0}", 200, &.{.{ .token = 1, .value = 0 }});
     try check(true, null, ",\"logit_bias\":{\"2\":2.5,\"1\":-100}", 200, &.{ .{ .token = 1, .value = -100, .ban = true }, .{ .token = 2, .value = 2.5 } });
 }
 
@@ -145,4 +146,45 @@ test "logit_bias: kept_probs refuses a biased row and keeps empty-bias admission
     try t.expect(std.mem.indexOf(u8, cx.message, "logit_bias") != null);
     request.logit_bias = &.{};
     try t.expectEqual(@as(u8, 20), try admit(&cx, &request));
+}
+
+test "logit_bias: omitted, null, empty and zero entries keep normalized completion bytes" {
+    const t = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var f = try fixture.Fixture.init(t.allocator, t.io, null);
+    defer f.deinit();
+    var problem: []const u8 = "";
+    const text = try HfText.load(t.allocator, t.io, f.path, null, a, &problem);
+    defer text.deinit();
+    var script: Script = .{ .supported = true };
+    const srv = try Server.init(t.allocator, t.io, script.engine(), text.text(), .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    for ([_][]const u8{ "0", "0.7" }) |temperature| {
+        var baseline: ?[]const u8 = null;
+        for ([_][]const u8{ "", ",\"logit_bias\":null", ",\"logit_bias\":{}", ",\"logit_bias\":{\"1\":0}" }) |extra| {
+            const body = (try json.parse(a, try std.fmt.allocPrint(a, "{{\"model\":\"m\",\"prompt\":[0],\"max_tokens\":4,\"seed\":1234,\"temperature\":{s},\"return_token_ids\":true{s}}}", .{ temperature, extra }))).ok;
+            var conn: Conn = .{ .fd = -1, .peer = "", .buf = &.{}, .gpa = a };
+            var response: Reply = .{ .a = a };
+            openai.run(srv, a, response.out(), .{ .conn = &conn }, false, body);
+            try t.expectEqual(@as(?u16, 200), response.status);
+            const whole = response.whole.?;
+            try whole.object.put(a, "id", .{ .string = "<id>" });
+            try whole.object.put(a, "created", .{ .int = "0" });
+            const runtime = whole.get("tensorfold").?;
+            for ([_][]const u8{ "tokens_per_second", "seconds", "prefill_seconds", "time_to_first_token" }) |key| {
+                if (runtime.field(key) != null) try runtime.object.put(a, key, .{ .float = 0 });
+            }
+            try t.expectEqual(@as(usize, 64), runtime.strField("token_sha256").?.len);
+            var bytes: std.Io.Writer.Allocating = .init(a);
+            try json.write(&bytes.writer, whole, .{});
+            if (baseline) |want| try t.expectEqualStrings(want, bytes.written()) else baseline = bytes.written();
+        }
+    }
 }

@@ -30,6 +30,20 @@ fn gpuGreedy(stream: *const lanes.Stream, fast: bool, masked: bool) bool {
     return stream.logit_bias.len == 0 and fwd.gpuPick(fast, stream.sampling != null, stream.logprobs != null, masked);
 }
 
+test "bias defaults: Metal greedy routing keeps main's flags when bias is absent" {
+    var stream: lanes.Stream = undefined;
+    for ([_]bool{ false, true }) |sampled| for ([_]bool{ false, true }) |logged| {
+        stream.sampling = if (sampled) .{ .seed = 1 } else null;
+        stream.logprobs = if (logged) 1 else null;
+        for ([_]bool{ false, true }) |fast| for ([_]bool{ false, true }) |masked| {
+            stream.logit_bias = &.{};
+            try std.testing.expectEqual(fwd.gpuPick(fast, sampled, logged, masked), gpuGreedy(&stream, fast, masked));
+            stream.logit_bias = &.{.{ .token = 0, .value = 1 }};
+            try std.testing.expect(!gpuGreedy(&stream, fast, masked));
+        };
+    };
+}
+
 pub const Options = struct { capacity: usize, chunk: usize = 128, streams: u32 = 8 };
 
 pub const Metal = struct {

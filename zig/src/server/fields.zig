@@ -81,7 +81,7 @@ pub fn parseNumbers(cx: *Cx, fields: Value) errors.Refused!Value {
     try requireObject(cx, fields);
     _ = try stopOptions(cx, fields);
     if (fields.field("logit_bias")) |bias| {
-        if (bias != .object or bias.object.count() > 0) return cx.refuse("logit_bias is not supported by this server");
+        if (bias != .object) return cx.refuse("logit_bias must be an object of token IDs and finite numbers, or null");
     }
     const parsed = try json.copyObject(cx.a, fields.object);
     for (integer_fields ++ [_][]const u8{ "temperature", "top_p", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty" }) |name| {

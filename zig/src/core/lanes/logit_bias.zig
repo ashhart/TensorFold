@@ -167,3 +167,24 @@ test "bias native entries reject duplicates, unordered IDs, nonfinite scores and
     try check(many[0..300]);
     try check(&.{.{ .token = 1, .value = -100 }}); // rounded near-ban scores stay finite additions
 }
+
+test "bias defaults: empty and zero scores preserve picks and raw logit bytes" {
+    const a = std.testing.allocator;
+    const raw = [_]u16{ 0x8000, 0, 1, 0x8001, 0x3f80, 0x3f80, 0xbf80 };
+    const zero = [_]Entry{ .{ .token = 0, .value = 0 }, .{ .token = 4, .value = -0.0 } };
+    for ([_]?sampling.Sampling{ null, .{ .seed = 73, .top_k = 0, .top_p = 1 }, .{ .seed = 9, .top_k = 3, .temperature = 0.7, .top_p = 0.95 } }) |settings| {
+        for (0..64) |position| for ([_][]const u32{ &.{}, &.{0b1011111} }) |mask| {
+            var words = raw;
+            const want = try @import("sampling_row.zig").draw(a, &raw, settings, position, mask);
+            try std.testing.expectEqual(want, try draw(a, &words, settings, position, mask, &.{}));
+            try std.testing.expectEqual(want, try draw(a, &words, settings, position, mask, &zero));
+            try std.testing.expectEqualSlices(u8, std.mem.asBytes(&raw), std.mem.asBytes(&words));
+        };
+    }
+    const original = [_]f32{ -0.0, 0, 1, -1, 2 };
+    var values = original;
+    try apply(&values, &.{});
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&original), std.mem.asBytes(&values));
+    try apply(&values, &zero);
+    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&original), std.mem.asBytes(&values));
+}
