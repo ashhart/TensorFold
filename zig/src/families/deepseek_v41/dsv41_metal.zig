@@ -1,5 +1,4 @@
-//! DeepSeek V4.1 on Metal: the backend package, rooted at the family directory so the module path
-//! reaches both `attn_shape.zig` (the CSA2 prompt head pairs, checked once) and `metal/` (the backend).
+//! DeepSeek V4.1 on Metal: family-rooted package exposing attn_shape.zig and metal/.
 const impl = @import("metal/metal.zig");
 
 pub const attn_shape = @import("attn_shape.zig"); // prompt attention runs complete head pairs
