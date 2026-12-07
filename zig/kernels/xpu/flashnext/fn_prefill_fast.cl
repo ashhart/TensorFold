@@ -1,5 +1,6 @@
 // Qwen3.8 Flash Next / Qwen4-35B fast Q4-G32 prefill GEMM kernels for Intel Xe2 (XPU_FAST_PREFILL=1 BF16
 
+#pragma OPENCL FP_CONTRACT OFF
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
 
 #define KERNEL(N) __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(N, 1, 1))) kernel
