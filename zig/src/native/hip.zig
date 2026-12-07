@@ -26,7 +26,7 @@ pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
 pub const std_options: std.Options = .{ .signal_stack_size = null };
 /// The serve flags past the common ones this backend takes (server/cli.zig lists and parses them).
-pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--backend=rocm" };
+pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--fsr-route-trace", "--backend=rocm" };
 pub const families: []const api.Family = fam.list(registry);
 
 /// The GPU family gate entries name ("rdna2" for gfx103x, "rdna3" for gfx11 / gfx12); null without a usable GPU.
@@ -141,6 +141,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
             .cache_over_cap = o.prompt_cache_over_cap,
             .vision = o.vision,
             .drafter = hip_drafter.drafterOf(o),
+            .fsr_trace = o.fsr_trace,
         },
         .policy_line = policy_line,
     };
@@ -500,7 +501,6 @@ test "a family that names a --slide or --mtp-confidence refusal is refused befor
         try std.testing.expect(flagRefused(F, sure) == null);
     }
 }
-
 test "the group flags: one rank source, a supported world, a master past one rank, a rank inside the world" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

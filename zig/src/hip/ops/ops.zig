@@ -26,6 +26,12 @@ pub const Affine = types.Affine;
 pub const Gate = norms.Gate;
 pub const Projection = @import("core").quant.Projection;
 
+/// Optional eager router observer invoked after `moeSelect` with the raw device `pick` buffer.
+pub const RouteTap = struct {
+    ctx: *anyopaque,
+    record: *const fn (ctx: *anyopaque, pick_dev: u64, rows: usize, slots: usize, top_k: usize) Error!void,
+};
+
 pub const Ops = struct {
     l: *const Launcher,
     /// The activations are bf16 (fp16 where the GPU has no bf16 dot2: RDNA2).
@@ -38,6 +44,7 @@ pub const Ops = struct {
     window: bool = false,
     /// rocBLAS on this stream, for bf16 projections (null: the model has none).
     blas: ?*const @import("../blas.zig").Blas = null,
+    route_tap: ?RouteTap = null,
 
     pub const project = products.project;
     pub const projectSilu = products.projectSilu;

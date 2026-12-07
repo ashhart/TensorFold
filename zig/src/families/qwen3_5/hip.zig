@@ -20,6 +20,7 @@ pub const sample = @import("hip_serve").sample;
 pub const draw = @import("hip_serve").draw;
 pub const bridge = @import("backend/hip/model/bridge.zig");
 pub const engine = @import("backend/hip/engine/engine.zig");
+pub const fsr_trace = @import("backend/hip/engine/fsr_trace.zig");
 pub const memory = @import("backend/hip/engine/memory.zig");
 pub const prefix = @import("backend/hip/engine/prefix.zig");
 pub const radix = @import("engine_api").prompt_radix;
