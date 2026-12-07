@@ -65,7 +65,7 @@ test "ergo ErgoResidual alpha/beta numerical stability across s < 1 and s >= 1" 
     try std.testing.expectApproxEqAbs(hi.alpha, at.alpha, 1e-5);
     try std.testing.expectApproxEqAbs(hi.beta, at.beta, 1e-5);
 
-    // At s = 20, naive f32 sqrt(1 - alpha^2) collapses to 0, whereas s >= 1 branch preserves ~sqrt(2)*e^(-10) ~ 6.42e-5!
+    // At s = 20, naive f32 sqrt(1 - alpha^2) collapses to 0; the s >= 1 branch keeps ~sqrt(2)*e^(-10) ~ 6.42e-5.
     const s20 = computeResidualAlphaBeta(20.0);
     const expected_beta20: f32 = @floatCast(@sqrt(2.0 * @exp(-20.0)));
     try std.testing.expectApproxEqRel(expected_beta20, s20.beta, 1e-4);
