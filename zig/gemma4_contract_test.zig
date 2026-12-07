@@ -2,6 +2,9 @@
 const std = @import("std");
 const family = @import("tensorfold").gemma4.contracts;
 const contract = @import("contract");
+comptime {
+    _ = @import("tests/contract/gemma4_q8_reg_parity.zig"); // the q8 reg lane against the row path, on the host
+}
 test "normal runner requires every Gemma geometry, fused kind and tap setting" {
     try family.requireComplete(family.entries);
     try std.testing.expectError(error.IncompleteGemmaContract, family.requireComplete(&.{}));
