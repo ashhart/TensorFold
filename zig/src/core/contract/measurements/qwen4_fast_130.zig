@@ -1,0 +1,137 @@
+//! nvcc 13.0.88 resources of the Qwen4 fast and argmax launches on sm_80, 86, 89, 120 and 121 (limits.sms order).
+const std = @import("std");
+const limits = @import("../limits.zig");
+const Row = struct { symbol: []const u8, regs: [5]u32, static: [5]u32 };
+
+// Five-SM compile receipt SHA-256: 58896fc76793ec5cd6bd6b3eb33c2afca6a046d0f31eac77431c120c7f3f1fb2
+
+/// All bound at 128 threads; argmax_part_m8 and _m16 also keep an 8-byte stack frame on sm_80, 86 and 89.
+pub const rows = [_]Row{
+    .{ .symbol = "tf_qwen4_bf16_argmax_join", .regs = .{ 22, 20, 20, 22, 22 }, .static = .{ 64, 64, 64, 1088, 1088 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m1", .regs = .{ 80, 80, 80, 56, 56 }, .static = .{ 64, 64, 64, 1088, 1088 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m16", .regs = .{ 168, 168, 168, 168, 168 }, .static = .{ 1024, 1024, 1024, 2048, 2048 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m2", .regs = .{ 64, 64, 64, 64, 64 }, .static = .{ 128, 128, 128, 1152, 1152 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m4", .regs = .{ 72, 72, 72, 78, 78 }, .static = .{ 256, 256, 256, 1280, 1280 } },
+    .{ .symbol = "tf_qwen4_bf16_argmax_part_m8", .regs = .{ 96, 96, 96, 128, 128 }, .static = .{ 512, 512, 512, 1536, 1536 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m1", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_nan", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_repeat", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_sums", .regs = .{ 31, 37, 37, 32, 32 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m1_bad_tail", .regs = .{ 32, 40, 40, 39, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m4", .regs = .{ 40, 40, 40, 42, 42 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m4_bad_nan", .regs = .{ 40, 40, 40, 42, 42 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m4_bad_repeat", .regs = .{ 40, 40, 40, 42, 42 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m4_bad_sums", .regs = .{ 38, 38, 38, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_gen_m4_bad_tail", .regs = .{ 39, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m1", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m16", .regs = .{ 80, 64, 64, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m16_bad_nan", .regs = .{ 80, 64, 64, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m16_bad_repeat", .regs = .{ 80, 64, 64, 96, 96 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m16_bad_sums", .regs = .{ 77, 64, 64, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m16_bad_tail", .regs = .{ 71, 71, 71, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m1_bad_nan", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m1_bad_repeat", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m1_bad_sums", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m1_bad_tail", .regs = .{ 40, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m2", .regs = .{ 44, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m2_bad_nan", .regs = .{ 44, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m2_bad_repeat", .regs = .{ 44, 40, 40, 46, 46 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m2_bad_sums", .regs = .{ 40, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m2_bad_tail", .regs = .{ 48, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m4", .regs = .{ 55, 55, 55, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m4_bad_nan", .regs = .{ 55, 55, 55, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m4_bad_repeat", .regs = .{ 55, 55, 55, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m4_bad_sums", .regs = .{ 48, 48, 48, 45, 45 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m4_bad_tail", .regs = .{ 54, 56, 56, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m8", .regs = .{ 60, 56, 56, 63, 63 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m8_bad_nan", .regs = .{ 61, 56, 56, 63, 63 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m8_bad_repeat", .regs = .{ 61, 56, 56, 63, 63 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m8_bad_sums", .regs = .{ 56, 53, 53, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k256_m8_bad_tail", .regs = .{ 61, 56, 56, 63, 63 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1", .regs = .{ 34, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m16", .regs = .{ 72, 64, 64, 80, 80 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m16_bad_nan", .regs = .{ 72, 64, 64, 80, 80 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m16_bad_repeat", .regs = .{ 72, 64, 64, 80, 80 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m16_bad_sums", .regs = .{ 64, 64, 64, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m16_bad_tail", .regs = .{ 72, 64, 64, 72, 72 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_bad_nan", .regs = .{ 34, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_bad_repeat", .regs = .{ 34, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_bad_sums", .regs = .{ 40, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_bad_tail", .regs = .{ 38, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_n2", .regs = .{ 44, 44, 44, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_n2_bad_nan", .regs = .{ 44, 44, 44, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_n2_bad_repeat", .regs = .{ 44, 44, 44, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_n2_bad_sums", .regs = .{ 47, 47, 47, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m1_n2_bad_tail", .regs = .{ 44, 44, 44, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m2", .regs = .{ 46, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m2_bad_nan", .regs = .{ 46, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m2_bad_repeat", .regs = .{ 46, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m2_bad_sums", .regs = .{ 47, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m2_bad_tail", .regs = .{ 56, 56, 56, 46, 46 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m4", .regs = .{ 54, 55, 55, 54, 54 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m4_bad_nan", .regs = .{ 54, 55, 55, 54, 54 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m4_bad_repeat", .regs = .{ 54, 55, 55, 54, 54 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m4_bad_sums", .regs = .{ 48, 48, 48, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m4_bad_tail", .regs = .{ 48, 40, 40, 46, 46 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m8", .regs = .{ 56, 54, 54, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m8_bad_nan", .regs = .{ 56, 54, 54, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m8_bad_repeat", .regs = .{ 56, 54, 54, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m8_bad_sums", .regs = .{ 56, 48, 48, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_bf16_k512_m8_bad_tail", .regs = .{ 56, 56, 56, 56, 56 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m1", .regs = .{ 31, 32, 32, 25, 25 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m1_bad_nan", .regs = .{ 31, 32, 32, 25, 25 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m1_bad_repeat", .regs = .{ 31, 32, 32, 25, 25 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m1_bad_sums", .regs = .{ 24, 24, 24, 25, 25 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m1_bad_tail", .regs = .{ 26, 33, 33, 26, 26 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m4", .regs = .{ 36, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m4_bad_nan", .regs = .{ 36, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m4_bad_repeat", .regs = .{ 36, 46, 46, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m4_bad_sums", .regs = .{ 36, 36, 36, 46, 46 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_fp8_m4_bad_tail", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m1", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m1_bad_nan", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m1_bad_repeat", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m1_bad_sums", .regs = .{ 32, 36, 36, 36, 36 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m1_bad_tail", .regs = .{ 32, 40, 40, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m4", .regs = .{ 40, 48, 48, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m4_bad_nan", .regs = .{ 40, 48, 48, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m4_bad_repeat", .regs = .{ 40, 48, 48, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m4_bad_sums", .regs = .{ 39, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx4_m4_bad_tail", .regs = .{ 48, 48, 48, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m1", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m1_bad_nan", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m1_bad_repeat", .regs = .{ 32, 40, 40, 40, 40 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m1_bad_sums", .regs = .{ 32, 38, 38, 32, 34 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m1_bad_tail", .regs = .{ 32, 40, 40, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m4", .regs = .{ 48, 56, 56, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m4_bad_nan", .regs = .{ 48, 56, 56, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m4_bad_repeat", .regs = .{ 48, 56, 56, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m4_bad_sums", .regs = .{ 40, 40, 40, 39, 39 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_mlx8_m4_bad_tail", .regs = .{ 48, 48, 48, 44, 44 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m1", .regs = .{ 32, 40, 40, 27, 33 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m1_bad_nan", .regs = .{ 32, 40, 40, 27, 33 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m1_bad_repeat", .regs = .{ 32, 40, 40, 27, 33 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m1_bad_sums", .regs = .{ 32, 31, 31, 27, 33 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m1_bad_tail", .regs = .{ 32, 39, 39, 29, 34 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m4", .regs = .{ 37, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m4_bad_nan", .regs = .{ 37, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m4_bad_repeat", .regs = .{ 37, 40, 40, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m4_bad_sums", .regs = .{ 40, 40, 40, 47, 47 }, .static = .{ 0, 0, 0, 0, 0 } },
+    .{ .symbol = "tf_qwen4_fast_nvfp4_m4_bad_tail", .regs = .{ 39, 40, 40, 48, 48 }, .static = .{ 0, 0, 0, 0, 0 } },
+};
+
+/// One launch's recorded usage on every pinned SM; a symbol with no receipt does not compile.
+pub fn usage(comptime symbol: []const u8) [limits.sms.len]limits.Usage {
+    @setEvalBranchQuota(200000);
+    const row = comptime for (rows) |r| {
+        if (std.mem.eql(u8, r.symbol, symbol)) break r;
+    } else @compileError("No nvcc 13.0 Qwen4 fast projection receipt for " ++ symbol);
+    var out: [limits.sms.len]limits.Usage = undefined;
+    for (&out, row.regs, row.static) |*u, regs, static| u.* = .{ .regs = regs, .static = static, .bound = 128 };
+    return out;
+}
+
+test "weight-only fast limits: receipt columns follow the pinned SM order" {
+    for (limits.sms, [_]u32{ 80, 86, 89, 120, 121 }) |sm, want| try std.testing.expectEqual(want, sm.sm);
+    for (rows, 0..) |r, i| for (rows[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, r.symbol, other.symbol));
+}

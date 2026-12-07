@@ -107,6 +107,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
 - Qwen4 on Metal and CUDA: two opt-ins, both off by default. `TF_QWEN4_FAST_PROJ=1` runs vectorized weight-only projection kernels that keep the current summation order, and `TF_QWEN4_FUSED_ARGMAX=1` picks the greedy token inside the BF16 LM-head projection. The kernel contract checks both for byte equality with the kernels they replace (#6412).
+- Qwen4 on Metal and CUDA: two opt-ins, both off by default. `TF_QWEN4_FAST_PROJ=1` runs vectorized weight-only projection kernels that keep the current summation order, and `TF_QWEN4_FUSED_ARGMAX=1` picks the greedy token inside the BF16 LM-head projection. The kernel contract checks both for byte equality with the kernels they replace, and records the new CUDA launches' nvcc 13.0 registers and shared memory on sm_80, 86, 89, 120 and 121. A greedy forward keeps the MTP drafter's rows like the plain one (#6412).
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
