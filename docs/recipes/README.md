@@ -45,6 +45,8 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
 
+[NVIDIA inference from a Mac](mac-nvidia.md) describes the HTTP client path and the unqualified guest and cluster scopes.
+
 ## Hexagon GGUF inspection
 
 ```sh
