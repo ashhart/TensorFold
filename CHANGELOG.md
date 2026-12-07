@@ -202,6 +202,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 - GLM on Metal: `TF_GLM_STARTUP_WARMUP=1` (opt-in, off by default) drains residency through one waited probe before readiness and, when the checkpoint's MTP head is the drafter, runs the served draft, ahead and verify path once; startup only, with no request output (#4503).
+- GLM on Metal: opt in to a waited residency probe and served MTP warm-up before readiness with `TF_GLM_STARTUP_WARMUP=1` (#4503).
 
 - Inkling 2 Mini DSpark on Metal: the block attends on the M5 tensor units, so a hold stays near flat in context (10.55 to 5.63 ms at 128K) (#4660). Thanks to @sethforprivacy.
 
