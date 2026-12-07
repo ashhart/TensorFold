@@ -25,7 +25,7 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     d.api.cuLaunchKernel = Fake.launch;
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
     var k: ops.Kernels = undefined;
-    k.prompt_64x16 = .{ .d = &d, .handle = @ptrFromInt(15) };
+    k.prompt_64x16 = .{ .d = &d, .handle = @ptrFromInt(16) };
     k.prompt_64x16_served = true;
     k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
     k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
@@ -41,7 +41,7 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     };
     for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
-        try std.testing.expectEqual(@as(usize, 15), Fake.function);
+        try std.testing.expectEqual(@as(usize, 16), Fake.function);
         try std.testing.expectEqual([3]u32{ 32, @intCast(shape[0] / 16), 1 }, Fake.grid);
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, true);
         try std.testing.expectEqual(@as(usize, 13), Fake.function);
@@ -61,11 +61,11 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
         try std.testing.expectEqual(@as(usize, 13), Fake.function);
         try std.testing.expectEqual([3]u32{ 64, @intCast(shape[0] / 16), 1 }, Fake.grid);
-        try std.testing.expectEqualSlices(u64, &.{ 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], 0 }, &Fake.args);
+        try std.testing.expectEqualSlices(u64, &.{ 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], 0 }, Fake.args[0..7]);
         // the contract still runs the 64x16 kernel there, so its served shapes are checked, not refused
         const checked = ops.contractKernels(&k);
         try ops.rowdot(&checked, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
-        try std.testing.expectEqual(@as(usize, 15), Fake.function);
+        try std.testing.expectEqual(@as(usize, 16), Fake.function);
         try std.testing.expectEqual([3]u32{ 32, @intCast(shape[0] / 16), 1 }, Fake.grid);
     }
     k.prompt_64x16 = null; // an image without the kernel: serving and the contract both take the staged kernel
