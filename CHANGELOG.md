@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
+
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
 
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
@@ -327,7 +329,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
-- MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#6747).
 
 ## 1.3.10
 
