@@ -264,7 +264,7 @@ pub fn Gpu(comptime M: type) type {
             p.n = @intCast(n - skip);
             const elem: usize = if (w.params.scale_kind == .f32) 4 else 2;
             const w_row: usize = switch (w.params.format) {
-                .bf16 => k * 2,
+                .bf16, .f16 => k * 2,
                 .mlx4, .nvfp4 => k / 2,
                 .mlx8, .fp8 => k,
             };

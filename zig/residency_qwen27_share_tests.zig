@@ -162,7 +162,7 @@ test "residency owner Qwen27 share: program-only room refuses and exact payload 
         }
     }
     try t.expectError(error.BadAneShare, share_owner.Share.admissionBytes(c, 256, 0));
-    try t.expectError(error.BadAneShare, share_owner.Share.admissionBytes(c, 256, 17));
+    try t.expectError(error.BadAneShare, share_owner.Share.admissionBytes(c, 256, share_owner.max_slices + 1));
     c.hidden = std.math.maxInt(u32);
     c.layers = std.math.maxInt(u32);
     try t.expectError(error.Overflow, share_owner.Share.admissionBytes(c, std.math.maxInt(u32), 16));
