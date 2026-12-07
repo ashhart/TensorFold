@@ -23,6 +23,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const sm110 = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"SM110"} }));
     b.step("test-qwen35-sm110-host", "SM110 startup refusals without device or weight loading").dependOn(&sm110.step);
     step.dependOn(&sm110.step);
+    const sm70 = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"SM70"} }));
+    b.step("test-qwen35-sm70-host", "SM70 startup refusals and the FP16 opt-in without device or weight loading").dependOn(&sm70.step);
+    step.dependOn(&sm70.step);
     const sm110_driver = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/driver_sm110_host_test.zig"),
         .target = host,

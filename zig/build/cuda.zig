@@ -544,10 +544,7 @@ pub fn distServerAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     var images: [kernels.len]?std.Build.LazyPath = @splat(null);
     const empty = b.addWriteFiles();
     if (prebuilt) |dir| for (kernels, &images) |k, *image| {
-        image.* = if (catalog.anyImage(&.{k}, release_sms))
-            b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) }))
-        else
-            empty.add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
+        image.* = @import("cuda_fatbin.zig").releaseImage(b, empty, dir, k, release_sms);
     };
     const cuda = @import("cuda_runtime.zig").runtimeWithTargets(b, target, optimize, if (prebuilt != null) &images else &.{}, null, release_sms);
     const mods = family(b, target, optimize, cuda, draft_ids);
@@ -562,10 +559,7 @@ pub fn checkDistFatbins(b: *std.Build, dir: []const u8, privacy_tool: *std.Build
     const tool = b.addExecutable(.{ .name = "check-fatbins", .root_module = b.createModule(.{ .root_source_file = b.path("zig/build/check_fatbins.zig"), .target = b.graph.host }) });
     const check = b.addRunArtifact(tool);
     check.addArg(release_sms);
-    for (kernels) |k| {
-        if (!catalog.anyImage(&.{k}, release_sms)) continue;
-        check.addFileArg(b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) })));
-    }
+    for (kernels) |k| if (catalog.anyImage(&.{k}, release_sms)) check.addFileArg(b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) })));
     const privacy = @import("cuda_release_paths.zig").directory(b, privacy_tool, b.graph.cwdRelativePath(dir));
     privacy.dependOn(&check.step);
     return privacy;

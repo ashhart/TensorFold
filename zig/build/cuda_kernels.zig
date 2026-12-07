@@ -70,7 +70,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "qwen4_gdn", .flags = glue },
     .{ .name = "qwen4_hc", .flags = glue },
     .{ .name = "qwen4_ple", .flags = glue },
-    .{ .name = "qwen4_dflash2", .flags = glue }, // ours: Qwen4's DFlash2 draft conv, RoPE and head-major gather
+    .{ .name = "qwen4_dflash2", .flags = glue, .min_sm = 80 }, // ours: Qwen4's DFlash2 draft conv, RoPE and head-major gather
     .{ .name = "attn_train", .flags = &.{"-O3"} },
     .{ .name = "qwen27_train", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "gdn_train", .flags = &.{ "-O3", "--fmad=false" } },
@@ -144,7 +144,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "ck_lane", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // lane4.cu A8, FP8 x FP8; sm_12xa fp8 mma
     .{ .name = "ck_experts", .flags = &.{"-O3"}, .arch_specific = true, .min_sm = 80 }, // ours: NVFP4 x NVFP4 experts (sm_121a)
     .{ .name = "norms", .flags = &.{"-O3"} }, // ours: RMS norm rows for every family (cuda/norms.zig)
-    .{ .name = "nvfp4_round", .flags = &.{"-O3"} }, // ours: bf16 rows rounded to NVFP4 in place (cuda/nvfp4_round.zig)
+    .{ .name = "nvfp4_round", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: bf16 rows rounded to NVFP4 in place (cuda/nvfp4_round.zig)
     .{ .name = "embed_rows", .flags = &.{"-O3"} }, // ours: MLX affine and bf16 token rows (cuda/embed_rows.zig)
     .{ .name = "lfm2", .flags = glue }, // ours: LFM2's short convolution, QK norm and rotary, gates and label rows
     .{ .name = "lfm2_moe", .flags = glue }, // ours: LFM2.5-24B-A2B's router, Liquid's 3-tap conv and commit (liquid_conv.cuh)
@@ -155,8 +155,8 @@ pub const kernels = [_]Kernel{
     .{ .name = "nemo_audio", .flags = glue }, // ours: Nemotron Transcribe's audio encoder glue and head-64 attention
     .{ .name = "moss_image_decoder", .flags = glue }, // ours: MOSS-Image's fp32 decoder (unpack, convolutions, norms)
     .{ .name = "moss_image_encoder", .flags = glue }, // ours: MOSS-Image's prompt encoder (Qwen3.5 norms, rotary, delta rule)
-    .{ .name = "ricursive_tp2_draft", .flags = &.{"-O3"} }, // ours: Ripple's DFlash2 drafter at two ranks (tap gathers, convolutions, attention, top-k)
-    .{ .name = "ricursive_tp2", .flags = glue }, // ours: two-rank Ripple (embedding, lerp, gate, SwiGLU, norms, sums)
+    .{ .name = "ricursive_tp2_draft", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: Ripple's DFlash2 drafter at two ranks (tap gathers, convolutions, attention, top-k)
+    .{ .name = "ricursive_tp2", .flags = glue, .min_sm = 80 }, // ours: two-rank Ripple (embedding, lerp, gate, SwiGLU, norms, sums)
     .{ .name = "tree_round", .flags = &.{"-O3"} }, // ours: verified tree rounds for every family (cuda/tree_round.zig)
     .{ .name = "act_rows", .flags = &.{"-O3"} }, // ours: SwiGLU, output gates, group sums (cuda/act_rows.zig)
     .{ .name = "gemma4_ple", .flags = &.{"-O3"} }, // ours: Gemma 4 E-series per-layer inputs (gemma4/cuda_ple.zig)
@@ -168,7 +168,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "topk_rows", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's exact row top-k (cuda/topk_rows.zig)
     .{ .name = "sparse_index", .flags = &.{ "-O3", "--ftz=false" } }, // ours: every family's indexer scores and block summaries
     // ours: every family's indexer over its streams' caches (cuda/sparse_rows.zig)
-    .{ .name = "sparse_rows", .flags = &.{ "-O3", "--ftz=false" } },
+    .{ .name = "sparse_rows", .flags = &.{ "-O3", "--ftz=false" }, .min_sm = 80 },
     // ours: two-stage indexer pools (cuda/sparse_pool.zig)
     .{ .name = "sparse_pool", .flags = &.{ "-O3", "--ftz=false" }, .min_sm = 80 },
     .{ .name = "block_attention", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: a drafter's block over its context (cuda/block_attention.zig)
@@ -208,7 +208,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "ernie5_5_hca", .src = "ernie5_5/hca", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's HCA compressor
     .{ .name = "ernie5_5_hca_attn", .src = "ernie5_5/hca_attn", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: ERNIE 5.5's HCA attention
     .{ .name = "ernie5_5_moe", .src = "ernie5_5/moe", .flags = &.{"-O3"} }, // ours: ERNIE 5.5's router
-    .{ .name = "gigachat4_norm", .src = "gigachat4/gated_norm", .flags = glue }, // ours: GigaChat 4's GatedNorm
+    .{ .name = "gigachat4_norm", .src = "gigachat4/gated_norm", .flags = glue, .min_sm = 80 }, // ours: GigaChat 4's GatedNorm
     .{ .name = "minimax_m3", .flags = glue }, // ours: MiniMax-M3.1-Flash's glue (norms, RoPE prep, routing, DSpark, tower RoPE)
     .{ .name = "minimax_m3_attn", .flags = glue, .min_sm = 80 }, // ours: MiniMax-M3.1-Flash's indexer and block-sparse attention
     .{ .name = "idol", .flags = glue, .min_sm = 80 }, // ours: Idol's denoiser glue and its fp16 head-64 attention
@@ -220,7 +220,7 @@ pub const kernels = [_]Kernel{
     // ours: Inkling 2's DSpark drafter glue
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
-    .{ .name = "ricursive_dflash2_attn", .flags = glue }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
+    .{ .name = "ricursive_dflash2_attn", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)
     // ours: Inkling 2's grouped experts, plus Mini's tensor-path epilogue and ascending combine
@@ -230,7 +230,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "inkling2_loop_math", .src = "inkling2/loop_math", .flags = &.{"-O3"} }, // Mini residuals, cross-pass messages, gates and split QKV
     // ours: Inkling 2's vision tower glue
     .{ .name = "inkling2_vision", .src = "inkling2/vision", .flags = glue },
-    .{ .name = "ricursive_dflash2", .flags = glue }, // ours: Ripple's DFlash2 drafter glue (norms, attention prep, block conv, SiLU), dflash2.metal step for step
+    .{ .name = "ricursive_dflash2", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 drafter glue (norms, attention prep, block conv, SiLU), dflash2.metal step for step
     .{ .name = "glm_quant", .flags = torch_ops }, // ours: GLM's draft-only weight quantizers, torch at load in the Python family
     .{ .name = "exl3_linear", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/linear.cu's device code, tensorfold_exl3_linear_v5
     .{ .name = "exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/experts.cu's device code, tensorfold_exl3_experts

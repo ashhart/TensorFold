@@ -9,6 +9,12 @@ pub const Target = catalog.Target;
 pub const Profile = catalog.Profile;
 pub const profile = catalog.profile;
 
+/// A prebuilt release image of `k`, or an empty stand-in from `empty` when `sms` holds no target `k` builds for.
+pub fn releaseImage(b: *std.Build, empty: *std.Build.Step.WriteFile, dir: []const u8, k: Kernel, sms: []const u8) std.Build.LazyPath {
+    if (!catalog.anyImage(&.{k}, sms)) return empty.add(b.fmt("unsupported-{s}.fatbin", .{k.name}), "");
+    return b.graph.cwdRelativePath(b.pathJoin(&.{ dir, b.fmt("{s}.fatbin", .{k.name}) }));
+}
+
 pub fn fatbin(b: *std.Build, nvcc: []const u8, version: std.Build.LazyPath, k: Kernel, sms: []const u8) std.Build.LazyPath {
     return fatbinGuarded(b, nvcc, version, k, sms, null);
 }
