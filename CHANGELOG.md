@@ -54,6 +54,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 
+- Inkling 2 on XPU (Arc Pro B70), contract only: attention kernels and their launch plan, the Xe2 DPAS host model with vectors measured on the card, and kernel-contract cases byte-equal to the frozen baseline with five planted controls. The engine is not wired: the XPU open still refuses Inkling 2 Mini by name. Thanks @Mirrdhyn (#5525).
+
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
