@@ -55,4 +55,5 @@ pub fn add(s: *Set, device: mtl.Device) !void {
     try s.rawFrom("glm", "wide-rows-gather", &.{ ks.core_row_projection, ks.glm_glue, ks.glm_rows, ks.glm_gather }, wide.gather_source);
     try s.rawFrom("glm", "wide-kda-pre", &.{kda}, try wide.kdaPreSource(s.a, kda));
     try s.rawFrom("glm", "wide-kda-fg", &.{ ks.core_row_projection, kda }, try wide.kdaFgSource(s.a, kda));
+    try s.raw("glm", "pocket", ks.glm_pocket);
 }
