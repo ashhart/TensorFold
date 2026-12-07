@@ -37,9 +37,9 @@ const IOC_WRITE = 1;
 const IOC_READ = 2;
 
 fn iowr(nr: usize, size: usize) usize {
-    const dir = (IOC_WRITE | IOC_READ) << @intCast(DRM_DIR_NR_BITS + DRM_NR_BITS + DRM_TYPE_BITS + DRM_SIZE_BITS);
-    const typ = @as(usize, DRM_IOCTL_BASE) << @intCast(DRM_NR_BITS + DRM_SIZE_BITS);
-    return dir | typ | @as(usize, nr) << @intCast(DRM_SIZE_BITS) | size;
+    const dir = (IOC_WRITE | IOC_READ) << @intCast(DRM_NR_BITS + DRM_TYPE_BITS + DRM_SIZE_BITS);
+    const typ = @as(usize, DRM_IOCTL_BASE) << @intCast(DRM_NR_BITS);
+    return dir | @as(usize, size) << @intCast(DRM_NR_BITS + DRM_TYPE_BITS) | typ | nr;
 }
 
 const DRM_IOCTL_VERSION = iowr(0x00, @sizeOf(DrmVersion));
@@ -48,18 +48,18 @@ const DrmVersion = extern struct {
     version_major: i32,
     version_minor: i32,
     version_patchlevel: i32,
-    name_len: i32,
+    name_len: usize,
     name: usize,
-    date_len: i32,
+    date_len: usize,
     date: usize,
-    desc_len: i32,
+    desc_len: usize,
     desc: usize,
 };
 
 const DrmAneBoInit = extern struct {
-    size: u64,
     handle: u32,
     pad: u32,
+    size: u64,
     offset: u64,
 };
 
@@ -105,9 +105,7 @@ const DrmAneProgLookup = extern struct {
 
 const DrmAneProcCreate = extern struct {
     prog_id: u32,
-    pad: u32,
     proc_id_out: u32,
-    pad2: u32,
 };
 
 const DrmAneExecIo = extern struct {
@@ -133,7 +131,6 @@ const DrmAneProgRelease = extern struct {
     prog_id: u32,
     pad: u32,
     held_out: u32,
-    pad2: u32,
 };
 
 const abi_major = 2; // ANE_ABI_M2_MAJOR
@@ -224,10 +221,10 @@ pub const Buffer = struct {
 
     pub fn init(device: *const Device, bytes: usize) Error!Buffer {
         var args = DrmAneBoInit{ .size = bytes, .handle = 0, .pad = 0, .offset = 0 };
-        ioctl(device.fd, iowr(DRM_ANE_BO_INIT, @sizeOf(DrmAneBoInit)), &args) catch return Error.Buffer;
+        ioctl(device.fd, iowr(0x40 + DRM_ANE_BO_INIT, @sizeOf(DrmAneBoInit)), &args) catch return Error.Buffer;
         const page = std.heap.pageSize();
         const map_len = std.mem.alignForward(usize, bytes, page);
-        const map = std.posix.mmap(null, map_len, std.posix.PROT.READ | std.posix.PROT.WRITE, .{ .TYPE = .SHARED }, device.fd, @intCast(args.offset)) catch return Error.Buffer;
+        const map = std.posix.mmap(null, map_len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, device.fd, @intCast(args.offset)) catch return Error.Buffer;
         return .{ .device = device, .handle = args.handle, .map = map[0..bytes] };
     }
 
@@ -240,7 +237,7 @@ pub const Buffer = struct {
         const map_len = std.mem.alignForward(usize, b.map.len, page);
         std.posix.munmap(@alignCast(b.map.ptr[0..map_len]));
         var args = DrmAneBoFree{ .handle = b.handle, .pad = 0 };
-        ioctl(b.device.fd, iowr(DRM_ANE_BO_FREE, @sizeOf(DrmAneBoFree)), &args) catch {};
+        ioctl(b.device.fd, iowr(0x40 + DRM_ANE_BO_FREE, @sizeOf(DrmAneBoFree)), &args) catch {};
     }
 };
 
@@ -292,7 +289,7 @@ pub const Program = struct {
             .pad = 0,
         };
         // Digest lookup first: a resident program keeps its identity and the reload is only a PROC_CREATE.
-        const d = try ane_format.digest(gpa, model.sections);
+        const d = ane_format.digest(gpa, &model.sections) catch return Error.Program;
         var lookup = DrmAneProgLookup{
             .digest_ptr = @intFromPtr(&d),
             .digest_len = 32,
@@ -300,21 +297,21 @@ pub const Program = struct {
             .found_out = 0,
             .prog_id_out = 0,
         };
-        ioctl(device.fd, iowr(DRM_ANE_PROG_LOOKUP, @sizeOf(DrmAneProgLookup)), &lookup) catch {};
+        ioctl(device.fd, iowr(0x40 + DRM_ANE_PROG_LOOKUP, @sizeOf(DrmAneProgLookup)), &lookup) catch {};
         if (lookup.found_out == 1) {
             load.prog_id_out = lookup.prog_id_out;
         } else {
-            ioctl(device.fd, iowr(DRM_ANE_PROG_LOAD, @sizeOf(DrmAneProgLoad)), &load) catch return Error.Program;
+            ioctl(device.fd, iowr(0x40 + DRM_ANE_PROG_LOAD, @sizeOf(DrmAneProgLoad)), &load) catch return Error.Program;
         }
         const prog_id = load.prog_id_out;
-        var create = DrmAneProcCreate{ .prog_id = prog_id, .pad = 0, .proc_id_out = 0, .pad2 = 0 };
-        ioctl(device.fd, iowr(DRM_ANE_PROC_CREATE, @sizeOf(DrmAneProcCreate)), &create) catch return Error.Process;
+        var create = DrmAneProcCreate{ .prog_id = prog_id, .proc_id_out = 0 };
+        ioctl(device.fd, iowr(0x40 + DRM_ANE_PROC_CREATE, @sizeOf(DrmAneProcCreate)), &create) catch return Error.Process;
         return .{ .device = device, .prog_id = prog_id, .proc_id = create.proc_id_out };
     }
 
     pub fn deinit(p: *const Program) void {
-        var rel = DrmAneProgRelease{ .prog_id = p.prog_id, .pad = 0, .held_out = 0, .pad2 = 0 };
-        ioctl(p.device.fd, iowr(DRM_ANE_PROG_RELEASE, @sizeOf(DrmAneProgRelease)), &rel) catch {};
+        var rel = DrmAneProgRelease{ .prog_id = p.prog_id, .pad = 0, .held_out = 0 };
+        ioctl(p.device.fd, iowr(0x40 + DRM_ANE_PROG_RELEASE, @sizeOf(DrmAneProgRelease)), &rel) catch {};
     }
 
     /// Builds the exec_io list in the model's io order and runs once; returns after the firmware wrote every output.
@@ -338,13 +335,13 @@ pub const Program = struct {
         var args = DrmAneExec{
             .prog_id = p.prog_id,
             .proc_id = p.proc_id,
-            .priority = 0,
+            .priority = 2, // ANE_M2_PRIORITY_DEFAULT; the header says 2..7
             .timeout_ms = 5000,
             .count = @intCast(buffers.len),
             .pad = 0,
             .io_ptr = @intFromPtr(&ios),
         };
-        ioctl(p.device.fd, iowr(DRM_ANE_EXEC, @sizeOf(DrmAneExec)), &args) catch return Error.Exec;
+        ioctl(p.device.fd, iowr(0x40 + DRM_ANE_EXEC, @sizeOf(DrmAneExec)), &args) catch return Error.Exec;
     }
 };
 
