@@ -1,4 +1,4 @@
-//! RTX 5090 Mobile qualification of the default small-row FP8 prompt tile.
+//! RTX 5090 Mobile qualification of the opt-in small-row FP8 prompt tile; run with TF_QMMF_PROMPT16_SMALLM=1.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
