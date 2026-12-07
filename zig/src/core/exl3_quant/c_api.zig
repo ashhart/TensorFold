@@ -1,0 +1,407 @@
+//! C-ABI shared library entry points for the Metal EXL3 quantizer (`libtf_exl3_quant.dylib`).
+const std = @import("std");
+const params = @import("params.zig");
+const pack = @import("pack.zig");
+const metal_engine = @import("metal_engine.zig");
+
+const gpa = std.heap.c_allocator;
+
+/// C-ABI per-layer quantization options (32 bytes, natural 8-byte alignment).
+pub const TfExl3Options = extern struct {
+    halves: u16,
+    codebook: u8,
+    transpose_nk: u8,
+    out_scales: u8,
+    refit_svh: u8,
+    reserved: u16 = 0, // bit 0 = fast_sram (12-bit SRAM DDFSE)
+    tile_batch: u32 = 0,
+    workspace_mib: u32 = 0,
+    seed: u64 = 0,
+    damp: f64 = 0.0,
+};
+
+/// C-ABI quantized layer output buffers and quality telemetry (104 bytes, natural 8-byte alignment).
+pub const TfExl3Result = extern struct {
+    trellis: ?[*]i16 = null,
+    suh: ?[*]u16 = null,
+    svh: ?[*]u16 = null,
+    trellis_len: u64 = 0,
+    k_orig: u64 = 0,
+    n_orig: u64 = 0,
+    k_pad: u64 = 0,
+    n_pad: u64 = 0,
+    rel_err: f64 = 0.0,
+    proxy_err: f64 = 0.0,
+    snr_db: f64 = 0.0,
+    damp_used: f64 = 0.0,
+    halves: u16 = 0,
+    codebook: u8 = 0,
+    data_free: u8 = 0,
+    reserved: u32 = 0,
+};
+
+comptime {
+    if (@sizeOf(TfExl3Options) != 32) @compileError("TfExl3Options ABI size mismatch");
+    if (@sizeOf(TfExl3Result) != 104) @compileError("TfExl3Result ABI size mismatch");
+}
+
+/// Opaque C-ABI context holding the Metal quantizer pipelines, device, and last error text.
+pub const TfExl3Ctx = struct {
+    quantizer: metal_engine.Quantizer,
+    default_workspace_mib: u32,
+    err_buf: [512]u8 = @splat(0),
+
+    fn setError(self: *TfExl3Ctx, comptime fmt: []const u8, args: anytype) void {
+        const msg = std.fmt.bufPrint(&self.err_buf, fmt, args) catch self.err_buf[0 .. self.err_buf.len - 1];
+        const term = @min(msg.len, self.err_buf.len - 1);
+        self.err_buf[term] = 0;
+    }
+
+    fn clearError(self: *TfExl3Ctx) void {
+        self.err_buf[0] = 0;
+    }
+};
+
+threadlocal var global_err_buf: [512]u8 = @splat(0);
+
+fn setGlobalError(comptime fmt: []const u8, args: anytype) void {
+    const msg = std.fmt.bufPrint(&global_err_buf, fmt, args) catch global_err_buf[0 .. global_err_buf.len - 1];
+    const term = @min(msg.len, global_err_buf.len - 1);
+    global_err_buf[term] = 0;
+}
+
+fn parseCodebook(code: u8) ?params.Codebook {
+    return switch (code) {
+        0 => .inst3,
+        1 => .mcg,
+        2 => .mul1,
+        else => null,
+    };
+}
+
+fn codebookCode(cb: params.Codebook) u8 {
+    return switch (cb) {
+        .inst3 => 0,
+        .mcg => 1,
+        .mul1 => 2,
+    };
+}
+
+fn transposeNkToKn(src_nk: []const f32, dst_kn: []f32, k: usize, n: usize) void {
+    const tile: usize = 32;
+    const n_tiles = (n + tile - 1) / tile;
+    const cpus = if (k * n < 262_144) 1 else (std.Thread.getCpuCount() catch 1);
+    const nt = @min(@min(cpus, 16), n_tiles);
+    const Ctx = struct { src: []const f32, dst: []f32, k: usize, n: usize, n_tiles: usize };
+    const ctx = Ctx{ .src = src_nk, .dst = dst_kn, .k = k, .n = n, .n_tiles = n_tiles };
+    const worker = struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            var rt: usize = tid;
+            while (rt < c.n_tiles) : (rt += n_t) {
+                const r0 = rt * tile;
+                const r_end = @min(r0 + tile, c.n);
+                var c0: usize = 0;
+                while (c0 < c.k) : (c0 += tile) {
+                    const c_end = @min(c0 + tile, c.k);
+                    var r = r0;
+                    while (r < r_end) : (r += 1) {
+                        const src_row = c.src[r * c.k ..];
+                        var col = c0;
+                        while (col < c_end) : (col += 1) {
+                            c.dst[col * c.n + r] = src_row[col];
+                        }
+                    }
+                }
+            }
+        }
+    }.run;
+    if (nt <= 1) {
+        worker(ctx, 0, 1);
+        return;
+    }
+    var threads: [16]std.Thread = undefined;
+    var spawned: usize = 0;
+    for (1..nt) |tid| {
+        threads[spawned] = std.Thread.spawn(.{}, worker, .{ ctx, tid, nt }) catch {
+            for (tid..nt) |rem| worker(ctx, rem, nt);
+            break;
+        };
+        spawned += 1;
+    }
+    worker(ctx, 0, nt);
+    for (threads[0..spawned]) |t| t.join();
+}
+
+/// Creates a Metal EXL3 quantizer context; pass 0 for default 512 MiB workspace budget.
+pub export fn tf_exl3_ctx_create(workspace_mib: u32) callconv(.c) ?*TfExl3Ctx {
+    global_err_buf[0] = 0;
+    const default_mib: u32 = if (workspace_mib == 0) 512 else workspace_mib;
+    const ctx = gpa.create(TfExl3Ctx) catch {
+        setGlobalError("OutOfMemory allocating TfExl3Ctx", .{});
+        return null;
+    };
+    ctx.* = .{
+        .quantizer = metal_engine.Quantizer.init(gpa, default_mib) catch |err| {
+            gpa.destroy(ctx);
+            setGlobalError("Metal quantizer init failed: {s}", .{@errorName(err)});
+            return null;
+        },
+        .default_workspace_mib = default_mib,
+    };
+    return ctx;
+}
+
+/// Destroys a quantizer context and releases all Metal pipelines and buffers.
+pub export fn tf_exl3_ctx_destroy(ctx_opt: ?*TfExl3Ctx) callconv(.c) void {
+    const ctx = ctx_opt orelse return;
+    ctx.quantizer.deinit();
+    gpa.destroy(ctx);
+}
+
+/// Quantizes one dense weight matrix [K, N] (or [N, K] if transpose_nk != 0) into EXL3 trellis + scales.
+pub export fn tf_exl3_quantize_layer(
+    ctx_opt: ?*TfExl3Ctx,
+    w_ptr_opt: ?[*]const f32,
+    k_orig_u64: u64,
+    n_orig_u64: u64,
+    h_ptr_opt: ?[*]const f64,
+    opts_opt: ?*const TfExl3Options,
+    out_opt: ?*TfExl3Result,
+) callconv(.c) i32 {
+    return tf_exl3_quantize_layer_ex(ctx_opt, w_ptr_opt, k_orig_u64, n_orig_u64, h_ptr_opt, opts_opt, out_opt, null);
+}
+
+/// Quantizes one matrix and optionally writes the refitted FP32 weight (`[K, N]` or `[N, K]`) to `w_hat_out`.
+pub export fn tf_exl3_quantize_layer_ex(
+    ctx_opt: ?*TfExl3Ctx,
+    w_ptr_opt: ?[*]const f32,
+    k_orig_u64: u64,
+    n_orig_u64: u64,
+    h_ptr_opt: ?[*]const f64,
+    opts_opt: ?*const TfExl3Options,
+    out_opt: ?*TfExl3Result,
+    w_hat_out_opt: ?[*]f32,
+) callconv(.c) i32 {
+    const ctx = ctx_opt orelse {
+        setGlobalError("ctx is null", .{});
+        return -1;
+    };
+    ctx.clearError();
+    const out = out_opt orelse {
+        ctx.setError("out_result is null", .{});
+        return -1;
+    };
+    out.* = .{};
+    const w_ptr = w_ptr_opt orelse {
+        ctx.setError("w_ptr is null", .{});
+        return -1;
+    };
+    const c_opts = opts_opt orelse {
+        ctx.setError("opts is null", .{});
+        return -1;
+    };
+    const k_orig = std.math.cast(usize, k_orig_u64) orelse {
+        ctx.setError("k_orig overflows usize", .{});
+        return -3;
+    };
+    const n_orig = std.math.cast(usize, n_orig_u64) orelse {
+        ctx.setError("n_orig overflows usize", .{});
+        return -3;
+    };
+    if (k_orig == 0 or n_orig == 0) {
+        ctx.setError("k_orig and n_orig must be non-zero", .{});
+        return -3;
+    }
+    const cb = parseCodebook(c_opts.codebook) orelse {
+        ctx.setError("invalid codebook id {d}", .{c_opts.codebook});
+        return -2;
+    };
+    const defaults: params.Options = .{};
+    const opts: params.Options = .{
+        .width = .{ .halves = c_opts.halves },
+        .codebook = cb,
+        .seed = if (c_opts.seed == 0) defaults.seed else c_opts.seed,
+        .out_scales = c_opts.out_scales != 0,
+        .refit_svh = c_opts.refit_svh != 0,
+        .damp = if (!std.math.isFinite(c_opts.damp) or c_opts.damp <= 0.0) defaults.damp else c_opts.damp,
+        .tile_batch = c_opts.tile_batch,
+        .workspace_mib = if (c_opts.workspace_mib == 0) ctx.default_workspace_mib else c_opts.workspace_mib,
+        .fast_sram = (c_opts.reserved & 1) != 0,
+    };
+    params.validateOptions(opts) catch |err| {
+        ctx.setError("invalid options: {s}", .{@errorName(err)});
+        return if (err == error.UnsupportedExl3Width) -2 else -3;
+    };
+    const w_elems = std.math.mul(usize, k_orig, n_orig) catch {
+        ctx.setError("weight element count overflow", .{});
+        return -3;
+    };
+    var owned_w: ?[]f32 = null;
+    defer if (owned_w) |buf| gpa.free(buf);
+    const w_kn: []const f32 = if (c_opts.transpose_nk != 0) blk: {
+        const tmp = gpa.alloc(f32, w_elems) catch {
+            ctx.setError("OutOfMemory transposing weight matrix", .{});
+            return -4;
+        };
+        owned_w = tmp;
+        transposeNkToKn(w_ptr[0..w_elems], tmp, k_orig, n_orig);
+        break :blk tmp;
+    } else w_ptr[0..w_elems];
+
+    const h_kk: ?[]const f64 = if (h_ptr_opt) |hp| blk: {
+        const h_elems = std.math.mul(usize, k_orig, k_orig) catch {
+            ctx.setError("hessian element count overflow", .{});
+            return -3;
+        };
+        break :blk hp[0..h_elems];
+    } else null;
+
+    var owned_hat: ?[]f32 = null;
+    defer if (owned_hat) |buf| gpa.free(buf);
+    const hat_kn: ?[]f32 = if (w_hat_out_opt) |hp| blk: {
+        if (c_opts.transpose_nk == 0) break :blk hp[0..w_elems];
+        const tmp = gpa.alloc(f32, w_elems) catch {
+            ctx.setError("OutOfMemory allocating w_hat transpose buffer", .{});
+            return -4;
+        };
+        owned_hat = tmp;
+        break :blk tmp;
+    } else null;
+
+    var layer = ctx.quantizer.quantizeLayerWithDeq(gpa, w_kn, k_orig, n_orig, h_kk, opts, hat_kn) catch |err| {
+        ctx.setError("quantizeLayer failed: {s}", .{@errorName(err)});
+        return switch (err) {
+            error.OutOfMemory => -4,
+            error.UnsupportedExl3Width => -2,
+            error.InvalidShape, error.InvalidDamping => -3,
+            else => -5,
+        };
+    };
+    if (w_hat_out_opt) |hp| {
+        if (c_opts.transpose_nk != 0) transposeNkToKn(owned_hat.?, hp[0..w_elems], n_orig, k_orig);
+    }
+    out.* = .{
+        .trellis = layer.trellis.ptr,
+        .suh = @ptrCast(layer.suh.ptr),
+        .svh = @ptrCast(layer.svh.ptr),
+        .trellis_len = @intCast(layer.trellis.len),
+        .k_orig = @intCast(layer.stats.k_orig),
+        .n_orig = @intCast(layer.stats.n_orig),
+        .k_pad = @intCast(layer.stats.k_pad),
+        .n_pad = @intCast(layer.stats.n_pad),
+        .rel_err = layer.stats.rel_err,
+        .proxy_err = layer.stats.proxy_err,
+        .snr_db = layer.stats.snr_db,
+        .damp_used = layer.stats.damp_used,
+        .halves = layer.width.halves,
+        .codebook = codebookCode(layer.codebook),
+        .data_free = @intFromBool(layer.stats.data_free),
+        .reserved = 0,
+    };
+    layer = undefined;
+    return 0;
+}
+
+/// Frees result buffers returned by `tf_exl3_quantize_layer` and clears pointers.
+pub export fn tf_exl3_free_result(result_opt: ?*TfExl3Result) callconv(.c) void {
+    const res = result_opt orelse return;
+    if (res.trellis) |p| {
+        gpa.free(p[0..@intCast(res.trellis_len)]);
+        res.trellis = null;
+    }
+    if (res.suh) |p| {
+        gpa.free(p[0..@intCast(res.k_pad)]);
+        res.suh = null;
+    }
+    if (res.svh) |p| {
+        gpa.free(p[0..@intCast(res.n_pad)]);
+        res.svh = null;
+    }
+    res.trellis_len = 0;
+}
+
+/// Pure-CPU EXL3 dequantization into [k_pad, n_pad] (or [n_pad, k_pad] if transpose_nk != 0) FP32 weights.
+pub export fn tf_exl3_dequantize_f32(
+    trellis_opt: ?[*]const i16,
+    trellis_len_u64: u64,
+    suh_opt: ?[*]const u16,
+    svh_opt: ?[*]const u16,
+    k_pad_u64: u64,
+    n_pad_u64: u64,
+    halves: u16,
+    codebook_id: u8,
+    transpose_nk: u8,
+    out_w_opt: ?[*]f32,
+) callconv(.c) i32 {
+    global_err_buf[0] = 0;
+    const trellis_ptr = trellis_opt orelse {
+        setGlobalError("trellis_ptr is null", .{});
+        return -1;
+    };
+    const suh_ptr = suh_opt orelse {
+        setGlobalError("suh_ptr is null", .{});
+        return -1;
+    };
+    const svh_ptr = svh_opt orelse {
+        setGlobalError("svh_ptr is null", .{});
+        return -1;
+    };
+    const out_ptr = out_w_opt orelse {
+        setGlobalError("out_w_ptr is null", .{});
+        return -1;
+    };
+    const k_pad = std.math.cast(usize, k_pad_u64) orelse {
+        setGlobalError("k_pad overflows usize", .{});
+        return -3;
+    };
+    const n_pad = std.math.cast(usize, n_pad_u64) orelse {
+        setGlobalError("n_pad overflows usize", .{});
+        return -3;
+    };
+    const trellis_len = std.math.cast(usize, trellis_len_u64) orelse {
+        setGlobalError("trellis_len overflows usize", .{});
+        return -3;
+    };
+    const cb = parseCodebook(codebook_id) orelse {
+        setGlobalError("invalid codebook id {d}", .{codebook_id});
+        return -2;
+    };
+    const width: params.Width = .{ .halves = halves };
+    params.validateOptions(.{ .width = width, .codebook = cb }) catch |err| {
+        setGlobalError("invalid dequant options: {s}", .{@errorName(err)});
+        return if (err == error.UnsupportedExl3Width) -2 else -3;
+    };
+    const elems = std.math.mul(usize, k_pad, n_pad) catch {
+        setGlobalError("output size overflow", .{});
+        return -3;
+    };
+    const suh: []const f16 = @as([*]const f16, @ptrCast(suh_ptr))[0..k_pad];
+    const svh: []const f16 = @as([*]const f16, @ptrCast(svh_ptr))[0..n_pad];
+    const trellis = trellis_ptr[0..trellis_len];
+
+    if (transpose_nk == 0) {
+        pack.dequantizeLayerF32(width, cb, trellis, suh, svh, k_pad, n_pad, out_ptr[0..elems]) catch |err| {
+            setGlobalError("dequantizeLayerF32 failed: {s}", .{@errorName(err)});
+            return -3;
+        };
+        return 0;
+    }
+
+    const tmp_kn = gpa.alloc(f32, elems) catch {
+        setGlobalError("OutOfMemory allocating transpose buffer", .{});
+        return -4;
+    };
+    defer gpa.free(tmp_kn);
+    pack.dequantizeLayerF32(width, cb, trellis, suh, svh, k_pad, n_pad, tmp_kn) catch |err| {
+        setGlobalError("dequantizeLayerF32 failed: {s}", .{@errorName(err)});
+        return -3;
+    };
+    transposeNkToKn(tmp_kn, out_ptr[0..elems], n_pad, k_pad);
+    return 0;
+}
+
+/// Returns the null-terminated last error string for `ctx`, or the global error if `ctx` is null.
+pub export fn tf_exl3_last_error(ctx_opt: ?*const TfExl3Ctx) callconv(.c) [*:0]const u8 {
+    if (ctx_opt) |ctx| return @ptrCast(&ctx.err_buf);
+    return @ptrCast(&global_err_buf);
+}

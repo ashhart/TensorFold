@@ -348,6 +348,7 @@ pub fn build(b: *std.Build) void {
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);
     }
     exlr8_build.hostTests(b, target, test_step);
+    @import("zig/build/exl3_quant.zig").hostTargets(b, target, optimize, test_step);
     @import("zig/build/gemma4_exlr8.zig").hostTests(b, test_step);
     xpu_build.steps(b, target, optimize, build_options);
     video_build.steps(b, target, test_step);
