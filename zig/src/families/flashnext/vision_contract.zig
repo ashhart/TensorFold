@@ -147,14 +147,19 @@ pub fn normalizedRotation(input: []const u16, pos: [3]i32, weights: []const f32,
     }
 }
 
-pub fn referenceTableWith(p: []const u16, pos: [3]i32, weights: [3][]const f32, eps: f32, rotary: []const f32, acc: Accum, order: Order, out: []u16, magnitude: ?[]f64) void {
-    for (0..30) |head| {
-        const kind: usize = if (head < 24) 0 else if (head < 26) 1 else 2;
+pub fn referenceTableHeads(nq: usize, p: []const u16, pos: [3]i32, weights: [3][]const f32, eps: f32, rotary: []const f32, acc: Accum, order: Order, out: []u16, magnitude: ?[]f64) void {
+    const heads = nq + 2 + 4;
+    for (0..heads) |head| {
+        const kind: usize = if (head < nq) 0 else if (head < nq + 2) 1 else 2;
         const width: usize = if (kind == 2) 128 else 256;
-        const src: usize = if (kind == 0) head * 512 else if (kind == 1) 24 * 512 + (head - 24) * 256 else 24 * 512 + 4 * 256 + (head - 26) * 128;
-        const dst: usize = if (kind == 0) head * 256 else if (kind == 1) 24 * 256 + (head - 24) * 256 else 26 * 256 + (head - 26) * 128;
+        const src: usize = if (kind == 0) head * 512 else if (kind == 1) nq * 512 + (head - nq) * 256 else nq * 512 + 4 * 256 + (head - nq - 2) * 128;
+        const dst: usize = if (kind == 0) head * 256 else if (kind == 1) nq * 256 + (head - nq) * 256 else (nq + 2) * 256 + (head - nq - 2) * 128;
         normalizedRotation(p[src..][0..width], pos, weights[kind], eps, rotary, acc, order, out[dst..][0..width], if (magnitude) |m| m[dst..][0..width] else null);
     }
+}
+
+pub fn referenceTableWith(p: []const u16, pos: [3]i32, weights: [3][]const f32, eps: f32, rotary: []const f32, acc: Accum, order: Order, out: []u16, magnitude: ?[]f64) void {
+    referenceTableHeads(24, p, pos, weights, eps, rotary, acc, order, out, magnitude);
 }
 
 test "Flash Next contracts: M-RoPE scalar reference keeps text axes and distinguishes image axes" {
@@ -173,4 +178,34 @@ test "Flash Next contracts: M-RoPE scalar reference keeps text axes and distingu
         const start: usize = if (head < 26) head * 256 else 26 * 256 + (head - 26) * 128;
         try std.testing.expectEqualSlices(u16, image[0..64], image[start..][0..64]);
     }
+}
+
+test "Flash Next contracts: 35B M-RoPE scalar reference packs 16 Q, 2 KV and 4 index heads at width 9856" {
+    const pw35 = 9856;
+    const ow35 = 16 * 256 + 2 * 256 + 4 * 128;
+    const rotary = table(0, 0);
+    const w: [256]f32 = @splat(1);
+    const p: [pw35]u16 = @splat(0x3f80);
+    var text: [ow35]u16 = undefined;
+    var image: [ow35]u16 = undefined;
+    referenceTableHeads(16, &p, .{ 0, 0, 0 }, .{ &w, &w, w[0..128] }, 0, &rotary, .f64, .sequential, &text, null);
+    for (text) |h| try std.testing.expectEqual(@as(u16, 0x3f80), h);
+    referenceTableHeads(16, &p, .{ 3, 5, 7 }, .{ &w, &w, w[0..128] }, 0, &rotary, .f64, .sequential, &image, null);
+    try std.testing.expectEqualSlices(u16, &.{ 0xbf91, 0x3f9f, 0x3dc6 }, image[0..3]);
+    try std.testing.expectEqualSlices(u16, &.{ 0xbf59, 0xbf2d, 0x3fb5 }, image[32..35]);
+    for (0..22) |head| {
+        const start: usize = if (head < 18) head * 256 else 18 * 256 + (head - 18) * 128;
+        try std.testing.expectEqualSlices(u16, image[0..64], image[start..][0..64]);
+    }
+    var tagged: [pw35]u16 = @splat(0x4200); // V and raw index slices stay untouched
+    for (0..16) |q| @memset(tagged[q * 512 ..][0..256], if (q % 2 == 0) 0x3f80 else 0xbf80);
+    for (0..2) |k| @memset(tagged[8192 + k * 256 ..][0..256], if (k == 0) 0xbf80 else 0x3f80);
+    for (0..4) |i| @memset(tagged[9216 + i * 128 ..][0..128], if (i % 2 == 0) 0x3f80 else 0xbf80);
+    referenceTableHeads(16, &tagged, .{ 0, 0, 0 }, .{ &w, &w, w[0..128] }, 0, &rotary, .f64, .sequential, &text, null);
+    try std.testing.expectEqual(@as(u16, 0x3f80), text[0]);
+    try std.testing.expectEqual(@as(u16, 0xbf80), text[256]);
+    try std.testing.expectEqual(@as(u16, 0xbf80), text[16 * 256]);
+    try std.testing.expectEqual(@as(u16, 0x3f80), text[17 * 256]);
+    try std.testing.expectEqual(@as(u16, 0x3f80), text[18 * 256]);
+    try std.testing.expectEqual(@as(u16, 0xbf80), text[18 * 256 + 128]);
 }

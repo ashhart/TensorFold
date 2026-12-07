@@ -3,12 +3,14 @@ const std = @import("std");
 const mtl = @import("metal");
 const ks = @import("kernel_sources");
 const lanes = @import("lanes");
+const shape_mod = @import("flashnext_memory").shape;
+const shape_sources = @import("shape_sources.zig");
 
 /// An image's tokens: the prompt slot of its first, how many, its merged grid, and its first row of the tower's rows.
 pub const Span = struct { at: u32, n: u32, mh: u32, mw: u32, row: u32 };
 
 pub const VisPrompt = struct {
-    rows: mtl.Buffer, // [tokens, 4, 2560] bf16: the tower's rows in prompt order, once a stream as the embedding
+    rows: ?mtl.Buffer = null, // [tokens, 4, hidden] bf16: the uncached tower rows, once a stream as the embedding
     spans: []const Span,
     pos3: []const i32, // [frame_end * 3]: each slot's t, h, w below frame_end
     frame_end: u32,
@@ -49,13 +51,18 @@ pub const Prep = struct {
     prep: mtl.Pipeline,
 
     pub fn init(device: mtl.Device) !Prep {
-        return initCached(device, std.heap.page_allocator, false);
+        return initForShape(device, std.heap.page_allocator, shape_mod.flashnext_125b, false);
     }
 
     pub fn initCached(device: mtl.Device, a: std.mem.Allocator, enabled: bool) !Prep {
+        return initForShape(device, a, shape_mod.flashnext_125b, enabled);
+    }
+
+    pub fn initForShape(device: mtl.Device, a: std.mem.Allocator, s: shape_mod.Shape, enabled: bool) !Prep {
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
-        const source = try @import("rotary_cache.zig").source(arena.allocator(), ks.flashnext_mrope, enabled);
+        const shaped = try shape_sources.mrope(arena.allocator(), s, ks.flashnext_mrope);
+        const source = try @import("rotary_cache.zig").source(arena.allocator(), shaped, enabled);
         const lib = try mtl.Library.fromSource(device, source, mtl.CompileOptions.mlx());
         errdefer lib.deinit();
         return .{ .lib = lib, .prep = try mtl.Pipeline.init(device, lib, "fn_attn_prep_mrope", false) };
@@ -135,7 +142,7 @@ test "the shifted frame: text after the last image at its slot, the image's toke
     // shift 6 - 3 = 3: text 0, 1, 2 at 3, 4, 5; the image from t = 6; the next text (slot 9) at 6 + 3 = 9, its slot
     try std.testing.expectEqualSlices(i32, &.{ 3, 3, 3, 4, 4, 4, 5, 5, 5 }, p[0..9]);
     try std.testing.expectEqualSlices(i32, &.{ 6, 6, 6, 6, 6, 7, 6, 6, 8, 6, 7, 6, 6, 7, 7, 6, 7, 8 }, p[9..27]);
-    const v: VisPrompt = .{ .rows = undefined, .spans = &.{}, .pos3 = p, .frame_end = 9, .prep = undefined };
+    const v: VisPrompt = .{ .rows = null, .spans = &.{}, .pos3 = p, .frame_end = 9, .prep = undefined };
     var t: [2]i32 = undefined;
     var t3: [6]i32 = undefined;
     v.positions(9, 2, &t, &t3); // past the frame: the slot itself on every axis
@@ -174,8 +181,8 @@ test "the standard frame: a prefix's positions whatever images follow, rows past
     defer a.free(s2);
     try std.testing.expect(!std.mem.eql(i32, s1, s2[0..s1.len]));
     // past turn 1's image: slot 9 at 9 - 3 = 6 (transformers' next text position), in both frames' turn-2 tables
-    const v1: VisPrompt = .{ .rows = undefined, .spans = &one, .pos3 = p1, .frame_end = 9, .delta = @intCast(-shiftOf(&one)), .prep = undefined };
-    const v2: VisPrompt = .{ .rows = undefined, .spans = &two, .pos3 = p2, .frame_end = 16, .delta = @intCast(-shiftOf(&two)), .prep = undefined };
+    const v1: VisPrompt = .{ .rows = null, .spans = &one, .pos3 = p1, .frame_end = 9, .delta = @intCast(-shiftOf(&one)), .prep = undefined };
+    const v2: VisPrompt = .{ .rows = null, .spans = &two, .pos3 = p2, .frame_end = 16, .delta = @intCast(-shiftOf(&two)), .prep = undefined };
     for (9..12) |slot| try std.testing.expectEqual(v1.at(slot), v2.at(slot));
     try std.testing.expectEqual([3]i32{ 6, 6, 6 }, v1.at(9));
     try std.testing.expectEqual([3]i32{ 11, 11, 11 }, v2.at(16)); // 16 - 5
@@ -242,8 +249,8 @@ test "Flash Next standard frame: chunked and resumed positions equal a fresh ima
     defer a.free(first);
     const both = try standardFrame(a, &spans);
     defer a.free(both);
-    const old: VisPrompt = .{ .rows = undefined, .spans = spans[0..1], .pos3 = first, .frame_end = 9, .delta = -3, .prep = undefined };
-    const fresh: VisPrompt = .{ .rows = undefined, .spans = &spans, .pos3 = both, .frame_end = 16, .delta = -5, .prep = undefined };
+    const old: VisPrompt = .{ .rows = null, .spans = spans[0..1], .pos3 = first, .frame_end = 9, .delta = -3, .prep = undefined };
+    const fresh: VisPrompt = .{ .rows = null, .spans = &spans, .pos3 = both, .frame_end = 16, .delta = -5, .prep = undefined };
     var whole: [24]i32 = undefined;
     var whole3: [72]i32 = undefined;
     fresh.positions(0, 24, &whole, &whole3);
@@ -284,7 +291,7 @@ test "Flash Next standard frame: session growth preserves image axes and extends
     const spans = [_]Span{.{ .at = 3, .n = 6, .mh = 2, .mw = 3, .row = 0 }};
     const pos = try standardFrame(a, &spans);
     defer a.free(pos);
-    const vis: VisPrompt = .{ .rows = undefined, .spans = &spans, .pos3 = pos, .frame_end = 9, .delta = -3, .prep = undefined };
+    const vis: VisPrompt = .{ .rows = null, .spans = &spans, .pos3 = pos, .frame_end = 9, .delta = -3, .prep = undefined };
     var old: [12]i32 = undefined;
     vis.blockPositions(&old, 0, 4);
     var moved: [24]i32 = undefined;

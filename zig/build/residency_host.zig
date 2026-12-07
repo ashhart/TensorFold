@@ -58,6 +58,7 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     host.addImport("kimi_k3", @import("metal_targets.zig").kimiModule(b, b.graph.host, .Debug, metal, engine, lanes));
     host.addImport("kimi_metallib", bytes);
     b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{"Metal capabilities:"} })).step);
+    b.step("test-flashnext-vision-host", "Flash Next Metal pre-load vision refusals and image builder host contracts without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "openFlashNext refuses", "flashnext_images " } })).step);
     const root = b.createModule(.{ .root_source_file = b.path("zig/residency_native_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} });
     const object = b.addObject(.{ .name = "metal-residency-native", .root_module = root });
     _ = object.getEmittedBin();

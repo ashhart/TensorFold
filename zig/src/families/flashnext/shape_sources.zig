@@ -232,3 +232,14 @@ pub fn attn256(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
     const fmt = "constexpr int BQ = 64, BK = 32, D = {d}, H = {d}, GQA = {d}, PW = {d};";
     return single(a, text, fmt, .{ rec.head_dim, rec.heads, rec.heads / rec.kv_heads, rec.attnProjWidth() }, .{ s.head_dim, s.heads, s.heads / s.kv_heads, s.attnProjWidth() });
 }
+
+/// Multimodal attention prep (`fn_attn_prep_mrope`): query heads and attention projection width.
+pub fn mrope(a: Allocator, s: Shape, text: []const u8) ![]const u8 {
+    if (s.id == .flashnext_125b) return text;
+    var scratch: std.heap.ArenaAllocator = .init(a);
+    defer scratch.deinit();
+    return a.dupe(u8, try constants(scratch.allocator(), text, &.{
+        .{ "NQ", rec.heads, s.heads },
+        .{ "PW", rec.attnProjWidth(), s.attnProjWidth() },
+    }));
+}

@@ -72,31 +72,94 @@ test "plain sharing: Nemotron without a head shares streams without widening its
 test "openFlashNext refuses unsupported 35B options and over-trained context before weight load" {
     const a = std.testing.allocator;
     const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", a, .limited(1 << 24));
-    defer a.free(cfg_bytes);
-    const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json", a, .limited(1 << 24));
-    defer a.free(idx_bytes);
-    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg_bytes });
-    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
-    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(dir);
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const cases = [_]@import("engine_api").Open{
-        .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{} },
-        .{ .dir = dir, .model_type = "qwen4_exp", .speed_up = "peer.json" },
-        .{ .dir = dir, .model_type = "qwen4_exp", .learn = "learn-dir" },
-        .{ .dir = dir, .model_type = "qwen4_exp", .learn_conversations = true },
-        .{ .dir = dir, .model_type = "qwen4_exp", .mtp_drafts = 2 },
-        .{ .dir = dir, .model_type = "qwen4_exp", .mtp_confidence = 0.5 },
-        .{ .dir = dir, .model_type = "qwen4_exp", .context = 1_048_577 },
+    const fixtures = [_][2][]const u8{
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_index.json" },
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json" },
     };
-    for (cases) |opts| {
-        var why: []const u8 = "";
-        const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
-        try std.testing.expect(opened == null);
-        try std.testing.expect(why.len > 0);
+    for (fixtures, 0..) |fx_pair, fi| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[0], a, .limited(1 << 24));
+        defer a.free(cfg_bytes);
+        const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[1], a, .limited(1 << 24));
+        defer a.free(idx_bytes);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg_bytes });
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(dir);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const cases = [_]@import("engine_api").Open{
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .speed_up = "peer.json" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .speed_up = "peer.json" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .learn = "learn-dir" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .learn_conversations = true },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .mtp_drafts = 2 },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .mtp_confidence = 0.5 },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .context = 1_048_577 },
+        };
+        for (cases) |opts| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(why.len > 0);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+        }
+        // Bare-text 4-bit refuses FSR options with --vision on both shared and single-lane paths before load.
+        if (fi == 0) {
+            const fsr_cases = [_]struct { opts: @import("engine_api").Open, flag: []const u8 }{
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true }, .flag = "--ple-on-ssd" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ssd_experts_gib = 8.0 }, .flag = "--ssd-experts" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .fsr_trace = "route.jsonl" }, .flag = "--fsr-route-trace" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .lanes = 1, .lanes_fixed = true }, .flag = "--ple-on-ssd" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ssd_experts_gib = 8.0, .lanes = 1, .lanes_fixed = true }, .flag = "--ssd-experts" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .fsr_trace = "route.jsonl", .lanes = 1, .lanes_fixed = true }, .flag = "--fsr-route-trace" },
+            };
+            for (fsr_cases) |fc| {
+                var why: []const u8 = "";
+                const opened = try openFlashNext(arena.allocator(), a, io, fc.opts, &why);
+                try std.testing.expect(opened == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, fc.flag) != null);
+                try std.testing.expect(std.mem.indexOf(u8, why, "bare text tensor layout") != null);
+            }
+        }
+    }
+}
+
+test "openFlashNext refuses a 35B vision out_hidden_size mismatch before weight load" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const fixtures = [_][2][]const u8{
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_index.json" },
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json" },
+    };
+    for (fixtures) |fx_pair| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[0], a, .limited(1 << 24));
+        defer a.free(cfg_bytes);
+        const bad_cfg = try std.mem.replaceOwned(u8, a, cfg_bytes, "\"out_hidden_size\": 2048", "\"out_hidden_size\": 2560");
+        defer a.free(bad_cfg);
+        try std.testing.expect(!std.mem.eql(u8, cfg_bytes, bad_cfg));
+        const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[1], a, .limited(1 << 24));
+        defer a.free(idx_bytes);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bad_cfg });
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(dir);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        for ([_]@import("engine_api").Open{
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{} },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .lanes = 1, .lanes_fixed = true },
+        }) |opts| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(why.len > 0);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "--vision:") != null);
+        }
     }
 }

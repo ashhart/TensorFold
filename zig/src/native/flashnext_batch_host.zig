@@ -195,7 +195,7 @@ fn buildImages(ctx: *anyopaque, a: std.mem.Allocator, imgs: []const lanes.stream
 }
 
 fn releaseImages(_: *anyopaque, p: *VisPrompt) void {
-    p.rows.deinit();
+    if (p.rows) |b| b.deinit();
 }
 
 /// Info.vision's video prepare: on the HTTP thread.
