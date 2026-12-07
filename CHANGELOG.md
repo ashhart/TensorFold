@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, four ranks): relay split-piece partials along both ring directions for a third fewer transmitted bytes while remaining bit-equal to `ring` (#6674).
+
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
@@ -131,8 +133,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Tests: the Metal source registry test's negative controls no longer print their expected diagnostics, so a passing run reads clean; the real coverage check still reports and refuses unregistered sources (#6682). Thanks to @jamesadcock.
 
 - `--learn-gib` now budgets a build's own learned-state directory only: an older build's or configuration's directory beside it no longer holds a fresh store over the cap forever, and no save deletes another identity's files by default. `--learn-reclaim-others` (or `TENSORFOLD_LEARN_RECLAIM_OTHERS=1`) restores the earlier accounting, where every identity under `--learn-dir` counts and the least recently opened is reclaimed for room (#6193).
-
-- GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, fingerprint value 4): a split piece's partials relayed along both ring directions instead of one — the rank behind takes its block backward and the two-ahead owner's block goes forward through one transit — so a rank sends four blocks in two dependent steps instead of six in three, a third fewer bytes, on the same `ncclSend`/`ncclRecv` to the same neighbours. Every owner's slot holds the same partial as `ring`'s relay leaves it, so the unchanged `hc_post_own` folds the same four partials in the same order and tokens and logits are identical to `ring`'s; `ring`, `split` and `gather` are unchanged. Four ranks only (refused at boot otherwise).
 
 - EXLR8: the core now reads Kindling AI’s v4 format (keeping v2): every codebook and width, expert geometry from the file, dense formats, native stores and checked manifest overlays. Thanks @kindlingai for the format, its specification and test vectors. (#6577)
 
