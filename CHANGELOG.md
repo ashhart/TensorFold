@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Added TF_QWEN_MLP_SEG (default off) to run the dense MLP gate and up projections of 1-16-row decode windows as one segmented launch off GB10 on CUDA, leaving (#6163).
+
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
@@ -349,7 +351,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Qwen 3.5/3.8 dense on CUDA: `TF_QWEN_MLP_SEG=1` runs a decode window's MLP gate and up projections (1 to 16 rows) as one segmented launch off GB10, each projection keeping its own launch's bits; default off, serving unchanged (#6163).
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
