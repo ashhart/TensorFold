@@ -14,6 +14,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
 
+- Qwen4 DFlash2 drafting: bind `--drafter` DFlash2 checkpoints on CUDA with tiled multi-row BF16 projections and fused decode rounds (#6604).
 - ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
 
 - Hy4-flash on Metal: parked prompts and conversations now keep exact owned snapshots, including latent KV, sparse token/group indexes, history, logits and DFly2 continuation metadata; the native conversation disk store restores them under checkpoint, kernel, device, profile and layout identity checks, with rollback-safe partial-index reconstruction and explicit rejection of incomplete or incompatible states.
