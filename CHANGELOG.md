@@ -505,7 +505,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Flash Next CUDA: Qwen4-35B-A3B drafts with its embedded MTP head on one GPU, with drafted replies equal to plain ones, and reads pictures and videos with `--vision`; Flash Next's CUDA engine reads videos, and video sizing stays as before unless a checkpoint's video processor sets its own bounds (#6590, #6544, refs #6281). Thanks to @ajensenwaud, @philip-pentatonic and @francip.
+- Flash Next CUDA: serve Qwen4-35B-A3B MTP drafts, images and video; preserve default video sizing unless the checkpoint's processor overrides it (#6590). Includes #6544 and #6281. Thanks to @ajensenwaud, @philip-pentatonic and @francip.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
