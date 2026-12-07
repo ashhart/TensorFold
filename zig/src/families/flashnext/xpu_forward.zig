@@ -9,6 +9,7 @@ pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
 pub const dflash2 = @import("xpu_dflash2.zig");
 const q4fast = @import("xpu_q4fast.zig");
+const prefill = @import("xpu_prefill.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
 pub const has_qwen4_tfq = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
@@ -108,9 +109,11 @@ pub const Runner = struct {
         };
 
         const fast_q4 = try q4fast.enabled();
+        const fast_prefill = try prefill.enabled();
         for (0..tp) |rk| {
             r.devs[rk] = try Dev.initFromGpu(r.gpus[rk], model, ctrl_fast);
             try q4fast.loadIfEnabled(&r.devs[rk], fast_q4);
+            try prefill.loadIfEnabled(&r.devs[rk], fast_prefill);
             r.gpus[rk] = r.devs[rk].g; // keep module/kernel/list handles tracked in gpus[rk].owned
             r.lists[rk] = r.devs[rk].list;
         }
