@@ -4,7 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const cuda_pdl = @import("cuda_pdl.zig");
 
-/// Fused prefill dense EXL3 GEMM (dsv41_pfdense_k{8,10,12,16}, LANES=false strips layout).
+/// Fused prefill dense EXL3 GEMM (glm_pfdense_k{8,10,12,16}: DeepSeek V4.1's source, LANES=false strips layout).
 pub const Pfd = struct {
     pub const k2s = [_]u32{ 8, 10, 12, 16 };
     // Subset of DSV41_PFD_CFGS used by the heuristic: (BM, WM, WN, KS, NST).
@@ -61,6 +61,11 @@ pub const Pfd = struct {
         );
     }
 
+    /// The image holding width `k2`'s kernels (records: core/contract/glm_pfdense_pending.zig).
+    pub fn image(comptime k2: u32) [:0]const u8 {
+        return std.fmt.comptimePrint("glm_pfdense_k{d}", .{k2});
+    }
+
     pub fn widthIndex(halves: u32) ?usize {
         return std.mem.indexOfScalar(u32, &k2s, halves);
     }
@@ -77,16 +82,11 @@ pub const Pfd = struct {
             p.sms = @intCast(sms);
         }
 
-        const blobs = [_][]const u8{
-            cuda.kernels.dsv41_pfdense_k8,
-            cuda.kernels.dsv41_pfdense_k10,
-            cuda.kernels.dsv41_pfdense_k12,
-            cuda.kernels.dsv41_pfdense_k16,
-        };
         errdefer p.unload();
         inline for (k2s, 0..) |k2, ki| {
-            if (blobs[ki].len > 0) {
-                const mod = try cuda.Module.load(d, blobs[ki]);
+            const blob: []const u8 = @field(cuda.kernels, image(k2));
+            if (blob.len > 0) {
+                const mod = try cuda.Module.load(d, blob);
                 p.mods[ki] = mod;
                 inline for (0..cfg_specs.len) |ci| {
                     const f = try mod.function(symbol(k2, ci));

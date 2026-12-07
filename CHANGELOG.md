@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: `TF_GLM_DENSE_EXL3` (one or more `:`-separated safetensors paths) supplies GLM-5.3-Flash's dense projections as EXL3 from an external pack, with a fused prefill GEMM from `TF_GLM_DENSE_EXL3_PFD_MIN` rows (default 65) and grouped decode; the prefill images' resource records stay pending until measured, and TP ranks refuse to start unless they name the same pack paths. Unset (the default), no file is opened and serving is unchanged (#6249).
+
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
 
 - Dense CUDA: the 128x128 BF16 prompt tile, already exact, now loads for eligible projections (`TF_DENSE_PROMPT_BF16`, default on; `=0` restores the old dispatch), as Flash Next does (fixes #3754). Thanks to @joshuaswarren.

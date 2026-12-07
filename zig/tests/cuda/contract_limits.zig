@@ -32,6 +32,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (@import("contract_deepseek_images.zig").image(name)) |bytes| return bytes;
     inline for (.{ "l2pf", "l2pace" }) |n|
         if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    inline for (.{ "glm_pfdense_k8", "glm_pfdense_k10", "glm_pfdense_k12", "glm_pfdense_k16" }) |n|
+        if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "qwen35_mhc")) return kk.qwen35_mhc;
     if (std.mem.eql(u8, name, "window_rows")) return kk.window_rows;
     if (std.mem.eql(u8, name, "joint_schema")) return kk.joint_schema;

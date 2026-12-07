@@ -72,3 +72,22 @@ test "GLM dense EXL3: with no pack the loader's cut is not intercepted" {
     const mods: []const []const u8 = &.{"m"};
     try t.expect(try dense.tryCut(&L, mods, parts, "t", .{}) == null);
 }
+
+test "GLM dense EXL3: each pfdense launch has one contract record at the threads and shared bytes it launches with" {
+    const registry = @import("core").contract.registry;
+    const Pfd = @import("cuda_dense_exl3_ops.zig").Pfd;
+    inline for (Pfd.k2s) |k2| {
+        inline for (0..Pfd.cfg_specs.len) |ci| {
+            var found: usize = 0;
+            for (registry.all_cuda) |r| if (std.mem.eql(u8, r.launch.image, Pfd.image(k2)) and
+                std.mem.eql(u8, r.launch.symbol, Pfd.symbol(k2, ci)))
+            {
+                found += 1;
+                try t.expectEqual(Pfd.threads(ci), r.launch.threads);
+                try t.expectEqual(Pfd.smem(ci, k2), r.launch.dynamic);
+                try t.expect(r.launch.opt_in);
+            };
+            try t.expectEqual(@as(usize, 1), found);
+        }
+    }
+}

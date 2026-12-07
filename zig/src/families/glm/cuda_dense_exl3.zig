@@ -34,7 +34,7 @@ fn readPfdMinRows() !usize {
     return environment.read(usize, "TF_GLM_DENSE_EXL3_PFD_MIN", default_pfd_min_rows);
 }
 
-/// 32-bit fingerprint of TF_GLM_DENSE_EXL3 (0 when unset) so TP ranks verify they share the same dense pack.
+/// 32-bit hash of the trimmed TF_GLM_DENSE_EXL3 path list (0 when unset): TP ranks compare paths, not file bytes.
 pub fn fingerprintOf(value: ?[]const u8) u32 {
     const v = value orelse return 0;
     const trimmed = std.mem.trim(u8, v, " \t\r\n");

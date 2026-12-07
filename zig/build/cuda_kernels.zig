@@ -256,10 +256,11 @@ pub const kernels = [_]Kernel{
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32
     .{ .name = "zonos3_teacher", .flags = glue }, // ours: ZONOS3's SSL teacher's attention and convolution in fp32
     .{ .name = "fn_int4", .flags = &.{"-O3"} }, // GPTQ int4 g128 routed experts and lm_head (fn_int4.cu)
-    .{ .name = "dsv41_pfdense_k8", .src = "exl3_block/pfdense_k8", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } }, // EXL3 fused prefill dense GEMM (4/5/6/8-bit mul1)
-    .{ .name = "dsv41_pfdense_k10", .src = "exl3_block/pfdense_k10", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
-    .{ .name = "dsv41_pfdense_k12", .src = "exl3_block/pfdense_k12", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
-    .{ .name = "dsv41_pfdense_k16", .src = "exl3_block/pfdense_k16", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
+    // DeepSeek V4.1's fused EXL3 prefill dense GEMM, GLM's own images (records: glm_pfdense_pending.zig)
+    .{ .name = "glm_pfdense_k8", .src = "exl3_block/pfdense_k8", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
+    .{ .name = "glm_pfdense_k10", .src = "exl3_block/pfdense_k10", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
+    .{ .name = "glm_pfdense_k12", .src = "exl3_block/pfdense_k12", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
+    .{ .name = "glm_pfdense_k16", .src = "exl3_block/pfdense_k16", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
 };
 
 /// Production CUDA images constructed beside the main catalog by cuda.zig.
