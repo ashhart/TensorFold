@@ -401,17 +401,71 @@ def test_target_matches_live_fails_closed_on_unknown_or_mismatched_backend() -> 
     from tensorfold_web.myelin_hive_match import target_matches_live
 
     cuda_pckg = {
-        "hardware": {"chip_norm": "", "backend": "cuda"},
+        "hardware": {"chip_norm": "amd-instinct-mi300x", "backend": "cuda"},
         "target": {"kind": "open", "role": "mlp_xs", "k": 5120, "n": 17408, "xs": True},
     }
     open_row = [{"id": 1, "kind": "mlp_xs", "k": 5120, "n": 17408, "xs": True}]
     # AMD ROCm chip infers 'rocm' and refuses a CUDA genome.
     assert target_matches_live(cuda_pckg, {"chip": "AMD Instinct MI300X", "open_kernels": open_row}) is None
     # Unresolvable chip with no explicit backend fails closed (never skips backend check).
-    assert target_matches_live(cuda_pckg, {"chip": "custom-accel-x1", "open_kernels": open_row}) is None
+    custom = dict(cuda_pckg, hardware={"chip_norm": "custom-accel-x1", "backend": "cuda"})
+    assert target_matches_live(custom, {"chip": "custom-accel-x1", "open_kernels": open_row}) is None
+    live_cuda = {"chip": "custom-accel-x1", "backend": "cuda", "open_kernels": open_row}
+    assert target_matches_live(custom, live_cuda) == ("open", 1)
     # Matching ROCm genome succeeds on AMD chip.
     rocm_pckg = {
-        "hardware": {"chip_norm": "", "backend": "rocm"},
+        "hardware": {"chip_norm": "amd-instinct-mi300x", "backend": "rocm"},
         "target": {"kind": "open", "role": "mlp_xs", "k": 5120, "n": 17408, "xs": True},
     }
     assert target_matches_live(rocm_pckg, {"chip": "AMD Instinct MI300X", "open_kernels": open_row}) == ("open", 1)
+
+
+def _resigned(g: dict[str, Any], seed: bytes = SEED_A) -> dict[str, Any]:
+    g["publisher_pubkey"] = FakeCrypto.public_key(seed).hex()
+    g["signature"] = FakeCrypto.sign(seed, signing_message(g)).hex()
+    return g
+
+
+def test_a_signed_genome_that_names_no_chip_or_backend_is_refused_and_matches_nothing() -> None:
+    trusted = frozenset({PUB_A})
+    assert verify_pckg(_signed(), trusted, FakeCrypto) == (True, "ok")
+    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
+    live = {"chip": "Apple M4 Max", "backend": "metal", "shapes": [shape]}
+    chipless = [
+        {"chip": "Apple M5 Max", "backend": "metal4"},                      # no chip_norm at all
+        {"chip_norm": "", "backend": "metal4"},
+        {"chip_norm": "   ", "backend": "metal4"},
+        {"chip_norm": "--", "backend": "metal4"},                           # normalizes to no chip
+        {"chip_norm": None, "backend": "metal4"},
+        {"chip_norm": 5, "backend": "metal4"},
+        {"chip_norm": "apple-m5-max"},                                      # no backend
+        {"chip_norm": "apple-m5-max", "backend": ""},
+        {"chip_norm": "apple-m5-max", "backend": None},
+    ]
+    for hw in [*chipless, None, "apple-m5-max", []]:
+        g = _genome()
+        g["hardware"] = hw
+        g = _resigned(g)                                                    # a pinned publisher signed it as it is
+        ok, why = verify_pckg(g, trusted, FakeCrypto)
+        assert not ok and "chip_norm" in why and "backend" in why, (hw, why)
+        assert target_matches_live(g, live) is None, hw                      # before: any Metal chip matched
+        assert target_matches_live(g, {**live, "chip": "Apple M5 Max"}) is None, hw
+    g = _genome()
+    del g["hardware"]
+    assert verify_pckg(_resigned(g), trusted, FakeCrypto)[0] is False and target_matches_live(g, live) is None
+    with tempfile.TemporaryDirectory() as tmp:
+        hive = _hive(tmp, pinned=[PUB_A])
+        g = _genome()
+        g["hardware"] = {"chip_norm": "", "backend": "metal4"}
+        ok, why, _ = hive.ingest_pckg(_resigned(g), origin="peer")
+        assert not ok and "chip_norm" in why and hive.list_public_genomes() == []
+        assert HiveRegistryStore(None, [PUB_A], FakeCrypto).publish(_resigned(g))[0] == 400
+
+
+def test_an_engine_that_names_no_chip_matches_no_genome() -> None:
+    g = _genome()
+    shape = {"id": 3, "n": 34816, "k": 5120, "bits": 4, "group": 64, "phase": "decode", "external_sums": True}
+    assert target_matches_live(g, {"chip": "Apple M5 Max", "shapes": [shape]}) == ("matmul", 3)
+    for chip in ("", None, "  ", 5):
+        assert target_matches_live(g, {"chip": chip, "backend": "metal", "shapes": [shape]}) is None, chip
+    assert target_matches_live(g, {"backend": "metal", "shapes": [shape]}) is None
