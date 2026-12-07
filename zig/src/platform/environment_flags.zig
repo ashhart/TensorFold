@@ -26,6 +26,7 @@ pub const Flags = struct {
     pub fn includes(f: Flags, scope: Scope) bool {
         return switch (scope) {
             .common => true,
+            .other => false,
             .cuda => f.cuda,
             .metal => f.metal,
             .xpu => f.xpu,
