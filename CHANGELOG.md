@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
+
 - Flash Next CUDA Living Weights: the first served pass with a pocket no longer reads uninitialised row scales (it crashed with an illegal address after the first slide round).
 
 - Native Metal Qwen4 TFQ Ultra: without `--context`, the pack starts with an 8,192-token window, as on CUDA, instead of the trained 1,048,576 tokens, whose state took about 26 GB per stream. An explicit `--context` is used as given (#6404).
