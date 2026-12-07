@@ -5,7 +5,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 const up = @import("lanes.zig").up;
 
 pub const magic = "TFSESS02".*;
-pub const version: u32 = 2;
+pub const version: u32 = 3;
 
 pub const SegKind = enum(u32) { ids = 1, pool = 2, blob = 3, _ };
 
@@ -33,6 +33,7 @@ pub const Head = extern struct {
     _pad: u32 = 0,
     pos: u64,
     total: u64 = 0,
+    charge: u64 = 0,
 
     pub fn hasBase(h: *const Head) bool {
         return !std.mem.allEqual(u8, &h.base, 0);
@@ -188,12 +189,14 @@ test "a layout encodes, decodes, and refuses a damaged header" {
     try std.testing.expectEqual(@as(u32, 149_504), c1.data);
     try std.testing.expectEqual(l.segs[1].offset + up(2 * 149_504), c1.off);
     try std.testing.expectEqual(l.segs[2].offset, l.head.total);
+    l.head.charge = 123_456;
     l.digests[1][5] = 9;
     var buf: [8192]u8 = undefined;
     l.encode(&buf);
     var back = try Layout.decode(gpa, &buf, 1 << 20);
     defer back.deinit(gpa);
     try std.testing.expectEqual(l.head.total, back.head.total);
+    try std.testing.expectEqual(@as(u64, 123_456), back.head.charge);
     try std.testing.expectEqual(@as(u8, 9), back.digests[1][5]);
     try std.testing.expectEqualStrings("comp.20", back.find(.pool, "comp.20").?.nameOf());
     buf[200] ^= 0x40;

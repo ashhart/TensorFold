@@ -173,8 +173,7 @@ fn restart(gpa: std.mem.Allocator, root: []const u8, world: u32, rank: u32) !voi
     try r.init(gpa, root, world, rank, .{ .chats = 1 });
     defer r.deinit();
     if (world > 1) {
-        try testing.expectError(error.SplitReconcileUnsupported, r.store.reconcile());
-        try testing.expectEqual(@as(u64, 0), r.disk.used);
+        try testing.expectError(error.SplitReconcileRequiresPeer, r.store.reconcile());
         return;
     }
     try testing.expectEqual(@as(u32, 4), try r.store.reconcile());
@@ -223,7 +222,74 @@ test "two split ranks make the same decisions on the same calls and each restore
     try scenario(gpa, root, 2, 1, true, &t1);
     try restart(gpa, root, 2, 0);
     try restart(gpa, root, 2, 1);
+    try restartSplit(gpa, root, 2);
     try testing.expectEqualSlices(u64, t0.items, t1.items);
+}
+
+/// Restarts all `world` split ranks together with rank agreement and verifies bit-identical restore and dropped shards.
+fn restartSplit(gpa: std.mem.Allocator, root: []const u8, comptime world: u32) !void {
+    const rs = @import("reconcile_split.zig");
+    var ranks: [world]Rank = undefined;
+    var opened: usize = 0;
+    errdefer for (ranks[0..opened]) |*rk| rk.deinit();
+    for (0..world) |i| {
+        try ranks[i].init(gpa, root, world, @intCast(i), .{ .chats = 1 });
+        opened += 1;
+    }
+    // First reconcile cleanly with all shards present, then verify bit-identical restore on every rank.
+    var hub: rs.TestHub = .{ .world = world };
+    var slots: [world]rs.TestHub.Slot = undefined;
+    var counts: [world]u32 = @splat(0);
+    var errs: [world]?anyerror = @splat(null);
+    var threads: [world]std.Thread = undefined;
+    const Rec = struct {
+        fn run(rk: *Rank, slot: *rs.TestHub.Slot, out: *u32, err: *?anyerror) void {
+            out.* = rk.store.reconcileSplit(rs.TestHub.peer(slot)) catch |e| {
+                err.* = e;
+                return;
+            };
+        }
+    };
+    for (0..world) |i| {
+        slots[i] = .{ .hub = &hub, .rank = @intCast(i) };
+        threads[i] = try std.Thread.spawn(.{}, Rec.run, .{ &ranks[i], &slots[i], &counts[i], &errs[i] });
+    }
+    for (threads) |t| t.join();
+    for (0..world) |i| {
+        try testing.expectEqual(@as(?anyerror, null), errs[i]);
+        try testing.expectEqual(@as(u32, 4), counts[i]);
+        try testing.expectEqual(ranks[0].disk.used, ranks[i].disk.used);
+    }
+    const a = try chatIds(gpa, 1, 20 * page);
+    defer gpa.free(a);
+    for (0..world) |i| {
+        const s = try ranks[i].pool.newSlot(64 * page);
+        try testing.expectEqualStrings("disk", try turn(gpa, &ranks[i], s, 1, a[0 .. 16 * page]));
+        try testing.expectEqual(@as(u64, 1), ranks[i].store.stats.hits_disk);
+    }
+    for (&ranks) |*rk| rk.deinit();
+    // Delete one shard on rank 1 only; next restart must drop it (and any dependent delta) on every rank.
+    var r2: [world]Rank = undefined;
+    for (0..world) |i| try r2[i].init(gpa, root, world, @intCast(i), .{ .chats = 1 });
+    defer for (&r2) |*rk| rk.deinit();
+    var it = r2[1].disk.dir.iterate();
+    while (try it.next(testing.io)) |ent| if (std.mem.endsWith(u8, ent.name, ".tfs")) {
+        try r2[1].disk.dir.deleteFile(testing.io, ent.name);
+        break;
+    };
+    hub = .{ .world = world };
+    for (0..world) |i| {
+        slots[i] = .{ .hub = &hub, .rank = @intCast(i) };
+        threads[i] = try std.Thread.spawn(.{}, Rec.run, .{ &r2[i], &slots[i], &counts[i], &errs[i] });
+    }
+    for (threads) |t| t.join();
+    for (0..world) |i| {
+        try testing.expectEqual(@as(?anyerror, null), errs[i]);
+        try testing.expect(counts[i] < 4);
+        try testing.expectEqual(counts[0], counts[i]);
+        try testing.expectEqual(r2[0].disk.used, r2[i].disk.used);
+    }
+    return;
 }
 
 test "historyOf: a RAM entry's ids come from the index, an NVMe entry's only from the prompt that names it" {
