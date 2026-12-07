@@ -264,13 +264,12 @@ test "CUDA disk open: GLM's store takes the shared attach's staging floor, so a 
         try std.testing.expectEqual(r, store.disk.?);
         try std.testing.expectEqual(rows.Spill.off, r.spill);
         try std.testing.expectEqual(if (keep) |n| @as(usize, @intCast(n)) else std.math.maxInt(usize), store.most);
-        const long = try rows.write.coldCharge(r, 124_928); // a cold state larger than the sliced cap
-        try std.testing.expect(long > default);
+        const long = try rows.write.coldCharge(r, 124_928); // bounded two-slot handoff + metadata, never full payload
+        const win_charge = try rows.write.coldCharge(r, window);
+        try std.testing.expect(long > 0 and long < default);
         try std.testing.expectEqual(default, r.staging_bytes); // sliced cap stays bounded
-        if (budget > long) {
-            try std.testing.expect(rows.write.slice.evictionAllowance(r) >= long);
-            try std.testing.expectEqual(try rows.write.coldCharge(r, window), rows.write.slice.evictionAllowance(r));
-        } else try std.testing.expectEqual(default, rows.write.slice.evictionAllowance(r));
+        try std.testing.expect(rows.write.slice.evictionAllowance(r) >= long);
+        try std.testing.expectEqual(@max(default, @min(win_charge, budget)), rows.write.slice.evictionAllowance(r));
     }
 }
 
