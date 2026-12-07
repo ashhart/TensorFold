@@ -36,23 +36,19 @@ export interface SupervisorDeps {
   onPid?: (pid: number | null) => void
   // True when the next start should pass --cortheon.
   cortheon?: () => boolean
-  // The control vector the next start should pass, or null when none is in force.
   controlVector?: () => { file: string; alpha: number } | null
   learning?: (repo: string) => { enabled: boolean; graphFile: string } | null
   modelSettings?: (repo: string) => EngineModelGenerationSettings | null
 }
-
 export interface LiveEngine {
   model: string
   baseUrl: string
   apiKey: string
   greedyOnly?: boolean
 }
-
 export interface EngineRequestLease extends LiveEngine {
   release(): void
 }
-
 export interface SupervisorStatus {
   state: EngineState
   model: string | null
@@ -66,18 +62,15 @@ export interface SupervisorStatus {
   contextTokens: number | null
   // The running (or starting) server was given --cortheon.
   cortheonActive: boolean
-  // The running (or starting) server was given a control vector.
   controlVectorActive: boolean
   learningActive: boolean
 }
-
 const LOG_LINES = 200
 const GIB = 1024 ** 3
 
 export function formatGiB(bytes: number): string {
   return `${(bytes / GIB).toFixed(1)} GB`
 }
-
 export async function freeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer()
@@ -121,7 +114,6 @@ export async function probeModels(port: number, apiKey: string, timeoutMs = 2000
   const { ok, doc } = await engineJson(port, apiKey, 'GET', '/v1/models', undefined, timeoutMs)
   return ok && Array.isArray(doc?.data) ? doc : null
 }
-
 function positiveInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 }
@@ -135,11 +127,9 @@ export async function readContextWindow(port: number, apiKey: string, model: str
   if (!ok) return { ok: false, contextWindow: null }
   return { ok: true, contextWindow: positiveInt(doc?.max_model_len) }
 }
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
-
 export class EngineSupervisor {
   private state: EngineState = 'stopped'
   private model: string | null = null
@@ -189,13 +179,11 @@ export class EngineSupervisor {
     if (override && override.bytes > base) return { bytes: override.bytes, basis: `${override.key}=${override.gb} GB from Settings → Engine advanced${override.capped ? ', capped at this Mac\'s memory ceiling' : ''}; the engine applies its own final ceiling` }
     return { bytes: base, basis: this.memoryBudgetBytes < this.deps.totalMemoryBytes ? `70% of the lowered ${formatGiB(this.memoryBudgetBytes)} qualification budget` : `70% of this Mac's ${formatGiB(this.deps.totalMemoryBytes)}` }
   }
-
   memoryLimitFor(modelType: string | null | undefined): number { return this.memoryPolicyFor(modelType).bytes }
 
   get memoryBudgetBytes(): number {
     return loweredEngineMemoryBudget(this.deps.totalMemoryBytes, this.deps.memoryBudgetBytes)
   }
-
   status(): SupervisorStatus {
     return {
       state: this.state,
