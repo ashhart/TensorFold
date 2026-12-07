@@ -11,8 +11,9 @@ pub const Variant = struct {
     k: usize,
     tap: bool = false,
     bits: u8 = 4,
+    q8_reg: bool = false, // weights.Linear.q8_reg: the opt-in 8-bit reg lane, off in every registered entry
     pub fn layout(v: Variant) fused.Layout {
-        return weights.fusedLayout(v.geo, .{ .w = undefined, .sb = undefined, .n = v.n, .k = v.k, .format = .{ .bits = v.bits, .group = 64 } }, v.kind);
+        return weights.fusedLayout(v.geo, .{ .w = undefined, .sb = undefined, .n = v.n, .k = v.k, .format = .{ .bits = v.bits, .group = 64 }, .q8_reg = v.q8_reg }, v.kind);
     }
     pub fn threadgroupBytes(v: Variant) usize {
         if (v.kind == 0) return 64 * 72 * 2;
