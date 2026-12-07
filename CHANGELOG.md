@@ -166,6 +166,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 

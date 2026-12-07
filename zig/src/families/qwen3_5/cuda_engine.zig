@@ -282,6 +282,7 @@ pub const Engine = struct {
             loaded += 1;
         }
         e.round = try @import("cuda_tree_round.zig").Round.init(d, e.mods[e.mods.len - 1]);
+        errdefer if (e.round) |*r| r.deinit(); // a later failure frees the round's four buffers before the modules unload
         if (g.loop) |c| if (c.mhc) |m| {
             e.mhc = try @import("cuda_mhc.zig").Runtime.load(d, m);
         };
