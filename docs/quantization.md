@@ -145,8 +145,11 @@ weight's bytes, and a decode reads about a third of the traffic.
 
 The device keeps the checkpoint's own layout, as the MLX affine format does, so an upload is a copy. The only
 transform is at read: an E4M3 group scale widens to BF16, exactly (three mantissa bits fit seven), which is the 16-bit
-table the kernel reads. A stack of experts is refused, as BF16's is, because ModelOpt writes one global scale a
-projection.
+table the kernel reads. Plain single-matrix upload (`nvfp4.upload`) refuses a stack of experts because ModelOpt writes
+one global scale per projection; routed MoE experts instead pack per-expert stacks through `nvfp4.uploadStack` with an
+explicit per-expert global scale array (single or split gate/up) and run W4A16 on BF16 activations (ModelOpt
+`input_scale` tensors are intentionally ignored, so outputs match the format's f64 reference on BF16 activations rather
+than W4A4 FP4 GEMMs).
 
 An FP8 layer is stored the same way, its E4M3 codes one a byte and one f32 scale a projection. A sibling kernel decodes
 each code to the exact f32 it names, sums all of K in f32 and multiplies the scale once, so the layer is exact and

@@ -133,7 +133,7 @@ pub const Engine = struct {
         if (o.world > 1) e.comm = try (o.group orelse return error.NoGroup).open();
         errdefer if (e.comm) |c| c.close();
         _ = try steps.done(.{ 0, 0 }, .first);
-        e.cfg = try config.Config.read(gpa, io, dir);
+        e.cfg = try config.Config.readHip(gpa, io, dir);
         errdefer e.cfg.deinit();
         e.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
         errdefer e.ck.close();
@@ -142,7 +142,7 @@ pub const Engine = struct {
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
         // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, map);
+        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
         e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.mtp_root, if (tfq6.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;

@@ -7,15 +7,15 @@ const index = @import("../index.zig");
 const model = @import("model.zig");
 
 /// Single-device TFQ6 gate and MTP root selection shared by `engine.zig`.
-pub fn openCheck(io: std.Io, dir: []const u8, world: usize, act: model.Kind, mtp_layers: usize, map: std.json.ObjectMap) !struct { has_tfq6: bool, mtp_root: ?[]const u8 } {
+pub fn openCheck(io: std.Io, dir: []const u8, world: usize, act: model.Kind, mtp_layers: usize, quant_format: config.QuantFormat, map: std.json.ObjectMap) !struct { has_tfq6: bool, mtp_root: ?[]const u8 } {
     const has_tfq6 = try marked(io, dir);
-    if (has_tfq6 and world > 1) return error.UnsupportedFormat;
-    if (has_tfq6 and act != .bf16) return error.UnsupportedActivation;
+    if (has_tfq6 and (world > 1 or quant_format != .mlx)) return error.UnsupportedFormat;
+    if ((has_tfq6 or quant_format == .modelopt_nvfp4) and act != .bf16) return error.UnsupportedActivation;
     if (has_tfq6) {
         if (mtp_layers > 0) std.log.warn("Flash Next HIP: TFQ6 checkpoint skips MTP drafting", .{});
         return .{ .has_tfq6 = true, .mtp_root = null };
     }
-    return .{ .has_tfq6 = false, .mtp_root = index.optionalMtpRoot(map, mtp_layers) };
+    return .{ .has_tfq6 = false, .mtp_root = index.optionalMtpRoot(map, mtp_layers, quant_format) };
 }
 
 const Allocator = std.mem.Allocator;

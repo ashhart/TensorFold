@@ -17,8 +17,9 @@ pub const Layout = struct {
     /// Exact device bytes of split `.tffp6` MoE sidecars across all layers (0 for MLX-packed experts).
     tfq6_moe_bytes: u64 = 0,
     bf16_ple: bool = false,
+    quant_format: config.QuantFormat = .mlx,
 
-    pub fn fromInventory(inv: index.Inventory, tfq6_moe_bytes: u64) Layout {
+    pub fn fromInventory(inv: index.Inventory, tfq6_moe_bytes: u64, quant_format: config.QuantFormat) Layout {
         return .{
             .has_mtp = inv.has_mtp,
             .ngram = inv.ngram_layout,
@@ -29,6 +30,7 @@ pub const Layout = struct {
             .bf16_shared_elems = inv.bf16_shared_elems,
             .tfq6_moe_bytes = tfq6_moe_bytes,
             .bf16_ple = inv.bf16_ple,
+            .quant_format = quant_format,
         };
     }
 };
@@ -77,17 +79,45 @@ fn even(n: u64, world: u32) !u64 {
     return n / world;
 }
 
+/// Bytes of a dense BF16 projection (`n * k * 2`), or MLX affine when `q == .mlx`.
+fn projBytes(q: config.QuantFormat, s: Spec, n: u64, k: u64) u64 {
+    return if (q == .modelopt_nvfp4) n * k * bf16 else affine(s, n, k);
+}
+
+/// Bytes of one NVFP4 expert projection on device: U8 nibbles, widened BF16 group-16 scales, and one F32 global.
+fn nvfp4Bytes(n: u64, k: u64) u64 {
+    return n * k / 2 + n * (k / 16) * bf16 + 4;
+}
+
+/// Checks geometry divisibility for HIP BF16 dense (`K % 128`) and routed NVFP4 (`K % 64`) on `world` ranks.
+pub fn nvfp4Fits(c: *const Config, world: u32) bool {
+    if (world == 0 or c.experts % world != 0 or c.heads % world != 0 or c.value_heads % world != 0) return false;
+    if (c.hidden % 128 != 0 or c.hc_lowrank % 128 != 0 or c.expert_width % 64 != 0 or c.shared_width % 128 != 0) return false;
+    if (((c.heads / world) * c.head_dim) % 128 != 0 or ((c.value_heads / world) * c.value_dim) % 128 != 0) return false;
+    return true;
+}
+
+/// Draft vocabulary rows loaded on rank 0 for MTP (`load.zig:draftIds`).
+const draft_vocab_rows: u64 = 79591;
+
 /// One decoder layer's bytes; `kind` names its mixer, as the config's layer types do.
-fn layer(c: *const Config, s: Spec, kind: config.Kind, world: u32, tfq6_moe: bool, w: *Weights) !void {
+fn layer(c: *const Config, s: Spec, q: config.QuantFormat, kind: config.Kind, world: u32, tfq6_moe: bool, w: *Weights) !void {
     const d: u64 = c.hidden;
     const wide: u64 = try c.wide();
-    for (0..2) |_| w.replicated += 2 * affine(s, c.hc_lowrank, wide) + affine(s, c.hc_count, wide) + wide * bf16;
+    const vec: u64 = if (q == .modelopt_nvfp4) 4 else bf16;
+    for (0..2) |_| w.replicated += 2 * projBytes(q, s, c.hc_lowrank, wide) + projBytes(q, s, c.hc_count, wide) + wide * vec;
     if (tfq6_moe) {
         // TFQ6 routers keep both bf16 rows16 and widened fp32 rows32 for E + 1 rows.
         w.replicated += (c.experts + 1) * d * (bf16 + 4);
+    } else if (q == .modelopt_nvfp4) {
+        // load_nvfp4 uploads both BF16 and FP32 router rows (E + 1 including shared gate) plus TP remap on every rank.
+        w.replicated += (c.experts + 1) * d * (bf16 + 4);
+        if (world > 1) w.replicated += (c.experts + 1) * 4;
+        w.shared += 3 * projBytes(q, s, c.shared_width, d);
+        w.split += try even(c.experts, world) * (2 * nvfp4Bytes(c.expert_width, d) + nvfp4Bytes(d, c.expert_width));
     } else {
         w.replicated += c.experts * d * bf16; // the router is stored in bf16
-        w.shared += 3 * affine(s, c.shared_width, d) + affine(s, 1, d);
+        w.shared += 3 * projBytes(q, s, c.shared_width, d) + projBytes(q, s, 1, d);
         w.split += try even(c.experts, world) * 3 * affine(s, c.expert_width, d);
     }
     if (kind == .linear_attention) {
@@ -96,68 +126,84 @@ fn layer(c: *const Config, s: Spec, kind: config.Kind, world: u32, tfq6_moe: boo
         const heads = try even(c.value_heads, world);
         _ = try even(c.key_heads, world);
         const conv = (2 * keys + values) / world;
-        w.split += affine(s, conv, d) + affine(s, values / world, d) + 2 * affine(s, heads, d) + affine(s, d, values / world);
-        w.split += conv * c.conv * bf16 + 2 * heads * bf16;
-        w.replicated += c.value_dim * bf16;
+        w.split += projBytes(q, s, conv, d) + projBytes(q, s, values / world, d) + 2 * projBytes(q, s, heads, d) + projBytes(q, s, d, values / world);
+        w.split += conv * c.conv * vec + 2 * heads * vec;
+        w.replicated += c.value_dim * vec;
     } else {
         const hd: u64 = c.head_dim;
         const heads = try even(c.heads, world);
         const kv: u64 = c.kv_heads / @min(world, c.kv_heads);
-        w.split += affine(s, 2 * heads * hd, d) + affine(s, d, heads * hd) + 2 * affine(s, kv * hd, d);
-        w.replicated += affine(s, (c.index_heads + c.index_kv_heads) * c.index_dim, d) + 2 * hd * bf16 + 2 * c.index_dim * bf16;
+        w.split += projBytes(q, s, 2 * heads * hd, d) + projBytes(q, s, d, heads * hd) + 2 * projBytes(q, s, kv * hd, d);
+        w.replicated += projBytes(q, s, (c.index_heads + c.index_kv_heads) * c.index_dim, d) + 2 * hd * vec + 2 * c.index_dim * vec;
     }
 }
 
 /// The weights of `c` with every matrix at `s` on one rank of `world` (none of the vision tower).
 pub fn weights(c: *const Config, s: Spec, world: u32) !Weights {
-    return weightsWith(c, s, world, .{ .has_mtp = c.mtp.layers > 0, .ngram = .sharded });
+    return weightsWith(c, s, world, .{ .has_mtp = c.mtp.layers > 0, .ngram = .sharded, .quant_format = c.quant_format });
 }
 
 /// The weights of `c` under explicit MTP presence and n-gram table layout (`sharded` or `per_head`).
 pub fn weightsWith(c: *const Config, s: Spec, world: u32, layout: Layout) !Weights {
     var w: Weights = .{};
+    const q = layout.quant_format;
     const d: u64 = c.hidden;
     const wide: u64 = try c.wide();
-    w.replicated += affine(s, c.vocab, d) + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
-    w.split += affine(s, try even(c.vocab, world), d);
+    const vec: u64 = if (q == .modelopt_nvfp4) 4 else bf16;
+    w.replicated += projBytes(q, s, c.vocab, d) + 2 * projBytes(q, s, c.hc_lowrank, wide) + wide * vec;
+    w.split += projBytes(q, s, try even(c.vocab, world), d);
     const tfq6_moe = layout.tfq6_moe_bytes > 0;
     if (tfq6_moe) w.split += layout.tfq6_moe_bytes;
     for (0..c.layers) |i| {
-        try layer(c, s, try c.kind(i), world, tfq6_moe, &w);
+        try layer(c, s, q, try c.kind(i), world, tfq6_moe, &w);
         if (!c.ple[i]) continue;
         const heads: u64 = try c.ngramHeadCount();
         const cols: u64 = c.ple_dim / heads;
-        w.replicated += affine(s, wide, c.ple_dim) + affine(s, d, c.ple_dim) + 3 * wide * bf16 + wide * c.ple_conv * bf16 + (3 + 2 * heads) * 8;
+        const ple_meta: u64 = if (q == .modelopt_nvfp4) 0 else (3 + 2 * heads) * 8;
+        w.replicated += projBytes(q, s, wide, c.ple_dim) + projBytes(q, s, d, c.ple_dim) + 3 * wide * vec + wide * c.ple_conv * vec + ple_meta;
         switch (layout.ngram) {
             .sharded => {
                 const rows = try tableRows(c);
                 const base = rows / c.ngram_shards;
                 const extra = rows % c.ngram_shards;
+                const is_fp8 = layout.fp8_ple or q == .modelopt_nvfp4;
                 if (layout.bf16_ple) {
                     w.host += rows * cols * bf16;
                 } else {
-                    const lo = if (layout.fp8_ple) fp8Table(base, cols) else affine(s, base, cols);
-                    const hi = if (layout.fp8_ple) fp8Table(base + 1, cols) else affine(s, base + 1, cols);
+                    const lo = if (is_fp8) fp8Table(base, cols) else affine(s, base, cols);
+                    const hi = if (is_fp8) fp8Table(base + 1, cols) else affine(s, base + 1, cols);
                     w.host += (c.ngram_shards - extra) * lo + extra * hi;
                 }
             },
             .per_head => {
+                const is_fp8 = layout.fp8_ple or q == .modelopt_nvfp4;
                 const ref = try config.pleRef(c);
                 for (ref.sizes) |n| {
                     const rn: u64 = @intCast(n);
-                    w.host += if (layout.bf16_ple) rn * cols * bf16 else if (layout.fp8_ple) fp8Table(rn, cols) else affine(s, rn, cols);
+                    w.host += if (layout.bf16_ple) rn * cols * bf16 else if (is_fp8) fp8Table(rn, cols) else affine(s, rn, cols);
                 }
             },
         }
     }
     if (layout.has_mtp and c.mtp.layers > 0) {
-        w.replicated += 2 * affine(s, d, d) + (d + wide) * bf16 + 2 * affine(s, c.hc_lowrank, wide) + wide * bf16;
-        for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, kind, world, false, &w);
+        if (q == .modelopt_nvfp4) {
+            // load.zig loads MTP whole on rank 0 only, along with the rank-0 draft vocabulary head.
+            var mtp_w: Weights = .{};
+            mtp_w.replicated += 2 * projBytes(q, s, d, d) + (d + wide) * vec + 2 * projBytes(q, s, c.hc_lowrank, wide) + wide * vec;
+            mtp_w.replicated += draft_vocab_rows * d * bf16;
+            for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, q, kind, 1, false, &mtp_w);
+            w.shared += mtp_w.device(0);
+        } else {
+            w.replicated += 2 * projBytes(q, s, d, d) + (d + wide) * bf16 + 2 * projBytes(q, s, c.hc_lowrank, wide) + wide * bf16;
+            for (c.mtp.kinds[0..c.mtp.layers]) |kind| try layer(c, s, q, kind, world, false, &w);
+        }
     }
-    w.replicated += bf16Delta(s, layout.bf16_replicated_elems);
-    w.shared += bf16Delta(s, layout.bf16_shared_elems);
-    w.split += bf16Delta(s, layout.bf16_split_elems / world) +
-        bf16Delta(s, layout.bf16_kv_elems / @min(world, c.kv_heads));
+    if (q != .modelopt_nvfp4) {
+        w.replicated += bf16Delta(s, layout.bf16_replicated_elems);
+        w.shared += bf16Delta(s, layout.bf16_shared_elems);
+        w.split += bf16Delta(s, layout.bf16_split_elems / world) +
+            bf16Delta(s, layout.bf16_kv_elems / @min(world, c.kv_heads));
+    }
     return w;
 }
 
@@ -181,6 +227,18 @@ pub fn tokenBytesWith(c: *const Config, world: u32, kv_dtype: u64, has_mtp: bool
     const kv: u64 = c.kv_heads / @min(world, c.kv_heads);
     const index_bytes: u64 = c.index_kv_heads * c.index_dim * bf16;
     return layers * (2 * kv * c.head_dim * kv_dtype + index_bytes + index_bytes / c.index_ratio);
+}
+
+/// Rank-aware cache bytes per position: target layers shard KV over `world`, while rank 0 holds whole MTP KV.
+pub fn tokenBytesForRank(c: *const Config, world: u32, rank: u32, kv_dtype: u64, has_mtp: bool) !u64 {
+    var target: u64 = 0;
+    for (0..c.layers) |i| target += @intFromBool(try c.kind(i) == .sparse_attention);
+    const kv: u64 = c.kv_heads / @min(world, c.kv_heads);
+    const index_bytes: u64 = c.index_kv_heads * c.index_dim * bf16;
+    const per_target = 2 * kv * c.head_dim * kv_dtype + index_bytes + index_bytes / c.index_ratio;
+    const mtp_layers: u64 = if (has_mtp and rank == 0) c.mtp.layers else 0;
+    const per_mtp = 2 * @as(u64, c.kv_heads) * c.head_dim * kv_dtype + index_bytes + index_bytes / c.index_ratio;
+    return target * per_target + mtp_layers * per_mtp;
 }
 
 /// A stream's state on one rank: the DeltaNet recurrences (fp32) and conv tails, the PLE conv tail and history.
@@ -310,4 +368,44 @@ test "weightsWith accounts for TFQ6 routers (bf16 + fp32), raw BF16 PLE, and unq
     const bf_io = try weightsWith(&c, q4, 1, .{ .has_mtp = false, .ngram = .sharded, .tfq6_moe_bytes = tfq6_bytes, .bf16_ple = true, .bf16_replicated_elems = vocab_elems, .bf16_split_elems = vocab_elems });
     const io_delta = 2 * (c.vocab * d * bf16 - affine(q4, c.vocab, d));
     try std.testing.expectEqual(tfq6.device(0) + io_delta, bf_io.device(0));
+}
+
+test "modelopt_nvfp4 weight accounting charges BF16 dense, NVFP4 experts, FP32 routers, rank-0 MTP, and FP8 host PLE" {
+    var c = try config.parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
+    defer c.deinit();
+    const nv = try weightsWith(&c, .{ .bits = 4, .group = 16 }, 1, .{ .has_mtp = false, .ngram = .sharded, .quant_format = .modelopt_nvfp4 });
+    const rows = try tableRows(&c);
+    const heads: u64 = try c.ngramHeadCount();
+    const base_r = rows / c.ngram_shards;
+    const extra_r = rows % c.ngram_shards;
+    const want_host = (c.ngram_shards - extra_r) * fp8Table(base_r, c.ple_dim / heads) + extra_r * fp8Table(base_r + 1, c.ple_dim / heads);
+    try std.testing.expectEqual(want_host, nv.host);
+    try std.testing.expect(nv.device(0) > 0);
+    // TP=2 with MTP charges whole MTP + draft head on rank 0; followers hold remap + both router planes
+    const tp2_no_mtp = try weightsWith(&c, .{ .bits = 4, .group = 16 }, 2, .{ .has_mtp = false, .ngram = .sharded, .quant_format = .modelopt_nvfp4 });
+    const tp2_mtp = try weightsWith(&c, .{ .bits = 4, .group = 16 }, 2, .{ .has_mtp = true, .ngram = .sharded, .quant_format = .modelopt_nvfp4 });
+    try std.testing.expectEqual(tp2_no_mtp.device(1), tp2_mtp.device(1));
+    try std.testing.expect(tp2_mtp.device(0) > tp2_no_mtp.device(0) + draft_vocab_rows * @as(u64, c.hidden) * bf16);
+    // Near-fit refusal: room just below device(0) + scratch + stream returns window 0
+    const tok = try tokenBytesWith(&c, 1, bf16, false);
+    const strm = try streamBytes(&c, 1);
+    const need = nv.device(0) + (2 << 30) + strm;
+    try std.testing.expectEqual(@as(u64, 0), Fit.window(need - 1, nv.device(0), 2 << 30, tok, strm));
+    try std.testing.expectEqual(@as(u64, 1), Fit.window(need + tok, nv.device(0), 2 << 30, tok, strm));
+    var small = c;
+    small.hidden = 2048;
+    small.hc_lowrank = 256;
+    small.expert_width = 512;
+    small.shared_width = 512;
+    small.experts = 256;
+    small.heads = 16;
+    small.value_heads = 32;
+    small.head_dim = 256;
+    small.value_dim = 128;
+    try std.testing.expect(nvfp4Fits(&small, 1) and nvfp4Fits(&small, 2) and !nvfp4Fits(&small, 3));
+    // TP=2 rank-aware KV budgeting: rank 0 holds full unsharded MTP KV while rank 1 allocates 0 MTP KV layers
+    const r0_tok = try tokenBytesForRank(&c, 2, 0, bf16, true);
+    const r1_tok = try tokenBytesForRank(&c, 2, 1, bf16, true);
+    const full_mtp = @as(u64, c.mtp.layers) * (2 * @as(u64, c.kv_heads) * c.head_dim * bf16 + c.index_kv_heads * c.index_dim * bf16 + (c.index_kv_heads * c.index_dim * bf16) / c.index_ratio);
+    try std.testing.expectEqual(r1_tok + full_mtp, r0_tok);
 }
