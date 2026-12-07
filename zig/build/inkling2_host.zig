@@ -40,6 +40,9 @@ pub fn tests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Bu
     const depth = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_depth_host.zig"), .target = target, .optimize = .Debug }) }));
     b.step("test-inkling2-decode-depth-host", "Frozen main arithmetic, ordered fold witnesses and bounded depth geometry").dependOn(&depth.step);
     test_step.dependOn(&depth.step);
+    const unit_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/inkling2_unit_sums_host.zig"), .target = target, .optimize = .Debug }) }));
+    b.step("test-inkling2-unit-sums-host", "TF_INKLING2_UNIT_SUMS off keeps main's reduction kernels: the gate, main's source bytes and each dispatch").dependOn(&unit_sums.step);
+    test_step.dependOn(&unit_sums.step);
     const dispatch = module(b, target, .debug, "zig/inkling2_depth_dispatch_host.zig");
     const dispatch_run = b.addRunArtifact(b.addTest(.{ .root_module = dispatch }));
     b.step("test-inkling2-decode-depth-dispatch-host", "Record actual depth encoder buffers, ABI values and barriers").dependOn(&dispatch_run.step);

@@ -399,6 +399,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_INKLING2_PREFILL_CHUNKS", .raw = "1", .n = 1 },
     .{ .name = "TF_INK2_PROF", .raw = "0", .n = 0 },
     .{ .name = "TF_INK2_PROF", .raw = "1", .n = 1 },
+    .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "0", .n = 0 },
+    .{ .name = "TF_INKLING2_UNIT_SUMS", .raw = "1", .n = 1 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "0", .n = 0 },
     .{ .name = "TF_INKLING2_DRAFT_HEAD_Q4", .raw = "1", .n = 1 },
     .{ .name = "TF_INKLING2_BATCH_RESET", .raw = "0", .n = 0 },
