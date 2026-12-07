@@ -35,6 +35,8 @@ test "rows_pin prompt_cache: eviction skips spill-pinned mid-gather candidate in
         const tag = if (eviction == .main) "pin-skip-main" else "pin-skip-decay";
         const x = try Fixture.sized(tag, .finish, false, 6000, 1100);
         defer x.close();
+        // One 512-token block and the own-state file fit the bounded two-slot handoff while I/O is held.
+        x.r.keying.block = 512;
         x.s.most = 2;
         x.s.eviction = eviction;
         var gate: Gate = .{};
