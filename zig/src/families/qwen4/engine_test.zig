@@ -97,7 +97,7 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
         pub fn usesTfp6(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
             return true;
         }
-        pub fn tfp6Bytes(_: std.mem.Allocator, _: std.Io, _: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
+        pub fn tfp6Bytes(_: anytype, _: std.mem.Allocator, _: std.Io, _: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
             return 0;
         }
         pub fn loadTfp6(_: *@This(), _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: *cfg.Problem) !void {}
