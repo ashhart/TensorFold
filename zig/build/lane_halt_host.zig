@@ -30,6 +30,7 @@ pub fn steps(b: *std.Build) void {
     b.step("test-lane-lone-host", "Existing lone-driver handoff and reclaim with a fake backend").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = api, .filters = &.{"lone driver"} })).step);
     const lane_api = b.step("test-lane-api-host", "Shared lane host and engine API CPU regressions");
     _ = @import("shard_helper.zig").attach(b, lane_api, b.addTest(.{ .root_module = api }), 4);
+    b.step("test-drafter-shared-prices-host", "Legacy drafter prices and explicitly measured shared rounds through the real configuration").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"drafter shared prices:"} })).step);
     b.step("test-shared-price-learning-host", "Independent plain prices and signed row learning together without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{ "shared combined prices:", "shared price modes:" } })).step);
     b.step("test-hold-pass-host", "A drafter's timed hold pass priced against copy rounds under a legacy cap, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"hold pass:"} })).step);
     b.step("test-lazy-absorb-host", "Depth-0 rows owed to a drafter and absorbed before its next hold, as eager absorbing, without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lanes, .filters = &.{"lazy absorb:"} })).step);
