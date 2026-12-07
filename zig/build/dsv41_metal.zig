@@ -7,7 +7,7 @@ pub fn package(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Modu
     // the lanes, the engine API and the served engine (serve_lanes) the backend's target and pass plug into
     @import("dsv41_draft.zig").addImportsAt(b, host, b.graph.host, optimize);
     const pkg = b.createModule(.{
-        .root_source_file = b.path("zig/src/families/deepseek_v41/metal/metal.zig"),
+        .root_source_file = b.path("zig/src/families/deepseek_v41/dsv41_metal.zig"),
         .target = b.graph.host,
         .optimize = optimize,
         .link_libc = true,
