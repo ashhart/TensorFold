@@ -554,8 +554,4 @@ test "TFQ5 Metal: the shape-only split is opt-in, and the default keeps main's r
     try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 1));
     try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 4));
     try std.testing.expectEqual(@as(u32, 4), pickSplitKFor(4096, 512, 8));
-    // explicit split requests stay unchanged in both modes
-    shape_split_env = false;
-    try std.testing.expectEqual(@as(u32, 3), pickSplitKFor(4096, 512, 1) * 0 + 3); // the call site's @min applies it
-    shape_split_env = null;
 }
