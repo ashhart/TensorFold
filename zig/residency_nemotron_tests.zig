@@ -159,7 +159,7 @@ test "residency owner Nemotron: actual native inventory includes nested prompt, 
                 const mtp: @import("src/families/nemotron/weights.zig").Mtp = undefined;
                 model.weights.mtp = mtp;
                 backend.head = try @import("src/families/nemotron/mtp.zig").Head.init(device, model.config, &model.kernels, &model.weights, &backend.pool, 16, 32);
-                backend.masks = .{ .pipeline = undefined, .bits = try device.buffer(64, mtl.ResourceOptions.shared), .rows = 16, .words = 1 };
+                backend.masks = .{ .pipeline = undefined, .bits = try device.buffer(64, mtl.ResourceOptions.shared), .rows = 16, .words = 1, .vocab = 16 };
                 backend.living = try @import("src/families/nemotron/adapters.zig").Sites.init(a, device, model.config, 16, 0);
                 backend.o.block = try @import("src/families/nemotron/head_block.zig").Weights.random(device, model.config.hidden, 4, 1);
             }
