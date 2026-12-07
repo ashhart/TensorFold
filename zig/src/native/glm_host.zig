@@ -48,8 +48,8 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 }
 
 /// Startup-only warm-up policy, checked against the one registered flag on Metal too.
-fn startupWarmRequested(raw: ?[]const u8) !bool {
-    return (try platform.environment.parse("TF_GLM_STARTUP_WARMUP", raw) orelse 0) == 1;
+fn startupWarmRequested() !bool {
+    return platform.environment.read(bool, "TF_GLM_STARTUP_WARMUP", false);
 }
 
 /// Streams fitting beside the weights under the load limit, at most `want` (`fixed`: all or none); pooled: KDA only.
@@ -93,10 +93,7 @@ fn learnedStates(gpa: Allocator, io: std.Io, dir: []const u8, eng: *const ge.Eng
 
 /// A GLM-5.3-Flash checkpoint served: `window` tokens of cache a stream, warmed first (the pair: `speed_up`).
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: ?[]const u8, streams: u32, fixed: bool, cache_gib: ?f64, decode_share: ?f64, learn: ?Learn, vision: ?api.VisionOpen, drafter: ?[]const u8, drafter_name: ?[]const u8, drafter_bits: u8) !*Host {
-    const startup_warm = startupWarmRequested(platform.environment.rawText("TF_GLM_STARTUP_WARMUP")) catch {
-        std.log.err("TF_GLM_STARTUP_WARMUP must be 0 or 1; unset or blank keeps startup warm-up off", .{});
-        return error.InvalidEnvironment;
-    };
+    const startup_warm = try startupWarmRequested();
     // a prompt's tower rows and images: the images' budget, and every video's frame groups beside it
     const limits: ?glm.vision.Limits = if (vision) |v| .{ .image_tokens = v.image_tokens + v.video_tokens, .max_images = v.max_images + v.max_videos * ((v.max_frames + 1) / 2) } else null;
     const pool_tokens = try glm.pool_size.fromEnv();
@@ -316,8 +313,18 @@ test "a 3.5k-token prompt keeps its shared system cut, a planned chunk start" {
 }
 
 test "GLM startup warm-up: unset and blank stay off, exact one opts in, malformed values refuse" {
-    for ([_]?[]const u8{ null, "", "0", " \t" }) |raw| try std.testing.expect(!try startupWarmRequested(raw));
-    try std.testing.expect(try startupWarmRequested("1"));
-    for ([_][]const u8{ "00", "01", "yes", "true", "2", " 0", "1 " }) |raw|
-        try std.testing.expectError(error.InvalidEnvironment, startupWarmRequested(raw));
+    const name = "TF_GLM_STARTUP_WARMUP";
+    defer _ = platform.env.unsetenv(name);
+    _ = platform.env.unsetenv(name);
+    try std.testing.expect(!try startupWarmRequested());
+    for ([_][:0]const u8{ "", "0", " \t" }) |raw| {
+        _ = platform.env.setenv(name, raw, 1);
+        try std.testing.expect(!try startupWarmRequested());
+    }
+    _ = platform.env.setenv(name, "1", 1);
+    try std.testing.expect(try startupWarmRequested());
+    for ([_][:0]const u8{ "00", "01", "yes", "true", "2", " 0", "1 " }) |raw| {
+        _ = platform.env.setenv(name, raw, 1);
+        try std.testing.expectError(error.InvalidEnvironment, startupWarmRequested());
+    }
 }
