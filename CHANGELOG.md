@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 EXL3 (CUDA and Metal): support MCG (`0xCBAC1FED`) and 3inst codebooks alongside MUL1, mixed per-expert bit widths, inline BF16 PLE n-gram shards, and exact CUDA upload-slab sizing for `Mia-AiLab/Qwen4-35B-A3B-EXL3-*` 16GB/24GB checkpoints (#6966).
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
@@ -25,7 +26,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
 
-- Qwen4 EXL3 (CUDA and Metal): support MCG (`0xCBAC1FED`) and 3inst codebooks alongside MUL1, mixed per-expert bit widths, inline BF16 PLE n-gram shards, and exact CUDA upload-slab sizing for `Mia-AiLab/Qwen4-35B-A3B-EXL3-*` 16GB/24GB checkpoints.
 - TFQ3 CUDA: clarify `tfq3_glu_softcap` comment regarding `--use_fast_math` precision (#6954). Thanks to @jschmied.
 
 - flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
