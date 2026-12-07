@@ -388,20 +388,11 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     h.remote_link = null; // gpa.create leaves fields undefined: a default never applies here
     h.resident = null;
     h.disk_stage = null;
-    // create() leaves unnamed Host fields undefined: a debug-filled optional is non-null, so name h.link first.
-    h.link = null;
-    h.hw = null;
-    h.picks = null;
-    h.workers = .{};
+    pair_mod.clearFields(h); // create() leaves unnamed Host fields undefined: name the pair's before any errdefer reads them
     h.vision = o.images; // closed with the host; a failed attach leaves it to the caller
-    h.trace = null; // TF_QWEN27_METAL_KV_PAGES=1: every slot's rows in pages; Fit charged each its window
+    h.trace = null;
     h.myelin = null;
-    // the pair's picks and link at function scope, before the runner: a failure releases them after it, as close does
-    errdefer if (h.picks) |b| b.deinit();
-    errdefer if (h.link) |l| {
-        l.deinit();
-        gpa.destroy(l);
-    };
+    errdefer pair_mod.releaseWired(gpa, h); // before the runner: a failure releases the picks and link after it, as close does
     const paged = try q.decode_round.pagesOn();
     const kv_step = if (paged) null else q.kv_grow.step(@import("sys").environment.rawText("TF_Q27_KV_GROW")) catch |err| {
         why.* = "TF_Q27_KV_GROW must be 0 (off) or a row count that is a multiple of 16";
@@ -513,10 +504,8 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     if (h.trace) |*t| t.enabled = true; // serving rounds count from here: measure() timed whole, unsplit buffers
     if (o.myelin.on) h.myelin = try @import("qwen27_myelin.zig").Bridge.attach(gpa, io, h, o.myelin);
     errdefer if (h.myelin) |m| m.deinit(h.model.kernels.residency);
-    if (pair) |p| try h.workers.startFollower(p, h.back, a, why); // rank 1 listens before either rank signals ready
-    errdefer if (pair) |p| h.workers.stop(p); // a failed ready or start joins the threads before `open` frees the pair
-    if (pair) |p| try pair_mod.ready(p, fp.?, a, why); // a mismatch's words name the fact that differs (`Pair.ready`)
-    if (pair) |p| try h.workers.startWatch(p, a, why); // a dead link is not a serving state: exit for the supervisor
+    if (pair) |p| try pair_mod.start(h, p, fp.?, a, why); // follower, ready handshake, then the link watchdog
+    errdefer if (pair) |p| h.workers.stop(p); // a failed host start joins the threads before `open` frees the pair
     // no health gate on rank 1: pair_supervise.sh and pair_accept.py read its /health; prefill refuses its requests
     try h.host.start();
     errdefer h.host.stop(); // a start-up failure after the host is up stops it before `open` frees what it serves
