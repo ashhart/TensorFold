@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
+
+- Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
+
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
@@ -221,7 +225,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-- HIP Qwen3.5 MoE: add optional `--fsr-route-trace` output for routed expert IDs on one rank (#6783).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
