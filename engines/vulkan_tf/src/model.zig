@@ -92,6 +92,14 @@ pub fn tfq3BitIndex(bits: u8) ?usize {
     };
 }
 
+/// VULKAN_TF_NATIVE_BF16=1 takes the native BF16 cooperative GEMM where the device offers it; unset, blank or
+/// any other value keeps the FP16-emulated BF16 GEMM, whose output bytes the default path keeps.
+pub fn useNativeBf16(env_raw: ?[]const u8, has_caps: bool) bool {
+    if (!has_caps) return false;
+    const raw = env_raw orelse return false;
+    return std.mem.eql(u8, std.mem.trim(u8, raw, " \t\r\n"), "1");
+}
+
 pub fn useM16V4(env_raw: ?[]const u8, has_pipe: bool) bool {
     if (!has_pipe) return false;
     if (env_raw) |raw| {

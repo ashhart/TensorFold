@@ -301,7 +301,7 @@ pub fn compile(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, w: *cons
         defer a.free(spvbf);
         p.gemv_bf16 = try ctx.createPipeline(spvbf, "gemv_bf16", true);
 
-        if (!force_simd and ctx.caps.has_wmma_bf16_f32) {
+        if (!force_simd and model.useNativeBf16(@import("os.zig").getEnv("VULKAN_TF_NATIVE_BF16"), ctx.caps.has_wmma_bf16_f32)) {
             const wbf_nat = try kmath.buildGemmWmmaBf16Native(a);
             defer a.free(wbf_nat);
             if (ctx.createPipeline(wbf_nat, "gemm_wmma_bf16_native", true)) |pipe| {
