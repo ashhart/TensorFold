@@ -188,24 +188,49 @@ test "a restore its sink refuses mid-stream gives every staging buffer back, and
     try testing.expectEqual(d.staging.count, d.staging.free_n);
 }
 
-test "split reconcile refuses before deleting temporary files or indexing physical bytes" {
+test "split reconcile cleans temporary files and charges logical bytes matching the park" {
     const gpa = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
-    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2 });
-    defer d.close();
-    const f = try d.dir.createFile(io, "unreconciled.tmp", .{});
-    f.close(io);
+    const lay: pool_mod.Layout = .{ .page = 256, .families = &fams };
+    var p = try Pool.init(gpa, lay, 8 * 256, 2, 0);
+    defer p.deinit();
+    var h = try HostPool.init(gpa, &p);
+    defer h.deinit();
+    const s = try p.newSlot(6 * 256);
+    const pos: u32 = 3 * 256 + 17;
+    try s.ensure(pos);
+    const ids = try gpa.alloc(i32, pos);
+    defer gpa.free(ids);
+    for (ids, 0..) |*x, i| x.* = @intCast(i + 1);
+    const tp = try familyPages(gpa, &p, s.mapped(), 0, true);
+    defer freePages(gpa, tp);
+    var expected_charge: u64 = 0;
+    {
+        const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2, .rank = 0 });
+        defer d.close();
+        const src: disk.WriteSrc = .{ .key = @splat(11), .tag = 1, .page = 256, .pos = pos, .npages = @intCast(s.mapped().len), .ids = ids, .store = h.store(), .families = &fams, .pages = tp, .measure = 3000 };
+        const sz = try d.writeFile(&src);
+        _ = try d.register(&src, sz);
+        expected_charge = d.used;
+        try testing.expect(expected_charge != sz);
+        const f = try d.dir.createFile(io, "interrupted.tmp", .{});
+        f.close(io);
+    }
+    const d2 = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2, .rank = 0, .fresh_start = false });
+    defer d2.close();
+    try testing.expectError(error.FileNotFound, d2.dir.openFile(io, "interrupted.tmp", .{}));
     var found: std.ArrayList(disk.Disk.Found) = .empty;
-    defer found.deinit(gpa);
-    try testing.expectError(error.SplitReconcileUnsupported, d.scan(&found));
-    try testing.expectEqual(@as(usize, 0), d.recs.items.len);
-    try testing.expectEqual(@as(u64, 0), d.used);
-    const kept = try d.dir.openFile(io, "unreconciled.tmp", .{});
-    kept.close(io);
+    defer {
+        for (found.items) |it| gpa.free(it.ids);
+        found.deinit(gpa);
+    }
+    try d2.scan(&found);
+    try testing.expectEqual(@as(usize, 1), found.items.len);
+    try testing.expectEqual(expected_charge, d2.used);
 }
 
 test "logical charge counts delta pages and bounded measure independently of blob and padded file bytes" {

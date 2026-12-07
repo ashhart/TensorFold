@@ -165,6 +165,7 @@ fn memAvailableOf(text: []const u8) ?f64 {
 
 /// Every rank's verdict over the Collective (one all-gathered i32 a rank, outside any capture): true when all agree.
 pub const Agreement = struct {
+    d: *const cuda.Driver,
     comm: tp.collective.Collective,
     stream: cuda.Stream,
     dev: cuda.DeviceBuffer,
@@ -177,7 +178,71 @@ pub const Agreement = struct {
             var b = dev;
             b.free();
         }
-        return .{ .comm = comm, .stream = stream, .dev = dev, .host = try cuda.HostBuffer.alloc(d, 4 * (w + 1)) };
+        return .{ .d = d, .comm = comm, .stream = stream, .dev = dev, .host = try cuda.HostBuffer.alloc(d, 4 * (w + 1)) };
+    }
+
+    /// Collective peer for split-rank NVMe restart reconciliation (allGather of rank 0 candidates and rank votes).
+    pub fn peer(a: *Agreement) @import("kv").sessions.reconcile_split.Peer {
+        return .{ .ctx = a, .rank = a.comm.rank(), .world = a.comm.world(), .broadcast = peerBroadcast, .all_and = peerAllAnd };
+    }
+
+    fn peerBroadcast(ctx: *anyopaque, buf: []u8) anyerror!void {
+        if (buf.len == 0) return;
+        const a: *Agreement = @ptrCast(@alignCast(ctx));
+        const w = a.comm.world();
+        const chunk: usize = @min(buf.len, 64 << 10);
+        var send_dev = try cuda.DeviceBuffer.alloc(a.d, chunk);
+        defer send_dev.free();
+        var recv_dev = try cuda.DeviceBuffer.alloc(a.d, chunk * w);
+        defer recv_dev.free();
+        var host = try cuda.HostBuffer.alloc(a.d, chunk);
+        defer host.free();
+        var off: usize = 0;
+        while (off < buf.len) {
+            const n = @min(chunk, buf.len - off);
+            try a.stream.synchronize();
+            if (a.comm.rank() == 0) {
+                @memcpy(host.bytes[0..n], buf[off..][0..n]);
+                try send_dev.uploadAsync(0, host.bytes[0..n], a.stream.handle);
+            }
+            try a.comm.allGather(send_dev.ptr, recv_dev.ptr, n, .u8, a.stream.handle);
+            try recv_dev.downloadAsync(0, host.bytes[0..n], a.stream.handle);
+            try a.stream.synchronize();
+            if (a.comm.rank() != 0) @memcpy(buf[off..][0..n], host.bytes[0..n]);
+            off += n;
+        }
+    }
+
+    fn peerAllAnd(ctx: *anyopaque, vals: []u8) anyerror!void {
+        if (vals.len == 0) return;
+        const a: *Agreement = @ptrCast(@alignCast(ctx));
+        const w = a.comm.world();
+        const chunk: usize = @min(vals.len, 64 << 10);
+        var send_dev = try cuda.DeviceBuffer.alloc(a.d, chunk);
+        defer send_dev.free();
+        var recv_dev = try cuda.DeviceBuffer.alloc(a.d, chunk * w);
+        defer recv_dev.free();
+        var host = try cuda.HostBuffer.alloc(a.d, chunk * w);
+        defer host.free();
+        var off: usize = 0;
+        while (off < vals.len) {
+            const n = @min(chunk, vals.len - off);
+            try a.stream.synchronize();
+            @memcpy(host.bytes[0..n], vals[off..][0..n]);
+            try send_dev.uploadAsync(0, host.bytes[0..n], a.stream.handle);
+            try a.comm.allGather(send_dev.ptr, recv_dev.ptr, n, .u8, a.stream.handle);
+            try recv_dev.downloadAsync(0, host.bytes[0 .. n * w], a.stream.handle);
+            try a.stream.synchronize();
+            for (0..n) |i| {
+                var ok: u8 = 1;
+                for (0..w) |r| if (host.bytes[r * n + i] == 0) {
+                    ok = 0;
+                    break;
+                };
+                vals[off + i] = ok;
+            }
+            off += n;
+        }
     }
 
     pub fn deinit(a: *Agreement) void {
