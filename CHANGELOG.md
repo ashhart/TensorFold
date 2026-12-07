@@ -21,6 +21,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
+- GLM DSA on Metal: native FP8 block-128 checkpoints, 1..8-Mac TP/PP mesh exchanges, DFlash2 + MTP + ANE drafting and 1,048,576-token context. Defaults stay exact: `TF_PAIR_WIRE=fp32` transport, draft weights at their stored precision and main's BF16-staged prompt kernels; `TF_PAIR_WIRE=bf16` or `int8`, `TF_GLM_DRAFT_QUANT=1` and `TF_GLM_DSA_FAST_PROMPT=1` are default-off opt-ins whose results can differ, and DFlash2 loads only from an explicit `TF_GLM_DFLASH2` directory (#5240).
 
 - ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
 
