@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Build (HIP): moved host test steps and server helpers from `zig/build/hip.zig` into `zig/build/hip_tools.zig` for lean-gate line headroom (#6903).
+
 - Vulkan engine on NVIDIA GB10: BF16 GEMM keeps its results across warps, runs native BF16 where the driver supports it, and the argmax hang and the first-dispatch crash on driver 580 are fixed.
 
 - cuda tfq5: decode split-K from the shape alone, so concurrent rows equal their solo runs (#6326) (#6482). Thanks to @jschmied.
