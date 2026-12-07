@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
+
 - MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
 
 - speculative: add budget-bounded comb speculative tree planner (#6764)
