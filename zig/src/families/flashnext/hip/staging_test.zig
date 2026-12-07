@@ -65,7 +65,7 @@ const Fake = struct {
     }
 };
 
-/// An engine with only what `promptMarked` reads before its forward's first launch: 16 n-gram heads over an 8-row prompt.
+/// Engine state read before promptMarked's first launch: 16 n-gram heads over eight prompt rows.
 fn promptOnce(bytes: []u8, sync_fails: bool, upload_fails: bool) !void {
     const Engine = @import("engine.zig").Engine;
     var runtime: hip.runtime.Runtime = undefined;
