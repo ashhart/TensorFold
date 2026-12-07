@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gemma 4 Metal: 8-bit register lane order kernel; Living Weights `tf_train_lora_out` skips zero-gated blocks on Metal and CUDA, bit-identical.
+
 
 
 - simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
@@ -119,7 +121,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Flash Next: a step of 1 to 16 rows runs the Gated DeltaNet update as one fused kernel (`fn_gdn_exact.cl`) instead of four launches, in the same arithmetic order, so it is built to give the same bits as before; 17 or more rows keep the four-launch path. The fused kernel compiles with `FP_CONTRACT OFF` and no `-cl-mad-enable`, and host tests compare its order with the old one (#6769). Thanks to @tolewis.
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
-- Living Weights (Nemotron): `TF_LORA_ZERO_SKIP=1` (default off) skips ranks whose input product is zero in the learned-change output; with it on, a NaN or infinite learned weight at such a rank no longer makes the output NaN, so tokens can change (with finite weights, an output of -0.0 can also differ from the dense kernel's in its sign bit), and unset keeps the dense kernel. Gemma 4 on Metal: a fused 8-bit g64 reg lane kernel, off by default (a `q8_reg` field no loader sets yet, so 8-bit linears keep main's general unpack), with host tests that the lane reads the row path's codes, scales, biases and sums and that the registered Gemma entries stay off it (#6687).
 
 - ERNIE 5.5 on CUDA: the decode round on the lane core at one rank, on a cut-down synthetic folder with dense feed-forwards: greedy and sampled draws, four streams equal to each alone, prefill steps and a kept state drawing the same, and two virtual ranks byte-identical to the unsplit run. Nothing serves it yet (#5992, refs #4926).
 
