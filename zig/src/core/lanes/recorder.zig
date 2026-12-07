@@ -221,17 +221,19 @@ pub const Recorder = struct {
 
     /// A tree keep's selected rows, one at a time from the unmodified tap ring, in kept-token order.
     fn appendPath(r: *Recorder, target: be.Backend, s: *Stream, o: *Open, start: u64, path: []const u32) !?[]const u8 {
-        for (0..path.len) |i| {
+        const count: u32 = @intCast(path.len);
+        if (start + count > s.context.items.len) return "rows past the stream's tokens";
+        for (0..count) |i| {
+            const row = start + i;
             const at = keptRow(start, path, i);
-            if (at >= s.context.items.len) return "rows past the stream's tokens";
             const f = target.hostFeatures(s, r.taps, at, 1) catch return "the target gave no rows";
             if (f.space != .host or f.ready != .none) return "rows not ready on the host";
             if (f.rows != 1) return "the target gave other rows";
             if (o.layout) |l| if (l.row_bytes != f.row_bytes or l.dtype != f.dtype) return "the rows changed shape";
             o.layout = f;
-            const token: u32 = s.context.items[at];
-            const position: u32 = @intCast(at);
-            const kind = [1]u8{@intFromBool(at >= s.prompt_len)};
+            const token: u32 = s.context.items[row];
+            const position: u32 = @intCast(row);
+            const kind = [1]u8{@intFromBool(row >= s.prompt_len)};
             const rows: [*]const u8 = @ptrFromInt(f.buffer + f.offset);
             try o.files[0].writeStreamingAll(r.io, std.mem.asBytes(&token));
             try o.files[1].writeStreamingAll(r.io, std.mem.asBytes(&position));

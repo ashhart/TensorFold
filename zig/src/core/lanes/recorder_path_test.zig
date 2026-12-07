@@ -44,9 +44,8 @@ const Target = struct {
     }
 };
 
-test "a tree keep records the kept path [0, 2, 3], not the compacted prefix [0, 1, 2]" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
+/// One stream: a two-token prompt, then `keeps` paths whose committed tokens are `committed`.
+fn run(a: Allocator, io: std.Io, keeps: []const []const u32, committed: []const u32, taps: []const u32, final: bool) !void {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", a);
@@ -57,18 +56,22 @@ test "a tree keep records the kept path [0, 2, 3], not the compacted prefix [0, 
     recorder.floor = 0;
     defer recorder.deinit();
     var target: Target = .{};
-    var s = try sm.Stream.init(a, .{ .id = "s", .prompt = &.{ 7, 8 }, .max_new = 4, .eos = &.{}, .drafts = false });
+    var s = try sm.Stream.init(a, .{ .id = "s", .prompt = &.{ 7, 8 }, .max_new = 8, .eos = &.{}, .drafts = false });
     defer s.deinit(a);
-    try s.context.appendSlice(a, &.{ 10, 11, 12, 13 });
+    try s.context.appendSlice(a, committed);
     s.cache_len = 2;
     recorder.prompt(target.backend(), &s);
     const w: be.Window = .{ .stream = &s, .pending = 0, .held = 0, .tokens = &.{}, .parents = null, .positions = &.{} };
     recorder.before(target.backend(), &.{w});
-    s.cache_len = 5;
-    const paths = [_][]const u32{&.{ 0, 2, 3 }};
-    recorder.keptPath(&.{w}, &paths);
-    recorder.before(target.backend(), &.{w});
-    recorder.finish(target.backend(), &s);
+    for (keeps, 0..) |path, i| {
+        s.cache_len += path.len;
+        const paths = [_][]const u32{path};
+        recorder.keptPath(&.{w}, &paths);
+        const last = i + 1 == keeps.len;
+        if (!last or !final) recorder.before(target.backend(), &.{w});
+        if (last and final) recorder.finish(target.backend(), &s);
+    }
+    if (!final) recorder.finish(target.backend(), &s);
     const base = try std.fmt.allocPrint(a, "{s}/{s}/0", .{ root, recorder.name });
     defer a.free(base);
     const positions = try readAll(a, io, base, ".pos");
@@ -77,9 +80,34 @@ test "a tree keep records the kept path [0, 2, 3], not the compacted prefix [0, 
     defer a.free(tokens);
     const features = try readAll(a, io, base, ".st");
     defer a.free(features);
-    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&[_]u32{ 0, 1, 2, 4, 5 }), positions);
-    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&[_]u32{ 7, 8, 10, 12, 13 }), tokens);
-    try std.testing.expectEqualSlices(u8, std.mem.asBytes(&[_]u32{ 0, 1, 2, 4, 5 }), features);
+    const count = 2 + committed.len;
+    const want_pos = try a.alloc(u32, count);
+    defer a.free(want_pos);
+    for (want_pos, 0..) |*p, i| p.* = @intCast(i);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(want_pos), positions);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&[_]u32{ 7, 8 }), tokens[0..8]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(committed), tokens[8..]);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(taps), features);
+}
+
+test "a tree keep records the kept path [0, 2, 3], not the compacted prefix [0, 1, 2]" {
+    const a = std.testing.allocator;
+    try run(a, std.testing.io, &.{&.{ 0, 2, 3 }}, &.{ 10, 12, 13 }, &.{ 0, 1, 2, 4, 5 }, false);
+}
+
+test "multi-step tree keeps record each round's committed tokens and path rows" {
+    const a = std.testing.allocator;
+    try run(a, std.testing.io, &.{ &.{ 0, 2, 3 }, &.{ 0, 3 } }, &.{ 10, 12, 13, 20, 21 }, &.{ 0, 1, 2, 4, 5, 5, 8 }, false);
+}
+
+test "a wide-branch keep may take a tap slot past the committed row count" {
+    const a = std.testing.allocator;
+    try run(a, std.testing.io, &.{&.{ 0, 5 }}, &.{ 10, 15 }, &.{ 0, 1, 2, 7 }, false);
+}
+
+test "final-round EOS keeps flush their path on finish" {
+    const a = std.testing.allocator;
+    try run(a, std.testing.io, &.{&.{0}}, &.{9}, &.{ 0, 1, 2 }, true);
 }
 
 fn readAll(a: Allocator, io: std.Io, base: []const u8, ext: []const u8) ![]u8 {
