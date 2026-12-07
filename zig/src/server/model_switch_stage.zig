@@ -3,7 +3,7 @@ const std = @import("std");
 const api = @import("engine_api");
 const log = @import("log.zig");
 const hub = @import("hub.zig");
-const engines = @import("engines.zig");
+const cli = @import("cli.zig");
 const idle_unload = @import("idle_unload.zig");
 const admission = @import("model_switch_admission.zig");
 const switch_text = @import("model_switch_text.zig");
@@ -63,7 +63,7 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
     const candidate_type = modelType(sa, srv.io, stage.dir, &problem) orelse
         return .{ .code = 400, .message = if (problem.len > 0) problem else "the checkpoint folder holds no readable config.json", .name = "not_a_checkpoint" };
     // the cold start's own request: a rank's release aliases retire exactly as they do at startup
-    const open = engines.released(sa, stage.dir, candidate_type, sw.args) catch |e| switch (e) {
+    const open = (if (sw.released_open) |rel| rel(sa, stage.dir, candidate_type, sw.args) else cli.request(sa, stage.dir, candidate_type, sw.args)) catch |e| switch (e) {
         error.OutOfMemory => return outOfMemory(),
         else => return .{ .code = 400, .message = "the candidate's checkpoint request could not be built", .name = "not_a_checkpoint" },
     };
