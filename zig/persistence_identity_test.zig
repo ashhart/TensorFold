@@ -13,6 +13,7 @@ const Kind = enum { glm, flashnext };
 const config = "{}";
 const index = "{\"weight_map\":{\"unprobed.weight\":\"model.safetensors\"}}";
 const header = "{\"unprobed.weight\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}";
+pub const disk_checkpoint_identity = @import("src/core/disk_checkpoint_identity.zig");
 
 test "persistence identity: ordinary learn with unverified copy and live prompt cache stays cold" {
     if (!@import("src/core/digest_key.zig").persistent) return error.SkipZigTest;
