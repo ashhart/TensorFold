@@ -9,7 +9,7 @@ const lanes = tf.lanes;
 pub const Pair = tf.pair_rows.Pair;
 
 /// The command set rank 1 replays (glm_dsa's `follow.zig` shape); `.tree`/`.commit` carry a draft round.
-pub const Kind = enum(u32) { begin = 1, chunk, step, end, tree, commit };
+pub const Kind = enum(u32) { begin = 1, chunk, step, end, tree, commit, abandon };
 
 /// Raise when a command's words change shape (`encode` and `decode` below); `Kind` hashes in by itself.
 const command_revision = 1;
@@ -34,10 +34,11 @@ pub const Command = union(Kind) {
     end: u32,
     tree: struct { slot: u32, ids: []const u32, parents: []const u32 },
     commit: struct { slot: u32, path: []const u32 },
+    abandon: u32,
 
     pub fn slot(c: Command) u32 {
         return switch (c) {
-            .begin, .end => |at| at,
+            .begin, .end, .abandon => |at| at,
             inline else => |f| f.slot,
         };
     }
@@ -47,7 +48,7 @@ pub const Command = union(Kind) {
 pub fn encode(out: *std.ArrayList(u32), gpa: std.mem.Allocator, c: Command) !void {
     out.clearRetainingCapacity();
     switch (c) {
-        .begin, .end => |at| try out.append(gpa, at),
+        .begin, .end, .abandon => |at| try out.append(gpa, at),
         .chunk => |f| {
             try out.appendSlice(gpa, &.{ f.slot, @intCast(f.ids.len), @intFromBool(f.last), @intFromBool(f.decoded) });
             try out.appendSlice(gpa, f.ids);
@@ -71,6 +72,7 @@ pub fn decode(kind: u32, w: []const u32, slots: u32) error{ UnknownCommand, Comm
     const c: Command = switch (std.enums.fromInt(Kind, kind) orelse return error.UnknownCommand) {
         .begin => if (w.len == 1) .{ .begin = w[0] } else return error.CommandLength,
         .end => if (w.len == 1) .{ .end = w[0] } else return error.CommandLength,
+        .abandon => if (w.len == 1) .{ .abandon = w[0] } else return error.CommandLength,
         .chunk => blk: {
             if (w.len < 4 or w.len - 4 != w[1]) return error.CommandLength;
             if (w[2] > 1 or w[3] > 1) return error.CommandFlag;
@@ -108,6 +110,11 @@ pub const Link = struct {
     /// A prompt's chunk boundaries are rank 0's memory policy's, so the send carries them: rank 1 cannot infer them.
     pub fn begin(l: *Link, slot: u32) !void {
         try l.put(.{ .begin = slot });
+    }
+
+    /// Rank 0's word that a sent chunk's pass failed: rank 1 drops the round; the next begin restores both halves.
+    pub fn abandon(l: *Link, slot: u32) !void {
+        try l.put(.{ .abandon = slot });
     }
 
     pub fn chunk(l: *Link, slot: u32, ids: []const u32, last: bool, decoded: bool) !void {

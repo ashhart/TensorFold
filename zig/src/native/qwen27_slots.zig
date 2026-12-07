@@ -134,8 +134,8 @@ pub fn chunk(b: *Metal, s: *lanes.Stream, f: *Fill, _: u32) !bool {
     const part = ids[at..end];
     const last = end == ids.len;
     const before = b.runner.gpu_seconds;
-    // Rank 0 sends the chunk before running it here (glm_dsa order): the send carries this pass's boundary.
-    if (b.link) |l| try l.chunk(slot, part, last, decoded);
+    if (b.link) |l| try l.chunk(slot, part, last, decoded); // rank 0 sends before running it here (glm_dsa order): the send carries the pass's boundary.
+    errdefer if (b.link) |l| l.abandon(slot) catch {}; // a pass that fails after the send names the round abandoned; the next begin restores both halves
     if (d) |x| {
         if (decoded) try x.decodeChunk(part, last) else try x.promptChunk(part, last);
     } else {
