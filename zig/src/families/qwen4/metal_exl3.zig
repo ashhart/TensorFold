@@ -21,7 +21,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         fn layout(c: *const cfg.Config, rows: usize) !struct { plane: usize, bytes: usize, scratch_offset: usize } {
             const pairs = try std.math.mul(usize, rows, c.top_k);
             const plane = try std.math.mul(usize, pairs, c.intermediate * 2);
-            const projection_bytes = @max(try Ex.scratchBytes(c.hidden, c.vocab, rows), try Ex.scratchBytes(c.hidden, c.intermediate, pairs), try Ex.scratchBytes(c.intermediate, c.hidden, pairs));
+            const dense_bytes = @max(try Ex.scratchBytes(c.hidden, c.vocab, rows), @max(try Ex.scratchBytes(c.wide(), c.lowrank, rows), try Ex.scratchBytes(c.lowrank, c.wide(), rows)));
+            const projection_bytes = @max(dense_bytes, @max(try Ex.scratchBytes(c.hidden, c.intermediate, pairs), try Ex.scratchBytes(c.intermediate, c.hidden, pairs)));
             // Gate/up are consumed before the expert down projection. Their buffers can share one region.
             const down_row = try std.math.mul(usize, c.hidden, @sizeOf(f32));
             const scratch_offset = @max(try std.math.mul(usize, plane, 2), try std.math.mul(usize, pairs, down_row));
@@ -39,7 +40,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         }
 
         fn loadLayer(a: std.mem.Allocator, r: *Reader, c: *const cfg.Config, device: M.Device, i: usize, p: *cfg.Problem) !M.Buffer {
-            const Entry = struct { data: @import("core").exl3_load.Parts, halves: u16 };
+            const Entry = struct { data: @import("core").exl3_load.Parts, halves: u16, codebook: shape.Codebook };
             const entries = try a.alloc(Entry, c.experts * group_count);
             defer a.free(entries);
             const desc_size = entries.len * @sizeOf(Ex.ExpertDescriptor);
@@ -48,8 +49,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 for (0..c.experts) |id| {
                     var name: [320]u8 = undefined;
                     const stem = try std.fmt.bufPrint(&name, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ r.namespace.prefix(), i, id, part });
-                    const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, p);
-                    entries[j * c.experts + id] = .{ .data = group.parts, .halves = group.halves };
+                    const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, c.quant.exl3_codebook, p);
+                    entries[j * c.experts + id] = .{ .data = group.parts, .halves = group.halves, .codebook = group.codebook };
                     for ([_][]const u8{ group.parts.trellis.bytes, group.parts.suh.bytes, group.parts.svh.bytes }) |data| {
                         size = try std.math.add(usize, size, std.mem.alignForward(usize, data.len, 4));
                     }
@@ -68,9 +69,18 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                     .k = if (down) c.intermediate else c.hidden,
                     .n = if (down) c.hidden else c.intermediate,
                     .width = .{ .halves = entry.halves },
+                    .codebook = metalCodebook(entry.codebook),
                 });
             }
             return buffer;
+        }
+
+        fn metalCodebook(cb: shape.Codebook) @import("core").exl3_format.Codebook {
+            return switch (cb) {
+                .inst3 => .inst3,
+                .mcg => .mcg,
+                .mul1 => .mul1,
+            };
         }
 
         fn store(buffer: M.Buffer, at: *usize, data: []const u8) Ex.View {
@@ -132,6 +142,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 .k = @intCast(w.params.k),
                 .n = @intCast(w.params.n),
                 .width = .{ .halves = w.exl3_halves },
+                .codebook = metalCodebook(w.exl3_codebook),
             }, view(x), view(y), s.scratch(), .{ .count = x.rows, .x_stride = x.width, .y_stride = y.width });
         }
 

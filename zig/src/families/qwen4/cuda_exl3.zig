@@ -21,26 +21,69 @@ pub fn Weights(comptime C: type) type {
         route: C.Function,
         mix: C.Function,
 
+        const SlabSim = struct {
+            total: usize = 0,
+            used: usize = 0,
+            open: bool = false,
+            fn add(s: *@This(), len: usize) !void {
+                if (len <= slab / 2) {
+                    const at = std.mem.alignForward(usize, s.used, 256);
+                    if (s.open and at + len <= slab) {
+                        s.used = at + len;
+                        return;
+                    }
+                    s.total = try std.math.add(usize, s.total, slab);
+                    s.open = true;
+                    s.used = len;
+                    return;
+                }
+                s.total = try std.math.add(usize, s.total, len);
+            }
+        };
+
         pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
             const prefix = r.namespace.prefix();
-            var resident: usize = 0;
-            for (r.header.keys(), r.header.values()) |name, entry| {
-                if (!std.mem.startsWith(u8, name, prefix) or std.mem.indexOf(u8, name, ".mlp.experts.") == null) continue;
-                resident = try std.math.add(usize, resident, std.mem.alignForward(usize, entry.end - entry.begin, 256));
+            var sim: SlabSim = .{};
+            for (0..c.layers) |i| {
+                inline for (shape.expert_projections) |part| {
+                    for (0..c.experts) |id| {
+                        var buf: [320]u8 = undefined;
+                        const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.mlp.experts.{d}.{s}.trellis", .{ prefix, i, id, part });
+                        const entry = r.header.get(name) orelse return error.Qwen4RoutedLayer;
+                        try sim.add(entry.end - entry.begin);
+                    }
+                }
+                // Match U.layer upload order: pointer tables, k2 tables, and stacked fp16 suh/svh scales.
+                for (0..3) |_| try sim.add(try std.math.mul(usize, c.experts, @sizeOf(u64)));
+                for (0..3) |_| try sim.add(try std.math.mul(usize, c.experts, @sizeOf(i32)));
+                const dim_bytes = try std.math.mul(usize, try std.math.mul(usize, c.experts, c.hidden), 2);
+                const width_bytes = try std.math.mul(usize, try std.math.mul(usize, c.experts, c.intermediate), 2);
+                try sim.add(dim_bytes);
+                try sim.add(dim_bytes);
+                try sim.add(width_bytes);
+                try sim.add(width_bytes);
+                try sim.add(width_bytes);
+                try sim.add(dim_bytes);
             }
-            // The stacked launches add one width and one address per expert and projection.
-            const tables = c.layers * c.experts * shape.expert_projections.len * (4 + 8);
-            // Completed upload slabs are over half full.
-            return 2 * (resident + tables) + slab + try E.scratchBytes(geometry(c), rows, c.top_k) + denseRoom(c);
+            const extra = try std.math.add(usize, try E.scratchBytes(geometry(c), rows, c.top_k), denseRoom(c));
+            return std.math.add(usize, sim.total, extra);
+        }
+
+        fn cudaCodebook(cb: shape.Codebook) C.exl3.Codebook {
+            return switch (cb) {
+                .inst3 => .inst3,
+                .mcg => .mcg,
+                .mul1 => .mul1,
+            };
         }
 
         fn geometry(c: *const cfg.Config) E.Layer {
-            return .{ .dims = c.hidden, .width = c.intermediate, .experts = c.experts, .codebook = .mul1, .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .suh_d = 0, .svh_g = 0, .svh_u = 0, .svh_d = 0 };
+            return .{ .dims = c.hidden, .width = c.intermediate, .experts = c.experts, .codebook = cudaCodebook(c.quant.exl3_codebook), .gate = 0, .up = 0, .down = 0, .gate_k2 = 0, .up_k2 = 0, .down_k2 = 0, .suh_g = 0, .suh_u = 0, .suh_d = 0, .svh_g = 0, .svh_u = 0, .svh_d = 0 };
         }
 
         fn denseRoom(c: *const cfg.Config) usize {
             // Reserve the head's split-K accumulation bytes plus rotated inputs and counters.
-            const w: C.exl3.Weight = .{ .trellis = 0, .suh = 0, .svh = 0, .k = @intCast(c.hidden), .n = @intCast(c.vocab), .halves = 16, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+            const w: C.exl3.Weight = .{ .trellis = 0, .suh = 0, .svh = 0, .k = @intCast(c.hidden), .n = @intCast(c.vocab), .halves = 16, .codebook = cudaCodebook(c.quant.exl3_codebook), .stride_k = 0, .stride_nb = 0 };
             return C.exl3.Linear.zBytes(w, 128) + C.exl3.Linear.counterBytes(w) + 128 * c.wide() * 2 + (16 << 20);
         }
 
@@ -67,11 +110,11 @@ pub fn Weights(comptime C: type) type {
                     inline for (shape.expert_projections, 0..) |part, j| {
                         var buf: [320]u8 = undefined;
                         const stem = try std.fmt.bufPrint(&buf, "{s}layers.{d}.mlp.experts.{d}.{s}", .{ r.namespace.prefix(), i, id, part });
-                        const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, p);
+                        const group = try r.exl3Parts(stem, if (j == 2) c.hidden else c.intermediate, if (j == 2) c.intermediate else c.hidden, c.quant.exl3_codebook, p);
                         projects[j][id] = .{ .trellis = group.parts.trellis.bytes, .suh = group.parts.suh.bytes, .svh = group.parts.svh.bytes, .k2 = group.halves };
                     }
                 }
-                layer.* = try U.layer(&u, a, c.hidden, c.intermediate, .mul1, 0, 0, projects[0], projects[1], projects[2]);
+                layer.* = try U.layer(&u, a, c.hidden, c.intermediate, cudaCodebook(c.quant.exl3_codebook), 0, 0, projects[0], projects[1], projects[2]);
             }
             var matrices_iter = matrices.valueIterator();
             while (matrices_iter.next()) |matrix| {
@@ -93,7 +136,7 @@ pub fn Weights(comptime C: type) type {
             const n: usize = @intCast(matrix.params.n);
             const k: usize = @intCast(matrix.params.k);
             const strides = C.exl3.strides(k, n, matrix.exl3_halves, false);
-            return .{ .trellis = matrix.weight.ptr, .suh = matrix.scales.ptr, .svh = matrix.biases.ptr, .k = @intCast(k), .n = @intCast(n), .halves = matrix.exl3_halves, .codebook = .mul1, .stride_k = strides.k, .stride_nb = strides.nb };
+            return .{ .trellis = matrix.weight.ptr, .suh = matrix.scales.ptr, .svh = matrix.biases.ptr, .k = @intCast(k), .n = @intCast(n), .halves = matrix.exl3_halves, .codebook = cudaCodebook(matrix.exl3_codebook), .stride_k = strides.k, .stride_nb = strides.nb };
         }
 
         pub fn project(s: *Self, stream: C.Stream, matrix: anytype, x: anytype, y: anytype) !void {

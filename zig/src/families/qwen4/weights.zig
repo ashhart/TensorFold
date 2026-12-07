@@ -19,13 +19,14 @@ pub const Namespace = enum {
 };
 pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
 pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale, expert_stack };
-pub const PackedPle = enum { scaled_fp8, bf16 };
+pub const PackedPle = enum { scaled_fp8, bf16, exl3 };
 pub const SharedExpert = enum { safetensors, tfp6 };
 pub const Want = struct {
     role: Role,
     shape: Shape,
     recipe: quant.Recipe = .{},
     exl3_checkpoint: bool = false,
+    exl3_codebook: exl3.Codebook = .mul1,
     exl3_part: Exl3Part = .none,
 };
 const Exl3Part = enum { none, routed, ngram_codes, ngram_bias };
@@ -132,6 +133,7 @@ fn Walker(comptime Sink: type) type {
                         .role = .matrix,
                         .shape = .{ .rank = 2, .dims = .{ n, k, 1 } },
                         .exl3_checkpoint = true,
+                        .exl3_codebook = c.quant.exl3_codebook,
                         .exl3_part = .routed,
                     });
                 }
@@ -140,7 +142,7 @@ fn Walker(comptime Sink: type) type {
         fn matrix(w: *W, name: []const u8, n: usize, k: usize, role: Role) !void {
             // The pinned V2b release keeps routers and GDN a/b in BF16 beside its affine Q8 projections.
             const recipe = if (w.tfp6 and w.c.tfq_v2b and @import("tfq_release.zig").bf16(name)) quant.Recipe{} else try w.c.quant.of(name, w.p);
-            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3 });
+            try w.sink.take(name, Want{ .role = role, .shape = .{ .rank = 2, .dims = .{ n, k, 1 } }, .recipe = recipe, .exl3_checkpoint = w.c.quant.mode == .exl3, .exl3_codebook = w.c.quant.exl3_codebook });
         }
         fn proj(w: *W, stem: []const u8, tail: []const u8, n: usize, k: usize) !void {
             var b: [256]u8 = undefined;
@@ -150,7 +152,7 @@ fn Walker(comptime Sink: type) type {
             var b: [256]u8 = undefined;
             var shape: Shape = .{ .rank = @intCast(dims.len) };
             @memcpy(shape.dims[0..dims.len], dims);
-            try w.sink.take(try std.fmt.bufPrint(&b, "{s}.{s}", .{ stem, tail }), Want{ .role = role, .shape = shape, .exl3_checkpoint = w.c.quant.mode == .exl3 });
+            try w.sink.take(try std.fmt.bufPrint(&b, "{s}.{s}", .{ stem, tail }), Want{ .role = role, .shape = shape, .exl3_checkpoint = w.c.quant.mode == .exl3, .exl3_codebook = w.c.quant.exl3_codebook });
         }
         fn exl3Ngram(w: *W, stem: []const u8, tail: []const u8, part: Exl3Part, rows: usize, width: usize) !void {
             var buf: [256]u8 = undefined;
@@ -197,7 +199,7 @@ fn Walker(comptime Sink: type) type {
             try w.raw(pre, "conv1d.weight", .conv, &.{ c.wide(), 1, c.ple_conv });
             const heads = (c.ngram - 1) * c.ngram_heads;
             const rows = try ngram.tableRows(c.ngram_vocab, heads, w.ple_ordinal, c.ngram_divisor);
-            if (c.quant.mode == .exl3) {
+            if (w.packed_ple == .exl3) {
                 const width = c.ple_dim / heads;
                 if (width != exl3.row_dim) return w.p.reject("EXL3 n-gram row width");
                 const shard_rows = try packedShardRows(rows, c.ngram_parts, w.p);
@@ -281,7 +283,7 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
     const k = w.shape.dims[1];
     if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(map, name))) {
         if (w.role == .embedding) return p.reject(name);
-        _ = try exl3.matrixHalves(map, name, n, k, p);
+        _ = try exl3.matrixSpec(map, name, n, k, w.exl3_codebook, p);
         return;
     }
     const weight = try std.fmt.bufPrint(&b, "{s}.weight", .{name});
@@ -324,7 +326,7 @@ pub fn admit(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.
 }
 
 pub fn admitLayout(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.Header, shared_expert: SharedExpert, p: *cfg.Problem) !Stats {
-    const packed_ple = if (c.quant.mode == .exl3) .scaled_fp8 else try packedPleOf(c, ns, map, p);
+    const packed_ple = try packedPleOf(c, ns, map, p);
     var sink = HeaderSink{ .a = a, .map = map, .p = p, .stats = .{ .packed_ple = packed_ple, .shared_expert = shared_expert } };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
@@ -339,14 +341,17 @@ fn packedPleOf(c: *const cfg.Config, ns: Namespace, map: st.Header, p: *cfg.Prob
     for (c.ple[0..c.layers], 0..) |enabled, layer| {
         if (!enabled) continue;
         var buf: [256]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.ple.ple_embedding.ngram_embedding.shard_0.weight", .{ ns.prefix(), layer });
-        const e = map.get(name) orelse return p.reject(name);
-        const packed_ple: PackedPle = switch (e.dtype) {
-            .bf16 => .bf16,
-            .f8_e4m3 => .scaled_fp8,
-            else => return p.reject(name),
+        const trellis_name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.ple.ple_embedding.ngram_embedding.shard_0.trellis", .{ ns.prefix(), layer });
+        const packed_ple: PackedPle = if (c.quant.mode == .exl3 and map.contains(trellis_name)) .exl3 else blk: {
+            const name = try std.fmt.bufPrint(&buf, "{s}layers.{d}.ple.ple_embedding.ngram_embedding.shard_0.weight", .{ ns.prefix(), layer });
+            const e = map.get(name) orelse return p.reject(name);
+            break :blk switch (e.dtype) {
+                .bf16 => .bf16,
+                .f8_e4m3 => .scaled_fp8,
+                else => return p.reject(name),
+            };
         };
-        if (found) |previous| if (packed_ple != previous) return p.reject(name);
+        if (found) |previous| if (packed_ple != previous) return p.reject(trellis_name);
         found = packed_ple;
     }
     return found orelse .scaled_fp8;
@@ -375,7 +380,8 @@ const HeaderSink = struct {
         if (w.exl3_checkpoint and (w.exl3_part == .routed or exl3.hasMatrix(s.map, name))) {
             var buf: [320]u8 = undefined;
             s.stats.matrices += 1;
-            for (exl3.matrix_tails) |tail| try s.mark(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
+            for ([_][]const u8{ "trellis", "suh", "svh" }) |tail| try s.mark(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
+            if (exl3.markerTail(w.exl3_codebook)) |tail| try s.mark(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
             return;
         }
         if (ngramPart(w.exl3_part)) return s.mark(name);
