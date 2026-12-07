@@ -54,11 +54,27 @@ comptime {
     if (@sizeOf(SampleRule) != 64) @compileError("Q27SampleRule must be 64 bytes");
 }
 
-/// Whether the GPU draw kernels support this sampling setting (greedy, or seeded top_k in 1..64).
+/// Greedy always (main's argmax); seeded only under TF_Q27_GPU_SEEDED_DRAW (polys vs host libm).
 pub fn supportsSampling(temperature: f64, top_k: u32, vocab: u32) bool {
     if (vocab == 0) return false;
     if (temperature <= 0.0) return true;
+    if (!seededDraw()) return false;
     return top_k > 0 and top_k <= kmax;
+}
+
+/// TF_Q27_GPU_SEEDED_DRAW=1: the seeded GPU sampler's binary64 polynomials vs host libm.
+var seeded_env: ?bool = null;
+pub fn seededDraw() bool {
+    if (seeded_env == null) seeded_env = (@import("sys").environment.read(bool, "TF_Q27_GPU_SEEDED_DRAW", false) catch false);
+    return seeded_env.?;
+}
+
+/// Tests: arm and disarm the seeded gate without touching the process environment.
+pub fn armSeededForTest() void {
+    seeded_env = true;
+}
+pub fn disarmSeededForTest() void {
+    seeded_env = null;
 }
 
 const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
@@ -141,17 +157,30 @@ pub const Ops = struct {
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(64, 1, 1));
     }
 
+    /// The pick's error code lands in `nf_buf[slot]`: 0 ok, 1 nonfinite, 2 out of range.
     pub fn encodeCopyPickToId(o: *const Ops, e: mtl.ComputeEncoder, picks: mtl.Buffer, from_slot: u32, ids: Ref, vocab: u32) void {
         e.setPipeline(o.copy_id_pipe);
         e.setBuffer(picks, 0, 0);
         e.setBuffer(ids.buffer, ids.offset, 1);
         e.setValue(CopyArgs{ .from_slot = from_slot, .vocab = vocab }, 2);
+        e.setBuffer(o.nf_buf, from_slot * @sizeOf(u32), 3);
         e.dispatchThreads(mtl.Size.of(1, 1, 1), mtl.Size.of(1, 1, 1));
     }
 };
 
 test "qwen27 gpu_draw: supportsSampling accepts greedy and top_k 1..64, refuses wide/zero top_k" {
+    // default: seeded GPU draw is off (the polynomials differ from host libm), greedy stays on
+    try std.testing.expect(!seededDraw());
     try std.testing.expect(supportsSampling(0.0, 0, 248320));
+    try std.testing.expect(!supportsSampling(0.7, 1, 248320));
+    try std.testing.expect(!supportsSampling(0.7, 20, 248320));
+    try std.testing.expect(!supportsSampling(1.0, 64, 248320));
+    try std.testing.expect(!supportsSampling(0.7, 0, 248320));
+    try std.testing.expect(!supportsSampling(0.7, 65, 248320));
+    try std.testing.expect(!supportsSampling(0.0, 20, 0));
+    // the opt-in arms the seeded GPU draw with the same top_k bounds
+    seeded_env = true;
+    defer seeded_env = null;
     try std.testing.expect(supportsSampling(0.7, 1, 248320));
     try std.testing.expect(supportsSampling(0.7, 20, 248320));
     try std.testing.expect(supportsSampling(1.0, 64, 248320));

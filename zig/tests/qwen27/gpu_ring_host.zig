@@ -129,7 +129,16 @@ test "qwen27 gpu_tokens: grammar-masked streams stay bit-identical to host path"
 }
 
 test "qwen27 gpu_draw: sampling support bounds and SampleRule layout" {
+    // default: greedy always; seeded stays on the host unless TF_Q27_GPU_SEEDED_DRAW=1
+    try std.testing.expect(!gpu_draw.seededDraw());
     try std.testing.expect(gpu_draw.supportsSampling(0.0, 0, 248320));
+    try std.testing.expect(!gpu_draw.supportsSampling(0.7, 20, 248320));
+    try std.testing.expect(!gpu_draw.supportsSampling(1.0, 64, 248320));
+    try std.testing.expect(!gpu_draw.supportsSampling(0.7, 0, 248320));
+    try std.testing.expect(!gpu_draw.supportsSampling(0.7, 65, 248320));
+    // the opt-in arms the seeded GPU draw with the same bounds
+    gpu_draw.armSeededForTest();
+    defer gpu_draw.disarmSeededForTest();
     try std.testing.expect(gpu_draw.supportsSampling(0.7, 20, 248320));
     try std.testing.expect(gpu_draw.supportsSampling(1.0, 64, 248320));
     try std.testing.expect(!gpu_draw.supportsSampling(0.7, 0, 248320));
