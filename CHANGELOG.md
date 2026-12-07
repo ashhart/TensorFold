@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
+
 - CUDA sm_120a and sm_121a: FP8 prompt MMA can use the full-rate mxf8f6f4 instruction with unit scales, bit-identical to the plain FP8 form (#5988). Thanks @joshuaswarren.
 
 - Build: move `flashnextChecks` diagnostic steps from `zig/build/cuda.zig` into `zig/build/cuda_host_more.zig` to preserve 600-line lean headroom (#6887)
@@ -195,7 +197,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Flash Next CUDA lanes: `TF_FLASHNEXT_LANE_PRICES=1` times verify windows, shared passes and one chained draft step at load and lets those prices choose draft depths and shared budgets; unset or `0`, scheduling is the node-chance rule as before and nothing is timed (#5990). Thanks to @devopsfortunato.
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 
