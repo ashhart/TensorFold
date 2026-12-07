@@ -591,6 +591,15 @@ lanes sparse attention (`tf_fn_sparse_lanes8_{f16,bf16}`, `contract_sparse_lanes
 `16/2`, plus `8/1` and the non-full `7/1` edge), bit-equal to `tf_fn_sparse_parts8` and checked against float64 with
 one control halving the attention scale (`shapes`).
 
+HIP also checks routed ModelOpt NVFP4 experts (`quant/nvfp4_routed.hpp`, `contract_nvfp4_routed.zig`, records in
+`hip_records_nvfp4.zig`): W4A16 BF16-activation one-column decode (`tf_nvfp4_routed_col1`, ignoring ModelOpt
+`input_scale`) and 64x64 tiled prefill (`tf_nvfp4_routed_block`) over `hip.moe` `(items, members)` with per-expert
+single or split gate/up global scales, 65- and 128-member multi-strip items, and isolated no-work sentinels
+(`(e = -1, nrows = 1)` and production `(e = num_experts, nrows = 0)`). `col1` is pinned bit-equal to `block` on the
+same GPU buffers for both split and single globals; `block` is checked against float64 with tight two-stage depth
+`16 + K/16 + 1`, a two-stage exact-FP32 stress witness across sequential/pairwise/strided orders, and one planted
+control per kernel swapping the gate/up global scales (`shapes`).
+
 HIP also checks EXL3's projections for decode rows (`exl3/exl3.hip`, CUDA's `exl3_block/linear.cu`): `tf_exl3_rot_in`
 (bf16 rows times suh, rotated by 128 and rounded to fp16) and `tf_exl3_linear` at 2, 3, 4, 5, 6 and 8 bits (mul1) on 4
 and 8 waves, each against float64 at deepseek_v41's indexer wk and Engram wkv (and its head at 8 bits) and the plan's

@@ -16,8 +16,8 @@ const tfq6_pack = @import("tfq6_pack.zig");
 pub const model_type = "qwen4_exp";
 /// Most MTP drafts `--mtp-drafts` may ask of the head.
 pub const mtp_max_drafts = @import("facts.zig").mtp_max_drafts;
-/// The MLX affine and split TFQ6 checkpoints the plan admits; HIP reads 2- to 8-bit codes in groups of 32 to 128.
-pub const formats: []const []const u8 = &.{ "mlx-q3g32", "mlx-q4g32", "mlx-q4g64", "mlx-q6g32", "mlx-q8g64", "tfq6" };
+/// The checkpoints the plan admits: MLX affine (2- to 8-bit, g32/g64), split TFQ6, and ModelOpt NVFP4.
+pub const formats: []const []const u8 = &.{ "mlx-q3g32", "mlx-q4g32", "mlx-q4g64", "mlx-q6g32", "mlx-q8g64", "tfq6", "modelopt-mixed" };
 /// Positions a stream holds when neither --context nor the checkpoint's config names a window.
 pub const default_context: i64 = 32768;
 /// The engine cuts prompts itself.
@@ -83,23 +83,27 @@ pub fn admit(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Conf
 pub fn admitWithTfq6(a: std.mem.Allocator, gpa: std.mem.Allocator, c: *const config.Config, index_json: []const u8, world: u32, rank: u32, window: u64, room: u64, tfq6_bytes: u64, bf16_act: bool, problem: *[]const u8) Refused!Verdict {
     const spec = c.global_affine;
     const is_tfq6 = tfq6_bytes > 0;
-    if (is_tfq6 and world != 1) return refuse(a, problem, "Flash Next TFQ6 on HIP currently supports single-rank (--tp 1); requested --tp {d}", .{world});
-    if (is_tfq6 and !bf16_act) return refuse(a, problem, "Flash Next TFQ6 on HIP requires BF16 activations; this GPU uses FP16", .{});
-    const max_experts: usize = if (is_tfq6) 1023 else 1024;
+    if (is_tfq6 and (world != 1 or c.quant_format != .mlx)) return refuse(a, problem, "Flash Next TFQ6 on HIP supports single-rank MLX checkpoints (--tp 1); requested --tp {d}", .{world});
+    if ((is_tfq6 or c.quant_format == .modelopt_nvfp4) and !bf16_act) return refuse(a, problem, "Flash Next TFQ6/NVFP4 on HIP requires BF16 activations; this GPU uses FP16", .{});
+    if (c.ple_count != 1) return refuse(a, problem, "Flash Next on HIP expects 1 PLE layer; this checkpoint declares {d}", .{c.ple_count});
+    const max_experts: usize = if (is_tfq6 or c.quant_format == .modelopt_nvfp4) 1023 else 1024;
     if (c.experts == 0 or c.experts > max_experts or c.topk == 0 or c.topk > 31)
         return refuse(a, problem, "Flash Next on HIP supports 1..{d} experts and top-k 1..31; got {d}/{d}", .{ max_experts, c.experts, c.topk });
-    if (spec.group != 32 and spec.group != 64)
-        return refuse(a, problem, "Flash Next on HIP reads group-32 or group-64 MLX affine checkpoints; this one has groups of {d}", .{spec.group});
-    if (c.ple_count != 1)
-        return refuse(a, problem, "Flash Next on HIP expects 1 PLE layer; this checkpoint declares {d}", .{c.ple_count});
+    if (c.quant_format == .mlx) {
+        if (spec.group != 32 and spec.group != 64) return refuse(a, problem, "Flash Next on HIP reads group-32 or group-64 MLX affine checkpoints; this one has groups of {d}", .{spec.group});
+    } else if (!plan.nvfp4Fits(c, world)) return refuse(a, problem, "Flash Next NVFP4 matrix widths or --tp {d} do not satisfy HIP dense/NVFP4 alignment", .{world});
     const inv = (if (is_tfq6) index.admitHipTfq6(gpa, index_json, c) else index.admitHip(gpa, index_json, c)) catch |err| return refuse(a, problem, "the checkpoint's index lacks a Flash Next tensor ({s})", .{@errorName(err)});
-    if (!groupFits(c, spec.group, !(inv.bf16_ple or inv.fp8_ple)))
+    if (c.quant_format == .mlx and !groupFits(c, spec.group, !(inv.bf16_ple or inv.fp8_ple)))
         return refuse(a, problem, "Flash Next's matrix or PLE row widths are not divisible by group size {d}", .{spec.group});
-    const w = plan.weightsWith(c, spec, world, plan.Layout.fromInventory(inv, tfq6_bytes)) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
-    if (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or
-        ((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0)
+    if (!is_tfq6 and (c.quant_format == .modelopt_nvfp4) != (inv.expert_layout == .per_expert_nvfp4))
+        return refuse(a, problem, "checkpoint quantization config and routed expert tensor layout disagree", .{});
+    if (inv.has_mtp and (c.mtp.layers != 1 or c.mtp.kinds[0] != .sparse_attention))
+        return refuse(a, problem, "Flash Next on HIP supports a single sparse-attention MTP layer", .{});
+    const w = plan.weightsWith(c, spec, world, plan.Layout.fromInventory(inv, tfq6_bytes, c.quant_format)) catch |err| return refuse(a, problem, "--tp {d} does not split Flash Next's heads, experts and vocabulary evenly ({s})", .{ world, @errorName(err) });
+    if (c.quant_format == .mlx and (world == 0 or c.heads % world != 0 or c.value_heads % world != 0 or
+        ((c.heads / world) * c.head_dim) % spec.group != 0 or ((c.value_heads / world) * c.value_dim) % spec.group != 0))
         return refuse(a, problem, "--tp {d} splits Flash Next's output projection widths below group size {d}", .{ world, spec.group });
-    const token = plan.tokenBytesWith(c, world, 2, inv.has_mtp) catch return refuse(a, problem, "Flash Next's layer types are unreadable", .{});
+    const token = plan.tokenBytesForRank(c, world, rank, 2, inv.has_mtp) catch return refuse(a, problem, "Flash Next's layer types are unreadable", .{});
     if (token == 0) return refuse(a, problem, "Flash Next on HIP requires at least one sparse attention layer", .{});
     const stream = plan.streamBytes(c, world) catch return refuse(a, problem, "Flash Next's DeltaNet heads do not split over --tp {d}", .{world});
     const most = plan.Fit.window(room, w.device(rank), scratch_bytes, token, stream);
@@ -111,14 +115,15 @@ fn readIndex(a: std.mem.Allocator, io: std.Io, dir: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 26));
 }
 
-/// The bytes this rank's card grants a plan.
-fn cardRoom(gpa: std.mem.Allocator, io: std.Io, dev: hip.Device) !u64 {
+/// The bytes and activation support this rank's card grants a plan.
+fn cardCaps(gpa: std.mem.Allocator, io: std.Io, dev: hip.Device) !struct { room: u64, bf16: bool } {
     var r = try hip.Runtime.open();
     defer r.close();
     var ctx = try hip.Context.init(&r, dev.index);
     defer ctx.deinit();
+    const caps = try hip.Device.kernelCaps(&r, dev.index);
     const pool = try hip.admission.budget(gpa, io, ctx);
-    return pool.room(hip.usage(false).device);
+    return .{ .room = pool.room(hip.usage(false).device), .bf16 = caps.act != .f16 };
 }
 
 /// Admission before anything loads: the format, the tensors and whether the rank's share and one stream fit.
@@ -131,16 +136,14 @@ fn check(
     o: anytype,
     problem: *[]const u8,
 ) Refused!void {
-    var c = config.Config.read(gpa, io, dir) catch |err| return refuse(a, problem, "{s} is not a Flash Next checkpoint the HIP engine reads ({s})", .{ dir, @errorName(err) });
+    var c = config.Config.readHip(gpa, io, dir) catch |err| return refuse(a, problem, "{s} is not a Flash Next checkpoint the HIP engine reads ({s})", .{ dir, @errorName(err) });
     defer c.deinit();
     const text = readIndex(a, io, dir) catch |err| return refuse(a, problem, "cannot read {s}/model.safetensors.index.json ({s})", .{ dir, @errorName(err) });
     const has_tfq6 = tfq6_pack.marked(io, dir) catch |err| return refuse(a, problem, "cannot inspect {s} for TFQ6 sidecars ({s})", .{ dir, @errorName(err) });
-    const tfq6_bytes: u64 = if (has_tfq6)
-        tfq6_pack.shardBytes(a, io, dir, &c) catch |err| return refuse(a, problem, "invalid Flash Next TFQ6 sidecar in {s} ({s})", .{ dir, @errorName(err) })
-    else
-        0;
-    const bytes = cardRoom(gpa, io, dev) catch |err| return refuse(a, problem, "the native HIP engine cannot read the GPU's memory ({s})", .{@errorName(err)});
-    const v = admitWithTfq6(a, gpa, &c, text, o.world, o.rank, o.window, bytes, tfq6_bytes, dev.caps.act != .f16, problem) catch |err| return err;
+    const tfq6_bytes: u64 = if (has_tfq6) tfq6_pack.shardBytes(a, io, dir, &c) catch |err| return refuse(a, problem, "invalid Flash Next TFQ6 sidecar in {s} ({s})", .{ dir, @errorName(err) }) else 0;
+    const card = cardCaps(gpa, io, dev) catch |err| return refuse(a, problem, "the native HIP engine cannot read the GPU's memory ({s})", .{@errorName(err)});
+    const bytes = card.room;
+    const v = admitWithTfq6(a, gpa, &c, text, o.world, o.rank, o.window, bytes, tfq6_bytes, card.bf16, problem) catch |err| return err;
     if (!v.fits) return refuse(
         a,
         problem,

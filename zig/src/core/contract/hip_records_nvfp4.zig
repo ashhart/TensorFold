@@ -1,7 +1,7 @@
 //! Measured resources of the ModelOpt products on gfx1030, gfx1100, gfx1151 and gfx1201, in limits.rdna order.
 const Record = @import("hip_records.zig").Record;
 
-pub const records = [6]Record{
+pub const records = [8]Record{
     .{
         .launch = .{ .name = "ModelOpt NVFP4 product", .symbol = "tf_nvfp4_gemm", .image = "affine_tiles", .threads = 256 },
         .usage = .{
@@ -54,6 +54,24 @@ pub const records = [6]Record{
             .{ .vgprs = 141, .sgprs = 32, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 141, .sgprs = 32, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
             .{ .vgprs = 144, .sgprs = 38, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{ .name = "ModelOpt NVFP4 routed decode, col1", .symbol = "tf_nvfp4_routed_col1", .image = "affine_tiles", .threads = 256 },
+        .usage = .{
+            .{ .vgprs = 140, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 136, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 136, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 131, .sgprs = 34, .lds = 0, .private = 0, .bound = 256, .wave = 32 },
+        },
+    },
+    .{
+        .launch = .{ .name = "ModelOpt NVFP4 routed block", .symbol = "tf_nvfp4_routed_block", .image = "affine_tiles", .threads = 256 },
+        .usage = .{
+            .{ .vgprs = 180, .sgprs = 44, .lds = 11520, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 180, .sgprs = 44, .lds = 11520, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 179, .sgprs = 45, .lds = 11520, .private = 0, .bound = 256, .wave = 32 },
+            .{ .vgprs = 179, .sgprs = 45, .lds = 11520, .private = 0, .bound = 256, .wave = 32 },
         },
     },
 };
