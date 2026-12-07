@@ -7,6 +7,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches (#4883).
 
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
+- Caches: bound staging buffers for block copies and read-ahead (#4531).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
 
@@ -32,7 +33,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6386).
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6756, part of #6386).
 - Flash Next on HIP: `TF_FLASHNEXT_HIP_TAIL_GRAPH=1` captures the decode round's post-verify copies, greedy argmax and serial draft head forwards in graphs on one-rank, one-stream runs with graphs on; no kernel or arithmetic change, off by default (#4536).
-
 - Server: opt-in `--stall-seconds N` marks a stalled lane-host engine unhealthy (`/health` 503, new requests refused, `tensorfold:engine_stalls_total` metric) while a round scope exceeds N seconds, and `--stall-exit` exits with status 70 for service-manager restart (#3165, fixes #3112).
 
 - Kolibri 1.1: contexts to 32,768 with the two-stage indexer, and the prefill exit. Thanks @jschmied.
@@ -321,8 +321,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-
-- Persistent cache: use bounded eviction and restore buffers while preserving deferred per-file writes and exact state bytes. (#4531)
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
