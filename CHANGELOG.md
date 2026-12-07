@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
+
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
 
 - Flash Next CUDA: opt-in TF_FLASHNEXT_WARM_ASYNC=1 runs next-chunk PLE read-ahead file hints on a scoped helper thread joined before each prompt chunk returns (#6329).
@@ -15,10 +17,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM on CUDA with DFlash2: `TF_GLM_PRICED_WINDOWS=1` prices verify windows from timings measured at startup and lets the lane core pick how many drafted rows to verify from those costs and calibrated draft probabilities, instead of seed formulas and a fixed 0.7 cut; outputs unchanged, off by default (#4573).
 
 - GLM CUDA: skip native MTP prompt history when drafting with DFlash2 (#4695).
-
-
-
-
 
 - tfq5_metal: pick split-K from shape, not row count (concurrent=solo) (#6653). Thanks to @joshuaswarren.
 
@@ -333,7 +331,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- DeepSeek-V4.1 on Metal: DSpark drafting gains a bidirectional block attention kernel, concurrent ingest with a GPU blit undo, a GPU Markov chain with exact top-K candidates (`TF_DSV41_MARKOV_TOPK`, default 64, `0` turns it off), filtered behind-the-verify picks with nucleus speculation (`TF_DSV41_SPEC_NUCLEUS`) and a draft width that adapts per slot up to `TF_DSV41_DSPARK_BLOCK` (default 7, `0` keeps the checkpoint's block of 5). These change drafts only; replies are unchanged (#4904). Thanks to @swbiggart.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
