@@ -87,6 +87,23 @@ test "a leaf unit never matches an input byte, whatever its low bits" {
     try std.testing.expectEqualStrings("b", out);
 }
 
+test "invalid UTF-8 is lossy in a map and refused by a charsmap-less spec" {
+    const a = std.testing.allocator;
+    const entries = [_]fixture.Entry{.{ .key = "a", .text = "x" }};
+    const blob = try fixture.buildMap(a, &entries);
+    defer a.free(blob);
+    const map = try precompiled.Map.parse(blob);
+    const nfkc = precompiled.SentencePiece{ .nfkc = true };
+    const plain = precompiled.SentencePiece{};
+    for ([_][]const u8{ "\x80", "\xE4", "\xE4\xBD" }) |raw| {
+        const out = try map.apply(a, raw);
+        defer a.free(out);
+        try std.testing.expectEqualStrings("\u{fffd}", out);
+        try std.testing.expectError(error.InvalidTokenizer, nfkc.apply(a, raw));
+        try std.testing.expectError(error.InvalidTokenizer, plain.apply(a, raw));
+    }
+}
+
 test "base64 charsmap text decodes, and bad text is refused" {
     const a = std.testing.allocator;
     const entries = [_]fixture.Entry{.{ .key = "a", .text = "x" }};

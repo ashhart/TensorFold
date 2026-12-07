@@ -115,7 +115,7 @@ pub const SentencePiece = struct {
 
     pub fn apply(n: *const SentencePiece, a: Allocator, s: []const u8) Error![]const u8 {
         if (s.len == 0) return a.dupe(u8, s);
-        if (n.map == null and !n.nfkc and !std.unicode.utf8ValidateSlice(s)) return error.InvalidTokenizer;
+        if (n.map == null and !std.unicode.utf8ValidateSlice(s)) return error.InvalidTokenizer;
         var owned = false;
         const text = if (n.map) |m| blk: {
             owned = true;
