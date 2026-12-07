@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- HIP: preserve FP64 seen-key infinity and NaN classes in prompt attention without changing finite dot2 outputs (#6728), fixing #1821.
+- HIP: add prefill non-finite kernel contract check and negative control (#6728, fixing #1821).
 
 - Flash Next on CUDA: `TF_FLASHNEXT_ROUTED_PLAN=1` removes the shared-only routed-plan item on one rank without changing expert selection, output bytes or the default path (#5415).
 
