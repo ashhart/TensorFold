@@ -85,11 +85,8 @@ pub const Sets = struct {
         errdefer ernie5_5_out_gate.deinit();
         const ernie5_5_moe = try @import("contract_ernie5_5_moe.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_moe.deinit();
-<<<<<<< HEAD
         const gigachat4_norm = try @import("contract_gigachat4_norm.zig").Set.init(gpu, s, a, list);
         errdefer gigachat4_norm.deinit();
-=======
->>>>>>> 22b6e2471b (glm cuda: wire full-prefix repetition through target selection)
         const pocket = try @import("contract_pocket.zig").Set.init(gpu, s, a, list);
         errdefer pocket.deinit();
         const minimax = try @import("contract_minimax.zig").Set.init(gpu, s, a, list);
