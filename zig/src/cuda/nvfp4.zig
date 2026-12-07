@@ -148,7 +148,7 @@ pub const Prompt = struct {
 
     /// Required BF16 symbols stay bound; the cached flag selects this family's serving path only.
     pub fn enableBf16(p: *Prompt) !void {
-        p.bf16_serving = try @import("sys").environment.read(bool, "TF_CUDA_PROMPT_BF16", true);
+        p.bf16_serving = try @import("sys").environment.read(bool, "TF_CUDA_PROMPT_BF16", false);
     }
 
     pub fn usesBf16(p: Prompt, rows: usize) bool {
@@ -296,12 +296,13 @@ test "scale tiles keep a column's four scales of each 64 inputs together" {
 }
 
 pub fn bf16Enabled(value: ?[]const u8) !bool {
-    return (try @import("sys").environment.parse("TF_CUDA_PROMPT_BF16", value) orelse 1) != 0;
+    return (try @import("sys").environment.parse("TF_CUDA_PROMPT_BF16", value) orelse 0) != 0;
 }
 
 test "BF16 prompt switch restores serving on the lane without changing required bindings" {
     try std.testing.expect(!try bf16Enabled("0"));
-    for ([_]?[]const u8{ null, "1", "" }) |v| try std.testing.expect(try bf16Enabled(v));
+    for ([_]?[]const u8{ null, "", " " }) |v| try std.testing.expect(!try bf16Enabled(v));
+    try std.testing.expect(try bf16Enabled("1"));
     try std.testing.expectError(error.InvalidEnvironment, bf16Enabled("invalid"));
     try std.testing.expectEqual(@as(u32, 98304), Prompt.bf16Shared());
 }

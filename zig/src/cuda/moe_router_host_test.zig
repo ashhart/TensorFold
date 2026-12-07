@@ -24,7 +24,7 @@ const Mock = struct {
     }
 };
 test "MoE router port: off avoids the new symbol and restores the row-first grid" {
-    try std.testing.expect(try cuda.moe.Fns.expertFirst(null));
+    for ([_]?[]const u8{ null, "", " " }) |v| try std.testing.expect(!try cuda.moe.Fns.expertFirst(v));
     try std.testing.expect(try cuda.moe.Fns.expertFirst("1"));
     try std.testing.expect(!try cuda.moe.Fns.expertFirst("0"));
     var d: cuda.Driver = undefined;

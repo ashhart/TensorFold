@@ -3,6 +3,7 @@ const std = @import("std");
 
 pub fn tests(b: *std.Build, all: *std.Build.Step, debug_cuda: *std.Build.Module, fast_cuda: *std.Build.Module, core: *std.Build.Module) void {
     const step = b.step("test-prompt-bf16-host", "BF16 prompt tile dispatch and old-path controls without devices");
+    const debug_step = b.step("test-prompt-bf16-host-debug", "Focused debug-only prompt port checks without devices");
     for ([_]*std.Build.Module{ debug_cuda, fast_cuda }, [_]std.builtin.OptimizeMode{ .debug, .fast }) |cuda, mode| {
         const dispatch = b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"BF16 prompt"} }));
         dispatch.has_side_effects = true;
@@ -16,6 +17,10 @@ pub fn tests(b: *std.Build, all: *std.Build.Step, debug_cuda: *std.Build.Module,
         }) }));
         fixture.has_side_effects = true;
         step.dependOn(&fixture.step);
+        if (mode == .debug) {
+            debug_step.dependOn(&dispatch.step);
+            debug_step.dependOn(&fixture.step);
+        }
     }
     all.dependOn(step);
 }

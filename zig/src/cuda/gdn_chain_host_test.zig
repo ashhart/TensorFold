@@ -25,7 +25,7 @@ const Mock = struct {
     }
 };
 test "GDN chain port: off binds only the old symbol; on binds the fused kernel" {
-    try std.testing.expect(try chain.Chain.enabledValue(null));
+    for ([_]?[]const u8{ null, "", " " }) |v| try std.testing.expect(!try chain.Chain.enabledValue(v));
     try std.testing.expect(try chain.Chain.enabledValue("1"));
     try std.testing.expect(!try chain.Chain.enabledValue("0"));
     var d: cuda.Driver = undefined;

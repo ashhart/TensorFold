@@ -21,11 +21,11 @@ pub const Fns = struct {
 
     /// From the loaded moe module (kernels.moe).
     pub fn resolve(mod: Module) !Fns {
-        return resolveMode(mod, try @import("sys").environment.read(bool, "TF_CUDA_MOE_EXPERT_FIRST", true));
+        return resolveMode(mod, try @import("sys").environment.read(bool, "TF_CUDA_MOE_EXPERT_FIRST", false));
     }
 
     pub fn expertFirst(value: ?[]const u8) !bool {
-        return (try @import("sys").environment.parse("TF_CUDA_MOE_EXPERT_FIRST", value) orelse 1) != 0;
+        return (try @import("sys").environment.parse("TF_CUDA_MOE_EXPERT_FIRST", value) orelse 0) != 0;
     }
 
     pub fn resolveMode(mod: Module, on: bool) !Fns {

@@ -31,10 +31,10 @@ pub const Chain = struct {
     }
 
     pub fn enabled() !bool {
-        return @import("sys").environment.read(bool, "TF_CUDA_GDN_CHAIN_NORM", true);
+        return @import("sys").environment.read(bool, "TF_CUDA_GDN_CHAIN_NORM", false);
     }
     pub fn enabledValue(value: ?[]const u8) !bool {
-        return (try @import("sys").environment.parse("TF_CUDA_GDN_CHAIN_NORM", value) orelse 1) != 0;
+        return (try @import("sys").environment.parse("TF_CUDA_GDN_CHAIN_NORM", value) orelse 0) != 0;
     }
 
     pub fn resolveMode(mod: module.Module, on: bool) !Chain {

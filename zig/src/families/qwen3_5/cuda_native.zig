@@ -237,7 +237,6 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .engine_paged = engine_paged,
     };
 }
-
 /// What the embedding planner knows before loading: current room, speculative mode, and requested residency.
 fn fitOf(o: Options) @import("cuda_host_embed.zig").Fit {
     return @import("cuda_host_embed.zig").fromRoom(o.room, o.context, o.drafts, o.drafter, o.mtp_drafts, o.embedding_residency, o.embedding_residency_explicit, o.prompt_int8);

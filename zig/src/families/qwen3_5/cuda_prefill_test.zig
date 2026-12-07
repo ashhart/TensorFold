@@ -6,7 +6,6 @@ const E = @import("cuda_engine.zig");
 const prefill = @import("cuda_prefill.zig");
 const readout = @import("cuda_readout.zig");
 const t = std.testing;
-
 pub fn cancelled(comptime Lanes: type, backend: anytype) !void {
     const Probe = struct {
         calls: usize = 0,
@@ -185,7 +184,13 @@ fn pass(prompt: []const u32, chunks: []const u32, caps: []const u32, ends: *std.
 }
 
 pub fn capped(comptime Lanes: type, backend: anytype) !void {
-    var state: Lanes = .{ .gpa = t.allocator, .io = t.io, .e = undefined, .capacity = 32, .target = undefined };
+    var fixture_engine: @import("cuda_engine.zig").Engine = undefined;
+    fixture_engine.g.bf16 = false;
+    var state: Lanes = .{ .gpa = t.allocator, .io = t.io, .e = &fixture_engine, .capacity = 32, .target = undefined };
+    try t.expect(!backend(&state).vtable.prompt_rows);
+    fixture_engine.g.bf16 = true;
+    try t.expect(backend(&state).vtable.prompt_rows);
+    fixture_engine.g.bf16 = false;
     try t.expect(backend(&state).chunk_invariant); // the lane host offers its cap only to a family that declares it
     const m = @import("cuda_engine.zig").grid_rows;
     const prompt = try t.allocator.alloc(u32, 3 * m);
