@@ -2,15 +2,30 @@
 const std = @import("std");
 const registry = @import("registry.zig");
 const limits = @import("limits.zig");
+const fast = @import("weight_only_fast_records.zig");
+fn fiveSm(name: []const u8) bool {
+    for (fast.cuda) |r| if (std.mem.eql(u8, r.launch.name, name)) return true;
+    return false;
+}
 test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying another compiler" {
     const t = std.testing;
     const a = t.allocator;
     var count: usize = 0;
+    var five: usize = 0;
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
         if (std.mem.eql(u8, record.launch.symbol, "q4_exlr8_jobs")) {
             try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 0 }));
             try t.expectEqual(@as(u32, 32), record.launch.threads);
+            continue;
+        }
+        if (fiveSm(record.launch.name)) {
+            // The fast projection launches carry a five-SM 13.0 receipt; later compilers stay pending.
+            five += 1;
+            try t.expect(record.later_pending);
+            try t.expectEqual(@as(usize, 0), try registry.checkCuda(a, &.{record}, true));
+            for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             continue;
         }
         count += 1;
@@ -39,4 +54,5 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
         try t.expectEqual(@as(usize, 5), try registry.checkCuda(a, &.{absent}, true));
     }
     try t.expectEqual(@as(usize, 42), count);
+    try t.expectEqual(fast.cuda.len, five);
 }
