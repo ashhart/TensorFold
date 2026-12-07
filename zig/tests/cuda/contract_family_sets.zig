@@ -169,6 +169,7 @@ pub const Sets = struct {
         const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
         errdefer ripple_draft.deinit();
         const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_rows.deinit();
         const glp = try @import("contract_glp.zig").Set.init(gpu, s, a, list);
         errdefer glp.deinit();
         return .{
