@@ -91,7 +91,6 @@ pub const Part = struct {
         @compileError("no part " ++ name);
     }
 };
-
 pub fn on(x: *const Ctx, comptime part: []const u8) bool {
     return x.pskip & Part.bit(part) == 0;
 }
@@ -126,7 +125,6 @@ pub fn snap(x: *Ctx, e: mtl.ComputeEncoder, src: Ref, plane: usize) void {
     e.dispatchThreads(size(n, 1, 1), size(256, 1, 1));
     x.dump_at += bytes;
 }
-
 pub const Rows = extern struct { rows: i32, width: i32, x_stride: i32, y_stride: i32, eps: f32 };
 /// glm_mla_norms' arguments: an x_proj row's offsets and widths of the three parts, their eps and the weights' scale.
 const MlaNorms = extern struct { x_stride: u32, kv_at: u32, ik_at: u32, iw_at: u32, kv_width: u32, ik_width: u32, iw_width: u32, q_width: u32, kv_eps: f32, ik_eps: f32, iw_scale: f32, q_eps: f32 };
