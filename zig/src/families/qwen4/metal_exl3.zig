@@ -8,6 +8,7 @@ const routing = @import("metal_experts.zig");
 pub fn Weights(comptime M: type, comptime Ex: type) type {
     return struct {
         const Self = @This();
+        const NaxMoe = if (@hasDecl(M, "Pipeline")) @import("metal_exl3_nax.zig").Experts(M) else void;
         const group_count = shape.expert_projections.len;
         a: std.mem.Allocator,
         projections: Ex.Pipelines,
@@ -15,8 +16,9 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         work: M.Buffer,
         plane: usize,
         scratch_offset: usize,
-        route: M.Pipeline,
-        mix: M.Pipeline,
+        route: ?M.Pipeline = null,
+        mix: ?M.Pipeline = null,
+        nax_moe: ?NaxMoe = null,
 
         fn layout(c: *const cfg.Config, rows: usize) !struct { plane: usize, bytes: usize, scratch_offset: usize } {
             const pairs = try std.math.mul(usize, rows, c.top_k);
@@ -36,7 +38,10 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 if (!std.mem.startsWith(u8, key, prefix) or std.mem.indexOf(u8, key, ".mlp.experts.") == null) continue;
                 total = try std.math.add(usize, total, std.mem.alignForward(usize, t.end - t.begin, 4));
             }
-            return try std.math.add(usize, total, c.layers * c.experts * group_count * @sizeOf(Ex.ExpertDescriptor));
+            const base = try std.math.add(usize, total, c.layers * c.experts * group_count * @sizeOf(Ex.ExpertDescriptor));
+            var prob: cfg.Problem = .{};
+            const nax = @import("metal_exl3_nax.zig").bytes(r, c, rows, &prob) catch 0;
+            return @max(base, nax);
         }
 
         fn loadLayer(a: std.mem.Allocator, r: *Reader, c: *const cfg.Config, device: M.Device, i: usize, p: *cfg.Problem) !M.Buffer {
@@ -98,6 +103,11 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             const memory = try layout(c, rows);
             const work = try g.backend.allocate(memory.bytes);
             errdefer work.deinit();
+            const use_nax = (comptime NaxMoe != void and @hasDecl(M.Queue, "isMetal4")) and g.backend.queue.isMetal4() and c.experts > 0;
+            if (use_nax) {
+                const nax_moe = try NaxMoe.load(a, r, g, rows, p);
+                return .{ .a = a, .projections = projections, .layers = &.{}, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .nax_moe = nax_moe };
+            }
             const source = @import("limits_sources.zig").exl3_moe_source;
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();
@@ -117,11 +127,12 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             return .{ .a = a, .projections = projections, .layers = layers, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .route = route, .mix = mix };
         }
 
-        pub fn deinit(s: *Self) void {
+        pub fn deinit(s: *Self, b: anytype) void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| nax.deinit(b);
             for (s.layers) |layer| layer.deinit();
-            s.a.free(s.layers);
-            s.mix.deinit();
-            s.route.deinit();
+            if (s.layers.len > 0) s.a.free(s.layers);
+            if (s.mix) |m| m.deinit();
+            if (s.route) |r| r.deinit();
             s.work.deinit();
             s.projections.deinit();
         }
@@ -147,6 +158,8 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         }
 
         pub fn forward(s: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, y: anytype) !void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax|
+                return nax.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, acts, y);
             const c = g.c;
             const rows = x.rows;
             const pairs = rows * c.top_k;
@@ -178,7 +191,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             const enc = try g.backend.commands.?.encoder();
             const weights_buffer = s.layers[layer];
             enc.useResource(weights_buffer, M.ResourceUsage.read);
-            enc.setPipeline(s.route);
+            enc.setPipeline(s.route.?);
             inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
             enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
@@ -225,7 +238,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 .routes = .{ .ids = view(picks) },
             });
             enc.barrier();
-            enc.setPipeline(s.mix);
+            enc.setPipeline(s.mix.?);
             inline for (.{ down, weights, shared, shared_gate, y }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&mix), 5);
             enc.dispatchThreads(.{ .width = c.hidden, .height = rows }, .{ .width = 128 });
