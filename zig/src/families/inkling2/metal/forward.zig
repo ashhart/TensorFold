@@ -19,6 +19,7 @@ const model_file = @import("model.zig");
 const explain = @import("explain.zig");
 const prof = @import("profile.zig");
 const visit_impl = @import("forward_visit.zig");
+const ops = @import("forward_ops.zig");
 const Model = model_file.Model;
 const commit = @import("commit.zig");
 
@@ -52,18 +53,12 @@ const RArgs = extern struct { count: u32, boundary: u32 = 0 };
 const NormArgs = extern struct { rows: u32, width: u32, heads: u32 = 0, bits: u32 = 0, group: u32 = 0, eps: f32 };
 pub const DenseArgs = extern struct { rows: u32, n: u32, k: u32, ldy: u32 };
 
-pub fn r(t: ck.Tensor) Ref {
-    return .{ .buf = t.buffer, .off = t.offset };
-}
-pub fn at(buf: mtl.Buffer, off: usize) Ref {
-    return .{ .buf = buf, .off = off };
-}
-pub fn row(buf: mtl.Buffer, i: usize, row_bytes: usize) Ref {
-    return at(buf, i * row_bytes);
-}
-pub fn a(x_: Ref) attention.Ref {
-    return .{ .buf = x_.buf, .off = x_.off };
-}
+const ref_helpers = @import("forward_refs.zig");
+pub const r = ref_helpers.r;
+pub const at = ref_helpers.at;
+pub const row = ref_helpers.row;
+pub const a = ref_helpers.a;
+pub const routedExperts = ops.routedExperts;
 pub fn x(x_: Ref) experts.Ref {
     return .{ .buf = x_.buf, .off = x_.off };
 }
@@ -174,9 +169,11 @@ pub fn bankAndReset(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, r
         copyBf16(m, e, at(s.blocks, (i * state.block_slots + 2) * state.hidden * 2), row(s.bank0, i, state.hidden * 2), state.hidden);
     }
     copyBf16(m, e, at(s.p, 0), at(s.bank1, 0), rows * state.hidden);
+    e.barrier();
     loop.crossPassMessageAttention(&m.loop, e, l(at(s.bank0, 0)), l(at(s.bank1, 0)), l(r(m.weights.cross_queries)), l(r(m.weights.cross_kv_queries)), l(at(s.messages, 0)), @intCast(rows));
     // The prelude p is restored, but every visit's KV and convolution state remains live.
     copyBf16(m, e, at(s.prelude, 0), at(s.p, 0), rows * state.hidden);
+    e.barrier();
 }
 
 pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, rows: usize, pre_fused: bool, pre_fused_norm: bool) !void {
@@ -184,33 +181,16 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
     const w = &m.weights.layers[v.layer];
     if (v.layer == 0) {
         glue.normBf16(&m.glue, e, at(s.p, 0), r(w.attn.q_norm), at(s.q_norm, 0), @intCast(rows));
+        e.barrier();
         return;
     }
     if (pre_fused_norm) return;
     if (!pre_fused) {
         metal_reset.cachedAttention(m, e, s, v, rows);
-    }
-    if (v.hasMessages()) {
-        const controllers = w.controllers.?;
-        const core = v.layer - 6;
-        if (rows == 1 or (m.loop.gates_mma != null and rows >= loop.mma_rows)) {
-            for (0..3) |role| {
-                const c = controllers[role];
-                const source_role = if (lp.kind == .local) 0 else role;
-                try gates(m, e, s, arRow(s, source_role, rows, 0, false), messageRow(s, core, role, 0), c, arRow(s, role, rows, 0, true), rows);
-            }
-        } else {
-            var roles: [3]loop.Gate = undefined;
-            for (&roles, 0..) |*g, role| {
-                const c = controllers[role];
-                const source_role = if (lp.kind == .local) 0 else role;
-                g.* = .{ .h = l(arRow(s, source_role, rows, 0, false)), .m = l(messageRow(s, core, role, 0)), .down = l(r(c.down)), .forget = l(r(c.forget)), .gain = l(r(c.gain)), .out = l(arRow(s, role, rows, 0, true)) };
-            }
-            explain.reportRoles(rows, roles.len);
-            loop.gatesEach(&m.loop, e, &roles, @intCast(rows), state.message_entries * state.hidden);
-        }
+        e.barrier();
     }
     const gated = v.hasMessages();
+    if (gated) try ops.gateRoles(m, e, s, lp, w, v.layer - 6, rows);
     // An ungated local visit has exactly one AR result and one norm result; Q/K/V alias.
     if (!gated and lp.kind == .local) {
         norm(m, e, arRow(s, 0, rows, 0, false), w.attn.q_norm, at(s.q_norm, 0), rows);
@@ -219,45 +199,51 @@ pub fn prepareAttentionInputs(m: *const Model, e: mtl.ComputeEncoder, s: *state.
         norm(m, e, arRow(s, 1, rows, 0, gated), w.attn.k_norm, at(s.k_norm, 0), rows);
         norm(m, e, arRow(s, 2, rows, 0, gated), w.attn.v_norm, at(s.v_norm, 0), rows);
     }
-}
-
-pub fn fusedConv(segments: []const Segment, meta: []const SegMeta) bool {
-    for (meta) |m| if (m.is_tree) return false;
-    return segments.len > 1 or segments[0].rows <= state.window_rows;
+    e.barrier();
 }
 
 pub fn postConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: []const SegMeta, slot: usize, cs: usize, raw: Ref, weight: ck.Tensor, out: Ref) void {
-    if (fusedConv(segments, meta)) return conv.postConv(m, e, s, segments, slot, cs, raw, weight, out);
+    if (conv.fusedConv(segments, meta)) return conv.postConv(m, e, s, segments, slot, cs, raw, weight, out);
     var base: usize = 0;
     for (segments, meta) |seg, sm| {
-        staticPostConv(m, e, s, seg.cache, slot, cs, raw, weight, out, base, seg.rows, sm.is_tree);
+        conv.staticPostConv(m, e, s, seg.cache, slot, cs, raw, weight, out, base, seg.rows, sm.is_tree);
         base += seg.rows;
     }
 }
 
-fn stageConvInput(m: *const Model, e: mtl.ComputeEncoder, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, base: usize, rows: usize) Ref {
+fn stageConvInput(m: *const Model, e: mtl.ComputeEncoder, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, base: usize, rows: usize, taps: Ref) Ref {
     const channels = state.convWidth(conv_state);
-    const taps = cache.staged(slot, conv_state, 0);
     copyBf16(m, e, cache.history(slot, conv_state), taps, 3 * channels);
-    copyBf16(m, e, at(raw.buf, raw.off + base * channels * 2), cache.staged(slot, conv_state, 3), rows * channels);
+    copyBf16(m, e, at(raw.buf, raw.off + base * channels * 2), at(taps.buf, taps.off + 3 * channels * 2), rows * channels);
     return taps;
 }
 
-fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, weight: ck.Tensor, out: Ref, base: usize, rows: usize, is_tree: bool) void {
-    const channels = state.convWidth(conv_state);
-    const taps = stageConvInput(m, e, cache, slot, conv_state, raw, base, rows);
-    if (is_tree) {
-        tree.convStatic(&m.tree, e, taps, r(weight), at(s.conv_src, base * 4 * 4), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
-    } else {
-        glue.convStatic(&m.glue, e, taps, r(weight), at(out.buf, out.off + base * channels * 2), @intCast(rows), @intCast(channels));
-    }
-}
-
-pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, v: *const layer_plan.Visit, base: usize, rows: usize, is_tree: bool) void {
+pub fn convInputForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, v: *const layer_plan.Visit, base: usize, rows: usize, key: bool, is_tree: bool) !void {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
-    const k_taps = stageConvInput(m, e, cache, v.cache_slot, 0, at(s.k_raw, 0), base, rows);
-    const v_taps = stageConvInput(m, e, cache, v.cache_slot, 1, at(s.v_raw, 0), base, rows);
+    const conv_state: usize = if (key) 0 else 1;
+    const out = if (key) at(s.k_conv, base * state.kv_width * 2) else at(s.v_conv, base * state.kv_width * 2);
+    const projected = if (key) at(s.k_raw, base * state.kv_width * 2) else at(s.v_raw, base * state.kv_width * 2);
+    const normalized = if (key) at(s.k_norm, 0) else if (v.hasMessages() or lp.kind == .global) at(s.v_norm, 0) else at(s.q_norm, 0);
+    const hist = cache.history(v.cache_slot, conv_state);
+    if (is_tree) {
+        const src = at(s.conv_src, base * 4 * 4);
+        switch (if (key) w.attn.k_conv else w.attn.v_conv) {
+            .static => |weight| tree.convStatic(&m.tree, e, hist, projected, r(weight), src, out, @intCast(rows), state.kv_width),
+            .dynamic => |d| tree.convDynamic(&m.tree, e, hist, projected, at(normalized.buf, normalized.off + base * state.hidden * 2), r(d.static_w), r(d.projection), src, out, @intCast(rows), state.kv_width),
+        }
+    } else switch (if (key) w.attn.k_conv else w.attn.v_conv) {
+        .static => |weight| glue.convStaticInplace(&m.glue, e, hist, projected, r(weight), out, @intCast(rows), state.kv_width),
+        .dynamic => |d| glue.convDynamicInplace(&m.glue, e, hist, projected, at(normalized.buf, normalized.off + base * state.hidden * 2), r(d.static_w), r(d.projection), out, @intCast(rows), state.kv_width),
+    }
+    ops.stageConvRows(m, e, cache, v.cache_slot, conv_state, projected, 0, rows);
+}
+
+pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, v: *const layer_plan.Visit, base: usize, rows: usize, segment: usize, is_tree: bool) void {
+    const lp = m.weight_plan.at(v.layer);
+    const w = &m.weights.layers[v.layer];
+    const k_raw = at(s.k_raw, base * state.kv_width * 2);
+    const v_raw = at(s.v_raw, base * state.kv_width * 2);
     const k_out = at(s.k_conv, base * state.kv_width * 2);
     const v_out = at(s.v_conv, base * state.kv_width * 2);
     const k_in = at(s.k_norm, base * state.hidden * 2);
@@ -265,16 +251,22 @@ pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.
     const v_in = at(v_norm.buf, v_norm.off + base * state.hidden * 2);
     if (is_tree) {
         const src = at(s.conv_src, base * 4 * 4);
+        const k_hist = cache.history(v.cache_slot, 0);
+        const v_hist = cache.history(v.cache_slot, 1);
         switch (w.attn.k_conv) {
-            .static => |kw| tree.convStatic(&m.tree, e, k_taps, r(kw), src, k_out, @intCast(rows), state.kv_width),
-            .dynamic => |kd| tree.convDynamic(&m.tree, e, k_taps, k_in, r(kd.static_w), r(kd.projection), src, k_out, @intCast(rows), state.kv_width),
+            .static => |kw| tree.convStatic(&m.tree, e, k_hist, k_raw, r(kw), src, k_out, @intCast(rows), state.kv_width),
+            .dynamic => |kd| tree.convDynamic(&m.tree, e, k_hist, k_raw, k_in, r(kd.static_w), r(kd.projection), src, k_out, @intCast(rows), state.kv_width),
         }
         switch (w.attn.v_conv) {
-            .static => |vw| tree.convStatic(&m.tree, e, v_taps, r(vw), src, v_out, @intCast(rows), state.kv_width),
-            .dynamic => |vd| tree.convDynamic(&m.tree, e, v_taps, v_in, r(vd.static_w), r(vd.projection), src, v_out, @intCast(rows), state.kv_width),
+            .static => |vw| tree.convStatic(&m.tree, e, v_hist, v_raw, r(vw), src, v_out, @intCast(rows), state.kv_width),
+            .dynamic => |vd| tree.convDynamic(&m.tree, e, v_hist, v_raw, v_in, r(vd.static_w), r(vd.projection), src, v_out, @intCast(rows), state.kv_width),
         }
         return;
     }
+    const stage_base = state.convStageByteOffset(base, segment);
+    const k_taps = stageConvInput(m, e, cache, v.cache_slot, 0, at(s.k_raw, 0), base, rows, at(s.conv_stage, stage_base));
+    const v_taps = stageConvInput(m, e, cache, v.cache_slot, 1, at(s.v_raw, 0), base, rows, at(s.conv_stage, stage_base + (3 + rows) * state.kv_width * 2));
+    e.barrier();
     switch (w.attn.k_conv) {
         .static => |kw| switch (w.attn.v_conv) {
             .static => |vw| glue.convStaticKv(&m.glue, e, k_taps, r(kw), k_out, v_taps, r(vw), v_out, @intCast(rows), state.kv_width),
@@ -293,65 +285,24 @@ pub fn convInputsForAttention(m: *const Model, e: mtl.ComputeEncoder, s: *state.
     }
 }
 
-pub fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, layer: usize, rows: usize) !void {
-    const w = &m.weights.layers[layer];
-    const lp = m.weight_plan.at(@intCast(layer)).precision;
-    const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = if (lp == .mxfp8) .mxfp8 else .nvfp4 };
-    _ = explain.reportExpert(lp, rows, m.experts.mma != null);
-    if (lp == .tfq5) {
-        try m.dispatchTfq5Moe(e, w.tfq5 orelse return error.Tfq5NotLoaded, s.mlp_normed, s.route_ids, s.gu, s.down, rows);
-        return experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
-    }
-    if (lp == .tfq3) {
-        const pipes = if (m.tfq3_pipes) |*p| p else return error.Tfq3NotLoaded;
-        try pipes.dispatch(e, w.tfq3 orelse return error.Tfq3NotLoaded, at(s.mlp_normed, 0), at(s.route_ids, 0), at(s.gu, 0), at(s.down, 0), rows);
-        return experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
-    }
-    const precision: experts.Format = if (lp == .nvfp4) .nvfp4 else if (lp == .mxfp8) .mxfp8 else return error.UnsupportedInkling2ExpertFormat;
-    const gu_call = experts.Call{ .rows = @intCast(rows), .k = state.hidden, .n = state.intermediate, .format = precision };
-    if (m.experts.mma != null and rows >= experts.mma_rows) {
-        // A row's sums are the same on either path, so a chunk or window takes the one that fits its width.
-        const nv = precision == .nvfp4;
-        const gu_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null;
-        const down_globals: ?experts.Globals = if (nv) .{ .amax = x(r(w.down.amax.?)), .denominator = x(r(w.down.denominator.?)) } else null;
-        try experts.group(&m.experts, e, x(at(s.route_ids, 0)), gu_call);
-        try experts.mma(&m.experts, e, false, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), gu_globals, x(at(s.gu, 0)), gu_call);
-        try experts.mma(&m.experts, e, true, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), down_globals, x(at(s.down, 0)), down_call);
-    } else if (rows >= 2) {
-        var row0: usize = 0;
-        while (row0 < rows) {
-            const take: usize = @min(rows - row0, experts.max_grouped_rows);
-            const chunk_gu = experts.Call{ .rows = @intCast(take), .k = state.hidden, .n = state.intermediate, .format = precision };
-            const chunk_down = experts.Call{ .rows = @intCast(take), .k = state.intermediate, .n = state.hidden, .format = precision };
-            const x_in = x(row(s.mlp_normed, row0, state.hidden * 2));
-            const ids_in = x(row(s.route_ids, row0, state.experts_per_token * 4));
-            const gu_out = x(row(s.gu, row0, state.experts_per_token * state.intermediate * 2));
-            const down_out = x(row(s.down, row0, state.experts_per_token * state.hidden * 2));
-            try experts.groupBuckets(&m.experts, e, ids_in, x(at(s.expert_group, 0)), chunk_gu);
-            if (precision == .nvfp4) {
-                try experts.guGrouped(&m.experts, e, x_in, x(r(w.gu.weight)), x(r(w.gu.scale)), .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) }, x(at(s.expert_group, 0)), gu_out, chunk_gu);
-                try experts.nvfp4DownGrouped(&m.experts, e, gu_out, x(r(w.down.weight)), x(r(w.down.scale)), x(r(w.down.amax.?)), x(r(w.down.denominator.?)), x(at(s.expert_group, 0)), down_out, chunk_down);
-            } else {
-                try experts.guGrouped(&m.experts, e, x_in, x(r(w.gu.weight)), x(r(w.gu.scale)), null, x(at(s.expert_group, 0)), gu_out, chunk_gu);
-                try experts.mxfp8DownGrouped(&m.experts, e, gu_out, x(r(w.down.weight)), x(r(w.down.scale)), x(at(s.expert_group, 0)), down_out, chunk_down);
-            }
-            row0 += take;
-        }
-    } else {
-        try experts.gu(&m.experts, e, x(at(s.mlp_normed, 0)), x(r(w.gu.weight)), x(r(w.gu.scale)), if (precision == .nvfp4) .{ .amax = x(r(w.gu.amax.?)), .denominator = x(r(w.gu.denominator.?)) } else null, x(at(s.route_ids, 0)), x(at(s.gu, 0)), gu_call);
-        switch (precision) {
-            .nvfp4 => try experts.nvfp4Down(&m.experts, e, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), x(r(w.down.amax.?)), x(r(w.down.denominator.?)), x(at(s.route_ids, 0)), x(at(s.down, 0)), down_call),
-            .mxfp8 => try experts.mxfp8Down(&m.experts, e, x(at(s.gu, 0)), x(r(w.down.weight)), x(r(w.down.scale)), x(at(s.route_ids, 0)), x(at(s.down, 0)), down_call),
-        }
-    }
-    try experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
+pub fn gatedAttentionNorm(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, w: *const model_file.LayerWeights, lp: *const layer_plan.Layer, rows: usize, boundary: u32) !void {
+    glue.attnPartialAr(&m.glue, e, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), @intCast(rows), lp.mlp_sources, boundary);
+    e.barrier();
+    const c = w.controllers.?[3];
+    const core = v.layer - 6;
+    try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, core, 3, 0), c, at(s.mlp_gated, 0), rows);
+    e.barrier();
+    norm(m, e, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), rows);
 }
 
-fn commitFullHistories(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, meta: []const SegMeta) void {
-    _ = s;
-    if (fusedConv(segments, meta)) {
-        for (segments) |seg| if (seg.cache.pending != null) conv.commitHistories(m, e, seg.cache, seg.rows);
-    } else for (segments) |seg| for (0..state.visit_slots) |slot| for (0..state.conv_states) |cs| copyBf16(m, e, seg.cache.staged(slot, cs, seg.rows), seg.cache.history(slot, cs), 3 * state.convWidth(cs));
+pub fn finalMlp(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, final_rows: usize, rows: usize) void {
+    if (final_rows == rows) {
+        glue.mlpPartialArNorm(&m.glue, e, at(s.partial, 0), at(s.mlp_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), r(m.weights.output_query), r(m.weights.norm), at(s.p, 0), at(s.partial, 0), at(s.mlp_normed, 0), @intCast(rows), m.weight_plan.final_sources);
+    } else {
+        const last = rows - 1;
+        runtime(m, e, .mlp_partial, &.{ at(s.partial, 0), at(s.mlp_conv, 0), at(s.p, 0) }, last * state.hidden, 0);
+        glue.mlpPartialArNorm(&m.glue, e, row(s.partial, last, state.hidden * 4), row(s.mlp_conv, last, state.hidden * 2), at(s.blocks, last * state.block_slots * state.hidden * 2), at(s.block_inv_rms, last * state.block_slots * 4), r(m.weights.output_query), r(m.weights.norm), row(s.p, last, state.hidden * 2), row(s.partial, last, state.hidden * 4), at(s.mlp_normed, 0), 1, m.weight_plan.final_sources);
+    }
 }
 
 pub fn run(m: *const Model, s: *state.Scratch, cache: *state.Cache, ids: []const u32, options: Options) !void {
@@ -369,6 +320,24 @@ fn checkImages(m: *const Model, ids: []const u32, segments: usize, options: Opti
     }
 }
 
+pub fn encodeFinal(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, final: FinalPlan, options: Options, use_fused_conv: bool) void {
+    const logits = encodeHead(m, e, s, segments, final, options, use_fused_conv);
+    if (options.logits) sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
+}
+
+/// `encodeFinal` up to its draw: prompt histories, the final tap, and the logits a forward asks for, each fenced.
+pub fn encodeHead(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, segments: []const Segment, final: FinalPlan, options: Options, use_fused_conv: bool) Ref {
+    if (!use_fused_conv) ops.commitPendingNullHistories(m, e, segments);
+    e.barrier();
+    if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
+    const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
+    if (options.logits) {
+        glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
+        e.barrier();
+    }
+    return logits;
+}
+
 pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, ids: []const u32, options: Options) !void {
     if (comptime @import("builtin").is_test and @hasDecl(mtl, "recordForward")) return mtl.recordForward(m, s, segments, ids, options, sample.encodeForwardDraw);
     const rows = ids.len;
@@ -379,6 +348,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     var total: usize = 0;
     var base: usize = 0;
     for (segments, 0..) |seg, si| {
+        try seg.cache.ensureUsable();
         if (seg.rows == 0 or seg.rows > state.max_rows or seg.cache.len + seg.rows > seg.cache.capacity) return error.Inkling2ContextFull;
         if (seg.rows > state.window_rows and seg.cache.pending != null) return error.Inkling2CacheTransaction;
         if (seg.cache.pending) |pending| if (pending != seg.rows) return error.Inkling2CacheTransaction;
@@ -418,7 +388,7 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         @memcpy(s.ids.slice(u32, rows), ids);
     }
     try checkImages(m, ids, segments.len, options);
-    const use_fused_conv = fusedConv(segments, seg_meta[0..segments.len]);
+    const use_fused_conv = conv.fusedConv(segments, seg_meta[0..segments.len]);
     if (use_fused_conv) conv.prepareConvTables(m, s, segments);
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -428,31 +398,17 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
     var committed: commit.Set(mtl) = .{};
     errdefer committed.abort();
     var cb = m.queue.commandBuffer();
-    var need_backup = false;
-    for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) {
-        need_backup = true;
-    };
-    if (need_backup) {
-        const blit = cb.blit();
-        for (segments) |seg| if (seg.cache.pending != null and !seg.cache.conv_backed_up) seg.cache.backupBlit(blit);
-        blit.end();
-        if (trace) |p| {
-            cb.commit();
-            cb.wait();
-            if (cb.failure()) |msg| {
-                std.log.err("inkling2_loop forward backup: {s}", .{msg});
-                return error.GpuFailed;
-            }
-            p.completed(.cache, 0, cb.gpuSeconds() * 1e3);
-        }
-    }
-    var e: mtl.ComputeEncoder = if (trace == null) cb.compute(.serial) else undefined;
+    var e: mtl.ComputeEncoder = if (trace == null) cb.compute(.concurrent) else undefined;
     var scope = prof.begin(trace, e, .embedding, 0);
     errdefer scope.cancel();
     e = scope.encoder;
     if (use_fused_conv) conv.declareConvResources(e, s, segments);
     glue.embedNorm(&m.glue, e, options.ids orelse at(s.ids, 0), r(m.weights.embed), r(m.weights.embed_norm), at(s.p, 0), @intCast(rows));
-    for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
+    e.barrier();
+    if (options.images.len > 0) {
+        for (options.images) |im| copyBf16(m, e, at(im.buf, im.off), at(s.p, im.row * state.hidden * 2), im.rows * state.hidden);
+        e.barrier();
+    }
     for (visits, 0..) |*v, vi| {
         const prev_fused = vi > 0 and canPreFuse(v);
         const prev_fused_norm = vi > 0 and canPreFuseNorm(&m.weight_plan, v);
@@ -461,28 +417,18 @@ pub fn runShared(m: *const Model, s: *state.Scratch, segments: []const Segment, 
         try visit_impl.visit(m, &e, s, v, prev_fused, prev_fused_norm, next_v, final.work_rows, segments, seg_meta[0..segments.len], rows, options.taps, options.meta, options.decode, trace, &scope, vi);
         if (trace == null and commit.pieceBoundary(vi, visits.len, m.commit_visits)) {
             try commit.submit(mtl, &committed, &cb, &e, m.queue, true);
-            for (segments) |seg| if (seg.cache.pending != null) {
-                seg.cache.conv_backed_up = true;
-            };
             if (use_fused_conv) conv.declareConvResources(e, s, segments);
         }
     }
     try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .head, 0);
-    if (options.taps) |to| captureTap(m, e, at(s.mlp_normed, 0), to, final.capture_rows, 3);
-    const logits = if (options.all) at(s.logits_all, 0) else at(segments[0].cache.logits, 0);
+    const logits = encodeHead(m, e, s, segments, final, options, use_fused_conv);
     if (options.logits) {
-        glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);
         try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .sampling, 0);
         sample.encodeForwardDraw(m, e, s, logits, options.draw, options.draws, m.config.text.unpadded_vocab);
     }
-    try visit_impl.transition(m, s, segments, use_fused_conv, trace, &scope, &e, .cache, 0);
-    commitFullHistories(m, e, s, segments, seg_meta[0..segments.len]);
     if (trace == null) {
         try commit.submit(mtl, &committed, &cb, &e, m.queue, false);
     } else try scope.end();
-    for (segments) |seg| if (seg.cache.pending != null) {
-        seg.cache.conv_backed_up = true;
-    };
     if (options.flight) |flight| {
         committed.moveTo(flight);
         return;

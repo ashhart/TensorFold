@@ -383,9 +383,6 @@ pub fn recordForward(m: anytype, s: anytype, segments: anytype, ids: []const u32
     const enc = cb.compute(.serial);
     encode(m, enc, s, .{ .buf = if (options.all) s.logits_all else segments[0].cache.logits }, options.draw, options.draws, 32);
     cb.commit();
-    for (segments) |seg| if (seg.cache.pending != null) {
-        seg.cache.conv_backed_up = true;
-    };
     if (options.flight) |out| {
         try out.append(cb);
     } else cb.wait();

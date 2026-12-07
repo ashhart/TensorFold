@@ -33,6 +33,7 @@ fn noteRead(self: anytype) void {
 pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64) !u64 {
     const decode_start = started(self);
     try self.ring.check();
+    try self.settleCommit();
     const cache = try self.cacheOf(stream);
     if (position != cache.len + 1 or cache.pending != null) return error.InvalidInklingPosition;
     if (cache.len + 1 > cache.capacity) return error.Inkling2ContextFull;
@@ -97,6 +98,7 @@ pub fn queue(self: anytype, stream: *lanes.Stream, what: be.Feed, position: u64)
     return out;
 }
 pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !void {
+    try self.settleCommit();
     const words = draws.minMaskWords(self.model.config.text.vocab);
     if (windows.len != out.len or windows.len > st.batch_rows) return error.InvalidInklingWindows;
     try self.ring.drain();
@@ -107,7 +109,7 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
     var any_gpu_draw = false;
     var total: usize = 0;
     var begun: usize = 0;
-    errdefer for (segments[0..begun]) |seg| seg.cache.rollback(self.model.queue) catch {};
+    errdefer for (segments[0..begun]) |seg| seg.cache.rollback() catch {};
     for (windows, out, 0..) |w, o, i| {
         const rows = w.rows();
         if (rows == 0 or rows > st.window_rows or total + rows > st.batch_rows or w.held != 0 or o.sampled.len != rows or o.drafts.len != rows - 1 or w.positions.len != rows) return error.UnsupportedInklingWindow;
@@ -133,9 +135,7 @@ pub fn verify(self: anytype, windows: []const be.Window, out: []be.Verified) !vo
         total += rows;
     }
     for (segments[0..windows.len]) |seg| {
-        if (seg.parents) |ps| {
-            if (st.isChain(ps)) try seg.cache.beginStage(seg.rows) else try seg.cache.beginTree(self.model.queue, seg.rows, ps);
-        } else try seg.cache.beginStage(seg.rows);
+        try seg.cache.beginTree(seg.rows, seg.parents);
         begun += 1;
     }
     const verify_gen = self.nextVerifyGeneration();
