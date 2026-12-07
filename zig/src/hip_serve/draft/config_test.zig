@@ -117,10 +117,11 @@ test "a norm epsilon or RoPE base that is zero, negative or past f32 is refused"
     try refused(error.BadDraftConfig, "\"rope_theta\": 10000000", "\"rope_theta\": 1e300");
 }
 
-test "the target geometry comes from the HIP model spec" {
-    var s: config.Spec = undefined;
-    s.hidden = 5120;
-    s.n_layers = 64;
-    s.vocab = 248320;
+test "the target geometry comes from either HIP model spec shape" {
+    const QwenSpec = struct { hidden: usize, n_layers: usize, vocab: usize };
+    const s: QwenSpec = .{ .hidden = 5120, .n_layers = 64, .vocab = 248320 };
     try std.testing.expectEqual(q27, config.Target.of(s));
+    const FlashDims = struct { hidden: usize, layers: usize, vocab: usize };
+    const d: FlashDims = .{ .hidden = 2048, .layers = 40, .vocab = 248320 };
+    try std.testing.expectEqual(config.Target{ .hidden = 2048, .layers = 40, .vocab = 248320 }, config.Target.of(d));
 }

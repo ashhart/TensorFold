@@ -2,18 +2,62 @@
 const std = @import("std");
 const hip = @import("hip");
 const lanes = @import("lanes");
-const engine = @import("../engine/engine.zig");
 pub const config = @import("config.zig");
 pub const weights = @import("weights.zig");
 pub const context = @import("context.zig");
 pub const select = @import("select.zig");
 pub const frame = @import("frame.zig");
-const draft_prior = @import("../../../draft_prior.zig");
 
-const E = engine.Engine;
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const Ctx = context.Ctx;
+
+/// Default DFlash2 acceptance prior by depth (1 to 15) before a stream builds its own statistics.
+pub const default_prior = [_]f64{ 0.75, 0.65, 0.58, 0.52, 0.47, 0.43, 0.4, 0.37, 0.35, 0.33, 0.31, 0.29, 0.28, 0.27, 0.26 };
+
+/// Target HIP engine handles shared with the DFlash2 drafter (single-rank, 16-bit activations).
+pub const Target = struct {
+    driver: *const hip.Runtime,
+    lib: *const hip.Launcher,
+    stream: hip.Stream,
+    blas: ?*const hip.blas.Blas = null,
+    act: hip.ops.Kind,
+    spec: config.Target,
+    embed: hip.quant.Projection,
+    head: hip.quant.Projection,
+    taps: *const config.Taps,
+    tp: bool = false,
+    prior: []const f64 = &default_prior,
+
+    pub fn ops(t: Target, arena: *hip.Arena) hip.ops.Ops {
+        return .{ .l = t.lib, .bf16 = t.act == .bf16, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
+    }
+
+    pub fn from(src: anytype) Target {
+        const T = @TypeOf(src);
+        if (T == Target) return src;
+        if (@typeInfo(T) == .pointer and @hasDecl(@typeInfo(T).pointer.child, "draftTarget")) {
+            return src.draftTarget();
+        }
+        const m = src.model();
+        const blas: ?*const hip.blas.Blas = if (@hasField(@TypeOf(src.*), "blas"))
+            (if (src.blas) |*b| b else null)
+        else
+            null;
+        return .{
+            .driver = &src.driver,
+            .lib = &src.lib,
+            .stream = src.stream,
+            .blas = blas,
+            .act = m.act,
+            .spec = config.Target.of(m.spec),
+            .embed = m.embed,
+            .head = m.head,
+            .taps = &m.taps,
+            .tp = m.tp != null,
+        };
+    }
+};
 
 /// Rows an absorb runs a launch chunk: the most a gather takes by value.
 pub const absorb_rows = hip.draft_ops.most_rows;
@@ -29,7 +73,7 @@ pub const Times = struct { absorbs: usize = 0, absorb_ns: u64 = 0, holds: usize 
 pub const Draft = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
-    e: *E,
+    t: Target,
     c: config.Config,
     w: weights.Weights,
     /// Streams a frame runs together.
@@ -53,20 +97,20 @@ pub const Draft = struct {
     n_costs: usize = 0,
     times: Times = .{},
 
-    /// The drafter of `dir` on the target `e`, whose taps must already be the drafter's; frames of `streams` at most.
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, e: *E, dir: []const u8, streams: usize) !*Draft {
-        const m = e.model();
+    /// The drafter of `dir` on target `src`, whose taps must already be the drafter's; frames of `streams` at most.
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, src: anytype, dir: []const u8, streams: usize) !*Draft {
+        const t = Target.from(src);
         if (streams == 0 or streams > max_streams) return error.BadDraftFrame;
-        if (m.tp != null or m.act.size() != 2) return error.UnsupportedTarget;
-        const c = try config.Config.read(gpa, io, dir, config.Target.of(m.spec));
-        if (!std.mem.eql(u32, c.tapLayers(), m.taps.layers[0..m.taps.n])) return error.TapsMismatch;
-        if (m.head.n != c.vocab or c.block - 1 > context.most_held) return error.UnsupportedDraftConfig;
+        if (t.tp or t.act.size() != 2) return error.UnsupportedTarget;
+        const c = try config.Config.read(gpa, io, dir, t.spec);
+        if (!std.mem.eql(u32, c.tapLayers(), t.taps.layers[0..t.taps.n])) return error.TapsMismatch;
+        if (t.head.n != c.vocab or c.block - 1 > context.most_held) return error.UnsupportedDraftConfig;
         const d = try gpa.create(Draft);
         errdefer gpa.destroy(d);
         d.* = .{
             .gpa = gpa,
             .io = io,
-            .e = e,
+            .t = t,
             .c = c,
             .w = undefined,
             .frame_streams = streams,
@@ -78,21 +122,21 @@ pub const Draft = struct {
             .logits = &.{},
             .projected = &.{},
         };
-        d.w = try weights.load(gpa, io, &e.driver, dir, weights.Shape.of(c));
+        d.w = try weights.load(gpa, io, t.driver, dir, weights.Shape.of(c));
         errdefer d.w.deinit();
         const drafts = streams * (c.block - 1);
         d.logits = try gpa.alloc(f32, drafts * c.topk);
         errdefer gpa.free(d.logits);
         d.projected = try gpa.alloc(f32, drafts * c.rank);
         errdefer gpa.free(d.projected);
-        d.scalars = try hip.HostBuffer.alloc(&e.driver, d.layout.total);
+        d.scalars = try hip.HostBuffer.alloc(t.driver, d.layout.total);
         errdefer d.scalars.free();
-        d.scalars_dev = try hip.DeviceBuffer.alloc(&e.driver, d.layout.total);
+        d.scalars_dev = try hip.DeviceBuffer.alloc(t.driver, d.layout.total);
         errdefer d.scalars_dev.free();
-        d.blank = try hip.DeviceBuffer.alloc(&e.driver, c.n_taps * c.hidden * 2);
+        d.blank = try hip.DeviceBuffer.alloc(t.driver, c.n_taps * c.hidden * 2);
         errdefer d.blank.free();
         try d.blank.fill8(0);
-        d.arena = try hip.Arena.init(&e.driver, try d.scratchBytes());
+        d.arena = try hip.Arena.init(t.driver, try d.scratchBytes());
         errdefer d.arena.deinit();
         // every draft row's top-k, uploaded once
         const ks = std.mem.bytesAsSlice(i32, d.scalars.bytes[d.layout.ks..][0 .. 4 * drafts]);
@@ -115,7 +159,7 @@ pub const Draft = struct {
     }
 
     pub fn deinit(d: *Draft) void {
-        d.e.stream.synchronize() catch {};
+        d.t.stream.synchronize() catch {};
         var it = d.streams.valueIterator();
         while (it.next()) |o| d.drop(o.*);
         d.streams.deinit(d.gpa);
@@ -132,13 +176,13 @@ pub const Draft = struct {
     }
 
     fn net(d: *const Draft) frame.Net {
-        return .{ .c = d.c, .w = &d.w, .m = d.e.model(), .act = d.e.model().act };
+        return .{ .c = d.c, .w = &d.w, .m = .{ .embed = d.t.embed, .head = d.t.head }, .act = d.t.act };
     }
 
     /// The arena an absorb chunk or a full frame takes at most, counted on the counting stream.
     fn scratchBytes(d: *Draft) !usize {
         var arena = hip.Arena.counting();
-        var o = d.e.ops(&arena);
+        var o = d.t.ops(&arena);
         o.stream = hip.counting;
         const fake = arena.base;
         try frame.absorb(o, d.net(), .{
@@ -166,7 +210,7 @@ pub const Draft = struct {
     fn create(d: *Draft) !*Owned {
         const o = try d.gpa.create(Owned);
         errdefer d.gpa.destroy(o);
-        o.buf = try hip.DeviceBuffer.alloc(&d.e.driver, d.c.ringBytes());
+        o.buf = try hip.DeviceBuffer.alloc(d.t.driver, d.c.ringBytes());
         errdefer o.buf.free();
         try o.buf.fill8(0);
         o.ctx = .{ .ring = o.buf.base() };
@@ -218,10 +262,10 @@ pub const Draft = struct {
         const skip: usize = @intCast(span.start - start);
         const l = d.layout;
         // an earlier absorb's positions may still be going up from the pinned buffer
-        if (d.queued) try d.e.stream.synchronize();
+        if (d.queued) try d.t.stream.synchronize();
         const pos = std.mem.bytesAsSlice(i32, d.scalars.bytes[l.absorb..][0 .. 4 * span.n]);
         try context.absorbPositions(span.start, @alignCast(pos));
-        try hip.raw.upload(d.scalars_dev, l.absorb, d.scalars.bytes[l.absorb..][0 .. 4 * span.n], d.e.stream.handle);
+        try hip.raw.upload(d.scalars_dev, l.absorb, d.scalars.bytes[l.absorb..][0 .. 4 * span.n], d.t.stream.handle);
         d.queued = true;
         var done: usize = 0;
         while (done < span.n) {
@@ -237,7 +281,7 @@ pub const Draft = struct {
                 .pos = d.scalars_dev.base() + l.absorb + 4 * done,
                 .ring = ctx.ring,
             };
-            try frame.absorb(d.e.ops(&d.arena), d.net(), chunk);
+            try frame.absorb(d.t.ops(&d.arena), d.net(), chunk);
             done += k;
         }
         context.close(ctx, span, d.c.window);
@@ -266,20 +310,20 @@ pub const Draft = struct {
         const segs = std.mem.bytesAsSlice(context.Segment, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len]);
         const shape: context.Shape = .{ .block = block, .vocab = c.vocab, .mask = c.mask };
         try context.stage(shape, items, contexts, @alignCast(ids), @alignCast(pos), @alignCast(segs));
-        const s = d.e.stream.handle;
+        const s = d.t.stream.handle;
         try hip.raw.upload(d.scalars_dev, l.ids, st[l.ids..][0 .. 4 * B], s);
         try hip.raw.upload(d.scalars_dev, l.pos, st[l.pos..][0 .. 4 * B], s);
         try hip.raw.upload(d.scalars_dev, l.segs, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len], s);
         d.arena.reset();
-        const out = try frame.forward(d.e.ops(&d.arena), d.net(), l, d.scalars_dev.base(), items.len, block);
+        const out = try frame.forward(d.t.ops(&d.arena), d.net(), l, d.scalars_dev.base(), items.len, block);
         const rows = items.len * (block - 1);
         try d.fetch(l.top_ids, out.top_ids, 4 * rows * c.topk);
         try d.fetch(l.top_vals, out.top_vals, 2 * rows * c.topk);
         try d.fetch(l.hp, out.hp, 2 * rows * c.rank);
-        try d.e.stream.synchronize();
+        try d.t.stream.synchronize();
         d.queued = false;
         const top_ids = std.mem.bytesAsSlice(u32, st[l.top_ids..][0 .. 4 * rows * c.topk]);
-        const act = d.e.model().act;
+        const act = d.t.act;
         widen(act, std.mem.bytesAsSlice(u16, st[l.top_vals..][0 .. 2 * rows * c.topk]), d.logits[0 .. rows * c.topk]);
         widen(act, std.mem.bytesAsSlice(u16, st[l.hp..][0 .. 2 * rows * c.rank]), d.projected[0 .. rows * c.rank]);
         const per = block - 1;
@@ -304,8 +348,8 @@ pub const Draft = struct {
 
     /// `n` device bytes at `src` into the pinned scalars at `at`, queued on the stream.
     fn fetch(d: *Draft, at: usize, src: u64, n: usize) !void {
-        const api = d.e.driver.api;
-        const s = d.e.stream.handle;
+        const api = d.t.driver.api;
+        const s = d.t.stream.handle;
         try hip.runtime.check(api.hipMemcpyDtoHAsync(d.scalars.bytes[at..].ptr, @ptrFromInt(src), n, s));
     }
 
@@ -337,9 +381,9 @@ pub const Draft = struct {
         return .{
             .depth = @intCast(d.c.block - 1),
             .step_ms = d.step_ms,
-            .prior = &draft_prior.prior,
+            .prior = d.t.prior,
             .batched = d.frame_streams > 1,
-            .draft_kv = .{ .bytes = d.c.ringBytes(), .dtype = if (d.e.model().act == .bf16) .bf16 else .f16 },
+            .draft_kv = .{ .bytes = d.c.ringBytes(), .dtype = if (d.t.act == .bf16) .bf16 else .f16 },
             .stream_bytes = d.streamBytes(),
             .window_costs = costs,
             .lane_costs = costs,
@@ -359,13 +403,12 @@ pub const Draft = struct {
         const d = cast(p);
         const t0 = std.Io.Clock.awake.now(d.io);
         defer d.timed(&d.times.absorbs, &d.times.absorb_ns, t0);
-        const m = d.e.model();
-        const dtype: lanes.backend.Features.Dtype = if (m.act == .bf16) .bf16 else .f16;
+        const dtype: lanes.backend.Features.Dtype = if (d.t.act == .bf16) .bf16 else .f16;
         for (items) |it| {
             const o = d.streams.get(it.stream) orelse return error.UnknownStream;
             const start = try absorbStart(it, d.c.n_taps * d.c.hidden * 2, dtype);
             const n = if (it.rows) |rs| rs.len else it.features.rows;
-            try d.absorbRows(&o.ctx, it.features.buffer, m.taps.rows, start, n, it.rows);
+            try d.absorbRows(&o.ctx, it.features.buffer, d.t.taps.rows, start, n, it.rows);
         }
     }
 
