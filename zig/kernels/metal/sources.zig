@@ -283,6 +283,8 @@ pub const core_deltanet = @embedFile("core/deltanet.metal") ++ "\n" ++ @embedFil
 pub const core_sensenova_mhc = @embedFile("core/sensenova_mhc.metal");
 /// SenseNova-Loop BF16 row matvec and nax.h prefill GEMM kernels.
 pub const qwen27_bf16_linear = @embedFile("qwen27/bf16_linear.metal");
+/// Qwen3.6-35B-A3B (qwen3_5_moe) Living Weights gated shared-expert pocket kernels (#1802).
+pub const qwen3_5_moe_pocket = @embedFile("qwen3_5/moe_pocket.metal");
 /// SenseNova-Loop AWQ W4A16 g128 lossless FP32-metadata M5 and M3 kernels.
 pub const qwen27_awq_w4a16 = @embedFile("qwen27/awq_w4a16.metal") ++ "\n" ++ @embedFile("qwen27/awq_m5_fast.metal");
 /// 4-bit projections on simdgroup-matrix tiles before the M5 (core/simd_qmm.zig).
