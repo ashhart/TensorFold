@@ -16,6 +16,12 @@ pub const SnMat = shared.SnMat;
 pub const SnRun = shared.SnRun;
 pub const SnLinear = shared.SnLinear;
 pub const Exlr8Weight = shared.Exlr8Weight;
+pub const Exl3Bf16Mat = shared.Exl3Bf16Mat;
+pub const Exl3NaxRepack = shared.Exl3NaxRepack;
+pub const Exl3Entry = shared.Exl3Entry;
+pub const Exl3Mat = shared.Exl3Mat;
+pub const Exl3Run = shared.Exl3Run;
+pub const Exl3Linear = shared.Exl3Linear;
 test {
     _ = shared;
 }

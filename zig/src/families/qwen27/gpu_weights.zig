@@ -8,6 +8,7 @@ const lane = @import("core").lane_projection;
 const row_gpu = @import("core").row_projection;
 const widths = @import("widths.zig");
 const Width = widths.Width;
+const Exl3Run = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.zig").Exl3Run else void;
 const Ref = projection.Ref;
 const Linear = projection.Linear;
 pub const Tensor = cp.Tensor;
@@ -39,6 +40,7 @@ pub const Weights = struct {
     owned: std.ArrayList(mtl.Buffer) = .empty,
     runs: std.ArrayList([]projection.Run) = .empty,
     sn_runs: std.ArrayList([]@import("loop.zig").SnRun) = .empty,
+    exl3_runs: std.ArrayList([]Exl3Run) = .empty,
     mhc: []@import("loop.zig").MhcLayer = &.{},
 
     pub fn deinit(w: *Weights) void {
@@ -48,6 +50,8 @@ pub const Weights = struct {
         w.runs.deinit(w.allocator);
         for (w.sn_runs.items) |r| w.allocator.free(r);
         w.sn_runs.deinit(w.allocator);
+        for (w.exl3_runs.items) |r| w.allocator.free(r);
+        w.exl3_runs.deinit(w.allocator);
         if (w.mhc.len > 0) w.allocator.free(w.mhc);
         if (w.physical_layers.len > 0) w.allocator.free(w.physical_layers);
         w.allocator.free(w.layers);
@@ -61,7 +65,7 @@ pub const Weights = struct {
 };
 
 fn uniform(p: Linear) bool {
-    return p.exlr8 == null and p.sn == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
+    return p.exlr8 == null and p.sn == null and p.exl3 == null and p.bits == 4 and p.group == 64 and p.runs.len == 0;
 }
 
 /// Modules the graph reads only through repacked copies: their tensors stay in the files until load stages them.
@@ -386,6 +390,12 @@ fn decayLog(t: Tensor, shape: []const usize) !Tensor {
 pub fn load(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, ws: *const widths.Widths) !Weights {
     const c = s.local;
     if (c.looped) return @import("loop.zig").loadWeights(allocator, device, checkpoint, c, ws);
+    if (c.exl3) {
+        if (comptime @hasDecl(@import("core"), "exl3_projection")) {
+            return @import("exl3.zig").loadWeights(allocator, device, checkpoint, s);
+        }
+        return error.UnqualifiedQwenFormat;
+    }
     const g = s.global;
     const prefix: []const u8 = if (checkpoint.has("language_model.model.embed_tokens.weight")) "language_model." else if (checkpoint.has("model.embed_tokens.weight")) "" else return error.MissingTextNamespace;
     if (checkpoint.has("language_model.model.embed_tokens.weight") and checkpoint.has("model.embed_tokens.weight")) return error.AmbiguousTextNamespace;

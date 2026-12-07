@@ -160,6 +160,9 @@ pub fn hold(h: anytype, io: std.Io) !void {
     var projections = h.model.kernels.lanes.valueIterator();
     while (projections.next()) |projection| try fields.append(h.gpa, &list, projection);
     if (h.model.kernels.sn) |*sn| try sn.appendBuffers(h.gpa, &list);
+    if (comptime @hasDecl(@import("core"), "exl3_projection")) {
+        if (h.model.kernels.exl3) |*ex| try ex.appendBuffers(h.gpa, &list);
+    }
     try appendRunner(&h.runner, h.gpa, &list);
     try fields.append(h.gpa, &list, h.back);
     if (@hasField(@TypeOf(h.back.*), "gpu_ring")) {

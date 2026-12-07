@@ -7,8 +7,8 @@ const glue = @import("glue.zig");
 const row = core.row_projection;
 const lane = core.lane_projection;
 
-/// Affine or native/AWQ width of one module.
-pub const Kind = enum(u8) { affine, bf16, awq };
+/// Affine or native/AWQ/EXL3 width of one module.
+pub const Kind = enum(u8) { affine, bf16, awq, exl3 };
 pub const Width = struct { bits: u8, group: u16, kind: Kind = .affine };
 /// The qualified format: today's kernels and launches, unchanged.
 pub const uniform = Width{ .bits = 4, .group = 64 };
@@ -118,8 +118,19 @@ pub const Widths = struct {
         return .{ .allocator = a, .layers = layers, .embed = embed, .head = if (c.tied_head) embed else try one(f, "lm_head") };
     }
 
-    /// Resolve native BF16 or AWQ w4g128 on looped models, or MLX affine everywhere else.
+    /// Resolve EXL3 on dense checkpoints, native BF16 or AWQ w4g128 on looped models, or MLX affine elsewhere.
     pub fn resolveModel(a: std.mem.Allocator, json: []const u8, c: cfg.Config) !Widths {
+        if (c.exl3) {
+            const layers = try a.alloc([members]Width, c.physicalLayers());
+            const ex: Width = .{ .bits = 4, .group = 0, .kind = .exl3 };
+            const bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
+            for (layers) |*l| {
+                l.* = @splat(ex);
+                l[@backingInt(Member.a)] = bf16;
+                l[@backingInt(Member.b)] = bf16;
+            }
+            return .{ .allocator = a, .layers = layers, .embed = bf16, .head = ex };
+        }
         if (!c.looped) {
             var formats = try affine.Formats.init(a, json);
             defer formats.deinit();
@@ -277,6 +288,10 @@ fn check(chip: Chip, n: usize, k: usize, w: Width) !void {
     }
     if (w.kind == .awq) {
         if (w.bits != 4 or w.group != 128 or n == 0 or k == 0 or n % 8 != 0 or k % 128 != 0) return error.UnsupportedLaneGroup;
+        return;
+    }
+    if (w.kind == .exl3) {
+        if (n == 0 or k == 0 or n % 128 != 0 or k % 128 != 0) return error.BadProjectionShape;
         return;
     }
     _ = try @import("projection.zig").split(n, k);
