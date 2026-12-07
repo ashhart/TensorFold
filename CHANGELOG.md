@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TensorFold Web: VoiceOver and keyboard navigation announce and reach the workspace's panes and lists, focus returns after drawers close, the models screen describes local speed history, and chat notices align. Thanks @taylorarndt (#4719).
 - GLM CUDA: refuse over-window and over-table requests cleanly at admission before lane dispatch (fixes #6792) (#6975). Thanks to @devopsfortunato.
 - GLM-5.3-Flash on CUDA: a request whose prompt, reply and verify window cannot fit the engine, or whose KV pages cannot fit its table, is refused at admission with the backend's words instead of raising `PromptTooLong` inside the prompt pass and tearing down a TP pair (#6792).
 - vulkan_tf: the loader reports the device memory it needs before allocating, an out-of-memory request gets a clear 503, the KV grows only as far as a request needs, and numeric and kwargs reasoning effort reach the prompt (#5776, #5777, #5778).
@@ -267,7 +268,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - speculative: add budget-bounded comb speculative tree planner (#6764)
 
 - Qwen3.5 CUDA: opt-in wide decode attention merge with one thread per head value (`TF_QWEN_MERGE_WIDE=1`, off by default) and full 8-32 head / 1-128 row contract coverage (#6185). Thanks @jojomondag.
-- TensorFold Web: VoiceOver and keyboard navigation announce and reach the workspace's panes and lists, focus returns after drawers close, the models screen describes local speed history, and chat notices align. Thanks @taylorarndt (#4719).
 
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
 
