@@ -43,4 +43,5 @@ test {
     _ = @import("weights.zig");
     _ = @import("weights_test.zig");
     _ = @import("xdna_npu.zig");
+    _ = @import("think_budget.zig");
 }

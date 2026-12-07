@@ -12,11 +12,9 @@ fn check(body: []const u8, effort: []const u8) !void {
     defer a.free(expected);
     try std.testing.expectEqualStrings(expected, rendered);
 }
-test "Inkling memory: production formatter uses numeric effort text without padding" {
-    try check("{\"reasoning_effort\":0.5,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.5");
-}
-test "Inkling memory: production formatter reads effort from template kwargs" {
-    try check("{\"chat_template_kwargs\":{\"reasoning_effort\":\"low\"},\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.2");
+test "Inkling memory: unset production formatter keeps legacy numeric padding and ignores kwargs effort" {
+    try check("{\"reasoning_effort\":0.5,\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.50");
+    try check("{\"chat_template_kwargs\":{\"reasoning_effort\":\"low\"},\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.9");
 }
 test "Inkling memory: unchanged default and named effort render identical complete prompts" {
     try check("{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.9");

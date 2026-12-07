@@ -53,6 +53,10 @@ The default is `2048`.
 On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF_NATIVE_BF16=1` sends BF16 projections and BF16 drafter heads through the native BF16 GEMM.
 Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
 
+Before an Inkling 2 load allocates anything, its weights, prefill scratch and KV are counted against the device-local heap less `VULKAN_TF_VRAM_RESERVE_MIB` (default `1024`, `0` for none), and a load that does not fit is refused.
+A chat request's `thinking_budget` (tokens, above 0) caps an Inkling 2 reply's thinking: past it, the next tokens close the thought and the answer follows; the DSpark drafter path ignores it and logs so.
+By default an Inkling 2 effort line renders as before; `VULKAN_TF_INK2_EFFORT_TEMPLATE=1` writes a numeric `reasoning_effort` in its shortest form (`0.5`, not `0.50`) and reads `chat_template_kwargs.reasoning_effort`.
+
 ## Verified Live Benchmarks (AMD Ryzen AI Max+ PRO 395, AMD Radeon 8060S Strix Halo `gfx1151`, Windows 11)
 
 ### Microbenchmarks & Hardware Interop (ALL PASS, 0 scratch spills)
