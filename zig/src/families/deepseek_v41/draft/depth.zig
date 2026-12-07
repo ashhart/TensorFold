@@ -23,6 +23,7 @@ pub const Settings = struct {
     code_accept: bool = false, // TF_DSV41_CODE_ACCEPT: expand high-acceptance short-context chains
     context_bucket: u64 = 2048, // TF_DSV41_GRAPH_BUCKET; short contexts only use its linear buckets
     plain_streams: usize = 0, // TF_DSV41_DRAFT_PLAIN_STREAMS: a round with this many active streams or more decodes plain; 0 = off
+    sampled_cal: bool = false, // TF_DSV41_SAMPLED_CAL: separate greedy (T=0) and sampled (T>0) calibration
 };
 
 /// [E(0) .. E(len)]: tokens a round verifying k drafts commits on average, into `out` (len + 1).
@@ -86,6 +87,7 @@ pub const Slot = struct {
     used: [slot_rows]f64 = undefined, // this window's confidences
     used_len: usize = 0,
     drafted: bool = false,
+    sampled: bool = false,
     first: ?First = null, // a zero-depth round's first draft, until its bonus
     q1: ?f64 = null,
     rows: usize = 0,
@@ -105,6 +107,7 @@ pub const Depth = struct {
     set: Settings,
     costs: Costs,
     cal: calib.Calibration,
+    sampled_cal: ?calib.Calibration = null, // active when set.sampled_cal is true (T>0 streams)
     stats: calib.Stats,
     slots: std.ArrayList(?Slot) = .empty,
     acc: std.ArrayList(Acc) = .empty, // the open round's commits, in commit order
@@ -119,14 +122,28 @@ pub const Depth = struct {
     pub fn init(gpa: Allocator, costs: Costs, block: usize, set: Settings) !Depth {
         var cal = try calib.Calibration.init(gpa, block);
         errdefer cal.deinit(gpa);
-        return .{ .gpa = gpa, .set = set, .costs = try costs.clone(gpa), .cal = cal, .stats = .{ .positions = block } };
+        var sampled_cal: ?calib.Calibration = if (set.sampled_cal) try calib.Calibration.init(gpa, block) else null;
+        errdefer if (sampled_cal) |*sc| sc.deinit(gpa);
+        return .{ .gpa = gpa, .set = set, .costs = try costs.clone(gpa), .cal = cal, .sampled_cal = sampled_cal, .stats = .{ .positions = block } };
     }
 
     pub fn deinit(d: *Depth) void {
         d.costs.deinit(d.gpa);
         d.cal.deinit(d.gpa);
+        if (d.sampled_cal) |*sc| sc.deinit(d.gpa);
         d.slots.deinit(d.gpa);
         d.acc.deinit(d.gpa);
+    }
+
+    /// Active calibration table for this regime (sampled_cal when split mode is on and T>0, else cal).
+    pub fn calFor(d: *Depth, is_sampled: bool) *calib.Calibration {
+        if (is_sampled) if (d.sampled_cal) |*sc| return sc;
+        return &d.cal;
+    }
+
+    pub fn calForConst(d: *const Depth, is_sampled: bool) *const calib.Calibration {
+        if (is_sampled) if (d.sampled_cal) |*sc| return sc;
+        return &d.cal;
     }
 
     pub fn reset(d: *Depth, slot: u32) void {
@@ -156,11 +173,17 @@ pub const Depth = struct {
 
     /// Drafts to verify of `conf` (1 .. min(most, len, cap); 0 .. when alone with zero depth on and `first` known).
     pub fn choose(d: *Depth, slot: u32, conf: []const f64, most: usize, alone: bool, first: ?u32) !usize {
+        return d.chooseFor(slot, conf, most, alone, first, false);
+    }
+
+    /// `choose` parameterized by whether the slot's sampling regime is stochastic (T>0).
+    pub fn chooseFor(d: *Depth, slot: u32, conf: []const f64, most: usize, alone: bool, first: ?u32, is_sampled: bool) !usize {
         const top = @min(@min(most, conf.len), d.set.cap);
         const st = try d.state(slot);
         st.first = null;
         st.q1 = null;
         st.ms = null;
+        st.sampled = is_sampled;
         if (top == 0) {
             st.used_len = 0;
             st.drafted = false;
@@ -168,8 +191,9 @@ pub const Depth = struct {
         }
         var k = top;
         if (d.set.mode == .cost) {
+            const cal = d.calForConst(is_sampled);
             var qs: [slot_rows]f64 = undefined;
-            for (conf[0..top], qs[0..top], 0..) |p, *q, j| q.* = d.cal.q(j, p);
+            for (conf[0..top], qs[0..top], 0..) |p, *q, j| q.* = cal.q(j, p);
             const lo = d.least(alone, first);
             const r = try d.rate(slot);
             k = @max(lo, @min(bestK(qs[0..top], d.costs.verify, r, lo).k, top));
@@ -221,7 +245,7 @@ pub const Depth = struct {
         return st.rounds.sums().tokens / @as(f64, @floatFromInt(st.rounds.len));
     }
 
-    pub const Ask = struct { slot: u32, conf: []const f64, most: usize, first: ?u32 = null, position: u64 = std.math.maxInt(u64) };
+    pub const Ask = struct { slot: u32, conf: []const f64, most: usize, first: ?u32 = null, position: u64 = std.math.maxInt(u64), sampled: bool = false };
 
     fn eligible(d: *Depth, a: Ask) !bool {
         const st = try d.state(a.slot);
@@ -260,7 +284,8 @@ pub const Depth = struct {
             const top_available = @min(@min(@min(a.most, a.conf.len), d.set.cap), slot_rows - 1);
             const active = try d.expandable(a, k);
             const top = if (active) top_available else k;
-            for (a.conf[0..top], q[0..top], 0..) |p, *out, j| out.* = d.cal.q(j, p);
+            const cal = d.calForConst(a.sampled);
+            for (a.conf[0..top], q[0..top], 0..) |p, *out, j| out.* = cal.q(j, p);
             s.* = .{ .qs = q[0..top], .least = k, .top = top };
         }
         const n = asks.len + other_windows;
@@ -277,7 +302,7 @@ pub const Depth = struct {
         d.close();
         const alone = (alone_in orelse (asks.len == 1 and other_windows == 0)) and asks.len == 1 and other_windows == 0;
         if (d.set.joint == 0 or d.set.mode == .static or alone or asks.len + other_windows <= 1) {
-            for (asks, ks) |a, *k| k.* = try d.choose(a.slot, a.conf, a.most, alone, a.first);
+            for (asks, ks) |a, *k| k.* = try d.chooseFor(a.slot, a.conf, a.most, alone, a.first, a.sampled);
             // Exact-row single windows have no paid padding to spend.
             return;
         }
@@ -294,7 +319,9 @@ pub const Depth = struct {
             st.first = null;
             st.q1 = null;
             st.ms = null;
-            for (a.conf[0..t.*], qb[0..t.*], 0..) |p, *q, j| q.* = d.cal.q(j, p);
+            st.sampled = a.sampled;
+            const cal = d.calForConst(a.sampled);
+            for (a.conf[0..t.*], qb[0..t.*], 0..) |p, *q, j| q.* = cal.q(j, p);
             st.q1 = if (t.* > 0) qb[0] else null;
             s.* = .{ .qs = qb[0..t.*], .least = if (t.* == 0 or (two and d.set.skip and a.first != null)) 0 else 1, .top = t.* };
         }
@@ -334,14 +361,21 @@ pub const Depth = struct {
 
     /// choose with first-position siblings (`sibs`: their calibrated chances); `dup`: tree.plan's duplicate pricing.
     pub fn chooseTree(d: *Depth, slot: u32, conf: []const f64, most: usize, sibs: []const f64, alone: bool, first: ?u32, dup: tree.Dup, sib_rows: usize) !TreeChoice {
+        return d.chooseTreeFor(slot, conf, most, sibs, alone, first, dup, sib_rows, false);
+    }
+
+    /// `chooseTree` parameterized by whether the slot's sampling regime is stochastic (T>0).
+    pub fn chooseTreeFor(d: *Depth, slot: u32, conf: []const f64, most: usize, sibs: []const f64, alone: bool, first: ?u32, dup: tree.Dup, sib_rows: usize, is_sampled: bool) !TreeChoice {
         const top = @min(@min(most, conf.len), d.set.cap);
-        if (top == 0 or d.set.mode == .static or sibs.len == 0) return .{ .k = try d.choose(slot, conf, most, alone, first) };
+        if (top == 0 or d.set.mode == .static or sibs.len == 0) return .{ .k = try d.chooseFor(slot, conf, most, alone, first, is_sampled) };
         const st = try d.state(slot);
         st.first = null;
         st.q1 = null;
         st.ms = null;
+        st.sampled = is_sampled;
+        const cal = d.calForConst(is_sampled);
         var qs: [slot_rows]f64 = undefined;
-        for (conf[0..top], qs[0..top], 0..) |p, *q, j| q.* = d.cal.q(j, p);
+        for (conf[0..top], qs[0..top], 0..) |p, *q, j| q.* = cal.q(j, p);
         const lo = d.least(alone, first);
         const p = tree.plan(qs[0..top], sibs, qs[1..top], d.costs.verify, try d.rate(slot), lo, dup, @min(sib_rows, top), slot_rows);
         var out: TreeChoice = .{ .k = @max(lo, @min(p.k, top)), .lens = p.lens };
@@ -367,7 +401,7 @@ pub const Depth = struct {
         try d.acc.append(d.gpa, .{ .slot = slot, .tokens = got, .rows = rows, .drafted = st.drafted });
         if (st.drafted) {
             const used = st.used[0..@min(st.used_len, rows -| 1)];
-            d.cal.record(used, keep);
+            d.calFor(st.sampled).record(used, keep);
             d.stats.rounds += 1;
             if (st.first == null) d.stats.add(st.q1, used.len, keep, if (used.len > 0) keep > 1 else null);
         }
@@ -389,7 +423,7 @@ pub const Depth = struct {
         st.first = null;
         if (st.rows != 1 or st.keep != 1) return;
         const kept = token == f.token;
-        d.cal.record(&.{f.p}, if (kept) 2 else 1);
+        d.calFor(st.sampled).record(&.{f.p}, if (kept) 2 else 1);
         d.stats.zero += 1;
         d.stats.add(st.q1, 0, 1, kept);
     }
@@ -447,4 +481,26 @@ test "high acceptance fills paid padding and preserves cold, prose, context and 
             try std.testing.expectEqual(@as(u64, 0), d.expanded_rounds);
         }
     }
+}
+
+test "sampled_cal isolates T=0 and T>0 calibration while preserving single-bucket default" {
+    const gpa = std.testing.allocator;
+    var verify: [16]f64 = undefined;
+    for (&verify, 0..) |*v, r| v.* = 21.8 + 4.1 * @as(f64, @floatFromInt(r));
+    var d = try Depth.init(gpa, .{ .verify = &verify, .draft = 3.2, .slot = 0.65 }, 5, .{ .sampled_cal = true });
+    defer d.deinit();
+    const conf = [_]f64{ 0.55, 0.55, 0.55, 0.55, 0.55 };
+    for (0..30) |_| {
+        const kg = try d.chooseFor(0, &conf, 5, true, 1, false);
+        try d.record(0, 1 + kg, 1 + kg, null); // greedy keeps all drafts
+        const ks = try d.chooseFor(1, &conf, 5, true, 1, true);
+        try d.record(1, 1 + ks, 1, null); // sampled rejects drafts
+        if (ks == 0) d.bonus(1, 99);
+    }
+    try std.testing.expect(d.calForConst(false).factor(0) > 1.3);
+    try std.testing.expect(d.calForConst(true).factor(0) < 0.6);
+    var single = try Depth.init(gpa, .{ .verify = &verify, .draft = 3.2, .slot = 0.65 }, 5, .{});
+    defer single.deinit();
+    try std.testing.expect(single.sampled_cal == null);
+    try std.testing.expectEqual(single.calForConst(false), single.calForConst(true));
 }

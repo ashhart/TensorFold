@@ -1,5 +1,5 @@
 //! DeepSeek runtime settings, validated in the family scope before resources are opened.
-pub fn rules(comptime Rule: type) [119]Rule {
+pub fn rules(comptime Rule: type) [120]Rule {
     return .{
         .{ .name = "TF_DSV41_AOT_TRACE", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
         .{ .name = "TF_DSV41_GRAMMAR_TOKENIZER", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
@@ -99,6 +99,7 @@ pub fn rules(comptime Rule: type) [119]Rule {
         .{ .name = "TF_DSV41_CALIB_DEEP_REPS", .scope = .dsv41, .kind = .u32, .trim = " \t\r\n", .min = 1, .max = 50, .forms = "a whole number of timed runs from 1 to 50" },
         .{ .name = "TF_DSV41_CODE_ACCEPT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_DRAFT_SKIP", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
+        .{ .name = "TF_DSV41_SAMPLED_CAL", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_SPEC_DRAFT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_SPEC_NUCLEUS", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_DEPTH", .scope = .dsv41, .kind = .word, .words = &.{ "cost", "static" }, .fold = true, .trim = " \t\r\n", .forms = "cost or static" },
