@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: fork the shared expert onto the side stream during prompt fill for overlap without changing outputs (#5785). Thanks to @shadowcodex.
+
 - Inkling 2: admit the published Kortexa EXL3 checkpoint pack (#6804).
 
 - Inkling 2 CUDA: Mini prompt passes take 8192 rows while attention and row dots keep 2048-row calls, same bits (8K TTFT -5.7%) (#6922).
