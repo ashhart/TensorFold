@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: exact-order dense projections and a fused greedy head on Metal and CUDA behind TF_QWEN4_FAST_PROJ and TF_QWEN4_FUSED_ARGMAX, off by default; same tokens.
+
 - Metal: opt-in ANE FlashNext prefill dispatch behind `TF_METAL_ANE_PREFILL=1` with bit-exact default-off path (#6467)
 
 - flashnext cuda: opt-in grouped FP16 MMA TFQ3 routed MoE prefill (TF_FLASHNEXT_TFQ3_MMA) (#6469). Thanks to @AlexanderYW.
@@ -106,7 +108,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Qwen3.8-27B: opt-in prefix decode attention (`XPU_ATTN_PREF=N`; unset or 0 keeps main's `attn_decode` and `attn_merge`, checked on a recording driver) and an optional FP32 per-channel bias epilogue for the int4 GEMMs (`XPU_BIASCORR_FILE`; unset opens no sidecar). The four new launches are in the kernel contract as `later_pending` until an Intel GPU receipt is recorded. Both can change answers: `XPU_ATTN_PREF` sums attention in a different order, and a sidecar adds its vectors to the GEMM outputs (#5028). Thanks to @SergiioB.
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
-- Qwen4 on Metal and CUDA adds default-off exact-order weight-only projection and fused BF16 greedy argmax opt-ins, with replacement byte-equality checks and CUDA resource records (#6412).
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
