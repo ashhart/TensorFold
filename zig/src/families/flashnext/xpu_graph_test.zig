@@ -84,3 +84,17 @@ test "flashnext xpu graph: LRU cache hits, evicts oldest, invalidates seq, and f
     try std.testing.expectEqual(@as(usize, 0), cache.len);
     try std.testing.expectEqual(graph.GraphCache.capacity + 1, d.dropped);
 }
+
+test "flashnext xpu graph: replay stays off unless XPU_L0_REPLAY=1 asks for it on one card" {
+    const o: @import("xpu_engine.zig").Options = .{};
+    try std.testing.expect(!o.l0_replay);
+    for (1..graph.max_tp + 1) |tp| try std.testing.expect(!graph.armed(o.l0_replay, tp));
+    try std.testing.expect(graph.armed(true, 1));
+    try std.testing.expect(!graph.armed(true, 2));
+    try std.testing.expect(!graph.armed(true, graph.max_tp));
+    // A runner load did not arm keeps l0_graph false, so no pass meets the replay conditions.
+    const unarmed = std.meta.fieldInfo(@import("xpu_forward.zig").Runner, .l0_graph).attrs.defaultValue(bool).?;
+    try std.testing.expect(!unarmed);
+    const c: graph.Conditions = .{ .enabled = unarmed, .tp = 1, .rows = 1, .save_prompt_streams = false };
+    try std.testing.expect(!c.usable());
+}

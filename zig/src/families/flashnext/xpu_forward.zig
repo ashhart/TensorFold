@@ -69,7 +69,7 @@ pub const Runner = struct {
     cur: *Seq = undefined,
     last_rows: u32 = 0,
 
-    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool, tp_sp_hc: bool) !*Runner {
+    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool, l0_replay: bool) !*Runner {
         const model = try ld.geometry.read(gpa, io, dir);
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), st.maxChunkRows(model));
         const shp = try TpShape.forModel(model, tp);
@@ -173,7 +173,7 @@ pub const Runner = struct {
             }
         }
         for (0..tp) |rk| r.gpus[rk] = r.devs[rk].g;
-        try graph.initRunner(r);
+        if (graph.armed(l0_replay, tp)) try graph.initRunner(r);
 
         // Allocate built-in `own` sequence
         r.own = try r.initSeqValue(max_len);
@@ -249,10 +249,8 @@ pub const Runner = struct {
         if (!graphed) try r.passBody(s, ids, inplace, logits_mode, save_prompt_streams, pos0, false);
         r.last_rows = if (logits_mode == .none) 0 else if (logits_mode == .last) 1 else @intCast(rows);
         if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, rows, df.skip_below);
-        if (inplace) {
-            s.pos += @intCast(rows);
-            s.win_open = false;
-        } else s.win_open = true;
+        if (inplace) s.pos += @intCast(rows);
+        s.win_open = !inplace;
     }
 
     pub fn passBody(r: *Runner, s: *Seq, ids: []const u32, inplace: bool, logits_mode: LogitsMode, save_prompt_streams: ?[max_tp]*anyopaque, pos0: usize, comptime graph_rec: bool) !void {
