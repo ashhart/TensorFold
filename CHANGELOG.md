@@ -571,6 +571,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
+- Qwen27 on Metal: a remote prefill link (`--prefill-from`, `TF_PREFILL_*`) lets long prompts be prefilled on a GB10 while the Mac keeps serving; remote states are marked, never written to disk or learned from, and kept only with `TF_PREFILL_KEEP`, so all defaults retain local fills (#3563).
 
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
 
