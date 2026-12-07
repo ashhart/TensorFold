@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
+
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
