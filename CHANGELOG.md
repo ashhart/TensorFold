@@ -19,6 +19,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 CUDA: recognize `qwen4_moe` alongside `qwen4_exp` in EXL3 checkpoint admission via `canonicalModelType` and raise its `config.json` read limit to 16 MiB to match the family loader (#7077, refs #6410). Thanks to @aakaash9.
 
 - Intel Arc Pro B70 (XPU): four B70s share ordered sparse-attention index selection across TP=4 ranks during long Qwen4 FP8 prefill, cutting 65K cold TTFT by 9.2% with byte-exact ordered indices (#6432, closes #6413). Thanks to @supernovae.
+- Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - CUDA DFlash 2: `TF_Q35_DFLASH_CONTEXT_HOLD=1` (default off) uses an 8-row proposal pass for a hold while every stream in the frame is under 16,384 tokens, and the 16-row pass otherwise; accepted tokens are unchanged.
 
