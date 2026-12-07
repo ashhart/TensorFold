@@ -79,6 +79,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- LFM3 on Metal: a greedy row (no sampling settings, or temperature 0) takes its token from a new `lfm3_argmax` kernel run after the head projection, the lowest id of the largest logit as `greedy.select` picks it; a row with a NaN or infinite logit, a masked row and every sampled row still draw on the host. Tokens are meant to be unchanged; the kernel is under the Metal kernel contract with the argmax controls, and a Metal test compares it with `greedy.select` on planted ties, signed zeros, a subnormal and nonfinite rows (#3080).
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
