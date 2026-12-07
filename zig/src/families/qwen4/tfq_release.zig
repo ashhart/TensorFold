@@ -11,5 +11,9 @@ pub fn v2b(bytes: []const u8) bool {
 pub fn bf16(name: []const u8) bool {
     for ([_][]const u8{ ".mlp.gate", ".mlp.shared_expert_gate", ".linear_attn.in_proj_a", ".linear_attn.in_proj_b" }) |tail|
         if (std.mem.endsWith(u8, name, tail)) return true;
+    if (std.mem.startsWith(u8, name, "mtp.")) {
+        for ([_][]const u8{ ".input_mix_weight_down", ".input_mix_weight_up", ".block_inject_weight" }) |tail|
+            if (std.mem.endsWith(u8, name, tail)) return true;
+    }
     return false;
 }
