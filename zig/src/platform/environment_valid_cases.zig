@@ -357,8 +357,6 @@ pub const valid = [_]Case{
     .{ .name = "XPU_FLASHNEXT_WARM", .raw = "1", .n = 1 },
     .{ .name = "XPU_HOST_CACHE", .raw = "0", .n = 0 },
     .{ .name = "XPU_HOST_CACHE", .raw = "1", .n = 1 },
-    .{ .name = "XPU_L0_REPLAY", .raw = "0", .n = 0 },
-    .{ .name = "XPU_L0_REPLAY", .raw = "1", .n = 1 },
     .{ .name = "XPU_DEVICE_ID", .raw = "0xe223", .n = 0xe223 },
     .{ .name = "XPU_DEVICE_ID", .raw = "57891", .n = 57891 },
     .{ .name = "LFM3_FUSE", .raw = "7", .n = 7 },
@@ -581,7 +579,7 @@ pub const valid = [_]Case{
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "0", .n = 0 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4", .n = 4 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4294967295", .n = std.math.maxInt(u32) },
-} ++ @import("environment_inkling2_valid.zig").cases(Case) ++ @import("environment_glm_kv_valid.zig").cases(Case);
+} ++ @import("environment_inkling2_valid.zig").cases(Case) ++ @import("environment_glm_kv_valid.zig").cases(Case) ++ @import("environment_xpu_l0_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.
 pub const gx_shared_defaults = [_]struct { backend: []const u8, generation: u32 = 0, enabled: bool }{
