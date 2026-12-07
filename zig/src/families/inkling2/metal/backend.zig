@@ -41,6 +41,8 @@ pub const Metal = struct {
     values: []f32,
     prepared: bool = false,
     prefill_chunks: bool = false,
+    /// Rows a prompt chunk takes: main's 256 unless TF_INK2_PREFILL_1024=1.
+    prefill_rows: u32 = st.prefill_rows.default_rows,
     sink: ?be.FeatureSink = null,
     /// A forward's ms by window width, timed by `warm` / `measure`: the depth rule prices rounds with them.
     costs: [st.window_rows]lanes.config.Cost = undefined,
@@ -59,6 +61,7 @@ pub const Metal = struct {
 
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
         const prefill_chunks = try @import("sys").environment.read(bool, "TF_INKLING2_PREFILL_CHUNKS", false);
+        const prefill_rows = st.prefill_rows.step(try @import("sys").environment.read(bool, st.prefill_rows.env, false));
         const profiling = try profilingEnabled();
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
@@ -69,7 +72,7 @@ pub const Metal = struct {
         var ring_state = try flight.Ring.init(gpa, model.device);
         errdefer ring_state.deinit();
         const values = try gpa.alloc(f32, model.config.text.unpadded_vocab);
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null, .prefill_chunks = prefill_chunks };
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null, .prefill_chunks = prefill_chunks, .prefill_rows = prefill_rows };
         return out;
     }
 
