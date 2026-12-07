@@ -282,7 +282,7 @@ pub fn Gpu(comptime M: type) type {
                 enc.setValue(@as(u32, @intCast(g.c.hidden)), 4);
                 enc.dispatchThreads(M.Size.of(128, g.c.hidden, 1), M.Size.of(128, 1, 1));
                 var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = enc, .fence = .{ .id = sh.fence } };
-                try sh.signal(&lane, pair[0]);
+                try sh.signal(&lane, pair[0], .serial);
                 cmds.adopt(lane.cb, lane.enc);
                 return pair;
             } else return null;
@@ -293,7 +293,7 @@ pub fn Gpu(comptime M: type) type {
                 const sh = g.share orelse return error.NoAneShare;
                 const cmds = g.backend.commands orelse return error.Qwen4CommandSessionMissing;
                 var lane = Lane{ .cb = cmds.commandBuffer().?, .enc = try g.encoder(), .fence = .{ .id = sh.fence } };
-                sh.wait(&lane, pair[1]);
+                sh.wait(&lane, pair[1], .serial);
                 cmds.adopt(lane.cb, lane.enc);
                 const enc = try g.encoder();
                 enc.setPipeline(g.ane_pipes.?.merge);
