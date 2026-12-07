@@ -186,15 +186,15 @@ pub const Dev = struct {
     g: ze.Gpu,
     list: ze.H,
     k: Kernels,
-    kf_ctrl: ctrl_fast.Kernels,
+    kf_ctrl: ?ctrl_fast.Kernels = null, // XPU_CTRL_FAST=1 only; null runs main's control kernels
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
     snap_staging_used: usize = 0,
     allocated: usize = 0,
 
-    pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape) !Dev {
-        var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined, .kf_ctrl = undefined };
+    pub fn initFromGpu(g: ze.Gpu, model: geometry.Shape, want_ctrl_fast: bool) !Dev {
+        var d: Dev = .{ .model = model, .g = g, .list = null, .k = undefined };
         d.list = try d.g.immediate(0, 0);
         const m = try d.g.module(if (model.fp8) &kbin.flashnext_fp8 else if (model.layers == 40) &kbin.flashnext35 else &kbin.flashnext);
         const mg = try d.g.module(if (model.layers == 40) &kbin.flashnext35_gdnexact else &kbin.flashnext_gdnexact);
@@ -249,7 +249,7 @@ pub const Dev = struct {
             .topk64_part = try d.loadK(m, "fn_topk64_part", 64),
             .bf16_to_f32 = try d.loadK(m, "fn_bf16_to_f32", 256),
         };
-        d.kf_ctrl = try ctrl_fast.loadKernels(&d);
+        if (want_ctrl_fast) d.kf_ctrl = try ctrl_fast.loadKernels(&d);
         return d;
     }
 

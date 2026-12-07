@@ -60,7 +60,7 @@ pub const Runner = struct {
     cur: *Seq = undefined,
     last_rows: u32 = 0,
 
-    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool) !*Runner {
+    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool) !*Runner {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
         const shp = try TpShape.forModel(model, tp);
@@ -106,7 +106,7 @@ pub const Runner = struct {
         };
 
         for (0..tp) |rk| {
-            r.devs[rk] = try Dev.initFromGpu(r.gpus[rk], model);
+            r.devs[rk] = try Dev.initFromGpu(r.gpus[rk], model, ctrl_fast);
             r.gpus[rk] = r.devs[rk].g; // keep module/kernel/list handles tracked in gpus[rk].owned
             r.lists[rk] = r.devs[rk].list;
         }

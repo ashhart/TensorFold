@@ -980,6 +980,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_CHUNK` | tool, test | other |
 | `XPU_CHUNK_SOLO` | tool, test | other |
 | `XPU_COPY_MATCH` | tool, test | other |
+| `XPU_CTRL_FAST` | tool, test | other |
 | `XPU_CTX` | tool | other |
 | `XPU_DEVICE_ID` | tool, test | other |
 | `XPU_DFLASH2_TAP_MODE` | tool, test | other |

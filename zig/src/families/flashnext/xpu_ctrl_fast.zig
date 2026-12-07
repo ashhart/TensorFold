@@ -59,12 +59,19 @@ pub fn allocQsa(d: anytype, tile_rows: usize, nb_max: usize) !QsaScratch {
     };
 }
 
-/// Bit-exact QSA top-512 block selection: 4-launch radix select past 512 blocks, else stock single-launch select.
-pub fn qsaSelect(d: anytype, q: QsaScratch, sc: *anyopaque, pos0: usize, rows: usize, ids: *anyopaque, nkr: *anyopaque, spr: *anyopaque, nb_max: i32) !void {
+/// Router top-k, MoE compact and combine: the fast kernels when loaded (compact up to 16 rows), else main's.
+pub fn moeKernels(d: anytype, rows: usize) struct { route_topk: ze.H, moe_compact: ze.H, moe_combine: ze.H } {
+    const kf = d.kf_ctrl orelse return .{ .route_topk = d.k.route_topk, .moe_compact = d.k.moe_compact, .moe_combine = d.k.moe_combine };
+    return .{ .route_topk = kf.route_topk, .moe_compact = if (rows <= 16) kf.moe_compact else d.k.moe_compact, .moe_combine = kf.moe_combine };
+}
+
+/// Bit-exact QSA top-512 select: with the fast kernels, 4-launch radix past 512 blocks; else the stock select.
+pub fn qsaSelect(d: anytype, q_fast: ?QsaScratch, sc: *anyopaque, pos0: usize, rows: usize, ids: *anyopaque, nkr: *anyopaque, spr: *anyopaque, nb_max: i32) !void {
     const pos0_i: i32 = @intCast(pos0);
     const complete_max = (pos0 + rows) / index_ratio;
-    if (complete_max > index_top) {
-        const kf = d.kf_ctrl;
+    if (d.kf_ctrl != null and q_fast != null and complete_max > index_top) {
+        const kf = d.kf_ctrl.?;
+        const q = q_fast.?;
         const parts: u32 = @intCast(qsa_parts);
         const r_u: u32 = @intCast(rows);
         try d.launch(kf.qsa_hist, .{ .x = parts, .y = r_u }, .{ sc, pos0_i, q.hist, nb_max });

@@ -259,3 +259,61 @@ test "MoE route_topk and 1..16-row compact bit-exact tie and slot ordering" {
         try t.expectEqual(@as(i32, -1), row_list[r * slots + topk]);
     }
 }
+
+const H = @FieldType(cf.Kernels, "route_topk");
+
+const FakeDev = struct {
+    k: struct { route_topk: H, moe_compact: H, moe_combine: H, qsa_select: H },
+    kf_ctrl: ?cf.Kernels = null,
+    seen: [4]H = @splat(null),
+    n: usize = 0,
+    pub fn launch(self: *FakeDev, k: H, _: @import("ze").GroupCount, _: anytype) !void {
+        self.seen[self.n] = k;
+        self.n += 1;
+    }
+};
+
+fn handle(v: usize) H {
+    return @ptrFromInt(v);
+}
+
+const stock: @FieldType(FakeDev, "k") = .{ .route_topk = handle(0x100), .moe_compact = handle(0x200), .moe_combine = handle(0x300), .qsa_select = handle(0x400) };
+const fast: cf.Kernels = .{ .route_topk = handle(0x1100), .moe_compact = handle(0x1200), .moe_combine = handle(0x1300), .qsa_hist = handle(0x1400), .qsa_collect = handle(0x1500), .qsa_refine = handle(0x1600), .qsa_emit = handle(0x1700) };
+
+test "flashnext xpu ctrl fast: off unless XPU_CTRL_FAST=1, and off launches main's kernels" {
+    const o: @import("xpu_engine.zig").Options = .{};
+    try std.testing.expect(!o.ctrl_fast);
+    const unloaded = std.meta.fieldInfo(@import("xpu_store.zig").Dev, .kf_ctrl).attrs.defaultValue(?cf.Kernels).?;
+    try std.testing.expect(unloaded == null);
+    var d: FakeDev = .{ .k = stock };
+    for ([_]usize{ 1, 16, 17, 64 }) |rows| {
+        const m = cf.moeKernels(&d, rows);
+        try std.testing.expectEqual(stock.route_topk, m.route_topk);
+        try std.testing.expectEqual(stock.moe_compact, m.moe_compact);
+        try std.testing.expectEqual(stock.moe_combine, m.moe_combine);
+    }
+    var dummy: [4]u32 = @splat(0);
+    const p: *anyopaque = &dummy;
+    try cf.qsaSelect(&d, null, p, 4096, 16, p, p, p, 2048);
+    try std.testing.expectEqual(@as(usize, 1), d.n);
+    try std.testing.expectEqual(stock.qsa_select, d.seen[0]);
+}
+
+test "flashnext xpu ctrl fast: on, the radix select runs past 512 blocks and compact stays stock past 16 rows" {
+    var d: FakeDev = .{ .k = stock, .kf_ctrl = fast };
+    try std.testing.expectEqual(fast.moe_compact, cf.moeKernels(&d, 16).moe_compact);
+    try std.testing.expectEqual(stock.moe_compact, cf.moeKernels(&d, 17).moe_compact);
+    try std.testing.expectEqual(fast.route_topk, cf.moeKernels(&d, 17).route_topk);
+    var dummy: [4]u32 = @splat(0);
+    const p: *anyopaque = &dummy;
+    const q: cf.QsaScratch = .{ .hist = p, .cand = p, .cnt = p, .win = p, .meta = p, .offs = p };
+    try cf.qsaSelect(&d, q, p, 4096, 16, p, p, p, 2048);
+    try std.testing.expectEqual(@as(usize, 4), d.n);
+    try std.testing.expectEqual(fast.qsa_emit, d.seen[3]);
+    d.n = 0;
+    try cf.qsaSelect(&d, q, p, 100, 16, p, p, p, 2048);
+    try std.testing.expectEqual(stock.qsa_select, d.seen[0]);
+    d.n = 0;
+    try cf.qsaSelect(&d, null, p, 4096, 16, p, p, p, 2048);
+    try std.testing.expectEqual(stock.qsa_select, d.seen[0]);
+}
