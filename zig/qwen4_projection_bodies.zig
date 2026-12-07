@@ -502,3 +502,10 @@ export fn qwen4Exlr8CudaContractOpen(gpu: *const @import("tests/cuda/check.zig")
 export fn qwen4Exlr8CudaContractClose(s: *Exlr8CudaSuite) void {
     s.destroy(std.heap.page_allocator);
 }
+const MetalTfq6BlocksSuite = @import("tests/contract/metal_qwen4_blocks.zig").Suite;
+export fn qwen4NativeMetalTfq6BlocksSuiteOpen(device: *const metal.Device, queue: *const metal.Queue, kernels: *std.ArrayList(@import("contract").gates.Kernel)) ?*MetalTfq6BlocksSuite {
+    return MetalTfq6BlocksSuite.create(std.heap.page_allocator, device.*, queue.*, kernels, null) catch null;
+}
+export fn qwen4NativeMetalTfq6BlocksSuiteClose(s: *MetalTfq6BlocksSuite) void {
+    s.destroy();
+}
