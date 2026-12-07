@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches (#4883).
+
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
@@ -22,8 +24,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Flash Next on CUDA: `TF_FLASHNEXT_ROUTED_PLAN=1` removes the shared-only routed-plan item on one rank without changing expert selection, output bytes or the default path (#5415).
 
 - Metal native: unify family metadata and refusal gates in `metal_families` (#6983).
-
-
 
 - HIP: after the key proof, ROCm ranks send every byte on their command link in ChaCha20-Poly1305 records with one key per direction, so a host on the path can neither read nor change rank 0's commands; an unkeyed group on one host stays unsealed (#3075).
 
@@ -1138,10 +1138,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - XPU: the Qwen3.8-27B runner builds again: it gets its `device_id` import (#5646, fixes #5629, thanks @devopsfortunato).
 - GLM-5.3-Flash on CUDA, opt-in and off by default: `TF_GLM_DRAFT_NOISE` makes a sampled stream's DFlash2 draft pick follow the target's own keyed draw at each token's position, so more drafts survive verification; `TF_GLM_DRAFT_EDGE`, `TF_GLM_DRAFT_BETA` and `TF_GLM_DRAFT_CUTS` weight the selector's codebook term, set the drafts' chance temperature and choose the chain cut by the number of streams in a pass. Drafts only: replies are unchanged, and with every knob unset the picks, chances and rounds are exactly as before (#5734). Thanks to @BadAd84.
-
-- Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches (#4883).
-
-- Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches, and any value other than unset, blank, `0` or `1` is refused at startup by name (#4883).
 
 - Kolibri-1 on Metal, slice 1: core Metal blocks and a synthetic-checkpoint forward, checked by an exact token and route gate against a float64 reference; no served path changes yet (#5529). Thanks to @jschmied.
 
