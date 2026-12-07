@@ -10,6 +10,7 @@ pub const Which = enum {
     decode_global_long,
     decode_fast_sliding,
     decode_fast_global,
+    decode_fast_cached_global,
     sliding_prompt,
     prompt_m5,
     prompt_m5_long,
@@ -21,6 +22,7 @@ pub fn function(w: Which) []const u8 {
         .prep_sliding, .prep_global => "tf_ink2_prep",
         .decode_sliding, .decode_global, .decode_global_long => "tf_ink2_attn_scalar",
         .decode_fast_sliding, .decode_fast_global => "tf_ink2_attn_decode_fast",
+        .decode_fast_cached_global => "tf_ink2_attn_decode_fast_cached",
         .sliding_prompt => "tf_ink2_attn_sliding_prompt",
         .prompt_m5, .prompt_m5_long, .prompt_pre_m5, .prompt_pre_m5_long => "tf_ink2_attn_prompt",
     };
@@ -38,7 +40,7 @@ pub fn isLong(w: Which) bool {
     return w == .decode_global_long or w == .prompt_m5_long or w == .prompt_pre_m5_long;
 }
 pub fn isAttention(w: Which) bool {
-    return w == .decode_sliding or w == .decode_global or w == .decode_global_long or w == .decode_fast_sliding or w == .decode_fast_global or w == .sliding_prompt or isPrompt(w);
+    return w == .decode_sliding or w == .decode_global or w == .decode_global_long or w == .decode_fast_sliding or w == .decode_fast_global or w == .decode_fast_cached_global or w == .sliding_prompt or isPrompt(w);
 }
 
 pub const Mutation = enum {
