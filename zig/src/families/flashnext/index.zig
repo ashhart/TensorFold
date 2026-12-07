@@ -394,3 +394,11 @@ test "top-level model.*/lm_head.* checkpoints with plain shards admit while stri
     defer a.free(unquant2);
     try std.testing.expectError(error.IncompleteFlashAffine, admitHip(a, unquant2, &c));
 }
+
+/// Returns the MTP tensor root when config declares MTP layers and the index holds them.
+pub fn optionalMtpRoot(map: std.json.ObjectMap, layers: usize) ?[]const u8 {
+    if (layers == 0) return null;
+    if (hasMtp(map)) return mtpRoot(map);
+    std.log.warn("Flash Next HIP: config declares MTP layers, but index has no mtp.* tensors; serving without MTP drafting", .{});
+    return null;
+}
