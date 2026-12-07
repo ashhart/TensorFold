@@ -303,3 +303,7 @@ test "MiniMax-M3 Metal steps: a drafter absorbs every chunk's tapped rows, and a
     try t.expectEqual(want.len, mm.log.items.len);
     for (want, mm.log.items) |w, g| try t.expectEqual(w, g);
 }
+
+test {
+    _ = @import("grouped_slots.zig");
+}
