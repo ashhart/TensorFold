@@ -12,6 +12,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+
+
 - Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
 - Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
@@ -180,8 +182,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926). Thanks to @Bizuayeu.
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
-
-- Flash Next TFQ3 on Metal: a 2-16 row decode window routes each row in the rotation kernel's spare group and builds its deduplicated expert lists in parallel (`fn_pw_dedup_par`), with picks, weights and lists byte-identical to the old path so tokens do not change; `FZ_TFQ3_SERIAL_ROUTE=1` keeps the old sequential route. The contributor's A-B-B-A run on an M3 Ultra reports drafted decode -6.8 % a round and +8.0 % tok/s with every token hash equal; one-row decode is unchanged (#5506).
 
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
