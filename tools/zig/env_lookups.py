@@ -123,7 +123,8 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(n)"): "list:names",
     ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
-    ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
+    ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS", "TF_GLM_GRAPHS", "TF_GLM_INDEX_SHARE"),
+    ("zig/src/families/glm/cuda_ranks.zig", ".environment.value(bool,e[0],get(e[0]),false)"): ("TF_GLM_GRAPHS", "TF_GLM_INDEX_SHARE"),
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.path(name,platform.environment.rawText(name))"):
         ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.rawText(name)"): ("TF_Q35_DFLASH_TRACE",),
