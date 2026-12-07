@@ -118,9 +118,9 @@ pub const DConfig = struct {
         if (c.conv_k != 2) return error.ConvKernel;
         if (c.hidden != 2048) return error.Hidden;
         if (c.ntaps != 5) return error.TapCount;
-        if (c.conv_g == 0 or c.hidden % c.conv_g != 0) return error.ConvGroups;
+        if (c.conv_g != 16) return error.ConvGroups;
         if (c.sel_rank != 256) return error.SelectorRank;
-        if (c.inter % 256 != 0) return error.Intermediate;
+        if (c.inter == 0 or c.inter % 256 != 0) return error.Intermediate;
         if (c.window == 0 or c.window > max_window) return error.Window;
         if (c.layers == 0 or c.layers > max_layers) return error.Layers;
     }
@@ -221,6 +221,8 @@ test "dflash2 config: refuses shapes the kernels do not build" {
         .{ "[19, 23, 27, 31, 35]", "[19, 23, 27, 31]" },
         .{ "\"block_size\": 8, \"target", "\"block_size\": 17, \"target" },
         .{ "\"conv_kernel_size\": 2", "\"conv_kernel_size\": 3" },
+        .{ "\"conv_group_size\": 16", "\"conv_group_size\": 32" },
+        .{ "\"intermediate_size\": 6144", "\"intermediate_size\": 0" },
         .{ "\"hidden_size\": 2048", "\"hidden_size\": 4096" },
         .{ "\"num_attention_heads\": 16", "\"num_attention_heads\": 12" },
         .{ "\"sliding_attention\", \"sliding_attention\"]", "\"sliding_attention\", \"full_attention\"]" },
