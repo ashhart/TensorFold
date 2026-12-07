@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: add Loop4-HC v3.0 host checks and Metal execution, with --loops refused for other Metal families. Thanks @0xBakeer. (#6566)
+
 - Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
 
 - Flash Next CUDA Living Weights: the first served pass with a pocket no longer reads uninitialised row scales (it crashed with an illegal address after the first slide round).
@@ -118,7 +120,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
 
-- Qwen4 on Metal: support Loop4-HC v3.0 sidecars with strict-FP32 kernels and `--loops` pass selection (#6566). Thanks to @0xBakeer.
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
 - Inkling 2 Mini on XPU (Intel Arc Pro B70): the XPU open names the model and refuses it until its engine lands; the Xe2 DPAS arithmetic is a host model checked against the card; the attention kernels (prep, bias table, decode, prompt, merge) are under the kernel contract with named baselines, byte-equal across decode, verify, prompt and stream groupings, not yet served (#5525, refs #5026).
