@@ -6,8 +6,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
-- CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
-
 - dsv41 metal: multi-slot filtered behind-the-verify picks, nucleus speculation, and adaptive width (#4904). Thanks to @swbiggart.
 
 - Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
