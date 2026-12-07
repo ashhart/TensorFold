@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Drafting: opt-in `TF_X3_COPY_CAP=N` caps how many copied-continuation drafts a round verifies, with the same output tokens; unset keeps it uncapped, adopted from #6067 (#6401). Thanks to @jojomondag.
+
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
 
 - GLM-5.3-Flash on Metal: a sampled stream's MTP drafts are drawn with the stream's own keyed rule (seed, top-k, top-p, min-p, at half its temperature) at the position each draft would fill, instead of the MTP head's argmax, so a draft is often the token the target's draw there picks; replies are the same, greedy streams and the two-Mac pair keep argmax drafts, and `TF_GLM_KEYED_DRAFTS=0` restores the argmax (#3402).
@@ -26,31 +28,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_CACHE=1` reuses verified quantized affine weight bytes at startup for an unchanged drafter, and quantizes normally on any miss; default off, adopted from #6065 (#6399). Thanks to @jojomondag.
 
-
-
-
-
-
-
-
-
-
-
 - Test the Qwen3.8-27B info floor against an unsupported head shape to verify clean refusal (#6841).
 
 - Validate Jacobian lens headers on load with structured bounds checks (#6857).
 
 - GLM CUDA prefill (`TF_GLM_PREFILL_REDUCE=bi`, opt-in, four ranks): relay split-piece partials along both ring directions for a third fewer transmitted bytes while remaining bit-equal to `ring` (#6674).
-
-
-
-
-
-
-
-
-
-
 
 - Qwen3.6-35B-A3B (qwen3_5_moe): add Living Weights gated shared-expert Metal pocket kernels and exact group-64 packed MoE backward with central-FD gate Jacobian verification (#1802, #6781).
 
@@ -71,8 +53,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - cuda tfq5: decode split-K from the shape alone, so concurrent rows equal their solo runs (#6326) (#6482). Thanks to @jschmied.
 
 - CUDA kernels: GigaChat 4's GatedNorm (`tf_gc4_gated_norm`, in a new `gigachat4_norm` image): the RMSNorm and gate as the checkpoint's modeling code computes them, one row per block, under the kernel contract; nothing launches it yet, so served output is unchanged (#5444, refs #5336). Thanks to @atakann.
-
-
 
 - ERNIE 5.5 on CUDA: verify windows of up to 8 rows in one call and a stream rolled back to its kept rows, the lane core's copied drafts equal to `"draft": false` greedy and sampled. Nothing serves it yet (#6643, refs #4926).
 
@@ -247,7 +227,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
 - Qwen3.5 on CUDA, opt-in and off by default: with `TF_QWEN35_GPU_ACCEPT=1` the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window. Unset, acceptance stays on the host and no tree-round kernel loads. A host test holds the round to the lanes' host acceptance on chains and trees; the two have not been compared on a GPU yet (#5931, refs #3628). Thanks to @bikepresentball.
 
-
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
@@ -261,7 +240,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
 
-- Lanes: `TF_X3_COPY_CAP=N` lets a copied continuation verify at most N drafts (`0` removes it); unset leaves copies uncapped, and replies keep their bytes, plain or drafted, greedy or sampled (#6401).
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
 - Inkling 2 Mini on XPU (Intel Arc Pro B70): the XPU open names the model and refuses it until its engine lands; the Xe2 DPAS arithmetic is a host model checked against the card; the attention kernels (prep, bias table, decode, prompt, merge) are under the kernel contract with named baselines, byte-equal across decode, verify, prompt and stream groupings, not yet served (#5525, refs #5026).
