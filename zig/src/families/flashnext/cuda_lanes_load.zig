@@ -25,7 +25,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.segments != 1) return error.UnsupportedOption;
             if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
             if (o.rank >= o.tp) return error.BadRank;
-            // refused before the stream, the glue or a captured set loads: the largest pass, wider at --parallel 1 on one rank
+            // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
             const checked = try config.read(gpa, io, dir);
@@ -36,7 +36,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             if (o.tp != 1 and mode != .modelopt and mode != .tfq3) return error.FlashNextRanksNeedModelopt;
             if (o.tp != 1 and captured != null) return error.FlashNextRanksOnCapturedGlue;
-            // the decode graph captures each layer's collectives; the dense split adds its own until a later stage qualifies it
+            // decode graph captures each layer collective; dense split adds its own until qualified later
             if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
@@ -56,7 +56,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const own = try gpa.create(Cuda);
             errdefer gpa.destroy(own);
             own.* = .{ .gpa = gpa, .context = o.context, .engine = undefined, .glue = undefined, .stream = undefined, .logits = undefined, .device = ctx.device, .io = io };
-            // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0: allocate each)
+            // fixed-size lane buffers reused across streams (cuda_lane_parts.zig; TF_FLASHNEXT_LANE_PARTS=0 off)
             own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
             own.stream = try cuda.Stream.init(driver, true);
             errdefer own.stream.deinit();
@@ -97,7 +97,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer if (own.vision) |v| v.deinit();
             // the pass's scratch for a full chunk, once for the engine (every prompt, window, round and head pass)
             _ = try own.engine.reserve(@max(@min(o.context, own.engine.chunk), if (o.slide) @as(usize, @import("cuda_train.zig").NS(S).pack_rows) else 0));
-            // --loop-adapter: the overlay on the device, refused beside what its passes cannot keep; each stream its own caches
+            // --loop-adapter: device overlay, refused beside unsupported modes; each stream owns its caches
             if (o.loop_adapter) |path| own.engine.loop = try @import("cuda_loop.zig").NS(S).attach(own.engine, path, o.loop_passes, .{ .drafts = o.drafts, .tp = o.tp, .slide = o.slide, .paging = page_tokens > 0, .decode_graph = @import("cuda_round_graph.zig").NS(S).enabled(), .pockets = own.engine.pockets.mask() != 0 }, o.loop_cd_omega, o.loop_cd_ref_first);
             if (own.engine.loop != null) own.parts.on = false;
             // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
@@ -131,7 +131,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // a shared round's or a shared verify's scores: up to a drafting round's rows (facts' batch_rows)
             own.logits = try cuda.DeviceBuffer.alloc(driver, @max(round_streams, mtp.round_rows) * prompt.vocabulary * 2);
             errdefer own.logits.free();
-            // the lane allocator's prices, timed now on scratch streams: windows, shared passes and a chained draft step
+            // lane allocator prices, timed on scratch streams: windows, shared passes and chained draft step
             const lane_costs = @import("cuda_lane_costs.zig").NS(S);
             if (own.head != null and own.ranks == null and lane_costs.pricesOn()) {
                 if (lane_costs.measureCuda(@TypeOf(own.tri()), gpa, io, ctx, driver, &own.stream, own.tri(), own.engine, own.head.?, own.logits.ptr, mode, o.one_stream)) |prices| {
@@ -156,9 +156,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.kv.layout = @import("cuda_kv_lanes.zig").NS(S).layout(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes);
             }
             if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
-            // the weights are in: the n-gram table into the page cache behind them, so the first prompt finds its rows in RAM
+            // weights are in: warm n-gram table into page cache so the first prompt finds rows in RAM
             own.engine.ngram.warm();
-            // the carveout's planes: counted out of the first window unless another cache may hold them (slide, page tests)
+            // carveout planes: excluded from first window unless another cache holds them (slide, page tests)
             var carved_bytes: u64 = 0;
             if (carveout) |c| {
                 const plan = carve.Plan.of(c, window, own.engine.heads);

@@ -15,11 +15,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Engine = prompt.Engine;
         const Seq = prompt.Seq;
 
-        /// A drafted window on one GPU as a graph (one chunk, scores left on the device, no media or adds); true once run.
+        /// A drafted window on one GPU as a graph; true once run.
         pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
             if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
             if (ids.len > @import("cuda_mtp.zig").NS(S).max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
-            // --loop-adapter: its scratch and each extra pass's Keep (spare states, logs) join the key (cuda_loop_graphs.zig)
+            // --loop-adapter: scratch and extra pass Keeps (spare states, logs) join key (cuda_loop_graphs.zig)
             if (e.loop != null and !loop_graphs.graphsOn()) return false;
             var key = window_graph.Key.init(seq, seq.fed, ids.len, p.s, p.seq.scores, @intFromPtr(p.m.layers.ptr), hooks);
             if (e.loop) |lp| {
@@ -35,10 +35,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// A stream's window in a shared pass: its rows, and where its rollback rows, hidden rows and scores go (0: none).
+        /// A stream's window in a shared pass: rows, rollback, hidden rows, scores.
         pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0 };
 
-        /// Several streams' windows in one batched pass, each row's bits its lone pass's; `out` holds every row's scores.
+        /// Several streams' windows in one batched pass; `out` holds all scores.
         pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
             if (wins.len == 0) return error.UnexpectedTensor;
             var total: usize = 0;

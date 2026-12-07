@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const layers_n = wt.layers_n;
         const dims = wt.dims;
 
-        /// A layer's pocket on the device: fp32 [cap, dims] gate rows, up rows and outputs, the first `used` neurons live.
+        /// A layer's pocket on the device: fp32 [cap, dims] gate, up, output rows.
         pub const Rows = struct { gate: cuda.DeviceBuffer, up: cuda.DeviceBuffer, down: cuda.DeviceBuffer, cap: usize, used: usize = 0 };
 
         /// Every layer's pocket (null: none) and the kernels that run them, loaded with the first.
@@ -34,7 +34,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 p.scales = null;
             }
 
-            /// A pass's row scales on the device (Pocket.scale), stream-ordered after the passes that read the last ones.
+            /// A pass's row scales on the device (Pocket.scale), stream-ordered.
             pub fn rowScales(p: *Pockets, d: *cuda.Driver, s: *cuda.Stream, scales: []const f32) !u64 {
                 try s.synchronize();
                 const next = try staged(d, scales);
@@ -43,13 +43,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return p.scales.?.ptr;
             }
 
-            /// `at` when it is the row scales rowScales made last, else 0: a pass launches no scale address it was not given.
+            /// `at` if it matches rowScales last output, else 0: never launch an unissued scale address.
             pub fn scaleOf(p: *const Pockets, at: u64) u64 {
                 const b = p.scales orelse return 0;
                 return if (at != 0 and at == b.ptr) at else 0;
             }
 
-            /// Layer `layer`'s neurons: gate, up and output rows fp32 [n, dims], the first `used` live; made on first use.
+            /// Layer `layer`'s neurons: gate, up and output rows fp32 [n, dims].
             pub fn set(p: *Pockets, d: *cuda.Driver, s: *cuda.Stream, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
                 if (layer >= layers_n or gate.len % dims != 0) return error.UnexpectedTensor;
                 const n = gate.len / dims;
@@ -104,7 +104,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Which rows of a pass the pocket acts on: every one, none (every stream untaught), or some (by row scales).
         pub const Reads = enum { all, none, some };
 
-        /// The rows the pocket acts on from each row's stream's untaught flag; for `.some`, `scales` 1 on a taught row, else 0.
+        /// The rows the pocket acts on from each row's stream's untaught flag.
         pub fn reads(untaught: []const bool, scales: []f32) Reads {
             if (std.mem.indexOfScalar(bool, untaught, true) == null) return .all;
             if (std.mem.indexOfScalar(bool, untaught, false) == null) return .none;
@@ -112,7 +112,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .some;
         }
 
-        /// The neurons in use of a pocket read from the shards: the first ones, up to the last with a nonzero input row.
+        /// The neurons in use of a pocket read from the shards.
         pub fn usedOf(up: []const f32, n: usize) usize {
             var used: usize = 0;
             for (0..n) |j| {

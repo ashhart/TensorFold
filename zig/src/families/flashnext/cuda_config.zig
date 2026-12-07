@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The checkpoint's config.json against what the CUDA path is built for: another shape or setting is refused at load.
+        //! The checkpoint's config.json against what the CUDA path is built for.
 
         const std = @import("std");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
@@ -44,7 +44,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Settings the kernels fix, absent meaning the value they assume: a whole number, a float, a word or a flag.
         const Fixed = struct { name: []const u8, value: union(enum) { int: i64, float: f64, word: []const u8, flag: bool } };
 
-        /// The text config's semantic settings the evaluation hard-codes (norms, gates, activations, layer roles, n-grams).
+        /// The text config's semantic settings the evaluation hard-codes.
         const fixed = [_]Fixed{
             .{ .name = "output_gate_type", .value = .{ .word = "sigmoid" } },
             .{ .name = "hidden_act", .value = .{ .word = "silu" } },
@@ -111,7 +111,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         fn geometry(text: std.json.ObjectMap) ?[]const u8 {
-            // a folder Living Weights taught widens the shared expert by its pocket (a whole number of groups, 128 at most)
+            // a folder Living Weights taught widens the shared expert by its pocket
             const learned = int(text, learned_key) orelse 0;
             if (!widths.learnedOk(learned)) return learned_key;
             for (shapes) |w| if (int(text, w.name) != w.value) return w.name;
@@ -221,10 +221,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return !short or !full or sf == ff;
         }
 
-        /// The neurons a Living Weights pocket adds to each shared expert: cuda_widths.zig owns the limits and the name.
+        /// The neurons a Living Weights pocket adds to each shared expert.
         const learned_key = widths.learned_key;
 
-        /// The first semantic setting the kernels would ignore: eps, RoPE, gates, activations, layer roles, the head's layer.
+        /// The first semantic setting the kernels would ignore.
         pub fn semantics(text: std.json.ObjectMap) ?[]const u8 {
             const eps = float(given(text, "rms_norm_eps") orelse return "rms_norm_eps") orelse return "rms_norm_eps";
             if (@as(f32, @floatCast(eps)) != wt.eps) return "rms_norm_eps"; // the kernels take eps as fp32
@@ -296,7 +296,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return error.UnsupportedCheckpoint;
         }
 
-        /// The routing and shared widths `dir`/config.json selects; a width outside the supported list is refused by name.
+        /// The routing and shared widths `dir`/config.json selects; else refused by name.
         pub fn widthsIn(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !widths.Widths {
             const parsed = try parse(gpa, io, dir);
             defer parsed.deinit();
@@ -326,7 +326,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return if (root.get("text_config")) |v| (if (v == .object) v.object else root) else root;
         }
 
-        /// The served config's text fields, as the checked-in checkpoint has them (a test's base to change one at a time).
+        /// The served config's text fields, as the checked-in checkpoint has them.
         fn served(gpa: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
             for (shapes) |w| try text.put(gpa, w.name, .{ .integer = w.value });
             try text.put(gpa, "num_experts_per_tok", .{ .integer = @intCast(widths.default.top_k) });
@@ -432,7 +432,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
             defer gpa.free(dir);
             try std.testing.expectEqual(widths.default, try widthsIn(gpa, io, dir));
-            // the same fields with the signed maximum: the selection names the field rather than summing it into the width
+            // the same fields with the signed maximum: the selection names the field
             const parsed = try std.json.parseFromSlice(std.json.Value, gpa,
                 \\{"num_experts_per_tok": 10, "shared_expert_intermediate_size": 640, "tensorfold_learned_neurons": 9223372036854775807}
             , .{});

@@ -29,7 +29,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        /// The planes of a `window`-token cache `room` bytes hold whole: key/value pairs a layer at a time, then indexer.
+        /// Planes of a `window`-token cache `room` bytes hold whole: K/V pairs per layer, then indexer.
         pub fn fit(room: usize, window: usize, h: Heads) Counts {
             var n: Counts = .{ 0, 0, 0, 0 };
             if (window == 0) return n;
@@ -95,7 +95,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try (cuda.Stream{ .d = p.carve.d, .handle = null }).synchronize();
             }
 
-            /// The startup log's line: the planes, and how much of the engine's own window the memory budget counts there.
+            /// Startup log line: the planes, and how much of the engine window the budget counts there.
             pub fn log(p: Plan, window: usize, counted: usize) void {
                 std.log.info("flashnext: the carveout holds a cache's keys and values of {d} attention layers, indexer keys of {d} and pooled keys of {d} ({d:.1} of its {d:.1} MiB at a {d}-token window); the memory budget counts {d:.1} MiB of the first stream's window there", .{ p.n[@backingInt(Part.key)], p.n[@backingInt(Part.index)], p.n[@backingInt(Part.pooled)], mib(kept(p.n, window, p.heads)), mib(p.carve.bytes()), window, mib(counted) });
             }
@@ -124,7 +124,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// The carveout: TF_CUDA_CARVEOUT=1, the card or a lending daemon, through carveout.zig's two calls; null when off.
+        /// The carveout: TF_CUDA_CARVEOUT=1, card or lending daemon, via carveout.zig; null when off.
         pub fn open(gpa: std.mem.Allocator, ctx: *const cuda.Context, tp: usize) !?*cuda.Carveout {
             return openWith(cuda.carveout.Settings.read(false, @import("sys").environment.Process{}), gpa, ctx, tp);
         }
@@ -158,7 +158,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "a full window's plan: whole planes, keys and values first" {
-            // a daemon's 2,044 MiB: three K/V pairs (1,536 MiB), seven indexer keys, three pooled; 12 MiB holds no plane
+            // daemon 2,044 MiB: three K/V pairs (1,536 MiB), seven indexer keys, three pooled; 12 MiB left
             const h: Heads = .full;
             const lent = fit(2044 << 20, wt.window, h);
             try std.testing.expectEqual(Counts{ 3, 3, 7, 3 }, lent);

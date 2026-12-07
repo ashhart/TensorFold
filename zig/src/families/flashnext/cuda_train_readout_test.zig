@@ -2,13 +2,13 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! A training pass's kept read-out (Pass.readoutKeep) against hc_part, and Engine.reserve's sizes without a trainer.
+        //! A training pass's kept read-out against hc_part, and Engine.reserve's.
         const std = @import("std");
         const sizes = @import("cuda_scratch_sizes.zig").NS(S);
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const pack_rows = @import("cuda_train_buf.zig").NS(S).pack_rows;
 
-        /// Pass.readoutKeep's refusal (UnexpectedTensor): hc_sk slices of n rows, (low + 4) floats a row, past hc_part's bytes.
+        /// Pass.readoutKeep's refusal: hc_sk slices past hc_part's bytes.
         fn keptRefused(hc_part_bytes: usize, n: usize) bool {
             return wt.hc_sk * n * (wt.low + 4) * 4 > hc_part_bytes;
         }

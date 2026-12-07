@@ -179,7 +179,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return e.rule.fixedMs(4, false);
         }
 
-        /// A caller the sweep times: every pass starts at the prefix's end and overshooting it is the blocker it must not hit.
+        /// Caller the sweep times: every pass starts at prefix end and overshooting it is the blocker.
         const Mock = struct {
             width_v: usize = 8,
             rows_v: usize = 32,

@@ -107,7 +107,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 m: Model,
                 seq: SeqState,
                 hooks: Hooks,
-                /// A decode round: row r is lanes[r]'s token at its own position and state; empty, the rows continue `seq`.
+                /// A decode round: row r is lanes[r]'s token at its own position and state.
                 lanes: []const Lane = &.{},
                 rows: usize = 0,
                 pos0: usize = 0,
@@ -118,18 +118,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 prepared: bool = false,
                 /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
                 pending_f32: bool = false,
-                /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
+                /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels.
                 staged: bool = false,
-                /// This round's lanes take their attention in one launch a kernel (batch_lanes, TF_FLASHNEXT_ATTN_LANES).
+                /// This round's lanes take their attention in one launch a kernel (batch_lanes).
                 lanes_attn: bool = false,
                 /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
                 prof: ?*round_prof.Prof = null,
-                /// The looped overlay's LoRAs on the step this pass runs (cuda_loop_pass.zig); null: none, the stock blocks.
+                /// Looped overlay LoRAs for this step (cuda_loop_pass.zig); null uses stock blocks.
                 lora: ?@import("cuda_loop_state.zig").At = null,
 
-                // ---- launches ----------------------------------------------------------------------------------------
+                // ---- launches ----
 
-                /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); returns the slices (1 when folded).
+                /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); the slices.
                 pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
                     return if (w.isSplitParts()) hc.laneParts(self, x, w, out, m, sk) else tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk, tiles.reducedOk(self.tri));
                 }
@@ -155,14 +155,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try d.check(d.api.cuMemcpyDtoDAsync_v2(dst, src, n, self.stream.handle), "cuMemcpyDtoDAsync");
                 }
 
-                /// A queued copy from pinned host bytes (the scratch's staging), which must stay unchanged until it lands.
+                /// A queued copy from pinned host bytes (the scratch's staging), unchanged until it lands.
                 pub fn upload(self: *Self, dst: u64, bytes: []const u8) !void {
                     try self.s.upload(dst, bytes);
                 }
 
-                // ---- the blocks ----------------------------------------------------------------------------------------
+                // ---- the blocks ----
 
-                /// The pending MoE output (or none: mode 0, the streams' sums alone) written back into rows [r0, r0 + n).
+                /// The pending MoE output (or none: mode 0, the streams' sums) into rows [r0, r0 + n).
                 pub fn writeback(self: *Self, r0: usize, n: usize) !void {
                     const s = self.s;
                     const dummy = s.dummy;
@@ -191,7 +191,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return self.readoutKeep(hc_w, r0, n, .{});
                 }
 
-                /// readout, keeping what its backward reads (rows r0 = 0 on): the streams, normed rows, v, up rows, gates.
+                /// readout, keeping what its backward reads (rows r0 = 0 on): streams, normed rows, v, up.
                 pub fn readoutKeep(self: *Self, hc_w: HcW, r0: usize, n: usize, keep: HcKeep) !void {
                     const s = self.s;
                     const h = s.h + r0 * wide * 2;
@@ -236,7 +236,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
                         return;
                     }
-                    // shared rounds: each lane's rows convolved over its own stream's tail, the launch its lone pass makes
+                    // shared rounds: each lane's rows convolved over its own stream's tail
                     var row0: usize = 0;
                     for (self.lanes) |l| {
                         const g = row0 * wide * 2;
@@ -260,17 +260,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try self.copy(keep.proj, s.proj, n * pw * 2);
                         try self.copy(keep.hist, self.seq.conv[li].ptr, (gdn.taps - 1) * cd * 2);
                     }
-                    // every row's conv, norms and gates, the recurrence, then the gated norm: the one-block chain's bits
+                    // every row's conv, norms and gates, the recurrence, then the gated norm
                     const fused = self.lanes.len == 0 and (n >= 64 or marks.inPass(self)) and self.k.forms.gdn_fused;
                     const cuts = try marks.cuts(self, li, fused);
                     if (fused and keep.log != 0) return error.UnexpectedTensor;
                     if (fused) {
-                        // the three in one kernel a value head: the same per-row op sequences, no fp32 rows through memory
+                        // the three in one kernel a value head: the same per-row op sequences
                         const st = self.seq.state[li].ptr;
                         const in: gdn_fused.In = .{ .proj = s.proj, .conv = self.seq.conv[li].ptr, .cw = lw.cw.ptr, .a_log = lw.a_log.ptr, .dt = lw.dt.ptr, .state = st, .state_out = if (keep.state_out != 0) keep.state_out else st, .norm = lw.norm.ptr, .heads = h, .cuts = cuts };
                         try gdn_fused.launch(g.fused, self.stream, in, n, s.gout, s.gxs);
                     } else if (self.lanes.len == 0 and keep.log != 0) {
-                        // pending rows (one GPU, whole heads: --tp refuses them): the window goes into the log after them
+                        // pending rows (one GPU, whole heads: --tp refuses them): the window into the log
                         try late.front(self.k, self.stream, lw, s.proj, self.seq.conv[li].ptr, n, s.gq, keep);
                         try late.chain(self.k, self.stream, s.gq, keep, self.seq.state[li].ptr, n, s.ys);
                     } else if (self.lanes.len == 0) {
@@ -309,7 +309,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return self.attnBlockKeep(lw, ai, .{});
                 }
 
-                /// Projection, rope and only the KV/indexer cache writes for a prompt whose proposal outputs are unread.
+                /// Projection, rope and only the KV/indexer cache writes for a prompt whose outputs are unread.
                 pub fn attnBlockCache(self: *Self, lw: *const Layer, ai: usize) !void {
                     return @import("cuda_batch_cache.zig").NS(S).block(self, lw, ai);
                 }
@@ -331,7 +331,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (self.lanes_attn) {
                         try batch_lanes.attn(self, lw, ai, pa);
                     } else if (self.lanes.len > 0) {
-                        // shared rounds: each lane's rope, cache writes, selection and attention on its own stream's caches
+                        // shared rounds: each lane's rope, cache writes, selection and attention
                         const own_seq = self.seq;
                         const own_pos0 = self.pos0;
                         defer {
@@ -352,7 +352,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (self.lora) |at| try loop_pass.outProj(self, at, gated, false);
                 }
 
-                /// Where attnRows reads its rows' positions (16 bytes apart) and writes queries, indexer queries and outputs.
+                /// Where attnRows reads its rows' positions (16 bytes apart) and writes queries and outputs.
                 pub const RowsAt = @import("cuda_batch_cache.zig").NS(S).RowsAt;
 
                 /// `n` rows of rope, KV/indexer cache writes and pooling, without proposal scores or attention outputs.
@@ -370,7 +370,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const pooled = self.seq.pooled[ai].ptr;
                     const pg = self.seq.pg;
                     const nb = scoreStride(self.seq.cap);
-                    // prompt rows: selections for up to fused_rows rows, then one fused launch (chunks merged in the program)
+                    // prompt rows: selections for up to fused_rows rows, then one fused launch
                     const fused = n > att_rows and self.tri.fusedAttentionOwned();
                     const group: usize = if (fused) parts.fused_rows else att_rows;
                     var g0: usize = 0;
@@ -384,7 +384,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const pos = at.pos + (r0 / att_rows) * 16;
                             const iq = at.iq + r0 * index_heads * index_dim * 2;
                             const sel = r0 - g0; // this block's rows in the selection buffers
-                            // rows past `top` complete blocks score theirs; _scores leaves the rest, so skip it when none is
+                            // rows past `top` complete blocks score theirs; _scores leaves the rest
                             if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
                             var a: cuda.Args = .{};
                             a.add(self.seq.scores);
@@ -407,7 +407,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                 }
 
-                /// Router, each row's ten experts and the shared one, the grouped expert launches: y [rows, 11, dims] fp32.
+                /// Router, each row's ten experts and the shared one, the grouped expert launches: y fp32.
                 pub fn moeBlock(self: *Self, lw: *const Layer) !void {
                     return self.moeBlockKeep(lw, .{});
                 }
@@ -440,9 +440,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
                 }
 
-                // ---- the pass ------------------------------------------------------------------------------------------
+                // ---- the pass ----
 
-                /// Token ids and positions onto the device from the scratch's pinned copies, which stay put until they land.
+                /// Token ids and positions onto the device from the scratch's pinned copies.
                 pub fn stage(self: *Self, ids: []const u32) !void {
                     const s = self.s;
                     const n = ids.len;
@@ -475,7 +475,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     };
                     if (n == 0 or n > s.cap) return error.UnexpectedTensor;
                     if (self.lanes.len > 0) {
-                        // shared rounds read every row's scores; a lane keeps its own rollback and hidden rows, nothing else
+                        // shared rounds read every row's scores; a lane keeps its own rollback and hidden rows
                         if (self.hooks.logits != .all or self.hooks.keep != null or self.hooks.streams != 0 or self.hooks.moe_add != null) return error.UnexpectedTensor;
                         try batch_lanes.checkLanes(self.lanes, n);
                     } else if (pos0 + n > self.seq.cap) return error.UnexpectedTensor;
@@ -548,7 +548,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return @import("cuda_batch_head.zig").NS(S).projectHead(self, out, n);
                 }
 
-                /// After a layer's experts, when something adds to or keeps its output: the slots' fp32 sum, adds, kept branch.
+                /// After a layer's experts, when something keeps its output: slots' fp32 sum, adds, branch.
                 pub fn moeAdds(self: *Self, layer: usize, keep: LayerKeep) !void {
                     return @import("cuda_batch_moe.zig").NS(S).moeAdds(self, layer, keep);
                 }

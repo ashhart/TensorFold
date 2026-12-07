@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The loaded engine and one stream's caches: prompts and windows on the batched pass, decode rounds over streams.
+        //! The loaded engine and one stream's caches: prompts, windows, decode rounds.
         const std = @import("std");
         const cuda = @import("cuda");
         const embed = @import("cuda_embed.zig");
@@ -87,15 +87,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             ngram: ple.Ngram,
             /// The pass's scratch, grown to the widest chunk run.
             batch_s: ?batch.Scratch = null,
-            /// A trainer's pass rows (0: none): the scratch's hc_part holds hc_sk slices of each for its kept read-outs.
+            /// A trainer's pass rows (0: none): hc_part holds hc_sk slices of each.
             keep_rows: usize = 0,
             /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
             scores: ?cuda.DeviceBuffer = null,
-            /// Rows a batched chunk takes at most: TF_FLASHNEXT_CHUNK_SOLO if set, else TF_FLASHNEXT_CHUNK (cuda_chunk.zig).
+            /// Rows a batched chunk takes at most: CHUNK_SOLO if set, else CHUNK.
             chunk: usize,
             /// Rows a lane's prompt pass takes while another stream decodes: TF_FLASHNEXT_CHUNK.
             busy_chunk: usize = batch.default_chunk,
-            /// The heads every model layer holds on this rank, which each stream's caches take (the MTP head's are full).
+            /// The heads every model layer holds on this rank, which caches take.
             heads: Heads = .full,
             round_graph: round_graph.Cache = .{},
             graphs: @import("cuda_window_graph.zig").NS(S).Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
@@ -105,11 +105,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pockets: pocket.Pockets = .{},
             /// During a round of taught and untaught streams: its rows' pocket scales (0 on an untaught row); 0: none.
             taught_rows: u64 = 0,
-            /// The routing and shared widths config.json selects (cuda_widths.zig); the scratch is sized and laid out by them.
+            /// The routing and shared widths config.json selects; scratch sized by them.
             widths: @import("cuda_widths.zig").NS(S).Widths = @import("cuda_widths.zig").NS(S).default,
-            /// TF_CUDA_CARVEOUT: the carveout and the planes a contiguous cache keeps there (cuda_carve.zig); null: none.
+            /// TF_CUDA_CARVEOUT: carveout and planes a contiguous cache keeps (cuda_carve.zig); null: none.
             carve: ?carveout.Plan = null,
-            /// The pass's part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE, and then the graph paths stand down.
+            /// Pass part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE; graph paths stand down.
             prof: ?round_prof.Prof = null,
             /// --loop-adapter overlay, with extra sequence slots; null keeps the stock model.
             loop: ?*loop_state.Loop = null,
@@ -241,7 +241,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.gpa.free(e.model_dir);
                 e.gpa.destroy(e);
             }
-            /// Layer `layer`'s pocket for every pass: gate rows, up rows and outputs fp32 [n, dims], the first `used` live.
+            /// Layer `layer`'s pocket for every pass: gate, up and output rows.
             pub fn setPocket(e: *Engine, layer: usize, gate: []const f32, up: []const f32, down: []const f32, used: usize) !void {
                 try e.pockets.set(e.driver, e.stream, layer, gate, up, down, used);
             }
@@ -362,7 +362,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return e.scores.?.ptr;
             }
 
-            /// The pass's rows as admitted: the scratch's own capacity, so a caller can price its requests without growing it.
+            /// The pass's rows as admitted: the scratch's own capacity.
             pub fn admittedRows(e: *Engine) usize {
                 return if (e.batch_s) |*bs| bs.cap else 0;
             }
@@ -379,14 +379,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     bs.free(e.gpa);
                     e.batch_s = null;
                 }
-                // head_local: the draft head's lanes on one GPU, a pass's rows split; native_part only where the lane reduces
+                // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
                 const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }
 
-            /// The batched pass over `ids` from `seq.fed` in chunks of at most `chunk` rows; a window's hooks take one chunk.
+            /// The batched pass over `ids` from `seq.fed` in chunks.
             pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
                 if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
@@ -440,7 +440,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 // each row's attention runs alone on the block scores
                 const scores = try e.reserveScores(cap, 1);
                 for (rows, seqs) |*l, q| l.* = .{ .seq = q.view(scores), .pos = q.fed };
-                // an untaught stream's row reads no pocket: a round of them alone leaves it out, a mixed one scales it by 0
+                // an untaught stream's row reads no pocket: a round of them leaves it out
                 const untaught = try e.gpa.alloc(bool, seqs.len);
                 defer e.gpa.free(untaught);
                 const scales = try e.gpa.alloc(f32, seqs.len);
@@ -486,7 +486,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             media: ?@import("cuda_media.zig").NS(S).State = null,
             rank_id: u64 = 0,
             gen: u64 = 0, // its graphs' keys (cuda_window_graph.nextGen): unique among the engine's sequences
-            /// The heads its DeltaNet states and KV caches hold (its engine's), which a snapshot's save and restore read.
+            /// The heads its DeltaNet states and KV caches hold.
             heads: Heads = .full,
             conv: []cuda.DeviceBuffer,
             state: []cuda.DeviceBuffer,
@@ -494,7 +494,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             vc: []cuda.DeviceBuffer,
             ikc: []cuda.DeviceBuffer,
             pooled: []cuda.DeviceBuffer,
-            /// kc, vc, ikc and pooled as borrowed views of page 0 of these pages (null: each its own contiguous buffer).
+            /// kc, vc, ikc and pooled as borrowed views of page 0.
             paged: ?pages.Paged = null,
             /// The first of kc, vc, ikc and pooled when they are the carveout's planes, given back at deinit.
             carved: carveout.Carved = .{},

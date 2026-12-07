@@ -13,7 +13,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const gdn_fused_smem = state.gdn_fused_smem;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
 
-        /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins' (8 key and 24 value heads).
+        /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins'.
         pub const Gdn = struct {
             front: cuda.Function,
             chain: cuda.Function,
@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 };
             }
 
-            /// The routed TFQ3 MoE call: grouped MMA only when opted in on a layer without TFQ4 rows, else the scalar kernels.
+            /// Routed TFQ3 MoE: grouped MMA when opted in on a layer without TFQ4 rows, else scalar kernels.
             pub fn tfq3Mma(f: Forms, has_tfq4: bool) bool {
                 return f.tfq3_mma and !has_tfq4;
             }
@@ -95,9 +95,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             lane: cuda.Function,
             /// The prompt tiles that keep #952's bits (cuda_tile_kernels.zig).
             tiles: tk.TileKernels,
-            /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile (TF_FLASHNEXT_PROMPT_BF16=0: off).
+            /// qmmf's lane, BF16 projections from qmmf.prompt_rows rows on its 128-row tile.
             native_lane: cuda.qmmf.Lane,
-            /// MLX 8-bit group-32 kernels (affine8 + affine_prefill + affine4_pack), for native TFQ3 non-MoE projections.
+            /// MLX 8-bit group-32 kernels for native TFQ3 non-MoE projections.
             affine8_mod: cuda.Module,
             affine_prefill_mod: cuda.Module,
             affine4_pack_mod: cuda.Module,
@@ -115,7 +115,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
             gdn_h8: Gdn,
-            /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a stream's pending-row log, the chain with them.
+            /// TF_FLASHNEXT_KEEP_LATE (whole heads only): the front into a pending-row log.
             front_log: cuda.Function,
             chain_late: cuda.Function,
             /// A shared pass's lanes in one launch a DeltaNet step (TF_FLASHNEXT_GDN_LANES).
@@ -202,7 +202,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return k.native_lane.matmulOut(s, x, ldx, m, w, y, out, part);
             }
 
-            /// Any resident native projection (`qmmf` or group-32 `affine8`) over m rows into BF16 or FP32 `y`.
+            /// Resident native projection (`qmmf` or g32 `affine8`) over m rows into BF16/FP32 `y`.
             pub fn projectionMatmul(k: *const Kernels, s: cuda.Stream, x: u64, ldx: usize, m: usize, w: @import("cuda_prompt_wt.zig").NS(S).Q4, y: u64, part: u64, out: cuda.qmmf.Out) !void {
                 if (w.native) |native| return k.nativeMatmul(s, x, ldx, m, native, y, part, out);
                 if (w.affine8) |a8| return k.affine_n.matmulG32(s, x, ldx, a8, y, m, out == .f32);
@@ -215,12 +215,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
             }
 
-            /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass's time by part on the stream's clock (cuda_round_prof.zig), on stderr.
+            /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass time by part on the stream clock (cuda_round_prof.zig).
             pub fn roundProfile() bool {
                 return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUND_PROFILE", false) catch false;
             }
 
-            /// The DeltaNet kernels for a layer's heads `h`: the full set, or the `_h8` twins for half; any other is refused.
+            /// The DeltaNet kernels for a layer's heads `h`: full, or the `_h8` twins for half.
             pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
                 if (h.eql(.full)) return &k.gdn;
                 if (h.eql(.half)) return &k.gdn_h8;
