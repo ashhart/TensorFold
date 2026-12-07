@@ -13,6 +13,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
+- Qwen4 on Metal: a pack with TFQ experts (such as Qwen4 Ultra) served without `--context` starts at an 8,192-token window, as on CUDA since 1.3.10, instead of the trained 1,048,576 tokens, whose per-stream state was about 26 GB. An explicit `--context` is used as given, and replies that fit are unchanged; a longer prompt without `--context` is now refused by the window (#6404).
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
 
