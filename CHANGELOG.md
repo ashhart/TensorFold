@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen CUDA drafter: opt-in `TF_X_DRAFT_GATHER=1` reads draft tap rows with 16-byte copies when the tap width divides by eight, copying the same bytes as the scalar gather; default off, adopted from #6063 (#6397). Thanks to @jojomondag.
+
 - Kolibri 1.1 on Metal: contexts past the capacity, up to index_pool_size. Thanks @jschmied.
 
 - Inkling 2 on CUDA: single-kernel sliding prompt attention (`tf_ink2_attn_slide`) fusing relative-bias computation and chunk merging for single-stream prompts (#6919). Thanks to @jschmied.
@@ -13,8 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5/3.8 on CUDA: `TF_Q35_SKIP_XS=1` skips ModelOpt group-sum writes nothing reads, `TF_Q35_ACTIVE_TABLES=1` uploads only the active verify rows' tables, and `TF_Q35_CAPTURE=1` captures land/keep where safe; all off by default (#4518).
 
 - CUDA: on SM120 GPUs with 82 SMs (RTX 5090 Laptop), small FP8 prompt projections (K 5120, N 1024, 17 to 128 rows) use a 16x128 tile with byte-identical output; `TF_QMMF_PROMPT16_SMALLM=0` keeps the classic tile (#5244).
-
-
 
 - CUDA: Flash Next's native projections add +0.0f to their reduced slice in a register instead of reading a zero slice cleared by cuMemsetD8Async, so a cold prompt no longer runs those memsets, with bit-identical output; `TF_FLASHNEXT_ROUND_PROFILE=1` (off by default) prints a pass's time by part from CUDA events on the stream (#5704). Thanks @BadAd84.
 
@@ -347,7 +347,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
-- Qwen CUDA drafter: `TF_X_DRAFT_GATHER=1` selects 16-byte tap gathers when the concatenated width is divisible by eight, other widths keeping the scalar gather; default off, device byte-equality and speed still to be qualified (#6397).
 
 - Qwen CUDA drafter: `TF_X_DRAFT_ATTN_KV=1` selects staged-key DFlash2 attention partials for four-to-one query/KV heads and blocks divisible by four; default off, device byte-equality and speed still to be qualified (#6398).
 
