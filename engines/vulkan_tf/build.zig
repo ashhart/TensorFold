@@ -149,7 +149,6 @@ pub fn build(b: *std.Build) void {
     linkPlatformLibs(memory_mod, target.result.os.tag);
     const memory_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_mod, .filters = &.{"Inkling memory:"} }));
     b.step("test-inkling2-memory-host", "Inkling load budget, warm cache, KV transaction, OOM response and effort checks without a Vulkan device").dependOn(&memory_run.step);
-
 }
 
 fn linkPlatformLibs(mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
