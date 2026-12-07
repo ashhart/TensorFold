@@ -88,8 +88,8 @@ const OBSERVED = pair_layout.OBSERVED;
 const PairRows = pair_layout.PairRows;
 const seam = pair_layout.seam;
 
-/// Mach's clock: 24 MHz, so a millisecond is 24,000 ticks -- the clock the probes' seam numbers are in.
-const ticks_per_ms: u64 = 24_000;
+/// Mach ticks a millisecond from the host timebase, read once for these deadlines and the trace alike.
+const ticksPerMs = @import("pair_rows_trace.zig").ticksPerMs;
 
 /// How long the host waits for the GPU to reach a published seam: a hung GPU must fail the request, not wedge it.
 const post_timeout_ms: u64 = 5_000;
@@ -413,11 +413,11 @@ pub const Pair = struct {
             if (p.stop.load(.acquire)) return error.PairStopped;
             if (p.failed()) return error.PairLinkFailed;
             const t = ticksNow();
-            if (limit_ms != 0 and t -% t0 > limit_ms * ticks_per_ms) return error.PairPeerSilent;
+            if (limit_ms != 0 and t -% t0 > limit_ms * ticksPerMs()) return error.PairPeerSilent;
             if (p.heartbeats() != last_beat) {
                 last_beat = p.heartbeats();
                 heard = t;
-            } else if (limit_ms == 0 and last_beat != 0 and t -% heard > p.silent_ms * ticks_per_ms) {
+            } else if (limit_ms == 0 and last_beat != 0 and t -% heard > p.silent_ms * ticksPerMs()) {
                 std.log.err("pair rank {d}: the peer's beat stopped {d} s ago (beat {d}): it is gone or its link is wedged; restart both processes", .{ p.rank, p.silent_ms / 1000, last_beat });
                 p.broken.store(true, .release);
                 return error.PairPeerSilent;
@@ -455,7 +455,7 @@ pub const Pair = struct {
             while (p.posted.value() < @as(u64, x)) {
                 if (p.stop.load(.acquire)) return;
                 if (!reached(p.queued.load(.acquire), x)) {
-                    if (!p.failed() and (beat_at == 0 or ticksNow() -% beat_at > beat_ms * ticks_per_ms)) {
+                    if (!p.failed() and (beat_at == 0 or ticksNow() -% beat_at > beat_ms * ticksPerMs())) {
                         beat_at = ticksNow();
                         p.beat(); // idle: the peer's command and ready waits know this Mac is alive
                     }
@@ -463,7 +463,7 @@ pub const Pair = struct {
                     continue;
                 }
                 if (armed == 0) armed = ticksNow();
-                if (ticksNow() -% armed > post_timeout_ms * ticks_per_ms) return p.fail(x, "this Mac's GPU never reached the seam", peer_timeout_ms);
+                if (ticksNow() -% armed > post_timeout_ms * ticksPerMs()) return p.fail(x, "this Mac's GPU never reached the seam", peer_timeout_ms);
                 std.atomic.spinLoopHint();
             }
             if (trace) tr.post_wait += ticksNow() -% t0;
@@ -476,13 +476,13 @@ pub const Pair = struct {
             };
             if (trace) tr.submit += ticksNow() -% t0;
             // 3. The peer's relay puts its part in our slot; its flag is proof; the cold bound, then the steady one.
-            if (x == 1) cold_until = ticksNow() +% cold_window_ms * ticks_per_ms;
+            if (x == 1) cold_until = ticksNow() +% cold_window_ms * ticksPerMs();
             const cold = cold_until != 0 and ticksNow() < cold_until;
             const budget_ms = if (cold) cold_peer_timeout_ms else peer_timeout_ms;
             const t1 = ticksNow();
             while (@atomicLoad(u64, p.word64(p.l.flags() + FLAG), .acquire) < x) {
                 if (p.stop.load(.acquire)) return;
-                if (ticksNow() -% t1 > budget_ms * ticks_per_ms) return p.fail(x, "the peer's part never landed", budget_ms);
+                if (ticksNow() -% t1 > budget_ms * ticksPerMs()) return p.fail(x, "the peer's part never landed", budget_ms);
                 std.atomic.spinLoopHint();
             }
             if (trace) {

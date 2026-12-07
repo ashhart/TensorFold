@@ -331,3 +331,25 @@ pub fn ready(p: *Pair, fp: tf.pair_rows.Fingerprint, a: std.mem.Allocator, why: 
         return err;
     };
 }
+
+/// A host's pair fields named before any errdefer reads them: `create` leaves unnamed fields undefined.
+pub fn clearFields(h: anytype) void {
+    h.link = null;
+    h.hw = null;
+    h.picks = null;
+    h.workers = .{};
+}
+
+/// What `wire` made, released on a failed start-up in the reverse of its order: the link, then the picks buffer.
+pub fn releaseWired(gpa: std.mem.Allocator, h: anytype) void {
+    destroyLink(gpa, h.link);
+    if (h.picks) |b| b.deinit();
+}
+
+/// Rank 1 listens before either rank signals ready, the handshake checks the facts, then the watchdog runs.
+pub fn start(h: anytype, p: *Pair, fp: tf.pair_rows.Fingerprint, a: std.mem.Allocator, why: *[]const u8) !void {
+    try h.workers.startFollower(p, h.back, a, why);
+    errdefer h.workers.stop(p); // a failed handshake or watchdog joins the follower before `open` frees the pair
+    try ready(p, fp, a, why);
+    try h.workers.startWatch(p, a, why); // a dead link is not a serving state: exit for the supervisor
+}
