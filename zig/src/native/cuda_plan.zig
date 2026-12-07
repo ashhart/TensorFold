@@ -26,6 +26,10 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
         problem.* = why;
         return null;
     }
+    if (o.slide and !@hasDecl(F, "slide")) { // before the window, which reads config.json
+        problem.* = try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on CUDA yet", .{o.model_type});
+        return null;
+    }
     // the window: a stretched rope's own ceiling (Qwen's YaRN), else a family's trained_context, else config.json's
     const own = if (comptime @hasDecl(F, "contextCeiling")) F.contextCeiling(a, io, o.dir, o.rope_yarn) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "{s} ({s}): YaRN takes rope_type yarn, factor, original_max_position_embeddings and their product as max_position_embeddings, and --rope-yarn a factor from 1 matching it", .{ if (o.rope_yarn != null) "--rope-yarn" else "the checkpoint's rope scaling", @errorName(e) });
@@ -43,15 +47,13 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
         return null;
     };
     if (raised.window != null and window > own) std.log.info("{s}", .{try windows.pastTrained(a, window, own, raised.switch_name)});
-    if (o.slide) { // a family learns once its module declares `slide` (its learner), `learnModel` and `linked`
-        if (!@hasDecl(F, "slide")) {
-            problem.* = try std.fmt.allocPrint(a, "--slide: {s} checkpoints do not learn on CUDA yet", .{o.model_type});
-            return null;
-        }
-        comptime if (!@hasDecl(F, "learnModel") or !@hasDecl(F, "linked")) @compileError(F.model_type ++ " declares slide without learnModel and linked");
-        if (try slide_adapter.refusal(F, a, io, o.dir, "`cp -RL` (a copy that follows links)")) |why| {
-            problem.* = why;
-            return null;
+    if (o.slide) {
+        if (comptime @hasDecl(F, "slide")) { // a family learns once its module declares `slide` (its learner), `learnModel` and `linked`
+            comptime if (!@hasDecl(F, "learnModel") or !@hasDecl(F, "linked")) @compileError(F.model_type ++ " declares slide without learnModel and linked");
+            if (try slide_adapter.refusal(F, a, io, o.dir, "`cp -RL` (a copy that follows links)")) |why| {
+                problem.* = why;
+                return null;
+            }
         }
     }
     return .{ .open = o, .window = window };

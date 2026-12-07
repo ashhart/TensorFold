@@ -263,6 +263,7 @@ pub fn main(init: std.process.Init) !u8 {
         .owned_baseline = owned_baseline,
         .plan_make = engines.plan,
         .owned = engines.owned,
+        .released_open = engines.released,
         .text_identity = up.text.identity(a) catch null,
     });
 }

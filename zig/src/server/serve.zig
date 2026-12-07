@@ -113,6 +113,7 @@ pub const Setup = struct {
     /// The backend planner and ledger a switch and the idle park consume; null: the engines module provides them.
     plan_make: ?*const fn (a: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
     owned: ?*const fn () api.Owned = null,
+    released_open: ?*const fn (a: std.mem.Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) anyerror!api.Open = null,
     /// The live tokenizer's identity `main` built the served text from; a switch's candidate must match it.
     text_identity: ?[32]u8 = null,
     /// A host test's fully resolved text identity, which stands in for the live text (`--allow-switch` tests).
@@ -303,7 +304,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     defer idle_unload.stopServer(srv);
     // --allow-switch: the switch route and the state the status routes add; without it, null and no change
     if (args.switching()) if (s.reopen) |re|
-        @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .owned_baseline = s.owned_baseline, .plan_make = s.plan_make, .owned = s.owned })
+        @import("model_switch_install.zig").install(srv, s.switch_state, args, re, .{ .served = s.served, .dir = s.model_dir, .model_type = s.model_type, .text = s.text, .text_identity = s.text_identity, .identity = s.switch_identity, .family_ok = s.family_ok, .environ = s.environ, .owned_baseline = s.owned_baseline, .plan_make = s.plan_make, .owned = s.owned, .released_open = s.released_open })
     else
         log.line("--allow-switch: this server has no reopen path; the switch route stays off", .{});
     defer @import("model_switch_install.zig").detach(srv);
