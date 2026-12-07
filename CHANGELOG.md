@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: on 170-SM sm_120 cards MT2 takes 2-16-row windows over a whole cache through the whole window (#5849). Thanks to @jojomondag.
+
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).
 
 - Metal: first-touch residency before residency sets and command-queue epoch recovery after a GPU fault; HIP gfx11: branchless exact E4M3 decode in place of the LDS table.
