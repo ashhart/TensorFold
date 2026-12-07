@@ -48,6 +48,7 @@ pub const GenOptions = struct {
     max_tokens: u32 = 256,
     sampling: samp_mod.SamplingParams = .{},
     stop_on_eos: bool = true,
+    think: ?*@import("think_budget.zig").Budget = null,
 };
 
 pub const GenStats = struct {

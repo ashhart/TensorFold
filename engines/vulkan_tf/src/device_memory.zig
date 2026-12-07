@@ -115,6 +115,12 @@ pub fn recordMemoryFailure(self: *gpu.Context, failure: memory_status.Failure) v
 pub fn requireDeviceMemory(self: *gpu.Context, operation: memory_status.Operation, context: u32, needed: u64) gpu.Error!void {
     self.requested_context = context;
     const failure: memory_status.Failure = .{ .operation = operation, .context = context, .needed = needed, .free = self.freeDeviceBytes() };
+    if (operation == .load and failure.free == null) {
+        memory_status.requireHeap(needed, self.caps.device_local_bytes, memory_status.reserveBytes()) catch {
+            self.recordMemoryFailure(failure);
+            return error.OutOfDeviceMemory;
+        };
+    }
     memory_status.require(failure) catch {
         self.recordMemoryFailure(failure);
         return error.OutOfDeviceMemory;

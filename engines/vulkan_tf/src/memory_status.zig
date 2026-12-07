@@ -1,6 +1,7 @@
 //! Device budget checks and allocation-free HTTP diagnostics.
 const std = @import("std");
 const vk = @import("vk.zig");
+const os = @import("os.zig");
 
 pub const Operation = enum { load, cache, growth, buffer };
 pub const Failure = struct {
@@ -28,6 +29,18 @@ pub fn freeDeviceBytes(props: *const vk.VkPhysicalDeviceMemoryProperties, budget
         free +|= @min(props.memoryHeaps[i].size, budget[i]) -| usage[i];
     }
     return free;
+}
+
+/// Device-local headroom reserved for the driver and desktop (VULKAN_TF_VRAM_RESERVE_MIB, default 1024; 0: none).
+pub fn reserveBytes() u64 {
+    const raw = os.getEnv("VULKAN_TF_VRAM_RESERVE_MIB") orelse return 1024 << 20;
+    const mib = std.fmt.parseInt(u64, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return 1024 << 20;
+    return mib << 20;
+}
+
+/// Checks a load estimate against the device-local heap less reserve (no-op when heap is unknown).
+pub fn requireHeap(needed: u64, heap: u64, reserve: u64) error{OutOfDeviceMemory}!void {
+    if (heap > 0 and needed > heap -| reserve) return error.OutOfDeviceMemory;
 }
 
 pub fn require(failure: Failure) error{OutOfDeviceMemory}!void {
@@ -74,4 +87,12 @@ test "Inkling memory: OOM response names requested context and bytes before HTTP
     const unknown = response(.{ .operation = .cache, .context = 8192, .needed = 123, .free = null }, false, &buf);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "unavailable from the driver") != null);
     try std.testing.expect(std.mem.indexOf(u8, unknown, "repacking was not attempted") != null);
+}
+
+test "Inkling memory: load pre-flight respects device-local heap minus reserve" {
+    try std.testing.expectEqual(@as(u64, 1024 << 20), reserveBytes());
+    try requireHeap(15 << 30, 16 << 30, 1 << 30);
+    try std.testing.expectError(error.OutOfDeviceMemory, requireHeap((15 << 30) + 1, 16 << 30, 1 << 30));
+    try requireHeap(16 << 30, 16 << 30, 0);
+    try requireHeap(16 << 30, 0, 1 << 30);
 }
