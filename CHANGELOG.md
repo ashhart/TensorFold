@@ -110,6 +110,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 
+- Qwen on CUDA: `TF_X_PROBE_CACHE=1` (default `0`, off) keeps the startup identity probe's hash and rate in a small local record and reuses it on a later start with the same build, checkpoint, prompt and drafter files, device, kept-state policy and process settings; `verify` probes again and logs whether the record matches. `TF_X_PROBE_CACHE_DIR` sets the folder. Starts without the setting run the probe as before (#6400). Thanks to @jojomondag.
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
