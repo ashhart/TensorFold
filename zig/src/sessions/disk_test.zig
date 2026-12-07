@@ -367,3 +367,38 @@ fn scanBackwards() !void {
 test "a restart file whose position is below its first page is refused, not counted by a length that wraps" {
     try testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(scanBackwards, .{}));
 }
+
+test "a restart keeps an older format's file byte for byte and still deletes a damaged one" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(4) });
+    defer d.close();
+    const fmt = @import("format.zig");
+    const old_key: [16]u8 = @splat(7);
+    const head: fmt.Head = .{ .key = old_key, .compat = @splat(4), .tag = 1, .kind = 0, .page = 256, .world = 1, .rank = 0, .first_page = 0, .npages = 1, .nseg = 0, .ndigest = 0, .pos = 0 };
+    var l = try fmt.Layout.build(gpa, head, &.{.{ .name = fmt.segName("ids"), .kind = .ids, .family = 0, .nbytes = 0, .chunk = 4096 }});
+    defer l.deinit(gpa);
+    var old: [4096]u8 = undefined;
+    l.encode(&old);
+    // the header a version-2 build wrote: same magic, version 2
+    std.mem.writeInt(u32, old[@offsetOf(fmt.Head, "version")..][0..4], 2, .little);
+    var nb: [48]u8 = undefined;
+    const old_name = try std.fmt.bufPrint(&nb, "{x}.tfs", .{&old_key});
+    try d.dir.writeFile(io, .{ .sub_path = old_name, .data = &old });
+    var bb: [48]u8 = undefined;
+    const bad_name = try std.fmt.bufPrint(&bb, "{x}.tfs", .{&@as([16]u8, @splat(8))});
+    try d.dir.writeFile(io, .{ .sub_path = bad_name, .data = "not a session file" });
+    var found: std.ArrayList(disk.Disk.Found) = .empty;
+    defer found.deinit(gpa);
+    try d.scan(&found);
+    try testing.expectEqual(@as(usize, 0), found.items.len);
+    try testing.expectEqual(@as(u64, 1), d.stats.old_format);
+    try testing.expectEqual(@as(u64, 1), d.stats.bad);
+    var back: [4096]u8 = undefined;
+    try testing.expectEqualSlices(u8, &old, try d.dir.readFile(io, old_name, &back));
+    try testing.expectError(error.FileNotFound, d.dir.openFile(io, bad_name, .{}));
+}
