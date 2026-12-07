@@ -112,7 +112,7 @@ pub const DConfig = struct {
     pub fn check(c: DConfig) !void {
         if (c.head_dim != 128) return error.HeadDim;
         if (c.kv_heads == 0 or c.heads % c.kv_heads != 0) return error.HeadGroups;
-        if (c.heads / c.kv_heads != 8 or c.kv_heads != 2) return error.HeadGroups; // fn_df2_attend: 8 sub-groups a KV head
+        if (c.heads / c.kv_heads != 8 or c.kv_heads != 2) return error.HeadGroups; // fn_df2_attend: 8 per KV head
         if (c.sel_k != 16) return error.SelectorTopK;
         if (c.block < 2 or c.block > 16) return error.BlockSize;
         if (c.conv_k != 2) return error.ConvKernel;
