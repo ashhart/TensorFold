@@ -57,6 +57,8 @@ every row's logits.
 
 ## Closeness and GSM8K
 
+The measurements below were supplied with the original series. They have not been rerun for this port.
+
 At TP=2 on that pack, against exllamav3 v1.6.6 on the same pack: four public texts of 512 tokens
 (`zig/tests/cuda/oracle/ling_texts.json`), the first half as the prompt and the rest as forced decode rows. The
 reference comes from `oracle/ling_ref_stream.py`, our rows from `tf-cuda-test ling-tp PACK OUT --ids <text>.ids`, and
