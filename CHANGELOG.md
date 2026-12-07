@@ -10,14 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
 
-- simd_qmm on Metal: scaled half operands for chunk pairs and fused prepass (#2089) (#6272). Thanks to @lxman.
-
-- Qwen3.5/3.8 on CUDA: opt-in `TF_X_PROBE_CACHE=1` reuses a checked startup probe record bound to the code, checkpoint, drafter, device and settings; `verify` runs the fresh probe and compares; default off, adopted from #6065 (#6400). Thanks to @jojomondag.
-
-
-
-
-
 - qwen4: add EXLR8 bit235 quantization support on Metal and CUDA (#6591)
 
 - DeepSeek V4.1 on Metal uses FP8 block f for one row and extends decode tile coverage from six rows (#3406).
