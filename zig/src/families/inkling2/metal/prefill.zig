@@ -11,7 +11,7 @@ const SavedSnap = @import("drafter_snap.zig").Saved;
 pub fn feedChunk(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !usize {
     const base = cache.len;
     if (stream) |sm| std.debug.assert(sm.prompt().len >= base + ids.len);
-    var end: usize = @min(ids.len, st.prompt_rows);
+    var end: usize = @min(ids.len, self.prefill_rows);
     if (stream) |sm| {
         if (sm.isCancelled()) return error.Cancelled;
         for (sm.chunks) |x| if (x > base and x < base + end) {

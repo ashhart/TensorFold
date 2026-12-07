@@ -19,6 +19,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_QWEN_KV_HOST_GIB", .raw = "8", .n = 8 },
     .{ .name = "TF_INK2_GPU_TOKENS", .raw = "0", .n = 0 },
     .{ .name = "TF_INK2_GPU_TOKENS", .raw = "1", .n = 1 },
+    .{ .name = "TF_INK2_PREFILL_1024", .raw = "0", .n = 0 },
+    .{ .name = "TF_INK2_PREFILL_1024", .raw = "1", .n = 1 },
     .{ .name = "TF_Q27_METAL4", .raw = "0", .n = 0 },
     .{ .name = "TF_Q27_METAL4", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN_BYTEHINGE_EMBED", .raw = "0", .n = 0 },

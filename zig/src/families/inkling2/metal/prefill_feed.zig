@@ -14,7 +14,7 @@ pub fn feed(self: anytype, cache: *st.Cache, ids: []const u32, stream: ?*lanes.S
     const base = cache.len;
     var at: usize = 0;
     while (at < ids.len) {
-        var end = @min(ids.len, at + st.prompt_rows);
+        var end = @min(ids.len, at + self.prefill_rows);
         if (stream) |sm| {
             if (sm.isCancelled()) return error.Cancelled;
             for (sm.chunks) |x| if (x > base + at and x < base + end) {
