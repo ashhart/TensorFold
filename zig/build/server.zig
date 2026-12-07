@@ -140,7 +140,7 @@ pub fn addTo(
 }
 
 /// Qwen4's release identity: the engines' qwen4 when the build has one (a file has one module), else the file alone.
-fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const alone = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/tfq_release.zig"), .target = target, .optimize = optimize });
     const engines = m.import_table.get("native_engines") orelse return alone;
     // Metal engines get qwen4 in the closing walk (sys.zig); wire it here as that walk would, so both share it.
