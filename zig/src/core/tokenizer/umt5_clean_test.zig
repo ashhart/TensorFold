@@ -44,6 +44,28 @@ test "basic_clean unescapes twice and trims" {
     try std.testing.expectEqualStrings("你好，世界 😀", cjk);
 }
 
+test "huge numeric references saturate to U+FFFD and invalid UTF-8 is preserved, never read past" {
+    const a = std.testing.allocator;
+    const refs = [_][2][]const u8{
+        .{ "&#99999999999;", "\u{fffd}" },
+        .{ "&#x100000000;", "\u{fffd}" },
+        .{ "&#xFFFFFFFFFFFFFFFF;", "\u{fffd}" },
+    };
+    for (refs) |case| {
+        const out = try basic(a, case[0]);
+        defer a.free(out);
+        try std.testing.expectEqualStrings(case[1], out);
+    }
+    for ([_][]const u8{ "\x80", "\xE4", "\xE4\xBD" }) |raw| {
+        const kept = try basic(a, raw);
+        defer a.free(kept);
+        try std.testing.expectEqualStrings(raw, kept);
+        const collapsed = try spaced(a, raw);
+        defer a.free(collapsed);
+        try std.testing.expectEqualStrings(raw, collapsed);
+    }
+}
+
 test "whitespace_clean collapses runs and trims without touching other characters" {
     const a = std.testing.allocator;
     const cases = [_][2][]const u8{

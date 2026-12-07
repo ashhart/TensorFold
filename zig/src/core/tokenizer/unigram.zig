@@ -35,6 +35,12 @@ const Trie = struct {
         if (t.ends.items[node] == null) t.ends.items[node] = id;
     }
 
+    fn deinit(t: *Trie, a: Allocator) void {
+        t.edges.deinit(a);
+        t.ends.deinit(a);
+        t.* = .{};
+    }
+
     /// The child of `node` on `b`, null when no piece continues with that byte.
     fn child(t: *const Trie, node: u32, b: u8) ?u32 {
         return t.edges.get(@as(u64, node) << 8 | b);
@@ -77,9 +83,17 @@ pub const Unigram = struct {
     /// `match[id]` is false for special, control and byte pieces, which no text may spell.
     pub fn create(a: Allocator, pieces: []const []const u8, scores: []const f64, match: []const bool, opts: Options) Error!Unigram {
         if (pieces.len == 0 or pieces.len != scores.len or pieces.len != match.len) return error.InvalidTokenizer;
+        if (opts.unk_id) |id| {
+            if (@as(usize, id) >= pieces.len) return error.InvalidTokenizer;
+        }
+        for (scores) |score| if (!std.math.isFinite(score)) return error.InvalidTokenizer;
+        const owned_pieces = try a.dupe([]const u8, pieces);
+        errdefer a.free(owned_pieces);
+        const owned_scores = try a.dupe(f64, scores);
+        errdefer a.free(owned_scores);
         var u = Unigram{
-            .pieces = try a.dupe([]const u8, pieces),
-            .scores = try a.dupe(f64, scores),
+            .pieces = owned_pieces,
+            .scores = owned_scores,
             .trie = .{},
             .unk_id = opts.unk_id,
             .unk_score = 0,
@@ -87,6 +101,7 @@ pub const Unigram = struct {
             .byte_fallback = opts.byte_fallback,
             .fuse_unk = opts.fuse_unk,
         };
+        errdefer u.trie.deinit(a);
         var lowest = u.scores[0];
         for (u.scores) |score| lowest = @min(lowest, score);
         u.unk_score = lowest - unk_penalty;
@@ -94,7 +109,14 @@ pub const Unigram = struct {
         return u;
     }
 
-    const Node = struct { start: usize = 0, id: u32 = invalid };
+    pub fn deinit(u: *Unigram, a: Allocator) void {
+        a.free(u.pieces);
+        a.free(u.scores);
+        u.trie.deinit(a);
+        u.* = undefined;
+    }
+
+    const Node = struct { start: usize = 0, id: u32 = invalid, unknown: bool = false };
     const invalid = std.math.maxInt(u32);
     const minus_inf = -std.math.inf(f64);
 
@@ -103,7 +125,9 @@ pub const Unigram = struct {
         if (text.len == 0) return;
         if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidTokenizer;
         const best = try a.alloc(f64, text.len + 1);
+        defer a.free(best);
         const from = try a.alloc(Node, text.len + 1);
+        defer a.free(from);
         @memset(best, minus_inf);
         for (from) |*node| node.* = .{};
         best[0] = 0;
@@ -128,43 +152,45 @@ pub const Unigram = struct {
                 }
             }
             if (single) continue;
-            if (u.byte_fallback and u.hasBytes(text[start..][0..cp_len])) {
-                for (text[start..][0..cp_len], 0..) |b, i| {
-                    const at = start + i + 1;
-                    const id = u.byte_ids[b] orelse continue;
-                    if (best[start + i] > best[at]) {
-                        best[at] = best[start + i];
-                        from[at] = .{ .start = start + i, .id = id };
-                    }
-                }
-            } else if (u.unk_id) |id| {
-                const at = start + cp_len;
-                const score = best[start] + u.unk_score;
-                if (score > best[at]) {
-                    best[at] = score;
-                    from[at] = .{ .start = start, .id = id };
-                }
-            } else return error.UnknownTokenMissing;
+            // One unknown edge per uncovered character, never a zero-cost byte edge: those would tie whole pieces.
+            const at = start + cp_len;
+            const score = best[start] + u.unk_score;
+            if (score > best[at]) {
+                best[at] = score;
+                from[at] = .{ .start = start, .unknown = true };
+            }
         }
-        if (from[text.len].id == invalid) return error.InvalidTokenizer;
+        if (best[text.len] == minus_inf) return error.InvalidTokenizer;
         const mark = out.items.len;
         var at = text.len;
         while (at > 0) {
             const step = from[at];
-            if (step.start >= at) return error.InvalidTokenizer;
-            try out.append(a, step.id);
+            if (step.start >= at) {
+                out.shrinkRetainingCapacity(mark);
+                return error.InvalidTokenizer;
+            }
+            if (!step.unknown) {
+                try out.append(a, step.id);
+                at = step.start;
+                continue;
+            }
+            const span = text[step.start..at];
+            if (u.byte_fallback and u.hasBytes(span)) {
+                var i = span.len;
+                while (i > 0) {
+                    i -= 1;
+                    try out.append(a, u.byte_ids[span[i]].?);
+                }
+            } else if (u.unk_id) |id| {
+                const fuse = u.fuse_unk and !u.byte_fallback;
+                if (!(fuse and out.items.len > mark and out.items[out.items.len - 1] == id)) try out.append(a, id);
+            } else {
+                out.shrinkRetainingCapacity(mark);
+                return error.UnknownTokenMissing;
+            }
             at = step.start;
         }
         std.mem.reverse(u32, out.items[mark..]);
-        if (u.fuse_unk) if (u.unk_id) |id| {
-            var kept = mark;
-            for (out.items[mark..]) |value| {
-                if (value == id and kept > mark and out.items[kept - 1] == id) continue;
-                out.items[kept] = value;
-                kept += 1;
-            }
-            out.shrinkRetainingCapacity(kept);
-        };
     }
 
     fn hasBytes(u: *const Unigram, s: []const u8) bool {
@@ -177,6 +203,7 @@ pub const Unigram = struct {
     /// Appends `ids` as text: Metaspace's U+2581 becomes a space, and byte runs are decoded with U+FFFD.
     pub fn decode(u: *const Unigram, a: Allocator, ids: []const u32, out: *std.ArrayList(u8), opts: Decode) Error!void {
         var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(a);
         var first = true;
         for (ids) |id| {
             const piece = if (id < u.pieces.len) u.pieces[id] else continue;
@@ -187,6 +214,7 @@ pub const Unigram = struct {
             if (bytes.items.len > 0) {
                 try unicode.appendLossy(out, a, bytes.items);
                 bytes.clearRetainingCapacity();
+                first = false;
             }
             var i: usize = 0;
             while (i < piece.len) {

@@ -26,6 +26,7 @@ pub fn parse(backing: Allocator, keep: Allocator, bytes: []const u8) Error!Parts
     const parsed = try proto.parse(backing, bytes);
     defer parsed.deinit(backing);
     if (parsed.trainer.model_type != 1) return error.UnsupportedModel; // UNIGRAM
+    if (parsed.pieces.len > @as(usize, models.max_id) + 1) return error.InvalidTokenizer;
     const pieces = try keep.alloc([]const u8, parsed.pieces.len);
     const scores = try keep.alloc(f64, parsed.pieces.len);
     const match = try keep.alloc(bool, parsed.pieces.len);
@@ -37,9 +38,9 @@ pub fn parse(backing: Allocator, keep: Allocator, bytes: []const u8) Error!Parts
     var byte_ids: [256]?u32 = @splat(null);
     for (parsed.pieces, 0..) |piece, id| {
         pieces[id] = try keep.dupe(u8, piece.piece);
-        scores[id] = piece.score;
+        scores[id] = if (piece.kind == .user_defined) 0.0 else piece.score;
         match[id] = switch (piece.kind) {
-            .normal, .unused, .user_defined => true,
+            .normal, .user_defined => true,
             else => false,
         };
         try vocab.put(pieces[id], @intCast(id));
@@ -49,7 +50,11 @@ pub fn parse(backing: Allocator, keep: Allocator, bytes: []const u8) Error!Parts
         }
         if (piece.kind == .control or piece.kind == .unknown) try specials.put(keep, pieces[id], {});
     }
-    const unk_id: ?u32 = if (parsed.trainer.unk_id >= 0 and @as(usize, @intCast(parsed.trainer.unk_id)) < parsed.pieces.len) @intCast(parsed.trainer.unk_id) else null;
+    const unk_id: ?u32 = if (parsed.trainer.unk_id < 0) null else blk: {
+        const id: u32 = @intCast(parsed.trainer.unk_id);
+        if (@as(usize, id) >= parsed.pieces.len) return error.InvalidTokenizer;
+        break :blk id;
+    };
     if (unk_id) |id| match[id] = false;
     const built = try keep.create(unigram.Unigram);
     built.* = try unigram.Unigram.create(keep, pieces, scores, match, .{ .unk_id = unk_id, .byte_fallback = parsed.trainer.byte_fallback, .byte_ids = byte_ids });
@@ -65,16 +70,20 @@ pub fn parse(backing: Allocator, keep: Allocator, bytes: []const u8) Error!Parts
     } };
     var decoders: [4]steps.Decoder = undefined;
     var count: usize = 0;
-    decoders[count] = .{ .metaspace = .{ .replacement = 0x2581, .scheme = .never } };
-    count += 1;
+    if (spec.escape_whitespaces) {
+        decoders[count] = .{ .metaspace = .{ .replacement = 0x2581, .scheme = .never } };
+        count += 1;
+    }
     if (parsed.trainer.byte_fallback) {
         decoders[count] = .{ .byte_fallback = {} };
         count += 1;
     }
     decoders[count] = .{ .fuse = {} };
     count += 1;
-    decoders[count] = .{ .strip = .{ .content = ' ', .start = 1, .stop = 0 } };
-    count += 1;
+    if (spec.add_dummy_prefix) {
+        decoders[count] = .{ .strip = .{ .content = ' ', .start = 1, .stop = 0 } };
+        count += 1;
+    }
     return .{
         .vocab = vocab,
         .tokens = tokens,

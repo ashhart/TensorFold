@@ -145,11 +145,12 @@ fn parseRef(s: []const u8, at: usize) ?Parsed {
     const hex = i < s.len and (s[i] == 'x' or s[i] == 'X');
     if (hex) i += 1;
     const start = i;
-    var value: u32 = 0;
+    const radix: u8 = if (hex) 16 else 10;
+    const base: u64 = radix;
+    var value: u64 = 0;
     while (i < s.len) : (i += 1) {
-        const digit = std.fmt.charToDigit(s[i], if (hex) 16 else 10) catch break;
-        value = std.math.mul(u32, value, if (hex) 16 else 10) catch return null;
-        value = std.math.add(u32, value, digit) catch return null;
+        const digit = std.fmt.charToDigit(s[i], radix) catch break;
+        if (value <= 0x10ffff) value = value * base + digit;
     }
     if (i == start) return null;
     const end = i + @intFromBool(i < s.len and s[i] == ';');
@@ -160,15 +161,18 @@ fn parseRef(s: []const u8, at: usize) ?Parsed {
 fn strip(a: Allocator, s: []const u8) Allocator.Error![]u8 {
     var start: usize = 0;
     while (start < s.len) {
-        const d = unicode.decodeAt(s, start);
-        if (!isSpace(d.cp)) break;
-        start += d.len;
+        const step = unicode.scan(s, start);
+        if (step.cp == null) break;
+        if (!isSpace(step.cp.?)) break;
+        start += step.len;
     }
     var end = s.len;
     while (end > start) {
         var at = end - 1;
-        while (s[at] & 0xc0 == 0x80) at -= 1;
-        if (!isSpace(unicode.decodeAt(s, at).cp)) break;
+        while (at > start and s[at] & 0xc0 == 0x80) at -= 1;
+        const step = unicode.scan(s, at);
+        if (step.cp == null or at + step.len != end) break;
+        if (!isSpace(step.cp.?)) break;
         end = at;
     }
     return a.dupe(u8, s[start..end]);
@@ -190,15 +194,16 @@ pub fn whitespaceClean(a: Allocator, s: []const u8) Allocator.Error![]u8 {
     var pending_space = false;
     var i: usize = 0;
     while (i < s.len) {
-        const d = unicode.decodeAt(s, i);
-        i += d.len;
-        if (isSpace(d.cp)) {
+        const step = unicode.scan(s, i);
+        if (step.cp) |cp| if (isSpace(cp)) {
             pending_space = out.items.len > 0;
+            i += step.len;
             continue;
-        }
+        };
         if (pending_space) try out.append(a, ' ');
         pending_space = false;
-        try out.appendSlice(a, s[i - d.len ..][0..d.len]);
+        try out.appendSlice(a, s[i..][0..step.len]);
+        i += step.len;
     }
     return out.toOwnedSlice(a);
 }
