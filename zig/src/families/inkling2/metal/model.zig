@@ -274,7 +274,7 @@ pub const Model = struct {
     /// A prompt's register-tiled bf16 projections, where the GPU has tensor units (M5+).
     dense_tiled: ?dense_file.Tiled,
     /// Six visit input projections share one launch for chunks of at most 32 rows.
-    visit_dense: dense_file.VisitDense = undefined,
+    visit_dense: dense_file.VisitDense = undefined, // loaded only when fewer_launches
     runtime: [runtime_names.len]mtl.Pipeline,
     batch_reset: bool = false,
     sample: sample_file.SamplePipelines,
@@ -420,8 +420,9 @@ pub const Model = struct {
         errdefer if (m.dense_mma) |mma| mma.deinit();
         m.dense_tiled = try dense_file.Tiled.load(m.device);
         errdefer if (m.dense_tiled) |tiled| tiled.deinit();
-        m.visit_dense = try dense_file.VisitDense.load(m.device);
-        errdefer m.visit_dense.deinit();
+        // only the opt-in launches use the fused visit pipelines: unset, a load compiles nothing new
+        if (m.fewer_launches) m.visit_dense = try dense_file.VisitDense.load(m.device);
+        errdefer if (m.fewer_launches) m.visit_dense.deinit();
         {
             const lib = try mtl.Library.fromSource(m.device, runtime_source, mtl.CompileOptions.mlx());
             defer lib.deinit();
@@ -458,7 +459,7 @@ pub const Model = struct {
         for (m.dense) |p| p.deinit();
         if (m.dense_tiled) |tiled| tiled.deinit();
         if (m.dense_mma) |mma| mma.deinit();
-        m.visit_dense.deinit();
+        if (m.fewer_launches) m.visit_dense.deinit();
         m.tree.deinit();
         m.loop.deinit();
         m.experts.deinit();
