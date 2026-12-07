@@ -2,6 +2,8 @@
 const std = @import("std");
 
 pub fn tests(b: *std.Build) void {
+    const ane_policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/ane_policy.zig"), .target = b.graph.host, .optimize = .debug });
+    b.step("test-qwen35-ane-host", "Qwen3.5 default-off ANE policy and malformed override refusal without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ane_policy })).step);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/schedule_fake_metal.zig"), .target = b.graph.host });
     const actual_sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig"), .target = b.graph.host });
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true });
