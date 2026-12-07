@@ -281,6 +281,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA router rows: up to 16 decode rows take a slice logits kernel that keeps the whole K slice in 99 KiB of shared memory, and top-k takes a warp selector. Both return the old kernels' sums and picks, and the kernel contract now checks them against the block selector, NaN rows included. 32- and 64-row logits tiles, an EP top-k and fused decode forms are added for callers that ask for them (#6278). Thanks to @Morrowmake.
 
+- Qwen3.5 and Qwen4 on Metal: opt-in Neural Engine prompt-MLP sharing (`TF_ANE_COLUMNS`, default 0); the default GPU path stays unchanged. The fp16 share is not qualified as exact (#6435). Thanks to @joshuaswarren.
+
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
 - metal affine_mm: move TF_AM_EXACT_NONFINITE out of am_step's hot MMA loop into a cold epilogue helper, recovering ~2x M5 Ultra 4-bit g64 matmul throughput while keeping finite, overflow, Inf, and NaN outputs bit-exact (#6717).

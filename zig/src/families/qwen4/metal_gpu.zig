@@ -25,8 +25,8 @@ pub fn Gpu(comptime M: type) type {
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .metal;
         pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
-        /// This Metal surface carries the ANE share when it is real hardware, never the recording harness.
-        pub const has_ane = @hasDecl(M, "ane_share");
+        /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
+        pub const has_ane = @hasDecl(M, "ane_share") and @hasDecl(M.ane, "available");
         const SharePtr = if (has_ane) ?*M.ane_share.Share else ?*const struct {};
         const AnePipes = if (has_ane) ?struct { lib: M.Library, pack: M.Pipeline, merge: M.Pipeline } else ?struct {};
         experts: ?Routed = null,
