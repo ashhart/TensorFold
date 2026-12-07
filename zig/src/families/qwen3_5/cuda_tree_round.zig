@@ -22,13 +22,17 @@ const stage_bytes = most_verify * (2 * @sizeOf(Pick) + @sizeOf(i32)) + max_segs 
 
 /// The verify segment's trees of one round, launched on the engine's stream, and the small Result crossing.
 pub const Round = struct {
+    mod: cuda.Module, // the tree round's kernel image, loaded only when the opt-in makes a round
     k: cuda.tree_round.Kernels,
     stage_dev: cuda.DeviceBuffer,
     results_dev: cuda.DeviceBuffer,
     stage: cuda.HostBuffer,
     out: cuda.HostBuffer,
 
-    pub fn init(d: *const cuda.Driver, mod: cuda.Module) !Round {
+    pub fn init(d: *const cuda.Driver) !Round {
+        var mod = try cuda.Module.load(d, cuda.kernels.tree_round);
+        errdefer mod.unload();
+
         const k = try cuda.tree_round.Kernels.resolve(mod);
 
         var stage_dev = try cuda.DeviceBuffer.alloc(d, stage_bytes);
@@ -43,7 +47,7 @@ pub const Round = struct {
         var out = try cuda.HostBuffer.alloc(d, max_segs * @sizeOf(Result));
         errdefer out.free();
 
-        return .{ .k = k, .stage_dev = stage_dev, .results_dev = results_dev, .stage = stage, .out = out };
+        return .{ .mod = mod, .k = k, .stage_dev = stage_dev, .results_dev = results_dev, .stage = stage, .out = out };
     }
 
     pub fn deinit(self: *Round) void {
@@ -54,6 +58,8 @@ pub const Round = struct {
         self.stage.free();
 
         self.out.free();
+
+        self.mod.unload();
 
         self.* = undefined;
     }

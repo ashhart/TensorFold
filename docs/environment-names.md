@@ -796,6 +796,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN35_ATTN_ALL_ROWS` | release, tool, test | other |
 | `TF_QWEN35_CHUNK` | release, tool, test | other |
 | `TF_QWEN35_CHUNK_SOLO` | release, tool, test | other |
+| `TF_QWEN35_GPU_ACCEPT` | release, tool, test | other |
 | `TF_QWEN35_METAL_KV_PAGES` | release, tool, test | other |
 | `TF_QWEN35_METAL_SERIAL` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool | logs |
