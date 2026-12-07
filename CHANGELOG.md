@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Kolibri 1.1 on Metal: contexts up to index_topk keys, with every row equal between the two Metal paths. Thanks @jschmied.
+
 - Environment registry: split stable DSV41, XPU, slide, and family rows into existing rule tables to keep `environment.zig` under the 600-line lean limit (#6858).
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
@@ -64,8 +66,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen4 on Metal and CUDA: before a prefill window stages its PLE n-gram rows, the engine advises the OS of every row's mapped pages (`madvise(MADV_WILLNEED)`), so a table larger than the page cache can page in rows together instead of one fault at a time; rows and tokens are unchanged, and `TF_PLE_READAHEAD=0` turns it off for comparison (#6489).
 
-- Kolibri 1.1 on Metal: the NVFP4 round trip of bf16 rows, dense MLP layers, KV-reader layers and bf16 attention projections, checked bit-for-bit against CUDA on a seeded 1.1 checkpoint. Metal stops at `index_topk` keys and refuses more by name (`error.PastEveryKeyContext`), since the selection stage is not wired yet; Kolibri-1's existing bytes are unchanged (#5722).
-
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
@@ -88,6 +88,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+
+
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
@@ -174,6 +176,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
+
+
 
 
 
