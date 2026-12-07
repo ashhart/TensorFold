@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek V4.1 Flash Metal: add bounded 6-component MXFP4 SSD expert residency (FSR) with 32 GiB admission caps, uncached AIO prefetch, and 0-ULP Metal GPU parity (#3667, #6776).
+
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
 - cuda_dense: add decode step CUDA graphs and vectorized paged decode attention (#6285). Thanks to @Morrowmake.
