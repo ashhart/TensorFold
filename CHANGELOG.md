@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
+
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
 
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
