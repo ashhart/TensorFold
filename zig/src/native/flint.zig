@@ -209,6 +209,28 @@ test "Metal capabilities: Flint admission reduces automatic streams and refuses 
 }
 
 test "Metal capabilities: Flint snapshots cannot consume admitted draft lane and tap reservations" {
+    const CacheFixture = struct {
+        live: usize = 0,
+        fn bytes(_: *anyopaque, at: u32) u64 {
+            return 100 + at;
+        }
+        fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const held = try std.testing.allocator.create(u32);
+            held.* = at;
+            self.live += 1;
+            return held;
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) !void {}
+        fn drop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            std.testing.allocator.destroy(@as(*u32, @ptrCast(@alignCast(saved))));
+            self.live -= 1;
+        }
+        fn snapshots(self: *@This()) api.prompt_cache.Snapshots {
+            return .{ .ptr = self, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } };
+        }
+    };
     var f: CacheFixture = .{};
     var h: Host = undefined;
     const budget = 1000;
@@ -222,7 +244,7 @@ test "Metal capabilities: Flint snapshots cannot consume admitted draft lane and
         try std.testing.expect(store.keep(&prompt, 4, null, &.{}, &.{}));
     }
     try std.testing.expectEqual(@as(u64, 936), store.held);
-    fitCache(&h, target_budget, null, &.{});
+    cache_room.fit(Host)(&h, target_budget, null, &.{});
     try std.testing.expectEqual(@as(u64, 800), target_budget);
     try std.testing.expectEqual(target_budget, store.budget);
     try std.testing.expect(store.held <= target_budget);
