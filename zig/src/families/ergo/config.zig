@@ -101,18 +101,20 @@ fn asF64(v: std.json.Value) !f64 {
     };
 }
 
-test "ergo config: parses canonical 1.1T geometry and rejects invalid shapes" {
-    const sample =
-        \\{"model_type":"ergo","hidden_size":8192,"num_hidden_layers":64,"vocab_size":262144,
-        \\"max_position_embeddings":1048576,"num_attention_heads":64,"num_key_value_heads":8,
-        \\"head_dim":128,"local_attention_window":512,"global_attention_every_n_layers":4,
-        \\"first_dense_intermediate_size":32768,"intermediate_size":4096,"moe_intermediate_size":4096,
-        \\"num_experts":256,"num_experts_per_tok":8,"num_dense_blocks":1}
-    ;
-    const c = try Config.parseJson(std.testing.allocator, sample);
+/// Synthetic-only sample config: written here, not read from a published checkpoint. `Config{}` repeats its geometry.
+pub const synthetic_sample =
+    \\{"model_type":"ergo","hidden_size":8192,"num_hidden_layers":64,"vocab_size":262144,
+    \\"max_position_embeddings":1048576,"num_attention_heads":64,"num_key_value_heads":8,
+    \\"head_dim":128,"local_attention_window":512,"global_attention_every_n_layers":4,
+    \\"first_dense_intermediate_size":32768,"intermediate_size":4096,"moe_intermediate_size":4096,
+    \\"num_experts":256,"num_experts_per_tok":8,"num_dense_blocks":1}
+;
+
+test "ergo config (synthetic-only): parses the sample 1.1T geometry and rejects invalid shapes" {
+    const c = try Config.parseJson(std.testing.allocator, synthetic_sample);
     try std.testing.expect(c.isLocalLayer(0) and c.isLocalLayer(1) and c.isLocalLayer(2) and !c.isLocalLayer(3));
     try std.testing.expect(!c.isMoeLayer(0) and c.isMoeLayer(1));
-    // 1.1T MXFP4 footprint exceeds a single 512 GiB Mac (~580 GiB) and fits a 512 + 256 GiB pair.
+    // Synthetic-only estimate: the sample exceeds a single 512 GiB Mac (~580 GiB) and fits a 512 + 256 GiB pair.
     const gib: u64 = 1 << 30;
     try std.testing.expect(c.estimatedWeightBytes() > 540 * gib and c.estimatedWeightBytes() < 640 * gib);
 
