@@ -333,12 +333,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.aim();
             }
 
-            /// A pool lane's draft pieces in initPieces' order; streams and logits, wider than a page, are wideBytes' block.
+            /// A pool lane's draft pieces in initPieces' order; streams and logits sit in wideBytes' block.
             pub fn pieceSizes(gpa: std.mem.Allocator, out: *std.ArrayList(u64), draft_n: usize) !void {
                 const l = Layout.of(pool_heads);
                 try out.appendNTimes(gpa, l.state, linear_n); // spares
                 try out.appendNTimes(gpa, l.conv, linear_n); // saved conv windows
-                try out.appendNTimes(gpa, l.rows * l.proj, linear_n); // saved projection rows
+                try out.appendNTimes(gpa, max_rows * l.proj, linear_n); // saved projection rows
                 // saved n-gram tail and rows, the head's output row, the draft head's scores, best values
                 try out.appendSlice(gpa, &.{ l.nrow_at - l.tail_at, l.saved - l.nrow_at, wide * 2, draft_n * 2, bestBytes(l.rows) });
                 if (!late()) return;
@@ -352,7 +352,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return a(usize, @max(rows, max_rows) * wide * 2, 256) + a(usize, max_rows * vocab * 2, 256);
             }
 
-            /// A pool lane's head on pieces: its cache on `paged`'s pages, `at` pieceSizes' addresses, `block` wideBytes'.
+            /// A pool lane's head on pieces: cache on `paged`, `at` from pieceSizes, `block` from wideBytes.
             pub fn initPieces(gpa: std.mem.Allocator, driver: *cuda.Driver, cap: usize, draft_n: usize, rows: usize, paged: *const pages.Paged, at: []const u64, block: u64) !Draft {
                 const l = Layout.of(pool_heads);
                 if (at.len != 3 * linear_n + 5 + if (late()) 1 + linear_n else 0) return error.FlashNextRunTooShort;
@@ -364,7 +364,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const head = wt.attn_n;
                 const rows_cap = @max(rows, max_rows);
                 const streams_len = std.mem.alignForward(usize, rows_cap * wide * 2, 256);
-                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .gpa = gpa, .cap = cap, .rows_cap = rows_cap, .kc = B.of(driver, paged.at(head, .key), 0), .vc = B.of(driver, paged.at(head, .value), 0), .ikc = B.of(driver, paged.at(head, .index), 0), .pooled = B.of(driver, paged.at(head, .pooled), 0), .pg = paged.pg(), .streams = B.of(driver, block, rows_cap * wide * 2), .out = undefined, .logits = B.of(driver, block + streams_len, max_rows * vocab * 2), .dlogits = undefined, .best = undefined, .saved = B.of(driver, 0, 0), .host = undefined, .layout = l };
+                var d: Draft = .{ .gen = @import("cuda_window_graph.zig").NS(S).nextGen(), .gpa = gpa, .cap = cap, .rows_cap = rows_cap, .kc = B.of(driver, paged.at(head, .key), 0), .vc = B.of(driver, paged.at(head, .value), 0), .ikc = B.of(driver, paged.at(head, .index), 0), .pooled = B.of(driver, paged.at(head, .pooled), 0), .pg = paged.pg(), .pooled_lane = true, .streams = B.of(driver, block, rows_cap * wide * 2), .out = undefined, .logits = B.of(driver, block + streams_len, max_rows * vocab * 2), .dlogits = undefined, .best = undefined, .saved = B.of(driver, 0, 0), .host = undefined, .layout = l };
                 const n = linear_n;
                 for (&d.spare, at[0..n]) |*b, ptr| b.* = B.of(driver, ptr, l.state);
                 d.saved_tail = at[3 * n];
