@@ -121,7 +121,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_QMMF_HALF_BELOW", .scope = .cuda, .kind = .size, .forms = "a whole nonnegative native-size block count (0 disables half tiles)" },
     .{ .name = "TF_DENSE_DECODE_GRAPH", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 enables decode step CUDA graphs in cuda_dense; default 1)" },
     .{ .name = "TF_QMMF_HALF_BN", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (1 adds FP4, FP8 and FP8G half tiles below two blocks an SM; default 0)" },
-    .{ .name = "TF_QMMF_PROMPT16_SMALLM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (0 keeps the classic FP8 prompt tile; default 1 enables the 16-row tile only on SM120 with 82 physical SMs and admitted shapes)" },
+    .{ .name = "TF_QMMF_PROMPT16_SMALLM", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0 keeps the classic FP8 prompt tile; 1 enables the 16-row tile only on SM120 with 82 physical SMs and admitted shapes)" },
     .{ .name = "NCCL_GRAPH_FILE", .scope = .cuda, .kind = .path, .forms = "a path without control characters to an NCCL topology graph XML file" },
     // Qwen 3.5 CUDA and HIP settings, read through this table:
     .{ .name = "TENSORFOLD_MEMORY_RESERVE_GIB", .scope = .cuda, .kind = .real, .forms = "a finite GiB amount (the HIP admission's floor and the memory's size still bound it)" },
