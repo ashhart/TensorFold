@@ -121,6 +121,8 @@ pub const Stats = struct {
     bytes_written: u64 = 0,
     bytes_read: u64 = 0,
     bad: u64 = 0,
+    /// files of another format version a restart left on disk unread
+    old_format: u64 = 0,
     evicted: u64 = 0,
 };
 
@@ -439,7 +441,7 @@ pub const Disk = struct {
         }
     };
 
-    /// Indexes the directory on restart: drops .tmp and bad files, checks ids, registers bases before their deltas.
+    /// Indexes the directory on restart: drops .tmp and bad files, keeps other versions' unread, bases before deltas.
     pub fn scan(d: *Disk, out: *std.ArrayList(Found)) !void {
         if (@import("builtin").os.tag != .linux) return error.UnsupportedPlatform;
         var it = d.dir.iterate();
@@ -454,13 +456,13 @@ pub const Disk = struct {
                 continue;
             }
             if (!std.mem.endsWith(u8, name, ".tfs")) continue;
-            const f = d.found(name) catch {
-                d.stats.bad += 1;
-                _ = linux.unlinkat(d.dir.handle, name, 0);
+            const f = d.found(name) catch |err| {
+                @import("disk_refuse.zig").refused(d, name, err);
                 continue;
             };
             try out.append(d.gpa, f);
         }
+        if (d.stats.old_format > 0) std.log.warn("sessions: {d} files of another session format kept unread; delete them to free the space", .{d.stats.old_format});
         std.mem.sort(Found, out.items, {}, Found.older);
         var i: usize = 0;
         while (i < out.items.len) {
