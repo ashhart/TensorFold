@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const api = @import("engine_api");
 const lanes = @import("lanes");
+const cache_room = api.cache_room;
 const Model = @import("../families/inkling2/metal/model.zig").Model;
 const st = @import("../families/inkling2/metal/state.zig");
 const backend = @import("../families/inkling2/metal/backend.zig");
@@ -288,7 +289,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget - reserved));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = fitCache };
+        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
     }
     errdefer if (h.cache) |*store| store.deinit();
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
@@ -332,19 +333,6 @@ fn longest(bytes: u64, most: u32, streams: u64, draft_fixed: u64, draft_token: u
 
 fn promptCacheCap(prompt_cache_gib: ?f64, budget: u64) u64 {
     return if (prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
-}
-
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    const store = if (h.cache) |*owned| owned else return;
-    store.budget = @min(h.cache_cap, bytes);
-    const Left = struct {
-        s: *const api.prompt_cache.Store,
-        pub fn fits(l: @This()) bool {
-            return l.s.held <= l.s.budget;
-        }
-    };
-    _ = store.giveBack(restoring, prompt, Left{ .s = store });
 }
 
 test "Inkling native admission keeps DSpark opt-in and refuses learned modes" {
@@ -532,7 +520,7 @@ test "Inkling native DFlash2 reservation, prompt_cache_gib bounds, and fitCache 
     try std.testing.expectEqual(snap_128 + snap_256, host.cache.?.held);
 
     // Tightening available budget triggers fitCache eviction and calls snapDrop cleanly.
-    fitCache(&host, snap_256, null, &.{});
+    cache_room.fit(Host)(&host, snap_256, null, &.{});
     try std.testing.expectEqual(@as(usize, 1), mock.dropped);
     try std.testing.expect(host.cache.?.held <= snap_256);
 }

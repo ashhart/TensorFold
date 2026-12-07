@@ -6,6 +6,7 @@ const tf = @import("tensorfold");
 const fl = tf.llama;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const cache_room = api.cache_room;
 const mem_ctrl = @import("memory_controller.zig");
 
 const Host = struct {
@@ -145,7 +146,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = fitCache };
+        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
     }
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
@@ -205,43 +206,6 @@ fn drafterRefusal(a: std.mem.Allocator, dir: []const u8, target: *const fl.confi
     return null;
 }
 
-/// Metal.room's fit: the kept states' budget is what the streams leave, at most the cap; the least valuable go first.
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    const store = if (h.cache) |*owned| owned else return;
-    store.budget = @min(h.cache_cap, bytes);
-    const Left = struct {
-        s: *const api.prompt_cache.Store,
-        pub fn fits(l: @This()) bool {
-            return l.s.held <= l.s.budget;
-        }
-    };
-    _ = store.giveBack(restoring, prompt, Left{ .s = store });
-}
-
-const CacheFixture = struct {
-    live: usize = 0,
-    fn bytes(_: *anyopaque, at: u32) u64 {
-        return 100 + at;
-    }
-    fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        const held = try std.testing.allocator.create(u32);
-        held.* = at;
-        self.live += 1;
-        return held;
-    }
-    fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) !void {}
-    fn drop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        std.testing.allocator.destroy(@as(*u32, @ptrCast(@alignCast(saved))));
-        self.live -= 1;
-    }
-    fn snapshots(self: *@This()) api.prompt_cache.Snapshots {
-        return .{ .ptr = self, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } };
-    }
-};
-
 test "llama host: the default options serve the drafter, whatever --drafter-bits holds" {
     const plain: api.Open = .{ .dir = "m", .model_type = "llama", .drafter = "d" };
     try std.testing.expectEqual(@as(u8, 4), plain.drafter_bits); // the shared default, Qwen's DFlash width
@@ -268,47 +232,13 @@ test "llama host: --drafter is refused by name for Nanbeige4.3-33B-INT4 and serv
 }
 
 test "llama host: cache callback updates the owned store rather than a temporary value" {
-    var f: CacheFixture = .{};
-    var h: Host = undefined;
-    h.cache_cap = 500;
-    h.cache = api.prompt_cache.Store.init(std.testing.allocator, f.snapshots(), .{ .min_prompt = 0 }, 500);
-    defer h.cache.?.deinit();
-    fitCache(&h, 200, null, &.{});
-    try std.testing.expectEqual(@as(u64, 200), h.cache.?.budget);
-    fitCache(&h, 800, null, &.{});
-    try std.testing.expectEqual(@as(u64, 500), h.cache.?.budget);
+    try cache_room.expectUpdatesOwnedStore(Host);
 }
 
 test "llama host: cache callback evicts from the real store and preserves the restored entry" {
-    var f: CacheFixture = .{};
-    var h: Host = undefined;
-    h.cache_cap = 1000;
-    h.cache = api.prompt_cache.Store.init(std.testing.allocator, f.snapshots(), .{ .min_prompt = 0 }, 1000);
-    defer h.cache.?.deinit();
-    const store = &h.cache.?;
-    try std.testing.expect(store.keep(&.{ 1, 1, 1, 1, 9 }, 4, null, &.{}, &.{}));
-    try std.testing.expect(store.keep(&.{ 2, 2, 2, 2, 2, 2, 9 }, 6, null, &.{}, &.{}));
-    try std.testing.expectEqual(@as(u64, 210), store.held);
-    const kept = store.entries.items[0].saved;
-    fitCache(&h, 110, kept, &.{ 1, 1, 1, 1, 9 });
-    try std.testing.expectEqual(@as(u64, 110), store.budget);
-    try std.testing.expectEqual(@as(u64, 104), store.held);
-    try std.testing.expectEqual(@as(usize, 1), store.entries.items.len);
-    try std.testing.expect(store.entries.items[0].saved == kept);
-    try std.testing.expectEqual(@as(usize, 1), f.live);
-    try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
-    fitCache(&h, 110, kept, &.{ 1, 1, 1, 1, 9 });
-    try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
-    fitCache(&h, 0, null, &.{});
-    try std.testing.expectEqual(@as(u64, 0), store.held);
-    try std.testing.expectEqual(@as(usize, 0), store.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 0), f.live);
-    try std.testing.expectEqual(@as(u64, 2), store.counts.evicted);
+    try cache_room.expectEvictsAndPreservesRestored(Host);
 }
 
 test "llama host: cache callback with no configured cache leaves no state to mutate" {
-    var h: Host = undefined;
-    h.cache = null;
-    fitCache(&h, 0, null, &.{});
-    try std.testing.expect(h.cache == null);
+    try cache_room.expectNoConfiguredCache(Host);
 }
