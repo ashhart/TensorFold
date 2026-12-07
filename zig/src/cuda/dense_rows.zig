@@ -39,7 +39,8 @@ pub const DenseRows = struct {
         var c_fns: [tiles.len]Function = fns;
         var c_scaled: [tiles.len]Function = scaled;
         var c_ok: [tiles.len]bool = .{ false, false, false, false };
-        if (try @import("sys").environment.read(bool, "TF_DENSE_ROWS_COLS", false)) {
+        const opted = try @import("sys").environment.read(bool, "TF_DENSE_ROWS_COLS", false);
+        if (opted) {
             inline for (tiles, cols, 0..) |t, c, i| {
                 const uf = mod.function(std.fmt.comptimePrint("tf_dense_rows_c{d}_{d}", .{ c, t })) catch null;
                 const sf = mod.function(std.fmt.comptimePrint("tf_dense_rows_scaled_c{d}_{d}", .{ c, t })) catch null;
@@ -50,7 +51,7 @@ pub const DenseRows = struct {
                 }
             }
         }
-        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled, .tiled = try mod.function("tf_dense_rows_tiled"), .c_fns = c_fns, .c_scaled_fns = c_scaled, .c_ok = c_ok, .use_cols = true };
+        return .{ .mod = mod, .fns = fns, .scaled_fns = scaled, .tiled = try mod.function("tf_dense_rows_tiled"), .c_fns = c_fns, .c_scaled_fns = c_scaled, .c_ok = c_ok, .use_cols = opted };
     }
     const cols = [_]usize{ 4, 4, 4, 2 };
 
