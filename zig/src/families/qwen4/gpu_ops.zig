@@ -89,7 +89,7 @@ pub fn Ops(comptime G: type) type {
                 return h;
             }
             // Every stream's copy of every row goes up in one staged write.
-            const rows = try o.host.alloc(u16, tokens.len * streams * hidden);
+            const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
             defer o.host.free(rows);
             for (tokens, 0..) |token, r| {
                 const first = rows[r * streams * hidden ..][0..hidden];

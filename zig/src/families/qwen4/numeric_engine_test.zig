@@ -160,7 +160,8 @@ test "Qwen4 native numeric: PLE stages one complete window per independent strea
         try left.state.reset();
         f.b.writes = 0;
         _ = try f.run(left, tokens[0..count]);
-        try t.expectEqual(count * f.e.c.streams + f.e.c.ple_count, f.b.writes);
+        // One write for every stream's embedding rows, one for each PLE layer's window.
+        try t.expectEqual(1 + f.e.c.ple_count, f.b.writes);
         try f.e.keep(left, count);
     }
     try left.state.reset();
@@ -177,7 +178,7 @@ test "Qwen4 native numeric: PLE stages one complete window per independent strea
         .{ .state = &left.state, .tokens = tokens[0..3] },
         .{ .state = &right.state, .tokens = tokens[3..8] },
     }, Capture{ .out = together }, &problem);
-    try t.expectEqual(8 * f.e.c.streams + 2 * f.e.c.ple_count, f.b.writes);
+    try t.expectEqual(1 + 2 * f.e.c.ple_count, f.b.writes);
     try t.expectEqualSlices(u16, first, together[0..first.len]);
     try t.expectEqualSlices(u16, second, together[first.len..]);
 }
