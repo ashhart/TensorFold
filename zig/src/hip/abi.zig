@@ -80,7 +80,7 @@ pub const Api = struct {
     hipDeviceGet: *const fn (*Device, c_int) callconv(.c) Result,
     hipDevicePrimaryCtxRetain: *const fn (*Context, Device) callconv(.c) Result,
     hipDevicePrimaryCtxRelease: *const fn (Device) callconv(.c) Result,
-    hipCtxSetCurrent: *const fn (Context) callconv(.c) Result,
+    hipSetDevice: *const fn (Device) callconv(.c) Result,
     hipDeviceSynchronize: *const fn () callconv(.c) Result,
     hipMalloc: *const fn (*DevicePtr, usize) callconv(.c) Result,
     hipFree: *const fn (DevicePtr) callconv(.c) Result,
