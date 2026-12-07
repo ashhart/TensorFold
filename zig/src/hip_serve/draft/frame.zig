@@ -1,8 +1,6 @@
 //! The drafter's launches (cuda_draft_frame.zig's design): an absorb's key ring rows, and one five-layer block frame.
 const std = @import("std");
 const hip = @import("hip");
-const view = @import("../model/view.zig");
-const fwd = @import("../forward/forward.zig");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
 const context = @import("context.zig");
@@ -10,6 +8,16 @@ const context = @import("context.zig");
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
 const dops = hip.draft_ops;
+
+fn take(o: Ops, kind: hip.ops.Kind, n: usize) !Tensor {
+    return .{ .ptr = try o.arena.take(n * kind.size()), .kind = kind };
+}
+
+/// The target projections the drafter shares: token embeddings and vocabulary head.
+pub const TargetModel = struct {
+    embed: hip.quant.Projection,
+    head: hip.quant.Projection,
+};
 
 /// The drafter's head width (qkRope rotates all of it).
 const head = dops.head;
@@ -48,7 +56,7 @@ pub const Layout = struct {
 pub const Net = struct {
     c: config.Config,
     w: *const weights.Weights,
-    m: *const view.Model,
+    m: TargetModel,
     act: hip.ops.Kind,
 };
 
@@ -75,12 +83,12 @@ pub const Chunk = struct {
 pub fn absorb(o: Ops, net: Net, k: Chunk) !void {
     const c = net.c;
     const width = c.n_taps * c.hidden;
-    const taps = try fwd.take(o, net.act, k.n * width);
+    const taps = try take(o, net.act, k.n * width);
     if (k.rows) |rs| {
         try dops.gatherRows(o, k.taps, k.tap_rows, k.start, rs, width, taps.ptr);
     } else try dops.gatherTaps(o, k.taps, k.tap_rows, k.start, k.n, width, taps.ptr);
     const th = try o.project(taps, net.w.fc, k.n, false);
-    const thn = try fwd.take(o, net.act, k.n * c.hidden);
+    const thn = try take(o, net.act, k.n * c.hidden);
     try o.rms(th, net.w.hidden_norm, thn, k.n, c.hidden, c.eps);
     const kvw = c.kvWidth();
     for (net.w.layers, 0..) |l, i| {
@@ -107,10 +115,10 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
     if (block < 2 or block > c.block) return error.BadDraftFrame;
     const B = streams * block;
     const hd = c.hidden;
-    const h = try fwd.take(o, net.act, B * hd);
+    const h = try take(o, net.act, B * hd);
     try o.embedRows(net.m.embed, dev + l.ids, B, h);
-    const x = try fwd.take(o, net.act, B * hd);
-    const h2 = try fwd.take(o, net.act, B * hd);
+    const x = try take(o, net.act, B * hd);
+    const h2 = try take(o, net.act, B * hd);
     const at: dops.Attention = .{
         .rows = B,
         .block_rows = block,
@@ -125,7 +133,7 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
         defer o.arena.release(mark);
         try o.rms(h, w.input_norm, x, B, hd, c.eps);
         const dyn = try o.project(x, w.attn_conv, B, false);
-        const xin = try fwd.take(o, net.act, B * hd);
+        const xin = try take(o, net.act, B * hd);
         try dops.dynConv(o, x, dyn, w.attn_base, null, xin, B, hd, c.group, 0, block);
         var outs: [4]Tensor = undefined;
         const q, const k, const v = if (try o.projectGroup(xin, &.{ w.q, w.k, w.v }, B, &outs))
@@ -141,7 +149,7 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
         try o.qkRope(q, c.qWidth(), head, w.q_norm, c.eps, B, c.heads, head, head, c.theta, pos, q32, null, 0);
         const k32 = try o.arena.of(f32, B * c.kvWidth());
         try o.qkRope(k, c.kvWidth(), head, w.k_norm, c.eps, B, c.kv_heads, head, head, c.theta, pos, k32, null, 0);
-        const att = try fwd.take(o, net.act, B * c.qWidth());
+        const att = try take(o, net.act, B * c.qWidth());
         const parts = dops.Partials.at(try o.arena.take(dops.Partials.bytes(B, c.heads)), B, c.heads);
         var shape = at;
         shape.layer = i;
@@ -156,14 +164,14 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
             .{ outs[0], outs[1] }
         else
             .{ try o.project(xin, w.gate, B, false), try o.project(xin, w.up, B, false) };
-        const act = try fwd.take(o, net.act, B * c.intermediate);
+        const act = try take(o, net.act, B * c.intermediate);
         try o.siluMul(gate, up, act, B * c.intermediate);
         const down = try o.project(act, w.down, B, false);
         try dops.dynConv(o, down, mdyn, w.mlp_base, h2, h, B, hd, c.group, 1, block);
     }
     // the draft rows: every stream's block but its pending row, final-normed, through the target's head
     const rows = streams * (block - 1);
-    const masked = try fwd.take(o, net.act, rows * hd);
+    const masked = try take(o, net.act, rows * hd);
     try dops.maskRows(o, h, masked, streams, hd, block);
     try o.rms(masked, net.w.final_norm, x, rows, hd, c.eps);
     const logits = try o.project(x, net.m.head, rows, false);
