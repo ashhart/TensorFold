@@ -101,7 +101,7 @@ const Cache = struct {
         const marks = glm.share.marks(&c.e, 0, s, &.{at}, &keeps).?;
         marks.call(marks.ctx, at);
     }
-    fn begin(c: *Cache, s: *const lanes.Stream) !u32 {
+    fn begin(c: *Cache, s: *lanes.Stream) !u32 {
         var owner: glm.share.Owner = .{};
         var adopt: std.ArrayList(u32) = .empty;
         defer adopt.deinit(a);
