@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Lanes: shared draft-length pricing is bucketed by context length, so short and long requests no longer share one draft budget (#6276, thanks @Morrowmake).
+
 - DeepSeek-V4.1 on Metal: the prompt attention kernel works on fixed pairs of heads, so its query clamp and store bound are compile-time constants instead of run-time ones (the likely cause of Metal 3 register spills); each head's math and order are unchanged, and a checkpoint with an odd head count is refused at load (#4599, refs #3547).
 
 - Native Metal Qwen4 decode does less work per token with the same tokens: QSA scores and select run only for rows past the selection window and only over their complete blocks, one-row projections are written in place instead of copied, embedding and PLE rows go up in one staged write, and a forward commits every four layers so the GPU starts while later layers encode. `TF_QWEN4_PROFILE` now also times native CUDA Qwen4 decode parts (#6403).
@@ -183,7 +185,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
-- Lane core: draft pricing (shared round prices, overheads and row costs, and each stream's own round times) is kept per context-length band (under 2K, 2K-8K, 8K-32K, 32K-128K and 128K or more tokens), and a band without its own measurements uses the nearest measured one, so long-context rounds no longer set the draft depth of short ones. It changes how many drafts a round asks for, not the tokens (#6276). Thanks to @Morrowmake.
 
 - Flash Next: the model's shape is described in one place derived from the checkpoint config (today's shapes unchanged).
 
