@@ -3,6 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 
 var ticks_cache: std.atomic.Value(u64) = .init(0);
+var warned = false;
 
 /// The host timebase's ticks per millisecond, asked once for the trace and every pair deadline alike (`pair_rows.zig`).
 pub fn ticksPerMs() u64 {
@@ -10,7 +11,13 @@ pub fn ticksPerMs() u64 {
     if (known != 0) return known;
     var info: platform.c.mach_timebase_info_data = .{ .numer = 0, .denom = 0 };
     // the one 24 MHz fallback, uncached on a transient failure so a later call retries the real timebase
-    if (platform.c.mach_timebase_info(&info) != 0 or info.numer == 0 or info.denom == 0) return 24_000;
+    if (platform.c.mach_timebase_info(&info) != 0 or info.numer == 0 or info.denom == 0) {
+        if (!warned) {
+            warned = true; // a trace at the assumed rate says so once: mis-scaled microseconds stay diagnosable
+            std.log.warn("pair rows trace: mach_timebase_info failed; assuming 24 MHz until it recovers", .{});
+        }
+        return 24_000;
+    }
     const ticks = @max(1, @as(u64, @intCast(@as(u128, info.denom) * 1_000_000 / info.numer)));
     ticks_cache.store(ticks, .monotonic);
     return ticks;
