@@ -174,6 +174,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         mac_mods.sources.addImport("nemotron_packed_metallib", @import("metal_targets.zig").embedded(b, empty, "nemotron_packed.metallib"));
         const mac_api = mac_mods.engine.import_table.get("engine_api").?;
         const mac_host = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_served.zig"), .target = mac, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = mac_mods.metal }, .{ .name = "tensorfold", .module = mac_mods.engine }, .{ .name = "engine_api", .module = mac_api }, .{ .name = "living", .module = mac_mods.living } } });
+        handoffCompile(b, mac, mac_mods.metal, mac_mods.engine, mac_api, mac_host);
         const mtp_object = b.addObject(.{ .name = "qwen27-sensenova-mtp-compile", .root_module = b.createModule(.{
             .root_source_file = b.path("zig/qwen27_speed_compile.zig"),
             .target = mac,
@@ -186,7 +187,9 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     }
     // slot 0's hand-off rules (#1594 step 2b) in zig build test on every OS: the Metal fixture's tests need macOS
     const handoff_rules = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_resume_remote_test.zig"), .target = b.graph.host, .optimize = .debug, .imports = &.{.{ .name = "engine_api", .module = resume_api }} });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = handoff_rules })).step);
+    const handoff_run = b.addRunArtifact(b.addTest(.{ .root_module = handoff_rules }));
+    test_step.dependOn(&handoff_run.step);
+    b.step("test-qwen27-handoff-rules-host", "Standing handoff resume rules without a GPU").dependOn(&handoff_run.step);
 }
 
 pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, lanes: *std.Build.Module) void {
@@ -202,11 +205,8 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     // memory_controller.zig imports living: the engine's own, as residency_host.zig gives its host module
     const living = engine.import_table.get("living") orelse b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = b.graph.host, .link_libc = true });
     const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_served.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "living", .module = living } } });
-    const comparisons = b.createModule(.{ .root_source_file = b.path("zig/handoff_comparison_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "qwen27_served", .module = host }, .{ .name = "fabric", .module = engine.import_table.get("fabric").? } } });
-    const comparison_object = b.addObject(.{ .name = "handoff-comparison-compile", .root_module = b.createModule(.{ .root_source_file = b.path("zig/handoff_comparison_compile.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "qwen27_served", .module = host }, .{ .name = "fabric", .module = engine.import_table.get("fabric").? } } }) });
-    _ = comparison_object.getEmittedBin();
-    b.step("check-handoff-comparison-host", "Compile all comparison executable modes without shaders or devices").dependOn(&comparison_object.step);
-    b.step("test-handoff-comparison-host", "Exact handoff comparisons and pinned geometry without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = comparisons, .filters = &.{"handoff comparison:"} })).step);
+    handoffComparisons(b, metal, engine, api, host);
+    handoffCompile(b, b.graph.host, metal, engine, api, host);
     b.step("test-qwen27-outgrown-host", "A paged slot out of KV pages ends its stream with length; the round goes on").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{"qwen27 outgrown:"} })).step);
     b.step("test-qwen27-reply-cache-host", "Served reply keeps retain a reusable history within the cache caps").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "qwen27 reply cache:", "a reply's end keeps its prompt's born", "qwen27 hand-off:" } })).step);
     const startup_test = b.addTest(.{ .root_module = host, .filters = &.{ "qwen27 startup:", "qwen27 MTP:" } });
@@ -251,6 +251,17 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     b.step("check-qwen27-speed-host", "Compile the actual Qwen27 startup and encoding without shaders").dependOn(&object.step);
 }
 
+fn handoffCompile(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, engine: *std.Build.Module, api: *std.Build.Module, host: *std.Build.Module) void {
+    const comparison_object = b.addObject(.{ .name = "handoff-comparison-compile", .root_module = b.createModule(.{ .root_source_file = b.path("zig/handoff_comparison_compile.zig"), .target = target, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "qwen27_served", .module = host }, .{ .name = "fabric", .module = engine.import_table.get("fabric").? } } }) });
+    _ = comparison_object.getEmittedBin();
+    b.step("check-handoff-comparison-host", "Compile all comparison executable modes without shaders or devices").dependOn(&comparison_object.step);
+}
+
+fn handoffComparisons(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, api: *std.Build.Module, host: *std.Build.Module) void {
+    const comparisons = b.createModule(.{ .root_source_file = b.path("zig/handoff_comparison_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "qwen27_served", .module = host }, .{ .name = "fabric", .module = engine.import_table.get("fabric").? } } });
+    b.step("test-handoff-comparison-host", "Exact handoff comparisons and pinned geometry without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = comparisons, .filters = &.{"handoff comparison:"} })).step);
+}
+
 /// The production served cache policy, without the served suite's GPU startup paths.
 fn fullCacheHost(
     b: *std.Build,
@@ -271,6 +282,8 @@ fn fullCacheHost(
             .{ .name = "living", .module = living },
         },
     });
+    const host = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_served.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "living", .module = living } } });
+    handoffComparisons(b, metal, engine, api, host);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
     const step = b.step("test-qwen27-reply-cache-host", "Served full-cache warm and history resumes without GPU work");
     step.dependOn(&run.step);
