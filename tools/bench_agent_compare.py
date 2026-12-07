@@ -2,7 +2,7 @@
 import math
 import re
 
-from bench_agent_trace import MIDPOINT_TRACES, SHAPES, digest
+from bench_agent_trace import MIDPOINT_TRACES, SHAPES, digest, request_schedule
 from bench_evidence import token_equal
 
 SETTING_KEYS = {"trace", "conversations", "rounds", "prefix_tokens", "reply_tokens", "seed",
@@ -37,18 +37,15 @@ def validate(report):
     expected = settings["conversations"] * settings["rounds"] * 3
     if report.get("expected_requests") != expected or not isinstance(rows, list) or len(rows) > expected:
         raise ValueError("invalid_schedule")
-    for index, row in enumerate(rows):
+    for index, (row, identity) in enumerate(zip(rows, request_schedule(settings))):
         if not isinstance(row, dict) or not integer(row.get("index")) or row["index"] != index or row.get("trace") != settings["trace"]:
             raise ValueError("invalid_request_identity")
-        if row.get("kind") not in ("agent", "one_off") or not all(integer(row.get(k)) for k in ("round", "turn", "request_seed")):
+        if any(type(row.get(key)) is not type(value) or row[key] != value for key, value in identity.items()):
             raise ValueError("invalid_request_identity")
-        conversation = row.get("conversation")
-        if not integer(conversation) and not (isinstance(conversation, str) and re.fullmatch(r"oneoff-[0-9]{8,}", conversation)):
-            raise ValueError("invalid_conversation")
+        if not integer(row.get("request_seed")) or row["request_seed"] != settings["seed"] + index:
+            raise ValueError("invalid_request_identity")
         if not sha(row.get("request_sha256")):
             raise ValueError("invalid_request_fingerprint")
-        if row["round"] >= settings["rounds"] or row["request_seed"] != settings["seed"] + index:
-            raise ValueError("invalid_request_identity")
     if rows:
         prefixes = report.get("system_prefixes")
         phases = 2 if settings["trace"] == "agent_cohorts" else 1
