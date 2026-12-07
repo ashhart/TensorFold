@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen3_5 cuda: draft acceptance on the GPU via the shared tree round (#3628) (#5931). Thanks to @bikepresentball.
+
 - Inkling 2 on CUDA: template tf_ink2_mix_rows by query count (NQ=1..3) with a zero-spill register-cached single-pass norm path and dynamic fallback, preserving exact bits while cutting the second global-memory pass on wide prompt/verify mixes (#6089). Thanks to @ZReich.
 
 - ERNIE 5.5 on CUDA: the HCA state on rings as wide as a call reads and the DSA latent rows on core KV pool pages, a stream opened for its own prompt and reply, every step's logits byte-identical off and on the pages on the release cut to 8 layers. Nothing serves it yet (#6449, refs #4926).
@@ -166,8 +168,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
-- Qwen3.5 on CUDA, opt-in and off by default: with `TF_QWEN35_GPU_ACCEPT=1` the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window. Unset, acceptance stays on the host and no tree-round kernel loads. A host test holds the round to the lanes' host acceptance on chains and trees; the two have not been compared on a GPU yet (#5931, refs #3628). Thanks to @bikepresentball.
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
