@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- metal(weight_only): specialize formats, hoist group metadata, and tile prefill rows and columns (#6658). Thanks to @kckylechen1.
+
 - witness: admit drafted Qwen3.8-27B + DFlash2 on Metal (Part of #5177) (#6279). Thanks to @lxman.
 
 - TFQ readers refuse wrapped shard-header offsets and counts, with shard-bounds coverage in both engines' focused host step. Thanks @joshuaswarren. (#6136)
