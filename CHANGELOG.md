@@ -20,26 +20,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
 
-- Server: hostile HTTP bodies and checkpoints hit fixed bounds (pickle caps, a linear DFloat11 pattern matcher that refuses patterns over 2,048 bytes by name); checkpoints main loads keep the same files, identity and witness.
-
-
-
-
-
-
-
-- Tests: drafted output equals plain when streams join, finish, cancel or reuse a slot while drafts are in flight (lane scheduler stress test).
-
-- Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
-
-- Hy4-flash CUDA: DFly2's default top-k layout now includes the local window and all six causal draft columns, rounded to the kernel's four-column writes, so the not-yet-served draft path does not retain stale indices. (#5428)
-
-- Amazon Ergo (1.1T MXFP4): add native family config, OCP MXFP4 E2M1/E8M0 layout and row-invariant reference, named single-Mac refusal, and 0-ULP 176/80 canonical 2-Mac pair planning (#5951, #6768).
-
-- CUDA GLM: --checkpoint-slots bounds --learn-conversations' RAM-kept states (#6603) (#6615). Thanks to @joshuaswarren.
-
-- inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
-
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
 
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
