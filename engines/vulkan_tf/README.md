@@ -50,6 +50,8 @@ The server retains eight recent page-boundary checkpoints for edited prompts and
 The sliding-window and recurrent state still use bounded snapshots, and continuation from a shared partial page copies only the rows already written in that page.
 Set `VULKAN_TF_INK2_PREFILL_CHUNK` to `4096` or `8192` to benchmark larger chunks with more GPU scratch space.
 The default is `2048`.
+On devices with BF16 cooperative matrices (`VK_KHR_shader_bfloat16`), `VULKAN_TF_NATIVE_BF16=1` sends BF16 projections and BF16 drafter heads through the native BF16 GEMM.
+Unset, blank or any other value keeps the FP16-emulated BF16 GEMM and its output bytes.
 
 ## Verified Live Benchmarks (AMD Ryzen AI Max+ PRO 395, AMD Radeon 8060S Strix Halo `gfx1151`, Windows 11)
 
