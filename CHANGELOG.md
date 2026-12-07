@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- witness: admit drafted Qwen3.8-27B + DFlash2 on Metal (Part of #5177) (#6279). Thanks to @lxman.
+
 - Benchmark: canonicalize renamed `qwen4_moe` model types (`qwen4_moe`, `qwen4_moe_text`, `qwen4_moe_vision`) in `drafter.modelType` so `benchmark` admits the same checkpoints as `serve` and records the canonical family (#6701, fixes #6697). Thanks @joshuaswarren.
 
 - witness: admit drafted Qwen3.8-27B + DFlash2 on Metal (Part of #5177) (#6279). Thanks to @lxman.
@@ -166,7 +168,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
 - Inkling 2 Mini on CUDA: the prompt gate kernels share each weight load across rows, gate down four rows a block and gate up eight rows a block past 128 rows (one row a block up to 128, as in decode), with rank-group sums run transposed over the same partner pairs, so outputs are bit-equal. The loop-math contract adds a 131-row prompt shape for the 4- and 8-row blocks and a 3-row tail (#6774). Thanks to @jschmied.
-- Execution witness: drafted Qwen3.8-27B with a stock DFlash2 drafter on Metal attests as `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2`, hashing both checkpoints and binding the drafter's resolved settings; `--drafter` stays `feature_excluded` on every other path. The serial loop takes its copied-row limit (`TF_Q27_COPY_ROWS`) from the one value the witness records (#6279, part of #5177). Thanks to @lxman.
 
 
 
