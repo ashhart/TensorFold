@@ -318,6 +318,7 @@ test "info prints family and a smaller startup budget for the 35B shape than the
     try std.testing.expect(has(small, "family: Qwen3.8 Flash Next (qwen4_exp)"));
     try std.testing.expect(has(small, "startup budget:"));
     try std.testing.expect(has(large, "startup budget:"));
+    const gibOf = @import("info_price_test.zig").gibOf;
     try std.testing.expect(gibOf(small) > 0);
     try std.testing.expect(gibOf(small) < gibOf(large));
 }
