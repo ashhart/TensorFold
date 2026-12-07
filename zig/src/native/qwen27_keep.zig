@@ -137,7 +137,7 @@ pub fn encodeArgmaxRange(b: *lb.Metal, e: mtl.ComputeEncoder, first: usize, rows
     var at = first;
     while (at < first + rows) : (at += contract.max_rows) {
         const n = argmaxTileRows(at, first, rows);
-        try b.ops.argmax(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
+        try b.ops.argmaxChunks(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
     }
 }
 
@@ -147,6 +147,10 @@ pub fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
 
 /// Rows [first, first + rows)'s greedy picks into `picks` at the same rows: one command buffer and one wait.
 pub fn argmaxRows(b: *lb.Metal, first: usize, rows: usize) !void {
+    if (b.phase_trace) |t| t.kind = .argmax;
+    defer if (b.phase_trace) |t| {
+        t.kind = .other;
+    };
     const metric = mtl.pass_metrics.phase(.sampling);
     defer metric.end();
     const pool = mtl.objc.Pool.push();
