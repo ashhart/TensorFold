@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: fork the shared expert onto the side stream during prompt fill for overlap without changing outputs (#5785). Thanks to @shadowcodex.
+
 - Flash Next on Metal: shape-generic `--vision` admission, weight loading, and residency sizing for Qwen4-35B-A3B checkpoints (#6908). Thanks to @mrv777.
 
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
