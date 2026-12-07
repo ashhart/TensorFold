@@ -119,6 +119,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 - Add host-only Cosmos3 operator groundwork: typed geometry, explicitly bound projector tensors and an FP64 LayerNorm/2x2 spatial merge reference; checkpoint and device serving remain unqualified (#6760, refs #1269).
 
+- DeepSeek-V4.1 on Metal: a DSpark drafter stage's block attention runs as one bidirectional kernel (`tf_dsv41_attn_dspark_bf16`), held to a float64 reference with planted controls under the kernel contract; it changes only the drafts, which the target still verifies (#4902). Thanks to @swbiggart.
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
