@@ -98,3 +98,17 @@ test "Qwen GPU accept: the CUDA verify's tree matches land on the GPU tree round
         return error.QwenGpuAcceptanceNotPorted;
     }
 }
+
+test "Qwen GPU accept: a constructor failure after the tree round's buffers are owned frees them" {
+    const text = @embedFile("src/families/qwen3_5/cuda_engine.zig");
+    const owned = "e.round = try @import(\"cuda_tree_round.zig\").Round.init(d, e.mods[e.mods.len - 1]);\n";
+    const rollback = "errdefer if (e.round) |*r| r.deinit();";
+    const at = std.mem.indexOf(u8, text, owned) orelse return error.QwenGpuRoundNotOwned;
+    // the rollback is the next statement, so no fallible step runs between owning the buffers and guarding them
+    const next = std.mem.trimStart(u8, text[at + owned.len ..], " ");
+    if (!std.mem.startsWith(u8, next, rollback)) return error.QwenGpuRoundLeaksOnLaterFailure;
+    // teardown frees the same buffers once, before the module that holds the round's kernels unloads
+    const free = std.mem.indexOf(u8, text, "if (e.round) |*r| r.deinit();\n        for (&e.mods) |*m| m.unload();");
+    try std.testing.expect(free != null and free.? > at);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "|*r| r.deinit();"));
+}
