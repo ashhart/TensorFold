@@ -82,8 +82,11 @@ fn argsOf(image: rig_.Image, symbol: []const u8) u32 {
 /// Gate 5 on this card: the device's limits against its row, each loaded kernel against its record, each control red.
 pub fn live(a: std.mem.Allocator, dev: *rig_.Dev) !usize {
     var n: usize = 0;
-    const t = limits.xe[0];
     const p = dev.ctx.gpu.props;
+    const t = limits.selectLiveXe(p.deviceId) orelse {
+        std.debug.print("N/A  limits live 0x{x}: unregistered PCI id (known: bmg-g31 0xe223, bmg-g21 0xe211)\n", .{p.deviceId});
+        return 0;
+    };
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(a);
     const device = limits.Device{

@@ -157,7 +157,8 @@ pub fn main(init: std.process.Init) !u8 {
     const lim = try gate5.table(a) + try live5.live(a, &dev);
     const t2 = ms(init.io);
     const tally = .{ t.kernels, t.passed, t.failed, t.known, t.controls, t.caught, t.missed, lim, t1 - t0, t2 - t1 };
-    std.debug.print("SUMMARY bmg-g31 0x{x} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: " ++
-        "{d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{dev.ctx.gpu.props.deviceId} ++ tally);
+    const card = if (core.xpu_limits.selectLiveXe(dev.ctx.gpu.props.deviceId)) |row| row.name else "unregistered";
+    std.debug.print("SUMMARY {s} 0x{x} {d} kernels: {d} pass gates 1-4, {d} fail, {d} known findings; {d} controls: " ++
+        "{d} red as planted, {d} missed; {d} limit problems; gates {d} ms, limits {d} ms\n", .{ card, dev.ctx.gpu.props.deviceId } ++ tally);
     return @intCast(t.problems() + lim);
 }
