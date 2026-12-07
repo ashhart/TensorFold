@@ -16,6 +16,7 @@ pub const twin = @import("twin.zig");
 pub const drive = @import("drive.zig");
 pub const branches = @import("branches.zig");
 pub const lookup = @import("lookup.zig");
+pub const hybrid_spark = @import("hybrid_spark.zig");
 pub const calib_env = @import("calib_env.zig");
 pub const calib_measure = @import("calib_measure.zig");
 pub const branches_oracle = @import("branches_oracle.zig");
@@ -53,5 +54,6 @@ test {
     _ = spec;
     _ = @import("spec_test.zig");
     _ = lookup;
+    _ = hybrid_spark;
     _ = @import("lookup_test.zig");
 }

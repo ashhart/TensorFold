@@ -116,6 +116,7 @@ pub const SuffixIndex = struct {
     }
 
     pub const Match = struct { len: i64, end: i64 };
+    pub const FeatureMatch = struct { len: i64, end: i64, runner_up_agree: bool, copy_len_m: usize };
 
     /// The longest match of the history's suffix ending before its end (ties to the most recent), (0, -1) for none.
     pub fn match(x: *SuffixIndex) !Match {
@@ -212,6 +213,62 @@ pub const SuffixIndex = struct {
             try out.append(x.gpa, d);
         }
         return m.len;
+    }
+
+    /// Longest suffix match up to `extend_limit` plus runner-up next-token agreement for Hybrid Spark pricing.
+    pub fn matchWithFeatures(x: *SuffixIndex, extend_limit: usize) !FeatureMatch {
+        const t = x.tokens.items;
+        const L = t.len;
+        if (L <= x.n) return .{ .len = 0, .end = -1, .runner_up_agree = false, .copy_len_m = 0 };
+        try x.index();
+        const ends = x.ends.get(x.key(L)) orelse return .{ .len = 0, .end = -1, .runner_up_agree = false, .copy_len_m = 0 };
+        const reach = @max(extend_limit, x.n);
+        var best_len: usize = 0;
+        var best_end: i64 = -1;
+        var runner_len: usize = 0;
+        var runner_end: i64 = -1;
+        const from = ends.items.len -| candidates;
+        var i = ends.items.len;
+        while (i > from) {
+            i -= 1;
+            const end: usize = ends.items[i];
+            var length: usize = x.n;
+            const limit = @min(reach, end);
+            while (length < limit and t[end - 1 - length] == t[L - 1 - length]) length += 1;
+            if (length > best_len) {
+                runner_len = best_len;
+                runner_end = best_end;
+                best_len = length;
+                best_end = @intCast(end);
+            } else if (length > runner_len) {
+                runner_len = length;
+                runner_end = @intCast(end);
+            }
+            if (best_len >= reach and runner_len >= reach) break;
+        }
+        if (best_end < 0) return .{ .len = 0, .end = -1, .runner_up_agree = false, .copy_len_m = 0 };
+        const agree = if (runner_end < 0) true else blk: {
+            const be: usize = @intCast(best_end);
+            const re: usize = @intCast(runner_end);
+            break :blk be < L and re < L and t[be] == t[re];
+        };
+        return .{ .len = @intCast(best_len), .end = best_end, .runner_up_agree = agree, .copy_len_m = @min(best_len, reach) };
+    }
+
+    /// Up to `count` drafts from `matchWithFeatures`, stopping cleanly before any `>= vbase` sentinel or image row.
+    pub fn proposeWithFeatures(x: *SuffixIndex, count: usize, min_match: i64, extend_limit: usize, out: *std.ArrayList(u32)) !FeatureMatch {
+        out.clearRetainingCapacity();
+        const m = try x.matchWithFeatures(extend_limit);
+        if (m.end < 0 or m.len < min_match or count == 0) return m;
+        const t = x.tokens.items;
+        const end: usize = @intCast(m.end);
+        for (0..count) |i| {
+            const j = end + i;
+            const d = if (j < t.len) t[j] else out.items[j - t.len];
+            if (d >= vbase) break;
+            try out.append(x.gpa, d);
+        }
+        return m;
     }
 };
 
