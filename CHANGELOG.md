@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
+
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
@@ -25,8 +27,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- Drafter: forward the target model's first logprob row in the drafter wrapper (#6223).
-- Inkling 2 Mini on CUDA: with `--drafter` (DSpark or DFlash2), a request with `logprobs` gets its first token's logprob row, since the drafts are verified on the same target backend (#6223). Thanks to @jmpijll.
 
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
