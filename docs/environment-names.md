@@ -680,6 +680,7 @@ reports the setting's own value, does not count as logging.
 | `TF_IMPRINT_MIN_TURNS` | release, tool, test | other |
 | `TF_IMPRINT_VERIFY` | release, tool, test | other |
 | `TF_INK2_GPU_TOKENS` | release, tool, test | other |
+| `TF_INK2_PREFILL_1024` | release, tool, test | other |
 | `TF_INK2_PROF` | release, tool, test | logs |
 | `TF_INK2_ROUND_TRACE` | release, tool, test | logs-content |
 | `TF_INKLING2_BATCH_RESET` | release, tool, test | other |
