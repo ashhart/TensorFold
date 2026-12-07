@@ -27,7 +27,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return n;
         }
 
-        /// TF_FLASHNEXT_STATE_PAGES=1 (with TF_FLASHNEXT_KV_PAGES): a lane's states and draft buffers as pieces, no run.
+        /// TF_FLASHNEXT_STATE_PAGES=1 (with KV_PAGES): a lane's states and draft buffers as pieces, no run.
         pub fn statePages() !bool {
             return statePagesOf(@import("core").profile.get(.TF_FLASHNEXT_STATE_PAGES));
         }
@@ -83,7 +83,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages; the draft's wide block in the fixed part.
+        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages; draft's wide block in fixed.
         pub fn layoutPieces(capacity: usize, tokens: usize, head: ?Head, extra: usize) !kv.Layout {
             var l = layout(capacity, tokens, head, extra);
             var buf: [32 << 10]u8 = undefined;
@@ -103,7 +103,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return l;
         }
 
-        /// A lane's piece sizes in order: each DeltaNet layer's state, then its conv tail, the n-gram tail; then the head's.
+        /// A lane's piece sizes in order: DeltaNet states, conv tails, n-gram tail, then the head's.
         fn pieceSizes(gpa: std.mem.Allocator, sizes: *std.ArrayList(u64), head: ?Head) !void {
             try sizes.appendNTimes(gpa, state_bytes, wt.linear_n);
             try sizes.appendNTimes(gpa, conv_bytes, wt.linear_n);
@@ -363,7 +363,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (n > mostPages(p.capacity, p.layout.page_tokens) or adopt.len > n) return error.PromptTooLong;
                 try p.pool.promise(&x.lease, n - adopt.len + k);
                 errdefer p.pool.finish(&x.lease);
-                // the run first: pages fill from the bottom, runs from the top; fragmented, it waits (LaneMemory); pieces: any
+                // run first (pages bottom, runs top; fragmented waits LaneMemory); pieces take any free pages
                 const run = if (p.map != null) blk: {
                     try p.pool.takeState(&x.lease, k);
                     break :blk 0;
@@ -553,7 +553,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// The free ids an open of `k` state pages takes first: its run, or (pieced) takeState's k highest; empty: none.
+        /// Free ids an open of `k` state pages takes first: its run, or takeState's k highest; empty: none.
         pub fn stateIds(pool: *const kv.Pool, k: usize, pieced: bool) Held {
             if (k == 0) return .{ .from = 0, .to = 0 };
             if (pieced) return .{ .from = kv.pieces.nthHighest(pool.free[0..pool.nfree], k), .to = std.math.maxInt(u32) };

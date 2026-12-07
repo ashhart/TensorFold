@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! TF_FLASHNEXT_STATE_PAGES: a lane's states and draft buffers as pieces on any pages of its lease, on a fake device.
+        //! TF_FLASHNEXT_STATE_PAGES: lane states and draft buffers as pieces on leased pages, on a fake device.
         const std = @import("std");
         const cuda = @import("cuda");
         const kv = @import("core").kv_pool;
@@ -156,13 +156,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const l = try lanes.layoutPieces(1024, 256, head, 0);
             const p = try lanes.Pool.init(t.allocator, &e, l, 1024, head, 2, 2 * (l.statePages() + 6));
             defer p.deinit();
-            var seqs: [2]@import("cuda_prompt.zig").Seq = undefined;
+            var seqs: [2]@import("cuda_prompt.zig").NS(S).Seq = undefined;
             var drafts: [2]Draft = undefined;
             var all: std.ArrayList([2]u64) = .empty;
             defer all.deinit(t.allocator);
             for (&seqs, &drafts, 0..) |*s, *dr, j| {
                 s.* = try p.open(1024);
                 dr.* = try p.draft(s, 1024);
+                try t.expect(dr.pooled_lane);
                 var r = try ranges(t.allocator, s, dr);
                 defer r.deinit(t.allocator);
                 try expectPlaced(r.items, p.arena.buf.ptr, l.pageBytes(), p.lanes[j].lease.state.items);
