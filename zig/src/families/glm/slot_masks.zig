@@ -75,8 +75,8 @@ pub fn firstMasked(sl: *slots_mod.Slots, i: u32, mask: []const u32, draws: ?*con
     var x = sl.ctx(slot);
     if (draws) |d| x.draws = d;
     x.masks = .{ .bits = m, .row = m.firstRow() };
-    const b = e.begin();
-    fwd.head(&x, b.enc, slot.last, e.sc.logits, e.sc.picks, 1);
+    var b = e.begin();
+    fwd.head(&x, &b, slot.last, e.sc.logits, e.sc.picks, 1);
     try e.finish(b.cb, b.enc);
     return Engine.u32s(e.sc.picks, 1)[0];
 }
