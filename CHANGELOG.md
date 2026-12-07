@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
+
 - Lanes: `SuffixLookup` replaces its per-n-gram list map with a flat head/prev chain index producing bit-identical proposals and adds an optional `max_scan` bound (#6224). Thanks to @jmpijll.
 
 - MiniMax-M3.1-Flash on Metal: `TF_MINIMAX_Q8_GROUPED=1` opts into grouped Q8 expert decode with the indexed kernel's output bits; default off (#5438).
