@@ -139,6 +139,7 @@ pub fn run(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, prefill: bool)
     if (r.remap != 0) {
         // every rank picks the same pairs, runs the ones it holds (the others group under an id past its experts)
         try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
+        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
         const local = try o.arena.of(i32, size * slots);
         try o.moeLocalize(pick, r.remap, local, pairs, ex.count);
         tile = tileFor(o, rows);
@@ -213,10 +214,12 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     var cut: usize = 1;
     if (rows == 1) {
         try o.moeSelect(logits, pick, wts, .{ .items = items, .members = members }, cap, 1, r.count(), r.top_k);
+        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
         tile = 1;
         count = slots;
     } else {
         try o.moeSelect(logits, pick, wts, null, 0, rows, r.count(), r.top_k);
+        if (o.route_tap) |tap| try tap.record(tap.ctx, pick, rows, slots, r.top_k);
         tile = tileFor(o, rows);
         cut = tile;
         // the stacked shared expert is the last id; beside the stack its items are zeroed below, so it keeps the tile

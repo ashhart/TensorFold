@@ -128,7 +128,7 @@ pub const flags = [_]Flag{
     .{ .name = "--mlx-cache-gib" },
     .{ .name = "--ssd-experts", .native = builtin.os.tag == .macos },
     .{ .name = "--ple-on-ssd", .kind = .store_true, .native = builtin.os.tag == .macos },
-    .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos },
+    .{ .name = "--fsr-route-trace", .path = true, .native = builtin.os.tag == .macos or builtin.os.tag == .linux },
     .{ .name = "--no-update-check", .kind = .store_true, .native = true },
     .{ .name = "--backend", .choices = &.{ "auto", "mlx", "cuda", "rocm", "vulkan" }, .native = true, .native_values = backend_values },
     .{ .name = "--tp", .native = served("--tp") }, // 1 to 64; each family admits its own worlds
