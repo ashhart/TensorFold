@@ -233,8 +233,15 @@ test "gemma4 widths: mixed run numerical fixture keeps every padding column guar
     try std.testing.expect(!try k.vt.intact(k.ctx));
 }
 
-test "gemma4 oQ8e 8-bit g64 linear uses reg layout and emits fused TF_BITS 8 source" {
-    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8 };
+test "gemma4 8-bit g64 linear keeps main's general unpack unless q8_reg opts in" {
+    const off = family.Variant{ .name = "gemma4 12b q8", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8 };
+    try std.testing.expect(!off.layout().projection.reg);
+    try std.testing.expect(!off.layout().projection.precompute_sums);
+    for (family.all_entries) |e| try std.testing.expect(!e.q8_reg);
+}
+
+test "gemma4 oQ8e 8-bit g64 linear with q8_reg uses reg layout and emits fused TF_BITS 8 source" {
+    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8, .q8_reg = true };
     const fl = v.layout();
     try std.testing.expect(fl.projection.reg);
     try std.testing.expect(fl.projection.precompute_sums);
