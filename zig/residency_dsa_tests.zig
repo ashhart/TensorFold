@@ -48,6 +48,7 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
             layer[0].cache = try buffers.take(4 * 1152);
             layer[0].index_cache = try buffers.take(4 * 256);
             layer[0].desc = try buffers.take(64);
+            layer[0].tfq5 = null;
             e.m.layers = &layer;
             e.m.mtp = null;
             if (mtp) {
@@ -56,6 +57,7 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
                 extra.cache = try buffers.take(4 * 1152);
                 extra.index_cache = try buffers.take(4 * 256);
                 extra.desc = null;
+                extra.tfq5 = null;
                 e.m.mtp = extra;
             }
             var pair: @import("src/core/pair.zig").Pair = undefined;

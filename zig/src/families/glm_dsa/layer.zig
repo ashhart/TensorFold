@@ -5,6 +5,9 @@ const ex = @import("../../core/exlr8.zig");
 const op = @import("../../core/exlr8_projection.zig");
 const dg = @import("../../core/exlr8_dense_gpu.zig");
 pub const pp = @import("../../core/exlr8_prompt.zig");
+const tf5m = @import("../../core/tfq5_metal.zig");
+pub const tf5f = @import("../../core/tfq5_metal_moe.zig");
+const tf5s = @import("../../core/tfq5_metal_store.zig");
 const cfg = @import("config.zig");
 const kn = @import("kernels.zig");
 const gpu = @import("gpu.zig");
@@ -17,6 +20,8 @@ pub const Kernels = struct {
     op: op.Pipelines,
     dg: dg.Pipelines,
     pp: pp.Pipelines,
+    tfq5_moe: tf5m.MoePipelines,
+    tfq5_fast: tf5f.FastPipelines,
     /// The rope's 32 inverse frequencies, fp32.
     inv: mtl.Buffer,
 
@@ -25,7 +30,15 @@ pub const Kernels = struct {
         for (inv.slice(f32, c.rope / 2), 0..) |*v, i| {
             v.* = @floatCast(1.0 / std.math.pow(f64, c.rope_theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(c.rope))));
         }
-        return .{ .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk), .op = try op.Pipelines.load(device), .dg = try dg.Pipelines.load(device), .pp = try pp.Pipelines.load(gpa, device), .inv = inv };
+        return .{
+            .k = try kn.Pipelines.load(gpa, device, c.experts, c.hidden, c.topk, c.fast_prefill),
+            .op = try op.Pipelines.load(device),
+            .dg = try dg.Pipelines.load(device),
+            .pp = try pp.Pipelines.load(gpa, device),
+            .tfq5_moe = try tf5m.MoePipelines.load(device),
+            .tfq5_fast = try tf5f.FastPipelines.load(gpa, device, c.tfq5PromptInt8(device.tensorUnits())),
+            .inv = inv,
+        };
     }
 
     pub fn deinit(k: *Kernels) void {
@@ -33,6 +46,8 @@ pub const Kernels = struct {
         k.op.deinit();
         k.dg.deinit();
         k.pp.deinit();
+        k.tfq5_moe.deinit();
+        k.tfq5_fast.deinit();
         k.inv.deinit();
     }
 };
@@ -41,11 +56,13 @@ pub const Kernels = struct {
 pub const Layer = struct {
     w: wt.Layer,
     k: gpu.Packed,
-    groups: [8]gpu.Groups,
+    groups: [10]gpu.Groups,
     cache: mtl.Buffer,
     index_cache: ?mtl.Buffer,
-    /// The experts' tables for the jobs kernel (MoE layers).
+    /// The experts' tables for the jobs kernel (EXLR8 MoE layers).
     desc: ?mtl.Buffer = null,
+    /// Zero-copy TFQ5 routed expert layer (`moe_L{ll}.tffp5`), when loaded in TFQ5 mode.
+    tfq5: ?tf5s.OwnedMoeLayer = null,
 
     pub const x_g = 0;
     pub const uv_g = 1;
@@ -54,6 +71,9 @@ pub const Layer = struct {
     pub const o_g = 4;
     pub const router_g = 5;
     pub const eh_g = 6;
+    pub const gate_g = 7;
+    pub const up_g = 8;
+    pub const down_g = 9;
 
     fn one(r: anytype) pack.Range {
         return switch (r) {
@@ -63,21 +83,33 @@ pub const Layer = struct {
     }
 
     /// `storage`: private for serving; shared lets a check read the caches back.
-    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, w: wt.Layer, p: *const pack.Pack, slots: u32, context: u32, storage: usize) !Layer {
+    pub fn init(gpa: std.mem.Allocator, device: mtl.Device, w: wt.Layer, p: *const pack.Pack, slots: u32, context: u32, storage: usize, fast_prefill: bool) !Layer {
         const a = w.attn;
-        var d: [8]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
+        var d: [10]pack.Range = @splat(.{ .lo = 0, .hi = 0 });
         d[x_g] = a.x_jobs;
         d[uv_g] = a.uv_jobs;
         d[q_b_g] = one(a.q_b);
         if (a.wq_b) |r| d[wq_b_g] = .{ .lo = r.job, .hi = r.job + 1 };
         d[o_g] = one(a.o);
-        if (w.mlp == .moe) d[router_g] = .{ .lo = w.mlp.moe.router.job, .hi = w.mlp.moe.router.job + 1 };
+        switch (w.mlp) {
+            .dense => |dm| {
+                d[gate_g] = one(dm.gate);
+                d[up_g] = one(dm.up);
+                d[down_g] = one(dm.down);
+            },
+            .moe => |mm| {
+                d[router_g] = .{ .lo = mm.router.job, .hi = mm.router.job + 1 };
+                if (mm.sh_gate) |sg| d[gate_g] = one(sg);
+                if (mm.sh_up) |su| d[up_g] = one(su);
+                if (mm.sh_down) |sd| d[down_g] = one(sd);
+            },
+        }
         if (w.mtp) |t| d[eh_g] = one(t.eh);
         var l: Layer = .{ .w = w, .k = undefined, .groups = undefined, .cache = undefined, .index_cache = null };
-        l.k = try gpu.Packed.init(gpa, device, p, &d, &l.groups);
+        l.k = try gpu.Packed.init(gpa, device, p, &d, &l.groups, fast_prefill);
         l.cache = try device.buffer(@as(usize, slots) * context * 576 * 2, storage);
         if (w.full) l.index_cache = try device.buffer(@as(usize, slots) * context * 128 * 2, storage);
-        if (w.mlp == .moe) l.desc = try descs(device, w.mlp.moe);
+        if (w.mlp == .moe and w.mlp.moe.experts.len > 0) l.desc = try descs(device, w.mlp.moe);
         return l;
     }
 
@@ -100,7 +132,8 @@ pub const Layer = struct {
     }
 
     pub fn deinit(l: *Layer, gpa: std.mem.Allocator) void {
-        if (l.w.mlp == .moe) gpa.free(l.w.mlp.moe.experts);
+        if (l.w.mlp == .moe and l.w.mlp.moe.experts.len > 0) gpa.free(l.w.mlp.moe.experts);
+        if (l.tfq5) |*om| om.deinit();
         l.k.deinit(gpa);
         l.cache.deinit();
         if (l.index_cache) |b| b.deinit();
@@ -147,12 +180,12 @@ pub fn attention(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: m
     if (L.w.full) kn.indexKey(&K.k, e, ref(s.proj), L.k.at(a.k_norm), L.k.at(a.k_bias), ref(K.inv), rowsOf(s), ia, ref(L.index_cache.?));
     e.barrier();
     try linear(K, L, e, a.q_b, L.groups[Layer.q_b_g], ref(s.q_resid), c.q_lora, ref(s.rot), ref(s.q), nh * c.qHead(), rows);
-    if (L.w.full) try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
+    if (L.w.full and (!c.fast_prefill or last_pos >= 2048)) try dg.encodeProject(&K.dg, e, ref(s.q_resid), L.k.denseFor(L.groups[Layer.wq_b_g], rows), ref(s.qidx), rows, c.q_lora, c.i_heads * c.i_dim, true);
     e.barrier();
-    if (L.w.full) kn.indexTopk(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), ref(s.keys), last_pos);
+    if (L.w.full and (!c.fast_prefill or last_pos >= 2048)) kn.indexTopk(&K.k, e, ref(s.qidx), ref(s.proj), ref(L.index_cache.?), rowsOf(s), ia, ref(s.score), ref(K.inv), ref(s.keys), last_pos);
     kn.absorb(&K.k, e, ref(s.q), L.k.bytes, rowsOf(s), ma, ref(s.qlat), ref(s.qrope), ref(K.inv));
     e.barrier();
-    kn.attend(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.partial), ref(s.olat));
+    if (c.fast_prefill) kn.attendFast(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.olat)) else kn.attend(&K.k, e, ref(s.qlat), ref(s.qrope), rowsOf(s), ref(s.keys), ref(L.cache), ma, ref(s.partial), ref(s.olat));
     e.barrier();
     try dg.encodeProject(&K.dg, e, ref(s.olat), L.k.denseFor(L.groups[Layer.uv_g], rows), ref(s.o), rows, nh * c.kv_lora, nh * c.v_dim, true);
     e.barrier();
@@ -169,14 +202,13 @@ pub fn postNorm(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mt
 pub fn denseMlp(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref) !void {
     const m = L.w.mlp.dense;
     const n = c.localDense();
-    const none: gpu.Groups = .{ .off = 0, .count = 0 };
-    try linear(K, L, e, m.gate, none, x, c.hidden, ref(s.rot), ref(s.gu), 2 * n, rows);
-    e.barrier();
-    try linear(K, L, e, m.up, none, x, c.hidden, ref(s.rot), .{ .buf = s.gu, .off = n * 4 }, 2 * n, rows);
+    try linear(K, L, e, m.gate, L.groups[Layer.gate_g], x, c.hidden, ref(s.rot), ref(s.gu), 2 * n, rows);
+    if (m.gate == .trellis or m.up == .trellis) e.barrier();
+    try linear(K, L, e, m.up, L.groups[Layer.up_g], x, c.hidden, ref(s.rot), .{ .buf = s.gu, .off = n * 4 }, 2 * n, rows);
     e.barrier();
     kn.siluMul(&K.k, e, ref(s.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n }, ref(s.act), rows);
     e.barrier();
-    try linear(K, L, e, m.down, none, ref(s.act), n, ref(s.rot), out, c.hidden, rows);
+    try linear(K, L, e, m.down, L.groups[Layer.down_g], ref(s.act), n, ref(s.rot), out, c.hidden, rows);
 }
 
 /// The router's logits of x (1-16 rows), the top-k with weights into `pick` and `wts` (null: the scratch's route).
@@ -237,4 +269,73 @@ pub fn expertsGpu(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: 
     try op.encodeProjectIndirect(&K.op, e, ref(s.arot), td, ref(s.z), rows, loc, hid, true, ref(s.members), .{ .buf = s.dispatch, .off = 16 });
     e.barrier();
     try op.encodeCombine(&K.op, e, ref(s.z), ref(s.wts), ref(s.sv), L.k.halves, L.k.signs, out, .{ .rows = rows, .slots = gpu.slots, .z_stride = gpu.slots * hid, .y_stride = hid, .y_f32 = 1, .sign = m.signs + hid, .z_slot = hid, .per_row = 1 }, hid / 128);
+}
+
+/// Zero-stall overlapped router + shared expert + GPU-grouped TFQ5 routed experts into `out` for 1-16 decode rows.
+pub fn moeTfq5(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, out: Ref) !void {
+    const om = &(L.tfq5 orelse return error.MissingGlmExperts);
+    const m = L.w.mlp.moe;
+    const hid = c.hidden;
+    const sh_n = c.localHalves() * 128;
+    const sc: tf5f.DecodeScratch = .{ .tiles = .{ .buf = s.moe_jobs }, .dispatch = .{ .buf = s.dispatch }, .partials = .{ .buf = s.partial }, .act = .{ .buf = s.act } };
+    // Phase A: router (32 TGs) + sh_gate (256 TGs) + sh_up (256 TGs) run concurrently.
+    try dg.encodeProject(&K.dg, e, ref(s.x), L.k.denseFor(L.groups[Layer.router_g], rows), ref(s.logits), rows, hid, c.experts, true);
+    try linear(K, L, e, m.sh_gate.?, L.groups[Layer.gate_g], ref(s.x), hid, ref(s.rot), ref(s.gu), 2 * sh_n, rows);
+    try linear(K, L, e, m.sh_up.?, L.groups[Layer.up_g], ref(s.x), hid, ref(s.rot), .{ .buf = s.gu, .off = sh_n * 4 }, 2 * sh_n, rows);
+    e.barrier();
+    // Phase B: route_select + sh_siluMul concurrently.
+    const r = s.route;
+    kn.route_select(e, K.k.select, ref(s.logits), L.k.at(m.bias), c.routed_scale, rows, .{ 0, c.experts }, kn.RouteOutputs(Ref){ .pick = ref(r[0]), .wts = ref(r[1]), .ids = ref(r[2]), .members = ref(r[3]), .count = ref(r[4]), .mine = ref(r[5]), .theirs = ref(r[6]), .counts = ref(r[7]), .word = ref(r[8]) });
+    kn.siluMul(&K.k, e, ref(s.gu), .{ .width = sh_n, .x_stride = 2 * sh_n, .y_stride = sh_n }, ref(s.arot), rows);
+    e.barrier();
+    // Phase C: own_picks (if EP) + prep_x + group_decode + sh_down concurrently -> prep/group hidden behind sh_down.
+    const picks: tf5f.Ref = if (c.ranks > 1) blk: {
+        tf5m.encodeOwnPicks(&K.tfq5_moe, e, .{ .buf = s.route[0] }, .{ .buf = s.sv }, rows * c.topk, om.layer.expert_first, om.layer.num_experts);
+        e.barrier();
+        break :blk .{ .buf = s.sv };
+    } else .{ .buf = s.route[0] };
+    try tf5f.encodeDecodePrep(&K.tfq5_fast, e, om.layer, .{ .buf = s.x }, hid, picks, c.topk, sc, rows, c.topk);
+    try linear(K, L, e, m.sh_down.?, L.groups[Layer.down_g], ref(s.arot), sh_n, ref(s.rot), out, hid, rows);
+    e.barrier();
+    // Phase D: routed gu -> gu_reduce -> dn -> dn_reduce adding onto out (holding sh_down).
+    try tf5f.encodeDecodeBody(&K.tfq5_fast, e, om.layer, picks, c.topk, .{ .buf = s.route[1] }, .{ .buf = out.buf, .off = out.off }, sc, rows, c.topk, .swiglu_plain, 0.0, 0.0, true);
+}
+
+/// Fused TFQ5 routed experts (GPU-grouped Split-K) + native FP8/BF16 shared expert into `out` for 1-16 decode rows.
+pub fn expertsTfq5(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, out: Ref) !void {
+    const om = &(L.tfq5 orelse return error.MissingGlmExperts);
+    const m = L.w.mlp.moe;
+    const hid = c.hidden;
+    const sh_n = c.localHalves() * 128;
+    e.barrier();
+    const picks: tf5f.Ref = if (c.ranks > 1) blk: {
+        tf5m.encodeOwnPicks(&K.tfq5_moe, e, .{ .buf = s.route[0] }, .{ .buf = s.sv }, rows * c.topk, om.layer.expert_first, om.layer.num_experts);
+        e.barrier();
+        break :blk .{ .buf = s.sv };
+    } else .{ .buf = s.route[0] };
+    try linear(K, L, e, m.sh_gate.?, L.groups[Layer.gate_g], ref(s.x), hid, ref(s.rot), ref(s.gu), 2 * sh_n, rows);
+    try linear(K, L, e, m.sh_up.?, L.groups[Layer.up_g], ref(s.x), hid, ref(s.rot), .{ .buf = s.gu, .off = sh_n * 4 }, 2 * sh_n, rows);
+    e.barrier();
+    kn.siluMul(&K.k, e, ref(s.gu), .{ .width = sh_n, .x_stride = 2 * sh_n, .y_stride = sh_n }, ref(s.arot), rows);
+    e.barrier();
+    try linear(K, L, e, m.sh_down.?, L.groups[Layer.down_g], ref(s.arot), sh_n, ref(s.rot), out, hid, rows);
+    e.barrier();
+    try tf5f.encodeDecodeFast(
+        &K.tfq5_fast,
+        e,
+        om.layer,
+        .{ .buf = s.x },
+        hid,
+        picks,
+        c.topk,
+        .{ .buf = s.route[1] },
+        .{ .buf = out.buf, .off = out.off },
+        .{ .tiles = .{ .buf = s.moe_jobs }, .dispatch = .{ .buf = s.dispatch }, .partials = .{ .buf = s.partial }, .act = .{ .buf = s.act } },
+        rows,
+        c.topk,
+        .swiglu_plain,
+        0.0,
+        0.0,
+        true,
+    );
 }

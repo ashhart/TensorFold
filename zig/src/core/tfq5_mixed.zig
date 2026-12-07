@@ -276,6 +276,29 @@ pub fn parseMoeTensorName(raw: []const u8) ?ParsedExpertTensor {
     return .{ .expert = expert, .proj = proj };
 }
 
+/// Parses an optional shared-expert tensor name (`shared.gate|up|down` or `shared_experts.{gate|up|down}_proj`).
+pub fn parseSharedMoeTensorName(raw: []const u8) ?MoeProj {
+    var name = raw;
+    if (std.mem.endsWith(u8, name, ".weight")) name = name[0 .. name.len - ".weight".len];
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return null;
+    const leaf = name[dot + 1 ..];
+    const proj: MoeProj = if (std.mem.eql(u8, leaf, "gate") or std.mem.eql(u8, leaf, "gate_proj") or std.mem.eql(u8, leaf, "w1"))
+        .gate
+    else if (std.mem.eql(u8, leaf, "up") or std.mem.eql(u8, leaf, "up_proj") or std.mem.eql(u8, leaf, "w3"))
+        .up
+    else if (std.mem.eql(u8, leaf, "down") or std.mem.eql(u8, leaf, "down_proj") or std.mem.eql(u8, leaf, "w2"))
+        .down
+    else
+        return null;
+    const head = name[0..dot];
+    const prev_dot = std.mem.lastIndexOfScalar(u8, head, '.');
+    const seg = if (prev_dot) |p| head[p + 1 ..] else head;
+    if (std.mem.eql(u8, seg, "shared") or std.mem.eql(u8, seg, "shared_experts") or std.mem.eql(u8, seg, "shared_expert")) {
+        return proj;
+    }
+    return null;
+}
+
 /// Validates a `moe_L{ll}.tffp5` shard and packs per-expert `(gate, up, down)` metadata for `[first, first+count)`.
 pub fn buildMoeMetas(
     alloc: std.mem.Allocator,
@@ -288,7 +311,8 @@ pub fn buildMoeMetas(
 ) (Error || std.mem.Allocator.Error)![]ExpertMeta {
     if (num_experts == 0 or count == 0 or first + count > num_experts) return error.InvalidTfq5Geometry;
     if (hidden == 0 or inter == 0 or (hidden % 128) != 0 or (inter % 128) != 0) return error.InvalidTfq5Geometry;
-    if (shard.metas.len != @as(usize, num_experts) * 3) return error.InvalidTfq5Shard;
+    const want_routed = @as(usize, num_experts) * 3;
+    if (shard.metas.len != want_routed and shard.metas.len != want_routed + 3) return error.InvalidTfq5Shard;
 
     const out = try alloc.alloc(ExpertMeta, count);
     errdefer alloc.free(out);
@@ -296,9 +320,16 @@ pub fn buildMoeMetas(
     defer alloc.free(seen);
     @memset(seen, 0);
     @memset(out, std.mem.zeroes(ExpertMeta));
+    var seen_shared: u8 = 0;
 
     for (shard.metas) |*m| {
         if (m.isMixed()) return error.InvalidTfq5Rate;
+        if (parseSharedMoeTensorName(m.nameSlice())) |sp| {
+            const sbit: u8 = @as(u8, 1) << @backingInt(sp);
+            if ((seen_shared & sbit) != 0) return error.InvalidTfq5Shard;
+            seen_shared |= sbit;
+            continue;
+        }
         const parsed = parseMoeTensorName(m.nameSlice()) orelse return error.InvalidTfq5Shard;
         if (parsed.expert >= num_experts) return error.InvalidTfq5Shard;
         const bit: u8 = @as(u8, 1) << @backingInt(parsed.proj);
@@ -342,6 +373,7 @@ pub fn buildMoeMetas(
         }
     }
     for (seen) |mask| if (mask != 0b111) return error.InvalidTfq5Shard;
+    if (shard.metas.len == want_routed + 3 and seen_shared != 0b111) return error.InvalidTfq5Shard;
     return out;
 }
 

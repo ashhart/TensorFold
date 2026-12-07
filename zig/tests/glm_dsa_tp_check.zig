@@ -78,7 +78,7 @@ pub fn main(init: std.process.Init) !void {
         try g.config.split(&rk.c, @intCast(r), 2);
         rk.pk = ex.pack.Pack.init(a);
         const w = try g.weights.load(a, io, model, &rk.c, &manifest, L, &rk.pk, &xl);
-        rk.layer = try g.layer.Layer.init(a, device, w, &rk.pk, 1, T, mtl.ResourceOptions.shared);
+        rk.layer = try g.layer.Layer.init(a, device, w, &rk.pk, 1, T, mtl.ResourceOptions.shared, false);
         rk.s = try g.gpu.Scratch.init(device, &rk.c, T);
     }
     var K = try g.layer.Kernels.load(a, device, &ranks[0].c);

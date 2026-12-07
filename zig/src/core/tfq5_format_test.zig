@@ -360,6 +360,64 @@ test "TFQ5: MoE tensor name parsing covers compact and HuggingFace spellings" {
     try std.testing.expectEqual(@as(u32, 0), d.expert);
     try std.testing.expectEqual(tfq5.mixed.MoeProj.down, d.proj);
     try std.testing.expect(tfq5.mixed.parseMoeTensorName("layers.0.self_attn.q_proj") == null);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.gate, tfq5.mixed.parseSharedMoeTensorName("shared.gate").?);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.up, tfq5.mixed.parseSharedMoeTensorName("shared_experts.up_proj.weight").?);
+    try std.testing.expectEqual(tfq5.mixed.MoeProj.down, tfq5.mixed.parseSharedMoeTensorName("shared.down").?);
+    try std.testing.expect(tfq5.mixed.parseSharedMoeTensorName("e000.gate") == null);
+}
+
+test "TFQ5: validateTfp5ShardLayout and buildMoeMetas accept optional shared expert tensors" {
+    const alloc = std.testing.allocator;
+    const h: u32 = 128;
+    const inter: u32 = 128;
+    const rate_x2: u32 = 9;
+    const wc: u64 = try tfq5.tensorU32Words(inter, h, rate_x2);
+    const names = [_][]const u8{ "e000.gate", "e000.up", "e000.down", "shared.gate", "shared.up", "shared.down" };
+    const nt = names.len;
+    const off_scales: u64 = tfq5.align_16k;
+    const off_su_sv: u64 = tfq5.align_16k * 2;
+    const off_weights: u64 = tfq5.align_16k * 3;
+    const total_size: usize = @intCast(tfq5.alignUp16k(off_weights + nt * wc * 4));
+    const buf = try alloc.alloc(u8, total_size);
+    defer alloc.free(buf);
+    @memset(buf, 0);
+
+    const hdr: tfq5.Tfp5Header = .{
+        .magic = tfq5.magic_tfp5,
+        .version = tfq5.format_version,
+        .num_tensors = nt,
+        .flags = 0,
+        .off_meta = 64,
+        .off_scales = off_scales,
+        .off_su_sv = off_su_sv,
+        .off_weights = off_weights,
+        .total_scale_halfs = nt,
+        .total_weight_words = nt * wc,
+    };
+    @memcpy(buf[0..64], std.mem.asBytes(&hdr));
+    for (names, 0..) |nm, i| {
+        var meta: tfq5.Tfp5TensorMeta = std.mem.zeroes(tfq5.Tfp5TensorMeta);
+        @memcpy(meta.name[0..nm.len], nm);
+        meta.r = inter;
+        meta.c = h;
+        meta.orig_r = inter;
+        meta.orig_c = h;
+        meta.rate_x2 = rate_x2;
+        meta.sc_off = @intCast(i);
+        meta.su_off = tfq5.no_vec;
+        meta.sv_off = tfq5.no_vec;
+        meta.word_off = @as(u64, i) * wc;
+        meta.word_count = wc;
+        @memcpy(buf[64 + i * 128 ..][0..128], std.mem.asBytes(&meta));
+    }
+
+    const shard = try tfq5.validateTfp5ShardLayout(buf);
+    const em = try tfq5.mixed.buildMoeMetas(alloc, shard, 1, h, inter, 0, 1);
+    defer alloc.free(em);
+    try std.testing.expectEqual(@as(usize, 1), em.len);
+    try std.testing.expectEqual(rate_x2, em[0].gate_rate_x2);
+    try std.testing.expectEqual(wc, em[0].up_word_off);
+    try std.testing.expectEqual(2 * wc, em[0].down_word_off);
 }
 
 /// Two mixed-rate tensors, A (16 row blocks, rates 3..10 twice) and B, at c = 128 with zero weights and no su/sv.

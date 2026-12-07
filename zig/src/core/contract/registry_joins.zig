@@ -106,6 +106,7 @@ pub const all_metal = @import("exlr8_records.zig").metal ++ @import("penalties_r
     @import("metal_pair_records.zig").records ++
     @import("glm_rows_records.zig").records ++
     @import("glm_launch_records.zig").records ++
+    @import("glm_dsa_records.zig").records ++
     @import("glm_tap_records.zig").records ++
     @import("core_blocks_records.zig").records ++
     @import("glm_dflash_records.zig").records ++

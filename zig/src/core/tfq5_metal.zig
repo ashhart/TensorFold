@@ -60,6 +60,7 @@ pub const MoeLayer = struct {
     expert_first: u32 = 0,
     dims: u32,
     inter: u32,
+    uniform_rate_x2: u32 = 0,
 };
 
 const decode1_names = [8][]const u8{

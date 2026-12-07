@@ -426,3 +426,7 @@ unsupported by this opt-in. The whole-state disk image path and other families'
 existing disk caches retain their own rules. Like the paged backend cache itself,
 this tier is outside the shared cache-flush endpoint; that endpoint returns 501.
 Stop serving before removing this tier's files.
+
+### GLM DSA prompt precision
+
+`TF_GLM_DSA_FAST_PREFILL` takes `0` or `1` and defaults to `0`. Unset, blank and `0` keep the F32 prompt projections and original MLA stages. `1` opts into BF16 precasting and INT8 dense prompt projections on supported Metal tensor units, and into the TFQ5 routed-expert prompt kernels that requantize the stored LUT and the activations to INT8 there. Without it, stored TFQ5 experts keep the stored LUT and FP16 activations on every GPU. This approximate arm requires separate quality and speed qualification; no token equality is claimed for it. Snapshot reuse requires the same precision mode.

@@ -144,6 +144,7 @@ pub const Tfp5Shard = struct {
     scales: []align(1) const u16,
     su_sv: []align(1) const u16,
     weights: []align(1) const u32,
+    hashes_verified: bool = true,
 
     pub fn find(self: Tfp5Shard, name: []const u8) ?*align(1) const Tfp5TensorMeta {
         for (self.metas) |*m| if (std.mem.eql(u8, m.nameSlice(), name)) return m;
@@ -255,13 +256,21 @@ pub fn validatePwV5Tables(bytes: []const u8) Error!PwV5TablesInfo {
 
 /// Validates a `TFP5` v5 dense shard header, section alignments/bounds, tensor metadata, and per-tensor XXH64.
 pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
+    return validateTfp5ShardMode(bytes, true);
+}
+
+/// Validates a `TFP5` v5 shard's header, alignments, bounds, and metadata without hashing the weight payload.
+pub fn validateTfp5ShardLayout(bytes: []const u8) Error!Tfp5Shard {
+    return validateTfp5ShardMode(bytes, false);
+}
+
+fn validateTfp5ShardMode(bytes: []const u8, verify_hash: bool) Error!Tfp5Shard {
     if (bytes.len < @sizeOf(Tfp5Header)) return error.InvalidTfq5Shard;
     const h: Tfp5Header = std.mem.bytesToValue(Tfp5Header, bytes[0..@sizeOf(Tfp5Header)]);
     if (h.magic != magic_tfp5 or h.version != format_version) return error.InvalidTfq5Shard;
     if ((h.off_scales % align_16k) != 0 or (h.off_su_sv % align_16k) != 0 or (h.off_weights % align_16k) != 0) {
         return error.InvalidTfq5Shard;
     }
-
     const meta_bytes = std.math.mul(u64, h.num_tensors, @sizeOf(Tfp5TensorMeta)) catch return error.Tfq5Overflow;
     const meta_end = std.math.add(u64, h.off_meta, meta_bytes) catch return error.Tfq5Overflow;
     const sc_bytes = std.math.mul(u64, h.total_scale_halfs, 2) catch return error.Tfq5Overflow;
@@ -270,17 +279,14 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
     const w_end = std.math.add(u64, h.off_weights, w_bytes) catch return error.Tfq5Overflow;
     if (h.off_meta < @sizeOf(Tfp5Header) or meta_end > h.off_scales) return error.InvalidTfq5Shard;
     if (sc_end > h.off_su_sv or h.off_su_sv > h.off_weights or w_end > bytes.len) return error.InvalidTfq5Shard;
-
     const su_sv_bytes = h.off_weights - h.off_su_sv;
     if ((su_sv_bytes % 2) != 0) return error.InvalidTfq5Shard;
     const su_sv_cap = su_sv_bytes / 2;
-
     const raw_meta = bytes[@intCast(h.off_meta)..@intCast(meta_end)];
     const metas: []align(1) const Tfp5TensorMeta = std.mem.bytesAsSlice(Tfp5TensorMeta, raw_meta);
     const raw_scales = bytes[@intCast(h.off_scales)..@intCast(sc_end)];
     const raw_su_sv = bytes[@intCast(h.off_su_sv)..@intCast(h.off_weights)];
     const raw_weights = bytes[@intCast(h.off_weights)..@intCast(w_end)];
-
     const susv_end = try mixed.susvUsedEnd(h.off_su_sv, metas);
     for (metas) |*m| {
         if (m.nameSlice().len == 0) return error.InvalidTfq5Shard;
@@ -303,17 +309,17 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
             const end = std.math.add(u64, m.su_off, m.c) catch return error.Tfq5Overflow;
             if (end > su_sv_cap) return error.InvalidTfq5Shard;
         } else if (m.su_off != no_vec) return error.InvalidTfq5Shard;
-
         if (m.hasSv()) {
             if (m.sv_off == no_vec) return error.InvalidTfq5Shard;
             const end = std.math.add(u64, m.sv_off, m.r) catch return error.Tfq5Overflow;
             if (end > su_sv_cap) return error.InvalidTfq5Shard;
         } else if (m.sv_off != no_vec) return error.InvalidTfq5Shard;
-
-        const wb_off: usize = @intCast(m.word_off * 4);
-        const wb_len: usize = @intCast(m.word_count * 4);
-        if (std.hash.XxHash64.hash(0, raw_weights[wb_off..][0..wb_len]) != m.weight_xxh64) {
-            return error.Tfq5ChecksumMismatch;
+        if (verify_hash) {
+            const wb_off: usize = @intCast(m.word_off * 4);
+            const wb_len: usize = @intCast(m.word_count * 4);
+            if (std.hash.XxHash64.hash(0, raw_weights[wb_off..][0..wb_len]) != m.weight_xxh64) {
+                return error.Tfq5ChecksumMismatch;
+            }
         }
     }
     try mixed.checkBlockMetaTablesDisjoint(metas);
@@ -324,6 +330,7 @@ pub fn validateTfp5Shard(bytes: []const u8) Error!Tfp5Shard {
         .scales = std.mem.bytesAsSlice(u16, raw_scales),
         .su_sv = std.mem.bytesAsSlice(u16, raw_su_sv),
         .weights = std.mem.bytesAsSlice(u32, raw_weights),
+        .hashes_verified = verify_hash,
     };
 }
 

@@ -32,6 +32,12 @@ pub const Config = struct {
     /// This Mac's rank of `ranks`: its attention heads, dense rows, expert halves and vocabulary rows.
     rank: u32 = 0,
     ranks: u32 = 1,
+    fast_prefill: bool = false,
+
+    /// TFQ5 prompt experts requantize the LUT and activations to INT8 only under that opt-in, on tensor units.
+    pub fn tfq5PromptInt8(c: *const Config, tensor_units: bool) bool {
+        return c.fast_prefill and tensor_units;
+    }
 
     pub fn isMoe(c: *const Config, i: u32) bool {
         return i >= c.dense_layers;

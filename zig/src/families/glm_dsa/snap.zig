@@ -5,7 +5,7 @@ const ly = @import("layer.zig");
 const R = @import("gpu.zig").max_rows;
 const Engine = @import("engine.zig").Engine;
 
-pub const Snap = struct { id: u32, at: u32, buf: mtl.Buffer };
+pub const Snap = struct { id: u32, at: u32, buf: mtl.Buffer, fast_prefill: bool = false };
 
 const LATENT = 576 * 2;
 const INDEX = 128 * 2;
@@ -62,7 +62,7 @@ pub fn save(e: *Engine, id: u32, i: u32, at: u32) !*Snap {
     if (i >= e.slots.len or !e.slots[i].used or e.slots[i].len != at or at == 0 or e.snaps.contains(id)) return error.SnapshotOutOfStep;
     const s = try e.gpa.create(Snap);
     errdefer e.gpa.destroy(s);
-    s.* = .{ .id = id, .at = at, .buf = try e.device.buffer(bytes(e, at), mtl.ResourceOptions.private) };
+    s.* = .{ .id = id, .at = at, .fast_prefill = e.m.c.fast_prefill, .buf = try e.device.buffer(bytes(e, at), mtl.ResourceOptions.private) };
     errdefer s.buf.deinit();
     try copy(e, i, at, s.buf, true);
     try e.snaps.put(e.gpa, id, s);
@@ -73,6 +73,7 @@ pub fn save(e: *Engine, id: u32, i: u32, at: u32) !*Snap {
 /// Kept state `id` into slot i, begun with a prompt that starts with its tokens: the next chunk starts at its end.
 pub fn restore(e: *Engine, i: u32, id: u32) !void {
     const s = e.snaps.get(id) orelse return error.SnapshotOutOfStep;
+    if (s.fast_prefill != e.m.c.fast_prefill) return error.SnapshotPrecisionMismatch;
     if (i >= e.slots.len or !e.slots[i].used or e.slots[i].len != 0 or s.at >= e.slots[i].prompt.items.len) return error.SnapshotOutOfStep;
     try copy(e, i, s.at, s.buf, false);
     e.slots[i].len = s.at;

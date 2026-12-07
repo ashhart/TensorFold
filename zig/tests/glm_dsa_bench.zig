@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
     var pk = ex.pack.Pack.init(a);
     const w = try g.weights.load(a, io, model, &c, &manifest, L_n, &pk, if (xl) |*x| x else null);
     const context = keys + rows + 16;
-    var L = try g.layer.Layer.init(a, device, w, &pk, 1, context, mtl.ResourceOptions.shared);
+    var L = try g.layer.Layer.init(a, device, w, &pk, 1, context, mtl.ResourceOptions.shared, false);
     pk.deinit();
     var s = try g.gpu.Scratch.init(device, &c, context);
     var K = try g.layer.Kernels.load(a, device, &c);

@@ -222,15 +222,200 @@ pub const OwnedMoeLayer = struct {
     susv_buf: mtl.Buffer,
     m_buf: mtl.Buffer,
     bytes: usize,
+    mapped: ?[]align(std.heap.page_size_min) u8 = null,
+    dummy_susv: bool = false,
 
     pub fn deinit(self: *OwnedMoeLayer) void {
         self.m_buf.deinit();
         self.susv_buf.deinit();
         self.s_buf.deinit();
         self.w_buf.deinit();
+        if (self.mapped) |mem| std.posix.munmap(mem);
         self.* = undefined;
     }
 };
+
+/// Byte spans `[lo, hi)` within the shard's weights, scales, and `su_sv` sections covering a rank's local experts.
+pub const MoeSliceBounds = struct {
+    w_lo: usize,
+    w_hi: usize,
+    s_lo: usize,
+    s_hi: usize,
+    sv_lo: usize,
+    sv_hi: usize,
+    dummy_susv: bool,
+};
+
+/// Computes aligned `[lo, hi)` byte spans for `metas` and rebases every local `ExpertMeta` offset relative to `lo`.
+pub fn rebaseMoeMetas(
+    metas: []tfq5.ExpertMeta,
+    hidden: u32,
+    inter: u32,
+    w_align: usize,
+    h_align: usize,
+) !MoeSliceBounds {
+    if (metas.len == 0 or w_align < 4 or (w_align % 4) != 0 or h_align < 2 or (h_align % 2) != 0) {
+        return error.InvalidTfq5Geometry;
+    }
+    var w_min: u64 = std.math.maxInt(u64);
+    var w_max: u64 = 0;
+    var s_min: u64 = std.math.maxInt(u64);
+    var s_max: u64 = 0;
+    var sv_min: u64 = std.math.maxInt(u64);
+    var sv_max: u64 = 0;
+    const sc_cnt: u64 = tfq5.matScales(inter, hidden);
+    for (metas) |em| {
+        const g_wc = try tfq5.tensorU32Words(inter, hidden, em.gate_rate_x2);
+        const u_wc = try tfq5.tensorU32Words(inter, hidden, em.up_rate_x2);
+        const d_wc = try tfq5.tensorU32Words(hidden, inter, em.down_rate_x2);
+        w_min = @min(w_min, @min(em.gate_word_off, @min(em.up_word_off, em.down_word_off)));
+        w_max = @max(w_max, @max(em.gate_word_off + g_wc, @max(em.up_word_off + u_wc, em.down_word_off + d_wc)));
+        s_min = @min(s_min, @min(em.gate_sc_off, @min(em.up_sc_off, em.down_sc_off)));
+        s_max = @max(s_max, @max(@as(u64, em.gate_sc_off) + sc_cnt, @max(@as(u64, em.up_sc_off) + sc_cnt, @as(u64, em.down_sc_off) + sc_cnt)));
+        inline for (.{
+            .{ (em.flags & (1 << 0)) != 0, em.gate_su_off, hidden },
+            .{ (em.flags & (1 << 1)) != 0, em.gate_sv_off, inter },
+            .{ (em.flags & (1 << 2)) != 0, em.up_su_off, hidden },
+            .{ (em.flags & (1 << 3)) != 0, em.up_sv_off, inter },
+            .{ (em.flags & (1 << 4)) != 0, em.down_su_off, inter },
+            .{ (em.flags & (1 << 5)) != 0, em.down_sv_off, hidden },
+        }) |sp| {
+            if (sp[0]) {
+                sv_min = @min(sv_min, sp[1]);
+                sv_max = @max(sv_max, @as(u64, sp[1]) + sp[2]);
+            }
+        }
+    }
+
+    const w_lo = std.mem.alignBackward(usize, @intCast(w_min * 4), w_align);
+    const w_hi = std.mem.alignForward(usize, @max(@as(usize, @intCast(w_max * 4)), w_lo + w_align), w_align);
+    const w_base_words: u64 = @intCast(w_lo / 4);
+
+    const s_lo = std.mem.alignBackward(usize, @intCast(s_min * 2), h_align);
+    const s_hi = std.mem.alignForward(usize, @max(@as(usize, @intCast(s_max * 2)), s_lo + h_align), h_align);
+    const s_base_halfs: u32 = @intCast(s_lo / 2);
+
+    const dummy_susv = sv_max <= sv_min;
+    const sv_lo: usize = if (dummy_susv) 0 else std.mem.alignBackward(usize, @intCast(sv_min * 2), h_align);
+    const sv_hi: usize = if (dummy_susv) 0 else std.mem.alignForward(usize, @max(@as(usize, @intCast(sv_max * 2)), sv_lo + h_align), h_align);
+    const sv_base_halfs: u32 = @intCast(sv_lo / 2);
+
+    for (metas) |*em| {
+        em.gate_word_off -= w_base_words;
+        em.up_word_off -= w_base_words;
+        em.down_word_off -= w_base_words;
+        em.gate_sc_off -= s_base_halfs;
+        em.up_sc_off -= s_base_halfs;
+        em.down_sc_off -= s_base_halfs;
+        if ((em.flags & (1 << 0)) != 0) em.gate_su_off -= sv_base_halfs;
+        if ((em.flags & (1 << 1)) != 0) em.gate_sv_off -= sv_base_halfs;
+        if ((em.flags & (1 << 2)) != 0) em.up_su_off -= sv_base_halfs;
+        if ((em.flags & (1 << 3)) != 0) em.up_sv_off -= sv_base_halfs;
+        if ((em.flags & (1 << 4)) != 0) em.down_su_off -= sv_base_halfs;
+        if ((em.flags & (1 << 5)) != 0) em.down_sv_off -= sv_base_halfs;
+    }
+
+    return .{
+        .w_lo = w_lo,
+        .w_hi = w_hi,
+        .s_lo = s_lo,
+        .s_hi = s_hi,
+        .sv_lo = sv_lo,
+        .sv_hi = sv_hi,
+        .dummy_susv = dummy_susv,
+    };
+}
+
+/// Zero-copy `mmap` + `bufferNoCopy` load of `moe_L{ll}.tffp5` for rank `rank` of `world` (O(1) load, no copy RAM).
+pub fn loadMoeLayerRankZeroCopy(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    device: mtl.Device,
+    path: []const u8,
+    tables_buf: mtl.Buffer,
+    num_experts: u32,
+    hidden: u32,
+    inter: u32,
+    world: u32,
+    rank: u32,
+) !OwnedMoeLayer {
+    const range = try tp.computeExpertRange(num_experts, world, rank);
+    var f = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    const stat = try f.stat(io);
+    const len: usize = std.math.cast(usize, stat.size) orelse return error.InvalidTfq5Shard;
+    const ps = std.heap.pageSize();
+    if (ps > tfq5.align_16k) return error.InvalidTfq5Shard;
+    const map_len = std.mem.alignForward(usize, @max(len, ps), ps);
+    const mapped = try std.posix.mmap(null, map_len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, f.handle, 0);
+    errdefer std.posix.munmap(mapped);
+
+    const parsed = try tfq5.validateTfp5ShardLayout(mapped[0..len]);
+    const metas = try tfq5.mixed.buildMoeMetas(gpa, parsed, num_experts, hidden, inter, range.start, range.count);
+    defer gpa.free(metas);
+
+    const b = try rebaseMoeMetas(metas, hidden, inter, ps, ps);
+    const h = parsed.header;
+    const w_off = std.math.add(usize, @intCast(h.off_weights), b.w_lo) catch return error.InvalidTfq5Shard;
+    const w_end = std.math.add(usize, @intCast(h.off_weights), b.w_hi) catch return error.InvalidTfq5Shard;
+    const s_off = std.math.add(usize, @intCast(h.off_scales), b.s_lo) catch return error.InvalidTfq5Shard;
+    const s_end = std.math.add(usize, @intCast(h.off_scales), b.s_hi) catch return error.InvalidTfq5Shard;
+    if (w_off >= len or w_end > map_len or s_off >= len or s_end > map_len) return error.InvalidTfq5Shard;
+    if (!b.dummy_susv) {
+        const sv_off = std.math.add(usize, @intCast(h.off_su_sv), b.sv_lo) catch return error.InvalidTfq5Shard;
+        const sv_end = std.math.add(usize, @intCast(h.off_su_sv), b.sv_hi) catch return error.InvalidTfq5Shard;
+        if (sv_off >= len or sv_end > map_len) return error.InvalidTfq5Shard;
+    }
+    const opts = mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked;
+
+    const w_len = b.w_hi - b.w_lo;
+    const s_len = b.s_hi - b.s_lo;
+    const sv_len = if (b.dummy_susv) 0 else b.sv_hi - b.sv_lo;
+    const w_buf = try device.bufferNoCopy(@ptrCast(mapped.ptr + w_off), w_len, opts);
+    errdefer w_buf.deinit();
+    const s_buf = try device.bufferNoCopy(@ptrCast(mapped.ptr + s_off), s_len, opts);
+    errdefer s_buf.deinit();
+    const susv_buf = if (b.dummy_susv) try device.buffer(16, opts) else try device.bufferNoCopy(
+        @ptrCast(mapped.ptr + @as(usize, @intCast(h.off_su_sv)) + b.sv_lo),
+        sv_len,
+        opts,
+    );
+    errdefer susv_buf.deinit();
+    const m_buf = try uploadShared(device, std.mem.sliceAsBytes(metas));
+    errdefer m_buf.deinit();
+
+    return .{
+        .layer = .{
+            .words = .{ .buf = w_buf },
+            .scales = .{ .buf = s_buf },
+            .su_sv = .{ .buf = susv_buf },
+            .metas = .{ .buf = m_buf },
+            .lut_fp16 = .{ .buf = tables_buf, .off = tfq5.lut_fp16_offset },
+            .num_experts = range.count,
+            .expert_first = range.start,
+            .dims = hidden,
+            .inter = inter,
+            .uniform_rate_x2 = uniformMoeRate(metas),
+        },
+        .w_buf = w_buf,
+        .s_buf = s_buf,
+        .susv_buf = susv_buf,
+        .m_buf = m_buf,
+        .bytes = w_len + s_len + sv_len + metas.len * @sizeOf(tfq5.ExpertMeta),
+        .mapped = mapped,
+        .dummy_susv = b.dummy_susv,
+    };
+}
+
+fn uniformMoeRate(metas: []const tfq5.ExpertMeta) u32 {
+    if (metas.len == 0) return 0;
+    const r0 = metas[0].gate_rate_x2;
+    if (!tfq5.validRateX2(r0)) return 0;
+    for (metas) |m| {
+        if (m.gate_rate_x2 != r0 or m.up_rate_x2 != r0 or m.down_rate_x2 != r0) return 0;
+    }
+    return r0;
+}
 
 /// Loads `moe_L{ll}.tffp5` for rank `rank` of `world`, validating every expert and slicing to `[first, first+count)`.
 pub fn loadMoeLayerRank(
@@ -256,16 +441,17 @@ pub fn loadMoeLayerRank(
     const metas = try tfq5.mixed.buildMoeMetas(gpa, parsed, num_experts, hidden, inter, range.start, range.count);
     defer gpa.free(metas);
 
+    const b = try rebaseMoeMetas(metas, hidden, inter, 4, 2);
     const h = parsed.header;
-    const sc_raw = map.memory[@intCast(h.off_scales)..][0 .. @as(usize, @intCast(h.total_scale_halfs)) * 2];
-    const susv_raw = map.memory[@intCast(h.off_su_sv)..@intCast(h.off_weights)];
-    const w_raw = map.memory[@intCast(h.off_weights)..][0 .. @as(usize, @intCast(h.total_weight_words)) * 4];
+    const w_raw = map.memory[@intCast(h.off_weights)..][b.w_lo..b.w_hi];
+    const sc_raw = map.memory[@intCast(h.off_scales)..][b.s_lo..b.s_hi];
+    const susv_raw = if (b.dummy_susv) &.{} else map.memory[@intCast(h.off_su_sv)..][b.sv_lo..b.sv_hi];
 
     const w_buf = try uploadShared(device, w_raw);
     errdefer w_buf.deinit();
     const s_buf = try uploadShared(device, sc_raw);
     errdefer s_buf.deinit();
-    const susv_buf = try uploadShared(device, susv_raw);
+    const susv_buf = if (b.dummy_susv) try device.buffer(16, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked) else try uploadShared(device, susv_raw);
     errdefer susv_buf.deinit();
     const m_buf = try uploadShared(device, std.mem.sliceAsBytes(metas));
     errdefer m_buf.deinit();
@@ -281,11 +467,17 @@ pub fn loadMoeLayerRank(
             .expert_first = range.start,
             .dims = hidden,
             .inter = inter,
+            .uniform_rate_x2 = uniformMoeRate(metas),
         },
         .w_buf = w_buf,
         .s_buf = s_buf,
         .susv_buf = susv_buf,
         .m_buf = m_buf,
         .bytes = w_raw.len + sc_raw.len + susv_raw.len + metas.len * @sizeOf(tfq5.ExpertMeta),
+        .dummy_susv = b.dummy_susv,
     };
+}
+
+comptime {
+    if (@import("builtin").is_test) _ = @import("tfq5_metal_store_test.zig");
 }
