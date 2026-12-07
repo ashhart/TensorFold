@@ -28,7 +28,6 @@ const shared = @import("cuda_shared.zig");
 const index_mod = @import("cuda_index.zig");
 const l2pf_mod = @import("cuda_l2pf.zig");
 const pieces_mod = @import("cuda_forward_pieces.zig");
-
 pub const prefill_rows = state.prefill_rows;
 pub const solo_rows = state.solo_rows;
 pub const window_rows = state.window_rows;
@@ -140,11 +139,9 @@ pub const Modules = struct {
     pub fn tools(m: *Modules) weights.Tools {
         return .{ .pack_dense = m.pack_dense, .lane = &m.lane, .quant = &m.quant, .q4 = &m.q4, .mul1 = if (m.mul1) |*r| r else null };
     }
-
     pub fn ops(m: *const Modules) cuda.Module {
         return m.mods[1];
     }
-
     pub fn deinit(m: *Modules) void {
         if (m.index) |*x| x.unload();
         if (m.dscore) |*x| x.unload();
@@ -160,7 +157,6 @@ pub const Modules = struct {
         m.* = undefined;
     }
 };
-
 pub const row_step = pieces_mod.row_step;
 pub const max_pieces = pieces_mod.max_pieces;
 pub const ranges = pieces_mod.ranges;
@@ -187,7 +183,6 @@ pub const ImageRows = struct { v: *images_mod.Images, slot: u32 };
 
 /// One stream's rows of a shared window: rows row0..row0 + rows, on sequence `st` from its position.
 pub const Seg = struct { st: *State, row0: usize, rows: usize };
-
 pub fn checkTokenIds(ids: []const i32, vocab: u32) error{BadTokenId}!void {
     for (ids) |id| if (id < 0 or @as(u32, @intCast(id)) >= vocab) return error.BadTokenId;
 }
