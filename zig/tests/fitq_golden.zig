@@ -1,6 +1,4 @@
-//! FITQ files against `fitq-golden/1` expectations: every enabled decode check is bit-exact (no tolerances).
-//! By default only normative rotated/stored hashes are checked; derived original-basis `orig_f32_sha256` (SPEC §7.4)
-//! is opt-in via `Options.check_orig` and fails hard on any hash mismatch, with margin/ULP printed as diagnostic only.
+//! FITQ files against `fitq-golden/1`: every enabled decode check is bit-exact; by default only rotated/stored hashes.
 
 const std = @import("std");
 const fitq = @import("fitq");
@@ -13,7 +11,7 @@ const Sha256 = std.crypto.hash.sha2.Sha256;
 pub const format = "fitq-golden/1";
 
 pub const Options = struct {
-    /// Opt-in bit-exact check of derived `orig_f32_sha256` / `first16_orig` (off by default per SPEC §7.4).
+    /// Opt-in check of derived `orig_f32_sha256` / `first16_orig` (SPEC §7.4): a mismatch fails, margin/ULP only print.
     check_orig: bool = false,
 };
 
