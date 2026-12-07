@@ -324,6 +324,16 @@ pub const Leader = struct {
         try x.e.prefillMany(parts, firsts);
     }
 
+    /// TF_GLM_MULTI_FILL: a pass of prompt pieces on every rank (cuda_prompt_pieces), a `many` step with flag 1.
+    pub fn prefillPieces(x: Leader, pieces: []const @import("cuda_prompt_pieces.zig").Piece, marks: []const ?engine.Marks, firsts: []?u32) !void {
+        const pp = @import("cuda_prompt_pieces.zig");
+        var buf: [pp.words]u32 = undefined;
+        const ids = try pp.encode(pieces, x.e.capacity, &buf);
+        try x.flush();
+        try x.send(.{ .kind = @backingInt(Kind.many), .flags = 1, .depth = @intCast(pieces.len) }, ids);
+        try pp.run(x.e, pieces, marks, firsts);
+    }
+
     pub fn keep(x: Leader, n: usize) !void {
         try x.flush();
         try x.send(.{ .kind = @backingInt(Kind.keep), .a = n }, &.{});
@@ -466,10 +476,17 @@ pub fn follow(e: *Engine, link: *Link) !void {
                 try e.verifyShared(parts[0..k]);
             },
             .many => {
-                var parts: [engine.max_together]engine.Prompt = undefined;
-                const decoded = try prompt_wire.decode(step.ids, h.depth, e.capacity, &parts);
-                var firsts: [engine.max_together]u32 = undefined;
-                try e.prefillMany(decoded, &firsts);
+                if (h.flags & 1 != 0) { // TF_GLM_MULTI_FILL's pieces (cuda_prompt_pieces)
+                    const pp = @import("cuda_prompt_pieces.zig");
+                    var pieces: [engine.max_together]pp.Piece = undefined;
+                    var firsts: [engine.max_together]?u32 = undefined;
+                    try pp.run(e, try pp.decode(step.ids, h.depth, e.capacity, &pieces), null, &firsts);
+                } else {
+                    var parts: [engine.max_together]engine.Prompt = undefined;
+                    const decoded = try prompt_wire.decode(step.ids, h.depth, e.capacity, &parts);
+                    var firsts: [engine.max_together]u32 = undefined;
+                    try e.prefillMany(decoded, &firsts);
+                }
             },
             .keep => try e.keep(@intCast(h.a)),
             .form => e.m.experts.fact = h.a,

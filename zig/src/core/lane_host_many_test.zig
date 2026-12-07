@@ -56,12 +56,20 @@ fn serve(n: usize, memory_lanes: ?usize, sampled: ?usize) !Passes {
 }
 
 fn serveOn(n: usize, memory_lanes: ?usize, sampled: ?usize, steps: bool) !Passes {
+    return serveCapped(n, memory_lanes, sampled, steps, 0);
+}
+
+fn serveCapped(n: usize, memory_lanes: ?usize, sampled: ?usize, steps: bool, many_max: u8) !Passes {
     var cfg = try lanes.Config.init(gpa, .{ .exact_width = 8, .gpu_tokens = true, .hidden_rows = true }, 8, 7);
     defer cfg.deinit(gpa);
     var target: lanes.fake.Fake = .{ .gpa = gpa, .memory_lanes = memory_lanes, .refuse_sampled = sampled != null };
     defer target.deinit();
     var clock: lanes.fake.FixedClock = .{};
-    var core = lanes.Engine.init(gpa, &cfg, if (steps) target.batchedSteps() else target.batched(), clock.clock());
+    var backend = if (steps) target.batchedSteps() else target.batched();
+    var table = backend.vtable.*;
+    table.many_max = many_max;
+    backend.vtable = &table;
+    var core = lanes.Engine.init(gpa, &cfg, backend, clock.clock());
     defer core.deinit();
     var host = LaneHost.init(gpa, std.testing.io, &core, .{ .lanes = 4 });
     var prompts: [6][5]u32 = undefined;
@@ -98,6 +106,12 @@ test "queued requests share one prompt pass, each reply the target's own continu
 test "a backend that also fills by chunks: short queued prompts still share one pass" {
     const r = try serveOn(4, null, null, true);
     try std.testing.expectEqual(@as(usize, 1), r.passes);
+    try std.testing.expectEqual(@as(usize, 4), r.streams);
+}
+
+test "a backend that takes at most two prompts a call: four queued go as two pairs, each reply its own" {
+    const r = try serveCapped(4, null, null, false, 2);
+    try std.testing.expectEqual(@as(usize, 2), r.passes);
     try std.testing.expectEqual(@as(usize, 4), r.streams);
 }
 
