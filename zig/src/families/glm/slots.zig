@@ -570,7 +570,6 @@ pub const Slots = struct {
         sl.flush() catch |err| std.log.err("glm: the slots' last command buffer failed: {s}", .{@errorName(err)});
     }
     pub const warmServedMtp = warmup.warmServedMtp;
-
 };
 
 /// `n` u32 words from `src` to `dst` on the GPU.
