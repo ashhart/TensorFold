@@ -721,6 +721,7 @@ reports the setting's own value, does not count as logging.
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
 | `TF_LORA_CACHE_MIB` | release, tool, test | other |
 | `TF_LORA_DIR` | release, tool, test | loads |
+| `TF_LORA_ZERO_SKIP` | release, tool, test | other |
 | `TF_METAL4` | release, tool, test | other |
 | `TF_METAL4_TIMELINE` | release, tool, test | logs |
 | `TF_MINIMAX_COPIES` | release, tool, test | other |

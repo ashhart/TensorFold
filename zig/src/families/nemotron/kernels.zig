@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const simd_attention = @import("simd_attention.zig");
 const row = @import("../../core/row_projection.zig");
+const lora = @import("lora_zero_skip.zig");
 
 pub const glue_names = [_][:0]const u8{ "tf_embed_q4", "tf_embed_bits", "tf_rms_mlx", "tf_argmax_bf16", "tf_kv_write", "tf_attn_q", "tf_attn_out", "tf_copy_rows", "tf_copy_u32", "tf_coop_combine" };
 
@@ -20,7 +21,7 @@ pub const head_names = [_][:0]const u8{ "tf_head_prep", "tf_head_norm" };
 pub const sample_names = [_][:0]const u8{ "tf_sample_full", "tf_sample_full_ids" };
 
 /// Learning in the weights (train.metal, train_mixers.metal): the low-rank change, Adam, and each layer's backward.
-pub const train_names = [_][:0]const u8{ "tf_train_head_t", "tf_train_softmax", "tf_train_dequant_t", "tf_train_narrow", "tf_train_add", "tf_train_experts_tiles", "tf_train_experts_mm", "tf_train_rms_back", "tf_train_lora_in", "tf_train_gate", "tf_lesson_latch", "tf_train_project", "tf_train_lora_out", "tf_train_lora_db", "tf_train_lora_dxa", "tf_train_lora_dx", "tf_train_sketch", "tf_train_relu2_back", "tf_train_pairs_in", "tf_train_pairs_out", "tf_train_adam", "tf_train_zero", "tf_train_widen", "tf_residual", "tf_train_route_back", "tf_train_rest_back", "tf_train_nudge", "tf_pocket_relu2", "tf_pocket_relu2_rows", "tf_train_copy_cols", "tf_pocket_in" };
+pub const train_names = [_][:0]const u8{ "tf_train_head_t", "tf_train_softmax", "tf_train_dequant_t", "tf_train_narrow", "tf_train_add", "tf_train_experts_tiles", "tf_train_experts_mm", "tf_train_rms_back", "tf_train_lora_in", "tf_train_gate", "tf_lesson_latch", "tf_train_project", "tf_train_lora_out", "tf_train_lora_db", "tf_train_lora_dxa", "tf_train_lora_dx", "tf_train_sketch", "tf_train_relu2_back", "tf_train_pairs_in", "tf_train_pairs_out", "tf_train_adam", "tf_train_zero", "tf_train_widen", "tf_residual", "tf_train_route_back", "tf_train_rest_back", "tf_train_nudge", "tf_pocket_relu2", "tf_pocket_relu2_rows", "tf_train_copy_cols", "tf_pocket_in", "tf_train_lora_out_skip" };
 pub const mixer_names = [_][:0]const u8{ "tf_train_dt", "tf_train_ssm_fwd", "tf_train_ssm_back", "tf_train_ssm_bc", "tf_train_gate_back", "tf_train_conv_back", "tf_train_dt_back", "tf_train_attn_q", "tf_train_attn_kv" };
 
 /// Routed experts taking member rows 2 or 4 at a time (nemotron_experts.metal); rows2r8: 8 rows a simdgroup.
@@ -101,6 +102,12 @@ pub const Kernels = struct {
     paged: ?*const @import("kv_pages.zig").Pipelines = null, // TF_NEMOTRON_METAL_KV_PAGES: the twins (the backend's)
     /// Windows this wide take tf_x*_rows2r8 (two members a pass, 8 rows a simdgroup): 16 on the M1, else never.
     wide_rows: usize = std.math.maxInt(usize),
+    zero_skip: bool = false, // TF_LORA_ZERO_SKIP=1 as the kernels loaded: loraOut is lora.sparse (off: main's dense)
+
+    /// The learned change's output kernel: main's dense loop unless TF_LORA_ZERO_SKIP=1 chose the zero-skipping one.
+    pub fn loraOut(self: *const Kernels) mtl.Pipeline {
+        return if (self.zero_skip) self.get(lora.sparse) else self.get(lora.dense);
+    }
 
     /// The pipeline of a generated kernel (by its generator key) or a glue kernel (by function name).
     pub fn get(self: *const Kernels, comptime key: []const u8) mtl.Pipeline {
@@ -212,7 +219,7 @@ pub fn load(allocator: std.mem.Allocator, device: mtl.Device) !Kernels {
 
 /// `load` with the packed kernels' library given; without tensor units a packed kernel that fails to build stays null.
 fn loadWith(allocator: std.mem.Allocator, device: mtl.Device, prebuilt: ?mtl.Library) !Kernels {
-    var k = Kernels{};
+    var k = Kernels{ .zero_skip = try lora.on() }; // read once, as the model opens; a malformed value refuses the load
     errdefer k.deinit(); // every pipeline starts null; errors return only before the workers start or after they join
     const jobs = try allocator.alloc(Job, sources.nemotron.all.len + 10);
     defer allocator.free(jobs);
@@ -422,7 +429,8 @@ fn roundBf16(v: f32) u16 {
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-fn runLoraOutCheck(device: mtl.Device, queue: mtl.Queue, pipe: mtl.Pipeline, xas: []const f32, bs: []const f32, y_init: []const u16, rows: usize, n_out: usize, rank: usize, scale: f32) !void {
+/// `pipe`'s bf16 outputs against a CPU sum over every rank (dense) or over the ranks whose xa is not +-0 (`skip`).
+fn runLoraOutCheck(device: mtl.Device, queue: mtl.Queue, pipe: mtl.Pipeline, skip: bool, xas: []const f32, bs: []const f32, y_init: []const u16, rows: usize, n_out: usize, rank: usize, scale: f32) !void {
     const gpa = std.testing.allocator;
     const xa = try device.buffer(@max(rows * rank, 1) * 4, mtl.ResourceOptions.shared);
     defer xa.deinit();
@@ -440,7 +448,9 @@ fn runLoraOutCheck(device: mtl.Device, queue: mtl.Queue, pipe: mtl.Pipeline, xas
     for (0..rows) |r| {
         for (0..n_out) |j| {
             var acc: f32 = 0.0;
-            for (0..rank) |q| acc += xas[r * rank + q] * bs[q * n_out + j];
+            for (0..rank) |q| if (!skip or @as(u32, @bitCast(xas[r * rank + q])) & 0x7fffffff != 0) {
+                acc += xas[r * rank + q] * bs[q * n_out + j];
+            };
             const prev: f32 = @bitCast(@as(u32, y_init[r * n_out + j]) << 16);
             ref[r * n_out + j] = roundBf16(prev + scale * acc);
         }
@@ -479,9 +489,6 @@ test "tf_train_lora_out sparse-skip matches dense accumulation across -0.0, NaN,
     defer queue.deinit();
     const lib = try mtl.Library.fromSource(device, sources.train, mtl.CompileOptions.mlx());
     defer lib.deinit();
-    const pipe = try mtl.Pipeline.init(device, lib, "tf_train_lora_out", false);
-    defer pipe.deinit();
-
     var prng = std.Random.DefaultPrng.init(0x511de_f00d);
     const rng = prng.random();
     const rows: usize = 5;
@@ -508,8 +515,16 @@ test "tf_train_lora_out sparse-skip matches dense accumulation across -0.0, NaN,
         v.* = if (idx % 7 == 0) 0x8000 else roundBf16((rng.float(f32) * 2.0 - 1.0) * 1.5);
     }
 
-    try runLoraOutCheck(device, queue, pipe, xas, bs, y_init, rows, n_out, rank, 0.25);
-    try runLoraOutCheck(device, queue, pipe, xas, bs, y_init, rows, n_out, rank, -0.25);
-    try runLoraOutCheck(device, queue, pipe, xas[0..0], bs[0..0], y_init[0..n_out], 1, n_out, 0, 0.25);
-    try runLoraOutCheck(device, queue, pipe, xas[0..rank], bs, y_init[0..n_out], 1, n_out, rank, std.math.nan(f32));
+    for ([_][:0]const u8{ lora.dense, lora.sparse }, [_]bool{ false, true }) |name, skip| {
+        const pipe = try mtl.Pipeline.init(device, lib, name, false);
+        defer pipe.deinit();
+        try runLoraOutCheck(device, queue, pipe, skip, xas, bs, y_init, rows, n_out, rank, 0.25);
+        try runLoraOutCheck(device, queue, pipe, skip, xas, bs, y_init, rows, n_out, rank, -0.25);
+        try runLoraOutCheck(device, queue, pipe, skip, xas[0..0], bs[0..0], y_init[0..n_out], 1, n_out, 0, 0.25);
+        try runLoraOutCheck(device, queue, pipe, skip, xas[0..rank], bs, y_init[0..n_out], 1, n_out, rank, std.math.nan(f32));
+        // the witness: xa 0 against a NaN or infinite learned b, y 1: main's dense kernel gives NaN, the skip keeps 1
+        for ([_]f32{ std.math.nan(f32), std.math.inf(f32) }) |bad| for ([_]f32{ 0.0, -0.0 }) |zero| {
+            try runLoraOutCheck(device, queue, pipe, skip, &.{zero}, &.{bad}, &.{0x3f80}, 1, 1, 1, 1);
+        };
+    }
 }
