@@ -108,7 +108,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return l;
         }
 
-        /// The Loop for folded `f` on `mod`, which it owns: on error the module, every device buffer and the Loop are freed.
+        /// Build Loop for folded `f` on owned `mod`; on error unloads module, device buffers and Loop.
         pub fn build(gpa: std.mem.Allocator, d: *const cuda.Driver, mod: cuda.Module, fns: st.Fns, cfg: la.Config, geo: la.Geometry, passes: usize, f: *const la.Folded, width: *?usize) !*Loop {
             const l = gpa.create(Loop) catch |err| {
                 var owned = mod;

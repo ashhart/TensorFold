@@ -139,13 +139,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
         var launches: usize = 0;
         var scale_seen: ?u64 = null;
-        /// cuLaunchKernel recorded: the first launch of a pocket pass is tf_fn_pocket_in, its row scales the 11th argument.
+        /// cuLaunchKernel recorded: first launch of pocket pass is tf_fn_pocket_in, row scales 11th arg.
         fn launch(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, params: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
             launches += 1;
             if (scale_seen == null) scale_seen = @as(*const u64, @ptrCast(@alignCast(params.?[10].?))).*;
             return 0;
         }
-        /// One served pocket pass (Engine.model's pocket add at layer 3, two rows): the row scales its first launch was given.
+        /// One served pocket pass (Engine.model pocket add at layer 3, 2 rows): first launch row scales.
         fn servedScale(e: *@import("cuda_prompt.zig").NS(S).Engine) !u64 {
             scale_seen = null;
             const add = e.model().pocket.?;
@@ -179,7 +179,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             const rows: [dims]f32 = @splat(0.5);
             try e.pockets.set(&d, &s, 3, &rows, &rows, &rows, 1);
-            // the first served pass after a lesson's first round: taught_rows as initRank left it, no round's scales made
+            // first served pass after lesson first round: taught_rows as initRank left it, no round scales
             try t.expectEqual(@as(u64, 0), try servedScale(e));
             try t.expectEqual(@as(usize, 2), launches); // the pocket's in and out
             // a round of taught and untaught streams: its own scales reach the kernels, and once it ends none do

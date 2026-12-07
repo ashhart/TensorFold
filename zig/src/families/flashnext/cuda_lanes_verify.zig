@@ -31,7 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     rows += w.rows();
                 }
                 if (n == 1 or cap <= 1) {
-                    // TF_FLASHNEXT_GRAPH_TAIL: draws' own condition for its row best (a penalized row's: after the edit)
+                    // TF_FLASHNEXT_GRAPH_TAIL: row-best condition (penalized rows wait until after edit)
                     for (drafted[at..][0..n], ds[0..n]) |wi, d| d.best_ahead = @import("cuda_mtp_draw.zig").NS(S).bestFirst(wins[wi].stream.sampling, wins[wi].masks) and !wins[wi].stream.penalties.active();
                     for (seqs[0..n], ds[0..n], idss[0..n]) |q, d, ids| try self.ops().verify(q, d, ids);
                 } else if (self.ranks) |r| {

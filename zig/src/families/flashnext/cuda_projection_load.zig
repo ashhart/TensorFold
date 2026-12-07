@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Projection loading preserves dense BF16 bits and MXFP8 codes/scales; affine layouts keep their existing packer.
+        //! Projection loading preserves dense BF16 bits and MXFP8 codes/scales.
         const std = @import("std");
         const cuda = @import("cuda");
         const core = @import("core");
@@ -418,7 +418,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return at;
         }
 
-        /// One rank's BF16 [n, k] rows of a stitched projection: each part's ranges in order, copied before the store moves on.
+        /// One rank's BF16 [n, k] rows of a stitched projection, in order.
         pub fn stitchCut(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize) ![]u8 {
             if (parts.len == 0 or parts.len != ranges.len) return error.UnexpectedTensor;
             const out = try a.alloc(u8, try std.math.mul(usize, try std.math.mul(usize, n, k), 2));
@@ -456,7 +456,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .n = n, .k = k, .codes = codes, .scales = scales };
         }
 
-        /// One rank's sliced NVFP4 parts preserving each part's own weight_scale_2 and whole row count for K-slice pinning.
+        /// One rank sliced NVFP4 parts preserving each part weight_scale_2 and whole rows for K-slice pin.
         pub fn cutNvfp4Parts(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize) !Nvfp4Parts {
             if (parts.len == 0 or parts.len > 6 or parts.len != ranges.len or k % 64 != 0) return error.UnexpectedTensor;
             var out: Nvfp4Parts = .{ .k = k };
@@ -490,7 +490,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return sliced.join(a);
         }
 
-        /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk` (the whole stitched shape's) for equal sums.
+        /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk`.
         pub fn loadStitchedCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize, sk: u32) !wt.Q4 {
             if (parts.len == 0 or parts.len != ranges.len) return error.UnexpectedTensor;
             // the pin is checked on the shape before anything is read, so a bad one never reaches the driver

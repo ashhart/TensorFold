@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Prompt rows on tiles keeping #952's bits: the dense matmul (qmm.cu's arithmetic), the read-out and the experts.
+        //! Prompt rows on tiles keeping #952's bits: matmul, read-out, experts.
         const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
@@ -36,23 +36,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @max(@as(usize, 1), @min(cdiv(m, bm), (12 << 20) / (bm * k * 2)));
         }
 
-        /// A native lane's one reduced fp32 slice at sk > 1: readers add +0.0f in a register, as the old zero slice did.
+        /// Native lane one reduced fp32 slice at sk > 1: readers add +0.0f in a register (no zero slice).
         pub const reduced: usize = 0;
 
-        /// Whether the write-back reads tiles.reduced: ours does; a captured Triton one has no WORLD=0 variant (two slices).
+        /// Whether write-back reads tiles.reduced: ours does; captured Triton lacks WORLD=0 (two slices).
         pub fn reducedOk(tri: anytype) bool {
             const T = @TypeOf(tri);
             return if (@typeInfo(T) == .@"struct" and @hasDecl(T, "writebackOwned")) tri.writebackOwned() else true;
         }
 
-        /// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
+        /// x [m, k] times w: the native lane, the 16-row tile, or the prompt tile.
         pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, m: usize, sk: usize, reduced_ok: bool) !usize {
             if (w.isNative()) {
                 if (sk == 1) {
                     try k.projectionMatmul(stream, x, w.k, m, w, out, native_part, .bf16);
                     return 1;
                 }
-                // the native lane has reduced its own slices into one fp32 slice; its readers add the old zero slice's +0
+                // native lane reduced its slices into one fp32 slice; readers add old zero slice +0
                 try k.projectionMatmul(stream, x, w.k, m, w, part, native_part, .f32);
                 if (reduced_ok) return reduced;
                 // a captured writeback has no +0 variant: the old zero slice's clear, and its two slices summed
@@ -75,7 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return z;
         }
 
-        /// Rows [r0, r0 + n)'s read-out on flashnext_hcf.cu: down with its K slices folded, the reduce, up in bf16, the mix.
+        /// Rows [r0, r0 + n)'s read-out on flashnext_hcf.cu.
         pub fn readout(tri: anytype, k: *const Kernels, stream: cuda.Stream, s: *Scratch, hc_w: HcW, r0: usize, n: usize) !void {
             const h = s.h + r0 * wide * 2;
             const pss = s.pss + r0 * pss_n * 4;
@@ -108,7 +108,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Rows of a prompt pass from which the BF16 read-out takes the fused tiles (TF_FLASHNEXT_READOUT_FUSED=1).
         pub const fused_rows: usize = 768;
 
-        /// Whether readoutFused takes these weights: the BF16 read-out at the shapes flashnext_hcn.cu's tiles are built for.
+        /// Whether readoutFused takes these weights: the BF16 read-out shapes.
         pub fn nativeFused(hc_w: HcW) bool {
             const down = hc_w.down.native orelse return false;
             const up = hc_w.up.native orelse return false;
@@ -117,7 +117,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 up.k == low and low == 320 and up.n == wide;
         }
 
-        /// The down tile (16 * mt rows a CTA, two CTAs a row tile) whose CTAs take the fewest waves over `sms` times mt.
+        /// The down tile whose CTAs take the fewest waves over `sms`.
         pub fn pickDown(n: usize, sms: usize) usize {
             var best: usize = 0;
             var best_cost: usize = std.math.maxInt(usize);
@@ -131,7 +131,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return best;
         }
 
-        /// The fused down over rows [0, n) on `f`, a tile of 16 * mt rows: the streams normed on chip, times the BF16 down.
+        /// The fused down over rows [0, n) on `f`, a tile of 16 * mt rows.
         pub fn fusedDown(f: cuda.Function, mt: usize, stream: cuda.Stream, h: u64, pss: u64, scale: u64, down: cuda.qmmf.Weight, part: u64, n: usize, e: f32) !void {
             var a: cuda.Args = .{};
             for ([_]u64{ h, pss, scale, down.codes, part }) |v| a.add(v);
@@ -140,7 +140,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(n, 16 * mt) * 2) }, .block = .{ .x = 224 }, .shared = tk.hcnDownSmem(mt) }, stream, &a);
         }
 
-        /// The fused up+mix over rows [0, n) on `f`: act times the BF16 up, gated onto the streams normed on chip, mixed.
+        /// The fused up+mix over rows [0, n) on `f`.
         pub fn fusedUpMix(f: cuda.Function, stream: cuda.Stream, act: u64, up: cuda.qmmf.Weight, h: u64, pss: u64, scale: u64, mixed: u64, xsm: u64, n: usize, e: f32) !void {
             const mt = tk.hcn_up_mt;
             var b: cuda.Args = .{};
@@ -150,7 +150,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(cdiv(n, 16 * mt) * (dims / 32)) }, .block = .{ .x = 256 }, .shared = tk.hcnUpSmem(mt) }, stream, &b);
         }
 
-        /// Rows [r0, r0 + n) of the BF16 read-out in three launches with the five launches' bytes; no normed rows in memory.
+        /// Rows [r0, r0 + n) of the BF16 read-out in three launches.
         pub fn readoutFused(tri: anytype, k: *const Kernels, stream: cuda.Stream, s: *Scratch, hc_w: HcW, r0: usize, n: usize) !void {
             const down = hc_w.down.native orelse return error.UnexpectedTensor;
             const up = hc_w.up.native orelse return error.UnexpectedTensor;

@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The lane cache's identity: the chip and driver, the checkpoint's loaded weight forms, the shapes and timing modes.
+        //! Lane cache identity: chip and driver, checkpoint loaded weight forms, shapes and timing modes.
         const std = @import("std");
         const cuda = @import("cuda");
         const lanes = @import("lanes");
@@ -16,7 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cuda_config = @import("cuda_config.zig").NS(S);
         const cache = lanes.cost_cache;
 
-        /// Everything a window's time follows besides the build: the chip, the checkpoint's loaded forms, the shapes and modes.
+        /// Everything a window time follows besides the build: chip, loaded weight forms, shapes and modes.
         pub const Identity = struct {
             sm: u32 = 0,
             driver: i32 = 0,
@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return buf[0 .. head.len + tail.len];
         }
 
-        /// The loaded weight forms one bit each: projections, routed experts, TFQ3/4/5 tables, shared experts and the MTP head.
+        /// Loaded weight forms one bit each: projections, routed experts, TFQ3/4/5, shared experts, MTP head.
         pub const Loaded = struct {
             engine_native_proj: bool = false,
             engine_native_experts: bool = false,
@@ -114,7 +114,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// The packed projection modes by group: a bit per qmmf.Mode present, and the draft head's one code (7: absent).
+        /// Packed projection modes by group: a bit per qmmf.Mode present, and the draft head code (7: absent).
         pub const Projections = struct {
             engine_dense: u8 = 0,
             engine_shared: u8 = 0,
@@ -141,7 +141,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @backingInt(v.mode);
         }
 
-        /// The loaded TFQ3/TFQ4/TFQ5 byte sizes, table kinds and expert counts, folded so distinct bitrates cannot collide.
+        /// Loaded TFQ3/TFQ4/TFQ5 byte sizes, table kinds and expert counts, folded so bitrates cannot collide.
         pub const TfqDigest = struct {
             v: u64 = 0xcbf29ce484222325,
 
@@ -227,7 +227,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return v;
         }
 
-        /// The identity of this load; `captured` names a packed kernel set standing in for the owned glue, `mixed` its bits.
+        /// Identity of this load; `captured` names a packed kernel set standing in for owned glue, `mixed` bits.
         pub fn identityOf(e: *const prompt.Engine, h: *const mtp.Head, mode: cuda_config.Mode, rows_cap: usize, avail: usize, shared_on: bool, captured: bool, mixed: u32) Identity {
             const forms = loadedForms(e, h);
             return .{

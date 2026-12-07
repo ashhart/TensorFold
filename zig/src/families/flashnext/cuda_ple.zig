@@ -335,10 +335,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cfg.eos;
         }
 
-        /// A table's row format: MLX affine words, NVFP4 codes with E4M3 group scales, or FP8 rows with one table scale.
+        /// A table's row format: MLX affine, NVFP4 codes with scales, or FP8 rows.
         pub const Format = enum { mlx, nvfp4, fp8 };
 
-        /// The n-gram table held open for an engine's life: the hash, the scale, and each shard's slices of its mapped file.
+        /// The n-gram table held open for an engine's life: hash, scale, shards.
         pub const Ngram = struct {
             gpa: std.mem.Allocator,
             hash: Hash,
@@ -456,7 +456,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return g.hash.heads * g.hash.dh;
             }
 
-            /// With TF_FLASHNEXT_TABLE_WARM=1, the table read ahead into the page cache after load, so a cold prompt reads RAM.
+            /// With TF_FLASHNEXT_TABLE_WARM=1, the table read ahead into the page cache.
             pub fn warm(g: *Ngram) void {
                 // the startup check refused every malformed value already, so a plain default stands here
                 const on = @import("sys").environment.read(bool, "TF_FLASHNEXT_TABLE_WARM", false) catch false;
@@ -480,7 +480,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 std.debug.print("n-gram table: {d:.1} GiB read ahead into the page cache\n", .{@as(f64, @floatFromInt(bytes)) / (1 << 30)});
             }
 
-            /// MADV_WILLNEED over the pages of `bytes`, a 128 KiB readahead window a call (the most the kernel reads a call).
+            /// MADV_WILLNEED over the pages of `bytes`, a 128 KiB window a call.
             fn advise(bytes: []const u8) usize {
                 if (bytes.len == 0) return 0;
                 const page = std.heap.pageSize();
@@ -530,7 +530,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return @import("cuda_ple_ahead.zig").NS(S).warmAsync(g, tokens, from, to);
             }
 
-            /// `embedding` for each token after `history` (moved past the chunk) into out and xs, read by up to 128 threads.
+            /// `embedding` for each token after `history` into out and xs.
             pub fn rows(g: *const Ngram, history: []i64, tokens: []const u32, out: []u16, xs: []f32) !void {
                 const heads = g.hash.heads;
                 const w = g.width();

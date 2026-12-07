@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The batched pass with --loop-adapter: the looped order, each extra pass on its own states, the adapter's steps.
+        //! Batched pass with --loop-adapter: looped order, each extra pass on own states, adapter steps.
         const std = @import("std");
         const cuda = @import("cuda");
         const la = @import("loop_adapter.zig");
@@ -29,7 +29,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return (a + b - 1) / b;
         }
 
-        /// Every layer of the looped order and the adapter's steps between them; the stock chunk's per-layer body otherwise.
+        /// Every layer of the looped order and adapter steps between them; stock per-layer body otherwise.
         pub fn layers(self: anytype, lp: *Loop, ids: []const u32, gather: anytype, thread: *?std.Thread) !void {
             const s = self.s;
             const n = self.rows;
@@ -84,7 +84,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (step.mixer) try mixer(self, lp, step.pass, step.core_step.?, n);
                 if (step.loop_cd) try loopCd(self, lp, n);
                 self.lora = if (anyLora(lp, step.pass, layer)) .{ .loop = lp, .pass = step.pass, .layer = layer } else null;
-                // the stock body from here (cuda_batch.zig chunk), the zero slice off: a LoRA adds into part's first slice
+                // stock body from here (cuda_batch.zig chunk), zero slice off: LoRA adds into part slice 0
                 if (hc.fuses(self, lw.attn_hc, n, keep.attn_hc)) {
                     try hc.writebackNorm(self, lw.attn_hc, 0, n);
                     try hc.readoutNative(self, lw.attn_hc, 0, n);
@@ -112,7 +112,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        /// The adapter's scratch at a pass scratch of `cap` rows, before a graph's key reads it (no allocation in a capture).
+        /// Adapter scratch for `cap` rows before a graph key reads it (no allocation inside a capture).
         pub fn ready(lp: *Loop, cap: usize) !void {
             try lp.scratch.ensure(lp.driver, cap, if (sharedWidth(lp)) |w| w else 32);
         }
@@ -127,7 +127,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return false;
         }
 
-        /// Pass `pass`'s view of a sequence: core layer li's slices are that pass's own (pass 0: the sequence as it is).
+        /// Pass `pass` view of a sequence: core layer li uses that pass slices (pass 0: sequence as is).
         fn view(lp: *const Loop, base: anytype, pass: usize) !@TypeOf(base) {
             if (pass == 0) return base;
             if (base.conv.len < wt.linear_n + lp.slots.linear or base.kc.len < wt.attn_n + lp.slots.attn) return error.LoopAdapterSequenceWithoutSlots;
@@ -145,7 +145,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return v;
         }
 
-        // ---- the adapter's own steps -------------------------------------------------------------------------------------
+        // ---- the adapter's own steps ----
 
         fn launch(self: anytype, f: cuda.Function, grid: cuda.launch.Dim3, a: *cuda.Args) !void {
             try cuda.launch.launch(f, .{ .grid = grid, .block = .{ .x = 256 } }, self.stream, a);
@@ -246,7 +246,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try launch(self, lp.f.cd, .{ .x = @intCast(n), .y = 1 }, &a);
         }
 
-        // ---- the hooks the stock blocks call when the step has LoRAs ----------------------------------------------------
+        // ---- hooks the stock blocks call when the step has LoRAs ----
 
         /// A DeltaNet layer's fused projection [qkv | z | b | a] (bf16, raw) plus its LoRAs, from the normed rows.
         pub fn gdnProj(self: anytype, at: At, pw: usize) !void {
@@ -287,7 +287,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try lora(self, at, .moe_gate, self.s.mixed, dims, self.s.router_l, wt.experts_n + 1, 0, .f32_add);
         }
 
-        /// The shared expert recomputed with its LoRAs into the rows' last expert slot (the shared one), before any read.
+        /// Shared expert recomputed with its LoRAs into the last expert slot (shared one), before read.
         fn shared(self: anytype, at: At, lw: anytype) !void {
             _ = lw;
             const sh = at.loop.shared[at.layer] orelse return;
@@ -311,7 +311,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(xs);
             a.add(cint(w));
             try launch(self, at.loop.f.swiglu, .{ .x = @intCast(n) }, &a);
-            // one K slice: the lane writes its bf16 out (never part's fp32 slices), widened to fp32 for the LoRA and the slot
+            // one K slice: lane writes bf16 out (not part fp32 slices), widened to fp32 for LoRA and slot
             const out16 = st.Scratch.ptr(sc.sh_out16);
             if (try self.lane(act, xs, sh.down, out16, s.dummy, n, 1) != 1) return error.LoopAdapterSharedSlices;
             var wa: cuda.Args = .{};

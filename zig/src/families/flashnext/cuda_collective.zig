@@ -211,7 +211,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// TF_ROCE_MAX_KB in KiB (default 4096 KiB, matching GLM/MiniMax): largest per-rank gather or FP32 sum carried by RoCE.
+        /// TF_ROCE_MAX_KB in KiB (default 4096): largest per-rank gather or FP32 sum carried by RoCE.
         pub fn roceBytes(text: ?[]const u8) !usize {
             const v = text orelse return 4096 << 10;
             const n = std.fmt.parseInt(usize, v, 10) catch return error.BadRoceCap;

@@ -27,7 +27,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn cut(self: *Cuda, s: *lanes.Stream, l: anytype, ids: []const u32, at: usize, stop0: usize, marks: *[parts.max_marks]parts.Mark) struct { stop: usize, kept: usize } {
                     var n: usize = 0;
                     const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
-                    // --loop-adapter: in-pass marks hold the model's own slots only (snap.layout): its passes stop at each
+                    // --loop-adapter: in-pass marks hold model slots only (snap.layout); passes stop at each
                     const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null;
                     for (s.reuse.marks) |m| if (m > at and m < stop0) {
                         if (inpass and n < parts.max_marks) {

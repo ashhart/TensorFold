@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Whether each of two ranks keeps half of the BF16 dense projections, and what a rank's half holds on the device.
+        //! Whether each of two ranks keeps half of the BF16 dense projections.
         const std = @import("std");
         const cuda = @import("cuda");
         const safetensors = @import("core").safetensors;
@@ -21,7 +21,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             std.debug.assert(gdn.value_dim == wt.out_k);
         }
 
-        /// The tensors the split is decided from: layer 0's DeltaNet out projection and its shared expert's down projection.
+        /// The tensors the split is decided from: layer 0's out and shared down projections.
         const deciders = [_][]const u8{
             "language_model.model.layers.0.linear_attn.out_proj.weight",
             "language_model.model.layers.0.mlp.shared_expert.down_proj.weight",
@@ -36,7 +36,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return environment.read(bool, "TF_FLASHNEXT_SPLIT_DENSE", true);
         }
 
-        /// At two ranks with the setting on, a checkpoint whose deciders are BF16 splits; world 1 never reads the setting.
+        /// At two ranks with the setting on, a checkpoint whose deciders are BF16 splits.
         pub fn applies(store: anytype, world: usize) !bool {
             if (world != 2 or !try enabled()) return false;
             for (deciders) |name| if (!store.has(name)) return false;
@@ -92,7 +92,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        /// One rank's device bytes of a tensor the head split cuts (in-projection parts, conv1d, A_log, dt_bias); null: none.
+        /// One rank's device bytes of a tensor the head split cuts; null: none.
         pub fn headBytes(name: []const u8, e: Entry, world: usize) !?u64 {
             const h = try Heads.split(world);
             const bytes: u64 = e.end - e.begin;
@@ -189,7 +189,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer _ = env.unsetenv("TF_FLASHNEXT_SPLIT_DENSE");
             _ = env.unsetenv("TF_FLASHNEXT_SPLIT_DENSE");
             const bf16: Fake = .{ .dtypes = .{ .bf16, .bf16 } };
-            // the MTP head's layer loads at world 1 (cuda_prompt_load.zig loadLayerAt), so its heads are the whole layer's
+            // the MTP head's layer loads at world 1, so its heads are the whole layer's
             try std.testing.expect((try heads(&bf16, 1)).eql(.full));
             try std.testing.expect((try heads(&bf16, 2)).eql(.half));
             try std.testing.expect((try heads(&Fake{ .dtypes = .{ .f8_e4m3, .f8_e4m3 } }, 2)).eql(.half));

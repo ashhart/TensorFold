@@ -87,7 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (n == 1) {
                         try pass.k.nativeMatmul(pass.stream, norm, wide, 1, p.weight, s.hc_part + col_off * 4, s.native_part, .f32);
                     } else {
-                        // s.hc_up (cap * wide * 2 bytes) is idle until hc_w.up runs below; copyCols copies 16-bit units.
+                        // s.hc_up (cap * wide * 2 bytes) is idle until hc_w.up; copyCols copies 16-bit units.
                         if (p.weight.n * 4 > wide * 2) return error.UnexpectedTensor;
                         try pass.k.nativeMatmul(pass.stream, norm, wide, n, p.weight, s.hc_up, s.native_part, .f32);
                         try pass.copyCols(s.hc_up, p.weight.n * 2, s.hc_part + col_off * 4, hc_w.n_down * 2, p.weight.n * 2, n);
@@ -185,7 +185,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 324), log[1].dp);
             try std.testing.expectEqual(@as(u64, 0x2000 + 320 * 2), log[3].dst);
             try std.testing.expectEqual(@as(usize, 4), log[3].w);
-            // readoutNative n=1 writes FP32 directly into hc_part; n=4 stages through hc_up + 16-bit copyCols (2x width).
+            // readoutNative n=1 writes FP32 to hc_part; n=4 stages via hc_up + 16-bit copyCols (2x width).
             const hc_w: wt.HcW = .{ .scale = zero, .down = proj, .up = .{ .w = zero, .s = zero, .b = zero, .n = wide, .k = low, .native = cuda.nvfp4.weight(5, 6, 0.75, wide, low) }, .n_down = 324, .has_inj = 1 };
             count = 0;
             try readoutNative(&pass, hc_w, 0, 1);

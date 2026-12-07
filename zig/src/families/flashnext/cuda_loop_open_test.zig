@@ -79,7 +79,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try file.map.put(a, try a.dupe(u8, name), t);
         }
 
-        /// Two core steps one wide, a LoRA on the first: three passes give two entries and four mixers of per-pass gates.
+        /// Two core steps (width 1) with LoRA on first: 3 passes give 2 entries and 4 mixers of gates.
         fn overlay(a: std.mem.Allocator) !la.File {
             var file: la.File = .{ .arena = .init(a) };
             errdefer file.deinit();
