@@ -6,6 +6,7 @@ const tf = @import("tensorfold");
 const fr = tf.ricursive;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const cache_room = api.cache_room;
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -127,7 +128,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = fitCache };
+        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
     }
     errdefer if (h.cache) |*store| store.deinit();
     try hold(h);
@@ -161,20 +162,6 @@ fn drop(h: *Host) void {
     if (h.resident) |*r| r.deinit();
     h.resident = null;
     h.warm = .{ .queue = h.model.queue };
-}
-
-/// Metal.room's fit: the kept states' budget is what the streams leave, at most the cap; the least valuable go first.
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    const store = if (h.cache) |*owned| owned else return;
-    store.budget = @min(h.cache_cap, bytes);
-    const Left = struct {
-        s: *const api.prompt_cache.Store,
-        pub fn fits(l: @This()) bool {
-            return l.s.held <= l.s.budget;
-        }
-    };
-    _ = store.giveBack(restoring, prompt, Left{ .s = store });
 }
 
 /// --drafter's DFlash2 drafter for this target, loaded and warmed; null with `problem` set when it is refused.
