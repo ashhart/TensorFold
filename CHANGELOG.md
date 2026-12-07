@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on HIP: the indexer's top-k select cuts from the keys each thread already holds, with a histogram, instead of reading them again, and keeps the same selected keys and tie order; rows wider than a thread holds keep the old path (#3694).
+
 - HIP: burst-load TFQ6 MoE tiles and specialize rate-9 decode kernels (#6853).
 
 - Build (HIP): moved host test steps and server helpers from `zig/build/hip.zig` into `zig/build/hip_tools.zig` for lean-gate line headroom (#6903).
@@ -177,7 +179,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - ERNIE 5.5 on CUDA: a stream's kept prompt prefix saved on the host and restored into a new stream, a resumed request equal to a fresh one greedy and sampled. Nothing serves it yet (#6647), refs #4926. Thanks to @Bizuayeu.
 
-- Flash Next on HIP: overlap prompt staging safely, update only MTP prompt caches, and retain exact index selection with held keys (#3694). Thanks to @llstrk.
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
