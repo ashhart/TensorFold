@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
+
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
 
 - GLM CUDA: the EXL3 routed-expert loader reads `mul1` experts as well as `mcg` (checked bit for bit in float64), an all-EXL3 `mul1` checkpoint is refused with a reason naming what this build does not read yet, and docs/recipes/glm53-flash-single-spark.md tracks the single-GB10 recipe. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark).
-
-
 
 - ERNIE 5.5 on CUDA: the model folder opens for loading, a decisive synthetic checkpoint is written tensor by tensor, and its weights go to one GPU, equal to the layer gates' packing; the family's CUDA modules become one root. Nothing serves it yet (#5991, refs #4926).
 
@@ -49,7 +49,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal (Hunyuan-4 Flash): Macs before M5 load and serve the MLX 4-bit build; the routed experts take the full 512-row prompt frame, with the same bytes per row.
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
-- `serve`: a DFlash2 drafter folder (its config.json has `dflash_config`) given as the model is refused in one line before its text loads. The line names the tokenizer files it looked for when the folder has none, and says what to pull and serve with `--drafter`. Other folders and `--drafter` serve as before, so no served token changes (#5830).
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
