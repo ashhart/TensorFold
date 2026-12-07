@@ -33,7 +33,7 @@ inline void tfq6_block_decode(const device uint* tile, uint r2, ushort lane, thr
     }
 }
 
-// FWHT-128 and int8 quantization of a unit's row, as tfq6_moe_fill_sm_a8; groups (k / 128, units * projections) of 32.
+// FWHT-128 and tfq6_moe_fill_sm_a8's int8 quantization of a row, as FP32; groups (k / 128, units * projections) of 32.
 [[max_total_threads_per_threadgroup(32)]]
 kernel void tfq6_block_quant(
     const device half* su_sv             [[buffer(0)]],
@@ -42,7 +42,7 @@ kernel void tfq6_block_quant(
     const device bfloat* X               [[buffer(3)]],
     const device bfloat* X_SHARED        [[buffer(4)]],
     const device int* picks              [[buffer(5)]],
-    device int8_t* XQ                    [[buffer(6)]],
+    device float* XQ                     [[buffer(6)]],
     device float* XSC                    [[buffer(7)]],
     constant Tfq6Blocks& P                   [[buffer(8)]],
     uint2 gid                            [[threadgroup_position_in_grid]],
@@ -63,7 +63,7 @@ kernel void tfq6_block_quant(
     else row = unit < routed ? X + ulong(unit) * k : X_SHARED + ulong(unit - routed) * k;
 
     uint c0 = bc * 128u;
-    device int8_t* dst = XQ + ulong(gid.y) * k + c0;
+    device float* dst = XQ + ulong(gid.y) * k + c0;
     float4 vx = tfq6_load4_padded(row, c0, k, lane);
     if (has_su) {
         vx *= float4(float(su_ptr[c0 + lane]), float(su_ptr[c0 + lane + 32u]), float(su_ptr[c0 + lane + 64u]), float(su_ptr[c0 + lane + 96u]));
@@ -88,7 +88,7 @@ kernel void tfq6_block_dot(
     const device int* picks              [[buffer(3)]],
     const device Tfq6MoeTile* tiles      [[buffer(4)]],
     const device uint* bucket_slots      [[buffer(5)]],
-    const device char4* XQ               [[buffer(6)]],
+    const device float4* XQ              [[buffer(6)]],
     device float* DOT                    [[buffer(7)]],
     constant Tfq6Blocks& P                   [[buffer(8)]],
     uint3 gid                            [[threadgroup_position_in_grid]],
@@ -136,9 +136,9 @@ kernel void tfq6_block_dot(
         char4 w0, w1, w2, w3;
         tfq6_block_decode(tile, r2, ushort(2u * r), w0, w1, w2, w3);
         for (uint m = 0u; m < nb; ++m) {
-            const device char4* xp = XQ + ((ulong(unit[m] * projs + proj) * k + bc * 128u) >> 2) + 4u * tc8;
-            acc[m] = tfq6_fma8_i8_exact(w0, w1, xp[0], xp[1], acc[m]);
-            acc[m] = tfq6_fma8_i8_exact(w2, w3, xp[2], xp[3], acc[m]);
+            const device float4* xp = XQ + ((ulong(unit[m] * projs + proj) * k + bc * 128u) >> 2) + 4u * tc8;
+            acc[m] = tfq6_fma8_exact(w0, w1, xp[0], xp[1], acc[m]);
+            acc[m] = tfq6_fma8_exact(w2, w3, xp[2], xp[3], acc[m]);
         }
     }
     for (uint m = 0u; m < nb; ++m)
