@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Add TF_QWEN_STARTS_MERGE (default off) to run neighbouring request-start prompt chunks as one CUDA forward of up to 4,096 rows, keeping kept states and tokens (#6056).
+
 - DeepSeek-V4.1: its 118 runtime settings (the `TF_DSV41_*` names and `TF_TP_KERNEL_IMAGE`) are declared in the shared environment validator, so a malformed value is refused by name at startup before any resource opens; valid values and existing modes are unchanged, and a blank value reads as unset like every other validated setting (#3557).
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
@@ -39,7 +41,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1: `TF_DSV41_LANE_ALLOC=1` uses the lane core's measured-width and copy-window allocator (priced copy trimming, root copies, live row costs) instead of a fixed cost table, with every rank making the same choice; target verification is unchanged, so tokens are identical; off by default (#4524).
 
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
-- Qwen 3.5/3.8 on CUDA: `TF_QWEN_STARTS_MERGE=1` (opt-in, off by default; needs `TF_QWEN_REQUEST_STARTS=1`) runs neighbouring message-start chunks of a prompt pass as one forward of up to 4,096 rows. The cuts and kept states stay where they were, and an int8 projection that falls back does so chunk by chunk (#6056, refs #6034). Thanks to @jojomondag.
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
 
