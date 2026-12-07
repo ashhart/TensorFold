@@ -2,6 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const cfg = @import("config.zig");
+const checkpoint_config = @import("checkpoint_config");
 const f = @import("fields.zig");
 const st = core.safetensors;
 
@@ -11,16 +12,19 @@ pub const matrix_tails: []const []const u8 = &.{ "trellis", "suh", "svh", "mul1"
 pub const expert_projections = [_][]const u8{ "gate_proj", "up_proj", "down_proj" };
 
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u8) bool {
-    if (!std.mem.eql(u8, tag, "qwen4_exp")) return false;
+    // the dispatch tag and the checkpoint's own model_type both arrive under either spelling
+    if (!std.mem.eql(u8, checkpoint_config.canonicalModelType(tag), "qwen4_exp")) return false;
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
-    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return false;
+    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return false;
     defer a.free(config);
     const doc = std.json.parseFromSlice(std.json.Value, a, config, .{}) catch return false;
     defer doc.deinit();
     if (doc.value != .object) return false;
     const root = doc.value.object;
-    if (!f.word(root.get("model_type") orelse return false, "qwen4_moe")) return false;
+    const declared = root.get("model_type") orelse return false;
+    if (declared != .string) return false;
+    if (!std.mem.eql(u8, checkpoint_config.canonicalModelType(declared.string), "qwen4_exp")) return false;
     const quant = root.get("quantization_config") orelse return false;
     if (quant != .object) return false;
     return f.word(quant.object.get("quant_method") orelse return false, "exl3");
@@ -63,4 +67,29 @@ pub fn sidecarMetadata(a: std.mem.Allocator, file: *st.File, p: *cfg.Problem) !v
     if (!f.word(map.get("format") orelse .null, "exl3_ngram_trellis") or
         !f.word(map.get("version") orelse .null, "1") or !f.word(map.get("K") orelse .null, "8") or
         !f.word(map.get("codebook") orelse .null, "mul1") or !f.word(map.get("row_dim") orelse .null, "128")) return p.reject(sidecar);
+}
+
+test "EXL3 admission matches both model_type spellings and only the EXL3 quantization" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const exl3 = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}";
+    const exl3_exp = "{\"model_type\":\"qwen4_exp\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}";
+    const plain = "{\"model_type\":\"qwen4_moe\"}";
+    const mlx = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"mlx\"}}";
+    const bits = "{\"model_type\":\"qwen4_moe\",\"quantization\":{\"bits\":4}}";
+    for ([_][2][]const u8{ .{ exl3, "qwen4_exp" }, .{ exl3_exp, "qwen4_exp" }, .{ exl3, "qwen4_moe" }, .{ exl3_exp, "qwen4_moe" } }) |case| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = case[0] });
+        try std.testing.expect(matches(a, io, dir, case[1]));
+    }
+    // a declared EXL3 shape without the codebook still names the gate: the config parser
+    // refuses it later, but the opt-in is required either way, so it is not a non-match here
+    for ([_][]const u8{ plain, mlx, bits }) |config| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
+        try std.testing.expect(!matches(a, io, dir, "qwen4_exp"));
+        try std.testing.expect(!matches(a, io, dir, "qwen4_moe"));
+    }
 }
