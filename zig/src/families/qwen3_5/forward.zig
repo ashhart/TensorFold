@@ -316,7 +316,7 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
             enc.run(.{ 128, c.hidden, 1 }, .{ 128, 1, 1 });
             // Metal 4 defers events and overlaps encoders: the handoff commits; the next encoder waits on the fence.
             var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
-            try sh.signal(&lane, pair[0]);
+            try sh.signal(&lane, pair[0], if (enc.fast) .concurrent else .serial);
             cb.* = lane.cb;
             enc.e = lane.enc;
             e = enc.e;
@@ -352,7 +352,7 @@ fn mlp(enc: *Encoder, cb: *mtl.CommandBuffer, s: *st.Scratch, block: wts.Layer, 
         const sh = enc.m.ane.?;
         // The merge needs the program's output: end, record the wait on this buffer's commit, reopen behind the fence.
         var lane = Lane{ .cb = cb.*, .enc = e, .fence = .{ .id = sh.fence } };
-        sh.wait(&lane, pair[1]);
+        sh.wait(&lane, pair[1], if (enc.fast) .concurrent else .serial);
         cb.* = lane.cb;
         enc.e = lane.enc;
         e = enc.e;
