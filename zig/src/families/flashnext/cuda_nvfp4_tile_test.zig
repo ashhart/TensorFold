@@ -76,7 +76,7 @@ test "K32 family dispatch: flag off, decode and up-only fallback keep the actual
 }
 
 test "FACT_ROWS 128 alone widens prompt plan items; legacy thresholds and decode stay unchanged" {
-    const cuda_batch_kernels = @import("cuda_batch_kernels.zig");
+    const cuda_batch_kernels = @import("cuda_batch_kernels.zig").NS(@import("cuda_shape.zig").flashnext);
     const MockForms = struct { forms: cuda_batch_kernels.Forms };
     var k: MockForms = .{ .forms = .{} };
     try std.testing.expectEqual(@as(usize, 16), tile.size(&k, 63));
