@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen CUDA drafter: opt-in `TF_X_DRAFT_CACHE=1` reuses verified quantized affine weight bytes at startup for an unchanged drafter, and quantizes normally on any miss; default off, adopted from #6065 (#6399). Thanks to @jojomondag.
+
 - Metal: Qwen4-35B-A3B 4-bit MLX checkpoints in the plain text layout now load on Flash Next for resident serving; `--ple-on-ssd`, `--ssd-experts` and `--fsr-route-trace` are refused by name for that layout. Thanks @mrv777 (#6666).
 
 - Flash Next CUDA Living Weights: the first served pass with a pocket no longer reads uninitialised row scales (it crashed with an illegal address after the first slide round).
-
-
 
 - Qwen3.5 on Metal and CUDA reads Kindling AI's Ornith-1.5-9B EXLR8 release (`kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4`), where every text matrix is stored at K2, K3 and K4. `--variant k2`, `k3` or `k4` picks the manifest (default `k4`; a bit235 folder keeps bit235), and only the chosen width is read, record-checked and checksum-verified. Qwen3.8-27B bit235 places the same tensors as before, and other checkpoints load as before (#6645). Thanks to Kindling AI.
 
@@ -203,7 +203,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Qwen CUDA drafter: `TF_X_DRAFT_CACHE=1` reuses verified quantized affine-4 drafter weights at startup, keyed by the loaded checkpoint files (`TF_X_DRAFT_CACHE_DIR` overrides the directory), and a miss or disagreement quantizes as before; default off (#6399).
 
 - Qwen3.8-27B on Metal: greedy next tokens are drawn on the GPU (the host draw's argmax, ties to the lowest id), and a lone stream's decode step is queued one round ahead through event-ordered GPU token handles; a queued step whose uploads do not fit its stage takes the synchronous step instead of failing the reply. Seeded top-k draws (top-k up to 64) run on the GPU only with `TF_Q27_GPU_SEEDED_DRAW=1`. Device equality and timing at this head are not yet run (#6726, refs #3119).
 
