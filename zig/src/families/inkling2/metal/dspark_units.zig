@@ -10,6 +10,12 @@ pub fn scoreBytes(capacity: usize) u64 {
     return per_chunk + @as(u64, capacity) * per_token;
 }
 
+/// Whether every stream's span fits a partial store of `len` bytes; a stream past it sends the block to main's kernel.
+pub fn fits(len: usize, committed: []const u32, from: []const u32, local: bool) bool {
+    for (committed, from) |c, f| if (k.unitsBytes(k.unitsSpan(c, local, f).chunks) > len) return false;
+    return true;
+}
+
 fn offset(ref: k.Ref, stream: usize, width: usize) k.Ref {
     return .{ .buf = ref.buf, .off = ref.off + stream * k.block_rows * width * 2 };
 }
@@ -24,6 +30,11 @@ pub const State = struct {
         errdefer state.deinit();
         try state.setContext(device, 1);
         return state;
+    }
+
+    /// Whether the store is allocated here, and so whether admission charges `scoreBytes`.
+    pub fn held(state: *const State) bool {
+        return state.pipelines != null;
     }
 
     pub fn deinit(state: *State) void {
@@ -49,8 +60,9 @@ pub const State = struct {
         std.debug.assert(ctx_k.len > 0 and ctx_k.len <= 8 and ctx_v.len == ctx_k.len);
         std.debug.assert(committed.len == ctx_k.len and ring.len == ctx_k.len and from.len == ctx_k.len);
         const partials = k.Ref{ .buf = state.partials.?, .off = 0 };
+        // A context past the store's capacity takes main's kernel in every build rather than write past the store.
+        if (!fits(partials.buf.length(), committed, from, local)) return k.attend(fallback, e, q, block_k, block_v, out, ctx_k, ctx_v, committed, ring, from, local);
         for (0..ctx_k.len) |stream| {
-            std.debug.assert(k.unitsBytes(k.unitsSpan(committed[stream], local, from[stream]).chunks) <= partials.buf.length());
             k.attendUnits(pipelines, e, offset(q, stream, k.query_width), offset(block_k, stream, k.kv_width), offset(block_v, stream, k.kv_width), ctx_k[stream], ctx_v[stream], partials, offset(out, stream, k.query_width), committed[stream], ring[stream], local, from[stream]);
         }
     }
@@ -72,4 +84,16 @@ test "DSpark partial admission bounds tile boundaries through the admitted conte
             try std.testing.expect(k.unitsBytes(k.unitsSpan(committed, true, from).chunks) <= bound);
         }
     }
+}
+
+test "DSpark units: a context past the partial store takes main's kernel, in every build" {
+    const len = k.unitsBytes(1024 / k.units_chunk);
+    try std.testing.expect(fits(len, &.{1024}, &.{0}, false));
+    try std.testing.expect(fits(len, &.{ 1024, 300 }, &.{ 0, 0 }, false));
+    // one stream past the store sends the whole block to the fallback
+    try std.testing.expect(!fits(len, &.{ 300, 1025 }, &.{ 0, 0 }, false));
+    try std.testing.expect(!fits(len, &.{4096}, &.{0}, false));
+    // a sliding layer reads at most 1,024 keys back, so a long local context still fits
+    try std.testing.expect(fits(len, &.{4096}, &.{0}, true));
+    try std.testing.expect(fits(len, &.{4096}, &.{3584}, false));
 }

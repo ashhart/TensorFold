@@ -18,6 +18,7 @@ test {
     _ = @import("dspark_fold.zig");
     _ = @import("dspark_weights.zig");
     _ = @import("dspark_state.zig");
+    _ = @import("dspark_units.zig");
     _ = @import("dspark.zig");
     _ = @import("draw.zig");
     _ = @import("flight.zig");
