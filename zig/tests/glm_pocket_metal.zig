@@ -56,6 +56,29 @@ test "glm pocket family & layout: skips 3 dense layers, targets MoE shared exper
     try testing.expect(lay.learn.isSet(3) and lay.learn.isSet(43) and !lay.learn.isSet(44));
 }
 
+test "glm pocket shard: a save refuses more neurons than a load accepts, and names its own temporary file" {
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    defer a.free(dir);
+    const hidden = 2;
+    const over = pocket.max_pocket + 1;
+    const w = try a.alloc(f32, over * hidden);
+    defer a.free(w);
+    @memset(w, 0.5);
+    const big: pocket.LayerHost = .{ .gate = w, .up = w, .down = w, .cap = over, .used = over };
+    try testing.expectError(error.BadPocket, pocket.saveShard(a, testing.io, dir, &.{big}, hidden));
+    const fits: pocket.LayerHost = .{ .gate = w, .up = w, .down = w, .cap = over, .used = pocket.max_pocket };
+    _ = try pocket.saveShard(a, testing.io, dir, &.{fits}, hidden);
+    const first = try pocket.tmpName(a);
+    defer a.free(first);
+    const second = try pocket.tmpName(a);
+    defer a.free(second);
+    try testing.expect(!std.mem.eql(u8, first, second));
+    try testing.expect(std.mem.startsWith(u8, first, pocket.shard_filename ++ ".tmp-"));
+}
+
 test "glm pocket metal gpu: untaught 0-ULP no-op, row invariance, untaught mask, restart & TP=2 shard parity" {
     const a = testing.allocator;
     const io = testing.io;
