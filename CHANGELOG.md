@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
+
 - HIP: bind lane threads via `hipSetDevice`, log HIP error names, and stop caching failed device binds (#6972). Thanks to @AbrahamCete.
 
 - Tokenizer: add native SentencePiece Unigram (`spiece.model`) and UMT5 prompt normalization (Part of #6719) (#6973). Thanks to @devopsfortunato.
