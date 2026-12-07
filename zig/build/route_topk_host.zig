@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn steps(b: *std.Build, all: *std.Build.Step, cuda: *std.Build.Module) void {
     const options = b.addOptions();
     options.addOption(bool, "key_control", b.option(bool, "route-topk-key-control", "Test only: restore the old integer-key selection control") orelse false);
-    const mod = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/route_topk_exceptional_host.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true });
+    const mod = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/route_topk_exceptional_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     mod.addOptions("test_options", options);
     mod.addImport("cuda", cuda);
     mod.addIncludePath(b.path("zig/kernels/cuda"));
