@@ -5,6 +5,7 @@ test {
     _ = @import("resident.zig");
     _ = @import("catalog.zig");
     _ = @import("info.zig");
+    _ = @import("info_qwen4.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
     _ = @import("plan.zig");
