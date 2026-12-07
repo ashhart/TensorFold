@@ -41,6 +41,10 @@ pub const Policy = struct {
         if (@import("sys").environment.Process.get(.{}, "TF_DSV41_ACCEPT_LOG") != null) try logRound(self(ptr), windows, arena);
     }
 
+    fn streamSampled(s: ?lanes.Sampling) bool {
+        return if (s) |x| x.temperature > 0.0 else false;
+    }
+
     /// TF_DSV41_ACCEPT_LOG: the round's windows, each drafted slot's raw / calibrated confidences and chosen depth.
     fn logRound(p: *Policy, windows: []const lt.Window, arena: Allocator) !void {
         const x = p.owner;
@@ -61,7 +65,8 @@ pub const Policy = struct {
             };
             const main = @min(s.n, w.rows - 1);
             const q = try arena.alloc(f64, main);
-            for (s.conf[0..main], q, 0..) |c, *v, j| v.* = p.depth.cal.q(j, c);
+            const cal = p.depth.calForConst(streamSampled(w.stream.sampling));
+            for (s.conf[0..main], q, 0..) |c, *v, j| v.* = cal.q(j, c);
             try la.append(arena, .{ .slot = s.slot, .start = s.start, .most = main, .k = k, .conf = s.conf[0..main], .q = q });
         }
         acclog.choose(windows.len, total, others, la.items);
@@ -83,7 +88,7 @@ pub const Policy = struct {
             }
             const main = @min(st.?.n, w.rows - 1);
             const conf = try arena.dupe(f64, st.?.conf[0..main]);
-            try asks.append(arena, .{ .slot = st.?.slot, .conf = conf, .most = main, .first = st.?.held[0], .position = st.?.start });
+            try asks.append(arena, .{ .slot = st.?.slot, .conf = conf, .most = main, .first = st.?.held[0], .position = st.?.start, .sampled = streamSampled(w.stream.sampling) });
             try at.append(arena, i);
         }
         if (p.depth.set.plain_streams > 0 and windows.len >= p.depth.set.plain_streams) {
@@ -113,7 +118,7 @@ pub const Policy = struct {
     fn loneTree(p: *Policy, arena: Allocator, st: *ln.St, ask: depth.Depth.Ask) !lt.Choice {
         var sibs: [tree.max_siblings]f64 = undefined;
         for (st.sib[0..st.n_sib], sibs[0..st.n_sib], 0..) |s, *q, j| q.* = p.sibcal.q(j, s.p);
-        const c = try p.depth.chooseTree(ask.slot, ask.conf, ask.most, sibs[0..st.n_sib], true, ask.first, p.dup, p.sib_rows);
+        const c = try p.depth.chooseTreeFor(ask.slot, ask.conf, ask.most, sibs[0..st.n_sib], true, ask.first, p.dup, p.sib_rows, ask.sampled);
         var lens: [tree.max_siblings]u32 = @splat(0);
         var total: u32 = @intCast(c.k);
         for (lens[0..st.n_sib], c.lens[0..st.n_sib], st.sib_len[0..st.n_sib]) |*l, want, have| {

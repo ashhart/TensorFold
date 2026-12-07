@@ -596,6 +596,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_CALIB_DEEP_REPS` | a whole count 1..50 (default 5 raw / 3 fit) |
 | `TF_DSV41_CODE_ACCEPT` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_DRAFT_SKIP` | 0, 1, on, off, true or false (any case) |
+| `TF_DSV41_SAMPLED_CAL` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SPEC_DRAFT` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SPEC_NUCLEUS` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_DEPTH` | cost or static (case-insensitive) |
