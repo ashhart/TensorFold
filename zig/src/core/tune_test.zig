@@ -303,6 +303,8 @@ test "atomic save/reload, path-traversal refusal, and malformed JSON refusal" {
 const LaterDrift = struct {
     fail_on: usize,
     flip_tokens: bool,
+    /// The drifting call also reports an unusable rate (0 tok/s).
+    invalid_rate: bool = false,
     calls: usize = 0,
     fn measure(raw: *anyopaque, ovs: []const tune_profile.Override) anyerror!tune_runner.ProbeResult {
         const self: *@This() = @ptrCast(@alignCast(raw));
@@ -313,6 +315,7 @@ const LaterDrift = struct {
         self.calls += 1;
         if (self.calls == self.fail_on) {
             if (self.flip_tokens) res.tokens_sha256[3] ^= 0x10 else res.logits_sha256[30] ^= 0x01;
+            if (self.invalid_rate) res.median_tok_s = 0.0;
         }
         return res;
     }
@@ -348,5 +351,16 @@ test "a kept setting whose next A1 fails the token hash invalidates the sweep" {
 test "a kept setting whose later A2 fails the logit hash invalidates the sweep" {
     // call 3 (A1) passes; call 4: TF_GLM_PDL's A2, after both of its B passes.
     var ctx: LaterDrift = .{ .fail_on = 4, .flip_tokens = false };
+    try expectSweepInvalidated(&ctx, .logit_hash_mismatch);
+}
+
+test "a kept setting whose next A1 fails the hash with an unusable rate still invalidates the sweep" {
+    // call 3: TF_GLM_PDL's A1 drifts and reports 0 tok/s; the hash failure must win over the invalid metric.
+    var ctx: LaterDrift = .{ .fail_on = 3, .flip_tokens = true, .invalid_rate = true };
+    try expectSweepInvalidated(&ctx, .token_mismatch);
+}
+
+test "a kept setting whose later A2 fails the hash with an unusable rate still invalidates the sweep" {
+    var ctx: LaterDrift = .{ .fail_on = 4, .flip_tokens = false, .invalid_rate = true };
     try expectSweepInvalidated(&ctx, .logit_hash_mismatch);
 }

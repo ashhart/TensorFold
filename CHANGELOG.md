@@ -73,6 +73,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
 - Docs: the recipe index lists the GLM-OCR HIP recipe and the LightOnOCR-3 recipe (HIP for 0.8B, 1B and 4B; CUDA for 0.8B and 4B), which no page linked to before (refs #1927).
+- Tuning foundations: `tensorfold tune --catalog|--show|--reset|--verify-profile PATH` lists the tunable `TF_*` settings (order-preserving or order-affecting) and shows, resets or verifies a saved per-device profile. It does not run a sweep, and serve and run do not load a profile; explicit environment settings always win over a profile. The sweep library keeps a setting only when its token and logit digests match the baseline on the sampled workload, skips order-affecting settings unless asked, and keeps nothing once the kept settings stop matching, even when that measurement's rate is unusable (#6688).
 
 - XPU Qwen4 FP8: reject activation, normalization, recurrent-state and RoPE settings that differ from the fixed W8A16 kernels before loading weights (#6317).
 - XPU DFlash2: let shared lane depth selection compare drafts with each stream's measured plain decode cost (#6387).
