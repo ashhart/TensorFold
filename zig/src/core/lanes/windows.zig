@@ -38,6 +38,7 @@ pub const Plan = struct {
     lanes: ?*const shape.Shape = null, // the held drafts' tree shape (each lane's depth and rank)
     masks: []const u32 = &.{}, // structured output: the rows' allowed-token bits (constrain)
     grammar_from: u32 = 0, // the first row the grammar drafted itself (0: none)
+    hint_from: u32 = 0, // the first row a non-binding draft hint proposed (0: none)
     recalled: bool = false, // the copy came from Recall's record
     graft_recalled: []const bool = &.{}, // each row from branch_from: a Recall candidate grafted it
 
