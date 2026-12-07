@@ -22,6 +22,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
+- Flash Next on XPU: Qwen4-35B-A3B MLX affine 4-bit, group-32 checkpoints pass the XPU geometry gate beside the FP8 one and run a 35B build of the Flash Next kernels (`flashnext35`), with logprobs as for FP8; other bit widths, group sizes and modes are refused with `UnsupportedQwen4XpuFormat`. `--context` stays capped at 262,144 tokens on XPU (default 16,384), below the checkpoint's 1,048,576 (#6746). Thanks to @tolewis.
 
 - serve: a DFlash2 drafter folder given as the model is refused in one line that names the right command (`--drafter`), instead of failing on a missing tokenizer.
 
