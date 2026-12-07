@@ -82,3 +82,11 @@ test "kolibri1_1 exit: a chunk's late rows serve the next kept mark or the end; 
     try std.testing.expect(whole(c, 8000, &.{}, 20000) == false and whole(c, 20000, &.{}, 20000));
     try std.testing.expect(!whole(c, 8192, &.{}, 20000)); // cancelled after the first chunk: late rows from 11,807
 }
+
+test "a request holds its prompt, its reply and the verify reserve in whole pages of 512 positions" {
+    const pagesFor = @import("backend.zig").pagesFor;
+    try std.testing.expectEqual(@as(usize, 1), pagesFor(1, 1));
+    try std.testing.expectEqual(@as(usize, 1), pagesFor(400, 96));
+    try std.testing.expectEqual(@as(usize, 2), pagesFor(400, 97));
+    try std.testing.expectEqual(@as(usize, 65), pagesFor(32768, 0));
+}

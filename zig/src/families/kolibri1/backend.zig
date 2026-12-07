@@ -595,10 +595,3 @@ pub const Kolibri = struct {
         self(ptr).dropLane(s);
     }
 };
-
-test "a request holds its prompt, its reply and the verify reserve in whole pages of 512 positions" {
-    try std.testing.expectEqual(@as(usize, 1), pagesFor(1, 1));
-    try std.testing.expectEqual(@as(usize, 1), pagesFor(400, 96));
-    try std.testing.expectEqual(@as(usize, 2), pagesFor(400, 97));
-    try std.testing.expectEqual(@as(usize, 65), pagesFor(32768, 0));
-}
