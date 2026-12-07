@@ -157,7 +157,7 @@ pub fn Gpu(comptime M: type) type {
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
             if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
-            if (Exl3 != void) if (g.exl3) |*e| e.deinit();
+            if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             inline for (.{ "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (comptime has_ane) {
