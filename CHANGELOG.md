@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` (opt-in) runs drafted rounds of 2 to 16 rows on the fused MLP path with each row's arithmetic unchanged (byte-equal to the unfused path in the kernel contract) (#4624).
+
 - Flash Next CUDA: opt-in TF_FLASHNEXT_WARM_ASYNC=1 runs next-chunk PLE read-ahead file hints on a scoped helper thread joined before each prompt chunk returns (#6329).
 
 - Ricursive: Ripple's EXL3 packs load through main's shared EXL3 code (#2514). Thanks @ajensenwaud.
@@ -32,8 +34,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dsv41 metal: 256-thread butterfly gate+route+plan for decode MoE (#6152). Thanks to @gilby.
 
-
-
 - Add TF_QWEN_STARTS_MERGE (default off) to run neighbouring request-start prompt chunks as one CUDA forward of up to 4,096 rows, keeping kept states and tokens (#6056).
 
 - CUDA on aarch64 Linux: `TF_CUDA_HOST_WFE=1` (off by default, needs FEAT_WFxT) lets the two-rank RoCE proxy and GLM's token readbacks wait with WFET instead of polling, so a decoding rank no longer keeps two host cores at 100% (#2922, refs #2783). Thanks to @jetnet.
@@ -42,29 +42,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - lanes: add non-binding grammar draft hint proposer with miss bypass (#6782)
 
-
-
-
-
 - hip: support --fsr-route-trace for qwen3_5_moe checkpoints (#6783)
 
 - Qwen CUDA drafter: opt-in `TF_X_DRAFT_ATTN_KV=1` stages 64-key tiles shared by four query rows in DFlash2 attention partials, keeping the same per-key arithmetic order; default off, adopted from #6063 (#6398). Thanks to @jojomondag.
 
-
-
-
-
-
-
 - Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
 
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
-
-
-
-
-
-
 
 - Qwen4 TFQ on Metal: `TF_QWEN4_EXPERT_BLOCKS=1` opts in to expert passes of up to 32 rows run by column block before M5 and a router that picks from one threadgroup; it is off by default, so default tokens and the load budget equal earlier builds, and the kernel contract compares the new kernels byte for byte with the batched ones. Thanks @hobbesd. (#6493)
 
@@ -195,8 +179,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - LFM3 on Metal: greedy verify rows take the GPU's argmax pick instead of scanning logits on the host, only when the row is greedy, unmasked and free of nonfinite values; masked, sampled and flagged rows still draw on the host (#3080).
 - Bolt on Metal: an opt-in grammar head projects only grammar-legal token rows. (#4550)
-- Gemma 4 on Metal: `TF_GEMMA4_FUSE_ROWS=1` lets 2-16 row windows take the fused MLP pipelines in the verify pass (one-row windows keep their existing fused path; unset or `0` keeps every other window unfused, and malformed values are refused by name) (#4624).
-- Gemma 4 on Metal: opt in to fused MLP verification for 2-16 rows with `TF_GEMMA4_FUSE_ROWS=1`; the default and one-row path stay unchanged (#4624).
 
 - Vulkan engine: Ergo follows its reference model's numerics: rotary cos and sin from fp64 trig rounded to fp32, the global layers' qk_scale and the router weights rounded to bf16, and the router normalised in the reference's order. Other models are unchanged.
 
