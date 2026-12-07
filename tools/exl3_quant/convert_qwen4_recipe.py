@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Native Metal EXL3 4.00 bpw (mul1) converter matching the qwen4-35b-obliterated-exl3-5090 recipe.
+
+Produces a TensorFold-native EXL3 checkpoint (~41 GiB):
+  - All 30,720 routed expert matrices (40 layers x 256 experts x 3 projections) in 4.00 bpw EXL3 (mul1)
+    with full Hessian-calibrated LDLQ + svh refit, using batched 16-expert Metal dispatches for gate/up.
+  - All 1,227 backbone/attention/GDN/HC/shared/embed/lm_head/vision tensors preserved verbatim in BF16/I64.
+  - All 128 PLE n-gram shards quantized to per-tensor FP8 E4M3 with shared weight_scale (~19.4 GiB).
+  - Official tokenizer-compat/ assets and EXL3 quantization_config in config.json.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import sys
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from tools.exl3_quant.bridge import CODEBOOK_MARKERS, Exl3MetalQuantizer
+
+
+def codebook_marker(codebook: str) -> Optional[Tuple[str, torch.Tensor]]:
+    """Return (suffix, int32 scalar tensor) for an EXL3 codebook, or None for inst3."""
+    cb = codebook.lower()
+    if cb not in CODEBOOK_MARKERS:
+        raise ValueError(f"Unknown EXL3 codebook {codebook!r}; expected one of {tuple(CODEBOOK_MARKERS)}")
+    info = CODEBOOK_MARKERS[cb]
+    if info is None:
+        return None
+    suffix, magic_u32 = info
+    magic_i32 = struct.unpack("<i", struct.pack("<I", magic_u32))[0]
+    return suffix, torch.tensor(magic_i32, dtype=torch.int32)
+
+
+def shard_matches_codebook(keys: List[str], codebook: str, expected_projections: int) -> bool:
+    """Return True when an existing expert shard has the exact tensor count and marker suffix for `codebook`."""
+    marker = codebook_marker(codebook)
+    per_proj = 4 if marker is not None else 3
+    if len(keys) != expected_projections * per_proj:
+        return False
+    if sum(1 for k in keys if k.endswith(".trellis")) != expected_projections:
+        return False
+    if marker is None:
+        return not any(k.endswith((".mul1", ".mcg")) for k in keys)
+    return sum(1 for k in keys if k.endswith(f".{marker[0]}")) == expected_projections
+
+
+def load_gate_up_hessian(hess_dir: Path, layer: int) -> np.ndarray:
+    path = hess_dir / f"layer_{layer:02d}_gate_up.h.bin"
+    raw = path.read_bytes()
+    magic, k, _n = struct.unpack_from("<8sIQ", raw, 0)
+    if magic != b"TFEXL3H1":
+        raise ValueError(f"Bad Hessian magic in {path}: {magic!r}")
+    return np.frombuffer(raw, dtype=np.float64, offset=20).reshape(k, k).copy()
+
+
+def load_down_hessians(hess_dir: Path, layer: int, num_experts: int, inter: int) -> np.ndarray:
+    path = hess_dir / f"layer_{layer:02d}_down.bin"
+    return np.fromfile(path, dtype=np.float64).reshape(num_experts, inter, inter)
+
+
+def quantize_layer_experts(
+    quantizer: Exl3MetalQuantizer,
+    bf16_dir: Path,
+    bf_wm: Dict[str, str],
+    hess_dir: Path,
+    out_dir: Path,
+    layer: int,
+    bits: float = 4.0,
+    codebook: str = "mul1",
+    batch_experts: int = 16,
+    fast_sram: bool = True,
+    seed: int = 0x5446_4558_4C33_0001,
+) -> Tuple[str, List[str], Dict[str, float]]:
+    cb = codebook.lower()
+    marker = codebook_marker(cb)
+    shard_name = f"experts-L{layer:02d}.safetensors"
+    shard_path = out_dir / shard_name
+    base_prefix = f"model.language_model.layers.{layer}.mlp.experts"
+    gu_key = f"{base_prefix}.gate_up_proj"
+    dn_key = f"{base_prefix}.down_proj"
+
+    if shard_path.is_file():
+        with safe_open(bf16_dir / bf_wm[gu_key], framework="pt") as bf:
+            expected_experts = bf.get_slice(gu_key).get_shape()[0]
+        with safe_open(shard_path, framework="pt") as f:
+            keys = list(f.keys())
+        if shard_matches_codebook(keys, cb, expected_experts * 3):
+            print(f"[L{layer:02d}] resuming from existing {shard_name} ({len(keys)} tensors, {cb})", flush=True)
+            return shard_name, keys, {"resumed": 1.0}
+
+    t0 = time.monotonic()
+    with safe_open(bf16_dir / bf_wm[gu_key], framework="pt") as f:
+        gu_all = f.get_tensor(gu_key).float().numpy()  # [E, 2*inter, hidden]
+    with safe_open(bf16_dir / bf_wm[dn_key], framework="pt") as f:
+        dn_all = f.get_tensor(dn_key).float().numpy()  # [E, hidden, inter]
+
+    num_experts, two_inter, hidden = gu_all.shape
+    inter = two_inter // 2
+    assert dn_all.shape == (num_experts, hidden, inter)
+    assert inter % 128 == 0 and hidden % 128 == 0
+
+    h_gu = load_gate_up_hessian(hess_dir, layer)
+    h_dn_all = load_down_hessians(hess_dir, layer, num_experts, inter)
+
+    tensors: Dict[str, torch.Tensor] = {}
+    gu_snrs: List[float] = []
+    gu_proxies: List[float] = []
+    dn_snrs: List[float] = []
+    dn_proxies: List[float] = []
+
+    # 1. Batched gate_proj + up_proj along N (each 512-col slice is an independent 4x128 FWHT block).
+    # Pack [batch_experts, 2*inter, hidden] -> [batch_experts * 2 * inter, hidden] (N_batch, K=hidden).
+    tiles_inter = inter // 16
+    for e0 in range(0, num_experts, batch_experts):
+        e1 = min(num_experts, e0 + batch_experts)
+        cnt = e1 - e0
+        w_batch = np.ascontiguousarray(gu_all[e0:e1].reshape(cnt * two_inter, hidden), dtype=np.float32)
+        qt = quantizer.quantize_layer(
+            w_batch,
+            hessian=h_gu,
+            bits=bits,
+            codebook=cb,
+            transpose_nk=True,
+            out_scales=True,
+            refit_svh=True,
+            fast_sram=fast_sram,
+            seed=seed + layer * 1009 + e0,
+        )
+        gu_snrs.append(qt.stats.snr_db)
+        gu_proxies.append(qt.stats.proxy_err)
+        suh_t = torch.from_numpy(np.ascontiguousarray(qt.suh, dtype=np.float16))
+        for i in range(cnt):
+            e = e0 + i
+            for part_idx, part_name in ((0, "gate_proj"), (1, "up_proj")):
+                slot = 2 * i + part_idx
+                t_slice = np.ascontiguousarray(
+                    qt.trellis[:, slot * tiles_inter : (slot + 1) * tiles_inter, :], dtype=np.int16
+                )
+                svh_slice = np.ascontiguousarray(
+                    qt.svh[slot * inter : (slot + 1) * inter], dtype=np.float16
+                )
+                pfx = f"{base_prefix}.{e}.{part_name}"
+                tensors[f"{pfx}.trellis"] = torch.from_numpy(t_slice)
+                tensors[f"{pfx}.suh"] = suh_t.clone()
+                tensors[f"{pfx}.svh"] = torch.from_numpy(svh_slice)
+                if marker is not None:
+                    tensors[f"{pfx}.{marker[0]}"] = marker[1].clone()
+
+    t_gu = time.monotonic() - t0
+
+    # 2. Per-expert down_proj with each expert's own [512, 512] routed Hessian.
+    t_dn0 = time.monotonic()
+    for e in range(num_experts):
+        w_dn = np.ascontiguousarray(dn_all[e], dtype=np.float32)
+        qt = quantizer.quantize_layer(
+            w_dn,
+            hessian=h_dn_all[e],
+            bits=bits,
+            codebook=cb,
+            transpose_nk=True,
+            out_scales=True,
+            refit_svh=True,
+            fast_sram=fast_sram,
+            seed=seed + layer * 1009 + 500 + e,
+        )
+        dn_snrs.append(qt.stats.snr_db)
+        dn_proxies.append(qt.stats.proxy_err)
+        pfx = f"{base_prefix}.{e}.down_proj"
+        tensors[f"{pfx}.trellis"] = torch.from_numpy(np.ascontiguousarray(qt.trellis, dtype=np.int16))
+        tensors[f"{pfx}.suh"] = torch.from_numpy(np.ascontiguousarray(qt.suh, dtype=np.float16))
+        tensors[f"{pfx}.svh"] = torch.from_numpy(np.ascontiguousarray(qt.svh, dtype=np.float16))
+        if marker is not None:
+            tensors[f"{pfx}.{marker[0]}"] = marker[1].clone()
+    t_dn = time.monotonic() - t_dn0
+
+    tmp_path = out_dir / (shard_name + ".tmp")
+    save_file(tensors, tmp_path)
+    os.replace(tmp_path, shard_path)
+    dt = time.monotonic() - t0
+    stats = {
+        "sec": round(dt, 2),
+        "gu_sec": round(t_gu, 2),
+        "dn_sec": round(t_dn, 2),
+        "gu_snr": round(float(np.mean(gu_snrs)), 2),
+        "gu_proxy": round(float(np.mean(gu_proxies)), 5),
+        "dn_snr": round(float(np.mean(dn_snrs)), 2),
+        "dn_proxy": round(float(np.mean(dn_proxies)), 5),
+    }
+    print(
+        f"[L{layer:02d}/39] {dt:.1f}s (gu={t_gu:.1f}s snr={stats['gu_snr']:.2f}dB px={stats['gu_proxy']:.5f}, "
+        f"dn={t_dn:.1f}s snr={stats['dn_snr']:.2f}dB px={stats['dn_proxy']:.5f}) -> {shard_name}",
+        flush=True,
+    )
+    return shard_name, list(tensors.keys()), stats
+
+
+def write_backbone_bf16(bf16_dir: Path, bf_wm: Dict[str, str], out_dir: Path) -> Dict[str, str]:
+    out_name = "backbone-bf16.safetensors"
+    out_path = out_dir / out_name
+    backbone_keys = [
+        k for k in sorted(bf_wm)
+        if not (k.startswith("model.language_model.layers.") and ".mlp.experts." in k) and "ngram_embedding" not in k
+    ]
+    if out_path.is_file():
+        with safe_open(out_path, framework="pt") as f:
+            if len(f.keys()) == len(backbone_keys):
+                print(f"[backbone] reusing existing {out_name} ({len(backbone_keys)} tensors)", flush=True)
+                return {k: out_name for k in backbone_keys}
+    t0 = time.monotonic()
+    by_shard: Dict[str, List[str]] = {}
+    for k in backbone_keys:
+        by_shard.setdefault(bf_wm[k], []).append(k)
+    bb: Dict[str, torch.Tensor] = {}
+    for sh, keys in sorted(by_shard.items()):
+        with safe_open(bf16_dir / sh, framework="pt") as f:
+            for k in keys:
+                bb[k] = f.get_tensor(k)
+    tmp = out_dir / (out_name + ".tmp")
+    save_file(bb, tmp)
+    os.replace(tmp, out_path)
+    print(f"[backbone] wrote {len(bb)} verbatim tensors to {out_name} in {time.monotonic()-t0:.1f}s", flush=True)
+    return {k: out_name for k in backbone_keys}
+
+
+def quantize_ple_fp8(bf16_dir: Path, bf_wm: Dict[str, str], out_dir: Path) -> Dict[str, str]:
+    ng_keys = sorted(k for k in bf_wm if "ngram_embedding.shard_" in k)
+    assert len(ng_keys) == 128, f"expected 128 ngram shards, got {len(ng_keys)}"
+    scale_key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale"
+    groups = [ng_keys[i : i + 26] for i in range(0, len(ng_keys), 26)]
+    if all((out_dir / f"ple-fp8-{gi:02d}.safetensors").is_file() for gi in range(1, len(groups) + 1)):
+        wm: Dict[str, str] = {}
+        for gi in range(1, len(groups) + 1):
+            fn = f"ple-fp8-{gi:02d}.safetensors"
+            with safe_open(out_dir / fn, framework="pt") as f:
+                for k in f.keys():
+                    wm[k] = fn
+        if len(wm) == 129:
+            print(f"[ple-fp8] reusing existing 5 FP8 PLE shards ({len(wm)} tensors)", flush=True)
+            return wm
+
+    t0 = time.monotonic()
+    amax = 0.0
+    by_shard: Dict[str, List[str]] = {}
+    for k in ng_keys:
+        by_shard.setdefault(bf_wm[k], []).append(k)
+    for sh, keys in sorted(by_shard.items()):
+        with safe_open(bf16_dir / sh, framework="pt") as f:
+            for k in keys:
+                m = float(f.get_tensor(k).abs().max().item())
+                if m > amax:
+                    amax = m
+    scale = torch.tensor(amax / 448.0, dtype=torch.float32)
+    inv_scale = 1.0 / float(scale.item())
+
+    wm_ple: Dict[str, str] = {}
+    for gi, grp in enumerate(groups, 1):
+        out_name = f"ple-fp8-{gi:02d}.safetensors"
+        tensors: Dict[str, torch.Tensor] = {}
+        if gi == 1:
+            tensors[scale_key] = scale
+            wm_ple[scale_key] = out_name
+        for k in grp:
+            with safe_open(bf16_dir / bf_wm[k], framework="pt") as f:
+                t = (f.get_tensor(k).float() * inv_scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+            tensors[k] = t
+            wm_ple[k] = out_name
+        tmp = out_dir / (out_name + ".tmp")
+        save_file(tensors, tmp)
+        os.replace(tmp, out_dir / out_name)
+    print(f"[ple-fp8] quantized 128 PLE shards (amax={amax:.4f}) in {time.monotonic()-t0:.1f}s", flush=True)
+    return wm_ple
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--bf16-dir", type=Path, required=True)
+    ap.add_argument("--hessian-dir", type=Path, required=True)
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--bits", type=float, default=4.0)
+    ap.add_argument("--codebook", choices=tuple(CODEBOOK_MARKERS.keys()), default="mul1")
+    ap.add_argument("--batch-experts", type=int, default=16)
+    ap.add_argument("--workspace-mib", type=int, default=2048)
+    ap.add_argument("--start-layer", type=int, default=0)
+    ap.add_argument("--end-layer", type=int, default=40)
+    args = ap.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    bf_wm = json.loads((args.bf16_dir / "model.safetensors.index.json").read_text())["weight_map"]
+    new_wm: Dict[str, str] = {}
+    all_stats: Dict[str, Dict[str, float]] = {}
+    t_total = time.monotonic()
+
+    with Exl3MetalQuantizer(workspace_mib=args.workspace_mib) as quantizer:
+        for layer in range(args.start_layer, args.end_layer):
+            sh, keys, st = quantize_layer_experts(
+                quantizer,
+                args.bf16_dir,
+                bf_wm,
+                args.hessian_dir,
+                args.out_dir,
+                layer,
+                bits=args.bits,
+                codebook=args.codebook,
+                batch_experts=args.batch_experts,
+            )
+            for k in keys:
+                new_wm[k] = sh
+            all_stats[f"L{layer:02d}"] = st
+
+    new_wm.update(write_backbone_bf16(args.bf16_dir, bf_wm, args.out_dir))
+    new_wm.update(quantize_ple_fp8(args.bf16_dir, bf_wm, args.out_dir))
+
+    # Write model.safetensors.index.json with exact total_size
+    total_size = 0
+    for fn in sorted(set(new_wm.values())):
+        with open(args.out_dir / fn, "rb") as f:
+            hlen = struct.unpack("<Q", f.read(8))[0]
+            hdr = json.loads(f.read(hlen))
+        for k, v in hdr.items():
+            if k != "__metadata__":
+                total_size += v["data_offsets"][1] - v["data_offsets"][0]
+
+    index_obj = {"metadata": {"total_size": total_size}, "weight_map": new_wm}
+    (args.out_dir / "model.safetensors.index.json").write_text(
+        json.dumps(index_obj, indent=2, sort_keys=True) + "\n"
+    )
+
+    # Write updated config.json with EXL3 quantization_config
+    cfg = json.loads((args.bf16_dir / "config.json").read_text())
+    cfg["quantization_config"] = {
+        "quant_method": "exl3",
+        "bits": args.bits,
+        "head_bits": 16,
+        "out_scales": True,
+        "codebook": args.codebook.lower(),
+        "version": "0.1.0",
+    }
+    (args.out_dir / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+
+    # Copy tokenizer-compat/tokenizer.json and auxiliary config files
+    tok_compat = args.bf16_dir / "tokenizer-compat"
+    if (tok_compat / "tokenizer.json").is_file():
+        shutil.copy2(tok_compat / "tokenizer.json", args.out_dir / "tokenizer.json")
+    for aux in (
+        "chat_template.jinja",
+        "tokenizer_config.json",
+        "generation_config.json",
+        "preprocessor_config.json",
+        "processor_config.json",
+        "video_preprocessor_config.json",
+    ):
+        src_aux = args.bf16_dir / aux
+        if not src_aux.is_file() and (tok_compat / aux).is_file():
+            src_aux = tok_compat / aux
+        if src_aux.is_file():
+            shutil.copy2(src_aux, args.out_dir / aux)
+
+    (args.out_dir / "conversion_stats.json").write_text(json.dumps(all_stats, indent=2) + "\n")
+    elapsed = time.monotonic() - t_total
+    print(
+        f"[DONE] {len(new_wm)} tensors, {total_size / 1e9:.2f} GB written to {args.out_dir} in {elapsed / 60:.1f} min",
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
