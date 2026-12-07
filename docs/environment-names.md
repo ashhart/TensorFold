@@ -513,6 +513,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_ROUND_PROF` | tool, test | logs |
 | `TF_DSV41_ROUTER_GROUP_ROT` | tool, test | other |
 | `TF_DSV41_ROWS_CAP` | tool, test | other |
+| `TF_DSV41_SAMPLED_CAL` | tool, test | other |
 | `TF_DSV41_SAMPLING` | tool, test | other |
 | `TF_DSV41_SAMP_BATCH` | tool, test | other |
 | `TF_DSV41_SAMP_STATS` | tool, test | other |

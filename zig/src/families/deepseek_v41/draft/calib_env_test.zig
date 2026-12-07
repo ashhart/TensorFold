@@ -105,6 +105,16 @@ test "code acceptance is default off and rejects invalid flags" {
     Env.pairs = &.{};
 }
 
+test "sampled calibration is default off and rejects invalid flags" {
+    Env.pairs = &.{};
+    try std.testing.expect(!(try calib_env.depthSettings(&Env.get)).sampled_cal);
+    Env.pairs = &.{.{ "TF_DSV41_SAMPLED_CAL", "on" }};
+    try std.testing.expect((try calib_env.depthSettings(&Env.get)).sampled_cal);
+    Env.pairs = &.{.{ "TF_DSV41_SAMPLED_CAL", "maybe" }};
+    try std.testing.expectError(error.InvalidEnvironment, calib_env.depthSettings(&Env.get));
+    Env.pairs = &.{};
+}
+
 const Env = struct {
     var pairs: []const [2][]const u8 = &.{};
     fn get(name: [*:0]const u8) ?[]const u8 {

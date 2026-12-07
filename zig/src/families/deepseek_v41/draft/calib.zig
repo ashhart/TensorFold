@@ -94,6 +94,44 @@ pub const Stats = struct {
     }
 };
 
+/// Dual calibrator separating greedy (T=0) and sampled (T>0) streams deterministically across TP ranks.
+pub const SplitCal = struct {
+    greedy: Calibration,
+    sampled: Calibration,
+
+    pub fn init(gpa: Allocator, positions: usize) !SplitCal {
+        var greedy = try Calibration.init(gpa, positions);
+        errdefer greedy.deinit(gpa);
+        const sampled = try Calibration.init(gpa, positions);
+        return .{ .greedy = greedy, .sampled = sampled };
+    }
+
+    pub fn deinit(c: *SplitCal, gpa: Allocator) void {
+        c.greedy.deinit(gpa);
+        c.sampled.deinit(gpa);
+    }
+
+    pub fn forRegime(c: *SplitCal, is_sampled: bool) *Calibration {
+        return if (is_sampled) &c.sampled else &c.greedy;
+    }
+
+    pub fn forRegimeConst(c: *const SplitCal, is_sampled: bool) *const Calibration {
+        return if (is_sampled) &c.sampled else &c.greedy;
+    }
+
+    pub fn factor(c: *const SplitCal, j: usize, is_sampled: bool) f64 {
+        return c.forRegimeConst(is_sampled).factor(j);
+    }
+
+    pub fn q(c: *const SplitCal, j: usize, p: f64, is_sampled: bool) f64 {
+        return c.forRegimeConst(is_sampled).q(j, p);
+    }
+
+    pub fn record(c: *SplitCal, probs: []const f64, keep: usize, is_sampled: bool) void {
+        c.forRegime(is_sampled).record(probs, keep);
+    }
+};
+
 test "the factor moves toward kept over summed confidence" {
     const gpa = std.testing.allocator;
     var c = try Calibration.init(gpa, 5);
@@ -102,4 +140,17 @@ test "the factor moves toward kept over summed confidence" {
     for (0..50) |_| c.record(&.{ 0.5, 0.5 }, 3); // both drafts kept every time at confidence 0.5
     try std.testing.expect(c.factor(0) > 1.5 and c.factor(9) == c.factor(4));
     try std.testing.expectEqual(q_max, c.q(0, 0.9));
+}
+
+test "split calibration isolates greedy and sampled regimes" {
+    const gpa = std.testing.allocator;
+    var sc = try SplitCal.init(gpa, 5);
+    defer sc.deinit(gpa);
+    for (0..40) |_| {
+        sc.record(&.{ 0.5, 0.5 }, 3, false); // greedy keeps every draft
+        sc.record(&.{ 0.5, 0.5 }, 1, true); // sampled rejects the first draft
+    }
+    try std.testing.expect(sc.factor(0, false) > 1.5);
+    try std.testing.expect(sc.factor(0, true) < 0.4);
+    try std.testing.expect(sc.q(0, 0.5, false) > sc.q(0, 0.5, true));
 }
