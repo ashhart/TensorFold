@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Native Metal: share the prompt-cache room callback and host tests via core/cache_room.zig (#6960). Thanks to @BlivionIaG.
+
 - Qwen4 Metal: store TFQ6 expert block quantized rows as FP32 for the dot kernel, keeping identical bits (#6961). Thanks to @hobbesd.
 
 - Qwen4 Metal: ordinary prefill projects only its last LM-head row, matching CUDA (#6962). Thanks to @hobbesd.
