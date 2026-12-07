@@ -4,6 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Spark2.5 on Metal: share stacked projection matrices once per model instead of duplicating per layer, cutting Metal residency footprint with identical outputs (#3379). Thanks to @jschmied.
+
+- Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps main's add) the bf16 vector add stays correctly rounded when a normal operand meets a subnormal on a device that flushes subnormals, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
+- Qwen27 Metal: logprobs now serve — the first token's prompt-row logprob and each verify window's rows come from saved bf16 logits, with two seeded runs hashing identically (#6832). Thanks to @mikolaj92.
+
 - Qwen4 / Qwen3.5 Metal: add opt-in Neural Engine prompt-MLP column sharing (`TF_ANE_COLUMNS`, disabled by default with unchanged GPU default path) (#6435). Thanks to @joshuaswarren.
 
 - Automatic serving can admit up to 64 parallel streams when each backend's measured cache and drafter budgets allow, with complete fixed-lane and drafted-stream memory accounting (#4821).
