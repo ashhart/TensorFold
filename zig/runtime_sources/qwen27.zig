@@ -44,6 +44,7 @@ pub fn add(s: *Set) !void {
     try s.fragments("sensenova", "bf16_linear", ksrc.qwen27_bf16_linear);
     try s.fragments("sensenova", "awq_w4a16", ksrc.qwen27_awq_w4a16);
     try s.raw("qwen27", "moe-pocket", ksrc.qwen3_5_moe_pocket);
+    try s.raw("qwen27", "dspine", ksrc.qwen27_dspine);
 }
 
 fn attentionOrigins(s: *Set, prompt: bool, paged: bool) ![]const []const u8 {

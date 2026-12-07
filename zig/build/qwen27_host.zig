@@ -163,6 +163,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         }) }));
         b.step("test-qwen27-gpu-ring-host", "Qwen27 Metal GPU next-token draw policy and lanes gpu_tokens parity on the CPU").dependOn(&ring_host.step);
         test_step.dependOn(&ring_host.step);
+        dspineHost(b, dspineRecording(b));
         fullCacheHost(b, mods.engine, api, mods.metal, mods.living);
         b.step("test-sensenova-mtp-scratch-host", "SenseNova MTP scratch allocation sizes on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.engine, .filters = &.{"mtp scratch"} })).step);
         const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
@@ -193,6 +194,7 @@ pub fn compileHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.M
     inline for (.{ "dflash_checkpoint.zig", "dflash_projection.zig", "dflash_affine.zig" }) |file| tryNames(b, &dense_names, @embedFile("../src/core/" ++ file));
     tryNames(b, &dense_names, @embedFile("../src/families/qwen3_5/config.zig"));
     b.step("test-qwen-dense-geometry-host", "Dense config and full-size packed headers without shaders or a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = dense_names.items })).step);
+    dspineHost(b, engine);
     const api = engine.import_table.get("engine_api") orelse b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     // memory_controller.zig imports living: the engine's own, as residency_host.zig gives its host module
     const living = engine.import_table.get("living") orelse b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = b.graph.host, .link_libc = true });
@@ -274,4 +276,33 @@ fn tryNames(b: *std.Build, names: *std.ArrayList([]const u8), text: []const u8) 
         names.append(b.allocator, rest[0..end]) catch @panic("OOM");
         rest = rest[end + 1 ..];
     }
+}
+
+/// DSpine's portable contracts share the real engine types and run no shader or device work.
+fn dspineHost(b: *std.Build, engine: *std.Build.Module) void {
+    const dspine = b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{ "DSpine config:", "DSpine 27B", "DSpine inventory:", "DSpine host", "DSpine mask:", "DSpine table:", "DSpine narrowed:", "DSpine checkpoint:", "DSpine TG:", "DSpine kernel parameter" } }));
+    b.step("test-qwen27-dspine-host", "DSpine checkpoint, bridge, table and mask contracts without a GPU").dependOn(&dspine.step);
+    const api = engine.import_table.get("engine_api").?;
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "metal", .module = engine.import_table.get("metal").? }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api }, .{ .name = "lanes", .module = engine.import_table.get("lanes").? } };
+    const info = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_dspine_info_test.zig"), .target = b.graph.host, .link_libc = true, .imports = imports });
+    b.step("test-qwen27-dspine-info-host", "DFlash and DSpine KV metadata from loaded dimensions without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = info })).step);
+    if (b.graph.host.result.os.tag == .macos) return;
+    const grants = b.createModule(.{ .root_source_file = b.path("zig/src/native/qwen27_shared_policy_test.zig"), .target = b.graph.host, .link_libc = true, .imports = imports });
+    b.step("test-qwen27-grants-host", "Shared native draft grants and path scores without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = grants })).step);
+}
+
+/// The existing recording facade keeps portable lane-policy tests off Darwin system calls.
+fn dspineRecording(b: *std.Build) *std.Build.Module {
+    const target = b.graph.host;
+    const metal = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = target });
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .link_libc = true });
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const engine = b.createModule(.{ .root_source_file = b.path("zig/src/tensorfold.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{
+        .{ .name = "metal", .module = metal },
+        .{ .name = "lanes", .module = lanes },
+        .{ .name = "engine_api", .module = api },
+        .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
+    } });
+    _ = @import("qwen27.zig").engineModules(b, target, metal, engine.import_table.get("kernel_sources").?, engine);
+    return engine;
 }
