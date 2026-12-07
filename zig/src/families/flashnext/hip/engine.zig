@@ -108,6 +108,7 @@ pub const Engine = struct {
         var own: hip.Startup = .{ .link = if (o.world > 1) (o.group orelse return error.NoGroup).link() else null };
         const steps = o.startup orelse &own;
         const e = try gpa.create(Engine);
+        e.stage_from = 0;
         errdefer gpa.destroy(e);
         e.gpa = gpa;
         e.io = io;
