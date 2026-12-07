@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
+
 - Prompt cache: entries being spilled to or restored from SSD are pinned against eviction; opt-in exact reply-end snapshots on LaneHost, Qwen4 and Flash Next Metal.
 
 - LFM3 on Metal: `TF_LFM3_PARALLEL_REPAIR=1` repairs extended-range attention with independent chunk partials merged in the serial order, so outputs match the serial repair byte for byte; off by default (#4505).
