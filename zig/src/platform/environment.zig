@@ -399,8 +399,8 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
         return n;
     }
     if (r.kind == .toggle) return toggle(r, text) orelse error.InvalidEnvironment;
-    if (r.kind == .names) return try nameCount(r, text);
-    if (r.kind == .pairs) return try pairCount(r, text);
+    if (r.kind == .names) return try words.nameCount(r, text);
+    if (r.kind == .pairs) return try words.pairCount(r, text);
     // a path travels as 0, its text read by `path`; the file itself is its reader's to check
     if (r.kind == .path) return if (for (text) |ch| {
         if (ch < 0x20 or ch == 0x7f) break true;
@@ -435,29 +435,6 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (r.kind == .prompt and (n < 128 or n > 2048 or n % 16 != 0)) return error.InvalidEnvironment;
     if (std.mem.eql(u8, name, "TF_ROCE_GID_INDEX") and n > std.math.maxInt(c_int)) return error.InvalidEnvironment;
     return n;
-}
-
-/// A comma-separated list's nonblank entries, from one to the row's `max`, without control characters: their count.
-fn nameCount(r: Rule, text: []const u8) Error!u64 {
-    for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
-    var n: u64 = 0;
-    var it = std.mem.tokenizeScalar(u8, text, ',');
-    while (it.next()) |w| n += @intFromBool(std.mem.trim(u8, w, " ").len != 0);
-    return if (n == 0 or n > r.max) error.InvalidEnvironment else n;
-}
-
-/// A comma-separated `a:b` list's shape: one to `max` entries, each a colon between nonblank sides.
-fn pairCount(r: Rule, text: []const u8) Error!u64 {
-    for (text) |ch| if (ch < 0x20 or ch == 0x7f) return error.InvalidEnvironment;
-    var n: u64 = 0;
-    var it = std.mem.splitScalar(u8, text, ',');
-    while (it.next()) |w| {
-        n += 1;
-        const at = std.mem.indexOfScalar(u8, w, ':') orelse return error.InvalidEnvironment;
-        if (std.mem.indexOfScalarPos(u8, w, at + 1, ':') != null) return error.InvalidEnvironment;
-        if (std.mem.trim(u8, w[0..at], " ").len == 0 or std.mem.trim(u8, w[at + 1 ..], " ").len == 0) return error.InvalidEnvironment;
-    }
-    return if (n > r.max) error.InvalidEnvironment else n;
 }
 
 /// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
