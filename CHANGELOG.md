@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- inkling2 cuda: Mini's prompt experts take 128-row items, one weight decode for 128 rows (#6529). Thanks to @jschmied.
+
 - Server: `TF_SSE_KEEPALIVE_DELTA=1` (default off) sends a direct chat stream's keepalive as a chunk with an empty content delta instead of an SSE comment, for clients that time out a long prompt fill when they see no data. Thanks to @sxuff (github.com/sxuff/glm53-flash-single-spark)
 
 - qwen27: 8-bit g64 weights on the reg kernel, at the lane kernel's K split (#6099). Thanks to @MichaelARomig.
