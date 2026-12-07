@@ -24,7 +24,7 @@ using dsv41_x3seg::MAXSEG;
 using dsv41_x3seg::pdl_trigger;
 using dsv41_x3seg::pdl_wait;
 
-// k steps a load group and a lane's words of a group (whole 16-byte chunks); kernels built for K2 4-12, layout to 16
+// k steps a load group and a lane's words of a group (whole 16-byte chunks); kernels built for K2 4-12 and 16
 __host__ __device__ constexpr int group_steps(int K2) { return K2 == 16 ? 1 : 2; }
 template <int K2>
 __host__ __device__ constexpr int gwords() { return group_steps(K2) * K2; }
@@ -125,32 +125,77 @@ __global__ void __launch_bounds__(WK * 32, MINB) lanes_linear_kernel(const LinTa
         const int r0 = m0 + (g < R ? g : R - 1), r1 = m0 + (g + 8 < R ? g + 8 : R - 1);
         const half* x0 = xh + (size_t)r0 * K;
         const half* x1 = xh + (size_t)r1 * K;
-        uint32_t cur[GW], nxt[GW];
-        if (groups > 0) load_group(base, cur);
-        if (pass == 0) pdl_wait();                            // weights above, xh / Z / counters below
-        uint32_t a[4], an[4];
-        if (steps > 0) load_a(x0, x1, kt0, t, a);
+        if constexpr (K2 != 16) {
+            uint32_t cur[GW], nxt[GW];
+            if (groups > 0) load_group(base, cur);
+            if (pass == 0) pdl_wait();                            // weights above, xh / Z / counters below
+            uint32_t a[4], an[4];
+            if (steps > 0) load_a(x0, x1, kt0, t, a);
 #pragma unroll 1
-        for (int gi = 0; gi < groups; ++gi) {
-            if (gi + 1 < groups) load_group(base + (size_t)(gi + 1) * gstride, nxt);
+            for (int gi = 0; gi < groups; ++gi) {
+                if (gi + 1 < groups) load_group(base + (size_t)(gi + 1) * gstride, nxt);
 #pragma unroll
-            for (int st = 0; st < G; ++st) {
-                const int i = gi * G + st;
-                if (i + 1 < steps) load_a(x0, x1, kt0 + i + 1, t, an);   // the next step's input, one step early
+                for (int st = 0; st < G; ++st) {
+                    const int i = gi * G + st;
+                    if (i + 1 < steps) load_a(x0, x1, kt0 + i + 1, t, an);   // the next step's input, one step early
+#pragma unroll
+                    for (int j = 0; j < 8; j += 2) {
+                        uint32_t b[2][2][2];
+                        pair_frags<K2, CB>(cur, st, j, lane, b);
+                        mma16816(acc[j][0], a, b[0][0]);
+                        mma16816(acc[j][1], a, b[0][1]);
+                        mma16816(acc[j + 1][0], a, b[1][0]);
+                        mma16816(acc[j + 1][1], a, b[1][1]);
+                    }
+#pragma unroll
+                    for (int c = 0; c < 4; ++c) a[c] = an[c];
+                }
+#pragma unroll
+                for (int c = 0; c < GW; ++c) cur[c] = nxt[c];
+            }
+        } else {
+            // Stream one uint4 tile-pair chunk ahead and decode one tile at a time to stay 0-spill on sm_121.
+            uint4 cur_u = make_uint4(0u, 0u, 0u, 0u);
+            if (groups > 0) cur_u = __ldg(reinterpret_cast<const uint4*>(base));
+            if (pass == 0) pdl_wait();                            // weights above, xh / Z / counters below
+            uint32_t a[4];
+            if (steps > 0) load_a(x0, x1, kt0, t, a);
+#pragma unroll 1
+            for (int gi = 0; gi < groups; ++gi) {
+                const uint32_t* gbase = base + (size_t)gi * gstride;
+                uint32_t an[4];
 #pragma unroll
                 for (int j = 0; j < 8; j += 2) {
-                    uint32_t b[2][2][2];
-                    pair_frags<K2, CB>(cur, st, j, lane, b);
-                    mma16816(acc[j][0], a, b[0][0]);
-                    mma16816(acc[j][1], a, b[0][1]);
-                    mma16816(acc[j + 1][0], a, b[1][0]);
-                    mma16816(acc[j + 1][1], a, b[1][1]);
+                    uint4 nxt_u = make_uint4(0u, 0u, 0u, 0u);
+                    if (j < 6) {
+                        nxt_u = __ldg(reinterpret_cast<const uint4*>(gbase + ((j >> 1) + 1) * 128));
+                    } else {
+                        if (gi + 1 < groups) nxt_u = __ldg(reinterpret_cast<const uint4*>(gbase + gstride));
+                        if (gi + 1 < steps) load_a(x0, x1, kt0 + gi + 1, t, an);
+                    }
+                    const uint32_t tails = (cur_u.y & 0xffffu) | (cur_u.w << 16);
+                    const uint32_t pre = __shfl_sync(0xffffffffu, tails, (lane + 31) & 31);
+#pragma unroll
+                    for (int h = 0; h < 2; ++h) {
+                        const uint32_t hi = h ? cur_u.z : cur_u.x;
+                        const uint32_t lo = h ? cur_u.w : cur_u.y;
+                        const uint32_t p = h ? (pre >> 16) : pre;
+                        uint32_t b0[2] = {
+                            decode2<CB>(((p << 8) | (hi >> 24)) & 0xffffu, hi >> 16),
+                            decode2<CB>((hi >> 8) & 0xffffu, hi & 0xffffu)
+                        };
+                        mma16816(acc[j + h][0], a, b0);
+                        uint32_t b1[2] = {
+                            decode2<CB>(((hi << 8) | (lo >> 24)) & 0xffffu, lo >> 16),
+                            decode2<CB>((lo >> 8) & 0xffffu, lo & 0xffffu)
+                        };
+                        mma16816(acc[j + h][1], a, b1);
+                    }
+                    cur_u = nxt_u;
                 }
 #pragma unroll
                 for (int c = 0; c < 4; ++c) a[c] = an[c];
             }
-#pragma unroll
-            for (int c = 0; c < GW; ++c) cur[c] = nxt[c];
         }
 
         if (m0 + 16 >= M) pdl_trigger();                     // the last pass's weights are read
@@ -336,7 +381,7 @@ void dsv41_dense3_linear_cuda(const at::Tensor& xh, const std::vector<at::Tensor
         return;                                                                                                    \
     }
 #define TF_D3_WIDTH(K2_) TF_D3_LAUNCH(K2_, 4, 3) TF_D3_LAUNCH(K2_, 4, 4) TF_D3_LAUNCH(K2_, 8, 1) TF_D3_LAUNCH(K2_, 8, 2)
-    TF_D3_WIDTH(4) TF_D3_WIDTH(6) TF_D3_WIDTH(8) TF_D3_WIDTH(10) TF_D3_WIDTH(12)   // mul1; 8 bits: no attention matrix
+    TF_D3_WIDTH(4) TF_D3_WIDTH(6) TF_D3_WIDTH(8) TF_D3_WIDTH(10) TF_D3_WIDTH(12) TF_D3_WIDTH(16)
 #undef TF_D3_WIDTH
 #undef TF_D3_LAUNCH
     TORCH_CHECK(false, "dense3: unsupported EXL3 width / warps / blocks: K2=", K2, " WK=", WK, " MINB=", minb);
@@ -368,7 +413,7 @@ void dsv41_dense3_unpack_cuda(const at::Tensor& T, at::Tensor& W, int64_t stride
         C10_CUDA_KERNEL_LAUNCH_CHECK();                                                                            \
         return;                                                                                                    \
     }
-    TF_D3_UNPACK(4) TF_D3_UNPACK(6) TF_D3_UNPACK(8) TF_D3_UNPACK(10) TF_D3_UNPACK(12)
+    TF_D3_UNPACK(4) TF_D3_UNPACK(6) TF_D3_UNPACK(8) TF_D3_UNPACK(10) TF_D3_UNPACK(12) TF_D3_UNPACK(16)
 #undef TF_D3_UNPACK
     TORCH_CHECK(false, "dense3: unsupported EXL3 width K2=", K2);
 }
@@ -404,4 +449,10 @@ template __global__ void dsv41_dense3::lanes_linear_kernel<12, 2, 4, 4>(const ds
 template __global__ void dsv41_dense3::lanes_linear_kernel<12, 2, 8, 1>(const dsv41_x3seg::LinTable, int, int);
 template __global__ void dsv41_dense3::lanes_linear_kernel<12, 2, 8, 2>(const dsv41_x3seg::LinTable, int, int);
 template __global__ void dsv41_dense3::lanes_unpack_kernel<12, 2>(const uint32_t* __restrict__, half* __restrict__, int,
+    int64_t, int64_t);
+template __global__ void dsv41_dense3::lanes_linear_kernel<16, 2, 4, 3>(const dsv41_x3seg::LinTable, int, int);
+template __global__ void dsv41_dense3::lanes_linear_kernel<16, 2, 4, 4>(const dsv41_x3seg::LinTable, int, int);
+template __global__ void dsv41_dense3::lanes_linear_kernel<16, 2, 8, 1>(const dsv41_x3seg::LinTable, int, int);
+template __global__ void dsv41_dense3::lanes_linear_kernel<16, 2, 8, 2>(const dsv41_x3seg::LinTable, int, int);
+template __global__ void dsv41_dense3::lanes_unpack_kernel<16, 2>(const uint32_t* __restrict__, half* __restrict__, int,
     int64_t, int64_t);
