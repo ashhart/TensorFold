@@ -20,12 +20,13 @@ pub const cuda = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles", .symbol = "tf_ink2_rowdot_tiles", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 106, .static = 24576, .bound = 256 }, .{ .regs = 106, .static = 24576, .bound = 256 } } },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles_bf16", .symbol = "tf_ink2_rowdot_tiles_bf16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 97, .static = 24576, .bound = 256 }, .{ .regs = 95, .static = 24576, .bound = 256 }, .{ .regs = 95, .static = 24576, .bound = 256 } } },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_tiles_bf16_staged", .symbol = "tf_ink2_rowdot_tiles_bf16_staged", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 127, .static = 24576, .bound = 256 }, .{ .regs = 127, .static = 24576, .bound = 256 }, .{ .regs = 127, .static = 24576, .bound = 256 }, .{ .regs = 128, .static = 24576, .bound = 256 }, .{ .regs = 128, .static = 24576, .bound = 256 } }, .later_pending = true },
-    .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_bf16_64x16", .symbol = "tf_ink2_rowdot_bf16_64x16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = .{ .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 158, .static = 20480, .bound = 256 }, .{ .regs = 158, .static = 20480, .bound = 256 } } },
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_prompt_tail", .symbol = "tf_ink2_prompt_tail", .image = "inkling2_rows", .threads = 32, .min_sm = 80 }, .usage = .{ .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 24, .static = 0, .bound = 32 }, .{ .regs = 24, .static = 0, .bound = 32 } } },
 };
-/// The 64x16 prompt kernel's measured override for nvcc 13.2 through 13.4.
-pub const cuda_132 = [_]registry.Override{
-    .{ .name = "inkling2 ops tf_ink2_rowdot_bf16_64x16", .usage = .{ .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 233, .static = 20480, .bound = 256 }, .{ .regs = 198, .static = 20480, .bound = 256 }, .{ .regs = 198, .static = 20480, .bound = 256 } } },
+/// nvcc 13.2's, where it differs: pending (no 13.2 compiler measured).
+pub const cuda_132 = [_]registry.Override{};
+/// The 64x16 prompt kernel, pending a fixed-source SM120 run: its 198/158 registers predate per-product rounding.
+pub const pending = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_bf16_64x16", .symbol = "tf_ink2_rowdot_bf16_64x16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = registry.none },
 };
 /// nvcc 13.3's, where it differs.
 pub const cuda_133 = [_]registry.Override{
@@ -34,6 +35,16 @@ pub const cuda_133 = [_]registry.Override{
     .{ .name = "inkling2 ops tf_ink2_rowdot_tiles", .usage = .{ .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 98, .static = 24576, .bound = 256 }, .{ .regs = 114, .static = 24576, .bound = 256 }, .{ .regs = 114, .static = 24576, .bound = 256 } } },
     .{ .name = "inkling2 ops tf_ink2_prompt_tail", .usage = .{ .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 } } },
 };
+
+test "Inkling 2 glue: the 64x16 prompt kernel's compiler usage stays pending on every compiler" {
+    const std = @import("std");
+    for (pending) |r| {
+        for (cuda) |measured| try std.testing.expect(!std.mem.eql(u8, measured.launch.symbol, r.launch.symbol));
+        for ([_]?@import("limits.zig").Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 4 } }) |v|
+            try std.testing.expectEqualDeep(registry.none, registry.usageFor(r, v));
+        try std.testing.expect(try registry.checkCuda(std.testing.allocator, &.{r}, true) > 0);
+    }
+}
 
 test "Inkling 2 glue: every launch is registered once and qualifies" {
     const std = @import("std");

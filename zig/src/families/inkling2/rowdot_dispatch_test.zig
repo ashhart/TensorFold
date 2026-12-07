@@ -54,6 +54,13 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
         try std.testing.expectEqual([3]u32{ @intCast(if (tiled) (c.rows + 31) / 32 else c.rows), @intCast((c.outs + (if (tiled) @as(usize, 15) else 7)) / (if (tiled) @as(usize, 16) else 8)), 1 }, Fake.grid);
         if (tiled) try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]) else try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
     };
+    k.prompt_64x16 = null; // not SM120: both prompt shapes fall back to the staged 32x16 kernel and its grid
+    for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
+        try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
+        try std.testing.expectEqual(@as(usize, 13), Fake.function);
+        try std.testing.expectEqual([3]u32{ 64, @intCast(shape[0] / 16), 1 }, Fake.grid);
+        try std.testing.expectEqualSlices(u64, &.{ 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], 0 }, &Fake.args);
+    }
 }
 
 test "rowdot dispatch streams 8 MiB+ weights below the tiles at every row count" {
