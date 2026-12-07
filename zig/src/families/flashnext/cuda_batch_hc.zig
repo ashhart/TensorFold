@@ -133,6 +133,10 @@ test "multi-part NVFP4 projections execute each part with its own global scale o
             self.log[self.n.*] = .{ .kind = .mm, .scale = wt_.scale, .out = dst, .w = wt_.n, .rows = rows };
             self.n.* += 1;
         }
+        pub fn projectionMatmul(self: @This(), stream: u8, x: u64, k: usize, rows: usize, proj: wt.Q4, dst: u64, part: u64, out_kind: cuda.qmmf.Out) !void {
+            const native = proj.native orelse return error.UnexpectedTensor;
+            try self.nativeMatmul(stream, x, k, rows, native, dst, part, out_kind);
+        }
     };
     const FakeTri = struct {
         pub fn hcReduceAct(_: @This(), _: u64, _: u64, _: u64, _: u64, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) !void {}
