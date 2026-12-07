@@ -106,3 +106,26 @@ test "glm request starts: a kept state off the new request's cold cuts, or over 
         try std.testing.expectEqual(if (c.why == null) c.at else 0, s.cached); // refused: the pass starts at 0
     }
 }
+
+test "GLM CUDA admission: the window boundary is opening's, with no wrapped row count" {
+    const cap: usize = 1_048_576;
+    const rows = fw.window_rows;
+    try std.testing.expect(Lanes.overCapacity(cap - rows, 0, cap)); // the exact boundary is refused
+    try std.testing.expect(!Lanes.overCapacity(cap - rows - 1, 0, cap)); // one row under it fits
+    try std.testing.expect(Lanes.overCapacity(0, cap - rows, cap)); // an empty prompt, the reply fills it
+    try std.testing.expect(Lanes.overCapacity(cap, 0, cap)); // a prompt at the capacity itself
+    try std.testing.expect(Lanes.overCapacity(std.math.maxInt(u32), std.math.maxInt(u32), cap)); // widened: no wrap
+    try std.testing.expect(!Lanes.overCapacity(131_155, 32_768, cap)); // the issue's request fits
+}
+
+test "GLM CUDA admission: refuse names the window and passes a request that fits" {
+    var e: engine.Engine = undefined;
+    e.gpa = std.testing.allocator;
+    e.capacity = 4096;
+    e.pages = null;
+    var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
+    defer self.lanes.deinit(e.gpa);
+    try std.testing.expect(self.refuse(100, 100) == null);
+    const why = self.refuse(4096, 0).?;
+    try std.testing.expectEqualStrings(@import("cuda_lanes.zig").over_capacity_why, why);
+}

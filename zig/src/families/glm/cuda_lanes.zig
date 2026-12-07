@@ -16,8 +16,11 @@ const ring = 1024;
 /// The widest verify window: the pending token and a copy (the lane core proposes them), as the decode buffers hold.
 pub const max_rows = fw.window_rows;
 const max_held = dflash.BLOCK - 1; // a DFlash2 block's drafts (the MTP head's chains stop at max_drafts)
-const shared_head_drafts = 3; // an MTP chain's most drafts in a shared round, whose chains step stream by stream
 const copy_policy = @import("cuda_copy_policy.zig");
+const facts_mod = @import("cuda_lanes_facts.zig");
+/// A refused request's words: the server answers with these rather than failing its pass on a rank.
+pub const over_capacity_why = "this request's prompt, reply and verify window do not fit the engine's context window: lower the prompt or max_tokens";
+pub const over_table_why = "this request's keys and values exceed the engine's KV page table or pool: lower the prompt or max_tokens";
 const lane_costs = @import("cuda_lane_costs.zig");
 /// A stream's place in the backend: its sequence's slot, the rows its last verify left uncommitted, its held drafts.
 pub const Lane = struct {
@@ -103,37 +106,7 @@ pub const Lanes = struct {
 
     /// Round loop facts: copies up to max_rows, head chains to max_drafts, shared windows unless TF_GLM_SHARED=0.
     pub fn facts(self: *const Lanes) lanes.Model {
-        const block = self.x.e.drafter != null;
-        const priced = block and self.x.e.m.priced_windows;
-        const drafting = self.x.e.mtp;
-        const costs = if (block and !priced) null else if (self.costs) |*c| c else null;
-        const sharing = drafting and !self.alone;
-        return .{
-            .priced_windows = priced,
-            .fixed_draft_block = priced,
-            .plain_guard = priced,
-            .lone_cost_tile = if (priced) 16 else 0,
-            .allocate_shared_drafts = drafting and !block, // cut chances would price a block's stream at none
-            .exact_width = if (drafting) max_rows else 1,
-            .first_copy_rows = 4, // a first copy starts narrow; it grows as its tokens land
-            .mtp = drafting,
-            .speculate = drafting,
-            .speculate_early = false,
-            .drafts = if (block) max_held else engine.max_drafts,
-            .draft_streams = block, // one block pass drafts every stream of the round
-            .mtp_step_ms = if (costs) |c| c.step_ms else if (block) 1.6 / @as(f64, max_held) else 0, // a block's seven drafts share one pass
-            .shared_step_ms = if (costs == null) null else 0,
-            .draft_probabilities = block or self.mtp_confidence != null, // chances size each window (DFlash2's by the costs)
-            .draft_confidence = if (block) null else self.mtp_confidence,
-            .window_costs = if (costs) |c| &c.window else if (block) &copy_policy.window_costs else &.{},
-            .shared_costs = if (block) &copy_policy.shared_costs else &.{}, // DFlash2's shared rounds keep main's prices
-            .window_costs_lone = costs != null, // timed windows are one stream's: shared rounds keep the rule they had
-            .shared_drafts = if (block) 0 else shared_head_drafts,
-            .floor_rates = !block, // a chain's step costs a forward: --mtp-confidence cuts the rates' depth, not max_drafts
-            .hidden_rows = sharing,
-            .batch_rows = if (sharing) engine.shared_rows else 0,
-            .max_streams = if (sharing) engine.max_shared else 1,
-        };
+        return facts_mod.of(self);
     }
 
     /// Root/context copies use the same verify/keep path and shared cost allocator as every target window.
@@ -401,6 +374,26 @@ pub const Lanes = struct {
     pub fn fits(self: *const Lanes, prompt: usize, max_tokens: usize) bool {
         const p = self.x.e.pages orelse return true;
         return p.fits(prompt, max_tokens);
+    }
+
+    /// Whether a prompt, its reply and a last window pass `capacity`: `opening`'s own bound, never wrapped.
+    pub fn overCapacity(prompt: usize, max_tokens: usize, capacity: usize) bool {
+        const rows = std.math.add(u64, prompt, max_tokens) catch return true;
+        const end = std.math.add(u64, rows, max_rows) catch return true;
+        return end >= capacity;
+    }
+
+    /// Why a request can never fit this engine (null: it may), for the lane host's admission before any pass.
+    pub fn refuse(self: *const Lanes, prompt: usize, max_tokens: usize) ?[]const u8 {
+        if (overCapacity(prompt, max_tokens, self.x.e.capacity)) {
+            if (!@import("builtin").is_test) std.log.err("request refused at admission: prompt {d} + max_tokens {d} + window {d} >= capacity {d}", .{ prompt, max_tokens, max_rows, self.x.e.capacity });
+            return over_capacity_why;
+        }
+        if (self.x.e.pages) |p| if (p.tableRefusal(prompt, max_tokens)) {
+            if (!@import("builtin").is_test) std.log.err("request refused at admission: prompt {d} + max_tokens {d} exceed the KV pages' table", .{ prompt, max_tokens });
+            return over_table_why;
+        };
+        return null;
     }
 
     /// A prompt pass with images: rank 0's tower encodes those past `from`, then every rank holds their rows.
