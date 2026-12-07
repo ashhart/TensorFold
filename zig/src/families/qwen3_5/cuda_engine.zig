@@ -77,8 +77,8 @@ pub const Engine = struct {
     g: Geometry,
     geo: Geo,
     stream: cuda.Stream,
-    mods: [20]cuda.Module,
-    /// The verify's GPU tree round (cuda_tree_round.zig), beside the row scratch its launches read.
+    mods: [19]cuda.Module,
+    /// The verify's GPU tree round, made only under TF_QWEN35_GPU_ACCEPT=1; null accepts on the host.
     round: ?@import("cuda_tree_round.zig").Round = null,
     kv8: bool, // attention caches as e4m3 rows with a scale each
     attention_all_rows: bool = false, // exact opt-in all-length BF16 rows for multi-row decode windows
@@ -240,6 +240,7 @@ pub const Engine = struct {
         e.verify_rows = most_verify;
         e.kv8 = kv8;
         e.attention_all_rows = try @import("cuda_attention.zig").allRows();
+        e.round = null; // the engine starts undefined; only the opt-in below makes a round
         e.rope_table = 0; // plain rope until cuda_rope.zig uploads a YaRN table (the engine starts undefined)
         e.rope_buf = null;
         e.window_rows = most_window;
@@ -274,15 +275,15 @@ pub const Engine = struct {
         errdefer hosted.release(e);
         try e.arena.fill8(0, null); // touched once now: the driver commits memory on first touch, slowly
         const kk = cuda.kernels;
-        const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill, kk.tree_round };
+        const images = [_][]const u8{ kk.qmm_group, kk.qmm_prefill, kk.lane_gemv, kk.affine4_pack, kk.qwen35, kk.sample, kk.qwen35_keep, kk.affine8, kk.affine_prefill, kk.qwen35_kv8, kk.experts, kk.experts_prefill, kk.experts_pack, kk.moe, kk.experts3, kk.experts3_prefill, kk.prefill_attention, kk.gdn_prefill, kk.w4a8_prefill };
         var loaded: usize = 0;
         errdefer for (e.mods[0..loaded]) |*m| m.unload();
         for (images, 0..) |img, i| {
             e.mods[i] = try cuda.Module.load(d, img);
             loaded += 1;
         }
-        e.round = try @import("cuda_tree_round.zig").Round.init(d, e.mods[e.mods.len - 1]);
-        errdefer if (e.round) |*r| r.deinit(); // a later failure frees the round's four buffers before the modules unload
+        if (try @import("cuda_gpu_accept.zig").enabled()) e.round = try @import("cuda_tree_round.zig").Round.init(d);
+        errdefer if (e.round) |*r| r.deinit(); // a later failure frees the round's buffers and its module
         if (g.loop) |c| if (c.mhc) |m| {
             e.mhc = try @import("cuda_mhc.zig").Runtime.load(d, m);
         };
