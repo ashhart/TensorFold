@@ -22,3 +22,19 @@ test "Inkling memory: unchanged default and named effort render identical comple
     try check("{\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.9");
     try check("{\"reasoning_effort\":\"medium\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}", "0.7");
 }
+
+test "Inkling memory: request reset retains the host server without a Vulkan Context" {
+    var engine: server.ServerEngine = .{ .a = std.testing.allocator, .backend = .{ .standard = undefined }, .tok = undefined, .model_name = "host", .stream_started = true };
+    engine.beginRequest();
+    try std.testing.expect(engine.ctx == null);
+    try std.testing.expect(!engine.stream_started);
+    var ctx: @import("gpu.zig").Context = undefined;
+    ctx.last_memory_failure = .{ .operation = .buffer, .context = 8192, .needed = 4096, .free = null };
+    ctx.requested_context = 8192;
+    engine.ctx = &ctx;
+    engine.stream_started = true;
+    engine.beginRequest();
+    try std.testing.expect(ctx.last_memory_failure == null);
+    try std.testing.expectEqual(@as(u32, 0), ctx.requested_context);
+    try std.testing.expect(!engine.stream_started);
+}
