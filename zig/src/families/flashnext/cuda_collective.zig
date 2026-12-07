@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Advanced = struct {
             ncclCommInitRankConfig: *const fn (*nccl.Comm, c_int, nccl.UniqueId, c_int, *nccl.Config) callconv(.c) nccl.Result,
             ncclCommAbort: *const fn (nccl.Comm) callconv(.c) nccl.Result,
-            ncclCommGetAsyncError: *const fn (*nccl.Comm, *nccl.Result) callconv(.c) nccl.Result,
+            ncclCommGetAsyncError: *const fn (nccl.Comm, *nccl.Result) callconv(.c) nccl.Result,
             ncclReduceScatter: @FieldType(nccl.Api, "ncclAllReduce"),
         };
 
