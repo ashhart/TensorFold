@@ -208,6 +208,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Living Weights (CUDA): differentiate the layer's actual output gate (sigmoid vs SiLU) in `tf_gdn_norm_back` with a frozen sigmoid control (#2029).
 - Add host-only Cosmos3 operator groundwork: typed geometry, explicitly bound projector tensors and an FP64 LayerNorm/2x2 spatial merge reference; checkpoint and device serving remain unqualified (#6760, refs #1269).
 
+- Native Qwen4: `TF_QWEN4_PROFILE=N` also times CUDA decode parts, with a pair of stream events around each part; it stays off by default and launches, their order and their stream are unchanged. Decode does less host work with the same kernels and arguments in the same order: on Metal and CUDA a one-row projection writes straight into its packed slice, the embedding goes up in one write, Metal commits a forward's command buffer every four layers, and Metal skips QSA scoring and selection while no row is past its dense blocks (#6403).
+
 - serve: spill prompt states to SSD by default where the family keeps an exact image (#6436). Thanks to @joshuaswarren.
 
 - DFlash2: the drafter runtime's target-free half lives in `families/dflash` with a table of known published drafters; the Qwen3.8-27B Metal binding stays in `families/qwen27/dflash`. Thanks @joshuaswarren (#6664).
