@@ -268,6 +268,7 @@ reports the setting's own value, does not count as logging.
 | `TF_ATTENTION_PV_FP32` | release, tool, test | other |
 | `TF_CACHE_EVICT` | release, tool, test | other |
 | `TF_CACHE_WHY` | release, tool, test | other |
+| `TF_CANONICAL_ROPE` | release, tool, test | other |
 | `TF_CHECKPOINT_REVISION` | release, tool, test | other |
 | `TF_COMM_BACKEND` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
