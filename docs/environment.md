@@ -86,6 +86,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_QMMF_HALF_BN` | Exactly `0` or `1`, read when a CUDA lane loads; default off. `1` also gives FP4, FP8 and FP8G decode calls of 16 rows or fewer the 32-column half tile, below `TF_QMMF_HALF_BELOW` blocks (default two per SM, so 340 on 170 SMs and 96 on 48). Columns split, never K, so every output keeps its bits |
 | `TF_DENSE_DECODE_GRAPH` | Exactly `0` or `1`, read when the CUDA dense engine loads; default on. `1` replays each decode step as a captured CUDA graph with the same kernels and arguments; `0` launches the step's kernels one by one |
 | `TF_DENSE_PROMPT_BF16` | Exactly `0` or `1`; default on |
+| `TF_TFQ5_SHAPE_SPLIT` | Metal TFQ5 decode (1-8 rows): exactly `0` or `1`; default `0`. `0` keeps the split-K chosen from the shape and the row count. `1` chooses it from the shape alone, so each of 2-8 batched rows sums in the same order as a one-row run; batched tokens can then differ from the default |
 | `TF_HY4_MEM_FLOOR_GIB` | Whole GiB of MemAvailable below which `tf-hy4-cuda-generate`'s loader stops; default 10 |
 | `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS` | Exactly `0` or `1`, checked when the CUDA backend starts; default off ([profiles](profiles.md)) |
 | `TF_PROMPT_INTERMEDIATE` | Exactly `0` or `1`, checked when the CUDA backend starts; default off. `1` keeps Flash Next's ladder of intermediate prompt-cache checkpoints under a long prompt's history |
