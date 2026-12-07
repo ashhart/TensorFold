@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `serve --slide-graph` takes a lock so a second process cannot overwrite the graph, a damaged graph is kept instead of replaced, cluster pulls ignore answers from nodes they did not ask, and learned states carry a SHA-256.
+
 - flashnext cuda: measure window, shared, and draft-step lane prices at load (part of #3621) (#5990). Thanks to @devopsfortunato.
 
 - Flash Next CUDA Living Weights: the first served pass with a pocket no longer reads uninitialised row scales (it crashed with an illegal address after the first slide round).
@@ -41,8 +43,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU: a Qwen3.8-27B stream served alone with its DFlash2 drafter picks its tree's width from the lane rule's lone pricing, its own measured rounds by width in each context band, where it verified a fixed 15 nodes a round; `XPU_TREE` stays the cap and tokens are unchanged (#3052, refs #2897). Thanks to @Mirrdhyn.
 
 - MiniMax H3 on CUDA: `tf-h3-dit-cuda` runs tf-h3-dit's denoising loop around the CUDA block library: from a case file it puts the text, first-frame, audio and video rows into the stream, runs every block through `tf_h3_forward_host` each step, then the final norm, the output heads and the reference's Euler steps on the host, and writes the same float32 rows as the Metal tool; `zig build compile-h3-dit-cuda` cross-compiles it without NVCC, and its host test runs a synthetic 2-block case on the runtime fake. No MiniMax H3 weights are included, and the CUDA numbers still need a GPU run (#3853).
-
-- State files: `--slide-graph` takes an exclusive lease (`<graph>.lock`, opened without following links) and never writes the graph without it; a damaged graph file keeps the server up with forgetting off and is never overwritten, and only another live holder stops a start. A cluster shard pull takes chunks only from the pull's source node, on any link. Flash Next learned states are checksummed (new magic), and files written before checksums still read, so an existing `--learn` store survives the upgrade (#5926).
 
 - DeepSeek V4.1 sessions: a split-rank restart reconciles its NVMe session files, keeping only files every rank holds identically, in the same index and eviction order on every rank, each charged the logical bytes its park wrote. The file format moves to version 3; a restart keeps an older version's files on disk unread and counted, with one warning, and deletes only damaged files (#6765).
 
