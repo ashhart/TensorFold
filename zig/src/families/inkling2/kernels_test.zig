@@ -60,7 +60,7 @@ test "inkling2 kernels: one decode row at 1M splits 64 chunks into sub-chunks fo
             return .{ .d = drv, .handle = @ptrFromInt(i) };
         }
     };
-    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3) };
+    const kern: k.Kernels = .{ .mod = .{ .d = &d, .handle = null }, .prep = fun.of(&d, 1), .rel_table = fun.of(&d, 2), .attn = fun.of(&d, 3), .merge = fun.of(&d, 4), .attn_fold = fun.of(&d, 3), .pmod = .{ .d = &d, .handle = null }, .attn_prompt = fun.of(&d, 3), .attn_slide = fun.of(&d, 5) };
     const s: cuda.Stream = .{ .d = &d, .handle = null };
     const r: k.Rows = .{ .rows = 1, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 1, .last_pos = 1048575 };
     const l = k.Layer.global(1048576);
@@ -91,6 +91,12 @@ test "inkling2 kernels: one decode row at 1M splits 64 chunks into sub-chunks fo
     prompt.rows = 2048;
     try k.attend(&kern, s, prompt, l, 64, 2048 * 24 * 64, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0, 0);
     try t.expectEqual([3]u32{ 96, 4, 64 }, Fake.grids[2]);
+    // sliding prompt rows of one stream: one launch, 96 blocks of 128 pairs a key head; decode rows keep the chunks
+    const sl = k.Layer.sliding(1024, 2048);
+    try t.expect(k.slides(prompt, sl) and !k.slides(r, sl) and !k.slides(two, sl) and !k.slides(prompt, l));
+    try k.slide(&kern, s, prompt, sl, 0, .{ .k = 0, .v = 0 }, 0, 0, 0, 0, 0);
+    try t.expectEqual([3]u32{ 96, 4, 1 }, Fake.grids[4]);
+    try t.expectEqual(@as(u32, 98304), Fake.shared[4]);
     try t.expect(!k.split(.{ .rows = 65, .heads = 24, .kv_heads = 4, .pos = 0, .seg_of = 0, .segs = 0, .tiles = 0, .n_tiles = 7, .last_pos = 100 }, 1, 1 << 30));
 }
 
