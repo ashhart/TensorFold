@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- speculative: add budget-bounded comb speculative tree planner (#6764)
+
 - ERNIE 5.5 on CUDA: the HCA state on rings as wide as a call reads and the DSA latent rows on core KV pool pages, a stream opened for its own prompt and reply, every step's logits byte-identical off and on the pages on the release cut to 8 layers. Nothing serves it yet (#6449, refs #4926).
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
