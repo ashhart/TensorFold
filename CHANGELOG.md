@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Rank links prove a shared key before protocol bytes; keyed HIP links seal later records and release them on startup failure (#3075).
 - TensorFold Web: screen readers and keyboards get clearer navigation: focus follows the route, code-block Copy buttons are named and keep focus, engine facts are a table, settings groups have headings, and `docs/web.md` notes quieter installs with `UV_NO_PROGRESS=1` (#4719). Thanks @taylorarndt.
 
 - GLM CUDA: refuse over-window and over-table requests cleanly at admission before lane dispatch (fixes #6792) (#6975). Thanks to @devopsfortunato.
@@ -232,13 +233,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Tests: drafted output equals plain when streams join, finish, cancel or reuse a slot while drafts are in flight (lane scheduler stress test).
 
 - Inkling 2 Mini on CUDA: keep `first_row` completion logprobs when a drafter wraps the target backend (`--drafter` DSpark or DFlash2), matching plain decoding (#6223). Thanks @jmpijll.
-- Rank links prove a shared key before protocol bytes; keyed HIP links seal later records and release them on startup failure (#3075).
-
-- Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
-
-- MiniMax-H3-Image Metal: fuse fc1+SwiGLU on NAX tensor units (0-ULP bit-exact, drops 417 MB VRAM) and pipeline VAE decoder batches (#3908, #6747).
-
-
 
 - Qwen4: Kindling AI EXLR8 routed experts are served on Metal and CUDA; a mixed release takes an explicit `--variant` (#6625).
 
