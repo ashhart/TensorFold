@@ -11,7 +11,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const host = b.graph.host;
     @import("page_disk_host.zig").files(b, mods, step);
     const gather_post = b.step("test-glm-gather-post-host", "Actual RoCE post ABI, shape refusals and GLM rank agreement without a GPU");
-    for ([_]*std.Build.Module{ cuda, glm }) |m| gather_post.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"GLM gather post:"} })).step);
+    for ([_]*std.Build.Module{ cuda, glm }) |m| gather_post.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "GLM gather post:", "RoCE sumF32:" } })).step);
 
     const decode_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_glm_decode_host.zig"),
