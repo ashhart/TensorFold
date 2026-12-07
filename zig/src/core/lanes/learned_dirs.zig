@@ -169,15 +169,15 @@ pub fn cleanupParts(root: []const u8, own: []const u8) !void {
     var buf: [1100]u8 = undefined;
     const fd = platform.c.open(try std.fmt.bufPrintSentinel(&buf, "{s}", .{root}, 0), .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, @as(platform.c.mode_t, 0));
     if (fd < 0) return error.LearnedDirectoryRead;
-    return cleanupPartsFd(fd);
+    return cleanupPartsFd(fd, own);
 }
 
 /// The caller keeps `root_fd`; cleanup iterates an independent descriptor pinned to the same directory.
-pub fn cleanupPartsAt(root_fd: c_int) !void {
-    return cleanupPartsFd(try cloneDir(root_fd));
+pub fn cleanupPartsAt(root_fd: c_int, own: []const u8) !void {
+    return cleanupPartsFd(try cloneDir(root_fd), own);
 }
 
-fn cleanupPartsFd(fd: c_int) !void {
+fn cleanupPartsFd(fd: c_int, own: []const u8) !void {
     const d = platform.c.fdopendir(fd) orelse {
         _ = platform.c.close(fd);
         return error.LearnedDirectoryRead;
@@ -195,12 +195,13 @@ fn cleanupPartsFd(fd: c_int) !void {
         }
         if (!identityName(name)) continue;
         if (ent.type != platform.c.DT.DIR) return error.LearnedDirectoryType;
-        var sub_buf: [1100]u8 = undefined;
-        const sub_path = try std.fmt.bufPrintSentinel(&sub_buf, "{s}/{s}", .{ root, name }, 0);
-        const held = if (std.mem.eql(u8, std.fs.path.basename(own), name)) null else (try lockIdentity(sub_path, false)) orelse continue;
-        defer if (held) |l| l.release();
         const sub_fd = platform.c.openat(fd, @ptrCast(&ent.name), .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true }, @as(platform.c.mode_t, 0));
         if (sub_fd < 0) return error.LearnedDirectoryRead;
+        // another identity a live server holds is left alone; the flock goes when closedir closes sub_fd
+        if (!std.mem.eql(u8, std.fs.path.basename(own), name) and !(lockFd(sub_fd) catch false)) {
+            _ = platform.c.close(sub_fd);
+            continue;
+        }
         const sub = platform.c.fdopendir(sub_fd) orelse {
             _ = platform.c.close(sub_fd);
             return error.LearnedDirectoryRead;

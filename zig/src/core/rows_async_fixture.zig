@@ -56,7 +56,7 @@ pub const Fixture = struct {
             .lookahead = 1,
             .spill = .evicted,
             .sync_writes = synchronous,
-            .staging_bytes = 1 << 20,
+            .staging_bytes = 9 << 20,
         });
     }
 

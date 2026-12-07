@@ -153,7 +153,7 @@ pub const Rows = struct {
         r.root_fd = try rowdir.openRoot(r.root);
         const identity: [*:0]const u8 = @ptrCast(std.fs.path.basename(r.dir).ptr);
         r.dir_fd = try rowdir.openIdentity(r.root_fd, identity);
-        dirs.cleanupPartsAt(r.root_fd) catch return error.RowsDir;
+        dirs.cleanupPartsAt(r.root_fd, r.dir) catch return error.RowsDir;
         var dropped: @import("rows_dropped.zig").Dropped = .{};
         defer dropped.flush(); // said even when the open fails part way
         try r.scan(&dropped);
@@ -483,7 +483,7 @@ pub const Rows = struct {
         modes.validate(s.spans) catch return error.RowsRead;
         r.clock += 1;
         s.used = r.clock;
-        s.written_s = expiry.modified(p, false);
+        s.written_s = expiry.modifiedAt(r.dir_fd, name, false);
         try r.states.append(r.gpa, s);
     }
 

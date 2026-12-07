@@ -30,7 +30,7 @@ const Stream = struct {
         const f = try prefetch.make(r, t.io, .{});
         var name: rows.chain.Name = undefined;
         for (&name, 0..) |*b, i| b.* = @truncate(i * 7 + 3);
-        var w = try rows.file.Writer.open(r.dir, &rows.chain.hex(name), ".blk");
+        var w = try rows.file.Writer.openUnique(r.dir_fd, &rows.chain.hex(name), ".blk", 0);
         errdefer w.abort();
         var buf: [64 << 10]u8 = undefined;
         var done: usize = 0;

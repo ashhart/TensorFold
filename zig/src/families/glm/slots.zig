@@ -590,7 +590,6 @@ pub const Slots = struct {
     }
     pub const warmServedMtp = warmup.warmServedMtp;
 };
-
 /// `n` u32 words from `src` to `dst` on the GPU.
 fn copyWords(x: *const fwd.Ctx, enc: mtl.ComputeEncoder, src: Ref, dst: Ref, n: u32) void {
     enc.setPipeline(x.k.copy_u32);

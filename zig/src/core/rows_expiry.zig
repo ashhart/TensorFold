@@ -70,7 +70,11 @@ pub fn wallSeconds() ?i64 {
 
 /// A file's (or with `dir`, a directory's) modification time in wall seconds; null when it cannot be read.
 pub fn modified(p: [:0]const u8, dir: bool) ?i64 {
-    const fd = platform.c.open(p, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .DIRECTORY = dir, .CLOEXEC = true }, @as(platform.c.mode_t, 0));
+    return modifiedAt(platform.c.AT.FDCWD, p.ptr, dir);
+}
+/// `modified` for a name under an open directory.
+pub fn modifiedAt(at: c_int, p: [*:0]const u8, dir: bool) ?i64 {
+    const fd = platform.c.openat(at, p, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .DIRECTORY = dir, .CLOEXEC = true }, @as(platform.c.mode_t, 0));
     if (fd < 0) return null;
     defer _ = platform.c.close(fd);
     if (@import("builtin").os.tag == .linux) {

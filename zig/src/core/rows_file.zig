@@ -3,7 +3,7 @@ const std = @import("std");
 const platform = @import("sys");
 const builtin = @import("builtin");
 const Name = @import("rows_chain.zig").Name;
-const rows_dir = @import("rows_dir.zig");
+pub const rows_dir = @import("rows_dir.zig");
 
 const MAGIC: u32 = 0x42524654; // "TFRB"
 const VERSION: u32 = 1;

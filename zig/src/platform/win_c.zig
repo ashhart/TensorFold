@@ -82,12 +82,10 @@ extern "kernel32" fn ReadFile(h: HANDLE, buf: [*]u8, len: u32, got: ?*u32, ov: ?
 extern "kernel32" fn WriteFile(h: HANDLE, buf: [*]const u8, len: u32, put: ?*u32, ov: ?*OVERLAPPED) callconv(.winapi) BOOL;
 extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 extern "kernel32" fn GetFileAttributesW(name: [*:0]const u16) callconv(.winapi) u32;
-extern "kernel32" fn GetDiskFreeSpaceExW(dir: [*:0]const u16, avail: ?*u64, total: ?*u64, free: ?*u64) callconv(.winapi) BOOL;
 extern "kernel32" fn GetTempPathW(len: u32, buf: [*]u16) callconv(.winapi) u32;
 extern "kernel32" fn GetFullPathNameW(name: [*:0]const u16, len: u32, buf: [*]u16, part: ?*?[*:0]u16) callconv(.winapi) u32;
 extern "kernel32" fn GetModuleFileNameW(module: ?HANDLE, buf: [*]u16, len: u32) callconv(.winapi) u32;
 extern "kernel32" fn CreateHardLinkW(new: [*:0]const u16, existing: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) BOOL;
-extern "kernel32" fn CreateSymbolicLinkW(link: [*:0]const u16, target: [*:0]const u16, flags: u32) callconv(.winapi) u8;
 extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) BOOL;
 
 pub extern "c" fn _errno() *c_int;
@@ -581,35 +579,8 @@ pub const nanosleep = clock.nanosleep;
 pub const clock_gettime = clock.clock_gettime;
 pub const gettimeofday = clock.gettimeofday;
 
-/// Bytes free to this user under `dir` (statvfs's bavail * frsize).
-pub fn diskAvailable(dir: [*:0]const u8) ?u64 {
-    var buf: Wide = undefined;
-    const w = wide(&buf, std.mem.span(dir)) orelse return null;
-    var avail: u64 = 0;
-    if (GetDiskFreeSpaceExW(w, &avail, null, null) == 0) return null;
-    return avail;
-}
-
-/// NTFS keeps access in ACLs; mode bits are not stored, so a mode change succeeds and changes nothing.
-pub fn fchmodat(dir: fd_t, path: [*:0]const u8, mode: mode_t, flags: u32) c_int {
-    _ = .{ dir, path, mode, flags };
-    return 0;
-}
-
-/// Symbolic links need Developer Mode or elevation on Windows; this asks for an unprivileged one.
-pub fn symlink(target: [*:0]const u8, path: [*:0]const u8) c_int {
-    var a: Wide = undefined;
-    var b: Wide = undefined;
-    const wt = wide(&a, std.mem.span(target)) orelse return -1;
-    const wp = wide(&b, std.mem.span(path)) orelse return -1;
-    const attrs = GetFileAttributesW(wt);
-    const dir: u32 = if (attrs != 0xFFFF_FFFF and attrs & 0x10 != 0) 0x1 else 0;
-    if (CreateSymbolicLinkW(wp, wt, dir | 0x2) == 0) return fail(lastError()); // ALLOW_UNPRIVILEGED_CREATE
-    return 0;
-}
-
-/// Reading a link's target needs its reparse data; nothing on Windows asks for it yet.
-pub fn readlink(path: [*:0]const u8, buf: [*]u8, len: usize) isize {
-    _ = .{ path, buf, len };
-    return fail(.NOSYS);
-}
+const links = @import("win_links.zig");
+pub const diskAvailable = links.diskAvailable;
+pub const fchmodat = links.fchmodat;
+pub const symlink = links.symlink;
+pub const readlink = links.readlink;

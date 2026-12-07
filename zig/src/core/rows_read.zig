@@ -18,7 +18,7 @@ pub fn read(r: *Rows, i: usize) !pc.Saved {
     const f = r.family.vtable;
     const s = r.states.items[i];
     const t0 = write.nowNs();
-    if (r.img.header) |h| try @import("rows_header.zig").check(r.dir, s.name, s.at, h);
+    if (r.img.header) |h| try @import("rows_header.zig").check(r.dir_fd, s.name, s.at, h);
     var plan = try prefetch.Plan.of(r, r.gpa, &s);
     defer plan.deinit(r.gpa);
     const fetch = r.fetch;

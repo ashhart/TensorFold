@@ -151,8 +151,8 @@ test "startup drops only regular owned temporary names before counting every ide
     var buf: [128]u8 = undefined;
     const root = try scratch(&buf, "names");
     defer @import("prompt_imprint_test.zig").rmTree(root);
-    const owned = [_][]const u8{ "index.part", "index.tmp.123.0", "pending.part", "pending.tmp.123.1", "used.part", "used.tmp.123.2", "00000000000000af.bin.part", "00000000000000af.bin.tmp.123.3", "00000000000000af.r0.bin.part", "00000000000000af.r0.bin.tmp.123.4", "00000000000000af.r1.bin.part", "00000000000000af.r1.bin.tmp.123.5" };
-    const foreign = [_][]const u8{ "notes.part", "notes.tmp.123.0", "index.tmp.123.", "00000000000000af.bin.part.bak", "00000000000000af.bin.tmp.123.0.bak", "00000000000000af.r2.bin.part", "00000000000000BF.bin.part", "0000000000000af.bin.part", "000000000000000af.bin.part", "state.bin" };
+    const owned = [_][]const u8{ "index.part", "index.tmp.999999999.0", "pending.part", "pending.tmp.999999999.1", "used.part", "used.tmp.999999999.2", "00000000000000af.bin.part", "00000000000000af.bin.tmp.999999999.3", "00000000000000af.r0.bin.part", "00000000000000af.r0.bin.tmp.999999999.4", "00000000000000af.r1.bin.part", "00000000000000af.r1.bin.tmp.999999999.5" };
+    const foreign = [_][]const u8{ "notes.part", "notes.tmp.999999999.0", "index.tmp.999999999.", "00000000000000af.bin.part.bak", "00000000000000af.bin.tmp.999999999.0.bak", "00000000000000af.r2.bin.part", "00000000000000BF.bin.part", "0000000000000af.bin.part", "000000000000000af.bin.part", "state.bin" };
     for (1..3) |id| {
         var im = try Imprint.open(a, root, id, 1 << 20);
         defer im.deinit();
@@ -160,9 +160,9 @@ test "startup drops only regular owned temporary names before counting every ide
         for (foreign) |name| try put(im.dir, name, 1);
     }
     try put(root, "clock.part", 8);
-    try put(root, "clock.tmp.123.0", 8);
+    try put(root, "clock.tmp.999999999.0", 8);
     try put(root, "notes.part", 1);
-    try put(root, "notes.tmp.123.0", 1);
+    try put(root, "notes.tmp.999999999.0", 1);
     var im = try Imprint.openReclaiming(a, root, 2, 1 << 20, true);
     defer im.deinit();
     for (1..3) |id| {
@@ -170,15 +170,15 @@ test "startup drops only regular owned temporary names before counting every ide
         const dir = try std.fmt.bufPrint(&path, "{s}/{x:0>16}", .{ root, id });
         // Windows retains fresh writer stages by age; POSIX removes them when the fixture PID is gone.
         for (owned) |name| {
-            const retained = platform.windows and std.mem.eql(u8, name, "used.tmp.123.2");
+            const retained = platform.windows and std.mem.eql(u8, name, "used.tmp.999999999.2");
             try std.testing.expectEqual(retained, exists(dir, name));
         }
         for (foreign) |name| try std.testing.expect(exists(dir, name));
     }
     try std.testing.expect(!exists(root, "clock.part"));
-    try std.testing.expectEqual(platform.windows, exists(root, "clock.tmp.123.0"));
+    try std.testing.expectEqual(platform.windows, exists(root, "clock.tmp.999999999.0"));
     try std.testing.expect(exists(root, "notes.part"));
-    try std.testing.expect(exists(root, "notes.tmp.123.0"));
+    try std.testing.expect(exists(root, "notes.tmp.999999999.0"));
     const expected_others: u64 = if (platform.windows) 4096 + 18 else 18;
     try std.testing.expectEqual(expected_others, im.others);
 }

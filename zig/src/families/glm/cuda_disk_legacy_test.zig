@@ -23,7 +23,11 @@ test "GLM legacy disk: write a fixed two-rank whole image with the production im
     }
     _ = sys.env.unsetenv("TF_GLM_KV_LIVE_HALF");
     var d = fixture.H.driver();
-    var writer = try file.Writer.open(dir, "image", ".st");
+    const dir_z = try t.allocator.dupeSentinel(u8, dir, 0);
+    defer t.allocator.free(dir_z);
+    const dir_fd = try file.rows_dir.openPath(dir_z);
+    defer file.rows_dir.close(dir_fd);
+    var writer = try file.Writer.openUnique(dir_fd, "image", ".st", 1);
     errdefer writer.abort();
     for (0..2) |rank| {
         var m: fixture.Model = undefined;

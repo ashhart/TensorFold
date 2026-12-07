@@ -90,10 +90,8 @@ pub const Read = struct {
 };
 
 pub const Counts = struct { made: u64 = 0, freed: u64 = 0, used: u64 = 0, failed: u64 = 0, cancelled: u64 = 0, timeouts: u64 = 0 };
-
 /// Called by the I/O thread, holding no lock of its own, when a read has finished or failed.
 pub const Notify = struct { ctx: *anyopaque, call: *const fn (ctx: *anyopaque) void };
-
 /// A store's reads ahead and the one I/O thread that runs them, oldest first; everything here under `mutex`.
 pub const Prefetch = struct {
     gpa: Allocator,
@@ -504,7 +502,6 @@ pub const Prefetch = struct {
         if (rd.cancel.load(.acquire) and !rd.detached) f.release(rd);
     }
 };
-
 /// A store's prefetcher, made at first use with the environment's limits; `notify` is set if none is.
 pub fn ensure(r: *Rows, io: std.Io, notify: Notify) ?*Prefetch {
     if (r.fetch == null) r.fetch = make(r, io, .fromEnv()) catch return null;
@@ -558,7 +555,7 @@ pub fn readFiles(f: *Prefetch, rd: *Read) anyerror!void {
         const own = for (rd.plan.pieces) |p| {
             if (p.kind == .state) break p;
         } else return error.RowsRead;
-        try @import("rows_header.zig").check(f.dir, own.name, own.at, h);
+        try @import("rows_header.zig").check(f.dir_fd, own.name, own.at, h);
     }
     for (rd.plan.pieces, 0..) |p, piece| {
         if (rd.cancel.load(.acquire)) return error.Cancelled;

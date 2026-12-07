@@ -169,7 +169,7 @@ test "rows io: the real worker seals exact bytes after more than two tiny chunks
     for (&j.chunks) |*c| c.bytes = try testing.allocator.alloc(u8, 64);
     defer freeChunks(&j);
     var w = threadless();
-    w.dir_fd = try @import("rows_dir.zig").open(dir);
+    w.dir_fd = try @import("rows_dir.zig").openPath(dir);
     defer @import("rows_dir.zig").close(w.dir_fd);
     const Producer = struct {
         fn write(worker: *Worker, job_: *Job, bytes: []const u8) void {

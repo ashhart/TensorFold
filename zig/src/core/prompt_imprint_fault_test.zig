@@ -13,14 +13,29 @@ fn systemCall(comptime T: type, name: [*:0]const u8) T {
     const next: *anyopaque = @ptrFromInt(std.math.maxInt(usize));
     return @ptrCast(@alignCast(dlsym(next, name) orelse unreachable));
 }
-pub export fn open(path: [*:0]const u8, flags: platform.c.O, mode: platform.c.mode_t) callconv(.c) c_int {
-    if (failed_parent_open) |target| if (std.mem.eql(u8, std.mem.sliceTo(path, 0), target)) {
-        failed_parent_open = null;
-        return -1;
-    };
+fn refusedOpen(path: [*:0]const u8) bool {
+    const target = failed_parent_open orelse return false;
+    if (!std.mem.eql(u8, std.mem.sliceTo(path, 0), target)) return false;
+    failed_parent_open = null;
+    return true;
+}
+fn openFixed(path: [*:0]const u8, flags: platform.c.O, mode: platform.c.mode_t) callconv(.c) c_int {
+    if (refusedOpen(path)) return -1;
     if (comptime builtin.os.tag == .windows) return platform.c.open(path, flags, mode);
     const Call = *const fn ([*:0]const u8, platform.c.O, platform.c.mode_t) callconv(.c) c_int;
     return systemCall(Call, "open")(path, flags, mode);
+}
+/// Darwin passes open's mode on the stack (variadic); a fixed third parameter would read a register.
+fn openVariadic(path: [*:0]const u8, flags: platform.c.O, ...) callconv(.c) c_int {
+    var ap = @cVaStart();
+    const mode = @cVaArg(&ap, c_uint);
+    @cVaEnd(&ap);
+    if (refusedOpen(path)) return -1;
+    const Call = *const fn ([*:0]const u8, platform.c.O, ...) callconv(.c) c_int;
+    return systemCall(Call, "open")(path, flags, mode);
+}
+comptime {
+    if (builtin.os.tag.isDarwin()) @export(&openVariadic, .{ .name = "open" }) else @export(&openFixed, .{ .name = "open" });
 }
 
 const Tracked = struct {
