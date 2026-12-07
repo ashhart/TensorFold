@@ -1,6 +1,4 @@
-//! The XPU contract images' inventory: what xpu_contract.zig embeds is what it copies, in both
-//! the prebuilt and the generated branch, so a missing file is a build-time refusal not a
-//! runner-start one.
+//! The XPU contract images' inventory: xpu_contract.zig copies what it embeds, prebuilt or generated.
 const std = @import("std");
 
 /// Every name the generated `xpu_contract_images.zig` embeds.
@@ -27,8 +25,7 @@ test "xpu contract inventory: every embedded image is copied by both branches" {
 }
 
 test "xpu contract inventory: the builder's embed list matches the inventory" {
-    // xpu_contract.zig passes its own module's embed names here, so a new @embedFile without an
-    // inventory row (or the reverse) fails here
+    // xpu_contract.zig passes its module's embed names: an @embedFile with no inventory row, or the reverse, fails
     const names = @import("xpu_contract_inventory_options").embeds;
     try std.testing.expectEqual(embedded.len, names.len);
     for (embedded, names) |e, n| try std.testing.expectEqualStrings(e, n);
