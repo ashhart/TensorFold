@@ -13,35 +13,41 @@ pub fn layer(buf: []u8, i: usize) ![]const u8 {
     return std.fmt.bufPrint(buf, "language_model.model.layers.{d}", .{i});
 }
 
-/// A checkpoint's text tensor prefix: `"language_model."` (multimodal) or `""` (`model.*` / `lm_head.*`).
+/// A checkpoint's text tensor prefix: `"language_model.model."`, HF `"model.language_model."`, or top-level `"model."`.
 pub const Prefix = struct {
-    root: []const u8 = root,
+    /// Prefix before `embed_tokens`, `hyper_connection_mixer`, and `layers.{i}`.
+    model: []const u8 = "language_model.model.",
+    /// Output projection (`lm_head`) stem.
+    head: []const u8 = lm_head,
 
     /// Detects the checkpoint's text prefix from `embed_tokens.weight`, refusing missing embeddings.
     pub fn detect(ck: anytype) error{MissingFlashTensor}!Prefix {
-        if (ck.has("language_model.model.embed_tokens.weight")) return .{ .root = "language_model." };
-        if (ck.has("model.embed_tokens.weight")) return .{ .root = "" };
+        if (ck.has("language_model.model.embed_tokens.weight")) return .{ .model = "language_model.model.", .head = lm_head };
+        if (ck.has("model.language_model.embed_tokens.weight")) return .{ .model = "model.language_model.", .head = "lm_head" };
+        if (ck.has("model.embed_tokens.weight")) return .{ .model = "model.", .head = "lm_head" };
         return error.MissingFlashTensor;
     }
 
     /// Embedding tensor stem under this prefix.
     pub fn embedName(p: Prefix) []const u8 {
-        return if (p.root.len == 0) "model.embed_tokens" else embed;
+        if (std.mem.eql(u8, p.model, "model.language_model.")) return "model.language_model.embed_tokens";
+        return if (std.mem.eql(u8, p.model, "model.")) "model.embed_tokens" else embed;
     }
 
     /// Output projection (`lm_head`) stem under this prefix.
     pub fn headName(p: Prefix) []const u8 {
-        return if (p.root.len == 0) "lm_head" else lm_head;
+        return p.head;
     }
 
     /// Hyper-connection mixer stem under this prefix.
     pub fn mixerName(p: Prefix) []const u8 {
-        return if (p.root.len == 0) "model.hyper_connection_mixer" else mixer;
+        if (std.mem.eql(u8, p.model, "model.language_model.")) return "model.language_model.hyper_connection_mixer";
+        return if (std.mem.eql(u8, p.model, "model.")) "model.hyper_connection_mixer" else mixer;
     }
 
     /// Decoder layer `i`'s stem under this prefix.
     pub fn layerName(p: Prefix, buf: []u8, i: usize) ![]const u8 {
-        return std.fmt.bufPrint(buf, "{s}model.layers.{d}", .{ p.root, i });
+        return std.fmt.bufPrint(buf, "{s}layers.{d}", .{ p.model, i });
     }
 };
 
@@ -166,6 +172,7 @@ pub fn shape(c: *const Config, suffix: []const u8) !?Shape {
         .{ ple.key, .{ .n = wide, .k = c.ple_dim } },
         .{ ple.value, .{ .n = c.hidden, .k = c.ple_dim } },
         .{ "model.embed_tokens", .{ .n = c.vocab, .k = c.hidden } },
+        .{ "model.language_model.embed_tokens", .{ .n = c.vocab, .k = c.hidden } },
         .{ "lm_head", .{ .n = c.vocab, .k = c.hidden } },
         .{ mtp.fc_embedding, .{ .n = c.hidden, .k = c.hidden } },
         .{ mtp.fc_hidden, .{ .n = c.hidden, .k = c.hidden } },
@@ -250,15 +257,22 @@ test "prefix detection resolves both language_model.model.* and top-level model.
         }
     };
     const prefixed = try Prefix.detect(Fake{ .target = "language_model.model.embed_tokens.weight" });
-    try std.testing.expectEqualStrings("language_model.", prefixed.root);
+    try std.testing.expectEqualStrings("language_model.model.", prefixed.model);
     try std.testing.expectEqualStrings("language_model.model.embed_tokens", prefixed.embedName());
     try std.testing.expectEqualStrings("language_model.lm_head", prefixed.headName());
     try std.testing.expectEqualStrings("language_model.model.hyper_connection_mixer", prefixed.mixerName());
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("language_model.model.layers.1", try prefixed.layerName(&buf, 1));
 
+    const hf = try Prefix.detect(Fake{ .target = "model.language_model.embed_tokens.weight" });
+    try std.testing.expectEqualStrings("model.language_model.", hf.model);
+    try std.testing.expectEqualStrings("model.language_model.embed_tokens", hf.embedName());
+    try std.testing.expectEqualStrings("lm_head", hf.headName());
+    try std.testing.expectEqualStrings("model.language_model.hyper_connection_mixer", hf.mixerName());
+    try std.testing.expectEqualStrings("model.language_model.layers.1", try hf.layerName(&buf, 1));
+
     const bare = try Prefix.detect(Fake{ .target = "model.embed_tokens.weight" });
-    try std.testing.expectEqualStrings("", bare.root);
+    try std.testing.expectEqualStrings("model.", bare.model);
     try std.testing.expectEqualStrings("model.embed_tokens", bare.embedName());
     try std.testing.expectEqualStrings("lm_head", bare.headName());
     try std.testing.expectEqualStrings("model.hyper_connection_mixer", bare.mixerName());
@@ -271,6 +285,7 @@ test "prefix detection resolves both language_model.model.* and top-level model.
     var c = try @import("../config.zig").parse(std.testing.allocator, @embedFile("../fixtures/config.json"));
     defer c.deinit();
     try std.testing.expectEqual(Shape{ .n = 248320, .k = 2560 }, (try shape(&c, "model.embed_tokens")).?);
+    try std.testing.expectEqual(Shape{ .n = 248320, .k = 2560 }, (try shape(&c, "model.language_model.embed_tokens")).?);
     try std.testing.expectEqual(Shape{ .n = 248320, .k = 2560 }, (try shape(&c, "lm_head")).?);
     try std.testing.expectEqual(Shape{ .n = 320, .k = 10240 }, try hcDownShape(&c, false));
     try std.testing.expectEqual(Shape{ .n = 324, .k = 10240 }, try hcDownShape(&c, true));

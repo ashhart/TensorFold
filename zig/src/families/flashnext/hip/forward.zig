@@ -195,6 +195,47 @@ pub const Inputs = struct {
     bound: usize,
 };
 
+fn align16Checked(v: usize) error{Overflow}!usize {
+    return (try std.math.add(usize, v, 15)) & ~@as(usize, 15);
+}
+
+/// Computes the 16-aligned staging byte span required for `rows` tokens (shared with `stage`).
+pub fn stagedBytes(m: *const model.Model, t: *const tables.Tables, rows: usize) error{Overflow}!usize {
+    const d = m.dims;
+    const n16 = try std.math.mul(usize, rows, ngram.heads);
+    const streams_b = try std.math.mul(usize, try std.math.mul(usize, rows, d.streams), 4);
+    const row4 = try std.math.mul(usize, rows, 4);
+    const local_b = try std.math.mul(usize, n16, 4);
+    const words_b = try std.math.mul(usize, n16, t.wordBytes());
+    const tbl_b = try std.math.mul(usize, n16, t.tableBytes());
+    var used: usize = 0;
+    inline for (.{ streams_b, row4, row4, row4, local_b, words_b, tbl_b, tbl_b }) |sz| {
+        used = try align16Checked(try std.math.add(usize, used, sz));
+    }
+    return used;
+}
+
+/// Computes the 16-aligned staging headroom required for an MTP head pass after `stage(rows)`.
+pub fn headStagedBytes(rows: usize) error{Overflow}!usize {
+    const row4 = try std.math.mul(usize, rows, 4);
+    // mixers.attend slices at 64 rows (256 B, 16-aligned); at most one partial tail slice per segment pads 16 B.
+    const tail_pad = try std.math.mul(usize, max_segs, 16);
+    var used: usize = 0;
+    // ids + pos in head.run, plus complete + ends across mixers.attend slices when staged == null
+    used = try align16Checked(try std.math.add(usize, used, row4));
+    used = try align16Checked(try std.math.add(usize, used, row4));
+    used = try align16Checked(try std.math.add(usize, used, try std.math.add(usize, row4, tail_pad)));
+    used = try align16Checked(try std.math.add(usize, used, try std.math.add(usize, row4, tail_pad)));
+    return used;
+}
+
+/// Computes total host staging bytes for `max_rows` (including MTP head headroom when present), at least `floor`.
+pub fn hostStagingBytes(m: *const model.Model, t: *const tables.Tables, max_rows: usize, floor: usize) error{Overflow}!usize {
+    const staged_bytes = try stagedBytes(m, t, max_rows);
+    const head_extra = if (m.mtp != null) try headStagedBytes(max_rows) else 0;
+    return @max(floor, try std.math.add(usize, staged_bytes, head_extra));
+}
+
 /// Every host input of a forward of `segs` written into the staging, n-gram rows hashed and gathered: no launch.
 pub fn stage(m: *const model.Model, host: *Host, segs: []const Seg, window: bool) !Staged {
     return stageWith(m, host, segs, window, false);
@@ -204,7 +245,7 @@ pub fn stage(m: *const model.Model, host: *Host, segs: []const Seg, window: bool
 pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: bool, later: bool) !Staged {
     const d = m.dims;
     const t = host.tables;
-    if (d.ple_dim / t.rows.dims != ngram.heads) return error.UnsupportedNgramHeads;
+    if (d.ple_dim / t.rowDims() != ngram.heads) return error.UnsupportedNgramHeads;
     var rows: usize = 0;
     for (segs) |g| rows += g.tokens.len;
     const n16 = rows * ngram.heads;
@@ -336,23 +377,29 @@ fn ple(
     const t = host.tables;
     const mark = o.arena.mark();
     defer o.arena.release(mark);
-    const emb = try take(o, m.act, rows * d.ple_dim);
     const first = row0 * ngram.heads;
-    const scale_kind = try tableKind(t.rows.table_dtype);
-    try o.l.tf_embed_rows(
-        @ptrFromInt(in.words + first * t.wordBytes()),
-        @ptrFromInt(in.scales + first * t.tableBytes()),
-        @ptrFromInt(in.biases + first * t.tableBytes()),
-        @backingInt(scale_kind),
-        @ptrFromInt(in.local),
-        @intCast(rows * ngram.heads),
-        t.rows.bits,
-        @intCast(t.rows.group),
-        @intCast(t.rows.dims),
-        @ptrFromInt(emb.ptr),
-        @backingInt(m.act),
-        o.stream,
-    );
+    const emb: Tensor = if (t.isFp8()) blk: {
+        if (m.act != .bf16) return error.UnsupportedActivation;
+        break :blk .{ .ptr = in.words + first * t.wordBytes(), .kind = .bf16 };
+    } else blk: {
+        const out = try take(o, m.act, rows * d.ple_dim);
+        const scale_kind = try tableKind(t.rows.table_dtype);
+        try o.l.tf_embed_rows(
+            @ptrFromInt(in.words + first * t.wordBytes()),
+            @ptrFromInt(in.scales + first * t.tableBytes()),
+            @ptrFromInt(in.biases + first * t.tableBytes()),
+            @backingInt(scale_kind),
+            @ptrFromInt(in.local),
+            @intCast(rows * ngram.heads),
+            t.rows.bits,
+            @intCast(t.rows.group),
+            @intCast(t.rows.dims),
+            @ptrFromInt(out.ptr),
+            @backingInt(m.act),
+            o.stream,
+        );
+        break :blk out;
+    };
     const kv = try o.project(emb, m.ple.kv, rows, false);
     const gated = try take(o, m.act, rows * d.wide());
     const tail = c.layout.tail_rows * d.wide() * m.act.size();
@@ -492,4 +539,19 @@ test "tableKind maps bf16 and f16 PLE scale dtypes and refuses unsupported dtype
     try std.testing.expectEqual(Kind.bf16, try tableKind(.bf16));
     try std.testing.expectEqual(Kind.f16, try tableKind(.f16));
     try std.testing.expectError(error.UnexpectedNgramTable, tableKind(.f32));
+}
+
+test "stagedBytes scales pinned staging past 64 MiB for large FP8 PLE prefill chunks" {
+    var m: model.Model = undefined;
+    m.dims.streams = 4;
+    var t: tables.Tables = undefined;
+    t.fp8 = .{ .shards = &.{}, .starts = &.{0}, .wide = 0, .narrow = 0, .extra = 0, .dims = 128 };
+    const b16k = try stagedBytes(&m, &t, 16384);
+    const h16k = try headStagedBytes(16384);
+    try std.testing.expect(b16k > (64 << 20));
+    try std.testing.expect(h16k >= 16384 * 16);
+    try std.testing.expectEqual(@as(usize, 0), b16k % 16);
+    try std.testing.expectEqual(@as(usize, 0), h16k % 16);
+    try std.testing.expectError(error.Overflow, stagedBytes(&m, &t, @as(usize, 1) << 60));
+    try std.testing.expectError(error.Overflow, headStagedBytes(@as(usize, 1) << 62));
 }

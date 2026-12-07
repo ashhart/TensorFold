@@ -43,25 +43,44 @@ const Loader = struct {
     rank: ?Rank,
     /// The checkpoint stores centred norms as gamma (true) or as gamma - 1 (false).
     around_one: bool,
-    /// Where the checkpoint keeps the text model (`language_model.` or top-level `""`).
+    /// Where the checkpoint keeps the text model (`language_model.model.`, `model.language_model.`, or `model.`).
     prefix: tensors.Prefix,
     /// Where the index keeps the MTP head (`language_model.mtp` or `mtp`), or null when the checkpoint ships no MTP.
     mtp_root: ?[]const u8,
+    /// Device activation kind (`.bf16` enables stored BF16 dense projections when `K % 128 == 0`).
+    act: model.Kind,
 
     fn key(l: *const Loader, comptime fmt: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(l.a, fmt, args);
     }
 
+    /// Reads a projection preserving stored BF16 dense weights when the HIP BF16 dense GEMM can run its local K.
+    fn readProj(l: *const Loader, k: []const u8, col_split: bool) !Host {
+        const stored = try quant.readStored(l.a, l.t, k);
+        return switch (stored) {
+            .mlx => stored,
+            .dense => |d| if (canKeepBf16(l.act, d.weight, l.world(), col_split))
+                stored
+            else
+                quant.read(l.a, l.t, k),
+            .bf16 => quant.read(l.a, l.t, k),
+        };
+    }
+
     /// A projection, its rows and inputs checked against the model's description where it gives them.
     fn proj(l: *const Loader, k: []const u8) !Host {
-        const h = try quant.read(l.a, l.t, k);
+        return l.projWith(k, false);
+    }
+
+    fn projWith(l: *const Loader, k: []const u8, col_split: bool) !Host {
+        const h = try l.readProj(k, col_split);
         if (try tensors.shape(l.t.cfg, k)) |want| try checkShape(h, want);
         return h;
     }
 
     /// A projection checked against an explicit `(n, k)` shape.
     fn projShaped(l: *const Loader, k: []const u8, want: tensors.Shape) !Host {
-        const h = try quant.read(l.a, l.t, k);
+        const h = try l.readProj(k, false);
         try checkShape(h, want);
         return h;
     }
@@ -127,14 +146,14 @@ const Loader = struct {
             l.t.has(try l.key("{s}.scales", .{inject_key})) or
             l.t.has(try l.key("{s}.biases", .{inject_key})));
         var down = try l.projShaped(down_key, try tensors.hcDownShape(l.t.cfg, inject and !has_inject));
-        try hcSupported(down);
+        try hcSupported(down, l.act);
         if (has_inject) {
             const inj = try l.proj(inject_key);
-            try hcSupported(inj);
+            try hcSupported(inj, l.act);
             down = try stackRows(l.a, down, inj);
         }
         const up = try l.proj(try l.named(base, tensors.hc.up));
-        try hcSupported(up);
+        try hcSupported(up, l.act);
         return .{
             .scale = try l.scale(try l.named(base, tensors.hc.norm)),
             .down = try l.put(down, false),
@@ -163,7 +182,7 @@ const Loader = struct {
             .z = try l.put(try l.rows(try l.proj(try l.named(base, t.z)), &.{vw}), false),
             .a = try l.put(try l.rows(try l.proj(try l.named(base, t.a)), &.{c.value_heads}), false),
             .b = try l.put(try l.rows(try l.proj(try l.named(base, t.b)), &.{c.value_heads}), false),
-            .out = try l.put(try l.cols(try l.proj(try l.named(base, t.out)), "out_proj groups"), l.rank != null),
+            .out = try l.put(try l.cols(try l.projWith(try l.named(base, t.out), l.rank != null), "out_proj groups"), l.rank != null),
             .conv = try l.tensor(conv_t),
             .a_log = try l.tensor(try l.float(try l.named(base, t.a_log), heads)),
             .dt_bias = try l.tensor(try l.float(try l.named(base, t.dt_bias), heads)),
@@ -185,7 +204,7 @@ const Loader = struct {
         const q = try l.proj(try l.named(base, t.q));
         const k = try l.proj(try l.named(base, t.k));
         const v = try l.proj(try l.named(base, t.v));
-        const o = try l.proj(try l.named(base, t.o));
+        const o = try l.projWith(try l.named(base, t.o), w > 1);
         return .{
             .q = try l.put(if (w > 1) try quant.sliceRows(l.a, q, &q_span) else q, false),
             .k = try l.put(if (w > 1) try quant.sliceRows(l.a, k, &kv_span) else k, false),
@@ -271,11 +290,20 @@ fn checkShape(h: Host, want: tensors.Shape) error{UnexpectedShape}!void {
     if (n != want.n or width != want.k) return error.UnexpectedShape;
 }
 
+/// Whether a stored BF16 dense weight keeps a 128-aligned local K after optional TP column slicing.
+fn canKeepBf16(act: model.Kind, w: Tensor, world: usize, col_split: bool) bool {
+    if (act != .bf16 or w.dtype != .bf16 or w.rank != 2) return false;
+    const div = if (col_split) world else 1;
+    return div > 0 and w.shape[1] % div == 0 and (w.shape[1] / div) % 128 == 0;
+}
+
 /// Refuses hyper-connection formats that `forward.hcPre`'s FP32-output projection cannot dispatch.
-fn hcSupported(h: Host) error{UnsupportedFormat}!void {
+fn hcSupported(h: Host, act: model.Kind) error{UnsupportedFormat}!void {
     switch (h) {
         .mlx => {},
-        .dense, .bf16 => return error.UnsupportedFormat,
+        .dense => |d| if (act != .bf16 or d.weight.dtype != .bf16 or d.weight.rank != 2 or d.weight.shape[1] % 128 != 0)
+            return error.UnsupportedFormat,
+        .bf16 => return error.UnsupportedFormat,
     }
 }
 
@@ -301,7 +329,17 @@ fn stackRows(a: Allocator, top: Host, under: Host) !Host {
                 .group = t.group,
             } };
         },
-        .dense => |t| .{ .dense = .{ .weight = try join(a, t.weight, under.dense.weight) } },
+        .dense => |t| blk: {
+            var x = t.weight;
+            var y = under.dense.weight;
+            if (x.dtype != y.dtype) {
+                if ((x.dtype != .f32 and x.dtype != .bf16) or (y.dtype != .f32 and y.dtype != .bf16))
+                    return error.UnexpectedTensor;
+                if (x.dtype == .bf16) x = try quant.convert.float32(a, x);
+                if (y.dtype == .bf16) y = try quant.convert.float32(a, y);
+            }
+            break :blk .{ .dense = .{ .weight = try join(a, x, y) } };
+        },
         .bf16 => return error.UnexpectedTensor,
     };
 }
@@ -447,7 +485,7 @@ pub fn load(gpa: Allocator, d: *const hip.Runtime, ck: *core.checkpoint.Checkpoi
     const prefix = try tensors.Prefix.detect(ck);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root };
+    const l: Loader = .{ .a = arena.allocator(), .t = &tables, .up = .{ .r = d, .buffers = &w.buffers, .gpa = gpa }, .rank = rank, .around_one = try aroundOne(arena.allocator(), &tables, prefix, c.layers), .prefix = prefix, .mtp_root = mtp_root, .act = act };
     const world_n: usize = if (rank) |r| r.world else 1;
     const dims = try model.Dims.of(c, world_n);
     w.layers = try gpa.alloc(model.Layer, c.layers);
@@ -512,8 +550,12 @@ test "stackRows stacks dense float weights and refuses mismatched tags or shapes
     try std.testing.expectEqual(@as(usize, 4), stacked.dense.weight.shape[1]);
     const want_vals = [_]f32{ 1, 2, 3, 4, 5, 6, 7, 8 };
     try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), stacked.dense.weight.bytes);
-    // mismatched dtype or width is refused
-    const bad_dtype: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals)[0..8] } } };
+    // mixed BF16 + F32 dense pairs widen cleanly to F32; non-float dtypes or mismatched widths are refused
+    const bf_vals = [_]u16{ 0x40a0, 0x40c0, 0x40e0, 0x4100 }; // 5, 6, 7, 8 in bf16
+    const d_bf: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bf_vals) } } };
+    const mixed = try stackRows(a, d_top, d_bf);
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&want_vals), mixed.dense.weight.bytes);
+    const bad_dtype: Host = .{ .dense = .{ .weight = .{ .dtype = .u8, .rank = 2, .shape = .{ 1, 4, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals)[0..4] } } };
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_dtype));
     const bad_width: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 2, 2, 1, 1, 1 }, .bytes = std.mem.sliceAsBytes(&bot_vals) } } };
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, d_top, bad_width));
@@ -531,14 +573,12 @@ test "stackRows stacks dense float weights and refuses mismatched tags or shapes
     try std.testing.expectError(error.UnexpectedTensor, stackRows(a, mlx_host, d_bot));
 }
 
-test "checkShape validates dense widths and ranks; hcSupported refuses non-dispatchable dense HC matrices" {
+test "checkShape, hcSupported, and canKeepBf16 validate dense shapes, HC formats, and TP K alignment" {
     const empty: []const u8 = &.{};
     const dense_ok: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } };
-    const dense_wide: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2049, 1, 1, 1 }, .bytes = empty } } };
-    const dense_1d: Host = .{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 1, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } };
     try checkShape(dense_ok, .{ .n = 248320, .k = 2048 });
-    try std.testing.expectError(error.UnexpectedShape, checkShape(dense_wide, .{ .n = 248320, .k = 2048 }));
-    try std.testing.expectError(error.UnexpectedShape, checkShape(dense_1d, .{ .n = 248320, .k = 2048 }));
+    try std.testing.expectError(error.UnexpectedShape, checkShape(.{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 2, .shape = .{ 248320, 2049, 1, 1, 1 }, .bytes = empty } } }, .{ .n = 248320, .k = 2048 }));
+    try std.testing.expectError(error.UnexpectedShape, checkShape(.{ .dense = .{ .weight = .{ .dtype = .f32, .rank = 1, .shape = .{ 248320, 2048, 1, 1, 1 }, .bytes = empty } } }, .{ .n = 248320, .k = 2048 }));
     const mlx_hc: Host = .{ .mlx = .{
         .words = .{ .dtype = .i32, .rank = 2, .shape = .{ 260, 1024, 1, 1, 1 }, .bytes = empty },
         .scales = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 128, 1, 1, 1 }, .bytes = empty },
@@ -548,8 +588,13 @@ test "checkShape validates dense widths and ranks; hcSupported refuses non-dispa
     } };
     try checkShape(mlx_hc, .{ .n = 260, .k = 8192 });
     try std.testing.expectError(error.UnexpectedShape, checkShape(mlx_hc, .{ .n = 256, .k = 8192 }));
-    try hcSupported(mlx_hc);
-    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_ok));
+    try hcSupported(mlx_hc, .bf16);
+    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_ok, .bf16));
     const dense_bf16: Host = .{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 8192, 1, 1, 1 }, .bytes = empty } } };
-    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_bf16));
+    try hcSupported(dense_bf16, .bf16);
+    try std.testing.expectError(error.UnsupportedFormat, hcSupported(dense_bf16, .f16));
+    try std.testing.expectError(error.UnsupportedFormat, hcSupported(.{ .dense = .{ .weight = .{ .dtype = .bf16, .rank = 2, .shape = .{ 260, 100, 1, 1, 1 }, .bytes = empty } } }, .bf16));
+    try std.testing.expect(canKeepBf16(.bf16, .{ .dtype = .bf16, .rank = 2, .shape = .{ 64, 384, 1, 1, 1 }, .bytes = empty }, 2, false));
+    try std.testing.expect(!canKeepBf16(.bf16, .{ .dtype = .bf16, .rank = 2, .shape = .{ 64, 384, 1, 1, 1 }, .bytes = empty }, 2, true));
+    try std.testing.expect(canKeepBf16(.bf16, .{ .dtype = .bf16, .rank = 2, .shape = .{ 64, 256, 1, 1, 1 }, .bytes = empty }, 2, true));
 }

@@ -146,7 +146,7 @@ pub const Engine = struct {
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
         const spelling = index.ngramSpelling(map);
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling, try index.ngramLayout(map, &e.cfg));
+        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling, try index.ngramLayout(map, &e.cfg), e.act);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);
@@ -163,7 +163,7 @@ pub const Engine = struct {
         e.host = .{
             .gpa = gpa,
             .d = &e.driver,
-            .staging = try hip.HostBuffer.alloc(&e.driver, staging_bytes),
+            .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)),
             .tables = &e.tables,
         };
         errdefer e.host.staging.free();
