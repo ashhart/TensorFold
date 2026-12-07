@@ -8,6 +8,7 @@ const kbin = @import("xpu_flashnext_kernels");
 pub const geometry = @import("xpu_shape.zig");
 const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const q4fast = @import("xpu_q4fast.zig");
+const prefill = @import("xpu_prefill.zig");
 
 pub const layers_n: usize = geometry.flash_next.layers;
 pub const linear_n: usize = geometry.flash_next.linear();
@@ -197,6 +198,7 @@ pub const Dev = struct {
     tfq: ?@import("xpu_tfq.zig").Kernels = null,
     kf_q4: ?q4fast.Q4FastKernels = null,
     kf_fuse: ?q4fast.FuseKernels = null,
+    kf_prefill: ?prefill.Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},

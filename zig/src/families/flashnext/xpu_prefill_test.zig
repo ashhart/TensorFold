@@ -1,0 +1,126 @@
+//! Host tests for opt-in 256-GRF BF16 Q4-G32 prefill GEMMs (`TF_XPU_FAST_PREFILL=1`) and default-off isolation.
+const std = @import("std");
+const ld = @import("xpu_load.zig");
+const pf = @import("xpu_prefill.zig");
+
+fn toBf16(f: f32) u16 {
+    const bits: u32 = @bitCast(f);
+    return @truncate((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
+}
+
+fn fromBf16(h: u16) f32 {
+    return @bitCast(@as(u32, h) << 16);
+}
+
+/// PF_KPERM: pairs nibble i with nibble i + 4 in each 32-bit word (same permutation in A and B).
+fn kPerm(lane: usize) usize {
+    return ((lane & 8) << 1) | ((lane & 6) >> 1) | ((lane & 1) << 2);
+}
+
+fn q4PermPair(w: u32, idx: u5) u32 {
+    const shift: u5 = idx * 4;
+    const lo = (w >> shift) & 0x0F;
+    const hi = (w >> (shift + 16)) & 0x0F;
+    return (lo | (hi << 16)) | 0x43004300;
+}
+
+test "flashnext xpu prefill: default-off switch keeps stock prefill untouched" {
+    try std.testing.expectEqual(false, try pf.enabledFrom(null));
+    try std.testing.expectEqual(false, try pf.enabledFrom(""));
+    try std.testing.expectEqual(false, try pf.enabledFrom("0"));
+    try std.testing.expectEqual(true, try pf.enabledFrom("1"));
+    try std.testing.expectError(error.InvalidEnvironment, pf.enabledFrom("2"));
+    try std.testing.expect(!pf.shouldLoad(false, ld.geometry.flash_next));
+    try std.testing.expect(pf.shouldLoad(true, ld.geometry.flash_next));
+    try std.testing.expect(!pf.shouldLoad(true, ld.geometry.qwen4_fp8));
+    try std.testing.expect(!pf.shouldLoad(false, ld.geometry.qwen4_fp8));
+}
+
+test "flashnext xpu prefill: qmmTile swizzle is a bijection over every grid" {
+    const grids = [_][2]usize{ .{ 1, 1 }, .{ 4, 3 }, .{ 16, 17 }, .{ 20, 32 }, .{ 33, 9 } };
+    for (grids) |g| {
+        const nx = g[0];
+        const ny = g[1];
+        var seen: [33 * 32]bool = @splat(false);
+        for (0..ny) |gy| {
+            for (0..nx) |gx| {
+                const t = pf.qmmTile(nx, ny, gx, gy);
+                try std.testing.expect(t.col < nx and t.row < ny);
+                const idx = t.row * nx + t.col;
+                try std.testing.expect(!seen[idx]);
+                seen[idx] = true;
+            }
+        }
+        for (0..nx * ny) |i| try std.testing.expect(seen[i]);
+    }
+}
+
+test "flashnext xpu prefill: 35B and 125B grid geometry and expGrp64 encoding" {
+    try std.testing.expectEqual(@as(usize, 6), pf.hcDownTilesPerWg(256));
+    try std.testing.expectEqual(@as(usize, 7), pf.hcDownTilesPerWg(320));
+    try std.testing.expectEqual(@as(u32, 96), pf.wgHcDown(256));
+    try std.testing.expectEqual(@as(u32, 112), pf.wgHcDown(320));
+    try std.testing.expectEqual(@as(u32, 3), pf.hcDownX(260, 6));
+    try std.testing.expectEqual(@as(u32, 3), pf.hcDownX(324, 7));
+    try std.testing.expectEqual(@as(u32, 64), pf.hcUpmixX(2048 * 4));
+    try std.testing.expectEqual(@as(u32, 80), pf.hcUpmixX(2560 * 4));
+    try std.testing.expectEqual(@as(u32, 8), pf.moeUpX(512));
+    try std.testing.expectEqual(@as(u32, 10), pf.moeUpX(640));
+    try std.testing.expectEqual(@as(u32, 16), pf.moeDownX(2048));
+    try std.testing.expectEqual(@as(u32, 20), pf.moeDownX(2560));
+    try std.testing.expectEqual(@as(u32, 8), pf.shUpX(512));
+    try std.testing.expectEqual(@as(u32, 10), pf.shUpX(640));
+    try std.testing.expectEqual(@as(u32, 1), pf.rowTiles(64));
+    try std.testing.expectEqual(@as(u32, 2), pf.rowTiles(65));
+    try std.testing.expectEqual(@as(u32, 32), pf.rowTiles(2048));
+    const g = pf.expGrp64(255, 64, 12345);
+    try std.testing.expectEqual(@as(usize, 255), g >> 23);
+    try std.testing.expectEqual(@as(usize, 64), (g >> 16) & 0x7F);
+    try std.testing.expectEqual(@as(usize, 12345), g & 0xFFFF);
+}
+
+test "flashnext xpu prefill: permuted magic-bias DPAS matches exact FP64 Q4-G32 dot" {
+    var prng = std.Random.DefaultPrng.init(0x70f1_2560);
+    const r = prng.random();
+    var max_rel: f64 = 0;
+    for (0..500) |_| {
+        var a: [32]f32 = undefined;
+        var q: [32]u4 = undefined;
+        const mag = std.math.ldexp(@as(f32, 1.0), r.intRangeAtMost(i32, -5, 5));
+        for (&a, &q) |*av, *qv| {
+            av.* = fromBf16(toBf16(r.floatNorm(f32) * mag));
+            qv.* = r.int(u4);
+        }
+        const sc = fromBf16(toBf16(std.math.ldexp(1.0 + r.float(f32), r.intRangeAtMost(i32, -12, -3))));
+        const bi = fromBf16(toBf16(-sc * 16.0 * r.float(f32)));
+        var w: [4]u32 = @splat(0);
+        for (q, 0..) |qv, k| w[k / 8] |= @as(u32, qv) << @intCast(4 * (k % 8));
+        var xs: f32 = 0;
+        var d: f32 = 0;
+        for (0..4) |j| {
+            for (0..4) |i| {
+                const pair = q4PermPair(w[j], @intCast(i));
+                const k0 = j * 8 + i;
+                const k1 = j * 8 + i + 4;
+                xs += a[k0] + a[k1];
+                d += a[k0] * fromBf16(@truncate(pair)) + a[k1] * fromBf16(@truncate(pair >> 16));
+            }
+        }
+        const got = @mulAdd(f32, d, sc, @mulAdd(f32, xs, @mulAdd(f32, -128.0, sc, bi), 0.0));
+        var ref: f64 = 0;
+        var norm: f64 = 0;
+        for (a, q) |av, qv| {
+            const t = @as(f64, av) * (@as(f64, sc) * @as(f64, @floatFromInt(qv)) + @as(f64, bi));
+            ref += t;
+            norm += @abs(t);
+        }
+        max_rel = @max(max_rel, @abs(@as(f64, got) - ref) / norm);
+    }
+    try std.testing.expect(max_rel < 1e-5);
+    var seen_k: [32]bool = @splat(false);
+    for (0..16) |lane| {
+        const k = kPerm(lane);
+        try std.testing.expect(!seen_k[k]);
+        seen_k[k] = true;
+    }
+}
