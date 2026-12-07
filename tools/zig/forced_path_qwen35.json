@@ -1351,6 +1351,109 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_QWEN_BYTEHINGE_EMBED",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only",
+      "selector": "zig/src/families/qwen3_5/cuda_host_embed.zig:65",
+      "requires": {
+        "args": [
+          "--embedding-residency",
+          "device"
+        ]
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_INT8_TILES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the smaller prompt tile is chosen per projection on a 170-SM card and runs tf_w4a8_prefill's body on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_int8.zig:21",
+      "requires": {
+        "args": [
+          "--prompt-precision",
+          "int8"
+        ]
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_LAZY_SAVE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: kept key/value rows stay in the CUDA cache that wrote them; save and restore copy device state",
+      "selector": "zig/src/families/qwen3_5/cuda_keep.zig:41",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_LAZY_SAVE_VERIFY",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: every lazy save also reaches the host and a rowless restore is compared with it on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_keep.zig:42",
+      "requires": {
+        "env": {
+          "TF_QWEN_LAZY_SAVE": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_PROMPT_COOP",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the shared-fold prompt kernel is chosen per chunk on a 170-SM card over an e4m3 cache on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_coop.zig:59",
+      "requires": {
+        "args": [
+          "--kv-cache",
+          "fp8"
+        ]
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
@@ -1613,6 +1716,11 @@
       "name": "TF_SLIDE_POCKET_KEY",
       "kind": "environment",
       "reason": "Learning/pocket identity key, not a serving execution selector."
+    },
+    {
+      "name": "TF_EXPLAIN",
+      "kind": "environment",
+      "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged."
     }
   ]
 }

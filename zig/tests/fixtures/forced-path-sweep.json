@@ -25,6 +25,7 @@
     "TF_DFLASH_QL_SPAN",
     "TF_DRAFT_NODES",
     "TF_DSPINE_WINDOW",
+    "TF_EXPLAIN",
     "TF_FLASHNEXT_CHUNK",
     "TF_FLASHNEXT_FACT_ROWS",
     "TF_FLASHNEXT_GDN_CHAIN_TPR",
@@ -38,15 +39,20 @@
     "TF_GLM_CONTEXT_CEILING",
     "TF_GLM_RANK",
     "TF_GLM_WORLD",
+    "TF_INK2_GPU_TOKENS",
+    "TF_INK2_PROF",
     "TF_INKLING2_BATCH_RESET",
     "TF_INKLING2_CKPT",
+    "TF_INKLING2_COMMIT_VISITS",
     "TF_INKLING2_DIR",
     "TF_INKLING2_DRAFT_HEAD_Q4",
     "TF_INKLING2_DSPARK_DIR",
     "TF_INKLING2_EXL3_ALT_DIR",
     "TF_INKLING2_EXL3_DIR",
     "TF_INKLING2_METAL_DIR",
+    "TF_INKLING2_PREFILL_CHUNKS",
     "TF_INKLING2_REAL",
+    "TF_INKLING2_RELBIAS",
     "TF_INKLING2_TINY",
     "TF_KV_SHARE",
     "TF_LOAD_DIRECT",
@@ -103,10 +109,12 @@
     "TF_QWEN35_CHUNK",
     "TF_QWEN35_CHUNK_SOLO",
     "TF_QWEN35_METAL_KV_PAGES",
+    "TF_QWEN_BYTEHINGE_EMBED",
     "TF_QWEN_DECODE_W2",
     "TF_QWEN_DIR",
     "TF_QWEN_DRAFT_FULL_HEAD",
     "TF_QWEN_GRAPH_STATS",
+    "TF_QWEN_INT8_TILES",
     "TF_QWEN_KEEP_LATE",
     "TF_QWEN_KV_HOST",
     "TF_QWEN_KV_HOST_GIB",
@@ -115,8 +123,11 @@
     "TF_QWEN_KV_PAGE_TEST",
     "TF_QWEN_KV_SHARE",
     "TF_QWEN_KV_SNAPSHOT_GPU",
+    "TF_QWEN_LAZY_SAVE",
+    "TF_QWEN_LAZY_SAVE_VERIFY",
     "TF_QWEN_PDL",
     "TF_QWEN_POOL_LOG",
+    "TF_QWEN_PROMPT_COOP",
     "TF_QWEN_PROMPT_SPLITK",
     "TF_QWEN_PROMPT_SPLITK_VERIFY",
     "TF_QWEN_REQUEST_STARTS",
@@ -619,6 +630,23 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_INK2_GPU_TOKENS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/native/inkling2.zig:154; zig/src/families/inkling2/metal/backend.zig:21,58-68",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
       "name": "TF_INKLING2_BATCH_RESET",
       "kind": "environment",
       "backends": [
@@ -633,6 +661,35 @@
         },
         {
           "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_COMMIT_VISITS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/commit.zig:4",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "4",
+          "expect": "equal"
+        },
+        {
+          "value": "16",
+          "expect": "equal"
+        },
+        {
+          "value": "48",
           "expect": "equal"
         }
       ],
@@ -655,6 +712,44 @@
           "value": "1",
           "expect": "different",
           "reason": "Q4 affine draft unembedding is explicitly approximate and can change draft proposals, acceptance, and sampled final tokens; target math is unchanged"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_PREFILL_CHUNKS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/backend.zig:61",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_RELBIAS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/model.zig:312; zig/src/families/inkling2/metal/relbias_plan.zig:11",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        },
+        {
+          "value": "32768",
+          "expect": "equal"
         }
       ],
       "family": "inkling2"
@@ -1753,6 +1848,29 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_QWEN_BYTEHINGE_EMBED",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the packed BF16 input embedding is built and row-verified on the GPU at load; dense Qwen3.8-27B ModelOpt NVFP4 only",
+      "selector": "zig/src/families/qwen3_5/cuda_host_embed.zig:65",
+      "requires": {
+        "args": [
+          "--embedding-residency",
+          "device"
+        ]
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_QWEN_DECODE_W2",
       "kind": "environment",
       "backends": [
@@ -1784,6 +1902,29 @@
           "value": "0",
           "expect": "equal",
           "reason": "Split versus full DFlash head changes proposal implementation and counters, not target replies."
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_INT8_TILES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the smaller prompt tile is chosen per projection on a 170-SM card and runs tf_w4a8_prefill's body on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_int8.zig:21",
+      "requires": {
+        "args": [
+          "--prompt-precision",
+          "int8"
+        ]
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
         }
       ],
       "family": "qwen35"
@@ -1978,6 +2119,45 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_QWEN_LAZY_SAVE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: kept key/value rows stay in the CUDA cache that wrote them; save and restore copy device state",
+      "selector": "zig/src/families/qwen3_5/cuda_keep.zig:41",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_LAZY_SAVE_VERIFY",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: every lazy save also reaches the host and a rowless restore is compared with it on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_keep.zig:42",
+      "requires": {
+        "env": {
+          "TF_QWEN_LAZY_SAVE": "1"
+        }
+      },
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_QWEN_PDL",
       "kind": "environment",
       "backends": [
@@ -1991,6 +2171,29 @@
           "value": "0",
           "expect": "equal"
         },
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_QWEN_PROMPT_COOP",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: the shared-fold prompt kernel is chosen per chunk on a 170-SM card over an e4m3 cache on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_prompt_coop.zig:59",
+      "requires": {
+        "args": [
+          "--kv-cache",
+          "fp8"
+        ]
+      },
+      "alternatives": [
         {
           "value": "1",
           "expect": "equal"
@@ -2073,6 +2276,18 @@
       "name": "TENSORFOLD_CUDA_KERNELS",
       "kind": "environment",
       "reason": "Global CUDA kernel-source override rejected by the Inkling native engine, not an Inkling family path selector",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_EXPLAIN",
+      "kind": "environment",
+      "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged.",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INK2_PROF",
+      "kind": "environment",
+      "reason": "Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path.",
       "family": "inkling2"
     },
     {
@@ -2193,6 +2408,12 @@
       "name": "TF_CUDA_SCHED",
       "kind": "environment",
       "reason": "Host-thread GPU wait policy only; no model kernel arithmetic is selected.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_EXPLAIN",
+      "kind": "environment",
+      "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged.",
       "family": "qwen35"
     },
     {
