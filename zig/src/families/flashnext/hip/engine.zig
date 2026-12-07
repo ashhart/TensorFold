@@ -262,28 +262,21 @@ pub const Engine = struct {
     /// A stream's caches for `cap` positions.
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
-        var c = try cache.Caches.init(e.gpa, &e.driver, e.weights.model.dims, try e.kinds(&buf), cap, e.act, e.eos);
-        errdefer c.deinit(e.gpa);
         const m = &e.weights.model;
-        if (m.taps.n > 0) try c.attachTap(&e.driver, m.taps.ringBytes(m.dims.hidden));
-        return c;
+        return cache.Caches.initWithTap(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden));
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
     pub fn streamBytes(e: *const Engine, cap: usize) usize {
-        // a stream's plan is made for its slot when the engine opens, before any room is measured
         var buf: [config.max_layers]bool = undefined;
         const ks = e.kinds(&buf) catch return std.math.maxInt(usize);
         const m = &e.weights.model;
         const l = cache.Layout.of(m.dims, ks, cap, e.act);
-        var head: usize = 0;
-        if (m.taps.n == 0) if (m.mtp) |h| {
+        const extra = if (m.taps.n > 0) cache.Caches.tapBytes(m.taps.ringBytes(m.dims.hidden)) else if (m.mtp) |h| blk: {
             const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
-            head = hl.bytes() + hl.cinBytes() + 4;
-        };
-        const tap = if (m.taps.n > 0) std.mem.alignForward(usize, m.taps.ringBytes(m.dims.hidden), 8) + 8 else 0;
-        return l.bytes() + l.windowBytes() + l.cinBytes() + head + tap +
-            cache.max_window * m.dims.wide() * e.act.size();
+            break :blk hl.bytes() + hl.cinBytes() + 4;
+        } else 0;
+        return l.bytes() + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
     }
 
     /// The scratch for `o.chunk` rows, or the fallback's when the larger chunk admits fewer of the streams asked for.
