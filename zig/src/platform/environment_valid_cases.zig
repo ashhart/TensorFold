@@ -514,6 +514,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "0", .n = 0 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4", .n = 4 },
     .{ .name = "TF_IMPRINT_MIN_TURNS", .raw = "4294967295", .n = std.math.maxInt(u32) },
+    .{ .name = "TF_GLM_COPY_SELECT", .raw = "0", .n = 0 },
+    .{ .name = "TF_GLM_COPY_SELECT", .raw = "1", .n = 1 },
 } ++ @import("environment_inkling2_valid.zig").cases(Case);
 
 /// Flash Next defaults by backend and applegpu_gN generation; registered 0/1 values override every case.

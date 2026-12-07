@@ -1,0 +1,1 @@
+- #5169: Keep GLM native suffix admission default-off and verify its lane choices.
