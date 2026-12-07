@@ -17,6 +17,9 @@ const ErgoDspark = owner_mod.ErgoDspark;
 const draft_mod = @import("drafter.zig");
 const ArgmaxParams = @import("model_params.zig").ArgmaxParams;
 
+/// The bound on a drafter proposal's flush (#6322 raised it to 300 s for these); every other wait keeps 30 s.
+const dspark_wait_ms: u64 = 300_000;
+
 pub const Methods = struct {
     pub fn absorbRows(self: *ErgoDspark, rows: []const u32) !void {
         const row_bytes: usize = @as(usize, self.c.hidden_size) * 2;
@@ -178,7 +181,7 @@ pub const Methods = struct {
         encodeContextChunk(self, &enc, 0, @intCast(self.ctx_end), n);
         enc.end();
         cb.commit();
-        try self.ctx.waitIdle();
+        try self.ctx.waitIdleWithin(dspark_wait_ms);
 
         self.ctx_end += n;
         if (self.ctx_end > self.ctx_begin + win) {
@@ -397,7 +400,7 @@ pub const Methods = struct {
 
         enc.end();
         cb.commit();
-        try self.ctx.waitIdle();
+        try self.ctx.waitIdleWithin(dspark_wait_ms);
 
         const total_len: usize = B + 1;
         const picks = self.out_tok_buf.slice(u32, total_len);
