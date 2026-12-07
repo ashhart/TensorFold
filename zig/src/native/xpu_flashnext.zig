@@ -134,6 +134,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const chunks = .{ .busy = chunk_busy, .solo = chunk_solo };
     const mtp_depth: u32 = try settings.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try settings.read(f64, "XPU_MTP_CONF", -0.4);
+    const host_cache: bool = try settings.read(bool, "XPU_HOST_CACHE", false);
 
     const engine = fn_xpu.Engine.init(gpa, io, o.dir, .{
         .context = @intCast(window),
@@ -143,6 +144,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .solo_rows = chunks.solo,
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
+        .host_cache = host_cache,
     }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the XPU engine could not load the Flash Next checkpoint from {s} at tp={d}: {s}", .{ o.dir, tp, @errorName(err) });
         return null;
@@ -158,10 +160,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const per_seq = engine.r.seqBytesPerRank(@intCast(window));
     // First sequence (`own`) is already allocated inside `engine.r.devs[0].allocated`!
     const ask_extra: u32 = if (o.lanes > 1) @min(o.lanes - 1, 31) else 0;
+    const want_vram_reserve: u64 = if (host_cache) 0 else want_cache;
     const extra = admit.streamsThatFit(
         .{ .free = mem_free, .size = mem_size, .allocated = engine.r.devs[0].allocated },
         margin,
-        want_cache,
+        want_vram_reserve,
         per_seq,
         ask_extra,
         31,
@@ -194,7 +197,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const snapshots = drafted or Spec.plainSequences(engine);
     h.startup = try std.fmt.allocPrint(
         gpa,
-        "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s))",
+        "Intel GPU engine: {s} (tp={d}, {d:.2} GiB/GPU, {d:.1} GiB PLE in host RAM, context {d}{s}; {d} stream(s), cache={s})",
         .{
             if (engine.r.shp.model.fp8) "Qwen4-35B-A3B FP8 W8A16" else "Qwen3.8 Flash Next",
             tp,
@@ -203,6 +206,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
             window,
             if (drafted) ", MTP drafts on" else ", plain decode",
             h.backend.streams,
+            engine.cacheName(),
         },
     );
 
@@ -216,10 +220,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     });
 
     const left_after_streams = mem_free -| (@as(u64, extra) * per_seq);
-    const cache_budget: u64 = if (snapshots and left_after_streams > margin)
-        @min(want_cache, left_after_streams - margin) * tp
-    else
-        0;
+    const cache_budget: u64 = fn_xpu.host_cache.resolveCacheBudget(host_cache, snapshots, want_cache, left_after_streams, margin, tp);
     if (cache_budget > 0) {
         const rules = if (Spec.plainSequences(engine)) Spec.plain_cache_rules else Spec.cache_rules;
         h.cache = api.prompt_cache.Store.init(gpa, h.backend.snapshots(), rules, cache_budget);

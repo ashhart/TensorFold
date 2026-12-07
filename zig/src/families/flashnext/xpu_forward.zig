@@ -45,6 +45,7 @@ pub const Runner = struct {
     ngram: ple.Ngram,
     draft_ids: []u32 = &.{},
     has_mtp: bool = false,
+    host_cache: bool = false,
     // Shared USM host staging for zero-sync DMA uploads & fast small readbacks
     host_ids: []i32 = &.{},
     host_ple: []u16 = &.{},
@@ -57,7 +58,7 @@ pub const Runner = struct {
     cur: *Seq = undefined,
     last_rows: u32 = 0,
 
-    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize) !*Runner {
+    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool) !*Runner {
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
         const shp = try TpShape.forModel(model, tp);
@@ -76,6 +77,7 @@ pub const Runner = struct {
             .eos = 0,
             .comm = undefined,
             .ngram = undefined,
+            .host_cache = host_cache,
         };
 
         r.ngram = try ple.Ngram.initWithFormat(gpa, io, dir, model.fp8);
@@ -156,6 +158,7 @@ pub const Runner = struct {
 
     pub fn deinit(r: *Runner) void {
         r.syncAll() catch {};
+        for (0..r.tp) |rk| r.devs[rk].deinit();
         r.ngram.deinit();
         if (r.draft_ids.len > 0) r.gpa.free(r.draft_ids);
         for (0..r.tp) |rk| r.gpus[rk] = r.devs[rk].g;
