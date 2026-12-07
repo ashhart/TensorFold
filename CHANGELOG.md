@@ -133,6 +133,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
+- Server: six API fixes. Prose before a tool call that `max_tokens` cut stays prose, and a rejected envelope before it stays in the text; a streamed stored response that fails is stored with status `failed`; `POST /v1/requests/{resp_id}/cancel` stops a queued background response for its owner; `/v1/messages/count_tokens` counts the fields `/v1/messages` renders; a reasoning stream searches only new tokens for its close (#5927).
 
 - Flash Next CUDA TP=2: direct RoCE all-gather and deterministic FP32 sum with `roce_sum_f32` contract coverage (#6490). Thanks to @forlayo.
 
