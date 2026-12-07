@@ -149,6 +149,7 @@ pub const Hooks = struct {
     moe_add: ?MoeAdd = null,
     /// The rows are prompt tokens (a fill), not a decode or verify window.
     prompt: bool = false,
+    layer47: @import("cuda_mtp_stage.zig").Layer47Hook = .{},
     /// The last row's scores also in seq.logits (a sync, a vocab-row copy); drafted windows' draws read device rows.
     host_logits: bool = true,
     /// Prompt cache marks inside this pass (TF_FLASHNEXT_KEEP_INPASS): each one's states go to its kept state's buffer.
@@ -596,5 +597,4 @@ test {
     _ = @import("cuda_batch_state_test.zig");
     _ = @import("cuda_nvfp4_tile.zig");
 }
-
 pub const Pg = @import("cuda_glue.zig").Pg;
