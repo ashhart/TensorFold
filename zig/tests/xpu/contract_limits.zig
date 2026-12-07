@@ -21,7 +21,7 @@ pub fn table(a: std.mem.Allocator) !usize {
     const word = if (n == 0) "PASS" else "FAIL";
     const names = limits.xe[0].name;
     var pending: usize = 0;
-    for (records.records) |r| pending += @intFromBool(r.pending);
+    for (records.records) |r| pending += @intFromBool(r.later_pending);
     const say = "{s} limits: {d} registered XPU launches against {s} ({d} by declaration, receipts pending), {d} problems\n";
     std.debug.print(say, .{ word, records.records.len, names, pending, n });
     for (records.controls) |r| {
@@ -91,10 +91,10 @@ pub fn objects(a: std.mem.Allocator, io: std.Io, dir: []const u8) !usize {
             if (control and (u.grf == 0 or fits == 0)) n += 1;
             if (!control) red += fits;
             // a pending record has no receipt to be stale against: its RECORD line below is the receipt to commit
-            const current = rec.pending or std.meta.eql(u, rec.usage[i]);
+            const current = rec.later_pending or std.meta.eql(u, rec.usage[i]);
             if (!current) n += 1;
-            const word = if (!current or built != 0) "FAIL" else if (control) (if (u.grf != 0 and fits != 0) "RED " else "MISSED") else if (fits != 0) "FAIL" else if (rec.pending) "NEW " else "PASS";
-            const what = .{ u.threads[0], u.slm, u.sub_group, u.grf, u.spill, u.private, if (rec.pending) "pending" else if (current) "current" else "stale" };
+            const word = if (!current or built != 0) "FAIL" else if (control) (if (u.grf != 0 and fits != 0) "RED " else "MISSED") else if (fits != 0) "FAIL" else if (rec.later_pending) "NEW " else "PASS";
+            const what = .{ u.threads[0], u.slm, u.sub_group, u.grf, u.spill, u.private, if (rec.later_pending) "pending" else if (current) "current" else "stale" };
             const say = "{s} limits {s} {s}: {d} work-items, {d} SLM bytes, sub-group {d}, {d} GRF, {d} spill bytes, " ++
                 "{d} private bytes (record {s}){s}";
             const end = if (out.items.len > 0) ": " else "\n";

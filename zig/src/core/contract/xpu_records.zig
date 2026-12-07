@@ -5,8 +5,8 @@ const limits = @import("xpu_limits.zig");
 const X = limits.XpuLaunch;
 const U = limits.XpuUsage;
 
-/// A launch and what ocloc made of it per card class; `compiled` false or `pending` (no receipt yet): declaration only.
-pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool = true, pending: bool = false };
+/// A launch and what ocloc made of it per card class; `compiled` false or `later_pending`: declaration only.
+pub const Record = struct { launch: X, usage: [limits.xe.len]U, compiled: bool = true, later_pending: bool = false };
 
 const glue = limits.Format.native;
 
@@ -135,12 +135,12 @@ const qwen27 = [_]Record{
 /// Every registered launch: the Qwen3.8-27B glue and attention, then Inkling 2's attention (xpu_records_inkling2.zig).
 pub const records = qwen27 ++ @import("xpu_records_inkling2.zig").records;
 
-/// XPU_ATTN_PREF's launches in the decode image (attn_pref's 8-query tile is 4096 SLM bytes); receipts pending.
+/// XPU_ATTN_PREF's decode-image launches (attn_pref's 8-query tile: 4096 SLM bytes); no Intel GPU receipt yet.
 fn prefRecord(comptime symbol: []const u8, slm: u32) Record {
     return .{
         .launch = .{ .name = symbol, .symbol = symbol, .image = "decode", .format = glue, .threads = .{ 16, 1, 1 }, .slm = slm, .sub_group = 16, .grf = 256 },
         .usage = .{.{}},
-        .pending = true,
+        .later_pending = true,
     };
 }
 
@@ -183,7 +183,7 @@ pub fn check(a: std.mem.Allocator, list: []const Record, quiet: bool) !usize {
     defer out.deinit(a);
     var n: usize = 0;
     for (list) |r| for (limits.xe, r.usage) |t, u| {
-        if (!r.compiled or r.pending) {
+        if (!r.compiled or r.later_pending) {
             n += try limits.fits(r.launch, t, &out, a);
             continue;
         }
@@ -236,14 +236,14 @@ test "every registered XPU launch fits the BMG card, and each planted control br
 test "a pending receipt is checked from its declaration, and a declaration that cannot fit still fails" {
     const a = std.testing.allocator;
     var pending: usize = 0;
-    for (records) |r| if (r.pending) {
+    for (records) |r| if (r.later_pending) {
         pending += 1;
         try std.testing.expect(empty(r.usage[0]));
         var wide = r;
         wide.launch.threads = .{ 2048, 1, 1 };
         try std.testing.expect(try check(a, &.{wide}, true) > 0);
         var done = r;
-        done.pending = false;
+        done.later_pending = false;
         try std.testing.expectEqual(@as(usize, 1), try check(a, &.{done}, true));
     };
     try std.testing.expectEqual(@as(usize, 4), pending);

@@ -127,7 +127,7 @@ pub fn live(a: std.mem.Allocator, dev: *rig_.Dev) !usize {
         defer k.deinit();
         const kp = try dev.properties(k);
         // a pending receipt: the declaration stands for the record, and the line below reports the compile's spill
-        const u = if (rec.pending) limits.XpuUsage{ .threads = rec.launch.threads, .slm = rec.launch.slm, .sub_group = rec.launch.sub_group, .grf = rec.launch.grf, .spill = kp.spillMemSize } else rec.usage[0];
+        const u = if (rec.later_pending) limits.XpuUsage{ .threads = rec.launch.threads, .slm = rec.launch.slm, .sub_group = rec.launch.sub_group, .grf = rec.launch.grf, .spill = kp.spillMemSize } else rec.usage[0];
         const loaded = limits.Loaded{
             .threads = if (kp.requiredGroupSize[0] == 0) u.threads else kp.requiredGroupSize,
             .sub_group = if (kp.requiredSubgroupSize == 0) u.sub_group else kp.requiredSubgroupSize,
