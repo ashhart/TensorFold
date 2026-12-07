@@ -22,3 +22,4 @@ pub const tfq6_format = owner.tfq6_format;
 pub const tfq6_moe_layout = owner.tfq6_moe_layout;
 
 pub const exlr8 = owner.exlr8;
+pub const bf16_topk = owner.bf16_topk;

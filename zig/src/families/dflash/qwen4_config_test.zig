@@ -2,7 +2,8 @@
 const std = @import("std");
 const cfg = @import("config.zig");
 
-const qwen4_fixture =
+/// The causal Qwen4 profile's config text; Qwen4's --drafter binding tests reuse it.
+pub const qwen4_fixture =
     \\{"architectures":["DFlash2DraftModel"],"model_type":"qwen3","dtype":"bfloat16","hidden_act":"silu",
     \\"hidden_size":2048,"intermediate_size":6144,"num_hidden_layers":5,"vocab_size":248320,"draft_vocab_size":248320,
     \\"num_attention_heads":16,"num_key_value_heads":2,"head_dim":128,"num_target_layers":null,"rms_norm_eps":1e-6,
