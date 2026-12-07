@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hy4-flash CUDA: DFly2's default top-k layout now includes the local window and all six causal draft columns, rounded to the kernel's four-column writes, so the not-yet-served draft path does not retain stale indices. (#5428)
+
 - Amazon Ergo (1.1T MXFP4): add native family config, OCP MXFP4 E2M1/E8M0 layout and row-invariant reference, named single-Mac refusal, and 0-ULP 176/80 canonical 2-Mac pair planning (#5951, #6768).
 
 - CUDA GLM: --checkpoint-slots bounds --learn-conversations' RAM-kept states (#6603) (#6615). Thanks to @joshuaswarren.
@@ -86,7 +88,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Metal (Hunyuan-4 Flash): Macs before M5 load and serve the MLX 4-bit build; the routed experts take the full 512-row prompt frame, with the same bytes per row.
 
 - Inkling 2 Metal: each forward commits its work every 8 visits instead of once, with the same output bits.
-- Hy4-flash on CUDA: DFly2's default top-k layout now includes the local window and all six causal draft columns, rounded to the kernel's four-column writes, so the not-yet-served draft path keeps no stale indices (#5428).
 
 - Inkling 2 on HIP: embedding norm and attention-residual mixing kernels (tf_ink2_embed, tf_ink2_ar, tf_ink2_mix) under HIP-RMS-W32, HIP-RETRIEVE-W32, HIP-NORM-W and HIP-AR-SHARES, sharing W32 helpers and host models with the loop kernels, with contract suites and four-chip limits; no forward caller yet (#5813). Thanks to @AbrahamCete.
 
