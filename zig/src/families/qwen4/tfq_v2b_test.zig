@@ -66,6 +66,27 @@ test "Qwen4 V2b: unsupported PLE dtype refuses its tensor and mixed storage stay
     try std.testing.expectEqualStrings("model.language_model.layers.0.mlp.gate.weight", p.name());
 }
 
+test "Qwen4 V2b: MTP head admits its mixed BF16/Q8 tensors and stays release scoped" {
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tfq-v2b-config.json"), &p);
+    defer c.deinit();
+    const map = try inventory(arena.allocator());
+    weights.admitMtp(a, &c, map, &p) catch |err| {
+        std.debug.print("V2b MTP tensor refused: {s} ({t})\n", .{ p.name(), err });
+        return err;
+    };
+    const missing = "mtp.fc_embedding.scales";
+    var damaged = try map.clone(arena.allocator());
+    try std.testing.expect(damaged.swapRemove(missing));
+    try std.testing.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, damaged, &p));
+    try std.testing.expectEqualStrings(missing, p.name());
+    c.tfq_v2b = false;
+    try std.testing.expectError(error.UnsupportedQwen4, weights.admitMtp(a, &c, map, &p));
+    try std.testing.expectEqualStrings("mtp.hyper_connection_mixer.input_mix_weight_down.weight", p.name());
+}
+
 fn count(map: st.Header, dtype: st.DType) usize {
     var n: usize = 0;
     for (map.values()) |entry| if (entry.dtype == dtype) {
