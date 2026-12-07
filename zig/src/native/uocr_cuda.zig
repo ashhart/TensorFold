@@ -246,3 +246,11 @@ test "Unlimited-OCR-2 on CUDA reads --device and refuses a device the machine la
     try std.testing.expectEqual(null, try open(arena.allocator(), std.testing.allocator, std.testing.io, asked, &problem));
     try std.testing.expect(std.mem.startsWith(u8, problem, "--device 4096: this machine has ") or std.mem.startsWith(u8, problem, "no CUDA driver ("));
 }
+
+test "Unlimited-OCR-2 on CUDA: capabilities list the family with the formats its open serves" {
+    const f = for (@import("cuda_families.zig").families) |f| {
+        if (std.mem.eql(u8, f.model_type, family.model_type)) break f;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(family.formats.len, f.formats.len);
+    for (family.formats, f.formats) |want, got| try std.testing.expectEqualStrings(want, got);
+}

@@ -464,9 +464,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("locate_host.zig").cudaTests(b, mods.nemotron, step);
     const adapter_tests = b.createModule(.{ .root_source_file = b.path("zig/src/native/slide_adapter_test.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "engine_api", .module = native_modules.api }} });
     b.step("test-slide-cuda-host", "Unsupported CUDA learning refuses before device or checkpoint access").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"slide admission:"} })).step);
-    const uocr = b.step("test-uocr-cuda", "Unlimited-OCR-2 on CUDA: the family's tests and the open's refusals before a checkpoint is read");
-    uocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"Unlimited-OCR-2 on CUDA"} })).step);
-    uocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native.import_table.get("uocr_cuda").? })).step);
+    @import("uocr_cuda.zig").hostTests(b, native);
     b.step("test-slide-adapter-host", "Slide adapter: initial learner progress, and --slide's startup refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = adapter_tests })).step);
     @import("drama3_host.zig").native(b, step, drama3, mods.core, native_modules.api, cuda, "drama_cuda_native_host");
     @import("drama3_host.zig").plan(b, drama3, mods.core, native_modules.api, cuda);
