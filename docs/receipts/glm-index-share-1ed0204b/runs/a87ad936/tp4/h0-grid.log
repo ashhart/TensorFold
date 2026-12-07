@@ -1,0 +1,50 @@
+2026-12-07 23:12:55 == n8grid t4h0 begin: grid.py ac167c3342d4f43f, contexts 262144,1040384, reps 3
+2026-12-07 23:12:55 == grid t4h0 begin: levels [1, 4, 8], contexts [262144, 1040384], 256 tokens, 3 reps, client ac167c3342d4f43f
+2026-12-07 23:12:55   token list 54c6382bf88d70ba: 1578844 tokens
+2026-12-07 23:13:31   prefix 65536: 35.7 s, prompt 65537, cached 0, gpu 64, 2184, 45.39
+2026-12-07 23:14:37   prefix 131072: 36.2 s, prompt 131073, cached 65536, gpu 66, 2184, 45.81
+2026-12-07 23:15:44   prefix 196608: 36.7 s, prompt 196609, cached 131072, gpu 67, 2184, 46.30
+2026-12-07 23:16:52   prefix 262144: 37.3 s, prompt 262145, cached 196608, gpu 69, 2184, 46.32
+2026-12-07 23:17:29   262144 x1 rep 1: round 26.973 ms p95 33.379 (gaps 255, window 7.0 s), ttft max 0.149 s, cached [262144], chunks a token 1.00, replies 1, gpu 56, 2190, 9.27
+2026-12-07 23:17:46   262144 x1 rep 2: round 26.966 ms p95 33.303 (gaps 255, window 7.0 s), ttft max 0.141 s, cached [262144], chunks a token 1.00, replies 1, gpu 55, 2190, 9.13
+2026-12-07 23:18:03   262144 x1 rep 3: round 26.759 ms p95 27.723 (gaps 255, window 6.8 s), ttft max 0.139 s, cached [262144], chunks a token 1.00, replies 1, gpu 54, 2190, 9.09
+2026-12-07 23:18:13   cell 262144 x1: 26.966 ms
+2026-12-07 23:18:56   262144 x4 rep 1: round 48.585 ms p95 50.641 (gaps 994, window 12.3 s), ttft max 0.845 s, cached [262144, 262144, 262144, 262144], chunks a token 1.00, replies 4, gpu 51, 2190, 8.88
+2026-12-07 23:19:20   262144 x4 rep 2: round 48.619 ms p95 50.692 (gaps 994, window 12.3 s), ttft max 0.717 s, cached [262144, 262144, 262144, 262144], chunks a token 1.00, replies 4, gpu 52, 2190, 8.95
+2026-12-07 23:19:43   262144 x4 rep 3: round 48.630 ms p95 50.055 (gaps 994, window 12.1 s), ttft max 0.717 s, cached [262144, 262144, 262144, 262144], chunks a token 1.00, replies 4, gpu 53, 2190, 8.97
+2026-12-07 23:19:53   cell 262144 x4: 48.619 ms
+2026-12-07 23:20:43   262144 x8 rep 1: round 72.102 ms p95 75.181 (gaps 1946, window 17.9 s), ttft max 1.501 s, cached [262144, 262144, 262144, 262144, 262144, 262144, 262144, 262144], chunks a token 1.00, replies 8, gpu 50, 2190, 8.82
+2026-12-07 23:21:13   262144 x8 rep 2: round 72.204 ms p95 75.119 (gaps 1938, window 17.8 s), ttft max 1.552 s, cached [262144, 262144, 262144, 262144, 262144, 262144, 262144, 262144], chunks a token 1.00, replies 8, gpu 52, 2190, 8.94
+2026-12-07 23:21:43   262144 x8 rep 3: round 72.102 ms p95 74.975 (gaps 1946, window 17.8 s), ttft max 1.502 s, cached [262144, 262144, 262144, 262144, 262144, 262144, 262144, 262144], chunks a token 1.00, replies 8, gpu 53, 2190, 8.98
+2026-12-07 23:21:53   cell 262144 x8: 72.102 ms
+2026-12-07 23:23:01   prefix 327680: 37.5 s, prompt 327681, cached 262144, gpu 65, 2184, 46.41
+2026-12-07 23:24:09   prefix 393216: 38.0 s, prompt 393217, cached 327680, gpu 67, 2184, 47.08
+2026-12-07 23:25:18   prefix 458752: 38.8 s, prompt 458753, cached 393216, gpu 68, 2184, 37.82
+2026-12-07 23:26:27   prefix 524288: 39.2 s, prompt 524289, cached 458752, gpu 71, 2184, 48.01
+2026-12-07 23:27:36   prefix 589824: 39.4 s, prompt 589825, cached 524288, gpu 69, 2184, 48.02
+2026-12-07 23:28:46   prefix 655360: 39.7 s, prompt 655361, cached 589824, gpu 69, 2184, 47.23
+2026-12-07 23:29:56   prefix 720896: 40.1 s, prompt 720897, cached 655360, gpu 70, 2184, 48.88
+2026-12-07 23:31:07   prefix 786432: 40.5 s, prompt 786433, cached 720896, gpu 70, 2184, 49.14
+2026-12-07 23:32:17   prefix 851968: 40.4 s, prompt 851969, cached 786432, gpu 68, 2184, 47.97
+2026-12-07 23:33:28   prefix 917504: 40.7 s, prompt 917505, cached 851968, gpu 69, 2184, 49.66
+2026-12-07 23:34:40   prefix 983040: 42.0 s, prompt 983041, cached 917504, gpu 69, 2184, 33.92
+2026-12-07 23:35:47   prefix 1040384: 37.4 s, prompt 1040385, cached 983040, gpu 69, 2184, 49.84
+2026-12-07 23:36:25   1040384 x1 rep 1: round 29.678 ms p95 42.346 (gaps 255, window 7.8 s), ttft max 0.207 s, cached [1040384], chunks a token 1.00, replies 1, gpu 55, 2190, 9.27
+2026-12-07 23:36:43   1040384 x1 rep 2: round 29.587 ms p95 30.559 (gaps 255, window 7.6 s), ttft max 0.203 s, cached [1040384], chunks a token 1.00, replies 1, gpu 55, 2190, 9.20
+2026-12-07 23:37:01   1040384 x1 rep 3: round 29.601 ms p95 30.454 (gaps 255, window 7.6 s), ttft max 0.209 s, cached [1040384], chunks a token 1.00, replies 1, gpu 54, 2190, 9.17
+2026-12-07 23:37:11   cell 1040384 x1: 29.601 ms
+2026-12-07 23:37:58   1040384 x4 rep 1: round 61.245 ms p95 67.945 (gaps 994, window 15.5 s), ttft max 0.847 s, cached [1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 4, gpu 52, 2190, 8.98
+2026-12-07 23:38:24   1040384 x4 rep 2: round 61.292 ms p95 62.494 (gaps 994, window 15.3 s), ttft max 0.853 s, cached [1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 4, gpu 53, 2190, 9.05
+2026-12-07 23:38:51   1040384 x4 rep 3: round 61.298 ms p95 62.341 (gaps 994, window 15.3 s), ttft max 0.865 s, cached [1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 4, gpu 54, 2190, 9.10
+2026-12-07 23:39:01   cell 1040384 x4: 61.292 ms
+2026-12-07 23:39:58   1040384 x8 rep 1: round 98.418 ms p95 101.181 (gaps 1954, window 24.4 s), ttft max 1.710 s, cached [1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 8, gpu 51, 2190, 8.92
+2026-12-07 23:40:35   1040384 x8 rep 2: round 98.346 ms p95 100.418 (gaps 1954, window 24.1 s), ttft max 1.711 s, cached [1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 8, gpu 54, 2190, 9.08
+2026-12-07 23:41:12   1040384 x8 rep 3: round 98.293 ms p95 100.701 (gaps 1954, window 24.4 s), ttft max 1.706 s, cached [1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384, 1040384], chunks a token 1.00, replies 8, gpu 54, 2190, 9.21
+2026-12-07 23:41:22   cell 1040384 x8: 98.346 ms
+grid t4h0 end
+2026-12-07 23:41:52 == share t4h0 begin: 8 streams, 128 tokens, 2 reps, client 507de368d4329b3f
+2026-12-07 23:41:52   prefix A: 0.1 s, prompt 65537, cached 65536
+2026-12-07 23:42:38   prefix B: 35.7 s, prompt 65537, cached 0
+2026-12-07 23:42:59   rep 1: A0:d8e950743d20 B1:fca2f8c42ac1 A2:5a91738b2efd B3:d6ba4288a87d A4:4840095e8ab1 B5:743c797bc5b3 A6:c3941dd31a1e B7:3112ce83c65d
+2026-12-07 23:43:20   rep 2: A0:d8e950743d20 B1:fca2f8c42ac1 A2:5a91738b2efd B3:d6ba4288a87d A4:4840095e8ab1 B5:743c797bc5b3 A6:c3941dd31a1e B7:3112ce83c65d
+share t4h0 end
