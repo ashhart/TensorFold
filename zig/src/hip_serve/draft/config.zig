@@ -56,6 +56,7 @@ pub const Config = struct {
     theta: f32,
     taps: [max_layers]u32,
     n_taps: usize,
+    causal: bool = false,
 
     pub fn qWidth(c: Config) usize {
         return c.heads * c.head_dim;
@@ -98,6 +99,10 @@ pub const Config = struct {
         if (d != .object) return error.BadDraftConfig;
         const rope = o.get("rope_parameters") orelse return error.BadDraftConfig;
         if (rope != .object) return error.BadDraftConfig;
+        const causal = if (o.get("is_causal")) |v| switch (v) {
+            .bool => |b| b,
+            else => return error.BadDraftConfig,
+        } else false;
         var c: Config = .{
             .hidden = try int(o, "hidden_size"),
             .intermediate = try int(o, "intermediate_size"),
@@ -116,6 +121,7 @@ pub const Config = struct {
             .theta = try positive(rope.object, "rope_theta"),
             .taps = @splat(0),
             .n_taps = 0,
+            .causal = causal,
         };
         const taps = d.object.get("target_layer_ids") orelse return error.BadDraftConfig;
         if (taps != .array or taps.array.items.len == 0 or taps.array.items.len > c.taps.len)

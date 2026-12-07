@@ -60,6 +60,15 @@ pub fn frameBlock(items: []const dr.Hold, block: usize) usize {
     return @min(block, deepest + 1);
 }
 
+/// Per-row block key bitmask for causal attention: row `m` (`local = m % block`) sees block keys `0..=local`.
+pub fn causalMask(block: usize, out: []u32) !void {
+    if (block == 0 or block > 31 or out.len % block != 0) return error.BadDraftFrame;
+    for (out, 0..) |*slot, m| {
+        const local: u5 = @intCast(m % block);
+        slot.* = (@as(u32, 1) << (local + 1)) - 1;
+    }
+}
+
 /// What a frame needs of the config.
 pub const Shape = struct { block: usize, vocab: usize, mask: u32 };
 
@@ -187,4 +196,19 @@ test "absorbed rows take their own positions" {
     try absorbPositions(40, &pos);
     try std.testing.expectEqualSlices(i32, &.{ 40, 41, 42 }, &pos);
     try std.testing.expectError(error.PositionTooFar, absorbPositions(std.math.maxInt(i32), &pos));
+}
+
+test "causalMask sets bits 0..=local for each stream block and rejects invalid shapes" {
+    var one: [8]u32 = undefined;
+    try causalMask(8, &one);
+    try std.testing.expectEqualSlices(u32, &.{ 0x1, 0x3, 0x7, 0xF, 0x1F, 0x3F, 0x7F, 0xFF }, &one);
+
+    var two: [8]u32 = undefined;
+    try causalMask(4, &two);
+    try std.testing.expectEqualSlices(u32, &.{ 0x1, 0x3, 0x7, 0xF, 0x1, 0x3, 0x7, 0xF }, &two);
+
+    var bad: [5]u32 = undefined;
+    try std.testing.expectError(error.BadDraftFrame, causalMask(0, &one));
+    try std.testing.expectError(error.BadDraftFrame, causalMask(32, &one));
+    try std.testing.expectError(error.BadDraftFrame, causalMask(4, &bad));
 }

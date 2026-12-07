@@ -15,7 +15,7 @@ const be = lanes.backend;
 /// Rows behind a stream's newest chunk the tap ring retains for DFlash2 absorb passes.
 pub const tap_window = serve.draft_config.tap_window;
 
-/// Configures `e`'s tapped layers and ring depth, clearing any captured round graphs.
+/// Configures `e`'s tapped layers and ring depth, clearing any captured round graphs and idle pooled caches.
 pub fn setTaps(e: *Engine, layers: []const u32) !void {
     const m = &e.weights.model;
     if (layers.len > 0 and e.o.world != 1) return error.TapsUnderTensorParallel;
@@ -28,6 +28,8 @@ pub fn setTaps(e: *Engine, layers: []const u32) !void {
     try e.stream.synchronize();
     e.graphs.deinit();
     e.graphs = engine_mod.Graphs.init(e.gpa);
+    e.chosen = null;
+    e.pool.clear(e.gpa);
     @memcpy(m.taps.layers[0..layers.len], layers);
     m.taps.n = layers.len;
     m.taps.rows = if (layers.len > 0) tap_window + @max(e.o.chunk, cache.max_window) else 0;
@@ -53,9 +55,13 @@ pub fn draftTarget(e: *const Engine) serve.draft.Target {
 pub fn prepareFeatures(f: *Fx, taps: []const u32) !void {
     if (f.e.o.world != 1) return error.TapsUnderTensorParallel;
     const t = &f.e.weights.model.taps;
-    if (taps.len > 0 and std.mem.eql(u32, taps, t.layers[0..t.n])) return;
+    if (taps.len > 0 and std.mem.eql(u32, taps, t.layers[0..t.n])) {
+        f.drafts = 0;
+        return;
+    }
     if (f.lanes.count() != 0) return error.TapsAfterStreams;
     try setTaps(f.e, taps);
+    if (taps.len > 0) f.drafts = 0;
 }
 
 /// Device feature view for rows `[start, start + count)` in `lane`'s tap ring.
@@ -134,6 +140,9 @@ test "setTaps validates world size, layer bounds, and duplicate taps" {
     e.stream = .{ .r = &r, .handle = null };
     e.graphs = engine_mod.Graphs.init(std.testing.allocator);
     defer e.graphs.deinit();
+    e.chosen = null;
+    e.pool = .{};
+    defer e.pool.deinit(std.testing.allocator);
     e.weights.model.taps = .{};
 
     try std.testing.expectError(error.BadTap, setTaps(&e, &.{40}));
@@ -147,4 +156,87 @@ test "setTaps validates world size, layer bounds, and duplicate taps" {
     try std.testing.expectEqual(@as(usize, tap_window + 1024), e.weights.model.taps.rows);
     try std.testing.expectEqual(@as(?usize, 4), e.weights.model.taps.of(35));
     try std.testing.expectEqual(@as(?usize, null), e.weights.model.taps.of(20));
+}
+
+test "setTaps and prepareFeatures invalidate idle pooled caches and reconcile f.drafts" {
+    const Mock = struct {
+        var syncs: usize = 0;
+        var frees: usize = 0;
+        fn sync(_: hip.abi.Stream) callconv(.c) hip.abi.Result {
+            syncs += 1;
+            return 0;
+        }
+        fn free(_: hip.abi.DevicePtr) callconv(.c) hip.abi.Result {
+            frees += 1;
+            return 0;
+        }
+    };
+    Mock.syncs = 0;
+    Mock.frees = 0;
+    var r: hip.Runtime = undefined;
+    r.api.hipStreamSynchronize = Mock.sync;
+    r.api.hipFree = Mock.free;
+
+    const gpa = std.testing.allocator;
+    var e: Engine = undefined;
+    e.gpa = gpa;
+    e.o = .{ .world = 1, .chunk = 512 };
+    e.cfg.layers = 40;
+    e.act = .bf16;
+    e.stream = .{ .r = &r, .handle = null };
+    e.graphs = engine_mod.Graphs.init(gpa);
+    defer e.graphs.deinit();
+    e.chosen = try e.graphs.find(.{ .count = 1 });
+    e.pool = .{};
+    defer e.pool.deinit(gpa);
+    e.weights.model.taps = .{};
+
+    // Seed an idle pooled slot created without taps (tap_desc == 0).
+    const Maker = struct {
+        r: *const hip.Runtime,
+        gpa: std.mem.Allocator,
+        pub fn caches(m: @This(), _: usize) !cache.Caches {
+            return .{
+                .layout = undefined,
+                .slot = try m.gpa.alloc(usize, 1),
+                .linear = try m.gpa.alloc(bool, 1),
+                .mem = .{ .r = m.r, .ptr = @ptrFromInt(0x1000), .len = 0 },
+                .window = .{ .r = m.r, .ptr = @ptrFromInt(0x2000), .len = 0 },
+                .cin = .{ .r = m.r, .ptr = @ptrFromInt(0x3000), .len = 0 },
+                .history = .{ 0, 0 },
+            };
+        }
+    };
+    try e.pool.make(gpa, 0, 64, Maker{ .r = &r, .gpa = gpa });
+    try std.testing.expectEqual(@as(usize, 1), e.pool.slots.items.len);
+
+    var fx: Fx = undefined;
+    fx.e = &e;
+    fx.lanes = .empty;
+    defer fx.lanes.deinit(gpa);
+    fx.drafts = 3;
+
+    // Late prepareFeatures clears stale pool slots and graphs, sets taps, and disables MTP drafts.
+    try prepareFeatures(&fx, &.{ 19, 23, 27, 31, 35 });
+    try std.testing.expectEqual(@as(usize, 1), Mock.syncs);
+    try std.testing.expectEqual(@as(usize, 3), Mock.frees);
+    try std.testing.expectEqual(@as(usize, 0), e.pool.slots.items.len);
+    try std.testing.expectEqual(@as(usize, 0), e.pool.made.items.len);
+    try std.testing.expectEqual(@as(usize, 0), e.graphs.entries.items.len);
+    try std.testing.expect(e.chosen == null);
+    try std.testing.expectEqual(@as(u32, 0), fx.drafts);
+
+    // Idempotent prepareFeatures preserves a matching pooled slot and still reconciles f.drafts to 0.
+    try e.pool.make(gpa, 0, 64, Maker{ .r = &r, .gpa = gpa });
+    fx.drafts = 3;
+    try prepareFeatures(&fx, &.{ 19, 23, 27, 31, 35 });
+    try std.testing.expectEqual(@as(usize, 1), e.pool.slots.items.len);
+    try std.testing.expectEqual(@as(u32, 0), fx.drafts);
+
+    // Changing taps with an active stream is refused before touching the pool.
+    var lane: Lane = undefined;
+    var stream: lanes.Stream = undefined;
+    try fx.lanes.put(gpa, &stream, &lane);
+    try std.testing.expectError(error.TapsAfterStreams, prepareFeatures(&fx, &.{ 5, 15 }));
+    try std.testing.expectEqual(@as(usize, 1), e.pool.slots.items.len);
 }
