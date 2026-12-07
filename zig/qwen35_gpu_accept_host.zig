@@ -101,14 +101,48 @@ test "Qwen GPU accept: the CUDA verify's tree matches land on the GPU tree round
 
 test "Qwen GPU accept: a constructor failure after the tree round's buffers are owned frees them" {
     const text = @embedFile("src/families/qwen3_5/cuda_engine.zig");
-    const owned = "e.round = try @import(\"cuda_tree_round.zig\").Round.init(d, e.mods[e.mods.len - 1]);\n";
+    const owned = "e.round = try @import(\"cuda_tree_round.zig\").Round.init(d);\n";
     const rollback = "errdefer if (e.round) |*r| r.deinit();";
     const at = std.mem.indexOf(u8, text, owned) orelse return error.QwenGpuRoundNotOwned;
     // the rollback is the next statement, so no fallible step runs between owning the buffers and guarding them
     const next = std.mem.trimStart(u8, text[at + owned.len ..], " ");
     if (!std.mem.startsWith(u8, next, rollback)) return error.QwenGpuRoundLeaksOnLaterFailure;
-    // teardown frees the same buffers once, before the module that holds the round's kernels unloads
+    // teardown frees the same buffers once, before the engine's own modules unload
     const free = std.mem.indexOf(u8, text, "if (e.round) |*r| r.deinit();\n        for (&e.mods) |*m| m.unload();");
     try std.testing.expect(free != null and free.? > at);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "|*r| r.deinit();"));
+}
+
+const gpu_accept = @import("src/families/qwen3_5/cuda_gpu_accept.zig");
+
+test "Qwen GPU accept: TF_QWEN35_GPU_ACCEPT is off unset, blank or 0, on only at 1, and refuses other text" {
+    try std.testing.expectEqualStrings("TF_QWEN35_GPU_ACCEPT", gpu_accept.name);
+    try std.testing.expect(!try gpu_accept.parse(null));
+    try std.testing.expect(!try gpu_accept.parse(""));
+    try std.testing.expect(!try gpu_accept.parse("0"));
+    try std.testing.expect(try gpu_accept.parse("1"));
+    for ([_][]const u8{ "2", "on", "true", "-1", "1\nwrong" }) |raw| {
+        if (gpu_accept.parse(raw)) |_| return error.QwenGpuAcceptTookBadText else |_| {}
+    }
+}
+
+test "Qwen GPU accept: by default the engine makes no round and loads no tree-round kernel; the launch needs a round" {
+    const engine = @embedFile("src/families/qwen3_5/cuda_engine.zig");
+    const round = @embedFile("src/families/qwen3_5/cuda_tree_round.zig");
+    const native = @embedFile("src/families/qwen3_5/cuda_native.zig");
+    // the engine's one construction of the round sits behind the opt-in, after the field is cleared
+    const made = "if (try @import(\"cuda_gpu_accept.zig\").enabled()) e.round = try @import(\"cuda_tree_round.zig\").Round.init(d);\n";
+    const cleared = std.mem.indexOf(u8, engine, "e.round = null;") orelse return error.QwenGpuRoundStartsUndefined;
+    const at = std.mem.indexOf(u8, engine, made) orelse return error.QwenGpuAcceptNotOptIn;
+    try std.testing.expect(cleared < at);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, engine, "Round.init("));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, engine, "e.round = "));
+    // the engine's own module list is main's 19 images: the tree round's image loads only inside Round.init
+    try std.testing.expect(std.mem.indexOf(u8, engine, "mods: [19]cuda.Module,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, engine, "tree_round }") == null and std.mem.indexOf(u8, engine, "kernels.tree_round") == null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, round, "cuda.Module.load(d, cuda.kernels.tree_round)"));
+    // the verify's one GPU acceptance launch runs only when the engine holds a round
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, native, ".accept(self.e, "));
+    try std.testing.expect(std.mem.indexOf(u8, native, "if (self.e.round) |*r| try r.accept(self.e, ") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, native, "e.round"));
 }

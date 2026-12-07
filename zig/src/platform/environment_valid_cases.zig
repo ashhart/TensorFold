@@ -64,6 +64,8 @@ pub const valid = [_]Case{
     .{ .name = "TF_FLASHNEXT_READOUT_FUSED", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN35_ATTN_ALL_ROWS", .raw = "1", .n = 1 },
+    .{ .name = "TF_QWEN35_GPU_ACCEPT", .raw = "0", .n = 0 },
+    .{ .name = "TF_QWEN35_GPU_ACCEPT", .raw = "1", .n = 1 },
     .{ .name = "TF_QWEN35_METAL_SERIAL", .raw = "0", .n = 0 },
     .{ .name = "TF_QWEN35_METAL_SERIAL", .raw = "1", .n = 1 },
     .{ .name = "TENSORFOLD_VIDEO_TOKENS", .raw = "0", .n = 0 },
