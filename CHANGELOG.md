@@ -509,6 +509,8 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - The concurrent benchmark now counts each distinct prompt and seed once per concurrency level in `--serial` summaries. One-stream rows no longer report mismatches or draft counts from other seeds (#6209).
 
+- The benchmark clients reject malformed thinking-mode labels in `--compare-receipt` files before sending any requests.
+
 - Metal: Qwen3.8-27B's startup memory warning counts reclaimable macOS pages and only suggests smaller settings when an estimate is below the current one; otherwise it says the settings fit and the pressure is elsewhere (#2886). Thanks to @garvrao80.
 
 - mlx_tf: the largest source files except model.zig are split below 600 lines; code moves only.
