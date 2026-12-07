@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon: add Gemma 4 E4B checkpoint embedding-row verification checks (#5944).
+
 - Vulkan: add memory barrier after shared reduction-result reads in SDPA kernels (#6613).
 
 - Inkling 2: admit the published Kortexa EXL3 checkpoint pack (#6804).
