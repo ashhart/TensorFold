@@ -18,34 +18,28 @@ pub fn store(u: u32) u16 {
     return @truncate((u +% 0x7fff +% ((u >> 16) & 1)) >> 16);
 }
 
-/// main's bf16_add_bits; null where its GLSL is undefined (a shift of 32 or more that decides the result).
-pub fn mainAdd(ha: u32, hb: u32) ?u32 {
+/// main's bf16_add_bits: exponents <= 8 on unsigned integers below bit 31, the rest through the hardware f32 add.
+pub fn mainAdd(ha: u32, hb: u32, ftz: bool) u32 {
     const ea = (ha >> 7) & 0xff;
     const eb = (hb >> 7) & 0xff;
-    if (ea > 36 or eb > 36) return @as(u32, @bitCast(f(ha) + f(hb)));
+    if (ea > 8 or eb > 8) return hwAdd(ha, hb, ftz);
     const siga: u32 = if (ea == 0) ha & 0x7f else 0x80 | (ha & 0x7f);
     const sigb: u32 = if (eb == 0) hb & 0x7f else 0x80 | (hb & 0x7f);
-    const sha: u32 = if (ea == 0) 16 else ea + 15;
-    const shb: u32 = if (eb == 0) 16 else eb + 15;
-    if (sha > 31 or shb > 31) return null;
-    // u32 shifts drop high bits and i32 adds wrap, as SPIR-V's do: 0x0500 + 0x0500 sums to zero here.
-    var va: i32 = @bitCast(siga << @intCast(sha));
-    var vb: i32 = @bitCast(sigb << @intCast(shb));
-    if (ha & 0x8000 != 0) va = -%va;
-    if (hb & 0x8000 != 0) vb = -%vb;
-    const sum = va +% vb;
-    if (sum == 0) return if ((ha & hb) & 0x8000 != 0) 0x80000000 else 0;
-    const sgn: u32 = if (sum < 0) 0x80000000 else 0;
-    const mag: u32 = @abs(sum); // two's complement: abs of the minimum int is itself, read as 2^31
+    const va = siga << @intCast(if (ea == 0) @as(u32, 16) else ea + 15);
+    const vb = sigb << @intCast(if (eb == 0) @as(u32, 16) else eb + 15);
+    // The magnitudes stay unsigned, as main's do: the larger one carries the sign of a difference.
+    const same = (ha ^ hb) & 0x8000 == 0;
+    const sgn: u32 = ((if (same or va >= vb) ha else hb) & 0x8000) << 16;
+    const mag = if (same) va + vb else if (va > vb) va - vb else vb - va;
+    if (mag == 0) return (ha & hb & 0x8000) << 16;
     const p = msb(mag);
     if (p < 23) return sgn | mag;
     var efield: u32 = @intCast(p - 22);
     var keep = mag >> @intCast(p - 23);
     const rem = mag & ((@as(u32, 1) << @intCast(p - 23)) - 1);
-    // At p == 23 main shifts by uint(-1) for halfway; only an odd kept bit lets that undefined value matter.
-    if (p == 23) return if (keep & 1 != 0) null else sgn | (efield << 23) | (keep & 0x7fffff);
-    const halfway = @as(u32, 1) << @intCast(p - 24);
-    if (rem > halfway or (rem == halfway and keep & 1 != 0)) {
+    // At p == 23 nothing is dropped: main takes halfway as 0 and never rounds there.
+    const halfway: u32 = if (p == 23) 0 else @as(u32, 1) << @intCast(p - 24);
+    if (rem > halfway or (p > 23 and rem == halfway and keep & 1 != 0)) {
         keep += 1;
         if (keep == 1 << 24) {
             keep >>= 1;
@@ -141,7 +135,7 @@ fn fixed(ha: u16, hb: u16, ftz: bool) u16 {
 
 test "the corrected add hits the oracle at the reviewed edges, with or without flush-to-zero" {
     const edges = [_][3]u16{
-        .{ 0x0500, 0x0500, 0x0580 }, // exponent 10 doubled: main wraps to +0
+        .{ 0x0500, 0x0500, 0x0580 }, // exponent 10 doubled: wrapped to +0 before main bounded its integer path
         .{ 0x0400, 0x83ff, 0x0040 }, // exponent-8 cancellation to 2^-127, an F32 subnormal
         .{ 0x83ff, 0x0400, 0x0040 },
         .{ 0x8400, 0x03ff, 0x8040 },
@@ -182,25 +176,42 @@ test "the corrected add equals the oracle on every pair of small, boundary and n
     };
 }
 
-test "main's add, the TF_VULKAN_BF16_ADD_FIX=0 baseline, is defined on every fixture pair and wraps 0x0500 + 0x0500 to +0" {
+test "main's add, the TF_VULKAN_BF16_ADD_FIX=0 baseline, meets the oracle on every fixture pair without flush-to-zero" {
     const fx = @import("stage2_fixture_ops.zig");
-    try testing.expectEqual(@as(?u32, 0), mainAdd(0x0500, 0x0500));
-    try testing.expect(oracle(0x0500, 0x0500) != store(mainAdd(0x0500, 0x0500).?));
-    for (fx.class_pairs, 0..) |pair, i| {
-        const got = store(mainAdd(pair[0], pair[1]) orelse return error.MainUndefined);
-        // main shipped the first twenty pairs and met the oracle on each
-        if (i < 20) try expectSame(oracle(pair[0], pair[1]), got);
-    }
-    // The fixture's flag-off wants are main's bytes; only the flag-on wants are the corrected oracle.
+    // main bounds its integer path at exponent 8, so 0x0500 + 0x0500 no longer wraps to +0
+    try testing.expectEqual(@as(u16, 0x0580), store(mainAdd(0x0500, 0x0500, false)));
+    for (fx.class_pairs) |pair| try expectSame(oracle(pair[0], pair[1]), store(mainAdd(pair[0], pair[1], false)));
+    // Exponents 7..10, empty and full significands, against self, negative self and the signed subnormal lsb.
+    for ([_]u32{ 7, 8, 9, 10 }) |e| for ([_]u16{ 0x0000, 0x0001, 0x0040, 0x007f }) |m| {
+        const h: u16 = @intCast(e << 7 | m);
+        for ([_]u16{ h, h | 0x8000, 0x0001, 0x8001 }) |o| try expectSame(oracle(h, o), store(mainAdd(h, o, false)));
+    };
+    // The fixture's flag-off wants are main's bytes; the flag-on wants are the corrected oracle.
     const off = try fx.Add.initFor(testing.allocator, fx.add_cases[2], 0x57b0, false);
     defer off.deinit();
     const on = try fx.Add.initFor(testing.allocator, fx.add_cases[2], 0x57b0, true);
     defer on.deinit();
     for (fx.class_pairs, 0..) |pair, i| {
-        try testing.expectEqual(store(mainAdd(pair[0], pair[1]).?), off.want[i]);
+        try testing.expectEqual(store(mainAdd(pair[0], pair[1], false)), off.want[i]);
         try testing.expectEqual(oracle(pair[0], pair[1]), on.want[i]);
-        if (pair[0] == 0x0500 and pair[1] == 0x0500) try testing.expectEqual([2]u16{ 0x0000, 0x0580 }, [2]u16{ off.want[i], on.want[i] });
     }
+}
+
+test "main's add misses the oracle only where a device flushes: 2^-118 minus a subnormal past half its lower ulp" {
+    // Above exponent 8 main adds in f32; only a subnormal partner can be flushed, and only exponent 9 feels it in bf16.
+    var misses: usize = 0;
+    for (9..41) |e| for (0..256) |j| for (0..256) |k| {
+        if (k & 0x7f == 0) continue;
+        const a: u16 = @intCast((j & 0x80) << 8 | e << 7 | (j & 0x7f));
+        const b: u16 = @intCast((k & 0x80) << 8 | (k & 0x7f));
+        const want = oracle(a, b);
+        try expectSame(want, store(mainAdd(a, b, false)));
+        try expectSame(want, fixed(a, b, true));
+        if (store(mainAdd(a, b, true)) == want) continue;
+        misses += 1;
+        try testing.expect(a & 0x7fff == 0x0480 and (a ^ b) & 0x8000 != 0 and b & 0x7f > 64);
+    };
+    try testing.expectEqual(@as(usize, 2 * 63), misses);
 }
 
 test "the nearest-even store rewrite keeps main's carry-trick bits for every kept and dropped half" {
