@@ -176,6 +176,8 @@ test "rows cadence: drain finishes live sliced gather or falls back to deferred 
 test "rows cadence: Spill.finish eviction of deferred prefix succeeds while extension is mid-gather then abandons" {
     const h = try Harness.open("spill-vs-slice", .finish, 6000, 0, .{ .min_tokens = 256, .min_new_tokens = 400 });
     defer h.close();
+    // One shared block and the own file fit the two slots while the earlier sliced writer is deliberately held.
+    h.r.keying.block = 512;
     const conv = makeSeq(93, 1200);
     try h.keepAt(&conv, 500);
     try waits.published(h.r);
