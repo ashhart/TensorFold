@@ -1,0 +1,1 @@
+- DeepSeek V4.1 Flash Metal: add Living Weights SwiGLU shared-expert pocket kernels, bit-exact sidecar shard storage, and hidden=5120 Metal GPU parity gate (#1569, #6779).
