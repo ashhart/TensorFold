@@ -14,8 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Drafting: opt-in `TF_X3_COPY_CAP=N` caps how many copied-continuation drafts a round verifies, with the same output tokens; unset keeps it uncapped, adopted from #6067 (#6401). Thanks to @jojomondag.
 
-- GLM CUDA: skip native MTP prompt history when drafting with DFlash2 (#4695).
-
 - Flash Next on Metal: shape-generic `--vision` admission, weight loading, and residency sizing for Qwen4-35B-A3B checkpoints (#6908). Thanks to @mrv777.
 
 - Lanes: shared draft-length pricing is bucketed by context length, so short and long requests no longer share one draft budget (#6276, thanks @Morrowmake).
