@@ -466,6 +466,8 @@ pub const cache_salt_key = @import("cache_salt_key.zig");
 pub const prompt_radix = @import("prompt_radix.zig");
 /// Decoded prompt rows as canonical spans, for a cache keyed by the arithmetic that made each row (cache_modes.zig).
 pub const cache_modes = @import("cache_modes.zig");
+/// Shared prompt-cache room callback and host-store regression fixtures (cache_room.zig).
+pub const cache_room = @import("cache_room.zig");
 
 /// Learned prompt-cache states on disk (prompt_imprint.zig), and when a shared cut goes there (prompt_learn.zig).
 pub const prompt_imprint = @import("prompt_imprint.zig");
@@ -491,4 +493,5 @@ test {
     _ = @import("engine_api_test.zig");
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
+    _ = cache_room;
 }
