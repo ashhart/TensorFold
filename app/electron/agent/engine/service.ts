@@ -567,20 +567,17 @@ export class EngineService {
     await this.library.scan(options)
     return this.installedModels.libraryChanged()
   }
-
   async addLibraryFolder(directory: string): Promise<EngineModelLibrarySnapshot> {
     this.assertModelAdmission()
     await this.library.addFolder(directory)
     return this.installedModels.libraryChanged()
   }
-
   async removeLibraryFolder(id: string): Promise<EngineModelLibrarySnapshot> {
     this.assertModelAdmission()
     // Unlinking a search folder never stops a loaded API or modifies its checkpoint files.
     await this.library.removeFolder(id)
     return this.installedModels.libraryChanged()
   }
-
   async cancelLibraryScan(): Promise<EngineModelLibrarySnapshot> { return this.library.cancel() }
 
   // Quit path, without waiting: SIGTERM at before-quit, SIGKILL (force) when the process exits.
