@@ -3,6 +3,7 @@ const std = @import("std");
 const json = @import("json");
 const reply_text = @import("reply_text.zig");
 const tool_json_cut = @import("tool_json_cut.zig");
+const tool_parse = @import("tool_parse.zig");
 const tool_params = @import("tool_params.zig");
 const tool_json_close = @import("tool_json_close.zig");
 const Value = json.Value;
@@ -74,8 +75,7 @@ pub fn feed(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.
 
 /// The cut the reply's end left inside a value: the bytes held back for a closer that never came.
 pub fn cut(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!void {
-    if (s.glm.stage == .json_arguments or s.glm.stage == .json_envelope or
-        s.glm.stage == .json_tail) return cutJson(s, text, out);
+    if (isJsonStage(s.glm.stage)) return cutJson(s, text, out);
     if (s.glm.stage != .value) return;
     const end = text.len - reply_text.partialTag(text[@min(s.glm.value_from, text.len)..], value_close);
     try sendValue(s, text, end, out);
@@ -317,11 +317,26 @@ fn jsonHeader(s: anytype, text: []const u8) Next {
     return .wait;
 }
 
+/// Whether a GLM stage has entered the JSON envelope body past its header.
+pub fn isJsonStage(stage: Stage) bool {
+    return stage == .json_arguments or stage == .json_envelope or stage == .json_tail;
+}
+
+/// A complete GLM JSON payload through the finished parser, before its streaming envelope closes.
+fn jsonCall(s: anytype, payload: []const u8, out: *std.ArrayList(Value)) Allocator.Error!bool {
+    const text = try std.mem.concat(s.a, u8, &.{ "<tool_call>", payload, "</tool_call>" });
+    const parsed = tool_parse.parse(s.a, text, s.tools, null) catch return false;
+    const calls = parsed.calls orelse return false;
+    if (calls.len != 1) return false;
+    try s.emitCalls(calls, out);
+    return true;
+}
+
 /// A JSON cut emits its raw written prefix, or one complete argument object through the finished parser.
 fn cutJson(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.Error!void {
     if (s.glm.stage == .json_envelope) {
         const payload = try std.mem.concat(s.a, u8, &.{ text[s.glm.base..@min(s.glm.json_scan, text.len)], "}" });
-        if (!try s.jsonCall(payload, out)) return;
+        if (!try jsonCall(s, payload, out)) return;
         s.state = .glm;
         s.glm.stage = .json_tail;
         s.pos = s.glm.json_scan;
@@ -395,7 +410,7 @@ fn jsonTail(s: anytype, text: []const u8, out: *std.ArrayList(Value)) Allocator.
         return .wait;
     };
     for (text[s.glm.json_scan..found]) |ch| if (!space(ch)) return .unstreamable;
-    if (!try s.jsonCall(text[s.glm.base..s.glm.json_scan], out)) return .unstreamable;
+    if (!try jsonCall(s, text[s.glm.base..s.glm.json_scan], out)) return .unstreamable;
     s.pos = found + call_close.len;
     s.searched = s.pos;
     s.state = .outside;
