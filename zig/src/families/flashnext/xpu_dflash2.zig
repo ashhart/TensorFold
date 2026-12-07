@@ -2,6 +2,7 @@
 const std = @import("std");
 const core = @import("core");
 const ze = @import("ze");
+const kbin = @import("xpu_flashnext_kernels");
 const ld = @import("xpu_load.zig");
 const ops = @import("xpu_ops.zig");
 const host_pool = @import("host_pool.zig");
@@ -92,8 +93,49 @@ pub const Layer = struct {
     m_dyn: Projection, // mlp_conv.kernel_projection
 };
 
+/// The DFlash2 drafter (`--drafter`, `fn_dflash2.cl`, image flashnext_dflash2).
+const Kernels = struct {
+    tap_hc_mean: ze.H,
+    tap_copy: ze.H,
+    embed_bf16: ze.H,
+    embed_q4: ze.H,
+    rmsnorm: ze.H,
+    add_rmsnorm: ze.H,
+    conv: ze.H,
+    ctx_kv: ze.H,
+    block_qkv: ze.H,
+    attend: ze.H,
+    attend_merge: ze.H,
+    silu_mul: ze.H,
+    topk_1: ze.H,
+    topk_2: ze.H,
+    walk: ze.H,
+
+    fn load(d: *Dev) !Kernels {
+        const m = try d.g.module(&kbin.flashnext_dflash2);
+        return .{
+            .tap_hc_mean = try d.loadK(m, "fn_df2_tap_hc_mean", 256),
+            .tap_copy = try d.loadK(m, "fn_df2_tap_copy", 256),
+            .embed_bf16 = try d.loadK(m, "fn_df2_embed_bf16", 256),
+            .embed_q4 = try d.loadK(m, "fn_df2_embed_q4", 256),
+            .rmsnorm = try d.loadK(m, "fn_df2_rmsnorm", 256),
+            .add_rmsnorm = try d.loadK(m, "fn_df2_add_rmsnorm", 256),
+            .conv = try d.loadK(m, "fn_df2_conv", 256),
+            .ctx_kv = try d.loadK(m, "fn_df2_ctx_kv", 16),
+            .block_qkv = try d.loadK(m, "fn_df2_block_qkv", 16),
+            .attend = try d.loadK(m, "fn_df2_attend", 128),
+            .attend_merge = try d.loadK(m, "fn_df2_attend_merge", 16),
+            .silu_mul = try d.loadK(m, "fn_df2_silu_mul", 256),
+            .topk_1 = try d.loadK(m, "fn_df2_topk16_stage1", 256),
+            .topk_2 = try d.loadK(m, "fn_df2_topk16_stage2", 256),
+            .walk = try d.loadK(m, "fn_df2_walk", 256),
+        };
+    }
+};
+
 pub const Drafter = struct {
     cfg: DConfig,
+    k: Kernels,
     tap_mixed: bool,
     ring: usize,
     chunk_cap: usize,
@@ -155,7 +197,7 @@ pub const Drafter = struct {
             std.log.err("dflash2 drafter: the target is 4-bit; the drafter runs only with the FP8 target, which reads its BF16 weights as they are", .{});
             return err;
         };
-        try d.loadDFlash2();
+        const k = try Kernels.load(d);
 
         const st_path = try std.fs.path.join(gpa, &.{ dir, "model.safetensors" });
         defer gpa.free(st_path);
@@ -173,6 +215,7 @@ pub const Drafter = struct {
         const inter = cfg.inter;
         df.* = .{
             .cfg = cfg,
+            .k = k,
             .tap_mixed = tap_mixed,
             .ring = cfg.window,
             .chunk_cap = chunk_cap,
@@ -333,7 +376,7 @@ pub const Drafter = struct {
     /// Slot `tap` of `taps` for rows [row0, rows) of a pass: the mean of H's four streams, or a copy of `mixed`.
     pub fn captureTap(df: *const Drafter, d: *Dev, h: *anyopaque, mixed: *anyopaque, taps: *anyopaque, rows: usize, tap: usize, row0: usize) !void {
         if (row0 >= rows) return;
-        const k = d.kf_df2.?;
+        const k = df.k;
         const grid: ze.GroupCount = .{ .x = @intCast(rows - row0), .y = hidden / 256 };
         const args = .{ taps, @as(i32, @intCast(tap)), @as(i32, @intCast(df.cfg.ntaps)), @as(i32, @intCast(row0)) };
         if (df.tap_mixed) try d.launch(k.tap_copy, grid, .{mixed} ++ args) else try d.launch(k.tap_hc_mean, grid, .{h} ++ args);
@@ -345,7 +388,7 @@ pub const Drafter = struct {
         const m = n - lo;
         if (m > 0) {
             if (m > df.chunk_cap) return error.WindowTooWide;
-            const k = d.kf_df2.?;
+            const k = df.k;
             const eps: f32 = @floatCast(df.cfg.eps);
             const tw = df.cfg.ntaps * hidden * 2;
             try ops.linearBf16(d, df.fc, off(taps, lo * tw), df.ctx_a, m);
@@ -383,7 +426,7 @@ pub const Drafter = struct {
         if (nd == 0 or ss.cur.end != committed) return 0;
         // causal: a row sees no later row, so only rows 0 .. nd run
         const rows = if (c.causal) nd + 1 else c.block;
-        const k = d.kf_df2.?;
+        const k = df.k;
         const eps: f32 = @floatCast(c.eps);
         const ri: u32 = @intCast(rows);
         const span: u32 = hidden / 256;
@@ -433,7 +476,7 @@ pub const Drafter = struct {
     /// With the `nd` draft rows' logits in `logits` and the selector queued: top 16, the walk, the drafts read back.
     pub fn proposeFinish(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
         const c = df.cfg;
-        const k = d.kf_df2.?;
+        const k = df.k;
         const ndu: u32 = @intCast(nd);
         try d.launch(k.topk_1, .{ .x = topk_groups, .y = ndu }, .{ df.logits, @as(i32, @intCast(df.vocab)), @as(f32, @floatCast(c.out_mult)), @as(f32, @floatCast(c.softcap)), df.pv, df.pi });
         try d.launch(k.topk_2, .{ .x = ndu }, .{ df.pv, df.pi, df.tv, df.ti });
