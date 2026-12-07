@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal: store TFQ6 expert block quantized rows as FP32 for the dot kernel, keeping identical bits (#6961). Thanks to @hobbesd.
+
 - Qwen4 Metal: ordinary prefill projects only its last LM-head row, matching CUDA (#6962). Thanks to @hobbesd.
 
 
