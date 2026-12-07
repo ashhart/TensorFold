@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 CUDA: 128x128 tiled prompt QKV with cp.async and zero idle blocks (#6894).
+
 - Qwen4-35B-A3B: serve the republished TensorFold TFQ V2b packs (TFQ-4.05, 3.00, 2.50, 2.00, 4.60) on Metal. 1.3.10 refused them at the tokenizer. (#6667)
 
 - Inkling 2 on CUDA: template tf_ink2_mix_rows by query count (NQ=1..3) with a zero-spill register-cached single-pass norm path and dynamic fallback, preserving exact bits while cutting the second global-memory pass on wide prompt/verify mixes (#6089). Thanks to @ZReich.
