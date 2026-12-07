@@ -318,9 +318,6 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     const mods = familyWith(b, host, .ReleaseSafe, .debug, cuda, draft_ids);
     @import("ernie5_5_cuda.zig").host(b, cuda, mods.core, mods.lanes, step);
     exlr8_build.cudaContractHost(b, host, cuda, mods.core);
-    const video_settings = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen_vision, .filters = &.{"Qwen video settings:"} }));
-    b.step("test-qwen-video-settings-host", "Optional video processor reads preserve default callers").dependOn(&video_settings.step);
-    step.dependOn(&video_settings.step);
     const tfq3_loader = b.createModule(.{
         .root_source_file = b.path("zig/src/families/flashnext/cuda_tfq3.zig"),
         .target = host,
@@ -359,7 +356,7 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("qmmf_prompt_host.zig").steps(b, cuda, mods.core, step);
     @import("qwen_contract.zig").host(b, mods.core, step);
     @import("contract_shard_host.zig").host(b, mods.core, step);
-    @import("qwen_vision_weights_host.zig").host(b, mods.core, step);
+    @import("qwen_vision_weights_host.zig").host(b, mods.core, mods.qwen_vision, step);
     @import("inc4_host.zig").round(b, cuda, mods.core);
     @import("inc4_host.zig").rows(b, cuda, mods.core);
     b.step("test-grammar-time-host", "Host grammar times and unchanged masks without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.lanes, .filters = &.{"grammar timing:"} })).step);
