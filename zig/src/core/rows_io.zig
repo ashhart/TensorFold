@@ -474,6 +474,13 @@ pub fn wallMs() i64 {
     return @as(i64, @intCast(t.sec)) * 1000 + @divTrunc(@as(i64, @intCast(t.nsec)), 1_000_000);
 }
 
+/// Monotonic clock, ms: deadlines measure this — a wall clock set back would postpone a confidential keep's expiry.
+pub fn monoMs() i64 {
+    var t: platform.c.timespec = undefined;
+    _ = platform.c.clock_gettime(platform.c.CLOCK.MONOTONIC, &t);
+    return @as(i64, @intCast(t.sec)) * 1000 + @divTrunc(@as(i64, @intCast(t.nsec)), 1_000_000);
+}
+
 fn verifyFile(f: *const File) !void {
     const w = &f.writer.?;
     const path = w.tmp[0..w.tmp_len :0];
