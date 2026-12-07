@@ -213,6 +213,7 @@ test {
     _ = arena;
     _ = pack;
     _ = graph_cache;
+    _ = step_graph;
     _ = @import("graph_registry.zig");
     _ = @import("graph_cache_regression_test.zig");
     _ = @import("graph_cache_ranks_test.zig");
