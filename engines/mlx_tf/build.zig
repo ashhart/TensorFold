@@ -191,6 +191,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&host_config_run.step);
     b.step("test-config-host", "Check model configuration without Metal").dependOn(&host_config_run.step);
 
+    const host_tok = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/tokenizer_ergo_test.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) });
+    const host_tok_run = b.addRunArtifact(host_tok);
+    test_step.dependOn(&host_tok_run.step);
+    b.step("test-tokenizer-host", "Check mlx_tf tokenizer without Metal").dependOn(&host_tok_run.step);
+
     const test_tfq5_mod = b.createModule(.{
         .root_source_file = b.path("src/tfq5.zig"),
         .target = target,
