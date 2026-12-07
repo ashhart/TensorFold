@@ -346,6 +346,7 @@ pub fn attach(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, st: cud
 test {
     _ = line_deltas;
     _ = profile_line_budget;
+    _ = @import("exl3_draft_policy.zig");
 }
 
 fn profileSizingEnabled() !bool {
