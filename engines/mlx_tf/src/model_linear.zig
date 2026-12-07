@@ -72,7 +72,8 @@ pub const Methods = struct {
             enc.setValue(params, 3);
             enc.dispatchGroups(.{ .width = (m.n + 3) / 4, .height = 1, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
         } else {
-            enc.setPipeline(self.p.bf16_linear_mm);
+            // Ergo sums each row in the one-row kernel's order (verify equals step); other families keep main's kernel.
+            enc.setPipeline(if (self.c.arch == .ergo) self.p.bf16_linear_mm_fma else self.p.bf16_linear_mm);
             enc.setRef(x, 0);
             enc.setRef(m.ref, 1);
             enc.setRef(y, 2);
@@ -211,7 +212,8 @@ pub const Methods = struct {
             .row_off = 0,
             .k_off = 0,
         };
-        const use_gemv = (rows <= 9);
+        // Ergo's verify rows (up to 9) take the one-row GEMV so they equal its step; other families keep main's split.
+        const use_gemv = rows == 1 or (self.c.arch == .ergo and rows <= 9);
         if (use_gemv) {
             enc.setPipeline(tp.gemv_bf16);
         } else {

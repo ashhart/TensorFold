@@ -36,6 +36,7 @@ pub const Pipelines = struct {
     qmm_affine_any: Pipeline,
     bf16_linear_mv1: Pipeline,
     bf16_linear_mm: Pipeline,
+    bf16_linear_mm_fma: Pipeline, // Ergo: rows summed in bf16_linear_mv1's order
     embed_lookup_any: Pipeline,
     embed_lookup: Pipeline,
     rms_norm_sums: Pipeline,
@@ -172,6 +173,7 @@ pub const Pipelines = struct {
             .qmm_affine_any = try ctx.makePipeline(l_aff, "qmm_affine_any"),
             .bf16_linear_mv1 = try ctx.makePipeline(l_aff, "bf16_linear_mv1"),
             .bf16_linear_mm = try ctx.makePipeline(l_aff, "bf16_linear_mm"),
+            .bf16_linear_mm_fma = try ctx.makePipeline(l_aff, "bf16_linear_mm_fma"),
             .embed_lookup_any = try ctx.makePipeline(l_aff, "embed_lookup_any"),
             .embed_lookup = try ctx.makePipeline(l_norm, "embed_lookup"),
             .rms_norm_sums = try ctx.makePipeline(l_norm, "rms_norm_sums"),
@@ -293,6 +295,7 @@ pub const Pipelines = struct {
         self.qmm_affine_any.deinit();
         self.bf16_linear_mv1.deinit();
         self.bf16_linear_mm.deinit();
+        self.bf16_linear_mm_fma.deinit();
         self.embed_lookup_any.deinit();
         self.embed_lookup.deinit();
         self.rms_norm_sums.deinit();
