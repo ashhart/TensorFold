@@ -313,6 +313,11 @@ pub const Draft = struct {
         const s = d.t.stream.handle;
         try hip.raw.upload(d.scalars_dev, l.ids, st[l.ids..][0 .. 4 * B], s);
         try hip.raw.upload(d.scalars_dev, l.pos, st[l.pos..][0 .. 4 * B], s);
+        if (c.causal) {
+            const mask = std.mem.bytesAsSlice(u32, st[l.mask..][0 .. 4 * B]);
+            try context.causalMask(block, @alignCast(mask));
+            try hip.raw.upload(d.scalars_dev, l.mask, st[l.mask..][0 .. 4 * B], s);
+        }
         try hip.raw.upload(d.scalars_dev, l.segs, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len], s);
         d.arena.reset();
         const out = try frame.forward(d.t.ops(&d.arena), d.net(), l, d.scalars_dev.base(), items.len, block);
