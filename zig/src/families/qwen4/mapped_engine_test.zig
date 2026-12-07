@@ -76,12 +76,17 @@ test "Qwen4 mapped engine: chosen capacities allocate real slots and CUDA bypass
     }
     try t.expectEqual(@as(usize, 0), b.held);
     const Cu = @import("engine.zig").Engine(Gpu(.cuda));
+    var unmapped = o;
+    unmapped.mapped = null;
+    const plain = try Cu.open(a, t.io, path, &b, unmapped, &p, Loader(.cuda){});
+    const plain_plan = plain.plan; // main's plan, input-embedding bytes included
+    try plain.close();
     {
         const cu = try Cu.open(a, t.io, path, &b, o, &p, Loader(.cuda){});
         defer cu.close() catch unreachable;
         try t.expect(cu.mapped_selection == null);
         try t.expectEqualDeep(o, cu.o);
-        try t.expectEqualDeep(try admission.Plan.make(&c, .cuda, weight, o, &p), cu.plan);
+        try t.expectEqualDeep(plain_plan, cu.plan);
     }
     try t.expectEqual(@as(usize, 0), b.held);
 }
