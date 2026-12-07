@@ -13,6 +13,7 @@ pub const Opened = struct {
     close: *const fn (*anyopaque) void,
     reserve: *const fn (*anyopaque, u32) anyerror!void,
     prepare: ?struct { ctx: *anyopaque, run: *const fn (*anyopaque) anyerror!lanes.drafter.Facts, bytes: usize } = null,
+    first_rows: bool = true, // LiLiCorr drafts verify on the target backend, so its logprob rows stand
 };
 
 /// Finish the drafter opening process (no-op for nemotron).
