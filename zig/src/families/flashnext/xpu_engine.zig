@@ -500,7 +500,6 @@ test {
     _ = @import("xpu_ctrl_fast_test.zig");
 }
 
-
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
     var model = ld.geometry.qwen4_fp8;
     model.format = .tfq_ultra;

@@ -29,7 +29,6 @@ const max_verify_rows = ld.max_verify_rows;
 const Dev = ld.Dev;
 const TpShape = ld.TpShape;
 const off = ld.off;
-
 pub const Runner = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
