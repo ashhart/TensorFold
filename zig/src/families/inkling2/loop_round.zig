@@ -262,8 +262,15 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
             const q_prepared = m.s.q_prepared + r0 * q_width * 2;
             const rel_prepared = m.s.rel_prepared + r0 * rel_width * 2;
             try attention.prep(&k.attn, s, r, geometry, prep, .{ m.s.q_raw + r0 * q_width * 2, m.s.k_conv + r0 * kv_width * 2, m.s.v_conv + r0 * kv_width * 2, m.s.rel_raw + r0 * rel_width * 2 }, .{ lw.attn.q_scale, lw.attn.rel_scale }, q_prepared, rel_prepared, cache);
+            const sink = m.s.sink + r0 * layer.heads.q * 2;
+            const gate = m.s.gate + r0 * q_width * 2;
+            const heads_out = m.s.attn_heads + r0 * q_width * 2;
+            if (attention.slides(r, geometry)) {
+                try attention.slide(&k.attn, s, r, geometry, q_prepared, cache, rel_prepared, lw.attn.rel_proj, sink, gate, heads_out);
+                continue;
+            }
             try attention.relTable(&k.attn, s, r, rel_prepared, lw.attn.rel_proj, m.s.rel_table);
-            try attention.attend(&k.attn, s, r, geometry, stride, part_capacity, q_prepared, cache, m.s.rel_table, m.s.part_o, m.s.part_ml, m.s.sink + r0 * layer.heads.q * 2, m.s.gate + r0 * q_width * 2, m.s.attn_heads + r0 * q_width * 2);
+            try attention.attend(&k.attn, s, r, geometry, stride, part_capacity, q_prepared, cache, m.s.rel_table, m.s.part_o, m.s.part_ml, sink, gate, heads_out);
         }
         try ops.rowdot(&k.glue, s, m.s.attn_heads, lw.attn.wo, m.s.attn_out, rows, h, q_width, true, false);
 
