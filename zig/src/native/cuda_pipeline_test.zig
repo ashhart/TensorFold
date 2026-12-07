@@ -13,7 +13,7 @@ fn index(tmp: *std.testing.TmpDir, io: std.Io, a: std.mem.Allocator, text: []con
     return tmp.dir.realPathFileAlloc(io, ".", a);
 }
 
-const targets: refusals.Targets = .{ .built_sm = null, .sms = &.{} };
+const targets: refusals.Targets = .{ .built_sm = null, .sms = &.{}, .with_kernels = false };
 const open: api.Open = .{ .dir = ".", .model_type = "unknown" };
 
 test "cuda pipeline dispatch: MOSS-Image's index opens its host, and no index stays a token family" {
@@ -55,4 +55,18 @@ test "cuda pipeline dispatch: a registered video class and an unknown class refu
         try std.testing.expect(std.mem.indexOf(u8, problem, case[1]) != null);
         if (std.mem.eql(u8, case[1], "WanPipeline")) try std.testing.expect(std.mem.indexOf(u8, problem, "never opens as a text model") != null);
     }
+}
+
+test "cuda pipeline dispatch: Volta product refusal precedes image pipeline dispatch" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try index(&tmp, io, a, "{\"_class_name\":\"MOSSImagePipeline\"}");
+    var problem: []const u8 = "";
+    const volta: refusals.Targets = .{ .built_sm = 70, .sms = &.{70}, .with_kernels = true };
+    try std.testing.expectEqual(@as(?bool, null), try pipeline.admit(a, io, .{ .dir = dir, .model_type = "unknown" }, volta, noCapability, &problem));
+    try std.testing.expect(std.mem.indexOf(u8, problem, "sm_70 product: MOSS-Image is not qualified") != null);
 }
