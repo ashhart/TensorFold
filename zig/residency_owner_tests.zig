@@ -187,6 +187,30 @@ fn eighths(record: *mtl.Record, n: usize) ![]mtl.Buffer {
     return out;
 }
 
+test "residency owner parts: requested-only probes do not re-enroll the model on submissions" {
+    var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
+    defer record.deinit();
+    const weights = try eighths(&record, 5);
+    defer a.free(weights);
+    {
+        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, record.device(), record.queue(), weights, "parts")).?;
+        defer owner.deinit();
+        owner.detachFromSubmissions();
+        owner.detachFromSubmissions();
+        owner.rebindQueue(record.queue());
+        var target = owner.target();
+        mtl.keepalive.Target.tick(&target);
+        for (record.sets.items) |s| {
+            try std.testing.expect(s.live and s.requested and !s.attached);
+            try std.testing.expectEqual(@as(usize, 0), s.uses);
+        }
+        try std.testing.expectEqual(@as(usize, 1), record.copies);
+        try record.check();
+    }
+    for (weights) |b| b.deinit();
+    try record.allFreed();
+}
+
 test "residency owner parts: every part is requested, attached and probed, and deinit removes and releases each" {
     var record: mtl.Record = .{ .gpa = a, .hollow = true, .max_live = 6 };
     defer record.deinit();
