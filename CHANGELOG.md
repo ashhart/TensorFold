@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP linear attention: fall back to grouped qkv+z projection when a/b are dense and keep RDNA3.5 8-bit CB=2 at m<=4 (@AbrahamCete, #7129).
+
 - HIP Flash Next: serve Qwen4 TFQ v6 sidecar MoE checkpoints and raw BF16 PLE tables on single-rank HIP (@AbrahamCete, #7146).
 
 - Lanes: decode shared rounds plain when a family timing table fails or is skipped across Flash Next Metal, Qwen 3.5 HIP, and Nemotron HIP (@jschmied, #7144).
