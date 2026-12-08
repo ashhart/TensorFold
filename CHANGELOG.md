@@ -10,6 +10,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
 
+- Bench evidence and cancellation: a cancelled prefill keeps its completed prefix for exact resume across the native families (llama, spark25, dory, MiniMax-M3, nemotron parse, GLM, GLM-DSA, Gemma 4, Nemotron, Muse Spark, LFM2-MoE, dots_mocr, uocr); LaneHost's decode trace records each job's emitted rows for the benchmarks while status and scheduling are unchanged; partial native traces are tolerated, the prompt cache's RAM rollback fault count is fixed, and stale LFM3 XPU carry is cleared on snapshot restore (#4421).
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
 
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
