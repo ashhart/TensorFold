@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.8-27B on Metal: `--drafter` also takes `tencent/Qwen3.8-27B-DSpine-b16` as released, and picks DSpine or DFlash2 from the drafter's `config.json`; DSpine drafts every admitted stream up to `TF_Q27_DRAFT_SLOTS`, as DFlash2 does, and a Mac without room for it is refused with the drafter and its size named. DFlash2 stays the default kind, and nothing changes without `--drafter` (#2634). Thanks to @jschmied.
+
 - Flash Next on XPU: opt-in fast split-K BF16 Q4-G32 kernels for 1..16-row decode and verify (`TF_XPU_FAST_Q4`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6772). Thanks to @tolewis.
 
 - Inkling 2 on Metal: load and serve 4-bit MLX affine quantized (mlx-q4g64) checkpoints with exact dequant/pair-sum Metal kernels verified 0-ULP across 8 planted controls (@gilby, #5208).
