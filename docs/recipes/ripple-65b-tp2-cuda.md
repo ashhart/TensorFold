@@ -14,14 +14,23 @@ weights a rank. Copy it to the same path on both hosts.
 
 ## Serve
 
-Both ranks run the same binary with the same `--context` and `--parallel`; NCCL meets at rank 0's address. Start
-rank 1 first:
+Both ranks run the same binary with the same `--context` and `--parallel`; NCCL meets at rank 0's address. Cross-host
+ranks also need the same owner-only secret file on every host
+([rank authentication](../../SECURITY.md#ranks-on-more-than-one-host)). Generate it once, copy it privately to the other
+host, and use that same file on both ranks. Start rank 1 first:
 
 ```sh
+# host A; copy rank.key privately to host B
+umask 077
+head -c 32 /dev/urandom | base64 > rank.key
+# both hosts
+chmod 600 rank.key
 # host B (rank 1)
-NCCL_COMM_ID=<host A address>:29600 tensorfold-native serve <pack> --tp 2 --rank 1 --context 262144 --parallel 4
+NCCL_COMM_ID=<host A address>:29600 tensorfold-native serve <pack> --tp 2 --rank 1 --rank-secret "$PWD/rank.key" \
+  --context 262144 --parallel 4
 # host A (rank 0)
-NCCL_COMM_ID=<host A address>:29600 tensorfold-native serve <pack> --tp 2 --rank 0 --context 262144 --parallel 4 --port 8000
+NCCL_COMM_ID=<host A address>:29600 tensorfold-native serve <pack> --tp 2 --rank 0 --rank-secret "$PWD/rank.key" \
+  --context 262144 --parallel 4 --port 8000
 ```
 
 With RoCE between the hosts set `NCCL_IB_GID_INDEX` (and `TF_ROCE_GID_INDEX`) to the link's RoCE v2 GID; the ranks'

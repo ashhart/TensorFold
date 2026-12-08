@@ -50,7 +50,8 @@ Two DGX Spark nodes, with the second ConnectX-7 port of each cabled to the other
 port), and the first port cabled to a third node:
 
 ```sh
-# on both hosts; rank 0's link address is 192.0.2.1
+# on both hosts; rank 0's link address is 192.0.2.1, rank.key the same owner-only key file on each
+export TF_RANK_SECRET_FILE="$PWD/rank.key"
 export TF_TP_ROCE_HCA=rocep1s0f1,roceP2p1s0f1
 export NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1
 export NCCL_SOCKET_IFNAME=enp1s0f1np1
@@ -95,7 +96,8 @@ median and p90 time (`gb_s_p50` is shard bytes over the median). Every result na
 TCP number is never read as a RoCE one:
 
 ```sh
-# both hosts; rank 0's link address is 192.0.2.1
+# both hosts; rank 0's link address is 192.0.2.1, rank.key the same owner-only key file on each
+export TF_RANK_SECRET_FILE="$PWD/rank.key"
 export TF_TP_WORLD=2 TF_TP_MASTER=192.0.2.1 TF_TP_LINK="USB4 networking, cable 1 of 2, MTU 1500"
 TF_TP_RANK=0 ./zig-out/bin/tf-tp-test tcp-host   # host A
 TF_TP_RANK=1 ./zig-out/bin/tf-tp-test tcp-host   # host B

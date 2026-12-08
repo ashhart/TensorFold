@@ -61,6 +61,9 @@ graphed decode equals eager decode, the prompt path equals decode rows, and a re
 - Two Sparks only: rank 1 runs `tf-muse follow PACK` with `TF_TP_WORLD=2 TF_TP_RANK=1 TF_TP_MASTER=<rank 0>
   TF_TP_PORT=<port>`; then rank 0 runs `tensorfold-native serve --model PACK` with the same `TF_TP_*` and
   `TF_TP_RANK=0`. `TF_COMM_BACKEND` picks `roce` (the default) or `nccl` for the gathers; both give the same bytes.
+- Both ranks also need `TF_RANK_SECRET_FILE=<key file>`, the same owner-only file on each Spark (make it once with
+  `head -c 32 /dev/urandom | base64 > rank.key && chmod 600 rank.key` and copy it privately); without it, a rank that
+  reaches the other Spark refuses to start. See [rank authentication](../../SECURITY.md#ranks-on-more-than-one-host).
 - The release archive ships only `tensorfold-native`, so build rank 1's `tf-muse` from source on that Spark:
   `zig build tf-muse -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=121 -Doptimize=ReleaseFast` (it lands in `zig-out/bin`).
 - The family is admitted only as it was run: on a GB10 (sm_121) at two ranks. Any other GPU is refused
