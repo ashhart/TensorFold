@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core: planners for low-memory model placement and exact multi-disk expert striping are added with no caller yet, so serving does not change (#4423).
+
 - Qwen4 prompt cache: yield background warm prefill passes between 16-token chunks when foreground work arrives, keeping completed rows (#7054). Thanks to @Weschera.
 
 - TFQ5 on CUDA: add multi-row decode kernel (`tf_tfq5_decode_rows`, rates 3..10 and mixed) making the exact shape-only split the default with bit-equal output (#7029). Thanks to @jschmied.
