@@ -161,10 +161,16 @@ fn linearRows(o: Ops, m: *const view.Model, l: view.Linear, r: Round, index: usi
     const s = m.spec;
     const total = r.plan.rows;
     var outs: [4]Tensor = undefined;
-    const qkv, const z, const a, const b = if (try o.projectGroup(x, &.{ l.qkv, l.z, l.a, l.b }, total, &outs))
-        .{ outs[0], outs[1], outs[2], outs[3] }
-    else
-        .{ try o.project(x, l.qkv, total, false), try o.project(x, l.z, total, false), try o.project(x, l.a, total, false), try o.project(x, l.b, total, false) };
+    if (!try o.projectGroup(x, &.{ l.qkv, l.z, l.a, l.b }, total, &outs)) {
+        // Mixed checkpoints keep a and b in bf16 dense while qkv and z share the MLX stream launch.
+        if (!try o.projectGroup(x, &.{ l.qkv, l.z }, total, outs[0..2])) {
+            outs[0] = try o.project(x, l.qkv, total, false);
+            outs[1] = try o.project(x, l.z, total, false);
+        }
+        outs[2] = try o.project(x, l.a, total, false);
+        outs[3] = try o.project(x, l.b, total, false);
+    }
+    const qkv, const z, const a, const b = outs;
     const ch = view.convChannels(s);
     const y = try o.arena.of(f32, total * s.valueWidth());
     // the k, v, gate and beta a keep replays live in the round's kept inputs
