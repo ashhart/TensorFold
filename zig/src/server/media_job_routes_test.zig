@@ -368,7 +368,7 @@ test "media jobs: workers reload parked engines and hold both leases through fai
     srv.load.attach(srv.engine);
     var args: @import("cli.zig").Args = .{};
     args.idle_unload = 60;
-    try t.expectEqual(@import("idle_unload.zig").Startup.enabled, @import("idle_unload.zig").startServer(srv, args, reload.reopen(), "d", "image"));
+    try t.expectEqual(@import("idle_unload.zig").Startup.enabled, @import("idle_unload.zig").startServer(srv, args, reload.reopen(), "d", "image", null, null, null));
     defer {
         srv.media_jobs.deinit();
         @import("idle_unload.zig").stopServer(srv);
