@@ -48,3 +48,19 @@ The main scale is sqrt(2560) rounded to BF16 and widened to FP32 (50.5).
 The per-layer scale is sqrt(256) (16).
 The first command checks the two prefill rows together. The second checks
 one forced decode row. This diagnostic ends at the embedding scale.
+
+### Gemma 4 E4B layer 0 RMS normalization
+
+Build the provider with the same SDK script. Build the Arm64 diagnostic with
+`zig build hexagon-kernel-contract -Dtarget=aarch64-linux-gnu`. The host fixtures
+run with `zig build test-hexagon-rms-host`.
+
+```sh
+./tf-hexagon-contract ./libtf-scale-transport.so --rms input.f32le weights.f32le 2 0 1 serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --rms input.f32le weights.f32le 2 1 1 grouped.f32le
+cmp serial.f32le grouped.f32le
+```
+
+The arguments after the input files select the row count (1 or 2), kernel (0 serial, 1 grouped), repetitions (1 to 2,000) and output file. Each input row contains 2,560 scaled embedding values. The 2,560 gain values come from `blk.0.attn_norm.weight`. All files contain little-endian FP32 words. Each call reports the cycles spent on the DSP for its requested repetitions.
+
+The serial kernel starts each row at zero. From left to right it squares each value and adds it to the sum. It divides the sum by 2,560, adds epsilon (1e-6), takes the square root and then the reciprocal. Each output multiplies the input by that reciprocal, then by the gain. Each operation rounds to binary32. The grouped kernel retains this addition order. Compare the serial and grouped files byte for byte and check the serial output against an independent numerical reference.

@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "contract_call.h"
+#include "rms_request.h"
 #include "tf_scale_contract_rpc.h"
 
 int tf_scale_open(uint64_t *handle) {
@@ -33,4 +34,19 @@ int tf_scale_contract_run(uint64_t handle, const float *src, float *dst, int cou
 
 int tf_scale_close(uint64_t handle) {
     return tf_scale_contract_rpc_close(handle);
+}
+
+int tf_rms_contract_run(uint64_t handle, const float *src, const float *weight, float *dst,
+                        int rows, int width, float eps, int variant, int repetitions, uint64_t *cycles) {
+    if (!src || !weight || !dst || !cycles || !valid_rms_request(rows, width, eps, variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    int count = rows * width;
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_rms(handle, src, count, weight, width, dst, count,
+                                               rows, width, eps, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
 }

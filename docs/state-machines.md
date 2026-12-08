@@ -27,3 +27,19 @@ With `--embedding-rows`, the runner maps the checkpoint and validates its layout
 | Open | Read, call or comparison fails | Either table fails | Closed | Close the device and release the mapping |
 
 A failed table cannot produce a successful two-table result. Each invocation starts with a new mapping and session. [Checkpoint row checks](../zig/tests/hexagon/checkpoint_rows.zig)
+
+## Hexagon layer 0 RMS fixture
+
+The `--rms` mode uses the same synchronous FastRPC session. Its two inputs are finite little-endian FP32 arrays. One or two rows each have 2,560 values and share one gain vector.
+
+| From | Event | Guard | To | Effect |
+|---|---|---|---|---|
+| Closed | Read fixture | Shape, variant, repeat count and both inputs are valid | Prepared | Retain inputs until the call returns |
+| Closed | Reject fixture | Invalid arguments or file | Closed | Exit before opening the device |
+| Prepared | Open | Provider exports the requested method and device accepts | Open | Acquire one session |
+| Open | Run | Variant is serial or grouped | Running | Run the requested number of repetitions |
+| Running | Return | DSP finished or reported an error | Open | Keep the result only on success |
+| Open | Close | Call and close succeeded | Closed | Replace the output file and report DSP cycles |
+| Open | Close | Call or close failed | Closed | Exit without publishing the output |
+
+An open failure leaves the runner closed. The runner publishes output only after a successful call and close. Each retry validates both files and opens a new session. [Fixture](../zig/tests/hexagon/rms_fixture.zig) · [Session owner](../zig/tests/hexagon/contract_main.zig) · [Kernel tests](../zig/tests/hexagon/test_rms_kernel.c)
