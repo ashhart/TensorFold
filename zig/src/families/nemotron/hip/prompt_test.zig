@@ -260,7 +260,7 @@ test "Nemotron cancellation between prompt cuts resumes with the exact fresh rec
     var tokens: [3 * rows]u32 = @splat(1);
     var flag: Flag = .{};
     var r: Record = .{ .flag = &flag, .cancel_inside = false };
-    Inert.runtime.api.hipCtxSetCurrent = current;
+    Inert.runtime.api.hipSetDevice = setDevice;
     Inert.runtime.api.hipStreamSynchronize = synchronize;
     var e: RecordedEngine = .{
         .rec = &r,
@@ -274,7 +274,6 @@ test "Nemotron cancellation between prompt cuts resumes with the exact fresh rec
     lane.first_row = null;
     lane.pending = null;
     lane.held_n = 0;
-    lane.resumed = false;
     lane.hidden = .{ .r = &Inert.runtime, .ptr = @ptrFromInt(1), .len = 2 };
     var h: Fake = .{
         .gpa = T.allocator,
