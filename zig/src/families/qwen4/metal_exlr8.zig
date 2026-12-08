@@ -37,7 +37,7 @@ fn Kernels(comptime M: type) type {
             defer jl.deinit();
             const j = try M.Pipeline.init(g.backend.device, jl, "q4_exlr8_jobs", false);
             errdefer j.deinit();
-            if (r.maxThreads() < 32 or c.maxThreads() < 32 or rt.maxThreads() < 1 or mx.maxThreads() < 128 or j.maxThreads() < 32) return error.Qwen4RouteThreadLimit;
+            if (r.maxThreads() < 32 or c.maxThreads() < 32 or rt.maxThreads() < routing.dispatch.routeThreads().width or mx.maxThreads() < routing.dispatch.mixThreads().width or j.maxThreads() < 32) return error.Qwen4RouteThreadLimit;
             return .{ .rotate_fn = r, .project_fn = p, .combine_fn = c, .route_fn = rt, .mix_fn = mx, .jobs_fn = j };
         }
         pub fn deinit(s: *Self) void {
@@ -53,7 +53,9 @@ fn Kernels(comptime M: type) type {
             e.setPipeline(s.route_fn);
             inline for (.{ logits, ids, w }, 0..) |t, i| e.setBuffer(t.buffer, t.offset, i);
             e.setValue(a, 3);
-            e.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+            const route_grid = routing.dispatch.routeGrid(rows);
+            const route_threads = routing.dispatch.routeThreads();
+            e.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
             e.barrier();
         }
         pub fn mix(s: *Self, g: anytype, experts: anytype, w: anytype, shared: anytype, gate: anytype, out: anytype, rows: usize) !void {
