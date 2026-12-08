@@ -20,28 +20,22 @@ pub const Options = struct {
     admit: ?Admit = null, // null: nothing is asked, as the tool and tests load
     refusal: ?*Refusal = null,
 };
-
 /// Who knows the pool: the device bytes a load may still take, on the context given.
 pub const Admit = struct { ptr: *anyopaque, room: *const fn (*anyopaque, *const cuda.Context) anyerror!u64 };
-
 /// A refused load's sizes, in bytes.
 pub const Refusal = struct { need: u64 = 0, room: u64 = 0 };
-
 /// The pinned release's weights as the device holds them: the backbone's bf16 and the keep2_plain decoder's fp32.
 pub const weight_bytes: u64 = 2_531_483_136;
 /// The clip encoder's weights, state and workspaces: the acoustic encoder, the SSL teacher and the quantizers.
 pub const clip_bytes: u64 = 5_643_510_688;
-
 /// Device bytes a guided request's second stream takes, allocated by the first such request.
 pub fn twinBytes(o: z3.Options) u64 {
     return z3.Engine.laneBytes(o);
 }
-
 /// Device bytes a load takes at a context and frame budget: the weights, then each part's own count of its state.
 pub fn need(context: u32, frames: u32) u64 {
     return weight_bytes + z3.Engine.stateBytes(.{ .max_ctx = context }) + z3.Codec.stateBytes(codecOptions(frames));
 }
-
 /// The codec at a frame budget: its usual pass, or the whole budget when that is shorter.
 pub fn codecOptions(frames: u32) z3.codec.Options {
     return .{ .max_frames = frames, .pass_frames = @min(frames, (z3.codec.Options{}).pass_frames) };
