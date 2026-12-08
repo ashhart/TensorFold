@@ -11,9 +11,7 @@ const zdur = @import("zonos_duration.zig");
 const cfg = z3.config;
 const W = cfg.frame_width;
 const C = cfg.codebooks;
-
 pub const default_frames = 2000; // the release's frame budget, 133 s of audio
-
 pub const Options = struct {
     context: u32 = 4096,
     device: u32 = 0,
@@ -27,14 +25,12 @@ pub const Options = struct {
 pub const Admit = struct { ptr: *anyopaque, room: *const fn (*anyopaque, *const cuda.Context) anyerror!u64 };
 /// A refused load's sizes, in bytes.
 pub const Refusal = struct { need: u64 = 0, room: u64 = 0 };
-
 pub const sizes = @import("zonos_sizes.zig");
 pub const weight_bytes = sizes.weight_bytes;
 pub const clip_bytes = sizes.clip_bytes;
 const twinBytes = sizes.twinBytes;
 pub const need = sizes.need;
 pub const laneBytes = sizes.laneBytes;
-
 /// Codec options matching a frame budget: `pass_frames` is capped to `frames` so short budgets validate.
 pub fn codecOptions(frames: u32) z3.codec.Options {
     return .{ .max_frames = frames, .pass_frames = @min(frames, (z3.codec.Options{}).pass_frames) };
