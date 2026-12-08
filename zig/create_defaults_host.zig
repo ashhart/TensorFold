@@ -45,7 +45,7 @@ const sites = [_]Site{
     site("src/families/deepseek_v41/batch.zig", "pub fn init(gpa: std.mem.Allocator", "p", "src/families/deepseek_v41/batch_prof.zig", "WinProf"),
     site("src/families/deepseek_v41/cuda_model.zig", "pub fn open(gpa: std.mem.Allocator", "m", "src/families/deepseek_v41/cuda_model.zig", "Model"),
     site("src/families/deepseek_v41/serve_lanes.zig", "pub fn open(gpa: Allocator", "s", "src/families/deepseek_v41/serve_lanes.zig", "Served"),
-    site("src/families/deepseek_v41/serve_engine.zig", "pub fn open(gpa: Allocator", "s", "src/families/deepseek_v41/serve_engine.zig", "Served"),
+    site("src/families/deepseek_v41/serve_engine.zig", "pub fn openBound(gpa: Allocator", "s", "src/families/deepseek_v41/serve_engine.zig", "Served"),
     site("src/families/deepseek_v41/metal/boot.zig", "pub fn open(a: Allocator", "b", "src/families/deepseek_v41/metal/boot.zig", "Boot"),
     site("src/families/glm/metal_dflash_model.zig", "pub fn open(a: std.mem.Allocator", "model", "src/families/glm/metal_dflash_model.zig", "Model"),
     site("src/families/glm/engine.zig", "pub fn loadWith(gpa: std.mem.Allocator", "e", "src/families/glm/engine.zig", "Engine"),
