@@ -141,7 +141,7 @@ struct Rows {
   for (uint i = t; i < p.width; i += n) yr[i] = bfloat((float(xr[i]) - mean) * inv * float(w[i]) + float(b[i]));
 }
 
-// h = bf16(x + res) (h unwritten without res: x is the stream), y = bf16(w bf16(h rsqrt(mean h^2 + eps))).
+// h = bf16(x + res) (h unwritten without res: x is the stream), y = bf16(w (h rsqrt(mean h^2 + eps))) as the core norm
 [[max_total_threads_per_threadgroup(256)]] kernel void q3a_add_rmsnorm(
     const device bfloat* x [[buffer(0)]], const device bfloat* res [[buffer(1)]], const device bfloat* w [[buffer(2)]],
     device bfloat* h [[buffer(3)]], device bfloat* y [[buffer(4)]], constant Rows& p [[buffer(5)]],
@@ -161,7 +161,7 @@ struct Rows {
   const float inv = 1.0f / precise::sqrt(tg_sum(s, part, n, lane, sg) / float(p.width) + p.eps);
   for (uint i = t; i < p.width; i += n) {
     const float v = p.has_res != 0 ? bf(float(x[base + i]) + float(res[base + i])) : float(x[base + i]);
-    y[base + i] = bfloat(float(w[i]) * bf(v * inv));
+    y[base + i] = bfloat(float(w[i]) * (v * inv));
   }
 }
 
@@ -194,7 +194,7 @@ struct QkRope {
   uint cap;  // positions a layer's cache holds
 };
 
-// A group a (row, q|k|v head): q, k as bf16(w bf16(x rms^-1)), rotated in fp32, rounded once; k, v into the caches.
+// A group a (row, q|k|v head): q, k as bf16(w (x rms^-1)), rotated in fp32, rounded once; k, v into the caches.
 [[max_total_threads_per_threadgroup(512)]] kernel void q3a_qk_rope(
     const device bfloat* qkv [[buffer(0)]], const device bfloat* qn [[buffer(1)]], const device bfloat* kn [[buffer(2)]],
     const device float* cs [[buffer(3)]], const device float* sn [[buffer(4)]], const device int* pos [[buffer(5)]],
@@ -214,7 +214,7 @@ struct QkRope {
   const bool is_k = hd >= p.h;
   const float inv = 1.0f / precise::sqrt(tg_sum(x * x, part, dim, lane, sg) / float(dim) + p.eps);
   const float wv = float(is_k ? kn[d] : qn[d]);
-  row[d] = bf(wv * bf(x * inv));
+  row[d] = bf(wv * (x * inv));
   threadgroup_barrier(mem_flags::mem_threadgroup);
   const uint half_ = dim / 2;
   const float y = row[d], yp = row[d < half_ ? d + half_ : d - half_];
