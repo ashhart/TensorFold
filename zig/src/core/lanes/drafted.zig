@@ -428,7 +428,9 @@ pub const Drafted = struct {
                 tok.* = try x.firstToken(r);
                 pending = tok.*;
                 const last = r.stream.prompt_len - 1;
-                if (lane.warmed_last) {
+                if (!drafting(r.stream)) {
+                    // Single-token replies never draft, so skip prompt-row absorb as take() and absorbPrompt() do.
+                } else if (lane.warmed_last) {
                     lane.warmed_last = false;
                     lane.rows = true;
                     warmed_first = true;
