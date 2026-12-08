@@ -57,7 +57,7 @@ pub const Options = struct {
     myelin: @import("qwen27_myelin.zig").Config = .{},
     target_dir: ?[]const u8 = null, // the target's files: a DSpine drafter reads its LM head again from them
     remote: api.LaneHost.Remote.Flags = .{}, // --prefill-from and --mcdma-link: the GB10 prefills long prompts (#1594 step 2b)
-    remote_id: []const u8 = "", // the checkpoint's name both ends give the hand-off (lane_remote.checkpointId)
+    remote_bound: ?*const tf.checkpoint_identity.Bound = null, // the checkpoint stamped before the load
 };
 
 pub const Host = struct {
@@ -471,7 +471,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     }
     errdefer if (h.folded_mem) |fm| fm.deinit();
     if (model.idle_release) |owner| @import("qwen27_idle.zig").attach(h, owner);
-    try remote.attach(h, io, a, o.remote, o.remote_id, .{ .ctx = h.back, .at = standing.resumeAt }, why); // --prefill-from
+    try remote.attach(h, io, a, o.remote, o.remote_bound, .{ .ctx = h.back, .at = standing.resumeAt }, why); // --prefill-from
     errdefer if (h.link) |l| l.stop(h.gpa);
     if (h.trace) |*t| t.enabled = true; // serving rounds count from here: measure() timed whole, unsplit buffers
     if (o.myelin.on) h.myelin = try @import("qwen27_myelin.zig").Bridge.attach(gpa, io, h, o.myelin);
