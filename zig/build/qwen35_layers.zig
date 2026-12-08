@@ -43,6 +43,7 @@ const shared = [_]Shared{
 pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
     for (shared) |m| wireOne(b, parent, m);
     wireOne(b, null, .{ .name = "qwen_exlr8", .path = "families/qwen_shared/qwen_exlr8.zig", .step = "", .about = "" });
+    wireOne(b, null, .{ .name = "resource_limits", .path = "core/resource_limits.zig", .step = "", .about = "" });
 }
 
 fn wireOne(b: *std.Build, parent: ?*std.Build.Step, m: Shared) void {
