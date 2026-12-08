@@ -50,6 +50,13 @@ pub const Context = struct {
         try d.check(d.api.cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
         try @import("context_health.zig").retain(d, ctx);
         @import("copy_source.zig").setCurrent(ctx);
+        var optin: c_int = 0;
+        const limit: u32 = if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(@import("launch.zig").min_shared_optin)))
+            @intCast(optin)
+        else
+            @import("launch.zig").min_shared_optin;
+        @import("launch.zig").recordSharedOptin(ctx, limit);
+        @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
     }
 
@@ -71,6 +78,13 @@ pub const Context = struct {
             return err;
         };
         @import("copy_source.zig").setCurrent(ctx); // the host made it current: copy sources are tagged with it
+        var optin: c_int = 0;
+        const limit: u32 = if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(@import("launch.zig").min_shared_optin)))
+            @intCast(optin)
+        else
+            @import("launch.zig").min_shared_optin;
+        @import("launch.zig").recordSharedOptin(ctx, limit);
+        @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
     }
 
@@ -105,6 +119,8 @@ pub const Context = struct {
     pub fn deinit(self: *Context) void {
         self.d.synchronize() catch {};
         @import("copy_source.zig").dropSpares(self.d, self.handle); // their pinned bytes go with the context
+        @import("launch.zig").recordSharedOptin(self.handle, 0);
+        if (@import("launch.zig").currentContext() == self.handle) @import("launch.zig").setCurrentContext(null);
         _ = self.d.api.cuDevicePrimaryCtxRelease_v2(self.device);
         @import("context_health.zig").release(self.d, self.handle);
         self.* = undefined;
@@ -114,6 +130,7 @@ pub const Context = struct {
     pub fn makeCurrent(self: *const Context) Error!void {
         try self.d.check(self.d.api.cuCtxSetCurrent(self.handle), "cuCtxSetCurrent");
         @import("copy_source.zig").setCurrent(self.handle);
+        @import("launch.zig").setCurrentContext(self.handle);
     }
 
     /// Readiness can be read from HTTP threads without making the context current.
