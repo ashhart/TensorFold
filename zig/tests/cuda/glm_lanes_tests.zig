@@ -74,7 +74,7 @@ test "GLM shared starts setup: one rank needs no rendezvous filename" {
 }
 
 /// TF_GLM_LINK_GRAPHS on a ring of four, opened as openRank does: a group holding the links the ring's exchanges take.
-fn ringLinks(gpu: Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: c_int, world: c_int, set: anytype) !cuda.tp_group.Group {
+pub fn ringLinks(gpu: Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: c_int, world: c_int, set: anytype) !cuda.tp_group.Group {
     const warm = @import("glm_cuda").warm_peers;
     var group: cuda.tp_group.Group = .{ .lib = lib.*, .comm = comm, .rank = @intCast(rank), .world = @intCast(world) };
     var problem: []const u8 = "";

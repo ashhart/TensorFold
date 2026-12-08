@@ -287,7 +287,7 @@ test "a posting that fails, at each posting in turn, ends its group and posts no
 
 test "on links every send is a broadcast from root 0 on the next link, every receive one on the previous; the ends agree" {
     const lib = Fake.library();
-    for ([_]Fake.Mode{ .ring_partials, .ring_glued }) |mode| for ([_]usize{ 5, 8, 9, 13 }) |n| {
+    for ([_]Fake.Mode{ .ring_partials, .ring_glued }) |mode| for ([_]usize{ 5, 8, 9, 13, 119, 375, 768, 1408 }) |n| {
         var next_counts: [4][32]usize = undefined; // each rank's next-link counts in posting order
         var prev_counts: [4][32]usize = undefined;
         var nexts: [4]usize = @splat(0);
@@ -357,7 +357,7 @@ test "bi on links: each link's two ends post one list of broadcasts (root, count
     const lib = Fake.library();
     const next = @intFromPtr(Fake.links.next);
     const prev = @intFromPtr(Fake.links.prev);
-    for ([_]usize{ 4, 5, 8, 9, 13 }) |n| {
+    for ([_]usize{ 4, 5, 8, 9, 13, 119, 375, 768, 1408 }) |n| {
         var posts: [4][2][16]usize = undefined; // rank, link (0 next, 1 previous): root << 32 | count, in order
         var lens: [4][2]usize = @splat(.{ 0, 0 });
         for (0..4) |r| {
