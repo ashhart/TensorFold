@@ -61,6 +61,7 @@ const allowed = [_]Site{
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "uniqueId", .why = .helper },
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "openComm", .why = .helper },
+    .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "openComm", .why = .helper },
     // one device in one process
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "nccl", .why = .single_process },
     // main's multi-rank tools and runner checks with no key proof (an id file, a TCP id or NCCL_COMM_ID alone)
@@ -79,6 +80,7 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/glm_pair_tests.zig", .func = "pairCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_split_tests.zig", .func = "splitCheck", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/glm_cap_tests.zig", .func = "capCheck", .why = .unauthenticated },
+    .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "run", .why = .unauthenticated },
 };
 
 const Found = struct { path: []const u8, func: []const u8, line: usize, text: []const u8 };
