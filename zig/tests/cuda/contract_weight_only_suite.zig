@@ -9,6 +9,7 @@ const pointwise = @import("contract_hc_pointwise.zig");
 const gdn = @import("contract_qwen4_gdn.zig");
 const ple = @import("contract_qwen4_ple.zig");
 const dense = @import("contract_qwen4_dense.zig");
+const hcn_k256 = @import("contract_qwen4_hcn.zig");
 const qsa_norm = @import("contract_qwen4_qsa_norm.zig");
 const qsa_scores = @import("contract_qwen4_qsa_scores.zig");
 const qsa_select = @import("contract_qwen4_qsa_select.zig");
@@ -32,6 +33,7 @@ pub const Suite = struct {
     gdn_suite: ?*gdn.Suite = null,
     ple_suite: ?*ple.Suite = null,
     dense_suite: ?*dense.Suite = null,
+    hcn_suite: ?*hcn_k256.Suite = null,
     qsa_norm_suite: ?*qsa_norm.Suite = null,
     qsa_scores_suite: ?*qsa_scores.Suite = null,
     qsa_select_suite: ?*qsa_select.Suite = null,
@@ -77,10 +79,12 @@ pub const Suite = struct {
         try probes.collect(a, gpu, stream, &self.kernels, &self.cases, out);
         try hc.collect(a, gpu, stream, &self.hc_kernels, &self.hc_cases, out);
         try pointwise.collect(a, gpu, stream, &self.pointwise_kernels, &self.pointwise_cases, out);
+        self.hcn_suite = try hcn_k256.Suite.create(a, gpu, stream, &self.kernels, &self.hc_kernels, out);
     }
     /// A failed drain retains the heap owner, cases and module until device teardown.
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
+        if (self.hcn_suite) |hcn| hcn.destroy(a);
         if (self.exlr8_suite) |s| s.destroy(a);
         if (self.moe_suite) |moe| moe.destroy(a);
         if (self.gdn_suite) |native| native.destroy(a);

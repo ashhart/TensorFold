@@ -37,6 +37,8 @@ pub fn Gpu(comptime C: type) type {
         activation: ?Activation.Kernels = null,
         pointwise: ?Pointwise.Kernels = null,
         hc: ?Hc = null,
+        hcn_k256: ?C.Function = null,
+        hcn_downact: ?C.Function = null,
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
@@ -54,6 +56,10 @@ pub fn Gpu(comptime C: type) type {
             errdefer out.drop();
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
+            if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
+                out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
+                out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
+            }
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
             out.hc = try Hc.load(b.driver, images.hc, .{ .hidden = c.hidden, .streams = c.streams });
             try out.hc.?.bindDense(try out.activation.?.module.function("qwen4_dense_act"));
@@ -180,6 +186,36 @@ pub fn Gpu(comptime C: type) type {
                 return exl3.project(g.backend.stream, w, x, y);
             }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
+        }
+        fn hcnWeight(w: Model.Matrix) bool {
+            const p = w.params;
+            return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
+        }
+        pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
+            return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
+                normed.kind == .bf16 and normed.width == 8192 and w.params.n == 256 and w.params.k == 8192 and hcnWeight(w);
+        }
+        pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
+            var args: C.Args = .{};
+            args.add(normed.buffer.ptr + normed.offset);
+            for ([_]C.DeviceBuffer{ w.weight, w.scales, w.biases }) |buf| args.add(buf.ptr);
+            args.add(low.buffer.ptr + low.offset);
+            args.add(@as(c_int, @intFromBool(w.params.format == .mlx8)));
+            try C.launch.launch(g.hcn_downact.?, .{ .grid = .{ .x = 256, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+        }
+        pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
+            return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
+                low.kind == .bf16 and low.width == 256 and normed.kind == .bf16 and normed.rows == low.rows and normed.width == 8192 and
+                w.params.k == 256 and w.params.n == 8192 and hcnWeight(w);
+        }
+        pub fn hcnUpMix(g: *Self, w: Model.Matrix, low: Tensor, normed: Tensor, mixed: Tensor) !void {
+            var args: C.Args = .{};
+            args.add(low.buffer.ptr + low.offset);
+            for ([_]C.DeviceBuffer{ w.weight, w.scales, w.biases }) |buf| args.add(buf.ptr);
+            args.add(normed.buffer.ptr + normed.offset);
+            args.add(mixed.buffer.ptr + mixed.offset);
+            args.add(@as(c_int, @intFromBool(w.params.format == .mlx8)));
+            try C.launch.launch(g.hcn_k256.?, .{ .grid = .{ .x = 1024, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
