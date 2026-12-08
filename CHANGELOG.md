@@ -4,8 +4,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Flash Next on XPU: opt-in 256-GRF BF16 Q4-G32 prefill GEMMs for prompts over 16 rows (`TF_XPU_FAST_PREFILL`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6773). Thanks to @tolewis.
-
 - Qwen3.8-27B on Metal: `--drafter` also takes `tencent/Qwen3.8-27B-DSpine-b16` as released, and picks DSpine or DFlash2 from the drafter's `config.json`; DSpine drafts every admitted stream up to `TF_Q27_DRAFT_SLOTS`, as DFlash2 does, and a Mac without room for it is refused with the drafter and its size named. DFlash2 stays the default kind, and nothing changes without `--drafter` (#2634). Thanks to @jschmied.
 
 - Qwen4 MTP drafts: skip unused routed MLP work in intermediate prompt passes and copy ring rows in at most two spans (#6621).
