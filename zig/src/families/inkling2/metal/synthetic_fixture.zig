@@ -183,4 +183,3 @@ pub fn build(gpa: std.mem.Allocator) !*model_.Model {
     std.debug.assert(pool_off <= dense_bytes);
     return m;
 }
-
