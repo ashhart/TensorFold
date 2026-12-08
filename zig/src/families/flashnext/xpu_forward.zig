@@ -583,27 +583,6 @@ pub const Runner = struct {
     }
 
     pub fn fetchRowLogits(r: *Runner, out: []f32) !void {
-        const rows = out.len / vocab;
-        const d0 = &r.devs[0];
-        const a0 = &r.acts[0];
-        for (0..rows) |row_i| {
-            const src = off(a0.logits_bf16.?, row_i * vocab * 2);
-            try d0.launch(d0.k.bf16_to_f32, .{ .x = (vocab + 255) / 256 }, .{ src, a0.row_f32.?, @as(i32, vocab) });
-            try d0.sync();
-            // Copy through host USM or direct Ze copy
-            const dst_bytes = std.mem.sliceAsBytes(out[row_i * vocab ..][0..vocab]);
-            if (d0.staging.len == 0) {
-                const cap: usize = 8 << 20;
-                d0.staging = @as([*]u8, @ptrCast(try d0.g.hostAlloc(cap)))[0..cap];
-            }
-            var done: usize = 0;
-            while (done < dst_bytes.len) {
-                const n = @min(d0.staging.len, dst_bytes.len - done);
-                try d0.copy(d0.staging.ptr, off(a0.row_f32.?, done), n);
-                try d0.sync();
-                @memcpy(dst_bytes[done .. done + n], d0.staging[0..n]);
-                done += n;
-            }
-        }
+        return @import("xpu_forward_logits.zig").fetchRowLogits(r, out);
     }
 };
