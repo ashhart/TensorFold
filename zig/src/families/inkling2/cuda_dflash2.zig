@@ -257,7 +257,8 @@ pub const Drafter = struct {
 
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
-        return .{ .fixed_block = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .stream_bytes = @intCast(streamBytes()) };
+        // a lone round drafts; a shared round decodes plain: one block pass a stream costs more than its drafts save
+        return .{ .fixed_block = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .shared_heads = false, .stream_bytes = @intCast(streamBytes()) };
     }
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
@@ -441,4 +442,16 @@ test "DFlash2 CUDA stream and scratch accounting cover every fixed ring" {
     for (scratchSizes()) |size| expected += size;
     try std.testing.expectEqual(expected, scratchBytes());
     try std.testing.expectEqual(@as(usize, cfg.window_size + cfg.block_size), cfg.ring_size - 120);
+}
+
+test "DFlash2 CUDA drafts rounds of one live stream only: a shared round decodes plain" {
+    var d: Drafter = undefined;
+    d.step_ms = 0.25;
+    try std.testing.expect(!Drafter.factsFn(&d).shared_heads);
+    var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
+    defer target.deinit();
+    var wrapped = try lanes.drafted.Drafted.init(std.testing.allocator, target.backend(), d.drafter());
+    defer wrapped.deinit();
+    const m = wrapped.facts(.{ .exact_width = 8 });
+    try std.testing.expect(!m.shared_heads and m.allocate_shared_drafts and m.drafts == 7);
 }
