@@ -40,10 +40,8 @@ fn Mixed(comptime O: type) type {
 
 fn hyper(o: anytype, g: shared.Geometry, layer: usize, boundary: shared.Boundary, h: anytype, inject: bool) !Mixed(@TypeOf(o.*)) {
     const normed = try o.hcNorm(layer, boundary, h, g.hidden, g.eps);
-    const down = try o.hcProject(layer, boundary, .down, normed);
-    const low = try o.hcActivate(down, g.streams);
-    const up = try o.hcProject(layer, boundary, .up, low);
-    const mixed = try o.hcMix(up, normed, g.streams);
+    const low = try shared.downAct(o, layer, boundary, normed, g.streams);
+    const mixed = try shared.upMix(o, layer, boundary, low, normed, g.streams);
     const injection = if (inject) try o.hcInjection(try o.hcProject(layer, boundary, .inject, normed), g.streams) else null;
     return .{ .mixed = mixed, .injection = injection };
 }

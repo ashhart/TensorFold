@@ -5,12 +5,20 @@ const receipts = @import("measurements/qwen4_130_sm121.zig");
 const limits = @import("limits.zig");
 const suffixes = [_][]const u8{ "", "_bad_nan", "_bad_repeat", "_bad_tail", "_bad_sums" };
 pub const cuda = blk: {
-    var records: [suffixes.len + 1]registry.CudaRecord = undefined;
+    var records: [suffixes.len + 5]registry.CudaRecord = undefined;
     for (suffixes, 0..) |suffix, i| {
         const symbol = "tf_qwen4_projection" ++ suffix;
         records[i] = .{ .launch = .{ .name = "qwen4_projection " ++ symbol, .symbol = symbol, .image = "qwen4_projection", .threads = 128 }, .usage = receipts.usage("qwen4_projection " ++ symbol), .later_pending = true };
     }
     records[suffixes.len] = .{ .launch = .{ .name = "qwen4_gdn qwen4_gdn_chain", .symbol = "qwen4_gdn_chain", .image = "qwen4_gdn", .threads = 1024 }, .usage = receipts.usage("qwen4_gdn qwen4_gdn_chain"), .later_pending = true };
+    const upmix = "tf_qwen4_hcn_upmix_k256";
+    records[suffixes.len + 1] = .{ .launch = .{ .name = "qwen4_projection " ++ upmix, .symbol = upmix, .image = "qwen4_projection", .threads = 256 }, .usage = receipts.usage("qwen4_projection " ++ upmix), .later_pending = true };
+    const upmix_raw = "tf_qwen4_hcn_upmix_k256_raw";
+    records[suffixes.len + 2] = .{ .launch = .{ .name = "qwen4_projection " ++ upmix_raw, .symbol = upmix_raw, .image = "qwen4_projection", .threads = 256 }, .usage = receipts.usage("qwen4_projection " ++ upmix_raw), .later_pending = true };
+    const downact = "tf_qwen4_hcn_downact_k256";
+    records[suffixes.len + 3] = .{ .launch = .{ .name = "qwen4_hc " ++ downact, .symbol = downact, .image = "qwen4_hc", .threads = 256 }, .usage = receipts.usage("qwen4_hc " ++ downact), .later_pending = true };
+    const downact_bad = "tf_qwen4_hcn_downact_k256_bad_sums";
+    records[suffixes.len + 4] = .{ .launch = .{ .name = "qwen4_hc " ++ downact_bad, .symbol = downact_bad, .image = "qwen4_hc", .threads = 256 }, .usage = receipts.usage("qwen4_hc " ++ downact_bad), .later_pending = true };
     break :blk records;
 };
 pub const metal = blk: {

@@ -170,11 +170,30 @@ pub fn Ops(comptime G: type) type {
             try o.note(o.trace_layer, o.trace_scope, if (injection) "injection" else "low", out);
             return out;
         }
+        pub fn hcDownAct(o: *Self, layer: usize, b: graph.Boundary, normed: Tensor, streams: usize) !?Tensor {
+            if (!@hasDecl(G, "hcnDownAct") or o.trace != null or o.model.c.hidden != 2048) return null;
+            const down = o.hc(layer, b).down;
+            if (!o.gpu.canHcnDownAct(down, normed, streams)) return null;
+            const low = try o.take(normed.rows, 256);
+            try o.gpu.hcnDownAct(down, normed, low);
+            return low;
+        }
+        pub fn hcUpMix(o: *Self, layer: usize, b: graph.Boundary, low: Tensor, normed: Tensor, streams: usize) !?Tensor {
+            if (!@hasDecl(G, "hcnUpMix") or o.trace != null or o.model.c.hidden != 2048) return null;
+            const up = o.hc(layer, b).up;
+            if (!o.gpu.canHcnUpMix(up, low, normed, streams)) return null;
+            const mixed = try o.take(low.rows, o.model.c.hidden);
+            try o.gpu.hcnUpMix(up, low, normed, mixed);
+            return try o.finishMix(mixed);
+        }
         pub fn hcMix(o: *Self, up: Tensor, normed: Tensor, streams: usize) !Tensor {
             if (streams != o.model.c.streams or up.rows != normed.rows or up.width != normed.width) return error.Qwen4HcGeometry;
             const out = try o.take(up.rows, o.model.c.hidden);
             const sums = try o.scratch.take(up.rows, o.model.c.hidden / 32, .f32);
             try o.gpu.hcMix(up, normed, out, sums);
+            return o.finishMix(out);
+        }
+        fn finishMix(o: *Self, out: Tensor) !Tensor {
             try o.note(o.trace_layer, o.trace_scope, "mix", out);
             if (o.taps) |taps| if (o.entered()) |layer| {
                 for (taps.layers, 0..) |tapped, k| if (tapped + 1 == layer) try taps.keep(taps.ptr, k, out);

@@ -24,6 +24,40 @@ __device__ __forceinline__ float hc_silu(float x) {
 #define TF_HC_SIGMOID hc_sigmoid
 #define TF_HC_SILU hc_silu
 #include "../metal/core/hc_activation.h"
+
+// Warps reduce independent 64-element groups; lane zero adds them in stock order before BF16 activation.
+template<int CONTROL>
+__device__ __forceinline__ void qwen4_hcn_downact_run(
+    const unsigned short* x, const unsigned char* weights, const unsigned char* scales,
+    const unsigned char* biases, unsigned short* low, int mlx8) {
+    const int row = blockIdx.y, col = blockIdx.x, lane = threadIdx.x & 31;
+    __shared__ float groups[128];
+    const TfWeightOnly p{1, 256, 8192, mlx8 ? 2 : 0, 64, 0, 0, 0, 1.0f};
+    for (int group = threadIdx.x >> 5; group < 128; group += 8) {
+        float part = tf_wo_partial(x, weights, scales, biases, p, row, col, group * 64, lane, 0);
+#pragma unroll
+        for (int offset = 16; offset; offset >>= 1)
+            part = __fadd_rn(part, __shfl_xor_sync(0xffffffffu, part, offset));
+        if (!lane) groups[group] = CONTROL ? tf_wo_bf(tf_wo_round(part)) : part;
+    }
+    __syncthreads();
+    if (!threadIdx.x) {
+        float total = 0.0f;
+        for (int group = 0; group < 128; ++group) total = __fadd_rn(total, groups[group]);
+        low[row * 256 + col] = tf_hc_activation(tf_wo_round(total), 4, 0);
+    }
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_downact_k256(
+    const unsigned short* x, const unsigned char* weights, const unsigned char* scales,
+    const unsigned char* biases, unsigned short* low, int mlx8) {
+    qwen4_hcn_downact_run<0>(x, weights, scales, biases, low, mlx8);
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_downact_k256_bad_sums(
+    const unsigned short* x, const unsigned char* weights, const unsigned char* scales,
+    const unsigned char* biases, unsigned short* low, int mlx8) {
+    qwen4_hcn_downact_run<1>(x, weights, scales, biases, low, mlx8);
+}
+
 template<int CONTROL>
 __device__ __forceinline__ void hc_run(const unsigned short* x,unsigned short* out,int rows,int cols,int streams,int injection,int repeat) {
     const unsigned long long i=(unsigned long long)blockIdx.x*blockDim.x+threadIdx.x;
