@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: include `X-Request-Id` on every native reply (and SSE head), echoing a single valid client `X-Request-Id` (1–128 printable ASCII chars, no spaces) and appending `request_id=` to server log lines while falling back to the server's cancel/fresh id otherwise (#3536).
+
 - Metal: Llama family support for Llama 3 scaled RoPE, tied heads, Mistral checkpoints without a sliding window, and MLX 4/8-bit bf16-table affine weights (#3551).
 
 - CLI: add `tensorfold mcp`, a stdio Model Context Protocol (2026-07-28 + 2025-11-25/06-18 handshake) server exposing `machine`, `models`, `info`, `pull`, `serve`, `stop`, and `status` tools for local checkpoints and managed `tensorfold serve` children (#3549).
