@@ -109,9 +109,6 @@ NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
         ("TF_DSV41_L2PF_MB", "TF_DSV41_L2PF_CHUNK_KB", "TF_DSV41_L2PF_PACE_GBPS", "TF_DSV41_L2PF_PACE_CTAS", "TF_DSV41_L2PF_DELAY_US"),
     ("zig/src/families/deepseek_v41/l2pf.zig", ".environment.check(name,get(name))"):
         ("TF_DSV41_L2PF_SITES", "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
-    ("zig/src/fabric/stage/config.zig", "get.lookup(name)"): ("TF_STAGE_RANK", "TF_STAGE_WORLD", "TF_STAGE_PEERS", "TF_STAGE_SECRET_FILE", "TF_STAGE_LAYOUT", "TF_STAGE_TIMEOUT_S"),
-    ("zig/src/fabric/stage/config.zig", "environment.check(name,raw)"): ("TF_STAGE_RANK", "TF_STAGE_WORLD", "TF_STAGE_PEERS", "TF_STAGE_SECRET_FILE", "TF_STAGE_LAYOUT", "TF_STAGE_TIMEOUT_S"),
-    ("zig/src/fabric/stage/config.zig", "environment.parse(name,raw)"): ("TF_STAGE_RANK", "TF_STAGE_WORLD", "TF_STAGE_PEERS", "TF_STAGE_SECRET_FILE", "TF_STAGE_LAYOUT", "TF_STAGE_TIMEOUT_S"),
     ("zig/src/fabric/tp/config.zig", "get(backend)"): ("TF_COMM_BACKEND",),
     ("zig/src/fabric/tp/config.zig", "get(fallback)"): ("TF_TP_ROCE_FALLBACK",),
     ("zig/src/families/deepseek_v41/cuda_kv.zig", ".environment.check(name,environment.get(name))"): (
