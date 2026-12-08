@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- EXL3 Metal Quantizer: add native Metal EXL3 quantizer kernels (FWHT, Viterbi, LDLQ), C-ABI library, `tensorfold exl3` CLI, and Python conversion tools (#7017). Thanks to @BobClawblaw.
+
 - flashnext cuda: the host files and the three shape-specialised kernels take one comptime Shape, the published checkpoint's constants and default dispatch unchanged, so a second Flash Next geometry is one more instantiation (#6727).
 
 - `tensorfold pull`: checkpoint and drafter changes publish atomically, cached snapshots are verified before they are published, and LiLiCorr checkpoints are refused before any download (#4422).
@@ -13,7 +15,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM Metal: use MTLSharedEvent for paired expert transfers, eliminating CPU stalls between streams (#3293, fixes #3158). Thanks to @jcscocca.
 
 - Flash Next on XPU: an opt-in DFlash2 drafter for Qwen4-35B-A3B (`--drafter DIR`, or `XPU_DRAFTER` for the `xpu-flashnext` runner) drafts in place of the MTP head at TP 1, 2 or 4, and `XPU_DFLASH2_TAP_MODE` (`mixed` by default, or `mean`) picks the target rows it reads. Without a drafter nothing changes. The drafter's weights stay BF16, so it runs only with the FP8 target; with a 4-bit target it is refused by name (`DrafterNeedsFp8Target`), not rounded to 4 bits (#6796). Thanks to @tolewis.
-- EXL3 quantizer: add native Metal EXL3 quantization kernels (FWHT, Viterbi, LDLQ), engine, C-ABI, `tensorfold exl3` CLI subcommand, and Python conversion tools (#7017). Thanks to @BobClawblaw.
 
 - Qwen3.8 on CUDA: `TF_Q35_GROUP_PROJ=1` also launches the NVFP4 gate and up projections of 17-128-row verification windows as one grouped kernel, each member keeping its own tiles, scales and K order; the switch is off by default and unset keeps separate launches.
 
