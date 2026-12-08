@@ -121,6 +121,7 @@ test {
     _ = @import("metal_dflash2_nax.zig");
     _ = @import("cuda_dflash2_kernels.zig");
     _ = @import("device_weights_test.zig");
+    _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
     _ = @import("state_layout_test.zig");
     _ = @import("state_test.zig");
