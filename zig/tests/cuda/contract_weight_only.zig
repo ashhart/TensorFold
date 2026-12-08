@@ -39,7 +39,14 @@ const Backend = struct {
     }
 };
 pub const Case = common.Case(core.contract, Backend);
-pub const count = 2 * common.variants.len * std.enums.values(common.Control).len;
+pub const count = blk: {
+    var n: usize = 0;
+    for ([_]bool{ false, true }) |fast| for (common.variants) |variant| {
+        if (fast and variant.format == .f16) continue;
+        n += std.enums.values(common.Control).len;
+    };
+    break :blk n;
+};
 pub fn collect(a: std.mem.Allocator, gpu: @import("check.zig").Gpu, stream: cuda.Stream, kernels: *api.Kernels, cases: *[count]Case, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
     var i: usize = 0;
     for ([_]bool{ false, true }) |fast| for (common.variants) |variant| for (std.enums.values(common.Control)) |control| {
@@ -48,6 +55,7 @@ pub fn collect(a: std.mem.Allocator, gpu: @import("check.zig").Gpu, stream: cuda
         i += 1;
     };
     for (cases[0..i]) |*case| try out.append(a, registered(case));
+    std.debug.assert(i == count);
 }
 pub const Kernels = api.Kernels;
 
