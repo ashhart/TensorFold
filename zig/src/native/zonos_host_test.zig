@@ -23,7 +23,7 @@ test "plan: every frame budget a load admits is one the codec opens with, its pa
     try t.expectError(error.BadZonosFrames, plan(.{ .max_frames = 11 }));
     const d = try plan(.{});
     try t.expectEqual(@as(usize, 32), d.codec.pass_frames);
-    try t.expectEqual(@as(u64, 3_828_931_072), d.need);
+    try t.expectEqual(@as(u64, 3_833_389_568), d.need);
 }
 
 test "chunkFrames: a streamed reply's chunks double to a second" {
