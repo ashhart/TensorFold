@@ -115,7 +115,7 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             errdefer route.deinit();
             const mix = try M.Pipeline.init(device, lib, "q4_mix_exl3", false);
             errdefer mix.deinit();
-            if (mix.maxThreads() < 128) return error.Qwen4RouteThreadLimit;
+            if (route.maxThreads() < routing.dispatch.routeThreads().width or mix.maxThreads() < routing.dispatch.mixThreads().width) return error.Qwen4RouteThreadLimit;
             const layers = try a.alloc(M.Buffer, c.layers);
             errdefer a.free(layers);
             var ready: usize = 0;
@@ -194,7 +194,9 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             enc.setPipeline(s.route.?);
             inline for (.{ logits, picks, weights }, 0..) |t, i| enc.setBuffer(t.buffer, t.offset, i);
             enc.setBytes(std.mem.asBytes(&route), 3);
-            enc.dispatchThreads(.{ .width = rows }, .{ .width = 1 });
+            const route_grid = routing.dispatch.routeGrid(rows);
+            const route_threads = routing.dispatch.routeThreads();
+            enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
             enc.barrier();
             var act = acts;
             act.rows = pairs;
