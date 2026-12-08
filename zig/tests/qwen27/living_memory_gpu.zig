@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     defer drafter.deinit();
     var runner = try q.decode_round.Runner.init(gpa, m, 2, 128);
     defer runner.deinit();
-    const draft = try lb.Draft.attach(gpa, &runner, drafter, false);
+    const draft = try lb.Draft.attach(gpa, &runner, .{ .dflash2 = drafter }, false);
     defer draft.deinit();
     const back = try lb.Metal.init(gpa, &runner, draft);
     defer back.deinit();
