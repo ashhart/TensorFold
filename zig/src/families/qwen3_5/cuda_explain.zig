@@ -311,7 +311,7 @@ pub fn reportAttention(path: Attention, rows: usize, segments: usize, paged: boo
     _ = attention(path, rows, segments, paged, join, core.enabled(), null);
 }
 
-pub const Launch = enum { direct_prompt, direct_learning, direct_pockets, graph_capture_replay, graph_replay };
+pub const Launch = enum { direct_prompt, direct_learning, direct_pockets, graph_capture_replay, graph_replay, direct_serial };
 pub fn launch(
     path: Launch,
     rows: usize,
@@ -328,12 +328,14 @@ pub fn launch(
         .direct_pockets => "Shape.launch direct e.body (pocket contributions active)",
         .graph_capture_replay => "Shape.launch graph capture + instantiate + first replay",
         .graph_replay => "Shape.launch cached graph replay",
+        .direct_serial => "Shape.launch direct e.body (host serial reference active)",
     };
     const alternatives = switch (path) {
         .direct_prompt => "graph capture/replay: prompt GEMM work dominates launches " ++
             "and prompt shapes are deliberately uncaptured",
         .direct_learning => "graph capture/replay: learning hooks require the direct forward path",
         .direct_pockets => "graph capture/replay: pocket contributions require the direct forward path",
+        .direct_serial => "graph capture/replay: the host reference reads the device between launches",
         .graph_capture_replay => "direct: no prompt/learning/pockets exclusion; " ++
             "graph cache miss requires capture before the first replay",
         .graph_replay => "direct: no prompt/learning/pockets exclusion; capture: existing Shape.key graph is reusable",

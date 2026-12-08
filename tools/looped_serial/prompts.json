@@ -1,0 +1,66 @@
+[
+ {
+  "name": "capital",
+  "text": "The capital of France is"
+ },
+ {
+  "name": "arithmetic",
+  "text": "Q: What is 17 * 23?\nA: Let's compute step by step."
+ },
+ {
+  "name": "fibonacci",
+  "text": "def fibonacci(n):\n    \"\"\"Return the n-th Fibonacci number.\"\"\"\n"
+ },
+ {
+  "name": "haiku",
+  "text": "Write a haiku about autumn rain:\n"
+ },
+ {
+  "name": "gpu",
+  "text": "A GPU is faster than a CPU for matrix multiplication because"
+ },
+ {
+  "name": "sorting",
+  "text": "Explain in two sentences how quicksort works."
+ },
+ {
+  "name": "sql",
+  "text": "-- SQL: count the orders per customer, most orders first\nSELECT"
+ },
+ {
+  "name": "translate",
+  "text": "Translate to German: 'The weather is nice today.'\nGerman:"
+ },
+ {
+  "name": "primes",
+  "text": "The first ten prime numbers are 2, 3, 5, 7,"
+ },
+ {
+  "name": "story",
+  "text": "Once upon a time, in a small village by the sea,"
+ },
+ {
+  "name": "logic",
+  "text": "All roses are flowers. Some flowers fade quickly. Can we conclude that some roses fade quickly? Answer:"
+ },
+ {
+  "name": "units",
+  "text": "Convert 72 degrees Fahrenheit to Celsius and show the formula."
+ },
+ {
+  "name": "json",
+  "text": "Return a JSON object with the keys \"name\", \"age\" and \"city\" for a fictional person:\n"
+ },
+ {
+  "name": "regex",
+  "text": "Write a Python regular expression that matches an ISO 8601 date such as 2024-03-09, then explain it:\n"
+ },
+ {
+  "name": "history",
+  "text": "The Apollo 11 mission landed on the Moon in"
+ },
+ {
+  "name": "chemistry",
+  "text": "Balance this equation: H2 + O2 -> H2O. Show the coefficients and explain each step."
+ }
+]
