@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 serve: add a deterministic 40-seed streaming-vs-batch DSML tool-parsing fuzz and adversarial host test suite (#6997). Thanks to @mimeding.
+
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Balanced 3.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6470, refs #6427). Thanks to @supernovae.
 
 - Qwen4 CUDA: recognize `qwen4_moe` alongside `qwen4_exp` in EXL3 checkpoint admission via `canonicalModelType` and raise its `config.json` read limit to 16 MiB to match the family loader (#7077, refs #6410). Thanks to @aakaash9.
