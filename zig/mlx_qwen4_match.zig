@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// The model types qwen4/config.zig admits; Flash Next's `qwen4_exp` stays with its own family.
-const tags = [_][]const u8{ "qwen4_moe", "qwen4", "qwen4_text" };
+const tags = [_][]const u8{ "qwen4_moe", "qwen4_moe_text", "qwen4", "qwen4_text" };
 
 pub fn tagged(a: std.mem.Allocator, config: []const u8) bool {
     const document = std.json.parseFromSlice(std.json.Value, a, config, .{}) catch return false;
@@ -27,7 +27,7 @@ const t = std.testing;
 fn retagged(mem: std.mem.Allocator, model_type: []const u8) ![]u8 {
     var doc = try std.json.parseFromSliceLeaky(std.json.Value, mem, @embedFile("src/families/qwen4/fixtures/tiny-dense.json"), .{});
     try doc.object.put(mem, "model_type", .{ .string = model_type });
-    if (std.mem.eql(u8, model_type, "qwen4_moe")) {
+    if (std.mem.eql(u8, model_type, "qwen4_moe") or std.mem.eql(u8, model_type, "qwen4_moe_text")) {
         _ = doc.object.swapRemove("intermediate_size");
         const fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
         for (fields, [_]i64{ 256, 8, 512, 512 }) |key, value| try doc.object.put(mem, key, .{ .integer = value });
