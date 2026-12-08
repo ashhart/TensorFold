@@ -7,12 +7,16 @@ import sys
 import tempfile
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError:
+    np = None
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import cpu_fidelity as fidelity
+fidelity = __import__("cpu_fidelity") if np is not None else None
 
 
+@unittest.skipIf(np is None, "numpy is required for cpu_fidelity_test")
 class ExactFidelityTest(unittest.TestCase):
     def test_every_nonfinite_value_rejects_the_row(self):
         original_vocab = fidelity.VOCAB
