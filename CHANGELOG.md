@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
+
 - Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
 
 - Spark2.5 on Metal: share stacked projection matrices once per model instead of duplicating per layer, cutting Metal residency footprint with identical outputs (#3379). Thanks to @jschmied.
