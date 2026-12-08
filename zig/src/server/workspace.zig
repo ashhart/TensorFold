@@ -224,7 +224,7 @@ pub fn metadata(a: Allocator, reply: anytype, revision: wm.Revision) Allocator.E
     try reply.runtime.object.put(a, "workspace", .{ .object = detail });
 }
 
-pub fn startFromArgs(srv: *Server, gpa: Allocator, io: std.Io, args: cli.Args, model: ?[32]u8, text: anytype) bool {
+pub fn startFromArgs(srv: anytype, gpa: Allocator, io: std.Io, args: cli.Args, model: ?[32]u8, text: anytype) bool {
     const root = args.workspace orelse return true;
     if (!srv.info.capability(.text_generation)) {
         std.debug.print("tensorfold: workspace completions require a text-generation model\n", .{});
