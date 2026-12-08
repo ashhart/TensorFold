@@ -111,7 +111,7 @@ const PinnedDirectory = struct {
 
 fn validateState(io: std.Io, dir: std.Io.Dir) !void {
     const stat = try dir.stat(io);
-    if (stat.kind != .directory or stat.permissions.toMode() & 0o077 != 0) return error.InsecureWorkspaceState;
+    if (stat.kind != .directory or (@hasDecl(std.Io.File.Permissions, "toMode") and stat.permissions.toMode() & 0o077 != 0)) return error.InsecureWorkspaceState;
 }
 
 fn pinnedDirectory(gpa: std.mem.Allocator, io: std.Io, path: []const u8, comptime failure: anyerror) !PinnedDirectory {

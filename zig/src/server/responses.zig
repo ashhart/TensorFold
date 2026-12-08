@@ -536,7 +536,7 @@ pub const Reply = struct {
         try r.put(final, "output", try r.itemsValue());
         try r.put(final, "error", .{ .object = e });
         r.final = .{ .object = final };
-        if (r.strict and r.keep) r.store(.{ .object = final });
+        if (r.keep and (r.streaming or r.strict)) r.store(.{ .object = final });
         try r.event("response.failed", &.{.{ "response", .{ .object = final } }});
     }
     /// One chat-completion stream event (null: its ``[DONE]``).
