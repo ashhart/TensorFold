@@ -28,6 +28,19 @@ pub const Service = struct {
     active: std.ArrayList(Active) = .empty,
     enabled: bool = false,
 
+    pub fn startFromArgs(self: *Service, srv: *Server, dir: ?[]const u8) bool {
+        const directory = dir orelse return true;
+        if (srv.info.image == null) {
+            std.debug.print("tensorfold: --media-jobs-dir requires an image model\n", .{});
+            return false;
+        }
+        self.init(srv, directory, .{}) catch |e| {
+            std.debug.print("tensorfold: durable media jobs could not start at {s}: {s}\n", .{ directory, @errorName(e) });
+            return false;
+        };
+        return true;
+    }
+
     pub fn init(s: *Service, srv: *Server, directory: []const u8, limits: media.Limits) !void {
         s.* = .{ .srv = srv };
         errdefer s.active.deinit(srv.gpa);
