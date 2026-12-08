@@ -22,10 +22,8 @@ pub const Timeouts = struct {
 };
 
 pub const IoError = error{ Closed, Timeout };
-
 /// What reading a request head ended with.
 pub const Outcome = enum { ready, handled, closed };
-
 /// Fired once per request at its first final status (>= 200), for the key-labelled request counter.
 pub const StatusHook = struct {
     ctx: *anyopaque,
@@ -37,7 +35,6 @@ pub const ReadHooks = struct {
     now: *const fn (*anyopaque) i64,
     read: *const fn (*anyopaque, []u8, i32) IoError!usize,
 };
-
 /// A cancellation check that replaces ``peerGone``'s socket probe.
 pub const GoneHook = struct { ctx: *anyopaque, call: *const fn (*anyopaque) bool };
 
@@ -95,7 +92,6 @@ pub const Conn = struct {
         c.gpa.free(c.buf);
         c.out.deinit(c.gpa);
     }
-
     /// Reads what the socket has into the buffer, waiting up to ``timeout_ms``; 0 is EOF.
     pub fn readSome(c: *Conn, timeout_ms: i32) IoError!usize {
         if (c.start == c.end) {
@@ -117,7 +113,6 @@ pub const Conn = struct {
         c.end += got;
         return got;
     }
-
     /// The bytes read but not yet consumed.
     pub fn pending(c: *const Conn) []u8 {
         return c.buf[c.start..c.end];
@@ -254,12 +249,9 @@ pub const Conn = struct {
         c.id = null;
         c.counted = false;
         c.response_complete = false;
-<<<<<<< HEAD
         c.hidden.serial = output.nextSerial();
-=======
         c.request_id = "";
         log.requestId("");
->>>>>>> 601582d6c7 (server: every reply carries X-Request-Id, a client's own valid id echoed and in the request's log lines)
         const raw = c.readLine(a, max_line + 1, if (idle) c.timeouts.idle_ms else c.timeouts.read_ms) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -492,7 +484,7 @@ fn headerValue(value: []const u8) bool {
     return true;
 }
 
-fn parseVersion(v: []const u8) ?[2]u64 {
+pub fn parseVersion(v: []const u8) ?[2]u64 {
     if (!std.mem.startsWith(u8, v, "HTTP/")) return null;
     var parts = std.mem.splitScalar(u8, v[5..], '.');
     const major = parts.next() orelse return null;
@@ -604,13 +596,4 @@ fn htmlEscape(a: Allocator, s: []const u8) Allocator.Error![]const u8 {
         else => try out.append(a, ch),
     };
     return out.items;
-}
-
-test "versions and repr" {
-    try std.testing.expectEqual([2]u64{ 1, 1 }, parseVersion("HTTP/1.1").?);
-    try std.testing.expect(parseVersion("HTTP/1") == null);
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    try std.testing.expectEqualStrings("\"a'b\"", try pyRepr(arena.allocator(), "a'b"));
-    try std.testing.expectEqualStrings("'\\x7f\\xa0\xc3\xa9\\t'", try pyRepr(arena.allocator(), "\x7f\xa0\xe9\t"));
 }
