@@ -388,17 +388,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const sel = r0 - g0; // this block's rows in the selection buffers
                             // rows past `top` complete blocks score theirs; _scores leaves the rest
                             if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);
-                            var a: cuda.Args = .{};
-                            a.add(self.seq.scores);
-                            a.add(pos);
-                            a.add(s.qids + sel * idw * 4);
-                            a.add(s.qnk + sel * 4);
-                            a.add(s.qspr + sel * 4);
-                            a.add(cint(nb));
-                            a.add(cint(idw));
-                            a.add(cint(top));
-                            a.add(cint(ratio));
-                            try cuda.launch.launch(self.k.select, .{ .pdl = self.k.pdl, .grid = .{ .x = @intCast(m) }, .block = .{ .x = 1024 } }, self.stream, &a);
+                            try @import("cuda_qsa_select.zig").NS(S).run(self, m, ends, pos, s.qids + sel * idw * 4, s.qnk + sel * 4, s.qspr + sel * 4, nb);
                             if (!fused) {
                                 const chunks = cdiv(@min(ends, wt.dense_keys), 512);
                                 try self.tri.attnChunks(at.q + r0 * qr, kc, vc, pos, s.po, s.pm, s.pl, s.qids, s.qnk, s.qspr, m, h, chunks, true, pg);
