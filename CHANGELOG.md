@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA Volta (sm_70): add sm_70 builds, min_sm guards, kernel contracts, and Qwen3.5 Volta engine initialization; FP16 target arithmetic requires explicit `TF_CUDA_VOLTA_FP16=1` (default off), while existing targets retain their paths (#6268, closes #2701). Thanks to @RoscoeTT.
+
 - Server: `serve --workspace DIR --workspace-state DIR` (off by default) lets `POST /v1/completions` reuse a workspace's prompt tokens across revisions, each bound to its source file's bytes (#4425).
 
 - Intel Arc Pro B70 (XPU): serve Qwen4 TFQ Ultra 4.50 across one to four cards with calibrated TFQ6 packed experts and contract gates (#6454, refs #6427, #6488). Thanks to @supernovae.
