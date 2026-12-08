@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Benchmarks: validate agent comparison receipt rows against the exact per-request schedule from `request_schedule(settings)` so mismatched round, turn, conversation, or kind values fail with `invalid_request_identity` (#6827). Thanks to @AbhikRao.
+
 - DeepSeek-V4.1 serve: add a deterministic 40-seed streaming-vs-batch DSML tool-parsing fuzz and adversarial host test suite (#6997). Thanks to @mimeding.
 
 
