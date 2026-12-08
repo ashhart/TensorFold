@@ -118,6 +118,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
         });
     };
     c.shared_inter = c.moe_inter * @as(u32, @intCast(if (t.get("num_shared_experts")) |v| v.integer else 0));
+    if (c.layers > 128) return error.TooManyLayers;
     if (t.get("linear_attn_config")) |la| {
         const o = la.object;
         c.kda_heads = @intCast(o.get("num_heads").?.integer);
@@ -130,7 +131,6 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
             c.full_attn.set(@intCast(v.integer - 1));
         }
     }
-    if (c.layers > 128) return error.TooManyLayers;
     return c;
 }
 
