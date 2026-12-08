@@ -271,13 +271,13 @@ test "Dory Metal EXL3-K4 (mcg, shared suh) + EXL3-K4 embed + 128x128 Block-FP8 l
             };
             switch (fp) {
                 .nax => |pipes| {
-                    e2.setPipeline(pipes.gemm[1]); // r16 for 12 rows (6 SGs = 192 threads)
+                    e2.setPipeline(pipes.gemm[1]); // r16 for 12 rows (3 SGs = 96 threads)
                     e2.setBuffer(out_buf, 0, 0);
                     e2.setBuffer(fh.w.buffer, fh.w.offset, 1);
                     e2.setBuffer(fh.scale.buffer, fh.scale.offset, 2);
                     e2.setBuffer(head_out, 0, 3);
                     e2.setValue(h_args, 4);
-                    e2.dispatchGroups(mtl.Size.of((fh.n + 31) / 32, (n_test + 15) / 16, 1), mtl.Size.of(192, 1, 1));
+                    e2.dispatchGroups(mtl.Size.of((fh.n + 31) / 32, (n_test + 15) / 16, 1), mtl.Size.of(96, 1, 1));
                 },
                 .m3 => |pipes| {
                     e2.setPipeline(pipes[0]);
