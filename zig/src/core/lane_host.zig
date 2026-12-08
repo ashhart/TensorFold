@@ -60,6 +60,7 @@ pub const LaneHost = struct {
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
+    share_store: ?ShareStore = null, // TF_KV_SHARE: a family's store keeps prompts as pool pages (no `cache` then)
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
     scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
     handoff: remote.Bind = .{}, // remote prefix, export, keep
@@ -206,10 +207,15 @@ pub const LaneHost = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
+    /// A family's share store: it keeps prompts as the cache does, and keys them by salt when `salted`.
+    pub const ShareStore = struct { salted: bool };
+
     fn infoFn(ctx: *anyopaque) Info {
-        var i = self(ctx).info_;
+        const h = self(ctx);
+        var i = h.info_;
+        i.prompt_cache = i.prompt_cache or h.share_store != null;
         // Its store uses the cache key; Recall skips salted requests.
-        i.cache_salt = self(ctx).cache != null or self(ctx).page_disk != null;
+        i.cache_salt = h.cache != null or (if (h.share_store) |x| x.salted else false);
         return i;
     }
 
