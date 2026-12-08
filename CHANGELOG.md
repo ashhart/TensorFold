@@ -4,18 +4,17 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on Metal: refuse multi-segment passes containing a segment wider than a window (`Inkling2StagedSegments`) before any row is written, name the missing-stage invariant in `Scratch.staged`, and add host regression tests and M5 Ultra exactness receipt alongside the scratch-staged convolution taps (#4644, part of #5842). Thanks to @sethforprivacy.
+
 - Server: `serve --workspace DIR --workspace-state DIR` (off by default) lets `POST /v1/completions` reuse a workspace's prompt tokens across revisions, each bound to its source file's bytes (#4425).
 
 - Server: `serve --media-jobs-dir DIR` (off by default) adds durable image jobs at `POST /v1/images/jobs`, with status, cancel and output routes; queued jobs survive a restart, and a job that was running is marked failed (#4424).
 
 - Core: planners for low-memory model placement and exact multi-disk expert striping are added with no caller yet, so serving does not change (#4423).
-- Inkling 2 Mini on Metal: refuse multi-segment passes containing a segment wider than a window (`Inkling2StagedSegments`) before any row is written, name the missing-stage invariant in `Scratch.staged`, and add host regression tests and M5 Ultra exactness receipt alongside the scratch-staged convolution taps (#4644, part of #5842). Thanks to @sethforprivacy.
 
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
-
-
 
 - Qwen4 prompt cache: yield background warm prefill passes between 16-token chunks when foreground work arrives, keeping completed rows (#7054). Thanks to @Weschera.
 
