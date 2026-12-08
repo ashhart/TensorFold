@@ -287,3 +287,10 @@ fn layerIds(a: std.mem.Allocator, layers: []const glp.Layer) []const u8 {
 fn fmt(a: std.mem.Allocator, comptime f: []const u8, args: anytype) []const u8 {
     return std.fmt.allocPrint(a, f, args) catch "?";
 }
+
+/// Whether a build for `os` serving `list` can apply a control vector: Metal on macOS, or Linux CUDA (not ROCm/Vulkan).
+pub fn steersFor(os: std.Target.Os.Tag, list: []const []const u8) bool {
+    if (os == .macos) return true;
+    for (list) |x| if (std.mem.eql(u8, x, "--backend=rocm") or std.mem.eql(u8, x, "--backend=vulkan")) return false;
+    return os == .linux;
+}
