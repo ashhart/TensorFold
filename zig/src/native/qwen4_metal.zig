@@ -131,3 +131,12 @@ test "Qwen4 DFlash2 Metal startup declares the kernel hook and keeps mutually ex
     try std.testing.expect(F.native_host.refusal(Api.Open{ .model_type = "qwen4", .dir = "synthetic", .drafter = "synthetic-draft" }) == null);
     try std.testing.expect(std.mem.indexOf(u8, F.native_host.refusal(Api.Open{ .model_type = "qwen4", .dir = "synthetic", .drafter = "synthetic-draft", .mtp_drafts = 1 }).?, "--drafter and --mtp-drafts") != null);
 }
+
+test "Qwen4 Metal vision startup declares Vision hooks and admits --vision on Metal only" {
+    try std.testing.expect(@hasDecl(P, "Vision"));
+    try std.testing.expect(@hasDecl(P, "visionBytes"));
+    try std.testing.expect(@hasDecl(P, "openVision"));
+    const with_vis: Api.Open = .{ .model_type = "qwen4_moe", .dir = "synthetic", .vision = .{ .image_tokens = 1024, .max_images = 4 } };
+    try std.testing.expect(F.native_host.refusalFor(with_vis, .metal) == null);
+    try std.testing.expect(F.native_host.refusalFor(with_vis, .cuda) != null);
+}
