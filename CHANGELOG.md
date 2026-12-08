@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 MTP drafts: skip unused routed MLP work in intermediate prompt passes and copy ring rows in at most two spans (#6621).
+
 - Server: memoize prepared text prompts by exact request key to cut repeated long-chat TTFT (#6207).
 
 - Prompt cache: retain the largest earlier legal checkpoint that fits when the newest endpoint exceeds the cache budget (#5466).
