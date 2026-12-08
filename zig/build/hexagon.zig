@@ -13,6 +13,16 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const host_step = b.step("test-hexagon-scale-host", "Run FP32 scale fixtures and contract controls on the CPU without the Hexagon SDK");
     host_step.dependOn(&b.addRunArtifact(tests).step);
 
+    const rms_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    rms_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    rms_host.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/rms_kernel.c", "zig/tests/hexagon/test_rms_kernel.c" },
+        .flags = flags,
+    });
+    rms_host.linkSystemLibrary("m", .{});
+    const rms_tests = b.addExecutable(.{ .name = "tf-hexagon-rms-host", .root_module = rms_host });
+    b.step("test-hexagon-rms-host", "Check the Gemma layer 0 RMS kernels and planted faults without the SDK").dependOn(&b.addRunArtifact(rms_tests).step);
+
     const host_contract = contractModules(b, b.graph.host, .debug);
     host_contract.runner.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.runner.addCSourceFiles(.{
