@@ -39,6 +39,16 @@ const Fake = struct {
         return abi.success;
     }
 
+    var attr_result: abi.Result = abi.success;
+    var attr_optin: c_int = 98_304;
+
+    fn deviceAttr(out: *c_int, attr: abi.DeviceAttribute, _: abi.Device) callconv(.c) abi.Result {
+        if (attr != .max_shared_memory_per_block_optin) return 1;
+        if (attr_result != abi.success) return attr_result;
+        out.* = attr_optin;
+        return abi.success;
+    }
+
     fn retain(ctx: *abi.Context, dev: abi.Device) callconv(.c) abi.Result {
         retains += 1;
         ctx.* = primary(dev);
@@ -78,10 +88,13 @@ const Fake = struct {
         switches = 0;
         device_reads = 0;
         streams = 0;
+        attr_result = abi.success;
+        attr_optin = 98_304;
         var d: Driver = undefined;
         d.api.cuCtxGetCurrent = getCurrent;
         d.api.cuCtxGetDevice = getDevice;
         d.api.cuDeviceGet = deviceGet;
+        d.api.cuDeviceGetAttribute = deviceAttr;
         d.api.cuDevicePrimaryCtxRetain = retain;
         d.api.cuDevicePrimaryCtxRelease_v2 = release;
         d.api.cuCtxSetCurrent = setCurrent;
@@ -172,4 +185,26 @@ test "Stream.borrowed carries the caller's handle, null for the legacy stream, a
     try std.testing.expect(s.d == &d);
     try std.testing.expectEqual(@as(abi.Stream, null), Stream.borrowed(&d, null).handle);
     try std.testing.expectEqual(@as(usize, 0), Fake.streams);
+}
+
+test "Context.shared records queried smem_optin and falls back to conservative 48 KB floor when attribute query fails" {
+    const launch = @import("launch.zig");
+    var d = Fake.driver(Fake.primary(3), 3);
+    source.setCurrent(stale);
+    defer source.setCurrent(null);
+
+    // Attribute succeeds with V100 96 KB opt-in.
+    Fake.attr_result = abi.success;
+    Fake.attr_optin = 98_304;
+    var c1 = try Context.shared(&d);
+    try std.testing.expectEqual(@as(u32, 98_304), launch.currentSharedOptin());
+    c1.deinit();
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
+
+    // Attribute query fails: still records conservative 48 KB architectural minimum (never fail-open).
+    Fake.attr_result = 1;
+    var c2 = try Context.shared(&d);
+    try std.testing.expectEqual(launch.min_shared_optin, launch.currentSharedOptin());
+    c2.deinit();
+    try std.testing.expectEqual(@as(u32, 0), launch.currentSharedOptin());
 }

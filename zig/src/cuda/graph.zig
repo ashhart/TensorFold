@@ -37,6 +37,7 @@ pub fn captureStatus(stream: Stream) Error!abi.CaptureStatus {
 
 fn nodeParams(f: Function, cfg: launch.Config, args: *launch.Args) Error!abi.KernelNodeParams {
     try cfg.validate();
+    try launch.validateDynamicShared(f, cfg.shared);
     if (cfg.cluster != null or cfg.pdl or cfg.cooperative) return error.Invalid;
     return .{
         .func = f.handle,
@@ -144,3 +145,50 @@ pub const Exec = struct {
         unreachable;
     }
 };
+
+test "Graph.addKernel and setKernel enforce fail-closed smem_optin guard" {
+    const fake_ctx: abi.Context = @ptrFromInt(0x7001);
+    const prior = launch.currentContext();
+    defer launch.setCurrentContext(prior);
+    defer launch.recordSharedOptin(fake_ctx, 0);
+    const Fake = struct {
+        var add_calls: usize = 0;
+        var set_calls: usize = 0;
+        fn addNode(out: *abi.GraphNode, _: abi.Graph, _: ?[*]const abi.GraphNode, _: usize, _: *const abi.KernelNodeParams) callconv(.c) abi.Result {
+            add_calls += 1;
+            out.* = @ptrFromInt(0x9001);
+            return abi.success;
+        }
+        fn setNode(_: abi.GraphNode, _: *const abi.KernelNodeParams) callconv(.c) abi.Result {
+            set_calls += 1;
+            return abi.success;
+        }
+    };
+    var d: Driver = undefined;
+    d.func_name = null;
+    d.api.cuGraphAddKernelNode_v2 = Fake.addNode;
+    d.api.cuGraphKernelNodeSetParams_v2 = Fake.setNode;
+    const g: Graph = .{ .d = &d, .handle = @ptrFromInt(0x8001) };
+    const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var a: launch.Args = .{};
+
+    // Unrecorded optin fails closed for shared > 0.
+    launch.setCurrentContext(fake_ctx);
+    launch.recordSharedOptin(fake_ctx, 0);
+    Fake.add_calls = 0;
+    try std.testing.expectError(error.Invalid, g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 4096 }, &a));
+    try std.testing.expectEqual(@as(usize, 0), Fake.add_calls);
+
+    // Recorded V100 96 KB optin: > 98_304 refused, <= 98_304 allowed.
+    launch.recordSharedOptin(fake_ctx, 98_304);
+    try std.testing.expectError(error.Invalid, g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_305 }, &a));
+    try std.testing.expectEqual(@as(usize, 0), Fake.add_calls);
+    const node = try g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_304 }, &a);
+    try std.testing.expectEqual(@as(usize, 1), Fake.add_calls);
+
+    Fake.set_calls = 0;
+    try std.testing.expectError(error.Invalid, g.setKernel(node, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_305 }, &a));
+    try std.testing.expectEqual(@as(usize, 0), Fake.set_calls);
+    try g.setKernel(node, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_304 }, &a);
+    try std.testing.expectEqual(@as(usize, 1), Fake.set_calls);
+}

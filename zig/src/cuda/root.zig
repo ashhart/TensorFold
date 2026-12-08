@@ -161,6 +161,7 @@ test {
     _ = @import("rank_scatter.zig");
     _ = @import("relay_plan.zig");
     _ = launch;
+    _ = graph;
     _ = abi;
     _ = aot;
     _ = @import("aot_pdl_test.zig");

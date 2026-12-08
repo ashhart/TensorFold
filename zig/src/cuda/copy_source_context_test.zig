@@ -75,6 +75,7 @@ fn closeCase(record: bool) !void {
     defer {
         a.makeCurrent() catch unreachable;
         s.deinit();
+        @import("launch.zig").setCurrentContext(null);
     }
     try a.makeCurrent();
     @memset(try s.take(&d, 16), 0x61);
@@ -89,6 +90,7 @@ fn closeCase(record: bool) !void {
     try t.expect(!Fake.pending and Fake.bytes == null and !Fake.early);
 }
 fn deinitCase(record: bool) !void {
+    defer @import("launch.zig").setCurrentContext(null);
     var d = Fake.init();
     const a = context(&d, 1);
     const b = context(&d, 2);
@@ -129,6 +131,7 @@ test "same default-stream handle cannot rebind a pending stage to another contex
     defer {
         a.makeCurrent() catch unreachable;
         s.deinit();
+        @import("launch.zig").setCurrentContext(null);
     }
     try a.makeCurrent();
     _ = try s.take(&d, 16);
