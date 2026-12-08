@@ -8,8 +8,9 @@ const Fake = struct {
     var grid: [3]u32 = undefined;
     var block: [3]u32 = undefined;
     var args: [8]u64 = undefined;
+    var shared_bytes: c_uint = 0;
     fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, shared: c_uint, stream: cuda.abi.Stream, params: ?[*]?*anyopaque, extra: ?[*]?*anyopaque) callconv(.c) i32 {
-        _ = shared;
+        shared_bytes = shared;
         _ = stream;
         _ = extra;
         function = @intFromPtr(f);
@@ -141,4 +142,30 @@ test "topkThreads: 64 threads up to 512 experts (8 a thread), 512 past" {
     try std.testing.expectEqual(@as(u32, 64), ops.topkThreads(128));
     try std.testing.expectEqual(@as(u32, 64), ops.topkThreads(512));
     try std.testing.expectEqual(@as(u32, 512), ops.topkThreads(513));
+}
+
+test "rowdot dispatch stages decode rows over weights under 1 MiB, tf_ink2_rowdot's arguments" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Fake.launch;
+    const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
+    var k: ops.Kernels = undefined;
+    k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
+    k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
+    k.rowdot_small = .{ .d = &d, .handle = @ptrFromInt(17) };
+    const Case = struct { rows: usize = 1, outs: usize = 128, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, symbol: usize = 17 };
+    const cases = [_]Case{
+        .{},                             .{ .rows = 4 },                 .{ .rows = 5, .symbol = 11 },               .{ .rows = 16, .symbol = 11 },
+        .{ .rows = 2 },                  .{ .outs = 24 },                .{ .outs = 16, .rows = 3 },                 .{ .outs = 227 },
+        .{ .outs = 228, .symbol = 11 },  .{ .outs = 384, .symbol = 11 }, .{ .x = 0x1002, .symbol = 11 },             .{ .w = 0x2008, .symbol = 11 },
+        .{ .cols = 2300, .symbol = 11 }, .{ .outs = 8, .cols = 8192 },   .{ .outs = 8, .cols = 8200, .symbol = 11 },
+    };
+    for (cases) |c| for ([_]bool{ false, true }) |bf16| {
+        try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, bf16, !bf16);
+        try std.testing.expectEqual(c.symbol, Fake.function);
+        try std.testing.expectEqualSlices(u64, &.{ c.x, c.w, 0x3000, c.outs, c.cols, @intFromBool(bf16), @intFromBool(!bf16) }, Fake.args[0..7]);
+        if (c.symbol != 17) continue;
+        try std.testing.expectEqual([3]u32{ 64, 1, 1 }, Fake.block);
+        try std.testing.expectEqual([3]u32{ @intCast(c.rows), @intCast((c.outs + 1) / 2), 1 }, Fake.grid);
+        try std.testing.expectEqual(@as(c_uint, @intCast(3 * c.cols * 2)), Fake.shared_bytes);
+    };
 }

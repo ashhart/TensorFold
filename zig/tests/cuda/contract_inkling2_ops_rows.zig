@@ -183,6 +183,21 @@ pub fn decode16Spec(d: Dot, short: bool) c.Spec {
     return .{ .name = name, .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = served, .replaces = "tf_ink2_rowdot", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 16 }, .{} } };
 }
 
+/// ops.rowdot's whole-row staging: odd J idles a warp, 8192 columns fill 48 KiB; short zeroes x's last 128 columns
+pub fn smallSpec(d: Dot, short: bool) c.Spec {
+    const served: []const c.Shape = switch (d) {
+        .router => &.{ .{ .rows = 1, .n = 128, .k = 2304 }, .{ .rows = 4, .n = 128, .k = 2304 }, .{ .rows = 2, .n = 128, .k = 2304 }, .{ .rows = 3, .n = 127, .k = 2304 }, .{ .rows = 4, .n = 1, .k = 128 }, .{ .rows = 2, .n = 33, .k = 8192 }, .{ .rows = 1, .n = 227, .k = 2304 } },
+        .sink => &.{ .{ .rows = 1, .n = 24, .k = 2304 }, .{ .rows = 4, .n = 24, .k = 2304 }, .{ .rows = 2, .n = 24, .k = 2304 }, .{ .rows = 3, .n = 3, .k = 384 } },
+        else => &.{ .{ .rows = 1, .n = 32, .k = 2304 }, .{ .rows = 4, .n = 16, .k = 2304 }, .{ .rows = 3, .n = 32, .k = 2304 }, .{ .rows = 4, .n = 15, .k = 2304 }, .{ .rows = 2, .n = 31, .k = 256 } },
+    };
+    const name = if (short) "control: inkling2 ops tf_ink2_rowdot_small router missing x's last 128 columns" else switch (d) {
+        .router => "inkling2 ops tf_ink2_rowdot_small router (fp32 sigmoid scores)",
+        .sink => "inkling2 ops tf_ink2_rowdot_small attention sinks (bf16 sigmoid)",
+        else => "inkling2 ops tf_ink2_rowdot_small dynamic conv taps (fp32)",
+    };
+    return .{ .name = name, .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = if (short) served[0..2] else served, .replaces = "tf_ink2_rowdot", .tiles = .{ .{}, .{ .size = 2 }, .{} } };
+}
+
 /// out[row, j] = act(x[row] . W[j]) in fp32 over bf16 inputs.
 pub const Rowdot = struct {
     kern: *const ops.Kernels,
@@ -199,6 +214,7 @@ pub const Rowdot = struct {
     offset: bool = false, // x and W 2 bytes past 16-byte alignment: ops.rowdot keeps tf_ink2_rowdot
     stream: bool = false, // with tiles: the stream's shapes, through ops.rowdot against tf_ink2_rowdot
     decode16: bool = false, // with tiles: decode rows 9..16 on 8 MiB+ weights, the 16-row tile's band
+    small: bool = false, // with tiles: decode rows under 1 MiB of weights, through ops.rowdot against tf_ink2_rowdot
     shape: c.Shape = undefined,
     x: []u16 = &.{},
     w: []u16 = &.{},
@@ -221,6 +237,7 @@ pub const Rowdot = struct {
         if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
         if (self.stream) return streamSpec(self.dot);
         if (self.decode16) return decode16Spec(self.dot, self.short);
+        if (self.small) return smallSpec(self.dot, self.short);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
 
