@@ -29,6 +29,7 @@ test {
     _ = @import("tfq3_boundary_test.zig");
     _ = @import("pull_conversion_test.zig");
     _ = @import("exl3_quant.zig");
+    _ = @import("exl3_quant_test.zig");
     _ = @import("setup_agents.zig");
     _ = @import("cli.zig");
 }

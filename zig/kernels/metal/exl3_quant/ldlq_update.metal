@@ -207,3 +207,77 @@ struct TfExl3qLdlqArgs {
     }
   }
 }
+
+// Fused dual 64x32 simdgroup_matrix FP32 GEMM: C0 = A @ B0 and C1 = A @ B1 (reads A once).
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3q_sgemm_nn_pair(
+    const device float* a_mat [[buffer(0)]],
+    const device float* b0_mat [[buffer(1)]],
+    const device float* b1_mat [[buffer(2)]],
+    device float* c0_mat [[buffer(3)]],
+    device float* c1_mat [[buffer(4)]],
+    constant TfExl3qLdlqArgs& a [[buffer(5)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint2 tg [[threadgroup_position_in_grid]]) {
+  const uint c_base = tg.x * 32u;
+  const uint r_base = tg.y * 64u;
+  if (r_base >= a.k || c_base >= a.n) return;
+
+  threadgroup float a_tile[64 * 20];
+  threadgroup float b0_tile[16 * 36];
+  threadgroup float b1_tile[16 * 36];
+
+  const uint sg_r = (sg >> 2) * 32u;
+  const uint sg_c = (sg & 3u) * 8u;
+
+  simdgroup_float8x8 acc0[4];
+  simdgroup_float8x8 acc1[4];
+  for (uint i = 0u; i < 4u; ++i) {
+    acc0[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    acc1[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+  }
+
+  const uint a_row0 = tid >> 4;
+  const uint a_col = tid & 15u;
+  const uint b_row0 = tid >> 5;
+  const uint b_col = tid & 31u;
+
+  for (uint kk = 0u; kk < a.k; kk += 16u) {
+    #pragma unroll
+    for (uint i = 0u; i < 4u; ++i) {
+      const uint rl = i * 16u + a_row0;
+      a_tile[rl * 20u + a_col] = a_mat[ulong(r_base + rl) * ulong(a.k) + ulong(kk + a_col)];
+    }
+    #pragma unroll
+    for (uint i = 0u; i < 2u; ++i) {
+      const uint ml = i * 8u + b_row0;
+      const ulong bidx = ulong(kk + ml) * ulong(a.n) + ulong(c_base + b_col);
+      b0_tile[ml * 36u + b_col] = b0_mat[bidx];
+      b1_tile[ml * 36u + b_col] = b1_mat[bidx];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    #pragma unroll
+    for (uint k0 = 0u; k0 < 16u; k0 += 8u) {
+      simdgroup_float8x8 a_f[4];
+      simdgroup_float8x8 b0_f;
+      simdgroup_float8x8 b1_f;
+      #pragma unroll
+      for (uint i = 0u; i < 4u; ++i) simdgroup_load(a_f[i], a_tile + (sg_r + i * 8u) * 20u + k0, 20ul);
+      simdgroup_load(b0_f, b0_tile + k0 * 36u + sg_c, 36ul);
+      simdgroup_load(b1_f, b1_tile + k0 * 36u + sg_c, 36ul);
+      #pragma unroll
+      for (uint i = 0u; i < 4u; ++i) {
+        simdgroup_multiply_accumulate(acc0[i], a_f[i], b0_f, acc0[i]);
+        simdgroup_multiply_accumulate(acc1[i], a_f[i], b1_f, acc1[i]);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  for (uint i = 0u; i < 4u; ++i) {
+    const ulong off = ulong(r_base + sg_r + i * 8u) * ulong(a.n) + ulong(c_base + sg_c);
+    simdgroup_store(acc0[i], c0_mat + off, ulong(a.n));
+    simdgroup_store(acc1[i], c1_mat + off, ulong(a.n));
+  }
+}
