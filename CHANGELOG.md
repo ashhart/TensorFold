@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM on CUDA: `TF_GLM_INDEX_SHARE=1` (default off) scores shared kept-prefix index pools once per run across a decode window's streams, cutting per-step time by 15.3%-22.2% at TP=4 on GB10 with identical tokens (#7060). Thanks to @Bizuayeu.
+
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
