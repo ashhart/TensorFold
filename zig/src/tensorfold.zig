@@ -240,6 +240,7 @@ pub const metal_penalties = @import("families/flashnext/penalties.zig");
 
 pub const tfq5_metal = @import("core/tfq5_metal.zig");
 pub const tfq5_metal_store = @import("core/tfq5_metal_store.zig");
+pub const workspace_manifest = @import("core/workspace_manifest.zig");
 
 pub const tfq6_format = @import("tfq3_format").tfq6;
 pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
