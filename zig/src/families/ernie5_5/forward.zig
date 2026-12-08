@@ -231,7 +231,13 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     try x.qk.rowsFrom(s, src, .{ .h = ix.heads, .hk = 0, .dim = ix.dim }, .{ .inv = b.inv, .rot = cuda.mla.rope_width }, b.pos, null, .{ .q = b.qi, .k = 0, .v = 0 }, n);
     try k.mm(s, h, hidden, n, w.ix_w, b.wts, .f32);
     const ix_scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(@as(usize, ix.dim) * ix.heads))));
-    try x.si.runScores(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, .{ .rows = n, .n = keys, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = keys, .scale = ix_scale });
+    // a prompt chunk's rows 8 a block (the same bits, a key read once for 8 rows); a verify window's as before
+    const sh: cuda.sparse_index.Scores = .{ .rows = n, .n = keys, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = keys, .scale = ix_scale };
+    if (n > cuda.sparse_index.r8_rows) {
+        try x.si.runScoresR8(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, sh);
+    } else {
+        try x.si.runScores(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, sh);
+    }
     try x.topk.run(s, b.scores, b.icnt, b.picks, b.picked, .{ .rows = n, .ld = keys, .k = window.topk });
     try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list }, b.pages, b.pool_pages);
 }
