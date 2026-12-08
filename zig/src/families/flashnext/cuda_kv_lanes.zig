@@ -57,8 +57,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Fixed: lane table and `extra`; paged: attention caches; run: states.
         pub fn layout(capacity: usize, tokens: usize, head: ?Head, extra: usize) kv.Layout {
             const layers = wt.attn_n + @intFromBool(head != null);
-            const run = seqRunBytes() + if (head) |h| mtp.Draft.runBytes(h.draft_n, h.rows) else 0;
+            const run = runBytesOf(head);
             return .{ .fixed_bytes = mostPages(capacity, tokens) * 4 + extra, .token_bytes = pages.pageBytesOf(tokens, layers) / tokens, .page_tokens = @intCast(tokens), .snap_bytes = 0, .run_bytes = run };
+        }
+
+        /// A lane's states: its own and, with `head`, the MTP head's buffers.
+        fn runBytesOf(head: ?Head) usize {
+            return seqRunBytes() + if (head) |h| mtp.Draft.runBytes(h.draft_n, h.rows) else 0;
+        }
+
+        /// TF_KV_SHARE's layout: each lane's states its own buffer in its fixed part, no run: kept pages split none.
+        pub fn ownStates(l: kv.Layout) kv.Layout {
+            var out = l;
+            out.fixed_bytes += l.run_bytes;
+            out.run_bytes = 0;
+            return out;
         }
 
         /// Where a stream's caches came from: no pool, the one stream on its own caches beside a pool, or a pool lane.
@@ -71,6 +84,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             head: ?Head = null,
             paged_only: bool = false,
             own_busy: bool = false,
+            /// TF_KV_SHARE as the load decided it (cuda_lanes_share.zig): every stream a lane, `ownStates`' layout.
+            share: bool = false,
+            /// TF_KV_SHARE: the store the prompt passes resume and keep through (null: none).
+            prompts: ?@import("core").kv_prompts.Prompts = null,
+
+            /// The pool's lanes for `streams` beside the engine's own; TF_KV_SHARE: the engine's own a lane too.
+            pub fn attach(s: *State, gpa: std.mem.Allocator, e: *prompt.Engine, capacity: usize, streams: u32, count: usize, device: ?cuda.abi.Device, io: ?std.Io) !void {
+                s.pool = try Pool.initOn(gpa, e, s.layout.?, capacity, s.head, streams + @intFromBool(s.share), count, s.share, device, io);
+                s.paged_only = s.share or (pagedOnly() and streams > 0);
+            }
 
             pub fn choose(s: *const State) From {
                 if (s.pool == null) return .none;
@@ -105,8 +128,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// One pool lane: its cache's views (its run's states, its stream's pages), that stream's lease and its run.
-        const Lane = struct { seq: prompt.Seq, lease: kv.Lease = .{}, used: bool = false, run: u32 = 0 };
+        /// One pool lane: its cache's views (its states, its stream's pages), that stream's lease, and its states' run.
+        const Lane = struct {
+            seq: prompt.Seq,
+            lease: kv.Lease = .{},
+            used: bool = false,
+            run: u32 = 0,
+            /// TF_KV_SHARE (`ownStates`' layout, no run): the lane's states in a buffer of its own, made with the lane.
+            states: ?cuda.DeviceBuffer = null,
+
+            fn free(x: *Lane, gpa: std.mem.Allocator) void {
+                x.seq.deinit(gpa);
+                if (x.states) |*b| b.free();
+            }
+        };
 
         pub const Pool = struct {
             gpa: std.mem.Allocator,
@@ -120,11 +155,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// `streams` lanes and `count` pages of layout `l`, made and touched now; a lane holds only its table idle.
             pub fn init(gpa: std.mem.Allocator, e: *prompt.Engine, l: kv.Layout, capacity: usize, head: ?Head, streams: usize, count: usize) !*Pool {
-                return initOn(gpa, e, l, capacity, head, streams, count, null, null);
+                return initOn(gpa, e, l, capacity, head, streams, count, false, null, null);
             }
 
-            /// As init, the arena from pieces on `device`, with `io` mapped ahead.
-            pub fn initOn(gpa: std.mem.Allocator, e: *prompt.Engine, l: kv.Layout, capacity: usize, head: ?Head, streams: usize, count: usize, device: ?cuda.abi.Device, io: ?std.Io) !*Pool {
+            /// As init; `share` (TF_KV_SHARE): each lane's own states; the arena on `device`, `io` mapped ahead.
+            pub fn initOn(gpa: std.mem.Allocator, e: *prompt.Engine, l: kv.Layout, capacity: usize, head: ?Head, streams: usize, count: usize, share: bool, device: ?cuda.abi.Device, io: ?std.Io) !*Pool {
+                std.debug.assert(!share or l.run_bytes == 0); // the load made the layout `ownStates`' too
                 if (!pages.valid(l.page_tokens) or capacity > prompt.max_tokens or count > @as(usize, std.math.maxInt(c_int)) + 1) return error.BadFlashNextKvPages;
                 const page_bytes = try std.math.mul(usize, @intCast(l.token_bytes), l.page_tokens);
                 if (page_bytes == 0) return error.BadFlashNextKvPages;
@@ -139,10 +175,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 p.lanes = try gpa.alloc(Lane, streams);
                 errdefer gpa.free(p.lanes);
                 var made: usize = 0;
-                errdefer for (p.lanes[0..made]) |*x| x.seq.deinit(gpa);
+                errdefer for (p.lanes[0..made]) |*x| x.free(gpa);
                 for (p.lanes) |*x| {
                     x.* = .{ .seq = try p.laneSeq() };
                     made += 1;
+                    if (share) x.states = try cuda.DeviceBuffer.alloc(e.driver, runBytesOf(head));
                 }
                 errdefer cuda.completion.drain(e.driver, e.stream.*, "flashnext: failed pool initialization did not drain");
                 if (!arena.lazy()) try arena.buf.fill8(0, e.stream.handle); // pieces are zeroed as they map
@@ -184,7 +221,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         p.pool.releaseRun(x.run, p.layout.runPages());
                         p.pool.finish(&x.lease);
                     }
-                    x.seq.deinit(p.gpa);
+                    x.free(p.gpa);
                 }
                 p.gpa.free(p.lanes);
                 p.arena.free();
@@ -195,8 +232,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Whether a lane is free, the pool can promise a cache of `cap` rows and a run now, and a run is free.
             pub fn fits(p: *const Pool, cap: usize) bool {
                 if (cap > p.capacity + windowRows()) return false;
-                const k = p.layout.runPages();
-                for (p.lanes) |x| if (!x.used) return p.pool.fits(p.layout.pages(cap) + k) and p.pool.findRun(k) != null;
+                const k = p.layout.runPages(); // 0: the lanes' states are their own (ownStates)
+                for (p.lanes) |x| if (!x.used) return p.pool.fits(p.layout.pages(cap) + k) and (k == 0 or p.pool.findRun(k) != null);
                 return false;
             }
 
@@ -208,10 +245,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const n = p.layout.pages(cap);
                 var ids: [2048]u32 = undefined;
                 if (n > ids.len or !p.pool.fits(n + k)) return false;
-                const run = p.pool.findRun(k) orelse return false;
                 const pb = p.layout.pageBytes();
                 var posted = false;
-                if (!p.meet(@as(u64, run) * pb, k * pb, &posted)) return false;
+                if (k > 0) if (!p.meet(@as(u64, p.pool.findRun(k) orelse return false) * pb, k * pb, &posted)) return false;
                 for (nextPages(&p.pool, k, ids[0..n])) |id| if (!p.meet(@as(u64, id) * pb, pb, &posted)) return false;
                 return posted;
             }
@@ -227,20 +263,30 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             /// A free lane's cleared cache (a copy) with `cap` rows' pages and its run; LaneMemory: not now.
             pub fn open(p: *Pool, cap: usize) !prompt.Seq {
+                return p.openWith(cap, &.{}); // the ranks' opens: TF_KV_SHARE is refused there
+            }
+
+            /// TF_KV_SHARE: `open` with `adopt` its first pages, the store's hold the lease takes or gives back.
+            pub fn openWith(p: *Pool, cap: usize, adopt: []const u32) !prompt.Seq {
+                var held = adopt; // the hold the store took for this open: the lease takes it, or it goes back
+                defer for (held) |id| p.pool.release(id);
                 if (cap > p.capacity + windowRows()) return error.PromptTooLong;
                 const x = for (p.lanes) |*x| {
                     if (!x.used) break x;
                 } else return error.LaneMemory;
                 const k = p.layout.runPages();
                 const n = p.layout.pages(cap);
-                if (n > mostPages(p.capacity, p.layout.page_tokens)) return error.PromptTooLong;
-                try p.pool.promise(&x.lease, n + k);
+                if (n > mostPages(p.capacity, p.layout.page_tokens) or adopt.len > n) return error.PromptTooLong;
+                try p.pool.promise(&x.lease, n - adopt.len + k);
                 errdefer p.pool.finish(&x.lease);
                 // the run first: pages fill from the bottom, runs from the top; a fragmented pool waits (LaneMemory)
-                const run = p.pool.claimRun(&x.lease, k) orelse return error.LaneMemory;
+                const run = if (k == 0) 0 else p.pool.claimRun(&x.lease, k) orelse return error.LaneMemory;
                 errdefer p.pool.releaseRun(run, k);
                 errdefer cuda.completion.drain(p.e.driver, p.e.stream.*, "flashnext: a failed lane open did not drain");
+                held = &.{};
+                try p.pool.adopt(&x.lease, adopt); // released again if it fails
                 var up: Upload = .{ .p = p, .table = x.seq.paged.?.table };
+                if (adopt.len > 0) try Upload.write(&up, adopt, 0); // cover writes only the entries it adds
                 try p.pool.cover(&x.lease, n, .{ .ctx = &up, .write = Upload.write });
                 x.seq.paged.?.ids = x.lease.ids.items;
                 x.run = run;
@@ -252,16 +298,19 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return x.seq;
             }
 
-            fn runBase(p: *const Pool, x: *const Lane) u64 {
-                return p.arena.buf.ptr + @as(u64, x.run) * p.layout.pageBytes();
+            /// Where a lane's states lie: its own buffer, or its run of the arena's pages.
+            fn statesOf(p: *const Pool, x: *const Lane) struct { ptr: u64, len: usize } {
+                if (x.states) |b| return .{ .ptr = b.ptr, .len = b.len };
+                return .{ .ptr = p.arena.buf.ptr + @as(u64, x.run) * p.layout.pageBytes(), .len = p.layout.runPages() * p.layout.pageBytes() };
             }
 
             /// The lane's states as views of its run, laid out afresh.
             fn mapStates(p: *Pool, seq: *prompt.Seq) !void {
-                if (p.layout.runPages() * p.layout.pageBytes() < seqRunBytes()) return error.FlashNextRunTooShort;
                 const x = p.laneOf(seq).?;
-                try p.arena.ensure(@as(u64, x.run) * p.layout.pageBytes(), p.layout.runPages() * p.layout.pageBytes(), p.e.stream.handle);
-                var at = p.runBase(x);
+                const run = p.statesOf(x);
+                if (run.len < seqRunBytes()) return error.FlashNextRunTooShort;
+                if (x.states == null) try p.arena.ensure(@as(u64, x.run) * p.layout.pageBytes(), run.len, p.e.stream.handle);
+                var at = run.ptr;
                 for (seq.conv) |*b| {
                     b.* = .{ .d = p.e.driver, .ptr = at, .len = conv_bytes, .borrowed = true };
                     at += al(conv_bytes);
@@ -277,9 +326,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn draft(p: *Pool, seq: *const prompt.Seq, cap: usize) !mtp.Draft {
                 const h = p.head orelse return error.FlashNextRunTooShort;
                 const x = p.laneOf(seq) orelse return error.UnknownStream;
-                const run_len = p.layout.runPages() * p.layout.pageBytes();
-                if (run_len < seqRunBytes()) return error.FlashNextRunTooShort;
-                return mtp.Draft.initIn(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, p.runBase(x) + seqRunBytes(), run_len - seqRunBytes());
+                const run = p.statesOf(x);
+                if (run.len < seqRunBytes()) return error.FlashNextRunTooShort;
+                return mtp.Draft.initIn(p.gpa, p.e.driver, cap, h.draft_n, h.rows, &x.seq.paged.?, run.ptr + seqRunBytes(), run.len - seqRunBytes());
             }
 
             fn laneOf(p: *Pool, seq: *const prompt.Seq) ?*Lane {
@@ -302,6 +351,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 x.seq.cap = 0;
                 x.used = false;
                 return true;
+            }
+
+            /// TF_KV_SHARE: at mark `at` the store takes the lane's pages below it and its state; its table names them.
+            pub fn keep(p: *Pool, prompts: @import("core").kv_prompts.Prompts, seq: *const prompt.Seq, q: @import("core").kv_prompts.Query, at: usize, owner: *anyopaque) !bool {
+                const x = p.laneOf(seq) orelse return error.UnknownStream;
+                var up: Upload = .{ .p = p, .table = x.seq.paged.?.table };
+                return prompts.keepPages(p.gpa, &p.pool, &x.lease, q, at, owner, p.layout.page_tokens, .{ .ctx = &up, .write = Upload.write });
+            }
+
+            /// Pages that hold `bytes` of a kept state's copy (TF_KV_SHARE), whole pages.
+            pub fn blobPages(p: *const Pool, bytes: usize) usize {
+                return @import("core").kv_prompts.Blob.pagesFor(bytes, p.layout.pageBytes(), 1);
+            }
+
+            /// Held pages mapped before a copy lands in them (a lazy arena maps pieces as they are first used).
+            pub fn mapped(p: *Pool, ids: []const u32) !void {
+                const pb = p.layout.pageBytes();
+                for (ids) |id| try p.arena.ensure(@as(u64, id) * pb, pb, p.e.stream.handle);
+            }
+
+            /// Where held pages' bytes lie, for a copy into or out of them.
+            pub fn heldAt(p: *const Pool, ids: []const u32) @import("core").state_walk.Kept {
+                return .{ .ids = ids, .size = p.layout.pageBytes(), .base = p.arena.buf.ptr };
             }
 
             /// Maps what an open reaches first (`runs`: the lanes' runs too, here).
@@ -436,6 +508,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_kv_init_test.zig").NS(S);
+            _ = @import("cuda_share_test.zig").NS(S);
             _ = @import("cuda_kv_lifetime_test.zig").NS(S);
             _ = @import("cuda_kv_arena.zig");
         }
