@@ -74,8 +74,10 @@ pub const Drafter = struct {
         out.gpa.destroy(out);
     }
 
-    pub fn reserve(_: *Drafter, streams: u32) !void {
+    pub fn reserve(out: *Drafter, streams: u32) !void {
         if (streams > engine.max_slots) return error.Inkling2TooManyStreams;
+        if (streams > out.head.po_streams and out.head.po_streams > 0) try out.s.synchronize();
+        try out.head.reservePartials(streams);
     }
 
     pub fn drafter(out: *Drafter) dr.Drafter {
@@ -98,6 +100,11 @@ pub const Drafter = struct {
         return &dspark.taps;
     }
 
+    /// Device bytes one additional stream allocates across its KV rings, newest row, and attention partials.
+    pub fn streamBytes(context: u32) usize {
+        return 2 * (@as(usize, 2 * dspark.local_ring) + dspark.globalRing(context)) * dspark.kv * 2 + dspark.hidden * 2 + dspark.Head.partialsPerStream(context);
+    }
+
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const out = cast(ptr);
         return .{
@@ -107,7 +114,7 @@ pub const Drafter = struct {
             .plain_guard = false,
             .fixed_block = true,
             .batched = true,
-            .stream_bytes = 2 * (@as(usize, 2 * dspark.local_ring) + dspark.globalRing(out.context)) * dspark.kv * 2 + dspark.hidden * 2,
+            .stream_bytes = streamBytes(out.context),
         };
     }
 
@@ -177,3 +184,29 @@ pub const Drafter = struct {
         }
     }
 };
+
+test "dspark streamBytes matches one stream's context rings, newest row, and partials" {
+    const Hook = struct {
+        bytes: usize = 0,
+        next: u64 = 1 << 32,
+        fn alloc(ctx: *anyopaque, len: usize) ?u64 {
+            const h: *@This() = @ptrCast(@alignCast(ctx));
+            h.bytes += len;
+            const p = h.next;
+            h.next += std.mem.alignForward(u64, len, 512);
+            return p;
+        }
+        fn free(_: *anyopaque, _: u64) bool {
+            return true;
+        }
+    };
+    const drv: *const cuda.Driver = @ptrFromInt(0x1000);
+    var rec: Hook = .{};
+    const prev = cuda.memory.currentHook();
+    cuda.memory.setHook(.{ .ctx = &rec, .alloc = Hook.alloc, .free = Hook.free });
+    defer cuda.memory.setHook(prev);
+    const context: u32 = 8192;
+    var ctx = try dspark.Context.init(drv, context);
+    defer ctx.deinit();
+    try std.testing.expectEqual(rec.bytes + dspark.Head.partialsPerStream(context), Drafter.streamBytes(context));
+}
