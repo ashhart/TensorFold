@@ -277,7 +277,9 @@ pub fn messagesMode(cx: *Cx, items: []const Value, strict: bool) errors.Refused!
             continue; // a foreign opaque compaction has no model-visible content; retain the supplied remaining history
         } else if (std.mem.eql(u8, k, "item_reference")) {
             return cx.refuse("an item_reference requires its original response history; missing history cannot be reconstructed");
-        } else return cx.fail(.request, "input items of type {s} are not supported: send messages, function_call, custom_tool_call, tool outputs and reasoning items", .{try pyrepr.repr(a, kind)});
+        } else if (strict) {
+            return cx.fail(.request, "input items of type {s} are not supported: send messages, function_call, custom_tool_call, tool outputs and reasoning items", .{try pyrepr.repr(a, kind)});
+        } else return cx.fail(.request, "input items of type {s} are not supported: send messages, function_call, function_call_output and reasoning items", .{try pyrepr.repr(a, kind)});
     }
     try flushThought(a, &out, &thought);
     const result = try a.alloc(Value, out.items.len);

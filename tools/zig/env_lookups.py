@@ -165,7 +165,7 @@ NOT_READ: dict[str, str] = {
     **{n: "a checkpoint dtype or quantization name" for n in (
         "F8_E4M3", "F8_E5M2", "F8_E8M0", "FP8_PB_WO", "MIXED_PRECISION", "NVFP4_NZ5", "W4A16_NVFP4")},
     "ATOMIC_NONE": "an RDMA device attribute value", "PORT_ACTIVE": "an RDMA port state",
-    "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message",
+    "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message", "RESOLVE_BENEATH": "an open flag checked on std.posix.O",
     **{n: "a name --confidential refuses by presence; its value is never read" for n in (
         "CUDA_INJECTION", "GLIBC_TUNABLES", "HIPBLASLT_EXTOP_LIBRARY_PATH", "HIPBLASLT_TENSILE_LIBRARY",
         "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MIOPEN_CACHE_DIR", "MIOPEN_COMPILER", "MIOPEN_CUSTOM_CACHE_DIR",
