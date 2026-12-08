@@ -97,18 +97,21 @@ pub fn vtable(comptime H: type, v: be.Backend.VTable) be.Backend.VTable {
         .draft_capacity = if (v.draft_capacity != null) struct {
             fn f(p: *anyopaque, s: *lanes.Stream) u32 {
                 const x = H.bind(p);
+                defer if (comptime @hasDecl(H, "flushPageDisk")) x.flushPageDisk();
                 return x.inner.vtable.draft_capacity.?(x.inner.ptr, s);
             }
         }.f else null,
         .proposal_draft = if (v.proposal_draft != null) struct {
             fn f(p: *anyopaque, r: []const be.DraftRequest) anyerror!void {
                 const x = H.bind(p);
+                defer if (comptime @hasDecl(H, "flushPageDisk")) x.flushPageDisk();
                 return x.inner.vtable.proposal_draft.?(x.inner.ptr, r);
             }
         }.f else null,
         .clear_proposals = if (v.clear_proposals != null) struct {
             fn f(p: *anyopaque, s: *lanes.Stream) void {
                 const x = H.bind(p);
+                defer if (comptime @hasDecl(H, "flushPageDisk")) x.flushPageDisk();
                 x.inner.vtable.clear_proposals.?(x.inner.ptr, s);
             }
         }.f else null,
