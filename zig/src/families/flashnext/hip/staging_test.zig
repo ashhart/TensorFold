@@ -90,6 +90,7 @@ fn promptOnce(bytes: []u8, sync_fails: bool, upload_fails: bool) !void {
     e.weights.model.dims.ple_dim = 32;
     e.weights.model.ple.layer = 1;
     e.weights.model.mtp = null;
+    e.weights.model.taps = .{};
     e.host = .{ .gpa = t.allocator, .d = &runtime, .staging = .{ .r = undefined, .bytes = bytes }, .tables = &tabs };
     e.stream = .{ .r = &runtime, .handle = null };
     e.arena = hip.Arena.counting();

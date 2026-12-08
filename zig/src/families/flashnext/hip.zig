@@ -43,6 +43,7 @@ test {
     @import("std").testing.refAllDecls(worker);
     @import("std").testing.refAllDecls(snapshot);
     _ = native;
+    _ = @import("hip/native_test.zig");
     _ = @import("hip/state_test.zig");
     _ = @import("hip/tail_test.zig");
     _ = @import("hip/fused_prep_test.zig");
