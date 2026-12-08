@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- TFQ5 on CUDA: add multi-row decode kernel (`tf_tfq5_decode_rows`, rates 3..10 and mixed) making the exact shape-only split the default with bit-equal output (#7029). Thanks to @jschmied.
+
 - GLM-5.3-Flash on CUDA: shared rounds batch MTP drafts across streams while retaining each stream's sampling rule (#2856).
 
 - Flash Next CUDA: parameterize compiled shape so Qwen4-35B-A3B FP8 runs on the Flash Next CUDA lane path (#6737).
