@@ -41,6 +41,7 @@ pub const snap_restore = native.snap_restore;
 pub const share_pool = native.share_pool;
 pub const share_attach = native.share_attach;
 pub const share_kept_ppm = native.share_kept_ppm;
+pub const share_salted = native.share_salted;
 pub const snap_drop = native.snap_drop;
 pub const startup_phase = native.startup_phase;
 pub const explain = native.explain;
