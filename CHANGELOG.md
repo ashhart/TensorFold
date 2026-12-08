@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: add `tensorfold mcp`, a stdio Model Context Protocol (2026-07-28 + 2025-11-25/06-18 handshake) server exposing `machine`, `models`, `info`, `pull`, `serve`, `stop`, and `status` tools for local checkpoints and managed `tensorfold serve` children (#3549).
+
 - Server: add `tensorfold serve --router` to serve multiple local models behind one address via on-demand `tensorfold serve` children, supporting `--router-config`, `--max-loaded`, `--idle-unload`, memory-floor admission, key-scoped auth, and byte-for-byte HTTP/SSE relay (#3540).
 
 - Qwen3-ASR (Metal): add native Metal binding (`tf-qwen3-asr-metal`, `tf-qwen3-asr-metal-forced`) covering audio tower and Qwen3 LM on one queue with full Metal kernel contract and planted-control gates (#2254, part of #2105). Thanks to @jschmied.
