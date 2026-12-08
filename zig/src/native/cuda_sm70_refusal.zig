@@ -4,6 +4,20 @@ const api = @import("engine_api");
 const qwen35 = @import("qwen35");
 const refusals = @import("cuda_refusal.zig");
 
+/// Refuse unqualified sm_110 or sm_70 product combinations before dispatching to a model loader.
+pub fn productStartup(
+    a: std.mem.Allocator,
+    io: std.Io,
+    o: api.Open,
+    moss_image: bool,
+    targets: refusals.Targets,
+    capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
+    problem: *[]const u8,
+) !bool {
+    if (try refusals.sm110Startup(a, io, o, moss_image, targets, capability, problem)) return true;
+    return startup(a, io, o, moss_image, targets, capability, problem);
+}
+
 /// Check whether Volta product gating applies and refuse unqualified models, formats or multi-GPU runs.
 pub fn startup(
     a: std.mem.Allocator,
