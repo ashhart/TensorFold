@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP Flash Next: serve Qwen4 TFQ v6 sidecar MoE checkpoints and raw BF16 PLE tables on single-rank HIP (@AbrahamCete, #7146).
+
 - Lanes: decode shared rounds plain when a family timing table fails or is skipped across Flash Next Metal, Qwen 3.5 HIP, and Nemotron HIP (@jschmied, #7144).
 
 
