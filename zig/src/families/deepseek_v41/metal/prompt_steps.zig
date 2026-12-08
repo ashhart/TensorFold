@@ -34,6 +34,7 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
     const t = Target.self(ptr);
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
+    useImages(t, s);
     // a piece's end is never kept: a kept entry holds a state with the decoder's cone run (keepAt, `finish`)
     if (start == end and save and start == s.tail.end) return;
     if (start != s.tail.end or end <= start or end >= ids.len) return error.NotAChain;
@@ -50,6 +51,7 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     const t = Target.self(ptr);
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
+    useImages(t, s);
     const n: u32 = @intCast(ids.len);
     if (s.hit_on) {
         s.filling = false;
@@ -64,6 +66,11 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     t.pr.report(env.c, n - s.resumed, prompt.now() - s.began);
     s.filling = false;
     return t.endPrompt(s, null, smp, draw);
+}
+
+/// The shared prompt runner on this slot's image rows (null: a text prompt); other slots' pieces run between ours.
+fn useImages(t: *Target, s: *Slot) void {
+    t.pr.images = if (s.image_rows) |*r| r else null;
 }
 
 /// The slot's begun prompt, refused unless `ids` are the ones it began with.
