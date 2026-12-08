@@ -594,6 +594,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_LOOP_GRAPHS` | release, tool, test | other |
 | `TF_FLASHNEXT_LOOP_LATE` | release, tool, test | other |
 | `TF_FLASHNEXT_OWNED` | release, tool, test | other |
+| `TF_FLASHNEXT_PDL` | release, tool, test | other |
 | `TF_FLASHNEXT_PENALTIES` | release, tool, test | other |
 | `TF_FLASHNEXT_PLE_IO` | release, tool, test | other |
 | `TF_FLASHNEXT_PREFILL_MTP_LEAN` | release, tool, test | other |
