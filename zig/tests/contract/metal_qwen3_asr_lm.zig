@@ -306,8 +306,7 @@ pub const QkRope = struct {
     ins: [6]rig_.Ref = undefined,
     outs: [3]rig_.Ref = undefined,
 
-    /// Rows: pass rows, each at its own cache position (a permutation of the rows: every cache row written);
-    /// n: q, k and v heads (both LMs: 16, 8, 8); k: the head width (128). Checked: q, then the k and v caches.
+    /// Rows at permuted cache positions (each row written); n: q, k, v heads (16, 8, 8); k: head width 128
     pub fn spec() c.Spec {
         return .{
             .name = "metal qwen3-asr q3a_qk_rope",
@@ -424,8 +423,7 @@ pub const QkRope = struct {
         return base + rows * kv_heads * head_dim + (at * kv_heads + hd - heads - kv_heads) * head_dim + d;
     }
 
-    /// Every output from its head's sum of squares (float64, or an accumulator's): the float64 formula into `lo`
-    /// (`hi` unused), or with `slack` the fp32 steps and bf16 points as ranges (Range drops NaN: finite inputs only).
+    /// From the head's sum of squares: float64 into `lo`, or with `slack` fp32 steps and bf16 points as ranges
     fn outputs(t: *QkRope, acc: c.Accum, order: g.Order, slack: bool, lo: []f64, hi: []f64) void {
         const d = head_dim;
         var sq: [head_dim]f64 = undefined;
