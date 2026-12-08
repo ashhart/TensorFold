@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Flash Next CUDA: the host files take the model geometry from one comptime shape, and the Qwen4-35B-A3B shape (`qwen4_moe`) lands as groundwork only: its descriptor, config checks, FP8 admission for that shape's FP8 checkpoints and a second build of the three shape-specialised kernels. No Qwen4 serving path is wired; Flash Next's kernel text and serving are unchanged (#6737).
+- Flash Next CUDA: parameterize compiled shape so Qwen4-35B-A3B FP8 runs on the Flash Next CUDA lane path (#6737).
 
 - Flash Next on XPU: `XPU_CTRL_FAST=1` (default 0) runs the QSA top-512 select as a four-launch radix select (16 parts by 2,048 bins) past 512 complete blocks, and router top-k, MoE combine and MoE compact up to 16 rows on new control kernels. Host tests hold the select to the stock one bit for bit, ties, negatives, NaN and Inf included, and the `flashnext35_ctrlfast` contract compares it on the card with an independent host sort and a planted control; no device run of the contract or of serving is on record. Unset, no fast kernels load, no radix scratch is allocated and every launch is main's (#6770). Thanks to @tolewis.
 
