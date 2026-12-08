@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Prompt cache: retain the largest earlier legal checkpoint that fits when the newest endpoint exceeds the cache budget (#5466).
+
 - DeepSeek-V4.1 Metal: wire `sessions` directly into `draft/iface.zig` and `serve_lanes_test.zig` and re-export `markov` from `dsv41_metal.zig`, restoring `test-dsv41-metal`, `test-dsv41-metal-vision`, and `test-dsv41-metal-serve` builds (#7188; fixes #7179).
 
 - Flash Next on XPU: opt-in fast split-K BF16 Q4-G32 kernels for 1..16-row decode and verify (`TF_XPU_FAST_Q4`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6772). Thanks to @tolewis.
