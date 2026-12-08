@@ -56,6 +56,7 @@ pub const Api = struct {
     ncclGetUniqueId: *const fn (*UniqueId) callconv(.c) R,
     ncclCommInitRank: *const fn (*Comm, c_int, UniqueId, c_int) callconv(.c) R,
     ncclCommInitAll: *const fn ([*]Comm, c_int, ?[*]const c_int) callconv(.c) R,
+    ncclCommSplit: *const fn (Comm, c_int, c_int, *Comm, ?*Config) callconv(.c) R,
     ncclCommCount: *const fn (Comm, *c_int) callconv(.c) R,
     ncclCommUserRank: *const fn (Comm, *c_int) callconv(.c) R,
     ncclCommDestroy: *const fn (Comm) callconv(.c) R,

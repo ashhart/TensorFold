@@ -6,8 +6,8 @@ const ranks = @import("cuda_ranks.zig");
 const t = std.testing;
 
 const Fake = struct {
-    const Kind = enum { start, end, send, recv, gather };
-    const Call = struct { kind: Kind, peer: usize = 0, pointer: u64 = 0, bytes: usize = 0, to: u64 = 0 };
+    const Kind = enum { start, end, send, recv, gather, bcast };
+    const Call = struct { kind: Kind, peer: usize = 0, pointer: u64 = 0, bytes: usize = 0, to: u64 = 0, comm: usize = 0 };
     var calls: [64]Call = undefined;
     var count: usize = 0;
     var fail: ?usize = null;
@@ -34,6 +34,10 @@ const Fake = struct {
     fn allGather(mine: u64, all: u64, n: usize, _: cuda.nccl.DataType, _: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
         return note(.{ .kind = .gather, .pointer = mine, .bytes = n, .to = all });
     }
+    fn bcast(src: u64, dst: u64, n: usize, _: cuda.nccl.DataType, root: c_int, comm: cuda.nccl.Comm, _: cuda.abi.Stream) callconv(.c) cuda.nccl.Result {
+        return note(.{ .kind = .bcast, .peer = @intCast(root), .pointer = src, .bytes = n, .to = dst, .comm = @intFromPtr(comm) });
+    }
+    const links: cuda.ring_links.Links = .{ .prev = @ptrFromInt(0x10), .next = @ptrFromInt(0x20) };
     fn group(rank: usize, world: usize) cuda.tp_group.Group {
         var api: cuda.nccl.Api = undefined;
         api.ncclGroupStart = start;
@@ -41,6 +45,7 @@ const Fake = struct {
         api.ncclSend = send;
         api.ncclRecv = recv;
         api.ncclAllGather = allGather;
+        api.ncclBroadcast = bcast;
         return .{ .rank = rank, .world = world, .comm = null, .lib = .{ .lib = undefined, .api = api } };
     }
     fn reset() void {
@@ -191,6 +196,63 @@ test "GLM warm peers: the prefill selector picks the warm-up, ring and bi their 
         }), Fake.count);
     }
     Fake.mode = null;
+}
+
+test "GLM warm peers: on links the ring posts the world's all-gather, then one in-place broadcast from root 0 a link" {
+    for (0..4) |rank| {
+        var g = Fake.group(rank, 4);
+        g.links = Fake.links;
+        Fake.reset();
+        try Fake.run(&g, .neighbours);
+        try t.expectEqual(@as(usize, 3), Fake.count);
+        try t.expectEqual(Fake.Kind.gather, Fake.calls[0].kind);
+        try t.expectEqual(@as(u64, 0x4000 + rank * warm.bytes), Fake.calls[0].pointer);
+        // an even rank's next link first, an odd rank's previous: (0,1) and (2,3) meet, then (1,2) and (3,0)
+        const first = if (rank % 2 == 0) @intFromPtr(Fake.links.next) else @intFromPtr(Fake.links.prev);
+        const second = if (rank % 2 == 0) @intFromPtr(Fake.links.prev) else @intFromPtr(Fake.links.next);
+        for (Fake.calls[1..3], [_]usize{ first, second }, 0..) |c, link, i| {
+            try t.expectEqual(Fake.Kind.bcast, c.kind);
+            try t.expectEqual(link, c.comm);
+            try t.expectEqual(@as(usize, 0), c.peer);
+            try t.expectEqual(@as(usize, warm.bytes), c.bytes);
+            try t.expectEqual(c.pointer, c.to);
+            try t.expectEqual(@as(u64, 0x4000 + (4 + i) * warm.bytes), c.pointer); // past the all-gather's rows
+        }
+        for (0..3) |fail| { // a failed posting is the last
+            Fake.reset();
+            Fake.fail = fail;
+            try t.expectError(error.NcclFailed, Fake.run(&g, .neighbours));
+            try t.expectEqual(fail + 1, Fake.count);
+        }
+        Fake.reset();
+        try Fake.run(&g, .every); // links carry only ring and bi
+        try t.expectEqual(2 + 2 * 3, Fake.count);
+    }
+}
+
+test "GLM warm peers: TF_GLM_LINK_GRAPHS names two files, the previous link's then the next one's; blank is unset" {
+    for ([_]?[]const u8{ null, "", " ", " \t\r\n" }) |unset| try t.expectEqual(@as(?[2][]const u8, null), try warm.graphs(unset));
+    const both = (try warm.graphs(" /a/prev.xml,/a/next.xml\n")).?;
+    try t.expectEqualStrings("/a/prev.xml", both[0]);
+    try t.expectEqualStrings("/a/next.xml", both[1]);
+    for ([_][]const u8{ "a", "a,", ",b", "a,b,c", ",", " , " }) |bad| try t.expectError(error.LinkGraphs, warm.graphs(bad));
+}
+
+test "GLM warm peers: link graphs outside a ring of four refuse before NCCL; unnamed, nothing opens" {
+    for ([_]warm.Peers{ .every, .gather, .neighbours }) |peers| for ([_]usize{ 2, 3, 4, 8 }) |world| {
+        if (peers == .neighbours and world == 4) continue;
+        var g = Fake.group(0, world);
+        Fake.reset();
+        var why: []const u8 = "";
+        for ([_]?[]const u8{ null, " " }) |unset| try warm.openLinks(undefined, &g, peers, unset, &why);
+        try t.expectEqualStrings("", why);
+        try t.expectError(error.LinkGraphsUnused, warm.openLinks(undefined, &g, peers, "p.xml,n.xml", &why));
+        try t.expect(std.mem.indexOf(u8, why, "TF_GLM_PREFILL_REDUCE=ring") != null);
+        try t.expectError(error.LinkGraphs, warm.openLinks(undefined, &g, peers, "p.xml", &why));
+        try t.expect(std.mem.indexOf(u8, why, "prev.xml,next.xml") != null);
+        try t.expectEqual(@as(usize, 0), Fake.count);
+        try t.expect(g.links == null);
+    };
 }
 
 test {

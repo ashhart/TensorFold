@@ -27,6 +27,7 @@ pub const tfq3_check = @import("tfq3_check.zig");
 pub const tile = @import("cuda_tile.zig");
 pub const forward = @import("cuda_forward.zig");
 pub const relay = @import("cuda_relay.zig");
+pub const warm_peers = @import("cuda_warm_peers.zig");
 pub const config = @import("config.zig");
 pub const config_dsa = @import("config_dsa.zig");
 pub const quant = @import("cuda_quant.zig");

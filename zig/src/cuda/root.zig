@@ -80,6 +80,7 @@ pub const step_graph = @import("step_graph.zig");
 pub const rank_scatter = @import("rank_scatter.zig");
 pub const relay_plan = @import("relay_plan.zig");
 pub const tp_group = @import("tp_group.zig");
+pub const ring_links = @import("ring_links.zig");
 pub const tp_watch = @import("tp_watch.zig");
 pub const rendezvous = @import("rendezvous.zig");
 pub const startup_log = @import("startup_log.zig");
@@ -234,6 +235,7 @@ pub const train_attn = @import("train_attn.zig");
 
 test {
     _ = tp_group;
+    _ = ring_links;
     _ = arena;
     _ = pack;
     _ = graph_cache;

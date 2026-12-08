@@ -192,7 +192,7 @@ pub fn shareTaps(f: *const Forward, stream: cuda.Stream, t: taps.Taps, cut: []co
         const n = piece[1] - piece[0];
         if (!f.splits(n)) continue;
         const plan: relay.Relay = .{ .world = r.w.share.world, .rank = r.w.share.rank, .n = n };
-        if (f.ring) try relay.glued(x.lib, x.comm, stream, plan, t.out, piece[0], dims) else try relay.splitGlued(x.lib, x.comm, stream, plan, t.out, piece[0], dims);
+        if (f.ring) try relay.glued(x.lib, x.comm, x.links, stream, plan, t.out, piece[0], dims) else try relay.splitGlued(x.lib, x.comm, stream, plan, t.out, piece[0], dims);
     }
 }
 
@@ -258,7 +258,7 @@ pub fn partials(f: *const Forward, p: *const Pieces, lo: usize, n: usize, split:
             const r = f.ranks[0];
             const me = r.w.share.rank;
             const plan: relay.Relay = .{ .world = world, .rank = me, .n = n };
-            if (f.bi) try relay.biPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else if (f.ring) try relay.partials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
+            if (f.bi) try relay.biPartials(x.lib, x.comm, x.links, p.side, plan, room(r, lo), r.b.part, lo, D) else if (f.ring) try relay.partials(x.lib, x.comm, x.links, p.side, plan, room(r, lo), r.b.part, lo, D) else try relay.splitPartials(x.lib, x.comm, p.side, plan, room(r, lo), r.b.part, lo, D);
         },
     }
 }
@@ -281,7 +281,7 @@ pub fn shareGlued(f: *const Forward, p: *const Pieces, lo: usize, n: usize, last
             const me = r.w.share.rank;
             const rows_of = if (last) r.b.hidden else r.b.normed;
             const plan: relay.Relay = .{ .world = world, .rank = me, .n = n };
-            if (f.ring) try relay.glued(x.lib, x.comm, p.side, plan, rows_of, lo, D) else try relay.splitGlued(x.lib, x.comm, p.side, plan, rows_of, lo, D);
+            if (f.ring) try relay.glued(x.lib, x.comm, x.links, p.side, plan, rows_of, lo, D) else try relay.splitGlued(x.lib, x.comm, p.side, plan, rows_of, lo, D);
         },
     }
 }

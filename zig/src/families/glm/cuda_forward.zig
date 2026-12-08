@@ -168,7 +168,7 @@ pub const Pieces = pieces_mod.Pieces;
 pub const Exchange = union(enum) {
     local,
     // collective: the boundary's gathers through it (the group's RoCE route once installed); side streams stay raw
-    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null },
+    nccl: struct { lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, collective: ?@import("tp").Collective = null, gather_post: ?*@import("cuda").roce.Gather = null, links: ?@import("cuda").ring_links.Links = null },
 };
 /// One rank of the forward: its weights, its sequence's caches, the window's buffers.
 pub const Rank = struct {

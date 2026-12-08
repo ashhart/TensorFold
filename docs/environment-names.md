@@ -734,6 +734,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_L2PF_MB` | release, tool, test | other |
 | `TF_GLM_L2PF_PACE_GBPS` | release, tool, test | other |
 | `TF_GLM_LAYERS` | release, tool, test | other |
+| `TF_GLM_LINK_GRAPHS` | release, tool, test | other |
 | `TF_GLM_LINK_WAIT` | release, tool, test | other |
 | `TF_GLM_LOAD_PACK` | release, tool, test | other |
 | `TF_GLM_LOAD_PREFETCH` | release, tool, test | other |

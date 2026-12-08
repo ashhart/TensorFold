@@ -73,6 +73,19 @@ test "GLM shared starts setup: one rank needs no rendezvous filename" {
     try std.testing.expectEqual(@as(usize, 4), Calls.initialized);
 }
 
+/// TF_GLM_LINK_GRAPHS on a ring of four, opened as openRank does: a group holding the links the ring's exchanges take.
+fn ringLinks(gpu: Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, rank: c_int, world: c_int, set: anytype) !cuda.tp_group.Group {
+    const warm = @import("glm_cuda").warm_peers;
+    var group: cuda.tp_group.Group = .{ .lib = lib.*, .comm = comm, .rank = @intCast(rank), .world = @intCast(world) };
+    var problem: []const u8 = "";
+    const link_graphs = @import("sys").environment.rawText("TF_GLM_LINK_GRAPHS");
+    warm.openLinks(gpu.d, &group, .of(set.split, set.ring), link_graphs, &problem) catch |err| {
+        std.debug.print("REFUSE TF_GLM_LINK_GRAPHS=\"{f}\": {s}\n", .{ std.zig.fmtString(link_graphs orelse ""), problem });
+        return err;
+    };
+    return group;
+}
+
 const DcKind = struct { kind: []const u8, prompt: []const i32, want: []const i32 };
 
 /// `glm-lanes-cover`: CONTRIBUTING's single-stream contracts on one Engine: drafts, cancel, discard, eos, prompt cache.
@@ -92,8 +105,11 @@ pub fn coverCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: c
         return err;
     };
     glm.ranks.toolPieces(&set, &glm.ranks.environment); // TF_GLM_WORLD's rule, as before
+    var group = try ringLinks(gpu, &lib, comm, rank, world, set);
+    defer if (group.links) |*l| cuda.ring_links.close(&lib, l);
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = dc.capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (group.links != null) e.group = &group; // the ring's exchanges on its links, as openRank's engine
     try e.prepareSnapshots(2 * e.stateBytes(4096));
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, dc.capacity);
     defer link.deinit();
@@ -202,8 +218,11 @@ pub fn concurrentCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, ra
         return err;
     };
     glm.ranks.toolPieces(&set, &glm.ranks.environment); // TF_GLM_WORLD's rule, as before
+    var group = try ringLinks(gpu, &lib, comm, rank, world, set);
+    defer if (group.links) |*l| cuda.ring_links.close(&lib, l);
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = dc.capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (group.links != null) e.group = &group; // the ring's exchanges on its links, as openRank's engine
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, dc.capacity);
     defer link.deinit();
     if (rank != 0) {
@@ -282,8 +301,11 @@ pub fn sharedCheck(gpu: Gpu, checkpoint: []const u8, dc_path: []const u8, rank: 
         return err;
     };
     glm.ranks.toolPieces(&set, &glm.ranks.environment); // TF_GLM_WORLD's rule, as before
+    var group = try ringLinks(gpu, &lib, comm, rank, world, set);
+    defer if (group.links) |*l| cuda.ring_links.close(&lib, l);
     const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, @intCast(rank), @intCast(world), .{ .capacity = dc.capacity, .mtp = true, .settings = set });
     defer e.deinit();
+    if (group.links != null) e.group = &group; // the ring's exchanges on its links, as openRank's engine
     var link = try glm.follow.Link.init(gpu.gpa, gpu.d, &lib, comm, e.stream, dc.capacity);
     defer link.deinit();
     if (rank != 0) {
