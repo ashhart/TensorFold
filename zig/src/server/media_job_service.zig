@@ -164,6 +164,7 @@ pub const Service = struct {
             defer for (pngs.items) |*png| png.deinit(s.srv.gpa);
             const outcome = if (entered.refusal) |refusal| media.Outcome{ .failed = switch (refusal) {
                 .draining => "the durable media service is shutting down",
+                .switching => "the server is switching models",
                 .overloaded => |refused| @import("request_admission.zig").message(refused.reason),
                 .model_kind => "the loaded model does not serve images",
                 .waiting => |waiting| waiting.problem,
