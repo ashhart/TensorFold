@@ -103,7 +103,7 @@ pub const entries = [_]Entry{
     .{ .model_type = "gemma4_unified", .formats = gemma4_widths, .name = "Gemma 4", .one_mac = true, .refuses_learn = true, .drafter = true, .vision = true, .variant = true },
     .{ .model_type = "step5_vl", .formats = &.{"mlx-q2g128"}, .name = "Step-5", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "spark2_5", .formats = spark_formats, .name = "Spark-X2.6", .one_mac = true, .refuses_learn = true },
-    .{ .model_type = "inkling2_loop", .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5" }, .drafter = true, .vision = true },
+    .{ .model_type = "inkling2_loop", .formats = &.{ "modelopt-nvfp4", "tfq3", "tfq5", "mlx-q4g64" }, .drafter = true, .vision = true },
     .{ .model_type = "inkling2", .formats = &.{"exl3"} },
     .{ .model_type = "minimax_m3_vl", .formats = &.{ "mlx-q3g64", "mlx-q8g64" }, .name = "MiniMax-M3.1-Flash", .one_mac = true, .refuses_learn = true, .vision = true },
     .{ .model_type = "hy_v4_flash", .formats = &.{ "mlx-q4g64", "mlx-q8g64" } },
