@@ -1,6 +1,7 @@
-//! Inspect the Qwen4 TFQ5 export using its on-disk layout, independently of GPU availability.
+//! Inspect the Qwen4 TFQ5 and TFQ6 exports using their on-disk layout, independently of GPU availability.
 const std = @import("std");
 const format = @import("tfq3_format").tfq5;
+const tfq6 = @import("tfq3_format").tfq6;
 const core = @import("core");
 const checkpoint = if (@hasDecl(core, "checkpoint_host")) core.checkpoint_host else core.checkpoint;
 const info = @import("info.zig");
@@ -16,13 +17,18 @@ fn exists(dir: std.Io.Dir, io: std.Io, name: []const u8) !bool {
     return true;
 }
 
-fn packedBytes(dir: std.Io.Dir, io: std.Io, name: []const u8, magic: u32) !u64 {
+const Head = struct { magic: u32, version: u32, invalid: error{ InvalidTfq5Header, InvalidTfq6Header } };
+const pwv5: Head = .{ .magic = format.magic_pwv5, .version = format.format_version, .invalid = error.InvalidTfq5Header };
+const tfp5: Head = .{ .magic = format.magic_tfp5, .version = format.format_version, .invalid = error.InvalidTfq5Header };
+const tfp6: Head = .{ .magic = tfq6.magic_tfp6, .version = tfq6.format_version, .invalid = error.InvalidTfq6Header };
+
+fn packedBytes(dir: std.Io.Dir, io: std.Io, name: []const u8, expect: Head) !u64 {
     const file = try dir.openFile(io, name, .{});
     defer file.close(io);
     var head: [8]u8 = undefined;
     if (try file.readPositionalAll(io, &head, 0) != head.len or
-        std.mem.readInt(u32, head[0..4], .little) != magic or
-        std.mem.readInt(u32, head[4..8], .little) != format.format_version) return error.InvalidTfq5Header;
+        std.mem.readInt(u32, head[0..4], .little) != expect.magic or
+        std.mem.readInt(u32, head[4..8], .little) != expect.version) return expect.invalid;
     return file.length(io);
 }
 
@@ -36,19 +42,20 @@ pub fn report(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, path: []con
     var dir = try std.Io.Dir.cwd().openDir(io, path, .{});
     defer dir.close(io);
     const tables = "pw_v5_tables.bin";
-    if (!try exists(dir, io, "moe_L00.tffp5") and !try exists(dir, io, tables)) return null;
+    const v6 = try exists(dir, io, "moe_L00.tffp6");
+    if (!v6 and !try exists(dir, io, "moe_L00.tffp5") and !try exists(dir, io, tables)) return null;
     if (text.num_hidden_layers == 0) {
         try out.writeAll("invalid text_config.num_hidden_layers for packed experts\n");
         return 1;
     }
-    var total = packedBytes(dir, io, tables, format.magic_pwv5) catch |err| {
+    var total: u64 = if (v6) 0 else packedBytes(dir, io, tables, pwv5) catch |err| {
         try out.print("{s}: {s}\n", .{ tables, @errorName(err) });
         return 1;
     };
     for (0..text.num_hidden_layers) |layer| {
         var buf: [48]u8 = undefined;
-        const name = try std.fmt.bufPrint(&buf, "moe_L{d:0>2}.tffp5", .{layer});
-        const size = packedBytes(dir, io, name, format.magic_tfp5) catch |err| {
+        const name = try std.fmt.bufPrint(&buf, "moe_L{d:0>2}.{s}", .{ layer, if (v6) "tffp6" else "tffp5" });
+        const size = packedBytes(dir, io, name, if (v6) tfp6 else tfp5) catch |err| {
             try out.print("{s}: {s}\n", .{ name, @errorName(err) });
             return 1;
         };
@@ -63,7 +70,11 @@ pub fn report(a: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, path: []con
         };
         total = try std.math.add(u64, total, stat.size);
     }
-    try out.print("family: Qwen4 MoE (qwen4_moe)\nformat: TFQ5 ({d} TFP5 routed-expert shards)\n", .{text.num_hidden_layers});
+    try out.writeAll("family: Qwen4 MoE (qwen4_moe)\n");
+    if (v6)
+        try out.print("format: TFQ6 ({d} TFP6 expert shards)\n", .{text.num_hidden_layers})
+    else
+        try out.print("format: TFQ5 ({d} TFP5 routed-expert shards)\n", .{text.num_hidden_layers});
     if (text.max_position_embeddings) |context| try out.print("context: {d}\n", .{context});
     try out.print("weights: {d:.2} GiB ({d} bytes)\n", .{ @as(f64, @floatFromInt(total)) / (1 << 30), total });
     try out.writeAll("startup budget: not priced (stored bytes include disk-backed embeddings)\n");
@@ -109,6 +120,35 @@ test "info prints family, nested context and stored weights for packed Qwen4 exp
     var incomplete: std.Io.Writer.Allocating = .init(a);
     try std.testing.expectEqual(@as(u8, 1), try info.run(a, io, &incomplete.writer, null, null, dir));
     try std.testing.expect(has(incomplete.written(), "moe_L01.tffp5"));
+}
+
+test "info prints family, context and stored weights for packed Qwen4 TFP6 experts without PWV5 tables" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data =
+        \\{"model_type":"qwen4_moe","text_config":{"hidden_size":2048,"num_hidden_layers":2,"max_position_embeddings":262144}}
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data =
+        \\{"weight_map":{"a":"model.safetensors","b":"nonmoe.safetensors"}}
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = "ple" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "nonmoe.safetensors", .data = "nonmoe" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L00.tffp6", .data = "TFP6\x06\x00\x00\x00" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp6", .data = "TFP6\x06\x00\x00\x00" });
+    var output: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 0), try info.run(a, io, &output.writer, null, null, dir));
+    for ([_][]const u8{ "Qwen4 MoE (qwen4_moe)", "TFQ6 (2 TFP6 expert shards)", "context: 262144", "(25 bytes)" }) |line|
+        try std.testing.expect(has(output.written(), line));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "moe_L01.tffp6", .data = "TFP6\x05\x00\x00\x00" });
+    var invalid: std.Io.Writer.Allocating = .init(a);
+    try std.testing.expectEqual(@as(u8, 1), try info.run(a, io, &invalid.writer, null, null, dir));
+    try std.testing.expect(has(invalid.written(), "moe_L01.tffp6: InvalidTfq6Header"));
 }
 
 fn has(text: []const u8, needle: []const u8) bool {
