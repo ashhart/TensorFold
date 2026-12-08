@@ -165,11 +165,22 @@ pub fn dotSpec(d: Dot, tiles: bool, short: bool, offset: bool) c.Spec {
 /// Rows x outputs x hidden through ops.rowdot's stream (8 MiB+ weights): gate and wo (bf16), a head (fp32 like taps).
 pub fn streamSpec(d: Dot) c.Spec {
     const served: []const c.Shape = if (d == .proj) // tails: outputs 3073/2305, hidden 2312/1032 (a short last chunk)
-        &.{ .{ .rows = 1, .n = 3072, .k = 2304 }, .{ .rows = 4, .n = 3072, .k = 2304 }, .{ .rows = 16, .n = 3072, .k = 2304 }, .{ .rows = 128, .n = 3072, .k = 2304 }, .{ .rows = 1, .n = 2304, .k = 3072 }, .{ .rows = 8, .n = 2304, .k = 3072 }, .{ .rows = 3, .n = 3073, .k = 2304 }, .{ .rows = 9, .n = 2305, .k = 3072 }, .{ .rows = 2, .n = 2048, .k = 2312 }, .{ .rows = 7, .n = 4100, .k = 1032 } }
+        &.{ .{ .rows = 1, .n = 3072, .k = 2304 }, .{ .rows = 4, .n = 3072, .k = 2304 }, .{ .rows = 16, .n = 3072, .k = 2312 }, .{ .rows = 128, .n = 3072, .k = 2304 }, .{ .rows = 1, .n = 2304, .k = 3072 }, .{ .rows = 8, .n = 2304, .k = 3072 }, .{ .rows = 3, .n = 3073, .k = 2304 }, .{ .rows = 9, .n = 2305, .k = 3080 }, .{ .rows = 2, .n = 2048, .k = 2312 }, .{ .rows = 7, .n = 4100, .k = 1032 } }
     else
         &.{ .{ .rows = 1, .n = 4099, .k = 2304 }, .{ .rows = 5, .n = 4099, .k = 2304 }, .{ .rows = 8, .n = 1825, .k = 2304 }, .{ .rows = 31, .n = 1825, .k = 2304 } };
     const name = if (d == .proj) "inkling2 ops tf_ink2_rowdot_stream Mini projections (bf16)" else "inkling2 ops tf_ink2_rowdot_stream head (fp32)";
     return .{ .name = name, .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = served, .replaces = "tf_ink2_rowdot", .tiles = .{ .{ .size = 8 }, .{}, .{} } };
+}
+
+/// Decode rows 9..16 on 8 MiB+ weights take the 16-row tile; 2048 x 2048 sits on the floor, 4099 splits an out tile.
+pub fn decode16Spec(d: Dot, short: bool) c.Spec {
+    const served: []const c.Shape = if (d == .proj)
+        &.{ .{ .rows = 9, .n = 2304, .k = 2304 }, .{ .rows = 16, .n = 2304, .k = 2304 }, .{ .rows = 15, .n = 3072, .k = 2304 }, .{ .rows = 12, .n = 2304, .k = 3072 }, .{ .rows = 9, .n = 2048, .k = 2048 }, .{ .rows = 16, .n = 4099, .k = 2304 } }
+    else
+        &.{ .{ .rows = 9, .n = 1825, .k = 2304 }, .{ .rows = 16, .n = 1825, .k = 2304 }, .{ .rows = 13, .n = 4099, .k = 2304 } };
+    if (short) return .{ .name = "control: inkling2 ops tf_ink2_rowdot_rows16_bf16 one 128-column step short", .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = served[0..2], .replaces = "tf_ink2_rowdot" };
+    const name = if (d == .proj) "inkling2 ops tf_ink2_rowdot_rows16_bf16 Mini projections (bf16)" else "inkling2 ops tf_ink2_rowdot_rows16 head (fp32)";
+    return .{ .name = name, .accum = .f32, .depth = dotDepth, .out = if (bf16Out(d)) .bf16 else .f32, .served = served, .replaces = "tf_ink2_rowdot", .tiles = .{ .{ .size = 16, .min = 9 }, .{ .size = 16 }, .{} } };
 }
 
 /// out[row, j] = act(x[row] . W[j]) in fp32 over bf16 inputs.
@@ -187,6 +198,7 @@ pub const Rowdot = struct {
     short: bool = false,
     offset: bool = false, // x and W 2 bytes past 16-byte alignment: ops.rowdot keeps tf_ink2_rowdot
     stream: bool = false, // with tiles: the stream's shapes, through ops.rowdot against tf_ink2_rowdot
+    decode16: bool = false, // with tiles: decode rows 9..16 on 8 MiB+ weights, the 16-row tile's band
     shape: c.Shape = undefined,
     x: []u16 = &.{},
     w: []u16 = &.{},
@@ -208,6 +220,7 @@ pub const Rowdot = struct {
         }
         if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
         if (self.stream) return streamSpec(self.dot);
+        if (self.decode16) return decode16Spec(self.dot, self.short);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
 
