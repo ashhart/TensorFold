@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Benchmarks: validate agent comparison receipt rows against the exact per-request schedule from `request_schedule(settings)` so mismatched round, turn, conversation, or kind values fail with `invalid_request_identity` (#6827). Thanks to @AbhikRao.
+
 - DeepSeek-V4.1 serve: add a deterministic 40-seed streaming-vs-batch DSML tool-parsing fuzz and adversarial host test suite (#6997). Thanks to @mimeding.
 
 - CUDA DFlash 2: `TF_Q35_DFLASH_CONTEXT_HOLD=1` (default off) uses an 8-row proposal pass for a hold while every stream in the frame is under 16,384 tokens, and the 16-row pass otherwise; accepted tokens are unchanged.
