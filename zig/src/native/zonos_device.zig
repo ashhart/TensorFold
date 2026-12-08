@@ -54,8 +54,8 @@ pub fn clip(gpa: std.mem.Allocator, io: std.Io, e: *z3.Engine, dir: []const u8, 
     return z3.clip.Clip.create(gpa, io, &e.driver, e.stream, dir, generator, c.w);
 }
 
-/// The forced aligner on the engine's device (on CUDA through the codec's cuBLAS handle).
-pub fn aligner(gpa: std.mem.Allocator, io: std.Io, e: *z3.Engine, dir: []const u8, c: *z3.Codec) !*z3.aligner.Aligner {
+/// The forced aligner on the engine's device.
+pub fn aligner(gpa: std.mem.Allocator, io: std.Io, e: *z3.Engine, dir: []const u8, _: *z3.Codec) !*z3.aligner.Aligner {
     if (comptime on_metal) return z3.aligner.Aligner.create(gpa, io, e.g, dir);
-    return z3.aligner.Aligner.create(gpa, io, &e.driver, e.stream, dir, &c.blas);
+    return z3.aligner.Aligner.create(gpa, io, &e.driver, e.stream, dir);
 }
