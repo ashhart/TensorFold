@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: optimize TFQ6 MoE wave32 kernels with BM4 2-block staging and `__launch_bounds__(256, 2)`, raising `tf_tfq6_moe_gu_a8` occupancy to 2 WGs/CU (`200 -> 178` VGPRs, `-44%` LDS, `-38.6%` instructions) with 0-bit exact parity across rates 3..12 (#7026). Thanks to @AbrahamCete.
+
 - Tests: synchronize `fx.opened` wait in `model_switch_states_http_test.zig` so the parked-engine switch refusal test no longer flakes under parallel CI load (#7041).
 
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
