@@ -244,6 +244,11 @@ pub fn run(gpu: check.Gpu) !void {
     const first = try a.dupe(u8, try rig.bytes(d.out, T * hidden * 2));
     try fam.forward.dsaAttention(k, kx, rig.s, &cfg, &fw, T, bufs, d.h, d.out, 0, T);
     try check.expect(std.mem.eql(u8, first, try rig.bytes(d.out, T * hidden * 2)), "ernie5_5-layer-dsa: two passes differ", .{});
+    // the scores and top-k of all T rows in one launch, not score_rows at a time: the same bytes
+    var whole = bufs;
+    whole.score_rows = 0;
+    try fam.forward.dsaAttention(k, kx, rig.s, &cfg, &fw, T, whole, d.h, d.out, 0, T);
+    try check.expect(std.mem.eql(u8, first, try rig.bytes(d.out, T * hidden * 2)), "ernie5_5-layer-dsa: one scores launch differs from score_rows at a time", .{});
     const out = std.mem.bytesAsSlice(u16, first);
     var nonfinite: usize = 0;
     for (out) |v| nonfinite += @intFromBool(!std.math.isFinite(ref.bf(v)));
