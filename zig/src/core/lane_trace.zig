@@ -1,7 +1,7 @@
 //! TF_LANE_TRACE=<file>: one JSON line per lane-host action (submit, fill, decode commit, round, completion, cancel).
 const std = @import("std");
 
-/// A line: arrival, a prompt call, a request's committed output rows, a decode round, a readout completion, cancel or warm pass.
+/// A line: arrival, prompt call, committed rows, decode round, readout completion, cancel or warm pass.
 pub const Kind = enum { submit, fill, decode, round, complete, cancel, warm };
 
 /// One action on the awake clock: request id (round: 0), admission (round: live streams), prompt/output rows.
