@@ -199,11 +199,24 @@ class HessianCache:
         for cand in self._legacy_paths(layer_name):
             if not cand.is_file():
                 continue
-            if cand.suffix == ".npy" and _np is not None:
-                arr = _np.ascontiguousarray(_np.load(cand), dtype=_np.float64)
-                if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
-                    raise ValueError(f"Invalid cached .npy Hessian shape {arr.shape} in {cand}")
-                return arr, int(arr.shape[0]), 0
+            if cand.suffix == ".npy":
+                if _np is not None:
+                    arr = _np.ascontiguousarray(_np.load(cand), dtype=_np.float64)
+                    if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
+                        raise ValueError(f"Invalid cached .npy Hessian shape {arr.shape} in {cand}")
+                    return arr, int(arr.shape[0]), 0
+                import ast
+
+                with open(cand, "rb") as f:
+                    if f.read(6) != b"\x93NUMPY":
+                        raise ValueError(f"Bad .npy magic in {cand}")
+                    major, _ = struct.unpack("<BB", f.read(2))
+                    hlen = struct.unpack("<H" if major == 1 else "<I", f.read(2 if major == 1 else 4))[0]
+                    hdr = ast.literal_eval(f.read(hlen).decode("latin1").strip())
+                    shp = hdr["shape"]
+                    if hdr["descr"] != "<f8" or len(shp) != 2 or shp[0] != shp[1]:
+                        raise ValueError(f"Unsupported .npy Hessian {hdr} in {cand}")
+                    return f.read(), int(shp[0]), 0
             data = cand.read_bytes()
             if len(data) < _HESSIAN_HEADER.size:
                 raise ValueError(f"Corrupt Hessian cache file {cand}")
