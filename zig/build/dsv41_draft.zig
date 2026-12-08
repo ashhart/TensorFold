@@ -13,6 +13,7 @@ pub fn addImportsAt(b: *std.Build, m: *std.Build.Module, target: std.Build.Resol
     m.addImport("json", json);
     m.addImport("tokenizer", tokenizer);
     m.addImport("dsv41_serve", serve);
+    m.addImport("sessions", if (m.import_table.get("kv")) |kv| kv.import_table.get("sessions").? else @import("sessions.zig").module(b, target, optimize));
     m.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} }));
 }
 pub fn steps(b: *std.Build) void {

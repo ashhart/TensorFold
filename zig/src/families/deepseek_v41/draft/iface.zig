@@ -2,7 +2,7 @@
 const std = @import("std");
 const lanes = @import("lanes");
 const dspark = @import("dspark.zig");
-const sessions = @import("kv").sessions;
+const sessions = @import("sessions");
 
 /// One slot's verify rows: row 0 the pending token at `start`; row r attends cache + `parents`, keyed at `draws[r]`.
 pub const Segment = struct {
