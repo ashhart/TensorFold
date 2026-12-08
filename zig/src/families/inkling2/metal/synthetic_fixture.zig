@@ -51,7 +51,7 @@ fn fillF32Rng(out: []f32, rng: std.Random, amp: f32, bias: f32) void {
 pub fn build(gpa: std.mem.Allocator) !*model_.Model {
     const m = try gpa.create(model_.Model);
     errdefer gpa.destroy(m);
-    synthetic_model.init(m, syntheticConfig());
+    synthetic_model.initFor(m, syntheticConfig(), gpa);
     m.relbias_min = 0;
     m.device = try mtl.Device.init();
     errdefer m.device.deinit();

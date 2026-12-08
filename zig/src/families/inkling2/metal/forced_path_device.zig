@@ -326,8 +326,8 @@ fn runMetal(gpa: std.mem.Allocator, io: std.Io, checkpoint: []const u8, name: []
     // The fixture initializes 256 tied-vocabulary rows; never read its unused backing capacity.
     m.config.text.vocab = 256;
     m.config.text.unpadded_vocab = 256;
-    m.weights.embed.shape[0] = 256;
-    m.weights.unembed.shape[0] = 256;
+    m.weights.embed.bf16.shape[0] = 256;
+    m.weights.unembed.bf16.shape[0] = 256;
     var chunk: usize = 1;
     var mode: Mode = .ordinary;
     var choice: Choice = .{};
