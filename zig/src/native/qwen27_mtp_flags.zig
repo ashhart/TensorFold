@@ -104,7 +104,8 @@ test "qwen27 MTP flags: raw EXLR8 BF16 projections admit tensor units but keep t
     try std.testing.expect(releaseDeviceRefusal(3, true, false, true) == null);
     try std.testing.expect(releaseDeviceRefusal(3, true, false, false) != null);
     try std.testing.expectEqual(error.MtpWithKvPages, releaseDeviceRefusal(3, true, true, true).?.err);
-    try std.testing.expect(exlr8Precheck("m", false, false, null, false) == null);
+    try std.testing.expect(exlr8Precheck("m", true, false, null, false) == null);
+    try std.testing.expect(exlr8Precheck(null, false, false, null, false) == null);
     try std.testing.expectEqual(error.QwenExlr8Variant, exlr8Precheck("m", false, false, null, false).?.err);
     try std.testing.expectEqual(error.QwenExlr8Myelin, exlr8Precheck(null, true, true, null, false).?.err);
 }
