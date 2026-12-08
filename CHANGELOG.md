@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 drafting: add opt-in Hybrid Spark 32/64-row lossless copy-draft primitives, logistic/Beta-Binomial priors, priced Contains-rule tail grafting, and OpenAI prediction sentinels (@mimeding, #6996).
+
 - Inkling 2 Mini on CUDA SM120: stage BF16 K/V attention tiles directly in shared memory with unchanged tokens (#6375, fixes #6335). Thanks to @Maharajahu.
 
 - Server tests: decouple the Bytes test stub from Unix socket-pair helpers and skip Win64 C-varargs Opus tests so Windows server tests compile cleanly (@AbhikRao, #7150).
