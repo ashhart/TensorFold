@@ -19,9 +19,9 @@ const route_scale: f32 = 8;
 const topk_rule = "the 8 largest score + bias, the lower id on ties, a NaN load as -inf (an all-NaN row repeats the " ++
     "lowest id, weights NaN), a pick's value then -inf; weights score / (sum of the picks' scores + 1e-20) x 8 in fp32";
 
-/// Rows x experts x picks: every row of a call, a block each.
+/// Rows x experts x picks: every row of a call, a block each (64 threads up to 512 experts, 512 past: ops.topkThreads).
 pub fn topkSpec(unbiased: bool) c.Spec {
-    const served = &[_]c.Shape{ .{ .rows = 16, .n = experts, .k = top }, .{ .rows = 1, .n = experts, .k = top }, .{ .rows = 128, .n = experts, .k = top }, .{ .rows = 2048, .n = experts, .k = top }, .{ .rows = 16, .n = 128, .k = top }, .{ .rows = 1, .n = 128, .k = top }, .{ .rows = 128, .n = 128, .k = top }, .{ .rows = 2048, .n = 128, .k = top } };
+    const served = &[_]c.Shape{ .{ .rows = 16, .n = experts, .k = top }, .{ .rows = 1, .n = experts, .k = top }, .{ .rows = 128, .n = experts, .k = top }, .{ .rows = 2048, .n = experts, .k = top }, .{ .rows = 16, .n = 128, .k = top }, .{ .rows = 1, .n = 128, .k = top }, .{ .rows = 128, .n = 128, .k = top }, .{ .rows = 2048, .n = 128, .k = top }, .{ .rows = 4, .n = 512, .k = top }, .{ .rows = 4, .n = 513, .k = top } };
     const name = if (unbiased) "control: inkling2 ops tf_ink2_topk without the selection bias" else "inkling2 ops tf_ink2_topk (sigmoid scores, bias, route scale 8)";
     return .{ .name = name, .accum = .none, .depth = ref.noSums, .out = .raw, .nan = .{ .stated = topk_rule }, .served = if (unbiased) served[0..2] else served };
 }
@@ -35,6 +35,8 @@ pub const Topk = struct {
     bias: []f32 = &.{},
     dev: [3]u64 = @splat(0),
     out: [2]u64 = @splat(0),
+    wide: u64 = 0, // the same kernel on 512 threads, the launch before ops.topkThreads: ids, then weights
+    want: []u8 = &.{},
 
     pub fn spec(self: *const Topk) c.Spec {
         return topkSpec(self.unbiased);
@@ -47,8 +49,10 @@ pub const Topk = struct {
     pub fn free(self: *Topk, a: std.mem.Allocator) void {
         a.free(self.scores);
         a.free(self.bias);
+        a.free(self.want);
         self.scores = &.{};
         self.bias = &.{};
+        self.want = &.{};
     }
 
     /// Scores on 1/64 steps of (0, 1) and biases on 1/64 steps of [-1/4, 1/4]: many equal sums, so ties decide.
@@ -61,6 +65,11 @@ pub const Topk = struct {
         for (self.scores) |*v| v.* = ref.int(rng, 1, 63) / 64;
         self.bias = try a.alloc(f32, E);
         for (self.bias) |*v| v.* = ref.int(rng, -16, 16) / 64;
+        // past 64 threads' 8 experts each: the highest id outscores every other, so both launches must reach it
+        if (E >= 512) for (0..shape.rows) |r| {
+            self.scores[r * E + E - 1] = 1;
+            self.bias[E - 1] = 0.25;
+        };
         if (fill == .nonfinite and shape.rows >= 4) {
             for ([_]usize{ 0, 5, 9, 100, E - 1 }) |e| self.scores[e] = ref.nan;
             self.scores[E + 7] = ref.inf;
@@ -74,17 +83,34 @@ pub const Topk = struct {
                 for (self.scores[5 * E ..][0..E]) |*v| v.* = ref.nan;
                 self.scores[5 * E + 42] = 0.5;
             }
+            // row 6 (if any): +0 / -0 scores, so the bias and then the lower id decide (+0 == -0)
+            if (shape.rows >= 7) for (0..E) |e| {
+                self.scores[6 * E + e] = if (e % 2 == 1) -0.0 else 0.0;
+                if (self.bias[e] == 0) self.bias[e] = -0.0; // odd ids sum to -0, even ids to +0
+            };
         }
         const zero = try a.alloc(f32, E);
         defer a.free(zero);
         @memset(zero, 0);
         self.dev = .{ try ref.input(rig, self.scores), try ref.input(rig, self.bias), try ref.input(rig, zero) };
         self.out = .{ try rig.output(shape.rows * shape.k * 4), try rig.output(shape.rows * shape.k * 4) };
+        self.wide = try rig.scratch(self.count());
         return true;
     }
 
     pub fn run(self: *Topk, rig: *rig_.Rig) !void {
         const bias = if (self.unbiased) self.dev[2] else self.dev[1];
+        if (!self.unbiased) {
+            var a: cuda.Args = .{};
+            for ([_]u64{ self.dev[0], bias, self.wide, self.wide + self.shape.rows * self.shape.k * 4 }) |v| a.add(v);
+            for ([_]usize{ self.shape.n, self.shape.k }) |v| a.add(@as(i32, @intCast(v)));
+            a.add(route_scale);
+            try cuda.launch.launch(self.kern.topk, .{ .grid = .{ .x = @intCast(self.shape.rows) }, .block = .{ .x = 512 } }, rig.s, &a);
+            const gpa = rig.gpu.gpa;
+            gpa.free(self.want);
+            self.want = &.{};
+            self.want = try gpa.dupe(u8, try rig.bytes(self.wide, self.count()));
+        }
         try ops.topk(self.kern, rig.s, self.dev[0], bias, self.out[0], self.out[1], self.shape.rows, self.shape.n, self.shape.k, route_scale);
     }
 
@@ -96,6 +122,8 @@ pub const Topk = struct {
         const E = self.shape.n;
         const K = self.shape.k;
         const rows = self.shape.rows;
+        if (self.want.len != 0 and !std.mem.eql(u8, got[0..self.want.len], self.want))
+            return try std.fmt.bufPrint(msg, "bytes differ from the 512-thread launch from byte {d}", .{std.mem.indexOfDiff(u8, got, self.want).?});
         const sel = try a.alloc(f32, E);
         defer a.free(sel);
         for (0..rows) |r| {

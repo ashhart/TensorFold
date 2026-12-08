@@ -127,3 +127,18 @@ test "rowdot dispatch streams 8 MiB+ weights, the 16-row tile past a stream bloc
         try std.testing.expectEqualSlices(u64, &.{ c.x, c.w, 0x3000, c.rows, c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, &Fake.args);
     };
 }
+
+test "mixKernel: the register mix up to 2560 columns and 16 rows, the staged mix past the width, mix_rows past 16" {
+    const t = std.testing;
+    try t.expectEqual(ops.MixKernel.reg, ops.mixKernel(1, 2304));
+    try t.expectEqual(ops.MixKernel.reg, ops.mixKernel(16, 2560));
+    try t.expectEqual(ops.MixKernel.staged, ops.mixKernel(16, 2688));
+    try t.expectEqual(ops.MixKernel.staged, ops.mixKernel(1, 4608));
+    try t.expectEqual(ops.MixKernel.rows, ops.mixKernel(17, 2304));
+}
+
+test "topkThreads: 64 threads up to 512 experts (8 a thread), 512 past" {
+    try std.testing.expectEqual(@as(u32, 64), ops.topkThreads(128));
+    try std.testing.expectEqual(@as(u32, 64), ops.topkThreads(512));
+    try std.testing.expectEqual(@as(u32, 512), ops.topkThreads(513));
+}

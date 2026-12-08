@@ -19,8 +19,8 @@ pub const Set = struct {
     k: ref.Kernels = undefined,
     ex: cuda.exl3_experts.Experts = undefined,
     loaded: bool = false,
-    mixes: [7]G(mix.Mix) = undefined,
-    mix_roles: [2]G(roles.Roles(.mix)) = undefined,
+    mixes: [13]G(mix.Mix) = undefined,
+    mix_roles: [4]G(roles.Roles(.mix)) = undefined,
     embeds: [2]G(rows.Embed) = undefined,
     dots: [16]G(rows.Rowdot) = undefined,
     staged_dots: [12]G(rows.Rowdot) = undefined,
@@ -43,9 +43,9 @@ pub const Set = struct {
         set.loaded = true;
         const k = &set.k;
         const rig: @import("contract_rig.zig").Rig = .{ .gpu = gpu, .s = s };
-        const forms = [_]mix.Form{ .attn, .mlp, .first, .attn, .mlp, .first, .mlp };
-        for (&set.mixes, forms, 0..) |*x, f, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .form = f, .narrow = i >= 3 and i < 6, .fault = if (i == 6) .short else .none } };
-        for (&set.mix_roles, 0..) |*x, i| x.* = .{ .rig = rig, .k = .init(k, if (i == 1) .shared else .none) };
+        const forms = [_]mix.Form{ .attn, .mlp, .first, .attn, .mlp, .first, .mlp, .attn, .mlp, .first, .mlp, .attn, .attn };
+        for (&set.mixes, forms, 0..) |*x, f, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .form = f, .narrow = i >= 3 and i < 6, .reg = i >= 7, .probe = i == 11, .witness = i == 12, .fault = if (i == 6 or i == 10) .short else .none } };
+        for (&set.mix_roles, 0..) |*x, i| x.* = .{ .rig = rig, .k = .initReg(k, if (i % 2 == 1) .shared else .none, i >= 2) };
         for (&set.embeds, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .shifted = i == 1 } };
         const dots = [_]rows.Dot{ .router, .sink, .taps, .router, .taps, .router, .proj, .proj, .proj, .sink, .proj, .proj, .taps, .proj, .taps, .proj };
         for (&set.dots, dots, 0..) |*x, d, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .dot = d, .tiles = i == 3 or i == 4 or i >= 7, .short = i == 5 or i == 8 or i == 15, .offset = i == 10, .stream = i == 11 or i == 12, .decode16 = i >= 13 } };
