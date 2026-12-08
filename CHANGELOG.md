@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
+
 - Spark2.5 on Metal: share stacked projection matrices once per model instead of duplicating per layer, cutting Metal residency footprint with identical outputs (#3379). Thanks to @jschmied.
 
 - Vulkan: follow-ups to #5193 — with `TF_VULKAN_BF16_ADD_FIX=1` (default `0` keeps main's add) the bf16 vector add stays correctly rounded when a normal operand meets a subnormal on a device that flushes subnormals, the qmm probe reads binding widths from the shader sources with out-of-range bindings panicking, `pack_f32` masks the subnormal mantissa field, and the affine fixture stores bf16 through a clean-room path (#5579). Thanks to @joshuaswarren.
@@ -12,8 +14,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen4 / Qwen3.5 Metal: add opt-in Neural Engine prompt-MLP column sharing (`TF_ANE_COLUMNS`, disabled by default with unchanged GPU default path) (#6435). Thanks to @joshuaswarren.
 
 - Automatic serving can admit up to 64 parallel streams when each backend's measured cache and drafter budgets allow, with complete fixed-lane and drafted-stream memory accounting (#4821).
-
-
 
 - Nemotron on CUDA: an opt-in LiLiCorr external drafter (`--drafter`) with stream-map ownership fixes, absorb chunk-cap guards, staged open ownership, one-stream admission refusal and host-scorer leak discipline; off unless a LiLiCorr checkpoint is given. Thanks @bikepresentball (#5102).
 - Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
@@ -46,7 +46,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6386).
 - XPU DFlash2: distribute vocabulary head columns across tensor-parallel ranks and gather their logits before unchanged proposal selection (#6756, part of #6386).
 - Flash Next on HIP: `TF_FLASHNEXT_HIP_TAIL_GRAPH=1` captures the decode round's post-verify copies, greedy argmax and serial draft head forwards in graphs on one-rank, one-stream runs with graphs on; no kernel or arithmetic change, off by default (#4536).
-- Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
 
 - Server: opt-in `--stall-seconds N` marks a stalled lane-host engine unhealthy (`/health` 503, new requests refused, `tensorfold:engine_stalls_total` metric) while a round scope exceeds N seconds, and `--stall-exit` exits with status 70 for service-manager restart (#3165, fixes #3112).
 
