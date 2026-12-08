@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: add `POST /v1/responses/input_tokens` (and `/responses/input_tokens`) returning the exact prompt token count `POST /v1/responses` would prefill without generating, matching all Responses refusals and rejecting `--compact-at` and `--cortheon` turns by name (#3537).
+
 - HIP Flash Next: support HF model.language_model prefix, stored BF16 dense projections, and host-LUT FP8 PLE (@AbrahamCete, #7134).
 
 - Inkling 2 Mini CUDA: run DFlash2 drafts on single live streams and keep shared rounds direct (@jschmied, #7125).
