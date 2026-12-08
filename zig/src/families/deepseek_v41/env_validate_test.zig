@@ -50,7 +50,7 @@ test "DeepSeek strict env: the shared table holds every runtime setting in its f
         try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 80, 49, 33, 50 }, counts);
+    try t.expectEqual([4]usize{ 84, 50, 33, 50 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 
@@ -107,7 +107,7 @@ test "DeepSeek strict env: every switch refuses garbage and keeps 0, 1 and its e
 }
 
 test "DeepSeek strict env: the word forms belong to exactly the switches that read words on main" {
-    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "SPEC_DRAFT", "SPEC_NUCLEUS" };
+    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "HYBRID_SPARK", "C1_CONCAVE_COPY", "COPY_LOGISTIC", "HYBRID_CONTAINS", "SPEC_DRAFT", "SPEC_NUCLEUS" };
     var toggles: usize = 0;
     for (e.rules) |r| if (r.scope == .dsv41 and r.kind == .toggle) {
         toggles += 1;
