@@ -149,7 +149,7 @@ test "wait reason ledger: a job waiting for another machine's fill is passed ove
     try rig.init(.{ .lanes = 2 }, false);
     defer rig.deinit();
     var peer: Held = .{};
-    rig.host.remote = peer.source();
+    rig.host.handoff.remote = peer.source();
     var ledger: Ledger = .init(std.testing.io);
     ledger.attach(rig.host.engine());
     defer ledger.detach(false);
@@ -157,7 +157,7 @@ test "wait reason ledger: a job waiting for another machine's fill is passed ove
     try rig.submit(1, &ra);
     errdefer ends.closeAll(&rig.host);
     const job = rig.host.queued.items[0];
-    var ticket: remote.Ticket = .{ .prompt = @constCast(&second), .cached = 0, .host = &rig.host, .source = rig.host.remote.? };
+    var ticket: remote.Ticket = .{ .prompt = @constCast(&second), .cached = 0, .host = &rig.host, .source = rig.host.handoff.remote.? };
     job.ticket = &ticket;
     rig.host.lock();
     const picked = admit.pick(&rig.host); // the only queued job waits for its fill: none is picked
