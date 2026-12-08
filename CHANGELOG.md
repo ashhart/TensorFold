@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ZONOS3 Mini: add reading-position steering span following (`control_span_follow: "reading"`) with monotone median tracking, LACI rollback support, and character-to-marker mapping (#3881). Thanks to @BobClawblaw.
+
 - ZONOS3 Mini: add speech editing (`POST /v1/audio/edit` and `/v1/audio/edit/align`) with the release's speech-edit adapter, host fp32 MECT-B2 speaker encoder, and CUDA FuseAlign forced aligner (#3880). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: add LACI heads (`--laci-heads`), short-text mode (`--short-text`), and extra phoneme, start, and pause text tokens (#3879). Thanks to @BobClawblaw.
