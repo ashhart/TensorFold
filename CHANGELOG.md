@@ -4,8 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CPU: add native host-CPU serving engine (`zig build native-cpu`) for Qwen3.5-2B with full CPU kernel contract coverage (#2551, part of #2448). Thanks to @Whq02.
+
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
-- CPU: `zig build native-cpu` builds `tensorfold-native` with a CPU engine that serves Qwen3.5-2B MLX 4-bit on the host's cores, x86_64 or arm64, with no GPU (`backends: ["cpu"]`; default builds unchanged). Every operation is registered in the kernel contract (`zig build cpu-contract`), and `tools/zig/cpu_fidelity.py` compares its teacher-forced logits with a float64 reference row by row (#2551, part of #2448). Thanks to @Whq02.
 
 - GLM-5.3-Flash on CUDA: shared rounds batch MTP drafts across streams while retaining each stream's sampling rule (#2856).
 
