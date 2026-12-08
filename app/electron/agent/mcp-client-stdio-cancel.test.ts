@@ -26,13 +26,13 @@ function trackAbortListeners(signal: AbortSignal) {
   const add = signal.addEventListener.bind(signal)
   const remove = signal.removeEventListener.bind(signal)
   Object.defineProperty(signal, 'addEventListener', {
-    value: (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
+    value: (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
       counts.added++
       add(type, listener, options)
     },
   })
   Object.defineProperty(signal, 'removeEventListener', {
-    value: (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) => {
+    value: (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
       counts.removed++
       remove(type, listener, options)
     },
