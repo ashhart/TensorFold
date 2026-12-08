@@ -11,8 +11,9 @@ const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
 
-/// Pairs an item: the kernels' kTfq5gRows.
+/// Pairs an item: the grouped kernels' kTfq5gRows, and the opt-in MMA kernels' kTfq5mRows.
 pub const tile: usize = 16;
+pub const mma_tile: usize = 64;
 /// Passes above this many rows take the grouped kernels; narrower ones keep the per-pair kernels.
 pub const max_pair_rows: usize = 64;
 
@@ -35,6 +36,8 @@ pub const Grouped = struct {
     gu: Function,
     finish: Function,
     down: Function,
+    gu_mma: Function,
+    down_mma: Function,
 
     /// The grouped kernels from the loaded TFQ5 module (kernels.tfq5).
     pub fn init(mod: Module) !Grouped {
@@ -42,6 +45,8 @@ pub const Grouped = struct {
             .gu = try mod.function("tf_tfq5_moe_gu_grouped"),
             .finish = try mod.function("tf_tfq5_moe_finish_grouped"),
             .down = try mod.function("tf_tfq5_moe_down_grouped"),
+            .gu_mma = try mod.function("tf_tfq5_moe_gu_mma"),
+            .down_mma = try mod.function("tf_tfq5_moe_down_mma"),
         };
     }
 };
@@ -62,6 +67,8 @@ pub const Pass = struct {
     param1: f32 = 0,
     in_f32: bool,
     out_f32: bool,
+    /// Opt-in FP16 MMA (TF_FLASHNEXT_TFQ5_MMA): not the per-pair bytes, so a row's depend on its pass's width.
+    mma: bool = false,
 };
 
 /// Runs `p` in row chunks that fit `scratch`: plan by expert, gate/up sums, finish, down.
@@ -82,13 +89,16 @@ pub fn launch(g: Grouped, router: grouped.Router, plan: grouped.Plan, s: Stream,
         const ey = p.ey + done * @as(usize, p.out_slot_stride) * l.dims * out_elem;
         const pairs = take * p.pick_stride;
         const act = scratch + cap * p.top_k * 2 * @as(usize, l.inter) * 4;
-        try router.route(s, picks, pairs, l.experts, tile, plan);
-        const items: u32 = @intCast(grouped.maxItems(pairs, l.experts, tile));
+        const t = if (p.mma) mma_tile else tile;
+        try router.route(s, picks, pairs, l.experts, t, plan);
+        const items: u32 = @intCast(grouped.maxItems(pairs, l.experts, t));
         {
             var a: launch_.Args = .{};
             inline for (.{ l.words, l.scales, l.su_sv, l.metas, l.lut_fp16, x, plan.items, plan.counts, plan.members, scratch }) |v| a.add(v);
-            inline for (.{ l.dims, l.inter, l.experts, p.top_k, p.pick_stride, @as(u32, @intCast(p.x_stride)), p.split, flags }) |v| a.add(v);
-            try launch_.launch(g.gu, .{ .grid = .{ .x = (l.inter >> 7) * 2, .y = items }, .block = .{ .x = 256 } }, s, &a);
+            inline for (.{ l.dims, l.inter, l.experts, p.top_k, p.pick_stride, @as(u32, @intCast(p.x_stride)) }) |v| a.add(v);
+            if (!p.mma) a.add(p.split);
+            a.add(flags);
+            try launch_.launch(if (p.mma) g.gu_mma else g.gu, .{ .grid = .{ .x = (l.inter >> 7) * 2, .y = items }, .block = .{ .x = 256 } }, s, &a);
         }
         {
             var a: launch_.Args = .{};
@@ -102,7 +112,7 @@ pub fn launch(g: Grouped, router: grouped.Router, plan: grouped.Plan, s: Stream,
             var a: launch_.Args = .{};
             inline for (.{ l.words, l.scales, l.su_sv, l.metas, l.lut_fp16, act, plan.items, plan.counts, plan.members, ey }) |v| a.add(v);
             inline for (.{ l.dims, l.inter, l.experts, p.top_k, p.pick_stride, p.out_slot_stride, flags }) |v| a.add(v);
-            try launch_.launch(g.down, .{ .grid = .{ .x = l.dims >> 7, .y = items }, .block = .{ .x = 256 } }, s, &a);
+            try launch_.launch(if (p.mma) g.down_mma else g.down, .{ .grid = .{ .x = l.dims >> 7, .y = items }, .block = .{ .x = 256 } }, s, &a);
         }
         done += take;
     }
@@ -113,4 +123,5 @@ test "CUDA TFQ5: grouped MoE threshold and chunk rows" {
     try std.testing.expectEqual(@as(usize, 1024), chunkRows(1024 * 8 * 3 * 512 * 4, 8, 512));
     try std.testing.expectEqual(@as(usize, 0), chunkRows(8 * 3 * 512 * 4 - 1, 8, 512));
     try std.testing.expectEqual(@as(usize, 256 + 32), grouped.maxItems(8 * 64, 256, tile));
+    try std.testing.expect(grouped.maxItems(8 * 1024, 256, mma_tile) <= grouped.maxItems(8 * 1024, 256, tile));
 }
