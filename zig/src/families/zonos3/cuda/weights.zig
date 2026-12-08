@@ -133,6 +133,8 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []co
     w.speaker_w = &.{};
     w.speaker_b = &.{};
     w.conditions = @splat(&.{});
+    w.extra = &.{};
+    w.pad_sum = @splat(0);
     errdefer w.deinit();
     var l: Loader = .{ .gpa = gpa, .d = d, .a = &archive, .w = w };
     var nb: [160]u8 = undefined;
