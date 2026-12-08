@@ -259,6 +259,214 @@ test "FSR native prompt emits every actual stored width on both fragment paths" 
     }
 }
 
+fn writePleShards(a: std.mem.Allocator, tmp: std.testing.TmpDir, file_name: []const u8, text_root: []const u8, layer: usize, spelling: []const u8, start: usize, counts: []const usize, width: usize, bits: usize, group: usize) ![]u8 {
+    const rb = [3]usize{ width * bits / 8, width / group * 2, width / group * 2 };
+    const cols = [3]usize{ width * bits / 32, width / group, width / group };
+    const dtypes = [3][]const u8{ "U32", "BF16", "BF16" };
+    var total: usize = 0;
+    for (counts) |rows| for (rb) |b| {
+        total += rows * b;
+    };
+    const payload = try a.alloc(u8, total);
+    for (payload, 0..) |*v, i| v.* = @truncate((i *% 37 +% start *% 13 +% 5) % 251);
+    var hdr: std.ArrayList(u8) = .empty;
+    try hdr.append(a, '{');
+    var pos: usize = 0;
+    var first = true;
+    for (counts, 0..) |rows, si| for (cat.suffixes, rb, cols, dtypes) |suffix, b, c, dt| {
+        const len = rows * b;
+        if (!first) try hdr.append(a, ',');
+        first = false;
+        const entry = try std.fmt.allocPrint(a, "\"{s}model.layers.{d}.ple.ple_embedding.ngram_embedding.{s}{d}.{s}\":{{\"dtype\":\"{s}\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ text_root, layer, spelling, start + si, suffix, dt, rows, c, pos, pos + len });
+        try hdr.appendSlice(a, entry);
+        pos += len;
+    };
+    try hdr.append(a, '}');
+    const out = try a.alloc(u8, 8 + hdr.items.len + payload.len);
+    std.mem.writeInt(u64, out[0..8], hdr.items.len, .little);
+    @memcpy(out[8..][0..hdr.items.len], hdr.items);
+    @memcpy(out[8 + hdr.items.len ..], payload);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = file_name, .data = out });
+    return payload;
+}
+
+fn plePartSlice(payloads: []const []const u8, split: usize, counts: []const usize, rb: [3]usize, global: u32, part: usize) []const u8 {
+    var rem: usize = global;
+    var shard: usize = 0;
+    while (rem >= counts[shard]) : (shard += 1) rem -= counts[shard];
+    const fi: usize = if (shard < split) 0 else 1;
+    const base_shard: usize = if (fi == 0) 0 else split;
+    var off: usize = 0;
+    for (counts[base_shard..shard]) |rows| for (rb) |b| {
+        off += rows * b;
+    };
+    for (0..part) |p| off += counts[shard] * rb[p];
+    return payloads[fi][off + rem * rb[part] ..][0..rb[part]];
+}
+
+test "FSR native 35B bare-text 16-table Ple.init and Ple.gather round-trip" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var mem: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer mem.deinit();
+    const a = mem.allocator();
+    mtl.allocator = a;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const counts = [16]usize{ 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67 };
+    const p0 = try writePleShards(a, tmp, "ple-0.safetensors", "", 1, "", 0, counts[0..8], 128, 4, 64);
+    const p1 = try writePleShards(a, tmp, "ple-1.safetensors", "", 1, "", 8, counts[8..16], 128, 4, 64);
+    const payloads = [_][]const u8{ p0, p1 };
+    var r: fz.Run = .{ .arena = a, .device = .{}, .queue = .{}, .serial = true, .shape = @import("flashnext_memory").shape.qwen4_35b, .has_mtp = false, .text_root = "", .ngram = "", .ngram_layout = .per_head };
+    defer r.deinit();
+    for ([_][]const u8{ "ple-0.safetensors", "ple-1.safetensors" }) |f| {
+        const path = try tmp.dir.realPathFileAlloc(io, f, a);
+        try r.indexFile(try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0));
+    }
+    var b: storage.Builder = .{ .r = &r };
+    var ple = try storage.Ple.init(&r, io, &b, .{ 4, 64 });
+    defer ple.deinit();
+    try std.testing.expectEqual(@as(usize, 16), ple.heads);
+    try std.testing.expectEqual(@as(usize, 16), ple.table.shards.len);
+    const rb = [3]usize{ 64, 4, 4 };
+    try std.testing.expectEqualSlices(usize, &rb, &ple.table.row_bytes);
+    for (ple.table.shards, counts) |shard, c| try std.testing.expectEqual(c, shard.rows);
+    const ids: fz.Buf = .{ .b = try r.buffer((fz.PMAX + 1) * 16 * 4) };
+    const logical = [_]u32{ 0, 6, 7, 8, 9, 17, 18, 31, 50, 99, 150, 220, 300, 410, 471, 537, 0, 7, 8, 9, 17, 50, 150, 537, 6, 18, 31, 99, 220, 300, 410, 536 };
+    @memcpy(ids.b.slice(u32, 32), &logical);
+    const src: storage.Source = .{ .files = b.files.items };
+    const tabs = try ple.gather(src, ids, 2);
+    try std.testing.expectEqual(@as(usize, 17), ple.table.used);
+    try std.testing.expect(ple.table.reads < 3 * ple.table.used);
+    for (tabs[1].b.slice(u32, 8)) |start| try std.testing.expectEqual(@as(u32, 0), start);
+    for (logical, tabs[0].b.slice(u32, 32)) |global, local| {
+        for (0..3) |part| {
+            const want = plePartSlice(&payloads, 8, &counts, rb, global, part);
+            try std.testing.expectEqualSlices(u8, want, tabs[2 + 7 * 3 + part].b.contents()[local * rb[part] ..][0..rb[part]]);
+        }
+    }
+    try std.testing.expectError(error.InvalidRowCount, ple.gather(src, ids, 0));
+    try std.testing.expectError(error.InvalidRowCount, ple.gather(src, ids, fz.PMAX + 1));
+}
+
+test "FSR native 35B prefixed 128-shard Ple.init and Ple.gather round-trip" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var mem: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer mem.deinit();
+    const a = mem.allocator();
+    mtl.allocator = a;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const counts: [128]usize = @splat(4);
+    const p0 = try writePleShards(a, tmp, "ple-prefixed.safetensors", "language_model.", 1, "shards.", 0, &counts, 128, 8, 64);
+    const payloads = [_][]const u8{p0};
+    var r: fz.Run = .{ .arena = a, .device = .{}, .queue = .{}, .serial = true, .shape = @import("flashnext_memory").shape.qwen4_35b, .has_mtp = false, .text_root = "language_model.", .ngram = "shards.", .ngram_layout = .sharded };
+    defer r.deinit();
+    const path = try tmp.dir.realPathFileAlloc(io, "ple-prefixed.safetensors", a);
+    try r.indexFile(try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0));
+    var b: storage.Builder = .{ .r = &r };
+    var ple = try storage.Ple.init(&r, io, &b, .{ 8, 64 });
+    defer ple.deinit();
+    try std.testing.expectEqual(@as(usize, 16), ple.heads);
+    try std.testing.expectEqual(@as(usize, 128), ple.table.shards.len);
+    const rb = [3]usize{ 128, 4, 4 };
+    try std.testing.expectEqualSlices(usize, &rb, &ple.table.row_bytes);
+    const ids: fz.Buf = .{ .b = try r.buffer(32 * 4) };
+    const logical = [_]u32{ 0, 1, 3, 4, 5, 127, 128, 129, 255, 256, 383, 384, 508, 509, 510, 511, 0, 1, 3, 4, 128, 129, 256, 511, 5, 127, 255, 383, 384, 508, 509, 510 };
+    @memcpy(ids.b.slice(u32, 32), &logical);
+    const tabs = try ple.gather(.{ .files = b.files.items }, ids, 2);
+    try std.testing.expectEqual(@as(usize, 16), ple.table.used);
+    try std.testing.expect(ple.table.reads < 3 * ple.table.used);
+    for (tabs[1].b.slice(u32, 8)) |start| try std.testing.expectEqual(@as(u32, 0), start);
+    for (logical, tabs[0].b.slice(u32, 32)) |global, local| {
+        for (0..3) |part| {
+            const want = plePartSlice(&payloads, 128, &counts, rb, global, part);
+            try std.testing.expectEqualSlices(u8, want, tabs[2 + 7 * 3 + part].b.contents()[local * rb[part] ..][0..rb[part]]);
+        }
+    }
+}
+
+test "FSR native 35B shard_ ple_layer 0 handles rows=1 and rows=PMAX multi-batch drain" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var mem: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer mem.deinit();
+    const a = mem.allocator();
+    mtl.allocator = a;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const counts: [128]usize = @splat(12);
+    const p0 = try writePleShards(a, tmp, "ple-shard0.safetensors", "language_model.", 0, "shard_", 0, &counts, 128, 4, 64);
+    const payloads = [_][]const u8{p0};
+    var shape0 = @import("flashnext_memory").shape.qwen4_35b;
+    shape0.ple_layer = 0;
+    var r: fz.Run = .{ .arena = a, .device = .{}, .queue = .{}, .serial = true, .shape = shape0, .has_mtp = false, .text_root = "language_model.", .ngram = "shard_", .ngram_layout = .sharded };
+    defer r.deinit();
+    const path = try tmp.dir.realPathFileAlloc(io, "ple-shard0.safetensors", a);
+    try r.indexFile(try std.fmt.allocPrintSentinel(a, "{s}", .{path}, 0));
+    var b: storage.Builder = .{ .r = &r };
+    var ple = try storage.Ple.init(&r, io, &b, .{ 4, 64 });
+    defer ple.deinit();
+    const rb = [3]usize{ 64, 4, 4 };
+    const src: storage.Source = .{ .files = b.files.items };
+    const ids: fz.Buf = .{ .b = try r.buffer(fz.PMAX * 16 * 4) };
+    const one_ids = [_]u32{ 0, 11, 12, 25, 100, 255, 400, 512, 700, 888, 1000, 1111, 1250, 1400, 1500, 1535 };
+    @memcpy(ids.b.slice(u32, 16), &one_ids);
+    const tabs1 = try ple.gather(src, ids, 1);
+    try std.testing.expectEqual(@as(usize, 16), ple.table.used);
+    for (one_ids, tabs1[0].b.slice(u32, 16)) |global, local| {
+        for (0..3) |part| try std.testing.expectEqualSlices(u8, plePartSlice(&payloads, 128, &counts, rb, global, part), tabs1[2 + 7 * 3 + part].b.contents()[local * rb[part] ..][0..rb[part]]);
+    }
+    const all_ids = ids.b.slice(u32, fz.PMAX * 16);
+    for (all_ids, 0..) |*id, k| id.* = @intCast((k * 2) % 1536);
+    const tabs_max = try ple.gather(src, ids, fz.PMAX);
+    try std.testing.expectEqual(@as(usize, 768), ple.table.used);
+    try std.testing.expect(ple.table.reads > @import("src/core/fsr/rows.zig").Table.batch);
+    for (tabs_max[1].b.slice(u32, 8)) |start| try std.testing.expectEqual(@as(u32, 0), start);
+    const remapped = tabs_max[0].b.slice(u32, fz.PMAX * 16);
+    for ([_]usize{ 0, 1, 15, 16, 767, 1234, 65535, 65536, 131070, 131071 }) |idx| {
+        for (0..3) |part| try std.testing.expectEqualSlices(u8, plePartSlice(&payloads, 128, &counts, rb, all_ids[idx], part), tabs_max[2 + 7 * 3 + part].b.contents()[remapped[idx] * rb[part] ..][0..rb[part]]);
+    }
+}
+
+test "FSR native catalog.pleFor supports bare-text, prefixed, layer parameter and negative controls" {
+    const Span = @import("src/core/fsr/reader.zig").Span;
+    const Mock = struct {
+        prefix: []const u8,
+        bad_weight_len: ?usize = null,
+        bad_scale_len: ?usize = null,
+        bad_bias_len: ?usize = null,
+        missing_name: ?[]const u8 = null,
+        pub fn span(m: @This(), name: []const u8) !Span {
+            if (m.missing_name) |miss| if (std.mem.eql(u8, name, miss)) return error.MissingTensor;
+            if (!std.mem.startsWith(u8, name, m.prefix)) return error.MissingTensor;
+            if (std.mem.endsWith(u8, name, ".weight")) return .{ .file = 0, .offset = 0, .length = m.bad_weight_len orelse 7 * 64 };
+            if (std.mem.endsWith(u8, name, ".scales")) return .{ .file = 0, .offset = 512, .length = m.bad_scale_len orelse 7 * 4 };
+            if (std.mem.endsWith(u8, name, ".biases")) return .{ .file = 0, .offset = 1024, .length = m.bad_bias_len orelse 7 * 4 };
+            return error.MissingTensor;
+        }
+    };
+    const a = std.testing.allocator;
+    const bare = try cat.pleFor(a, Mock{ .prefix = "model.layers.3.ple.ple_embedding.ngram_embedding." }, "", 3, "", 16, 128, 4, 64);
+    defer a.free(bare);
+    try std.testing.expectEqual(@as(usize, 16), bare.len);
+    for (bare) |s| try std.testing.expectEqual(@as(usize, 7), s.rows);
+    const pref = try cat.pleFor(a, Mock{ .prefix = "language_model.model.layers.2.ple.ple_embedding.ngram_embedding.shards." }, "language_model.", 2, "shards.", 4, 128, 4, 64);
+    defer a.free(pref);
+    try std.testing.expectEqual(@as(usize, 4), pref.len);
+    const layer0 = try cat.pleFor(a, Mock{ .prefix = "language_model.model.layers.0.ple.ple_embedding.ngram_embedding.shard_" }, "language_model.", 0, "shard_", 4, 128, 4, 64);
+    defer a.free(layer0);
+    try std.testing.expectEqual(@as(usize, 4), layer0.len);
+    try std.testing.expectError(error.InvalidRowTable, cat.pleFor(a, Mock{ .prefix = "model.layers.1.", .bad_weight_len = 0 }, "", 1, "", 2, 128, 4, 64));
+    try std.testing.expectError(error.InvalidRowTable, cat.pleFor(a, Mock{ .prefix = "model.layers.1.", .bad_weight_len = 63 }, "", 1, "", 2, 128, 4, 64));
+    try std.testing.expectError(error.InconsistentRowWidth, cat.pleFor(a, Mock{ .prefix = "model.layers.1.", .bad_scale_len = 6 * 4 }, "", 1, "", 2, 128, 4, 64));
+    try std.testing.expectError(error.InconsistentRowWidth, cat.pleFor(a, Mock{ .prefix = "model.layers.1.", .bad_bias_len = 6 * 4 }, "", 1, "", 2, 128, 4, 64));
+    try std.testing.expectError(error.MissingTensor, cat.pleFor(a, Mock{ .prefix = "model.layers.1.", .missing_name = "model.layers.1.ple.ple_embedding.ngram_embedding.1.weight" }, "", 1, "", 2, 128, 4, 64));
+    try std.testing.expectError(error.InvalidPleRecipe, cat.pleFor(a, Mock{ .prefix = "" }, "", 1, "", 0, 128, 4, 64));
+    try std.testing.expectError(error.InvalidPleRecipe, cat.pleFor(a, Mock{ .prefix = "" }, "", 1, "", 2, 128, 7, 64));
+}
+
 test {
     _ = @import("src/families/flashnext/engine_generate.zig");
 }
