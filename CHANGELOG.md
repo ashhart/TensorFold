@@ -8,6 +8,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Server: add `tensorfold serve --router` to serve multiple local models behind one address via on-demand `tensorfold serve` children, supporting `--router-config`, `--max-loaded`, `--idle-unload`, memory-floor admission, key-scoped auth, and byte-for-byte HTTP/SSE relay (#3540).
 
+- CUDA: `TF_DENSE_ROWS_COLS=1` (off by default) runs the dense-rows projections in column-batched variants, with the scaled partial tail guarded and five-SM nvcc 13.0.88 resource records; the default kernels and grids are unchanged (#5626). Thanks to @joshuaswarren.
 - Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - ZONOS3 Mini: add optional `text_normalization` via Zyphra's `zyphra-textnorm` library (`TENSORFOLD_LIBZYPHRA_TEXTNORM`), supporting all 44 grammar language codes while leaving replies unchanged when unset or false (#3874). Thanks to @BobClawblaw.
@@ -2134,7 +2135,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Qwen3.5/3.8 on CUDA: `TF_Q35_DFLASH_ABSORB_BATCH=1` (opt-in) absorbs a DFlash2 round's streams in one pass, reading the drafter's weights once a round; about 1-2% faster at 4 streams on GB10, tokens unchanged (#4648).
 
-
 ## 1.3.4
 
 - Lanes: #3728's lone-stream copy pricing applies only to a family that opts in and serves without a model drafter (Qwen3.5/3.8 on HIP with copies only), so copies-only decode on AMD Strix Halo keeps 1.3.3's speed, while streams with a model drafter price their drafts as before; tokens are unchanged.
@@ -2255,14 +2255,11 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 
 - Docs: the first gfx1201 receipt in the repository, Flash Next oQ2-MTP at `--tp 2` on two Radeon AI PRO R9700s against #2401's 1.2.3 numbers on the same card class, and `docs/recipes/flash-next-hip.md` as the home for Flash Next on HIP (#3608, refs #2401). Thanks to @timmyit.
 
-
 ## 1.3.3
 
 - Kernel contract: the HIP relu² stream tile is checked at 5, 6 and 8 bits in groups of 64 as well as 4, with gates 1 to 4, a planted control for each wider width, and gate-5 records on the four RDNA chips (#3163, part of #3061). Thanks to @gilby.
 
 - Qwen3.8-27B on Intel GPUs: decode and verify attention (`attn_decode`) runs on a (rows, heads, slices) grid, so the tree rows of one key slice run back to back; each work group's arithmetic is unchanged, so replies keep their tokens, and the XPU kernel contract holds `attn_decode` with `attn_merge` to the previous kernels' bytes, with a planted control for the launch order (#2595, refs #2543). Thanks to @SergiioB.
-
-
 
 - Docs: the optimization ledger adds rows 34 to 37 (FP8 KV prefill waits, Qwen normalization and head, text metadata uploads and greedy readback), each `failed` on one GB10 against the 3% served-speed bar with equal tokens, and the SM120 follow-up as inconclusive (#4054, fixes #3741). Thanks to @devopsfortunato.
 
@@ -2367,7 +2364,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Server: chat and legacy completions requests take `deadline_s` (seconds, more than 0 and at most 1,000,000; any other value is refused before the engine): at that time the server cancels the engine itself and the reply ends with `finish_reason: "deadline"`, keeping every token the engine gave and its usage; a reply the engine ended first, or a cancel that came first, keeps its own ending, and without the field nothing changes (#3438). Thanks to @jayleaton.
 
 - Tests: the CUDA kernel contract's NVFP4_NZ5 stress fill holds +5s among its 4s and 6s, its float64 reference reads code 0b1000 as 5, and a second planted control goes red at the sums gate, so that gate covers the +5 code; no kernel changes (#3543, refs #2894). Thanks to @Bizuayeu.
-
 
 - Qwen 3.5/3.6/3.8 on CUDA: a prompt chunk before the last that nothing reads (no last-layer tap, learning, MLP or pocket reader, prompt int8 path or image) stops its last layer after its keys, values and RoPE, skipping that layer's query projection, attention, output projection, MLP and head, with the same reply tokens; the final chunk is unchanged (#3060, fixes #2941). Thanks to @javierbits.
 

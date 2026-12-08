@@ -122,9 +122,21 @@ fn expectDensePending(version: ?limits.Nvcc) !void {
     }
 }
 
-test "dense rows release records await nvcc 13.0 measurements" {
-    try expectDensePending(.{ .major = 13, .minor = 0 });
-    try expectDensePending(null);
+test "dense rows release records carry nvcc 13.0 measurements" {
+    inline for (.{
+        .{ "c4_1", [5]u32{ 63, 64, 64, 64, 64 }, [5]u32{ 63, 64, 64, 69, 69 } },
+        .{ "c4_4", [5]u32{ 80, 80, 80, 84, 84 }, [5]u32{ 80, 80, 80, 84, 84 } },
+        .{ "c4_16", [5]u32{ 128, 128, 128, 127, 127 }, [5]u32{ 128, 128, 128, 127, 127 } },
+        .{ "c2_32", [5]u32{ 128, 128, 128, 128, 128 }, [5]u32{ 128, 128, 128, 128, 128 } },
+    }) |row| {
+        inline for (.{ .{ "", row[1] }, .{ "scaled_", row[2] } }) |pair| {
+            inline for (.{ "tf_dense_rows_", "tf_ctl_dense_rows_" }) |stem| {
+                const r = try cudaRecord(stem ++ pair[0] ++ row[0]);
+                try expectUsage(r, .{ .major = 13, .minor = 0 }, pair[1], @splat(0), 0, 256);
+                try std.testing.expectEqualDeep(registry.usageFor(r, .{ .major = 13, .minor = 0 }), registry.usageFor(r, null));
+            }
+        }
+    }
 }
 
 test "dense rows later records remain pending below nvcc 13.5" {
