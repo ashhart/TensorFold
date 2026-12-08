@@ -104,9 +104,9 @@ pub fn enabled() !bool {
     return environment.read(bool, "TF_XPU_FAST_PREFILL", false);
 }
 
-/// Only load BF16 Q4-G32 prefill kernels when opted in and checkpoint is Q4 (never FP8).
+/// Only load BF16 Q4-G32 prefill kernels when opted in and checkpoint is MLX Q4 (never FP8 or TFQ).
 pub fn shouldLoad(opt_in: bool, model: geometry.Shape) bool {
-    return opt_in and !model.fp8;
+    return opt_in and model.format == .mlx_q4;
 }
 
 fn loadOne(d: anytype, m: ze.H, name: [*:0]const u8, wg: u32) !ze.H {
