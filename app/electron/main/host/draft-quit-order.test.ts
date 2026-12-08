@@ -25,7 +25,7 @@ const collaboratorNames = bootOptions.properties.flatMap((property) => {
   if (ts.isShorthandPropertyAssignment(property)) return [property.name.text]
   return ts.isPropertyAssignment(property) && ts.isIdentifier(property.initializer) ? [property.initializer.text] : []
 })
-collaboratorNames.push('agent', 'workspaceApi', 'appWindowApi', 'desktopModeRuntime', 'automationApi', 'botPollingApi', 'jobControlApi')
+collaboratorNames.push('agent', 'workspaceApi', 'appWindowApi', 'desktopModeRuntime', 'automationApi', 'botPollingApi', 'jobControlApi', 'roomJobApi')
 const parameterNames = [...new Set(collaboratorNames)].filter((name) => !['HEADLESS_MODE', 'headlessBootstrapMessages', 'prepareHeadlessRemoteControl'].includes(name))
 const inert: (...args: unknown[]) => unknown = new Proxy((..._args: unknown[]) => {}, { get: () => inert })
 const recoverInterruptedConnectorDeliveries = async () => {}
