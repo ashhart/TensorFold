@@ -180,7 +180,7 @@ pub fn headProj(x: Enc, in: B, out: B, n_rows: usize, exl3_scratch: ?mtl.Buffer)
                     const band: usize = if (r <= 8) 0 else if (r <= 16) 1 else if (r <= 64) 3 else 4;
                     const row_tile: u32 = ([_]u32{ 8, 16, 16, 64, 64 })[band];
                     const col_tile: u32 = if (band == 4) 64 else 32;
-                    const thr: usize = ([_]usize{ 192, 192, 96, 128, 128 })[band];
+                    const thr: usize = ([_]usize{ 96, 96, 96, 128, 128 })[band];
                     e.setPipeline(nax_pipes.gemm[band]);
                     e.setBuffer(in.buf, in.off, 0);
                     e.setBuffer(fh.w.buffer, fh.w.offset, 1);
