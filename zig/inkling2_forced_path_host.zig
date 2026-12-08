@@ -21,6 +21,7 @@ const tree = @import("inkling2_tree_plan");
 const sample = @import("src/families/inkling2/metal/sample.zig");
 const glue = @import("inkling2_glue_plan");
 const ck = @import("src/core/checkpoint_metal.zig");
+const mv = @import("src/core/bf16_matvec.zig");
 const t = std.testing;
 
 fn isInkling(sw: generated.Switch) bool {
@@ -119,7 +120,7 @@ fn dummyBuffer() mtl.Buffer {
 fn denseDispatch(value: ?[]const u8) !void {
     const v = value orelse return error.MissingFamilyValue;
     const weight = ck.Tensor{ .buffer = dummyBuffer(), .offset = 0, .bytes = 16 * 256 * 2, .dtype = .bf16, .shape = .{ 16, 256, 1, 1, 1 }, .rank = 2 };
-    const FakeModel = struct { dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 } };
+    const FakeModel = struct { dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 }, dense_multi: [3]u32 = .{ 201, 202, 203 }, matvec_outputs: mv.Count = .one };
     if (std.mem.startsWith(u8, v, "matvec")) {
         const rows = std.fmt.parseUnsigned(usize, v["matvec".len..], 10) catch return error.BadDenseAlternative;
         const expected = fwd.denseStep(rows);
