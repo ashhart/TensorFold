@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server & Web UI: fix concurrent chat-retention deletes, model-advertised thinking-budget forwarding, paired benchmark draft-gain reporting, multi-choice sampling seed resolution, and Ollama tool-call/thinking replies (#6689). Thanks to @Droptops.
+
 - DeepSeek-V4.1 CUDA: add release FP8 and BF16 projection and activation-quantization kernels for sm_121a under the kernel contract (@laudney, #3532).
 
 - Tests: a forced-path sweep forces every Inkling 2 and Qwen3.5 kernel/path switch in turn and requires the default's output bytes (`zig build test-forced-path-host`, docs/forced-path-sweep.md).
