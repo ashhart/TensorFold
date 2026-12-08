@@ -129,7 +129,8 @@ __device__ __forceinline__ void tfq5g_span(
     for (uint32_t bc = bc0; bc < bc1; ++bc) {
         float* cur = s_x + ((bc - bc0) & 1u) * (kTfq5gRows * 128u);
         float* nxt = s_x + ((bc - bc0 + 1u) & 1u) * (kTfq5gRows * 128u);
-        if (bc + 1u < bc1) tfq5g_rotate(x, ldx, s_row, nb, (bc + 1u) * 128u, su_sv, su_off, has_su, in_f32, nxt, warp, lane);
+        if (bc + 1u < bc1)
+            tfq5g_rotate(x, ldx, s_row, nb, (bc + 1u) * 128u, su_sv, su_off, has_su, in_f32, nxt, warp, lane);
         float fsc = __half2float(*reinterpret_cast<const __half*>(&row_sc[bc]));
         tfq5g_block_dispatch(rate_x2, row_w, bc, fsc, s_lut, cur, nb, warp, lane, lo, hi);
         __syncthreads();
@@ -166,7 +167,8 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_grouped(
     uint32_t rate = up ? em.up_rate_x2 : em.gate_rate_x2;
     uint32_t su_off = up ? em.up_su_off : em.gate_su_off;
     bool has_su = (em.flags & (up ? 4u : 1u)) != 0u;
-    const uint32_t* row_w = words + (up ? em.up_word_off : em.gate_word_off) + static_cast<uint64_t>(br) * nbc * (256ull * rate);
+    const uint32_t* row_w =
+        words + (up ? em.up_word_off : em.gate_word_off) + static_cast<uint64_t>(br) * nbc * (256ull * rate);
     const uint16_t* row_sc = scales + (up ? em.up_sc_off : em.gate_sc_off) + static_cast<uint64_t>(br) * nbc;
 
     uint32_t g = lane >> 2, t = lane & 3u, o = warp * 16u + g;
@@ -242,7 +244,8 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down_grouped(
     __shared__ alignas(16) uint16_t s_lut[2048];
     __shared__ alignas(16) float s_x[2 * kTfq5gRows * 128];
     __shared__ uint32_t s_row[kTfq5gRows], s_slot[kTfq5gRows], s_out[kTfq5gRows];
-    Tfq5gItem item = tfq5g_item(items, counts, members, experts, pick_stride, top_k, out_slot_stride, s_row, s_slot, s_out);
+    Tfq5gItem item =
+        tfq5g_item(items, counts, members, experts, pick_stride, top_k, out_slot_stride, s_row, s_slot, s_out);
     if (item.eid < 0) return;
 
     uint32_t tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u, nb = item.nb, br = blockIdx.x;
