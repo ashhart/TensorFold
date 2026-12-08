@@ -38,9 +38,15 @@ pub fn moduleWith(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     return m;
 }
 
-/// mailbox.cu as a fatbin: sm_80/86/89/120/121 and compute_90 PTX.
-fn mailboxFatbin(b: *std.Build, nvcc: []const u8) std.Build.LazyPath {
-    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-O3", "-std=c++17", "-gencode=arch=compute_80,code=sm_80", "-gencode=arch=compute_86,code=sm_86", "-gencode=arch=compute_89,code=sm_89", "-gencode=arch=compute_120,code=sm_120", "-gencode=arch=compute_121,code=sm_121", "-gencode=arch=compute_90,code=compute_90", "-o" });
+/// mailbox.cu as a fatbin: one SM for `-Dgpu`, or sm_80/86/89/120/121 and compute_90 PTX for dev builds.
+fn mailboxFatbin(b: *std.Build, nvcc: []const u8, sm: ?[]const u8) std.Build.LazyPath {
+    const run = b.addSystemCommand(&.{ nvcc, "-fatbin", "-O3", "-std=c++17" });
+    if (sm) |arch| {
+        run.addArg(b.fmt("-gencode=arch=compute_{s},code=sm_{s}", .{ arch, arch }));
+    } else {
+        run.addArgs(&.{ "-gencode=arch=compute_80,code=sm_80", "-gencode=arch=compute_86,code=sm_86", "-gencode=arch=compute_89,code=sm_89", "-gencode=arch=compute_120,code=sm_120", "-gencode=arch=compute_121,code=sm_121", "-gencode=arch=compute_90,code=compute_90" });
+    }
+    run.addArg("-o");
     const out = run.addOutputFileArg("tp_mailbox.fatbin");
     run.addFileArg(b.path("zig/src/fabric/tp/mailbox.cu"));
     for ([_][]const u8{ "mailbox_common.cuh", "mailbox_ep32.cuh", "mailbox_moe_wb.cuh", "mailbox_ce.cuh", "mailbox_n.cuh", "tp_wait.cuh", "roce_device.cuh" }) |hdr| {
@@ -67,9 +73,16 @@ var mailbox_module: ?*std.Build.Module = null;
 fn mailboxImage(b: *std.Build, opts: @import("options.zig").Tp) ?std.Build.LazyPath {
     if (mailbox_image == null) {
         const nvcc = opts.nvcc orelse @import("options.zig").cuda(b).nvcc;
-        mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (nvcc) |tool| mailboxFatbin(b, tool) else null;
+        mailbox_image = if (opts.fatbin) |p| b.graph.cwdRelativePath(p) else if (nvcc) |tool| mailboxFatbin(b, tool, null) else null;
     }
     return mailbox_image;
+}
+
+/// Pre-configure `tp_kernel` for `-Dgpu` product builds so `mailboxModule` does not re-declare `-Dnvcc`.
+pub fn configureProduct(b: *std.Build, nvcc: ?[]const u8, sm: []const u8) void {
+    const sm_num = std.fmt.parseInt(u32, sm, 10) catch 0;
+    mailbox_image = if (nvcc != null and sm_num >= 80) mailboxFatbin(b, nvcc.?, sm) else null;
+    mailbox_module = kernelModule(b, mailbox_image);
 }
 
 /// `tp_kernel`: the mailbox fatbin's bytes (or empty), one module for every runner on RoCE.

@@ -127,6 +127,7 @@ pub fn build(b: *std.Build, name: []const u8) void {
 
 /// The development `native` server for one SM, with every image built for it (nvcc) or checked (prebuilt).
 fn cudaServer(b: *std.Build, o: Options, build_options: *std.Build.Step.Options, sm: []const u8) *std.Build.Step.Compile {
+    @import("tp.zig").configureProduct(b, o.nvcc, sm);
     return cudaProduct(b, o.target, o.optimize, o.nvcc, o.prebuilt, build_options, sm);
 }
 
