@@ -1,5 +1,4 @@
 //! One rank of the whole model for serving: backbone, head and DSpark at TP=N, forward, GPU target and pass.
-
 const std = @import("std");
 const quiet = @import("builtin").is_test; // a test's stderr is the build runner's channel
 const pf = @import("forward_prefill.zig");
