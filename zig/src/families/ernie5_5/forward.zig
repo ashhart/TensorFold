@@ -158,6 +158,9 @@ pub const DsaKernels = struct {
     index: *const index_cuda.Index,
 };
 
+/// The indexer's scores and top-k a launch at most: a longer call takes them in turn through one such scores buffer.
+pub const score_rows = 256;
+
 /// A DSA call's device buffers: the stream's latent rows and index keys by position, positions, work rows for n rows.
 pub const DsaBufs = struct {
     cache: u64, // bf16 [positions][kv_lora + rope] latent rows, rope dims turned (on pages: its layer's part of page 0)
@@ -179,7 +182,8 @@ pub const DsaBufs = struct {
     qi_raw: u64,
     qi: u64,
     wts: u64,
-    scores: u64, // fp32 [n][p0 + n]
+    scores: u64, // fp32 [min(n, score_rows)][p0 + n]
+    score_rows: usize = score_rows, // the rows a scores launch takes (0: the call's n at once)
     picks: u64,
     picked: u64,
     tok: u64,
@@ -223,7 +227,6 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
         off += run;
     }
     // the indexer: keys at their positions, q turned, fp32 weights, scores over every key so far, top-k, window
-    const keys = p0 + n;
     try k.mm(s, h, hidden, n, w.ix_k, b.ixk_raw, .bf16);
     try x.index.keys(s, b.ixk_raw, w.k_w, w.k_b, b.ixk + p0 * ix.dim * 2, b.pos, b.inv, .{ .rows = n });
     try k.mm(s, b.qrn, ql, n, w.ix_q, b.qi_raw, .bf16);
@@ -231,14 +234,24 @@ pub fn dsaShared(k: Kernels, x: DsaKernels, s: cuda.Stream, c: *const Config, w:
     try x.qk.rowsFrom(s, src, .{ .h = ix.heads, .hk = 0, .dim = ix.dim }, .{ .inv = b.inv, .rot = cuda.mla.rope_width }, b.pos, null, .{ .q = b.qi, .k = 0, .v = 0 }, n);
     try k.mm(s, h, hidden, n, w.ix_w, b.wts, .f32);
     const ix_scale: f32 = @floatCast(1 / @sqrt(@as(f64, @floatFromInt(@as(usize, ix.dim) * ix.heads))));
-    // a prompt chunk's rows 8 a block (the same bits, a key read once for 8 rows); a verify window's as before
-    const sh: cuda.sparse_index.Scores = .{ .rows = n, .n = keys, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = keys, .scale = ix_scale };
-    if (n > cuda.sparse_index.r8_rows) {
-        try x.si.runScoresR8(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, sh);
-    } else {
-        try x.si.runScores(s, b.qi, b.ixk, b.wts, b.icnt, b.scores, sh);
+    // score_rows rows a turn, each over the keys its rows count (a row's scores and picks do not depend on the others)
+    const step = if (b.score_rows == 0) n else b.score_rows;
+    var r0: usize = 0;
+    while (r0 < n) : (r0 += step) {
+        const nr = @min(step, n - r0);
+        const ln = p0 + r0 + nr;
+        const sh: cuda.sparse_index.Scores = .{ .rows = nr, .n = ln, .h = ix.heads, .hk = 1, .ks = ix.dim, .ld = ln, .scale = ix_scale };
+        const q = b.qi + r0 * ix.heads * ix.dim * 2;
+        const wq = b.wts + r0 * ix.heads * 4;
+        const cnt = b.icnt + r0 * 4;
+        // a prompt chunk's rows 8 a block (the same bits, a key read once for 8 rows); a verify window's as before
+        if (nr > cuda.sparse_index.r8_rows) {
+            try x.si.runScoresR8(s, q, b.ixk, wq, cnt, b.scores, sh);
+        } else {
+            try x.si.runScores(s, q, b.ixk, wq, cnt, b.scores, sh);
+        }
+        try x.topk.run(s, b.scores, cnt, b.picks + r0 * window.topk * 4, b.picked + r0 * 4, .{ .rows = nr, .ld = ln, .k = window.topk });
     }
-    try x.topk.run(s, b.scores, b.icnt, b.picks, b.picked, .{ .rows = n, .ld = keys, .k = window.topk });
     try x.index.merge(s, b.picks, b.picked, b.pos, b.tok, b.cnt, .{ .rows = n, .k = window.topk, .w = list }, b.pages, b.pool_pages);
 }
 
