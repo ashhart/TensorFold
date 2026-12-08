@@ -22,6 +22,7 @@ pub fn set(comptime F: type, o: api.Open, opts: *F.Options, problem: *[]const u8
     if (@hasField(F.Options, "lanes")) opts.lanes = requested;
     if (@hasField(F.Options, "lanes_fixed")) opts.lanes_fixed = o.lanes_fixed;
     if (@hasField(F.Options, "one_stream")) opts.one_stream = o.lanes == 1;
+    if (@hasField(F.Options, "prompt_cache_gib")) opts.prompt_cache_gib = o.prompt_cache_gib; // Flash Next: TF_KV_SHARE
     if (@hasField(F.Options, "rank")) {
         opts.tp = @intCast(o.tp);
         opts.rank = @intCast(o.rank);
@@ -115,6 +116,18 @@ test "native family options forward lane counts and fixedness only when declared
     try std.testing.expectEqual(@as(u32, 7), counted.lanes);
     try std.testing.expectEqual(@as(u32, 7), fixed.lanes);
     try std.testing.expect(fixed.lanes_fixed);
+}
+
+test "--prompt-cache-gib reaches a family that declares it, unset as unset (Flash Next's TF_KV_SHARE decides by it)" {
+    const F = struct {
+        pub const Options = struct { prompt_cache_gib: ?f64 = 1 };
+    };
+    var why: []const u8 = "";
+    var opts: F.Options = .{};
+    for ([_]?f64{ 0, 2.5, null }) |g| {
+        try std.testing.expect(set(F, .{ .dir = "d", .model_type = "qwen4_exp", .prompt_cache_gib = g }, &opts, &why));
+        try std.testing.expectEqual(g, opts.prompt_cache_gib);
+    }
 }
 
 test "prompt precision: family options receive both explicit int8 and default bf16" {

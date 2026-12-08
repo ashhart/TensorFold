@@ -240,6 +240,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
+        /// TF_KV_SHARE: a state's own pieces at heads `h` (DeltaNet states, n-gram tail); its rows: the store's pages.
+        pub fn ownBytes(h: Heads) usize {
+            return bytes(0, false, h);
+        }
+
+        /// `seq`'s own pieces to (`out`) or from `kept`, queued on `stream`: at 0 `order` names no attention rows.
+        pub fn moveOwn(stream: cuda.Stream, seq: *prompt.Seq, kept: @import("core").state_walk.Kept, out: bool) !void {
+            var store: [max_parts]W.Part = undefined;
+            var of: [max_parts]u8 = undefined;
+            return W.each(try parts(seq, null, 0, &store, &of), &.{}, kept, Copy{ .s = stream, .out = out }, Copy.run);
+        }
+
         pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
             cuda.completion.drain(stream.d, stream, "a snapshot drop did not drain");
             if (snap.dflash_buf) |*b| b.free();

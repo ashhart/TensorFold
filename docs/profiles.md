@@ -51,6 +51,10 @@ Coverage includes:
   Dory's `TF_KV_SHARE` also puts its full-attention caches in pool pages, as `TENSORFOLD_DORY_KV_PAGES=1` does;
   with `TENSORFOLD_DORY_KV_PAGES=0` it refuses to load, by both names. With the switch unset, the startup line
   shows `TENSORFOLD_DORY_KV_PAGES=1 (arithmetic, TF_KV_SHARE)` and kept states carry the same identity as `=1`.
+- Flash Next on CUDA: `TF_KV_SHARE` with `TF_FLASHNEXT_KV_PAGES` on one GPU puts every stream on pool pages and keeps
+  prompts (an image prompt under its cache key) as those pages, copying only DeltaNet states and n-gram tails. Without
+  `TF_FLASHNEXT_KV_PAGES`, at `--tp` above 1, or with `TF_FLASHNEXT_KEEP_INPASS=1` (its states keep at a pass's marks),
+  it refuses to load by name; `--prompt-cache-gib 0` leaves it off, and the startup line names no prompt cache.
 - Every CUDA family whose host prompt cache the CUDA host builds (Nemotron, Nemotron Omni, GLM, MiniMax M3, Qwen3.5
   dense/MoE, Flash Next, Kolibri-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ripple,
   Inkling 2 Mini):
