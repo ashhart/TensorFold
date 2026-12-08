@@ -6,6 +6,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - DeepSeek-V4.1 CUDA: add release FP8 and BF16 projection and activation-quantization kernels for sm_121a under the kernel contract (@laudney, #3532).
 
+
+
 - CPU: add native host-CPU serving engine (`zig build native-cpu`) for Qwen3.5-2B with full CPU kernel contract coverage (#2551, part of #2448). Thanks to @Whq02.
 
 - Caches: rollback and request reset no longer clear or copy cache capacity nothing reads (DeepSeek-V4.1 snapshot rollback backs up only pending ring rows; Flash Next and Nemotron CUDA leave unread KV capacity uncleared), so the cost scales with tokens used; outputs are unchanged (#4517).
