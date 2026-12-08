@@ -4,7 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Serving: add hybrid-state handoffs with remote-prefix accounting and same-backend validation (#2648).
+- Qwen3.8-27B: a GB10 started with `--mcdma-produce` can work through the long start of a prompt and hand the state over ConnectX to a Mac started with `--prefill-from` and `--mcdma-link`, which finishes the prompt and writes the reply; it is off unless both are set, and replies can differ from the Mac's own where the top two choices are close (#2648, part of #1594). Thanks to @ThinkOffApp.
+
 - Metal: ZONOS3 Mini text to speech, cloning, edits, steering and LACI on Metal, with 41 contracted kernels and 139 passing reference checks (#3732, refs #3615). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: add LACI duration targets (`duration_seconds` and `duration_adjust_rate`) with rate-bucket pace monitoring and automatic retakes to match requested clip lengths (#3885). Thanks to @BobClawblaw.
@@ -38,8 +39,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
 
-
-
 - Added the fabric stage ring Lead (rank 0) driver and TF_STAGE_LAYOUT validation so rank 0 can drive a pipeline ring over TCP with authenticated handshakes and fault detection (#2785, @jschmied).
 
 - ERNIE 5.5 on CUDA: the release served at two ranks (`--tp 2`) on two GB10s, each rank on its half of the routed experts, rank 1 replaying rank 0's model calls, with the bundled DSpark draft and the release's conformance profile (#6679, refs #4926). Thanks to @Bizuayeu.
@@ -61,10 +60,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 EXL3 on Metal: r8 FP8 NAX rows take the r16 route and the lean K-split output projection is prefetched; on an M5 Ultra single-stream decode is about 2% faster with identical tokens (#5905). Thanks @grantoverton.
 
 - dory(metal): add native Metal backend for Dory 1.0 4B (BF16, EXL3, prefix cache) (#6173). Thanks to @grantoverton.
-
-
-
-
 
 - CUDA: `TF_DENSE_ROWS_COLS=1` (off by default) runs the dense-rows projections in column-batched variants, with the scaled partial tail guarded and five-SM nvcc 13.0.88 resource records; the default kernels and grids are unchanged (#5626). Thanks to @joshuaswarren.
 
