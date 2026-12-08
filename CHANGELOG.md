@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 EXL3 on Metal: r8 FP8 NAX rows take the r16 route and the lean K-split output projection is prefetched; on an M5 Ultra single-stream decode is about 2% faster with identical tokens (#5905). Thanks @grantoverton.
+
 - dory(metal): add native Metal backend for Dory 1.0 4B (BF16, EXL3, prefix cache) (#6173). Thanks to @grantoverton.
 
 - Fixed `speech_zonos_tempo_http_test.zig` to initialize `zonos.State.config` after #3875 (#7132).
