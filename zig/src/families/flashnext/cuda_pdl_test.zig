@@ -3,10 +3,11 @@ const std = @import("std");
 const t = std.testing;
 const cuda = @import("cuda");
 const policy = @import("cuda_pdl.zig");
-const Glue = @import("cuda_glue.zig").Glue;
-const Kernels = @import("cuda_batch_kernels.zig").Kernels;
-const ops = @import("cuda_batch_ops.zig");
-const gdn = @import("cuda_gdn_fused.zig");
+const S = @import("cuda_shape.zig").flashnext;
+const Glue = @import("cuda_glue.zig").NS(S).Glue;
+const Kernels = @import("cuda_batch_kernels.zig").NS(S).Kernels;
+const ops = @import("cuda_batch_ops.zig").NS(S);
+const gdn = @import("cuda_gdn_fused.zig").NS(S);
 const env = @import("sys").env;
 
 const Record = struct {
@@ -150,28 +151,50 @@ test "Flash Next PDL: HC and attention preserve argument bytes and launch geomet
     try same(gate);
 }
 
-test "Flash Next PDL: shared router stays plain by default, all logits shapes and topk retain bytes" {
+test "Flash Next PDL: shared router stays plain by default, guarded logits shapes and topk retain bytes" {
     const d = driver();
     const f = function(&d);
     const s = stream(&d);
-    var router: cuda.route_rows.RouteRows = .{ .mod = undefined, .logits_fn = f, .few_fn = f, .wide_fn = f, .topk_fn = f };
+    var router: cuda.route_rows.RouteRows = .{
+        .mod = undefined,
+        .logits_fn = f,
+        .few_fn = f,
+        .wide_fn = f,
+        .mid32_fn = f,
+        .mid64_fn = f,
+        .slice_fn = f,
+        .fused_fn = f,
+        .fused_v2_fn = f,
+        .topk_fn = f,
+        .topk_warp_fn = f,
+        .topk_warp_ep_fn = f,
+    };
     try t.expect(!router.pdl);
     Mock.sizes = &.{ 8, 4, 8, 8, 4, 4, 4 };
-    for ([_]usize{ 1, 16, 17, 64 }) |rows| {
+    for ([_]usize{ 1, 16, 17, 512 }) |rows| {
+        // d=6144 exceeds slice_most so rows 1..16 hit guarded few_fn, 17 hits logits_fn, 512 hits wide_fn.
         router.pdl = false;
-        try router.logits(s, 0x1000, 256, 0x2000, 0x3000, rows, 256, 512);
+        try router.logits(s, 0x1000, 6144, 0x2000, 0x3000, rows, 6144, 512);
         const off = Mock.got;
         router.pdl = true;
-        try router.logits(s, 0x1000, 256, 0x2000, 0x3000, rows, 256, 512);
+        try router.logits(s, 0x1000, 6144, 0x2000, 0x3000, rows, 6144, 512);
         try same(off);
     }
+    // Unguarded slice_fn stays plain even when router.pdl is set.
+    router.pdl = true;
+    try router.logits(s, 0x1000, 256, 0x2000, 0x3000, 1, 256, 512);
+    try t.expect(!Mock.got.pdl);
+    // Guarded block topk (> warp_experts) takes pdl; unguarded warp topk stays plain.
     Mock.sizes = &.{ 8, 4, 4, 4, 8, 8, 4, 4 };
     router.pdl = false;
-    try router.topk(s, 1, 513, 512, 10, 2, 3, 11, 2, true);
+    try router.topk(s, 1, 521, 520, 10, 2, 3, 11, 2, true);
     const off = Mock.got;
     router.pdl = true;
-    try router.topk(s, 1, 513, 512, 10, 2, 3, 11, 2, true);
+    try router.topk(s, 1, 521, 520, 10, 2, 3, 11, 2, true);
     try same(off);
+    Mock.sizes = &.{ 8, 4, 4, 4, 8, 8, 4, 4, 4 };
+    try router.topk(s, 1, 513, 512, 10, 2, 3, 11, 2, true);
+    try t.expect(!Mock.got.pdl);
     const calls = Mock.calls;
     try t.expectError(error.RowShape, router.logits(s, 1, 256, 0x2000, 3, 1, 256, 512));
     try router.logits(s, 0x1000, 256, 0x2000, 3, 0, 256, 512);
@@ -199,7 +222,7 @@ test "Flash Next PDL: full and half GDN fused and norm preserve bytes and shared
     const d = driver();
     const f = function(&d);
     const s = stream(&d);
-    for ([_]@import("cuda_heads.zig").Heads{ .full, .half }) |h| {
+    for ([_]@import("cuda_heads.zig").NS(S).Heads{ .full, .half }) |h| {
         const in: gdn.In = .{ .proj = 1, .conv = 2, .cw = 3, .a_log = 4, .dt = 5, .state = 6, .state_out = 6, .norm = 7, .heads = h };
         const sizes = [_]u16{ 8, 8, 8, 8, 8, 8, 8, 4, 8, 4, 8, 8, 8, 4, 8, 4, 8 };
         Mock.sizes = sizes[0..if (h.nv == 48) 17 else 13];
