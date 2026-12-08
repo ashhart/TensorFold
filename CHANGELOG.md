@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA SM120: stage BF16 K/V attention tiles directly in shared memory with unchanged tokens (#6375, fixes #6335). Thanks to @Maharajahu.
+
 - Server tests: decouple the Bytes test stub from Unix socket-pair helpers and skip Win64 C-varargs Opus tests so Windows server tests compile cleanly (@AbhikRao, #7150).
 
 - DeepSeek-V4.1 drafting: add opt-in `TF_DSV41_SAMPLED_CAL` (default off) with `SplitCal` to separate greedy (`T=0`) and sampled (`T>0`) acceptance calibration in DSpark without cross-regime contamination (#6995). Thanks to @mimeding.
