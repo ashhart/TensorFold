@@ -4,7 +4,7 @@ const api = @import("engine_api");
 const json = @import("json");
 const root = @import("root.zig");
 const Conn = @import("http_conn.zig").Conn;
-const Bytes = @import("speech_stream_test.zig").Bytes;
+const Bytes = @import("test_text_bytes.zig").Bytes;
 
 pub const caps: api.ImageInfo = .{ .max_side = 1536, .max_pixels = 1572864, .max_steps = 200, .max_prompt_tokens = 4096 };
 pub const Stub = struct {

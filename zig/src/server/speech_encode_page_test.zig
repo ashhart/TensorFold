@@ -59,6 +59,7 @@ fn walk(got: []const u8, packets: *std.ArrayList([]const u8), a: std.mem.Allocat
 }
 
 test "opus pages of 1275-byte packets split before 255 lacing values and keep every packet and sample" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
     const a = std.testing.allocator;
     // 60 packets of 6 lacing values each: a 50-packet page would need 300, so a page ends at 42 packets
     const pcm = try a.alloc(i16, 60 * 960 - 312);
@@ -87,6 +88,7 @@ test "opus pages of 1275-byte packets split before 255 lacing values and keep ev
 }
 
 test "opus pages of small packets keep 50 packets a page" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
     const a = std.testing.allocator;
     const pcm = try a.alloc(i16, 60 * 960 - 312);
     defer a.free(pcm);

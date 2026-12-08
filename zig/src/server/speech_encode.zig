@@ -439,6 +439,7 @@ test "without the libraries each lossy codec is unavailable and names the librar
 }
 
 test "opus flush padding copies only existing samples, never slicing past the resampled end" {
+    if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest; // Zig 0.17 cannot read Win64 C varargs
     const a = std.testing.allocator;
     var calls: usize = 0;
     var blocks: [8][frame]i16 = undefined;
