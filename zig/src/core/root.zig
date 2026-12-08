@@ -160,6 +160,7 @@ pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
+pub const kv_manifold = @import("kv_manifold.zig");
 pub const loop_order = @import("loop_order.zig");
 pub const loopback = @import("loopback.zig");
 pub const nanbeige43 = @import("nanbeige43.zig");
@@ -293,6 +294,7 @@ test {
     _ = @import("drafter_published.zig");
     _ = unserved;
     _ = kv_pool;
+    _ = kv_manifold;
     _ = kv_prompts;
     _ = state_walk;
     _ = vision_embed_cache;
