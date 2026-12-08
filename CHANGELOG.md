@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini on CUDA SM120: stage BF16 K/V attention tiles directly in shared memory with unchanged tokens (#6375, fixes #6335). Thanks to @Maharajahu.
+
 - Caches: rollback and request reset no longer clear or copy cache capacity nothing reads (DeepSeek-V4.1 snapshot rollback backs up only pending ring rows; Flash Next and Nemotron CUDA leave unread KV capacity uncleared), so the cost scales with tokens used; outputs are unchanged (#4517).
 
 - Ripple-65B (`ricursive`) on CUDA: support structured output (`response_format`) and forced tool calls via GPU grammar masking (#5363, fixes #5252). Thanks to @jrb-ai.
