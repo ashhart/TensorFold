@@ -108,7 +108,7 @@ test "Qwen GPU accept: a constructor failure after the tree round's buffers are 
     const next = std.mem.trimStart(u8, text[at + owned.len ..], " ");
     if (!std.mem.startsWith(u8, next, rollback)) return error.QwenGpuRoundLeaksOnLaterFailure;
     // teardown frees the same buffers once, before the engine's own modules unload
-    const free = std.mem.indexOf(u8, text, "if (e.round) |*r| r.deinit();\n        for (&e.mods) |*m| m.unload();");
+    const free = std.mem.indexOf(u8, text, "if (e.round) |*r| r.deinit();\n        for (e.mods[0..e.n_mods]) |*m| m.unload();");
     try std.testing.expect(free != null and free.? > at);
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "|*r| r.deinit();"));
 }
