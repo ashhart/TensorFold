@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 Mini CUDA: run DFlash2 drafts on single live streams and keep shared rounds direct (@jschmied, #7125).
+
 - Metal load budgets: share core load_budget, longest and stream ledger across Spark 2.5, Llama and Ripple, removing the ricursive-to-llama cross-family edge and rejecting overflowing GB limits (#7118, refs #6895). Thanks to @BlivionIaG.
 
 - CLI: add `tensorfold mcp`, a stdio Model Context Protocol (2026-07-28 + 2025-11-25/06-18 handshake) server exposing `machine`, `models`, `info`, `pull`, `serve`, `stop`, and `status` tools for local checkpoints and managed `tensorfold serve` children (#3549).
