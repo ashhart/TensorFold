@@ -68,9 +68,9 @@ pub fn enabled() !bool {
     return environment.read(bool, "TF_XPU_FAST_Q4", false);
 }
 
-/// Only load Q4-G32 fast kernels when explicitly opted in and the checkpoint is Q4 (never FP8).
+/// Only load Q4-G32 fast kernels when explicitly opted in and the checkpoint is MLX Q4 (never FP8 or TFQ).
 pub fn shouldLoad(opt_in: bool, model: geometry.Shape) bool {
-    return opt_in and !model.fp8;
+    return opt_in and model.format == .mlx_q4;
 }
 
 pub fn batch(dims: usize) usize {
