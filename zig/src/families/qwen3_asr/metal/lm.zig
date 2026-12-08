@@ -96,7 +96,7 @@ pub const Lm = struct {
         lm.g.go(.q3a_copy, .{ (n / 2 + 255) / 256, 1, 1 }, 256, &.{ src, dst }, u(n / 2));
     }
 
-    /// h = bf16(x + res) (x when res is null, h unwritten), y = bf16(w bf16(h rsqrt(mean h^2 + eps))).
+    /// h = bf16(x + res) (x when res is null, h unwritten), y = bf16(w (h rsqrt(mean h^2 + eps))).
     pub fn addNorm(lm: *Lm, x: u64, res: ?u64, w: u64, h: u64, y: u64, rows: usize) !void {
         const p: mt.Rows = .{ .rows = u(rows), .width = u(lm.t.hidden), .eps = lm.t.eps, .has_res = @intFromBool(res != null) };
         lm.g.go(.q3a_add_rmsnorm, .{ rows, 1, 1 }, 256, &.{ x, res orelse x, w, h, y }, p);
