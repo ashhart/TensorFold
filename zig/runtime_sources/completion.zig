@@ -180,4 +180,5 @@ fn inkling2(s: *Set) !void {
     if (s.units) try s.raw("inkling2", "experts_units", src.experts_units);
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
     if (s.units) try s.raw("inkling2", "inkling2_dspark_units", src.inkling2_dspark_units);
+    try s.raw("inkling2", if (s.units) "inkling2_small_dspark" else "inkling2_small_dspark_pre_m5", if (s.units) src.inkling2_small_dspark else src.inkling2_small_dspark_pre_m5);
 }
