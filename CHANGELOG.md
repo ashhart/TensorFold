@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: `TF_DENSE_ROWS_COLS=1` (off by default) runs the dense-rows projections in column-batched variants, with the scaled partial tail guarded and five-SM nvcc 13.0.88 resource records; the default kernels and grids are unchanged (#5626). Thanks to @joshuaswarren.
+
 - ERNIE 5.5 on CUDA: the release's bundled DSpark draft under `--drafter`, its taps, layers and forward on the GPU and the lane core's drafter over it, drafted output equal to `"draft": false` greedy and sampled (#6655, refs #4926). Thanks to @Bizuayeu.
 
 - Server: include `X-Request-Id` on every native reply (and SSE head), echoing a single valid client `X-Request-Id` (1–128 printable ASCII chars, no spaces) and appending `request_id=` to server log lines while falling back to the server's cancel/fresh id otherwise (#3536).
@@ -20,7 +22,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Server: add `tensorfold serve --router` to serve multiple local models behind one address via on-demand `tensorfold serve` children, supporting `--router-config`, `--max-loaded`, `--idle-unload`, memory-floor admission, key-scoped auth, and byte-for-byte HTTP/SSE relay (#3540).
 
-- CUDA: `TF_DENSE_ROWS_COLS=1` (off by default) runs the dense-rows projections in column-batched variants, with the scaled partial tail guarded and five-SM nvcc 13.0.88 resource records; the default kernels and grids are unchanged (#5626). Thanks to @joshuaswarren.
 - Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - ZONOS3 Mini: add optional `text_normalization` via Zyphra's `zyphra-textnorm` library (`TENSORFOLD_LIBZYPHRA_TEXTNORM`), supporting all 44 grammar language codes while leaving replies unchanged when unset or false (#3874). Thanks to @BobClawblaw.
