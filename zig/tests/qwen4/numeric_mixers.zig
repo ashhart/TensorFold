@@ -127,7 +127,8 @@ pub fn indexed(g: *n.G, w: n.Model.Indexed, state: anytype, layer: usize, x: n.T
             }
         }
         try trace.note(g, layer, "self_attn", "index_query", iq_rows, .bf16, r);
-        try trace.note(g, layer, "self_attn", "scores", scores, .f32, r);
+        const cuda_sparse = state.base_pos + x.rows > c.index_budget + c.index_ratio - 1 and blocks > c.index_budget / c.index_ratio;
+        if (!g.probability_bf16 or cuda_sparse) try trace.note(g, layer, "self_attn", "scores", scores, .f32, r);
         const chosen = try g.a.alloc(usize, blocks);
         for (chosen, 0..) |*v, i| v.* = i;
         std.mem.sort(usize, chosen, scores, struct {
