@@ -216,11 +216,14 @@ test "the pinned Qwen4-35B-A3B-4bit metadata is byte-identical to its public rev
     try std.testing.expectEqualStrings(q35_4bit_index_sha, &sha256Hex(q35_4bit_index));
 }
 
-test "bare text FSR options refuse by name while resident and prefixed metadata stay admitted" {
+test "35B admits --ple-on-ssd across layouts while refusing --ssd-experts and --fsr-route-trace" {
     const Settings = @import("window_config.zig").Settings;
-    const options = [_]Settings{ .{ .ple_on_ssd = true }, .{ .ssd_experts = 8 << 30 }, .{ .fsr_trace = "route.jsonl" } };
-    const errors = [_]anyerror{ error.BareTextPleOnSsdUnsupported, error.BareTextSsdExpertsUnsupported, error.BareTextFsrTraceUnsupported };
-    const names = [_][]const u8{ "--ple-on-ssd", "--ssd-experts", "--fsr-route-trace" };
+    const ple_only: Settings = .{ .ple_on_ssd = true };
+    const experts_only: Settings = .{ .ssd_experts = 8 << 30 };
+    const trace_only: Settings = .{ .fsr_trace = "route.jsonl" };
+    const ple_experts: Settings = .{ .ple_on_ssd = true, .ssd_experts = 8 << 30 };
+    const ple_trace: Settings = .{ .ple_on_ssd = true, .fsr_trace = "route.jsonl" };
+    const all_fsr: Settings = .{ .ple_on_ssd = true, .ssd_experts = 8 << 30, .fsr_trace = "route.jsonl" };
     for ([_][]const u8{ q35_4bit_config, q35_config, checked_config }, [_][]const u8{ q35_4bit_index, q35_index, checked_index }, 0..) |cfg, idx, i| {
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
@@ -229,13 +232,26 @@ test "bare text FSR options refuse by name while resident and prefixed metadata 
         const admitted = try admission.checkAdmitted(a, io, dir);
         try std.testing.expectEqual(i == 0, admitted.bare_text);
         try admission.checkFsr(admitted, .{});
-        for (options, errors, names) |option, err, name| {
-            if (i == 0) {
-                try std.testing.expectError(err, admission.checkFsr(admitted, option));
-                const message = admission.problemFor(err).?;
-                try std.testing.expect(std.mem.indexOf(u8, message, name) != null);
-                try std.testing.expect(std.mem.indexOf(u8, message, "bare text tensor layout") != null);
-            } else try admission.checkFsr(admitted, option);
+        try admission.checkFsr(admitted, ple_only);
+        if (i == 2) {
+            for ([_]Settings{ experts_only, trace_only, ple_experts, ple_trace, all_fsr }) |opt|
+                try admission.checkFsr(admitted, opt);
+        } else {
+            const exp_err = if (i == 0) error.BareTextSsdExpertsUnsupported else error.FlashNext35BSsdExpertsUnsupported;
+            const tr_err = if (i == 0) error.BareTextFsrTraceUnsupported else error.FlashNext35BFsrTraceUnsupported;
+            const reason = if (i == 0) "bare text tensor layout" else "Qwen4-35B-A3B";
+            for ([_]Settings{ experts_only, ple_experts }) |opt| {
+                try std.testing.expectError(exp_err, admission.checkFsr(admitted, opt));
+                const msg = admission.problemFor(exp_err).?;
+                try std.testing.expect(std.mem.indexOf(u8, msg, "--ssd-experts") != null);
+                try std.testing.expect(std.mem.indexOf(u8, msg, reason) != null);
+            }
+            for ([_]Settings{ trace_only, ple_trace }) |opt| {
+                try std.testing.expectError(tr_err, admission.checkFsr(admitted, opt));
+                const msg = admission.problemFor(tr_err).?;
+                try std.testing.expect(std.mem.indexOf(u8, msg, "--fsr-route-trace") != null);
+                try std.testing.expect(std.mem.indexOf(u8, msg, reason) != null);
+            }
         }
         if (i == 0) try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "model-00001-of-00007.safetensors", .{}));
         try expectNoPayload(tmp);

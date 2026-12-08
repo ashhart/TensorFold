@@ -19,7 +19,7 @@ pub fn run(m: *fz.Model, segs: []fz.Prompt.Seg) !void {
     var hooks: fz.Prompt.Hooks = .{ .m = m, .segs = segs };
     try hooks.begin(&lane);
     const s = &segs[0];
-    for (0..fz.LAYERS) |i| {
+    for (0..m.r.shape.layers) |i| {
         try fz.Prompt.segPre(s, m, i);
         try fz.Prompt.segMixer(s, m, i);
         try fz.Prompt.segPost(s, m, i);
