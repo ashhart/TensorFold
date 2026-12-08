@@ -218,6 +218,8 @@ fn gpuTokens(value: ?[]const u8) !void {
     const want = if (std.mem.eql(u8, v, "true")) true else if (std.mem.eql(u8, v, "false")) false else return error.UnknownGpuTokenOption;
     var metal: backend.Metal = undefined;
     metal.options = .{ .capacity = 16, .budget = 0, .gpu_tokens = want };
+    metal.prepared = false;
+    metal.drafter = null;
     metal.timed = 0;
     metal.shared_timed = 0;
     try t.expectEqual(want, metal.facts().gpu_tokens);
