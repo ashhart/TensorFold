@@ -146,55 +146,55 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer std.testing.allocator.free(direct);
             try std.testing.expectEqualSlices(f32, &raw, direct);
         }
-    };
-}
 
-test "Flash Next stitch: a missing later plane frees the earlier planes, and the concatenations own their failures" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
-    defer a.free(dir);
-    // shard "a" holds part a's three planes; shard "b" holds part b's weight and scales but no biases
-    const shards = [_]struct { name: []const u8, header: []const u8, data: [6]u8, len: usize }{
-        .{ .name = "a", .header = "{\"r.a.weight\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]},\"r.a.scales\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[2,4]},\"r.a.biases\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[4,6]}}", .data = .{ 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5 }, .len = 6 },
-        .{ .name = "b", .header = "{\"r.b.weight\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]},\"r.b.scales\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[2,4]}}", .data = .{ 0xb0, 0xb1, 0xb2, 0xb3, 0, 0 }, .len = 4 },
+        test "Flash Next stitch: a missing later plane frees the earlier planes, and the concatenations own their failures" {
+            const a = std.testing.allocator;
+            const io = std.testing.io;
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+            defer a.free(dir);
+            // shard "a" holds part a's three planes; shard "b" holds part b's weight and scales but no biases
+            const shards = [_]struct { name: []const u8, header: []const u8, data: [6]u8, len: usize }{
+                .{ .name = "a", .header = "{\"r.a.weight\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]},\"r.a.scales\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[2,4]},\"r.a.biases\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[4,6]}}", .data = .{ 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5 }, .len = 6 },
+                .{ .name = "b", .header = "{\"r.b.weight\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[0,2]},\"r.b.scales\":{\"dtype\":\"U8\",\"shape\":[2],\"data_offsets\":[2,4]}}", .data = .{ 0xb0, 0xb1, 0xb2, 0xb3, 0, 0 }, .len = 4 },
+            };
+            for (shards) |s| {
+                var file: [8 + 512 + 6]u8 = undefined;
+                std.mem.writeInt(u64, file[0..8], s.header.len, .little);
+                @memcpy(file[8..][0..s.header.len], s.header);
+                @memcpy(file[8 + s.header.len ..][0..s.len], s.data[0..s.len]);
+                try tmp.dir.writeFile(io, .{ .sub_path = s.name, .data = file[0 .. 8 + s.header.len + s.len] });
+            }
+            const map = "{\"weight_map\":{\"r.a.weight\":\"a\",\"r.a.scales\":\"a\",\"r.a.biases\":\"a\",\"r.b.weight\":\"b\",\"r.b.scales\":\"b\"}}";
+            const parsed = try std.json.parseFromSlice(std.json.Value, a, map, .{});
+            var store: Store = .{ .gpa = a, .io = io, .dir = dir, .parsed = parsed };
+            defer store.deinit(); // frees parsed too
+            // part b's missing biases fail the call after part a is owned: the leak check proves a's planes are freed
+            try std.testing.expectError(error.MissingTensor, owner.stitch(a, &store, "r.", &.{ "a", "b" }));
+            // a complete two-part stitch returns each plane's parts in order, owned by the caller
+            const got = try owner.stitch(a, &store, "r.", &.{ "a", "a" });
+            defer a.free(got.w);
+            defer a.free(got.s);
+            defer a.free(got.b);
+            try std.testing.expectEqual(@as(usize, 2), got.n);
+            try std.testing.expectEqualSlices(u8, &.{ 0xa0, 0xa1, 0xa0, 0xa1 }, got.w);
+            try std.testing.expectEqualSlices(u8, &.{ 0xa2, 0xa3, 0xa2, 0xa3 }, got.s);
+            try std.testing.expectEqualSlices(u8, &.{ 0xa4, 0xa5, 0xa4, 0xa5 }, got.b);
+            // a failure at each of the three concatenations frees the parts and the finished concatenations
+            var failures: usize = 0;
+            for (0..4) |at| {
+                var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = at });
+                const done = owner.stitch(fail.allocator(), &store, "r.", &.{ "a", "a" }) catch |e| {
+                    try std.testing.expectEqual(error.OutOfMemory, e);
+                    failures += 1;
+                    continue;
+                };
+                a.free(done.w);
+                a.free(done.s);
+                a.free(done.b);
+            }
+            try std.testing.expectEqual(@as(usize, 3), failures);
+        }
     };
-    for (shards) |s| {
-        var file: [8 + 512 + 6]u8 = undefined;
-        std.mem.writeInt(u64, file[0..8], s.header.len, .little);
-        @memcpy(file[8..][0..s.header.len], s.header);
-        @memcpy(file[8 + s.header.len ..][0..s.len], s.data[0..s.len]);
-        try tmp.dir.writeFile(io, .{ .sub_path = s.name, .data = file[0 .. 8 + s.header.len + s.len] });
-    }
-    const map = "{\"weight_map\":{\"r.a.weight\":\"a\",\"r.a.scales\":\"a\",\"r.a.biases\":\"a\",\"r.b.weight\":\"b\",\"r.b.scales\":\"b\"}}";
-    const parsed = try std.json.parseFromSlice(std.json.Value, a, map, .{});
-    var store: Store = .{ .gpa = a, .io = io, .dir = dir, .parsed = parsed };
-    defer store.deinit(); // frees parsed too
-    // part b's missing biases fail the call after part a is owned: the leak check proves a's planes are freed
-    try std.testing.expectError(error.MissingTensor, owner.stitch(a, &store, "r.", &.{ "a", "b" }));
-    // a complete two-part stitch returns each plane's parts in order, owned by the caller
-    const got = try owner.stitch(a, &store, "r.", &.{ "a", "a" });
-    defer a.free(got.w);
-    defer a.free(got.s);
-    defer a.free(got.b);
-    try std.testing.expectEqual(@as(usize, 2), got.n);
-    try std.testing.expectEqualSlices(u8, &.{ 0xa0, 0xa1, 0xa0, 0xa1 }, got.w);
-    try std.testing.expectEqualSlices(u8, &.{ 0xa2, 0xa3, 0xa2, 0xa3 }, got.s);
-    try std.testing.expectEqualSlices(u8, &.{ 0xa4, 0xa5, 0xa4, 0xa5 }, got.b);
-    // a failure at each of the three concatenations frees the parts and the finished concatenations
-    var failures: usize = 0;
-    for (0..4) |at| {
-        var fail = std.testing.FailingAllocator.init(a, .{ .fail_index = at });
-        const done = owner.stitch(fail.allocator(), &store, "r.", &.{ "a", "a" }) catch |e| {
-            try std.testing.expectEqual(error.OutOfMemory, e);
-            failures += 1;
-            continue;
-        };
-        a.free(done.w);
-        a.free(done.s);
-        a.free(done.b);
-    }
-    try std.testing.expectEqual(@as(usize, 3), failures);
 }

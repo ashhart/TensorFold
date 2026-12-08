@@ -112,7 +112,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return switch (bits) {
                 3 => dequantRow3(weight, scales, biases, dh, row, out),
                 4 => embed.dequant(weight, scales, biases, dh, row, out),
-                8 => dequantRow8(weight, scales, biases, dh, row, out),
+                8 => Self.dequantRow8(weight, scales, biases, dh, row, out),
                 else => error.UnsupportedQuantization,
             };
         }
@@ -132,7 +132,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (w.len != n * k or s.len != n * (k / 32) * 2 or b.len != n * (k / 32) * 2) return error.UnexpectedTensor;
             const out = try gpa.alloc(u16, n * k);
             errdefer gpa.free(out);
-            for (0..n) |r| try dequantRow8(w, s, b, k, r, out[r * k ..][0..k]);
+            for (0..n) |r| try Self.dequantRow8(w, s, b, k, r, out[r * k ..][0..k]);
             return std.mem.sliceAsBytes(out);
         }
 
@@ -205,7 +205,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer gpa.free(out);
             for (ids, 0..) |id, i| {
                 if (id >= wt.vocab) return error.UnexpectedTensor;
-                try dequantRow8(head.w, head.s, head.b, wt.dims, id, out[i * wt.dims ..][0..wt.dims]);
+                try Self.dequantRow8(head.w, head.s, head.b, wt.dims, id, out[i * wt.dims ..][0..wt.dims]);
             }
             return std.mem.sliceAsBytes(out);
         }
@@ -393,7 +393,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var w8: [32]u8 = undefined;
             for (&w8, 0..) |*b, j| b.* = @intCast(j);
             var out8: [32]u16 = undefined;
-            try dequantRow8(&w8, &sc, &bi, 32, 0, &out8);
+            try Self.dequantRow8(&w8, &sc, &bi, 32, 0, &out8);
             for (0..32) |j| try std.testing.expectEqual(bf16Of(@as(f32, @floatFromInt(j)) * 2.0 - 3.0), out8[j]);
         }
 
@@ -445,3 +445,4 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
 pub const SharedGeometry = NS(flashnext_geom.flashnext).SharedGeometry;
 pub const sharedGeometry = NS(flashnext_geom.flashnext).sharedGeometry;
+pub const dequantRow8 = NS(flashnext_geom.flashnext).dequantRow8;
