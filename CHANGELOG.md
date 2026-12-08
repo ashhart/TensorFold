@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1` applies request budgets before expensive work: prompt and rendered-token size, output-token and stop controls, media count and size (including mixed requests), JSON structure size and queue depth; requests within the limits behave as before; off by default (#4522).
+
 - ERNIE 5.5 on CUDA: routed experts from TFQ v6 shards where a folder holds `moe_L{NN}.tffp6`, through `tfq6_moe.launchMoe` on the route each shard's flag names (A16 or A8-Hadamard), each rank on its half of them at two ranks; a folder without them serves as before (#6789, refs #4926). Thanks to @Bizuayeu.
 
 - Metal: the one-row BF16 matvec computes several outputs per SIMD group and shares their input loads, with identical output (Inkling 2, Spark2.5, Llama).
@@ -11,9 +13,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5-27B on Metal: added the dormant `fabric/stage` pipeline-ring stage binding (`qwen27_stage.zig`, `Model.loadStage`, stage-scoped layer loading and keeps) and `tf-qwen27-stage` tool (#2375, @jschmied).
 
 - CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
-
-
-- Server: `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1` applies request budgets before expensive work: prompt and rendered-token size, output-token and stop controls, media count and size (including mixed requests), JSON structure size and queue depth; requests within the limits behave as before; off by default (#4522).
 
 - Added the fabric stage ring Lead (rank 0) driver and TF_STAGE_LAYOUT validation so rank 0 can drive a pipeline ring over TCP with authenticated handshakes and fault detection (#2785, @jschmied).
 
