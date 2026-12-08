@@ -339,7 +339,7 @@ pub const Lanes = struct {
 
     /// Whether the shared prompt store keeps this content-keyed pass, with no prompt logprob rows asked.
     fn cached(self: *const Lanes, s: *const lanes.Stream) bool {
-        return share_mod.of(self.x.e) != null and share_mod.cacheable(s);
+        return share_mod.of(self.x.e) != null and @import("core").kv_prompts.cacheable(s);
     }
 
     /// The stream's slot, its pages (the cache's `adopted` first, given back on a refusal), then its sequence.
