@@ -189,6 +189,8 @@ pub fn Engine(comptime G: type) type {
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
             if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
+            if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
             if (use_exl3) {
