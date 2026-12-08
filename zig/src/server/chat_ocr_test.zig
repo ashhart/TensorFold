@@ -84,10 +84,10 @@ test "ocr chat: image_bytes: an 11 MiB limit accepts a 10.5 MiB data URL that ch
     const ids = [_]u32{ 1, 9, 2 };
     try t.expectError(error.Refused, images.expand(v, null, images.MarkText.text(), &cx, msgs, &ids, 0));
     try t.expectEqualStrings("image data URL exceeds the encoded byte limit", cx.message);
-    const x = (try images.expandWith(v, null, images.MarkText.text(), &cx, msgs, &ids, 0, .{ .each = 11 << 20, .total = 11 << 20 })).?;
+    const x = (try images.expandWith(v, null, images.MarkText.text(), &cx, msgs, &ids, 0, .{ .each = 11 << 20, .total = 11 << 20 }, null)).?;
     try t.expectEqual(@as(u64, image.len), x.images[0].hash);
     // the request's total binds as well: a 10 MiB total refuses the same image under an 11 MiB per-image limit
-    try t.expectError(error.Refused, images.expandWith(v, null, images.MarkText.text(), &cx, msgs, &ids, 0, .{ .each = 11 << 20, .total = 10 << 20 }));
+    try t.expectError(error.Refused, images.expandWith(v, null, images.MarkText.text(), &cx, msgs, &ids, 0, .{ .each = 11 << 20, .total = 10 << 20 }, null));
     try t.expectEqualStrings("image data URL exceeds the encoded byte limit of 10 MB", cx.message);
 }
 
