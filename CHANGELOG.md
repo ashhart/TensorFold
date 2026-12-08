@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Fixed `speech_zonos_tempo_http_test.zig` to initialize `zonos.State.config` after #3875 (#7132).
+
 - CUDA families: validate token ids against each family's embedding vocabulary size at admission and before staging/graph rounds across 11 CUDA families, refusing out-of-range ids before GPU lookup (#3044).
 
 - ZONOS3 Mini: add `condition_values`/`condition_buckets` (loudness, fmax, speaking rate) and `speaker_cfg_scale` speaker guidance on both reference-prefix and speaker-row paths (#3875). Thanks to @BobClawblaw.
