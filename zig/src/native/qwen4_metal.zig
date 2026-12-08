@@ -10,7 +10,7 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.metal_draw.Drawer(M, L, B);
-    pub const Vision = @import("qwen4_vision.zig").Vision;
+    pub const Vision = if (@hasDecl(@import("tensorfold"), "qwen_vl_tower")) @import("qwen4_vision.zig").Vision else void;
     pub const DraftKernels = F.metal_dflash2_kernels.Kernels(M, @import("tensorfold").draft_ops, @import("tensorfold").bf16_topk_gpu);
     pub fn draftKernelBytes() usize {
         return F.metal_dflash2_kernels.device_bytes;
