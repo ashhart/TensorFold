@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the release served at two ranks (`--tp 2`) on two GB10s, each rank on its half of the routed experts, rank 1 replaying rank 0's model calls, with the bundled DSpark draft and the release's conformance profile (#6679, refs #4926). Thanks to @Bizuayeu.
+
 - HIP Flash Next: support HF model.language_model prefix, stored BF16 dense projections, and host-LUT FP8 PLE (@AbrahamCete, #7134).
 
 - Inkling 2 Mini CUDA: run DFlash2 drafts on single live streams and keep shared rounds direct (@jschmied, #7125).
