@@ -4,14 +4,13 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: Baidu's Unlimited-OCR-2 is served on NVIDIA GPUs (sm_89 and up) from its BF16 release: page images through `serve --vision`, one stream, greedy, up to 131,072 tokens, with the Metal family's steps and cuBLASLt for the prompt's projections; its kernels are under the kernel contract, and `tf-cuda-test uocr-decode` checks a reply against the release's torch bf16 dumps with `tf-uocr-decode`'s tie gate (#2077). Thanks to @BobClawblaw.
+
 - Tensor Parallel & Build: stream executable SHA-256 in Flash Next and Hy4-flash rank identity so >= 256 MiB release binaries start under `--tp` without `error.StreamTooLong`, and pre-configure the TP mailbox module in `-Dgpu=<gpu>` product builds so `-Dgpu=spark -Dnvcc=...` no longer panics with `option "nvcc" declared twice` (#7096, closes #7088). Thanks to @jetnet.
 
 - Benchmarks: validate agent comparison receipt rows against the exact per-request schedule from `request_schedule(settings)` so mismatched round, turn, conversation, or kind values fail with `invalid_request_identity` (#6827). Thanks to @AbhikRao.
-- CUDA: Baidu's Unlimited-OCR-2 is served on NVIDIA GPUs (sm_89 and up) from its BF16 release: page images through `serve --vision`, one stream, greedy, up to 131,072 tokens, with the Metal family's steps and cuBLASLt for the prompt's projections; its kernels are under the kernel contract, and `tf-cuda-test uocr-decode` checks a reply against the release's torch bf16 dumps with `tf-uocr-decode`'s tie gate (#2077). Thanks to @BobClawblaw.
 
 - DeepSeek-V4.1 serve: add a deterministic 40-seed streaming-vs-batch DSML tool-parsing fuzz and adversarial host test suite (#6997). Thanks to @mimeding.
-
-
 
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Balanced 3.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6470, refs #6427). Thanks to @supernovae.
 
