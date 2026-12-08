@@ -1,6 +1,12 @@
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
+#include "HAP_perf.h"
 #include "contract_call.h"
+#include "guarded_buffer.h"
+#include "rms_kernel.h"
+#include "rms_request.h"
 #include "tf_scale_contract_rpc.h"
 
 int tf_scale_contract_rpc_open(const char *uri, remote_handle64 *handle) {
@@ -13,17 +19,68 @@ int tf_scale_contract_rpc_close(remote_handle64 handle) {
     return handle == 1 ? 0 : TF_SCALE_BAD_ARGUMENT;
 }
 
+static int valid_fp_mode(void) {
+    // Hexagon USR contains rounding mode in bits 23:22 and trap enables in bits 29:25.
+    uint32_t user_status;
+    __asm__ volatile("%0 = usr" : "=r"(user_status));
+    return (user_status & UINT32_C(0x3ec00000)) == 0;
+}
+
 int tf_scale_contract_rpc_run(remote_handle64 handle, const float *input, int inputLen,
                               float *output, int outputLen, float scale, int variant, int fault) {
     if (handle != 1 || inputLen != outputLen) {
         return TF_SCALE_BAD_ARGUMENT;
     }
 
-    // Hexagon USR contains rounding mode in bits 23:22 and trap enables in bits 29:25.
-    uint32_t user_status;
-    __asm__ volatile("%0 = usr" : "=r"(user_status));
-    if (user_status & UINT32_C(0x3ec00000)) {
+    if (!valid_fp_mode()) {
         return TF_SCALE_FP_MODE_FAILURE;
     }
     return tf_scale_contract_call(input, output, inputLen, scale, variant, fault);
+}
+
+int tf_scale_contract_rpc_run_rms(remote_handle64 handle, const float *input, int inputLen,
+                                  const float *weight, int weightLen, float *output, int outputLen,
+                                  int rows, int width, float eps, int variant, int repetitions, uint64 *cycles) {
+    if (handle != 1 || !input || !weight || !output || !cycles ||
+        !valid_rms_request(rows, width, eps, variant, repetitions) ||
+        inputLen != rows * width || weightLen != width || outputLen != inputLen) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    if (!valid_fp_mode()) {
+        return TF_SCALE_FP_MODE_FAILURE;
+    }
+
+    size_t row_bytes = (size_t)inputLen * sizeof(float);
+    size_t weight_bytes = (size_t)width * sizeof(float);
+    size_t row_allocation = row_bytes + 2 * GUARD_BYTES;
+    unsigned char *memory = malloc(2 * row_allocation + weight_bytes + 2 * GUARD_BYTES);
+    if (!memory) {
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    float *src = guarded_buffer(memory, row_bytes);
+    float *dst = guarded_buffer(memory + row_allocation, row_bytes);
+    float *coeff = guarded_buffer(memory + 2 * row_allocation, weight_bytes);
+    memcpy(src, input, row_bytes);
+    memcpy(coeff, weight, weight_bytes);
+    memset(dst, 0x4d, row_bytes);
+
+    void (*run)(float *, const float *, const float *, int, int, float) =
+        variant ? tf_rms_grouped : tf_rms_serial;
+    run(dst, src, coeff, rows, width, eps);
+    uint64 start = HAP_perf_get_pcycles();
+    __asm__ volatile("" ::: "memory");
+    for (int pass = 0; pass < repetitions; ++pass) {
+        run(dst, src, coeff, rows, width, eps);
+    }
+    __asm__ volatile("" ::: "memory");
+    uint64 elapsed = HAP_perf_get_pcycles() - start;
+    int status = TF_SCALE_INTEGRITY_FAILURE;
+    if (guards_intact(src, row_bytes) && guards_intact(dst, row_bytes) && guards_intact(coeff, weight_bytes) &&
+        memcmp(src, input, row_bytes) == 0 && memcmp(coeff, weight, weight_bytes) == 0) {
+        memcpy(output, dst, row_bytes);
+        *cycles = elapsed;
+        status = 0;
+    }
+    free(memory);
+    return status;
 }
