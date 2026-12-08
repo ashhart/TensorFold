@@ -8,6 +8,7 @@ pub fn TargetFor(comptime Metal: type) type {
         const Self = @This();
         queue: Metal.Queue,
         sets: []const Metal.ResidencySet = &.{},
+        serial_sets: []const Metal.ResidencySet = &.{},
         scratch: ?Metal.Buffer = null, // a few bytes each tick copies within, so its command buffer runs on the GPU
         flush: ?Flush = null, // the sets' waiting changes committed first: while idle, never inside a request
         observer: ?Observer = null,
@@ -24,6 +25,18 @@ pub fn TargetFor(comptime Metal: type) type {
             const pool = Metal.objc.Pool.push();
             defer pool.pop();
             if (t.flush) |f| f.run(f.ctx);
+            if (t.serial_sets.len != 0) {
+                if (t.hold) |h| h.lock(h.ctx);
+                defer if (t.hold) |h| h.unlock(h.ctx);
+                var part = t.*;
+                for (t.serial_sets, 0..) |_, i| {
+                    part.sets = t.serial_sets[i..][0..1];
+                    const cmd = part.probe();
+                    cmd.wait();
+                    if (cmd.failure()) |_| return;
+                }
+                return;
+            }
             _ = t.probe();
         }
 
@@ -179,4 +192,23 @@ test "residency keepalive: optional observer sees the unchanged buffer before co
     Recorded.count = 0;
     _ = t.probe();
     try std.testing.expectEqualSlices(Recorded.Step, &.{ .copy, .observe, .commit }, Recorded.steps[0..Recorded.count]);
+}
+
+test "residency keepalive: detached parts submit serially, never through a busy probe" {
+    const T = TargetFor(Recorded);
+    var owner: u8 = 0;
+    const sets = [2]Recorded.ResidencySet{ .{}, .{} };
+    var t: T = .{ .queue = .{}, .serial_sets = &sets, .scratch = .{}, .flush = .{ .ctx = &owner, .run = Recorded.noteFlush }, .hold = .{ .ctx = &owner, .lock = Recorded.noteLock, .unlock = Recorded.noteUnlock } };
+    Recorded.failed = null;
+    defer Recorded.failed = null;
+    Recorded.count = 0;
+    T.tick(&t);
+    try std.testing.expectEqualSlices(Recorded.Step, &.{ .flush, .lock, .use, .copy, .commit, .wait, .use, .copy, .commit, .wait, .unlock }, Recorded.steps[0..Recorded.count]);
+    Recorded.count = 0;
+    T.busy(&t);
+    try std.testing.expectEqualSlices(Recorded.Step, &.{ .lock, .copy, .commit, .unlock }, Recorded.steps[0..Recorded.count]);
+    Recorded.count = 0;
+    Recorded.failed = "planted GPU failure";
+    T.tick(&t);
+    try std.testing.expectEqualSlices(Recorded.Step, &.{ .flush, .lock, .use, .copy, .commit, .wait, .unlock }, Recorded.steps[0..Recorded.count]);
 }

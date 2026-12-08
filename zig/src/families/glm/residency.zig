@@ -21,10 +21,14 @@ pub fn wire(e: *Engine, io: std.Io) void {
         return;
     };
     if (e.residency) |*r| {
+        const mode = platform.getenv("GLM_RESIDENCY_REQUEST_ONLY") orelse "";
+        const serial = std.mem.eql(u8, mode, "2");
+        if (serial or std.mem.eql(u8, mode, "1")) r.detachFromSubmissions();
         e.arena.follow = r.follow();
         r.held.trace = e.boundary_trace;
         e.keepalive_target = r.target();
         if (e.boundary_trace) |t| e.keepalive_target.observer = .{ .ctx = t, .before = idleTrace };
+        if (serial) e.keepalive_target.serial_sets = r.sets();
     }
 }
 
