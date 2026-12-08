@@ -171,7 +171,7 @@ test "responses input tokens: a body POST /v1/responses refuses gets the same st
     const refused = [_][]const u8{
         "{",                                                        "[1]",
         "{\"input\":[]}",                                           "{\"input\":\"x\",\"tools\":[{\"type\":\"web_search\"}]}",
-        "{\"input\":\"x\",\"background\":true}",                    "{\"input\":\"x\",\"truncation\":\"auto\"}",
+        "{\"input\":\"x\",\"background\":true,\"store\":false}",    "{\"input\":\"x\",\"truncation\":\"auto\"}",
         "{\"input\":\"x\",\"previous_response_id\":\"resp_gone\"}", "{\"input\":\"x\",\"logprobs\":true}",
         "{\"input\":\"x\",\"temperature\":\"hot\"}",                "{\"input\":\"x\",\"text\":{\"format\":{\"type\":\"bogus\"}}}",
         "{\"input\":[{\"role\":\"robot\",\"content\":\"x\"}]}",     "{\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:x\"}]}]}",
