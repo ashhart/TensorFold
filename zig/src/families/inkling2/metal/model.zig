@@ -332,6 +332,7 @@ pub const Model = struct {
         errdefer m.queue.deinit();
         m.checkpoint = ck.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
+        m.affine4 = null;
         m.tfq3_tables = null;
         m.tfq4_tables = null;
         m.tfq3_maps = .empty;

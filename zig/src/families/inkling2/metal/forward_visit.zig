@@ -134,10 +134,10 @@ pub fn visit(m: *const Model, e: *mtl.ComputeEncoder, s: *state.Scratch, v: *con
         try projectPrompt(m, e.*, true, w.attn.wr, q_input, at(s.rel_raw, 0), rows);
         try projectPrompt(m, e.*, true, w.attn.sink, q_input, at(s.sink, 0), rows);
         try projectPrompt(m, e.*, true, w.attn.gate, q_input, at(s.gate, 0), rows);
-    } else if (!projection.encodeMissingVisitProjections(mtl.ComputeEncoder, m, e.*, .{
-        .{ .weight = w.attn.wq, .input = q_input, .out = at(s.q_raw, 0) },  .{ .weight = w.attn.wk, .input = knorm, .out = at(s.k_raw, 0) },
-        .{ .weight = w.attn.wv, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr, .input = q_input, .out = at(s.rel_raw, 0) },
-        .{ .weight = w.attn.sink, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate, .input = q_input, .out = at(s.gate, 0) },
+    } else if (w.attn.wq == .affine4 or !projection.encodeMissingVisitProjections(mtl.ComputeEncoder, m, e.*, .{
+        .{ .weight = w.attn.wq.bf16, .input = q_input, .out = at(s.q_raw, 0) },  .{ .weight = w.attn.wk.bf16, .input = knorm, .out = at(s.k_raw, 0) },
+        .{ .weight = w.attn.wv.bf16, .input = vnorm, .out = at(s.v_raw, 0) },    .{ .weight = w.attn.wr.bf16, .input = q_input, .out = at(s.rel_raw, 0) },
+        .{ .weight = w.attn.sink.bf16, .input = q_input, .out = at(s.sink, 0) }, .{ .weight = w.attn.gate.bf16, .input = q_input, .out = at(s.gate, 0) },
     }, rows)) attention_dense.project(m, e.*, w, s, knorm, vnorm, rows, project);
     e.barrier();
     try attendSegments(m, e, s, v, segments, seg_meta, meta_override, decode, prompt, trace, scope, visit_index);

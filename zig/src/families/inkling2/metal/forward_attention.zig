@@ -50,7 +50,7 @@ fn stageConvInput(m: *const Model, e: mtl.ComputeEncoder, s: *const state.Scratc
     return taps;
 }
 
-fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, weight: ck.Tensor, out: Ref, base: usize, rows: usize, is_tree: bool) void {
+pub fn staticPostConv(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, cache: *state.Cache, slot: usize, conv_state: usize, raw: Ref, weight: ck.Tensor, out: Ref, base: usize, rows: usize, is_tree: bool) void {
     const channels = state.convWidth(conv_state);
     const taps = stageConvInput(m, e, s, cache, slot, conv_state, raw, base, rows);
     e.barrier();
