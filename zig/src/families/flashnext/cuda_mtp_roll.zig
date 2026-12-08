@@ -33,6 +33,70 @@ pub fn lateRoll(o: anytype, seq: *prompt.Seq, d: *Draft, keep: usize) !void {
     try cuda.launch.launch(o.e.batch_k.late_roll, .{ .grid = .{ .x = @intCast((widest + 255) / 256), .y = @intCast(n) }, .block = .{ .x = 256 } }, o.e.stream.*, &a);
 }
 
+/// Batched fn_late_roll across multiple streams in one upload + one launch (fallbacks to single-lane rollback).
+pub fn lateRollMany(o: anytype, seqs: []const *prompt.Seq, ds: []const *Draft, keeps: []const usize) !void {
+    const e = o.e;
+    const k = &e.batch_k;
+    const s = if (e.batch_s) |*bs| bs else return error.CannotRewind;
+    const lrl = k.late_roll_lanes orelse {
+        for (seqs, ds, keeps) |seq, d, kp| try o.rollback(seq, d, kp);
+        return;
+    };
+    const linear_n = wt.linear_n;
+    const jobs_per_lane = linear_n + 1;
+    if (ds.len == 0) return;
+    if (ds.len == 1 or ds.len * jobs_per_lane > parts.dev_roll_max) {
+        for (seqs, ds, keeps) |seq, d, kp| try o.rollback(seq, d, kp);
+        return;
+    }
+    for (seqs, ds, keeps) |seq, d, kp| {
+        if (kp == 0 or kp > d.rows) return error.CannotRewind;
+        if (kp < d.rows and (!d.open or d.log == null)) return error.CannotRewind;
+        if (!d.layout.heads.eql(seq.heads)) return error.DraftHeads;
+    }
+    for (e.layers[0..e.n_layers]) |*lw| if (lw.linear) {
+        _ = try k.gdnSet(lw.heads);
+        if (!lw.heads.eql(seqs[0].heads)) return error.DraftHeads;
+    };
+    try s.ready();
+    const dev = s.hostLanesDev();
+    const jobs: []parts.RollBatchJob = @alignCast(std.mem.bytesAsSlice(parts.RollBatchJob, dev[parts.dev_roll_off .. parts.dev_roll_off + parts.dev_roll_max * @sizeOf(parts.RollBatchJob)]));
+    var nj: usize = 0;
+    for (seqs, ds, keeps) |seq, d, kp| {
+        seq.fed = d.fed0 + kp;
+        var hist = d.history;
+        for (d.ids[0..kp]) |t| hist = .{ hist[1], t };
+        seq.history = hist;
+        if (kp == d.rows) {
+            d.settle(seq);
+            continue;
+        }
+        var li: usize = 0;
+        const proj_stride = if (d.recover_ssm) gdn.conv_dim else gdn.proj_width;
+        for (e.layers[0..e.n_layers], 0..) |*lw, layer| {
+            if (!lw.linear) continue;
+            const lk = d.keep.layers[layer];
+            jobs[nj] = .{ .win = seq.conv[li].ptr, .hist = lk.hist, .rows = lk.proj, .stride = @intCast(proj_stride), .taps = @intCast(gdn.taps - 1), .c = @intCast(gdn.conv_dim), .keep = @intCast(kp) };
+            nj += 1;
+            li += 1;
+        }
+        jobs[nj] = .{ .win = seq.tail.ptr, .hist = d.saved.ptr + d.layout.tail_at, .rows = d.saved.ptr + d.layout.nrow_at, .stride = @intCast(wt.wide), .taps = @intCast(wt.ple_tail_n), .c = @intCast(wt.wide), .keep = @intCast(kp) };
+        nj += 1;
+        d.keptLate(kp);
+        d.rows = kp;
+        d.open = false;
+    }
+    if (nj == 0) return;
+    const dst = s.lanes_dev + parts.dev_roll_off;
+    try s.upload(dst, std.mem.sliceAsBytes(jobs[0..nj]));
+    try s.uploaded();
+    var a: cuda.Args = .{};
+    a.add(dst);
+    a.add(cint(nj));
+    const widest = @max(gdn.conv_dim, wt.wide);
+    try cuda.launch.launch(lrl, .{ .grid = .{ .x = @intCast((widest + 255) / 256), .y = @intCast(nj) }, .block = .{ .x = 256 } }, e.stream.*, &a);
+}
+
 /// The kept rows replayed on the window's start state (device work alone: a graph holds it).
 const Replay = struct {
     e: *prompt.Engine,

@@ -59,6 +59,8 @@ const Fns = struct {
     mix_h: cuda.Function,
     ple_gate: cuda.Function,
     ple_conv: cuda.Function,
+    ple_conv_lanes: ?cuda.Function = null,
+    ple_shift_lanes: ?cuda.Function = null,
     add_streams: cuda.Function,
     prep: cuda.Function,
     prep_media: cuda.Function,
@@ -165,6 +167,8 @@ pub const Glue = struct {
             .mix_h = try g.hc.function("fn_hc_mix_h"),
             .ple_gate = try g.hc.function("fn_ple_gate"),
             .ple_conv = try g.hc.function("fn_ple_conv"),
+            .ple_conv_lanes = g.hc.function("fn_ple_conv_lanes") catch null,
+            .ple_shift_lanes = g.hc.function("fn_ple_shift_lanes") catch null,
             .add_streams = try g.hc.function("fn_add_streams"),
             .prep = try g.attn.function("fn_attn_prep"),
             .prep_media = try g.attn.function("fn_attn_prep_media"),
@@ -594,6 +598,25 @@ pub const Glue = struct {
         a.add(eps);
         ints(&a, &.{ dims, streams, taps, dilation });
         try go(g.f.ple_conv, s, .{ rows, cdiv(streams * dims, 512), 1 }, 512, 0, &a);
+    }
+
+    pub fn hasPleLanes(g: *const Glue) bool {
+        return g.f.ple_conv_lanes != null and g.f.ple_shift_lanes != null;
+    }
+
+    pub fn pleConvLanes(g: *const Glue, s: cuda.Stream, gated: u64, pss: u64, norm_conv: u64, conv_w: u64, h: u64, nrow: u64, jobs: u64, eps: f32, widest: usize, n_lanes: usize, dims: usize, streams: usize, taps: usize, dilation: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ gated, pss, norm_conv, conv_w, h, nrow, jobs });
+        a.add(eps);
+        ints(&a, &.{ dims, streams, taps, dilation });
+        try go(g.f.ple_conv_lanes.?, s, .{ widest, cdiv(streams * dims, 512), n_lanes }, 512, 0, &a);
+    }
+
+    pub fn pleShiftLanes(g: *const Glue, s: cuda.Stream, nrow: u64, jobs: u64, n_lanes: usize, taps: usize, wide: usize) !void {
+        var a: cuda.Args = .{};
+        ptrs(&a, &.{ nrow, jobs });
+        ints(&a, &.{ taps, wide });
+        try go(g.f.ple_shift_lanes.?, s, .{ cdiv(wide, 256), n_lanes, 1 }, 256, 0, &a);
     }
 
     /// Router logits [rows, experts + 1] fp32: the experts' rows, then the shared expert's gate row (core route rows).

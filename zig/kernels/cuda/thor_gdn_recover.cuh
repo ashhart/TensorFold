@@ -469,3 +469,128 @@ extern "C" __global__ void __launch_bounds__(256)
         dst[i] = src[i];
     }
 }
+
+// Device-table variants (pass 8-byte device pointer instead of 2.5 KiB struct by value -> invariant CUDA Graph replay).
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_lanes_front_dev_v32(const __nv_bfloat16* __restrict__ cw, const float* __restrict__ a_log,
+                                    const float* __restrict__ dt_bias, float* __restrict__ qn, float* __restrict__ kn,
+                                    float* __restrict__ v, float* __restrict__ gb, int log_rows,
+                                    const thor_gdn_rec::FrontLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const FrontLane& l = t->l[blockIdx.z];
+    if (static_cast<int>(blockIdx.x) >= l.rows) return;
+    float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    if (l.log != nullptr) {
+        float* vl = l.log + static_cast<size_t>(log_rows) * NK * DK;
+        gdn_front_rn<true>(l.proj, l.conv, cw, a_log, dt_bias, q, l.log, vl, vl + static_cast<size_t>(log_rows) * NV * DV,
+                           l.ctl, log_rows);
+    } else {
+        gdn_front_rn<false>(l.proj, l.conv, cw, a_log, dt_bias, q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                            v + static_cast<size_t>(l.row0) * NV * DV, gb + static_cast<size_t>(l.row0) * NV * 2,
+                            nullptr, 1);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_gdn_recover_lanes_chain_dev_v32(const float* __restrict__ qn, const float* __restrict__ kn,
+                                            const float* __restrict__ v, const float* __restrict__ gb,
+                                            float* __restrict__ ys, int log_rows, int store_above,
+                                            const thor_gdn_rec::RecoverLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    const RecoverLane& l = t->l[blockIdx.z];
+    const float* q = qn + static_cast<size_t>(l.row0) * NK * DK;
+    float* y = ys + static_cast<size_t>(l.row0) * NV * DV;
+    if (l.log != nullptr) {
+        recover_chain_body(q, l.log, l.ctl, log_rows, store_above, l.state, l.rows, y);
+    } else {
+        inplace_chain_body(q, kn + static_cast<size_t>(l.row0) * NK * DK,
+                           v + static_cast<size_t>(l.row0) * NV * DV,
+                           gb + static_cast<size_t>(l.row0) * NV * 2,
+                           l.state, l.rows, y);
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_gdn_lanes_keep_shift_dev_v32(const thor_gdn_rec::KeepShiftLanes* __restrict__ t) {
+    using namespace thor_gdn_rec;
+    constexpr int C_U4 = C_DIM / 8;
+    constexpr int PW_U4 = PW_DIM / 8;
+    const int c4 = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (c4 >= C_U4) return;
+    const KeepShiftLane& l = t->l[blockIdx.y];
+    uint4* conv4 = reinterpret_cast<uint4*>(l.conv);
+    const uint4* proj4 = reinterpret_cast<const uint4*>(l.proj);
+    uint4 h0 = conv4[0 * C_U4 + c4];
+    uint4 h1 = conv4[1 * C_U4 + c4];
+    uint4 h2 = conv4[2 * C_U4 + c4];
+    if (l.keep_hist != nullptr) {
+        uint4* kh4 = reinterpret_cast<uint4*>(l.keep_hist);
+        kh4[0 * C_U4 + c4] = h0;
+        kh4[1 * C_U4 + c4] = h1;
+        kh4[2 * C_U4 + c4] = h2;
+    }
+    uint4* kp4 = reinterpret_cast<uint4*>(l.keep_proj);
+    const int rows = l.rows;
+    for (int r = 0; r < rows; ++r) {
+        const uint4 p = proj4[static_cast<size_t>(r) * PW_U4 + c4];
+        if (kp4 != nullptr) kp4[static_cast<size_t>(r) * C_U4 + c4] = p;
+        h0 = h1;
+        h1 = h2;
+        h2 = p;
+    }
+    conv4[0 * C_U4 + c4] = h0;
+    conv4[1 * C_U4 + c4] = h1;
+    conv4[2 * C_U4 + c4] = h2;
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_batch_copy_u4_dev(const thor_gdn_rec::CopyU4Batch* __restrict__ b) {
+    const int lane_i = blockIdx.y;
+    if (lane_i >= b->n) return;
+    const thor_gdn_rec::CopyU4Item& it = b->item[lane_i];
+    if (it.n_u4 <= 0) return;
+    uint4* dst = reinterpret_cast<uint4*>(it.dst);
+    const uint4* src = reinterpret_cast<const uint4*>(it.src);
+    for (int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x); i < it.n_u4;
+         i += static_cast<int>(gridDim.x * blockDim.x)) {
+        dst[i] = src[i];
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(64)
+    tf_thor_batch_u32_set_dev(const thor_gdn_rec::U32SetBatch* __restrict__ b) {
+    const int i = threadIdx.x;
+    if (i < b->n) {
+        *reinterpret_cast<uint32_t*>(b->item[i].dst) = b->item[i].val;
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(256)
+    tf_thor_batch_copy_bytes_dev(const thor_gdn_rec::CopyU4Batch* __restrict__ b) {
+    const int lane_i = blockIdx.y;
+    if (lane_i >= b->n) return;
+    const thor_gdn_rec::CopyU4Item& it = b->item[lane_i];
+    const int n_bytes = it.n_u4;
+    if (n_bytes <= 0 || it.dst == 0) return;
+    const int tid = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    const int stride = static_cast<int>(gridDim.x * blockDim.x);
+    if (((it.dst | it.src) & 15ULL) == 0) {
+        const int n_u4 = n_bytes >> 4;
+        uint4* dst4 = reinterpret_cast<uint4*>(it.dst);
+        const uint4* src4 = reinterpret_cast<const uint4*>(it.src);
+        for (int i = tid; i < n_u4; i += stride) dst4[i] = src4[i];
+        const int rem0 = n_u4 << 4;
+        for (int b_i = rem0 + tid; b_i < n_bytes; b_i += stride) {
+            reinterpret_cast<uint8_t*>(it.dst)[b_i] = reinterpret_cast<const uint8_t*>(it.src)[b_i];
+        }
+    } else if (((it.dst | it.src | static_cast<uint64_t>(n_bytes)) & 1ULL) == 0) {
+        const int n_u16 = n_bytes >> 1;
+        uint16_t* dst2 = reinterpret_cast<uint16_t*>(it.dst);
+        const uint16_t* src2 = reinterpret_cast<const uint16_t*>(it.src);
+        for (int i = tid; i < n_u16; i += stride) dst2[i] = src2[i];
+    } else {
+        uint8_t* dst1 = reinterpret_cast<uint8_t*>(it.dst);
+        const uint8_t* src1 = reinterpret_cast<const uint8_t*>(it.src);
+        for (int i = tid; i < n_bytes; i += stride) dst1[i] = src1[i];
+    }
+}

@@ -26,21 +26,29 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
             try self.copy(self.hooks.streams, s.h, n * wide * 2);
             var row0: usize = 0;
             const gdn_rec = @import("cuda_gdn_recover.zig");
+            const parts = @import("cuda_batch_state.zig");
             if (self.lanes.len >= 2 and self.lanes.len <= gdn_rec.max_lanes) {
                 if (self.k.gdn_recover) |rec| {
-                    var copies: gdn_rec.CopyU4Batch = .{};
-                    for (self.lanes) |l| {
-                        const bytes = l.rows * wide * 2;
-                        const src = s.h + row0 * wide * 2;
-                        if (l.streams != 0 and bytes > 0) {
-                            if (((l.streams | src | bytes) & 15) == 0) {
-                                copies.item[@intCast(copies.n)] = .{ .dst = l.streams, .src = src, .n_u4 = @intCast(bytes / 16) };
-                                copies.n += 1;
-                            } else try self.copy(l.streams, src, bytes);
+                    const dev_ok = if (@hasField(@TypeOf(s.*), "lanes_dev_streams_ok")) s.lanes_dev_streams_ok else false;
+                    if (dev_ok and rec.batch_copy_u4_dev != null) {
+                        var widest: usize = 0;
+                        for (self.lanes) |l| widest = @max(widest, l.rows);
+                        try rec.batchCopyU4Dev(self.stream, s.lanes_dev + parts.dev_streams_off, widest * (wide * 2 / 16), self.lanes.len);
+                    } else {
+                        var copies: gdn_rec.CopyU4Batch = .{};
+                        for (self.lanes) |l| {
+                            const bytes = l.rows * wide * 2;
+                            const src = s.h + row0 * wide * 2;
+                            if (l.streams != 0 and bytes > 0) {
+                                if (((l.streams | src | bytes) & 15) == 0) {
+                                    copies.item[@intCast(copies.n)] = .{ .dst = l.streams, .src = src, .n_u4 = @intCast(bytes / 16) };
+                                    copies.n += 1;
+                                } else try self.copy(l.streams, src, bytes);
+                            }
+                            row0 += l.rows;
                         }
-                        row0 += l.rows;
+                        if (copies.n > 0) try rec.batchCopyU4(self.stream, copies);
                     }
-                    if (copies.n > 0) try rec.batchCopyU4(self.stream, copies);
                 } else {
                     for (self.lanes) |l| {
                         try self.copy(l.streams, s.h + row0 * wide * 2, l.rows * wide * 2);
@@ -55,7 +63,7 @@ pub fn head(self: anytype, logits_host: ?[]u8) !void {
             }
             try self.readoutKeep(self.m.mixer, 0, n, mixer_keep);
             const out = if (self.hooks.logits_out != 0) self.hooks.logits_out else return error.UnexpectedTensor;
-            if (if (logits_host == null) fast(self, n) else null) |h2| try h2.project(self, self.m.head.native.?, out, n, self.hooks.head_k) else try self.projectHead(out, n);
+            if (if (logits_host == null) fast(self, n) else null) |h2| try h2.projectBest(self, self.m.head.native.?, out, n, self.hooks.head_k, self.hooks.head2_best) else try self.projectHead(out, n);
             row0 = 0;
             for (self.lanes) |l| {
                 try self.copy(l.logits, out + row0 * vocab * 2, l.rows * vocab * 2);

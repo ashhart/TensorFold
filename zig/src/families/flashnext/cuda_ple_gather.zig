@@ -3,10 +3,12 @@ const std = @import("std");
 const pool = @import("cuda_ple_pool.zig");
 
 pub fn run(g: anytype, ids: []const i64, out: []u16) !void {
-    const order = try g.gpa.alloc(usize, ids.len);
-    defer g.gpa.free(order);
-    const heads = try g.gpa.alloc(usize, ids.len);
-    defer g.gpa.free(heads);
+    var order_stk: [2048]usize = undefined;
+    var heads_stk: [2048]usize = undefined;
+    const order = if (ids.len <= order_stk.len) order_stk[0..ids.len] else try g.gpa.alloc(usize, ids.len);
+    defer if (ids.len > order_stk.len) g.gpa.free(order);
+    const heads = if (ids.len <= heads_stk.len) heads_stk[0..ids.len] else try g.gpa.alloc(usize, ids.len);
+    defer if (ids.len > heads_stk.len) g.gpa.free(heads);
     for (order, 0..) |*v, i| v.* = i;
     const Sort = struct {
         fn less(keys: []const i64, a: usize, b: usize) bool {

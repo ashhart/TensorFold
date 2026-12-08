@@ -491,6 +491,83 @@ extern "C" __global__ void __launch_bounds__(512) fn_ple_conv(const __nv_bfloat1
     NROW[at] = __float2bfloat16_rn(__fmul_rn(__fmul_rn(g, rinv), NC[e]));
 }
 
+namespace fn_hc {
+struct alignas(16) PleLaneJob {
+    __nv_bfloat16* tail;
+    int row0;
+    int rows;
+};
+}  // namespace fn_hc
+
+// Device-table multi-lane ple_conv: grid (widest, (w+511)/512, n_lanes), block (512). Exact bit-match to fn_ple_conv.
+extern "C" __global__ void __launch_bounds__(512) fn_ple_conv_lanes(
+    const __nv_bfloat16* __restrict__ GATED, const float* __restrict__ PSS, const float* __restrict__ NC,
+    const __nv_bfloat16* __restrict__ CW, __nv_bfloat16* __restrict__ H, __nv_bfloat16* __restrict__ NROW,
+    const fn_hc::PleLaneJob* __restrict__ jobs, float eps, int D, int S, int TAPS, int DIL) {
+    const fn_hc::PleLaneJob jb = jobs[blockIdx.z];
+    const int r = blockIdx.x;
+    if (r >= jb.rows) return;
+    const int w = S * D, nt = (TAPS - 1) * DIL;
+    const int e = blockIdx.y * blockDim.x + threadIdx.x;
+    if (e >= w) return;
+    const int s = e / D;
+    const float fd = static_cast<float>(D);
+    const size_t base = static_cast<size_t>(jb.row0) * w;
+    const __nv_bfloat16* Gl = GATED + base;
+    const float* Pl = PSS + static_cast<size_t>(jb.row0) * S;
+    __nv_bfloat16* Hl = H + base;
+    __nv_bfloat16* Nl = NROW + base;
+    float acc = 0.0f;
+    for (int t = 0; t < TAPS; ++t) {
+        const int at = r + t * DIL;
+        float xv;
+        if (at < nt) {
+            xv = bf(jb.tail[static_cast<long long>(at) * w + e]);
+        } else {
+            const int rr = at - nt;
+            const float rinv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(Pl[rr * S + s], fd), eps)));
+            xv = rbf(__fmul_rn(__fmul_rn(bf(Gl[static_cast<long long>(rr) * w + e]), rinv), NC[e]));
+        }
+        acc = __fmaf_rn(bf(CW[static_cast<long long>(e) * TAPS + t]), xv, acc);
+    }
+    const float act = bsilu(rbf(acc));
+    const float g = bf(Gl[static_cast<long long>(r) * w + e]);
+    const float ple = rbf(__fadd_rn(g, act));
+    const long long at = static_cast<long long>(r) * w + e;
+    Hl[at] = __float2bfloat16_rn(__fadd_rn(bf(Hl[at]), ple));
+    const float rinv = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(Pl[r * S + s], fd), eps)));
+    Nl[at] = __float2bfloat16_rn(__fmul_rn(__fmul_rn(g, rinv), NC[e]));
+}
+
+// Device-table multi-lane n-gram tail shift: grid ((w+255)/256, n_lanes), block (256).
+extern "C" __global__ void __launch_bounds__(256) fn_ple_shift_lanes(
+    const __nv_bfloat16* __restrict__ NROW, const fn_hc::PleLaneJob* __restrict__ jobs, int taps, int w) {
+    const int ch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ch >= w) return;
+    const fn_hc::PleLaneJob jb = jobs[blockIdx.y];
+    const __nv_bfloat16* rows = NROW + static_cast<size_t>(jb.row0) * w;
+    if (taps == 9) {
+        __nv_bfloat16 tmp[9];
+#pragma unroll
+        for (int j = 0; j < 9; ++j) {
+            const int src = j + jb.rows;
+            tmp[j] = src < 9 ? jb.tail[static_cast<long long>(src) * w + ch]
+                             : rows[static_cast<long long>(src - 9) * w + ch];
+        }
+#pragma unroll
+        for (int j = 0; j < 9; ++j) jb.tail[static_cast<long long>(j) * w + ch] = tmp[j];
+        return;
+    }
+    __shared__ __nv_bfloat16 s_tmp[256][16];
+    const int tid = threadIdx.x;
+    for (int j = 0; j < taps; ++j) {
+        const int src = j + jb.rows;
+        s_tmp[tid][j] = src < taps ? jb.tail[static_cast<long long>(src) * w + ch]
+                                   : rows[static_cast<long long>(src - taps) * w + ch];
+    }
+    for (int j = 0; j < taps; ++j) jb.tail[static_cast<long long>(j) * w + ch] = s_tmp[tid][j];
+}
+
 // glue._add_streams: out[r, s] = bf16(e[r] + hs[r, s]), the MTP head's input streams.
 extern "C" __global__ void fn_add_streams(const __nv_bfloat16* __restrict__ E, const __nv_bfloat16* __restrict__ HS,
                                           __nv_bfloat16* __restrict__ OUT, int D, int S) {

@@ -52,6 +52,10 @@ pub fn matching(sm: ?mtp.Sampling, masks: []const u32, k: usize) bool {
 }
 
 pub fn drawsMany(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32) !void {
+    return drawsManyEx(h, st, a, scores, ds, sms, masks, outs, false);
+}
+
+pub fn drawsManyEx(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, scores: u64, ds: []const *mtp.Draft, sms: []const ?mtp.Sampling, masks: []const []const u32, outs: []const []u32, pre_best: bool) !void {
     if (ds.len != sms.len or ds.len != masks.len or ds.len != outs.len) return error.ProposalScoreShape;
     const b = h.draw_batch;
     var rows: usize = 0;
@@ -66,7 +70,7 @@ pub fn drawsMany(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, scor
     // a lone stream has nothing to share: its own draw skips the group's whole-buffer download
     const group = b.on and ds.len > 1;
     if (group and (greedy or k != 0)) {
-        if (greedy) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
+        if (greedy and !pre_best) try h.best(st, scores, vocab, vocab, rows, b.device.ptr);
         if (k != 0) try h.topk(st, scores, vocab, vocab, rows, k, b.device.ptr + vals_at, b.device.ptr + cols_at);
         try st.synchronize();
         if (@import("cuda_head2.zig").current) |h2| h2.report(st);

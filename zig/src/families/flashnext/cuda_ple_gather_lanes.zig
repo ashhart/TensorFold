@@ -46,6 +46,32 @@ pub fn earlyOn(g: *batch_state.Gather, on: bool) bool {
     return true;
 }
 
+/// Asynchronous NVMe warm-up of future token PLE rows (phase 0 = pending during HeadMany, phase 1 = chain after).
+pub fn warmTokens(g: *const ple.Ngram, hists: []const [2]i64, pendings: []const u32, chains: ?[]const []const u32) void {
+    const direct = g.direct orelse return;
+    if (hists.len == 0 or g.hash.n - 1 != 2) return;
+    const heads = g.hash.heads;
+    var row_ids: [2048]i64 = undefined;
+    var at: usize = 0;
+    for (hists, pendings, 0..) |h0, ptok, i| {
+        var hist = h0;
+        if (chains) |chs| {
+            hist = .{ hist[1], ptok };
+            for (chs[i]) |tok| {
+                if (at + heads > row_ids.len) break;
+                ple.lastIds(g.hash, &hist, @intCast(tok), row_ids[at..][0..heads]) catch break;
+                hist = .{ hist[1], @intCast(tok) };
+                at += heads;
+            }
+        } else {
+            if (at + heads > row_ids.len) break;
+            ple.lastIds(g.hash, &hist, @intCast(ptok), row_ids[at..][0..heads]) catch continue;
+            at += heads;
+        }
+    }
+    if (at > 0) direct.enqueueWarm(g, row_ids[0..at]);
+}
+
 /// `Ngram.rows` over several streams' rows in one pool call; each stream's rows follow the one before it.
 pub fn rowsMany(g: *const ple.Ngram, parts: []const Part) !void {
     const heads = g.hash.heads;
@@ -60,8 +86,9 @@ pub fn rowsMany(g: *const ple.Ngram, parts: []const Part) !void {
     for (parts[1..], 0..) |q, k| if (q.out.ptr != parts[k].out.ptr + parts[k].out.len) return error.UnexpectedTensor;
     var hists: [max_lanes][ple.max_n]i64 = undefined;
     const items = total * heads;
-    const ids = try g.gpa.alloc(i64, items);
-    defer g.gpa.free(ids);
+    var ids_stk: [2048]i64 = undefined;
+    const ids = if (items <= ids_stk.len) ids_stk[0..items] else try g.gpa.alloc(i64, items);
+    defer if (items > ids_stk.len) g.gpa.free(ids);
     var at: usize = 0;
     for (parts, 0..) |q, k| {
         const hist = &hists[k];
@@ -84,16 +111,45 @@ pub fn rowsMany(g: *const ple.Ngram, parts: []const Part) !void {
         const split: ple.Ngram.Split = .{ .g = g, .ids = ids, .out = out, .per = (items + n_threads - 1) / n_threads };
         try g.pool.?.run(n_threads, .{ .ctx = &split, .run = ple.Ngram.Split.part });
     }
-    for (parts) |q| {
-        for (0..q.tokens.len) |t| {
-            const row = q.out[t * w ..][0..w];
-            if (g.format == .mlx and g.scale != 1) {
-                for (row) |*v| {
-                    const f: f32 = @bitCast(@as(u32, v.*) << 16);
-                    v.* = ple.toBf16(f * g.scale);
+    const SumSplit = struct {
+        parts: []const Part,
+        g: *const ple.Ngram,
+        w: usize,
+        per: usize,
+        fn part(ctx: *const anyopaque, part_index: usize) anyerror!void {
+            const self: *const @This() = @ptrCast(@alignCast(ctx));
+            const lo = @min(self.parts.len, part_index * self.per);
+            const hi = @min(self.parts.len, lo + self.per);
+            for (self.parts[lo..hi]) |q| {
+                for (0..q.tokens.len) |t| {
+                    const row = q.out[t * self.w ..][0..self.w];
+                    if (self.g.format == .mlx and self.g.scale != 1) {
+                        for (row) |*v| {
+                            const f: f32 = @bitCast(@as(u32, v.*) << 16);
+                            v.* = ple.toBf16(f * self.g.scale);
+                        }
+                    }
+                    ple.sumGroups(row, q.xs[t * (self.w / 32) ..][0 .. self.w / 32]);
                 }
             }
-            ple.sumGroups(row, q.xs[t * (w / 32) ..][0 .. w / 32]);
+        }
+    };
+    const sum_threads = @min(ple_pool.max_parts, parts.len / 2);
+    if (g.pool != null and total >= 16 and sum_threads > 1) {
+        const sp: SumSplit = .{ .parts = parts, .g = g, .w = w, .per = (parts.len + sum_threads - 1) / sum_threads };
+        try g.pool.?.run(sum_threads, .{ .ctx = &sp, .run = SumSplit.part });
+    } else {
+        for (parts) |q| {
+            for (0..q.tokens.len) |t| {
+                const row = q.out[t * w ..][0..w];
+                if (g.format == .mlx and g.scale != 1) {
+                    for (row) |*v| {
+                        const f: f32 = @bitCast(@as(u32, v.*) << 16);
+                        v.* = ple.toBf16(f * g.scale);
+                    }
+                }
+                ple.sumGroups(row, q.xs[t * (w / 32) ..][0 .. w / 32]);
+            }
         }
     }
     for (parts, 0..) |q, k| @memcpy(q.history, hists[k][0..q.history.len]);

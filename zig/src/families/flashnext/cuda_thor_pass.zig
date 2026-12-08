@@ -94,7 +94,7 @@ pub fn wantsY16(pass: anytype, world: usize, n: usize, pt: usize, l: cuda.expert
     if (!isPrompt(pass)) return false;
     const t = pass.k.thor orelse return false;
     const ok_wb = if (pass.k.thor_hc) |th| th.slots == .bf16 else (dims == 2048 and pass.k.thor_moe_slots == .bf16 and pass.tri.writebackOwned());
-    return ok_wb and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and pt >= 64 and cuda.thor_experts.Thor.takes(l, .down_f32);
+    return ok_wb and t.y16 != null and world == 1 and n >= thor_hc.min_rows and pass.s.slots == wt.slots and (pt >= 64 or (pt == 32 and t.b36_32 != null)) and cuda.thor_experts.Thor.takes(l, .down_f32);
 }
 
 /// Whether shared expert down skips scatter so writeback reads s.shared_out directly (prompt passes only).

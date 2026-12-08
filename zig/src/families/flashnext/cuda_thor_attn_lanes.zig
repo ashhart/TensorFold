@@ -62,6 +62,7 @@ pub const AttnLanes64 = struct {
     scores: cuda.Function,
     select: cuda.Function,
     chunks: cuda.Function,
+    chunks_g8: ?cuda.Function,
     merge: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !?AttnLanes64 {
@@ -77,6 +78,7 @@ pub const AttnLanes64 = struct {
             .scores = mod.function("tf_thor_qsa_scores_lanes64") catch return null,
             .select = mod.function("tf_thor_qsa_select_lanes64") catch return null,
             .chunks = mod.function("tf_thor_kv4_chunks_lanes64") catch return null,
+            .chunks_g8 = mod.function("tf_thor_kv4_chunks_lanes64_g8") catch return null,
             .merge = mod.function("tf_thor_attn_merge_lanes64") catch return null,
         };
     }
@@ -171,7 +173,7 @@ pub fn attn64(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
     }
     // 3. QSA scores (grid rounded to 64-block score_grid buckets so SharedKey graphs never replay with a stale grid)
     if (max_blocks > 0) {
-        const grid_x = cdiv(max_blocks, 64) * 16;
+        const grid_x = cdiv(max_blocks, 64) * 2;
         var a: cuda.Args = .{};
         for ([_]u64{ s.iq, lp, meta, scores }) |p| a.add(p);
         for ([_]usize{ nb, wt.index_ratio, wt.index_top }) |v| a.add(cint(v));
@@ -182,7 +184,7 @@ pub fn attn64(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
         var a: cuda.Args = .{};
         for ([_]u64{ scores, meta, rlane, s.qids, s.qnk, s.qspr }) |p| a.add(p);
         for ([_]usize{ nb, wt.index_idw, wt.index_top, wt.index_ratio }) |v| a.add(cint(v));
-        try cuda.launch.launch(k64.select, .{ .grid = .{ .x = @intCast(n), .y = 1, .z = 1 }, .block = .{ .x = 1024 } }, pass.stream, &a);
+        try cuda.launch.launch(k64.select, .{ .grid = .{ .x = @intCast(n), .y = 1, .z = 1 }, .block = .{ .x = 128 } }, pass.stream, &a);
     }
     // 5. NVFP4 split-KV attention chunks
     {
@@ -192,14 +194,20 @@ pub fn attn64(pass: anytype, lw: anytype, ai: usize, pa: u64) !void {
         a.add(@as(f32, 0.0625));
         a.add(cint(wt.index_idw));
         a.add(@as(c_int, 1));
-        try cuda.launch.launch(k64.chunks, .{ .grid = .{ .x = @intCast(n), .y = @intCast(h.kv), .z = @intCast(chunks) }, .block = .{ .x = 128 } }, pass.stream, &a);
+        const use_g8 = (h.q / h.kv <= 8) and (k64.chunks_g8 != null);
+        const chunks_fn = if (use_g8) k64.chunks_g8.? else k64.chunks;
+        const grid: cuda.launch.Dim3 = if (use_g8)
+            .{ .x = @intCast(chunks), .y = @intCast(h.kv), .z = @intCast(n) }
+        else
+            .{ .x = @intCast(n), .y = @intCast(h.kv), .z = @intCast(chunks) };
+        try cuda.launch.launch(chunks_fn, .{ .grid = grid, .block = .{ .x = 128 } }, pass.stream, &a);
     }
     // 6. Attention merge
     {
         var a: cuda.Args = .{};
         for ([_]u64{ s.po, s.pm, s.pl, meta, rlane, s.ao, s.qnk, s.qspr }) |p| a.add(p);
         for ([_]usize{ h.q, h.kv, h.q / h.kv, 512, wt.nch, 1 }) |v| a.add(cint(v));
-        try cuda.launch.launch(k64.merge, .{ .grid = .{ .x = @intCast(n), .y = @intCast(h.q), .z = 1 }, .block = .{ .x = 256 } }, pass.stream, &a);
+        try cuda.launch.launch(k64.merge, .{ .grid = .{ .x = @intCast(n), .y = @intCast(h.q), .z = 1 }, .block = .{ .x = 64 } }, pass.stream, &a);
     }
 }
 

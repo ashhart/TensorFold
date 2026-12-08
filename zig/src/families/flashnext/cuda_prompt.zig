@@ -429,6 +429,7 @@ pub const Engine = struct {
     /// A stream's window in a shared pass and the pass over several (cuda_prompt_windows.zig).
     pub const Window = @import("cuda_prompt_windows.zig").Window;
     pub const windows = @import("cuda_prompt_windows.zig").windows;
+    pub const windowsBest = @import("cuda_prompt_windows.zig").windowsBest;
 
     /// One decode round: each of `seqs` takes its token of `ids` in one batched pass; scores as if alone.
     pub fn round(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {

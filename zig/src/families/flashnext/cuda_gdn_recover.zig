@@ -129,6 +129,12 @@ pub const RecoverSsm = struct {
     lanes_keep_shift: cuda.Function,
     batch_u32_set: cuda.Function,
     batch_copy_u4: cuda.Function,
+    lanes_front_dev: ?cuda.Function = null,
+    lanes_chain_dev: ?cuda.Function = null,
+    lanes_keep_shift_dev: ?cuda.Function = null,
+    batch_u32_set_dev: ?cuda.Function = null,
+    batch_copy_u4_dev: ?cuda.Function = null,
+    batch_copy_bytes_dev: ?cuda.Function = null,
     store_above: u32,
 
     pub fn load(d: *const cuda.Driver) !?RecoverSsm {
@@ -146,6 +152,12 @@ pub const RecoverSsm = struct {
             .lanes_keep_shift = mod.function("tf_thor_gdn_lanes_keep_shift_v32") catch return null,
             .batch_u32_set = mod.function("tf_thor_batch_u32_set") catch return null,
             .batch_copy_u4 = mod.function("tf_thor_batch_copy_u4") catch return null,
+            .lanes_front_dev = mod.function("tf_thor_gdn_lanes_front_dev_v32") catch null,
+            .lanes_chain_dev = mod.function("tf_thor_gdn_recover_lanes_chain_dev_v32") catch null,
+            .lanes_keep_shift_dev = mod.function("tf_thor_gdn_lanes_keep_shift_dev_v32") catch null,
+            .batch_u32_set_dev = mod.function("tf_thor_batch_u32_set_dev") catch null,
+            .batch_copy_u4_dev = mod.function("tf_thor_batch_copy_u4_dev") catch null,
+            .batch_copy_bytes_dev = mod.function("tf_thor_batch_copy_bytes_dev") catch null,
             .store_above = commitFrom(envSlice(commit_env)),
         };
     }
@@ -244,6 +256,55 @@ pub const RecoverSsm = struct {
         var a: cuda.Args = .{};
         a.add(b);
         try cuda.launch.launch(r.batch_copy_u4, .{ .grid = .{ .x = @intCast(bx), .y = @intCast(b.n) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    pub fn lanesFrontDev(r: RecoverSsm, stream: cuda.Stream, cw: u64, a_log: u64, dt: u64, gq: u64, gk: u64, gv: u64, ggb: u64, widest: usize, n_lanes: usize, dev_ptr: u64) !void {
+        var f: cuda.Args = .{};
+        f.add(cw);
+        f.add(a_log);
+        f.add(dt);
+        f.add(gq);
+        f.add(gk);
+        f.add(gv);
+        f.add(ggb);
+        f.add(cint(parts.late_rows));
+        f.add(dev_ptr);
+        try cuda.launch.launch(r.lanes_front_dev.?, .{ .grid = .{ .x = @intCast(widest), .y = gdn.nk + gdn.nv, .z = @intCast(n_lanes) }, .block = .{ .x = 128 } }, stream, &f);
+    }
+
+    pub fn lanesChainDev(r: RecoverSsm, stream: cuda.Stream, gq: u64, gk: u64, gv: u64, ggb: u64, ys: u64, n_lanes: usize, dev_ptr: u64) !void {
+        var c: cuda.Args = .{};
+        c.add(gq);
+        c.add(gk);
+        c.add(gv);
+        c.add(ggb);
+        c.add(ys);
+        c.add(cint(parts.late_rows));
+        c.add(@as(c_int, @intCast(r.store_above)));
+        c.add(dev_ptr);
+        try cuda.launch.launch(r.lanes_chain_dev.?, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16, .z = @intCast(n_lanes) }, .block = .{ .x = 128 } }, stream, &c);
+    }
+
+    pub fn lanesKeepShiftDev(r: RecoverSsm, stream: cuda.Stream, n_lanes: usize, dev_ptr: u64) !void {
+        var a: cuda.Args = .{};
+        a.add(dev_ptr);
+        try cuda.launch.launch(r.lanes_keep_shift_dev.?, .{ .grid = .{ .x = @intCast(cdiv(gdn.conv_dim / 8, 256)), .y = @intCast(n_lanes) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    pub fn batchCopyU4Dev(r: RecoverSsm, stream: cuda.Stream, dev_ptr: u64, max_u4: usize, n_lanes: usize) !void {
+        if (max_u4 == 0 or n_lanes == 0) return;
+        const bx = @min(@as(usize, 64), cdiv(max_u4, 256));
+        var a: cuda.Args = .{};
+        a.add(dev_ptr);
+        try cuda.launch.launch(r.batch_copy_u4_dev.?, .{ .grid = .{ .x = @intCast(bx), .y = @intCast(n_lanes) }, .block = .{ .x = 256 } }, stream, &a);
+    }
+
+    pub fn batchCopyBytesDev(r: RecoverSsm, stream: cuda.Stream, dev_ptr: u64, max_bytes: usize, n_lanes: usize) !void {
+        if (max_bytes == 0 or n_lanes == 0) return;
+        const bx = @min(@as(usize, 128), cdiv((max_bytes + 15) / 16, 256));
+        var a: cuda.Args = .{};
+        a.add(dev_ptr);
+        try cuda.launch.launch(r.batch_copy_bytes_dev.?, .{ .grid = .{ .x = @intCast(bx), .y = @intCast(n_lanes) }, .block = .{ .x = 256 } }, stream, &a);
     }
 };
 

@@ -125,3 +125,57 @@ tf_thor_down_w4a4_16(const uint8_t* __restrict__ XSF, int sf_stride, const uint8
   tf_thor_w4a4::body_down_w4a4<true>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip, n_items,
                                      &tmx_fp4);
 }
+
+// High-batch W4A16 (G=8, PARTS=2, KPP=8 bit-exact, 36 KiB bulk + dynamic work-stealing) and dynamic W4A4 entries
+#define TF_THOR_B36_UP(NAME, NMAX, SWQ, SB, NDU, EW_) \
+  extern "C" __global__ void __launch_bounds__((16 + (EW_) + 3) * 32, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx, int* __restrict__ dyn_ctr) { \
+    body_up_b36<NMAX, SWQ, SB, NDU, EW_>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, limit, \
+                                         skip, n_items, &tmx, dyn_ctr); \
+  }
+#define TF_THOR_B36_DN(NAME, NMAX, SW, SB, NDD, EW_, Y16) \
+  extern "C" __global__ void __launch_bounds__((16 + (EW_) + 3) * 32, 1) \
+      NAME(const __nv_bfloat16* __restrict__ X, int x_stride, int slots, const uint8_t* __restrict__ W, \
+           const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items, \
+           const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N, \
+           float limit, int skip, int n_items, const __grid_constant__ CUtensorMap tmx, int* __restrict__ dyn_ctr) { \
+    body_down_c36<NMAX, SW, SB, NDD, EW_, Y16>(X, x_stride, slots, W, scale, KG, NB, items, counts, members, out, N, \
+                                               limit, skip, n_items, &tmx, dyn_ctr); \
+  }
+
+TF_THOR_B36_UP(tf_thor_up32_b36, 32, 2, 3, 4, 4)
+TF_THOR_B36_DN(tf_thor_down32_c36, 32, 5, 2, 4, 4, false)
+TF_THOR_B36_DN(tf_thor_down32_c36_16, 32, 5, 2, 4, 4, true)
+TF_THOR_B36_UP(tf_thor_up64_b36, 64, 2, 2, 2, 8)
+TF_THOR_B36_DN(tf_thor_down64_c36, 64, 4, 2, 2, 8, false)
+TF_THOR_B36_DN(tf_thor_down64_c36_16, 64, 4, 2, 2, 8, true)
+
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_UP_THREADS, 1)
+tf_thor_up_w4a4_dyn(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS, int sf_stride, int slots,
+                    const uint8_t* __restrict__ W, const float* __restrict__ scale, int KG, int NB,
+                    const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members,
+                    uint8_t* __restrict__ out_q, uint8_t* __restrict__ out_sf, int N, float limit, int skip,
+                    int n_items, const __grid_constant__ CUtensorMap tmx_fp4, int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_up_w4a4_impl<true>(XSF, XINVGS, sf_stride, slots, W, scale, KG, NB, items, counts, members, out_q,
+                                        out_sf, N, limit, skip, n_items, &tmx_fp4, dyn_ctr);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_THREADS, 1)
+tf_thor_down_w4a4_dyn(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W,
+                      const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                      const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out, int N,
+                      int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4, int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_down_w4a4_impl<false, true>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip,
+                                                 n_items, &tmx_fp4, dyn_ctr);
+}
+extern "C" __global__ void __launch_bounds__(tf_thor_w4a4::W4_THREADS, 1)
+tf_thor_down_w4a4_16_dyn(const uint8_t* __restrict__ XSF, int sf_stride, const uint8_t* __restrict__ W,
+                         const float* __restrict__ scale, int KG, int NB, const int* __restrict__ items,
+                         const int* __restrict__ counts, const int* __restrict__ members, void* __restrict__ out,
+                         int N, int skip, int n_items, const __grid_constant__ CUtensorMap tmx_fp4,
+                         int* __restrict__ dyn_ctr) {
+  tf_thor_w4a4::body_down_w4a4_impl<true, true>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip,
+                                                n_items, &tmx_fp4, dyn_ctr);
+}

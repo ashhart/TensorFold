@@ -144,28 +144,54 @@ extern "C" __global__ void __launch_bounds__(128)
             x[2 * j + 1] = b;
             ss[2 * j] = __fmul_rn(a, a);
             ss[2 * j + 1] = __fmul_rn(b, b);
-            xs[warp][d0 + 2 * j] = a;
-            xs[warp][d0 + 2 * j + 1] = b;
+            if (HALF != 32) {
+                xs[warp][d0 + 2 * j] = a;
+                xs[warp][d0 + 2 * j + 1] = b;
+            }
         }
     } else {
 #pragma unroll
         for (int e = 0; e < 8; ++e) { x[e] = 0.0f; ss[e] = 0.0f; }
     }
     const float rinv = inv_rms(slice_sum_vec8(ss), width, eps);
-    __syncwarp();
-    if (!live) return;
-
-    const float4 w0 = __ldg(reinterpret_cast<const float4*>(w + d0));
-    const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
-    const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
     float out_f[8];
+    if (HALF == 32) {
+        float xn_arr[8];
+        if (live) {
+            const float4 w0 = __ldg(reinterpret_cast<const float4*>(w + d0));
+            const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
+            const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
 #pragma unroll
-    for (int e = 0; e < 8; ++e) {
-        const int d = d0 + e;
-        const int p = partner(d, HALF);
-        const float xn = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
-        const float xpn = tf_glue::rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
-        out_f[e] = rope(xn, xpn, d, HALF, pos, INV);
+            for (int e = 0; e < 8; ++e) {
+                xn_arr[e] = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+            }
+        } else {
+#pragma unroll
+            for (int e = 0; e < 8; ++e) xn_arr[e] = 0.0f;
+        }
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const float xpn = __shfl_xor_sync(0xffffffffu, xn_arr[e], 4);
+            if (live) {
+                out_f[e] = (lane < 8) ? rope(xn_arr[e], xpn, d0 + e, 32, pos, INV) : xn_arr[e];
+            }
+        }
+        if (!live) return;
+    } else {
+        __syncwarp();
+        if (!live) return;
+
+        const float4 w0 = __ldg(reinterpret_cast<const float4*>(w + d0));
+        const float4 w1 = __ldg(reinterpret_cast<const float4*>(w + d0 + 4));
+        const float wd[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+            const int d = d0 + e;
+            const int p = partner(d, HALF);
+            const float xn = tf_glue::rbf(__fmul_rn(__fmul_rn(x[e], rinv), wd[e]));
+            const float xpn = tf_glue::rbf(__fmul_rn(__fmul_rn(xs[warp][p], rinv), __ldg(w + p)));
+            out_f[e] = rope(xn, xpn, d, HALF, pos, INV);
+        }
     }
     if (head < NQ) {
         const uint4 packed = make_uint4(pack_bf2(out_f[0], out_f[1]), pack_bf2(out_f[2], out_f[3]),
@@ -225,31 +251,225 @@ extern "C" __global__ void __launch_bounds__(128)
     POOLED[at + d] = __float2bfloat16_rn(rope(xn, xpn, d, HALF, RATIO * b, INV));
 }
 
-// 3. 64-lane mixed contiguous + paged coalesced QSA decode scores (Grid: (cdiv(max_blocks, 4), 1, n_lanes), Block: 128).
+// 3. 64-lane mixed contiguous + paged coalesced QSA decode scores (Grid: (cdiv(max_blocks, 64) * 2, 1, n_lanes), Block: 128).
+// Each warp processes 8 aligned pooled blocks in 2x4 passes (1 page-table lookup, SMEM-cached IQ, float4 SC stores).
 extern "C" __global__ void __launch_bounds__(128)
     tf_thor_qsa_scores_lanes64(const __nv_bfloat16* __restrict__ IQ, const unsigned long long* __restrict__ LP,
                                const thor_attn64::LaneMeta* __restrict__ META, float* __restrict__ SC, int NB,
                                int RATIO, int TOP) {
+    __shared__ uint2 iq_s[4][4][32];
     const int l = blockIdx.z;
     const thor_attn64::LaneMeta m = META[l];
+    const int rows = m.rows;
+    const int pos0 = m.pos;
+    const int cmax = (pos0 + rows) / RATIO;
+    if (cmax <= TOP) return;
+
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int b_base = (static_cast<int>(blockIdx.x) * 4 + warp) * 8;
+    const bool warp_active = b_base < cmax;
+
     const thor_kv4::Pg pg = thor_attn64::pg_of(m);
     const __nv_bfloat16* const POOLED = thor_attn64::at_bf16(LP, l, 3);
-    thor_kv4::qsa_scores_dec_body<true, true>(IQ + static_cast<long long>(m.row0) * 4 * thor_kv4::DI, POOLED,
-                                              &META[l].pos, SC + static_cast<long long>(m.row0) * NB, NB, RATIO, TOP,
-                                              m.rows, pg);
+    const bool use_pg = pg.pt != nullptr;
+    const int pg_bpb = use_pg ? (pg.ptok / RATIO) : 0;
+    const bool aligned_pg = use_pg && ((pg_bpb & 7) == 0);
+
+    uint2 kraw_all[8];
+    if (warp_active) {
+        if (aligned_pg) {
+            const long long base_off = thor_kv4::page_row_bf16(pg, b_base, pg_bpb, thor_kv4::DI);
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                kraw_all[j] = (b_base + j < cmax)
+                    ? __ldg(reinterpret_cast<const uint2*>(
+                        POOLED + base_off + static_cast<long long>(j) * thor_kv4::DI + 4 * lane))
+                    : make_uint2(0u, 0u);
+            }
+        } else {
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const int b = b_base + j;
+                const long long k_off = (b < cmax)
+                    ? (use_pg ? thor_kv4::page_row_bf16(pg, b, pg_bpb, thor_kv4::DI)
+                              : static_cast<long long>(b) * thor_kv4::DI)
+                    : 0;
+                kraw_all[j] = (b < cmax)
+                    ? __ldg(reinterpret_cast<const uint2*>(POOLED + k_off + 4 * lane))
+                    : make_uint2(0u, 0u);
+            }
+        }
+    }
+
+    const float scale = __fsqrt_rn(static_cast<float>(thor_kv4::DI));
+    const __nv_bfloat16* const iq_base = IQ + static_cast<long long>(m.row0) * 4 * thor_kv4::DI;
+    float* const sc_base = SC + static_cast<long long>(m.row0) * NB;
+
+    for (int r0 = 0; r0 < rows; r0 += 4) {
+        const int nr = min(4, rows - r0);
+        const int total_u2 = nr * 4 * 32;
+        for (int e = threadIdx.x; e < total_u2; e += 128) {
+            const int rr = e >> 7;
+            const int hh = (e >> 5) & 3;
+            const int ll = e & 31;
+            iq_s[rr][hh][ll] = __ldg(reinterpret_cast<const uint2*>(
+                iq_base + (static_cast<long long>(r0 + rr) * 4 + hh) * thor_kv4::DI + 4 * ll));
+        }
+        __syncthreads();
+
+        if (warp_active) {
+#pragma unroll 1
+            for (int rr = 0; rr < nr; ++rr) {
+                const int r = r0 + rr;
+                const int complete = (pos0 + r + 1) / RATIO;
+                if (complete <= TOP || b_base >= complete) continue;
+#pragma unroll
+                for (int p4 = 0; p4 < 2; ++p4) {
+                    const int b0 = b_base + p4 * 4;
+                    if (b0 >= complete) break;
+                    float tot[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+                    for (int h = 0; h < 4; ++h) {
+                        const uint2 qraw = iq_s[rr][h][lane];
+                        const float q0 = __uint_as_float(qraw.x << 16);
+                        const float q1 = __uint_as_float(qraw.x & 0xFFFF0000u);
+                        const float q2 = __uint_as_float(qraw.y << 16);
+                        const float q3 = __uint_as_float(qraw.y & 0xFFFF0000u);
+#pragma unroll
+                        for (int j = 0; j < 4; ++j) {
+                            const uint2 kr = kraw_all[p4 * 4 + j];
+                            float part = 0.0f;
+                            part = __fmaf_rn(__uint_as_float(kr.x << 16), q0, part);
+                            part = __fmaf_rn(__uint_as_float(kr.x & 0xFFFF0000u), q1, part);
+                            part = __fmaf_rn(__uint_as_float(kr.y << 16), q2, part);
+                            part = __fmaf_rn(__uint_as_float(kr.y & 0xFFFF0000u), q3, part);
+                            float s = part;
+#pragma unroll
+                            for (int o = 16; o > 0; o >>= 1) s = __fadd_rn(s, __shfl_xor_sync(0xffffffffu, s, o));
+                            tot[j] = __fadd_rn(tot[j], fmaxf(s, 0.0f));
+                        }
+                    }
+                    if (lane == 0) {
+                        float* const dst = sc_base + static_cast<long long>(r) * NB + b0;
+                        if (b0 + 3 < complete) {
+                            *reinterpret_cast<float4*>(dst) = make_float4(
+                                __fdiv_rn(tot[0], scale), __fdiv_rn(tot[1], scale),
+                                __fdiv_rn(tot[2], scale), __fdiv_rn(tot[3], scale));
+                        } else {
+#pragma unroll
+                            for (int j = 0; j < 4; ++j) {
+                                if (b0 + j < complete) dst[j] = __fdiv_rn(tot[j], scale);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (r0 + 4 < rows) __syncthreads();
+    }
 }
 
-// 4. 64-lane QSA radix select (Grid: (R), Block: 1024).
-extern "C" __global__ void __launch_bounds__(1024)
+// 4. 64-lane QSA radix select (Grid: (R), Block: 128, 3-pass 11/11/10-bit register-resident).
+namespace thor_sel64 {
+constexpr unsigned FULL = 0xffffffffu;
+constexpr int B0 = 11;
+template <int P> struct Digit {
+    static constexpr int B1 = (33 - B0) / 2, B2 = 32 - B0 - B1;
+    static constexpr int BITS = P == 0 ? B0 : P == 1 ? B1 : B2;
+    static constexpr int SHIFT = P == 0 ? 32 - B0 : P == 1 ? B2 : 0;
+};
+
+template <int KPT>
+__device__ __forceinline__ void load_tile(uint32_t (&key)[KPT], const float* __restrict__ row, int base, int complete,
+                                          int lane) {
+#pragma unroll
+    for (int i = 0; i < KPT; ++i) {
+        const int b = base + 32 * i + lane;
+        key[i] = b < complete ? thor_attn64::qsa_key(__ldg(row + b)) : 0u;
+    }
+}
+
+template <int P, int KPT>
+__device__ __forceinline__ void count(int* hist, const uint32_t (&key)[KPT], uint32_t prefix, int base, int complete,
+                                      int lane) {
+    using D = Digit<P>;
+    constexpr int SH = D::SHIFT, MASK = (1 << D::BITS) - 1, HI = SH + D::BITS;
+#pragma unroll
+    for (int i = 0; i < KPT; ++i) {
+        bool in = base + 32 * i + lane < complete;
+        if constexpr (P > 0) in = in && (key[i] >> HI) == (prefix >> HI);
+        if (in) atomicAdd(&hist[(key[i] >> SH) & MASK], 1);
+    }
+}
+
+template <int THREADS, int BINS>
+__device__ __forceinline__ void find(const int* hist, int* wsum, int* found, int need, int w, int lane) {
+    constexpr int NW = THREADS / 32, BPT = BINS >= THREADS ? BINS / THREADS : 1;
+    const int t = threadIdx.x;
+    const bool has = t * BPT < BINS;
+    int s = 0;
+    if (has) {
+#pragma unroll
+        for (int j = 0; j < BPT; ++j) s += hist[t * BPT + j];
+    }
+    int x = s;
+#pragma unroll
+    for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_down_sync(FULL, x, o);
+        if (lane + o < 32) x += y;
+    }
+    if (lane == 0) wsum[w] = x;
+    __syncthreads();
+    int after = 0;
+#pragma unroll
+    for (int v = 0; v < NW; ++v) {
+        if (v > w) after += wsum[v];
+    }
+    const int incl = x + after, excl = incl - s;
+    if (has && excl < need && need <= incl) {
+        int run = excl;
+        for (int j = BPT - 1; j >= 0; --j) {
+            const int c = hist[t * BPT + j];
+            if (run + c >= need) {
+                found[0] = t * BPT + j;
+                found[1] = need - run;
+                break;
+            }
+            run += c;
+        }
+    }
+    __syncthreads();
+}
+
+template <int P, int THREADS, int KPT>
+__device__ __forceinline__ void step(int* hist, int* wsum, int* found, uint32_t (&key)[KPT], const float* row,
+                                     int complete, int tiles, uint32_t& prefix, int& need, int w, int lane) {
+    constexpr int TILE = THREADS * KPT, BINS = 1 << Digit<P>::BITS;
+    for (int i = threadIdx.x; i < BINS; i += THREADS) hist[i] = 0;
+    __syncthreads();
+    for (int t = 0; t < tiles; ++t) {
+        const int base = t * TILE + w * 32 * KPT;
+        if (tiles > 1) load_tile<KPT>(key, row, base, complete, lane);
+        count<P, KPT>(hist, key, prefix, base, complete, lane);
+    }
+    __syncthreads();
+    find<THREADS, BINS>(hist, wsum, found, need, w, lane);
+    prefix |= uint32_t(found[0]) << Digit<P>::SHIFT;
+    need = found[1];
+}
+}  // namespace thor_sel64
+
+extern "C" __global__ void __launch_bounds__(128)
     tf_thor_qsa_select_lanes64(const float* __restrict__ sc, const thor_attn64::LaneMeta* __restrict__ META,
                                const int* __restrict__ RLANE, int* __restrict__ ids, int* __restrict__ nkr,
                                int* __restrict__ spr, int nb, int idw, int top, int ratio) {
-    using namespace thor_attn64;
-    __shared__ int hist[256];
-    __shared__ int warp_sums[32];
-    __shared__ uint32_t cut_s;
-    __shared__ int need_s;
-    const int r = blockIdx.x;
+    using namespace thor_sel64;
+    constexpr int THREADS = 128, KPT = 8, NW = THREADS / 32, SEG = 32 * KPT, TILE = THREADS * KPT;
+    __shared__ int hist[1 << B0];
+    __shared__ int wsum[NW], wa[NW], we[NW];
+    __shared__ int found[2];
+
+    const int r = blockIdx.x, lane = threadIdx.x & 31, w = threadIdx.x >> 5;
     const int l = __ldg(RLANE + r);
     const int end = META[l].shift + r + 1;
     const int complete = end / ratio;
@@ -262,72 +482,72 @@ extern "C" __global__ void __launch_bounds__(1024)
     }
     const float* row = sc + static_cast<long long>(r) * nb;
     int* out = ids + static_cast<long long>(r) * idw;
-    uint32_t cut = 0;
+    const int tiles = (complete + TILE - 1) / TILE;
+    uint32_t key[KPT];
+    if (tiles == 1) load_tile<KPT>(key, row, w * SEG, complete, lane);
+    uint32_t prefix = 0;
     int need = top;
-    const int lane = threadIdx.x & 31;
-    for (int p = 0; p < 4; ++p) {
-        const int shift = 24 - 8 * p;
-        for (int i = threadIdx.x; i < 256; i += blockDim.x) hist[i] = 0;
-        __syncthreads();
-        constexpr int U = 8;
-        for (int b0 = 0; b0 < complete; b0 += U * blockDim.x) {
-            float v[U];
-#pragma unroll
-            for (int u = 0; u < U; ++u) {
-                const int b = b0 + u * blockDim.x + threadIdx.x;
-                v[u] = b < complete ? row[b] : 0.0f;
-            }
-#pragma unroll
-            for (int u = 0; u < U; ++u) {
-                const int b = b0 + u * blockDim.x + threadIdx.x;
-                const uint32_t k = qsa_key(v[u]);
-                if (b < complete && (p == 0 || (k >> (shift + 8)) == (cut >> (shift + 8))))
-                    atomicAdd(&hist[(k >> shift) & 0xFF], 1);
-            }
-        }
-        __syncthreads();
-        if (threadIdx.x < 32) qsa_bin_cut(hist, need, cut, shift, &cut_s, &need_s);
-        __syncthreads();
-        cut = cut_s;
-        need = need_s;
-        __syncthreads();
-    }
-    const int warps = static_cast<int>(blockDim.x) >> 5, warp = threadIdx.x >> 5;
-    const int steps = (complete + 32 * warps - 1) / (32 * warps);
-    const int w0 = warp * steps * 32;
+    step<0, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
+    step<1, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
+    step<2, THREADS, KPT>(hist, wsum, found, key, row, complete, tiles, prefix, need, w, lane);
+    const uint32_t cut = prefix;
     const unsigned below = (1u << lane) - 1u;
-    int na = 0, ne = 0;
-    for (int st = 0; st < steps; ++st) {
-        const int b = w0 + st * 32 + lane;
-        const uint32_t k = b < complete ? qsa_key(row[b]) : 0u;
-        na += __popc(__ballot_sync(0xffffffffu, b < complete && k > cut));
-        ne += __popc(__ballot_sync(0xffffffffu, b < complete && k == cut));
-    }
-    int total = 0;
-    const int eq_before = __shfl_sync(0xffffffffu, block_scan(lane == 0 ? ne : 0, warp_sums, &total), 0) - ne;
-    const int take = max(0, min(ne, need - eq_before));
-    const int mine = na + take;
-    int place = __shfl_sync(0xffffffffu, block_scan(lane == 0 ? mine : 0, warp_sums, &total), 0) - mine;
-    int eq_seen = 0;
-    for (int st = 0; st < steps; ++st) {
-        const int b = w0 + st * 32 + lane;
-        const uint32_t k = b < complete ? qsa_key(row[b]) : 0u;
-        const unsigned eq = __ballot_sync(0xffffffffu, b < complete && k == cut);
-        const bool chosen = b < complete && (k > cut || (k == cut && eq_seen + __popc(eq & below) < take));
-        const unsigned ch = __ballot_sync(0xffffffffu, chosen);
-        if (chosen) {
-            const int at = place + __popc(ch & below);
-            for (int j = 0; j < ratio; ++j) out[at * ratio + j] = b * ratio + j;
+    int eq_carry = 0, placed = 0;
+    for (int t = 0; t < tiles && placed < top; ++t) {
+        const int base = t * TILE + w * SEG;
+        if (tiles > 1) load_tile<KPT>(key, row, base, complete, lane);
+        int na = 0, ne = 0;
+#pragma unroll
+        for (int i = 0; i < KPT; ++i) {
+            const bool ok = base + 32 * i + lane < complete;
+            na += __popc(__ballot_sync(FULL, ok && key[i] > cut));
+            ne += __popc(__ballot_sync(FULL, ok && key[i] == cut));
         }
-        place += __popc(ch);
-        eq_seen += __popc(eq);
+        if (lane == 0) {
+            wa[w] = na;
+            we[w] = ne;
+        }
+        __syncthreads();
+        int eq_tile = 0, chosen_tile = 0, eq_before = 0, at = 0, mine = 0;
+#pragma unroll
+        for (int v = 0; v < NW; ++v) {
+            const int e = we[v];
+            const int c = wa[v] + min(max(need - (eq_carry + eq_tile), 0), e);
+            if (v == w) {
+                eq_before = eq_carry + eq_tile;
+                at = placed + chosen_tile;
+                mine = c;
+            }
+            eq_tile += e;
+            chosen_tile += c;
+        }
+        __syncthreads();
+        if (mine > 0) {
+            int eq_seen = eq_before;
+            const int eq_take = need;
+#pragma unroll
+            for (int i = 0; i < KPT; ++i) {
+                const int b = base + 32 * i + lane;
+                const bool ok = b < complete;
+                const bool above = ok && key[i] > cut, equal = ok && key[i] == cut;
+                const unsigned em = __ballot_sync(FULL, equal);
+                const bool chosen = above || (equal && (eq_seen + __popc(em & below) < eq_take));
+                const unsigned cm = __ballot_sync(FULL, chosen);
+                if (chosen) {
+                    const int p = at + __popc(cm & below);
+                    for (int k = 0; k < ratio; ++k) out[p * ratio + k] = b * ratio + k;
+                }
+                eq_seen += __popc(em);
+                at += __popc(cm);
+            }
+        }
+        eq_carry += eq_tile;
+        placed += chosen_tile;
     }
-    if (threadIdx.x < ratio) {
-        const int tail = ratio * complete + threadIdx.x;
-        if (tail < end) out[top * ratio + threadIdx.x] = tail;
-    }
+    const int tail = end - ratio * complete;
+    if (threadIdx.x < tail) out[top * ratio + threadIdx.x] = ratio * complete + threadIdx.x;
     if (threadIdx.x == 0) {
-        nkr[r] = top * ratio + end - ratio * complete;
+        nkr[r] = top * ratio + tail;
         spr[r] = 1;
     }
 }
@@ -340,33 +560,81 @@ extern "C" __global__ void __launch_bounds__(128)
                                const int* __restrict__ IDS, const int* __restrict__ NKR, const int* __restrict__ SPR,
                                int H, int HK, int G, int CH, int NCH, float SCALE, int IDW, int QSA) {
     const int l = __ldg(RLANE + blockIdx.x);
-    thor_kv4::kv4_chunks_body<false, true, true>(Q, thor_attn64::at_u8(LP, l, 0), thor_attn64::at_u8(LP, l, 1),
-                                                 nullptr, PO, PM, PL, IDS, NKR, SPR, H, HK, G, CH, NCH, SCALE, IDW,
-                                                 QSA, thor_kv4::Pg{}, META + l);
+    thor_kv4::kv4_chunks_body<false, true, true, false>(
+        Q, thor_attn64::at_u8(LP, l, 0), thor_attn64::at_u8(LP, l, 1), nullptr, PO, PM, PL, IDS, NKR, SPR, H, HK, G,
+        CH, NCH, SCALE, IDW, QSA, thor_kv4::Pg{}, META + l);
 }
 
-// 6. 64-lane attention merge (Grid: (R, H), Block: 256).
-extern "C" __global__ void __launch_bounds__(256)
+// 5b. G <= 8 specialized 64-lane NVFP4 split-KV chunks (Grid: (chunks, HK, R), halves SMEM and accumulators).
+extern "C" __global__ void __launch_bounds__(128)
+    tf_thor_kv4_chunks_lanes64_g8(const __nv_bfloat16* __restrict__ Q, const unsigned long long* __restrict__ LP,
+                                  const thor_attn64::LaneMeta* __restrict__ META, const int* __restrict__ RLANE,
+                                  float* __restrict__ PO, float* __restrict__ PM, float* __restrict__ PL,
+                                  const int* __restrict__ IDS, const int* __restrict__ NKR,
+                                  const int* __restrict__ SPR, int H, int HK, int G, int CH, int NCH, float SCALE,
+                                  int IDW, int QSA) {
+    const int l = __ldg(RLANE + blockIdx.z);
+    thor_kv4::kv4_chunks_body<false, true, true, true, 1>(
+        Q, thor_attn64::at_u8(LP, l, 0), thor_attn64::at_u8(LP, l, 1), nullptr, PO, PM, PL, IDS, NKR, SPR, H, HK, G,
+        CH, NCH, SCALE, IDW, QSA, thor_kv4::Pg{}, META + l);
+}
+
+// 6. 64-lane attention merge (Grid: (R, H), Block: 64, float4 vectorized + parallel chunk prefetch).
+extern "C" __global__ void __launch_bounds__(64)
     tf_thor_attn_merge_lanes64(const float* __restrict__ PO, const float* __restrict__ PM, const float* __restrict__ PL,
                                const thor_attn64::LaneMeta* __restrict__ META, const int* __restrict__ RLANE,
                                __nv_bfloat16* __restrict__ OUT, const int* __restrict__ NKR,
                                const int* __restrict__ SPR, int H, int HK, int G, int CH, int NCH, int QSA) {
-    const int r = blockIdx.x, head = blockIdx.y, d = threadIdx.x;
+    const int r = blockIdx.x, head = blockIdx.y, d0 = threadIdx.x * 4;
     const int l = __ldg(RLANE + r);
     int n = META[l].shift + r + 1;
     if (QSA && SPR[r] != 0) n = NKR[r];
     const int chunks = (n + CH - 1) / CH;
-    float m = -INFINITY, ll = 0.0f, o = 0.0f;
-    for (int c = 0; c < chunks; ++c) {
-        const long long base = (static_cast<long long>(r) * NCH + c) * H + head;
-        const float cm = PM[base], cl = PL[base], co = PO[base * thor_kv4::HD + d];
+    float m = -INFINITY, ll = 0.0f;
+    float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f;
+    auto merge_step = [&](float cm, float cl, float4 co) {
         const bool active = cl > 0.0f;
         const float next = active ? fmaxf(m, cm) : m;
         const float a = active ? (m == -INFINITY ? 0.0f : tf_glue::tf_exp(__fsub_rn(m, next))) : 1.0f;
         const float b = active ? tf_glue::tf_exp(__fsub_rn(cm, next)) : 0.0f;
-        o = __fmaf_rn(co, b, __fmul_rn(o, a));
+        o0 = __fmaf_rn(co.x, b, __fmul_rn(o0, a));
+        o1 = __fmaf_rn(co.y, b, __fmul_rn(o1, a));
+        o2 = __fmaf_rn(co.z, b, __fmul_rn(o2, a));
+        o3 = __fmaf_rn(co.w, b, __fmul_rn(o3, a));
         ll = __fmaf_rn(cl, b, __fmul_rn(ll, a));
         m = next;
+    };
+    if (chunks <= 5) {
+        const long long b0 = (static_cast<long long>(r) * NCH) * H + head;
+        const long long step = static_cast<long long>(H);
+        const float cm0 = chunks > 0 ? __ldg(PM + b0) : 0.0f;
+        const float cl0 = chunks > 0 ? __ldg(PL + b0) : 0.0f;
+        const float4 co0 = chunks > 0 ? __ldg(reinterpret_cast<const float4*>(PO + b0 * thor_kv4::HD + d0)) : make_float4(0, 0, 0, 0);
+        const float cm1 = chunks > 1 ? __ldg(PM + b0 + step) : 0.0f;
+        const float cl1 = chunks > 1 ? __ldg(PL + b0 + step) : 0.0f;
+        const float4 co1 = chunks > 1 ? __ldg(reinterpret_cast<const float4*>(PO + (b0 + step) * thor_kv4::HD + d0)) : make_float4(0, 0, 0, 0);
+        const float cm2 = chunks > 2 ? __ldg(PM + b0 + 2 * step) : 0.0f;
+        const float cl2 = chunks > 2 ? __ldg(PL + b0 + 2 * step) : 0.0f;
+        const float4 co2 = chunks > 2 ? __ldg(reinterpret_cast<const float4*>(PO + (b0 + 2 * step) * thor_kv4::HD + d0)) : make_float4(0, 0, 0, 0);
+        const float cm3 = chunks > 3 ? __ldg(PM + b0 + 3 * step) : 0.0f;
+        const float cl3 = chunks > 3 ? __ldg(PL + b0 + 3 * step) : 0.0f;
+        const float4 co3 = chunks > 3 ? __ldg(reinterpret_cast<const float4*>(PO + (b0 + 3 * step) * thor_kv4::HD + d0)) : make_float4(0, 0, 0, 0);
+        const float cm4 = chunks > 4 ? __ldg(PM + b0 + 4 * step) : 0.0f;
+        const float cl4 = chunks > 4 ? __ldg(PL + b0 + 4 * step) : 0.0f;
+        const float4 co4 = chunks > 4 ? __ldg(reinterpret_cast<const float4*>(PO + (b0 + 4 * step) * thor_kv4::HD + d0)) : make_float4(0, 0, 0, 0);
+        if (chunks > 0) merge_step(cm0, cl0, co0);
+        if (chunks > 1) merge_step(cm1, cl1, co1);
+        if (chunks > 2) merge_step(cm2, cl2, co2);
+        if (chunks > 3) merge_step(cm3, cl3, co3);
+        if (chunks > 4) merge_step(cm4, cl4, co4);
+    } else {
+        for (int c = 0; c < chunks; ++c) {
+            const long long base = (static_cast<long long>(r) * NCH + c) * H + head;
+            merge_step(__ldg(PM + base), __ldg(PL + base),
+                       __ldg(reinterpret_cast<const float4*>(PO + base * thor_kv4::HD + d0)));
+        }
     }
-    OUT[(static_cast<long long>(r) * H + head) * thor_kv4::HD + d] = __float2bfloat16_rn(__fdiv_rn(o, ll));
+    const uint32_t p01 = thor_kv4::pack_bf2(__fdiv_rn(o0, ll), __fdiv_rn(o1, ll));
+    const uint32_t p23 = thor_kv4::pack_bf2(__fdiv_rn(o2, ll), __fdiv_rn(o3, ll));
+    *reinterpret_cast<uint2*>(OUT + (static_cast<long long>(r) * H + head) * thor_kv4::HD + d0) = make_uint2(p01, p23);
 }

@@ -177,8 +177,13 @@ pub const SharedKey = struct {
     moving: u64,
 
     pub fn init(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, head_k: u8) SharedKey {
+        return initEx(lanes, s, scores, model, out, attn, head_k, 0);
+    }
+
+    pub fn initEx(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, head_k: u8, head2_best: u64) SharedKey {
         var h: Hash = .{};
         h.fixed(head_k);
+        h.fixed(@intFromBool(head2_best != 0));
         h.fixed(@intFromBool(s.part_zero));
         var rows: usize = 0;
         for (lanes) |l| {
@@ -188,7 +193,54 @@ pub const SharedKey = struct {
             h.keep(l.keep);
             rows += l.rows;
         }
-        h.values(&[_]u64{ s.h, s.cap, scores, model, out });
+        h.values(&[_]u64{ s.h, s.cap, s.lanes_dev, scores, model, out, head2_best });
+        return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
+    }
+
+    /// Shape-invariant SharedKey when device lane tables (PLE + GDN + attn64 + streams) hold all per-lane state:
+    /// replays identical CUDA graph across rounds regardless of per-lane row counts or buffer movements.
+    pub fn initPooled(lanes: []const parts.Lane, s: *const parts.Scratch, scores: u64, model: u64, out: u64, attn: bool, dev_ok: bool, head_k: u8, head2_best: u64) SharedKey {
+        if (!dev_ok) return initEx(lanes, s, scores, model, out, attn, head_k, head2_best);
+        var h: Hash = .{};
+        h.fixed(1); // pooled dev-table key namespace
+        h.fixed(head_k);
+        h.fixed(@intFromBool(head2_best != 0));
+        h.fixed(@intFromBool(s.part_zero));
+        var rows: usize = 0;
+        var widest: usize = 0;
+        var any_logits = false;
+        var max_blocks: usize = 0;
+        var max_chunks: usize = 0;
+        var max_cap: usize = 0;
+        for (lanes) |l| {
+            rows += l.rows;
+            widest = @max(widest, l.rows);
+            if (l.logits != 0) any_logits = true;
+            const ends = l.pos + l.rows;
+            if (ends / wt.index_ratio > wt.index_top) {
+                const nb = parts.scoreStride(l.seq.cap);
+                max_blocks = @max(max_blocks, @min(nb, (ends + wt.index_ratio - 1) / wt.index_ratio));
+            }
+            max_chunks = @max(max_chunks, (@min(ends, wt.dense_keys) + 511) / 512);
+            max_cap = @max(max_cap, l.seq.cap);
+        }
+        const sg_bucket: usize = if (max_blocks > 0) (max_blocks + 63) / 64 else 0;
+        const nb_max: usize = parts.scoreStride(max_cap);
+        h.fixed(widest);
+        h.fixed(sg_bucket);
+        h.fixed(max_chunks);
+        h.fixed(nb_max);
+        h.fixed(@intFromBool(any_logits));
+        h.fixed(s.h);
+        h.fixed(s.cap);
+        h.fixed(s.lanes_dev);
+        h.fixed(scores);
+        h.fixed(model);
+        h.fixed(out);
+        h.fixed(head2_best);
+        if (any_logits) {
+            for (lanes) |l| h.values(&[_]u64{ l.rows, l.logits });
+        }
         return .{ .lanes = @intCast(lanes.len), .rows = @intCast(rows), .attn = attn, .shape = h.shape.final(), .moving = h.moving.final() };
     }
 };
@@ -202,14 +254,54 @@ pub const HeadManyKey = struct {
     moving: u64,
 
     pub fn init(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64) HeadManyKey {
+        return initReduce(ds, nexts, inputs, total, scores, s, score_rows, null);
+    }
+
+    pub fn initReduce(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64, reduce_k: ?usize) HeadManyKey {
         var h: Hash = .{};
         h.fixed(@intFromBool(s.part_zero));
+        h.fixed(if (reduce_k) |rk| @as(u64, rk) + 1 else 0);
         for (ds, nexts, inputs) |d, nx, input| {
             h.fixed(nx.len);
             h.geometry(.at(d.len + nx.len, d.cap));
             h.values(&[_]u64{ d.gen, d.kc.ptr, d.cap, input, d.out.ptr, d.dlogits.ptr });
         }
         h.values(&[_]u64{ s.h, s.cap, score_rows });
+        return .{ .lanes = @intCast(ds.len), .rows = @intCast(total), .scores = scores, .shape = h.shape.final(), .moving = h.moving.final() };
+    }
+
+    pub fn initPooled(ds: anytype, nexts: anytype, inputs: []const u64, total: usize, scores: bool, s: *const parts.Scratch, score_rows: u64, reduce_k: ?usize, dev_ok: bool, best_dev: u64) HeadManyKey {
+        if (!dev_ok) return initReduce(ds, nexts, inputs, total, scores, s, score_rows, reduce_k);
+        var h: Hash = .{};
+        h.fixed(1); // pooled dev-table namespace
+        h.fixed(@intFromBool(s.part_zero));
+        h.fixed(if (reduce_k) |rk| @as(u64, rk) + 1 else 0);
+        h.fixed(@intFromBool(scores and total > ds.len));
+        var widest: usize = 0;
+        var max_blocks: usize = 0;
+        var max_chunks: usize = 0;
+        var max_cap: usize = 0;
+        for (ds, nexts) |d, nx| {
+            widest = @max(widest, nx.len);
+            const ends = d.len + nx.len;
+            if (ends / wt.index_ratio > wt.index_top) {
+                const nb = parts.scoreStride(d.cap);
+                max_blocks = @max(max_blocks, @min(nb, (ends + wt.index_ratio - 1) / wt.index_ratio));
+            }
+            max_chunks = @max(max_chunks, (@min(ends, wt.dense_keys) + 511) / 512);
+            max_cap = @max(max_cap, d.cap);
+        }
+        const sg_bucket: usize = if (max_blocks > 0) (max_blocks + 63) / 64 else 0;
+        const nb_max: usize = parts.scoreStride(max_cap);
+        h.fixed(widest);
+        h.fixed(sg_bucket);
+        h.fixed(max_chunks);
+        h.fixed(nb_max);
+        h.fixed(s.h);
+        h.fixed(s.cap);
+        h.fixed(s.lanes_dev);
+        h.fixed(score_rows);
+        if (reduce_k != null) h.fixed(best_dev);
         return .{ .lanes = @intCast(ds.len), .rows = @intCast(total), .scores = scores, .shape = h.shape.final(), .moving = h.moving.final() };
     }
 };
@@ -277,9 +369,9 @@ pub fn Cache(comptime K: type) type {
                 c.updates += 1;
                 return h.exec.launchOn(stream);
             }
-            const limit: usize = if (K == HeadManyKey) 512 else max_graphs;
+            const limit: usize = if (K == HeadManyKey or K == SharedKey) 512 else max_graphs;
             if (c.map.count() >= limit) c.clear(gpa) else if (c.seen.count() >= 4 * limit) c.seen.clearRetainingCapacity();
-            const capture_after: u8 = if (K == SharedKey) 4 else 1;
+            const capture_after: u8 = if (K == SharedKey) 2 else 1;
             const entry = try c.seen.getOrPut(gpa, slot);
             if (!entry.found_existing) {
                 entry.value_ptr.* = 1;
@@ -465,16 +557,55 @@ pub fn SplitChunk(comptime P: type, comptime pre: bool) type {
     };
 }
 
-/// Run graphed pass split at ple_layer so O_DIRECT Linux AIO PLE gather overlaps behind GPU Embed + Layer 0.
+/// Run graphed pass split at ple_layer so O_DIRECT Linux AIO PLE gather overlaps behind BOTH stagePre AND GPU Embed + Layer 0.
 pub fn runOverlap(e: anytype, key: anytype, p: anytype, ids: []const u32, pos0: usize, comptime is_shared: bool) !void {
     const P = @typeInfo(@TypeOf(p)).pointer.child;
-    try stagePre(p, ids, pos0);
+    const s = p.s;
+    const n = ids.len;
+    if (n == 0 or n > s.cap) return error.UnexpectedTensor;
+    try s.ready();
+    const emb = s.hostEmb(n);
+    const xs = s.hostXs(n);
+    var gather: parts.Gather = .{ .ngram = p.m.ngram, .history = p.seq.history[0..], .ids = ids, .emb = emb, .xs = xs, .io = p.io, .lanes = p.lanes };
+    const GatherRunner = struct {
+        fn call(ctx: *anyopaque) void {
+            const g: *parts.Gather = @ptrCast(@alignCast(ctx));
+            g.main();
+        }
+    };
+    const direct_opt = p.m.ngram.direct;
+    const used_worker = if (direct_opt) |d| d.submitGather(&gather, GatherRunner.call) else false;
+    var thread: ?std.Thread = if (!used_worker)
+        (std.Thread.spawn(.{}, parts.Gather.main, .{&gather}) catch blk: {
+            gather.main();
+            break :blk null;
+        })
+    else
+        null;
+    errdefer {
+        if (used_worker) direct_opt.?.joinGather();
+        if (thread) |th| th.join();
+    }
+    p.pos0 = pos0;
+    const was = p.prepared;
+    p.prepared = true;
+    {
+        defer p.prepared = was;
+        try p.stage(ids);
+    }
+    p.staged = true;
     var fenced = false;
-    errdefer if (!fenced) p.s.uploaded() catch {};
+    errdefer if (!fenced) s.uploaded() catch {};
     const pre_cache = if (is_shared) &e.graphs.shared_pre else &e.graphs.window_pre;
     const post_cache = if (is_shared) &e.graphs.shared_post else &e.graphs.window_post;
     try pre_cache.run(e.gpa, e.stream.*, key, SplitChunk(P, true){ .p = p, .ids = ids, .pos0 = pos0 });
-    try stagePle(p, ids);
+    if (used_worker) direct_opt.?.joinGather();
+    if (thread) |th| th.join();
+    thread = null;
+    if (gather.failed) |err| return err;
+    try p.upload(s.ple_emb, std.mem.sliceAsBytes(emb));
+    try p.upload(s.ple_xs, std.mem.sliceAsBytes(xs));
+    try s.uploaded();
     fenced = true;
     try post_cache.run(e.gpa, e.stream.*, key, SplitChunk(P, false){ .p = p, .ids = ids, .pos0 = pos0 });
 }

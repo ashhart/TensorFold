@@ -156,6 +156,7 @@ pub const Hooks = struct {
     /// TF_FLASHNEXT_GRAPH_TAIL: a lone verify's copies and row best around the pass, in its graph when it has one.
     tail: ?*const @import("cuda_graph_tail.zig").Tail = null,
     head_k: u8 = 0, // .all rows greedy (1) or top_k <= 64 (k) take two-stage head; 0: full head
+    head2_best: u64 = 0, // .all + k==1: [rows, 4] fp32 pre-reduced directly by Head2 (0: none)
 };
 
 /// Rows a layer's pending-row log holds, and the pending count past which a chain stores its state in place.
@@ -169,8 +170,32 @@ pub const RollJob = extern struct { win: u64 = 0, hist: u64 = 0, rows: u64 = 0, 
 pub const roll_jobs_max = 40;
 pub const RollJobs = extern struct { j: [roll_jobs_max]RollJob = @splat(.{}), n: c_int = 0 };
 
+/// Device-table descriptors for SharedKey-invariant multi-lane PLE, GDN, streams copy, and batched late rollback.
+pub const PleLaneJob = extern struct { tail: u64 = 0, row0: c_int = 0, rows: c_int = 0 };
+pub const RollBatchJob = extern struct { win: u64 = 0, hist: u64 = 0, rows: u64 = 0, stride: c_longlong = 0, taps: c_int = 0, c: c_int = 0, keep: c_int = 0, _pad: c_int = 0 };
+pub const dev_max_lanes: usize = 64;
+pub const dev_front_stride: usize = 2576; // >= @sizeOf(gdn_recover.FrontLanes) = 2568
+pub const dev_recover_stride: usize = 2064; // >= @sizeOf(gdn_recover.RecoverLanes) = 2056
+pub const dev_keep_stride: usize = 2576; // >= @sizeOf(gdn_recover.KeepShiftLanes) = 2568
+pub const dev_ple_off: usize = 0;
+pub const dev_streams_off: usize = dev_max_lanes * @sizeOf(PleLaneJob); // 1024
+pub const dev_front_off: usize = dev_streams_off + 1552; // 2576 (>= CopyU4Batch 1544)
+pub const dev_recover_off: usize = dev_front_off + linear_n * dev_front_stride;
+pub const dev_keep_off: usize = dev_recover_off + linear_n * dev_recover_stride;
+pub const dev_roll_off: usize = dev_keep_off + linear_n * dev_keep_stride;
+pub const dev_roll_max: usize = 2048;
+pub const dev_head_stride: usize = 1552; // >= @sizeOf(CopyU4Batch) 1544
+pub const dev_head_in_off: usize = 0;
+pub const dev_head_dout_off: usize = dev_head_stride;
+pub const dev_head_h_off: usize = 2 * dev_head_stride;
+pub const dev_head_pss_off: usize = 3 * dev_head_stride;
+pub const dev_head_log_off: usize = 4 * dev_head_stride;
+pub const dev_head_bytes: usize = 5 * dev_head_stride;
+pub const lanes_dev_bytes: usize = dev_roll_off + dev_roll_max * @sizeOf(RollBatchJob);
+
 comptime {
     std.debug.assert(@sizeOf(RollJob) == 40 and @sizeOf(RollJobs) == 1608);
+    std.debug.assert(@sizeOf(PleLaneJob) == 16 and @sizeOf(RollBatchJob) == 48);
 }
 
 /// A prompt cache mark inside a pass: the stream's position `at` and the kept state's device buffer (base 0: none).
@@ -287,6 +312,11 @@ pub const Scratch = struct {
     qspr: u64 = 0,
     /// A shared round's lane table (lanes_bytes) for its one-launch attention.
     lanes_tab: u64 = 0,
+    /// A shared round's device lane descriptors (PLE, streams copy, 30 GDN layers, late roll).
+    lanes_dev: u64 = 0,
+    lanes_dev_gdn_ok: bool = false,
+    lanes_dev_streams_ok: bool = false,
+    lanes_dev_head_ok: bool = false,
     ao: u64 = 0,
     gated: u64 = 0,
     gxs_attn: u64 = 0,
@@ -337,13 +367,14 @@ pub const Scratch = struct {
         return b.ptr;
     }
 
-    /// Byte offsets of the staged ids, positions, n-gram rows and their sums in `host`, and its length.
-    fn hostAt(cap: usize) [6]usize {
+    /// Byte offsets of the staged ids, positions, n-gram rows, their sums, lanes_tab and lanes_dev in `host`, and its length.
+    fn hostAt(cap: usize) [7]usize {
         const pos = std.mem.alignForward(usize, cap * 4, 16);
         const emb = pos + (cap + 1) * 16;
         const xs = emb + cap * dims * 2;
         const tab = std.mem.alignForward(usize, xs + cap * (dims / 32) * 4, 16);
-        return .{ 0, pos, emb, xs, tab, tab + lanes_bytes };
+        const dev = std.mem.alignForward(usize, tab + lanes_bytes, 16);
+        return .{ 0, pos, emb, xs, tab, dev, dev + lanes_dev_bytes };
     }
 
     /// Waits until the last pass's uploads have read `host` (they are queued behind its kernels), so it may change.
@@ -372,6 +403,10 @@ pub const Scratch = struct {
     pub fn hostLanes(s: *const Scratch) []u8 {
         return s.host.?.bytes[hostAt(s.cap)[4]..][0..lanes_bytes];
     }
+    /// The staged device descriptor tables (lanes_dev_bytes).
+    pub fn hostLanesDev(s: *const Scratch) []u8 {
+        return s.host.?.bytes[hostAt(s.cap)[5]..][0..lanes_dev_bytes];
+    }
     pub fn hostEmb(s: *const Scratch, n: usize) []u16 {
         return @alignCast(std.mem.bytesAsSlice(u16, s.host.?.bytes[hostAt(s.cap)[2]..][0 .. n * dims * 2]));
     }
@@ -394,7 +429,7 @@ pub const Scratch = struct {
         n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4;
         n += cap * q_heads * head_dim * 2 + cap * index_heads * index_dim * 2;
         n += att_rows * nch * q_heads * (head_dim + 2) * 4 + cap * out_k * 2 * 2 + cap * (out_k / 32) * 4;
-        n += fused_rows * (idw + 2) * 4 + lanes_bytes;
+        n += fused_rows * (idw + 2) * 4 + lanes_bytes + lanes_dev_bytes;
         n += cap * (experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (experts_n + 1) * 4 + pairs * 4;
         n += cap * z.shared * 6 + cap * dims * 4;
         n += pairs * moe_w * 2 + (pairs + z.slots) * dims * 4 + cap * dims * 2;
@@ -456,6 +491,7 @@ pub const Scratch = struct {
         s.qnk = try s.add(gpa, d, fused_rows * 4);
         s.qspr = try s.add(gpa, d, fused_rows * 4);
         s.lanes_tab = try s.add(gpa, d, lanes_bytes);
+        s.lanes_dev = try s.add(gpa, d, lanes_dev_bytes);
         s.ao = try s.add(gpa, d, cap * out_k * 2);
         s.gated = try s.add(gpa, d, cap * out_k * 2);
         s.gxs_attn = try s.add(gpa, d, cap * (out_k / 32) * 4);
@@ -494,7 +530,7 @@ pub const Scratch = struct {
         s.dummy = try s.add(gpa, d, 4096);
         try s.bufs.items[s.bufs.items.len - 1].fill8(0, stream.handle);
         try stream.synchronize();
-        s.host = try cuda.HostBuffer.alloc(d, hostAt(cap)[5]);
+        s.host = try cuda.HostBuffer.alloc(d, hostAt(cap)[6]);
         s.staging = .{ .q = .{ .stream = stream, .event = try cuda.Event.init(d, false) } };
         if (shared.on()) s.side = try shared.Side.init(d); // last: a refused allocation above never makes a stream
         return s;

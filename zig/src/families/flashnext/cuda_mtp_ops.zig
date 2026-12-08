@@ -22,6 +22,7 @@ const Group = struct {
     nexts: []const []const u32,
     rows: []const u64,
     scores: bool,
+    reduce_k: ?usize = null,
 };
 
 const dims = wt.dims;
@@ -227,7 +228,11 @@ pub fn Ops(comptime Tri: type) type {
 
         /// One shared verify group completes its reductions before drawing in stream order.
         pub fn drawsMany(o: Self, scores: u64, ds: []const *Draft, sms: []const ?Sampling, masks: []const []const u32, outs: []const []u32) !void {
-            return @import("cuda_draw_batch.zig").drawsMany(o.h, o.stream(), o.e.gpa, scores, ds, sms, masks, outs);
+            return o.drawsManyEx(scores, ds, sms, masks, outs, false);
+        }
+
+        pub fn drawsManyEx(o: Self, scores: u64, ds: []const *Draft, sms: []const ?Sampling, masks: []const []const u32, outs: []const []u32, pre_best: bool) !void {
+            return @import("cuda_draw_batch.zig").drawsManyEx(o.h, o.stream(), o.e.gpa, scores, ds, sms, masks, outs, pre_best);
         }
 
         /// Python decode.draft: absorb the kept rows, then chain up to `count` drafts under mtp.Stop, the first kept.
@@ -253,9 +258,14 @@ pub fn Ops(comptime Tri: type) type {
 
         /// forwardHead over several drafts in one pass, a lane each: every row's ops and sums as a lone forwardHead's.
         pub fn forwardHeadMany(o: Self, ds: []const *Draft, nexts: []const []const u32, rows: []const u64, scores: bool) !void {
+            _ = try o.forwardHeadManyReduce(ds, nexts, rows, scores, null);
+        }
+
+        /// forwardHeadMany with optional single-group direct best/topk reduction straight from ps.head_local.
+        pub fn forwardHeadManyReduce(o: Self, ds: []const *Draft, nexts: []const []const u32, rows: []const u64, scores: bool, reduce_k: ?usize) !bool {
             const e = o.e;
             const n_l = ds.len;
-            if (n_l == 0) return;
+            if (n_l == 0) return false;
             var total: usize = 0;
             var cap: usize = 0;
             for (ds, nexts) |d, nx| {
@@ -275,11 +285,13 @@ pub fn Ops(comptime Tri: type) type {
             for (nexts, 0..) |nx, i| lane_rows[i] = nx.len;
             var group_sizes: [max_lanes]usize = undefined;
             const n_groups = plan.groups(lane_rows[0..n_l], pl.piece, group_sizes[0..]);
+            const rk_group: ?usize = if (scores and n_groups == 1) reduce_k else null;
             var at: usize = 0;
             for (group_sizes[0..n_groups]) |g| {
-                try o.headGroup(.{ .ds = ds[at..][0..g], .nexts = nexts[at..][0..g], .rows = rows[at..][0..g], .scores = scores }, s, score_rows);
+                try o.headGroup(.{ .ds = ds[at..][0..g], .nexts = nexts[at..][0..g], .rows = rows[at..][0..g], .scores = scores, .reduce_k = rk_group }, s, score_rows);
                 at += g;
             }
+            return rk_group != null;
         }
 
         /// One group of lanes' rows in one pass: the head's rows beside the others', each lane's last row its own.
@@ -317,6 +329,43 @@ pub fn Ops(comptime Tri: type) type {
             p.pos0 = 0;
             p.pending = null;
             try p.stage(ids_buf[0..total]);
+            s.lanes_dev_head_ok = false;
+            const rec_ok = if (e.batch_k.gdn_recover) |rc| rc.batch_copy_u4_dev != null and rc.batch_copy_bytes_dev != null else false;
+            const dev_ok = n_l >= 2 and n_l <= gdn_recover.max_lanes and @import("cuda_thor_attn_lanes.zig").useAttn64(&p, total) and rec_ok;
+            if (dev_ok) {
+                const dev = s.hostLanesDev();
+                const in_cp: *gdn_recover.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_head_in_off..].ptr));
+                const dout_cp: *gdn_recover.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_head_dout_off..].ptr));
+                const h_cp: *gdn_recover.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_head_h_off..].ptr));
+                const pss_cp: *gdn_recover.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_head_pss_off..].ptr));
+                const log_cp: *gdn_recover.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_head_log_off..].ptr));
+                in_cp.n = @intCast(n_l);
+                dout_cp.n = @intCast(n_l);
+                h_cp.n = @intCast(n_l);
+                pss_cp.n = @intCast(n_l);
+                log_cp.n = @intCast(n_l);
+                const do_gather = group.scores and total > n_l;
+                const n_ids = h.ids.len;
+                var row0: usize = 0;
+                for (ds, nexts, group.rows, 0..) |d, nx, rw, i| {
+                    in_cp.item[i] = .{ .dst = s.ple_nrow + row0 * wide * 2, .src = rw, .n_u4 = @intCast(nx.len * wide * 2) };
+                    const last = row0 + nx.len - 1;
+                    const h_src = s.h + last * wide * 2;
+                    dout_cp.item[i] = .{ .dst = d.out.ptr, .src = h_src, .n_u4 = @intCast((wide * 2) / 16) };
+                    if (do_gather) {
+                        h_cp.item[i] = .{ .dst = s.ple_nrow + i * wide * 2, .src = h_src, .n_u4 = @intCast((wide * 2) / 16) };
+                        pss_cp.item[i] = .{ .dst = s.ple_part + i * pss_n * 4, .src = s.pss + last * pss_n * 4, .n_u4 = @intCast((pss_n * 4) / 16) };
+                    }
+                    if (group.scores) {
+                        log_cp.item[i] = .{ .dst = d.dlogits.ptr, .src = s.head_local + i * n_ids * 2, .n_u4 = @intCast(n_ids * 2) };
+                    }
+                    row0 += nx.len;
+                }
+                try p.upload(s.lanes_dev, dev[0..parts.dev_head_bytes]);
+                try s.uploaded();
+                s.lanes_dev_head_ok = true;
+            }
+            defer s.lanes_dev_head_ok = false;
             try pieces.runGroup(pieces.Group(Self, batch.Pass(Tri), Group){ .o = o, .p = &p, .group = group, .total = total }, score_rows);
             for (ds, nexts) |d, nx| d.len += nx.len;
         }
@@ -347,6 +396,10 @@ pub fn Ops(comptime Tri: type) type {
 
         /// Several streams' windows in one forward, each left as its `verify` leaves it; `out` takes all rows' scores.
         pub fn verifyMany(o: Self, seqs: []const *prompt.Seq, ds: []const *Draft, idss: []const []const u32, out: u64) !void {
+            return o.verifyManyBest(seqs, ds, idss, out, 0);
+        }
+
+        pub fn verifyManyBest(o: Self, seqs: []const *prompt.Seq, ds: []const *Draft, idss: []const []const u32, out: u64, head2_best: u64) !void {
             if (o.main != null) return error.UnsupportedRankOperation;
             // every window refused before any stream's state moves
             for (seqs, idss, ds) |seq, ids, d| {
@@ -355,10 +408,11 @@ pub fn Ops(comptime Tri: type) type {
                 if (!d.layout.heads.eql(seq.heads)) return error.DraftHeads;
             }
             o.e.round_graph.clear();
-            const wins = try o.e.gpa.alloc(prompt.Engine.Window, seqs.len);
-            defer o.e.gpa.free(wins);
+            var wins_stk: [64]prompt.Engine.Window = undefined;
+            const wins = if (seqs.len <= wins_stk.len) wins_stk[0..seqs.len] else try o.e.gpa.alloc(prompt.Engine.Window, seqs.len);
+            defer if (seqs.len > wins_stk.len) o.e.gpa.free(wins);
             try gdn_recover.prepareVerifyMany(o, seqs, ds, idss, wins);
-            try o.e.windows(Tri, o.tri, wins, out);
+            try o.e.windowsBest(Tri, o.tri, wins, out, head2_best);
             try gdn_recover.finishVerifyMany(o, ds, idss, wins);
         }
 
@@ -445,6 +499,13 @@ pub fn Ops(comptime Tri: type) type {
             d.rows = keep;
             d.open = false;
         }
+
+        /// Roll back several open late-log drafts in one upload + one kernel launch.
+        pub fn rollbackLateMany(o: Self, seqs: []const *prompt.Seq, ds: []const *Draft, keeps: []const usize) !void {
+            if (o.main != null) return error.UnsupportedRankOperation;
+            o.e.round_graph.clear();
+            try roll.lateRollMany(o, seqs, ds, keeps);
+        }
     };
 }
 
@@ -516,6 +577,13 @@ test "graph tail: a rank keeps eager copies and its draw's row best with the swi
     try std.testing.expectEqualSlices(D.Event, &.{ .copy, .pass, .copy, .best, .wait, .read_best }, D.events[0..D.events_n]);
 }
 
+fn directTopK(sms: []const ?Sampling, act: []const usize) usize {
+    for (act) |i| {
+        if (mtp.isSampled(sms[i]) and draw.usable(sms[i].?)) return sms[i].?.top_k;
+    }
+    return 0;
+}
+
 /// One shared head loop over its operator boundary: forward work, reductions, guarded picks and stop policy.
 pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, rows: []const u64, counts: []const usize, positions: []const u64, sms: []const ?Sampling, confidences: []const f64, outs: []const *Chain) !void {
     const h = o.h;
@@ -527,12 +595,20 @@ pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, row
             d.drafted = 0;
         }
     }
-    try o.forwardHeadMany(ds, nexts, rows, true);
     var act: [max_lanes]usize = undefined;
     var n_act: usize = 0;
     for (counts, 0..) |c, i| if (c > 0) {
         act[n_act] = i;
         n_act += 1;
+    };
+    const is_main_null = !(if (@hasField(@TypeOf(o), "main")) o.main != null else false);
+    const can_direct = h.draw_batch.on and is_main_null and @hasDecl(@TypeOf(o), "forwardHeadManyReduce");
+    var active_rk: usize = if (can_direct and n_act == n_l) directTopK(sms, act[0..n_act]) else 0;
+    var pre_reduced: bool = if (can_direct and n_act == n_l)
+        try o.forwardHeadManyReduce(ds, nexts, rows, true, active_rk)
+    else blk: {
+        try o.forwardHeadMany(ds, nexts, rows, true);
+        break :blk false;
     };
     var stops: [max_lanes]mtp.Stop = undefined;
     for (stops[0..ds.len], confidences) |*st, c| st.* = .{ .c = c, .draft_min = mtp.draftMin() };
@@ -544,8 +620,11 @@ pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, row
     var step_rows: [max_lanes]u64 = undefined;
     while (n_act > 0 and j < max_chain) : (j += 1) {
         var ready: ?@import("cuda_draft_draw.zig").Ready = null;
-        if (h.draw_batch.on and !(if (@hasField(@TypeOf(o), "main")) o.main != null else false)) {
-            ready = try @import("cuda_draft_draw.zig").gather(h, o.stream(), ds, act[0..n_act], sms);
+        if (can_direct or (h.draw_batch.on and is_main_null)) {
+            ready = if (pre_reduced)
+                try @import("cuda_draft_draw.zig").loadDirect(h, o.stream(), n_act, active_rk)
+            else
+                try @import("cuda_draft_draw.zig").gather(h, o.stream(), ds, act[0..n_act], sms);
         } else {
             for (act[0..n_act], 0..) |i, r| try h.best(o.stream(), ds[i].dlogits.ptr, h.ids.len, h.ids.len, 1, h.draw_batch.device.ptr + r * 16);
             try download(o.stream(), std.mem.sliceAsBytes(best_host[0 .. n_act * 4]), h.draw_batch.device.ptr);
@@ -574,11 +653,16 @@ pub fn draftMany(o: anytype, ds: []const *Draft, nexts: []const []const u32, row
                 next_act += 1;
             }
         }
+        pre_reduced = false;
         if (n_step > 0) {
-            try o.forwardHeadMany(step_ds[0..n_step], step_nexts[0..n_step], step_rows[0..n_step], true);
+            if (can_direct) {
+                active_rk = directTopK(sms, act[0..next_act]);
+                pre_reduced = try o.forwardHeadManyReduce(step_ds[0..n_step], step_nexts[0..n_step], step_rows[0..n_step], true, active_rk);
+            } else {
+                try o.forwardHeadMany(step_ds[0..n_step], step_nexts[0..n_step], step_rows[0..n_step], true);
+            }
             for (step_ds[0..n_step]) |d| d.drafted += 1;
         }
         n_act = next_act;
     }
-    _ = n_l;
 }

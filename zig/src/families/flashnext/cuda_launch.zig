@@ -425,6 +425,19 @@ pub const Tri = struct {
         }, &.{ ci("D", dims), ci("S", streams), ci("TAPS", taps), ci("DIL", dilation), ci("BLOCK", 512) });
     }
 
+    pub fn hasPleLanes(t: Tri) bool {
+        if (t.set != null) return false;
+        return t.own != null and t.own.?.hasPleLanes();
+    }
+
+    pub fn pleConvLanes(t: Tri, gated: u64, pss: u64, norm_conv: u64, conv_w: u64, h: u64, nrow: u64, jobs: u64, eps: f32, widest: usize, n_lanes: usize, dims: usize, streams: usize, taps: usize, dilation: usize) !void {
+        return t.own.?.pleConvLanes(t.s, gated, pss, norm_conv, conv_w, h, nrow, jobs, eps, widest, n_lanes, dims, streams, taps, dilation);
+    }
+
+    pub fn pleShiftLanes(t: Tri, nrow: u64, jobs: u64, n_lanes: usize, taps: usize, wide: usize) !void {
+        return t.own.?.pleShiftLanes(t.s, nrow, jobs, n_lanes, taps, wide);
+    }
+
     /// moe.router for one decode row. M folds to a constexpr. 513 rows: the experts, then the shared gate.
     pub fn router(t: Tri, x: u64, w: u64, out: u64, x_stride: usize) !void {
         try t.routerMany(x, w, out, x_stride, 1);

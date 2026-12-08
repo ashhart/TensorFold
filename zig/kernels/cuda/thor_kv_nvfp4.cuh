@@ -33,13 +33,22 @@ struct Pg {
 };
 
 __device__ __forceinline__ long long page_row_bf16(const Pg& pg, int pos, int ptok, long long stride_elems) {
-    return static_cast<long long>(__ldg(pg.pt + pos / ptok)) * pg.ps +
-           static_cast<long long>(pos % ptok) * stride_elems;
+    const unsigned upos = static_cast<unsigned>(pos);
+    const bool p2 = (ptok & (ptok - 1)) == 0;
+    const int p = p2 ? static_cast<int>(upos >> (__ffs(ptok) - 1)) : (pos / ptok);
+    const int o = p2 ? static_cast<int>(upos & static_cast<unsigned>(ptok - 1)) : (pos % ptok);
+    return static_cast<long long>(__ldg(pg.pt + p)) * pg.ps +
+           static_cast<long long>(o) * stride_elems;
 }
 
 __device__ __forceinline__ long long page_byte_kv4(const Pg& pg, int pos, int nkv) {
-    return static_cast<long long>(__ldg(pg.pt + pos / pg.ptok)) * (pg.ps * 2) +
-           static_cast<long long>(pos % pg.ptok) * (static_cast<long long>(nkv) * KV4_B);
+    const unsigned upos = static_cast<unsigned>(pos);
+    const int ptok = pg.ptok;
+    const bool p2 = (ptok & (ptok - 1)) == 0;
+    const int p = p2 ? static_cast<int>(upos >> (__ffs(ptok) - 1)) : (pos / ptok);
+    const int o = p2 ? static_cast<int>(upos & static_cast<unsigned>(ptok - 1)) : (pos % ptok);
+    return static_cast<long long>(__ldg(pg.pt + p)) * (pg.ps * 2) +
+           static_cast<long long>(o) * (static_cast<long long>(nkv) * KV4_B);
 }
 
 // ---- sm_110a hardware NVFP4 primitives ----
@@ -89,6 +98,21 @@ __device__ __forceinline__ uint32_t e4m3_dup_bf16x2(uint32_t sf8) {
     const float f = tf_common::e4m3f(sf8 & 0xFFu);
     const uint32_t u = static_cast<uint32_t>(__bfloat16_as_ushort(__float2bfloat16_rn(f)));
     return u | (u << 16);
+#endif
+}
+
+// Unpack 2 packed E4M3 bytes (low 16 bits of uint32) into 2 broadcast bf16x2 scale registers.
+__device__ __forceinline__ void e4m3_pair_dup_bf16x2(uint32_t half2_bytes, uint32_t& s0, uint32_t& s1) {
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL) || \
+    defined(__CUDA_ARCH_FEAT_SM110_ALL) || defined(__CUDA_ARCH_FEAT_SM120_ALL) || defined(__CUDA_ARCH_FEAT_SM121_ALL)
+    const uint16_t h = static_cast<uint16_t>(half2_bytes);
+    uint32_t p01;
+    asm("cvt.rn.bf16x2.e4m3x2 %0, %1;" : "=r"(p01) : "h"(h));
+    s0 = __byte_perm(p01, p01, 0x1010);
+    s1 = __byte_perm(p01, p01, 0x3232);
+#else
+    s0 = e4m3_dup_bf16x2(half2_bytes & 0xFFu);
+    s1 = e4m3_dup_bf16x2((half2_bytes >> 8) & 0xFFu);
 #endif
 }
 
@@ -377,9 +401,23 @@ struct LaneMeta64 {
     int _pad;
 };
 
-// Double-buffered NVFP4 split-KV / fused attention (128 threads, ~29 KiB SMEM, 0 spills, exact fn_attn_chunks order).
+#ifdef __NVCC__
+#pragma nv_diag_suppress 550
+#endif
+__device__ __forceinline__ void mma_top8(float (&d)[2], const uint32_t (&a02)[2], uint32_t b0, uint32_t b1) {
+    float d2, d3;
+    asm("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, "
+        "{%0, %1, %10, %10};\n"
+        : "+f"(d[0]), "+f"(d[1]), "=f"(d2), "=f"(d3)
+        : "r"(a02[0]), "r"(0u), "r"(a02[1]), "r"(0u), "r"(b0), "r"(b1), "f"(0.0f));
+}
+#ifdef __NVCC__
+#pragma nv_diag_default 550
+#endif
+
+// Double-buffered NVFP4 split-KV / fused attention (128 threads, <=30 KiB SMEM, 0 spills, exact fn_attn_chunks order).
 // Guarantees 100% Plain === MTP === DFlash2 bit-exactness across all batch sizes and speculative lengths.
-template <bool FUSE, bool PAGED, bool MIXED = false>
+template <bool FUSE, bool PAGED, bool MIXED = false, bool G8 = false, int GRID_MODE = 0>
 __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict__ Q,
                                                 const unsigned char* __restrict__ KC,
                                                 const unsigned char* __restrict__ VC, const int* __restrict__ POS0,
@@ -388,15 +426,21 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
                                                 const int* __restrict__ SPR, int H, int HK, int G, int CH, int NCH,
                                                 float SCALE, int IDW, int QSA, Pg pg = {},
                                                 const LaneMeta64* __restrict__ meta_ptr = nullptr) {
-    __shared__ __align__(16) __nv_bfloat16 qs[QR][HD + 8];
+    constexpr int QR_ACT = G8 ? 8 : QR;
+    constexpr int NH = G8 ? 1 : 2;
+    constexpr int NACC = G8 ? 2 : 4;
+    __shared__ __align__(16) __nv_bfloat16 qs[QR_ACT][HD + 8];
     __shared__ __align__(16) unsigned char ks[2][TK][KV4_B];
     __shared__ __align__(16) unsigned char vs[2][TK][KV4_B];
-    __shared__ __align__(16) __nv_bfloat16 ps[QR][TK + 8];
-    __shared__ float red_m[4][QR], red_l[4][QR];
+    __shared__ __align__(16) __nv_bfloat16 ps[QR_ACT][TK + 8];
+    __shared__ float red_m[4][QR_ACT], red_l[4][QR_ACT];
     __shared__ int key_ids[2][TK];
     __shared__ long long key_at[PAGED ? 2 : 1][PAGED ? TK : 1];
 
-    const int r = blockIdx.x, hk = blockIdx.y, c = blockIdx.z;
+    // GRID_MODE 0: (R, HK, chunks); 1: (chunks, HK, R); 2: (HK, R, chunks)
+    const int r = (GRID_MODE == 1) ? blockIdx.z : ((GRID_MODE == 2) ? blockIdx.y : blockIdx.x);
+    const int hk = (GRID_MODE == 2) ? blockIdx.x : blockIdx.y;
+    const int c = (GRID_MODE == 1) ? blockIdx.x : blockIdx.z;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, g = lane >> 2, t = lane & 3;
     int n = (MIXED ? meta_ptr->shift : POS0[0]) + r + 1;
     bool sparse = false;
@@ -407,7 +451,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
     const int c_end = FUSE ? (n + CH - 1) / CH : c + 1;
     if (c * CH >= n) return;
 
-    for (int e = tid; e < QR * (HD / 8); e += 128) {
+    for (int e = tid; e < QR_ACT * (HD / 8); e += 128) {
         const int i = e / (HD / 8), v = e % (HD / 8);
         qmm_frag::cp16z(&qs[i][8 * v], Q + (static_cast<long long>(r) * H + hk * G + min(i, G - 1)) * HD + 8 * v,
                         i < G);
@@ -420,61 +464,58 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
             const int key = ki < n ? (sparse ? __ldg(IDS + static_cast<long long>(r) * IDW + ki) : ki) : -1;
             key_ids[buf][tid] = key;
             if constexpr (PAGED) {
+                const int kpos = max(key, 0);
                 if constexpr (MIXED) {
                     const int* pt = meta_ptr->pg_pt;
                     if (pt != nullptr) {
                         const Pg mpg{pt, meta_ptr->pg_ps, meta_ptr->pg_ptok};
-                        key_at[buf][tid] = page_byte_kv4(mpg, max(key, 0), HK) + static_cast<long long>(hk) * KV4_B;
+                        key_at[buf][tid] = page_byte_kv4(mpg, kpos, HK) + static_cast<long long>(hk) * KV4_B;
                     } else {
-                        key_at[buf][tid] = (static_cast<long long>(max(key, 0)) * HK + hk) * KV4_B;
+                        key_at[buf][tid] = (static_cast<long long>(kpos) * HK + hk) * KV4_B;
                     }
                 } else {
-                    key_at[buf][tid] = page_byte_kv4(pg, max(key, 0), HK) + static_cast<long long>(hk) * KV4_B;
+                    key_at[buf][tid] = page_byte_kv4(pg, kpos, HK) + static_cast<long long>(hk) * KV4_B;
                 }
             }
         }
         __syncthreads();
-        // Pass 0: K (32 * 9 = 288 chunks of 16B)
+        // Unified K + V cp.async pass (32 * 9 = 288 chunks of 16B each -> 1 commit group per tile)
         for (int e = tid; e < TK * KV4_CHUNKS16; e += 128) {
-            const int k = e / KV4_CHUNKS16, ch = e - k * KV4_CHUNKS16;
+            const int k = e / KV4_CHUNKS16, ch16 = (e - k * KV4_CHUNKS16) * 16;
             const int key = key_ids[buf][k];
             const long long off = PAGED ? key_at[buf][k]
                                         : (static_cast<long long>(max(key, 0)) * HK + hk) * KV4_B;
-            qmm_frag::cp16z(&ks[buf][k][ch * 16], KC + off + ch * 16, key >= 0);
-        }
-        qmm_frag::commit();
-        // Pass 1: V (32 * 9 = 288 chunks of 16B)
-        for (int e = tid; e < TK * KV4_CHUNKS16; e += 128) {
-            const int k = e / KV4_CHUNKS16, ch = e - k * KV4_CHUNKS16;
-            const int key = key_ids[buf][k];
-            const long long off = PAGED ? key_at[buf][k]
-                                        : (static_cast<long long>(max(key, 0)) * HK + hk) * KV4_B;
-            qmm_frag::cp16z(&vs[buf][k][ch * 16], VC + off + ch * 16, key >= 0);
+            qmm_frag::cp16z(&ks[buf][k][ch16], KC + off + ch16, key >= 0);
+            qmm_frag::cp16z(&vs[buf][k][ch16], VC + off + ch16, key >= 0);
         }
         qmm_frag::commit();
     };
 
-    float mm[2] = {-INFINITY, -INFINITY}, ll[2] = {0.0f, 0.0f};
-    float oo_ev[FUSE ? 4 : 1][4] = {};
-    float oo_od[FUSE ? 4 : 1][4] = {};
+    float mm[NH], ll[NH];
+#pragma unroll
+    for (int h = 0; h < NH; ++h) { mm[h] = -INFINITY; ll[h] = 0.0f; }
+    float oo_ev[FUSE ? 4 : 1][NACC] = {};
+    float oo_od[FUSE ? 4 : 1][NACC] = {};
 
     for (int cc = c; cc < c_end; ++cc) {
         start = cc * CH;
-        float m[2] = {-INFINITY, -INFINITY}, l[2] = {0.0f, 0.0f};
-        float o_ev[4][4] = {};
-        float o_od[4][4] = {};
+        float m[NH], l[NH];
+#pragma unroll
+        for (int h = 0; h < NH; ++h) { m[h] = -INFINITY; l[h] = 0.0f; }
+        float o_ev[4][NACC] = {};
+        float o_od[4][NACC] = {};
         const int tiles = min(n - start, CH);
         load_tile(0, 0);
         for (int t0 = 0, it = 0; t0 < tiles; t0 += TK, ++it) {
             const int buf = it & 1;
             const bool ahead = t0 + TK < tiles;
             if (ahead) load_tile(t0 + TK, buf ^ 1);
-            if (ahead) qmm_frag::wait<3>();
-            else qmm_frag::wait<1>();
+            if (ahead) qmm_frag::wait<1>();
+            else qmm_frag::wait<0>();
             __syncthreads();
 
             // ---- QK MMA: warp scores keys [warp*8 .. warp*8+7], inline sm_110a NVFP4 -> bf16x2 ----
-            float s[4] = {};
+            float s[NACC] = {};
             const unsigned char* kr = ks[buf][warp * 8 + g];
             const uint4 ks_raw = *reinterpret_cast<const uint4*>(kr + 128);
             const uint32_t ksw[4] = {ks_raw.x, ks_raw.y, ks_raw.z, ks_raw.w};
@@ -485,34 +526,42 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
 #pragma unroll
                 for (int j = 0; j < 4; ++j) {
                     const int kstep = q4 * 4 + j;
-                    uint32_t a[4];
-                    qmm_frag::ldmatrix4(a, &qs[lane & 15][kstep * 16 + (lane >> 4) * 8]);
                     const uint32_t c0 = kr[8 * kstep + t];
                     const uint32_t c1 = kr[8 * kstep + 4 + t];
                     const uint32_t b0 = mul_bf16x2(unpack_e2m1x2_bf16x2(c0), sdup[j]);
                     const uint32_t b1 = mul_bf16x2(unpack_e2m1x2_bf16x2(c1), sdup[j]);
-                    qmm_frag::mma(s, a, b0, b1);
+                    if constexpr (G8) {
+                        uint32_t a02[2];
+                        qmm_frag::ldmatrix2(a02, &qs[lane & 7][kstep * 16 + ((lane >> 3) & 1) * 8]);
+                        mma_top8(s, a02, b0, b1);
+                    } else {
+                        uint32_t a[4];
+                        qmm_frag::ldmatrix4(a, &qs[lane & 15][kstep * 16 + (lane >> 4) * 8]);
+                        qmm_frag::mma(s, a, b0, b1);
+                    }
                 }
             }
 
             // ---- Online softmax (exact tf_exp order matching fn_attn_chunks) ----
-            float tile_m[2] = {-INFINITY, -INFINITY};
+            float tile_m[NH];
 #pragma unroll
-            for (int e = 0; e < 4; ++e) {
+            for (int h = 0; h < NH; ++h) tile_m[h] = -INFINITY;
+#pragma unroll
+            for (int e = 0; e < NACC; ++e) {
                 const bool valid = key_ids[buf][warp * 8 + 2 * t + (e & 1)] >= 0;
                 s[e] = valid ? __fmul_rn(s[e], SCALE) : -INFINITY;
                 tile_m[e >> 1] = fmaxf(tile_m[e >> 1], s[e]);
             }
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 tile_m[h] = fmaxf(tile_m[h], __shfl_xor_sync(0xffffffffu, tile_m[h], 1));
                 tile_m[h] = fmaxf(tile_m[h], __shfl_xor_sync(0xffffffffu, tile_m[h], 2));
                 if (t == 0) red_m[warp][g + 8 * h] = tile_m[h];
             }
             __syncthreads();
-            float next_m[2], alpha[2], rows_l[2];
+            float next_m[NH], alpha[NH], rows_l[NH];
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 const int row = g + 8 * h;
                 const float tm = fmaxf(fmaxf(red_m[0][row], red_m[1][row]), fmaxf(red_m[2][row], red_m[3][row]));
                 const bool active = tm != -INFINITY;
@@ -521,23 +570,21 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
                 rows_l[h] = 0.0f;
             }
 #pragma unroll
-            for (int e = 0; e < 4; ++e) {
+            for (int e = 0; e < NACC; ++e) {
                 const int h = e >> 1;
                 const float p = s[e] == -INFINITY ? 0.0f : tf_glue::tf_exp(__fsub_rn(s[e], next_m[h]));
                 rows_l[h] = __fadd_rn(rows_l[h], p);
                 ps[g + 8 * h][warp * 8 + 2 * t + (e & 1)] = __float2bfloat16_rn(p);
             }
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 rows_l[h] = __fadd_rn(rows_l[h], __shfl_xor_sync(0xffffffffu, rows_l[h], 1));
                 rows_l[h] = __fadd_rn(rows_l[h], __shfl_xor_sync(0xffffffffu, rows_l[h], 2));
                 if (t == 0) red_l[warp][g + 8 * h] = rows_l[h];
             }
-            if (ahead) qmm_frag::wait<2>();
-            else qmm_frag::wait<0>();
             __syncthreads();
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 const int row = g + 8 * h;
                 const float sum = __fadd_rn(__fadd_rn(__fadd_rn(red_l[0][row], red_l[1][row]), red_l[2][row]),
                                             red_l[3][row]);
@@ -547,7 +594,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
 #pragma unroll
             for (int g4 = 0; g4 < 4; ++g4) {
 #pragma unroll
-                for (int e = 0; e < 4; ++e) {
+                for (int e = 0; e < NACC; ++e) {
                     o_ev[g4][e] = __fmul_rn(o_ev[g4][e], alpha[e >> 1]);
                     o_od[g4][e] = __fmul_rn(o_od[g4][e], alpha[e >> 1]);
                 }
@@ -556,26 +603,46 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
             // ---- PV MMA: warp accumulates 4 groups [warp*4 .. warp*4+3] via even/odd dim-pair packing ----
 #pragma unroll
             for (int kk = 0; kk < TK / 16; ++kk) {
-                uint32_t a[4];
-                qmm_frag::ldmatrix4(a, &ps[lane & 15][kk * 16 + (lane >> 4) * 8]);
-                const int k0 = kk * 16 + 2 * t;
-                const int k1 = k0 + 1;
-                const int k2 = k0 + 8;
-                const int k3 = k0 + 9;
-                uint32_t sd0[4], sd1[4], sd2[4], sd3[4];
-                e4m3_quad_dup_bf16x2(*reinterpret_cast<const uint32_t*>(&vs[buf][k0][128 + warp * 4]), sd0);
-                e4m3_quad_dup_bf16x2(*reinterpret_cast<const uint32_t*>(&vs[buf][k1][128 + warp * 4]), sd1);
-                e4m3_quad_dup_bf16x2(*reinterpret_cast<const uint32_t*>(&vs[buf][k2][128 + warp * 4]), sd2);
-                e4m3_quad_dup_bf16x2(*reinterpret_cast<const uint32_t*>(&vs[buf][k3][128 + warp * 4]), sd3);
+                uint32_t a_full[4];
+                uint32_t a_top8[2];
+                if constexpr (G8) {
+                    qmm_frag::ldmatrix2(a_top8, &ps[lane & 7][kk * 16 + ((lane >> 3) & 1) * 8]);
+                } else {
+                    qmm_frag::ldmatrix4(a_full, &ps[lane & 15][kk * 16 + (lane >> 4) * 8]);
+                }
+                const int k0_v = kk * 16 + 2 * t;
+                const int k1_v = k0_v + 1;
+                const int k2_v = k0_v + 8;
+                const int k3_v = k0_v + 9;
+                const uint32_t sw0 = *reinterpret_cast<const uint32_t*>(&vs[buf][k0_v][128 + warp * 4]);
+                const uint32_t sw1 = *reinterpret_cast<const uint32_t*>(&vs[buf][k1_v][128 + warp * 4]);
+                const uint32_t sw2 = *reinterpret_cast<const uint32_t*>(&vs[buf][k2_v][128 + warp * 4]);
+                const uint32_t sw3 = *reinterpret_cast<const uint32_t*>(&vs[buf][k3_v][128 + warp * 4]);
 #pragma unroll
-                for (int g4 = 0; g4 < 4; ++g4) {
-                    const int col_b = (warp * 4 + g4) * 8 + g;
-                    const uint32_t p0 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k0][col_b]), sd0[g4]);
-                    const uint32_t p1 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k1][col_b]), sd1[g4]);
-                    const uint32_t p2 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k2][col_b]), sd2[g4]);
-                    const uint32_t p3 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k3][col_b]), sd3[g4]);
-                    qmm_frag::mma(o_ev[g4], a, __byte_perm(p0, p1, 0x5410), __byte_perm(p2, p3, 0x5410));
-                    qmm_frag::mma(o_od[g4], a, __byte_perm(p0, p1, 0x7632), __byte_perm(p2, p3, 0x7632));
+                for (int h2 = 0; h2 < 2; ++h2) {
+                    uint32_t s0[2], s1[2], s2[2], s3[2];
+                    e4m3_pair_dup_bf16x2(sw0 >> (16 * h2), s0[0], s0[1]);
+                    e4m3_pair_dup_bf16x2(sw1 >> (16 * h2), s1[0], s1[1]);
+                    e4m3_pair_dup_bf16x2(sw2 >> (16 * h2), s2[0], s2[1]);
+                    e4m3_pair_dup_bf16x2(sw3 >> (16 * h2), s3[0], s3[1]);
+#pragma unroll
+                    for (int g2 = 0; g2 < 2; ++g2) {
+                        const int g4 = h2 * 2 + g2;
+                        const int col_b = (warp * 4 + g4) * 8 + g;
+                        const uint32_t p0 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k0_v][col_b]), s0[g2]);
+                        const uint32_t p1 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k1_v][col_b]), s1[g2]);
+                        const uint32_t p2 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k2_v][col_b]), s2[g2]);
+                        const uint32_t p3 = mul_bf16x2(unpack_e2m1x2_bf16x2(vs[buf][k3_v][col_b]), s3[g2]);
+                        const uint32_t ev0 = __byte_perm(p0, p1, 0x5410), ev1 = __byte_perm(p2, p3, 0x5410);
+                        const uint32_t od0 = __byte_perm(p0, p1, 0x7632), od1 = __byte_perm(p2, p3, 0x7632);
+                        if constexpr (G8) {
+                            mma_top8(o_ev[g4], a_top8, ev0, ev1);
+                            mma_top8(o_od[g4], a_top8, od0, od1);
+                        } else {
+                            qmm_frag::mma(o_ev[g4], a_full, ev0, ev1);
+                            qmm_frag::mma(o_od[g4], a_full, od0, od1);
+                        }
+                    }
                 }
             }
             __syncthreads();
@@ -583,7 +650,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
 
         if constexpr (FUSE) {
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 const bool active = l[h] > 0.0f;
                 const float next = active ? fmaxf(mm[h], m[h]) : mm[h];
                 const float a = active ? (mm[h] == -INFINITY ? 0.0f : tf_glue::tf_exp(__fsub_rn(mm[h], next))) : 1.0f;
@@ -604,7 +671,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
         } else {
             // Write coalesced float4 partials [4 consecutive dims = (ev0, od0, ev1, od1)] into PO, plus PM & PL.
 #pragma unroll
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < NH; ++h) {
                 const int i = g + 8 * h;
                 if (i >= G) continue;
                 const long long base = (static_cast<long long>(r) * NCH + cc) * H + hk * G + i;
@@ -625,7 +692,7 @@ __device__ __forceinline__ void kv4_chunks_body(const __nv_bfloat16* __restrict_
     if constexpr (FUSE) {
         __nv_bfloat16* OUT = reinterpret_cast<__nv_bfloat16*>(PO);
 #pragma unroll
-        for (int h = 0; h < 2; ++h) {
+        for (int h = 0; h < NH; ++h) {
             const int i = g + 8 * h;
             if (i >= G) continue;
             const long long row = (static_cast<long long>(r) * H + hk * G + i) * HD;

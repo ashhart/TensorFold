@@ -324,6 +324,29 @@ extern "C" __global__ void fn_late_roll(const fn_roll::Jobs t, int keep) {
     }
 }
 
+namespace fn_roll {
+struct BatchJob {
+    __nv_bfloat16* win;
+    const __nv_bfloat16* hist;
+    const __nv_bfloat16* rows;
+    long long stride;
+    int taps, c, keep, _pad;
+};
+}  // namespace fn_roll
+
+// Multi-lane batched rollback: 1 launch covers every rolled-back lane's DeltaNet conv windows and n-gram tail.
+extern "C" __global__ void __launch_bounds__(256) fn_late_roll_lanes(const fn_roll::BatchJob* __restrict__ jobs, int n_jobs) {
+    const int ji = blockIdx.y;
+    if (ji >= n_jobs) return;
+    const fn_roll::BatchJob& j = jobs[ji];
+    const int ch = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ch >= j.c) return;
+    for (int r = 0; r < j.taps; ++r) {
+        const int src = r + j.keep;
+        j.win[(long long)r * j.c + ch] = src < j.taps ? j.hist[(long long)src * j.c + ch] : j.rows[(long long)(src - j.taps) * j.stride + ch];
+    }
+}
+
 // A shared pass's lanes, one launch a DeltaNet step: fn_gdn_lanes_keep / front / chain / shift.
 #include "flashnext_gdn_lanes.cuh"
 

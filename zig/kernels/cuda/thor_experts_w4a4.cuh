@@ -76,12 +76,16 @@ constexpr int DN4_TPU = 8;
 constexpr int DN4_MAX_ST = 2;
 constexpr int DN4_SB = 2;
 constexpr int DN4_SWR = 2;
+constexpr int DN4_SWR_BLK = 2;
 constexpr int DN4_SWF = 4;
 constexpr int DN4_ND = 3;
 constexpr int DN4_SMEM = DN4_SB * DN4_MAX_ST * (W4_BFP4 + W4_SFST) + DN4_SWR * W4_WRAW + DN4_SWF * (W4_WFP4 + W4_SFST);
+constexpr int DN4_SMEM_DYN =
+    DN4_SB * DN4_MAX_ST * (W4_BFP4 + W4_SFST) + DN4_SWR_BLK * DN4_MAX_ST * W4_WRAW + DN4_SWF * (W4_WFP4 + W4_SFST);
 
 static_assert(UP4_SMEM + 4096 <= 232448, "UP4 smem fits in 227 KiB");
 static_assert(DN4_SMEM + 4096 <= 232448, "DN4 smem fits in 227 KiB");
+static_assert(DN4_SMEM_DYN + 4096 <= 232448, "DN4 dyn smem fits in 227 KiB");
 
 constexpr float W4_ACT_GS = 4.0f;
 constexpr float W4_ACT_INV_GS = 0.25f;
@@ -152,9 +156,10 @@ __device__ __forceinline__ uint32_t unpack_k32_word(uint32_t w) {
 
 // 4-warp unpack of one K256-stage (32 BLK=576 blocks = 128 ch x 256 K) -> 128B-swizzled FP4 + 32x128b.warpx4 SFA:
 // Avoids warp shuffles inside the inner K-loop (faster than uint4+transpose on sm_110a: DOWN 3.37ms vs 4.22ms!).
-template <bool GATED>
+template <bool GATED, bool CONTIG = false>
 __device__ __forceinline__ void unpack_w_stage4(const uint8_t* __restrict__ raw, uint8_t* __restrict__ w_fp4,
-                                                uint8_t* __restrict__ sfa, int gc, int q, int lane) {
+                                                uint8_t* __restrict__ sfa, int gc, int q, int lane, int st_off = 0,
+                                                int kg_stride = W4_KG_ST) {
   const int r_out = 32 * q + lane;
   const int r_in = GATED ? (16 * (q & 1) + (lane & 15)) : lane;
   const int j = r_in >> 3, gq = r_in & 7;
@@ -174,6 +179,8 @@ __device__ __forceinline__ void unpack_w_stage4(const uint8_t* __restrict__ raw,
           const int blk = q >> 1;
           const int part = lane >> 4;
           blk_ptr = raw + (((blk * W4_KG_ST + g) * 2 + part) * W4_BLK);
+        } else if constexpr (CONTIG) {
+          blk_ptr = raw + ((q * kg_stride + st_off + g) * W4_BLK);
         } else {
           blk_ptr = raw + ((q * W4_KG_ST + g) * W4_BLK);
         }
@@ -422,26 +429,29 @@ __device__ __forceinline__ void quant_rows_impl(const __nv_bfloat16* __restrict_
 }
 
 // UP W4A4 persistent CTA body (SMEM+TMEM-resident W_up + split BPROD/SFPROD + 16 fast epilogue warps):
-__device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS,
-                                             int sf_stride, int slots, const uint8_t* __restrict__ W,
-                                             const float* __restrict__ scale, int KG, int NB,
-                                             const int* __restrict__ items, const int* __restrict__ counts,
-                                             const int* __restrict__ members, uint8_t* __restrict__ out_q,
-                                             uint8_t* __restrict__ out_sf, int N, float limit, int skip, int n_items,
-                                             const CUtensorMap* tmx_fp4) {
+template <bool DYN>
+__device__ __forceinline__ void body_up_w4a4_impl(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS,
+                                                  int sf_stride, int slots, const uint8_t* __restrict__ W,
+                                                  const float* __restrict__ scale, int KG, int NB,
+                                                  const int* __restrict__ items, const int* __restrict__ counts,
+                                                  const int* __restrict__ members, uint8_t* __restrict__ out_q,
+                                                  uint8_t* __restrict__ out_sf, int N, float limit, int skip, int n_items,
+                                                  const CUtensorMap* tmx_fp4, int* __restrict__ dyn_ctr) {
 #if TF_THOR_TC
   constexpr int CW = W4_N / 4;  // 32 cols/epilogue warp (16 epilogue warps!)
+  constexpr int UQ = 64;
   extern __shared__ __align__(1024) uint8_t smem[];
   // Barriers:
   //   bfull[UP4_SB] (arrive count 2: BPROD TMA expect_tx + SFPROD XSF arrive -> 100% concurrent warps!),
   //   bempty[UP4_SB], sfempty[UP4_SB],
   //   wrfull[UP4_SWR], wrempty[UP4_SWR],
   //   wffull[UP4_MAX_ST], sfaempty[2], wdone,
-  //   dfull[UP4_ND], dempty[UP4_ND]
-  __shared__ __align__(8) uint64_t bars[3 * UP4_SB + 2 * UP4_SWR + UP4_MAX_ST + 2 + 1 + 2 * UP4_ND];
+  //   dfull[UP4_ND], dempty[UP4_ND] (, ufull[UQ] if DYN)
+  __shared__ __align__(8) uint64_t bars[3 * UP4_SB + 2 * UP4_SWR + UP4_MAX_ST + 2 + 1 + 2 * UP4_ND + (DYN ? UQ : 0)];
   __shared__ uint32_t tslot;
   __shared__ int xrows_b[W4_N];
   __shared__ int xrows_sf[W4_N];
+  __shared__ int u_ring[DYN ? UQ : 1];
 
   uint8_t* wfp4 = smem;                                       // 128 KiB
   uint8_t* bmem = wfp4 + UP4_MAX_ST * W4_WFP4;                // 48 KiB
@@ -459,6 +469,7 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
   const uint32_t wdone = sfaempty + 16;
   const uint32_t dfull = wdone + 8;
   const uint32_t dempty = dfull + 8 * UP4_ND;
+  const uint32_t ufull = dempty + 8 * UP4_ND;
 
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
   const int T = NB / 2;
@@ -483,6 +494,9 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
       bar_init(dfull + 8 * i, 1);
       bar_init(dempty + 8 * i, W4_UP_EW);
     }
+    if constexpr (DYN) {
+      for (int i = 0; i < UQ; ++i) bar_init(ufull + 8 * i, 1);
+    }
     asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
   }
   if (warp == W4_UP_MMAW) {
@@ -498,8 +512,10 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
   const uint32_t tsfb_base = tb + 384;
 
   if (warp < W4_UW) {
-    int wi = 0, un = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int wi = 0, un = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       const int iu = u / T;
       const Item im = item_of(items, iu, skip);
       if (im.cnt <= 0) continue;
@@ -524,8 +540,10 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
     const int w = warp - W4_UW, q = w & 3, sub = w >> 2;
     const uint32_t dlane = td_base + ((uint32_t)(32 * q) << 16);
     const int c0 = sub * CW;
-    int di = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int di = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       const int iu = u / T, tile = u - iu * T;
       const Item im = item_of(items, iu, skip);
       if (im.cnt <= 0) continue;
@@ -568,11 +586,21 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
   } else if (warp == W4_UP_WPROD) {
     if (lane == 0) {
       const uint64_t pol = evict_first();
-      int wi = 0;
-      for (int u = blockIdx.x; u < units; u += gridDim.x) {
+      int wi = 0, seq = 0, s_static = 0;
+      for (;;) {
+        int u;
+        Item im;
+        if constexpr (DYN) {
+          u = fetch_active_u(items, skip, T, units, dyn_ctr, s_static, im);
+          push_dyn_u<UQ>(u_ring, ufull, seq, u);
+          if (u >= units) break;
+        } else {
+          u = (int)(blockIdx.x + (seq++) * gridDim.x);
+          if (u >= units) break;
+          im = item_of(items, u / T, skip);
+          if (im.cnt <= 0) continue;
+        }
         const int iu = u / T, tile = u - iu * T;
-        const Item im = item_of(items, iu, skip);
-        if (im.cnt <= 0) continue;
         for (int st = 0; st < nst; ++st, ++wi) {
           const int rslot = wi % UP4_SWR;
           const int g0 = st * W4_KG_ST, gc = min(W4_KG_ST, KG - g0);
@@ -590,8 +618,10 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
     }
   } else if (warp == W4_UP_BPROD) {
     // Dedicated TMA gather4 warp (never stalls on XSF!)
-    int bi = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int bi = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       const int iu = u / T;
       const Item im = item_of(items, iu, skip);
       if (im.cnt <= 0) continue;
@@ -624,8 +654,10 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
     }
   } else if (warp == W4_UP_SFPROD) {
     // Dedicated XSF loader warp (runs 100% concurrently with BPROD gather4!)
-    int bi = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int bi = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       const int iu = u / T;
       const Item im = item_of(items, iu, skip);
       if (im.cnt <= 0) continue;
@@ -663,8 +695,10 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
       }
     }
   } else {
-    int bi = 0, wi = 0, di = 0, un = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int bi = 0, wi = 0, di = 0, un = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       const int iu = u / T;
       const Item im = item_of(items, iu, skip);
       if (im.cnt <= 0) continue;
@@ -720,38 +754,56 @@ __device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, co
     tc_after();
     tm_dealloc(tb, TCOLS);
   }
+  if constexpr (DYN) finish_dyn_ctr(dyn_ctr);
 #else
   __trap();
 #endif
 }
 
+__device__ __forceinline__ void body_up_w4a4(const uint8_t* __restrict__ XSF, const float* __restrict__ XINVGS,
+                                             int sf_stride, int slots, const uint8_t* __restrict__ W,
+                                             const float* __restrict__ scale, int KG, int NB,
+                                             const int* __restrict__ items, const int* __restrict__ counts,
+                                             const int* __restrict__ members, uint8_t* __restrict__ out_q,
+                                             uint8_t* __restrict__ out_sf, int N, float limit, int skip, int n_items,
+                                             const CUtensorMap* tmx_fp4) {
+  body_up_w4a4_impl<false>(XSF, XINVGS, sf_stride, slots, W, scale, KG, NB, items, counts, members, out_q, out_sf, N,
+                           limit, skip, n_items, tmx_fp4, nullptr);
+}
+
 // DOWN W4A4 persistent CTA body (TPU=8, double-buffered contiguous B_fp4, 4 fast-unpack warps, 3-buffer D, Y16):
-template <bool Y16>
-__device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, int sf_stride,
-                                               const uint8_t* __restrict__ W, const float* __restrict__ scale, int KG,
-                                               int NB, const int* __restrict__ items, const int* __restrict__ counts,
-                                               const int* __restrict__ members, void* __restrict__ out, int N, int skip,
-                                               int n_items, const CUtensorMap* tmx_fp4) {
+template <bool Y16, bool DYN>
+__device__ __forceinline__ void body_down_w4a4_impl(const uint8_t* __restrict__ XSF, int sf_stride,
+                                                    const uint8_t* __restrict__ W, const float* __restrict__ scale,
+                                                    int KG, int NB, const int* __restrict__ items,
+                                                    const int* __restrict__ counts, const int* __restrict__ members,
+                                                    void* __restrict__ out, int N, int skip, int n_items,
+                                                    const CUtensorMap* tmx_fp4, int* __restrict__ dyn_ctr) {
 #if TF_THOR_TC
   constexpr int CW = W4_N / 2;
+  constexpr int UQ = 64;
+  constexpr int SWR_N = DYN ? DN4_SWR_BLK : DN4_SWR;
+  constexpr int SWR_STRIDE = DYN ? (DN4_MAX_ST * W4_WRAW) : W4_WRAW;
   extern __shared__ __align__(1024) uint8_t smem[];
-  __shared__ __align__(8) uint64_t bars[2 * DN4_SB + 2 * DN4_SWR + 2 * DN4_SWF + 2 * DN4_ND];
+  __shared__ __align__(8) uint64_t bars[2 * DN4_SB + 2 * SWR_N + 2 * DN4_SWF + 2 * DN4_ND + (DYN ? UQ : 0)];
   __shared__ uint32_t tslot;
+  __shared__ int u_ring[DYN ? UQ : 1];
 
   uint8_t* bmem = smem;                                                   // 64 KiB
   uint8_t* wfp4 = bmem + DN4_SB * DN4_MAX_ST * W4_BFP4;                   // 64 KiB
   uint8_t* sfa_sm = wfp4 + DN4_SWF * W4_WFP4;                             // 8 KiB
   uint8_t* sfb_sm = sfa_sm + DN4_SWF * W4_SFST;                           // 8 KiB
-  uint8_t* wraw = sfb_sm + DN4_SB * DN4_MAX_ST * W4_SFST;                 // 36 KiB
+  uint8_t* wraw = sfb_sm + DN4_SB * DN4_MAX_ST * W4_SFST;                 // 36 KiB (72 KiB if DYN)
 
   const uint32_t bfull = su32(&bars[0]);
   const uint32_t bempty = bfull + 8 * DN4_SB;
   const uint32_t wrfull = bempty + 8 * DN4_SB;
-  const uint32_t wrempty = wrfull + 8 * DN4_SWR;
-  const uint32_t wffull = wrempty + 8 * DN4_SWR;
+  const uint32_t wrempty = wrfull + 8 * SWR_N;
+  const uint32_t wffull = wrempty + 8 * SWR_N;
   const uint32_t wfempty = wffull + 8 * DN4_SWF;
   const uint32_t dfull = wfempty + 8 * DN4_SWF;
   const uint32_t dempty = dfull + 8 * DN4_ND;
+  const uint32_t ufull = dempty + 8 * DN4_ND;
 
   const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
   const int T = NB / 4;
@@ -765,7 +817,7 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
       bar_init(bfull + 8 * i, 2);
       bar_init(bempty + 8 * i, 1);
     }
-    for (int i = 0; i < DN4_SWR; ++i) {
+    for (int i = 0; i < SWR_N; ++i) {
       bar_init(wrfull + 8 * i, 1);
       bar_init(wrempty + 8 * i, W4_UW);
     }
@@ -776,6 +828,9 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
     for (int i = 0; i < DN4_ND; ++i) {
       bar_init(dfull + 8 * i, 1);
       bar_init(dempty + 8 * i, W4_EW);
+    }
+    if constexpr (DYN) {
+      for (int i = 0; i < UQ; ++i) bar_init(ufull + 8 * i, 1);
     }
     asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
   }
@@ -792,28 +847,39 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
   const uint32_t tsfa_base = tb + 448;
 
   if (warp < W4_UW) {
-    int ih = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int ih = 0, ih_ck = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       Unit un_;
       if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
       const int nt = un_.nt;
       const int nchunks = (un_.im.cnt + W4_N - 1) / W4_N;
       for (int c = 0; c < nchunks; ++c) {
         for (int k = 0; k < nt; ++k) {
+          const int rslot_ck = ih_ck % SWR_N;
+          if constexpr (DYN) {
+            bar_wait(wrfull + 8 * rslot_ck, (ih_ck / SWR_N) & 1);
+          }
           for (int st = 0; st < nst; ++st, ++ih) {
-            const int rslot = ih % DN4_SWR;
+            const int rslot = DYN ? rslot_ck : (ih % SWR_N);
             const int fslot = ih % DN4_SWF;
             const int gc = min(W4_KG_ST, KG - st * W4_KG_ST);
-            bar_wait(wrfull + 8 * rslot, (ih / DN4_SWR) & 1);
+            if constexpr (!DYN) bar_wait(wrfull + 8 * rslot, (ih / SWR_N) & 1);
             bar_wait(wfempty + 8 * fslot, ((ih / DN4_SWF) & 1) ^ 1);
-            unpack_w_stage4<false>(wraw + rslot * W4_WRAW, wfp4 + fslot * W4_WFP4, sfa_sm + fslot * W4_SFST, gc, warp,
-                                   lane);
+            unpack_w_stage4<false, DYN>(wraw + rslot * SWR_STRIDE, wfp4 + fslot * W4_WFP4, sfa_sm + fslot * W4_SFST, gc,
+                                        warp, lane, st * W4_KG_ST, KG);
             proxy_fence();
             __syncwarp();
             if (lane == 0) {
-              bar_arrive(wrempty + 8 * rslot);
+              if constexpr (!DYN) bar_arrive(wrempty + 8 * rslot);
               bar_arrive(wffull + 8 * fslot);
             }
+          }
+          if constexpr (DYN) {
+            __syncwarp();
+            if (lane == 0) bar_arrive(wrempty + 8 * rslot_ck);
+            ++ih_ck;
           }
         }
       }
@@ -822,8 +888,10 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
     const int w = warp - W4_UW, q = w & 3, sub = w >> 2;
     const uint32_t dlane = td_base + ((uint32_t)(32 * q) << 16);
     const int c0 = sub * CW;
-    int di = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int di = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       Unit un_;
       if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
       const Item im = un_.im;
@@ -869,26 +937,50 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
     if (lane == 0) {
       const uint64_t pol_keep = evict_last4();
       const uint64_t pol_drop = evict_first();
-      int ih = 0;
-      for (int u = blockIdx.x; u < units; u += gridDim.x) {
+      int ih = 0, ih_ck = 0, seq = 0;
+      for (;;) {
+        int u;
         Unit un_;
-        if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
+        if constexpr (DYN) {
+          for (;;) {
+            u = atomicAdd(&dyn_ctr[0], 1);
+            if (u >= units || unit_at(items, skip, u, T, TU, DN4_TPU, un_)) break;
+          }
+          push_dyn_u<UQ>(u_ring, ufull, seq, u);
+          if (u >= units) break;
+        } else {
+          u = (int)(blockIdx.x + (seq++) * gridDim.x);
+          if (u >= units) break;
+          if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
+        }
         const Item im = un_.im;
         const int tile = un_.t0, nt = un_.nt;
         const int nchunks = (im.cnt + W4_N - 1) / W4_N;
         for (int c = 0; c < nchunks; ++c) {
           const uint64_t pol = (c + 1 < nchunks) ? pol_keep : pol_drop;
           for (int k = 0; k < nt; ++k) {
-            for (int st = 0; st < nst; ++st, ++ih) {
-              const int rslot = ih % DN4_SWR;
-              const int g0 = st * W4_KG_ST, gc = min(W4_KG_ST, KG - g0);
-              bar_wait(wrempty + 8 * rslot, ((ih / DN4_SWR) & 1) ^ 1);
-              const uint32_t ws = su32(wraw + rslot * W4_WRAW);
+            if constexpr (DYN) {
+              const int rslot = ih_ck % SWR_N;
+              bar_wait(wrempty + 8 * rslot, ((ih_ck / SWR_N) & 1) ^ 1);
+              const uint32_t ws = su32(wraw + rslot * SWR_STRIDE);
               const uint32_t fb = wrfull + 8 * rslot;
-              bar_expect(fb, (uint32_t)(4 * gc * BLK));
-              for (int blk = 0; blk < 4; ++blk) {
-                const size_t cb = (size_t)im.e * NB + (tile + k) * 4 + blk;
-                bulk(ws + blk * W4_KG_ST * BLK, W + (cb * KG + g0) * BLK, (uint32_t)(gc * BLK), fb, pol);
+              const size_t cb0 = (size_t)im.e * NB + (tile + k) * 4;
+              const uint32_t total_b = (uint32_t)(4 * KG * BLK);
+              bar_expect(fb, total_b);
+              bulk(ws, W + cb0 * KG * BLK, total_b, fb, pol);
+              ++ih_ck;
+            } else {
+              for (int st = 0; st < nst; ++st, ++ih) {
+                const int rslot = ih % SWR_N;
+                const int g0 = st * W4_KG_ST, gc = min(W4_KG_ST, KG - g0);
+                bar_wait(wrempty + 8 * rslot, ((ih / SWR_N) & 1) ^ 1);
+                const uint32_t ws = su32(wraw + rslot * SWR_STRIDE);
+                const uint32_t fb = wrfull + 8 * rslot;
+                bar_expect(fb, (uint32_t)(4 * gc * BLK));
+                for (int blk = 0; blk < 4; ++blk) {
+                  const size_t cb = (size_t)im.e * NB + (tile + k) * 4 + blk;
+                  bulk(ws + blk * W4_KG_ST * BLK, W + (cb * KG + g0) * BLK, (uint32_t)(gc * BLK), fb, pol);
+                }
               }
             }
           }
@@ -896,8 +988,10 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
       }
     }
   } else if (warp == W4_BPROD) {
-    int ch_idx = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int ch_idx = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       Unit un_;
       if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
       const Item im = un_.im;
@@ -940,8 +1034,10 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
       }
     }
   } else {
-    int ih = 0, di = 0, ch_idx = 0;
-    for (int u = blockIdx.x; u < units; u += gridDim.x) {
+    int ih = 0, di = 0, ch_idx = 0, seq = 0;
+    for (;;) {
+      const int u = DYN ? next_dyn_u<UQ>(u_ring, ufull, seq) : (int)(blockIdx.x + (seq++) * gridDim.x);
+      if (u >= units) break;
       Unit un_;
       if (!unit_at(items, skip, u, T, TU, DN4_TPU, un_)) continue;
       const Item im = un_.im;
@@ -994,9 +1090,20 @@ __device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, 
     tc_after();
     tm_dealloc(tb, TCOLS);
   }
+  if constexpr (DYN) finish_dyn_ctr(dyn_ctr);
 #else
   __trap();
 #endif
+}
+
+template <bool Y16>
+__device__ __forceinline__ void body_down_w4a4(const uint8_t* __restrict__ XSF, int sf_stride,
+                                               const uint8_t* __restrict__ W, const float* __restrict__ scale, int KG,
+                                               int NB, const int* __restrict__ items, const int* __restrict__ counts,
+                                               const int* __restrict__ members, void* __restrict__ out, int N, int skip,
+                                               int n_items, const CUtensorMap* tmx_fp4) {
+  body_down_w4a4_impl<Y16, false>(XSF, sf_stride, W, scale, KG, NB, items, counts, members, out, N, skip, n_items,
+                                  tmx_fp4, nullptr);
 }
 
 }  // namespace tf_thor_w4a4

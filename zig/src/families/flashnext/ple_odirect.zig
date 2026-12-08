@@ -20,12 +20,12 @@ const ple_reader = @import("cuda_ple_reader.zig");
 
 pub const env = "TF_THOR_PLE_ODIRECT";
 pub const cache_env = "TF_THOR_PLE_CACHE_MB";
-pub const default_cache_mb: usize = 64;
+pub const default_cache_mb: usize = 512;
 pub const block_align: u64 = 4096;
 /// 8 KiB per DMA slot handles any <= 4096-byte row span even when straddling a 4 KiB page boundary.
 pub const slot_bytes: usize = 8192;
-/// Up to 512 unique 4 KiB-aligned NVMe pages in a single io_submit (covers C1..C16 in 1 round-trip; 4 MiB DMA buffer).
-pub const default_max_batch: usize = 512;
+/// Up to 2048 unique 4 KiB-aligned NVMe pages in a single io_submit (eliminates multi-trip NVMe latency at C32/C64; 16 MiB DMA buffer).
+pub const default_max_batch: usize = 2048;
 const max_shards: usize = 128;
 
 fn isTrue(v: ?[]const u8) bool {
@@ -141,12 +141,25 @@ pub const DirectAio = struct {
     cache_codes_len: usize = 0,
     cache_scales_len: usize = 0,
     cache_stride: usize = 0,
+    evict_way: u64 = 0,
     /// Monotonic stats for diagnostics / testing.
     batches: std.atomic.Value(u64) = .init(0),
     pages_read: std.atomic.Value(u64) = .init(0),
     pages_deduped: std.atomic.Value(u64) = .init(0),
     cache_hits: std.atomic.Value(u64) = .init(0),
     cache_misses: std.atomic.Value(u64) = .init(0),
+    // Persistent worker state (eliminates per-round pthread_create and enables async background prefetch).
+    worker_mu: std.Io.Mutex = .init,
+    worker_cv: std.Io.Condition = .init,
+    worker_thread: ?std.Thread = null,
+    worker_stop: bool = false,
+    gather_ctx: ?*anyopaque = null,
+    gather_fn: ?*const fn (*anyopaque) void = null,
+    gather_done: bool = true,
+    warm_g: ?*const anyopaque = null,
+    warm_fn: ?*const fn (*DirectAio, *const anyopaque, []const i64) void = null,
+    warm_n: usize = 0,
+    warm_ids: [default_max_batch]i64 = undefined,
 
     /// Initialize O_DIRECT Linux AIO over `g.files` when eligible and supported by the host filesystem; else null.
     pub fn init(gpa: std.mem.Allocator, g: anytype) ?*DirectAio {
@@ -195,9 +208,9 @@ pub const DirectAio = struct {
             if (!found) return false;
         }
 
-        // 3. Create kernel AIO context (try 512, gracefully fall back to 256 / 128 if aio-max-nr is tight).
+        // 3. Create kernel AIO context (try 2048, gracefully fall back if aio-max-nr is tight).
         var qd: usize = 0;
-        for ([_]usize{ default_max_batch, 256, 128 }) |cand| {
+        for ([_]usize{ default_max_batch, 1024, 512, 256, 128 }) |cand| {
             var ctx: usize = 0;
             const rc: isize = @bitCast(linux.syscall2(.io_setup, cand, @intFromPtr(&ctx)));
             if (rc == 0) {
@@ -264,6 +277,7 @@ pub const DirectAio = struct {
     }
 
     pub fn destroy(self: *DirectAio) void {
+        self.stopWorker();
         if (comptime builtin.os.tag == .linux) {
             if (self.ctx_id != 0) _ = std.os.linux.syscall1(.io_destroy, self.ctx_id);
         }
@@ -305,10 +319,11 @@ pub const DirectAio = struct {
             // Validate bounds and aliasing identically to ple_reader.Reader.read.
             try validateRow(r, loc.local, row_out);
 
-            // Fast path: strictly bounded in-process raw-row cache (0 OS page-cache bloat, bit-exact!).
+            // Fast path: 2-way set-associative in-process raw-row cache (0 OS page-cache bloat, bit-exact!).
             if (has_cache) {
-                const slot = cacheSlot(row_id, self.cache_mask);
-                if (self.cache_tags[slot] == row_id) {
+                const slot0 = cacheSlot(row_id, self.cache_mask) & ~@as(usize, 1);
+                const hit_slot: ?usize = if (self.cache_tags[slot0] == row_id) slot0 else if (self.cache_tags[slot0 + 1] == row_id) slot0 + 1 else null;
+                if (hit_slot) |slot| {
                     const entry = self.cache_data[slot * self.cache_stride ..][0..self.cache_stride];
                     const codes = entry[0..self.cache_codes_len];
                     switch (r.table) {
@@ -454,7 +469,11 @@ pub const DirectAio = struct {
             switch (r.table) {
                 .fp8 => |t| {
                     if (has_cache and codes.len == self.cache_codes_len) {
-                        const slot = cacheSlot(job.row_id, self.cache_mask);
+                        const slot0 = cacheSlot(job.row_id, self.cache_mask) & ~@as(usize, 1);
+                        const slot = if (self.cache_tags[slot0] < 0) slot0 else if (self.cache_tags[slot0 + 1] < 0) slot0 + 1 else blk: {
+                            self.evict_way +%= 1;
+                            break :blk slot0 + @as(usize, @intCast(self.evict_way & 1));
+                        };
                         @memcpy(self.cache_data[slot * self.cache_stride ..][0..codes.len], codes);
                         self.cache_tags[slot] = job.row_id;
                     }
@@ -465,7 +484,11 @@ pub const DirectAio = struct {
                     if (@as(usize, job.scales.lead) + job.scales.len > sp.got) return error.PleShortRead;
                     const scales = self.dma[@as(usize, job.scales.page_idx) * slot_bytes + job.scales.lead ..][0..job.scales.len];
                     if (has_cache and codes.len == self.cache_codes_len and scales.len == self.cache_scales_len) {
-                        const slot = cacheSlot(job.row_id, self.cache_mask);
+                        const slot0 = cacheSlot(job.row_id, self.cache_mask) & ~@as(usize, 1);
+                        const slot = if (self.cache_tags[slot0] < 0) slot0 else if (self.cache_tags[slot0 + 1] < 0) slot0 + 1 else blk: {
+                            self.evict_way +%= 1;
+                            break :blk slot0 + @as(usize, @intCast(self.evict_way & 1));
+                        };
                         const dst = self.cache_data[slot * self.cache_stride ..][0..self.cache_stride];
                         @memcpy(dst[0..codes.len], codes);
                         @memcpy(dst[codes.len..][0..scales.len], scales);
@@ -502,6 +525,242 @@ pub const DirectAio = struct {
         const dh = g.hash.dh;
         for (self.jobs[0..n_jobs]) |job| {
             try g.readers[job.shard].read(g.gpa, job.local, out[job.out_idx * dh ..][0..dh]);
+        }
+    }
+
+    var sync_io: std.Io.Threaded = .init_single_threaded;
+
+    fn stopWorker(self: *DirectAio) void {
+        self.worker_mu.lockUncancelable(sync_io.io());
+        self.worker_stop = true;
+        self.warm_n = 0;
+        self.worker_cv.broadcast(sync_io.io());
+        const th = self.worker_thread;
+        self.worker_thread = null;
+        self.worker_mu.unlock(sync_io.io());
+        if (th) |t| t.join();
+    }
+
+    fn workerLoop(self: *DirectAio) void {
+        while (true) {
+            self.worker_mu.lockUncancelable(sync_io.io());
+            while (self.gather_done and self.warm_n == 0 and !self.worker_stop) {
+                self.worker_cv.waitUncancelable(sync_io.io(), &self.worker_mu);
+            }
+            if (!self.gather_done) {
+                const ctx = self.gather_ctx.?;
+                const run_fn = self.gather_fn.?;
+                self.worker_mu.unlock(sync_io.io());
+                run_fn(ctx);
+                self.worker_mu.lockUncancelable(sync_io.io());
+                self.gather_done = true;
+                self.gather_ctx = null;
+                self.gather_fn = null;
+                self.worker_cv.broadcast(sync_io.io());
+                self.worker_mu.unlock(sync_io.io());
+                continue;
+            }
+            if (self.worker_stop) {
+                self.worker_mu.unlock(sync_io.io());
+                return;
+            }
+            if (self.warm_n > 0) {
+                const n = self.warm_n;
+                var local: [default_max_batch]i64 = undefined;
+                @memcpy(local[0..n], self.warm_ids[0..n]);
+                const wg = self.warm_g.?;
+                const wf = self.warm_fn.?;
+                self.warm_n = 0;
+                self.worker_mu.unlock(sync_io.io());
+                wf(self, wg, local[0..n]);
+                continue;
+            }
+            self.worker_mu.unlock(sync_io.io());
+        }
+    }
+
+    pub fn submitGather(self: *DirectAio, ctx: *anyopaque, run_fn: *const fn (*anyopaque) void) bool {
+        self.worker_mu.lockUncancelable(sync_io.io());
+        if (self.worker_stop) {
+            self.worker_mu.unlock(sync_io.io());
+            return false;
+        }
+        if (self.worker_thread == null) {
+            self.worker_thread = std.Thread.spawn(.{}, workerLoop, .{self}) catch {
+                self.worker_mu.unlock(sync_io.io());
+                return false;
+            };
+        }
+        while (!self.gather_done) {
+            self.worker_cv.waitUncancelable(sync_io.io(), &self.worker_mu);
+        }
+        self.warm_n = 0;
+        self.gather_ctx = ctx;
+        self.gather_fn = run_fn;
+        self.gather_done = false;
+        self.worker_cv.signal(sync_io.io());
+        self.worker_mu.unlock(sync_io.io());
+        return true;
+    }
+
+    pub fn joinGather(self: *DirectAio) void {
+        self.worker_mu.lockUncancelable(sync_io.io());
+        while (!self.gather_done) {
+            self.worker_cv.waitUncancelable(sync_io.io(), &self.worker_mu);
+        }
+        self.worker_mu.unlock(sync_io.io());
+    }
+
+    pub fn enqueueWarm(self: *DirectAio, g: anytype, row_ids: []const i64) void {
+        if (comptime builtin.os.tag != .linux) return;
+        if (self.cache_tags.len == 0 or row_ids.len == 0) return;
+        const Runner = struct {
+            fn call(d: *DirectAio, gp: *const anyopaque, ids: []const i64) void {
+                const ng: *const @TypeOf(g.*) = @ptrCast(@alignCast(gp));
+                d.prefetchIds(ng, ids);
+            }
+        };
+        const count = @min(row_ids.len, self.warm_ids.len);
+        self.worker_mu.lockUncancelable(sync_io.io());
+        if (self.worker_stop or !self.gather_done) {
+            self.worker_mu.unlock(sync_io.io());
+            return;
+        }
+        if (self.worker_thread == null) {
+            self.worker_thread = std.Thread.spawn(.{}, workerLoop, .{self}) catch {
+                self.worker_mu.unlock(sync_io.io());
+                return;
+            };
+        }
+        @memcpy(self.warm_ids[0..count], row_ids[0..count]);
+        self.warm_n = count;
+        self.warm_g = @ptrCast(g);
+        self.warm_fn = Runner.call;
+        self.worker_cv.signal(sync_io.io());
+        self.worker_mu.unlock(sync_io.io());
+    }
+
+    fn prefetchIds(self: *DirectAio, g: anytype, raw_ids: []const i64) void {
+        if (comptime builtin.os.tag != .linux) return;
+        if (self.cache_tags.len == 0 or raw_ids.len == 0) return;
+        var sorted: [default_max_batch]i64 = undefined;
+        const n = @min(raw_ids.len, sorted.len);
+        @memcpy(sorted[0..n], raw_ids[0..n]);
+        std.sort.pdq(i64, sorted[0..n], {}, std.sort.asc(i64));
+
+        while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
+        defer self.mutex.unlock();
+
+        var n_pages: usize = 0;
+        var n_jobs: usize = 0;
+        var prev_id: i64 = -1;
+        for (sorted[0..n], 0..) |row_id, idx| {
+            if (idx > 0 and row_id == prev_id) continue;
+            prev_id = row_id;
+            const slot0 = cacheSlot(row_id, self.cache_mask) & ~@as(usize, 1);
+            if (self.cache_tags[slot0] == row_id or self.cache_tags[slot0 + 1] == row_id) continue;
+
+            const loc = g.hash.locate(row_id) catch continue;
+            const r = g.readers[loc.shard];
+            const spans = r.spans(loc.local);
+            const has_scales = spans[1].len != 0;
+            const c_span = alignSpan(spans[0].at, spans[0].len);
+            const s_span = if (has_scales) alignSpan(spans[1].at, spans[1].len) else AlignedSpan{};
+            if (c_span.aligned_len > slot_bytes or (has_scales and s_span.aligned_len > slot_bytes)) continue;
+
+            const need_pages: usize = if (has_scales) 2 else 1;
+            if (n_pages + need_pages > self.max_batch or n_jobs + 1 > self.jobs.len) {
+                self.flushPrefetch(g, n_pages, n_jobs);
+                n_pages = 0;
+                n_jobs = 0;
+            }
+            const fd = self.shard_fd[loc.shard];
+            const codes_ref = self.addPage(&n_pages, fd, spans[0].at, @intCast(spans[0].len), c_span);
+            var scales_ref: SpanRef = .{};
+            if (has_scales) scales_ref = self.addPage(&n_pages, fd, spans[1].at, @intCast(spans[1].len), s_span);
+            self.jobs[n_jobs] = .{
+                .out_idx = 0,
+                .row_id = row_id,
+                .shard = @intCast(loc.shard),
+                .local = loc.local,
+                .codes = codes_ref,
+                .scales = scales_ref,
+                .has_scales = has_scales,
+            };
+            n_jobs += 1;
+        }
+        if (n_jobs > 0) self.flushPrefetch(g, n_pages, n_jobs);
+    }
+
+    fn flushPrefetch(self: *DirectAio, g: anytype, n_pages: usize, n_jobs: usize) void {
+        if (comptime builtin.os.tag != .linux) return;
+        const linux = std.os.linux;
+        for (0..n_pages) |i| {
+            const p = self.pages[i];
+            self.iocbs[i] = .{
+                .aio_data = i,
+                .aio_lio_opcode = 0,
+                .aio_fildes = p.fd,
+                .aio_buf = @intFromPtr(self.dma.ptr + i * slot_bytes),
+                .aio_nbytes = p.aligned_len,
+                .aio_offset = @intCast(p.aligned_off),
+            };
+            self.iocb_ptrs[i] = &self.iocbs[i];
+        }
+        var submitted: usize = 0;
+        var reaped: usize = 0;
+        while (submitted < n_pages) {
+            const rem = n_pages - submitted;
+            const rc: isize = @bitCast(linux.syscall3(.io_submit, self.ctx_id, rem, @intFromPtr(self.iocb_ptrs.ptr + submitted)));
+            if (rc > 0) {
+                submitted += @intCast(rc);
+                continue;
+            }
+            if (rc == -@as(isize, @intFromEnum(linux.E.INTR))) continue;
+            if (rc == -@as(isize, @intFromEnum(linux.E.AGAIN)) and submitted > reaped) {
+                self.reap(submitted - reaped, &reaped) catch return;
+                continue;
+            }
+            if (submitted > reaped) self.reap(submitted - reaped, &reaped) catch {};
+            return;
+        }
+        while (reaped < n_pages) {
+            self.reap(n_pages - reaped, &reaped) catch return;
+        }
+        _ = self.batches.fetchAdd(1, .monotonic);
+        _ = self.pages_read.fetchAdd(n_pages, .monotonic);
+        for (self.jobs[0..n_jobs]) |job| {
+            const r = g.readers[job.shard];
+            const cp = self.pages[job.codes.page_idx];
+            if (@as(usize, job.codes.lead) + job.codes.len > cp.got) continue;
+            const codes = self.dma[@as(usize, job.codes.page_idx) * slot_bytes + job.codes.lead ..][0..job.codes.len];
+            switch (r.table) {
+                .fp8 => {
+                    if (codes.len != self.cache_codes_len) continue;
+                    const slot0 = cacheSlot(job.row_id, self.cache_mask) & ~@as(usize, 1);
+                    const slot = if (self.cache_tags[slot0] < 0) slot0 else if (self.cache_tags[slot0 + 1] < 0) slot0 + 1 else blk: {
+                        self.evict_way +%= 1;
+                        break :blk slot0 + @as(usize, @intCast(self.evict_way & 1));
+                    };
+                    @memcpy(self.cache_data[slot * self.cache_stride ..][0..codes.len], codes);
+                    self.cache_tags[slot] = job.row_id;
+                },
+                .nvfp4 => {
+                    const sp = self.pages[job.scales.page_idx];
+                    if (@as(usize, job.scales.lead) + job.scales.len > sp.got) continue;
+                    const scales = self.dma[@as(usize, job.scales.page_idx) * slot_bytes + job.scales.lead ..][0..job.scales.len];
+                    if (codes.len != self.cache_codes_len or scales.len != self.cache_scales_len) continue;
+                    const slot0 = cacheSlot(job.row_id, self.cache_mask) & ~@as(usize, 1);
+                    const slot = if (self.cache_tags[slot0] < 0) slot0 else if (self.cache_tags[slot0 + 1] < 0) slot0 + 1 else blk: {
+                        self.evict_way +%= 1;
+                        break :blk slot0 + @as(usize, @intCast(self.evict_way & 1));
+                    };
+                    const dst = self.cache_data[slot * self.cache_stride ..][0..self.cache_stride];
+                    @memcpy(dst[0..codes.len], codes);
+                    @memcpy(dst[codes.len..][0..scales.len], scales);
+                    self.cache_tags[slot] = job.row_id;
+                },
+            }
         }
     }
 };

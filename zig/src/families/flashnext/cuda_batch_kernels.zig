@@ -112,6 +112,7 @@ pub const Kernels = struct {
     lanes_shift: cuda.Function,
     /// A rolled-back lane's conv windows and n-gram tail in one launch (pending rows).
     late_roll: cuda.Function,
+    late_roll_lanes: ?cuda.Function = null,
     sum: cuda.Function,
     moe_sum: cuda.Function,
     copy_cols: cuda.Function,
@@ -219,6 +220,7 @@ pub const Kernels = struct {
         k.lanes_chain = try k.batch.function("fn_gdn_lanes_chain" ++ gdn_sfx);
         k.lanes_shift = try k.batch.function("fn_gdn_lanes_shift" ++ gdn_sfx);
         k.late_roll = try k.batch.function("fn_late_roll");
+        k.late_roll_lanes = k.batch.function("fn_late_roll_lanes") catch null;
         k.thor_select = try thor_select.ThorSelect.load(d);
         errdefer if (k.thor_select) |*t| t.unload();
         if (k.thor_select != null) std.log.info("prompt QSA selection: thor radix select from {d} rows (cc 11.0 default; {s}=0 keeps fn_qsa_select)", .{ thor_select.min_rows, thor_select.env });

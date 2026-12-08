@@ -230,6 +230,14 @@ pub fn Pass(comptime Tri: type) type {
                 try self.shiftWindow(self.seq.tail.ptr, s.ple_nrow, wide, n, ple_tail_n, wide);
                 return;
             }
+            if (self.lanes.len >= 2 and self.lanes.len <= parts.dev_max_lanes and self.m.layers.len > 1 and self.tri.hasPleLanes()) {
+                var widest: usize = 0;
+                for (self.lanes) |l| widest = @max(widest, l.rows);
+                const jobs = s.lanes_dev + parts.dev_ple_off;
+                try self.tri.pleConvLanes(s.ple_gated, s.ple_pss, lw.nc.ptr, lw.ple_cw.ptr, s.h, s.ple_nrow, jobs, eps, widest, self.lanes.len, dims, streams, 4, 3);
+                try self.tri.pleShiftLanes(s.ple_nrow, jobs, self.lanes.len, ple_tail_n, wide);
+                return;
+            }
             // shared rounds: each lane's rows convolved over its own stream's tail, the launch its lone pass makes
             var row0: usize = 0;
             for (self.lanes) |l| {
@@ -463,6 +471,50 @@ pub fn Pass(comptime Tri: type) type {
             try self.upload(s.pos, std.mem.sliceAsBytes(pos));
             self.lanes_attn = batch_lanes.useAttn(self, n);
             if (self.lanes_attn) try batch_lanes.stageAttn(self);
+            s.lanes_dev_gdn_ok = false;
+            s.lanes_dev_streams_ok = false;
+            if (self.lanes.len >= 2 and self.lanes.len <= parts.dev_max_lanes and self.m.layers.len > 1) {
+                const dev = s.hostLanesDev();
+                const ple_jobs: []parts.PleLaneJob = @alignCast(std.mem.bytesAsSlice(parts.PleLaneJob, dev[parts.dev_ple_off .. parts.dev_ple_off + parts.dev_max_lanes * @sizeOf(parts.PleLaneJob)]));
+                var row0: usize = 0;
+                for (self.lanes, 0..) |l, i| {
+                    ple_jobs[i] = .{ .tail = l.seq.tail.ptr, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
+                    row0 += l.rows;
+                }
+                var up_end: usize = parts.dev_streams_off;
+                if (self.k.gdn_recover) |rec| {
+                    if (rec.batch_copy_u4_dev != null) {
+                        const gdn_rec = @import("cuda_gdn_recover.zig");
+                        const sc_dst: *gdn_rec.CopyU4Batch = @ptrCast(@alignCast(dev[parts.dev_streams_off..].ptr));
+                        sc_dst.* = .{ .n = @intCast(self.lanes.len) };
+                        var r0: usize = 0;
+                        var ok = true;
+                        for (self.lanes, 0..) |l, i| {
+                            const bytes = l.rows * wide * 2;
+                            const src = s.h + r0 * wide * 2;
+                            if (l.streams != 0 and bytes > 0) {
+                                if (((l.streams | src | bytes) & 15) != 0) {
+                                    ok = false;
+                                    break;
+                                }
+                                sc_dst.item[i] = .{ .dst = l.streams, .src = src, .n_u4 = @intCast(bytes / 16) };
+                            } else {
+                                sc_dst.item[i] = .{};
+                            }
+                            r0 += l.rows;
+                        }
+                        if (ok) {
+                            s.lanes_dev_streams_ok = true;
+                            up_end = parts.dev_front_off;
+                        }
+                    }
+                    if (gdn_lanes.stageDevTables(self, dev)) {
+                        s.lanes_dev_gdn_ok = true;
+                        up_end = parts.dev_roll_off;
+                    }
+                }
+                try self.upload(s.lanes_dev, dev[0..up_end]);
+            }
             if (!self.prepared) try s.uploaded();
         }
 

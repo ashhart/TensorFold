@@ -56,8 +56,16 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
         row0 += l.rows;
     }
     const n: u32 = @intCast(self.lanes.len);
+    const has_dev = if (@hasField(@TypeOf(s.*), "lanes_dev_gdn_ok")) s.lanes_dev_gdn_ok else false;
     if (rec != null and !any_state_out and (any_recover or !keeps or self.lanes.len > gdn_lanes_max)) {
         const r = rec.?;
+        if (has_dev and r.lanes_front_dev != null and r.lanes_chain_dev != null and r.lanes_keep_shift_dev != null) {
+            const dev_base = s.lanes_dev;
+            try r.lanesFrontDev(self.stream, lw.cw.ptr, lw.a_log.ptr, lw.dt.ptr, s.gq, s.gk, s.gv, s.ggb, widest, self.lanes.len, dev_base + parts.dev_front_off + li * parts.dev_front_stride);
+            try r.lanesChainDev(self.stream, s.gq, s.gk, s.gv, s.ggb, s.ys, self.lanes.len, dev_base + parts.dev_recover_off + li * parts.dev_recover_stride);
+            try r.lanesKeepShiftDev(self.stream, self.lanes.len, dev_base + parts.dev_keep_off + li * parts.dev_keep_stride);
+            return true;
+        }
         var ft: gdn_recover.FrontLanes = .{ .n = @intCast(n) };
         var rt: gdn_recover.RecoverLanes = .{ .n = @intCast(n) };
         var kt: gdn_recover.KeepShiftLanes = .{ .n = @intCast(n) };
@@ -113,6 +121,60 @@ pub fn once(self: anytype, lw: *const Layer, layer: usize, li: usize) !bool {
     var w: cuda.Args = .{};
     w.add(t);
     try cuda.launch.launch(self.k.lanes_shift, .{ .grid = .{ .x = @intCast((gdn.conv_dim + 255) / 256), .y = n }, .block = .{ .x = 256 } }, self.stream, &w);
+    return true;
+}
+
+/// Read-only eligibility check for per-layer RecoverSsm device tables (safe to call before staging `host`).
+pub fn devTablesReady(self: anytype) bool {
+    const rec = self.k.gdn_recover orelse return false;
+    if (rec.lanes_front_dev == null or rec.lanes_chain_dev == null or rec.lanes_keep_shift_dev == null) return false;
+    if (!on() or self.lanes.len < 2 or self.lanes.len > gdn_recover.max_lanes or self.m.collective != null) return false;
+    const s = self.s;
+    for (self.m.layers) |*lw| if (lw.linear and !lw.heads.eql(.full)) return false;
+    for (self.m.layers, 0..) |*lw, layer| {
+        if (!lw.linear) continue;
+        for (self.lanes) |l| {
+            if (l.rows >= 64) return false;
+            const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
+            if (lk.state_out != 0) return false;
+        }
+    }
+    var row0_chk: usize = 0;
+    for (self.lanes) |l| {
+        const proj = s.proj + row0_chk * gdn.proj_width * 2;
+        if (proj % 16 != 0) return false;
+        row0_chk += l.rows;
+    }
+    return true;
+}
+
+/// Populate per-layer RecoverSsm device tables in pinned host `dev` buffer (one HtoD upload covers all 30 linear layers).
+pub fn stageDevTables(self: anytype, dev: []u8) bool {
+    if (!devTablesReady(self)) return false;
+    const s = self.s;
+    const n_l = self.lanes.len;
+    var li: usize = 0;
+    for (self.m.layers, 0..) |*lw, layer| {
+        if (!lw.linear) continue;
+        defer li += 1;
+        const ft: *gdn_recover.FrontLanes = @ptrCast(@alignCast(dev[parts.dev_front_off + li * parts.dev_front_stride ..].ptr));
+        const rt: *gdn_recover.RecoverLanes = @ptrCast(@alignCast(dev[parts.dev_recover_off + li * parts.dev_recover_stride ..].ptr));
+        const kt: *gdn_recover.KeepShiftLanes = @ptrCast(@alignCast(dev[parts.dev_keep_off + li * parts.dev_keep_stride ..].ptr));
+        ft.n = @intCast(n_l);
+        rt.n = @intCast(n_l);
+        kt.n = @intCast(n_l);
+        var row0: usize = 0;
+        for (self.lanes, 0..) |l, i| {
+            const lk: LayerKeep = if (l.keep) |kp| kp.layers[layer] else .{};
+            const proj = s.proj + row0 * gdn.proj_width * 2;
+            const conv = l.seq.conv[li].ptr;
+            if (((conv | lk.proj | lk.hist) & 15) != 0) return false;
+            ft.l[i] = .{ .proj = proj, .conv = conv, .log = lk.log, .ctl = lk.log_ctl, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
+            rt.l[i] = .{ .state = l.seq.state[li].ptr, .log = lk.log, .ctl = lk.log_ctl, .row0 = @intCast(row0), .rows = @intCast(l.rows) };
+            kt.l[i] = .{ .proj = proj, .conv = conv, .keep_proj = lk.proj, .keep_hist = lk.hist, .rows = @intCast(l.rows) };
+            row0 += l.rows;
+        }
+    }
     return true;
 }
 

@@ -458,16 +458,21 @@ pub fn Namespace(comptime Tri: type) type {
         /// A drafting stream's window in one batched pass; streams without drafts share rounds, each row its own bits.
         fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified) anyerror!void {
             const self = of(ptr);
-            const seqs = try self.gpa.alloc(*prompt.Seq, windows.len);
-            defer self.gpa.free(seqs);
-            const ids = try self.gpa.alloc(u32, windows.len);
-            defer self.gpa.free(ids);
-            const at_window = try self.gpa.alloc(usize, windows.len);
-            defer self.gpa.free(at_window);
-            const row_ids = try self.gpa.alloc([mtp.max_rows]u32, windows.len);
-            defer self.gpa.free(row_ids);
-            const drafted = try self.gpa.alloc(usize, windows.len);
-            defer self.gpa.free(drafted);
+            var seqs_stk: [round_streams]*prompt.Seq = undefined;
+            var ids_stk: [round_streams]u32 = undefined;
+            var at_win_stk: [round_streams]usize = undefined;
+            var row_ids_stk: [round_streams][mtp.max_rows]u32 = undefined;
+            var drafted_stk: [round_streams]usize = undefined;
+            const seqs = if (windows.len <= round_streams) seqs_stk[0..windows.len] else try self.gpa.alloc(*prompt.Seq, windows.len);
+            defer if (windows.len > round_streams) self.gpa.free(seqs);
+            const ids = if (windows.len <= round_streams) ids_stk[0..windows.len] else try self.gpa.alloc(u32, windows.len);
+            defer if (windows.len > round_streams) self.gpa.free(ids);
+            const at_window = if (windows.len <= round_streams) at_win_stk[0..windows.len] else try self.gpa.alloc(usize, windows.len);
+            defer if (windows.len > round_streams) self.gpa.free(at_window);
+            const row_ids = if (windows.len <= round_streams) row_ids_stk[0..windows.len] else try self.gpa.alloc([mtp.max_rows]u32, windows.len);
+            defer if (windows.len > round_streams) self.gpa.free(row_ids);
+            const drafted = if (windows.len <= round_streams) drafted_stk[0..windows.len] else try self.gpa.alloc(usize, windows.len);
+            defer if (windows.len > round_streams) self.gpa.free(drafted);
             var plain: usize = 0;
             var held: usize = 0;
             for (windows, out, 0..) |w, *o, wi| {
@@ -501,12 +506,24 @@ pub fn Namespace(comptime Tri: type) type {
         /// Each window keeps its first rows (a chain's prefix): the DeltaNet states replayed over them alone.
         fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) anyerror!void {
             const self = of(ptr);
+            var seqs: [round_streams]*prompt.Seq = undefined;
+            var ds: [round_streams]*mtp.Draft = undefined;
+            var keeps: [round_streams]usize = undefined;
+            var nr: usize = 0;
             for (windows, paths) |w, path| {
                 if (path.len == 0 or path.len > w.rows()) return error.CannotRewind;
                 for (path, 0..) |r, i| if (r != i) return error.CannotRewind;
                 const l = try self.lane(w.stream);
-                if (l.draft) |*d| try self.ops().rollback(&l.seq, d, path.len) else if (path.len != w.rows()) return error.CannotRewind;
+                if (l.draft) |*d| {
+                    if (self.ranks == null and d.log != null and d.open and path.len < d.rows and nr < round_streams) {
+                        seqs[nr] = &l.seq;
+                        ds[nr] = d;
+                        keeps[nr] = path.len;
+                        nr += 1;
+                    } else try self.ops().rollback(&l.seq, d, path.len);
+                } else if (path.len != w.rows()) return error.CannotRewind;
             }
+            if (nr > 0) try self.ops().rollbackLateMany(seqs[0..nr], ds[0..nr], keeps[0..nr]);
         }
 
         /// The head absorbs the kept rows and chains the next window's drafts (Python decode.draft).

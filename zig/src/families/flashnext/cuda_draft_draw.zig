@@ -50,6 +50,13 @@ pub fn single(h: *const mtp.Head, st: cuda.Stream, a: std.mem.Allocator, d: *mtp
     return ready.pick(h, st, a, d, 0, position, sm, false);
 }
 
+pub fn loadDirect(h: *const mtp.Head, st: cuda.Stream, active_len: usize, top_k: usize) !Ready {
+    if (active_len > lanes_max) return error.ProposalScoreShape;
+    var ready = Ready{ .k = top_k, .rows = lanes_max };
+    try ready.load(st, h.draw_batch.device.ptr, active_len);
+    return ready;
+}
+
 pub fn gather(h: *const mtp.Head, st: cuda.Stream, ds: []const *mtp.Draft, active: []const usize, sms: []const ?mtp.Sampling) !Ready {
     const n = h.ids.len;
     if (active.len > lanes_max) return error.ProposalScoreShape;

@@ -30,6 +30,10 @@ pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Kee
 
 /// Several streams' windows in one batched pass, each row's bits its lone pass's; `out` holds every row's scores.
 pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
+    return windowsBest(e, Tri, tri, wins, out, 0);
+}
+
+pub fn windowsBest(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64, head2_best: u64) !void {
     if (wins.len == 0) return error.UnexpectedTensor;
     var total: usize = 0;
     var cap: usize = 0;
@@ -41,15 +45,19 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
         cap = @max(cap, w.seq.cap);
     }
     if (total > e.chunk) return error.UnexpectedTensor;
-    const lanes = try e.gpa.alloc(batch.Lane, wins.len);
-    defer e.gpa.free(lanes);
-    const ids = try e.gpa.alloc(u32, total);
-    defer e.gpa.free(ids);
+    var lanes_stk: [64]batch.Lane = undefined;
+    var ids_stk: [512]u32 = undefined;
+    var untaught_stk: [512]bool = undefined;
+    var scales_stk: [512]f32 = undefined;
+    const lanes = if (wins.len <= lanes_stk.len) lanes_stk[0..wins.len] else try e.gpa.alloc(batch.Lane, wins.len);
+    defer if (wins.len > lanes_stk.len) e.gpa.free(lanes);
+    const ids = if (total <= ids_stk.len) ids_stk[0..total] else try e.gpa.alloc(u32, total);
+    defer if (total > ids_stk.len) e.gpa.free(ids);
     // an untaught stream's rows read no pocket, as in a round
-    const untaught = try e.gpa.alloc(bool, total);
-    defer e.gpa.free(untaught);
-    const scales = try e.gpa.alloc(f32, total);
-    defer e.gpa.free(scales);
+    const untaught = if (total <= untaught_stk.len) untaught_stk[0..total] else try e.gpa.alloc(bool, total);
+    defer if (total > untaught_stk.len) e.gpa.free(untaught);
+    const scales = if (total <= scales_stk.len) scales_stk[0..total] else try e.gpa.alloc(f32, total);
+    defer if (total > scales_stk.len) e.gpa.free(scales);
     const s = try e.reserve(total);
     const scores = try e.reserveScores(cap, s.cap);
     var at: usize = 0;
@@ -72,15 +80,23 @@ pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, o
         .m = if (reads == .none) e.shipped() else e.model(),
         .seq = lanes[0].seq,
         .lanes = lanes,
-        .hooks = .{ .logits = .all, .logits_out = out, .head_k = head_k },
+        .hooks = .{ .logits = .all, .logits_out = out, .head_k = head_k, .head2_best = head2_best },
     };
     const media = for (wins) |w| {
         if (w.seq.media != null) break true;
     } else false;
     if (window_graph.enabled() and p.m.pocket == null and e.collective == null and !media) {
-        // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
+        // on one GPU: staged, then the pass as a graph (shape-invariant SharedKey when device lane tables active)
         const attn = @import("cuda_batch_lanes.zig").useAttn(&p, ids.len);
-        const key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, head_k);
+        const attn64 = @import("cuda_thor_attn_lanes.zig").useAttn64(&p, ids.len);
+        const ple_ok = if (comptime @hasDecl(Tri, "hasPleLanes")) tri.hasPleLanes() else false;
+        const gdn_ok = @import("cuda_batch_gdn_lanes.zig").devTablesReady(&p);
+        const taps_on = @import("cuda_batch_taps.zig").on();
+        const streams_ok = for (lanes) |l| {
+            if (l.streams != 0 and ((l.streams & 15) != 0)) break false;
+        } else true;
+        const dev_ok = !taps_on and streams_ok and wins.len >= 2 and wins.len <= @import("cuda_batch_state.zig").dev_max_lanes and attn64 and ple_ok and gdn_ok;
+        const key = window_graph.SharedKey.initPooled(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, dev_ok, head_k, head2_best);
         if (window_graph.pleOverlapOn(&p)) {
             try window_graph.runOverlap(e, key, &p, ids, 0, true);
         } else {

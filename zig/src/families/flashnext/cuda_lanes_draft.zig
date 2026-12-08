@@ -106,8 +106,11 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
     var stops: [mtp_ops.max_lanes]f64 = undefined;
     var outs: [mtp_ops.max_lanes]*mtp.Chain = undefined;
     var which: [mtp_ops.max_lanes]usize = undefined;
-    var n: usize = 0;
-    for (requests, 0..) |r, ri| {
+    var rseqs: [mtp_ops.max_lanes]*@import("cuda_prompt.zig").Seq = undefined;
+    var rds: [mtp_ops.max_lanes]*mtp.Draft = undefined;
+    var rkeeps: [mtp_ops.max_lanes]usize = undefined;
+    var nr: usize = 0;
+    for (requests) |r| {
         if (r.lanes != null) continue;
         if (mtp.isSampled(r.stream.sampling) and !sampledHeads()) continue;
         const l = try self.lane(r.stream);
@@ -117,9 +120,28 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
             for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
             if (r.follow.len < path.len) return error.PositionMismatch;
         }
-        if (r.rows) |path| try self.ops().rollback(&l.seq, d, path.len) else {
-            if (d.open) try self.ops().rollback(&l.seq, d, d.rows);
+        const kp = if (r.rows) |path| path.len else d.rows;
+        if (self.ranks == null and d.log != null and d.open and kp > 0 and kp < d.rows and nr < mtp_ops.max_lanes) {
+            rseqs[nr] = &l.seq;
+            rds[nr] = d;
+            rkeeps[nr] = kp;
+            nr += 1;
+        } else if (r.rows) |path| {
+            try self.ops().rollback(&l.seq, d, path.len);
+        } else if (d.open) {
+            try self.ops().rollback(&l.seq, d, d.rows);
         }
+    }
+    if (nr > 0) try self.ops().rollbackLateMany(rseqs[0..nr], rds[0..nr], rkeeps[0..nr]);
+    var hists: [mtp_ops.max_lanes][2]i64 = undefined;
+    var ptoks: [mtp_ops.max_lanes]u32 = undefined;
+    var n: usize = 0;
+    for (requests, 0..) |r, ri| {
+        if (r.lanes != null) continue;
+        if (mtp.isSampled(r.stream.sampling) and !sampledHeads()) continue;
+        const l = try self.lane(r.stream);
+        const d = if (l.draft) |*x| x else continue;
+        if (d.media != null) continue;
         if (r.position != l.seq.fed + 1) return error.PositionMismatch;
         const room = l.seq.cap - l.seq.fed - 1;
         counts[n] = @min(@min(r.depth, depthCap(self, requests.len, r.stream.sampling)), room);
@@ -131,6 +153,8 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
             nexts[n] = &firsts[n];
             rows[n] = d.prompt_last;
         }
+        hists[n] = l.seq.history;
+        ptoks[n] = nexts[n][nexts[n].len - 1];
         ds[n] = d;
         positions[n] = r.position;
         sms[n] = r.stream.sampling;
@@ -143,8 +167,26 @@ pub fn batched(self: anytype, requests: []const be.DraftRequest, done: []bool) !
         // one stream: it drafts alone below (its rollback is idempotent)
         return;
     }
+    const SelfT = @TypeOf(self.*);
+    const has_ngram = comptime blk: {
+        if (!@hasField(SelfT, "engine")) break :blk false;
+        const ET = @FieldType(SelfT, "engine");
+        const Inner = switch (@typeInfo(ET)) {
+            .pointer => |p| p.child,
+            else => ET,
+        };
+        break :blk @hasField(Inner, "ngram");
+    };
+    if (has_ngram and self.engine.ngram.direct != null) {
+        @import("cuda_ple_gather_lanes.zig").warmTokens(&self.engine.ngram, hists[0..n], ptoks[0..n], null);
+    }
     try self.ops().draftMany(ds[0..n], nexts[0..n], rows[0..n], counts[0..n], positions[0..n], sms[0..n], stops[0..n], outs[0..n]);
     for (which[0..n]) |ri| done[ri] = true;
+    if (has_ngram and self.engine.ngram.direct != null) {
+        var chains: [mtp_ops.max_lanes][]const u32 = undefined;
+        for (outs[0..n], 0..) |ch, k| chains[k] = ch.slice();
+        @import("cuda_ple_gather_lanes.zig").warmTokens(&self.engine.ngram, hists[0..n], ptoks[0..n], chains[0..n]);
+    }
 }
 
 /// TF_FLASHNEXT_DEPTH_LOG=1: each stream's chain length by how many streams drafted together.

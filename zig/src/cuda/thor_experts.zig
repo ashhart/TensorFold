@@ -7,6 +7,7 @@ const grouped = @import("grouped.zig");
 const kernels = @import("kernels.zig");
 const module = @import("module.zig");
 const launch_ = @import("launch.zig");
+const memory = @import("memory.zig");
 const stream_ = @import("stream.zig");
 const driver_ = @import("driver.zig");
 
@@ -38,18 +39,40 @@ pub const Thor = struct {
     exp: ?Exp = null,
     /// Native sm_110a tcgen05 W4A4 entries (kind::mxf4nvf4.block_scale.block16, 1,030 TFLOPS); gated on --mxfp8 / TF_THOR_MOE_W4A4.
     w4a4: ?W4A4 = null,
+    /// High-batch G=8/PARTS=2 (KPP=8 bit-exact) 36 KiB bulk + dynamic work-stealing W4A16 entries (NMAX=32 and NMAX=64).
+    b36_32: ?B36 = null,
+    b36_64: ?B36 = null,
+    /// 256-byte zero-initialized self-resetting dynamic CTA work-stealing counter `[next_u, done_ctas]`.
+    dyn_ctr: ?memory.DeviceBuffer = null,
     /// Max tokens per grouped expert item for Exp/W4A4 (caps Zipfian hot-expert tail stragglers; default 384 = lcm(64,96,128)).
     exp_tile: usize = default_exp_tile,
 
     pub const Exp = struct { up: Function, down: Function, down16: Function };
-    pub const W4A4 = struct { quant: Function, up: Function, down: Function, down16: Function };
+    pub const B36 = struct { up: Function, down: Function, down16: Function };
+    pub const W4A4 = struct {
+        quant: Function,
+        up: Function,
+        down: Function,
+        down16: Function,
+        up_dyn: ?Function = null,
+        down_dyn: ?Function = null,
+        down16_dyn: ?Function = null,
+    };
 
     pub const exp_env = "TF_THOR_EXPERTS_EXP";
     pub const w4a4_env = "TF_THOR_MOE_W4A4";
+    pub const b36_env = "TF_THOR_EXPERTS_B36";
     pub const exp_tile_env = "TF_THOR_EXP_TILE";
     pub const default_exp_tile: usize = 384;
     pub const exp_min_rows: usize = 2048;
     pub const w4a4_min_rows: usize = 1024;
+    pub const b36_min_rows: usize = 32;
+    pub const b36_max_rows: usize = 256;
+    pub const b36_32_threads: u32 = 736;
+    pub const b36_64_threads: u32 = 864;
+    pub const b36_up32_smem: u32 = 196608;
+    pub const b36_dn32_smem: u32 = 217088;
+    pub const b36_64_smem: u32 = 212992;
     pub const exp_threads: u32 = 608;
     pub const exp_up_smem: u32 = 172032; // 8 * 12288 + 16 * 4608
     pub const exp_dn_smem: u32 = 204800; // 8 * 16384 + 16 * 4608
@@ -57,6 +80,7 @@ pub const Thor = struct {
     pub const w4_dn_threads: u32 = 480;
     pub const w4_up_smem: u32 = 227328; // 8 * 16384 + 3 * 18432 + 2 * 18432 + 2 * 2048
     pub const w4_dn_smem: u32 = 184320; // 2 * 2 * 18432 + 2 * 18432 + 4 * 18432
+    pub const w4_dn_dyn_smem: u32 = 221184; // 2 * 2 * 18432 + 2 * 2 * 18432 + 4 * 18432
 
     /// The entries of a variant: D parts a stage (1: the tensor core sums 128 inputs a part, 2: 64).
     pub fn symbols(parts: usize) [4][:0]const u8 {
@@ -278,6 +302,17 @@ pub const Thor = struct {
         return true;
     }
 
+    fn loadB36(mod: Module, names: [3][:0]const u8, up_smem: u32, dn_smem: u32) !?B36 {
+        const up_f = mod.function(names[0]) catch return null;
+        const dn_f = mod.function(names[1]) catch return null;
+        const dn16_f = mod.function(names[2]) catch return null;
+        var b: B36 = .{ .up = up_f, .down = dn_f, .down16 = dn16_f };
+        try b.up.allowDynamicShared(up_smem);
+        try b.down.allowDynamicShared(dn_smem);
+        try b.down16.allowDynamicShared(dn_smem);
+        return b;
+    }
+
     /// The kernels on compute capability 11.0 unless switched off; null on every other GPU or build.
     pub fn load(d: *const driver_.Driver, sms: usize) !?Thor {
         if (!enabled(if (std.c.getenv(env)) |v| std.mem.span(v) else null)) return null;
@@ -298,32 +333,34 @@ pub const Thor = struct {
                 t.exp_tile = @max(@as(usize, 64), parsed);
             }
             if (enabled(if (std.c.getenv(exp_env)) |x| std.mem.span(x) else null)) {
-                if (t.mod.function("tf_thor_up_exp")) |up_f| {
-                    if (t.mod.function("tf_thor_down_exp")) |dn_f| {
-                        if (t.mod.function("tf_thor_down_exp16")) |dn16_f| {
-                            var e: Exp = .{ .up = up_f, .down = dn_f, .down16 = dn16_f };
-                            try e.up.allowDynamicShared(exp_up_smem);
-                            try e.down.allowDynamicShared(exp_dn_smem);
-                            try e.down16.allowDynamicShared(exp_dn_smem);
-                            t.exp = e;
-                        } else |_| {}
-                    } else |_| {}
-                } else |_| {}
+                if (try loadB36(t.mod, .{ "tf_thor_up_exp", "tf_thor_down_exp", "tf_thor_down_exp16" }, exp_up_smem, exp_dn_smem)) |e| {
+                    t.exp = .{ .up = e.up, .down = e.down, .down16 = e.down16 };
+                }
+            }
+            if (enabled(if (std.c.getenv(b36_env)) |x| std.mem.span(x) else null)) {
+                t.b36_32 = try loadB36(t.mod, .{ "tf_thor_up32_b36", "tf_thor_down32_c36", "tf_thor_down32_c36_16" }, b36_up32_smem, b36_dn32_smem);
+                t.b36_64 = try loadB36(t.mod, .{ "tf_thor_up64_b36", "tf_thor_down64_c36", "tf_thor_down64_c36_16" }, b36_64_smem, b36_64_smem);
             }
             if (w4a4Wanted()) {
                 if (t.mod.function("tf_thor_quant_nvfp4_rows")) |q_f| {
-                    if (t.mod.function("tf_thor_up_w4a4")) |up_f| {
-                        if (t.mod.function("tf_thor_down_w4a4")) |dn_f| {
-                            if (t.mod.function("tf_thor_down_w4a4_16")) |dn16_f| {
-                                var w4: W4A4 = .{ .quant = q_f, .up = up_f, .down = dn_f, .down16 = dn16_f };
-                                try w4.up.allowDynamicShared(w4_up_smem);
-                                try w4.down.allowDynamicShared(w4_dn_smem);
-                                try w4.down16.allowDynamicShared(w4_dn_smem);
-                                t.w4a4 = w4;
-                            } else |_| {}
-                        } else |_| {}
-                    } else |_| {}
+                    if (try loadB36(t.mod, .{ "tf_thor_up_w4a4", "tf_thor_down_w4a4", "tf_thor_down_w4a4_16" }, w4_up_smem, w4_dn_smem)) |b| {
+                        var w4: W4A4 = .{ .quant = q_f, .up = b.up, .down = b.down, .down16 = b.down16 };
+                        if (enabled(if (std.c.getenv(b36_env)) |x| std.mem.span(x) else null)) {
+                            if (try loadB36(t.mod, .{ "tf_thor_up_w4a4_dyn", "tf_thor_down_w4a4_dyn", "tf_thor_down_w4a4_16_dyn" }, w4_up_smem, w4_dn_dyn_smem)) |wd| {
+                                w4.up_dyn = wd.up;
+                                w4.down_dyn = wd.down;
+                                w4.down16_dyn = wd.down16;
+                            }
+                        }
+                        t.w4a4 = w4;
+                    }
                 } else |_| {}
+            }
+            if (t.b36_32 != null or t.b36_64 != null or (t.w4a4 != null and t.w4a4.?.up_dyn != null)) {
+                var ctr = try memory.DeviceBuffer.alloc(d, 256);
+                errdefer ctr.free();
+                try ctr.fill8(0, null);
+                t.dyn_ctr = ctr;
             }
         }
         return t;
@@ -348,6 +385,7 @@ pub const Thor = struct {
     }
 
     pub fn unload(t: *Thor) void {
+        if (t.dyn_ctr) |*c| c.free();
         t.mod.unload();
     }
 
@@ -362,8 +400,17 @@ pub const Thor = struct {
     }
 
     pub fn runY16(t: *const Thor, s: Stream, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, tile: usize) !void {
-        if (t.y16 == null or tile != 64) return error.OptionNotBuilt;
+        if ((tile != 64 or t.y16 == null) and (tile != 32 or t.b36_32 == null)) return error.OptionNotBuilt;
         return t.call(s, .down_f32, in, l, p, out, items, skip, tile, true);
+    }
+
+    pub fn takesB36_32(t: *const Thor, l: experts.Layer, n: usize) bool {
+        return t.b36_32 != null and t.dyn_ctr != null and t.rows_map != null and n >= b36_min_rows and
+            n <= b36_max_rows and takes(l, .up) and l.width <= 512;
+    }
+
+    pub fn takesB36_64(t: *const Thor, l: experts.Layer) bool {
+        return t.b36_64 != null and t.dyn_ctr != null and t.rows_map != null and takes(l, .up) and l.width <= 512;
     }
 
     pub fn takesExp(t: *const Thor, l: experts.Layer, n: usize) bool {
@@ -413,6 +460,7 @@ pub const Thor = struct {
     pub fn runW4A4(t: *const Thor, s: Stream, x_bf16: u64, l: experts.Layer, p: grouped.Plan, moe_act_scratch: u64, out_y: u64, n: usize, slots: usize, items: usize, skip: i32, y16: bool) !void {
         const w4 = t.w4a4 orelse return error.OptionNotBuilt;
         const enc = t.rows_map orelse return error.OptionNotBuilt;
+        const use_dyn = w4.up_dyn != null and w4.down_dyn != null and w4.down16_dyn != null and t.dyn_ctr != null;
         const pairs = n * slots;
         const act_q = moe_act_scratch;
         const act_sf = act_q + align256(pairs * (l.width / 2));
@@ -458,8 +506,10 @@ pub const Thor = struct {
                 ua.add(skip);
                 ua.add(@as(i32, @intCast(items)));
                 ua.add(try rowsMapFp4(enc, x_q, l.dims / 2));
+                if (use_dyn) ua.add(t.dyn_ctr.?.ptr);
                 const ugrid: u32 = @intCast(@min(units, t.sms));
-                try launch_.launch(w4.up, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up_threads, .y = 1, .z = 1 }, .shared = w4_up_smem }, s, &ua);
+                const uf = if (use_dyn) w4.up_dyn.? else w4.up;
+                try launch_.launch(uf, .{ .grid = .{ .x = ugrid, .y = 1, .z = 1 }, .block = .{ .x = w4_up_threads, .y = 1, .z = 1 }, .shared = w4_up_smem }, s, &ua);
             }
         }
         // 3. Native tcgen05 W4A4 DOWN (TPU=8, double-buffered contiguous B_fp4, Y16 streaming stores)
@@ -484,25 +534,30 @@ pub const Thor = struct {
                 da.add(skip);
                 da.add(@as(i32, @intCast(items)));
                 da.add(try rowsMapFp4(enc, act_q, l.width / 2));
+                if (use_dyn) da.add(t.dyn_ctr.?.ptr);
                 const dgrid: u32 = @intCast(@min(units, t.sms));
-                const df = if (y16) w4.down16 else w4.down;
-                try launch_.launch(df, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn_threads, .y = 1, .z = 1 }, .shared = w4_dn_smem }, s, &da);
+                const df = if (use_dyn) (if (y16) w4.down16_dyn.? else w4.down_dyn.?) else (if (y16) w4.down16 else w4.down);
+                const dsmem = if (use_dyn) w4_dn_dyn_smem else w4_dn_smem;
+                try launch_.launch(df, .{ .grid = .{ .x = dgrid, .y = 1, .z = 1 }, .block = .{ .x = w4_dn_threads, .y = 1, .z = 1 }, .shared = dsmem }, s, &da);
             }
         }
     }
 
     fn call(t: *const Thor, s: Stream, epi: experts.Epi, in: experts.Rows, l: experts.Layer, p: grouped.Plan, out: u64, items: usize, skip: i32, tile: usize, y16: bool) !void {
         if (!takes(l, epi)) return error.OptionNotBuilt;
-        const wide: usize = switch (tile) {
-            16 => 0,
-            64 => 2,
-            else => return error.UnsupportedTile,
-        };
         const gate = epi == .up;
         const nb = (if (gate) l.width else l.dims) / 32;
         const kg = (if (gate) l.dims else l.width) / 32;
         const tiles = if (gate) nb / 2 else nb / 4;
         const one = t.oneTile(tile, items);
+        const use_b36_32 = tile == 32;
+        const use_b36_64 = tile == 64 and one and t.takesB36_64(l);
+        if (use_b36_32 and (t.b36_32 == null or t.dyn_ctr == null or t.rows_map == null or l.width > 512)) return error.OptionNotBuilt;
+        const wide: usize = switch (tile) {
+            16 => 0,
+            32, 64 => 2,
+            else => return error.UnsupportedTile,
+        };
         const per = if (tile == 64 and !one) t.tiles64 else 1;
         const units = items * ((tiles + per - 1) / per);
         if (units == 0) return;
@@ -522,6 +577,16 @@ pub const Thor = struct {
         a.add(@as(f32, 0.0));
         a.add(skip);
         a.add(@as(i32, @intCast(items)));
+        if (use_b36_32 or use_b36_64) {
+            const b36 = (if (use_b36_32) t.b36_32 else t.b36_64).?;
+            a.add(try rowsMap(t.rows_map.?, in.x, in.stride, @as(usize, kg) * 32));
+            a.add(t.dyn_ctr.?.ptr);
+            const grid: u32 = @intCast(@min(units, t.sms));
+            const shared = if (use_b36_32) (if (gate) b36_up32_smem else b36_dn32_smem) else b36_64_smem;
+            const block_t: u32 = if (use_b36_32) b36_32_threads else b36_64_threads;
+            const f = if (gate) b36.up else if (y16) b36.down16 else b36.down;
+            return launch_.launch(f, .{ .grid = .{ .x = grid, .y = 1, .z = 1 }, .block = .{ .x = block_t, .y = 1, .z = 1 }, .shared = shared }, s, &a);
+        }
         if (tile == 64) if (t.rows_map) |enc| a.add(try rowsMap(enc, in.x, in.stride, @as(usize, kg) * 32));
         const grid: u32 = @intCast(@min(units, t.sms));
         const shared = if (tile == 16) t.smem16 else if (one) smem(64) else t.smem64;
@@ -621,4 +686,27 @@ test "qualified layers: NVFP4 SwiGLU without a clamp on whole tiles" {
     try std.testing.expect(!Thor.takes(odd, .up));
     try std.testing.expectEqual(@as(u32, 10 * (9216 + 4096)), Thor.smem(16));
     try std.testing.expectEqual(@as(u32, 7 * (9216 + 16384)), Thor.smem(64));
+}
+
+test "b36 high-batch kernels: shared limits and row/width gating" {
+    try std.testing.expect(Thor.b36_up32_smem <= 232448 - 1024);
+    try std.testing.expect(Thor.b36_dn32_smem <= 232448 - 1024);
+    try std.testing.expect(Thor.b36_64_smem <= 232448 - 1024);
+    try std.testing.expect(Thor.w4_dn_dyn_smem <= 232448 - 4096);
+    var t: Thor = .{ .mod = undefined, .fns = undefined, .sms = 20, .parts = 1 };
+    const layer: experts.Layer = .{ .format = .nvfp4, .up = 1, .down = 2, .width = 512, .dims = 2048, .experts = 256 };
+    try std.testing.expect(!t.takesB36_32(layer, 64));
+    t.b36_32 = @as(Thor.B36, undefined);
+    t.b36_64 = @as(Thor.B36, undefined);
+    t.dyn_ctr = @as(memory.DeviceBuffer, undefined);
+    t.rows_map = undefined;
+    try std.testing.expect(!t.takesB36_32(layer, 16));
+    try std.testing.expect(!t.takesB36_32(layer, 31));
+    for ([_]usize{ 32, 64, 128, 256 }) |n| try std.testing.expect(t.takesB36_32(layer, n));
+    try std.testing.expect(!t.takesB36_32(layer, 257));
+    try std.testing.expect(t.takesB36_64(layer));
+    var wide = layer;
+    wide.width = 640;
+    try std.testing.expect(!t.takesB36_32(wide, 64));
+    try std.testing.expect(!t.takesB36_64(wide));
 }

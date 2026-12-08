@@ -1,3 +1,5 @@
+> **Jetson AGX Thor (`sm_110a`) Fork — Thor Forge `v0.6`:** This branch extends TensorFold `v1.3.8` with native Jetson AGX Thor (`sm_110a`) `Qwen4-35B-A3B` kernels (up to `743.5 tok/s` C64 MTP decode / `802.9` `sum_stream`, `590.2` C32 MTP, `1M` context with NVFP4 KV, `85.6 GiB` free RAM at `262K × 5` vision, `0` `compute-sanitizer` errors, `100%` bit-exact `Plain === MTP === DFlash2` & `C1 === C32 === C64`). See [docs/RELEASE_NOTES_v0.6.md](docs/RELEASE_NOTES_v0.6.md) for full benchmarks, Mia AI Lab DGX Spark FP8 (`v1.1`) head-to-head results, transparent `v0.4.0` trade-offs, and verification commands, or the turnkey recipe at [Qwen4-35B-A3B-Jetson-AGX-Thor-TensorFold](https://github.com/mcclanahanaman/Qwen4-35B-A3B-Jetson-AGX-Thor-TensorFold).
+
 <p align="center">
   <a href="https://ko-fi.com/ashxhart">Help Support TensorFold</a> ·
   <a href="https://x.com/tensorfold_dev">@tensorfold_dev on X</a>
@@ -96,7 +98,7 @@ See [the chat command](docs/chat.md) for its flags and the serve flags it passes
 - [Evaluating TensorFold](docs/evaluating.md) and [community benchmarks](docs/community-benchmarks.md).
 - [Usable memory profiles](docs/memory-profiling.md): how to record applied budgets, context, cache state and process peaks.
 - [Contributing](CONTRIBUTING.md): ATC and agents, builds, tests and the exactness and performance gates.
-- [Changes](CHANGELOG.md), [1.0.0 release notes](docs/release-notes-1.0.0.md) and [the Zig engine preview](docs/zig-preview.md).
+- [Changes](CHANGELOG.md), [1.0.0 release notes](docs/release-notes-1.0.0.md), [Thor Forge v0.6 release notes](docs/RELEASE_NOTES_v0.6.md) and [the Zig engine preview](docs/zig-preview.md).
 - TensorFold is Apache-2.0: [LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [SECURITY.md](SECURITY.md).
 
 ## Contributors

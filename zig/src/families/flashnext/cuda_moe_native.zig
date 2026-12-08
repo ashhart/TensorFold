@@ -61,6 +61,7 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
             const view = owned.view();
             const use_w4 = if (self.k.thor) |*th| th.takesW4A4(view, n, s.slots) else false;
             const use_exp = !use_w4 and (if (self.k.thor) |*th| th.takesExp(view, n) else false);
+            const use_b36 = !use_w4 and !use_exp and (if (self.k.thor) |*th| th.takesB36_32(view, n) else false);
             if (use_w4 or use_exp) {
                 const pt = self.k.thor.?.exp_tile;
                 try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
@@ -74,7 +75,7 @@ pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, pl
                 }
                 if (y16) self.y16 = true;
             } else {
-                const pt = nvfp4_tile.size(self.k, n);
+                const pt: usize = if (use_b36) 32 else nvfp4_tile.size(self.k, n);
                 try self.k.router.route(self.stream, picks, pairs, e, pt, plan);
                 const items = cuda.grouped.maxItems(pairs, e, pt);
                 try nvfp4_tile.run(self.k, pt, self.stream, .up, .{ .x = s.mixed, .stride = dims, .slots = s.slots }, view, plan, s.moe_act, items, skip);
