@@ -151,7 +151,7 @@ const Engine = struct {
         return null;
     }
 };
-test "Responses strict off: item 11 failed streamed turns are not stored" {
+test "Responses strict off: item 11 failed streamed turns keep API-4 failed status" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -167,6 +167,7 @@ test "Responses strict off: item 11 failed streamed turns are not stored" {
     const outcome = responses.turn(srv, a, &conn, &cx, body, request, capture.sink(), .{});
     const final = outcome.streamed.?;
     try t.expectEqualStrings("failed", final.strField("status").?);
-    try t.expect((try srv.store.get(t.io, a, final.strField("id").?, null)) == null);
+    const stored = (try srv.store.get(t.io, a, final.strField("id").?, null)).?;
+    try t.expectEqualStrings("failed", stored.strField("status").?);
     try t.expectEqual(@as(usize, 1), capture.count("response.failed"));
 }
