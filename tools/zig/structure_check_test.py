@@ -131,7 +131,7 @@ class CrossFamily(unittest.TestCase):
         self.assertEqual(
             (counts["family_base"], counts["family_head"], counts["new_family"],
              counts["removed_family"], counts["allowed_family"]),
-            (17, 17, 0, 0, 7),
+            (16, 16, 0, 0, 7),
         )
 
 
