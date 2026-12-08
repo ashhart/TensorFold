@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: Nemotron, Gemma 4, GLM, GLM DSA, Flash Next, MiniMax-M3's drafters and Step-5's draft head refuse a token id at or past the embedding table before the lookup, and their loaders check the stored embedding's shape (#3045).
+
 - Inkling 2 EXL3 on Metal: r8 FP8 NAX rows take the r16 route and the lean K-split output projection is prefetched; on an M5 Ultra single-stream decode is about 2% faster with identical tokens (#5905). Thanks @grantoverton.
 
 - dory(metal): add native Metal backend for Dory 1.0 4B (BF16, EXL3, prefix cache) (#6173). Thanks to @grantoverton.
