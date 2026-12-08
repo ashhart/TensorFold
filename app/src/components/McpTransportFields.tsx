@@ -13,9 +13,11 @@ export function Labeled({ label, children }: { label: string; children: React.Re
   )
 }
 
+export type McpTransportDraft = Partial<McpServerConfig> & { argsText?: string; envAllowlistText?: string }
+
 export function McpTransportFields({ draft, change }: {
-  draft: Partial<McpServerConfig>
-  change: (patch: Partial<McpServerConfig>) => void
+  draft: McpTransportDraft
+  change: (patch: McpTransportDraft) => void
 }) {
   const tx = useAuthoredText()
   return <>
