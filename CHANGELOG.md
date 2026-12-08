@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ZONOS3 Mini: update the local test page (`tools/zig/zonos3_test_page.html` / `.py`) with controls for every served feature, a speech-editing/alignment tab, and stale-span mismatch guards (#3883). Thanks to @BobClawblaw.
+
 - ZONOS3 Mini: serve the full-size `full_mr` decoder on request (`decoder`, `X-Decoder`, `GET /v1/audio/decoders`, `--decoders`) and convert codec attention caches to ring buffers, shrinking per-request decoder state from 1.24 GiB to 496 MiB (#3882). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: add reading-position steering span following (`control_span_follow: "reading"`) with monotone median tracking, LACI rollback support, and character-to-marker mapping (#3881). Thanks to @BobClawblaw.
