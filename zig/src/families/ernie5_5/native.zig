@@ -21,7 +21,7 @@ pub const formats: []const []const u8 = &.{ "fp8-block128", "mxfp4" };
 pub const default_context: i64 = 32768;
 pub const max_segments: u32 = 1;
 /// A prompt chunk's rows (the model's `rows`), the store's grid for a call's HCA rings.
-pub const prompt_rows: u32 = 256;
+pub const prompt_rows: u32 = 1024;
 pub const window_rows: u32 = model.window_rows;
 /// --drafter names the checkpoint's folder: its bundled DSpark draft (model.mtp.*), as Inkling 2's (#5346).
 pub const takes_drafter = true;
