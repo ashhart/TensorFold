@@ -38,16 +38,24 @@ The family is admitted only as it was run: on GB10 (sm_121) at two ranks. Any ot
 (`MiniMaxM3RequiresSm121`), and so is one rank or any other world (`MiniMaxM3RequiresTwoRanks`). `--rank`
 (0 or 1) of `--tp 2` places each rank, and `--master` with `--master-port` names rank 0's address and port on the link
 between the hosts (NCCL's root, `NCCL_COMM_ID`). `TF_MINIMAX_RANK` and `TF_MINIMAX_WORLD` still place a rank as aliases of `--rank` and `--tp` for one release; the start-up warning names the release that refuses them
-with the flag to use; a flag and an alias that differ refuse. With 192.0.2.1 as rank 0's address on their direct link, the same folder on both:
+with the flag to use; a flag and an alias that differ refuse. Cross-host ranks also need the same owner-only secret file
+on every host ([rank authentication](../../SECURITY.md#ranks-on-more-than-one-host)). Generate it once, copy it
+privately to the other host, and use that same file on both ranks. With 192.0.2.1 as rank 0's address on their direct
+link, the same folder on both:
 
 ```bash
+# on rank 0; copy rank.key privately to rank 1
+umask 077
+head -c 32 /dev/urandom | base64 > rank.key
+# on both hosts
+chmod 600 rank.key
 export NCCL_RUNTIME_CONNECT=0 NCCL_CUMEM_ENABLE=0 NCCL_CUMEM_HOST_ENABLE=0   # on GB10 pairs
 # on rank 1
 TENSORFOLD_MEMORY_RESERVE_GIB=3 tensorfold serve ~/models/mm-exl3 --tp 2 --rank 1 --master 192.0.2.1 \
-  --master-port 29581 --context 32768 --parallel 2 --prompt-cache-gib 3 --vision
+  --master-port 29581 --rank-secret "$PWD/rank.key" --context 32768 --parallel 2 --prompt-cache-gib 3 --vision
 # on rank 0 (192.0.2.1)
 TENSORFOLD_MEMORY_RESERVE_GIB=3 tensorfold serve ~/models/mm-exl3 --tp 2 --rank 0 --master 192.0.2.1 \
-  --master-port 29581 --context 32768 --parallel 2 --prompt-cache-gib 3 --vision
+  --master-port 29581 --rank-secret "$PWD/rank.key" --context 32768 --parallel 2 --prompt-cache-gib 3 --vision
 ```
 
 Set `NCCL_SOCKET_IFNAME` and `NCCL_IB_HCA` for the link as NCCL documents them; each rank keeps a TCP line to rank 0
