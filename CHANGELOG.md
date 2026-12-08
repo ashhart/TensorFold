@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 Metal: adds BF16 MoE serving (`qwen4_moe`/`qwen4_moe_text`), opt-in Metal 4 NAX and fused EXL3 MoE kernels (`moe_exl3_nax.metal`, `moe_exl3.metal`, behind `TF_METAL4=1`, default Metal 3 unchanged), `--vision` with 3D M-RoPE (`qwen4_vision.zig`), and presence/frequency penalty rows, contributed by @BobClawblaw (#7058).
+
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
@@ -17,7 +19,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - GLM-5.3-Flash on CUDA: shared rounds batch MTP drafts across streams while retaining each stream's sampling rule (#2856).
 
 - Flash Next CUDA: parameterize compiled shape so Qwen4-35B-A3B FP8 runs on the Flash Next CUDA lane path (#6737).
-- Qwen4 Metal: adds BF16 MoE serving (`qwen4_moe`/`qwen4_moe_text`), opt-in Metal 4 NAX and fused EXL3 MoE kernels (`moe_exl3_nax.metal`, `moe_exl3.metal`, behind `TF_METAL4=1`, default Metal 3 unchanged), `--vision` with 3D M-RoPE (`qwen4_vision.zig`), and presence/frequency penalty rows, contributed by @BobClawblaw.
 
 - Flash Next on XPU: `XPU_CTRL_FAST=1` (default 0) runs the QSA top-512 select as a four-launch radix select (16 parts by 2,048 bins) past 512 complete blocks, and router top-k, MoE combine and MoE compact up to 16 rows on new control kernels. Host tests hold the select to the stock one bit for bit, ties, negatives, NaN and Inf included, and the `flashnext35_ctrlfast` contract compares it on the card with an independent host sort and a planted control; no device run of the contract or of serving is on record. Unset, no fast kernels load, no radix scratch is allocated and every launch is main's (#6770). Thanks to @tolewis.
 
