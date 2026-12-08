@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: ZONOS3 Mini text to speech, cloning, edits, steering and LACI on Metal, with 41 contracted kernels and 139 passing reference checks (#3732, refs #3615). Thanks to @BobClawblaw.
+
 - ZONOS3 Mini: add LACI duration targets (`duration_seconds` and `duration_adjust_rate`) with rate-bucket pace monitoring and automatic retakes to match requested clip lengths (#3885). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: resample non-44.1 kHz reference clips once directly to 16 kHz for the speaker encoder and forced aligner instead of double-resampling, leaving 44.1 kHz uploads byte-identical (#3884). Thanks to @BobClawblaw.
