@@ -4,8 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Housekeeping: comments, docs and test names refer to pull requests by number or plain words instead of internal codes; no behaviour change (#5950).
+
 - EXL3 Metal Quantizer: add native Metal EXL3 quantizer kernels (FWHT, Viterbi, LDLQ), C-ABI library, `tensorfold exl3` CLI, and Python conversion tools (#7017). Thanks to @BobClawblaw.
-- Docs and tests: public text names what it describes instead of internal review labels, and the renamed test files keep every import and build filter pointing at them; no engine behavior changes (#5950).
 
 - GLM Metal: use MTLSharedEvent for paired expert transfers, eliminating CPU stalls between streams (#3293, fixes #3158). Thanks to @jcscocca.
 
