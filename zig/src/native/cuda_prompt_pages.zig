@@ -8,8 +8,9 @@ const kv = core.kv_pool;
 const hooks = core.kv_prompts;
 const Allocator = std.mem.Allocator;
 
-/// Whether the family keeps prompts this way: it declares the hooks, its streams are on pages and TF_KV_SHARE is set.
+/// Whether the family keeps prompts this way: its load decided so (`kv_share`), else it could and TF_KV_SHARE is set.
 pub fn wanted(comptime F: type, loaded: anytype) !bool {
+    if (comptime @hasField(@TypeOf(loaded), "kv_share")) return could(F, loaded) and loaded.kv_share == .on;
     return could(F, loaded) and try hooks.sharing() > 0;
 }
 
@@ -22,10 +23,11 @@ pub fn learnAccepts(share: bool, learn: bool, problem: *[]const u8) bool {
     return true;
 }
 
-/// Whether TF_KV_SHARE would keep the family's prompts this way: it declares the hooks and its streams are on pages.
+/// Whether TF_KV_SHARE would keep the family's prompts this way: it declares the hooks, and its load could keep them.
 pub fn could(comptime F: type, loaded: anytype) bool {
     if (comptime !@hasDecl(F, "share_attach")) return false;
-    return loaded.layout != null;
+    if (comptime @hasField(@TypeOf(loaded), "kv_share")) return loaded.kv_share != .cannot; // as the family decided
+    return loaded.layout != null; // its streams are on pages
 }
 
 /// What the unpaged store's note on a state past its whole budget adds: the setting, where `could` holds.
@@ -265,6 +267,28 @@ test "TF_KV_SHARE's adapter: a picture under the same key words reaches the stor
     defer p.free(plan.marks);
     try testing.expectEqualSlices(u32, la.ids.items, adopt.items);
     for (adopt.items) |id| f.pool.release(id);
+}
+
+test "TF_KV_SHARE's adapter: a family deciding at load (kv_share) is the host's one decision, whatever TF_KV_SHARE says" {
+    const env = @import("sys").env;
+    const name = "TF_KV_SHARE";
+    const before = if (std.c.getenv(name)) |v| try testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = env.setenv(name, v, 1);
+            testing.allocator.free(v);
+        } else _ = env.unsetenv(name);
+    }
+    const l: kv.Layout = .{ .fixed_bytes = 0, .token_bytes = 1, .page_tokens = 4, .snap_bytes = 0 };
+    const Decided = struct { layout: ?kv.Layout = null, kv_share: enum { cannot, off, on } };
+    for ([_]?[*:0]const u8{ null, "4" }) |set| {
+        _ = if (set) |v| env.setenv(name, v, 1) else env.unsetenv(name);
+        try testing.expect(try wanted(Fake, Decided{ .layout = l, .kv_share = .on }));
+        try testing.expect(!try wanted(Fake, Decided{ .layout = l, .kv_share = .off })); // --prompt-cache-gib 0
+        try testing.expect(could(Fake, Decided{ .layout = l, .kv_share = .off })); // the unpaged store's hint names it
+        try testing.expect(!could(Fake, Decided{ .layout = l, .kv_share = .cannot })); // --tp 2: no hint
+        try testing.expect(!try wanted(Fake, Decided{ .layout = l, .kv_share = .cannot }));
+    }
 }
 
 test "TF_KV_SHARE: a state past the unpaged cache's whole budget names it where the family on pages could keep it" {
