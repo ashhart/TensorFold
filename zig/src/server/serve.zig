@@ -232,6 +232,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .responses_strict = args.responses_strict,
         .vision_urls = args.vision_urls,
         .vision_pdf = args.vision_pdf,
+        .vision_image_cache_mib = args.vision_image_cache_mib,
         .video_store_mib = args.video_store_mib,
         .video_ttl_seconds = args.video_ttl_seconds,
         .video_max_jobs = args.video_max_jobs,
