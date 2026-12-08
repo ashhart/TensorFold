@@ -8,6 +8,7 @@ const schedule = @import("looped_schedule.zig");
 const fold = @import("looped_fold.zig");
 const identity = @import("looped_identity.zig");
 const sig = cuda.kernels.loop_sig;
+const serial = @import("looped_serial.zig");
 
 const eps: f32 = 1e-5;
 const match_eps: f32 = 1e-6;
@@ -51,6 +52,8 @@ pub const State = struct {
     prev: u64 = 0,
     u: u64 = 0,
     t: u64 = 0,
+    /// The host serial reference: when set it runs the adapter glue in place of the kernels.
+    serial: ?*serial.Serial = null,
 };
 
 fn floats(gpa: std.mem.Allocator, ck: *core.Checkpoint, name: []const u8, shape: []const usize) ![]f32 {
@@ -243,6 +246,7 @@ fn fold_pending(e: anytype, lp: *const State, rows: usize, params: u64) !void {
 /// What runs before a step's layer: the core's anchor, an extra pass's entry, a core layer's mixer. Returns `pending`.
 pub fn before(e: anytype, st: schedule.Step, pending_in: bool, rows: usize, params: u64) !bool {
     const lp = &e.lp.?;
+    if (lp.serial) |s| return serial.beforeDev(s, e, st, pending_in, rows);
     var pending = pending_in;
     if (st.role != .core) return pending;
     const a = lp.adapter;
@@ -270,6 +274,7 @@ pub fn before(e: anytype, st: schedule.Step, pending_in: bool, rows: usize, para
 /// What runs after a step: a pass's last core layer saves its output (the stream plus its pending residual).
 pub fn after(e: anytype, st: schedule.Step, pending_in: bool, rows: usize, params: u64) !bool {
     const lp = &e.lp.?;
+    if (lp.serial) |s| return serial.afterDev(s, e, st, pending_in, rows);
     if (st.role != .core or st.exec.layer + 1 != lp.adapter.core_end) return pending_in;
     if (pending_in) try fold_pending(e, lp, rows, params);
     try copy(e, lp.prev, e.h, rows, lp.dims.hidden);
@@ -282,6 +287,7 @@ pub const Target = enum(u8) { first, second, third, fourth, up, down };
 /// Add a step's LoRA to the projection output `out` that read `x` (`stride` wide), if it has one.
 pub fn add(e: anytype, st: schedule.Step, target: Target, x: u64, in: usize, out: u64, n: usize, stride: usize, rows: usize, params: u64) !void {
     const lp = &e.lp.?;
+    if (lp.serial) |s| return serial.addDev(s, e, st, @fromBackingInt(@intCast(@backingInt(target))), x, in, out, n, rows);
     const t = @backingInt(target);
     var a_t: u64 = undefined;
     var b_t: u64 = undefined;

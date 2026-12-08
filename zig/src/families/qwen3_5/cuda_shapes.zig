@@ -183,6 +183,10 @@ pub fn launch(e: anytype, shape: Shape) !void {
         explain.reportLaunch(.direct_pockets, shape.total, shape.nseg, shape.slots, flags);
         return e.body(shape);
     }
+    if (e.lp != null and e.lp.?.serial != null) {
+        explain.reportLaunch(.direct_serial, shape.total, shape.nseg, shape.slots, flags);
+        return e.body(shape);
+    }
     if (shape.prompt) {
         explain.reportLaunch(.direct_prompt, shape.total, shape.nseg, shape.slots, flags);
         return e.body(shape);
