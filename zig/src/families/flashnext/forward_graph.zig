@@ -52,12 +52,24 @@ fn Mixed(comptime O: type) type {
 }
 fn hyper(o: anytype, g: Geometry, layer: usize, boundary: Boundary, h: anytype, inject: bool) !Mixed(@TypeOf(o.*)) {
     const normed = try o.hcNorm(layer, boundary, h, g.hidden, g.eps);
-    const down = try o.hcProject(layer, boundary, .down, normed);
-    const low = try o.hcActivate(down, g.streams);
-    const up = try o.hcProject(layer, boundary, .up, low);
-    const mixed = try o.hcMix(up, normed, g.streams);
+    const low = try downAct(o, layer, boundary, normed, g.streams);
+    const mixed = try upMix(o, layer, boundary, low, normed, g.streams);
     const injection = if (inject) try o.hcInjection(try o.hcProject(layer, boundary, .inject, normed), g.streams) else null;
     return .{ .mixed = mixed, .injection = injection };
+}
+
+pub fn downAct(o: anytype, layer: usize, boundary: Boundary, normed: anytype, streams: usize) !@TypeOf(normed) {
+    if (@hasDecl(@TypeOf(o.*), "hcDownAct")) {
+        if (try o.hcDownAct(layer, boundary, normed, streams)) |low| return low;
+    }
+    return o.hcActivate(try o.hcProject(layer, boundary, .down, normed), streams);
+}
+
+pub fn upMix(o: anytype, layer: usize, boundary: Boundary, low: anytype, normed: @TypeOf(low), streams: usize) !@TypeOf(low) {
+    if (@hasDecl(@TypeOf(o.*), "hcUpMix")) {
+        if (try o.hcUpMix(layer, boundary, low, normed, streams)) |mixed| return mixed;
+    }
+    return o.hcMix(try o.hcProject(layer, boundary, .up, low), normed, streams);
 }
 
 /// Every dense target/draft row uses the same projections and BF16 activation seam at every prompt cut.

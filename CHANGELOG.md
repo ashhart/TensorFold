@@ -139,6 +139,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
+- Qwen4 on CUDA: fuse the `k=256` hyper-connection down+activation (`tf_qwen4_hcn_downact_k256`) and up+4-stream mix (`tf_qwen4_hcn_upmix_k256`) for BF16 and MLX8 weights at native serving window sizes, preserving stock projection rounding and reduction order with exact bit-for-bit output parity (#7070).
+
 ## 1.4.0
 
 - Native Metal: share the prompt-cache room callback and host tests via core/cache_room.zig (#6960). Thanks to @BlivionIaG.
