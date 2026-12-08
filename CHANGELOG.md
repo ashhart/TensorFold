@@ -4,10 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- EXL3 Metal Quantizer: add native Metal EXL3 quantizer kernels (FWHT, Viterbi, LDLQ), C-ABI library, `tensorfold exl3` CLI, and Python conversion tools (#7017). Thanks to @BobClawblaw.
+
 - GLM Metal: use MTLSharedEvent for paired expert transfers, eliminating CPU stalls between streams (#3293, fixes #3158). Thanks to @jcscocca.
 
 - Flash Next on XPU: an opt-in DFlash2 drafter for Qwen4-35B-A3B (`--drafter DIR`, or `XPU_DRAFTER` for the `xpu-flashnext` runner) drafts in place of the MTP head at TP 1, 2 or 4, and `XPU_DFLASH2_TAP_MODE` (`mixed` by default, or `mean`) picks the target rows it reads. Without a drafter nothing changes. The drafter's weights stay BF16, so it runs only with the FP8 target; with a 4-bit target it is refused by name (`DrafterNeedsFp8Target`), not rounded to 4 bits (#6796). Thanks to @tolewis.
-- EXL3 quantizer: add native Metal EXL3 quantization kernels (FWHT, Viterbi, LDLQ), engine, C-ABI, `tensorfold exl3` CLI subcommand, and Python conversion tools (#7017). Thanks to @BobClawblaw.
 
 - Qwen3.8 on CUDA: `TF_Q35_GROUP_PROJ=1` also launches the NVFP4 gate and up projections of 17-128-row verification windows as one grouped kernel, each member keeping its own tiles, scales and K order; the switch is off by default and unset keeps separate launches.
 
@@ -33,16 +34,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
 
-
-
-
-
-
-
-
-
-
-
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
 
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
@@ -66,8 +57,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Tests: update Flash Next strict environment switch count to 43 after #3075 and #5415 (#7020).
 - Kolibri 1.1 on CUDA: contexts to the checkpoint's `max_position_embeddings`, 262,144 tokens, with `--context` (never past the checkpoint's declared maximum); without `--context` the window is 32,768, where it was 16,384. Past `index_pool_size` (16,384 keys) an indexed layer selects in two stages as the reference does: block summaries per key owner, each indexer's pool of 1,024 blocks, then its top 2,048 keys inside them. From layer 30 a prompt chunk runs only the rows the last row's logits and the next kept state need (8,193 for the last row), which is every row those layers can reach. An `index_compression` that does not divide `index_pool_size` is refused by name before any load. Prompts up to 16,384 tokens keep the one-stage selection (#5920). Thanks to @jschmied.
-
-
 
 - Serve: `--allow-switch` adds `POST /v1/switch`, which swaps the served checkpoint behind a bounded drain, the backend's own non-loading admission plan (placement, effective window, weights and per-domain pool, shared with the cold path), and a close proven against the backend's per-domain ledger taken before the model loaded; a candidate whose plan or release evidence the backend cannot establish is refused before teardown, and a v1 switch keeps the server's family and effective text (#4816).
 
