@@ -36,7 +36,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     // DFlash2 drafts where the platform has its draft kernels; elsewhere --drafter stays refused at startup
     const has_draft = @hasDecl(P, "DraftKernels");
     const Dflash = if (has_draft) @import("dflash2_serve.zig").Serve(P, E, A, L) else void;
-    const has_vision = @hasDecl(P, "Vision");
+    const has_vision = @hasDecl(P, "Vision") and P.Vision != void;
     const Vis = if (has_vision) P.Vision else void;
     return struct {
         const Self = @This();
