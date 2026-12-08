@@ -53,7 +53,7 @@ const Compare = struct {
     }
 
     fn report(c: *Compare, stage: []const u8, vals: []const f64) !void {
-        const want = c.case.floats(c.gpa, stage) catch |e| return if (e == error.NoSuchStage) {} else e; // not every layer
+        const want = c.case.floats(c.gpa, stage) catch |e| return if (e == error.NoSuchStage) {} else e; // layers vary
         defer c.gpa.free(want);
         if (want.len != vals.len) return error.StageSize;
         const m = host.case.Match.of(vals, want);
