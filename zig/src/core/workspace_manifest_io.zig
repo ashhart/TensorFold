@@ -227,7 +227,8 @@ pub fn publish(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, m: *types.Manifest, 
     const bytes = try codec.encode(m);
     defer gpa.free(bytes);
     m.provenance = bytes[bytes.len - 32 ..][0..32].*;
-    var atomic = try dir.createFileAtomic(io, types.manifest_name, .{ .replace = replace_existing, .permissions = .fromMode(0o600) });
+    const file_perms: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file;
+    var atomic = try dir.createFileAtomic(io, types.manifest_name, .{ .replace = replace_existing, .permissions = file_perms });
     defer atomic.deinit(io);
     try atomic.file.writePositionalAll(io, bytes, 0);
     try atomic.file.sync(io);
