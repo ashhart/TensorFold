@@ -210,12 +210,18 @@ pub fn replySpans(srv: *Server, cx: *Cx, prompt: []const u32) errors.Refused![]c
 
 /// A request's prompt (raw text or ids, else the chat template's) and its marks; an exact memo hit is the same result.
 pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort: ?[]const u8) errors.Refused!Rendered {
+    comptime {
+        const want = [_][]const u8{ "ids", "history_len", "rewind_len", "user_end", "images", "audios", "cache_key", "frames", "message_starts" };
+        const names = @typeInfo(Rendered).@"struct".field_names;
+        if (names.len != want.len) @compileError("prompt memo: Rendered fields changed");
+        for (names, want) |n, w| if (!std.mem.eql(u8, n, w)) @compileError("prompt memo: Rendered field mismatch");
+    }
     if (input.prompt == null) cx.template_fields = input.fields;
     const key = try memoKey(srv, cx, input, thinking, effort);
     if (key) |k| if (try srv.prompt_memo.get(srv.io, cx.a, k)) |hit|
         return .{ .ids = hit.ids, .history_len = hit.history_len, .rewind_len = hit.rewind_len, .user_end = hit.user_end, .message_starts = hit.message_starts };
     const out = try prepareFull(srv, cx, input, thinking, effort);
-    if (key) |k| if (out.images.len == 0 and out.audios.len == 0 and out.cache_key.len == 0)
+    if (key) |k| if (out.images.len == 0 and out.audios.len == 0 and out.cache_key.len == 0 and out.frames.len == 0)
         srv.prompt_memo.put(srv.io, k, .{ .ids = out.ids, .history_len = out.history_len, .rewind_len = out.rewind_len, .user_end = out.user_end, .message_starts = out.message_starts });
     return out;
 }
