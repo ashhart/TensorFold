@@ -10,12 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Inkling 2 on CUDA: on SM120 GPUs, the two full BF16 prompt projections (2304 to 3072 and 3072 to 2304) at 2,048-row chunks use a 64x16-tile row-dot kernel with the staged kernel's rounding and summation order; other GPUs, shapes and decode keep their kernels, and its compiler usage records stay pending until an SM120 run of the fixed source (#6391).
 
-- HIP: optimize TFQ6 MoE wave32 kernels with BM4 2-block staging and `__launch_bounds__(256, 2)`, raising `tf_tfq6_moe_gu_a8` occupancy to 2 WGs/CU (`200 -> 178` VGPRs, `-44%` LDS, `-38.6%` instructions) with 0-bit exact parity across rates 3..12 (#7026). Thanks to @AbrahamCete.
-
-- Tests: synchronize `fx.opened` wait in `model_switch_states_http_test.zig` so the parked-engine switch refusal test no longer flakes under parallel CI load (#7041).
-
-
-
 - Qwen4: admit V2b TFQ packs' BF16 MTP hyper-connection mixers and gates so MTP drafting stays enabled on V2b checkpoints (#7018). Thanks to @dinadur.
 
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
