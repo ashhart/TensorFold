@@ -520,7 +520,6 @@ pub fn snapDrop(r: *Runner, sn: *Snap) void {
     }
     r.gpa.destroy(sn);
 }
-
 /// --drafter: loads the DFlash2 drafter in `dir` onto rank 0 (TP 1, 2 or 4) and allocates `own.df`.
 pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool, df2_shortlist: bool, df2_tp_topk: bool, async_on: bool) !void {
     if (r.has_mtp) return error.DrafterWithMtp;
@@ -548,6 +547,5 @@ pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool, df2_shortlist: 
     }
     r.df = df;
 }
-
 /// Up to `want` DFlash2 drafts after `anchor` at the bound stream's position `committed` (TP 1, 2 or 4).
 pub const dflashPropose = df2_async.propose;
