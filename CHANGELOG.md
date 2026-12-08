@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: include `X-Request-Id` on every native reply (and SSE head), echoing a single valid client `X-Request-Id` (1–128 printable ASCII chars, no spaces) and appending `request_id=` to server log lines while falling back to the server's cancel/fresh id otherwise (#3536).
+
 - CUDA families: validate token ids against each family's embedding vocabulary size at admission and before staging/graph rounds across 11 CUDA families, refusing out-of-range ids before GPU lookup (#3044).
 
 - Qwen3-ASR (Metal): add native Metal binding (`tf-qwen3-asr-metal`, `tf-qwen3-asr-metal-forced`) covering audio tower and Qwen3 LM on one queue with full Metal kernel contract and planted-control gates (#2254, part of #2105). Thanks to @jschmied.
