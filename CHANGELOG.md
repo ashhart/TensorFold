@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP Flash Next: add routed ModelOpt NVFP4 experts for Qwen4-35B-A3B with verified wave32 kernel contracts (@AbrahamCete, #7145).
+
 - Qwen on Metal: a mixed stack's lane member takes all its prompt rows in one product, and with `TF_Q27_FIVE_BYTES=1` on chips with tensor units 5-bit matrices run from byte codes with every 16-row block in one dispatch; unset, or without tensor units, nothing changes, and outputs are bit-identical either way (#1897). Thanks to @grantoverton.
 
 - Nemotron on Metal: with the prompt cache enabled, idle reply passes keep resumable planned marks for a later turn; immediate requests go first, and a warm pass yields at its next chunk boundary (#3190, fixes #3108).
