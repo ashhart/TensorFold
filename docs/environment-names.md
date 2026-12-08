@@ -244,6 +244,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_LIBPDFIUM` | release, tool, test | loads |
 | `TENSORFOLD_LIBTURBOJPEG` | release, tool, test | loads |
 | `TENSORFOLD_LIBWEBP` | release, tool, test | loads |
+| `TENSORFOLD_LIBZYPHRA_TEXTNORM` | release, tool, test | loads |
 | `TENSORFOLD_LOG_TIME` | release, tool, test | logs |
 | `TENSORFOLD_MAX_PDF_PAGES` | release, tool, test | other |
 | `TENSORFOLD_MEMORY_PRESSURE` | release, tool, test | other |
