@@ -57,31 +57,6 @@ pub fn stopName() []const u8 {
     return signalName(stop_signal.load(.acquire));
 }
 
-/// The hard limit macOS reads as unlimited.
-const rlim_infinity: u64 = platform.c.RLIM.INFINITY;
-/// Try the finite hard limit, else 65536 then 10240; never choose an unlimited soft limit.
-fn fillTargets(max: u64, out: *[2]u64) []const u64 {
-    if (max != rlim_infinity) {
-        out[0] = max;
-        return out[0..1];
-    }
-    out[0] = 65536;
-    out[1] = 10240;
-    return out;
-}
-/// Try raising the soft file limit above 1024; preserve limits on failure and return null if unchanged.
-fn raiseOpenFileLimit() ?[2]u64 {
-    const limit = posix.getrlimit(.NOFILE) catch return null;
-    const cur: u64 = @intCast(limit.cur);
-    if (cur == rlim_infinity) return null; // already unlimited
-    var buf: [2]u64 = undefined;
-    for (fillTargets(@intCast(limit.max), &buf)) |target| {
-        if (target <= cur) continue;
-        posix.setrlimit(.NOFILE, .{ .cur = @intCast(target), .max = limit.max }) catch continue;
-        return .{ cur, target };
-    }
-    return null;
-}
 /// What a server needs besides its flags.
 pub const Setup = struct {
     engine: api.Engine,
@@ -339,7 +314,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     }
     if (args.check_request) |path| return @import("request_check.zig").run(srv, a, io, path); // no socket
     if (args.cache_salt_per_key and !store.enabled()) log.line("--cache-salt-per-key: no API keys are set, so no request is salted by one", .{});
-    if (raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
+    if (@import("serve_limits.zig").raiseOpenFileLimit()) |r| log.line("open-file limit raised: soft {d} -> {d}", .{ r[0], r[1] });
     const lis = (if (s.listener) |held| held else if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) else if (args.unix_socket) |path| openUnix(a, path) else openTcp(io, args)) orelse return 1;
     installSignals(store.enabled());
     const port = lis.port();
@@ -522,21 +497,8 @@ fn readCurrentStatus(ctx: *anyopaque, out: *api.Status, stream_tokens: []u32) vo
     const srv: *server_mod.Server = @ptrCast(@alignCast(ctx));
     @import("model_switch_install.zig").readStatus(srv, out, stream_tokens);
 }
-test "the targets are the hard limit, or the fallbacks under an unlimited one" {
-    var buf: [2]u64 = undefined;
-    try std.testing.expectEqualSlices(u64, &.{524288}, fillTargets(524288, &buf));
-    try std.testing.expectEqualSlices(u64, &.{ 65536, 10240 }, fillTargets(rlim_infinity, &buf));
-}
-test "the raise lifts a low soft limit, and a second raise does nothing" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // no descriptor limits to raise
-    const before = try posix.getrlimit(.NOFILE);
-    defer posix.setrlimit(.NOFILE, before) catch {};
-    if (@as(u64, @intCast(before.max)) <= 256) return error.SkipZigTest;
-    try posix.setrlimit(.NOFILE, .{ .cur = 256, .max = before.max });
-    const raised = raiseOpenFileLimit() orelse return error.TestExpectedRaise;
-    try std.testing.expectEqual(@as(u64, 256), raised[0]);
-    try std.testing.expectEqual(raised[1], @as(u64, @intCast((try posix.getrlimit(.NOFILE)).cur)));
-    try std.testing.expect(raiseOpenFileLimit() == null);
+test {
+    _ = @import("serve_limits.zig");
 }
 /// TF_SLIDE_TAKE_OUT_CHECK, read once at start and only with --slide: a malformed value is refused here, by name.
 fn takeOutCheck(slide: bool, raw: ?[]const u8) !bool {

@@ -29,7 +29,7 @@ pub fn serve(f: *front.Front, conn: *Conn, a: Allocator, route: front.ModelRoute
     if (field != .string) return replies.send(conn, a, shape, .{ .status = 400, .message = "model must be a string", .param = "model" });
     const i = catalog.find(f.entries, field.string) orelse return replies.send(conn, a, shape, replies.unknownModel(a, field.string));
     // the child's own key has every scope: a restricted key's Responses request must be stateless, as on a server
-    if (route.responses) if (@import("../auth_scope.zig").responseDenial(conn.key_scopes, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
+    if (route.responses) if (@import("../auth_scope.zig").responseDenial(conn.key_scopes, false, value)) |why| return @import("../auth_scope_reply.zig").deny(conn, false, why);
     if (f.draining.load(.acquire)) return replies.send(conn, a, shape, refusal(a, f, i, .stopping));
     const lease = switch (f.pool.acquire(a, i)) {
         .lease => |l| l,
