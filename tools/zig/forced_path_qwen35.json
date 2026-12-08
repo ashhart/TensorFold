@@ -1454,6 +1454,247 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_CUDA_VOLTA_FP16",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: Volta sm_70 FP16 target math opt-in (refused on sm_70 when 0, ignored on newer SMs)",
+      "selector": "zig/src/families/qwen3_5/cuda_sm70_modes.zig:24",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "Volta sm_70 rounds activations and attention probabilities to FP16"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_GPU_SEEDED_DRAW",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: Metal GPU software binary64 seeded sampler over host libm",
+      "selector": "zig/src/families/qwen27/gpu_draw.zig:68",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q35_ACTIVE_TABLES",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: uploads only active recorded-verify table spans on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_lever7.zig:13",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q35_CAPTURE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: captures safe uniform land and prefix keep kernels on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_lever7.zig:14",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q35_DFLASH_CONTEXT_HOLD",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: short-context N15 8-row DFlash2 proposal pass on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_hold.zig:9",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q35_SKIP_XS",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: skips unread ModelOpt norm and glue group-sum writes on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_lever7.zig:12",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN35_GPU_ACCEPT",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: accepts Qwen drafted verify windows on the CUDA GPU tree round",
+      "selector": "zig/src/families/qwen3_5/cuda_gpu_accept.zig:4",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_MERGE_WIDE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: 256-thread wide attention chunk merge kernel on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_merge_wide.zig:15",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_MLP_SEG",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: segmented decode-window MLP gate+up launch on CUDA off GB10",
+      "selector": "zig/src/families/qwen3_5/cuda_mlp_seg.zig:10",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_QWEN_STARTS_MERGE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: merges neighboring message-start prompt chunks on CUDA off GB10",
+      "selector": "zig/src/families/qwen3_5/cuda_prefill_merge.zig:20",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_X_DRAFT_ATTN_KV",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: staged-key DFlash2 attention partials on CUDA drafter",
+      "selector": "zig/src/families/qwen3_5/cuda_draft.zig:126",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_X_DRAFT_CACHE",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: reuses verified quantized affine-4 drafter weights on CUDA",
+      "selector": "zig/src/families/qwen3_5/cuda_draft_quant_cache.zig:19",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_X_DRAFT_GATHER",
+      "kind": "environment",
+      "backends": [
+        "cuda"
+      ],
+      "default": "0",
+      "host": "device-only: 16-byte tap gathers on CUDA DFlash2 drafter",
+      "selector": "zig/src/families/qwen3_5/cuda_draft.zig:128",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_FIVE_BYTES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: 5-bit g64 byte-code prompt products on Metal tensor units",
+      "selector": "zig/src/families/qwen27/projection.zig:36",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_STACK_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: batches mixed-stack prompt rows on Metal",
+      "selector": "zig/src/families/qwen27/model.zig:207",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
@@ -1721,6 +1962,11 @@
       "name": "TF_EXPLAIN",
       "kind": "environment",
       "reason": "Logs the chosen kernel or path and why; selection, arithmetic and tokens are unchanged."
+    },
+    {
+      "name": "TF_X_DRAFT_CACHE_DIR",
+      "kind": "environment",
+      "reason": "Optional directory override for the CUDA drafter quant cache, not an execution-path selector."
     }
   ]
 }

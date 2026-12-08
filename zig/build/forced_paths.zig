@@ -56,15 +56,16 @@ pub fn qwenHost(b: *Build, cuda: *Build.Module, mods: anytype, step: *Build.Step
     step.dependOn(forced);
 }
 
-fn deviceRoot(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, path: []const u8, backend: []const u8) *Build.Module {
+fn deviceRoot(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, path: []const u8, backend: []const u8, shared_switches: ?*Build.Module) *Build.Module {
     const selected = b.addOptions();
     selected.addOption([]const u8, "name", backend);
+    const switches = shared_switches orelse b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target });
     const root = b.createModule(.{
         .root_source_file = b.path(path),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "forced_path_switches", .module = b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target }) }},
+        .imports = &.{.{ .name = "forced_path_switches", .module = switches }},
     });
     root.addOptions("forced_path_backend", selected);
     return root;
@@ -91,11 +92,11 @@ fn deviceTarget(b: *Build, family: []const u8, backend: []const u8, root: *Build
 }
 
 pub fn cudaDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *Build.Module, mods: anytype, server: *Build.Step.Compile) void {
-    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "cuda");
+    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "cuda", null);
     qwen.addImport("cuda", cuda);
     qwen.addImport("core", mods.core);
     for (mods.qwen35.import_table.keys()) |name| qwen.addImport(name, mods.qwen35.import_table.get(name).?);
-    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "cuda");
+    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "cuda", null);
     inkling.addImport("cuda", cuda);
     inkling.addImport("core", mods.core);
     inkling.addImport("lanes", mods.lanes);
@@ -112,7 +113,7 @@ pub fn cudaDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builti
 }
 
 pub fn hipDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: anytype, server: *Build.Step.Compile) void {
-    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "hip");
+    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "hip", null);
     inkling.addImport("hip", engine.hip);
     inkling.addImport("core", engine.hip.import_table.get("core").?);
     inkling.addImport("lanes", engine.lanes);
@@ -134,16 +135,17 @@ fn metalImports(root: *Build.Module, mods: anytype) void {
 }
 
 pub fn metalDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: anytype, server: *Build.Step.Compile) void {
-    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "metal");
+    const switches = b.createModule(.{ .root_source_file = b.path("zig/src/platform/forced_path_switches.zig"), .target = target });
+    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "metal", switches);
     metalImports(qwen, mods);
-    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "metal");
+    const inkling = deviceRoot(b, target, optimize, "zig/inkling2_forced_path_device.zig", "metal", switches);
     metalImports(inkling, mods);
     _ = deviceTarget(b, "qwen35", "metal", qwen, server);
     _ = deviceTarget(b, "inkling2", "metal", inkling, server);
 }
 
 pub fn vulkanDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, mods: anytype, server: *Build.Step.Compile) void {
-    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "vulkan");
+    const qwen = deviceRoot(b, target, optimize, "zig/qwen35_forced_path_device.zig", "vulkan", null);
     qwen.addImport("qwen35_vulkan", mods.qwen35_vulkan);
     qwen.addImport("qwen35_shaders", mods.qwen35_shaders);
     qwen.addImport("vulkan", mods.qwen35_vulkan.import_table.get("vulkan").?);
@@ -156,7 +158,7 @@ pub fn vulkanDevices(b: *Build, target: Build.ResolvedTarget, optimize: std.buil
 
 /// Analyze the real entry points outside std.testing; no GPU/framework call runs.
 pub fn compileMetal(b: *Build, target: Build.ResolvedTarget, mods: anytype) void {
-    const root = deviceRoot(b, target, .debug, "zig/forced_path_metal_compile.zig", "metal");
+    const root = deviceRoot(b, target, .debug, "zig/forced_path_metal_compile.zig", "metal", null);
     metalImports(root, mods);
     const object = b.addObject(.{ .name = "forced-path-metal", .root_module = root });
     _ = object.getEmittedBin();

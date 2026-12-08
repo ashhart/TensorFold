@@ -17,7 +17,7 @@ fn familyValue(sw: generated.Switch, value: ?[]const u8) !void {
     if (std.mem.eql(u8, sw.name, "QWEN35_CUDA_MT2_DECODE_SHAPE")) {
         const mt2 = std.mem.eql(u8, raw, "mt2");
         try t.expect(mt2 or std.mem.eql(u8, raw, "tile"));
-        try t.expectEqual(mt2, shapes.useMt2(mt2, true, false, 8, 1, 8192));
+        try t.expectEqual(mt2, shapes.useMt2(mt2, true, false, 8, 1, 8192, shapes.mt2_rows_through));
         var shape = shapes.Shape.init(8, 1, true, false, 1);
         const ordinary = shape.key();
         shape.mt2 = mt2;
@@ -90,9 +90,9 @@ test "forced path: every Qwen default and alternative is covered or externally c
             host += 1;
         }
     }
-    try t.expectEqual(@as(usize, 76), switches);
+    try t.expectEqual(@as(usize, 91), switches);
     try t.expectEqual(@as(usize, 63), host);
-    try t.expectEqual(@as(usize, 12), device);
+    try t.expectEqual(@as(usize, 27), device);
     try t.expectEqual(@as(usize, 1), external);
     try t.expectEqual(@as(bool, true), try attention.parseAllRows("1"));
     try t.expect(attention.rowsOnly(true, false, 8));
