@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: add release FP8 and BF16 projection and activation-quantization kernels for sm_121a under the kernel contract (@laudney, #3532).
+
 - Tests: a forced-path sweep forces every Inkling 2 and Qwen3.5 kernel/path switch in turn and requires the default's output bytes (`zig build test-forced-path-host`, docs/forced-path-sweep.md).
 
 - DeepSeek-V4.1 drafting: add opt-in `TF_DSV41_SAMPLED_CAL` (default off) with `SplitCal` to separate greedy (`T=0`) and sampled (`T>0`) acceptance calibration in DSpark without cross-regime contamination (#6995). Thanks to @mimeding.
