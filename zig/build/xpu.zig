@@ -362,12 +362,10 @@ fn cliModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     cli.addImport("nemotron_xpu", mods.nemotron);
     return cli;
 }
-
 /// ocloc -spv_only on one kernel source: `name`.spv in its own output directory.
 fn spirv(b: *std.Build, ocloc: []const u8, device: []const u8, dpas: bool, k: Kernel) std.Build.LazyPath {
     return spirvOf(b, ocloc, device, dpas, k, b.path(b.fmt("zig/kernels/xpu/{s}.cl", .{k.src orelse k.name})));
 }
-
 /// As `spirv`, from a source at `file` (a control's edited copy) with `k`'s name and options.
 pub fn spirvOf(b: *std.Build, ocloc: []const u8, device: []const u8, dpas: bool, k: Kernel, file: std.Build.LazyPath) std.Build.LazyPath {
     const run = b.addSystemCommand(&.{ ocloc, "compile", "-device", device, "-spv_only", "-output", k.name, "-output_no_suffix", "-q" });
@@ -381,7 +379,6 @@ pub fn spirvOf(b: *std.Build, ocloc: []const u8, device: []const u8, dpas: bool,
     const out = run.addOutputDirectoryArg(b.fmt("{s}_spirv", .{k.name}));
     return out.path(b, b.fmt("{s}.spv", .{k.name}));
 }
-
 /// The SPIR-V image list entry `name`: its source and ocloc options.
 pub fn kernelNamed(name: []const u8) Kernel {
     for (kernels) |k| if (std.mem.eql(u8, k.name, name)) return k;
