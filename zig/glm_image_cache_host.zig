@@ -196,21 +196,21 @@ test "GLM image cache: A B A and a changed grid resume only matching content and
     try t.expectEqual([2]u64{ 23, 29 }, c.model.words);
     try t.expectEqual(@as(u32, 2048), try c.begin(&sg));
     sa.key = &.{};
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     try t.expectError(error.ImageCacheKeyRequired, c.begin(&sa));
     sa.key = ka[0..10];
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.key = &ka;
     sa.prompt_logprobs = 0;
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.prompt_logprobs = null;
     sa.untaught = true;
-    try t.expect(!glm.share.cacheable(&sa));
+    try t.expect(!core.kv_prompts.cacheable(&sa));
     sa.untaught = false;
     sa.images = &.{};
     sa.key = &.{};
-    try t.expectEqualSlices(u32, &ids, glm.share.cacheKey(&sa).?);
-    try t.expect(glm.share.cacheable(&sa));
+    try t.expectEqualSlices(u32, &ids, core.kv_prompts.cacheKey(&sa).?);
+    try t.expect(core.kv_prompts.cacheable(&sa));
 }
 
 const Device = struct {

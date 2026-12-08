@@ -98,6 +98,7 @@ pub const Query = struct {
     /// What the rows depend on beyond key, images and frame.
     namespace: u64 = 0,
     starts: []const u32 = &.{},
+    message_starts: []const u32 = &.{}, // where the request's messages begin: the latest few are marks, page-floored
     /// Rows this pass prefills; null: the prompt's length.
     prefilled: ?u32 = null,
 
@@ -434,7 +435,7 @@ pub const Store = struct {
         return out.toOwnedSlice(a);
     }
 
-    /// Where a pass from `from` keeps states: the history, then min_gap apart the stable prefix, blocks, last page.
+    /// Where a pass from `from` keeps states: the history, then min_gap apart stable prefix, blocks, end, messages.
     pub fn marks(s: *const Store, a: Allocator, q: Query, from: u32, history_len: u32, shared: []const u32, previous: []const u32) ![]const u32 {
         const prompt = q.key;
         if (prompt.len < s.rules.min_prompt or prompt.len < 2) return a.alloc(u32, 0);
@@ -449,6 +450,9 @@ pub const Store = struct {
         }
         try want.appendSlice(a, shared);
         if (s.rules.tail and prompt.len > s.past()) try want.append(a, @intCast(prompt.len - s.past()));
+        const starts = try @import("prompt_message_starts.zig").cuts(a, s.rules, prompt.len, history_len, from, q.message_starts, &.{});
+        defer a.free(starts);
+        try want.appendSlice(a, starts);
         for (want.items, 0..) |w, k| {
             const m = sched.markAt(s.cuts(), q, w) orelse continue; // its chunk start on a page edge (any row with tails)
             if (m <= from or m >= prompt.len or m + s.rules.lookahead > prompt.len) continue;
