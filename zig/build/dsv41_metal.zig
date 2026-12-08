@@ -102,7 +102,7 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
         .target = b.graph.host,
         .optimize = .Debug,
         .link_libc = true,
-        .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "engine_api", .module = p.host.import_table.get("engine_api").? }, .{ .name = "lanes", .module = p.host.import_table.get("lanes").? }, .{ .name = "tokenizer", .module = p.host.import_table.get("tokenizer").? } },
+        .imports = &.{ .{ .name = "core", .module = p.host.import_table.get("core").? }, .{ .name = "engine_api", .module = p.host.import_table.get("engine_api").? }, .{ .name = "lanes", .module = p.host.import_table.get("lanes").? }, .{ .name = "tokenizer", .module = p.host.import_table.get("tokenizer").? }, .{ .name = "sessions", .module = p.host.import_table.get("sessions").? } },
     });
     const lanes_run = b.addRunArtifact(b.addTest(.{ .root_module = lanes_test }));
     test_step.dependOn(&lanes_run.step);

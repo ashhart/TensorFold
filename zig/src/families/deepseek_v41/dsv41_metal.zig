@@ -40,6 +40,7 @@ pub const target = impl.target;
 pub const tree = impl.tree;
 pub const early = impl.early;
 pub const early_picks = impl.early_picks;
+pub const markov = impl.markov;
 pub const pass = impl.pass;
 pub const serve = impl.serve;
 pub const vision = impl.vision;
