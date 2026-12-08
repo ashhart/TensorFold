@@ -1,0 +1,16 @@
+PREFILL n=512 rep=1 0.29s 1768 tok/s cached=0
+PREFILL n=512 rep=2 0.25s 2038 tok/s cached=0
+PREFILL n=512 rep=3 0.25s 2062 tok/s cached=0
+PREFILL n=512 median 0.25s 2038 tok/s
+PREFILL n=2048 rep=1 0.89s 2292 tok/s cached=0
+PREFILL n=2048 rep=2 0.89s 2299 tok/s cached=0
+PREFILL n=2048 rep=3 0.89s 2299 tok/s cached=0
+PREFILL n=2048 median 0.89s 2299 tok/s
+PREFILL n=8192 rep=1 3.80s 2153 tok/s cached=0
+PREFILL n=8192 rep=2 3.80s 2157 tok/s cached=0
+PREFILL n=8192 rep=3 3.80s 2156 tok/s cached=0
+PREFILL n=8192 median 3.80s 2156 tok/s
+PREFILL n=32768 rep=1 16.54s 1981 tok/s cached=0
+PREFILL n=32768 rep=2 16.54s 1982 tok/s cached=0
+PREFILL n=32768 rep=3 16.57s 1978 tok/s cached=0
+PREFILL n=32768 median 16.54s 1981 tok/s
