@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA**: fused k=256 hyper-connection down+activation and up+4-stream mix kernels for BF16 and MLX8 weights at native serving window sizes (+18.3% GB10 decode speedup with bit-exact parity; thanks @Droptops, #7070)
+
 - Intel Arc Pro B70 (XPU): serve Qwen4 TFQ Ultra 4.50 across one to four cards with calibrated TFQ6 packed experts and contract gates (#6454, refs #6427, #6488). Thanks to @supernovae.
 
 - GLM on CUDA: `TF_GLM_INDEX_SHARE=1` (default off) scores shared kept-prefix index pools once per run across a decode window's streams, cutting per-step time by 15.3%-22.2% at TP=4 on GB10 with identical tokens (#7060). Thanks to @Bizuayeu.
@@ -11,8 +13,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Server: `serve --media-jobs-dir DIR` (off by default) adds durable image jobs at `POST /v1/images/jobs`, with status, cancel and output routes; queued jobs survive a restart, and a job that was running is marked failed (#4424).
 
 - Core: planners for low-memory model placement and exact multi-disk expert striping are added with no caller yet, so serving does not change (#4423).
-
-
 
 - Qwen4 Metal: adds BF16 MoE serving (`qwen4_moe`/`qwen4_moe_text`), opt-in Metal 4 NAX and fused EXL3 MoE kernels (`moe_exl3_nax.metal`, `moe_exl3.metal`, behind `TF_METAL4=1`, default Metal 3 unchanged), `--vision` with 3D M-RoPE (`qwen4_vision.zig`), and presence/frequency penalty rows, contributed by @BobClawblaw (#7058).
 
@@ -135,7 +135,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
-- Qwen4 on CUDA: fuse the `k=256` hyper-connection down+activation (`tf_qwen4_hcn_downact_k256`) and up+4-stream mix (`tf_qwen4_hcn_upmix_k256`) for BF16 and MLX8 weights at native serving window sizes, preserving stock projection rounding and reduction order with exact bit-for-bit output parity (#7070).
 
 ## 1.4.0
 
