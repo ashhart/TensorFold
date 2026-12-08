@@ -58,6 +58,7 @@ pub fn Held(comptime B: type) type {
                 .buffer = try b.upload(tensor.bytes),
                 .owned_device = true,
             };
+            if (reader.lazy) return p.reject("--embedding-residency host: TF_QWEN4_LAZY_MAPS=1 keeps no table mapped");
             if (comptime @hasDecl(B, "Mapped")) {
                 const mapped = try b.mapEmbedding(tensor.bytes);
                 return .{ .buffer = mapped.buffer, .mapped = mapped };

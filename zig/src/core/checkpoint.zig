@@ -125,6 +125,47 @@ pub const Checkpoint = struct {
         return ck;
     }
 
+    /// `openModel` with no shard mapped whole: `get` maps one tensor at a time (safetensors.File.openLazy).
+    pub fn openModelLazy(gpa: std.mem.Allocator, io: Io, dir: []const u8) !Checkpoint {
+        try @import("save_guard").check(io, dir);
+        const paths = try shardFiles(gpa, io, dir);
+        defer freeShardFiles(gpa, paths);
+        var ck: Checkpoint = .{ .gpa = gpa, .io = io };
+        errdefer ck.close();
+        try ck.files.ensureTotalCapacityPrecise(gpa, paths.len);
+        for (paths) |p| {
+            ck.files.appendAssumeCapacity(try st.File.openLazy(gpa, io, p));
+            // one count of mappings for the whole checkpoint, kept by its first file
+            ck.files.items[ck.files.items.len - 1].lazy.?.clock = ck.files.items[0].lazy.?.clock;
+        }
+        try @import("checkpoint_bindings.zig").validate(gpa, io, dir, paths, ck.files.items, &.{});
+        return ck;
+    }
+
+    /// Whether `openModelLazy` opened this checkpoint.
+    pub fn isLazy(self: *const Checkpoint) bool {
+        return self.files.items.len > 0 and self.files.items[0].lazy != null;
+    }
+
+    /// The count of tensors a lazy checkpoint has mapped so far: what `unmapLazy` takes to drop the later ones.
+    pub fn lazyMark(self: *const Checkpoint) u64 {
+        return if (self.isLazy()) self.files.items[0].lazy.?.clock.* else 0;
+    }
+
+    /// Unmaps the tensors mapped since `mark` (0: all of them); only once none of their slices is in use.
+    pub fn unmapLazy(self: *Checkpoint, mark: u64) void {
+        for (self.files.items) |*f| f.unmapViews(mark);
+    }
+
+    /// Bytes [from, from + dest.len) of the header tensor `short`, read from its file and never mapped.
+    pub fn readAt(self: *const Checkpoint, short: []const u8, from: usize, dest: []u8) !void {
+        var buf: [320]u8 = undefined;
+        const name = try self.scoped(&buf, short);
+        for (self.files.items) |*f| if (try f.readAt(self.io, name, from, dest)) return;
+        std.log.err("checkpoint has no tensor {s}", .{name});
+        return error.MissingTensor;
+    }
+
     /// One more file (an MTP head beside the model's files).
     pub fn add(self: *Checkpoint, dir: []const u8, name: []const u8) !void {
         if (!index_format.plainName(name)) return error.BadIndex;
@@ -150,7 +191,7 @@ pub const Checkpoint = struct {
 
     /// The tensor a header names `name` (the full name), marked as used; null when no file holds it.
     pub fn stored(self: *Checkpoint, name: []const u8) !?Tensor {
-        for (self.files.items) |*f| if (f.get(name)) |t| {
+        for (self.files.items) |*f| if (try f.tensor(name)) |t| {
             const key = f.names.getKey(name).?;
             try self.used.put(self.gpa, key, {});
             var out = t;
@@ -185,7 +226,7 @@ pub const Checkpoint = struct {
     pub fn has(self: *const Checkpoint, short: []const u8) bool {
         var buf: [320]u8 = undefined;
         const name = self.scoped(&buf, short) catch return false;
-        for (self.files.items) |*f| if (f.get(name) != null) return true;
+        for (self.files.items) |*f| if (f.names.contains(name)) return true;
         return if (self.coded) |c| c.names.contains(name) else false;
     }
 

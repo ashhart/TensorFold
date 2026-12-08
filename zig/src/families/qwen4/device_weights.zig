@@ -24,13 +24,18 @@ pub fn packedShard(first: st.Tensor, id: usize, len: usize, parts: usize) !usize
     return shard_id;
 }
 
-/// Row `id`'s stored bytes in `part`, the shard `packedShard` named for it.
-pub fn shardRow(first: st.Tensor, part: st.Tensor, id: usize, len: usize) ![]const u8 {
+/// Row `id`'s byte offset and length in `part`, the shard `packedShard` named for it, from the two shapes alone.
+pub fn shardSpan(first: st.Tensor, part: st.Tensor, id: usize, len: usize) !struct { start: usize, width: usize } {
     if (part.rank != 2 or part.shape[0] != first.shape[0] or part.shape[1] != len) return error.Qwen4MoeTableShardShape;
     const width = try std.math.mul(usize, len, part.dtype.size());
-    const start = try std.math.mul(usize, id % first.shape[0], width);
-    if (start > part.bytes.len or width > part.bytes.len - start) return error.Qwen4MoeTableShardShape;
-    return part.bytes[start..][0..width];
+    return .{ .start = try std.math.mul(usize, id % first.shape[0], width), .width = width };
+}
+
+/// Row `id`'s stored bytes in `part`, the shard `packedShard` named for it.
+pub fn shardRow(first: st.Tensor, part: st.Tensor, id: usize, len: usize) ![]const u8 {
+    const at = try shardSpan(first, part, id, len);
+    if (at.start > part.bytes.len or at.width > part.bytes.len - at.start) return error.Qwen4MoeTableShardShape;
+    return part.bytes[at.start..][0..at.width];
 }
 
 /// B.upload finishes its host copy before returning. The owner drains all inference work before releasing buffers.
@@ -158,6 +163,23 @@ pub fn Placed(comptime B: type) type {
             var buf: [320]u8 = undefined;
             return self.reader.get(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
         }
+        /// `tensor` for a table a lookup reads one row of: lazy, its dtype and shape with no byte mapped.
+        fn outline(self: *Self, name: []const u8, tail: []const u8) !st.Tensor {
+            var buf: [320]u8 = undefined;
+            return self.reader.outline(try std.fmt.bufPrint(&buf, "{s}.{s}", .{ name, tail }));
+        }
+        /// Bytes [from, from + len) of `t`, the table `outline` answered: its mapping's, or (lazy) read into `buf`.
+        fn span(self: *Self, name: []const u8, tail: []const u8, t: st.Tensor, from: usize, len: usize, buf: []u8) ![]const u8 {
+            if (!self.reader.lazy) {
+                if (from > t.bytes.len or len > t.bytes.len - from) return error.Qwen4LookupShape;
+                return t.bytes[from..][0..len];
+            }
+            if (len > buf.len) return error.Qwen4LookupShape;
+            var key: [320]u8 = undefined;
+            self.reader.checkpoint.readAt(try std.fmt.bufPrint(&key, "{s}.{s}", .{ name, tail }), from, buf[0..len]) catch |err|
+                return if (err == error.ShortRead) error.Qwen4LookupShape else err;
+            return buf[0..len];
+        }
         fn raw(self: *Self, name: []const u8, tail: []const u8) !B.Buffer {
             const t = try self.tensor(name, tail);
             if (self.dry) {
@@ -166,7 +188,13 @@ pub fn Placed(comptime B: type) type {
             }
             return self.put(t.bytes);
         }
+        /// A lazily mapped checkpoint keeps no tensor mapped past its placement: every byte taken here is copied.
         pub fn take(self: *Self, name: []const u8, want: schema.Want) !void {
+            const mark = self.reader.checkpoint.lazyMark();
+            defer if (self.reader.lazy) self.reader.checkpoint.unmapLazy(mark);
+            return self.place(name, want);
+        }
+        fn place(self: *Self, name: []const u8, want: schema.Want) !void {
             if (want.role == .integer_vector or want.role == .fp8_table or want.role == .bf16_table or want.role == .table_scale) return;
             if (want.role == .expert_stack) return self.stack(name, want);
             if (want.role == .embedding and !(self.c.tie_embeddings and std.mem.endsWith(u8, name, "embed_tokens"))) return;
@@ -248,13 +276,18 @@ pub fn Placed(comptime B: type) type {
         fn packedTable(self: *Self, name: []const u8) bool {
             return self.c.experts > 0 and std.mem.endsWith(u8, name, ".ngram_embedding");
         }
-        /// Row `id` of a packed table: its shard and the row's stored bytes there.
-        fn packedRow(self: *Self, name: []const u8, id: usize, len: usize) !struct { part: st.Tensor, row: []const u8 } {
-            const first = try self.tensor(name, "shard_0.weight");
+        /// Row `id` of a packed table: its shard and the row's stored bytes there (lazy: read into `scratch`).
+        fn packedRow(self: *Self, name: []const u8, id: usize, len: usize, scratch: []u8) !struct { part: st.Tensor, row: []const u8 } {
+            const first = try self.outline(name, "shard_0.weight");
             const shard_id = try packedShard(first, id, len, self.c.ngram_parts);
             var buf: [96]u8 = undefined;
-            const part = try self.tensor(name, try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{shard_id}));
-            return .{ .part = part, .row = try shardRow(first, part, id, len) };
+            const tail = try std.fmt.bufPrint(&buf, "shard_{d}.weight", .{shard_id});
+            const part = try self.outline(name, tail);
+            if (!self.reader.lazy) return .{ .part = part, .row = try shardRow(first, part, id, len) };
+            const at = try shardSpan(first, part, id, len);
+            const row = self.span(name, tail, part, at.start, at.width, scratch) catch |err|
+                return if (err == error.Qwen4LookupShape) error.Qwen4MoeTableShardShape else err;
+            return .{ .part = part, .row = row };
         }
         fn lookupExl3Ngram(self: *Self, name: []const u8, id: usize, out: []u16, p: *cfg.Problem) !void {
             if (out.len != exl3.row_dim) return p.reject(name);
@@ -281,9 +314,11 @@ pub fn Placed(comptime B: type) type {
         }
         /// The stored bytes `lookup` reads for row `id` where they are one range (packed shards, BF16, FP8); else null.
         pub fn rowBytes(self: *Self, name: []const u8, id: usize, len: usize, problem: *cfg.Problem) !?[]const u8 {
+            // Lazy maps read a row and map none of its table: there is no page to name.
+            if (self.reader.lazy) return null;
             if (self.packedTable(name)) {
                 if (self.reader.stats.packed_ple == .exl3) return null;
-                return (try self.packedRow(name, id, len)).row;
+                return (try self.packedRow(name, id, len, &.{})).row;
             }
             const w = try self.tensor(name, "weight");
             if (w.rank != 2 or id >= w.shape[0] or w.shape[1] != len) return null;
@@ -300,7 +335,7 @@ pub fn Placed(comptime B: type) type {
         /// Batched parallel PLE table lookup for prefill (8 threads when rows >= 256, single CachedPle fetch).
         pub fn lookupPleBatch(self: *Self, name: []const u8, ids_all: []const usize, rows: usize, heads: usize, width: usize, out: []u16, problem: *cfg.Problem) !void {
             if (rows == 0) return;
-            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3) {
+            if (self.packedTable(name) and self.reader.stats.packed_ple != .exl3 and !self.reader.lazy) {
                 try self.lookup(name, ids_all[0], out[0..width], problem);
                 const cached = self.ple_cache.get(name) orelse return error.Qwen4MoeTableShardShape;
                 return batch_lookup.runPleBatch(cached, ids_all, rows, heads, width, out);
@@ -327,8 +362,28 @@ pub fn Placed(comptime B: type) type {
         }
         /// The checkpoint's row is a lookup, not a projection: only the selected row is decoded and staged.
         pub fn lookup(self: *Self, name: []const u8, id: usize, out: []u16, problem: *cfg.Problem) !void {
+            // A lazy row is read into scratch: at most two bytes a value, on the heap past the stack's share.
+            var small: [8192]u8 = undefined;
+            const heap = if (self.reader.lazy and out.len * 2 > small.len) try self.a.alloc(u8, out.len * 2) else null;
+            defer if (heap) |h| self.a.free(h);
+            const scratch: []u8 = heap orelse &small;
             if (self.packedTable(name)) {
                 if (self.reader.stats.packed_ple == .exl3) return self.lookupExl3Ngram(name, id, out, problem);
+                if (self.reader.lazy) {
+                    // A lazy checkpoint keeps no shard mapped for the table cache to name: the one row is read.
+                    const at = try self.packedRow(name, id, out.len, scratch);
+                    if (self.reader.stats.packed_ple == .bf16) {
+                        if (at.part.dtype != .bf16) return error.Qwen4MoeTableShardShape;
+                        for (out, 0..) |*v, i| v.* = std.mem.readInt(u16, at.row[i * 2 ..][0..2], .little);
+                        return;
+                    }
+                    if (at.part.dtype != .f8_e4m3) return error.Qwen4MoeTableShardShape;
+                    const scale = scalar(try self.tensor(name, "weight_scale"), 0);
+                    if (!std.math.isFinite(scale) or scale <= 0) return error.Qwen4ScaleStorage;
+                    for (out, at.row) |*v, code|
+                        v.* = quant.convert.bf16(@as(f32, @floatCast(quant.fp8.e4m3(code))) * scale);
+                    return;
+                }
                 const cached = self.ple_cache.get(name) orelse blk: {
                     const first = try self.tensor(name, "shard_0.weight");
                     if (first.rank != 2 or first.shape[0] == 0 or first.shape[1] != out.len) return error.Qwen4MoeTableShardShape;
@@ -373,7 +428,7 @@ pub fn Placed(comptime B: type) type {
                 @memcpy(std.mem.sliceAsBytes(out), cached.bytes[id * out.len * 2 ..][0 .. out.len * 2]);
                 return;
             }
-            const w = try self.tensor(name, "weight");
+            const w = try self.outline(name, "weight");
             if (w.rank != 2) return error.Qwen4LookupShape;
             if (id >= w.shape[0]) return error.TokenOutOfRange;
             const recipe = try self.c.quant.of(name, problem);
@@ -385,11 +440,22 @@ pub fn Placed(comptime B: type) type {
                 .nvfp4 => try std.math.mul(usize, w.shape[1], 2),
             };
             if (width != stored_width) return error.Qwen4LookupShape;
+            // The row's stored bytes alone: `row[x - base]` is the table's byte x.
+            const row_bits: usize = switch (recipe.format) {
+                .bf16 => 16,
+                .fp8, .mlx8 => 8,
+                .mlx4, .nvfp4 => 4,
+            };
+            const base = id * width * row_bits / 8;
+            const row = try self.span(name, "weight", w, base, (width * row_bits + 7) / 8, scratch);
             if (recipe.format == .bf16) {
                 if (w.rank != 2 or w.shape[1] != width) return error.Qwen4LookupShape;
-                const mem = self.storage.allocator();
-                self.embed_cache.put(mem, try mem.dupe(u8, name), .{ .bytes = w.bytes, .rows = w.shape[0], .cols = width }) catch {};
-                @memcpy(std.mem.sliceAsBytes(out), w.bytes[id * width * 2 ..][0 .. width * 2]);
+                // The cache names the table's mapped bytes, and a lazy checkpoint keeps none mapped.
+                if (!self.reader.lazy) {
+                    const mem = self.storage.allocator();
+                    self.embed_cache.put(mem, try mem.dupe(u8, name), .{ .bytes = w.bytes, .rows = w.shape[0], .cols = width }) catch {};
+                }
+                @memcpy(std.mem.sliceAsBytes(out), row[0 .. width * 2]);
                 return;
             }
             const bits: usize = if (recipe.format == .mlx4) 4 else 8;
@@ -404,13 +470,13 @@ pub fn Placed(comptime B: type) type {
                 const decoded: f32 = switch (recipe.format) {
                     .bf16 => unreachable,
                     .mlx4, .mlx8 => blk: {
-                        const code = (w.bytes[at * bits / 8] >> @as(u3, @intCast((at * bits) % 8))) & (if (bits == 4) @as(u8, 15) else 255);
+                        const code = (row[at * bits / 8 - base] >> @as(u3, @intCast((at * bits) % 8))) & (if (bits == 4) @as(u8, 15) else 255);
                         const g = id * (width / recipe.group) + i / recipe.group;
                         break :blk @mulAdd(f32, @floatFromInt(code), scalar(s, g), scalar(b.?, g));
                     },
-                    .fp8 => @as(f32, @floatCast(quant.fp8.e4m3(w.bytes[at]))) * global,
+                    .fp8 => @as(f32, @floatCast(quant.fp8.e4m3(row[at - base]))) * global,
                     .nvfp4 => blk: {
-                        const code: u4 = @truncate(w.bytes[at / 2] >> @as(u3, @intCast((at % 2) * 4)));
+                        const code: u4 = @truncate(row[at / 2 - base] >> @as(u3, @intCast((at % 2) * 4)));
                         break :blk (@as(f32, @floatCast(quant.nvfp4.e2m1(code))) * @as(f32, @floatCast(quant.fp8.e4m3(s.bytes[id * (width / 16) + i / 16])))) * global;
                     },
                 };

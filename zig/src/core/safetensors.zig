@@ -237,6 +237,10 @@ pub const File = struct {
     arena: std.heap.ArenaAllocator,
     snapshot: ?[]align(std.heap.page_size_min) u8 = null,
     snapshot_gpa: ?std.mem.Allocator = null,
+    /// Set by `openLazy`: `map.memory` is empty, and `get` maps one tensor's pages at a time (safetensors_lazy.zig).
+    lazy: ?*Lazy = null,
+
+    pub const Lazy = @import("safetensors_lazy.zig").Views;
 
     pub fn open(gpa: std.mem.Allocator, io: Io, path: []const u8) !File {
         return openPrefix(gpa, io, path, null);
@@ -291,6 +295,47 @@ pub const File = struct {
         };
     }
 
+    /// The file with every name indexed and nothing mapped, for an address space smaller than the file.
+    pub fn openLazy(gpa: std.mem.Allocator, io: Io, path: []const u8) !File {
+        if (comptime !Lazy.supported) return error.LazyMapsUnsupported;
+        var file = try Io.Dir.cwd().openFile(io, path, .{});
+        errdefer file.close(io);
+        const len = std.math.cast(usize, try file.length(io)) orelse return error.BadSafetensors;
+        if (len < 8) return error.BadSafetensors;
+        var prefix: [8]u8 = undefined;
+        if (try file.readPositionalAll(io, &prefix, 0) != prefix.len) return error.BadSafetensors;
+        const header_len = try headerSize(std.mem.readInt(u64, &prefix, .little), len);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        errdefer arena.deinit();
+        const text = try arena.allocator().alloc(u8, header_len);
+        if (try file.readPositionalAll(io, text, 8) != text.len) return error.BadSafetensors;
+        const names = try parseHeader(arena.allocator(), text, len - 8 - header_len);
+        const own = try arena.allocator().dupeSentinel(u8, path, 0);
+        const lazy = try arena.allocator().create(Lazy);
+        lazy.* = .{};
+        lazy.clock = &lazy.ticks;
+        const map: Io.File.MemoryMap = .{ .file = file, .offset = 0, .memory = Lazy.none, .section = null };
+        return .{ .path = own, .file = file, .map = map, .data = 8 + header_len, .names = names, .arena = arena, .lazy = lazy };
+    }
+
+    /// Bytes [from, from + dest.len) of tensor `name`, read and not mapped; false when this file does not hold it.
+    pub fn readAt(self: *const File, io: Io, name: []const u8, from: usize, dest: []u8) !bool {
+        const e = self.names.get(name) orelse return false;
+        if (from > e.end - e.begin or dest.len > e.end - e.begin - from) return error.ShortRead;
+        if (self.snapshot) |snap| {
+            // a snapshot holds the file's bytes and no open descriptor
+            @memcpy(dest, snap[self.data + e.begin + from ..][0..dest.len]);
+            return true;
+        }
+        if (try self.file.readPositionalAll(io, dest, self.data + e.begin + from) != dest.len) return error.ShortRead;
+        return true;
+    }
+
+    /// Unmaps the tensors a lazy file mapped at tick `since` or later; only once none of their slices is in use.
+    pub fn unmapViews(self: *const File, since: u64) void {
+        if (self.lazy) |l| l.unmap(since);
+    }
+
     pub fn close(self: *File, io: Io) void {
         self.finish(io, false);
     }
@@ -307,7 +352,7 @@ pub const File = struct {
             self.* = undefined;
             return;
         }
-        self.map.destroy(io);
+        if (self.lazy) |l| l.deinit(self.arena.child_allocator) else self.map.destroy(io);
         if (copied) @import("checkpoint_file_cache.zig").release(self.file.handle);
         self.file.close(io);
         self.arena.deinit();
@@ -345,8 +390,21 @@ pub const File = struct {
     }
 
     pub fn get(self: *const File, name: []const u8) ?Tensor {
-        const e = self.names.get(name) orelse return null;
-        return .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = self.map.memory[self.data + e.begin .. self.data + e.end] };
+        return self.tensor(name) catch |err| {
+            std.log.err("{s}: mapping {s} failed: {t}", .{ self.path, name, err });
+            return null;
+        };
+    }
+
+    /// `get`, with a lazy file's failed mapping an error of its own instead of a missing name.
+    pub fn tensor(self: *const File, name: []const u8) !?Tensor {
+        const at = self.names.getIndex(name) orelse return null;
+        const e = self.names.values()[at];
+        const bytes = if (self.lazy) |l|
+            try l.view(self.arena.child_allocator, self.file.handle, self.names.keys()[at], self.data + e.begin, e.end - e.begin)
+        else
+            self.map.memory[self.data + e.begin .. self.data + e.end];
+        return .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = bytes };
     }
 };
 
@@ -512,4 +570,5 @@ test "text namespace filtering skips rank-six vision metadata without hiding inv
 test {
     _ = @import("safetensors_security_test.zig");
     _ = @import("safetensors_copied_test.zig");
+    _ = @import("safetensors_lazy_test.zig");
 }

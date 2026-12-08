@@ -14,13 +14,24 @@ pub const Reader = struct {
     header: st.Header,
     namespace: weights.Namespace,
     stats: weights.Stats,
+    /// The checkpoint maps a tensor on its first `get` and no shard whole (`lazyMaps`); row lookups read, not map.
+    lazy: bool = false,
 
+    /// TF_QWEN4_LAZY_MAPS: 1 maps tensors one at a time; unset or blank is 0, except on iOS, where it is 1.
+    pub fn lazyMaps() !bool {
+        return @import("sys").environment.read(bool, "TF_QWEN4_LAZY_MAPS", @import("builtin").os.tag == .ios);
+    }
     pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !Reader {
         return openLayout(a, io, dir, c, .safetensors, p);
     }
     pub fn openLayout(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, p: *cfg.Problem) !Reader {
+        return openMaps(a, io, dir, c, shared_expert, try lazyMaps(), p);
+    }
+    /// `openLayout` with the choice of maps made by the caller: `lazy` is refused where a loader keeps mapped slices.
+    pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {
         const release = @import("exlr8_release.zig");
-        var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else try checkpoint.Checkpoint.openModel(a, io, dir);
+        if (lazy and (release.is(io, dir) or c.quant.mode == .exl3)) return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders and EXL3 checkpoints are mapped whole");
+        var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else if (lazy) try checkpoint.Checkpoint.openModelLazy(a, io, dir) else try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
         if (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir)) {
@@ -41,10 +52,11 @@ pub const Reader = struct {
         const ns = try namespace(header, p);
         try normPolicy(ns, c, p);
         const stats = try weights.admitLayout(a, c, ns, header, shared_expert, p);
-        var out: Reader = .{ .a = a, .checkpoint = ck, .header = header, .namespace = ns, .stats = stats };
+        var out: Reader = .{ .a = a, .checkpoint = ck, .header = header, .namespace = ns, .stats = stats, .lazy = lazy };
         transferred = true;
         errdefer out.close();
         try out.constants(c, p);
+        if (lazy) out.checkpoint.unmapLazy(0); // the constants were checked by value: an open reader has nothing mapped
         return out;
     }
     pub fn close(r: *Reader) void {
@@ -54,6 +66,15 @@ pub const Reader = struct {
     }
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
         return r.checkpoint.get(name);
+    }
+    /// Tensor `name` with its dtype and shape; lazy, the header's alone with no byte mapped (`readAt` reads them).
+    pub fn outline(r: *Reader, name: []const u8) !st.Tensor {
+        if (!r.lazy) return r.get(name);
+        const e = r.header.get(name) orelse {
+            std.log.err("checkpoint has no tensor {s}", .{name});
+            return error.MissingTensor;
+        };
+        return .{ .dtype = e.dtype, .rank = e.rank, .shape = e.shape, .bytes = &.{} };
     }
     pub fn part(r: *Reader, stem: []const u8, suffix: []const u8) !st.Tensor {
         var buf: [320]u8 = undefined;
