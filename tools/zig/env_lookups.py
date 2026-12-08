@@ -179,6 +179,7 @@ NOT_READ: dict[str, str] = {
     "HF_HUB_OFFLINE": "set for benchmark child servers, not read",
     "TENSORFOLD_NO_UPDATE_CHECK": "set for benchmark child servers, not read",
     "TENSORFOLD_BIN": "set for the web app's child process, not read",
+    "MECT_B2": "a ZONOS3 speaker encoder backbone_type registry value",
     "MCDMA_FABRIC_QOS": "set for the MCDMA library, which reads it",
     **{n: "a prefix --confidential refuses in the environment, not read" for n in (
         "CUDA_INJECTION", "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MTL_CAPTURE", "MTL_DEBUG_LAYER",
