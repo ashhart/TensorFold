@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the release's bundled DSpark draft under `--drafter`, its taps, layers and forward on the GPU and the lane core's drafter over it, drafted output equal to `"draft": false` greedy and sampled (#6655, refs #4926). Thanks to @Bizuayeu.
+
 - Server: include `X-Request-Id` on every native reply (and SSE head), echoing a single valid client `X-Request-Id` (1–128 printable ASCII chars, no spaces) and appending `request_id=` to server log lines while falling back to the server's cancel/fresh id otherwise (#3536).
 
 - Metal: Llama family support for Llama 3 scaled RoPE, tied heads, Mistral checkpoints without a sliding window, and MLX 4/8-bit bf16-table affine weights (#3551).
@@ -14,7 +16,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - CUDA families: validate token ids against each family's embedding vocabulary size at admission and before staging/graph rounds across 11 CUDA families, refusing out-of-range ids before GPU lookup (#3044).
 
-- ERNIE 5.5 on CUDA: the release's bundled DSpark draft under `--drafter`, its taps, layers and forward on the GPU and the lane core's drafter over it, drafted output equal to `"draft": false` greedy and sampled (#6655, refs #4926). Thanks to @Bizuayeu.
 - ZONOS3 Mini: add `condition_values`/`condition_buckets` (loudness, fmax, speaking rate) and `speaker_cfg_scale` speaker guidance on both reference-prefix and speaker-row paths (#3875). Thanks to @BobClawblaw.
 
 - Server: add `tensorfold serve --router` to serve multiple local models behind one address via on-demand `tensorfold serve` children, supporting `--router-config`, `--max-loaded`, `--idle-unload`, memory-floor admission, key-scoped auth, and byte-for-byte HTTP/SSE relay (#3540).
@@ -26,8 +27,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3-ASR (Metal): add native Metal binding (`tf-qwen3-asr-metal`, `tf-qwen3-asr-metal-forced`) covering audio tower and Qwen3 LM on one queue with full Metal kernel contract and planted-control gates (#2254, part of #2105). Thanks to @jschmied.
 
 - CUDA: Baidu's Unlimited-OCR-2 is served on NVIDIA GPUs (sm_89 and up) from its BF16 release: page images through `serve --vision`, one stream, greedy, up to 131,072 tokens, with the Metal family's steps and cuBLASLt for the prompt's projections; its kernels are under the kernel contract, and `tf-cuda-test uocr-decode` checks a reply against the release's torch bf16 dumps with `tf-uocr-decode`'s tie gate (#2077). Thanks to @BobClawblaw.
-
-
 
 - speech: MP3, Opus, AAC and FLAC replies, and the sample rate on raw PCM (#3873). Thanks to @BobClawblaw.
 
