@@ -82,6 +82,7 @@ pub fn computeScales(
 
     var total_sq: f64 = 0.0;
     for (w_kn) |v| {
+        if (!std.math.isFinite(v)) return error.NonFiniteWeight;
         const d: f64 = v;
         total_sq += d * d;
     }

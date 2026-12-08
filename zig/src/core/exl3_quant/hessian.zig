@@ -6,6 +6,8 @@ const scales = @import("scales.zig");
 
 const block_size: usize = params.tile_dim;
 const max_damp_retries: usize = 10;
+/// Reject LDLQ feedback entries |U_ij| > 16 on non-final retries to prevent feedback runaway.
+const max_u_abs: f64 = 16.0;
 
 /// Result of adaptive block-LDL^T factorization of rotated Hessian H_rot.
 pub const LdlResult = struct {
@@ -106,6 +108,15 @@ pub fn solveBlockLdlWithWork(
 
     var damp_cur = init_damp;
     var ok = false;
+    var u_owned: ?[]f32 = null;
+    errdefer if (u_owned) |buf| gpa.free(buf);
+    if (u_out_opt) |u_dst| {
+        if (u_dst.len < total) return error.InvalidShape;
+    } else {
+        u_owned = try gpa.alloc(f32, total);
+    }
+    const u_target: []f32 = if (u_out_opt) |u_dst| u_dst[0..total] else u_owned.?;
+
     var attempt: usize = 0;
     while (attempt <= max_damp_retries) : (attempt += 1) {
         if (attempt > 0) _ = symmetrizeInto(h_rot_in, w_slice, k);
@@ -113,26 +124,20 @@ pub fn solveBlockLdlWithWork(
         for (0..k) |i| w_slice[i * k + i] += diag_add;
 
         if (choleskyUpper(w_slice, k) and checkCholeskyDiag(w_slice, k, mean_diag)) {
-            ok = true;
-            break;
+            const limit: f64 = if (attempt < max_damp_retries) max_u_abs else std.math.inf(f64);
+            if (try buildFeedbackUInto(gpa, w_slice, u_target, k, limit)) {
+                ok = true;
+                break;
+            }
         }
         if (attempt < max_damp_retries) damp_cur *= 2.0;
     }
 
     if (!ok) {
+        if (u_owned) |buf| gpa.free(buf);
         return .{ .u = null, .k = k, .damp_used = damp_cur, .data_free = true };
     }
-
-    if (u_out_opt) |u_dst| {
-        if (u_dst.len < total) return error.InvalidShape;
-        const built = try buildFeedbackUInto(gpa, w_slice, u_dst[0..total], k);
-        if (!built) return .{ .u = null, .k = k, .damp_used = damp_cur, .data_free = true };
-        return .{ .u = null, .k = k, .damp_used = damp_cur, .data_free = false };
-    }
-    const u = try buildFeedbackU(gpa, w_slice, k) orelse {
-        return .{ .u = null, .k = k, .damp_used = damp_cur, .data_free = true };
-    };
-    return .{ .u = u, .k = k, .damp_used = damp_cur, .data_free = false };
+    return .{ .u = u_owned, .k = k, .damp_used = damp_cur, .data_free = false };
 }
 
 fn symmetrizeInto(src: []const f64, dst: []f64, k: usize) ?f64 {
@@ -307,18 +312,7 @@ pub fn choleskyUpperPure(a: []f64, k: usize) bool {
     return true;
 }
 
-/// Solves R_{b,b} U_{b,j} = R_{b,j} for all 16-row blocks b < j in parallel, returning [k, k] f32 U.
-fn buildFeedbackU(gpa: std.mem.Allocator, r_mat: []const f64, k: usize) !?[]f32 {
-    const u_f32 = try gpa.alloc(f32, k * k);
-    errdefer gpa.free(u_f32);
-    if (!try buildFeedbackUInto(gpa, r_mat, u_f32, k)) {
-        gpa.free(u_f32);
-        return null;
-    }
-    return u_f32;
-}
-
-fn buildFeedbackUInto(gpa: std.mem.Allocator, r_mat: []const f64, u_f32: []f32, k: usize) !bool {
+fn buildFeedbackUInto(gpa: std.mem.Allocator, r_mat: []const f64, u_f32: []f32, k: usize, u_limit: f64) !bool {
     const num_blocks = k / block_size;
     if (num_blocks <= 1) {
         @memset(u_f32, 0.0);
@@ -331,8 +325,8 @@ fn buildFeedbackUInto(gpa: std.mem.Allocator, r_mat: []const f64, u_f32: []f32, 
     defer gpa.free(all_scratch);
 
     var bad = std.atomic.Value(bool).init(false);
-    const Ctx = struct { r_mat: []const f64, u_f32: []f32, scratch: []f64, k: usize, nb: usize, bad: *std.atomic.Value(bool) };
-    const ctx = Ctx{ .r_mat = r_mat, .u_f32 = u_f32, .scratch = all_scratch, .k = k, .nb = num_blocks, .bad = &bad };
+    const Ctx = struct { r_mat: []const f64, u_f32: []f32, scratch: []f64, k: usize, nb: usize, lim: f64, bad: *std.atomic.Value(bool) };
+    const ctx = Ctx{ .r_mat = r_mat, .u_f32 = u_f32, .scratch = all_scratch, .k = k, .nb = num_blocks, .lim = u_limit, .bad = &bad };
     const worker = struct {
         fn run(c: Ctx, tid: usize, n_t: usize) void {
             const Vec = @Vector(4, f64);
@@ -370,7 +364,7 @@ fn buildFeedbackUInto(gpa: std.mem.Allocator, r_mat: []const f64, u_f32: []f32, 
                     const dst_f32 = c.u_f32[r * c.k + c_start ..][0..cols];
                     for (0..cols) |col| {
                         const v = dst_f64[col] * inv_diag;
-                        if (!std.math.isFinite(v)) {
+                        if (!std.math.isFinite(v) or @abs(v) > c.lim) {
                             c.bad.store(true, .monotonic);
                             return;
                         }

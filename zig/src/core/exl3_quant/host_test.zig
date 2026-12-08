@@ -563,3 +563,22 @@ test "guardRotatedClip leaves well-scaled W_rot intact and scales down heavy-tai
     try std.testing.expectApproxEqRel(@as(f64, g), @as(f64, @floatCast(svh[0])), 1e-2);
     try std.testing.expect(@abs(w_rot[0]) <= @as(f32, @floatCast(1.55 * cb_max)));
 }
+
+test "validateOptions enforces suh_alpha, svh_gamma, and out_sens bounds" {
+    try params.validateOptions(.{ .suh_alpha = 0.15, .svh_gamma = 0.25 });
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .suh_alpha = -0.05 }));
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .suh_alpha = 0.6 }));
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .svh_gamma = -0.05 }));
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .svh_gamma = 0.6 }));
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .svh_gamma = std.math.nan(f32) }));
+    const bad_neg = [_]f32{ 1.0, -0.1, 2.0 };
+    const bad_nan = [_]f32{ 1.0, std.math.nan(f32), 2.0 };
+    const ok_sens = [_]f32{ 0.0, 1.0, 4.5 };
+    try params.validateOptions(.{ .svh_gamma = 0.15, .out_sens = &ok_sens });
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .svh_gamma = 0.15, .out_sens = &bad_neg }));
+    try std.testing.expectError(error.InvalidDamping, params.validateOptions(.{ .svh_gamma = 0.15, .out_sens = &bad_nan }));
+}
+
+test {
+    _ = @import("scale_opt.zig");
+}

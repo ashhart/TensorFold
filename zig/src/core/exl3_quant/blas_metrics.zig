@@ -450,3 +450,105 @@ pub fn refitAndMetricsDataFreeParallel(
         0.0;
     return .{ .rel_err = rel_err, .proxy_err = rel_err, .snr_db = snr_db };
 }
+
+/// Multi-threaded FP32 slice copy for large unified-memory weight and Hessian buffers.
+pub fn memcpyF32Parallel(dst: []f32, src: []const f32) void {
+    std.debug.assert(dst.len == src.len);
+    if (src.len < 262144) {
+        @memcpy(dst, src);
+        return;
+    }
+    const Ctx = struct { dst: []f32, src: []const f32 };
+    runParallel(workerCount(src.len / 262144), Ctx{ .dst = dst, .src = src }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const s0 = (tid * c.src.len) / n_t;
+            const s1 = ((tid + 1) * c.src.len) / n_t;
+            @memcpy(c.dst[s0..s1], c.src[s0..s1]);
+        }
+    }.run);
+}
+
+/// Multi-threaded SIMD replacement for scales.computeScales (single pass over w_kn).
+pub fn computeScalesParallel(gpa: std.mem.Allocator, w_kn: []const f32, k: usize, n: usize, codebook: params.Codebook, out_scales: bool, seed: u64) !scales.Scales {
+    if (k * n < 262144 or !out_scales) return scales.computeScales(gpa, w_kn, k, n, codebook, out_scales, seed);
+    if (k == 0 or n == 0 or k % hadamard_dim != 0 or n % hadamard_dim != 0 or w_kn.len != try std.math.mul(usize, k, n)) return error.InvalidShape;
+
+    const suh = try gpa.alloc(f16, k);
+    errdefer gpa.free(suh);
+    const svh = try gpa.alloc(f16, n);
+    errdefer gpa.free(svh);
+    const su_sign = try gpa.alloc(f32, k);
+    defer gpa.free(su_sign);
+    const sv_sign = try gpa.alloc(f32, n);
+    defer gpa.free(sv_sign);
+    scales.rademacherSigns(seed, 1, su_sign);
+    scales.rademacherSigns(seed, 2, sv_sign);
+
+    const col_sq = try gpa.alloc(f64, n);
+    defer gpa.free(col_sq);
+    var bad = std.atomic.Value(bool).init(false);
+    const Ctx = struct { w: []const f32, col_sq: []f64, k: usize, n: usize, bad: *std.atomic.Value(bool) };
+    runParallel(workerCount(n / 64), Ctx{ .w = w_kn, .col_sq = col_sq, .k = k, .n = n, .bad = &bad }, struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            const c0 = (tid * c.n) / n_t;
+            const c1 = ((tid + 1) * c.n) / n_t;
+            @memset(c.col_sq[c0..c1], 0.0);
+            for (0..c.k) |r| {
+                if (c.bad.load(.monotonic)) return;
+                for (c.w[r * c.n + c0 .. r * c.n + c1], c.col_sq[c0..c1]) |v, *acc| {
+                    if (!std.math.isFinite(v)) {
+                        c.bad.store(true, .monotonic);
+                        return;
+                    }
+                    const d: f64 = v;
+                    acc.* += d * d;
+                }
+            }
+        }
+    }.run);
+    if (bad.load(.monotonic)) return error.NonFiniteWeight;
+
+    var total_sq: f64 = 0.0;
+    for (col_sq) |s| total_sq += s;
+    const min_f16: f64 = 1.0e-4;
+    const max_f16: f64 = 65000.0;
+    const target_rms = params.codebookRms(codebook);
+    const inv_k = 1.0 / @as(f64, @floatFromInt(k));
+    const inv_kn = 1.0 / @as(f64, @floatFromInt(k * n));
+    const global_rms = @sqrt(total_sq * inv_kn);
+    if (!std.math.isFinite(global_rms) or global_rms <= 1.0e-15) {
+        for (suh, su_sign) |*d, s| d.* = @floatCast(s);
+        for (svh, sv_sign) |*d, s| d.* = @floatCast(if (s < 0.0) -min_f16 else min_f16);
+        return .{ .suh = suh, .svh = svh };
+    }
+    const raw_global = global_rms / target_rms;
+    const u_mag: f64 = if (raw_global < 1.0e-3 or raw_global > 1.0e3) std.math.clamp(@sqrt(raw_global), min_f16, max_f16) else 1.0;
+    for (suh, su_sign) |*d, s| d.* = @floatCast(if (s < 0.0) -u_mag else u_mag);
+    const actual_u_mag = @abs(@as(f64, @floatCast(suh[0])));
+    const sv_mag = try gpa.alloc(f64, n);
+    defer gpa.free(sv_mag);
+    var active_cols: usize = 0;
+    for (0..n) |c| {
+        const c_rms = @sqrt(col_sq[c] * inv_k);
+        sv_mag[c] = if (c_rms > 1.0e-12) blk: {
+            active_cols += 1;
+            break :blk (c_rms / target_rms) / actual_u_mag;
+        } else min_f16;
+    }
+    if (active_cols > 0) {
+        var scaled_sq: f64 = 0.0;
+        for (0..n) |c| {
+            const s = std.math.clamp(sv_mag[c], min_f16, max_f16) * actual_u_mag;
+            scaled_sq += col_sq[c] / (s * s);
+        }
+        const cur_rms = @sqrt(scaled_sq * inv_kn);
+        if (cur_rms > 1.0e-12 and std.math.isFinite(cur_rms)) {
+            const adj = cur_rms / target_rms;
+            for (0..n) |c| if (col_sq[c] > 0.0) {
+                sv_mag[c] *= adj;
+            };
+        }
+    }
+    for (svh, sv_sign, sv_mag) |*d, s, m| d.* = @floatCast(if (s < 0.0) -std.math.clamp(m, min_f16, max_f16) else std.math.clamp(m, min_f16, max_f16));
+    return .{ .suh = suh, .svh = svh };
+}
