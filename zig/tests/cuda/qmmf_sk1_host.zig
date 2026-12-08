@@ -121,11 +121,18 @@ test "QMMF SK1: exact FP32 and BF16 bytes reject an unsplit chain and a missing 
     }
 }
 
-test "QMMF SK1: four new instances retain pending resource qualification" {
+test "QMMF SK1: four new instances hold measured nvcc 13.0 sm_12x receipts, later releases pending" {
     const reg = @import("core").contract.registry;
     var found: usize = 0;
-    for (reg.cuda_pending) |r| if (std.mem.startsWith(u8, r.launch.name, "qmmf FP4 physical SK1 ")) {
-        try std.testing.expectEqual(@as(usize, 2), try reg.checkCuda(std.testing.allocator, &.{r}, true));
+    for (reg.all_cuda) |r| if (std.mem.startsWith(u8, r.launch.name, "qmmf FP4 physical SK1 ")) {
+        const is16 = std.mem.indexOf(u8, r.launch.name, "16-row") != null;
+        try std.testing.expectEqual(@as(usize, 0), try reg.checkCuda(std.testing.allocator, &.{r}, true));
+        const u = reg.usageFor(r, .{ .major = 13, .minor = 0 });
+        try std.testing.expectEqual(@as(u32, if (is16) 56 else 96), u[3].regs);
+        try std.testing.expectEqual(@as(u32, if (is16) 56 else 96), u[4].regs);
+        try std.testing.expectEqual(@as(u32, 0), u[3].static);
+        try std.testing.expectEqual(@as(u32, 128), u[3].bound);
+        try std.testing.expectEqual(reg.none, reg.usageFor(r, .{ .major = 13, .minor = 2 }));
         found += 1;
     };
     try std.testing.expectEqual(@as(usize, 4), found);
