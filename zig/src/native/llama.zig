@@ -94,7 +94,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, model.residentBytes() + scratch) catch {
         if (drafter_model) |dm| dm.deinit();
         model.deinit();
-        problem.* = "LLAMA_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+        problem.* = "LLAMA_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0 and at most this Mac's RAM, or unset it for 75% of RAM";
         return null;
     };
     const fits = if (drafter_model) |dm| longestWindow(&model.config, &dm.config, budget, most, o) else fl.budget.longest(&model.config, budget, most);

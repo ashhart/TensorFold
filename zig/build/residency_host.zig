@@ -71,6 +71,7 @@ pub fn compileTarget(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
     if (target.result.os.tag == b.graph.host.result.os.tag) {
         b.step("test-metal-formats-host", "Actual Metal format offers with inert images and no device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "Metal capabilities:", "Inkling native" } })).step);
         b.step("test-flashnext-vision-host", "Flash Next Metal pre-load vision refusals and image builder host contracts without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host, .filters = &.{ "openFlashNext refuses", "flashnext_images " } })).step);
+        b.step("test-load-budget-metal-host", "Core and Metal family load budgets and stream ledgers without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = engine, .filters = &.{ "load budget:", "spark metal budget:", "llama budget:", "ricursive budget:", "two drafting streams", "a stream with drafting off", "the streamed prompt pass makes a drafter ring" } })).step);
     }
     const root = b.createModule(.{ .root_source_file = b.path("zig/residency_native_compile.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "host", .module = host }} });
     const object = b.addObject(.{ .name = "metal-residency-native", .root_module = root });
