@@ -35,7 +35,7 @@ struct DnShape {
 
 // RZ rounds the normed rows toward zero: the kernel contract's planted control, never an engine kernel
 template <int MT, int STAGES, bool RZ = false>
-__device__ __forceinline__ void down_body(const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
+__device__ __forceinline__ void down_body(const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS, const float* __restrict__ RINV,
                                           const float* __restrict__ SCALE, const uint2* __restrict__ W,
                                           float* __restrict__ PART, int M, int N, int K, int SK, int D, int NC, int SS,
                                           float eps) {
@@ -48,7 +48,7 @@ __device__ __forceinline__ void down_body(const __nv_bfloat16* __restrict__ H, c
     const int ct = blockIdx.x & 1, m0 = (blockIdx.x >> 1) * BM;
 
     for (int i = tid; i < BM * SS; i += DN_THREADS)
-        rinv_s[(i / SS) * DN_SS + i % SS] = rinv_of(PSS, min(m0 + i / SS, M - 1), i % SS, NC, SS, D, eps);
+        rinv_s[(i / SS) * DN_SS + i % SS] = RINV[static_cast<size_t>(min(m0 + i / SS, M - 1)) * SS + i % SS];
 
     const uint2* wp[3];
     bool valid[3];
@@ -191,7 +191,7 @@ struct UpShape {
 // RAW gates the up rows before their bf16 rounding: the kernel contract's planted control, never an engine kernel
 template <int MT, int KG, bool RAW = false>
 __device__ __forceinline__ void upmix_body(const __nv_bfloat16* __restrict__ ACT, const uint2* __restrict__ W,
-                                           const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS,
+                                           const __nv_bfloat16* __restrict__ H, const float* __restrict__ PSS, const float* __restrict__ RINV,
                                            const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ MIXED,
                                            float* __restrict__ XSM, int M, int D, int NC, float eps) {
     using S = UpShape<MT, KG>;
@@ -231,7 +231,7 @@ __device__ __forceinline__ void upmix_body(const __nv_bfloat16* __restrict__ ACT
               H + static_cast<size_t>(row) * (SS * D) + s * D + d0 + q * 8, m0 + r < M);
     }
     commit();
-    for (int i = tid; i < BM * SS; i += 256) rinv_s[i] = rinv_of(PSS, min(m0 + i / SS, M - 1), i % SS, NC, SS, D, eps);
+    for (int i = tid; i < BM * SS; i += 256) rinv_s[i] = RINV[static_cast<size_t>(min(m0 + i / SS, M - 1)) * SS + i % SS];
     wait<0>();
     __syncthreads();
 

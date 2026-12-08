@@ -27,11 +27,24 @@ struct WStage {
 
 template <int M, int RT>
 __device__ __forceinline__ void scompute(float (&acc)[M][RT][NTW][4], const WStage<M>& st, const char* xs, int lane) {
-  uint4 xf[RT][2];
+  uint32_t xf[RT][2][4];
 #pragma unroll
-  for (int r = 0; r < RT; ++r)
+  for (int r = 0; r < RT; ++r) {
 #pragma unroll
-    for (int h = 0; h < 2; ++h) xf[r][h] = *reinterpret_cast<const uint4*>(xs + (r * XBYTES_PER_TILE) + (h * 32 + lane) * 16);
+    for (int h = 0; h < 2; ++h) {
+      const int row0 = 16 * r + (lane >> 2);
+      const int row1 = row0 + 8;
+      const int unit = h * 4 + (lane & 3);
+      const int chunk = (unit >> 1) ^ ((row0 >> 1) & 3);
+      const int off = chunk * 16 + (unit & 1) * 8;
+      const uint2 xa = *reinterpret_cast<const uint2*>(xs + row0 * 64 + off);
+      const uint2 xb = *reinterpret_cast<const uint2*>(xs + row1 * 64 + off);
+      xf[r][h][0] = xa.x;
+      xf[r][h][1] = xb.x;
+      xf[r][h][2] = xa.y;
+      xf[r][h][3] = xb.y;
+    }
+  }
   constexpr int NF = M * 2 * NTW;
   float pp[2][RT][4];
   float sc[2][2];
@@ -46,7 +59,7 @@ __device__ __forceinline__ void scompute(float (&acc)[M][RT][NTW][4], const WSta
       sc[f & 1][0] = e4m3f((sw >> sh) & 0xFFu);
       sc[f & 1][1] = e4m3f((sw >> (sh + 8)) & 0xFFu);
 #pragma unroll
-      for (int r = 0; r < RT; ++r) mma0(pp[f & 1][r], xf[r][h].x, xf[r][h].y, xf[r][h].z, xf[r][h].w, b0, b1);
+      for (int r = 0; r < RT; ++r) mma0(pp[f & 1][r], xf[r][h][0], xf[r][h][1], xf[r][h][2], xf[r][h][3], b0, b1);
     }
     if (f > 0) {
       const int g = f - 1, m = g / (2 * NTW), j = g % NTW;
@@ -67,25 +80,24 @@ __device__ __forceinline__ void qchunk(char* smem, const __nv_bfloat16* __restri
                                        const uint4* blk, bool active, const float* __restrict__ scale, int e, int KG,
                                        const int* __restrict__ members, int first, int cnt, int r0, void* out, int N,
                                        int cb, float limit, int tid, int lane, int gq, int t, int wp) {
-  constexpr int NT = WARPS * 32, CP = (RT * 256 + NT - 1) / NT;
+  constexpr int NT = WARPS * 32, CP = (RT * 64 + NT - 1) / NT;
   constexpr int WSLAB = M * BLOCK4 * 16, XBYTES = 4 * XBYTES_PER_TILE, STRIDE = XBYTES + WARPS * WSLAB;
   const __nv_bfloat16* csrc[CP];
   int cdst[CP];
   bool cok[CP];
 #pragma unroll
   for (int i = 0; i < CP; ++i) {
-    const int idx = tid + i * NT, rr = idx >> 4, w = idx & 15;
-    cok[i] = idx < RT * 256 && r0 + rr < cnt;
+    const int idx = tid + i * NT, rr = idx >> 2, c = idx & 3;
+    cok[i] = idx < RT * 64 && r0 + rr < cnt;
     const int pr = cok[i] ? __ldg(members + first + r0 + rr) : 0;
-    csrc[i] = X + (size_t)(slots ? pr / slots : pr) * x_stride + 2 * w;
-    const int lane2 = (rr & 7) * 4 + ((w & 7) >> 1);
-    cdst[i] = (rr >> 4) * XBYTES_PER_TILE + ((w >> 3) * 32 + lane2) * 16 + ((w & 1) * 2 + ((rr >> 3) & 1)) * 4;
+    csrc[i] = X + (size_t)(slots ? pr / slots : pr) * x_stride;
+    cdst[i] = rr * 64 + (c ^ ((rr >> 1) & 3)) * 16;
   }
   auto stage = [&](int g, int slot) {
     char* base = smem + slot * STRIDE;
 #pragma unroll
     for (int i = 0; i < CP; ++i)
-      if (cok[i]) cp4(base + cdst[i], csrc[i] + g * 32);
+      if (cok[i]) cp16(base + cdst[i], csrc[i] + g * 32 + ((tid + i * NT) & 3) * 8);
     if (active) {
       const uint4* src = blk + (size_t)g * (M * BLOCK4);
       char* dst = base + XBYTES + wp * WSLAB;
