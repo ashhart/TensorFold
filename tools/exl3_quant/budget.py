@@ -22,7 +22,7 @@ _SKIP_SUBSTRINGS = (
     "rotary_emb", "inv_freq", "vision_model", "vision_tower", "visual.", "multi_modal_projector",
     "mm_projector", "ngram_embedding", "ple_embedding", "shared_expert_gate", "hyper_connection",
     "block_inject_weight", "input_mix_weight", "in_proj_a", "in_proj_b", "indexer.",
-    "patch_embed", "pos_embed", "gate_kernel", "router_bias",
+    "patch_embed", "pos_embed", "gate_kernel", "router_bias", "mtp.",
 )
 
 _ROUTER_RE = re.compile(r"(?:^|\.)(?:router|gate|block_sparse_moe\.gate|mlp\.gate)\.weight$")
@@ -106,7 +106,7 @@ def is_stacked_expert_tensor(name: str, shape: Sequence[int], min_dim: int = 64)
     if m is None and ergo_m is None:
         return False
     low = name.lower()
-    if any(tok in low for tok in ("vision_model", "vision_tower", "visual.")):
+    if any(tok in low for tok in ("vision_model", "vision_tower", "visual.", "mtp.")):
         return False
     num_e, d1, d2 = int(shape[0]), int(shape[1]), int(shape[2])
     if num_e <= 0 or d1 <= 0 or d2 <= 0:
@@ -349,3 +349,55 @@ def format_plan_summary(layers: Iterable[LayerSpec], plan: Dict[str, float]) -> 
     avg = effective_bpw(layer_list, plan)
     hist = ", ".join(f"{b:g}b:{c}" for b, c in bit_histogram(plan).items())
     return f"{len(layer_list)} layers, effective {avg:.3f} bpw ({hist})"
+
+
+_LAYER_IDX_RE = re.compile(r"(?:^|\.)(?:layers|h|blocks)\.(\d+)\.")
+
+
+def layer_sensitivity_weight(name: str, num_layers: int = 0) -> float:
+    """Structural sensitivity multiplier capturing early/late layer and projection criticality."""
+    base = ROLE_SENSITIVITY.get(classify_layer(name), 1.0)
+    low = name.lower()
+    if "down_proj" in low or ".w2" in low:
+        base *= 1.35
+    elif "o_proj" in low or "out_proj" in low or "v_proj" in low:
+        base *= 1.25
+    elif "gate_proj" in low or "up_proj" in low:
+        base *= 0.90
+    m = _LAYER_IDX_RE.search(name)
+    if m is not None and num_layers >= 8:
+        idx = int(m.group(1))
+        if idx <= 1 or idx >= num_layers - 2:
+            base *= 1.85
+        elif idx <= 3 or idx >= num_layers - 4:
+            base *= 1.35
+    return base
+
+
+def plan_weighted_mixed_bpw(
+    layers: Sequence[LayerSpec],
+    target_bpw: float,
+    sensitivities: Optional[Dict[str, float]] = None,
+    codebook: str = "mul1",
+    min_bpw: float = 3.0,
+    max_bpw: float = 6.0,
+    num_layers: int = 0,
+    fixed_overrides: Optional[Dict[str, float]] = None,
+) -> Dict[str, float]:
+    """Allocate mixed bit widths within [min_bpw, max_bpw] using measured or structural sensitivities."""
+    allowed = tuple(w for w in valid_bpw_for_codebook(codebook) if min_bpw - 1e-6 <= w <= max_bpw + 1e-6)
+    if not allowed:
+        raise ValueError(f"No valid bit widths in [{min_bpw}, {max_bpw}] for codebook {codebook!r}")
+    weighted: List[LayerSpec] = []
+    for spec in layers:
+        if spec.proxy_errors:
+            weighted.append(spec)
+            continue
+        w_sens = float(sensitivities[spec.name]) if (sensitivities and spec.name in sensitivities) else layer_sensitivity_weight(spec.name, num_layers)
+        # Map scalar sensitivity into a synthetic proxy_error curve matching D(b) ~ w_sens * 2^(-1.95*b).
+        errs = {b: (max(w_sens, 1e-12) ** 0.5) * (2.0 ** (-0.975 * b)) for b in allowed}
+        weighted.append(LayerSpec(name=spec.name, k=spec.k, n=spec.n, role=spec.role, proxy_errors=errs, transpose_nk=spec.transpose_nk))
+    rules = [(f"^{re.escape(k)}$", v) for k, v in (fixed_overrides or {}).items()]
+    planner = BitBudgetPlanner(default_bpw=allowed[0], codebook=codebook, rules=rules, target_bpw=target_bpw)
+    planner.allowed = allowed
+    return planner.optimize_target_bpw(weighted, target_bpw)

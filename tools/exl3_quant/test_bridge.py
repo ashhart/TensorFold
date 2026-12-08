@@ -134,6 +134,25 @@ class TestCAbiLayout(unittest.TestCase):
             read_back = [ptr[i] for i in range(4)]
             self.assertEqual(read_back, vals)
 
+    def test_alpha_gamma_validation_and_missing_sens_symbol(self) -> None:
+        class _DummyLib:
+            def tf_exl3_ctx_destroy(self, _ctx: ctypes.c_void_p) -> None:
+                pass
+
+        q = object.__new__(Exl3MetalQuantizer)
+        q._ctx = 1
+        q._lib = _DummyLib()
+        try:
+            w = array.array("f", [0.01] * (128 * 128))
+            with self.assertRaises(ValueError):
+                q.quantize_layer(w, shape=(128, 128), suh_alpha=-0.05)
+            with self.assertRaises(ValueError):
+                q.quantize_layer(w, shape=(128, 128), svh_gamma=0.6)
+            with self.assertRaises(RuntimeError):
+                q.quantize_layer(w, shape=(128, 128), out_sens=[1.0] * 128, svh_gamma=0.15)
+        finally:
+            q._ctx = None
+
 
 class TestBitBudgetPlanner(unittest.TestCase):
     """Test uniform, role/regex rule, and target-bpw proxy-error bit allocation."""
@@ -230,6 +249,12 @@ class TestBitBudgetPlanner(unittest.TestCase):
         self.assertLessEqual(avg, 3.5 + 1e-6)
         self.assertGreaterEqual(avg, 3.25)
         self.assertGreater(plan[sensitive.name], plan[tolerant.name])
+
+    def test_mtp_tensors_skipped_for_drafting(self) -> None:
+        self.assertFalse(is_quantizable_tensor("mtp.fc_embedding.weight", (2048, 2048)))
+        self.assertFalse(is_quantizable_tensor("mtp.layers.0.self_attn.o_proj.weight", (2048, 4096)))
+        self.assertFalse(is_stacked_expert_tensor("mtp.layers.0.mlp.experts.gate_up_proj", (256, 1024, 2048)))
+        self.assertTrue(is_stacked_expert_tensor("model.language_model.layers.0.mlp.experts.gate_up_proj", (256, 1024, 2048)))
 
 
 class TestSafetensorsAndConfig(unittest.TestCase):

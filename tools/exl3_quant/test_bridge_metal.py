@@ -347,6 +347,33 @@ class TestLiveMetalBridge(unittest.TestCase):
                 self.assertEqual(len(keys_inst3), num_experts * 3 * 3)
                 self.assertFalse(any(k.endswith((".mul1", ".mcg")) for k in keys_inst3))
 
+    def test_v2_options_refine_salience_and_fisher_sens(self) -> None:
+        rng = random.Random(2026)
+        k, n = 128, 128
+        w = array.array("f", (rng.gauss(0.0, 0.04) for _ in range(k * n)))
+        h_vals = [1.0 if r == c else 0.0 for r in range(k) for c in range(k)]
+        h_bytes = struct.pack(f"<{k * k}d", *h_vals)
+        sens = [64.0 if c < 32 else 1.0 for c in range(n)]
+        with Exl3MetalQuantizer() as q:
+            qt_base = q.quantize_layer(
+                w, hessian=h_bytes, bits=3.0, codebook="mul1", shape=(n, k),
+                fast_sram=True, suh_alpha=0.1, seed=42, return_weight_q=True,
+            )
+            qt_ref = q.quantize_layer(
+                w, hessian=h_bytes, bits=3.0, codebook="mul1", shape=(n, k),
+                fast_sram=True, suh_alpha=0.1, refine_pass=True, seed=42, return_weight_q=True,
+            )
+            qt_sens = q.quantize_layer(
+                w, hessian=h_bytes, bits=4.0, codebook="mul1", shape=(n, k),
+                fast_sram=True, out_sens=sens, svh_gamma=0.15, seed=42, return_weight_q=True,
+            )
+        self.assertFalse(qt_base.stats.data_free)
+        self.assertLessEqual(qt_ref.stats.proxy_err, qt_base.stats.proxy_err + 1e-9)
+        self.assertIsNotNone(qt_ref.weight_q)
+        self.assertFalse(qt_sens.stats.data_free)
+        self.assertGreater(qt_sens.stats.snr_db, 18.0)
+        self.assertIsNotNone(qt_sens.weight_q)
+
 
 if __name__ == "__main__":
     unittest.main()
