@@ -125,6 +125,7 @@ pub fn runStart(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.
     } else {
         try out.print("format: full precision\n", .{});
     }
+    try @import("info_row_signs.zig").report(io, out, dir);
     if (hub.configInt(a, io, dir, "max_position_embeddings")) |context| {
         try out.print("context: {d}\n", .{context});
     }
