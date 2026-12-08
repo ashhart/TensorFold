@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 CUDA: add release MXFP4 routed-expert kernels and router normalization epsilon guard for sm_121a under the kernel contract (@laudney, #3533).
+
 - Checkpoint loader: refuse partially overlapping payload ranges between TFQ5 tensors (words, scales, su/sv) and between TFQ4 dense records (words, scales) while still allowing exact shared copies (#6026). Thanks to @joshuaswarren.
 
 - Docs: link the published 155-question Living Weights panel harness in `docs/living-weights.md` (#7175, refs #1389). Thanks to @jimthedj65.
