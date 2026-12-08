@@ -2,6 +2,7 @@
 #include "tfq5_common.cuh"
 #include "tfq5_moe.cuh"
 #include "tfq5_rows.cuh"
+#include "tfq5_moe_shared.cuh"
 #include "tfq5_moe_grouped.cuh"
 #include "tfq5_moe_mma.cuh"
 
