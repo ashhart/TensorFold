@@ -17,12 +17,9 @@ const tool_specs = @import("tool_specs.zig");
 const tool_parse = @import("tool_parse.zig");
 const Value = json.Value;
 const Allocator = std.mem.Allocator;
-
 pub const TextFilter = tool_policy.TextFilter;
 pub const Policy = tool_policy.Policy;
-
 const space = reply_text.isSpaceByte;
-
 /// ``\s*<TAG=([^>\n]+)>\n?`` at the start of ``rest``: the name and the bytes matched.
 fn opening(rest: []const u8, tag: []const u8, scanned: *usize) ?struct { name: []const u8, len: usize, newline: bool } {
     const previous = scanned.*;
@@ -41,14 +38,12 @@ fn opening(rest: []const u8, tag: []const u8, scanned: *usize) ?struct { name: [
     const newline = i < rest.len and rest[i] == '\n';
     return .{ .name = name, .len = i + @intFromBool(newline), .newline = newline };
 }
-
 /// ``\s*TEXT`` at the start of ``rest``: bytes matched.
 fn closing(rest: []const u8, text: []const u8) ?usize {
     var i: usize = 0;
     while (i < rest.len and space(rest[i])) i += 1;
     return if (std.mem.startsWith(u8, rest[i..], text)) i + text.len else null;
 }
-
 /// ``rest`` after spaces is empty, a tag's prefix, or a ``<parameter=`` tag whose name is still arriving.
 fn moreTag(rest: []const u8) bool {
     var i: usize = 0;
@@ -58,7 +53,6 @@ fn moreTag(rest: []const u8) bool {
     if (std.mem.startsWith(u8, "</function>", tail) or std.mem.startsWith(u8, "<parameter=", tail)) return true;
     return std.mem.startsWith(u8, tail, "<parameter=") and std.mem.indexOfAny(u8, tail[11..], ">\n") == null;
 }
-
 /// Streams XML, GLM and DSML argument deltas, else whole envelopes at their closers, matching the final parser.
 pub const Streamer = struct {
     a: Allocator,
@@ -91,7 +85,6 @@ pub const Streamer = struct {
     finished: bool = false,
     cutting: bool = false,
     deferred: bool = false,
-
     pub fn init(a: Allocator, tools: []const Value) Allocator.Error!Streamer {
         var s: Streamer = .{ .a = a, .schemas = try tool_params.schemas(a, tools), .tools = tools };
         for (tools) |tool| {
@@ -102,7 +95,6 @@ pub const Streamer = struct {
         }
         return s;
     }
-
     /// One arguments delta under the open call.
     pub fn args(s: *Streamer, fragment: []const u8) Allocator.Error!Value {
         const function = try json.newObject(s.a);
@@ -112,7 +104,6 @@ pub const Streamer = struct {
         try one.put(s.a, "function", .{ .object = function });
         return wrap(s.a, .{ .object = one });
     }
-
     /// ``text`` as the bytes of a JSON string, its quotes off.
     pub fn esc(s: *Streamer, text: []const u8) Allocator.Error![]const u8 {
         const q = try json.quote(s.a, text, .{ .ascii = false });

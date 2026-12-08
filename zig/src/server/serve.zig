@@ -460,7 +460,6 @@ fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) v
     var waited: u32 = 0;
     while (srv.generating.load(.seq_cst) > 0 and waited < 100) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(20), .awake) catch {};
 }
-
 /// A seconds setting (TF_DRAIN_S, TF_SSE_KEEPALIVE_S): unset or blank keeps the default; null: not a number >= 0.
 fn seconds(raw: ?[]const u8, default: f64) ?f64 {
     const t = std.mem.trim(u8, raw orelse "", " \t");
@@ -524,7 +523,6 @@ test "the raise lifts a low soft limit, and a second raise does nothing" {
     try std.testing.expectEqual(raised[1], @as(u64, @intCast((try posix.getrlimit(.NOFILE)).cur)));
     try std.testing.expect(raiseOpenFileLimit() == null);
 }
-
 /// TF_SLIDE_TAKE_OUT_CHECK, read once at start and only with --slide: a malformed value is refused here, by name.
 fn takeOutCheck(slide: bool, raw: ?[]const u8) !bool {
     return slide and try @import("sys").environment.value(bool, "TF_SLIDE_TAKE_OUT_CHECK", raw, false);
@@ -575,7 +573,6 @@ test "Failure boundaries: engine close waits for handlers and connections to lea
 test "idle deadline: a counted request waits for reload before its drain halt on every cycle" {
     try @import("idle_unload_deadline_test.zig").loadingDrain(drain);
 }
-
 /// --name-priority's ids that name a served id, in order; the first unknown one is named in `bad`.
 pub fn namedBackgrounds(allocator: std.mem.Allocator, entries: []const []const u8, ids: []const []const u8, bad: *[]const u8) error{ UnknownId, OutOfMemory }![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
