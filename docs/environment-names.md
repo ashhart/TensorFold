@@ -808,6 +808,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_LILICORR_FIXTURE` | release, tool, test | loads |
 | `TF_LOAD_DIRECT` | release, tool, test | other |
 | `TF_LOAD_PREFETCH` | release, tool, test | other |
+| `TF_LOOP_ADAPTER` | release, tool, test | loads |
 | `TF_LORA_CACHE_MIB` | release, tool, test | other |
 | `TF_LORA_DIR` | release, tool, test | loads |
 | `TF_LORA_ZERO_SKIP` | release, tool, test | other |

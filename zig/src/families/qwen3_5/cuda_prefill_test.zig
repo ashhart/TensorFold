@@ -428,6 +428,7 @@ test "Qwen stepped prefill: an unread chunk's last layer launches K/V, both head
         .embeds = false,
     };
     var e: engine.Engine = undefined;
+    e.lp = null;
     e.gpa = t.allocator;
     e.g = g;
     e.layers = &ls;

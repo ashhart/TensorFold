@@ -80,6 +80,7 @@ pub const Geometry = struct {
     loop_deltas: usize = 0,
     loop_attentions: usize = 0,
     arith: @import("loop_arith.zig").Arith = .qwen,
+    looped_bytes: usize = 0,
     bits: Widths = .{},
     kinds: Kinds = .{},
     /// Routed experts (qwen3_5_moe): their count and the picks a row makes; 0: a dense MLP of `intermediate`.

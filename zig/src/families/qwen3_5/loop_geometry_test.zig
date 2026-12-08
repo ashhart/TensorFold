@@ -277,6 +277,7 @@ test "SenseNova loop: mHC scratch is persistent and counted by capacity" {
     const bytes = try config("sensenova_loop", settings);
     defer t.allocator.free(bytes);
     var e: @import("cuda_engine.zig").Engine = undefined;
+    e.lp = null;
     e.g = try geometry.parse(t.allocator, bytes);
     e.mhc = .{};
     e.scratch_buf = .{ .d = undefined, .ptr = 0x200000, .len = 1 << 30 };
@@ -383,4 +384,61 @@ test "SenseNova loop: a loop schedule no longer implies SenseNova's arithmetic" 
     var as_qwen = wide;
     as_qwen.arith = .qwen;
     try t.expect(weights.total(wide) > weights.total(as_qwen));
+}
+
+fn config27(hidden: usize, kind: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(t.allocator);
+    try out.print(t.allocator, "{{\"model_type\":\"{s}\",\"tie_word_embeddings\":false,\"text_config\":{{", .{kind});
+    try out.print(t.allocator,
+        \\"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\"head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,"linear_conv_kernel_dim":4,
+        \\"hidden_size":{d},"intermediate_size":17408,"num_hidden_layers":64,"vocab_size":248320,
+        \\"linear_num_key_heads":16,"linear_num_value_heads":48,"num_attention_heads":24,"num_key_value_heads":4,
+        \\"rms_norm_eps":1e-6,"max_position_embeddings":262144,"layer_types":[
+    , .{hidden});
+    for (0..64) |i| {
+        if (i > 0) try out.append(t.allocator, ',');
+        try out.appendSlice(t.allocator, if (i % 4 == 3) "\"full_attention\"" else "\"linear_attention\"");
+    }
+    try out.appendSlice(t.allocator, "] ,\"rope_parameters\":{\"rope_type\":\"default\",\"rope_theta\":10000000,\"partial_rotary_factor\":0.25}}}");
+    return out.toOwnedSlice(t.allocator);
+}
+
+fn dimsOf(hidden: usize) !@import("looped_dims.zig").Dims {
+    const text = try config27(hidden, "qwen3_5");
+    defer t.allocator.free(text);
+    const doc = try std.json.parseFromSlice(std.json.Value, t.allocator, text, .{});
+    defer doc.deinit();
+    return @import("looped_dims.zig").fromConfig(doc.value);
+}
+
+fn quiet(_: []const u8) void {}
+
+test "SenseNova loop: the adapter's loop schedule counts executions on a plain 27B and refuses other bases" {
+    const looped = @import("looped_config.zig");
+    const lg = @import("looped_geometry.zig");
+    const a: looped.Adapter = .{ .core_start = 24, .core_end = 40, .mixer_rank = 128, .entry_rank = 128, .lora_rank = 16, .lora_alpha = 32, .coda_lora_rank = 16, .coda_lora_layers = 12, .t_max = 4 };
+    const dims27 = try dimsOf(5120);
+    const bytes = try config27(5120, "qwen3_5");
+    defer t.allocator.free(bytes);
+    const g = try geometry.parse(t.allocator, bytes);
+    try t.expect(g.loop == null and g.arith == .qwen);
+    for (2..5) |n| {
+        const looped_g = try lg.apply(g, a, dims27, n);
+        try t.expect(looped_g.loop != null and looped_g.arith == .qwen);
+        try t.expectEqual(48 + 12 * (n - 1), looped_g.deltas());
+        try t.expectEqual(16 + 4 * (n - 1), looped_g.attentions());
+        try t.expectEqual(a.logicalLayers(n), looped_g.schedule().len);
+    }
+    const sink = looped.report;
+    looped.report = quiet;
+    defer looped.report = sink;
+    try t.expectError(error.BadLoopCount, lg.apply(g, a, dims27, 5));
+    const narrow = try config27(4096, "qwen3_5");
+    defer t.allocator.free(narrow);
+    try t.expectError(error.UnsupportedLoopedBase, lg.apply(try geometry.parse(t.allocator, narrow), a, dims27, 2));
+    const loop_bytes = try config("sensenova_loop", settings);
+    defer t.allocator.free(loop_bytes);
+    try t.expectError(error.UnsupportedLoopedBase, lg.apply(try geometry.parse(t.allocator, loop_bytes), a, dims27, 2));
 }
