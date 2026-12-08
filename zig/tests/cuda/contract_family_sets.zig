@@ -53,6 +53,7 @@ pub const Sets = struct {
     hy4_ihc_hc: *@import("contract_hy4_hc.zig").Set,
     topk_rows: *@import("contract_topk_rows.zig").Set,
     sparse_index: *@import("contract_sparse_index.zig").Set,
+    sparse_index_r8: *@import("contract_sparse_index_r8.zig").Set,
     sparse_attn: *@import("contract_sparse_attn.zig").Set,
     hy4_route_rows: *@import("contract_hy4_route_rows.zig").Set,
     hy4_engram_fp8: *@import("contract_hy4_engram_fp8.zig").Set,
@@ -173,6 +174,8 @@ pub const Sets = struct {
         const topk_rows, const sparse_index = try @import("contract_set_pair.zig").pair(@import("contract_topk_rows.zig").Set, @import("contract_sparse_index.zig").Set, .{ gpu, s, a, list });
         errdefer topk_rows.deinit();
         errdefer sparse_index.deinit();
+        const sparse_index_r8 = try @import("contract_sparse_index_r8.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_index_r8.deinit();
         const sparse_attn, const hy4_route_rows = try initPair(
             @import("contract_sparse_attn.zig").Set,
             @import("contract_hy4_route_rows.zig").Set,
@@ -250,6 +253,7 @@ pub const Sets = struct {
             .hy4_ihc_hc = hy4_ihc_hc,
             .topk_rows = topk_rows,
             .sparse_index = sparse_index,
+            .sparse_index_r8 = sparse_index_r8,
             .sparse_attn = sparse_attn,
             .hy4_route_rows = hy4_route_rows,
             .hy4_engram_fp8 = hy4_engram_fp8,
@@ -281,6 +285,7 @@ pub const Sets = struct {
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
         sets.sparse_pool.deinit();
+        sets.sparse_index_r8.deinit();
         sets.sparse_index.deinit();
         sets.topk_rows.deinit();
         sets.hy4_engram_fp8.deinit();
