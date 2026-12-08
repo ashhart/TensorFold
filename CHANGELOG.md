@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: memoize prepared text prompts by exact request key to cut repeated long-chat TTFT (#6207).
+
 - Prompt cache: retain the largest earlier legal checkpoint that fits when the newest endpoint exceeds the cache budget (#5466).
 
 - DeepSeek-V4.1 Metal: wire `sessions` directly into `draft/iface.zig` and `serve_lanes_test.zig` and re-export `markov` from `dsv41_metal.zig`, restoring `test-dsv41-metal`, `test-dsv41-metal-vision`, and `test-dsv41-metal-serve` builds (#7188; fixes #7179).
