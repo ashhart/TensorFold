@@ -28,23 +28,16 @@ __device__ __forceinline__ float4 widen4(uint2 v) {
 constexpr int kRouterWaves = 4;
 constexpr int kRouterSteps = 16;  // float4 loads a lane keeps in flight
 constexpr int kRouterRows = 16;
-constexpr int kRouterGroups = 4;  // bf16 weight groups a lane keeps in flight
+constexpr int kRouterGroups = 8;  // bf16 weight groups a lane keeps in flight
 
-// The bf16 rows' router: 16 rows a block, a wave an expert, each lane summing (lane * 4 + 128 * g) x, y, z, w.
-template <int KIND>
-__device__ void router_bf16(const void* x, const void* rows, float* logits, int r, int d, int e) {
-    const int lane = threadIdx.x & 31;
-    const int expert = blockIdx.x * kRouterWaves + (threadIdx.x >> 5);
-    if (expert >= e) return;
-    const int first = blockIdx.y * kRouterRows;
-    const uint16_t* xb = static_cast<const uint16_t*>(x) + static_cast<long long>(first) * d;
-    const uint16_t* wb = static_cast<const uint16_t*>(rows) + static_cast<long long>(expert) * d;
-    logits += static_cast<long long>(first) * e;
-    const int rows_left = r - first;
-    const int live = rows_left < kRouterRows ? rows_left : kRouterRows;
-    float acc[kRouterRows];
+// Up to MAXR rows of router_bf16; each lane sums (lane * 4 + 128 * g) x, y, z, w in router_decode's exact order.
+template <int KIND, int MAXR>
+__device__ __forceinline__ void router_bf16_rows(const uint16_t* __restrict__ xb, const uint16_t* __restrict__ wb,
+                                                 float* __restrict__ logits, int live, int d, int e, int expert,
+                                                 int lane) {
+    float acc[MAXR];
 #pragma unroll
-    for (int k = 0; k < kRouterRows; ++k) acc[k] = 0.f;
+    for (int k = 0; k < MAXR; ++k) acc[k] = 0.f;
     // a lane's group: four values a count, strided by the block's width, so its sums meet the fp32 kernel's
     const int groups = (d + 127) / 128;
     for (int g = 0; g < groups; g += kRouterGroups) {
@@ -54,31 +47,77 @@ __device__ void router_bf16(const void* x, const void* rows, float* logits, int 
             const int at = lane * 4 + 128 * (g + p);
             wv[p] = (g + p < groups && at < d) ? *reinterpret_cast<const uint2*>(wb + at) : make_uint2(0u, 0u);
         }
+        if constexpr (MAXR == 1) {
+            uint2 xv[kRouterGroups];
 #pragma unroll
-        for (int p = 0; p < kRouterGroups; ++p) {
-            const int at = lane * 4 + 128 * (g + p);
-            if (g + p >= groups || at >= d) continue;
-            // the checkpoint holds these rows in bf16 whatever the activations are
-            const float4 w = widen4<2>(make_uint2(wv[p].x, wv[p].y));
+            for (int p = 0; p < kRouterGroups; ++p) {
+                const int at = lane * 4 + 128 * (g + p);
+                xv[p] = (g + p < groups && at < d) ? *reinterpret_cast<const uint2*>(xb + at) : make_uint2(0u, 0u);
+            }
 #pragma unroll
-            for (int k = 0; k < kRouterRows; ++k) {
-                if (k >= live) continue;
-                const uint16_t* xr = xb + static_cast<long long>(k) * d + at;
-                const float4 xv = widen4<KIND>(*reinterpret_cast<const uint2*>(xr));
-                acc[k] = fmaf(xv.x, w.x, acc[k]);
-                acc[k] = fmaf(xv.y, w.y, acc[k]);
-                acc[k] = fmaf(xv.z, w.z, acc[k]);
-                acc[k] = fmaf(xv.w, w.w, acc[k]);
+            for (int p = 0; p < kRouterGroups; ++p) {
+                const int at = lane * 4 + 128 * (g + p);
+                if (g + p >= groups || at >= d) continue;
+                // the checkpoint holds these rows in bf16 whatever the activations are
+                const float4 w = widen4<2>(wv[p]);
+                const float4 x0 = widen4<KIND>(xv[p]);
+                acc[0] = fmaf(x0.x, w.x, acc[0]);
+                acc[0] = fmaf(x0.y, w.y, acc[0]);
+                acc[0] = fmaf(x0.z, w.z, acc[0]);
+                acc[0] = fmaf(x0.w, w.w, acc[0]);
+            }
+        } else {
+#pragma unroll
+            for (int p = 0; p < kRouterGroups; ++p) {
+                const int at = lane * 4 + 128 * (g + p);
+                if (g + p >= groups || at >= d) continue;
+                const float4 w = widen4<2>(wv[p]);
+                uint2 xv[MAXR];
+#pragma unroll
+                for (int k = 0; k < MAXR; ++k) {
+                    if (k < live) xv[k] = *reinterpret_cast<const uint2*>(xb + static_cast<long long>(k) * d + at);
+                }
+#pragma unroll
+                for (int k = 0; k < MAXR; ++k) {
+                    if (k < live) {
+                        const float4 x0 = widen4<KIND>(xv[k]);
+                        acc[k] = fmaf(x0.x, w.x, acc[k]);
+                        acc[k] = fmaf(x0.y, w.y, acc[k]);
+                        acc[k] = fmaf(x0.z, w.z, acc[k]);
+                        acc[k] = fmaf(x0.w, w.w, acc[k]);
+                    }
+                }
             }
         }
     }
 #pragma unroll
-    for (int k = 0; k < kRouterRows; ++k) {
-        float v = acc[k];
+    for (int k = 0; k < MAXR; ++k) {
+        if (k < live) {
+            float v = acc[k];
 #pragma unroll
-        for (int mask = 16; mask > 0; mask >>= 1) v += __shfl_xor(v, mask, 32);
-        if (lane == 0 && k < live) logits[static_cast<long long>(k) * e + expert] = v;
+            for (int mask = 16; mask > 0; mask >>= 1) v += __shfl_xor(v, mask, 32);
+            if (lane == 0) logits[static_cast<long long>(k) * e + expert] = v;
+        }
     }
+}
+
+// The bf16 rows' router: 16 rows a block, a wave an expert, specialized by live row count to avoid dead work.
+template <int KIND>
+__device__ void router_bf16(const void* x, const void* rows, float* logits, int r, int d, int e) {
+    const int lane = threadIdx.x & 31;
+    const int expert = blockIdx.x * kRouterWaves + (threadIdx.x >> 5);
+    if (expert >= e) return;
+    const int first = blockIdx.y * kRouterRows;
+    const int rows_left = r - first;
+    const int live = rows_left < kRouterRows ? rows_left : kRouterRows;
+    if (live <= 0) return;
+    const uint16_t* xb = static_cast<const uint16_t*>(x) + static_cast<long long>(first) * d;
+    const uint16_t* wb = static_cast<const uint16_t*>(rows) + static_cast<long long>(expert) * d;
+    logits += static_cast<long long>(first) * e;
+    if (live == 1) router_bf16_rows<KIND, 1>(xb, wb, logits, 1, d, e, expert, lane);
+    else if (live <= 4) router_bf16_rows<KIND, 4>(xb, wb, logits, live, d, e, expert, lane);
+    else if (live <= 8) router_bf16_rows<KIND, 8>(xb, wb, logits, live, d, e, expert, lane);
+    else router_bf16_rows<KIND, kRouterRows>(xb, wb, logits, live, d, e, expert, lane);
 }
 
 // logits[r, e] = x[r] . rows[e], 16 rows a block, a wave an expert; d is a multiple of 4, weight rows 16-byte aligned.
