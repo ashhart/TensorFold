@@ -53,7 +53,7 @@ pub const Service = struct {
 
 fn privateState(io: std.Io, path: []const u8) !void {
     const cwd = std.Io.Dir.cwd();
-    const permissions: std.Io.File.Permissions = .fromMode(0o700);
+    const permissions: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o700) else .default_dir;
     if (std.fs.path.isAbsolute(path)) std.Io.Dir.createDirAbsolute(io, path, permissions) catch |err| switch (err) {
         error.PathAlreadyExists => {},
         else => return err,
@@ -64,7 +64,7 @@ fn privateState(io: std.Io, path: []const u8) !void {
     const dir = try cwd.openDir(io, path, .{ .follow_symlinks = false });
     defer dir.close(io);
     const stat = try dir.stat(io);
-    if (stat.kind != .directory or stat.permissions.toMode() & 0o077 != 0) return error.InsecureWorkspaceState;
+    if (stat.kind != .directory or (@hasDecl(std.Io.File.Permissions, "toMode") and stat.permissions.toMode() & 0o077 != 0)) return error.InsecureWorkspaceState;
 }
 
 fn templateIdentity(text: model_text.Text) [32]u8 {
