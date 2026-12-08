@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Caches: rollback and request reset no longer clear or copy cache capacity nothing reads (DeepSeek-V4.1 snapshot rollback backs up only pending ring rows; Flash Next and Nemotron CUDA leave unread KV capacity uncleared), so the cost scales with tokens used; outputs are unchanged (#4517).
+
 - Ripple-65B (`ricursive`) on CUDA: support structured output (`response_format`) and forced tool calls via GPU grammar masking (#5363, fixes #5252). Thanks to @jrb-ai.
 
 - DeepSeek-V4.1 drafting: add opt-in Hybrid Spark 32/64-row lossless copy-draft primitives, logistic/Beta-Binomial priors, priced Contains-rule tail grafting, and OpenAI prediction sentinels (@mimeding, #6996).
@@ -56,8 +58,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.5-27B on Metal: added the dormant `fabric/stage` pipeline-ring stage binding (`qwen27_stage.zig`, `Model.loadStage`, stage-scoped layer loading and keeps) and `tf-qwen27-stage` tool (#2375, @jschmied).
 
 - CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
-
-- Caches: rollback and request reset no longer clear or copy cache capacity nothing reads (DeepSeek-V4.1 snapshot rollback backs up only pending ring rows; Flash Next and Nemotron CUDA leave unread KV capacity uncleared), so the cost scales with tokens used; outputs are unchanged (#4517).
 
 - Added the fabric stage ring Lead (rank 0) driver and TF_STAGE_LAYOUT validation so rank 0 can drive a pipeline ring over TCP with authenticated handshakes and fault detection (#2785, @jschmied).
 
