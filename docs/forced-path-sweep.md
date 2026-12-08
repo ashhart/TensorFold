@@ -34,6 +34,7 @@ Every alternative uses the default or its declared matched reference. `different
 | inkling2 | `TF_INKLING2_COMMIT_VISITS` | unset | metal | device-only | `0` (equal); `4` (equal); `16` (equal); `48` (equal) | `zig/src/families/inkling2/metal/commit.zig:4` |
 | inkling2 | `TF_INKLING2_DRAFT_HEAD_Q4` | `0` | metal | q4-env-parser | `unset` (equal); `1` (different: Q4 affine draft unembedding is explicitly approximate and can change draft proposals, acceptance, and sampled final tokens; target math is unchanged) | `zig/src/families/inkling2/metal/draft_head_q4.zig:48-50,99-104; zig/src/families/inkling2/metal/dspark_kernels.zig:58-104` |
 | inkling2 | `TF_INKLING2_FEWER_LAUNCHES` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:308` |
+| inkling2 | `TF_INKLING2_METAL_SERIAL` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/model.zig:331` |
 | inkling2 | `TF_INKLING2_PREFILL_CHUNKS` | `0` | metal | device-only | `1` (equal) | `zig/src/families/inkling2/metal/backend.zig:61` |
 | inkling2 | `TF_INKLING2_RELBIAS` | unset | metal | device-only | `0` (equal); `32768` (equal) | `zig/src/families/inkling2/metal/model.zig:312; zig/src/families/inkling2/metal/relbias_plan.zig:11` |
 | inkling2 | `TF_INKLING2_UNIT_SUMS` | `0` | metal | device-only | `1` (different: 8-way partial sum order differs from default kernels) | `zig/src/families/inkling2/metal/experts.zig:73` |
