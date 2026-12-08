@@ -281,3 +281,52 @@ test "SSD spill tier: save, eviction spill, atomic rename, reload exact, mismatc
         try std.testing.expect(r.states.items.len <= 1);
     }
 }
+
+test "SSD spill tier: Thor production KV-opt CLI args parse and map to 16 lanes, 32 GiB RAM, 32 GiB NVMe spill, 20 GiB free floor, 64 GiB daily cap" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: cli.Usage = .{};
+    const argv = [_][]const u8{
+        "/hf/radixark-qwen4-35b-a3b-nvfp4",
+        "--name",
+        "qwen4-35b-a3b",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8010",
+        "--context",
+        "262144",
+        "--parallel",
+        "16",
+        "--prompt-cache-gib",
+        "32",
+        "--learn-min-free-gib",
+        "20",
+        "--learn-daily-gib",
+        "64",
+        "--no-update-check",
+        "--vision",
+        "--vision-max-images",
+        "16",
+        "--vision-image-tokens",
+        "16384",
+        "--vision-video-tokens",
+        "16384",
+    };
+    var parsed = try cli.parse(a, &argv, &u);
+    // Standalone test root has no backend `serves` table (live CUDA binary serves --spill-gib -> ssd flags enabled).
+    try std.testing.expect(try ssd.flag(a, &parsed, "--prompt-cache-ssd-dir", "/cache/prefix-ssd", &u));
+    try std.testing.expect(try ssd.flag(a, &parsed, "--prompt-cache-ssd-gib", "32", &u));
+    const req = try cli.request(a, parsed.model, "qwen4_exp", parsed);
+    try std.testing.expectEqual(@as(u32, 16), req.lanes);
+    try std.testing.expect(req.lanes_fixed);
+    try std.testing.expectEqual(@as(?f64, 32.0), req.prompt_cache_gib);
+    try std.testing.expectEqual(rows.Spill.evicted, req.spill);
+    try std.testing.expect(req.learn_conversations);
+    try std.testing.expectEqualStrings("/cache/prefix-ssd", req.learn.?);
+    try std.testing.expectEqual(@as(f64, 32.0), req.learn_gib);
+    try std.testing.expectEqual(@as(f64, 20.0), req.learn_min_free_gib);
+    try std.testing.expectEqual(@as(f64, 64.0), req.learn_daily_gib);
+    try std.testing.expect(req.vision != null);
+}

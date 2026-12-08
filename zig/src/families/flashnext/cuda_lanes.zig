@@ -35,6 +35,8 @@ pub fn Namespace(comptime Tri: type) type {
         pub const snap_bytes = snaps.bytes;
         pub const snap_repeat_min: u32 = 16;
         pub const snap_intermediate = snap.ladder;
+        /// Unplanned arbitrary-row snapshots with MTP lookahead=1: cut learned forks at part - 1 so later requests resume.
+        pub const snap_fork = true;
         pub const snap_save = snaps.save;
         pub const snap_restore = snaps.restore;
         pub const snap_drop = snaps.drop;
