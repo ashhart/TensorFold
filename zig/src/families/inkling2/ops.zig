@@ -59,6 +59,8 @@ pub const Kernels = struct {
     mix_roles: cuda.Function,
     rowdot: cuda.Function,
     rowdot_stream: cuda.Function,
+    rowdot_rows16: cuda.Function,
+    rowdot_rows16_bf16: cuda.Function,
     topk: cuda.Function,
     conv: cuda.Function,
     softcap: cuda.Function,
@@ -89,6 +91,8 @@ pub const Kernels = struct {
             .mix_roles = try mod.function("tf_ink2_mix_roles"),
             .rowdot = try mod.function("tf_ink2_rowdot"),
             .rowdot_stream = try mod.function("tf_ink2_rowdot_stream"),
+            .rowdot_rows16 = try rows_mod.function("tf_ink2_rowdot_rows16"),
+            .rowdot_rows16_bf16 = try rows_mod.function("tf_ink2_rowdot_rows16_bf16"),
             .topk = try mod.function("tf_ink2_topk"),
             .conv = try mod.function("tf_ink2_conv"),
             .softcap = try mod.function("tf_ink2_softcap"),
@@ -171,6 +175,11 @@ fn streamed(j: usize, c: usize, x: u64, w: u64) bool {
     return j * c * 2 >= 8 << 20 and c % 8 == 0 and x % 16 == 0 and w % 16 == 0;
 }
 
+/// Past a stream block's 8 rows the 16-row tile reads each weight row once; StreamDot would read it twice.
+fn decode_tile16(rows: usize, j: usize, c: usize, x: u64, w: u64) bool {
+    return rows > 8 and rows <= 16 and j * c * 2 >= 8 << 20 and c % 128 == 0 and x % 16 == 0 and w % 16 == 0;
+}
+
 /// out[row, j] = x[row] . w[j] over `c` (bf16 in), `j` outputs a row, bf16 or fp32 out, sigmoid when `sigmoid`.
 pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows: usize, j: usize, c: usize, out_bf16: bool, sigmoid: bool) !void {
     var a: cuda.Args = .{};
@@ -181,6 +190,11 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
             if (k.prompt_64x16_served) if (k.prompt_64x16) |f| return go(f, s, .{ .x = @intCast(rows / 64), .y = @intCast(j / 16) }, 256, &a);
         const f = if (out_bf16) k.rowdot_tiles_bf16 else k.rowdot_tiles;
         return go(f, s, .{ .x = @intCast((rows + 31) / 32), .y = @intCast((j + 15) / 16) }, 256, &a);
+    }
+    if (decode_tile16(rows, j, c, x, w)) { // rows 9..16 stage the block's weight rows once (#5090)
+        for ([_]i32{ int(rows), int(j), int(c), @intFromBool(sigmoid) }) |v| a.add(v);
+        const f = if (out_bf16) k.rowdot_rows16_bf16 else k.rowdot_rows16;
+        return go(f, s, .{ .x = @intCast((rows + 15) / 16), .y = @intCast((j + 15) / 16) }, 256, &a);
     }
     if (streamed(j, c, x, w)) { // ops.cu's StreamDot: 8 rows x 8 outputs a block, the same sums in the same order
         for ([_]i32{ int(rows), int(j), int(c), @intFromBool(out_bf16), @intFromBool(sigmoid) }) |v| a.add(v);
