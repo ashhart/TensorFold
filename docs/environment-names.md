@@ -231,6 +231,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TENSORFOLD_GEMMA4_KV_PAGES` | release, tool, test | other |
 | `TENSORFOLD_HIP` | tool, test | loads |
 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | tool, test | other |
+| `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_COUNTERS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_GRAPHS` | release, tool, test | other |
 | `TENSORFOLD_KOLIBRI_KV_PAGES` | release, tool, test | other |
