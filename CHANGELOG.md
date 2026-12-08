@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `serve --responses-strict` (off by default) applies the Responses API's stricter tool selection, deferred-tool, reference and streaming rules; custom tools, opaque compaction items and background stream replay are accepted in either mode (#4440).
+
 - Server: `serve --workspace DIR --workspace-state DIR` (off by default) lets `POST /v1/completions` reuse a workspace's prompt tokens across revisions, each bound to its source file's bytes (#4425).
 
 - Server: `serve --media-jobs-dir DIR` (off by default) adds durable image jobs at `POST /v1/images/jobs`, with status, cancel and output routes; queued jobs survive a restart, and a job that was running is marked failed (#4424).
