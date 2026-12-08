@@ -124,6 +124,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 s.keepInterruptedPrefill(@intCast(lane.filled));
                 return error.Cancelled;
             }
+            if (s.yields()) {
+                s.keepInterruptedPrefill(@intCast(lane.filled));
+                return error.Yielded;
+            }
             if (lane.filled == s.prompt_len) return true;
             var end = @min(s.prompt_len, lane.filled + l.e.o.window);
             for (s.chunks) |cut| if (cut > lane.filled) {
