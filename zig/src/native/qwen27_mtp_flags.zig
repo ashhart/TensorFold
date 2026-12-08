@@ -27,6 +27,17 @@ pub fn releaseDeviceRefusal(drafts: ?u32, tensor_units: bool, pages: bool, exlr8
 }
 pub const Refused = struct { err: anyerror, why: []const u8 };
 
+/// Pre-open EXLR8 refusals: --variant needs a manifest, --myelin has no slots, MTP must qualify.
+pub fn exlr8Precheck(variant: ?[]const u8, exlr8: bool, myelin_on: bool, drafts: ?u32, pages: bool) ?Refused {
+    if (variant != null and !exlr8) return .{ .err = error.QwenExlr8Variant, .why = "--variant picks a Kindling AI EXLR8 manifest, and this checkpoint has none: serve without it" };
+    if (!exlr8) return null;
+    if (myelin_on) return .{ .err = error.QwenExlr8Myelin, .why = "EXLR8: --myelin has no qualified EXLR8 projection slots" };
+    return releaseDeviceRefusal(drafts, false, pages, true);
+}
+
+/// The one wording every YaRN load refusal carries.
+pub const rope_why = "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings";
+
 /// Why --drafter is refused before the target or the drafter loads.
 pub fn drafterRefusal(a: std.mem.Allocator, dir: []const u8, drafter: []const u8, err: anyerror) ![]const u8 {
     if (err == error.DraftForAnotherTarget) return std.fmt.allocPrint(a, "--drafter {s} drafts for another target: its width, vocabulary or tapped layers do not fit {s} (DraftForAnotherTarget)", .{ drafter, dir });
@@ -93,4 +104,7 @@ test "qwen27 MTP flags: raw EXLR8 BF16 projections admit tensor units but keep t
     try std.testing.expect(releaseDeviceRefusal(3, true, false, true) == null);
     try std.testing.expect(releaseDeviceRefusal(3, true, false, false) != null);
     try std.testing.expectEqual(error.MtpWithKvPages, releaseDeviceRefusal(3, true, true, true).?.err);
+    try std.testing.expect(exlr8Precheck("m", false, false, null, false) == null);
+    try std.testing.expectEqual(error.QwenExlr8Variant, exlr8Precheck("m", false, false, null, false).?.err);
+    try std.testing.expectEqual(error.QwenExlr8Myelin, exlr8Precheck(null, true, true, null, false).?.err);
 }
