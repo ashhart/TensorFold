@@ -136,7 +136,7 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
         return out;
     }
-    if (!@import("core").resource_limits.enabled() and payload.len > max * 3) {
+    if (!@import("resource_limits").enabled() and payload.len > max * 3) {
         return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
     }
     var decoded: usize = 0;
@@ -251,7 +251,7 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
             .png, .jpeg, .webp => {},
             .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
         }
-        if (@import("core").resource_limits.enabled()) {
+        if (@import("resource_limits").enabled()) {
             if (@import("ocr/size.zig").of(bytes)) |wh| {
                 const pixels = @as(u64, wh[0]) * wh[1];
                 if (pixels > (32 << 20) - pixels_total) return cx.refuse("the request's images exceed 32 MiPixels decoded");

@@ -2,7 +2,7 @@
 const std = @import("std");
 const json = @import("json");
 const errors = @import("errors.zig");
-const limits = @import("core").resource_limits;
+const limits = @import("resource_limits");
 const Value = json.Value;
 const Cx = errors.Cx;
 

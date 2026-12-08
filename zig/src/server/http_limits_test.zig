@@ -337,7 +337,7 @@ test "security: an idle connection gives its slot up only with every slot taken"
     try testing.expectEqual(@as(u32, 1), admission.perPeer(2));
 }
 
-const strict_name = @import("core").resource_limits.switch_name;
+const strict_name = @import("resource_limits").switch_name;
 
 const StrictEnv = struct {
     saved: ?[:0]u8,
