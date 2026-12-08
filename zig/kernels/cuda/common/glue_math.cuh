@@ -54,6 +54,10 @@ __device__ __forceinline__ float tf_log1p_unit(float u) {
 }
 
 __device__ __forceinline__ float tf_sigmoid(float x) { return __fdiv_rn(1.0f, __fadd_rn(1.0f, tf_exp(-x))); }
+// One stream's contribution after the HC up projection has been rounded to BF16.
+__device__ __forceinline__ float hc_mix_term(float up, float normed) {
+    return rbf(__fmul_rn(rbf(tf_sigmoid(up)), normed));
+}
 
 // SiLU with one rounding fewer than x * sigmoid(x).
 __device__ __forceinline__ float tf_silu(float x) { return __fdiv_rn(x, __fadd_rn(1.0f, tf_exp(-x))); }

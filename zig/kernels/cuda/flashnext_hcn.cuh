@@ -13,8 +13,6 @@ using namespace qmm_frag;
 using tf_glue::bf;
 using tf_glue::rbf;
 
-__device__ __forceinline__ float bsig(float x) { return rbf(tf_glue::tf_sigmoid(x)); }
-
 // fn_hc_normalize2's row scale: the stream's 256-column square sums in order, then tf_common::rms_scale
 __device__ __forceinline__ float rinv_of(const float* __restrict__ pss, long long r, int st, int NC, int SS, int D, float eps) {
     const float total = tf_common::sum_rn(NC, [&](int c) { return pss[(r * NC + c) * SS + st]; });
@@ -269,8 +267,8 @@ __device__ __forceinline__ void upmix_body(const __nv_bfloat16* __restrict__ ACT
             for (int e = 0; e < 4; ++e) {
                 const int rr = i * 16 + g8 + 8 * (e >> 1), dd = (q0 + j) * 8 + 2 * t4 + (e & 1);
                 const float nv = rbf(__fmul_rn(__fmul_rn(bf(Hs[(rr * SS + sw) * 32 + dd]), rinv_s[rr * SS + sw]), SCALE[sw * D + d0 + dd]));
-                const float gate = RAW ? bsig(acc[i][j][e]) : bsig(rbf(acc[i][j][e]));
-                part[(sw * BM + rr) * 32 + dd] = rbf(__fmul_rn(gate, nv));
+                const float up = RAW ? acc[i][j][e] : rbf(acc[i][j][e]);
+                part[(sw * BM + rr) * 32 + dd] = tf_glue::hc_mix_term(up, nv);
             }
     __syncthreads();
     for (int e = tid; e < BM * 32; e += 256) {

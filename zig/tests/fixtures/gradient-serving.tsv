@@ -32,7 +32,7 @@ zig/kernels/cuda/glm_kda.cu	aef9f980f8a928f2b6c439c7e1eda499fba12c32a7605e39062b
 zig/kernels/cuda/glm_ops.cu	a1bce733ad303e91ba3765cb7006742861ee33fa3d9b26d21bed4e4036b5c6a7	raw	dependent launches: each kernel opens with glm_pdl::enter() (glm_pdl.cuh); dependent-launch inputs without __restrict__ (no non-coherent load above the wait)
 zig/kernels/cuda/glm_quant.cu	e04ee0760ddd215244117bbf113f625ce2e9da3eef04345eb0741e1cd2c876ea	raw	dependent launches: each kernel opens with glm_pdl::enter() (glm_pdl.cuh)
 zig/kernels/cuda/glm_triton.cuh	ef83c300106e0db5474eddbd7d16740fb18e6705746167f8d302a9b1b26c7b53	raw	P3 of #4861 (bf and rbf take tf_glue's copies in common/glue_math.cuh; block_sum's warp butterfly through tf_common::warp_sum; same SASS on sm_80/86/89/120/121)
-zig/kernels/cuda/common/glue_math.cuh	b7234684fc786b3700473358632bf10f0b2d2240e5957eefddb13254dae5d746	raw
+zig/kernels/cuda/common/glue_math.cuh	4e14ab2c200f37d55b3e4cb95a75eb521d702034177a166d8f5ddb2591c7f4af	raw	add hc_mix_term helper shared by Flash Next and Qwen4 HCN up+mix; existing helpers unchanged
 zig/kernels/cuda/lane_gemv.cu	dba5aae94115571ed48933d80f646fff31b2a7da226569867c74a1dc061d2ca2	raw
 zig/kernels/cuda/lfm2.cu	4eab7c34951d9d97e41c9561845ef68a07decb09fddc9a104ba03d980a6302d1	raw
 zig/kernels/cuda/logprob_rows.cuh	ee5711c4cb8656b7aa887ab4aa2b73ec4e8e65fdb5dc5aca8ab21f5ef499a5d2	raw	series patches 02-cuda-rounds.patch; HELD: must be re-qualified by the LW device gates on the 1.1.1 candidate
