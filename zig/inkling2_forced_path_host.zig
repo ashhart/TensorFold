@@ -345,6 +345,21 @@ fn accountDeviceOnly(sw: generated.Switch) !void {
         "TF_INKLING2_COMMIT_VISITS",
         "TF_INKLING2_PREFILL_CHUNKS",
         "TF_INKLING2_RELBIAS",
+        "TF_INK2_PREFILL_1024",
+        "TF_INKLING2_FEWER_LAUNCHES",
+        "TF_INKLING2_UNIT_SUMS",
+        "TF_INK_AUTO_DRAFTER",
+        "TF_INK_DF2_FLOOR",
+        "TF_INK_DF2_GUMBEL_ALPHA",
+        "TF_INK_DF2_GUMBEL_COUPLE",
+        "TF_INK_DF2_TREE",
+        "TF_INK_DF2_TREE_BUDGET",
+        "TF_INK_DF2_TREE_SLOPE",
+        "TF_INK_DRAFT_FLOOR",
+        "TF_INK_DRAFT_MAX_LANES",
+        "TF_INK_FAST_PROFILE",
+        "TF_INK_PROMPT_ROWS",
+        "TF_INK_SHARED_DRAFTS",
     };
     for (names) |name| if (std.mem.eql(u8, name, sw.name)) {
         try t.expect(sw.alternatives.len > 0);
@@ -388,9 +403,9 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 28), inkling_count);
+    try t.expectEqual(@as(usize, 43), inkling_count);
     try t.expectEqual(@as(usize, 15), host_count);
-    try t.expectEqual(@as(usize, 13), device_count);
+    try t.expectEqual(@as(usize, 28), device_count);
 }
 
 test "production host EXL3 layout inspection covers both checkpoint alternatives" {

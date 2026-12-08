@@ -16,8 +16,8 @@ ENVIRONMENT = re.compile(r"\b(?:TF|TENSORFOLD)_[A-Z0-9_]+\b")
 
 
 def registry(root: Path) -> dict[str, str]:
-    text = "\n".join((root / f"zig/src/platform/{name}").read_text()
-                     for name in ("environment.zig", "environment_safe_rules.zig", "environment_dsv41_rules.zig"))
+    files = [root / "zig/src/platform/environment.zig", *sorted((root / "zig/src/platform").glob("environment_*_rules.zig"))]
+    text = "\n".join(p.read_text() for p in files if p.is_file())
     rows = {}
     for line in text.splitlines():
         match = NAME.search(line)
@@ -38,7 +38,8 @@ def accepted_literal(rule: str, value: str) -> bool:
 
 
 def valid_cases(root: Path) -> dict[str, set[str]]:
-    text = (root / "zig/src/platform/environment_valid_cases.zig").read_text()
+    files = sorted((root / "zig/src/platform").glob("environment*valid*.zig"))
+    text = "\n".join(p.read_text() for p in files if p.is_file())
     found: dict[str, set[str]] = {}
     for match in VALID.finditer(text):
         found.setdefault(match.group(1), set()).add(json.loads(f'"{match.group(2)}"'))
