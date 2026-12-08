@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal: Llama family support for Llama 3 scaled RoPE, tied heads, Mistral checkpoints without a sliding window, and MLX 4/8-bit bf16-table affine weights (#3551).
+
 - CLI: add `tensorfold mcp`, a stdio Model Context Protocol (2026-07-28 + 2025-11-25/06-18 handshake) server exposing `machine`, `models`, `info`, `pull`, `serve`, `stop`, and `status` tools for local checkpoints and managed `tensorfold serve` children (#3549).
 
 - Fixed `speech_zonos_tempo_http_test.zig` to initialize `zonos.State.config` after #3875 (#7132).
