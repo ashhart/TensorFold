@@ -1,4 +1,4 @@
-//! The stream tile's columns a lane: the widest that fills the card, the narrowest at RDNA3.5's one and two rows.
+//! Stream tile columns per lane: widest that fills the card, or narrowest on RDNA3.5 at 1-2 rows (3-4 for 8-bit).
 
 const std = @import("std");
 const affine = @import("affine.zig");
@@ -29,8 +29,8 @@ pub const Tile = struct { at: usize, per_block: c_int };
 /// The tile for `m` rows of `n` outputs over `items`; a `pair` lane's columns are the gate and up halves of outputs.
 pub fn pick(generation: Generation, m: c_int, lpc_log2: u5, bits: c_int, n: c_int, items: c_int, pair: bool) Tile {
     const ri = rowTile(m);
-    // RDNA3.5's one- and two-row launches keep more loads in flight with the extra waves of the narrowest
-    const narrowest = generation == .rdna3_5 and ri < 2;
+    // RDNA3.5 keeps the narrowest tile at 1-2 rows, and at 3-4 rows for 8-bit where CB=4 drops to 8 waves/SIMD.
+    const narrowest = generation == .rdna3_5 and (ri < 2 or (bits == 8 and m <= 4));
     const halves: c_int = if (pair) 2 else 1;
     // the narrowest when no width fits the lane's registers
     var tile: Tile = .{ .at = 0, .per_block = perBlock(0, lpc_log2, halves) };
@@ -69,10 +69,18 @@ test "the widest columns that fill the card, and RDNA3.5's narrowest at one and 
     try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 2, 5, 4, 248320, 1, false).at);
 }
 
-test "three rows and more keep the widest that fills the card on every generation" {
+test "three rows and more keep the widest that fills the card for 4-bit on every generation" {
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3, 4, 5, 4, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 4, 5, 4, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 3, 5, 4, 248320, 1, false).at);
+}
+
+test "RDNA3.5 8-bit keeps the narrowest tile through four rows, then widens at five" {
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 3, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 12288, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 5, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 1), pick(.rdna3, 4, 5, 8, 248320, 1, false).at);
 }
 
 test "a routed pair counts its gate and up as one column, over every item" {

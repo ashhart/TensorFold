@@ -33,7 +33,13 @@ pub fn linear(
     const vw = d.value_heads * d.value_dim;
     var outs: [4]Tensor = undefined;
     if (!try o.projectGroup(x, &.{ l.qkv, l.z, l.a, l.b }, rows, &outs)) {
-        for (&outs, [_]model.Projection{ l.qkv, l.z, l.a, l.b }) |*t, p| t.* = try o.project(x, p, rows, false);
+        // Mixed checkpoints keep a and b in bf16 dense while qkv and z share the MLX stream launch.
+        if (!try o.projectGroup(x, &.{ l.qkv, l.z }, rows, outs[0..2])) {
+            outs[0] = try o.project(x, l.qkv, rows, false);
+            outs[1] = try o.project(x, l.z, rows, false);
+        }
+        outs[2] = try o.project(x, l.a, rows, false);
+        outs[3] = try o.project(x, l.b, rows, false);
     }
     const qkv, const z, const a, const b = outs;
     // a window on the plan path: every row of it through the stream's plan, no state snapshot a row
