@@ -32,8 +32,9 @@ from .engine_metrics import (
     METRICS,
     Health,
     _num,
+    apply_models_body,
     kv_fill,
-    model_capabilities,
+    mark_unauthorized,
     parse_health,
     parse_load,
     parse_metrics,
@@ -460,24 +461,15 @@ class Engine:
                         h.model = ld["model"]
                         h.model_ids = h.model_ids or [ld["model"]]
                 elif r.status_code == 401:
-                    h.status = "unauthorized"           # the server answers; TensorFold Web's key does not open it
-                    h.error = "the engine refuses the API key TensorFold Web holds" if key else \
-                        "the engine requires an API key TensorFold Web does not have"
+                    mark_unauthorized(h, key)
         if h.ok and h.status != "unauthorized":
             url = f"{base}/v1/models/{quote(h.model, safe='')}" if h.load is not None and h.model else base + "/v1/models"
             with contextlib.suppress(Exception):
                 r = self._client.get(url, headers=hdrs)
                 if r.status_code == 200:
-                    body = r.json()
-                    if not h.model and isinstance(body, dict):
-                        ids = [m.get("id") for m in body.get("data", []) if isinstance(m, dict) and m.get("id")]
-                        h.model_ids = ids
-                        h.model = ids[0] if ids else None
-                    h.capabilities = model_capabilities(body, h.model)
+                    apply_models_body(h, r.json())
                 elif r.status_code == 401 and not h.model:
-                    h.status = "unauthorized"           # the server answers; TensorFold Web's key does not open it
-                    h.error = "the engine refuses the API key TensorFold Web holds" if key else \
-                        "the engine requires an API key TensorFold Web does not have"
+                    mark_unauthorized(h, key)
         if bare and h.status != "unauthorized" and key:
             with contextlib.suppress(Exception):      # a bare /health behind a key: the figures live on /metrics
                 r = self._client.get(base + "/metrics", headers=hdrs)
