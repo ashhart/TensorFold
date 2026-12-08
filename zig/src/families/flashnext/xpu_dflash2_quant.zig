@@ -178,7 +178,7 @@ pub const Loader = struct {
 
     /// The named [rows[i], k] BF16 matrices stacked by rows, kept BF16 (the drafter loads only on an FP8 target).
     pub fn proj(l: *Loader, names: []const []const u8, rows: []const usize, k: usize) !Projection {
-        try targetCheck(l.d.model.fp8);
+        try targetCheck(l.d.model.format == .fp8);
         var n: usize = 0;
         for (rows) |r| n += r;
         const raw_all = try l.gpa.alloc(u8, n * k * 2);
