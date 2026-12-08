@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const sources = @import("kernel_sources");
 const ck = @import("../../../core/checkpoint_metal.zig");
 const dense = @import("dense.zig");
+const mv = @import("../../../core/bf16_matvec.zig");
 const fwd = @import("forward.zig");
 const t = std.testing;
 const explain = @import("explain.zig");
@@ -77,6 +78,8 @@ const FakeMma = struct { pipe: u32 };
 const FakeTiled = struct { pipe: u32 };
 const FakeModel = struct {
     dense: [6]u32 = .{ 1, 2, 4, 8, 16, 32 },
+    dense_multi: [3]u32 = .{ 201, 202, 203 },
+    matvec_outputs: mv.Count = .one,
     visit_dense: FakeVisit = .{},
     dense_mma: ?FakeMma = null,
     dense_tiled: ?FakeTiled = null,
@@ -159,6 +162,8 @@ test "target visit widths form one exact 8600-row launch" {
 
 const GpuModel = struct {
     dense: [6]mtl.Pipeline,
+    dense_multi: [3]mtl.Pipeline = undefined,
+    matvec_outputs: mv.Count = .one,
     visit_dense: dense.VisitDense,
     dense_mma: ?dense.Mma = null,
     dense_tiled: ?dense.Tiled = null,
@@ -169,6 +174,7 @@ fn loadGpuModel(device: mtl.Device) !GpuModel {
     const lib = try mtl.Library.fromSource(device, sources.spark25_glue, .{ .language = mtl.CompileOptions.mlx().language, .math_functions = .precise });
     defer lib.deinit();
     var out: GpuModel = undefined;
+    out.matvec_outputs = .one;
     out.dense_mma = try dense.Mma.load(device);
     errdefer if (out.dense_mma) |mma| mma.deinit();
     out.dense_tiled = try dense.Tiled.load(device);
