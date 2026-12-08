@@ -86,7 +86,6 @@ pub const Slots = struct {
 
     const Open = struct { pass: Pass, pool: mtl.objc.Pool };
     const draftDraws = slots_drafts.draftDraws;
-
     /// `n` slots: the engine's caches first (no generate while they serve), the rest sharing its projections.
     pub fn init(gpa: std.mem.Allocator, e: *Engine, n: u32) !Slots {
         const slots = try gpa.alloc(Slot, @max(n, 1));
