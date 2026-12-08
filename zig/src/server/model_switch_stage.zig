@@ -63,7 +63,7 @@ pub fn candidate(srv: *Server, sw: *Switch, stage: *Stage, a: Allocator, model: 
     const candidate_type = modelType(sa, srv.io, stage.dir, &problem) orelse
         return .{ .code = 400, .message = if (problem.len > 0) problem else "the checkpoint folder holds no readable config.json", .name = "not_a_checkpoint" };
     // the cold start's own request: a rank's release aliases retire exactly as they do at startup
-    const open = (if (sw.released_open) |rel| rel(sa, stage.dir, candidate_type, sw.args) else cli.request(sa, stage.dir, candidate_type, sw.args)) catch |e| switch (e) {
+    const open = (if (sw.released_open) |rel| rel(sa, srv.io, stage.dir, candidate_type, sw.args) else cli.request(sa, stage.dir, candidate_type, sw.args)) catch |e| switch (e) {
         error.OutOfMemory => return outOfMemory(),
         else => return .{ .code = 400, .message = "the candidate's checkpoint request could not be built", .name = "not_a_checkpoint" },
     };

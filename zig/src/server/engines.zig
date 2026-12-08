@@ -80,7 +80,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_typ
         problem.* = "--record writes rows from the CUDA engine only so far: serve without --record";
         return null;
     }
-    const opened = (try native.open(a, gpa, io, try released(a, dir, model_type, args), problem)) orelse return null;
+    const opened = (try native.open(a, gpa, io, try released(a, io, dir, model_type, args), problem)) orelse return null;
     errdefer opened.close(opened.ctx);
     if (args.stall_ns > 0) {
         const configure = opened.engine.vtable.configure_stall orelse {
@@ -103,11 +103,11 @@ pub fn follow(a: Allocator, gpa: Allocator, io: std.Io, dir: []const u8, model_t
         problem.* = "this build has no tensor-parallel ranks";
         return false;
     }
-    return native.follow(a, gpa, io, try released(a, dir, model_type, args), problem);
+    return native.follow(a, gpa, io, try released(a, io, dir, model_type, args), problem);
 }
 
 /// The engine's request with this build's release, by which a CUDA family's rank aliases retire.
-pub fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
+pub fn released(a: Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli.Args) !api.Open {
     var o = try cli.request(a, dir, model_type, args);
     o.release = @import("build_options").version;
     // #3619: sessions spill to SSD by default where the family keeps an exact image; named flags keep their refusals.
@@ -116,9 +116,12 @@ pub fn released(a: Allocator, dir: []const u8, model_type: []const u8, args: cli
         if (!args.confidential and !spill.requested(args.learn, args.learn_conversations, args.spill_gib) and (o.prompt_cache_gib orelse 1) > 0 and
             env.rawText("TF_KV_SHARE") == null and env.rawText("TF_GLM_REQUEST_STARTS") == null)
         {
-            switch (spill.shape(native.refusals, native.registry, o)) {
-                .none => {},
-                .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root| spill.flags(&o, root, s),
+            const special = if (comptime @hasDecl(native, "isSpecial")) native.isSpecial(a, io, o) else false;
+            if (!special) {
+                switch (spill.shape(native.refusals, native.registry, o)) {
+                    .none => {},
+                    .conversations, .spilled => |s| if (api.prompt_cache.rows.spillRoot(a) catch null) |root| spill.flags(&o, root, s),
+                }
             }
         }
     }

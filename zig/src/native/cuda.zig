@@ -158,6 +158,7 @@ pub const Host = struct { // One loaded model behind the lane host: everything t
 pub const refusals = @import("cuda_refusal.zig");
 pub const metal_spill = @import("metal_spill.zig");
 const open_family = @import("cuda_open.zig");
+pub const isSpecial = open_family.isSpecial;
 const record = @import("cuda_record.zig");
 /// The engine for `o.dir`, or null with `problem` set when `refusal` names a flag or no CUDA family reads it.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
@@ -538,6 +539,7 @@ test {
     _ = @import("cuda_health_test.zig");
     _ = @import("cuda_ceiling_test.zig");
     _ = @import("cuda_open_refusal_test.zig");
+    _ = @import("cuda_open.zig");
     _ = @import("cuda_vision_offer.zig");
     _ = @import("cuda_ledger.zig");
     _ = kv_pages;

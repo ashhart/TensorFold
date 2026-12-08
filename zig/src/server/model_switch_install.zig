@@ -26,7 +26,7 @@ pub const Startup = struct {
     owned_baseline: ?api.Owned = null,
     plan_make: ?*const fn (a: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
     owned: ?*const fn () api.Owned = null,
-    released_open: ?*const fn (a: std.mem.Allocator, dir: []const u8, model_type: []const u8, args: cli_args.Args) anyerror!api.Open = null,
+    released_open: ?*const fn (a: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli_args.Args) anyerror!api.Open = null,
 };
 
 /// Publishes the switch state `--allow-switch` adds, reusing a caller's `existing` (host tests) or allocating one.
