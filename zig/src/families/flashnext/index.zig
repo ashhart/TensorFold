@@ -241,6 +241,14 @@ pub fn ngramTableCount(config: *const Config, layout: NgramLayout) !usize {
     return if (layout == .per_head) try config.ngramHeadCount() else config.ngram_shards;
 }
 
+/// Number of n-gram table tensors stored for `s` and `layout`.
+pub fn ngramTableCountForShape(s: shape_mod.Shape, layout: NgramLayout) usize {
+    return switch (layout) {
+        .sharded => s.ngram_shards,
+        .per_head => s.ngramTotalHeads(),
+    };
+}
+
 pub const Inventory = struct { tensor_names: usize, required_names: usize, shards: usize, headers_verified: bool = false, has_mtp: bool = false, ngram_layout: NgramLayout = .sharded, bare_text: bool = false };
 
 pub fn admit(gpa: std.mem.Allocator, bytes: []const u8, config: *const Config) !Inventory {

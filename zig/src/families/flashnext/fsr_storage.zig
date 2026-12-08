@@ -79,14 +79,18 @@ pub const Pool = struct {
 pub const Ple = struct {
     table: core.rows.Table,
     pool: *host_pool.Pool,
+    heads: usize,
     buffers: [3]fz.Buf,
     starts: fz.Buf,
     ids: fz.Buf,
 
     pub fn init(r: *fz.Run, io: std.Io, b: *Builder, width: ?[2]usize) !Ple {
         const w = width orelse .{ 6, 32 };
-        const shards = try core.catalog.ple(r.arena, b, r.ngram, 128, 160, w[0], w[1]);
-        const maximum = fz.PMAX * 16;
+        const ngram_count = @import("index.zig").ngramTableCountForShape(r.shape, r.ngram_layout);
+        const row_dim = r.shape.ngramRowDim();
+        const heads = r.shape.ngramTotalHeads();
+        const shards = try core.catalog.pleFor(r.arena, b, r.text_root, r.shape.ple_layer, r.ngram, ngram_count, row_dim, w[0], w[1]);
+        const maximum = fz.PMAX * heads;
         var buffers: [3]fz.Buf = undefined;
         var slabs: [3][]u8 = undefined;
         for (&buffers, &slabs, 0..) |*buffer, *slab, i| {
@@ -99,6 +103,7 @@ pub const Ple = struct {
         return .{
             .table = try core.rows.Table.init(r.arena, shards, maximum, slabs),
             .pool = pool,
+            .heads = heads,
             .buffers = buffers,
             .starts = .{ .b = try r.buffer(8 * 4) },
             .ids = .{ .b = try r.buffer(maximum * 4) },
@@ -107,9 +112,9 @@ pub const Ple = struct {
 
     /// The existing lookup kernel still executes its original code and all original rounding operations.
     pub fn gather(p: *Ple, source: Source, ids: fz.Buf, rows: usize) ![2 + 3 * fz.GROUPS]fz.Buf {
-        const raw = @as([*]const u32, @ptrCast(@alignCast(ids.b.contents() + ids.off)))[0 .. rows * 16];
+        const raw = @as([*]const u32, @ptrCast(@alignCast(ids.b.contents() + ids.off)))[0 .. rows * p.heads];
         try p.table.gather(ple_read.Parallel(Source){ .source = source, .pool = p.pool }, raw);
-        @memcpy(p.ids.b.slice(u32, rows * 16), p.table.inverse[0 .. rows * 16]);
+        @memcpy(p.ids.b.slice(u32, rows * p.heads), p.table.inverse[0 .. rows * p.heads]);
         var tabs: [2 + 3 * fz.GROUPS]fz.Buf = undefined;
         tabs[0] = p.ids;
         tabs[1] = p.starts;
