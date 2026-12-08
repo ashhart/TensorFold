@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
+
 - HIP Flash Next: support HF model.language_model prefix, stored BF16 dense projections, and host-LUT FP8 PLE (@AbrahamCete, #7134).
 
 - Inkling 2 Mini CUDA: run DFlash2 drafts on single live streams and keep shared rounds direct (@jschmied, #7125).
