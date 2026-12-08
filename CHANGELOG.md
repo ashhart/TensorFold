@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 CUDA**: fused k=256 hyper-connection down+activation and up+4-stream mix kernels for BF16 and MLX8 weights at native serving window sizes (+18.3% GB10 decode speedup with bit-exact parity; thanks @Droptops, #7070)
+
 - Inkling 2 Mini on Metal: refuse multi-segment passes containing a segment wider than a window (`Inkling2StagedSegments`) before any row is written, name the missing-stage invariant in `Scratch.staged`, and add host regression tests and M5 Ultra exactness receipt alongside the scratch-staged convolution taps (#4644, part of #5842). Thanks to @sethforprivacy.
 
 - ERNIE 5.5 on CUDA: `tensorfold-native serve` loads an `ernie5_5_moe` checkpoint at one rank, its DSA rows on the KV pool and its kept prompts in the prompt cache, with a built-in chat template matching the release's encoder and its tool calls read as DSML (#6648, refs #4926). Thanks to @Bizuayeu.
@@ -139,7 +141,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 Mini on Metal: the forward runs on a concurrent encoder, bit-identical; faster plain and drafted decode (#5435). Thanks to @sethforprivacy.
 
 - GLM-5.3-Flash on CUDA applies a request's positive finite float32 `repetition_penalty` to the full prompt, committed reply and each verification row's accepted ancestry before temperature and sampling. The field is request-only: omission and null use identity `1`, checkpoint sampling defaults never activate it, and engines without the new capability flag refuse an effective nonidentity factor (#3020).
-- Qwen4 on CUDA: fuse the `k=256` hyper-connection down+activation (`tf_qwen4_hcn_downact_k256`) and up+4-stream mix (`tf_qwen4_hcn_upmix_k256`) for BF16 and MLX8 weights at native serving window sizes, preserving stock projection rounding and reduction order with exact bit-for-bit output parity (#7070).
 
 ## 1.4.0
 
