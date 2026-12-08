@@ -230,3 +230,11 @@ test "request id: a client's id is echoed on streams, errors, refusals and unkno
     try t.expect(std.mem.startsWith(u8, refused, "HTTP/1.1 401 "));
     try t.expectEqualStrings("trace-42", try idOf(refused));
 }
+test "versions and repr" {
+    try std.testing.expectEqual([2]u64{ 1, 1 }, @import("http_conn.zig").parseVersion("HTTP/1.1").?);
+    try std.testing.expect(@import("http_conn.zig").parseVersion("HTTP/1") == null);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("\"a'b\"", try @import("http_conn.zig").pyRepr(arena.allocator(), "a'b"));
+    try std.testing.expectEqualStrings("'\\x7f\\xa0\xc3\xa9\\t'", try @import("http_conn.zig").pyRepr(arena.allocator(), "\x7f\xa0\xe9\t"));
+}
