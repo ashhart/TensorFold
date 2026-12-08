@@ -238,19 +238,9 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     try pair_flags.refuseOptions(o.pair != null, o, false, why); // before the seam, the shard or the vision tower loads
     try @import("qwen27_prompt_floor.zig").environment(a, platform.environment.rawText("TF_PROMPT_ROWS"), why);
     const exlr8 = try q.exlr8_weights.Reader.probe(gpa, io, dir);
-    if (o.exlr8_variant != null and !exlr8) {
-        why.* = "--variant picks a Kindling AI EXLR8 manifest, and this checkpoint has none: serve without it";
-        return error.QwenExlr8Variant;
-    }
-    if (exlr8) {
-        if (o.myelin.on) {
-            why.* = "EXLR8: --myelin has no qualified EXLR8 projection slots";
-            return error.QwenExlr8Myelin;
-        }
-        if (@import("qwen27_mtp_flags.zig").releaseDeviceRefusal(o.mtp_drafts, false, try q.decode_round.pagesOn(), true)) |r| {
-            why.* = r.why;
-            return r.err;
-        }
+    if (@import("qwen27_mtp_flags.zig").exlr8Precheck(o.exlr8_variant, exlr8, o.myelin.on, o.mtp_drafts, try q.decode_round.pagesOn())) |r| {
+        why.* = r.why;
+        return r.err;
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
@@ -271,10 +261,7 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     };
     errdefer model.deinit();
     if (o.glp) |g| try steer_served.apply(gpa, model, dir, g, a, why);
-    if (o.drafter) |d| q.drafter.admit(gpa, io, dir, d) catch |err| {
-        why.* = try @import("qwen27_mtp_flags.zig").drafterRefusal(a, dir, d, err);
-        return err;
-    };
+    try helpers.drafterProbe(gpa, io, dir, o.drafter, a, why);
     try @import("qwen27_mtp_flags.zig").openHead(model, io, dir, o.mtp_drafts, try q.decode_round.pagesOn(), q.gpu_weights.mtp_file, a, why);
     var with = o; // the tower before the slots: their room and the cache's budget count it as taken
     with.mtp_dir = dir;
