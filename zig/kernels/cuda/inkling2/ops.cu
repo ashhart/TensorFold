@@ -65,6 +65,8 @@ struct MixRoles {
 
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_roles(const MixRoles r) { mixRow(r.a[blockIdx.z]); }
 
+#include "mix_reg.cuh"
+
 __device__ __forceinline__ float mixRowsEntry(const MixArgs& a, size_t row, int j, int c) {
     if (j < a.n_blocks) return bf(a.blocks[j][row * a.C + c]);
     return a.partial_bf16 ? bf(static_cast<const uint16_t*>(a.partial)[row * a.C + c])

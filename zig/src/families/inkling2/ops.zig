@@ -57,6 +57,8 @@ pub const Kernels = struct {
     mix: cuda.Function,
     mix_rows: cuda.Function,
     mix_roles: cuda.Function,
+    mix_reg: cuda.Function, // decode rows of at most mix_reg_width columns: registers, mix's bits
+    mix_roles_reg: cuda.Function,
     rowdot: cuda.Function,
     rowdot_stream: cuda.Function,
     rowdot_rows16: cuda.Function,
@@ -89,6 +91,8 @@ pub const Kernels = struct {
             .mix = try mod.function("tf_ink2_mix"),
             .mix_rows = try mod.function("tf_ink2_mix_rows"),
             .mix_roles = try mod.function("tf_ink2_mix_roles"),
+            .mix_reg = try mod.function("tf_ink2_mix_reg"),
+            .mix_roles_reg = try mod.function("tf_ink2_mix_roles_reg"),
             .rowdot = try mod.function("tf_ink2_rowdot"),
             .rowdot_stream = try mod.function("tf_ink2_rowdot_stream"),
             .rowdot_rows16 = try rows_mod.function("tf_ink2_rowdot_rows16"),
@@ -128,12 +132,32 @@ pub fn embed(k: *const Kernels, s: cuda.Stream, ids: u64, rows: usize, table: u6
     try go(k.embed, s, .{ .x = @intCast(rows) }, 256, &a);
 }
 
+/// mix_reg.cuh's kMixRegCols x 512: the widest row tf_ink2_mix_reg holds in registers.
+pub const mix_reg_width = 5 * 512;
+
+/// Which mix kernel a call takes; every one gives mix_rows' bits (kernel contract).
+pub const MixKernel = enum { reg, staged, rows };
+
+/// Decode rows (<= 16): the register mix up to mix_reg_width columns, else the staged one; wider: mix_rows.
+pub fn mixKernel(rows: i32, c: i32) MixKernel {
+    if (rows > 16) return .rows;
+    return if (c <= mix_reg_width) .reg else .staged;
+}
+
+fn narrowMix(k: *const Kernels, rows: i32, c: i32, roles: bool) cuda.Function {
+    return switch (mixKernel(rows, c)) {
+        .rows => k.mix_rows,
+        .reg => if (roles) k.mix_roles_reg else k.mix_reg,
+        .staged => if (roles) k.mix_roles else k.mix,
+    };
+}
+
 /// The residual mix of each row and query, normed: a block a row.
 pub fn mix(k: *const Kernels, s: cuda.Stream, m: MixArgs) !void {
     if (m.c > 10 * 512 or @rem(m.c, 128) != 0) return error.Inkling2MixWidth; // ops.cu: kMixCache x 512 columns, 16-byte copies
     var a: cuda.Args = .{};
     a.add(m);
-    try go(if (m.rows <= 16) k.mix else k.mix_rows, s, .{ .x = @intCast(m.rows) }, 512, &a); // equal bits either way
+    try go(narrowMix(k, m.rows, m.c, false), s, .{ .x = @intCast(m.rows) }, 512, &a); // equal bits every way
 }
 
 /// Up to three independent mixes of one row count in one launch, blockIdx.z the role: each role's bits are mix's.
@@ -148,7 +172,7 @@ pub fn mixRoles(k: *const Kernels, s: cuda.Stream, roles: []const MixArgs) !void
     for (&r, 0..) |*d, i| d.* = roles[@min(i, roles.len - 1)];
     var a: cuda.Args = .{};
     a.add(r);
-    try go(k.mix_roles, s, .{ .x = @intCast(roles[0].rows), .z = @intCast(roles.len) }, 512, &a);
+    try go(narrowMix(k, roles[0].rows, roles[0].c, true), s, .{ .x = @intCast(roles[0].rows), .z = @intCast(roles.len) }, 512, &a);
 }
 
 /// The 64x16 prompt kernel serves SM120 only, where it was timed; every other SM keeps the staged 32x16 kernel.
@@ -204,6 +228,11 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
     try go(k.rowdot, s, .{ .x = @intCast(rows), .y = @intCast((j + 7) / 8) }, 256, &a);
 }
 
+/// tf_ink2_topk's block: 64 threads up to 8 experts each, else 512; strict pick order + thread 0's sum: same bits.
+pub fn topkThreads(experts: usize) u32 {
+    return if (experts <= 64 * 8) 64 else 512;
+}
+
 /// The router's picks and weights from fp32 sigmoid scores [rows, experts] and the selection bias.
 pub fn topk(k: *const Kernels, s: cuda.Stream, scores: u64, bias: u64, pick: u64, wts: u64, rows: usize, experts: usize, top: usize, scale: f32) !void {
     if (experts > 512 * 8 or top > 32) return error.Inkling2RouterShape;
@@ -212,7 +241,7 @@ pub fn topk(k: *const Kernels, s: cuda.Stream, scores: u64, bias: u64, pick: u64
     a.add(int(experts));
     a.add(int(top));
     a.add(scale);
-    try go(k.topk, s, .{ .x = @intCast(rows) }, 512, &a);
+    try go(k.topk, s, .{ .x = @intCast(rows) }, topkThreads(experts), &a);
 }
 
 /// A short convolution over each of `streams` streams' rows, their states carried (ops.cu's tf_ink2_conv).
