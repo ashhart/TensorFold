@@ -5,6 +5,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 ## Unreleased
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
+- CPU: `zig build native-cpu` builds `tensorfold-native` with a CPU engine that serves Qwen3.5-2B MLX 4-bit on the host's cores, x86_64 or arm64, with no GPU (`backends: ["cpu"]`; default builds unchanged). Every operation is registered in the kernel contract (`zig build cpu-contract`), and `tools/zig/cpu_fidelity.py` compares its teacher-forced logits with a float64 reference row by row (#2551, part of #2448). Thanks to @Whq02.
 
 - GLM-5.3-Flash on CUDA: shared rounds batch MTP drafts across streams while retaining each stream's sampling rule (#2856).
 
@@ -480,7 +481,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- CPU: `zig build native-cpu` builds `tensorfold-native` with a CPU engine that serves Qwen3.5-2B MLX 4-bit on the host's cores, x86_64 or arm64, with no GPU (`backends: ["cpu"]`; default builds unchanged). Every operation is registered in the kernel contract (`zig build cpu-contract`), and `tools/zig/cpu_fidelity.py` compares its teacher-forced logits with a float64 reference row by row (#2551, part of #2448). Thanks to @Whq02.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
