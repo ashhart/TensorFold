@@ -557,15 +557,9 @@ test "a marker the text spells stays text: only the template's markers are image
     const plain_text = "no markers here";
     try std.testing.expectEqualSlices(u32, try MarkText.encode(undefined, a, plain_text, false), try (model_text.Rendered{ .text = plain_text, .spans = &.{.{ 0, plain_text.len }} }).encode(MarkText.text(), a, &problem));
 }
-
-test "formats from their first bytes" {
-    try std.testing.expectEqual(Format.png, sniff("\x89PNG\r\n\x1a\nrest"));
-    try std.testing.expectEqual(Format.jpeg, sniff("\xff\xd8\xff\xe0"));
-    try std.testing.expectEqual(Format.gif, sniff("GIF89a..."));
-    try std.testing.expectEqual(Format.webp, sniff("RIFF\x10\x00\x00\x00WEBPVP8 "));
-    try std.testing.expectEqual(Format.other, sniff("\x00\x00\x00\x18ftypheic"));
+test {
+    _ = @import("images_sniff_test.zig");
 }
-
 fn fakeVideo(ctx: *anyopaque, a: std.mem.Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
     _ = ctx;
     _ = max_frames;
