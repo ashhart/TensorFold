@@ -235,6 +235,12 @@ test "serve --router: a child that dies answering gives 502 or ends its stream, 
     const second = tc.pid(h.pool, 0).?;
     try t.expect(second != first);
     try posix.kill(second, .KILL);
+    const Exited = struct {
+        fn check(pid: posix.pid_t) bool {
+            return @import("../benchmark_server.zig").ended(pid);
+        }
+    };
+    try t.expect(tc.within(5_000, second, Exited.check));
     mid_stream.set(t.io);
     again.join();
     try t.expectEqualStrings(partial, bg2.reply.?); // the stream ends where the child stopped, as a lone server's would
