@@ -121,10 +121,6 @@ pub fn norm(m: *const Model, e: mtl.ComputeEncoder, input: Ref, weight: ck.Tenso
     e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
 }
 
-pub fn project(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
-    encodeProjection(mtl.ComputeEncoder, m, e, weight, input, out, rows);
-}
-
 fn projectBf16(m: *const Model, e: mtl.ComputeEncoder, weight: ck.Tensor, input: Ref, out: Ref, rows: usize) void {
     encodeProjection(mtl.ComputeEncoder, m, e, weight, input, out, rows);
 }
@@ -412,15 +408,15 @@ pub fn serialVisitAttend(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scrat
 pub fn serialVisitPostAttn(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: *const layer_plan.Visit, next_v: ?*const layer_plan.Visit, cache: *state.Cache) !void {
     const lp = m.weight_plan.at(v.layer);
     const w = &m.weights.layers[v.layer];
-    staticPostConv(m, e, s, cache, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0), 0, 1, false);
+    forward_attention.staticPostConv(m, e, s, cache, v.cache_slot, 2, at(s.attn_dense, 0), w.attn_conv, at(s.attn_conv, 0), 0, 1, false);
     glue.attnPartialAr(&m.glue, e, at(s.p, 0), at(s.attn_conv, 0), at(s.blocks, 0), at(s.block_inv_rms, 0), at(s.partial, 0), r(m.weights.mlp_queries[v.layer]), at(s.mlp_ar, 0), 1, lp.mlp_sources, if (lp.boundary) lp.blocks_in + 1 else 0);
     if (v.hasMessages()) {
         try gates(m, e, s, at(s.mlp_ar, 0), messageRow(s, v.layer - 6, 3, 0), w.controllers.?[3], at(s.mlp_gated, 0), 1);
         norm(m, e, at(s.mlp_gated, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     } else norm(m, e, at(s.mlp_ar, 0), w.mlp_norm, at(s.mlp_normed, 0), 1);
     glue.router(&m.glue, e, at(s.mlp_normed, 0), r(w.router_weight), r(w.router_bias), at(s.route_ids, 0), at(s.route_weights, 0), 1);
-    try routedExperts(m, e, s, v.layer, 1);
-    staticPostConv(m, e, s, cache, v.cache_slot, 3, at(s.mlp_out, 0), w.mlp_conv, at(s.mlp_conv, 0), 0, 1, false);
+    try forward_experts.routed(m, e, s, v.layer, 1);
+    forward_attention.staticPostConv(m, e, s, cache, v.cache_slot, 3, at(s.mlp_out, 0), w.mlp_conv, at(s.mlp_conv, 0), 0, 1, false);
     if (next_v) |nv| {
         if (canPreFuse(nv)) {
             const lp_next = m.weight_plan.at(nv.layer);
