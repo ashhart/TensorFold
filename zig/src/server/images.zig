@@ -192,11 +192,11 @@ fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.
 
 /// The prompt with image placeholders expanded to tokens and video ones to frame groups, its images and cache ids.
 pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize) errors.Refused!?Expanded {
-    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{});
+    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{}, null);
 }
 
-/// `expand` with the request's own encoded-byte limits in place of chat's.
-pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits) errors.Refused!?Expanded {
+/// `expand` with the request's own encoded-byte limits in place of chat's, and --vision-image-cache-mib's cache.
+pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
     const v = vision orelse return null;
     const ps = try parts(cx, messages, v.part_type);
     var n_images: usize = 0;
@@ -259,7 +259,7 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
             }
         }
         const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        prepared[i] = v.prepare(v.ctx, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
+        prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
         frames[i] = prepared[i].frame;
     }

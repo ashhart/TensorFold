@@ -49,6 +49,8 @@ pub const Config = struct {
     vision_urls: bool = false,
     /// --vision-pdf: file/input_file and data:application/pdf parts are rendered via PDFium (pdf.zig).
     vision_pdf: bool = false,
+    /// --vision-image-cache-mib: MiB of prepared images kept across requests (image_cache.zig); 0: off.
+    vision_image_cache_mib: u32 = 0,
     seed_salt: i64 = 0,
     silence_mid: bool = false,
     silence_guard: bool = false,

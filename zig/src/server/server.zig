@@ -150,9 +150,16 @@ pub const Server = struct {
     /// Recall's record (--recall), which GET and DELETE /v1/recall read and empty; main opens and closes it.
     recall: ?*api.recall_store.Store = null,
     witness: ?*@import("witness.zig").State = null, // serve owns GET /v1/execution/witness state; null: off
+    /// --vision-image-cache-mib's prepared images; null when the flag is off.
+    image_cache: ?*@import("image_cache.zig").Cache = null,
     /// Reads what the template and tokenizer decide once: late system role, think markers, efforts, the forced close.
     pub fn media(srv: *const Server) @import("messages.zig").Media {
         return @import("input_types.zig").media(srv);
+    }
+    /// The prepared-image cache keyed to the model folder now served; null when --vision-image-cache-mib is off.
+    pub fn imageCache(srv: *const Server) ?@import("image_cache.zig").Use {
+        const cache = srv.image_cache orelse return null;
+        return .{ .cache = cache, .model = srv.config.model_dir };
     }
     pub fn init(gpa: Allocator, io: std.Io, engine: api.Engine, text: model_text.Text, config: Config, keys: ?*auth.Store) !*Server {
         if (config.handover) try @import("handover.zig").platform(); // before anything is made: Windows refuses it
@@ -167,6 +174,7 @@ pub const Server = struct {
         srv.config.tool_id_key = null; // its key is zeroed: `tool_ids` is the one copy
         try srv.video_jobs.setLimits(config);
         srv.prompt_memo.describe(text.ctx, text.templateParts()); // the prompt memo's template set, once per model
+        if (config.vision_image_cache_mib > 0) srv.image_cache = try @import("image_cache.zig").Cache.create(gpa, io, @as(usize, config.vision_image_cache_mib) << 20);
         @import("stale_temps.zig").discard(io, config); // a crash's temporaries beside the note and the graph
         if (srv.info.embeddings != null and srv.info.capability(.text_generation)) return error.InvalidEmbeddingCapabilities;
         if (srv.info.readouts != null and (srv.info.capability(.text_generation) or srv.info.embeddings != null)) return error.InvalidReadoutCapabilities;
@@ -259,6 +267,7 @@ pub const Server = struct {
         srv.teacher.deinit();
         if (srv.cortheon) |c| c.deinit();
         srv.prompt_memo.deinit();
+        if (srv.image_cache) |c| c.destroy();
         srv.gpa.destroy(srv);
     }
 

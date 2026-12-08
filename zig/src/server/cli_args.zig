@@ -139,6 +139,7 @@ pub const Args = struct {
     vision_image_share: api.ImageShare = .request, // --vision-image-share: the request's own count, or the fixed share
     vision_video_tokens: u32 = 16384, // the visual tokens a request's videos share (the processor's max_image_tokens)
     vision_video_tokens_set: bool = false, // --vision-video-tokens given: a missing video library no longer lowers it
+    vision_image_cache_mib: u32 = 0, // MiB of prepared images kept across requests; 0: off
     video_store_mib: u64 = 512, // retained finished clips' bytes
     video_ttl_seconds: u64 = 3600, // how long a finished clip stays readable
     video_max_jobs: u32 = 32, // finished jobs retained beside the store budget
