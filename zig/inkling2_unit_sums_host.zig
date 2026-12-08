@@ -42,12 +42,12 @@ test "unit sums: the default reduction kernels are main's bytes" {
 
 test "unit sums: without the loaded kernels every reduction takes main's launch" {
     // each tensor-unit launch sits behind the loaded pipelines, and its other branch is main's call
-    try once(forward, "if (prompt and m.experts.units != null and weight.dtype == .bf16 and (k == 2304 or k == 3072)) {");
-    try once(forward, "    }\n    project(m, e, weight, input, out, rows);\n}");
-    try once(forward, "if (m.experts.units != null) {\n            try experts.logitsUnits(");
-    try once(forward, "} else {\n            glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(m.weights.unembed), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);");
+    try once(forward, "if (prompt and m.experts.units != null and t.dtype == .bf16 and (k == 2304 or k == 3072)) {");
+    try once(forward, "            }\n            projectBf16(m, e, t, input, out, rows);\n        },");
+    try once(forward, ".bf16 => |w| if (m.experts.units != null) {\n                try experts.logitsUnits(");
+    try once(forward, "} else {\n                glue.logits(&m.glue, e, at(s.mlp_normed, final.logits_row * state.hidden * 2), r(w), logits, @intCast(final.logits_rows), m.config.text.unpadded_vocab);");
     try once(forward_visit, "if (prompt and m.experts.units != null) {");
-    try once(forward_visit, "} else if (!projection.encodeMissingVisitProjections(");
+    try once(forward_visit, "} else if (w.attn.wq == .affine4 or !projection.encodeMissingVisitProjections(");
     try once(forward_attention, "const tiled = prompt and m.attention.units and m.experts.units != null and layer0.window > 0 and !seg_meta[si].is_tree;");
     try once(forward_experts, "if (m.experts.units != null) {");
     try once(forward_experts, "} else if (m.experts.mma != null and rows >= experts.mma_rows) {");
