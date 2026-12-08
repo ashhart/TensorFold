@@ -358,7 +358,6 @@ pub fn retired(name: []const u8, version: []const u8) ?Rule {
     };
     return null;
 }
-
 pub fn rule(name: []const u8) Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) return r;
     @panic("unregistered strict environment parser");

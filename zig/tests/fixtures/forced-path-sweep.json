@@ -54,6 +54,7 @@
     "TF_INKLING2_EXL3_DIR",
     "TF_INKLING2_FEWER_LAUNCHES",
     "TF_INKLING2_METAL_DIR",
+    "TF_INKLING2_METAL_SERIAL",
     "TF_INKLING2_PREFILL_CHUNKS",
     "TF_INKLING2_REAL",
     "TF_INKLING2_RELBIAS",
@@ -782,6 +783,23 @@
       "default": "0",
       "host": "device-only",
       "selector": "zig/src/families/inkling2/metal/model.zig:308",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_METAL_SERIAL",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/model.zig:331",
       "alternatives": [
         {
           "value": "1",
