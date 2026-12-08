@@ -4,6 +4,10 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
+
+- CUDA: decode window attention (Qwen 3.5/3.8, Llama, MiniMax-M3, Spark 2.5, Step5 and LFM) merges and computes partials only over the chunks a row has keys in, with the same bytes (#3123).
+
 - Server: GLM tool calls stream to OpenAI-compatible clients as incremental `tool_calls` deltas (the header, then argument fragments) instead of one chunk when the call closes; streamed deltas concatenate to exactly the non-streaming response, and generated tokens are unchanged (#5470).
 
 - vulkan_tf (Inkling 2): a prompt past the initial 32,768-token KV ring grows the global ring one K/V pair at a time, so the peak is the new ring plus one old pair instead of the old and new rings together, and a growth that still cannot allocate answers with the context and memory it needed instead of a bare 500 (#5778). Loading refuses with VramShortfall, naming the device-local memory the weights, prefill scratch and KV need against the heap less a 1 GiB driver reserve (`VULKAN_TF_VRAM_RESERVE_MIB`), before the first GPU allocation, and a warm pack cache that cannot be placed is reported instead of re-packed (#5776). A numeric `reasoning_effort` renders as the template writes it (0.5, not 0.50), `chat_template_kwargs.reasoning_effort` is read, and a request-level `thinking_budget` (off by default; not enforced with `--dspark`) closes the thought as the template does (#5777).
@@ -13,6 +17,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - HIP Flash Next: admit Qwen4-35B-A3B `mlx-q4g64` checkpoints (#6303).
 
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
+
+
 
 
 
@@ -364,7 +370,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B adapter's kernels (workspace entry, cross-pass mixer, BF16 LoRA down and up, residual sum) with a host reference and kernel-contract cases; nothing calls them yet. Thanks @philip-pentatonic for #6676. (#6695, refs #5639)
 - Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`.
-- Mistral-Multimodal-Embed-1B on Metal: adds the `mistral_contrastive` text, image, and video embedding towers with multimodal `text`, `image_url`, and `video_url` inputs on `/v1/embeddings` and `/api/embed`. (#5972)
 
 - HIP: wave32 BF16 decode kernels for 1 row and for 2 to 4 rows on gfx1100, gfx1151 and gfx1201, checked byte for byte against the block kernel they replace across served decode shapes, with one planted control; above `UINT32_MAX / 32` columns the block kernel still runs (#6332). Thanks @AbrahamCete.
 
