@@ -67,10 +67,14 @@ test "Responses strict off: trailing and interrupted reasoning retain main trans
     var cx: errors.Cx = .{ .a = arena.allocator() };
     const prefix = "{\"input\":[{\"type\":\"reasoning\",\"content\":[{\"type\":\"reasoning_text\",\"text\":\"thought\"}]}";
     const tail = try turn(&cx, prefix ++ "]}", false);
-    try t.expectEqual(@as(usize, 0), tail.added.len);
+    try t.expectEqual(@as(usize, 1), tail.added.len);
+    try t.expectEqualStrings("thought", tail.added[0].strField("reasoning_content").?);
     const interrupted = try turn(&cx, prefix ++ ",{\"role\":\"user\",\"content\":\"next\"},{\"role\":\"assistant\",\"content\":\"answer\"}]}", false);
     try t.expectEqual(@as(usize, 2), interrupted.added.len);
     try t.expectEqualStrings("thought", interrupted.added[1].strField("reasoning_content").?);
+    const strict_interrupted = try turn(&cx, prefix ++ ",{\"role\":\"user\",\"content\":\"next\"},{\"role\":\"assistant\",\"content\":\"answer\"}]}", true);
+    try t.expectEqual(@as(usize, 3), strict_interrupted.added.len);
+    try t.expectEqualStrings("thought", strict_interrupted.added[0].strField("reasoning_content").?);
     const strict_tail = try turn(&cx, prefix ++ "]}", true);
     try t.expectEqual(@as(usize, 1), strict_tail.added.len);
 }
