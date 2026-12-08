@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- flashnext cuda: the host files and the three shape-specialised kernels take one comptime Shape, the published checkpoint's constants and default dispatch unchanged, so a second Flash Next geometry is one more instantiation (#6727).
+
 - `tensorfold pull`: checkpoint and drafter changes publish atomically, cached snapshots are verified before they are published, and LiLiCorr checkpoints are refused before any download (#4422).
 
 - Benchmarks: the bench tools refuse a startup reply with no choices and a checkpoint that changes during a run, tolerate partial native traces, and report chunk gaps by nearest rank (#4421).
@@ -37,7 +39,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Qwen3.8-27B Metal: native EXL3 serving with Metal 4 NAX dense kernels, vision, DFlash2, and `tokenizer-compat` grammar fallback, contributed by @BobClawblaw (#7014).
 
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
-- flashnext cuda: the host files and the three shape-specialised kernels take one comptime Shape, the published checkpoint's constants and default dispatch unchanged, so a second Flash Next geometry is one more instantiation (#6727).
 
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
 - Inkling 2 Mini on Metal: the DSpark drafter is a backend of the shared lane host, and a prompt fills in stepped chunks on a concurrent encoder so other streams decode between chunks (256 rows by default, up to 1,024 with `TF_INK2_PREFILL_1024=1`). On an M5-class GPU, `TF_INKLING2_UNIT_SUMS=1` takes prompt projections, sliding-layer prompt attention, routed experts and logits on the tensor units; it is off by default, keeping main's reduction and sliding-layer kernels unchanged (#4749). Thanks to @sethforprivacy.
