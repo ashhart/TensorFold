@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Flash Next CUDA: the host files take the model geometry from one comptime shape, and the Qwen4-35B-A3B shape (`qwen4_moe`) lands as groundwork only: its descriptor, config checks, FP8 admission for that shape's FP8 checkpoints and a second build of the three shape-specialised kernels. No Qwen4 serving path is wired; Flash Next's kernel text and serving are unchanged (#6737).
+- Flash Next CUDA: parameterize compiled shape so Qwen4-35B-A3B FP8 runs on the Flash Next CUDA lane path (#6737).
 
 - flashnext cuda: the host files and the three shape-specialised kernels take one comptime Shape, the published checkpoint's constants and default dispatch unchanged, so a second Flash Next geometry is one more instantiation (#6727).
 
