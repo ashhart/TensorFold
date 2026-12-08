@@ -163,7 +163,7 @@ pub fn modes(
     var out: [moe_k.dense_tiles.len * 3 + 1]DenseRows = undefined;
     var built: usize = 0;
     errdefer for (out[0..built]) |*x| x.deinit();
-    for (&out, 0..) |*x, i| {
+    for (out[0 .. moe_k.dense_tiles.len * 3], 0..) |*x, i| {
         const tile = i % moe_k.dense_tiles.len;
         const mode: DenseMode = @fromBackingInt(@intCast(i / moe_k.dense_tiles.len));
         const v = dense_variants[tile];
@@ -175,5 +175,6 @@ pub fn modes(
         x.* = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = tile, .g = fns, .mode = mode, .f = f };
         built += 1;
     }
+    out[moe_k.dense_tiles.len * 3] = .{ .rig = .{ .gpu = gpu, .s = s }, .tile = moe_k.dense_tiles.len, .g = fns };
     return out;
 }
