@@ -15,6 +15,9 @@ const exchange = @import("xpu_qsa_exchange.zig");
 const tile_bytes = exchange.tile_bytes;
 const tileOffset = exchange.tileOffset;
 pub const shardBytes = exchange.shardBytes;
+pub fn allocShard(d: *@import("xpu_store.zig").Dev, shp: ld.TpShape, chunk_cap: usize) !?*anyopaque {
+    return if (shp.model.format == .fp8 and shp.tp == 4 and chunk_cap >= tile * shp.tp) try d.allocZero(shardBytes(chunk_cap, shp.tp)) else null;
+}
 comptime {
     if (tile != exchange.tile_rows or ld.index_idw != exchange.id_width) @compileError("QSA exchange shape differs from selector");
 }
