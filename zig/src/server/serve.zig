@@ -294,16 +294,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         return 1;
     } else null;
     defer if (srv.witness) |w| w.deinit();
-    if (args.media_jobs_dir) |directory| {
-        if (srv.info.image == null) {
-            std.debug.print("tensorfold: --media-jobs-dir requires an image model\n", .{});
-            return 1;
-        }
-        srv.media_jobs.init(srv, directory, .{}) catch |e| {
-            std.debug.print("tensorfold: durable media jobs could not start at {s}: {s}\n", .{ directory, @errorName(e) });
-            return 1;
-        };
-    }
+    if (!srv.media_jobs.startFromArgs(srv, args.media_jobs_dir)) return 1;
     srv.load.attach(srv.engine);
     srv.recall = s.recall;
     switch (idle_unload.startServer(srv, args, s.reopen, s.model_dir, s.model_type, s.owned_baseline, s.owned, s.idle_stub_make)) {
@@ -416,7 +407,6 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
     log.line("shutting down: stopped", .{});
     return 0;
 }
-
 fn openTcp(io: std.Io, args: anytype) ?listener_mod.Listener {
     const address = resolve(io, args.host, args.port) orelse {
         std.debug.print("tensorfold: cannot resolve --host {s}\n", .{args.host});
@@ -427,7 +417,6 @@ fn openTcp(io: std.Io, args: anytype) ?listener_mod.Listener {
         return null;
     };
 }
-
 fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
     const owned = a.dupeSentinel(u8, path, 0) catch return null;
     return listener_mod.Listener.openUnix(owned) catch |e| {
@@ -439,7 +428,6 @@ fn openUnix(a: std.mem.Allocator, path: []const u8) ?listener_mod.Listener {
         return null;
     };
 }
-
 /// Work in progress gets `drain_s` to finish (new work 503s) before the rest is halted; a second signal cuts it short.
 fn drain(srv: *server_mod.Server, io: std.Io, stop: ?EngineStop, drain_s: f64) void {
     srv.draining.store(true, .seq_cst); // a running switch sees this before any teardown and aborts with the model resident
