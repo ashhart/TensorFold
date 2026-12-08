@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Recall: add opt-in target-verified short-match proposals (`TF_RECALL_MIN_MATCH` 8..64, `TF_RECALL_SHORT_MAX` 2..15) with separate proposal budgets, acceptance counters, and backoff (#6700). Thanks to @Droptops.
+
 - Tests: a forced-path sweep forces every Inkling 2 and Qwen3.5 kernel/path switch in turn and requires the default's output bytes (`zig build test-forced-path-host`, docs/forced-path-sweep.md).
 
 - Flash Next on XPU: opt-in 256-GRF BF16 Q4-G32 prefill GEMMs for prompts over 16 rows (`TF_XPU_FAST_PREFILL`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6773). Thanks to @tolewis.
