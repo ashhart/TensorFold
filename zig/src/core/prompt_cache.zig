@@ -192,7 +192,7 @@ pub const Store = struct {
         const e = s.entries.orderedRemove(i);
         policy.unlink(s, e);
         s.held -= e.bytes;
-        // Clear and failed restores stay invalid; backend expiry is spillable, remote states are not.
+        // Clear and failed restores must not publish invalid state; backend expiry is still spillable.
         if (s.disk) |r| if ((!e.expired or e.removed_as == .expired) and !e.remote) rows.write.evicted(r, e);
         if (!s.confidential_keep) s.gone.note(e.tokens, e.at, why.entryKey(e), e.gone); // confidential: no token ids
         s.free(e);
@@ -406,9 +406,14 @@ pub const Store = struct {
             if (at != s.active_rewind_at) primary = @max(primary, at);
         };
         s.reserve(prompt, born, e, marked, spans, primary);
+        const requested = primary > from and primary < prompt.len and (std.mem.indexOfScalar(u32, marked, primary) != null or s.family.vtable.bytes(s.family.ptr, primary) > s.budget);
         const fitted = try @import("prompt_cache_reserve.zig").fitting(s, a, prompt, marked, spans, e, born, primary);
+        const affordable = @import("prompt_cache_budget.zig").add(s, a, fitted, .{ .prompt = prompt, .born = born, .from = from, .endpoint = primary, .requested = requested, .starts = starts, .spans = spans, .restored = e }) catch |err| {
+            a.free(fitted);
+            return err;
+        };
         if (e) |entry| entry.borrowers += 1;
-        return .{ .entry = e, .marks = fitted, .miss = miss, .why = reason };
+        return .{ .entry = e, .marks = affordable, .miss = miss, .why = reason };
     }
 
     const reserve = @import("prompt_cache_reserve.zig").reserve;
@@ -577,11 +582,7 @@ pub const Store = struct {
     /// One log line after a prompt pass: where it resumed, how many states it kept, and what the store holds.
     pub const report = @import("prompt_cache_report.zig").report;
 
-    pub fn fail(s: *Store, at: u32, err: anyerror) bool {
-        defer s.counts.failed += 1;
-        note("keeping {d} tokens failed ({s}); a later turn prefills them", .{ at, @errorName(err) });
-        return false;
-    }
+    pub const fail = @import("prompt_cache_note.zig").fail;
 
     /// The entry to free first, never `skip`: a superseded one, no branch point, oldest; else the oldest, rewind last.
     pub const victimBut = policy.victimBut;
@@ -592,6 +593,7 @@ pub const Store = struct {
 pub const note = @import("prompt_cache_note.zig").note; // a line on the engine's log (tests stay quiet)
 pub const Seen = @import("prompt_cache_status.zig").Seen;
 pub const status = @import("prompt_cache_status.zig"); // read-only copies for /stats and the dashboard
+pub const budget_fallback = @import("prompt_cache_budget.zig");
 
 test {
     _ = @import("prompt_cache_tests.zig");

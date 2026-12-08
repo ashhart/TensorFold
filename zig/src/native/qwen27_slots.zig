@@ -227,7 +227,6 @@ pub fn endFill(b: *Metal, s: *lanes.Stream) void {
     if (b.fills.remove(s)) closing(b, s);
 }
 
-
 /// Slot 0 stands at its prompt's history end: its DeltaNet states and taps go to the rewind buffer (none if it fails).
 fn saveRewind(b: *Metal, at: u32) void {
     b.standing.rewind_at = 0;
@@ -237,7 +236,7 @@ fn saveRewind(b: *Metal, at: u32) void {
 
 /// The history rewind, where `room` holds it; beside a `cache` that keeps two full-context states it is also `wide`.
 pub fn rewindInit(b: *Metal, room: u64, cache: u64) ?mtl.Buffer {
-    if (!slotResume(b) or b.runner.ready == 0) return null;
+    if (!standing.slotResume(b) or b.runner.ready == 0) return null;
     const need = q.snapshot.rewindBytes(b.runner, b.ringOf(0));
     const kind = resume_rules.makesRewind(need, room, cache, q.snapshot.Spares.size(q.snapshot.slotBytes(b.runner, b.ringOf(0), b.runner.capacity)));
     b.standing.wide = kind == .wide; // such a cache keeps a reply's end, but may evict the history's end
