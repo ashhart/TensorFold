@@ -299,6 +299,7 @@ test "Mini DSpark serving: native target and drafter entrypoints compile togethe
 
 test {
     _ = dspark;
+    _ = cuda_dspark;
     _ = @import("dspark_head.zig");
 }
 
