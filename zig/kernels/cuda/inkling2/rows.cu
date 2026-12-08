@@ -78,6 +78,70 @@ TF_INK2_ROWDOT_TILES(tf_ink2_rowdot_tiles_bf16, uint16_t, ink2r::tobf)
 #include "rowdot_stage.cuh"
 #include "common/cp_async.cuh"
 
+// Decode's row dots (rows <= 16, c % 128 = 0): tf_ink2_rowdot's bits at a small row tile.
+#define TF_INK2_ROWDOT_ROWS(NAME, KROWS, OUT, STORE)                                                                   \
+extern "C" __global__ void __launch_bounds__(256) NAME(const uint16_t* __restrict__ x, const uint16_t* __restrict__ W, \
+                                                      OUT* __restrict__ out, int rows, int J, int C, int act) {        \
+    using namespace ink2r;                                                                                             \
+    constexpr int kRpw = KROWS < 8 ? 1 : KROWS / 8;                                                                    \
+    __shared__ float xs[KROWS][kCols];                                                                                 \
+    __shared__ float ws[kOuts][kCols];                                                                                 \
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;                                                        \
+    const int r0 = blockIdx.x * KROWS, j0 = blockIdx.y * kOuts;                                                        \
+    float acc[kRpw][kOuts];                                                                                            \
+_Pragma("unroll")                                                                                                      \
+    for (int i = 0; i < kRpw; ++i)                                                                                     \
+_Pragma("unroll")                                                                                                      \
+        for (int j = 0; j < kOuts; ++j) acc[i][j] = 0.0f;                                                              \
+    for (int c0 = 0; c0 < C; c0 += kCols) {                                                                            \
+        __syncthreads();                                                                                               \
+        for (int e = threadIdx.x; e < (KROWS + kOuts) * kCols / 8; e += 256) {                                         \
+            const int r = e / (kCols / 8), c = (e % (kCols / 8)) * 8;                                                  \
+            const bool wrow = r >= KROWS;                                                                              \
+            const int src = wrow ? j0 + r - KROWS : r0 + r;                                                            \
+            uint4 v = make_uint4(0, 0, 0, 0);                                                                          \
+            if (src < (wrow ? J : rows))                                                                               \
+                v = *reinterpret_cast<const uint4*>((wrow ? W : x) + static_cast<size_t>(src) * C + c0 + c);           \
+            float* d = wrow ? &ws[r - KROWS][c] : &xs[r][c];                                                           \
+            const uint32_t u[4] = {v.x, v.y, v.z, v.w};                                                                \
+            for (int k = 0; k < 4; ++k) {                                                                              \
+                d[2 * k] = ink2r::bf(static_cast<uint16_t>(u[k] & 0xffffu));                                           \
+                d[2 * k + 1] = ink2r::bf(static_cast<uint16_t>(u[k] >> 16));                                           \
+            }                                                                                                          \
+        }                                                                                                              \
+        __syncthreads();                                                                                               \
+        if (warp * kRpw < KROWS)                                                                                       \
+            for (int m = 0; m < kCols / 32; ++m) {                                                                     \
+                const int c = m * 32 + lane;                                                                           \
+                float xv[kRpw], wv[kOuts];                                                                             \
+_Pragma("unroll")                                                                                                      \
+                for (int i = 0; i < kRpw; ++i) xv[i] = xs[warp * kRpw + i][c];                                         \
+_Pragma("unroll")                                                                                                      \
+                for (int j = 0; j < kOuts; ++j) wv[j] = ws[j][c];                                                      \
+_Pragma("unroll")                                                                                                      \
+                for (int i = 0; i < kRpw; ++i)                                                                         \
+_Pragma("unroll")                                                                                                      \
+                    for (int j = 0; j < kOuts; ++j) acc[i][j] += xv[i] * wv[j];                                        \
+            }                                                                                                          \
+    }                                                                                                                  \
+_Pragma("unroll")                                                                                                      \
+    for (int i = 0; i < kRpw; ++i) {                                                                                   \
+        const int row = r0 + warp * kRpw + i;                                                                          \
+_Pragma("unroll")                                                                                                      \
+        for (int j = 0; j < kOuts; ++j) {                                                                              \
+            float s = acc[i][j];                                                                                       \
+            for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);                                  \
+            if (lane != 0 || row >= rows || row >= r0 + KROWS || j0 + j >= J) continue;                                \
+            out[static_cast<size_t>(row) * J + j0 + j] = STORE(act == 1 ? 1.0f / (1.0f + expf(-s)) : s);               \
+        }                                                                                                              \
+    }                                                                                                                  \
+}
+
+// fp32 out or bf16 at the store (tf_ink2_rowdot with out_bf16); only the 16-row tile is dispatched.
+TF_INK2_ROWDOT_ROWS(tf_ink2_rowdot_rows16, 16, float, )
+TF_INK2_ROWDOT_ROWS(tf_ink2_rowdot_rows16_bf16, 16, uint16_t, ink2r::tobf)
+
+
 // tf_ink2_rowdot_tiles_bf16's sums, a lane 8 rows x 8 outs; a smem word = bf16 columns c, c + 32: two links of a chain
 
 // Overlap the next tile load; each lane adds rounded products 32 columns apart in native order, never fused.

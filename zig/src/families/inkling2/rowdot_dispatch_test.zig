@@ -31,13 +31,26 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     k.rowdot_tiles = .{ .d = &d, .handle = @ptrFromInt(12) };
     k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
     k.rowdot_tiles_bf16_reference = .{ .d = &d, .handle = @ptrFromInt(14) };
-    const Case = struct { rows: usize, outs: usize = 384, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, bf16: bool = true, symbol: usize };
+    k.rowdot_stream = .{ .d = &d, .handle = @ptrFromInt(15) };
+    k.rowdot_rows16 = .{ .d = &d, .handle = @ptrFromInt(23) };
+    k.rowdot_rows16_bf16 = .{ .d = &d, .handle = @ptrFromInt(26) };
+    // tile: 0 keeps tf_ink2_rowdot, 32 takes the 32-row tiles, 16 the staged decode tile.
+    const Case = struct { rows: usize, outs: usize = 384, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, bf16: bool = true, symbol: usize, tile: usize };
     const cases = [_]Case{
-        .{ .rows = 1, .symbol = 11 },                 .{ .rows = 16, .symbol = 11 },                .{ .rows = 128, .symbol = 11 },
-        .{ .rows = 129, .symbol = 13 },               .{ .rows = 2048, .symbol = 13 },              .{ .rows = 159, .outs = 33, .cols = 256, .symbol = 13 },
-        .{ .rows = 129, .outs = 31, .symbol = 11 },   .{ .rows = 129, .outs = 32, .symbol = 13 },   .{ .rows = 129, .cols = 127, .symbol = 11 },
-        .{ .rows = 129, .cols = 129, .symbol = 11 },  .{ .rows = 129, .x = 0x1002, .symbol = 11 },  .{ .rows = 129, .w = 0x2002, .symbol = 11 },
-        .{ .rows = 32, .bf16 = false, .symbol = 12 }, .{ .rows = 31, .bf16 = false, .symbol = 11 },
+        .{ .rows = 1, .symbol = 11, .tile = 0 },                                          .{ .rows = 8, .symbol = 11, .tile = 0 },
+        .{ .rows = 16, .symbol = 11, .tile = 0 },                                         .{ .rows = 128, .symbol = 11, .tile = 0 },
+        .{ .rows = 129, .symbol = 13, .tile = 32 },                                       .{ .rows = 2048, .symbol = 13, .tile = 32 },
+        .{ .rows = 159, .outs = 33, .cols = 256, .symbol = 13, .tile = 32 },              .{ .rows = 129, .outs = 31, .symbol = 11, .tile = 0 },
+        .{ .rows = 129, .outs = 32, .symbol = 13, .tile = 32 },                           .{ .rows = 16, .cols = 127, .symbol = 11, .tile = 0 },
+        .{ .rows = 129, .cols = 127, .symbol = 11, .tile = 0 },                           .{ .rows = 129, .cols = 129, .symbol = 11, .tile = 0 },
+        .{ .rows = 16, .x = 0x1002, .symbol = 11, .tile = 0 },                            .{ .rows = 16, .w = 0x2002, .symbol = 11, .tile = 0 },
+        .{ .rows = 129, .x = 0x1002, .symbol = 11, .tile = 0 },                           .{ .rows = 129, .w = 0x2002, .symbol = 11, .tile = 0 },
+        .{ .rows = 32, .bf16 = false, .symbol = 12, .tile = 32 },                         .{ .rows = 31, .bf16 = false, .symbol = 11, .tile = 0 },
+        .{ .rows = 17, .bf16 = false, .symbol = 11, .tile = 0 },
+        // rows 9..16 of an 8 MiB+ weight take the 16-row decode tile
+                                 .{ .rows = 9, .outs = 2304, .cols = 2304, .symbol = 26, .tile = 16 },
+        .{ .rows = 16, .outs = 2304, .cols = 2304, .symbol = 26, .tile = 16 },            .{ .rows = 16, .outs = 2304, .cols = 2304, .bf16 = false, .symbol = 23, .tile = 16 },
+        .{ .rows = 9, .outs = 2304, .cols = 2304, .x = 0x1002, .symbol = 11, .tile = 0 }, .{ .rows = 16, .outs = 2304, .cols = 2312, .symbol = 15, .tile = 0 },
     };
     for ([_][2]usize{ .{ 3072, 2304 }, .{ 2304, 3072 } }) |shape| {
         try ops.rowdot(&k, stream, 0x1000, 0x2000, 0x3000, 2048, shape[0], shape[1], true, false);
@@ -49,11 +62,18 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     for (cases) |c| for ([_]bool{ false, true }) |sigmoid| {
         try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, c.bf16, sigmoid);
         try std.testing.expectEqual(c.symbol, Fake.function);
-        try std.testing.expectEqual([3]u32{ 256, 1, 1 }, Fake.block);
+        try std.testing.expectEqual([3]u32{ if (c.symbol == 15) 128 else 256, 1, 1 }, Fake.block);
         try std.testing.expectEqualSlices(u64, &.{ c.x, c.w, 0x3000 }, Fake.args[0..3]);
-        const tiled = c.symbol != 11;
-        try std.testing.expectEqual([3]u32{ @intCast(if (tiled) (c.rows + 31) / 32 else c.rows), @intCast((c.outs + (if (tiled) @as(usize, 15) else 7)) / (if (tiled) @as(usize, 16) else 8)), 1 }, Fake.grid);
-        if (tiled) try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]) else try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
+        if (c.symbol == 11) {
+            try std.testing.expectEqual([3]u32{ @intCast(c.rows), @intCast((c.outs + 7) / 8), 1 }, Fake.grid);
+            try std.testing.expectEqualSlices(u64, &.{ c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..7]);
+        } else if (c.symbol == 15) {
+            try std.testing.expectEqual([3]u32{ @intCast((c.rows + 7) / 8), @intCast((c.outs + 7) / 8), 1 }, Fake.grid);
+            try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(c.bf16), @intFromBool(sigmoid) }, Fake.args[3..8]);
+        } else {
+            try std.testing.expectEqual([3]u32{ @intCast((c.rows + c.tile - 1) / c.tile), @intCast((c.outs + 15) / 16), 1 }, Fake.grid);
+            try std.testing.expectEqualSlices(u64, &.{ c.rows, c.outs, c.cols, @intFromBool(sigmoid) }, Fake.args[3..7]);
+        }
     };
     // not SM120 (sm_121 here): the image holds the kernel, serving keeps the staged 32x16 kernel and its grid
     k.prompt_64x16_served = ops.servesPrompt64x16(121);
@@ -76,7 +96,7 @@ test "rowdot dispatch keeps decode and unsupported staging shapes on their origi
     try std.testing.expect(ops.servesPrompt64x16(120));
 }
 
-test "rowdot dispatch streams 8 MiB+ weights below the tiles at every row count" {
+test "rowdot dispatch streams 8 MiB+ weights, the 16-row tile past a stream block's 8 rows" {
     var d: cuda.Driver = undefined;
     d.api.cuLaunchKernel = Fake.launch;
     const stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(1) };
@@ -84,11 +104,19 @@ test "rowdot dispatch streams 8 MiB+ weights below the tiles at every row count"
     k.rowdot = .{ .d = &d, .handle = @ptrFromInt(11) };
     k.rowdot_tiles_bf16 = .{ .d = &d, .handle = @ptrFromInt(13) };
     k.rowdot_stream = .{ .d = &d, .handle = @ptrFromInt(15) };
+    k.rowdot_rows16_bf16 = .{ .d = &d, .handle = @ptrFromInt(26) };
+    k.rowdot_rows16 = .{ .d = &d, .handle = @ptrFromInt(23) };
     const Case = struct { rows: usize, outs: usize = 3072, cols: usize = 2304, x: u64 = 0x1000, w: u64 = 0x2000, bf16: bool = true, symbol: usize = 15 };
     const cases = [_]Case{
-        .{ .rows = 1 },                                .{ .rows = 8, .outs = 2304, .cols = 3072 },     .{ .rows = 128 },
-        .{ .rows = 9, .outs = 200058, .bf16 = false }, .{ .rows = 129, .symbol = 13 },                 .{ .rows = 1, .x = 0x1002, .symbol = 11 },
-        .{ .rows = 1, .w = 0x2002, .symbol = 11 },     .{ .rows = 1, .cols = 2300 + 1, .symbol = 11 }, .{ .rows = 1, .outs = 384, .symbol = 11 },
+        // rows 9..16 of an 8 MiB+ weight take the staged tile; StreamDot keeps the rest
+        .{ .rows = 1 },                                              .{ .rows = 8, .outs = 2304, .cols = 3072 },
+        .{ .rows = 9, .symbol = 26 },                                .{ .rows = 16, .outs = 2304, .cols = 3072, .symbol = 26 },
+        .{ .rows = 9, .outs = 200058, .bf16 = false, .symbol = 23 }, .{ .rows = 128 },
+        .{ .rows = 129, .symbol = 13 },                              .{ .rows = 9, .x = 0x1002, .symbol = 11 },
+        .{ .rows = 16, .w = 0x2002, .symbol = 11 },                  .{ .rows = 1, .x = 0x1002, .symbol = 11 },
+        .{ .rows = 1, .w = 0x2002, .symbol = 11 },                   .{ .rows = 1, .cols = 2300 + 1, .symbol = 11 },
+        .{ .rows = 1, .outs = 384, .symbol = 11 },
+        .{ .rows = 16, .outs = 384, .symbol = 11 }, // under StreamDot's floor the fallback's re-reads win
     };
     for (cases) |c| for ([_]bool{ false, true }) |sigmoid| {
         try ops.rowdot(&k, stream, c.x, c.w, 0x3000, c.rows, c.outs, c.cols, c.bf16, sigmoid);
