@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Windows CI: guard POSIX mode/mmap/setenv helpers and path separators in host tests so `zig-windows` compiles and runs cleanly (#7185).
+
 ## 1.4.1
 
 - DeepSeek-V4.1 CUDA: add release MXFP4 routed-expert kernels and router normalization epsilon guard for sm_121a under the kernel contract (@laudney, #3533).
