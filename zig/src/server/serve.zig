@@ -113,7 +113,7 @@ pub const Setup = struct {
     /// The backend planner and ledger a switch and the idle park consume; null: the engines module provides them.
     plan_make: ?*const fn (a: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) anyerror!?api.Plan = null,
     owned: ?*const fn () api.Owned = null,
-    released_open: ?*const fn (a: std.mem.Allocator, dir: []const u8, model_type: []const u8, args: cli.Args) anyerror!api.Open = null,
+    released_open: ?*const fn (a: std.mem.Allocator, io: std.Io, dir: []const u8, model_type: []const u8, args: cli.Args) anyerror!api.Open = null,
     /// The live tokenizer's identity `main` built the served text from; a switch's candidate must match it.
     text_identity: ?[32]u8 = null,
     /// A host test's fully resolved text identity, which stands in for the live text (`--allow-switch` tests).
