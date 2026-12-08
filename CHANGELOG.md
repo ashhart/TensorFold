@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: decode window attention (Qwen 3.5/3.8, Llama, MiniMax-M3, Spark 2.5, Step5 and LFM) merges and computes partials only over the chunks a row has keys in, with the same bytes (#3123).
+
 - Server: GLM tool calls stream to OpenAI-compatible clients as incremental `tool_calls` deltas (the header, then argument fragments) instead of one chunk when the call closes; streamed deltas concatenate to exactly the non-streaming response, and generated tokens are unchanged (#5470).
 
 - vulkan_tf (Inkling 2): a prompt past the initial 32,768-token KV ring grows the global ring one K/V pair at a time, so the peak is the new ring plus one old pair instead of the old and new rings together, and a growth that still cannot allocate answers with the context and memory it needed instead of a bare 500 (#5778). Loading refuses with VramShortfall, naming the device-local memory the weights, prefill scratch and KV need against the heap less a 1 GiB driver reserve (`VULKAN_TF_VRAM_RESERVE_MIB`), before the first GPU allocation, and a warm pack cache that cannot be placed is reported instead of re-packed (#5776). A numeric `reasoning_effort` renders as the template writes it (0.5, not 0.50), `chat_template_kwargs.reasoning_effort` is read, and a request-level `thinking_budget` (off by default; not enforced with `--dspark`) closes the thought as the template does (#5777).
@@ -304,7 +306,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Read DeepSeek pack spans through bounded direct I/O with exact buffered fallback. (#1924)
 
 - Web: Myelin screens, an idle-time kernel synthesizer and the Global Myelin Hive (signed by pinned publishers only, off by default).
-- CUDA window attention skips empty decode chunks while preserving the all-chunk result byte for byte, with bounded-merge contract controls (#3123).
 
 - Unlimited-OCR-2 on Metal: `TF_UOCR_GROUPED_PROMPT=1` (default off) makes one prompt dispatch per routed gate, up and down projection a layer over all nonempty experts, with every output byte unchanged; unset keeps the per-expert launches (#5440, refs #3622).
 
