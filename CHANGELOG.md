@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on XPU: `XPU_L0_REPLAY=1` (default 0) records each single-card 1..16-row pass on stock BF16 KV as a Level Zero command list and replays it; off by default and at TP above 1, past 16 rows, or when prompt streams are saved (#6771). Thanks to @tolewis.
+
 - Caches: KV and state block copies stage through bounded chunks instead of a temporary as large as the whole block set, with the same bytes; a failed allocation mid-copy leaves the source intact, and a read that fails its checks is counted and named.
 
 - Gemma 4 on CUDA: `TF_GEMMA4_ARGMAX_GRAPH` is now on by default: greedy verify rounds take their argmax inside the target graph, with the same kernel over the same logits, so tokens are unchanged; `TF_GEMMA4_ARGMAX_GRAPH=0` restores the per-window launches (#4883).
@@ -337,8 +339,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Flash Next: a step of 1 to 16 rows runs the Gated DeltaNet update as one fused kernel (`fn_gdn_exact.cl`) instead of four launches, in the same arithmetic order, so it is built to give the same bits as before; 17 or more rows keep the four-launch path. The fused kernel compiles with `FP_CONTRACT OFF` and no `-cl-mad-enable`, and host tests compare its order with the old one (#6769). Thanks to @tolewis.
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
-
-- Flash Next on XPU: `XPU_L0_REPLAY=1` (default 0) records each single-card 1..16-row pass on stock BF16 KV as a Level Zero command list and replays it. The replayed attention prep and QSA pool, score and select steps run new `_dpos` kernel variants that read the position from the device and launch on fixed grids per KV-length bucket, so they are not the immediate path's kernels; the author reports equal tokens, and no device run is on record. Replay is off at TP above 1, past 16 rows and when prompt streams are saved; a recording failure turns it off for the engine and falls back to immediate lists. Up to 64 recorded lists are kept, keyed on sequence, rows, in-place mode, logits mode and KV bucket, and freeing a sequence drops its lists. Unset or `0`, no replay kernels load and every pass runs on immediate lists as before (#6771). Thanks to @tolewis.
 
 - Inkling 2 Mini Metal: buffers for 1024-row prompt prefill with bounded cache taps, a 128-thread decode attention that keeps the scalar kernel's BF16 roundings and accumulation order, and a concurrent forward pass; the kernel contract now gates the cached decode entry too. Prompt chunks stay at 256 rows unless TF_INK2_PREFILL_1024=1 (default off) until a device run shows the same tokens (#6742).
 
