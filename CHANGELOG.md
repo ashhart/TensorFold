@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: add the gfx1201 Flash Next WMMA prompt-tile performance receipt at `57805d5f2` (#7193). Thanks to @timmyit.
+
 - DeepSeek-V4.1 Metal: re-export `fsr` and `pocket` from `dsv41_metal` so the SSD residency and Living Weights test targets compile and run (#7190). Thanks to @jamesadcock.
 
 - **Qwen4 Metal SIMD-parallel MoE router** (#6663, @kckylechen1): upgrade `q4_route` from a 1-thread serial insertion sort to a deterministic 32-lane SIMD-parallel Batcher sort with exact raw-logit reload across all Metal Qwen4 MoE backends, delivering 2.9%–5.5% faster end-to-end decode and prefill on Apple M5 Ultra with bit-identical outputs.
