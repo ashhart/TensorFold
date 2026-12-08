@@ -52,6 +52,10 @@ fn checkFastCase(p: wo.Params, seed: u64, w_unaligned_shift: usize, force_step: 
     fillBf16Words(x, rng);
     switch (p.format) {
         .bf16 => fillBf16Bytes(w, rng),
+        .f16 => for (0..w.len / 2) |i| {
+            const v: f16 = @as(f16, @floatFromInt(rng.intRangeAtMost(i32, -16, 16))) / 16.0;
+            std.mem.writeInt(u16, w[2 * i ..][0..2], @bitCast(v), .little);
+        },
         .fp8 => for (w) |*v| {
             v.* = rng.int(u8);
         },
@@ -306,25 +310,26 @@ test "weight-only fast plan: Qwen4 shapes select vector tiles and switches defau
     const r_aligned: wo.Range = .{ .address = 0x10000, .len = 1 << 30 };
     const r_unaligned: wo.Range = .{ .address = 0x10002, .len = 1 << 30 };
     // lm_head / qkv (wide N, K=2048, M=1) -> bf16_k512_m1_n2 (8 cols/TG, 128 threads)
-    const wide = wo.fastPlan(.{ .rows = 1, .n = 248320, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned);
+    const wide = (wo.fastPlan(.{ .rows = 1, .n = 248320, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned)).?;
     try t.expectEqual(wo.FastKind.bf16_k512_m1_n2, wide.kind);
     try t.expectEqual(@as(usize, 128), wide.threads);
     try t.expectEqual(@as(usize, 248320 / 8), wide.grid_x);
     // hc.down (narrow N=256, K=8192, M=1) -> bf16_k512_m1 (1 col/TG, 32 threads -> 256 TGs!)
-    const down = wo.fastPlan(.{ .rows = 1, .n = 256, .k = 8192, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned);
+    const down = (wo.fastPlan(.{ .rows = 1, .n = 256, .k = 8192, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned)).?;
     try t.expectEqual(wo.FastKind.bf16_k512_m1, down.kind);
     try t.expectEqual(@as(usize, 32), down.threads);
     try t.expectEqual(@as(usize, 256), down.grid_x);
     // hc.up (wide N=8192, K=256, M=1) -> bf16_k256_m1 (8 cols/TG, 128 threads)
-    const up = wo.fastPlan(.{ .rows = 1, .n = 8192, .k = 256, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned);
+    const up = (wo.fastPlan(.{ .rows = 1, .n = 8192, .k = 256, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned)).?;
     try t.expectEqual(wo.FastKind.bf16_k256_m1, up.kind);
     try t.expectEqual(@as(usize, 128), up.threads);
     try t.expectEqual(@as(usize, 1024), up.grid_x);
     // Multi-row M=16 -> single row-tile of 16 rows
-    const m16 = wo.fastPlan(.{ .rows = 16, .n = 8192, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned);
+    const m16 = (wo.fastPlan(.{ .rows = 16, .n = 8192, .k = 2048, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned)).?;
     try t.expectEqual(wo.FastKind.bf16_k512_m16, m16.kind);
     try t.expectEqual(@as(usize, 1), m16.grid_y);
     // Unaligned weight -> bf16_gen_m4
-    const unal = wo.fastPlan(.{ .rows = 4, .n = 256, .k = 512, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_unaligned);
+    const unal = (wo.fastPlan(.{ .rows = 4, .n = 256, .k = 512, .format = .bf16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_unaligned)).?;
     try t.expectEqual(wo.FastKind.bf16_gen_m4, unal.kind);
+    try t.expectEqual(@as(?wo.FastPlan, null), wo.fastPlan(.{ .rows = 1, .n = 64, .k = 64, .format = .f16, .group = 64, .scale_kind = .bf16 }, r_aligned, r_aligned));
 }

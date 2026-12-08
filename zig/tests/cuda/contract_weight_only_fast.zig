@@ -123,6 +123,10 @@ fn fillCase(a: std.mem.Allocator, p: wo.Params, rng: std.Random) !struct { x: []
     @memset(b, 0);
     switch (p.format) {
         .bf16 => fillBf16Bytes(w, rng),
+        .f16 => for (0..w.len / 2) |i| {
+            const v: f16 = @as(f16, @floatFromInt(rng.intRangeAtMost(i32, -16, 16))) / 16.0;
+            std.mem.writeInt(u16, w[2 * i ..][0..2], @bitCast(v), .little);
+        },
         .fp8 => for (w) |*v| {
             v.* = rng.int(u8);
         },

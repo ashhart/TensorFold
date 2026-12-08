@@ -89,7 +89,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 return k.argmax_count == argmax_names.len and p.format == .bf16;
             }
             pub fn encode(k: *const Kernels, stream: cuda.Stream, p: wo.Params, x: View, w: View, s: View, b: View, out: View) !void {
-                if (k.fast_enabled) return k.testEncodeFast(stream, p, x, w, s, b, out, .production, 0);
+                if (k.fast_enabled and p.format != .f16) return k.testEncodeFast(stream, p, x, w, s, b, out, .production, 0);
                 return k.testEncode(stream, p, x, w, s, b, out, .production, 0);
             }
             /// Contract images alone expose controls; production cannot select a planted variant.
@@ -117,7 +117,7 @@ pub fn Adapter(comptime wo: type, comptime cuda: type) type {
                 const d = stream.d;
                 const ranges = [_]wo.Range{ try x.range(d), try w.range(d), try s.range(d), try b.range(d), try out.range(d) };
                 try wo.buffers(p, ranges[0], ranges[1], ranges[2], ranges[3], ranges[4]);
-                const plan = wo.fastPlan(p, ranges[0], ranges[1]);
+                const plan = wo.fastPlan(p, ranges[0], ranges[1]) orelse return error.WeightOnlyShape;
                 const idx = @as(usize, @backingInt(control)) * fast_bases.len + @as(usize, @backingInt(plan.kind));
                 if (idx >= k.fast_count) return error.WeightOnlyControl;
                 var args: cuda.Args = .{};
