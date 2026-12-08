@@ -171,7 +171,7 @@ TF_INLINE void tf_wo_prod_body(device const ushort* x, device const uchar* w, de
             }
             break;
         }
-        default: {  // nvfp4: 4-bit codes + per-16 fp8 local scales.
+        case 4: {  // nvfp4: 4-bit codes + per-16 fp8 local scales.
             const float gs = p.global_scale;
             device const uchar* wcol[CPW];
             device const uchar* scol[CPW];
@@ -200,6 +200,37 @@ TF_INLINE void tf_wo_prod_body(device const ushort* x, device const uchar* w, de
             }
             break;
         }
+        case 5: {  // f16: 2 bytes per weight, alignment-guarded ushort fast path.
+            device const uchar* wcol[CPW];
+            for (int c = 0; c < CPW; ++c) wcol[c] = w + (TF_INDEX)ccol[c] * p.k * 2;
+            const bool aligned = (TF_INDEX)(reinterpret_cast<const device uchar*>(w)) % 2 == 0;
+            for (int first = 0; first < p.k; first += p.group) {
+                const int end = first + p.group < p.k ? first + p.group : p.k;
+                for (int r = 0; r < TILE; ++r)
+                    for (int c = 0; c < CPW; ++c) partial[r][c] = 0.0f;
+                for (int k = first + lane; k < end; k += 32) {
+                    float a[TILE];
+                    for (int r = 0; r < TILE; ++r) a[r] = tf_wo_bf(xrow[r][k]);
+                    for (int c = 0; c < CPW; ++c) {
+                        float weight;
+                        if (aligned) {
+                            weight = TF_HALF(reinterpret_cast<const device ushort*>(wcol[c] + 2 * k)[0]);
+                        } else {
+                            weight = TF_HALF((unsigned short)((unsigned)wcol[c][2 * k] | ((unsigned)wcol[c][2 * k + 1] << 8)));
+                        }
+                        for (int r = 0; r < TILE; ++r) partial[r][c] = TF_FMA(a[r], weight, partial[r][c]);
+                    }
+                }
+                for (int r = 0; r < TILE; ++r)
+                    for (int c = 0; c < CPW; ++c)
+                        for (int offset = 16; offset; offset >>= 1) partial[r][c] += simd_shuffle_xor(partial[r][c], offset);
+                for (int r = 0; r < TILE; ++r)
+                    for (int c = 0; c < CPW; ++c) total[r][c] += partial[r][c];
+            }
+            break;
+        }
+        default:
+            break;
     }
     if (lane == 0) {
         for (int r = 0; r < nrows; ++r)
