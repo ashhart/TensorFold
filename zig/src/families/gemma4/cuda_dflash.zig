@@ -15,7 +15,6 @@ const Stream = lanes.Stream;
 const Affine4 = cuda.qlinear.Affine4;
 const Pick = cuda.tree_round.Pick;
 const DeviceBuffer = cuda.DeviceBuffer;
-
 /// A block's rows (the pending token and 15 drafts), and the blocks one hold runs together.
 pub const block_rows = 16;
 const max_blocks = 8;
