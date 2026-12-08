@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA, TP=2: opt-in `TF_GLM_PREFILL_TRACE=PATH` writes a per-rank cold-prefill stage ledger (attention, experts, MTP, exchanges, host gaps); tokens are unchanged, and unset keeps the untraced launches.
+
 - Qwen3.8-27B: a GB10 started with `--mcdma-produce` can work through the long start of a prompt and hand the state over ConnectX to a Mac started with `--prefill-from` and `--mcdma-link`, which finishes the prompt and writes the reply; it is off unless both are set, and replies can differ from the Mac's own where the top two choices are close (#2648, part of #1594). Thanks to @ThinkOffApp.
 
 - Recall: add opt-in target-verified short-match proposals (`TF_RECALL_MIN_MATCH` 8..64, `TF_RECALL_SHORT_MAX` 2..15) with separate proposal budgets, acceptance counters, and backoff (#6700). Thanks to @Droptops.
