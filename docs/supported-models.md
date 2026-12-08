@@ -83,7 +83,7 @@ tensorfold rm TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
 
 `pull` downloads a checkpoint into the Hugging Face cache and checks what it downloads against the Hub: large files by sha256, small files by their git blob sha1.
 Large files come down in pieces over up to 16 connections, and an interrupted pull resumes with the pieces it lacks.
-It refuses a checkpoint whose `model_type` has no native family, and fetches the 27B's DFlash2 drafter for `--drafter`. `info` shows one checkpoint's family, format, context and memory floor.
+It refuses a checkpoint whose `model_type` has no native family, and fetches the 27B's DFlash2 drafter for `--drafter`. `info` shows one checkpoint's family, format, context and memory floor; for TFQ3 it also shows the row-sign declaration in `pw_v3_tables.bin`, so a folder holding only that file and `config.json` can be checked before the large download.
 `models` reads this machine's chip, memory, GPU limit and memory bandwidth, then lists the chat checkpoints from [Pick a model](#pick-a-model) that fit, largest first.
 Each line gives the memory the engine keeps (weights, any drafter and a 2 GiB margin; context and caches take more) and a one-stream speed with drafts as shipped: measured on this chip, or `~` estimated from a measurement on another chip of the same backend, scaled by memory bandwidth.
 Quality is the share of TensorFold Web's 228-item quality suite the checkpoint answers right, greedy with thinking off, measured once a checkpoint with `tools/quality_suite.py`; each score's receipt is in [quality receipts](receipts/quality-suite/README.md), and `-` means not rated yet.
