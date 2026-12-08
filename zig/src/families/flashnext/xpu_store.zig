@@ -587,7 +587,6 @@ pub const Store = struct {
         return self.file.?.get(key) orelse return error.MissingTensor;
     }
 };
-
 pub fn asF32(gpa: std.mem.Allocator, t: Tensor) ![]f32 {
     if (t.rank != 1) return error.UnexpectedTensor;
     const out = try gpa.alloc(f32, t.dim(0));
