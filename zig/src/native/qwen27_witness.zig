@@ -254,9 +254,10 @@ pub fn bind(w: *Witness, h: anytype) bool {
     const words = [8]u64{ h.host.info_.context_window, h.runner.slots, h.back.chunk, h.back.window, @intFromBool(paged), h.runner.kv_step orelse 0, @intFromBool(h.back.copies), @intFromBool(h.host.lone != null) };
     if (h.draft) |d| {
         if (!w.has_extra) return false;
-        const dc = d.model.graph.config;
+        const dm = d.model.dflash() orelse return false;
+        const dc = dm.graph.config;
         const path = draftedPathOf(m.config, m.widths_tag, dc) orelse return false;
-        const facts = bindDraft(d.model, h, dc) orelse return false;
+        const facts = bindDraft(dm, h, dc) orelse return false;
         setDrafted(w, path, kernels, name, m.device.tensorUnits(), words, facts);
         return true;
     }
