@@ -138,6 +138,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Each sparse row's top blocks (attention._select / _select_tiles), native.
             select: cuda.Function,
             select_lanes: cuda.Function,
+            /// fn_qsa_select over a cluster of CTAs a row (sm_90 on): a few long rows, the same ids.
+            select_cl: ?cuda.Function,
 
             pub fn load(d: *const cuda.Driver) !Kernels {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -195,6 +197,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.shift = try k.batch.function("fn_shift_window");
                 k.select = try k.batch.function("fn_qsa_select");
                 k.select_lanes = try k.batch.function("fn_qsa_select_lanes");
+                k.select_cl = if (try d.currentCapability() >= 90) try k.batch.function("fn_qsa_select_cl") else null;
                 k.gdn = try Gdn.load(k.batch, "");
                 k.gdn_h8 = try Gdn.load(k.batch, "_h8");
                 k.front_log = try k.batch.function("fn_gdn_front_log");
