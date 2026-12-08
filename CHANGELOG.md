@@ -15,6 +15,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Intel Arc Pro B70 (XPU): serve Qwen4 TFQ Ultra 4.50 across one to four cards with calibrated TFQ6 packed experts and contract gates (#6454, refs #6427, #6488). Thanks to @supernovae.
 
 - GLM on CUDA: `TF_GLM_INDEX_SHARE=1` (default off) scores shared kept-prefix index pools once per run across a decode window's streams, cutting per-step time by 15.3%-22.2% at TP=4 on GB10 with identical tokens (#7060). Thanks to @Bizuayeu.
+- Flash Next CUDA: serve Qwen4-35B-A3B MTP drafts, images and video; preserve default video sizing unless the checkpoint's processor overrides it (#6590). Includes #6544 and #6281. Thanks to @ajensenwaud, @philip-pentatonic and @francip.
 
 - Server: `serve --media-jobs-dir DIR` (off by default) adds durable image jobs at `POST /v1/images/jobs`, with status, cancel and output routes; queued jobs survive a restart, and a job that was running is marked failed (#4424).
 
@@ -505,7 +506,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 on CUDA: combine the routed experts with the shared expert in one pass, preserving the FMA order and BF16 rounding while removing an intermediate FP32 buffer pass (#3827).
 
 - DeepSeek-V4.1 on CUDA: at TP>1, reply logprobs are normalized over the whole vocabulary head instead of one rank's share of it: scored requests keep the raw head columns before sampling or grammar masks, and rank 0 rebuilds the vocabulary order and normalizes in float64 (#2125, refs #1324).
-- Flash Next CUDA: serve Qwen4-35B-A3B MTP drafts, images and video; preserve default video sizing unless the checkpoint's processor overrides it (#6590). Includes #6544 and #6281. Thanks to @ajensenwaud, @philip-pentatonic and @francip.
 
 - Learned prompt states: regression tests for the per-identity `--learn-gib` accounting. A fresh identity saves under the cap beside another identity's directory twice the cap and leaves it; only with `--learn-reclaim-others` do other identities count, and a locked one is kept and named in the `OverCap` reason. Tests only: no accounting, stored bytes or replies change (#6442, refs #6193).
 
