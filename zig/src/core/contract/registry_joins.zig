@@ -10,6 +10,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("tfq5_grouped_records.zig").cuda ++
     @import("tfq5_mma_records.zig").cuda ++
     @import("ergo_records.zig").cuda ++
+    @import("tfq5_moe_shared_records.zig").cuda ++
     @import("registry_shared_attention.zig").records(registry.CudaRecord) ++
     @import("sparse_attention_records.zig").cuda ++
     @import("sparse_index_records.zig").cuda ++
