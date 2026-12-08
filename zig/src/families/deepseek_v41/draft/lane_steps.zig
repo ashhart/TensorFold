@@ -13,15 +13,25 @@ pub fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
     const ids = s.prompt();
     const rows: u64 = @max(1, if (max_rows > 0) max_rows else x.opts.step_rows);
     try x.settle();
-    if (ids.len - st.len > rows) {
-        try x.target.piece(st.slot, ids, st.len, st.len + rows, false);
-        st.len += rows;
+    const end = spanEnd(s, st.len + rows);
+    if (ids.len > end) {
+        try x.target.piece(st.slot, ids, st.len, end, false);
+        st.len = end;
         s.fill_at.store(@intCast(st.len), .monotonic);
         return false;
     }
     try x.finished(st, ids, try x.target.finish(st.slot, ids, s.sampling, ids.len));
     s.fill_at.store(@intCast(ids.len), .monotonic);
     return true;
+}
+
+/// A step's end, moved past an image span it would cut: the encoder takes a span's rows in one piece.
+fn spanEnd(s: *const Stream, end: u64) u64 {
+    var e = end;
+    for (s.images) |im| if (e > im.at and e < @as(u64, im.at) + im.tokens) {
+        e = @as(u64, im.at) + im.tokens;
+    };
+    return e;
 }
 
 /// The stream's slot and target prompt begun: its rows held so far are the kept ones the target restored.

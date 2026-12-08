@@ -308,10 +308,11 @@ pub const Target = struct {
             t.stats.hits += 1;
             t.stats.cached_rows += at;
         } else snapshots.clear(c, &s.kv, s.high);
-        if (images.len > 0) {
-            s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.opt.prompt.chunk, at);
-            t.pr.images = if (s.image_rows) |*r| r else null;
-        }
+        // rows a failed whole prompt left are freed; the shared prompt runner reads this slot's rows, or none
+        if (s.image_rows) |*r| r.deinit();
+        s.image_rows = null;
+        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.opt.prompt.chunk, at);
+        t.pr.images = if (s.image_rows) |*r| r else null;
         s.resumed = at;
         s.tail.end = at;
         s.tail.done = at;
