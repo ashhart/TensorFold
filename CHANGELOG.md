@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen on Metal: a mixed stack's lane member takes all its prompt rows in one product, and with `TF_Q27_FIVE_BYTES=1` on chips with tensor units 5-bit matrices run from byte codes with every 16-row block in one dispatch; unset, or without tensor units, nothing changes, and outputs are bit-identical either way (#1897). Thanks to @grantoverton.
+
 - Nemotron on Metal: with the prompt cache enabled, idle reply passes keep resumable planned marks for a later turn; immediate requests go first, and a warm pass yields at its next chunk boundary (#3190, fixes #3108).
 
 - Server: `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1` applies request budgets before expensive work: prompt and rendered-token size, output-token and stop controls, media count and size (including mixed requests), JSON structure size and queue depth; requests within the limits behave as before; off by default (#4522).
@@ -29,7 +31,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ZONOS3 Mini: add steering controls (`--steer-bundle`, `GET /v1/audio/controls`, spans, steer-then-hold, controls guidance) and speaker-embedding voices (`speaker_mode: "embedding"`, `speaker_embedding`) (#3878). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: serve multiple concurrent speech requests (`--parallel 1` to `16`) advancing in-progress requests in one pass with admitted per-lane memory accounting (#3876). Thanks to @BobClawblaw.
-- Qwen27 on Metal: opt-in mixed-width prompt staging and five-bit byte-code projections (#1897).
 
 - HIP linear attention: fall back to grouped qkv+z projection when a/b are dense and keep RDNA3.5 8-bit CB=2 at m<=4 (@AbrahamCete, #7129).
 
