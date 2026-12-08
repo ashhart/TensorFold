@@ -11,6 +11,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - DeepSeek-V4.1 serve: add a deterministic 40-seed streaming-vs-batch DSML tool-parsing fuzz and adversarial host test suite (#6997). Thanks to @mimeding.
 
 
+- Intel Arc Pro B70 (XPU): Qwen4 FP8 Gated DeltaNet prefill dispatches two value tiles per workgroup (`fn_gdn_rows_prefill`) with bit-exact state and output verified across TP=2 and TP=4 (#6433, closes #6395). Thanks to @supernovae.
 
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Balanced 3.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6470, refs #6427). Thanks to @supernovae.
 
@@ -794,8 +795,6 @@ docs: allow explicit default-off opt-in lossy modes while keeping defaults bit-e
 - Native Metal Qwen4: `TF_QWEN4_PROFILE=N` logs each layer part's GPU and host-encode milliseconds per decode token every N tokens. It is off by default and diagnostic only: the same kernels run in the same order.
 
 - An experimental Xe2 build can load the official Qwen4-35B-A3B FP8 target with Engram and run its W8A16 expert projections, with the context capped at 65,536 tokens (`Qwen4Fp8ContextTooLarge` above it). (#6424).
-
-- The Qwen4 FP8 Xe2 prefill path uses two Gated DeltaNet value tiles per workgroup. (#6433).
 
 - Release notes for 1.3.10 in docs/releases/1.3.10.md (#6384).
 
