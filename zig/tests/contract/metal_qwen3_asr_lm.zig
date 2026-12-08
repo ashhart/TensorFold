@@ -18,7 +18,7 @@ const rowDepth = math.rowDepth;
 const Rows_ = math.Rows_;
 const QkRope_ = extern struct { h: u32, hk: u32, dim: u32, eps: f32, cap: u32 };
 
-// --- q3a_add_rmsnorm: h = bf16(x + res), y = bf16(w bf16(h rsqrt(mean h^2 + eps))) ---------------------------------
+// --- q3a_add_rmsnorm: h = bf16(x + res), y = bf16(w (h rsqrt(mean h^2 + eps))) -------------------------------------
 
 pub const AddRms = struct {
     a: std.mem.Allocator,
@@ -149,7 +149,7 @@ pub const AddRms = struct {
             for (sq) |v| ss += v;
             if (acc != .none) ss = contract.rows.sumIn(acc, order, sq);
             const inv = 1 / @sqrt(ss / @as(f64, @floatFromInt(W)) + 1e-6);
-            for (0..W) |j| out[r * W + j] = bf(c.fromBf16(t.w[j]) * bf(t.h(r * W + j) * inv));
+            for (0..W) |j| out[r * W + j] = bf(c.fromBf16(t.w[j]) * (t.h(r * W + j) * inv));
         }
         if (t.with_res) for (0..t.shape.rows * W) |i| {
             out[t.shape.rows * W + i] = t.h(i);
@@ -165,7 +165,7 @@ pub const AddRms = struct {
         try t.outputs(acc, order, out);
     }
 
-    /// The squares' fp32 chain (exact at gate 4), mean, eps, sqrt, 1 / (4 roundings), h * inv, bf16, w, bf16.
+    /// The squares' fp32 chain (exact at gate 4), mean, eps, sqrt, 1 / (4 roundings), h * inv, w, bf16.
     pub fn intervals(t: *AddRms, low: []f64, high: []f64) !void {
         const W = t.shape.k;
         const sq = try t.a.alloc(f64, W);
@@ -178,7 +178,7 @@ pub const AddRms = struct {
             const e = if (t.fill == .stress) 0 else chain(rowDepth(t.shape), ss);
             const inv = (Range{ .lo = 1 / @sqrt((ss + e) / wf + 1e-6), .hi = 1 / @sqrt((ss - e) / wf + 1e-6) }).fp32(4);
             for (0..W) |j| {
-                const y = Range.point(t.h(r * W + j)).mul(inv).fp32(1).bf16().mul(Range.point(c.fromBf16(t.w[j]))).fp32(1).bf16();
+                const y = Range.point(t.h(r * W + j)).mul(inv).fp32(1).mul(Range.point(c.fromBf16(t.w[j]))).fp32(1).bf16();
                 low[r * W + j] = y.lo;
                 high[r * W + j] = y.hi;
             }
@@ -283,7 +283,7 @@ pub const Swiglu = struct {
     }
 };
 
-// --- q3a_qk_rope: q and k RMS-normed per head (bf16 points), rotated in fp32 from the tables; v copied ----------
+// --- q3a_qk_rope: q and k RMS-normed per head (one bf16 round), rotated in fp32 from the tables; v copied -------
 
 const heads = 16;
 const kv_heads = 8;
@@ -445,7 +445,7 @@ pub const QkRope = struct {
             if (!slack) {
                 const inv = 1 / @sqrt(ss / d + 1e-6);
                 var p: [head_dim]f64 = undefined;
-                for (&p, 0..) |*v, i| v.* = bf(c.fromBf16(w[i]) * bf(t.x(r, hd, i) * inv));
+                for (&p, 0..) |*v, i| v.* = bf(c.fromBf16(w[i]) * (t.x(r, hd, i) * inv));
                 for (0..d) |i| {
                     const sv: f64 = if (i < d / 2) -t.sn[at * d + i] else t.sn[at * d + i];
                     lo[t.slot(r, hd, i)] = bf(p[i] * t.cs[at * d + i] + p[(i + d / 2) % d] * sv);
@@ -454,7 +454,7 @@ pub const QkRope = struct {
             }
             const e = if (t.fill == .stress) 0 else chain(spec().depth(t.shape), ss);
             const inv = (Range{ .lo = 1 / @sqrt((ss + e) / d + 1e-6), .hi = 1 / @sqrt((ss - e) / d + 1e-6) }).fp32(4);
-            for (&y, 0..) |*yv, i| yv.* = Range.point(t.x(r, hd, i)).mul(inv).fp32(1).bf16().mul(Range.point(c.fromBf16(w[i]))).fp32(1).bf16();
+            for (&y, 0..) |*yv, i| yv.* = Range.point(t.x(r, hd, i)).mul(inv).fp32(1).mul(Range.point(c.fromBf16(w[i]))).fp32(1).bf16();
             for (0..d) |i| {
                 const partner = (i + d / 2) % d;
                 const cv: f64 = t.cs[at * d + i];
