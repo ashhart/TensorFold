@@ -4,11 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: add opt-in exact-order dense projections and fused BF16 greedy argmax head on Metal and CUDA, preserving baseline `.f16` fallback and bit-exact outputs (#6412).
+
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
-
-
 
 - Qwen4 prompt cache: yield background warm prefill passes between 16-token chunks when foreground work arrives, keeping completed rows (#7054). Thanks to @Weschera.
 
@@ -444,7 +444,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Qwen3.8-27B: opt-in prefix decode attention (`XPU_ATTN_PREF=N`; unset or 0 keeps main's `attn_decode` and `attn_merge`, checked on a recording driver) and an optional FP32 per-channel bias epilogue for the int4 GEMMs (`XPU_BIASCORR_FILE`; unset opens no sidecar). The four new launches are in the kernel contract as `later_pending` until an Intel GPU receipt is recorded. Both can change answers: `XPU_ATTN_PREF` sums attention in a different order, and a sidecar adds its vectors to the GEMM outputs (#5028). Thanks to @SergiioB.
 
 - Flash Next on XPU: an opt-in host-RAM prompt cache (`XPU_HOST_CACHE=1`) keeps prompt-cache snapshots in host RAM instead of GPU memory, up to `--prompt-cache-gib` in all, so no GPU memory is held back for the cache and more streams can fit. Unset, the cache stays in GPU memory as before; the startup line now names where it is (`cache=vram` or `cache=host`) (#6767). Thanks to @tolewis.
-- Qwen4 on Metal and CUDA adds default-off exact-order weight-only projection and fused BF16 greedy argmax opt-ins, with replacement byte-equality checks and CUDA resource records (#6412).
 
 - Flash Next on XPU: Qwen4-35B-A3B MLX affine 4-bit, group-32 checkpoints pass the XPU geometry gate beside the FP8 one and run a 35B build of the Flash Next kernels (`flashnext35`), with logprobs as for FP8; other bit widths, group sizes and modes are refused with `UnsupportedQwen4XpuFormat`. `--context` stays capped at 262,144 tokens on XPU (default 16,384), below the checkpoint's 1,048,576 (#6746). Thanks to @tolewis.
 
