@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Inkling 2 on Metal: load and serve 4-bit MLX affine quantized (mlx-q4g64) checkpoints with exact dequant/pair-sum Metal kernels verified 0-ULP across 8 planted controls (@gilby, #5208).
+
 - Windows CI: guard POSIX mode/mmap/setenv helpers and path separators in host tests so `zig-windows` compiles and runs cleanly (#7185).
 
 ## 1.4.1
