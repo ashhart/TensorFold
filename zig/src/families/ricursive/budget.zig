@@ -1,28 +1,25 @@
-//! What a Ripple load on Metal may hold: llama's ledger and limit, and the longest context Ripple's caches fit.
+//! What a Ripple load on Metal may hold: core's load budget and stream ledger over Ripple's caches.
 const std = @import("std");
 const cfg = @import("config.zig");
 const st = @import("state.zig");
-const llama = @import("../llama/budget.zig");
+const load = @import("../../core/load_budget.zig");
 
-pub const Ledger = llama.Ledger;
-pub const caches = llama.caches;
-pub const admitStream = llama.admitStream;
+pub const Ledger = load.Ledger;
+pub const caches = load.caches;
+pub const admitStream = load.admitStream;
 
 /// A stream's ledger bytes from admission to release: its caches, and its drafter ring if it drafts.
 pub fn charge(c: *const cfg.Config, capacity: usize, drafts: bool, ring: u64) u64 {
     return st.cacheBytes(c, capacity) + (if (drafts) ring else 0);
 }
 
+fn streamBytes(c: *const cfg.Config, n: usize) usize {
+    return st.cacheBytes(c, n + 1);
+}
+
 /// The longest context whose stream (its caches and logits row) fits in `bytes`, at most `most`.
 pub fn longest(c: *const cfg.Config, bytes: u64, most: usize) usize {
-    if (st.cacheBytes(c, 2) > bytes) return 0;
-    var lo: usize = 1;
-    var hi: usize = most;
-    while (lo < hi) {
-        const mid = lo + (hi - lo + 1) / 2;
-        if (st.cacheBytes(c, mid + 1) <= bytes) lo = mid else hi = mid - 1;
-    }
-    return lo;
+    return load.longest(c, streamBytes, bytes, most);
 }
 
 /// The longest context whose first stream fits in `bytes` with its drafter ring (`ring`; 0 without a drafter).
@@ -54,4 +51,8 @@ test "ricursive budget: a 262,144-token stream's caches fit 17 GiB, not 16" {
     try std.testing.expect(longest(&c, 17 * gib, 1 << 20) >= 262144);
     try std.testing.expect(longest(&c, 16 * gib, 1 << 20) < 262144);
     try std.testing.expectEqual(@as(usize, 0), longest(&c, 1 << 20, 1 << 20));
+}
+
+test {
+    _ = load;
 }
