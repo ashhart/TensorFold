@@ -283,7 +283,7 @@ test "Qwen4 TFQ pack admission: sidecar configs without quantization_config admi
     const bad_hidden = try subFrom(t.allocator, sidecar_cfg, "\"hidden_size\":2048", "\"hidden_size\":2560");
     defer t.allocator.free(bad_hidden);
 
-    for ([_]Pack{ .ultra, .pro, .balanced, .compact }) |pack| {
+    for ([_]Pack{ .ultra, .pro, .balanced, .compact, .micro }) |pack| {
         const s = try shape.parseWithSidecar(t.allocator, sidecar_cfg, pack);
         try t.expectEqual(shape.Format.tfq, s.format);
         try t.expectEqual(pack, s.pack);
