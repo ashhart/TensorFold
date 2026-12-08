@@ -110,6 +110,11 @@ pub fn context(comptime H: type, comptime serve: anytype) !void {
             out.* = 0;
             return 0;
         }
+        fn attr(out: *c_int, a: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            if (a != .max_shared_memory_per_block_optin) return 1;
+            out.* = 98_304;
+            return 0;
+        }
         fn retain(out: *cuda.abi.Context, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
             out.* = @ptrFromInt(0x3254);
             return 0;
@@ -129,6 +134,7 @@ pub fn context(comptime H: type, comptime serve: anytype) !void {
     };
     var gpu: Gpu = undefined;
     gpu.driver.api.cuDeviceGet = Fake.device;
+    gpu.driver.api.cuDeviceGetAttribute = Fake.attr;
     gpu.driver.api.cuDevicePrimaryCtxRetain = Fake.retain;
     gpu.driver.api.cuCtxSetCurrent = Fake.current;
     gpu.driver.api.cuDevicePrimaryCtxRelease_v2 = Fake.release;
