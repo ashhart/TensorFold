@@ -369,6 +369,17 @@ test "environment: the Metal Qwen and slide-learning switches take their forms, 
     try t.expect(!(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", null, false)) and !(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", " ", false)) and !(try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "0", false)) and try e.value(bool, "TF_INKLING2_FEWER_LAUNCHES", "1", false));
 }
 
+test "environment: GLM's Metal window log and profile settings are refused by name at a Metal start, and blank is unset" {
+    for ([_][2][]const u8{ .{ "GLM_WINDOWS", "yes" }, .{ "GLM_PROFILE_TAPE", "2" }, .{ "GLM_PROFILE_ROWS", "0" }, .{ "GLM_PROFILE_ROWS", "17" }, .{ "GLM_PROFILE_ROWS", "4;2" }, .{ "GLM_PROFILE_AT", "x" } }) |c| {
+        const why = try e.refusal(a, Env{ .name = c[0], .raw = c[1] }, .{ .metal = true }) orelse return error.TestExpectedRefusal;
+        defer a.free(why);
+        try t.expect(std.mem.startsWith(u8, why, c[0]));
+    }
+    for ([_][:0]const u8{ "GLM_WINDOWS", "GLM_PROFILE_TAPE" }) |name| for ([_]?[]const u8{ null, "", "0" }) |raw| try t.expect(!(try e.value(bool, name, raw, false)));
+    try t.expectEqual(@as(?u64, null), try e.parse("GLM_PROFILE_ROWS", " "));
+    try t.expectEqual(@as(?u32, null), try e.value(?u32, "GLM_PROFILE_AT", "", null));
+}
+
 test "rank aliases name their flag and refuse from their retirement release" {
     const Row = struct { name: [:0]const u8, scope: e.Scope, flag: []const u8 };
     const rows = [_]Row{

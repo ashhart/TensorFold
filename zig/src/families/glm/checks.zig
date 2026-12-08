@@ -107,8 +107,10 @@ pub fn forced(e: *Engine, prompt: []const u32, reply: []const u32) !struct { sam
 pub fn profile(e: *Engine, depth: u32, reps: usize, only: bool, parts: bool) !void {
     const d: u32 = if (e.w.mtp == null) 0 else @min(depth, st.max_rows - 1);
     if (d > 0) return profileRows(e, d, d + 1, reps, only, parts);
-    var it = std.mem.tokenizeScalar(u8, if (platform.c.getenv("GLM_PROFILE_ROWS")) |v| std.mem.span(v) else "1", ','); // copy windows' rows, without the MTP head
-    while (it.next()) |v| try profileRows(e, 0, std.math.clamp(std.fmt.parseInt(u32, v, 10) catch 1, 1, st.max_rows), reps, only, parts);
+    const raw = platform.environment.rawText("GLM_PROFILE_ROWS");
+    const text = if (try platform.environment.value(?u64, "GLM_PROFILE_ROWS", raw, null) == null) "1" else raw.?;
+    var it = std.mem.tokenizeScalar(u8, text, ','); // copy windows' rows, without the MTP head
+    while (it.next()) |v| try profileRows(e, 0, @min(std.fmt.parseInt(u32, std.mem.trim(u8, v, " "), 10) catch unreachable, st.max_rows), reps, only, parts);
 }
 
 fn profileRows(e: *Engine, d: u32, R: u32, reps: usize, only: bool, parts: bool) !void {
@@ -198,7 +200,7 @@ pub fn profilePrompt(e: *Engine, prompt: []const u32, reps: usize, only: bool, p
     const pr = &(e.pr orelse return error.NoPromptPath);
     const C = fwd.Class;
     // GLM_PROFILE_AT=N: the chunk at position N, the prompt's rows before it run first (the caches a long prompt has)
-    const at: u32 = if (platform.c.getenv("GLM_PROFILE_AT")) |v| @intCast(@min(try std.fmt.parseInt(usize, std.mem.span(v), 10), prompt.len - 1)) else 0;
+    const at: u32 = if (try platform.environment.read(?u32, "GLM_PROFILE_AT", null)) |n| @intCast(@min(n, prompt.len - 1)) else 0;
     const rows: u32 = @intCast(@min(prompt.len - at, pr.rows));
     if (at + rows + 1 > e.s.cap) return error.ContextFull;
     const pool = mtl.objc.Pool.push();
@@ -220,7 +222,7 @@ pub fn profilePrompt(e: *Engine, prompt: []const u32, reps: usize, only: bool, p
     const times = try e.gpa.alloc(f64, reps);
     defer e.gpa.free(times);
     const run: Run = .{ .e = e, .pr = pr, .rows = rows, .at = at, .times = times };
-    if (parts and platform.c.getenv("GLM_PROFILE_TAPE") != null) return profileTaped(run); // routes and lists played
+    if (parts and try platform.environment.read(bool, "GLM_PROFILE_TAPE", false)) return profileTaped(run); // routes and lists played
     const P = fwd.Part;
     const classes = if (parts) [_]u32{ P.bit("mla_proj"), P.bit("mla_cache"), P.bit("mla_absorb"), P.bit("mla_select"), P.bit("mla_attn"), P.bit("mla_unabs"), P.bit("mla_out"), P.bit("kda_in"), P.bit("kda_pre"), P.bit("kda_scan"), P.bit("kda_post"), P.bit("kda_out"), P.bit("hc_mix"), P.bit("r_router"), P.bit("r_topk"), P.bit("e_gateup"), P.bit("e_down"), P.bit("s_gateup"), P.bit("s_down"), P.bit("combine") } else [_]u32{ C.hc, C.kda, C.mla, C.dense, C.route, C.routed, C.shared, C.exchange, C.combine, C.ends, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     var all: u32 = 0;
