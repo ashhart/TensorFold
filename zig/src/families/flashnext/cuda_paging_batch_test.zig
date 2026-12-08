@@ -103,6 +103,7 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             k.tiles.fact_fold = fun(&driver, 2);
             k.lane = fun(&driver, 3);
             k.select = fun(&driver, 4);
+            k.select_cl = null;
             var s: B.Scratch = undefined;
             s.mixed = 0x100000000;
             s.xsm = 0x200000000;
