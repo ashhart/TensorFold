@@ -56,8 +56,10 @@ test "lora zero skip: unset or 0 serves main's dense output kernel; exactly 1 op
 
 test "lora zero skip: any value but 0 or 1 refuses the kernels' load" {
     defer _ = env.unsetenv("TF_LORA_ZERO_SKIP");
+    try t.expectError(error.InvalidEnvironment, @import("sys").environment.value(bool, "TF_LORA_ZERO_SKIP", "", false));
     var d: cuda.Driver = .{ .lib = undefined, .api = undefined };
     for ([_][:0]const u8{ "", "2", "true", "on", " 1", "1 ", "01" }) |v| {
+        if (@import("builtin").os.tag == .windows and v.len == 0) continue; // _putenv_s("", ...) unsets on Windows
         try t.expectEqual(@as(c_int, 0), env.setenv("TF_LORA_ZERO_SKIP", v.ptr, 1));
         try t.expectError(error.InvalidEnvironment, train_ops.Kernels.load(&d));
     }

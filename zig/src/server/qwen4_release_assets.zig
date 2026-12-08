@@ -123,14 +123,16 @@ test "Qwen4 release assets: old Ultra and V2b select the same digest-checked bun
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const dir = try std.fmt.allocPrint(mem, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const want_json = try std.fs.path.join(mem, &.{ "release", "share", "tensorfold", "tokenizers", "qwen4-ultra", "tokenizer.json" });
+    const want_jinja = try std.fs.path.join(mem, &.{ "release", "share", "tensorfold", "tokenizers", "qwen4-ultra", "chat_template.jinja" });
     for ([_][]const u8{
         @embedFile("fixtures/qwen4-tfq-ultra-config.json"),
         @embedFile("fixtures/qwen4-tfq-v2b-config.json"),
     }) |config| {
         try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = config });
         const selected = (try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)).?;
-        try std.testing.expectEqualStrings("release/share/tensorfold/tokenizers/qwen4-ultra/tokenizer.json", selected.json);
-        try std.testing.expectEqualStrings("release/share/tensorfold/tokenizers/qwen4-ultra/chat_template.jinja", selected.jinja);
+        try std.testing.expectEqualStrings(want_json, selected.json);
+        try std.testing.expectEqualStrings(want_jinja, selected.jinja);
         try tmp.dir.writeFile(io, .{ .sub_path = "tokenizer_config.json", .data = "{}" });
         var why: Why = .{};
         try std.testing.expectError(error.Qwen4TokenizerDigest, loadAt(mem, io, dir, "release/bin/tensorfold-native", .{}, &why));

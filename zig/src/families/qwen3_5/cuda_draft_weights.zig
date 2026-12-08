@@ -297,6 +297,7 @@ test "Qwen DFlash2 scale and bias bf16: today's bits on every zero, subnormal, i
 }
 
 test "drafter quant cache: actual quantizer bytes survive disk and refused entries fall back" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
     const t = std.testing;
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();

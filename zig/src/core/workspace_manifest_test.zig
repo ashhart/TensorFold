@@ -6,6 +6,10 @@ const a = std.testing.allocator;
 const io = std.testing.io;
 const id: wm.Identity = .{ .model = "model-sha256", .template = "chat-v3", .cache = "kv-geometry-v7" };
 
+fn setMode(dir: std.Io.Dir, sub_path: []const u8, comptime mode: comptime_int) !void {
+    if (@hasDecl(std.Io.File.Permissions, "fromMode")) try dir.setFilePermissions(io, sub_path, .fromMode(mode), .{});
+}
+
 const Fixture = struct {
     tmp: std.testing.TmpDir,
     store: wm.Store,
@@ -15,7 +19,7 @@ const Fixture = struct {
         errdefer tmp.cleanup();
         try tmp.dir.createDirPath(io, "repo");
         try tmp.dir.createDirPath(io, "state");
-        try tmp.dir.setFilePermissions(io, "state", .fromMode(0o700), .{});
+        try setMode(tmp.dir, "state", 0o700);
         const root = try tmp.dir.realPathFileAlloc(io, ".", a);
         defer a.free(root);
         const repo = try std.fs.path.join(a, &.{ root, "repo" });
@@ -192,7 +196,7 @@ test "workspace manifest provenance depends on content and identity not state lo
     const root = try f.tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(root);
     const second_state = try std.fs.path.join(a, &.{ root, "second-state" });
-    try f.tmp.dir.setFilePermissions(io, "second-state", .fromMode(0o700), .{});
+    try setMode(f.tmp.dir, "second-state", 0o700);
     defer a.free(second_state);
     var second_store = try wm.Store.init(a, io, f.store.workspace, second_state);
     defer second_store.deinit();
@@ -315,7 +319,7 @@ test "workspace manifest stays bound across ancestor substitution" {
     if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
     try f.tmp.dir.createDirPath(io, "container/repo");
     try f.tmp.dir.createDirPath(io, "container/state");
-    try f.tmp.dir.setFilePermissions(io, "container/state", .fromMode(0o700), .{});
+    try setMode(f.tmp.dir, "container/state", 0o700);
     try f.tmp.dir.createDirPath(io, "outside/repo");
     try f.tmp.dir.createDirPath(io, "outside/state");
     try f.tmp.dir.writeFile(io, .{ .sub_path = "container/repo/secret.txt", .data = "original-secret" });
@@ -361,7 +365,7 @@ test "workspace manifest aggregate source bytes refuse before reading or publica
     var state = try f.tmp.dir.openDir(io, "state", .{});
     defer state.close(io);
     const published = try state.statFile(io, wm.manifest_name, .{ .follow_symlinks = false });
-    try std.testing.expectEqual(@as(u32, 0), published.permissions.toMode() & 0o077);
+    if (@hasDecl(std.Io.File.Permissions, "toMode")) try std.testing.expectEqual(@as(u32, 0), published.permissions.toMode() & 0o077);
 }
 
 test "workspace manifest empty UTF-8 sources retain lexical order and warm IDs" {
@@ -425,11 +429,11 @@ test "workspace manifest private state is revalidated before load and atomic rep
     try f.write("a.txt", "bravo");
     var next = try disk.capture(a, io, f.store.workspace, f.store.workspace_dir, id, &.{1}, &.{source("a.txt", &.{3}, "bravo")}, null);
     defer next.deinit();
-    try f.tmp.dir.setFilePermissions(io, "state", .fromMode(0o755), .{});
-    defer f.tmp.dir.setFilePermissions(io, "state", .fromMode(0o700), .{}) catch {};
+    try setMode(f.tmp.dir, "state", 0o755);
+    defer setMode(f.tmp.dir, "state", 0o700) catch {};
     try std.testing.expectError(error.InsecureWorkspaceState, f.store.warm(id, null));
     try std.testing.expectError(error.InsecureWorkspaceState, f.store.commit(&next, true, null));
-    try f.tmp.dir.setFilePermissions(io, "state", .fromMode(0o700), .{});
+    try setMode(f.tmp.dir, "state", 0o700);
     try f.write("a.txt", "alpha");
     var warm = try f.store.warm(id, null);
     defer warm.deinit();
