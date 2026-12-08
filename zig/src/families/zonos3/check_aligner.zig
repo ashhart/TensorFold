@@ -6,7 +6,7 @@ const gen = @import("generate.zig");
 const on_metal = @hasDecl(z3, "gpu");
 const cuda = if (on_metal) void else @import("cuda");
 
-/// The aligner on a device of its own: Metal's, or a CUDA context with the cuBLAS handle the decoder would give it.
+/// The aligner on a device of its own: Metal's, or a CUDA context.
 const Dev = if (on_metal) struct {
     g: *z3.gpu.Gpu,
 
@@ -23,8 +23,6 @@ const Dev = if (on_metal) struct {
     driver: cuda.Driver,
     ctx: cuda.Context,
     stream: cuda.Stream,
-    ws: cuda.DeviceBuffer,
-    blas: z3.blas.Blas,
 
     fn open(d: *Dev, _: std.mem.Allocator) !void {
         d.driver = try cuda.Driver.open();
@@ -32,20 +30,14 @@ const Dev = if (on_metal) struct {
         d.ctx = try cuda.Context.init(&d.driver, 0);
         errdefer d.ctx.deinit();
         d.stream = try cuda.Stream.init(&d.driver, true);
-        errdefer d.stream.deinit();
-        d.ws = try cuda.DeviceBuffer.alloc(&d.driver, 32 << 20);
-        errdefer d.ws.free();
-        d.blas = try z3.blas.Blas.open(d.ws.ptr, 32 << 20);
     }
     fn close(d: *Dev) void {
-        d.blas.close();
-        d.ws.free();
         d.stream.deinit();
         d.ctx.deinit();
         d.driver.close();
     }
     fn aligner(d: *Dev, gpa: std.mem.Allocator, io: std.Io, weights: []const u8) !*z3.aligner.Aligner {
-        return z3.aligner.Aligner.create(gpa, io, &d.driver, d.stream, weights, &d.blas);
+        return z3.aligner.Aligner.create(gpa, io, &d.driver, d.stream, weights);
     }
 };
 

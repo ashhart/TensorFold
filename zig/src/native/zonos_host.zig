@@ -23,7 +23,6 @@ pub const Options = struct {
 };
 /// Who knows the pool: the device bytes a load may still take, on the context given.
 pub const Admit = struct { ptr: *anyopaque, room: *const fn (*anyopaque, *const dev.Context) anyerror!u64 };
-
 /// A refused load's sizes, in bytes.
 pub const Refusal = struct { need: u64 = 0, room: u64 = 0 };
 pub const sizes = @import("zonos_sizes.zig");
@@ -36,7 +35,6 @@ pub const laneBytes = sizes.laneBytes;
 pub fn codecOptions(frames: u32) z3.codec.Options {
     return .{ .max_frames = frames, .pass_frames = @min(frames, (z3.codec.Options{}).pass_frames) };
 }
-
 /// Requests at once a server may ask for.
 pub const max_parallel = 16;
 
@@ -53,7 +51,6 @@ const Door = struct {
         return error.InsufficientDeviceMemory;
     }
 };
-
 /// The frame budget and the prompt rows a context leaves.
 pub fn budget(context: u32, max_frames: ?u32) !struct { frames: u32, prompt: u32 } {
     if (context < 1025 or context > cfg.max_seqlen) return error.BadZonosContext;
