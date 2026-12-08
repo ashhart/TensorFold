@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: a forced-path sweep forces every Inkling 2 and Qwen3.5 kernel/path switch in turn and requires the default's output bytes (`zig build test-forced-path-host`, docs/forced-path-sweep.md).
+
 - DeepSeek-V4.1 drafting: add opt-in `TF_DSV41_SAMPLED_CAL` (default off) with `SplitCal` to separate greedy (`T=0`) and sampled (`T>0`) acceptance calibration in DSpark without cross-regime contamination (#6995). Thanks to @mimeding.
 
 - HIP Flash Next: add routed ModelOpt NVFP4 experts for Qwen4-35B-A3B with verified wave32 kernel contracts (@AbrahamCete, #7145).
@@ -571,7 +573,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - `tensorfold tune`: a knob catalog, an exactness-gated sweep runner and per-device profiles (no device probe yet).
 
 - `tensorfold pull`: expand intermediate DNS lookup queues to 128 slots and close the queue on timeout cancellation so multi-address CDN hosts (16+ records) no longer deadlock (#6748, fixes #6716).
-- tests: a forced-path sweep for Qwen3.5/Qwen3.8 and Inkling 2. Every registered setting that selects a kernel or path is in one generated table (`docs/forced-path-sweep.md`: 104 switches, 177 alternatives) with its default, its alternatives and whether tokens must stay equal; `zig build test-forced-path-host` checks the table and seeded host outputs without a device, and the `device-FAMILY-BACKEND` steps compare each alternative's token ids with the default on a GPU. Settings main gained since the table was written are classified too (`TF_QWEN_BYTEHINGE_EMBED`, `TF_QWEN_INT8_TILES`, `TF_QWEN_LAZY_SAVE`, `TF_QWEN_PROMPT_COOP`, `TF_INKLING2_COMMIT_VISITS`, `TF_INKLING2_PREFILL_CHUNKS`, `TF_INKLING2_RELBIAS`, `TF_INK2_GPU_TOKENS`); their device arms have not run yet. No serving default changes (#5678).
 
 - Qwen3.5 on CUDA: the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window; a host test holds the round to the lanes' host acceptance on chains and trees (#5931, refs #3628). Thanks to @bikepresentball.
 - Qwen3.5 on CUDA, opt-in and off by default: with `TF_QWEN35_GPU_ACCEPT=1` the drafted verify's acceptance runs on the shared GPU tree round, one launch and one small result a window. Unset, acceptance stays on the host and no tree-round kernel loads. A host test holds the round to the lanes' host acceptance on chains and trees; the two have not been compared on a GPU yet (#5931, refs #3628). Thanks to @bikepresentball.
