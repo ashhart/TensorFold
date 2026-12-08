@@ -3,6 +3,7 @@
 #include "tfq5_moe.cuh"
 #include "tfq5_rows.cuh"
 #include "tfq5_moe_grouped.cuh"
+#include "tfq5_moe_mma.cuh"
 
 // Batched input su * FWHT-128 -> fp16 x_rot for prefill GEMM.
 extern "C" __global__ __launch_bounds__(32) void tf_tfq5_fwht_x(

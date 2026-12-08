@@ -45,7 +45,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const side = try shared.fork(self, native, n);
                 const sl: u32 = @intCast(s.slots);
                 if (self.k.tfq5_grouped != null and cuda.tfq5_prompt.takes(n)) {
-                    const p: cuda.tfq5_prompt.Pass = .{ .x = s.mixed, .x_stride = dims, .picks = picks, .pick_stride = sl, .ey = s.y, .out_slot_stride = sl, .rows = n, .top_k = sl - 1, .mode = .swiglu_plain, .in_f32 = false, .out_f32 = true };
+                    // TF_FLASHNEXT_TFQ5_MMA: prompt passes on FP16 MMA, decode keeps the per-pair kernels
+                    const p: cuda.tfq5_prompt.Pass = .{ .x = s.mixed, .x_stride = dims, .picks = picks, .pick_stride = sl, .ey = s.y, .out_slot_stride = sl, .rows = n, .top_k = sl - 1, .mode = .swiglu_plain, .in_f32 = false, .out_f32 = true, .mma = self.k.forms.tfq5_mma };
                     try cuda.tfq5_prompt.launch(self.k.tfq5_grouped.?, self.k.router, plan, self.stream, tl.layer, p, s.moe_act, s.cap * s.slots * wt.moe_w * 2);
                 } else try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, .swiglu_plain, false, true);
                 if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);

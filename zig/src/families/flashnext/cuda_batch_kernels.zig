@@ -54,6 +54,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             fact_rows: usize = 64, // TF_FLASHNEXT_FACT_ROWS (maxInt: never)
             readout_fused: bool = true, // TF_FLASHNEXT_READOUT_FUSED
             tfq3_mma: bool = false, // TF_FLASHNEXT_TFQ3_MMA
+            tfq5_mma: bool = false, // TF_FLASHNEXT_TFQ5_MMA
 
             pub fn resolve() Forms {
                 return .{
@@ -66,6 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .fact_rows = @import("cuda_nvfp4_tile.zig").factRows(),
                     .readout_fused = @import("readout_fused.zig").on(),
                     .tfq3_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ3_MMA", false) catch false,
+                    .tfq5_mma = @import("sys").environment.read(bool, "TF_FLASHNEXT_TFQ5_MMA", false) catch false,
                 };
             }
 
