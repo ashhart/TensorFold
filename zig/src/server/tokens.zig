@@ -170,7 +170,7 @@ fn tokenLimitReply(srv: *Server, a: Allocator, count: usize) errors.Refused!Valu
 }
 
 test "HTTP limits: strict tokenization caps ids before reply arrays while unset preserves them" {
-    const name = @import("core").resource_limits.switch_name;
+    const name = @import("resource_limits").switch_name;
     const saved = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
     defer {
         _ = if (saved) |v| @import("sys").env.setenv(name, v, 1) else @import("sys").env.unsetenv(name);
