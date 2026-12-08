@@ -177,3 +177,16 @@ test "EXLR8 variant reaches the native request without changing the default" {
         try std.testing.expectEqualStrings(variant, opened.variant.?);
     }
 }
+
+test "--loop-adapter reaches the native request beside --loops" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    var args: Args = .{};
+    try std.testing.expect(try cudaFlag(a, &args, "--loops", "3", &u));
+    try std.testing.expect(try cudaFlag(a, &args, "--loop-adapter", "/m/ckpt_200.safetensors", &u));
+    const request = try cli.request(a, "d", "qwen3_5", args);
+    try std.testing.expectEqual(@as(?u32, 3), request.loops);
+    try std.testing.expectEqualStrings("/m/ckpt_200.safetensors", request.loop_adapter.?);
+}
