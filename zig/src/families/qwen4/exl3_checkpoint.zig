@@ -1,6 +1,7 @@
 //! Qwen4 EXL3 checkpoints: MUL1/MCG/3inst matrix tiles with either inline PLE shards or a disk-mapped n-gram sidecar.
 const std = @import("std");
 const core = @import("core");
+const canonicalModelType = @import("checkpoint_config").canonicalModelType;
 const cfg = @import("config.zig");
 const f = @import("fields.zig");
 const st = core.safetensors;
@@ -12,17 +13,17 @@ pub const row_dim = 128;
 pub const expert_projections = [_][]const u8{ "gate_proj", "up_proj", "down_proj" };
 
 pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u8) bool {
-    if (!std.mem.eql(u8, tag, "qwen4_exp")) return false;
+    if (!std.mem.eql(u8, canonicalModelType(tag), "qwen4_exp")) return false;
     const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
     defer a.free(path);
-    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return false;
+    const config = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 24)) catch return false;
     defer a.free(config);
     const doc = std.json.parseFromSlice(std.json.Value, a, config, .{}) catch return false;
     defer doc.deinit();
     if (doc.value != .object) return false;
     const root = doc.value.object;
     const mt = root.get("model_type") orelse return false;
-    if (!f.word(mt, "qwen4_moe") and !f.word(mt, "qwen4_exp")) return false;
+    if (mt != .string or !std.mem.eql(u8, canonicalModelType(mt.string), "qwen4_exp")) return false;
     const quant = root.get("quantization_config") orelse return false;
     if (quant != .object) return false;
     return f.word(quant.object.get("quant_method") orelse return false, "exl3");
