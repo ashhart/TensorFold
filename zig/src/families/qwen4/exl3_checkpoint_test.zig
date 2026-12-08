@@ -12,6 +12,43 @@ const ngram = @import("hybrid_ngram");
 
 const a = std.testing.allocator;
 
+test "Qwen4 EXL3 admission recognizes both model type spellings only for EXL3" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const tags = .{ "qwen4_exp", "qwen4_moe" };
+    inline for (tags) |declared| {
+        const prefix = "{\"model_type\":\"" ++ declared ++ "\",\"quantization_config\":{\"quant_method\":";
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = prefix ++ "\"exl3\"}}" });
+        inline for (tags) |tag| try std.testing.expect(exl3.matches(a, io, dir, tag));
+        try std.testing.expect(!exl3.matches(a, io, dir, "qwen4"));
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = prefix ++ "\"mlx\"}}" });
+        inline for (tags) |tag| try std.testing.expect(!exl3.matches(a, io, dir, tag));
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4\",\"quantization_config\":{\"quant_method\":\"exl3\"}}" });
+    try std.testing.expect(!exl3.matches(a, io, dir, "qwen4_exp"));
+}
+
+test "Qwen4 EXL3 admission uses the family loader's config.json read limit" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    const json = "{\"model_type\":\"qwen4_exp\",\"quantization_config\":{\"quant_method\":\"exl3\"}}";
+    const limit = 16 << 20;
+    const padded = try a.alloc(u8, limit);
+    defer a.free(padded);
+    @memcpy(padded[0..json.len], json);
+    @memset(padded[json.len..], ' ');
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = padded[0 .. limit - 1] });
+    try std.testing.expect(exl3.matches(a, io, dir, "qwen4_exp"));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = padded });
+    try std.testing.expect(!exl3.matches(a, io, dir, "qwen4_exp"));
+}
+
 const Recording = struct {
     pub const Buffer = []u8;
     live: usize = 0,
