@@ -1,3 +1,4 @@
+import { currentIntlLocale } from '../lib/preferences/current-locale'
 import { statusText } from '../lib/preferences/display'
 import { OriginalDiagnostic } from './OriginalDiagnostic'
 import { useAuthoredText } from '../lib/preferences/useAuthoredText'
