@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA families: validate token ids against each family's embedding vocabulary size at admission and before staging/graph rounds across 11 CUDA families, refusing out-of-range ids before GPU lookup (#3044).
+
 - Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - ZONOS3 Mini: add optional `text_normalization` via Zyphra's `zyphra-textnorm` library (`TENSORFOLD_LIBZYPHRA_TEXTNORM`), supporting all 44 grammar language codes while leaving replies unchanged when unset or false (#3874). Thanks to @BobClawblaw.
