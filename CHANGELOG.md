@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: the release served at two ranks (`--tp 2`) on two GB10s, each rank on its half of the routed experts, rank 1 replaying rank 0's model calls, with the bundled DSpark draft and the release's conformance profile (#6679, refs #4926). Thanks to @Bizuayeu.
+
 - Server: add `POST /v1/responses/input_tokens` (and `/responses/input_tokens`) returning the exact prompt token count `POST /v1/responses` would prefill without generating, matching all Responses refusals and rejecting `--compact-at` and `--cortheon` turns by name (#3537).
 
 - HIP Flash Next: support HF model.language_model prefix, stored BF16 dense projections, and host-LUT FP8 PLE (@AbrahamCete, #7134).
