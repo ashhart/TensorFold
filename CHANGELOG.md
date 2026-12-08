@@ -4,6 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: size QSA workspaces and grids to live context, skip score/selection work in dense-only calls, and retain full-context admission bounds (#6732, refs #6557).
 - Qwen3.5-27B on Metal: added the dormant `fabric/stage` pipeline-ring stage binding (`qwen27_stage.zig`, `Model.loadStage`, stage-scoped layer loading and keeps) and `tf-qwen27-stage` tool (#2375, @jschmied).
 
 - CUDA: DeepSeek-V4.1 release weights are planned and staged at worlds 1, 2 and 4 from their stored FP8, BF16 and MXFP4 bytes, with 200,004 Engram rows verified per rank (#3531, refs #3527). Thanks to @laudney.
@@ -642,8 +643,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CLI: add unified `--tfq` pull flag (with `--tfq5` alias), quality tier aliases, and codec grades 15..50 (step 5) with fail-closed tier lookup (#5658).
 
 - Qwen4 CUDA: report exact input-table residency and support explicit BF16 device or mapped-host embedding placement; unset keeps existing row lookup (#6381).
-
-- Qwen4 CUDA: size QSA workspaces and grids to live context, skip score/selection work in dense-only calls, and retain full-context admission bounds (#6732, refs #6557).
 - Qwen4: ordinary prefill projects only its last requested LM-head row; all-row verification, logprobs and traces retain their logits (#6569).
 - Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#3686).
 - Paged prompt caches report bounded miss reasons through request diagnostics and metrics, preserving reply bytes when cache diagnostics are off (#6730, fixes #3686).
