@@ -6,16 +6,6 @@ const engine = @import("cuda_engine.zig");
 const page_rows = @import("cuda_state.zig").page_rows;
 const Stream = @import("lanes").Stream;
 
-/// Image passes require the server's content key; text without a key retains its token identity.
-pub fn cacheKey(s: *const Stream) ?[]const u32 {
-    if (s.key.len != 0) return if (s.key.len == s.prompt_len) s.key else null;
-    return if (s.images.len == 0) s.prompt() else null;
-}
-
-pub fn cacheable(s: *const Stream) bool {
-    return s.prompt_logprobs == null and !s.untaught and s.embedding == null and cacheKey(s) != null;
-}
-
 /// Below 4 states a stream: that many, the --prompt-cache-gib they need beside TF_KV_SHARE (null: none), and the most.
 pub fn advice(states: usize, parallel: usize, l: kv.Layout, planned: ?kv.Budget) ?struct { states: usize, gib: ?u64, most: usize } {
     const want = 4 * parallel;
@@ -85,13 +75,6 @@ test "TF_GLM_KV_SHARE: a count or anything else is refused; empty and 0 asked fo
     try std.testing.expect(!moved("0"));
 }
 
-/// The images a query carries, in the store's terms (none allocated for text); the caller frees them.
-fn images(gpa: std.mem.Allocator, s: []const @import("lanes").stream.Image) ![]kp.Image {
-    const out = try gpa.alloc(kp.Image, s.len);
-    for (s, out) |i, *o| o.* = .{ .at = i.at, .tokens = i.tokens, .gh = i.gh, .gw = i.gw, .hash = i.hash };
-    return out;
-}
-
 /// The store the server attached to rank 0's pages (null: none, or another rank).
 pub fn of(e: *const engine.Engine) ?kp.Prompts {
     const p = e.pages orelse return null;
@@ -104,9 +87,9 @@ pub const Owner = struct { pending: ?*engine.Kept = null };
 /// Before a prompt pass: the deepest kept state's pages in `adopt` (held for the stream), the state in `owner`.
 pub fn begin(e: *engine.Engine, s: *Stream, owner: *Owner, adopt: *std.ArrayList(u32)) !kp.Plan {
     const prompts = of(e) orelse return error.NoPromptStore;
-    const ims = try images(e.gpa, s.images);
+    const ims = try kp.images(e.gpa, s.images);
     defer e.gpa.free(ims);
-    var q: kp.Query = .of(cacheKey(s) orelse return error.ImageCacheKeyRequired);
+    var q: kp.Query = .of(kp.cacheKey(s) orelse return error.ImageCacheKeyRequired);
     q.images = ims;
     q.salt = s.cache_salt;
     q.starts = s.chunks;
@@ -145,7 +128,7 @@ pub const Keeps = struct {
         if (n > ids.len) return;
         const path = k.e.gpa.alloc(u32, n) catch return;
         defer k.e.gpa.free(path);
-        const ims = images(k.e.gpa, k.images) catch return;
+        const ims = kp.images(k.e.gpa, k.images) catch return;
         defer k.e.gpa.free(ims);
         var q: kp.Query = .of(k.prompt);
         q.images = ims;
@@ -158,7 +141,7 @@ pub const Keeps = struct {
 
 /// The same content key names lookup and every completed or interrupted keep.
 pub fn marks(e: *engine.Engine, slot: u32, s: *const Stream, at: []const u32, keeps: *Keeps) ?engine.Marks {
-    keeps.* = .{ .e = e, .slot = slot, .prompt = cacheKey(s) orelse return null, .images = s.images, .salt = s.cache_salt, .starts = s.chunks };
+    keeps.* = .{ .e = e, .slot = slot, .prompt = kp.cacheKey(s) orelse return null, .images = s.images, .salt = s.cache_salt, .starts = s.chunks };
     // A cancellation can keep its last completed cut even when no later mark was scheduled.
     return .{ .at = at, .ctx = keeps, .call = Keeps.at, .interrupted = Keeps.at };
 }

@@ -10,6 +10,29 @@ pub const Plan = struct { from: u32 = 0, marks: []const u32 = &.{}, why: why.Why
 /// An image's exact identity, as the store compares it beside the key (cache_images.Identity, core-side).
 pub const Image = struct { at: u32, tokens: u32, gh: u32, gw: u32, hash: u64 };
 
+/// A request's images (lanes.stream.Image) as the store compares them; none allocated for text, the caller frees them.
+pub fn images(gpa: std.mem.Allocator, list: anytype) ![]Image {
+    return imagesAs(Image, gpa, list);
+}
+
+/// `images` in the type `T` a store's own query takes (prompt_radix.Identity).
+pub fn imagesAs(comptime T: type, gpa: std.mem.Allocator, list: anytype) ![]T {
+    const out = try gpa.alloc(T, list.len);
+    for (list, out) |i, *o| o.* = .{ .at = i.at, .tokens = i.tokens, .gh = i.gh, .gw = i.gw, .hash = i.hash };
+    return out;
+}
+
+/// A request's (lanes.Stream's) words in the store: the server's content key, else its prompt; images need the key.
+pub fn cacheKey(s: anytype) ?[]const u32 {
+    if (s.key.len != 0) return if (s.key.len == s.prompt_len) s.key else null;
+    return if (s.images.len == 0) s.prompt() else null; // an image's placeholder words are alike for any picture
+}
+
+/// Whether a request's prompt keeps: a key, and no prompt logprobs, lesson or embedding.
+pub fn cacheable(s: anytype) bool {
+    return s.prompt_logprobs == null and !s.untaught and s.embedding == null and cacheKey(s) != null;
+}
+
 /// What a pass asks the store about (prompt_radix.Query as a family on the core pool gives it).
 pub const Query = struct {
     /// The words the store compares: the request's cache key, one word a model row; for text, the prompt.
@@ -25,6 +48,8 @@ pub const Query = struct {
     salt: ?u64 = null,
     /// The request's own chunk starts; empty: the store's grid.
     starts: []const u32 = &.{},
+    /// Where each of the request's messages begins (Request.message_starts); not a cut.
+    message_starts: []const u32 = &.{},
     /// Rows this pass prefills; null: the prompt's length.
     prefilled: ?u32 = null,
 
@@ -199,6 +224,42 @@ test "TF_KV_SHARE: --learn and --learn-conversations are refused by name, and se
     try testing.expectStringStartsWith(learnRefusal(false, true).?, "--learn-conversations writes");
     try testing.expect(std.mem.endsWith(u8, learnRefusal(true, false).?, "serve with one of the two"));
     try testing.expectEqual(@as(?[]const u8, null), learnRefusal(false, false));
+}
+
+test "a request keeps under its content key, else its words; images need the key; logprobs, lessons, embeddings none" {
+    const Request = struct {
+        key: []const u32 = &.{},
+        words: []const u32,
+        prompt_len: u32,
+        images: []const u8 = &.{},
+        prompt_logprobs: ?u32 = null,
+        untaught: bool = false,
+        embedding: ?u8 = null,
+        fn prompt(r: *const @This()) []const u32 {
+            return r.words;
+        }
+    };
+    const words = [_]u32{ 5, 6, 7, 8 };
+    const key = [_]u32{ 1, 2, 3, 4 };
+    var r: Request = .{ .words = &words, .prompt_len = 4 };
+    try testing.expectEqualSlices(u32, &words, cacheKey(&r).?);
+    r.key = &key;
+    try testing.expectEqualSlices(u32, &key, cacheKey(&r).?);
+    r.key = key[0..3]; // a key of another length names another prompt
+    try testing.expect(cacheKey(&r) == null and !cacheable(&r));
+    r.key = &.{};
+    r.images = &.{0};
+    try testing.expect(cacheKey(&r) == null);
+    r.key = &key;
+    try testing.expect(cacheable(&r));
+    r.prompt_logprobs = 1;
+    try testing.expect(!cacheable(&r));
+    r.prompt_logprobs = null;
+    r.untaught = true;
+    try testing.expect(!cacheable(&r));
+    r.untaught = false;
+    r.embedding = 0;
+    try testing.expect(!cacheable(&r));
 }
 
 const Pieces = struct {
