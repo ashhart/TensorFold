@@ -108,6 +108,7 @@ pub fn factsFor(at: Setup, drafting: bool, drafts: u8, c: *const costs.Costs) la
         .window_costs = c.window[0..c.windows],
         .shared_costs = c.shared[0..c.shareds],
         .mtp_step_ms = c.step_ms,
+        .shared_heads = c.windows > 0 or c.shareds > 0, // untimed: shared rounds would draft at the widest grant
     };
 }
 
