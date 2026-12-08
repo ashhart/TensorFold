@@ -73,7 +73,7 @@ pub fn run(comptime L: type, backend: anytype) !void {
         state.sink = sink;
         count = 0;
         var tokens: [9]u32 = @splat(3);
-        var stream = try lanes.Stream.init(t.allocator, .{ .id = "first-before-absorb", .prompt = &tokens, .max_new = 1 });
+        var stream = try lanes.Stream.init(t.allocator, .{ .id = "first-before-absorb", .prompt = &tokens, .max_new = 2 });
         defer stream.deinit(t.allocator);
         try t.expect(state.enter(&stream, tokens.len, 4096, 8192));
         state.leave();
