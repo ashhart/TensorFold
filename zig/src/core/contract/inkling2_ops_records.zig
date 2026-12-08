@@ -30,8 +30,21 @@ const prompt_64x16_usage = blk: {
     usage[4] = .{ .regs = 161, .static = 20480, .bound = 256 };
     break :blk usage;
 };
+/// The decode row-dot tiles' fixed source: sm_121 measured live by nvcc 13.0.88 (57 and 59 registers); other SMs pending.
+const rowdot_rows16_usage = blk: {
+    var usage = registry.none;
+    usage[4] = .{ .regs = 57, .static = 16384, .bound = 256 };
+    break :blk usage;
+};
+const rowdot_rows16_bf16_usage = blk: {
+    var usage = registry.none;
+    usage[4] = .{ .regs = 59, .static = 16384, .bound = 256 };
+    break :blk usage;
+};
 pub const pending = [_]registry.CudaRecord{
     .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_bf16_64x16", .symbol = "tf_ink2_rowdot_bf16_64x16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = prompt_64x16_usage, .later_pending = true },
+    .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_rows16", .symbol = "tf_ink2_rowdot_rows16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = rowdot_rows16_usage, .later_pending = true },
+    .{ .launch = .{ .name = "inkling2 ops tf_ink2_rowdot_rows16_bf16", .symbol = "tf_ink2_rowdot_rows16_bf16", .image = "inkling2_rows", .threads = 256, .min_sm = 80 }, .usage = rowdot_rows16_bf16_usage, .later_pending = true },
 };
 /// nvcc 13.3's, where it differs.
 pub const cuda_133 = [_]registry.Override{
@@ -41,14 +54,17 @@ pub const cuda_133 = [_]registry.Override{
     .{ .name = "inkling2 ops tf_ink2_prompt_tail", .usage = .{ .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 30, .static = 0, .bound = 32 }, .{ .regs = 26, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 }, .{ .regs = 23, .static = 0, .bound = 32 } } },
 };
 
-test "Inkling 2 glue: the 64x16 prompt kernel records sm_121 at nvcc 13.0 and keeps the rest pending" {
+test "Inkling 2 glue: pending launches record their measured SMs at nvcc 13.0 and keep the rest pending" {
     const std = @import("std");
     const limits = @import("limits.zig");
+    try std.testing.expectEqual(@as(usize, 3), pending.len);
+    try std.testing.expectEqual(limits.Usage{ .regs = 161, .static = 20480, .bound = 256 }, pending[0].usage[4]);
+    try std.testing.expectEqual(limits.Usage{ .regs = 57, .static = 16384, .bound = 256 }, pending[1].usage[4]);
+    try std.testing.expectEqual(limits.Usage{ .regs = 59, .static = 16384, .bound = 256 }, pending[2].usage[4]);
     for (pending) |r| {
         for (cuda) |measured| try std.testing.expect(!std.mem.eql(u8, measured.launch.symbol, r.launch.symbol));
         for ([_]?limits.Nvcc{ null, .{ .major = 13, .minor = 0 } }) |v| {
             const u = registry.usageFor(r, v);
-            try std.testing.expectEqual(limits.Usage{ .regs = 161, .static = 20480, .bound = 256 }, u[4]);
             for (u[0..4]) |other| try std.testing.expectEqual(@as(u32, 0), other.regs);
             var out: std.ArrayList(u8) = .empty;
             defer out.deinit(std.testing.allocator);
