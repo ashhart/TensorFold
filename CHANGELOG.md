@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3.8-27B on Metal: `--drafter` also takes `tencent/Qwen3.8-27B-DSpine-b16` as released, and picks DSpine or DFlash2 from the drafter's `config.json`; DSpine drafts every admitted stream up to `TF_Q27_DRAFT_SLOTS`, as DFlash2 does, and a Mac without room for it is refused with the drafter and its size named. DFlash2 stays the default kind, and nothing changes without `--drafter` (#2634). Thanks to @jschmied.
+
 - Qwen4 MTP drafts: skip unused routed MLP work in intermediate prompt passes and copy ring rows in at most two spans (#6621).
 
 - Server: memoize prepared text prompts by exact request key to cut repeated long-chat TTFT (#6207).
