@@ -174,6 +174,8 @@ pub const Kernels = struct {
     moe_act_floats: usize = 0,
     /// Benches only: rows per multi-row block (0 = one-row blocks) in place of `rowsPerBlock`.
     rows_per_block: ?u32 = null,
+    /// The routed kernels with a BF16 shared expert's blocks ahead of theirs (tfq5_moe_shared.zig).
+    shared: ?@import("tfq5_moe_shared.zig").Fns = null,
 
     pub fn load(d: *const Driver) !Kernels {
         if (!kernels.available) return error.BuiltWithoutKernels;
@@ -211,6 +213,7 @@ pub const Kernels = struct {
             .moe_own_picks = try mod.function("tf_tfq5_moe_own_picks"),
             .moe_ergo_up_relu2 = try mod.function("tfq5_moe_ergo_up_relu2_bf16_k"),
             .moe_ergo_down_rmsnorm_sum = try mod.function("tfq5_moe_ergo_down_rmsnorm_sum_bf16_k"),
+            .shared = try @import("tfq5_moe_shared.zig").Fns.init(mod),
         };
     }
 
