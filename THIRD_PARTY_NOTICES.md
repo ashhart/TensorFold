@@ -488,7 +488,7 @@ Ling-3.0-tiny and Ling-3.1-flash are MIT licensed by inclusionAI. The host famil
 
 ## MOSS-Image seeded noise
 
-`zig/src/families/moss_image/noise.zig` is an altered port, to Zig, of the code x86 PyTorch runs for `torch.randn` on a
+`zig/src/core/diffusion/noise.zig` is an altered port, to Zig, of the code x86 PyTorch runs for `torch.randn` on a
 seeded CPU generator, so that it makes the same latents bit for bit:
 
 - PyTorch's mt19937 engine and `normal_fill` (BSD-3-Clause, Copyright (c) 2016- Facebook, Inc. and the other holders

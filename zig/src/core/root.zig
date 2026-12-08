@@ -52,6 +52,8 @@ pub const shard_edit = @import("shard_edit.zig");
 pub const lora_merge = @import("lora_merge_dir.zig");
 pub const runtime_lora = @import("runtime_lora.zig"); // exact PEFT overlays, never merged; MOSS-Image serves them
 pub const quant = @import("quant/quant.zig");
+/// Diffusion host primitives every image and video family shares: seeded latents, FP32 schedulers and CFG.
+pub const diffusion = @import("diffusion/root.zig");
 // dflash_* contracts sit beside this file, deliberately unexported here; bound core roots re-export them.
 pub const nvfp4_rows = @import("nvfp4_rows.zig");
 pub const route_ref = @import("route_ref.zig");
@@ -141,6 +143,7 @@ test {
     _ = shard_edit;
     _ = lora_merge;
     _ = quant;
+    _ = diffusion;
     _ = runtime_lora;
     _ = quant.gptq;
     _ = nvfp4_rows;
