@@ -228,11 +228,11 @@ test "switch: inference refused during a switch does not reload a parked engine"
     var back: Background = .{ .a = a, .io = io, .port = srv.port, .path = "/v1/switch", .body = try switchBody(a, try fx.dir(a, "model-a")) };
     const sw_thread = try std.Thread.spawn(.{}, Background.run, .{&back});
     Watched.see(&sw, .loading, io);
-    const opened_before = fx.opened.load(.acquire);
+    while (fx.opened.load(.acquire) < 2) std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {}; // wait for switch open
     const refused = try request(a, io, srv.port, "POST", "/v1/chat/completions", try chatBody(a, "plain", false), "");
     try expectStatus(refused, 503);
     try t.expect(std.mem.indexOf(u8, refused.body, "engine_switching") != null);
-    try t.expectEqual(opened_before, fx.opened.load(.acquire)); // a refused request woke nothing
+    try t.expectEqual(@as(u32, 2), fx.opened.load(.acquire)); // a refused request woke nothing
     fx.hold_open.store(false, .release);
     sw_thread.join();
     try expectStatus(back.reply.?, 200);
