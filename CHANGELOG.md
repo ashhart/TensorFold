@@ -4,8 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- **Qwen4 CUDA**: fused k=256 hyper-connection down+activation and up+4-stream mix kernels for BF16 and MLX8 weights at native serving window sizes (+18.3% GB10 decode speedup with bit-exact parity; thanks @Droptops, #7070)
 - CUDA: Baidu's Unlimited-OCR-2 is served on NVIDIA GPUs (sm_89 and up) from its BF16 release: page images through `serve --vision`, one stream, greedy, up to 131,072 tokens, with the Metal family's steps and cuBLASLt for the prompt's projections; its kernels are under the kernel contract, and `tf-cuda-test uocr-decode` checks a reply against the release's torch bf16 dumps with `tf-uocr-decode`'s tie gate (#2077). Thanks to @BobClawblaw.
+
+- **Qwen4 CUDA**: fused k=256 hyper-connection down+activation and up+4-stream mix kernels for BF16 and MLX8 weights at native serving window sizes (+18.3% GB10 decode speedup with bit-exact parity; thanks @Droptops, #7070)
 
 - Inkling 2 Mini on Metal: refuse multi-segment passes containing a segment wider than a window (`Inkling2StagedSegments`) before any row is written, name the missing-stage invariant in `Scratch.staged`, and add host regression tests and M5 Ultra exactness receipt alongside the scratch-staged convolution taps (#4644, part of #5842). Thanks to @sethforprivacy.
 
