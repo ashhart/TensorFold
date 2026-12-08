@@ -158,7 +158,18 @@ pub const Grouped = struct {
         };
         const rig = &self.rig;
         const xb = if (gu) std.mem.sliceAsBytes(x[0 .. x_len / 2]) else std.mem.sliceAsBytes(x);
-        self.dev = .{ try rig.input(std.mem.sliceAsBytes(w)), try rig.input(std.mem.sliceAsBytes(sc)), try rig.input(std.mem.sliceAsBytes(sv)), try rig.input(std.mem.asBytes(&metas)), try rig.input(std.mem.asBytes(&lut)), try rig.input(xb), try rig.input(std.mem.sliceAsBytes(pick)), try rig.input(std.mem.sliceAsBytes(items.items)), try rig.input(std.mem.sliceAsBytes(&counts)), try rig.input(std.mem.sliceAsBytes(members.items)) };
+        self.dev = .{
+            try rig.input(std.mem.sliceAsBytes(w)),
+            try rig.input(std.mem.sliceAsBytes(sc)),
+            try rig.input(std.mem.sliceAsBytes(sv)),
+            try rig.input(std.mem.asBytes(&metas)),
+            try rig.input(std.mem.asBytes(&lut)),
+            try rig.input(xb),
+            try rig.input(std.mem.sliceAsBytes(pick)),
+            try rig.input(std.mem.sliceAsBytes(items.items)),
+            try rig.input(std.mem.sliceAsBytes(&counts)),
+            try rig.input(std.mem.sliceAsBytes(members.items)),
+        };
         self.out = try rig.output(self.count() * 4);
         self.base = try rig.scratch(self.count() * 4);
         self.sums = try rig.scratch(shape.rows * top_k * 2 * @as(usize, n) * 4);
