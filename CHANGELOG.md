@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA Volta (sm_70): add sm_70 builds, min_sm guards, kernel contracts, and Qwen3.5 Volta engine initialization; FP16 target arithmetic requires explicit `TF_CUDA_VOLTA_FP16=1` (default off), while existing targets retain their paths (#6268, closes #2701). Thanks to @RoscoeTT.
+
 - Qwen4 prompt cache: yield background warm prefill passes between 16-token chunks when foreground work arrives, keeping completed rows (#7054). Thanks to @Weschera.
 
 - TFQ5 on CUDA: add multi-row decode kernel (`tf_tfq5_decode_rows`, rates 3..10 and mixed) making the exact shape-only split the default with bit-equal output (#7029). Thanks to @jschmied.
