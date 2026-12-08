@@ -4,12 +4,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-
+- Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - speech: MP3, Opus, AAC and FLAC replies, and the sample rate on raw PCM (#3873). Thanks to @BobClawblaw.
 
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Micro 2.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6479, closes #6427). Thanks to @supernovae.
-- Flash Next on CUDA: `TF_FLASHNEXT_PDL=1` turns on programmatic dependent launch for the decode kernels whose weights are fixed before the wait (qmmf lanes, HC, attention, router), so a kernel prefetches its weights while the previous one drains; the routed NVFP4 experts, which read their weights from the plan, keep in-order waits; off by default (#4502).
 
 - Intel Arc Pro B70 (XPU): Qwen4 FP8 Gated DeltaNet prefill dispatches two value tiles per workgroup (`fn_gdn_rows_prefill`) with bit-exact state and output verified across TP=2 and TP=4 (#6433, closes #6395). Thanks to @supernovae.
 - Qwen4: add opt-in exact-order dense projections and fused BF16 greedy argmax head on Metal and CUDA, preserving baseline `.f16` fallback and bit-exact outputs (#6412).
