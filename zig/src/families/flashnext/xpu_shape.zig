@@ -123,7 +123,7 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Shape {
     return parseWithSidecar(gpa, bytes, null);
 }
 
-fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, pack: ?Pack) !Shape {
+pub fn parseWithSidecar(gpa: std.mem.Allocator, bytes: []const u8, pack: ?Pack) !Shape {
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, bytes, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.UnsupportedXpuFlashNextShape;
