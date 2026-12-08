@@ -549,4 +549,3 @@ test "ollama HTTP: legacy /api/embeddings answers in Ollama shape and uses Ollam
         try t.expect(parsed_bad.ok.get("error").? == .string);
     }
 }
-
