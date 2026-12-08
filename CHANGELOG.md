@@ -10,11 +10,11 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 
 
+- Bench evidence and cancellation: a cancelled prefill keeps its completed prefix for exact resume across the native families (llama, spark25, dory, MiniMax-M3, nemotron parse, GLM, GLM-DSA, Gemma 4, Nemotron, Muse Spark, LFM2-MoE, dots_mocr, uocr); LaneHost's decode trace records each job's emitted rows for the benchmarks while status and scheduling are unchanged; partial native traces are tolerated, the prompt cache's RAM rollback fault count is fixed, and stale LFM3 XPU carry is cleared on snapshot restore (#4421).
 - Prompt cache: retain the already-read prefix state when an in-flight prompt is cancelled across 11 serving families so resumed requests skip redundant prefill (#4420).
 
 - Flash Next on CUDA: add opt-in LoopCD-Hidden (`--loop-cd-omega`, `--loop-cd-ref prev|first`) after the looped adapter's last pass, with kernel contract qualification and input validation; omega `0` preserves the existing adapter path (#6582). Thanks to @ronald337k.
 - Inkling 2 Mini on Metal: the DSpark drafter is a backend of the shared lane host, and a prompt fills in stepped chunks on a concurrent encoder so other streams decode between chunks (256 rows by default, up to 1,024 with `TF_INK2_PREFILL_1024=1`). On an M5-class GPU, `TF_INKLING2_UNIT_SUMS=1` takes prompt projections, sliding-layer prompt attention, routed experts and logits on the tensor units; it is off by default, keeping main's reduction and sliding-layer kernels unchanged (#4749). Thanks to @sethforprivacy.
-
 - Flash Next on CUDA: TFQ3 checkpoints whose non-MoE weights are MLX 8-bit group-32 keep them native on new group-32 affine8 decode, split and prompt kernels instead of unpacking to BF16. Weights round as `dequantRow8` does, code by code. Only a weight stored with group 32 takes the new path; group-64 weights are unchanged. The included GB10 receipt measured an earlier build, not this head, so device equality and timing at this head are not yet run (#6319).
 
 - Spark2.5 on Metal: share stacked projection matrices once per model instead of duplicating per layer, cutting Metal residency footprint with identical outputs (#3379). Thanks to @jschmied.
@@ -331,7 +331,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - speculative: add budget-bounded comb speculative tree planner (#6764)
 
-- Bench evidence and cancellation: a cancelled prefill keeps its completed prefix for exact resume across the native families (llama, spark25, dory, MiniMax-M3, nemotron parse, GLM, GLM-DSA, Gemma 4, Nemotron, Muse Spark, LFM2-MoE, dots_mocr, uocr); LaneHost's decode trace records each job's emitted rows for the benchmarks while status and scheduling are unchanged; partial native traces are tolerated, the prompt cache's RAM rollback fault count is fixed, and stale LFM3 XPU carry is cleared on snapshot restore (#4421).
 - Qwen3.5 CUDA: opt-in wide decode attention merge with one thread per head value (`TF_QWEN_MERGE_WIDE=1`, off by default) and full 8-32 head / 1-128 row contract coverage (#6185). Thanks @jojomondag.
 
 - GLM on Metal: `TF_GLM_DFLASH_MAX_CTX` sets the DFlash2 length cap (default 32768, as before); drafted replies still equal plain ones. Thanks to @spavlenko.
