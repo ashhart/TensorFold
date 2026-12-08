@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: `serve --responses-strict` (off by default) applies the Responses API's stricter tool selection, deferred-tool, reference and streaming rules; custom tools, opaque compaction items and background stream replay are accepted in either mode (#4440).
+
 - CUDA Volta (sm_70): add sm_70 builds, min_sm guards, kernel contracts, and Qwen3.5 Volta engine initialization; FP16 target arithmetic requires explicit `TF_CUDA_VOLTA_FP16=1` (default off), while existing targets retain their paths (#6268, closes #2701). Thanks to @RoscoeTT.
 
 - Flash Next CUDA: Qwen4-35B-A3B reads pictures and video on one GPU with `--vision`; callers without a video processor file keep their default video sizing (#6590, refs #6281). Thanks @ajensenwaud.
