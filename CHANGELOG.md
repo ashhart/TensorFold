@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server & Web UI: fix concurrent chat-retention deletes, model-advertised thinking-budget forwarding, paired benchmark draft-gain reporting, multi-choice sampling seed resolution, and Ollama tool-call/thinking replies (#6689). Thanks to @Droptops.
+
 - DeepSeek-V4.1 CUDA: add release FP8 and BF16 projection and activation-quantization kernels for sm_121a under the kernel contract (@laudney, #3532).
 
 - Caches: rollback and request reset no longer clear or copy cache capacity nothing reads (DeepSeek-V4.1 snapshot rollback backs up only pending ring rows; Flash Next and Nemotron CUDA leave unread KV capacity uncleared), so the cost scales with tokens used; outputs are unchanged (#4517).
