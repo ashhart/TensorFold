@@ -23,6 +23,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - Inkling 2 on CUDA: size DSpark attention partial buffers to reserved streams in reserve(streams) with monotonic OOM rollback and accurate stream_bytes accounting, cutting 131K single-stream load partials by 195 MiB (@shanedertrain, #7157, refs #7156).
 
 - Metal weight-only projections: decode stored FP16 weights as IEEE FP16 instead of falling through to NVFP4, preventing NaNs on Qwen4 EXL3 hyper-connection projections (#7151). Thanks to @aakaash9.
+- Flash Next on XPU: opt-in fast split-K BF16 Q4-G32 kernels for 1..16-row decode and verify (`TF_XPU_FAST_Q4`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6772). Thanks to @tolewis.
 
 - Server & Web UI: fix concurrent chat-retention deletes, model-advertised thinking-budget forwarding, paired benchmark draft-gain reporting, multi-choice sampling seed resolution, and Ollama tool-call/thinking replies (#6689). Thanks to @Droptops.
 
@@ -549,8 +550,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - CUDA GLM: --checkpoint-slots bounds --learn-conversations' RAM-kept states (#6603) (#6615). Thanks to @joshuaswarren.
 
 - inkling2 cuda: Mini's prompt row dots take an 8 x 8 tile a lane from packed bf16 pairs, same bits (8K TTFT -7.6 %) (#6678). Thanks to @jschmied.
-
-- Flash Next on XPU: opt-in fast split-K BF16 Q4-G32 kernels for 1..16-row decode and verify (`TF_XPU_FAST_Q4`, default 0; strict). Its kernels compile with `FP_CONTRACT OFF` and without `-cl-mad-enable`, so only the `fma` calls written in the source fuse. The author's device equality and timing runs came before that change and are not repeated yet; none on our hardware (#6772). Thanks to @tolewis.
 
 - Packaging: Homebrew formula template caveats now direct users to `tensorfold start --check` (#6725, fixes #3626).
 
