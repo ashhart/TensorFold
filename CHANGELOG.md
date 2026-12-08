@@ -4,22 +4,19 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 on CUDA: `tensorfold-native serve` loads an `ernie5_5_moe` checkpoint at one rank, its DSA rows on the KV pool and its kept prompts in the prompt cache, with a built-in chat template matching the release's encoder and its tool calls read as DSML (#6648, refs #4926). Thanks to @Bizuayeu.
+
 - GLM on CUDA: `TF_GLM_INDEX_SHARE=1` (default off) scores shared kept-prefix index pools once per run across a decode window's streams, cutting per-step time by 15.3%-22.2% at TP=4 on GB10 with identical tokens (#7060). Thanks to @Bizuayeu.
 
 - Server: `serve --media-jobs-dir DIR` (off by default) adds durable image jobs at `POST /v1/images/jobs`, with status, cancel and output routes; queued jobs survive a restart, and a job that was running is marked failed (#4424).
 
 - Core: planners for low-memory model placement and exact multi-disk expert striping are added with no caller yet, so serving does not change (#4423).
 
-
-- ERNIE 5.5 on CUDA: `tensorfold-native serve` loads an `ernie5_5_moe` checkpoint at one rank, its DSA rows on the KV pool and its kept prompts in the prompt cache, with a built-in chat template matching the release's encoder and its tool calls read as DSML (#6648, refs #4926). Thanks to @Bizuayeu.
-
 - Qwen4 Metal: adds BF16 MoE serving (`qwen4_moe`/`qwen4_moe_text`), opt-in Metal 4 NAX and fused EXL3 MoE kernels (`moe_exl3_nax.metal`, `moe_exl3.metal`, behind `TF_METAL4=1`, default Metal 3 unchanged), `--vision` with 3D M-RoPE (`qwen4_vision.zig`), and presence/frequency penalty rows, contributed by @BobClawblaw (#7058).
 
 - CUDA server startup: skip registry default-spill for checkpoints claimed by `cuda_open.special` (such as Qwen4 TFQ/EXL3/EXLR8 packs) so `serve` starts cleanly without `--spill-gib 0` (#7053). Thanks to @Weschera.
 
 - Lanes: `Drafted.draft` skips prompt-row tap absorption on single-token (`max_tokens: 1`) replies instead of requesting unheld taps from `prefill_warm_last_row` backends (fixing HTTP 500 `Inkling2TapsNotHeld` on Inkling 2 Mini Metal EXL3 + DFlash2, #7057, closes #7050). Thanks to @mrv777.
-
-
 
 - Qwen4 prompt cache: yield background warm prefill passes between 16-token chunks when foreground work arrives, keeping completed rows (#7054). Thanks to @Weschera.
 
