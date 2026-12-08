@@ -593,6 +593,247 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_INK2_PREFILL_1024",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/prefill_rows.zig:4",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INKLING2_FEWER_LAUNCHES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/model.zig:308",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INKLING2_UNIT_SUMS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal/experts.zig:73",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "different",
+          "reason": "8-way partial sum order differs from default kernels"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_AUTO_DRAFTER",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/drafter_sidecar.zig:8",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_FLOOR",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0.4",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/profile.zig:206",
+      "alternatives": [
+        {
+          "value": "0.5",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_GUMBEL_ALPHA",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0.85",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/dflash2_tree.zig:8",
+      "alternatives": [
+        {
+          "value": "1.0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_GUMBEL_COUPLE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/dflash2_tree.zig:7",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_TREE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/dflash2_tree.zig:4",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_TREE_BUDGET",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "8",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/dflash2_tree.zig:5",
+      "alternatives": [
+        {
+          "value": "4",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DF2_TREE_SLOPE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0.85",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/dflash2_tree.zig:6",
+      "alternatives": [
+        {
+          "value": "1.0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DRAFT_FLOOR",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/dspark.zig:103",
+      "alternatives": [
+        {
+          "value": "0.5",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_DRAFT_MAX_LANES",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "12",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/profile.zig:200",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_FAST_PROFILE",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "1",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/profile.zig:194",
+      "alternatives": [
+        {
+          "value": "0",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_PROMPT_ROWS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": null,
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/profile.zig:196",
+      "alternatives": [
+        {
+          "value": "512",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_INK_SHARED_DRAFTS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "7",
+      "host": "device-only",
+      "selector": "zig/src/families/inkling2/metal_exl3/profile.zig:203",
+      "alternatives": [
+        {
+          "value": "3",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
@@ -655,6 +896,51 @@
       "name": "TF_INK2_PROF",
       "kind": "environment",
       "reason": "Decode stage timings and host counts; profiling splits command buffers at stage boundaries but selects no kernel or path."
+    },
+    {
+      "name": "TF_EXL3_DISP",
+      "kind": "environment",
+      "reason": "Logs EXL3 dispatch and barrier totals; execution path unchanged."
+    },
+    {
+      "name": "TF_INK_DF2_CHANCES",
+      "kind": "environment",
+      "reason": "Records DFlash2 draft token probabilities for diagnostics."
+    },
+    {
+      "name": "TF_INK_DF2_CONF_LOG",
+      "kind": "environment",
+      "reason": "Logs DFlash2 confidence metrics; execution path unchanged."
+    },
+    {
+      "name": "TF_INK_DF2_VOCAB",
+      "kind": "environment",
+      "reason": "Path to a DFlash2 shortlist vocab table, not an execution switch."
+    },
+    {
+      "name": "TF_INK_DRAFT_CONF",
+      "kind": "environment",
+      "reason": "Computes DSpark draft confidence diagnostics."
+    },
+    {
+      "name": "TF_INK_DRAFT_CONF_LOG",
+      "kind": "environment",
+      "reason": "Logs DSpark draft confidence diagnostics."
+    },
+    {
+      "name": "TF_INK_STAGE_MS",
+      "kind": "environment",
+      "reason": "Splits pass stages into separate command buffers for stagems logging."
+    },
+    {
+      "name": "TF_INK_STAGE_MS_PREFILL",
+      "kind": "environment",
+      "reason": "Extends TF_INK_STAGE_MS timing to prefill chunks past 16 rows."
+    },
+    {
+      "name": "TF_INK_TAIL_HASH",
+      "kind": "environment",
+      "reason": "Logs prefill tail hidden hash for diagnostics."
     }
   ]
 }
