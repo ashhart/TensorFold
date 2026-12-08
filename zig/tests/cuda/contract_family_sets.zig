@@ -62,6 +62,7 @@ pub const Sets = struct {
     ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
     sparse_rows: *@import("contract_sparse_rows.zig").Set,
     tfq3_mma: *@import("contract_tfq3_mma.zig").Set,
+    tfq5_grouped: *@import("contract_tfq5_grouped.zig").Set,
     sparse_pool: *@import("contract_sparse_pool.zig").Set,
     release: *@import("contract_release.zig").Set,
     release_ex: *@import("contract_release_ex_set.zig").Set,
@@ -194,6 +195,8 @@ pub const Sets = struct {
         errdefer sparse_rows.deinit();
         const tfq3_mma = try @import("contract_tfq3_mma.zig").Set.init(gpu, s, a, list);
         errdefer tfq3_mma.deinit();
+        const tfq5_grouped = try @import("contract_tfq5_grouped.zig").Set.init(gpu, s, a, list);
+        errdefer tfq5_grouped.deinit();
         const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
         errdefer sparse_pool.deinit();
         const release = try @import("contract_release.zig").Set.init(gpu, s, a, list);
@@ -256,6 +259,7 @@ pub const Sets = struct {
             .ripple_draft = ripple_draft,
             .sparse_rows = sparse_rows,
             .tfq3_mma = tfq3_mma,
+            .tfq5_grouped = tfq5_grouped,
             .sparse_pool = sparse_pool,
             .release = release,
             .release_ex = release_ex,
@@ -270,6 +274,7 @@ pub const Sets = struct {
         sets.release_ex.deinit();
         sets.release.deinit();
         sets.tfq3_mma.deinit();
+        sets.tfq5_grouped.deinit();
         sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();
