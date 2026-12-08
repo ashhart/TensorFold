@@ -183,7 +183,7 @@ pub const Builder = struct {
     }
 
     /// Parts at their widths and K windows, all staged before any is viewed: the stage is one reused buffer.
-    fn linear(b: Builder, parts: []const Part, k: usize) !Linear {
+    pub fn linear(b: Builder, parts: []const Part, k: usize) !Linear {
         var arena = std.heap.ArenaAllocator.init(b.allocator);
         defer arena.deinit();
         if (parts.len > 3) return error.BadProjectionShape;
@@ -549,10 +549,8 @@ pub fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear
 fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
     return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
 }
-
 pub const FullHead = @import("gpu_weights_full_head.zig").FullHead;
 pub const fullHead = @import("gpu_weights_full_head.zig").fullHead;
-
 pub fn ref(t: Tensor) Ref {
     return .{ .buffer = t.buffer, .offset = t.offset };
 }
