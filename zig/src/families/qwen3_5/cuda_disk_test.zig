@@ -59,6 +59,8 @@ const Fixture = struct {
         a.cuStreamSynchronize = HostFake.sync;
         f.d = .{ .lib = undefined, .api = a };
         f.e = undefined;
+        f.e.lp = null;
+        f.e.exlr8 = null;
         f.e.kit = null;
         f.e.gpa = std.testing.allocator;
         f.e.d = &f.d;
@@ -286,4 +288,33 @@ test "the probe releases its stream once whether its prompt pass, its wait or it
         try std.testing.expectError(c.err, disk.probe(std.testing.allocator, io, .{ .ptr = &target, .vtable = &ProbeTarget.vtable }, &f.t));
         try std.testing.expectEqual(@as(usize, 1), target.releases);
     }
+}
+
+test "looped states: saved-state facts bind depth, core range and adapter; a plain Qwen's are unchanged" {
+    const looped = @import("looped_config.zig");
+    const ident = @import("looped_identity.zig");
+    const a: looped.Adapter = .{ .core_start = 24, .core_end = 40, .mixer_rank = 128, .entry_rank = 128, .lora_rank = 16, .lora_alpha = 32, .coda_lora_rank = 16, .coda_lora_layers = 12, .t_max = 4 };
+    var f: Fixture = undefined;
+    f.init(false);
+    f.e.g.rope = .plain;
+    f.e.int8 = .{};
+    f.e.n_taps = 0;
+    const plain = disk.facts(&f.t);
+    const digest: [32]u8 = @splat(7);
+    f.e.lp = .{ .adapter = a, .dims = undefined, .passes = 2, .steps = &.{}, .identity = ident.describe(a, 2, digest) };
+    const two = disk.facts(&f.t);
+    try std.testing.expectEqualSlices(u64, plain[0..3], two[0..3]);
+    try std.testing.expect(plain[3] != two[3]);
+    f.e.lp.?.identity = ident.describe(a, 3, digest);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    var other = digest;
+    other[0] ^= 1;
+    f.e.lp.?.identity = ident.describe(a, 2, other);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    var moved = a;
+    moved.core_start = 20;
+    f.e.lp.?.identity = ident.describe(moved, 2, digest);
+    try std.testing.expect(two[3] != disk.facts(&f.t)[3]);
+    f.e.lp = null;
+    try std.testing.expectEqualSlices(u64, &plain, &disk.facts(&f.t));
 }

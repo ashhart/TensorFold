@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const geometry = @import("cuda_geometry.zig");
+const looped = @import("cuda_looped.zig");
 const routed = @import("cuda_routed.zig");
 const Round = @import("cuda_round.zig");
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -55,6 +56,12 @@ pub fn scratch(e: anytype, rows: usize, mode: Mode) !usize {
     const wide = @max(g.valueWidth(), g.attnWidth(), g.hidden);
     inline for (.{ "h", "x", "r" }) |name| @field(e, name) = try t.alloc(rows * g.hidden * 2);
     e.xs = try t.alloc(rows * (@max(g.intermediate, wide) / 64) * 4);
+    if (e.lp) |*lp| {
+        lp.anchor = try t.alloc(try looped.rowBytes(rows, g.hidden, 2));
+        lp.prev = try t.alloc(try looped.rowBytes(rows, g.hidden, 2));
+        lp.u = try t.alloc(try looped.rowBytes(rows, @max(lp.adapter.mixer_rank, lp.adapter.entry_rank), 4));
+        lp.t = try t.alloc(try looped.rowBytes(rows, @max(lp.adapter.lora_rank, lp.adapter.coda_lora_rank), 2));
+    }
     if (g.loop) |c| if (c.mhc != null) {
         e.mhc.streams = try t.alloc(rows * 2 * g.hidden * 2);
         e.mhc.post = try t.alloc(rows * 2 * 4);

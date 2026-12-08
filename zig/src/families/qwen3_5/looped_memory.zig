@@ -57,8 +57,8 @@ pub fn weightBytes(a: looped.Adapter, d: Dims, passes: usize) error{ BadBaseConf
 pub fn workspaceBytes(a: looped.Adapter, d: Dims, rows: usize) error{BadBaseConfig}!usize {
     var t: Total = .{};
     try t.times(2, try tensor(&.{ rows, d.hidden, 2 }));
-    try t.add(try tensor(&.{ rows, a.mixer_rank, 4 }));
-    try t.add(try tensor(&.{ rows, a.lora_rank, 2 }));
+    try t.add(try tensor(&.{ rows, @max(a.mixer_rank, a.entry_rank), 4 }));
+    try t.add(try tensor(&.{ rows, @max(a.lora_rank, a.coda_lora_rank), 2 }));
     return t.n;
 }
 
