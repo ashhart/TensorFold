@@ -6,7 +6,6 @@ const host_cache = @import("xpu_host_cache.zig");
 const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
-
 const Runner = fwd.Runner;
 const linear_n = ld.linear_n;
 const attn_n = ld.attn_n;
@@ -25,7 +24,6 @@ const max_verify_rows = ld.max_verify_rows;
 const attn_tile_rows = ld.attn_tile_rows;
 const Dev = ld.Dev;
 const TpShape = ld.TpShape;
-
 pub const RankSeq = struct {
     conv: [linear_n]*anyopaque = undefined, // [3, gdn_conv] bf16
     state: [linear_n]*anyopaque = undefined, // [nv, 128, 128] f32
@@ -195,10 +193,7 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .gout = try d.allocZero(chunk_cap * shp.gdn_vdim * 2),
         .q = try d.allocZero(chunk_cap * shp.nq * head_dim * 2),
         .iq = try d.allocZero(chunk_cap * index_heads * index_dim * 2),
-        .qsa_shard = if (model.format == .fp8 and shp.tp == 4 and chunk_cap >= attn_tile_rows * shp.tp)
-            try d.allocZero(@import("xpu_qsa.zig").shardBytes(chunk_cap, shp.tp))
-        else
-            null,
+        .qsa_shard = try @import("xpu_qsa.zig").allocShard(d, shp, chunk_cap),
         .qsa_sc = try d.allocZero(attn_tile_rows * nb_max * 4),
         .qsa_ids = try d.allocZero(attn_tile_rows * index_idw * 4),
         .qsa_nkr = try d.allocZero(attn_tile_rows * 4),
