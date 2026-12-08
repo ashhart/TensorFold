@@ -44,6 +44,8 @@ pub const Adapter = struct {
     target: *anyopaque,
     disk_owner: ?*anyopaque = null,
     disk_free: ?*const fn (Allocator, *anyopaque) void = null,
+    /// Whether the family's query keys by the request's salt (`share_salted`): only then may a salted request share.
+    salted: bool,
 
     /// The family's store, its pool's reclaim evicting the tree's idle pages; null: the family has no pool.
     pub fn open(comptime F: type, gpa: Allocator, target: anytype, page_tokens: u32, snap_limit: usize) !?*Adapter {
@@ -59,7 +61,7 @@ pub const Adapter = struct {
         rules.min_gap = 256;
         rules.tail = true;
         const copies: radix.Snapshots = .{ .ptr = target, .vtable = &snaps.Snaps(F, null).vtable };
-        x.* = .{ .gpa = gpa, .pool = pool, .store = try radix.Store.init(gpa, copies, radix.pagesOf(kv.Pool, pool, pool.page_bytes), rules), .detach = Detach(F).call, .target = target };
+        x.* = .{ .gpa = gpa, .pool = pool, .store = try radix.Store.init(gpa, copies, radix.pagesOf(kv.Pool, pool, pool.page_bytes), rules), .detach = Detach(F).call, .target = target, .salted = @hasDecl(F, "share_salted") and F.share_salted };
         errdefer x.store.deinit();
         x.store.limit(.{ .pages = pool.total(), .snaps = snap_limit });
         try pool.joinReclaim(.{ .ctx = x, .call = reclaim }); // a promise or a hold evicts the tree's idle pages first
@@ -267,6 +269,28 @@ test "TF_KV_SHARE's adapter: a picture under the same key words reaches the stor
     defer p.free(plan.marks);
     try testing.expectEqualSlices(u32, la.ids.items, adopt.items);
     for (adopt.items) |id| f.pool.release(id);
+}
+
+/// The same family declaring that its share query keys by the request's salt.
+const Salted = struct {
+    pub const share_pool = Fake.share_pool;
+    pub const share_attach = Fake.share_attach;
+    pub const snap_bytes = Fake.snap_bytes;
+    pub const snap_save = Fake.snap_save;
+    pub const snap_restore = Fake.snap_restore;
+    pub const snap_drop = Fake.snap_drop;
+    pub const share_salted = true;
+};
+
+test "TF_KV_SHARE's adapter: a salted request may share only where the family's query keys by salt (share_salted)" {
+    var f: Fake = .{ .pool = try kv.Pool.init(testing.allocator, 8, 1) };
+    defer f.pool.deinit();
+    const plain = (try Adapter.open(Fake, testing.allocator, &f, 4, 4)).?;
+    try testing.expect(!plain.salted);
+    plain.close();
+    const salted = (try Adapter.open(Salted, testing.allocator, &f, 4, 4)).?;
+    try testing.expect(salted.salted);
+    salted.close();
 }
 
 test "TF_KV_SHARE's adapter: a family deciding at load (kv_share) is the host's one decision, whatever TF_KV_SHARE says" {

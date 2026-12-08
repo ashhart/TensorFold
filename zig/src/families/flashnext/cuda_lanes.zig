@@ -56,6 +56,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         /// TF_KV_SHARE: prompts kept as pool pages, past them DeltaNet states and n-gram tails (cuda_lanes_share.zig).
         pub const share_pool = ledgerPool;
         pub const share_attach = shares.attach;
+        pub const share_salted = true; // its share query keys by the request's content key and salt
         pub fn fits(p: *anyopaque, rows: u32, max_tokens: u32) bool {
             return of(p).kv.fits(rows, max_tokens);
         }
