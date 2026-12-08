@@ -28,12 +28,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             dense_split: u64 = 0,
         };
 
-        fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 28));
-            defer a.free(bytes);
-            var out: [32]u8 = undefined;
-            std.crypto.hash.sha2.Sha256.hash(bytes, &out, .{});
-            return out;
+        fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
+            return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
         }
 
         /// The checkpoint's bytes as both ranks see them: the pinned digest.
@@ -51,7 +47,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(index);
             const program = try std.process.executablePathAlloc(io, a);
             defer a.free(program);
-            return .{ .config = try fileHash(a, io, config), .index = try fileHash(a, io, index), .program = try fileHash(a, io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, 2)) };
+            return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, 2)) };
         }
 
         /// How long a rank waits for its peer: a minute, or 30 while hashing.
@@ -569,6 +565,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as([32]u8, @splat(0xab)), (try identity(t.allocator, t.io, dir, 4096, 64)).checkpoint);
             _ = env.setenv("TENSORFOLD_CHECKPOINT_SHA256", "ab", 1);
             try t.expectError(error.NoCheckpointIdentity, identity(t.allocator, t.io, dir, 4096, 64));
+        }
+
+        test "rank identity: fileHash streams multi-chunk and empty files matching Sha256" {
+            const t = std.testing;
+            var tmp = t.tmpDir(.{});
+            defer tmp.cleanup();
+            const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+            defer t.allocator.free(dir);
+            const payload = try t.allocator.alloc(u8, 100_000);
+            defer t.allocator.free(payload);
+            for (payload, 0..) |*b, i| b.* = @truncate((i *% 131) ^ (i >> 7));
+            try tmp.dir.writeFile(t.io, .{ .sub_path = "large.bin", .data = payload });
+            try tmp.dir.writeFile(t.io, .{ .sub_path = "empty.bin", .data = "" });
+            const large_path = try std.fs.path.join(t.allocator, &.{ dir, "large.bin" });
+            defer t.allocator.free(large_path);
+            const empty_path = try std.fs.path.join(t.allocator, &.{ dir, "empty.bin" });
+            defer t.allocator.free(empty_path);
+            var want_large: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(payload, &want_large, .{});
+            var want_empty: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash("", &want_empty, .{});
+            try t.expectEqual(want_large, try fileHash(t.io, large_path));
+            try t.expectEqual(want_empty, try fileHash(t.io, empty_path));
         }
 
         test {
