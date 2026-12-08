@@ -116,6 +116,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq5: ?cuda.tfq5.Kernels = null,
             /// EXL3 routed experts (1..8 bpw trellis) when serving an EXL3 checkpoint.
             exl3: ?cuda.exl3_experts.Experts = null,
+            /// TFQ5 routed experts grouped by expert for passes over cuda.tfq5_prompt.max_pair_rows rows.
+            tfq5_grouped: ?cuda.tfq5_prompt.Grouped = null,
             expert_tile: ?cuda.experts_tile.Tile = null,
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
@@ -152,6 +154,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.tfq5 = null;
                 k.exl3 = null;
                 k.pdl = try @import("cuda_pdl.zig").read(d);
+                k.tfq5_grouped = null;
                 k.expert_tile = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
                 errdefer k.qmm.unload();
@@ -258,6 +261,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var tk5 = try cuda.tfq5.Kernels.load(d);
                     errdefer tk5.unload();
                     try tk5.reserveMoe(64 * 10 * 640);
+                    k.tfq5_grouped = try cuda.tfq5_prompt.Grouped.init(tk5.mod);
                     k.tfq5 = tk5;
                 }
             }
