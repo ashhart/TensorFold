@@ -19,6 +19,7 @@ pub fn Owner(comptime Metal: type) type {
         io: std.Io,
         mutex: std.Io.Mutex = .init,
         work: mtl.Queue,
+        attached: bool = true,
         scratch: mtl.Buffer, // inside a part: the keepalive's tick copies 16 bytes within it
 
         /// Optional host hook run after limit admission and before requestResidency() wires allocations.
@@ -132,7 +133,7 @@ pub fn Owner(comptime Metal: type) type {
 
         /// Flush waiting joins and commit a small blit through the sets; the Resident must stay put.
         pub fn target(r: *Self) mtl.keepalive.Target {
-            return .{ .queue = r.work, .sets = r.sets(), .scratch = r.scratch, .flush = .{ .ctx = r, .run = flushFn }, .hold = .{ .ctx = r, .lock = lockFn, .unlock = unlockFn } };
+            return .{ .queue = r.work, .sets = if (r.attached) r.sets() else &.{}, .scratch = r.scratch, .flush = .{ .ctx = r, .run = flushFn }, .hold = .{ .ctx = r, .lock = lockFn, .unlock = unlockFn } };
         }
 
         /// The parts the buffers are spread over; the Resident must stay put.
@@ -140,19 +141,28 @@ pub fn Owner(comptime Metal: type) type {
             return r.held.parts.used();
         }
 
-        /// Detach the residency sets from a faulted queue and attach them to a replacement queue.
+        /// Call before publishing a keepalive target; the sets remain explicitly requested.
+        pub fn detachFromSubmissions(r: *Self) void {
+            r.mutex.lockUncancelable(r.io);
+            defer r.mutex.unlock(r.io);
+            if (!r.attached) return;
+            for (r.sets()) |set| r.work.removeResidencySet(set);
+            r.attached = false;
+        }
+
+        /// Transfer every attached part to a replacement queue.
         pub fn rebindQueue(r: *Self, new_queue: mtl.Queue) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
-            for (r.sets()) |set| r.work.removeResidencySet(set);
+            if (r.attached) for (r.sets()) |set| r.work.removeResidencySet(set);
             r.work = new_queue;
-            for (r.sets()) |set| r.work.addResidencySet(set);
+            if (r.attached) for (r.sets()) |set| r.work.addResidencySet(set);
         }
 
         pub fn deinit(r: *Self) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
-            for (r.held.parts.used()) |set| r.work.removeResidencySet(set);
+            if (r.attached) for (r.sets()) |set| r.work.removeResidencySet(set);
             r.held.deinit();
             r.held.parts.deinit();
             r.scratch.deinit();
