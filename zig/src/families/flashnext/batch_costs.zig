@@ -139,7 +139,13 @@ test "timing needs the scratch prompt and the widest window past it" {
 pub fn facts(b: anytype) lanes.Model {
     const c: ?*const Costs = if (b.costs) |*x| x else null;
     const mtp = b.primary.has_mtp;
-    // Timed forwards price shared rounds; each extra draft costs one chained head step.
+    // Timed forwards price shared rounds; each extra draft costs one chained head step. Untimed: shared rounds plain.
     const lone_priced = c != null and std.c.getenv("FZ_LONE_UNPRICED") == null; // not `lone`: that names the lone driver
-    return .{ .exact_width = fz.MAXR, .first_copy_rows = 4, .mtp = mtp, .speculate = mtp, .speculate_early = false, .drafts = if (mtp) 8 else 0, .streams_exact = true, .hidden_rows = true, .batch_rows = fz.MAXR, .max_streams = @intCast(b.sessions.len), .draft_streams = mtp and !b.serial_drafts, .shared_costs = if (c) |x| &x.shared else &.{}, .draft_step_ms = if (mtp and c != null and !b.serial_drafts) c.?.step_ms else 0, .window_costs = if (lone_priced) &c.?.shared else &.{}, .mtp_step_ms = if (mtp and lone_priced) c.?.step_ms else 0 };
+    return .{ .exact_width = fz.MAXR, .first_copy_rows = 4, .mtp = mtp, .speculate = mtp, .speculate_early = false, .drafts = if (mtp) 8 else 0, .streams_exact = true, .hidden_rows = true, .batch_rows = fz.MAXR, .max_streams = @intCast(b.sessions.len), .draft_streams = mtp and !b.serial_drafts, .shared_costs = if (c) |x| &x.shared else &.{}, .draft_step_ms = if (mtp and c != null and !b.serial_drafts) c.?.step_ms else 0, .window_costs = if (lone_priced) &c.?.shared else &.{}, .mtp_step_ms = if (mtp and lone_priced) c.?.step_ms else 0, .shared_heads = c != null };
+}
+
+test "untimed shared rounds take no head drafts; timed ones may" {
+    const Fake = struct { costs: ?Costs, primary: struct { has_mtp: bool = true } = .{}, sessions: []const u8 = "ab", serial_drafts: bool = false };
+    try std.testing.expect(!facts(&Fake{ .costs = null }).shared_heads); // FZ_BATCH_UNPRICED or a session too small
+    try std.testing.expect(facts(&Fake{ .costs = .{} }).shared_heads);
 }

@@ -203,6 +203,8 @@ pub const Hip = struct {
             .window_costs = h.costs.window[0..h.costs.windows],
             .shared_costs = h.costs.shared[0..h.costs.shareds],
             .mtp_step_ms = h.costs.step_ms,
+            // untimed (a TP group, or timing failed): shared rounds would draft at the widest grant, so they go plain
+            .shared_heads = h.costs.windows > 0 or h.costs.shareds > 0,
         };
     }
 
@@ -574,7 +576,10 @@ test "Qwen HIP facts price plain rounds for a copies-only engine" {
     try std.testing.expect(facts.draft_kv == null);
     h.head = &head;
     const with_head = h.facts();
-    try std.testing.expect(with_head.mtp and with_head.copy_guard);
+    try std.testing.expect(with_head.mtp and with_head.copy_guard and with_head.shared_heads);
+    h.costs = .{}; // a TP group, or timing failed: shared rounds take no head drafts
+    try std.testing.expect(h.facts().mtp and !h.facts().shared_heads);
+    h.costs.windows = 1;
     try std.testing.expectEqual(@as(@FieldType(lanes.Model, "draft_kv"), .{ .bytes = 128, .dtype = .f16, .scope = .rank }), with_head.draft_kv);
     test_engine.o.policy.mtp.drafts = 0;
     const disabled_head = h.facts();

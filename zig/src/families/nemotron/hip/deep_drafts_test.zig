@@ -149,3 +149,11 @@ test "--mtp-drafts 4 to 15 widens the window to 16; shared rounds keep 3 drafts 
         try std.testing.expectEqual(@as(u32, @intCast(at.rows)), cfg.batch_rows);
     };
 }
+
+test "untimed facts keep shared rounds plain; timed ones let them draft" {
+    const at: hip_lanes.Setup = .{ .window = 4, .rows = 16, .slots = 4 };
+    var c: costs.Costs = .{};
+    try std.testing.expect(!hip_lanes.factsFor(at, true, 3, &c).shared_heads); // timing failed at world 1
+    c = timed();
+    try std.testing.expect(hip_lanes.factsFor(at, true, 3, &c).shared_heads);
+}
