@@ -46,6 +46,8 @@ pub const tune_profile = @import("core/tune_profile.zig");
 pub const tune_runner = @import("core/tune_runner.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
+/// Diffusion host primitives: the shared seeded latents, FP32 FlowMatch/UniPC schedules and CFG.
+pub const diffusion = @import("core/diffusion/root.zig");
 pub const audio = @import("core/audio.zig");
 pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");

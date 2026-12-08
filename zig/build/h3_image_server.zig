@@ -26,7 +26,7 @@ pub fn tool(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.built
         .{ .name = "checkpoint_fixture", .module = fixture },
         .{ .name = "keepalive", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/keepalive.zig"), .target = target, .optimize = optimize }) },
         .{ .name = "tokenizer", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true }) },
-        .{ .name = "moss_noise", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/noise.zig"), .target = target, .optimize = optimize }) },
+        .{ .name = "moss_noise", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/moss_image/noise.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) },
         .{ .name = "picture_writer", .module = writer },
     } }) });
     b.step("tf-h3-image-server", "MiniMax-H3-Image resident: prompt encoder, transformer and decoder loaded once, one picture a stdin line").dependOn(&b.addInstallArtifact(exe, .{}).step);
