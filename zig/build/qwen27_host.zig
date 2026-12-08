@@ -318,10 +318,13 @@ fn dspineRecording(b: *std.Build) *std.Build.Module {
     const metal = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = target });
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .link_libc = true });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const fabric = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    fabric.addImport("verbs", @import("tp.zig").verbsModule(b, target, .Debug));
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
     const engine = b.createModule(.{ .root_source_file = b.path("zig/src/tensorfold.zig"), .target = target, .optimize = .Debug, .link_libc = true, .imports = &.{
         .{ .name = "metal", .module = metal },
         .{ .name = "lanes", .module = lanes },
+        .{ .name = "fabric", .module = fabric },
         .{ .name = "engine_api", .module = api },
         .{ .name = "kernel_sources", .module = sources },
     } });
