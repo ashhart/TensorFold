@@ -55,7 +55,7 @@ test "the Qwen4-35B-A3B Q4 group-32 config is admitted as qwen4_q4g32" {
     defer t.allocator.free(mlx_q4g32);
     const s = try shape.parse(t.allocator, mlx_q4g32);
     try t.expectEqual(shape.qwen4_q4g32, s);
-    try t.expect(!s.fp8);
+    try t.expectEqual(shape.Format.mlx_q4, s.format);
     try t.expectEqual(@as(usize, 2048), s.hidden);
     const mlx_alt = try subFrom(t.allocator, mlx_q4g32, "\"quantization_config\":", "\"quantization\":");
     defer t.allocator.free(mlx_alt);

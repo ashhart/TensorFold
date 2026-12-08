@@ -193,7 +193,7 @@ pub const Drafter = struct {
         if ((vocab + topk_groups - 1) / topk_groups > topk_slice) return error.DrafterVocabMismatch;
         // a tap is read right after the next layer's attention readout, so the last target layer cannot be one
         for (cfg.tapList()) |t| if (t + 1 >= target_layers) return error.DrafterTapOutOfRange;
-        quant.targetCheck(d.model.fp8) catch |err| {
+        quant.targetCheck(d.model.format == .fp8) catch |err| {
             std.log.err("dflash2 drafter: the target is 4-bit; the drafter runs only with the FP8 target, which reads its BF16 weights as they are", .{});
             return err;
         };
