@@ -12,14 +12,12 @@ const Exl3Run = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.
 const Ref = projection.Ref;
 const Linear = projection.Linear;
 pub const Tensor = cp.Tensor;
-
 pub const Gdn = struct { qkv: Linear, zba: Linear, out: Linear, conv: Tensor, a_log: Tensor, dt: Tensor, norm: Tensor };
 pub const Attention = struct { q: Linear, kv: Linear, out: Linear, q_norm: Tensor, k_norm: Tensor };
 /// The routed block: the router (experts, shared gate, zero rows), the stacked experts, the shared expert's matrices.
 pub const Moe = struct { router: row_gpu.Weights, gate: row_gpu.Experts, up: row_gpu.Experts, down: row_gpu.Experts, shared_gate: row_gpu.Weights, shared_up: row_gpu.Weights, shared_down: row_gpu.Weights };
 /// With experts, `gu` and `down` are the shared expert's.
 pub const Layer = struct { norm: Tensor, post_norm: Tensor, gu: Linear, down: Linear, moe: ?Moe = null, mixer: union(@import("config.zig").Kind) { linear: Gdn, attention: Attention } };
-
 /// The 27B's MTP draft head (`mtp-4bit.safetensors` beside the checkpoint); its norms hold 1 + w, as the 35B's do.
 pub const Mtp = struct { norm_embed: Tensor, norm_hidden: Tensor, fc: Linear, layer: Layer, norm: Tensor };
 
@@ -90,7 +88,7 @@ pub fn repacked(name: []const u8, _: usize) bool {
     return false;
 }
 
-const Builder = struct {
+pub const Builder = struct {
     allocator: std.mem.Allocator,
     device: mtl.Device,
     checkpoint: *const cp.Checkpoint,
@@ -552,29 +550,8 @@ fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
     return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
 }
 
-/// The whole lm_head from the checkpoint files: a pair rank's drafter compresses its vocabulary spans from it.
-pub const FullHead = struct { linear: Linear, owned: std.ArrayList(mtl.Buffer) };
-
-pub fn fullHead(allocator: std.mem.Allocator, device: mtl.Device, checkpoint: *const cp.Checkpoint, s: *const cfg.Shard, w: widths.Width) !FullHead {
-    const g = s.global;
-    const prefix: []const u8 = if (checkpoint.has("language_model.lm_head.weight")) "language_model." else "";
-    var owned: std.ArrayList(mtl.Buffer) = .empty;
-    errdefer {
-        for (owned.items) |*b| b.deinit();
-        owned.deinit(allocator);
-    }
-    var stage = cp.Stage{ .device = device };
-    defer stage.deinit();
-    var runs: std.ArrayList([]projection.Run) = .empty;
-    defer {
-        for (runs.items) |r| allocator.free(r);
-        runs.deinit(allocator);
-    }
-    var none = widths.Widths{ .allocator = allocator, .layers = &.{}, .embed = w, .head = w };
-    const b = Builder{ .allocator = allocator, .device = device, .checkpoint = checkpoint, .prefix = prefix, .owned = &owned, .stage = &stage, .runs = &runs, .widths = &none };
-    const linear = try b.linear(&.{.{ .module = "lm_head", .n = g.vocab, .w = w, .span = .{ .from = 0, .len = g.vocab } }}, g.hidden);
-    return .{ .linear = linear, .owned = owned };
-}
+pub const FullHead = @import("gpu_weights_full_head.zig").FullHead;
+pub const fullHead = @import("gpu_weights_full_head.zig").fullHead;
 
 pub fn ref(t: Tensor) Ref {
     return .{ .buffer = t.buffer, .offset = t.offset };
