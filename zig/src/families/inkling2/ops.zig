@@ -63,6 +63,7 @@ pub const Kernels = struct {
     rowdot_stream: cuda.Function,
     rowdot_rows16: cuda.Function,
     rowdot_rows16_bf16: cuda.Function,
+    rowdot_small: cuda.Function,
     topk: cuda.Function,
     conv: cuda.Function,
     softcap: cuda.Function,
@@ -97,6 +98,7 @@ pub const Kernels = struct {
             .rowdot_stream = try mod.function("tf_ink2_rowdot_stream"),
             .rowdot_rows16 = try rows_mod.function("tf_ink2_rowdot_rows16"),
             .rowdot_rows16_bf16 = try rows_mod.function("tf_ink2_rowdot_rows16_bf16"),
+            .rowdot_small = try mod.function("tf_ink2_rowdot_small"),
             .topk = try mod.function("tf_ink2_topk"),
             .conv = try mod.function("tf_ink2_conv"),
             .softcap = try mod.function("tf_ink2_softcap"),
@@ -204,6 +206,11 @@ fn decode_tile16(rows: usize, j: usize, c: usize, x: u64, w: u64) bool {
     return rows > 8 and rows <= 16 and j * c * 2 >= 8 << 20 and c % 128 == 0 and x % 16 == 0 and w % 16 == 0;
 }
 
+/// Router, sinks, conv taps (< 1 MiB) at <= 4 rows stage whole rows; router 6.0 -> 4.3 us at 1 row, slower at 8
+fn small(rows: usize, j: usize, c: usize, x: u64, w: u64) bool {
+    return rows <= 4 and j * c * 2 < 1 << 20 and c % 8 == 0 and c <= 8192 and x % 16 == 0 and w % 16 == 0;
+}
+
 /// out[row, j] = x[row] . w[j] over `c` (bf16 in), `j` outputs a row, bf16 or fp32 out, sigmoid when `sigmoid`.
 pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows: usize, j: usize, c: usize, out_bf16: bool, sigmoid: bool) !void {
     var a: cuda.Args = .{};
@@ -225,6 +232,8 @@ pub fn rowdot(k: *const Kernels, s: cuda.Stream, x: u64, w: u64, out: u64, rows:
         return go(k.rowdot_stream, s, .{ .x = @intCast((rows + 7) / 8), .y = @intCast((j + 7) / 8) }, 128, &a);
     }
     for ([_]i32{ int(j), int(c), @intFromBool(out_bf16), @intFromBool(sigmoid) }) |v| a.add(v);
+    if (small(rows, j, c, x, w)) // ops.cu's dotOut on staged rows: the same sums in the same order
+        return cuda.launch.launch(k.rowdot_small, .{ .grid = .{ .x = @intCast(rows), .y = @intCast((j + 1) / 2) }, .block = .{ .x = 64 }, .shared = @intCast(3 * c * 2) }, s, &a);
     try go(k.rowdot, s, .{ .x = @intCast(rows), .y = @intCast((j + 7) / 8) }, 256, &a);
 }
 

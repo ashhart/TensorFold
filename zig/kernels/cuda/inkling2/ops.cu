@@ -263,6 +263,8 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot(const uint16_t*
         static_cast<float*>(out)[row * J + j] = s;
 }
 
+#include "rowdot_small.cuh"
+
 namespace ink2o {
 
 // tf_ink2_rowdot's sums for kRows rows x kOuts outputs a warp: lane l adds columns l, l + 32, ... in order, as there.
