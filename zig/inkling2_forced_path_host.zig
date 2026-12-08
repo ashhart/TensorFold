@@ -350,6 +350,7 @@ fn accountDeviceOnly(sw: generated.Switch) !void {
         "TF_INKLING2_RELBIAS",
         "TF_INK2_PREFILL_1024",
         "TF_INKLING2_FEWER_LAUNCHES",
+        "TF_INKLING2_METAL_SERIAL",
         "TF_INKLING2_UNIT_SUMS",
         "TF_INK_AUTO_DRAFTER",
         "TF_INK_DF2_FLOOR",
@@ -406,9 +407,9 @@ test "every generated Inkling selector and alternative is covered or explicitly 
             host_count += 1;
         }
     };
-    try t.expectEqual(@as(usize, 43), inkling_count);
+    try t.expectEqual(@as(usize, 44), inkling_count);
     try t.expectEqual(@as(usize, 15), host_count);
-    try t.expectEqual(@as(usize, 28), device_count);
+    try t.expectEqual(@as(usize, 29), device_count);
 }
 
 test "production host EXL3 layout inspection covers both checkpoint alternatives" {

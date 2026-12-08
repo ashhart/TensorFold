@@ -23,12 +23,25 @@ const chains_label = "metal inkling2 loop gates chains2 tf_inkling2_loop_gates_c
 /// Production's m rows are one token's 48 message entries apart; the cell keeps that stride, with NaN between rows.
 const m_stride = p.message_entries * p.hidden;
 
-/// Each down dot opens with +B x0 - B x0 = 0 (B = 2^18, h1 = h0): any other order loses the low terms' bits.
+/// Each down dot opens with +B x0 - B x0 = 0 (even/odd) and a .x/.y/.z cancellation across uint4 lanes (8, 10, 12).
 fn orderProbe(h: []f32, down: []f32) void {
-    for (0..h.len / p.hidden) |row| h[row * p.hidden + 1] = h[row * p.hidden];
+    for (0..h.len / p.hidden) |row| {
+        const base = row * p.hidden;
+        h[base + 1] = h[base];
+        h[base + 8] = 0.25;
+        h[base + 10] = 0.25;
+        h[base + 12] = 0.25;
+    }
     for (0..p.rank) |r| {
-        down[r * 2 * p.hidden] = 0x1p18;
-        down[r * 2 * p.hidden + 1] = -0x1p18;
+        const base = r * 2 * p.hidden;
+        down[base] = 0x1p18;
+        down[base + 1] = -0x1p18;
+        down[base + 8] = 0x1p25;
+        down[base + 9] = 0;
+        down[base + 10] = -0x1p25;
+        down[base + 11] = 0;
+        down[base + 12] = 1.0;
+        down[base + 13] = 0;
     }
 }
 
@@ -238,7 +251,7 @@ pub const Probe = struct {
     pub fn replaced(self: *Probe) ![]const u8 {
         const rows = self.shape.rows;
         const out = try self.rig.scratch(rows * p.hidden * 4);
-        const m_step = if (self.split) m_stride else p.hidden;
+        const m_step: usize = if (self.split) m_stride else p.hidden;
         const pass = self.rig.begin();
         for (0..rows) |i| {
             const h: host.Ref = .{ .buf = self.refs[0].buf, .off = self.refs[0].off + i * p.hidden * 4 };
