@@ -4,7 +4,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
-- Speech: `response_format` takes `mp3`, `opus` and `aac` where LAME, libopus and FDK AAC load (each refuses with the library to install when missing). These lossy formats are sent only when a request names them. A whole or streamed `pcm` reply carries `X-Audio-Sample-Rate`. WAV stays the default and its bytes are unchanged. An Ogg Opus page never laces more than 255 values (#3873). Thanks to @BobClawblaw.
+- speech: MP3, Opus, AAC and FLAC replies, and the sample rate on raw PCM (#3873). Thanks to @BobClawblaw.
 
 - Qwen3 on CUDA: a 1-row projection runs cuBLASLt's 1-row algorithm when 64 probe rows alone give the plan's bits, so Qwen3-ASR-0.6B decode goes from 86 to 141 tok/s on GB10 with tokens unchanged (#4734). Thanks @jschmied.
 
