@@ -9,7 +9,6 @@ const paging = @import("paging.zig");
 const indexed = @import("indexed.zig");
 const exit = @import("exit.zig");
 
-const DeviceBuffer = cuda.DeviceBuffer;
 const grouped = cuda.grouped;
 const experts = cuda.experts;
 const TreeAttention = cuda.tree_attention.TreeAttention;
