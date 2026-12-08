@@ -67,7 +67,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const text: ?[]const u8 = if (std.c.getenv("SPARK_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
     const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, retainedBytes(model.checkpoint.residentBytes(), model.weights.stacked.items, model.inv) + fl.budget.scratch) catch {
         model.deinit();
-        problem.* = "SPARK_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+        problem.* = "SPARK_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0 and at most this Mac's RAM, or unset it for 75% of RAM";
         return null;
     };
     const fits = longestWindow(budget, @min(model.config.context, fl.state.max_capacity));
