@@ -64,6 +64,10 @@ const R = struct {
                 live += 1;
                 return .{ .index = i };
             };
+            for ([_][]const u8{ "qwen4_attn_prep_mrope", "qwen4_idx_pool_mrope" }, 0..) |n, i| if (std.mem.eql(u8, n, name)) {
+                live += 1;
+                return .{ .index = family.metal_attention.Kernels(R).names.len + i };
+            };
             return error.UnownedSymbol;
         }
         pub fn maxThreads(_: Pipeline) usize {
