@@ -10,8 +10,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - dory(metal): add native Metal backend for Dory 1.0 4B (BF16, EXL3, prefix cache) (#6173). Thanks to @grantoverton.
 
-- dory(metal): add native Metal backend for Dory 1.0 4B (BF16, EXL3, prefix cache) (#6173). Thanks to @grantoverton.
-
 - CUDA: `TF_DENSE_ROWS_COLS=1` (off by default) runs the dense-rows projections in column-batched variants, with the scaled partial tail guarded and five-SM nvcc 13.0.88 resource records; the default kernels and grids are unchanged (#5626). Thanks to @joshuaswarren.
 
 - ERNIE 5.5 on CUDA: the release's bundled DSpark draft under `--drafter`, its taps, layers and forward on the GPU and the lane core's drafter over it, drafted output equal to `"draft": false` greedy and sampled (#6655, refs #4926). Thanks to @Bizuayeu.
