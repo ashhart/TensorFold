@@ -526,7 +526,7 @@ test "ricursive cuda backend: features name a stream's held tap rows by position
     m.c.hidden = 5120;
     m.n_taps = 0;
     m.tap = null;
-    var x: Ripple = .{ .gpa = a, .d = undefined, .m = &m, .tok = undefined, .meta = undefined, .words = undefined, .picks = undefined, .slot_bufs = undefined, .sample = undefined, .draws = undefined, .free = &.{} };
+    var x: Ripple = .{ .gpa = a, .d = undefined, .m = &m, .tok = undefined, .meta = undefined, .words = undefined, .picks = undefined, .slot_bufs = undefined, .sample = undefined, .mask_fn = undefined, .draws = undefined, .free = &.{} };
     defer x.lanes.deinit(a);
     var s: Stream = undefined;
     const taps = [_]u32{ 1, 20, 39, 58, 77 };
