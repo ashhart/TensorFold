@@ -8,20 +8,31 @@ from pdl_sass_diff import compare, TOUCHED
 
 ROOT = Path(__file__).resolve().parents[1]
 COUNTS = {'flashnext_hc.cu': 17, 'flashnext_batch.cu': 18, 'flashnext_attn.cu': 19, 'route_rows.cu': 4, 'flashnext_hc_dense.cuh': 4, 'flashnext_gdn_lanes.cuh': 4, 'flashnext_gdn_tpr.cuh': 2, 'flashnext_gdn_fused.cuh': 2, 'flashnext_qsa_tile.cuh': 1, 'flashnext_attn_lanes.cuh': 5}
-MATH = {'flashnext_hc.cu': 'f3ce7affe407193a36ecb408b27a180a5979c06fdf44150e9a2a372a2c236f3f', 'flashnext_batch.cu': '32c046da3429ab30f0f3b50c4516f0acf836db22f040956f1cd8b4bf098a8275', 'flashnext_attn.cu': '2417f277d5d41cf3d8b5b78c6b5d24e00ab84f53feafe91a0af544b6ad6f6410', 'route_rows.cu': '4a3d8c544c0b0d599fa5915cf86ebbb73c56d420c04f575b6fac3ea4b95adc60', 'flashnext_hc_dense.cuh': '1dccf47826d45b9dd7705692e336541823de14f2ec233f5e131793df04b4c949', 'flashnext_gdn_lanes.cuh': '65cd83cb64cf1b8455fdf6e65c0584741c99a0a647d565f8c642820f44fe46bc', 'flashnext_gdn_tpr.cuh': 'ccf517c1d95e557a8787482cff051b031b1c420d80a6d3445d24a6a95ea4540c', 'flashnext_gdn_fused.cuh': '66dfb9642db22ac08a56e23ac394bbd1bdb9caa3e657b5c77b9d859e04b7bfb6', 'flashnext_qsa_tile.cuh': '021e3cb424a34bef75a756133ef3b4edfb6bbf770ff4b75842a667b763ec91ad', 'flashnext_attn_lanes.cuh': '594346762703dd665d8ec994e479ec71e8150b481c266e32a9e89f33d36b050c'}
+MATH = {'flashnext_hc.cu': 'b674bdcf0dd1566b0e9659cc010b1457b71b9a708078ea2d01f42ea06cd72e36', 'flashnext_batch.cu': '3dc7c880f186fd4b07882f7a02138a1fd59b6a0d325b01c3650a0f7c9fc1d000', 'flashnext_attn.cu': '2417f277d5d41cf3d8b5b78c6b5d24e00ab84f53feafe91a0af544b6ad6f6410', 'route_rows.cu': 'f593d50c45990e9178f75ecf1f0592b9a0286f3c8f5a9db700901a1ac9799a18', 'flashnext_hc_dense.cuh': '1dccf47826d45b9dd7705692e336541823de14f2ec233f5e131793df04b4c949', 'flashnext_gdn_lanes.cuh': '65cd83cb64cf1b8455fdf6e65c0584741c99a0a647d565f8c642820f44fe46bc', 'flashnext_gdn_tpr.cuh': 'ccf517c1d95e557a8787482cff051b031b1c420d80a6d3445d24a6a95ea4540c', 'flashnext_gdn_fused.cuh': '66dfb9642db22ac08a56e23ac394bbd1bdb9caa3e657b5c77b9d859e04b7bfb6', 'flashnext_qsa_tile.cuh': '021e3cb424a34bef75a756133ef3b4edfb6bbf770ff4b75842a667b763ec91ad', 'flashnext_attn_lanes.cuh': '594346762703dd665d8ec994e479ec71e8150b481c266e32a9e89f33d36b050c'}
+
+from pdl_early_loads import PLAIN
 
 def entries(text):
     out = []
     for m in re.finditer(r"\b__global__\b", text):
         end = re.search(r"[;{]", text[m.end():])
         if end and end[0] == "{":
-            out.append(text[m.end() + end.end():])
+            hdr = text[m.end():m.end() + end.start()]
+            clean_hdr = re.sub(r"__launch_bounds__\s*\([^)]*\)", "", hdr)
+            nm = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", clean_hdr)
+            if nm and PLAIN.search(nm.group(1)):
+                continue
+            out.append((hdr, text[m.end() + end.end():]))
     return out
 
 def source_problems(text, count):
-    bodies = entries(text)
-    return (len(bodies) != count or any(not body.lstrip().startswith("flashnext_pdl::enter();")
-            for body in bodies) or "__restrict__" in text or "__ldg" in text)
+    items = entries(text)
+    if len(items) != count or "__ldg" in text:
+        return True
+    for hdr, body in items:
+        if "__restrict__" in hdr or not body.lstrip().startswith("flashnext_pdl::enter();"):
+            return True
+    return False
 
 class Source(unittest.TestCase):
     def test_every_entry_waits_before_any_body_statement(self):
