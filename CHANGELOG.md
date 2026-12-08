@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: re-export `fsr` and `pocket` from `dsv41_metal` so the SSD residency and Living Weights test targets compile and run (#7190). Thanks to @jamesadcock.
+
 - **Qwen4 Metal SIMD-parallel MoE router** (#6663, @kckylechen1): upgrade `q4_route` from a 1-thread serial insertion sort to a deterministic 32-lane SIMD-parallel Batcher sort with exact raw-logit reload across all Metal Qwen4 MoE backends, delivering 2.9%–5.5% faster end-to-end decode and prefill on Apple M5 Ultra with bit-identical outputs.
 
 - Qwen3.8-27B: a GB10 started with `--mcdma-produce` can work through the long start of a prompt and hand the state over ConnectX to a Mac started with `--prefill-from` and `--mcdma-link`, which finishes the prompt and writes the reply; it is off unless both are set, and replies can differ from the Mac's own where the top two choices are close (#2648, part of #1594). Thanks to @ThinkOffApp.
