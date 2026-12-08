@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on XPU: an opt-in DFlash2 drafter for Qwen4-35B-A3B (`--drafter DIR`, or `XPU_DRAFTER` for the `xpu-flashnext` runner) drafts in place of the MTP head at TP 1, 2 or 4, and `XPU_DFLASH2_TAP_MODE` (`mixed` by default, or `mean`) picks the target rows it reads. Without a drafter nothing changes. The drafter's weights stay BF16, so it runs only with the FP8 target; with a 4-bit target it is refused by name (`DrafterNeedsFp8Target`), not rounded to 4 bits (#6796). Thanks to @tolewis.
+
 - Qwen3.8 on CUDA: `TF_Q35_GROUP_PROJ=1` also launches the NVFP4 gate and up projections of 17-128-row verification windows as one grouped kernel, each member keeping its own tiles, scales and K order; the switch is off by default and unset keeps separate launches.
 
 - Inkling 2 on CUDA: on SM120 GPUs, the two full BF16 prompt projections (2304 to 3072 and 3072 to 2304) at 2,048-row chunks use a 64x16-tile row-dot kernel with the staged kernel's rounding and summation order; other GPUs, shapes and decode keep their kernels, and its compiler usage records stay pending until an SM120 run of the fixed source (#6391).
@@ -395,7 +397,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - XPU Flash Next: a step of 1 to 16 rows runs the Gated DeltaNet update as one fused kernel (`fn_gdn_exact.cl`) instead of four launches, in the same arithmetic order, so it is built to give the same bits as before; 17 or more rows keep the four-launch path. The fused kernel compiles with `FP_CONTRACT OFF` and no `-cl-mad-enable`, and host tests compare its order with the old one (#6769). Thanks to @tolewis.
 
 - CUDA Flash Next: contiguous KV caches can use the display carveout behind `TF_CUDA_CARVEOUT=1`, including the existing lending-daemon source (#2763). Thanks to @bertholomus and @BadAd84.
-- Flash Next on XPU: an opt-in DFlash2 drafter for Qwen4-35B-A3B (`--drafter DIR`, or `XPU_DRAFTER` for the `xpu-flashnext` runner) drafts in place of the MTP head at TP 1, 2 or 4, and `XPU_DFLASH2_TAP_MODE` (`mixed` by default, or `mean`) picks the target rows it reads. Without a drafter nothing changes. The drafter's weights stay BF16, so it runs only with the FP8 target; with a 4-bit target it is refused by name (`DrafterNeedsFp8Target`), not rounded to 4 bits (#6796). Thanks to @tolewis.
 
 - Inkling 2 Mini Metal: buffers for 1024-row prompt prefill with bounded cache taps, a 128-thread decode attention that keeps the scalar kernel's BF16 roundings and accumulation order, and a concurrent forward pass; the kernel contract now gates the cached decode entry too. Prompt chunks stay at 256 rows unless TF_INK2_PREFILL_1024=1 (default off) until a device run shows the same tokens (#6742).
 
