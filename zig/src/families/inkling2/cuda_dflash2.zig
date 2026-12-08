@@ -9,6 +9,7 @@ const cfg = @import("cuda_dflash2_config.zig");
 const weights = @import("cuda_dflash2_weights.zig");
 const ops = @import("cuda_dflash2_ops.zig");
 const sys = @import("sys");
+const round_costs = @import("cuda_round_costs.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -185,6 +186,10 @@ pub const Drafter = struct {
     used: [engine.max_slots]bool = @splat(false),
     reserved: usize = 0,
     step_ms: f64 = 0,
+    io: std.Io,
+    shared: [round_costs.widths.len]lanes.config.Cost = undefined, // the target's verify forwards by total rows
+    n_shared: usize = 0, // none timed: shared rounds decode plain
+    hold: [1]lanes.hold_price.HoldCost = undefined, // one stream's block pass, sync and download: holds run serial
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
         const c = try cfg.readConfig(gpa, io, dir, &target.w.c);
@@ -199,7 +204,7 @@ pub const Drafter = struct {
         errdefer scratch.deinit();
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
-        d.* = .{ .gpa = gpa, .target = target, .target_kernels = target_kernels, .s = s, .config = c, .loaded = loaded, .kernels = kernels, .scratch = scratch };
+        d.* = .{ .gpa = gpa, .target = target, .target_kernels = target_kernels, .s = s, .config = c, .loaded = loaded, .kernels = kernels, .scratch = scratch, .io = io };
         errdefer d.contexts.deinit(gpa);
         try d.reserve(1);
         errdefer for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
@@ -225,6 +230,35 @@ pub const Drafter = struct {
             d.lanes[i] = try Lane.init(d.target.d);
             d.reserved += 1;
         }
+        if (streams >= 2 and d.n_shared == 0) try d.price(streams);
+    }
+
+    /// Shared rounds' prices once the target holds `streams` slots: its verify forwards and one held block.
+    fn price(d: *Drafter, streams: u32) !void {
+        const n = try round_costs.time(@constCast(d.target), d.target_kernels, d.s, d.io, streams, cfg.block_size, &d.shared);
+        const near = try d.holdMs(1, 0);
+        const full = try d.holdMs(1, cfg.window_size - 1); // the whole sliding window behind the block
+        const two = try d.holdMs(2, cfg.window_size - 1);
+        d.hold = .{.{ .streams = 1, .depth = cfg.block_size - 1, .ms = full }};
+        d.n_shared = n;
+        std.log.info("inkling2 CUDA DFlash2: a held block {d:.2} ms at position 0, {d:.2} at a full window; two {d:.2}", .{ near, full, two });
+    }
+
+    /// `k` serial held blocks at `anchor` as `holdFn` runs them (block, sync, download each), fastest of three.
+    fn holdMs(d: *Drafter, k: usize, anchor: u64) !f64 {
+        defer for (d.lanes[0..k]) |*l| l.*.?.reset();
+        var best = std.math.inf(f64);
+        for (0..4) |run| {
+            const started = nowMs();
+            for (d.lanes[0..k]) |*l| {
+                try d.encodeBlock(&l.*.?, 2, anchor);
+                try d.s.synchronize();
+                var seq: [cfg.block_size]u32 = undefined;
+                try d.scratch.seq.download(0, std.mem.sliceAsBytes(&seq));
+            }
+            if (run > 0) best = @min(best, nowMs() - started);
+        }
+        return best;
     }
 
     pub fn opened(d: *Drafter) Opened {
@@ -257,8 +291,9 @@ pub const Drafter = struct {
 
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
-        // a lone round drafts; a shared round decodes plain: one block pass a stream costs more than its drafts save
-        return .{ .fixed_block = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .shared_heads = false, .stream_bytes = @intCast(streamBytes()) };
+        // shared rounds draft only where the target's timed rows and one serial block a held stream pay; untimed: plain
+        const timed = d.n_shared > 0;
+        return .{ .fixed_block = true, .limit_shared_drafts = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .shared_heads = timed, .stream_bytes = @intCast(streamBytes()), .shared_costs = d.shared[0..d.n_shared], .hold_costs = if (timed) &d.hold else &.{} };
     }
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
@@ -444,14 +479,26 @@ test "DFlash2 CUDA stream and scratch accounting cover every fixed ring" {
     try std.testing.expectEqual(@as(usize, cfg.window_size + cfg.block_size), cfg.ring_size - 120);
 }
 
-test "DFlash2 CUDA drafts rounds of one live stream only: a shared round decodes plain" {
+test "DFlash2 CUDA shared rounds are priced by the target's timed rows and a serial block a held stream" {
+    const a = std.testing.allocator;
     var d: Drafter = undefined;
     d.step_ms = 0.25;
-    try std.testing.expect(!Drafter.factsFn(&d).shared_heads);
-    var target: lanes.fake.Fake = .{ .gpa = std.testing.allocator };
+    d.n_shared = 0;
+    var target: lanes.fake.Fake = .{ .gpa = a };
     defer target.deinit();
-    var wrapped = try lanes.drafted.Drafted.init(std.testing.allocator, target.backend(), d.drafter());
+    var wrapped = try lanes.drafted.Drafted.init(a, target.backend(), d.drafter());
     defer wrapped.deinit();
-    const m = wrapped.facts(.{ .exact_width = 8 });
-    try std.testing.expect(!m.shared_heads and m.allocate_shared_drafts and m.drafts == 7);
+    const target_facts: lanes.Model = .{ .exact_width = 8 };
+    const opened = wrapped.facts(target_facts); // at open: one stream reserved, nothing timed, shared rounds plain
+    try std.testing.expect(!opened.shared_heads and opened.allocate_shared_drafts and opened.drafts == 7);
+    for (&d.shared, round_costs.widths) |*c, w| c.* = .{ .width = w, .ms = 40 + @as(f64, @floatFromInt(w)) };
+    d.n_shared = round_costs.widthsFor(4, cfg.block_size);
+    d.hold = .{.{ .streams = 1, .depth = 7, .ms = 7.9 }};
+    const m = wrapped.facts(target_facts); // the host's reserve wraps the target's own facts again (cuda_drafted.zig:24)
+    try std.testing.expect(m.shared_heads and m.limit_shared_drafts and m.hold_costs.len == 1 and m.window_costs.len == 0);
+    try std.testing.expectEqual(@as(f64, 4 * 7.9), lanes.hold_price.holdMs(m.hold_costs, 4, 3)); // serial: a block each
+    var c = try lanes.Config.init(a, m, 8, 7);
+    defer c.deinit(a);
+    try std.testing.expectEqual(@as(?f64, 72), c.shared_costs.get(32)); // shared rounds priced
+    try std.testing.expect(c.family_costs.empty()); // a lone round prices as before
 }
