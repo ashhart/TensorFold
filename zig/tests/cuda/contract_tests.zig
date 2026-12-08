@@ -3,7 +3,6 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const nemotron = @import("nemotron");
-const options = @import("contract_options");
 const check = @import("check.zig");
 const rows_k = @import("contract_rows.zig");
 const dense_rows_k = @import("contract_dense_rows.zig");
@@ -83,7 +82,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
     const a = gpu.gpa;
     if (!kk.available) return error.BuiltWithoutKernels;
-    if (!options.controls) {
+    if (!@import("contract_options").controls) {
         std.debug.print("FAIL kernel-contract: the controls are built only with -Dnvcc; without them no gate is proven\n", .{});
         return error.TestFailed;
     }

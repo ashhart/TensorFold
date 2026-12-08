@@ -247,7 +247,7 @@ pub const Buffers = struct {
         const sh = s.shared.len();
         const slots: usize = c.topk + 1;
         const pairs = rows * slots;
-        const remap_pairs = if (prefill and w.tfq3 != null) pairs else 0;
+        const remap_pairs = if (twin == null and prefill and w.tfq3 != null) pairs else 0;
         const plan_pairs = if (joint) 2 * pairs else pairs;
         const count: usize = c.experts;
         const lw: usize = c.kv_lora;
