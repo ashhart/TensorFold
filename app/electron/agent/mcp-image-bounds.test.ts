@@ -106,7 +106,7 @@ for (const key of ['slow-source-first', 'last-finisher']) assert.equal(results.g
 assert.equal(budget.remainingBytes, 0)
 assert.equal(budget.remainingBase64Characters, 0)
 assert.ok(persisted.every((message) => typeof message.content === 'string'
-  ? message.content.includes('text') : message.content.some((part) => part.type === 'text' && part.text.includes('text'))),
+  ? message.content.includes('text') : Array.isArray(message.content) && message.content.some((part) => part.type === 'text' && part.text.includes('text'))),
   'all delayed results retain their text even after images are rejected')
 
 console.log('MCP image aggregate wire bounds, newest-first eviction, and completion-order recording passed')
