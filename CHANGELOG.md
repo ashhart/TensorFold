@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Nemotron on Metal: with the prompt cache enabled, idle reply passes keep resumable planned marks for a later turn; immediate requests go first, and a warm pass yields at its next chunk boundary (#3190, fixes #3108).
+
 - Server: `TENSORFOLD_HTTP_STRICT_INPUT_LIMITS=1` applies request budgets before expensive work: prompt and rendered-token size, output-token and stop controls, media count and size (including mixed requests), JSON structure size and queue depth; requests within the limits behave as before; off by default (#4522).
 
 - ERNIE 5.5 on CUDA: routed experts from TFQ v6 shards where a folder holds `moe_L{NN}.tffp6`, through `tfq6_moe.launchMoe` on the route each shard's flag names (A16 or A8-Hadamard), each rank on its half of them at two ranks; a folder without them serves as before (#6789, refs #4926). Thanks to @Bizuayeu.
@@ -27,7 +29,6 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 - ZONOS3 Mini: add steering controls (`--steer-bundle`, `GET /v1/audio/controls`, spans, steer-then-hold, controls guidance) and speaker-embedding voices (`speaker_mode: "embedding"`, `speaker_embedding`) (#3878). Thanks to @BobClawblaw.
 
 - ZONOS3 Mini: serve multiple concurrent speech requests (`--parallel 1` to `16`) advancing in-progress requests in one pass with admitted per-lane memory accounting (#3876). Thanks to @BobClawblaw.
-- Nemotron on Metal: with the prompt cache enabled, idle reply passes keep resumable planned marks for a later turn; immediate requests go first, and a warm pass yields at its next chunk boundary (#3190, fixes #3108).
 
 - HIP linear attention: fall back to grouped qkv+z projection when a/b are dense and keep RDNA3.5 8-bit CB=2 at m<=4 (@AbrahamCete, #7129).
 
