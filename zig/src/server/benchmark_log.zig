@@ -59,11 +59,21 @@ pub const Sink = struct {
     pub fn open(gpa: std.mem.Allocator, io: std.Io, log: std.Io.File, secrets: []const []const u8, served: []const u8) !*Sink {
         var fds: [2]posix.fd_t = undefined;
         try openPipe(&fds);
-        const s = gpa.create(Sink) catch |e| {
-            for (fds) |fd| closeDescriptor(fd);
-            return e;
-        };
-        s.* = .{ .io = io, .log = log, .read_fd = fds[0], .child = .{ .handle = fds[1], .flags = .{ .nonblocking = false } }, .secrets = secrets, .served = served };
+        errdefer for (fds) |fd| closeDescriptor(fd);
+        const owned_served = try gpa.dupe(u8, served);
+        errdefer gpa.free(owned_served);
+        const owned_secrets = try gpa.alloc([]const u8, secrets.len);
+        var copied: usize = 0;
+        errdefer {
+            for (owned_secrets[0..copied]) |item| gpa.free(item);
+            gpa.free(owned_secrets);
+        }
+        for (secrets, 0..) |item, i| {
+            owned_secrets[i] = try gpa.dupe(u8, item);
+            copied = i + 1;
+        }
+        const s = try gpa.create(Sink);
+        s.* = .{ .io = io, .log = log, .read_fd = fds[0], .child = .{ .handle = fds[1], .flags = .{ .nonblocking = false } }, .secrets = owned_secrets, .served = owned_served };
         return s;
     }
 
@@ -84,6 +94,9 @@ pub const Sink = struct {
         s.stop.store(true, .release);
         if (s.thread) |t| t.join() else closeDescriptor(s.child.handle);
         closeDescriptor(s.read_fd);
+        for (s.secrets) |item| gpa.free(item);
+        gpa.free(s.secrets);
+        gpa.free(s.served);
         gpa.destroy(s);
     }
 
