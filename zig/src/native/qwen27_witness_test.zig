@@ -146,6 +146,9 @@ const FakeDraftModel = struct {
             ids: ?u8 = 1,
         } = .{},
     } = .{},
+    pub fn dflash(m: *FakeDraftModel) ?*FakeDraftModel {
+        return m;
+    }
 };
 
 const FakeDraft = struct { model: *FakeDraftModel };
