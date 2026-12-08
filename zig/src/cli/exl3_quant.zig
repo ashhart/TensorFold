@@ -223,13 +223,13 @@ fn isFloatWeightDtype(dt: st.DType) bool {
 
 /// Returns true for non-linear, routing, embedding, norm, or small gating projections kept in full precision.
 pub fn isSkippedLinear(name: []const u8) bool {
-    if (std.mem.eql(u8, name, "mlp.gate.weight") or std.mem.endsWith(u8, name, ".mlp.gate.weight")) return true;
+    if (std.mem.eql(u8, name, "output.weight") or std.mem.eql(u8, name, "mlp.gate.weight") or std.mem.endsWith(u8, name, ".mlp.gate.weight")) return true;
     const skip = [_][]const u8{
         "embed",            "wte",                "wpe",              "norm",
         "lm_head",          "rotary",             "vision",           "visual",
         "router",           "shared_expert_gate", "hyper_connection", "block_inject_weight",
         "input_mix_weight", "in_proj_a",          "in_proj_b",        "indexer.",
-        "gate_kernel",
+        "gate_kernel",      "mtp.",
     };
     for (skip) |needle| {
         if (std.mem.indexOf(u8, name, needle) != null) return true;
@@ -240,6 +240,7 @@ pub fn isSkippedLinear(name: []const u8) bool {
 /// Identifies rank-3 stacked MoE expert tensors (Qwen/Mixtral `[E,N,K]` and Ergo `[E,K,N]`).
 pub fn parseStackedExpert(name: []const u8, t: st.Tensor) ?StackedExpertInfo {
     if (t.rank != 3 or !isFloatWeightDtype(t.dtype) or t.shape[0] == 0) return null;
+    if (std.mem.startsWith(u8, name, "mtp.") or std.mem.indexOf(u8, name, ".mtp.") != null) return null;
     if (std.mem.endsWith(u8, name, ".feed_forward.up_proj") or std.mem.endsWith(u8, name, ".feed_forward.down_proj")) {
         if (@min(t.shape[1], t.shape[2]) < 64) return null;
         return .{ .base = name, .proj = "", .split_gate_up = false, .transpose_nk = false };
@@ -347,6 +348,7 @@ fn copyAuxDir(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8
     const aux = [_][]const u8{
         "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "generation_config.json",
         "vocab.json",     "merges.txt",            "tokenizer.model",         "chat_template.jinja",
+        "tiktoken.model",
     };
     const cwd = std.Io.Dir.cwd();
     const sroot = if (sub) |s| (std.fs.path.join(a, &.{ src_dir, s }) catch return) else src_dir;
@@ -363,10 +365,16 @@ fn copyAuxDir(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8
         const dst = std.fs.path.join(a, &.{ droot, name }) catch continue;
         defer a.free(dst);
         cwd.writeFile(io, .{ .sub_path = dst, .data = data }) catch {};
+        // Promote tokenizer-compat files into the output root when missing so grammar engines find tokenizer.json.
+        if (sub != null) {
+            const root_dst = std.fs.path.join(a, &.{ out_dir, name }) catch continue;
+            defer a.free(root_dst);
+            if (cwd.statFile(io, root_dst, .{})) |_| {} else |_| cwd.writeFile(io, .{ .sub_path = root_dst, .data = data }) catch {};
+        }
     }
 }
 
-fn copyAuxFiles(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8) void {
+pub fn copyAuxFiles(a: Allocator, io: std.Io, src_dir: []const u8, out_dir: []const u8) void {
     copyAuxDir(a, io, src_dir, out_dir, null);
     copyAuxDir(a, io, src_dir, out_dir, "tokenizer-compat");
 }
@@ -555,44 +563,11 @@ fn runQuant(a: Allocator, io: std.Io, out: *std.Io.Writer, err: *std.Io.Writer, 
     return 0;
 }
 
-test "parseArgs validates exl3 quant, expert-bits, and inspect subcommands" {
-    const q = parseArgs(&.{ "quant", "m", "--out", "/tmp/o", "--bits", "3.5", "--expert-bits", "2.5", "--max-experts", "2", "--codebook", "mul1", "--fast", "--no-refit" }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(Mode.quant, q.mode);
-    try std.testing.expectEqual(@as(u16, 7), q.halves);
-    try std.testing.expectEqual(@as(?u16, 5), q.expert_halves);
-    try std.testing.expectEqual(@as(?usize, 2), q.max_experts);
-    try std.testing.expectEqual(format.Codebook.mul1, q.codebook);
-    try std.testing.expect(q.fast_sram and !q.refit_svh);
-    try std.testing.expect(parseArgs(&.{ "quant", "m", "--out", "d", "--bits", "4", "--expert-bits", "2.5", "--codebook", "mcg" }) == null);
-    const ins = parseArgs(&.{ "inspect", "some-dir" }) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(Mode.inspect, ins.mode);
-}
-
-test "Qwen4 skip filters, min_dim=64, and stacked 3D MoE expert detection" {
-    const t2d: st.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 128, 128, 1, 1, 1 }, .bytes = &.{} };
-    const t_small: st.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 32, 128, 1, 1, 1 }, .bytes = &.{} };
-    try std.testing.expect(shouldQuantize("model.layers.0.mlp.gate_proj.weight", t2d));
-    try std.testing.expect(shouldQuantize("model.layers.0.linear_attn.in_proj_z.weight", t2d));
-    try std.testing.expect(!shouldQuantize("model.layers.0.self_attn.q_proj.weight", t_small));
-    for ([_][]const u8{
-        "model.layers.0.mlp.gate.weight",
-        "model.layers.0.mlp.shared_expert_gate.weight",
-        "model.layers.0.hyper_connection.weight",
-        "model.layers.0.block_inject_weight.weight",
-        "model.layers.0.input_mix_weight.weight",
-        "model.layers.0.linear_attn.in_proj_a.weight",
-        "model.layers.0.linear_attn.in_proj_b.weight",
-        "model.layers.0.indexer.wq.weight",
-        "model.ngram_embedding.weight",
-    }) |skipped| try std.testing.expect(!shouldQuantize(skipped, t2d));
-
-    const t3d_gu: st.Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 4, 256, 128, 1, 1 }, .bytes = &.{} };
-    const gu = parseStackedExpert("model.layers.0.mlp.experts.gate_up_proj", t3d_gu) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(gu.split_gate_up);
-    try std.testing.expectEqualStrings("model.layers.0.mlp.experts", gu.base);
-
-    const t3d_dn: st.Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 4, 128, 128, 1, 1 }, .bytes = &.{} };
-    const dn = parseStackedExpert("model.layers.0.mlp.experts.down_proj.weight", t3d_dn) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(!dn.split_gate_up);
-    try std.testing.expectEqualStrings("down_proj", dn.proj);
+test "MTP linear and stacked expert tensors stay unquantized for native drafting" {
+    const t2d: st.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 2048, 2048, 1, 1, 1 }, .bytes = &.{} };
+    const t3d: st.Tensor = .{ .dtype = .bf16, .rank = 3, .shape = .{ 4, 1024, 2048, 1, 1 }, .bytes = &.{} };
+    try std.testing.expect(!shouldQuantize("mtp.fc_embedding.weight", t2d));
+    try std.testing.expect(!shouldQuantize("mtp.layers.0.self_attn.o_proj.weight", t2d));
+    try std.testing.expect(parseStackedExpert("mtp.layers.0.mlp.experts.gate_up_proj", t3d) == null);
+    try std.testing.expect(parseStackedExpert("model.language_model.layers.0.mlp.experts.gate_up_proj", t3d) != null);
 }

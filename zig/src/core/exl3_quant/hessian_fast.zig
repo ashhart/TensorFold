@@ -13,6 +13,123 @@ extern "c" fn @"spotrf$NEWLAPACK"(
     info: *c_int,
 ) void;
 
+/// Fast FP32 Accelerate NEWLAPACK Cholesky + block-LDL^T U directly from GPU-rotated FP32 H_rot.
+pub fn trySolveBlockLdlF32Direct(
+    h_rot_in: []const f32,
+    work_f32: []f32,
+    u_out: []f32,
+    k: usize,
+    init_damp: f64,
+) bool {
+    if (builtin.os.tag != .macos or k < 512 or k > std.math.maxInt(c_int)) return false;
+    const total = k * k;
+    if (h_rot_in.len != total or work_f32.len < total or u_out.len < total) return false;
+    const wf = work_f32[0..total];
+    const mean_diag = symmetrizeF32(h_rot_in, wf, k) orelse return false;
+    if (!std.math.isFinite(mean_diag) or mean_diag <= 0.0) return false;
+    const diag_add: f32 = @floatCast(init_damp * mean_diag);
+    for (0..k) |i| wf[i * k + i] += diag_add;
+
+    const uplo: u8 = 'L';
+    const n: c_int = @intCast(k);
+    const lda: c_int = n;
+    var info: c_int = 0;
+    @"spotrf$NEWLAPACK"(&uplo, &n, wf.ptr, &lda, &info);
+    if (info != 0) return false;
+
+    const min_piv: f32 = @floatCast(1.0e-4 * @sqrt(mean_diag));
+    for (0..k) |i| {
+        const d = wf[i * k + i];
+        if (!std.math.isFinite(d) or d <= min_piv) return false;
+    }
+    return buildFeedbackUF32Into(wf, u_out[0..total], k);
+}
+
+fn symmetrizeF32(src: []const f32, dst: []f32, k: usize) ?f64 {
+    const nb = k / 32;
+    const cpus = if (builtin.single_threaded) 1 else (std.Thread.getCpuCount() catch 1);
+    const nt = @min(@min(cpus, 8), nb);
+    var bad = std.atomic.Value(bool).init(false);
+    var diag_sums: [8]f64 = @splat(0.0);
+    const Ctx = struct { src: []const f32, dst: []f32, k: usize, nb: usize, bad: *std.atomic.Value(bool), ds: *[8]f64 };
+    const ctx = Ctx{ .src = src, .dst = dst, .k = k, .nb = nb, .bad = &bad, .ds = &diag_sums };
+    const worker = struct {
+        fn run(c: Ctx, tid: usize, n_t: usize) void {
+            var local_diag: f64 = 0.0;
+            var bi: usize = tid;
+            while (bi < c.nb) : (bi += n_t) {
+                if (c.bad.load(.monotonic)) return;
+                const r0 = bi * 32;
+                for (0..32) |dr| {
+                    const r = r0 + dr;
+                    const d = c.src[r * c.k + r];
+                    if (!std.math.isFinite(d)) {
+                        c.bad.store(true, .monotonic);
+                        return;
+                    }
+                    c.dst[r * c.k + r] = d;
+                    local_diag += d;
+                    for (dr + 1..32) |dc| {
+                        const col = r0 + dc;
+                        const a = c.src[r * c.k + col];
+                        const b = c.src[col * c.k + r];
+                        if (!std.math.isFinite(a) or !std.math.isFinite(b)) {
+                            c.bad.store(true, .monotonic);
+                            return;
+                        }
+                        const avg = 0.5 * (a + b);
+                        c.dst[r * c.k + col] = avg;
+                        c.dst[col * c.k + r] = avg;
+                    }
+                }
+                for (bi + 1..c.nb) |bj| {
+                    const c0 = bj * 32;
+                    var blk_ab: [32][32]f32 = undefined;
+                    var blk_ba: [32][32]f32 = undefined;
+                    for (0..32) |dr| {
+                        const row_a = c.src[(r0 + dr) * c.k + c0 ..][0..32];
+                        const row_b = c.src[(c0 + dr) * c.k + r0 ..][0..32];
+                        for (0..32) |dc| {
+                            const a = row_a[dc];
+                            const b = row_b[dc];
+                            if (!std.math.isFinite(a) or !std.math.isFinite(b)) {
+                                c.bad.store(true, .monotonic);
+                                return;
+                            }
+                            blk_ab[dr][dc] = a;
+                            blk_ba[dr][dc] = b;
+                        }
+                    }
+                    for (0..32) |dr| {
+                        const dst_a = c.dst[(r0 + dr) * c.k + c0 ..][0..32];
+                        const dst_b = c.dst[(c0 + dr) * c.k + r0 ..][0..32];
+                        for (0..32) |dc| {
+                            dst_a[dc] = 0.5 * (blk_ab[dr][dc] + blk_ba[dc][dr]);
+                            dst_b[dc] = 0.5 * (blk_ba[dr][dc] + blk_ab[dc][dr]);
+                        }
+                    }
+                }
+            }
+            c.ds[tid] = local_diag;
+        }
+    }.run;
+    var threads: [8]std.Thread = undefined;
+    var spawned: usize = 0;
+    for (1..nt) |tid| {
+        threads[spawned] = std.Thread.spawn(.{}, worker, .{ ctx, tid, nt }) catch {
+            for (tid..nt) |rem| worker(ctx, rem, nt);
+            break;
+        };
+        spawned += 1;
+    }
+    worker(ctx, 0, nt);
+    for (threads[0..spawned]) |t| t.join();
+    if (bad.load(.monotonic)) return null;
+    var total_diag: f64 = 0.0;
+    for (0..nt) |t| total_diag += diag_sums[t];
+    return total_diag / @as(f64, @floatFromInt(k));
+}
+
 /// Fast FP32 Accelerate NEWLAPACK Cholesky + block-LDL^T U; returns true on a healthy well-conditioned solve.
 pub fn trySolveBlockLdlF32Fast(
     h_rot_in: []const f64,
@@ -177,7 +294,7 @@ fn buildFeedbackUF32Into(r_mat: []const f32, u_f32: []f32, k: usize) bool {
                     }
                     while (col < cols) : (col += 1) dst[col] *= inv_diag;
                     for (dst) |v| {
-                        if (!std.math.isFinite(v) or @abs(v) > 1.0e4) {
+                        if (!std.math.isFinite(v) or @abs(v) > 16.0) {
                             c.bad.store(true, .monotonic);
                             return;
                         }
