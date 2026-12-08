@@ -23,7 +23,7 @@ The standalone `xpu-qsa-exchange-contract` target checks all transferred tile by
 
 `tools/perf_receipt.py run` used the standard prompt pack, one mirrored ABBA block, the same four B70s, official FP8 weights and no drafter. Aggregate decode measured 76.927 → 76.641 tok/s, with 0.27% base-to-base variation. The seeded negative control diverged and the greedy token digests matched. Verify the raw receipt with `python3 tools/perf_receipt.py verify docs/receipts/qwen4-b70-qsa/perf-receipt.json --allow-no-speedup`.
 
-The strict PR verifier compares the named base with upstream main and enforces a short-prompt decode gain. Main cannot yet serve this FP8 checkpoint on Xe2. The base in the receipt is the FP8 reader parent. On the local checkout the strict check reported:
+The strict PR verifier compares the named base with upstream main and enforces a short-prompt decode gain. When this receipt was captured, main did not yet serve this FP8 checkpoint on Xe2; the base in the receipt is the FP8 reader parent (#6424, now landed on main). On the local checkout the strict check reported:
 
 ```text
 FAIL perf-receipt (3 error(s))
