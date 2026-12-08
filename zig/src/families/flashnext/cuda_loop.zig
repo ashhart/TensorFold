@@ -24,7 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return null;
         }
 
-        /// The overlay at `path` (.safetensors, sidecar .json beside it) on engine `e` for `passes`; null at one: stock.
+        /// The overlay at `path` on engine `e` for `passes`; null at one: stock.
         pub fn attach(e: anytype, path: []const u8, passes: usize, serving: Serving) !?*Loop {
             if (passes <= 1) {
                 std.log.info("flashnext: --loop-passes 1 serves the stock model; {s} is not loaded", .{path});
@@ -189,7 +189,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return b.ptr;
         }
 
-        /// Device bytes each stream's sequence holds more with the adapter: its extra passes' DeltaNet states and caches.
+        /// Device bytes each stream's sequence holds more with the adapter: its extra passes' DeltaNet states and
         pub fn streamBytes(l: ?*const Loop, cap: usize, h: anytype) usize {
             const x = l orelse return 0;
             const sizes = @import("cuda_seq_bytes.zig").NS(S);

@@ -59,7 +59,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return;
             }
             const owned = &native.experts;
-            // The last id is skipped by routed kernels. At one rank the opt-in leaves it out of the routed plan entirely.
+            // The last id is skipped by routed kernels. At one rank the opt-in leaves it out of the routed plan
             const routed_only = self.k.forms.routed_plan and native.world == 1;
             const e = owned.count + @as(usize, @intFromBool(!routed_only));
             const item_pairs = pairs - @as(usize, @intFromBool(routed_only)) * n;
@@ -97,12 +97,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         }
 
-        /// One rank's down kernel and sharedScatter write every MoE slot; another rank needs y cleared for the rank sum.
+        /// One rank's down kernel and sharedScatter write every MoE slot; another rank needs y cleared for the rank
         pub fn clearsY(world: usize, rank: usize) bool {
             return world != 1 or rank != 0;
         }
 
-        /// `picks` as this rank's expert ids into `out`: its own experts from 0, every other id (and the shared slot) `count`.
+        /// `picks` as this rank's expert ids into `out`: its own experts from 0, every other id `count`.
         fn ownPicks(self: anytype, picks: u64, out: u64, pairs: usize, first: usize, count: usize) !u64 {
             var a: cuda.Args = .{};
             a.add(picks);

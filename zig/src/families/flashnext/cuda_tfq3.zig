@@ -1,4 +1,5 @@
 const flashnext_geom = @import("cuda_shape.zig");
+pub const sharedGeometry = NS(flashnext_geom.flashnext).sharedGeometry;
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
@@ -299,7 +300,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer for (&shared) |*p| p.free();
             var buf: [256]u8 = undefined;
             const gate_key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.gate_proj.weight", .{mlp_root});
-            const geometry = try sharedGeometry((try store.tensor(gate_key)).dim(0));
+            const geometry = try @This().sharedGeometry((try store.tensor(gate_key)).dim(0));
             if (rank == 0 or split_shared) {
                 for ([_][]const u8{ "gate_proj", "up_proj", "down_proj" }, geometry.projections, 0..) |name, shape, i| {
                     const key = try std.fmt.bufPrint(&buf, "{s}.shared_expert.{s}", .{ mlp_root, name });

@@ -216,7 +216,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(config.Mode.modelopt, checked.mode);
             try std.testing.expectEqual(widths.default, checked.widths);
 
-            // All-NVFP4 (including HC, hyper_connection_mixer, language_model.lm_head alias, and PLE projections) passes.
+            // All-NVFP4 (including HC, hyper_connection_mixer, language_model.lm_head alias, and PLE projections)
             var all_nv: std.json.ObjectMap = .empty;
             try addQ2FullLayers(a, &all_nv, "NVFP4", 16, "NVFP4", 16);
             try all_nv.put(a, "model.language_model.hyper_connection_mixer.input_mix_weight_down", try quantEntry(a, "NVFP4", 16));

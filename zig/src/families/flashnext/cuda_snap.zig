@@ -38,12 +38,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Extra = [2]usize;
         pub const no_extra: Extra = .{ 0, 0 };
 
-        /// The slots `seq` holds past the model's own layers: the extra passes' states and caches (none without an adapter).
+        /// The slots `seq` holds past the model's own layers: the extra passes' states and caches
         pub fn extraOf(seq: *const prompt.Seq) Extra {
             return .{ seq.conv.len -| wt.linear_n, seq.kc.len -| wt.attn_n };
         }
 
-        /// `bytes` with `x` extra slots: each DeltaNet one a layer's conv window and state, each attention one its rows.
+        /// `bytes` with `x` extra slots: each DeltaNet one a layer's conv window and state, each attention one its
         pub fn bytesOf(at: usize, head: bool, h: Heads, x: Extra) usize {
             const own = (wt.linear_n + x[0]) * (sizes.convBytes(h) + sizes.stateBytes(h)) + (wt.attn_n + x[1]) * attnBytes(at, h) + tail_bytes;
             return own + if (head) attnBytes(at, head_heads) else 0;
@@ -58,7 +58,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             head: bool,
             /// The model's heads its pieces hold (the saved sequence's): a sequence of other heads cannot take it.
             heads: Heads = .full,
-            /// The extra passes' slots past the model's own (--loop-adapter): only a sequence with the same takes it; no disk.
+            /// The extra passes' slots past the model's own: only a sequence with the same takes it; no disk.
             extra: Extra = no_extra,
         };
 
@@ -88,7 +88,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A piece `move` copies: `layers` buffers of `n` bytes.
         pub const Piece = struct { layers: usize, n: usize, row: usize = 0, per: usize = 1 };
 
-        /// `move`'s pieces in order at `at` and the model's heads `h` (the disk image's at full): DeltaNet, attention, tail.
+        /// `move`'s pieces in order at `at` and the model's heads `h`: DeltaNet, attention, tail.
         pub const Order = struct { p: [11]Piece, len: usize };
 
         pub fn order(at: usize, head: bool, h: Heads) Order {

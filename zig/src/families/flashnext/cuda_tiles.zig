@@ -36,23 +36,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @max(@as(usize, 1), @min(cdiv(m, bm), (12 << 20) / (bm * k * 2)));
         }
 
-        /// A native lane's one reduced fp32 slice at sk > 1: readers add +0.0f in a register, as the old zero slice did.
+        /// A native lane's one reduced fp32 slice at sk > 1: readers add +0.0f in a register, as the old zero slice
         pub const reduced: usize = 0;
 
-        /// Whether the write-back reads tiles.reduced: ours does; a captured Triton one has no WORLD=0 variant (two slices).
+        /// Whether the write-back reads tiles.reduced: ours does; a captured Triton one has no WORLD=0 variant
         pub fn reducedOk(tri: anytype) bool {
             const T = @TypeOf(tri);
             return if (@typeInfo(T) == .@"struct" and @hasDecl(T, "writebackOwned")) tri.writebackOwned() else true;
         }
 
-        /// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile (folded with K slices).
+        /// x [m, k] times w: the native lane, the 16-row lane tile, or from 64 rows the prompt tile
         pub fn matmul(k: *const Kernels, stream: cuda.Stream, x: u64, xs: u64, w: Q4, out: u64, part: u64, native_part: u64, m: usize, sk: usize, reduced_ok: bool) !usize {
             if (w.native) |native| {
                 if (sk == 1) {
                     try k.nativeMatmul(stream, x, w.k, m, native, out, native_part, .bf16);
                     return 1;
                 }
-                // the native lane has reduced its own slices into one fp32 slice; its readers add the old zero slice's +0
+                // the native lane has reduced its own slices into one fp32 slice; its readers add the old zero
                 try k.nativeMatmul(stream, x, w.k, m, native, part, native_part, .f32);
                 if (reduced_ok) return reduced;
                 // a captured writeback has no +0 variant: the old zero slice's clear, and its two slices summed

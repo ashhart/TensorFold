@@ -23,9 +23,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const scratch_prefix = 32;
         /// Streams a round takes at most, as cuda_lanes.zig's round_streams.
         const round_streams = 32;
-        /// Untimed passes before any anchor or step is timed: the first captures or runs eager, the second confirms replay.
+        /// Untimed passes before any anchor or step is timed: the first captures or runs eager, the second confirms
         const warm_passes = 2;
-        /// A shared pass's timed runs after its two warm passes: replays, or eager when the pocket reads are all (as serving).
+        /// A shared pass's timed runs after its two warm passes: replays, or eager when the pocket reads are all
         const shared_runs = 3;
         /// Widths the lone sweep times: a window's fixed cost, then the rows its slope turns on.
         const lone_anchors = [_]usize{ 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48 };
@@ -46,7 +46,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PRICES", false) catch false;
         }
 
-        /// The model's facts; with `priced_on` and valid measured prices they price the rounds, else the node-chance rule.
+        /// The model's facts; with `priced_on` and valid measured prices they price the rounds, else the node-chance
         pub fn facts(drafting: bool, priced_on: bool, measured: ?*const Costs, depth: usize, greedy: usize, batched: bool) lanes.Model {
             const priced: ?*const Costs = if (drafting and priced_on) (if (measured) |m| (if (valid(m)) m else null) else null) else null;
             return .{
@@ -74,7 +74,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        /// Whether every entry a table uses was timed: in row order, positive and finite, ascending, and a step above zero.
+        /// Whether every entry a table uses was timed: in row order, positive and finite, ascending, and a step above
         pub fn valid(c: *const Costs) bool {
             if (c.windows < 1 or c.windows > max_window) return false;
             if (c.shareds < c.windows or c.shareds > max_shared) return false;
@@ -136,7 +136,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (ms[1..], ms[0 .. ms.len - 1]) |*x, before| x.* = @max(x.*, before);
         }
 
-        /// Rows past `first` (its `first_ms`) up to the last anchor, interpolated and never cheaper than the row before.
+        /// Rows past `first` up to the last anchor, interpolated and never cheaper than the row before.
         pub fn fillTail(ms: []f64, first: usize, first_ms: f64, anchors: []const usize, values: []const f64) void {
             var prev_row = first;
             var prev = first_ms;
@@ -150,29 +150,29 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             for (ms[1..], ms[0 .. ms.len - 1]) |*x, before| x.* = @max(x.*, before);
         }
 
-        /// The prompt rows the scratch prefill keeps: enough that its head pass stays inside the reserved batch scratch.
+        /// The prompt rows the scratch prefill keeps: enough that its head pass stays inside the reserved batch
         pub fn scratchPrefix(avail: usize) usize {
             return @min(scratch_prefix, @max(2, avail / 2));
         }
 
-        /// The head's rows after a scratch prefill of `prefix` prompt rows: its rows 2 .. prefix, the first waiting to absorb.
+        /// The head's rows after a scratch prefill of `prefix` prompt rows: its rows 2 .. prefix, the first waiting
         pub fn headAfterPrefill(prefix: usize) usize {
             return prefix - 1;
         }
 
-        /// The first of the two post-prefill rows a chained draft absorbs: the last two hidden rows the head has actually seen.
+        /// The first of the two post-prefill rows a chained draft absorbs: the last two hidden rows the head has
         pub fn chainedBase(prefix: usize) usize {
             std.debug.assert(prefix >= 2);
             return prefix - 2;
         }
 
-        /// The widest pass the load's reserved scratch can time without growing it, or null when it cannot hold a window.
+        /// The widest pass the load's reserved scratch can time without growing it, or null when it cannot hold a
         pub fn rowCap(avail: usize, chunk: usize, window: usize) ?usize {
             if (avail < window or chunk < window) return null;
             return @max(window, @min(mtp.round_rows, avail, chunk));
         }
 
-        /// Times anchors through a caller's stream: `reset` before every pass, so no pass inherits a position or a capture.
+        /// Times anchors through a caller's stream: `reset` before every pass, so no pass inherits a position or a
         pub fn measure(s: anytype, out: *Costs) !void {
             defer s.finish();
             const width = s.width();
@@ -227,7 +227,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (!valid(out)) return error.InvalidLaneCosts;
         }
 
-        /// A chained draft's marginal ms: two warm pairs, then `reps` pairs of one and eight drafts after a two-row absorb.
+        /// A chained draft's marginal ms: two warm pairs, then `reps` pairs of one and eight drafts after a two-row
         pub fn measureStep(s: anytype) !f64 {
             for (0..warm_passes) |_| {
                 s.reset();
@@ -292,7 +292,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     errdefer first.deinit(gpa);
                     var d0 = try mtp.Draft.init(gpa, driver, stream.*, cap_rows, h.ids.len, cap_rows, e.heads);
                     errdefer d0.deinit();
-                    // the head's pending-row log serves rollbacks this scratch never makes; zeroing it keeps it out of VRAM
+                    // the head's pending-row log serves rollbacks this scratch never makes; zeroing it keeps it out
                     if (d0.log) |*b| {
                         b.free();
                         d0.log = null;
@@ -349,7 +349,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return syncMs(s.e.io, s.e.stream, start);
                 }
 
-                /// Two windows' rows in one pass, as a drafted round verifies them; eager when the pocket reads are all.
+                /// Two windows' rows in one pass, as a drafted round verifies them; eager when the pocket reads are
                 pub fn shared(s: *Self, n: usize) !f64 {
                     const a = mtp.window();
                     const b = n - a;
@@ -362,7 +362,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return syncMs(s.e.io, s.e.stream, start);
                 }
 
-                /// One chain after a two-row absorb from the last two post-prefill rows: both rows are written, never padding.
+                /// One chain after a two-row absorb from the last two post-prefill rows: both rows are written, never
                 pub fn chained(s: *Self, count: usize) !f64 {
                     std.debug.assert(s.d0.len == s.post);
                     const next = s.ids[s.prefix .. s.prefix + 2];
@@ -380,7 +380,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             };
         }
 
-        /// The cache names one build, chip, checkpoint, shape and set of timing modes, so a later boot reads its own tables.
+        /// The cache names one build, chip, checkpoint, shape and set of timing modes, so a later boot reads its own
         const Record = extern struct { schema: u32 = 1, windows: u32, shareds: u32, _pad: u32 = 0, step: f64, window: [max_window]f64, shared: [max_shared]f64, digest: [32]u8 };
 
         comptime {

@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! A native lane at sk > 1 writes one reduced fp32 slice and clears nothing; its readers add +0.0f to it in a register.
+        //! A native lane at sk > 1 writes one reduced fp32 slice and clears nothing; its readers add +0.0f to it in a
         const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);

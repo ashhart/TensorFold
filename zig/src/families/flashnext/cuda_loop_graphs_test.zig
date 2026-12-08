@@ -20,7 +20,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expect(a.shape != k.shape);
             try std.testing.expect(a.moving != k.moving);
             try std.testing.expect(std.meta.eql(a, lg.extend(k, 7)));
-            // other adapter values: the same slot (the held graph updated in place), another whole key (no stale replay)
+            // other adapter values: the same slot, another whole key
             const b = lg.extend(k, 8);
             try std.testing.expect(std.meta.eql(window_graph.slotOf(a), window_graph.slotOf(b)));
             try std.testing.expect(!std.meta.eql(a, b));

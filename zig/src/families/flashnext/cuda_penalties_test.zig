@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next CUDA penalties without a GPU: staging, shared-pass rows, host rows, drafts and rollback, the switch.
+        //! Flash Next CUDA penalties without a GPU: staging, shared-pass rows, host rows, drafts and rollback, the
         const std = @import("std");
         const lanes = @import("lanes");
         const pens = @import("cuda_penalties.zig").NS(S);
@@ -169,7 +169,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const dev = try draftedRow(gpa, w, @intCast(r), &logits);
                 try t.expectEqualSlices(u16, &host, &dev);
             }
-            // two drafts accepted, the third rejected: the core commits pending 3, drafts 4 5 and the draw at row 2 (say 7)
+            // two drafts accepted, the third rejected: the core commits pending 3, drafts 4 5 and the draw at row 2
             ctx_buf[5] = 4;
             ctx_buf[6] = 5;
             ctx_buf[7] = 7;

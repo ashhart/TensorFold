@@ -133,7 +133,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // a shared round's or a shared verify's scores: up to a drafting round's rows (facts' batch_rows)
             own.logits = try cuda.DeviceBuffer.alloc(driver, @max(round_streams, mtp.round_rows) * prompt.vocabulary * 2);
             errdefer own.logits.free();
-            // the lane allocator's prices, timed now on scratch streams: windows, shared passes and a chained draft step
+            // the lane allocator's prices, timed now on scratch streams: windows, shared passes and a chained draft
             const lane_costs = @import("cuda_lane_costs.zig").NS(S);
             if (own.head != null and own.ranks == null and lane_costs.pricesOn()) {
                 if (lane_costs.measureCuda(@TypeOf(own.tri()), gpa, io, ctx, driver, &own.stream, own.tri(), own.engine, own.head.?, own.logits.ptr, mode, o.one_stream)) |prices| {

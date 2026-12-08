@@ -109,7 +109,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             widths: @import("cuda_widths.zig").NS(S).Widths = @import("cuda_widths.zig").NS(S).default,
             /// TF_CUDA_CARVEOUT: borrowed contiguous cache planes; null when none.
             carve: ?carveout.Plan = null,
-            /// The pass's part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE, and then the graph paths stand down.
+            /// The pass's part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE, and then the graph paths
             prof: ?round_prof.Prof = null,
             /// --loop-adapter overlay, with extra sequence slots; null keeps the stock model.
             loop: ?*loop_state.Loop = null,

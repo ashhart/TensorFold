@@ -410,7 +410,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         a.add(@as(u64, 0));
                         try cuda.launch.launch(o.e.batch_k.chain_late, .{ .grid = .{ .x = gdn.nv, .y = gdn.dv / 16 }, .block = .{ .x = 128 } }, st, &a);
                     }
-                    // --loop-adapter: each extra pass's DeltaNet slot applies its own log's rows (the same control word)
+                    // --loop-adapter: each extra pass's DeltaNet slot applies its own log's rows
                     if (d.loop) |*x| for (0..x.slots.len) |j| {
                         const lk = x.keepOf(j);
                         if (lk.log == 0) return error.UnexpectedTensor;

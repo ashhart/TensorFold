@@ -31,7 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             n += 1;
             t.n = @intCast(n);
             try rollJobs(o, &t, keep);
-            // --loop-adapter: each extra pass's DeltaNet slots past linear_n move on the same way (their own saved rows)
+            // --loop-adapter: each extra pass's DeltaNet slots past linear_n move on the same way
             if (d.loop) |*x| {
                 var u: parts.RollJobs = .{};
                 for (0..x.slots.len) |j| {
@@ -107,7 +107,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn graphed(e: anytype, s: *const parts.Scratch, seq: anytype, d: anytype, keep: usize, r: anytype) !void {
             if (!window_graph.enabled()) return r.run();
             var key: window_graph.RollbackKey = .init(seq, d, keep, s);
-            // --loop-adapter: the extra slots' states are in the key already; each extra pass's Keep (saved rows) joins it
+            // --loop-adapter: the extra slots' states are in the key already; each extra pass's Keep joins it
             if (looped(d)) {
                 if (!loop_graphs.graphsOn()) return r.run();
                 var g: loop_graphs.Digest = .{};

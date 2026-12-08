@@ -90,7 +90,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (!p.open) return;
                 p.mark(part);
                 p.open = false;
-                // Elapsed refuses an event still pending: wait on the closing one first; if that fails, drop only its segment.
+                // Elapsed refuses an event still pending: wait on the closing one first; if that fails, drop only its
                 const closed = if (p.ev[p.at].synchronize()) |_| true else |_| false;
                 for (0..p.at) |i| {
                     if (!closed and i + 1 == p.at) {
@@ -139,4 +139,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = @import("cuda_round_prof_test.zig").NS(S);
         }
     };
+}
+
+comptime {
+    _ = NS(flashnext_geom.flashnext);
 }

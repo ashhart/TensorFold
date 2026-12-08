@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! --loop-adapter with MTP drafts: the extra passes' DeltaNet slots' rollback and pending-row logs (Draft.loop).
+        //! --loop-adapter with MTP drafts: the extra passes' DeltaNet slots' rollback and pending-row logs
         const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
@@ -12,16 +12,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A sequence's DeltaNet slot past linear_n: the extra pass (1 ..) and the base layer it runs.
         pub const Slot = @import("loop_adapter.zig").LinearSlot;
 
-        /// Each extra slot's saved conv window and projection rows (one block), its own spare end state, and their keeps.
+        /// Each extra slot's saved conv window and projection rows (one block), its own spare end state, and their
         pub const Extra = struct {
             block: cuda.DeviceBuffer,
             /// Slot j's window end state; swapped with the sequence's state linear_n + j when a window is kept whole.
             spare: []cuda.DeviceBuffer,
-            /// Slot j is the sequence's state linear_n + j: pass-major, core DeltaNet layers in order (Loop.linearOffset).
+            /// Slot j is the sequence's state linear_n + j: pass-major, core DeltaNet layers in order
             slots: []Slot,
-            /// [passes - 1]: each extra pass's Keep with only its core DeltaNet layers set; the draft's Keep.loop is this.
+            /// [passes - 1]: each extra pass's Keep with only its core DeltaNet layers set; the draft's Keep.loop is
             keeps: []parts.Keep,
-            /// Slot j's pending-row log at j * logBytes() (the draft's control word shared: every slot keeps the same rows).
+            /// Slot j's pending-row log at j * logBytes()
             log: ?cuda.DeviceBuffer = null,
 
             fn slotBytes(layout: anytype) usize {
@@ -34,7 +34,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return std.mem.alignForward(usize, parts.late_rows * parts.late_row_bytes, 256);
             }
 
-            /// Device bytes `init` takes for `lp` at a draft's layout (0 without an adapter); `late` adds the slots' logs.
+            /// Device bytes `init` takes for `lp` at a draft's layout; `late` adds the slots' logs.
             pub fn bytes(lp: ?*const Loop, layout: anytype, late: bool) usize {
                 const l = lp orelse return 0;
                 return l.slots.linear * (slotBytes(layout) + layout.state + if (late) logBytes() else 0);

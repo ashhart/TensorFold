@@ -28,7 +28,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try p.tri.hcWriteback(base.h + sp.at * wide * 2, base.h + sp.at * wide * 2, base.pss + sp.at * pss_n * 4, base.part, "*fp32", base.inj + sp.at * streams * 2, base.dummy, "*bf16", base.dummy, "*bf16", sp.rows * dims, sp.rows, dims, streams, 4, 1, 1, p.out_slices);
         }
 
-        /// Each list[i]'s rows of `ids` (`at` even) side by side: row-wise launches take all, a mixer one sequence at a time.
+        /// Each list[i]'s rows of `ids` (`at` even) side by side: row-wise launches take all, a mixer one sequence at a
         pub fn spans(comptime Tri: type, p: *batch.Pass(Tri), ids: []const u32, list: []const batch.Span, eos: i64) !void {
             const base = p.s;
             const n = ids.len;

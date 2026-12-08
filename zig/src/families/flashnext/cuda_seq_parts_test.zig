@@ -216,7 +216,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "carved planes: the last fallible load precedes transfer to the engine's sole closer" {
             const load = @embedFile("cuda_lanes_load.zig");
             const start = std.mem.indexOf(u8, load, "pub fn open(") orelse return error.TestUnexpectedResult;
-            const end = std.mem.indexOfPos(u8, load, start, "\n}\n") orelse return error.TestUnexpectedResult;
+            const end = std.mem.indexOfPos(u8, load, start, "\n        }\n") orelse return error.TestUnexpectedResult;
             const body = load[start..end];
             const opened = std.mem.indexOf(u8, body, "carve.open(gpa, ctx, o.tp)") orelse return error.TestUnexpectedResult;
             const guard = "errdefer if (carveout) |c| carve.close(gpa, c);";

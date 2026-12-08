@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 };
             }
 
-            /// The routed TFQ3 MoE call: grouped MMA only when opted in on a layer without TFQ4 rows, else the scalar kernels.
+            /// The routed TFQ3 MoE call: grouped MMA only when opted in on a layer without TFQ4 rows, else the scalar
             pub fn tfq3Mma(f: Forms, has_tfq4: bool) bool {
                 return f.tfq3_mma and !has_tfq4;
             }
@@ -198,12 +198,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
             }
 
-            /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass's time by part on the stream's clock (cuda_round_prof.zig), on stderr.
+            /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass's time by part on the stream's clock, on stderr.
             pub fn roundProfile() bool {
                 return @import("sys").environment.read(bool, "TF_FLASHNEXT_ROUND_PROFILE", false) catch false;
             }
 
-            /// The DeltaNet kernels for a layer's heads `h`: the full set, or the `_h8` twins for half; any other is refused.
+            /// The DeltaNet kernels for a layer's heads `h`: the full set, or the `_h8` twins for half; any other is
             pub fn gdnSet(k: *const Kernels, h: Heads) error{RowShape}!*const Gdn {
                 if (h.eql(.full)) return &k.gdn;
                 if (h.eql(.half)) return &k.gdn_h8;

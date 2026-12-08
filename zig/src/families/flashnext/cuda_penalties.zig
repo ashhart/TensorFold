@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Presence and frequency penalties on Flash Next CUDA lanes: core's penalty_rows counts, sample.cu's tf_penalize_rows.
+        //! Presence and frequency penalties on Flash Next CUDA lanes: core's penalty_rows counts, sample.cu's
         const std = @import("std");
         const cuda = @import("cuda");
         const lanes = @import("lanes");
@@ -31,7 +31,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// One launch's entries: `n` of them at byte `at` of the upload, edited into the rows at `logits`.
         const Segment = struct { logits: u64, at: usize, n: usize };
 
-        /// The rounds' staging: entries a segment, one upload, then one tf_penalize_rows a segment, all in stream order.
+        /// The rounds' staging: entries a segment, one upload, then one tf_penalize_rows a segment, all in stream
         pub const Rows = struct {
             entries: Entries = .{},
             module: ?cuda.Module = null,
@@ -49,7 +49,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 self.* = .{};
             }
 
-            /// A drafted window's rows from row `first` of its scores: row r follows the pending token and its drafts to r.
+            /// A drafted window's rows from row `first` of its scores: row r follows the pending token and its drafts
             pub fn stageWindow(self: *Rows, gpa: std.mem.Allocator, w: be.Window, first: usize) !void {
                 self.entries.stageWindow(gpa, w, w.tokens, first) catch |err| return mapped(err);
             }
@@ -66,7 +66,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try self.segments.append(gpa, .{ .logits = logits, .at = at, .n = n });
             }
 
-            /// Every closed segment's entries taken from its rows (`vocab` bf16 words each) on `stream`, before any draw.
+            /// Every closed segment's entries taken from its rows on `stream`, before any draw.
             pub fn apply(self: *Rows, d: *const cuda.Driver, stream: cuda.Stream, vocab: usize) !void {
                 defer {
                     self.bytes.clearRetainingCapacity();
@@ -80,7 +80,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     self.dev = null;
                     self.dev = try cuda.DeviceBuffer.alloc(d, @max(2 * len, 64 << 10));
                 }
-                // uploadAsync stages its own pinned copy, owned until the copy completes: the list may be reused at once
+                // uploadAsync stages its own pinned copy, owned until the copy completes: the list may be reused at
                 try self.dev.?.uploadAsync(0, self.bytes.items, stream.handle);
                 for (self.segments.items) |s| try draws.penalize(stream, s.logits, vocab, self.dev.?.ptr + s.at, s.n);
             }
@@ -102,7 +102,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A shared pass's rows copied back to a window's own scores after the edit.
         pub const Copy = struct { dst: u64, src: u64, bytes: usize };
 
-        /// A verify group's penalized windows staged as launches on `own` scores, or on `shared` rows then copied back; copies.
+        /// A verify group's penalized windows staged as launches on `own` scores, or on `shared` rows then copied back
         pub fn stageRound(p: *Rows, gpa: std.mem.Allocator, wins: []const be.Window, which: []const usize, own: []const u64, shared: ?u64, vocab: usize, copies: []Copy) !usize {
             if (which.len != own.len or which.len > copies.len) return error.PositionMismatch;
             var row0: usize = 0;
@@ -127,7 +127,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return lowerFirstRow(gpa, s, position, row);
         }
 
-        /// A verify group's penalized windows lowered on `self`'s engine stream (Cuda.penalize), then shared rows copied back.
+        /// A verify group's penalized windows lowered on `self`'s engine stream, then shared rows copied back.
         pub fn round(self: anytype, wins: []const be.Window, which: []const usize, ds: anytype, shared: bool) !void {
             const most = 32;
             var own: [most]u64 = undefined;
@@ -149,7 +149,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             e.applyRow(0, row);
         }
 
-        /// A first token's row (`position` fed, no pending token): a fresh reply's first draw is unpenalized (Metal, vLLM).
+        /// A first token's row: a fresh reply's first draw is unpenalized
         pub fn lowerFirstRow(gpa: std.mem.Allocator, s: *const lanes.Stream, position: u64, row: []u16) !void {
             if (!s.penalties.active() or position <= s.prompt_len) return;
             if (position > s.context.items.len) return error.PositionMismatch;

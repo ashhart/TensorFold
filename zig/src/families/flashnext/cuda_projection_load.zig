@@ -456,7 +456,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .n = n, .k = k, .codes = codes, .scales = scales };
         }
 
-        /// One rank's sliced NVFP4 parts preserving each part's own weight_scale_2 and whole row count for K-slice pinning.
+        /// One rank's sliced NVFP4 parts preserving each part's own weight_scale_2 and whole row count for K-slice
         pub fn cutNvfp4Parts(a: std.mem.Allocator, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize) !Nvfp4Parts {
             if (parts.len == 0 or parts.len > 6 or parts.len != ranges.len or k % 64 != 0) return error.UnexpectedTensor;
             var out: Nvfp4Parts = .{ .k = k };
@@ -490,7 +490,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return sliced.join(a);
         }
 
-        /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk` (the whole stitched shape's) for equal sums.
+        /// `stitchCut` packed as `loadStitched` packs, its K slices pinned to `sk` for equal sums.
         pub fn loadStitchedCut(a: std.mem.Allocator, d: *const cuda.Driver, store: anytype, prefix: []const u8, parts: []const []const u8, ranges: []const Ranges, n: usize, k: usize, sk: u32) !wt.Q4 {
             if (parts.len == 0 or parts.len != ranges.len) return error.UnexpectedTensor;
             // the pin is checked on the shape before anything is read, so a bad one never reaches the driver

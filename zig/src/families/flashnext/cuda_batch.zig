@@ -118,13 +118,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 prepared: bool = false,
                 /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
                 pending_f32: bool = false,
-                /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
+                /// stageWindow queued the pass's uploads: it launches kernels alone (graphs).
                 staged: bool = false,
                 /// This round's lanes take their attention in one launch a kernel (batch_lanes).
                 lanes_attn: bool = false,
                 /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
                 prof: ?*round_prof.Prof = null,
-                /// The looped overlay's LoRAs on the step this pass runs (cuda_loop_pass.zig); null: none, the stock blocks.
+                /// The looped overlay's LoRAs on the step this pass runs; null: none, the stock blocks.
                 lora: ?@import("cuda_loop_state.zig").At = null,
 
                 // ---- launches ----

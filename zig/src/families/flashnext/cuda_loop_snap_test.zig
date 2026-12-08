@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! --loop-adapter prompt states: the extra passes' slots saved and restored with the model's own (cuda_snap.zig Extra).
+        //! --loop-adapter prompt states: the extra passes' slots saved and restored with the model's own
         const std = @import("std");
         const cuda = @import("cuda");
         const prompt = @import("cuda_prompt.zig").NS(S);
