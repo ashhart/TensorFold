@@ -38,7 +38,7 @@ else:
 
 _AUXILIARY_FILES = (
     "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "generation_config.json",
-    "vocab.json", "merges.txt", "tokenizer.model", "added_tokens.json", "chat_template.jinja",
+    "vocab.json", "merges.txt", "tokenizer.model", "added_tokens.json", "chat_template.jinja", "tiktoken.model",
 )
 _DTYPE_SIZES: Dict[str, int] = {
     "BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
@@ -429,8 +429,8 @@ def convert_model(
     rules: Sequence[Tuple[str, float]] = (), target_bpw: Optional[float] = None, out_scales: bool = True,
     refit_svh: bool = True, damp: float = 0.01, seed: int = 0, workspace_mib: int = 512,
     shard_gib: float = 4.0, resume: bool = False, quantize_head: bool = True, max_experts: Optional[int] = None,
-    fast_sram: bool = False, lib_path: Optional[Union[str, Path]] = None, post_check: bool = False,
-    verbose: bool = True,
+    fast_sram: bool = False, suh_alpha: float = 0.0, refine_pass: bool = False,
+    lib_path: Optional[Union[str, Path]] = None, post_check: bool = False, verbose: bool = True,
 ) -> Dict[str, Any]:
     """Convert a Hugging Face safetensors checkpoint into a sharded EXL3 checkpoint on Metal."""
     src_dir, dst_dir = Path(model_dir), Path(out_dir)
@@ -477,7 +477,7 @@ def convert_model(
             qt = quantizer.quantize_layer(
                 w_loader(), hessian=(loaded[0] if loaded is not None else None), bits=bits,
                 codebook=codebook, transpose_nk=transpose_nk, out_scales=out_scales, refit_svh=refit_svh,
-                damp=damp, seed=seed, shape=shape_2d, fast_sram=fast_sram,
+                damp=damp, seed=seed, shape=shape_2d, fast_sram=fast_sram, suh_alpha=suh_alpha, refine_pass=refine_pass,
             )
             if resume:
                 _save_resume_entry(resume_dir, prefix, qt)
@@ -485,6 +485,9 @@ def convert_model(
                 "name": prefix, "bits": bits, "k": qt.k, "n": qt.n, "snr_db": qt.stats.snr_db,
                 "rel_err": qt.stats.rel_err, "proxy_err": qt.stats.proxy_err, "data_free": qt.stats.data_free,
             })
+            if verbose:
+                mode = "data-free" if qt.stats.data_free else "ldlq"
+                print(f"  [{len(layer_reports)}/{len(layers)}] {prefix} ({qt.k}x{qt.n}, {bits:.1f}bpw) snr={qt.stats.snr_db:.2f} dB ({mode})", flush=True)
         bias_name = f"{prefix}.bias"
         bias_f16 = (
             encode_to_f16_bytes(reader.read_bytes(bias_name), reader.tensors[bias_name].dtype, pad_len=qt.n)
@@ -524,6 +527,12 @@ def convert_model(
     for aux in _AUXILIARY_FILES:
         if (src_dir / aux).is_file():
             shutil.copy2(src_dir / aux, dst_dir / aux)
+    if (compat_src := src_dir / "tokenizer-compat").is_dir():
+        (dst_dir / "tokenizer-compat").mkdir(parents=True, exist_ok=True)
+        for aux in [f for f in _AUXILIARY_FILES if (compat_src / f).is_file()]:
+            shutil.copy2(compat_src / aux, dst_dir / "tokenizer-compat" / aux)
+            if not (dst_dir / aux).exists():
+                shutil.copy2(compat_src / aux, dst_dir / aux)
     summary: Dict[str, Any] = {
         "out_dir": str(dst_dir), "shards": [p.name for p in shards], "quantized_layers": len(layers),
         "effective_bpw": avg_bpw, "codebook": codebook.lower(), "backend": runner.backend_name,
@@ -559,6 +568,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-quantize-head", action="store_true", help="Leave lm_head unquantized.")
     p.add_argument("--max-experts", type=int, default=None, help="Limit unpacked experts per stacked 3D MoE tensor.")
     p.add_argument("--fast", action="store_true", help="Use 12-bit threadgroup-SRAM DDFSE Viterbi mode.")
+    p.add_argument("--suh-alpha", type=float, default=0.0, help="Hessian-salience suh exponent (0.0-0.35).")
+    p.add_argument("--refine-pass", action="store_true", help="Monotonic 2-pass svh refit + re-LDLQ.")
     p.add_argument("--damp", type=float, default=0.01, help="Initial Hessian Cholesky relative damping.")
     p.add_argument("--seed", type=int, default=0, help="Deterministic sign-flip RNG seed (0 = engine default).")
     p.add_argument("--workspace-mib", type=int, default=512, help="Soft Metal workspace budget in MiB.")
@@ -581,10 +592,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         target_bpw=args.target_bpw, out_scales=not args.no_out_scales, refit_svh=not args.no_refit,
         damp=args.damp, seed=args.seed, workspace_mib=args.workspace_mib, shard_gib=args.shard_gib,
         resume=args.resume, quantize_head=not args.no_quantize_head, max_experts=args.max_experts,
-        fast_sram=args.fast, lib_path=args.lib, post_check=args.post_check, verbose=not args.quiet,
+        fast_sram=args.fast, suh_alpha=args.suh_alpha, refine_pass=args.refine_pass, lib_path=args.lib,
+        post_check=args.post_check, verbose=not args.quiet,
     )
     return 0
-
-
 if __name__ == "__main__":
     sys.exit(main())
