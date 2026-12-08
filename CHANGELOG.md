@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3-ASR (Metal): add native Metal binding (`tf-qwen3-asr-metal`, `tf-qwen3-asr-metal-forced`) covering audio tower and Qwen3 LM on one queue with full Metal kernel contract and planted-control gates (#2254, part of #2105). Thanks to @jschmied.
+
 - Flash Next on XPU: admit and serve the pinned Qwen4-35B-A3B TFQ Micro 2.00 checkpoint on 1, 2, or 4 Intel Arc Pro B70 GPUs under `-Dxpu-qwen4-tfq-experimental=true` with all 40 sidecar SHA-256 digests validated by the shared checkpoint checker (#6479, closes #6427). Thanks to @supernovae.
 
 - Intel Arc Pro B70 (XPU): Qwen4 FP8 Gated DeltaNet prefill dispatches two value tiles per workgroup (`fn_gdn_rows_prefill`) with bit-exact state and output verified across TP=2 and TP=4 (#6433, closes #6395). Thanks to @supernovae.
