@@ -247,6 +247,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     };
     const witness = if (cuda_witness.wanted(F, o)) try cuda_witness.openOrFailed(gpa, io, o.dir, kernels) else null; // before the load
     defer cuda_witness.release(witness);
+    _ = try family_memory.settled(a, io, &g.ctx, problem) orelse return null;
     // the weights and pool come from the same plan the switch preflight reads (cuda_plan.zig)
     const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, problem)) orelse return null;
     const before = weighed.pool;

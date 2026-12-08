@@ -18,7 +18,7 @@ const P = struct {
     driver: C.Driver,
     context: C.Context,
     storage: B,
-    pub fn open(a: std.mem.Allocator, _: std.Io, o: Api.Open) !*Self {
+    pub fn open(a: std.mem.Allocator, io: std.Io, o: Api.Open) !*Self {
         const p = try a.create(Self);
         errdefer a.destroy(p);
         p.a = a;
@@ -29,6 +29,7 @@ const P = struct {
         try @import("cuda_schedule.zig").apply(&p.driver, ordinal); // TF_CUDA_SCHED, before the context starts
         p.context = try C.Context.init(&p.driver, ordinal);
         errdefer p.context.deinit();
+        try p.settle(a, io);
         const stream = try C.Stream.init(&p.driver, true);
         p.storage = .{ .driver = &p.driver, .context = &p.context, .stream = stream };
         return p;
@@ -45,6 +46,12 @@ const P = struct {
         var why: []const u8 = "";
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
         return pool.room(C.usage(false).device);
+    }
+    fn settle(p: *Self, a: std.mem.Allocator, io: std.Io) !void {
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        var why: []const u8 = "";
+        _ = try @import("cuda_family_memory.zig").settled(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
     }
     pub fn sharedPool(p: *Self) !bool {
         return try p.context.attribute(.integrated) != 0;

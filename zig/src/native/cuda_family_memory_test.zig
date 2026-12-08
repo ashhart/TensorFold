@@ -302,3 +302,51 @@ test "a vision tower's sizing refusal names the field, from the sizing path too"
     try t.expect((try memory.weights(Plain, arena.allocator(), t.io, o, &problem)) == null);
     try t.expectEqualStrings("cannot size the vision tower (Hy4VisionFullAttention)", problem);
 }
+
+/// A GB10 restarting in place: MemAvailable in kB from `kib`, one value a reading, the last repeated.
+const Restart = struct {
+    var kib: []const u64 = &.{};
+    var reads: usize = 0;
+    var pauses: usize = 0;
+    pub const env = Fake.env;
+    pub fn procText(a: std.mem.Allocator, _: std.Io, path: []const u8) ?[]u8 {
+        if (!std.mem.eql(u8, path, "/proc/meminfo")) return null;
+        defer reads += 1;
+        return std.fmt.allocPrint(a, "MemTotal: 127535276 kB\nMemAvailable: {d} kB\n", .{kib[@min(reads, kib.len - 1)]}) catch null;
+    }
+    pub fn pause(_: std.Io) !void {
+        pauses += 1;
+    }
+    fn settledKib(readings: []const u64) !u64 {
+        kib = readings;
+        reads = 0;
+        pauses = 0;
+        var driver: cuda.Driver = undefined;
+        const ctx = unifiedCtx(&driver);
+        var problem: []const u8 = "";
+        return (try @import("cuda_family_memory.zig").settledFor(false, Restart, t.allocator, t.io, &ctx, &problem)).?.free / 1024;
+    }
+};
+
+test "settled pool: a restart's memory is read until it stops rising; a settled, falling or discrete pool reads at once" {
+    Fake.missing = false;
+    Fake.integrated = 1;
+    // 62.63 GiB as the old process exits, then its pages coming back to the settled host's 73.8 GiB
+    try t.expectEqual(@as(u64, 77_390_000), try Restart.settledKib(&.{ 65_672_000, 69_206_016, 73_400_320, 77_384_909, 77_390_000 }));
+    try t.expectEqual(@as(usize, 4), Restart.pauses);
+    try t.expectEqual(@as(u64, 77_391_000), try Restart.settledKib(&.{ 77_390_000, 77_391_000 }));
+    try t.expectEqual(@as(usize, 1), Restart.pauses);
+    try t.expectEqual(@as(u64, 70_000_000), try Restart.settledKib(&.{ 77_390_000, 70_000_000, 77_390_000 }));
+    try t.expectEqual(@as(usize, 1), Restart.pauses);
+    var rising: [130]u64 = undefined;
+    for (&rising, 0..) |*r, i| r.* = 50_000_000 + i * 100 * 1024;
+    const level = t.log_level;
+    t.log_level = .err;
+    defer t.log_level = level;
+    try t.expectEqual(rising[120], try Restart.settledKib(&rising));
+    try t.expectEqual(@as(usize, 120), Restart.pauses);
+    Fake.integrated = 0;
+    defer Fake.integrated = 1;
+    try t.expectEqual(@as(u64, 40 << 20), try Restart.settledKib(&.{ 1024, 1 << 30 }));
+    try t.expectEqual(@as(usize, 0), Restart.pauses + Restart.reads);
+}

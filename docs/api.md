@@ -1329,6 +1329,8 @@ model's weights and cache nor keeps them from crowding other work on the machine
 `MemAvailable`, at most the free memory CUDA reports plus the checkpoint's own cached bytes, less a reserve (a tenth
 of RAM, at least 4 GiB). The checkpoint's clean pages stay in the page cache; they are reclaimed when CUDA needs
 them, so the first prompt does not fault the weights back in. Other memory on the box still bounds the budget.
+At start-up the server reads `MemAvailable` again each second while it still rises by 64 MiB or more, for up to two
+minutes, so an in-place restart also counts the memory the old process is still returning; each rise is logged.
 On native CUDA, a stream's window is `--context`, the model's own window at `--context 0`, or, when it is unset, the
 family's default capped at the model's own window; on the paged families the streams and pages then fill the budget up
 to the streams' windows plus the cache's pages, so once those exceed it, the free memory after load is the reserve.

@@ -17,7 +17,31 @@ pub fn poolCached(a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u6
 const Sources = struct {
     pub const procText = budget.procText;
     pub const env = getenv;
+    pub fn pause(io: std.Io) !void {
+        return std.Io.sleep(io, .fromSeconds(1), .awake);
+    }
 };
+/// Up to this many more readings, a second apart, while each is at least `settle_rise` above the one before.
+const settle_readings = 120;
+const settle_rise: u64 = 64 << 20;
+/// The start-up pool: unified memory reads again while it rises, as a process that just exited returns its pages.
+pub fn settled(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return settledFor(@import("sys").windows, Sources, a, io, ctx, problem);
+}
+/// `settled` with the OS, the host probes and the pause between readings supplied by a fixture.
+pub fn settledFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    var last = try poolFor(windows, Host, a, io, ctx, problem) orelse return null;
+    if (!last.unified) return last;
+    for (0..settle_readings) |_| {
+        try Host.pause(io);
+        const now = try poolFor(windows, Host, a, io, ctx, problem) orelse return null;
+        if (now.free -| last.free < settle_rise) return now;
+        std.log.info("unified memory rose from {d:.2} to {d:.2} GiB free in a second: reading it again before the budget", .{ toGib(last.free), toGib(now.free) });
+        last = now;
+    }
+    std.log.warn("unified memory still rose after {d} readings: the budget takes the last, {d:.2} GiB free", .{ settle_readings, toGib(last.free) });
+    return last;
+}
 /// The served pool decision with only the OS and host probes supplied by a fixture.
 pub fn poolFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolForCached(windows, Host, a, io, ctx, 0, problem);
