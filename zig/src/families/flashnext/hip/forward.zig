@@ -473,27 +473,12 @@ fn ple(
 fn recordTap(o: Ops, m: *const model.Model, segs: []const Seg, in: Inputs, window: bool, mixed: Tensor, rows: usize, layer: usize) !void {
     const ti = m.taps.of(layer) orelse return;
     if (window) {
-        const p: hip.plan_ops.Plan = .{
-            .args = .{ .pos = in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 },
-            .rows = rows,
-            .slots = segs.len,
-        };
-        try hip.plan_ops.tap(o, mixed, p, m.dims.hidden, ti, m.taps.n, m.taps.rows);
-        return;
+        const p: hip.plan_ops.Plan = .{ .args = .{ .pos = in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 }, .rows = rows, .slots = segs.len };
+        return hip.plan_ops.tap(o, mixed, p, m.dims.hidden, ti, m.taps.n, m.taps.rows);
     }
     var off: usize = 0;
     for (segs) |g| {
-        if (g.c.tap) |ring| try hip.plan_ops.tapRows(
-            o,
-            at(mixed, off * m.dims.hidden),
-            ring.base(),
-            g.tokens.len,
-            m.dims.hidden,
-            ti,
-            m.taps.n,
-            m.taps.rows,
-            g.pos,
-        );
+        if (g.c.tap) |ring| try hip.plan_ops.tapRows(o, at(mixed, off * m.dims.hidden), ring.base(), g.tokens.len, m.dims.hidden, ti, m.taps.n, m.taps.rows, g.pos);
         off += g.tokens.len;
     }
 }
