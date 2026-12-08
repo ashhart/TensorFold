@@ -47,6 +47,23 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
     return t == .string and std.mem.eql(u8, t.string, "qwen4_moe") and h == .integer and h.integer == 2048;
 }
 
+/// MLX quantises the dense layers (no `quant_method`): this engine refuses that, the Flash Next 35B build serves it.
+pub fn mlxDense(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    const path = std.fs.path.join(a, &.{ dir, "config.json" }) catch return false;
+    defer a.free(path);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 20)) catch return false;
+    defer a.free(text);
+    return mlxDenseText(a, text);
+}
+
+fn mlxDenseText(a: std.mem.Allocator, text: []const u8) bool {
+    var doc = std.json.parseFromSlice(std.json.Value, a, text, .{}) catch return false;
+    defer doc.deinit();
+    if (doc.value != .object) return false;
+    const q = doc.value.object.get("quantization_config") orelse return false;
+    return q == .object and q.object.get("quant_method") == null;
+}
+
 /// Bound persistent allocations by the stored shards plus per-expert launch metadata.
 pub fn bytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: anytype, p: *cfg.Problem) !usize {
     if (c.experts == 0) return 0;
@@ -87,4 +104,10 @@ test "Qwen4 missing packed files retain their name and distinguish shards from t
     try std.testing.expectEqualStrings("pw_v5_tables.bin: FileNotFound", p.name());
     try std.testing.expectEqual(error.InvalidTfq5Geometry, fileError(&p, "moe_L07.tffp5", error.InvalidTfq5Geometry));
     try std.testing.expectEqualStrings("moe_L07.tffp5: InvalidTfq5Geometry", p.name());
+}
+test "Qwen4 TFQ5 packs with MLX-quantised dense layers are told apart from ModelOpt and bf16 ones" {
+    const a = std.testing.allocator;
+    try std.testing.expect(mlxDenseText(a, "{\"quantization_config\":{\"group_size\":32,\"bits\":4,\"mode\":\"affine\"}}"));
+    try std.testing.expect(!mlxDenseText(a, "{\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"NVFP4\"}}"));
+    try std.testing.expect(!mlxDenseText(a, "{\"model_type\":\"qwen4_moe\"}"));
 }
