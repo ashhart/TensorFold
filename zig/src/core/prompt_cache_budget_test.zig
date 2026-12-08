@@ -374,3 +374,69 @@ test "cache budget fallback: growing tool-result turns restore exact cache-off s
     }
     try t.expect(s.counts.hits > 0);
 }
+
+test "cache budget fallback: allocation failures in add and lookup neither leak nor double-free marks" {
+    const ids = try words(t.allocator, 12719);
+    defer t.allocator.free(ids);
+    for ([_]bool{ false, true }) |guarded| {
+        var saw_oom = false;
+        var saw_ok = false;
+        var fail_index: usize = 0;
+        while (fail_index < 16) : (fail_index += 1) {
+            var f: Fake = .{ .gpa = t.allocator };
+            var vtable = f.snapshots().vtable.*;
+            vtable.bytes = bytes;
+            var s = pc.Store.init(t.allocator, .{ .ptr = &f, .vtable = &vtable }, rules, 8192);
+            defer s.deinit();
+            var promise: @import("prompt_cache_reserve.zig").Room = .{};
+            if (guarded) s.reservation_guard = .{ .ctx = &f, .needed = none, .promise = &promise };
+            var fa = t.FailingAllocator.init(t.allocator, .{ .fail_index = fail_index });
+            const a = fa.allocator();
+            const initial = try t.allocator.alloc(u32, 0);
+            const got = pc.budget_fallback.add(&s, a, initial, .{
+                .prompt = ids,
+                .born = @intCast(ids.len),
+                .from = 0,
+                .endpoint = 12705,
+                .requested = true,
+                .starts = &.{},
+                .spans = &.{},
+                .restored = null,
+            }) catch |err| {
+                try t.expectEqual(error.OutOfMemory, err);
+                t.allocator.free(initial);
+                saw_oom = true;
+                continue;
+            };
+            defer t.allocator.free(got);
+            try t.expectEqualSlices(u32, &.{8192}, got);
+            saw_ok = true;
+            break;
+        }
+        try t.expect(saw_oom and saw_ok);
+    }
+    // Exercise Store.lookupUser catch-path ownership with reservation_guard enabled.
+    var saw_lookup_oom = false;
+    var saw_lookup_ok = false;
+    var fail_index: usize = 0;
+    while (fail_index < 16) : (fail_index += 1) {
+        var f: Fake = .{ .gpa = t.allocator };
+        var vtable = f.snapshots().vtable.*;
+        vtable.bytes = bytes;
+        var s = pc.Store.init(t.allocator, .{ .ptr = &f, .vtable = &vtable }, rules, 8192);
+        defer s.deinit();
+        var promise: @import("prompt_cache_reserve.zig").Room = .{};
+        s.reservation_guard = .{ .ctx = &f, .needed = none, .promise = &promise };
+        var fa = t.FailingAllocator.init(t.allocator, .{ .fail_index = fail_index });
+        const got = s.lookupUser(fa.allocator(), ids, @intCast(ids.len), 12705, 0, 0, &.{}, &.{}, &.{}) catch |err| {
+            try t.expectEqual(error.OutOfMemory, err);
+            saw_lookup_oom = true;
+            continue;
+        };
+        defer t.allocator.free(got.marks);
+        try t.expectEqualSlices(u32, &.{8192}, got.marks);
+        saw_lookup_ok = true;
+        break;
+    }
+    try t.expect(saw_lookup_oom and saw_lookup_ok);
+}
