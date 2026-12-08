@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: link the published 155-question Living Weights panel harness in `docs/living-weights.md` (#7175, refs #1389). Thanks to @jimthedj65.
+
 - Server: after a reply with tool calls, the background warm pass probes the next turn as the first call's `role: "tool"` result so the cached prefix stops before the next role token and both tool and user follow-ups extend it (#7170, refs #2686). Thanks to @AunePVP.
 
 - DeepSeek-V4.1 on Metal: stepped prompts (`--decode-share` / `TF_DSV41_PREFILL_PIECES=1`) pass, preserve, and isolate image rows across pieces without splitting image spans (#7173, fixes #7164). Thanks to @sincera7.
