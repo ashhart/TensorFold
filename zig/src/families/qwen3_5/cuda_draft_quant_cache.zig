@@ -43,6 +43,7 @@ pub const Cache = struct {
     failed: bool = false,
 
     pub fn readFile(gpa: std.mem.Allocator, path: [:0]const u8, key: [32]u8) !Cache {
+        if (builtin.os.tag != .linux) return error.UnsupportedPlatform;
         const m = try mapVerified(path, key);
         errdefer std.posix.munmap(m.map);
         return .{ .gpa = gpa, .path = try gpa.dupeSentinel(u8, path, 0), .map = m.map, .payload = m.payload, .entries = m.entries };
@@ -90,13 +91,14 @@ pub const Cache = struct {
     }
 
     fn unmap(c: *Cache) void {
-        if (c.map) |m| std.posix.munmap(m);
+        if (builtin.os.tag == .linux) if (c.map) |m| std.posix.munmap(m);
         c.map = null;
         c.payload = &.{};
     }
 
     /// After a whole load: a file read to its end is fine; a fresh one is written (tmp, then rename).
     pub fn finish(c: *Cache, key: [32]u8) void {
+        if (builtin.os.tag != .linux) return;
         const out = c.out orelse return;
         if (c.failed) return;
         write(c.gpa, c.path, key, c.written, out.items) catch |err| {
@@ -155,6 +157,7 @@ fn openInner(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, shape: anytype
 const Mapped = struct { map: []align(std.heap.page_size_min) const u8, payload: []const u8, entries: u64 };
 
 fn mapVerified(path: [:0]const u8, key: [32]u8) !Mapped {
+    if (builtin.os.tag != .linux) return error.UnsupportedPlatform;
     const rc = linux.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (linux.errno(rc) != .SUCCESS) return error.NoFile;
     const fd: linux.fd_t = @intCast(rc);

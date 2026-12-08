@@ -56,8 +56,7 @@ test "Context hold: disabled adapter keeps original frame below threshold" {
     try contextHoldFrame(4096, 3, 16, false);
 }
 
-extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
-extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+const env = @import("sys").env;
 
 test "Context hold: exactly one default-off strict setting and original callbacks" {
     const name = "TF_Q35_DFLASH_CONTEXT_HOLD";
@@ -71,8 +70,8 @@ test "Context hold: exactly one default-off strict setting and original callback
     try t.expectEqual(@as(?u64, 0), try e.parse(name, "0"));
     try t.expectEqual(@as(?u64, 1), try e.parse(name, "1"));
     try t.expectError(error.InvalidEnvironment, e.parse(name, "true"));
-    _ = unsetenv(name);
-    defer _ = unsetenv(name);
+    _ = env.unsetenv(name);
+    defer _ = env.unsetenv(name);
     var d: q.draft.Draft = undefined;
     d.c = frame.config();
     d.c.block = 16;
@@ -84,9 +83,9 @@ test "Context hold: exactly one default-off strict setting and original callback
     inline for (@typeInfo(lanes.drafter.Drafter.VTable).@"struct".field_names) |field| {
         try t.expectEqual(@field(q.draft.Draft.drafter_vtable, field), @field(off.vtable, field));
     }
-    _ = setenv(name, "0", 1);
+    _ = env.setenv(name, "0", 1);
     try t.expect(d.drafter().vtable == off.vtable);
-    _ = setenv(name, "1", 1);
+    _ = env.setenv(name, "1", 1);
     const on = d.drafter();
     try t.expect(on.vtable.hold != off.vtable.hold);
     inline for (@typeInfo(lanes.drafter.Drafter.VTable).@"struct".field_names) |field| {

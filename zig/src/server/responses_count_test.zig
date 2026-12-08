@@ -220,6 +220,7 @@ test "responses input tokens: a request --compact-at would compact first is refu
 }
 
 test "responses input tokens: TENSORFOLD_REQUEST_LOG keeps the bodies POST /v1/responses runs, not the counts" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest; // owner-only log files are refused on Windows
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
