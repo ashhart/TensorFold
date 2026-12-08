@@ -8,9 +8,9 @@ const tiling = @import("vae_video_tiling.zig");
 extern "c" fn fwrite(ptr: *const anyopaque, size: usize, count: usize, file: *anyopaque) usize;
 extern "c" fn fread(ptr: *anyopaque, size: usize, count: usize, file: *anyopaque) usize;
 const mtl = @import("metal");
-const frags = @import("core").frags;
+const frags = @import("frags");
 const kernels = @import("h3_kernels");
-const Checkpoint = @import("core").checkpoint_metal.Checkpoint;
+const Checkpoint = @import("checkpoint_metal").Checkpoint;
 
 pub const Config = struct {
     latent_channels: usize = 24,

@@ -3,8 +3,7 @@ const std = @import("std");
 extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
 extern "c" fn fwrite(ptr: *const anyopaque, size: usize, count: usize, file: *anyopaque) usize;
 extern "c" fn fclose(file: *anyopaque) c_int;
-const core = @import("core");
-pub const Checkpoint = core.checkpoint_metal.Checkpoint;
+pub const Checkpoint = @import("checkpoint_metal").Checkpoint;
 
 pub const AudioVAE = struct {
     gpa: std.mem.Allocator,

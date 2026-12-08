@@ -4,6 +4,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const h3_kernels = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/kernels.zig") });
     const h3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
     h3_core.addImport("core", h3_core); // self-import: checkpoint_metal.zig reads @import("core").safetensors
+    const ckpt_metal_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/checkpoint_metal.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = h3_core }, .{ .name = "kernel_sources", .module = sources } } });
+    const frags_mod = b.createModule(.{ .root_source_file = b.path("zig/src/core/frags.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
 
     const h3_vae_video_mod = b.createModule(.{
         .root_source_file = b.path("zig/src/families/h3/vae_video.zig"),
@@ -13,6 +15,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .imports = &.{
             .{ .name = "metal", .module = metal },
             .{ .name = "core", .module = h3_core },
+            .{ .name = "frags", .module = frags_mod },
+            .{ .name = "checkpoint_metal", .module = ckpt_metal_mod },
             .{ .name = "h3_kernels", .module = h3_kernels },
             .{ .name = "kernel_sources", .module = sources },
         },
@@ -29,7 +33,7 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     }) });
     b.step("tf-h3-vae-decode", "The H3 video VAE decoder against the render latents: frames to RGB").dependOn(&b.addInstallArtifact(h3_vae_decode, .{}).step);
 
-    const h3_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/vae_audio.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "core", .module = h3_core }} });
+    const h3_audio = b.createModule(.{ .root_source_file = b.path("zig/src/families/h3/vae_audio.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "core", .module = h3_core }, .{ .name = "checkpoint_metal", .module = ckpt_metal_mod } } });
     const h3_audio_decode = b.addExecutable(.{ .name = "tf-h3-audio-decode", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/h3_audio_decode.zig"),
         .target = target,
@@ -66,6 +70,8 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
                 .imports = &.{
                     .{ .name = "metal", .module = metal },
                     .{ .name = "core", .module = h3_core },
+                    .{ .name = "frags", .module = frags_mod },
+                    .{ .name = "checkpoint_metal", .module = ckpt_metal_mod },
                     .{ .name = "h3_kernels", .module = h3_kernels },
                     .{ .name = "kernel_sources", .module = sources },
                 },
