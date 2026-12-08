@@ -164,8 +164,7 @@ fn ceil(a: usize, b: usize) usize {
 /// The kernels that only move bf16 values: every output's bits checked against the host's replay.
 pub const MoveKind = enum { conv_cols, flatten, embed, copy, split_qkv };
 
-/// rows chunks, n channels, k = f 256 + t (conv_cols, flatten); rows ids, n hidden, k table rows (embed);
-/// n values (copy); rows, n = heads x dim (split_qkv).
+/// conv_cols, flatten: rows chunks, n channels, k f 256 + t; embed: k table rows; copy: n; split_qkv: n heads x dim
 pub const Move = struct {
     a: std.mem.Allocator,
     rig: rig_.Rig,
