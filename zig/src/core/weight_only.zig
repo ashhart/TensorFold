@@ -124,7 +124,7 @@ pub fn fusedArgmaxEnabled() !bool {
     return @import("sys").environment.read(bool, "TF_QWEN4_FUSED_ARGMAX", false);
 }
 
-pub fn fastPlan(p: Params, x: Range, w: Range) FastPlan {
+pub fn fastPlan(p: Params, x: Range, w: Range) ?FastPlan {
     const rows: usize = @intCast(p.rows);
     const n: usize = @intCast(p.n);
     const k: usize = @intCast(p.k);
@@ -178,6 +178,7 @@ pub fn fastPlan(p: Params, x: Range, w: Range) FastPlan {
             const rm: usize = if (rows == 1) 1 else 4;
             return .{ .kind = if (rm == 1) .mlx8_m1 else .mlx8_m4, .grid_x = (n + 3) / 4, .grid_y = (rows + rm - 1) / rm, .threads = 128 };
         },
+        .f16 => return null,
     }
 }
 

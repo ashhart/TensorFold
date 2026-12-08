@@ -50,10 +50,11 @@ pub fn text(a: std.mem.Allocator) ![]u8 {
 pub fn collect(a: std.mem.Allocator, device: metal.Device, queue: metal.Queue, kernels: *api.Kernels, cases: *[count]Case, out: *std.ArrayList(contract.gates.Kernel), only: ?[]const u8) !void {
     var i: usize = 0;
     for ([_]bool{ false, true }) |fast| for (common.variants) |variant| for (std.enums.values(common.Control)) |control| {
+        if (fast and variant.format == .f16) continue;
         cases[i] = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .backend = .{ .kernels = kernels, .fast = fast }, .format = variant.format, .group = variant.group, .scale_kind = variant.scale_kind, .control = control };
         i += 1;
     };
-    for (cases) |*case| {
+    for (cases[0..i]) |*case| {
         const kernel = registered(case);
         if (only) |needle| if (std.mem.indexOf(u8, kernel.spec.name, needle) == null) continue;
         try out.append(a, kernel);
