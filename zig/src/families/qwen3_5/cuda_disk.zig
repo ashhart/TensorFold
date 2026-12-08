@@ -183,6 +183,7 @@ pub fn facts(t: *const Target) [4]u64 {
     }
     // one EXLR8 folder serves each stored width; its weights live under dense/, outside the checkpoint hash
     if (t.e.exlr8) |k| if (k.reader.plan.unselected != 0) rope.update(std.mem.asBytes(&k.reader.fingerprint));
+    if (t.e.lp) |lp| @import("looped_identity.zig").bind(&rope, lp.identity); // a looped state: its depth, adapter and arithmetic
     return .{ @backingInt(reuse.formatOf(t.e)), @intFromBool(t.e.n_taps > 0), @intFromBool(t.e.int8.on), rope.final() };
 }
 

@@ -60,6 +60,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const mem_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_memory_test.zig"), .target = host }) }));
     loop_step.dependOn(&mem_tests.step);
     step.dependOn(&mem_tests.step);
+    const looped_fold_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_fold_test.zig"), .target = host }) }));
+    loop_step.dependOn(&looped_fold_tests.step);
+    step.dependOn(&looped_fold_tests.step);
     step.dependOn(&looped_tests.step);
     const rollback = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/qwen_loop_mtp_check.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = mods.lanes }} });
     const rollback_run = b.addRunArtifact(b.addTest(.{ .root_module = rollback }));

@@ -54,6 +54,7 @@ pub const Probe = struct {
         cache.cap = parts[0].cache.cap;
         cache.len = 0;
         var engine: E.Engine = undefined;
+        engine.lp = null;
         engine.g.vocab = 1;
         engine.g.q_heads = p.q_heads;
         engine.g.kv_heads = p.kv_heads;
