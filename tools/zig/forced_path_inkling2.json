@@ -212,6 +212,11 @@
           "value": "tfq5",
           "expect": "different",
           "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
+        },
+        {
+          "value": "tfq6",
+          "expect": "different",
+          "reason": "Checkpoint quantization representations are approximations, not interchangeable arithmetic toggles"
         }
       ]
     },
