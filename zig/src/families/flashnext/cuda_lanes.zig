@@ -40,6 +40,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         /// Any row's state is exact (cuda_lanes_snap.zig), so the proven message starts keep states by default.
         pub const snap_message_starts: u8 = 4;
         pub const snap_intermediate = snap.ladder;
+        /// Arbitrary-row snapshots with lookahead 1 cut learned prefix forks at part - 1 so later requests resume.
+        pub const snap_fork = true;
         pub const snap_save = snaps.save;
         pub const snap_restore = snaps.restore;
         pub const snap_drop = snaps.drop;

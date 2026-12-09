@@ -87,6 +87,25 @@ test "snap fork: a family that opts in keeps where the questions part, and the n
     try std.testing.expectEqual(@as(u32, 16), planned.from[2]);
 }
 
+test "snap fork: Flash Next opts in so prompts parting mid-message resume at part - 1" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Flash = @import("flashnext").native;
+    const rules = cacheRules(Flash);
+    try std.testing.expect(rules.fork and !rules.planned and rules.lookahead == 1);
+    // Without a rewind boundary, Req 2 learns the fork at part - 1 (1003) and Req 3 resumes there.
+    const missed = try questions(Flash, a, 4, 1000, 2, false);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 0, 1003 }, &missed.from);
+    try std.testing.expectEqualSlices(u32, &.{ 1003, 1006 }, missed.marks[1]);
+    // With a rewind boundary, Req 2 learns one clean fork at 1299 (part - 1) and Req 3 resumes there.
+    const resumed = try questions(Flash, a, 300, 1000, 300, true);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 299, 1299 }, &resumed.from);
+    try std.testing.expectEqualSlices(u32, &.{ 1299, 1600 }, resumed.marks[1]);
+    try std.testing.expectEqualSlices(u32, &.{1600}, resumed.marks[2]);
+    try std.testing.expectEqualSlices(u32, &.{ 299, 1299, 1600, 1600, 1600 }, resumed.kept);
+}
+
 test "CUDA warm rules: a warm end stays usable only where a family declares it, and its own wait comes through" {
     const Both = struct {
         pub const warm_quiet: u64 = 7;
