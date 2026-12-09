@@ -186,6 +186,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("inkling2_dspark_units_metal_records.zig").records ++
     @import("inkling2_vision_metal_records.zig").records ++
     @import("inkling2_dflash2_metal_records.zig").records ++
+    @import("inkling2_dflash2_metal_records.zig").fast_records ++
     @import("inkling2_sample_metal_records.zig").records ++
     @import("inkling2_small_metal_records.zig").records ++
     @import("flint_records.zig").records ++
