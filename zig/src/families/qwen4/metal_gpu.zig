@@ -62,24 +62,34 @@ pub fn Gpu(comptime M: type) type {
         rope: ?M.Buffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         profile: ?@import("profile.zig").Profile = null,
+        fn isMetal4(b: *const B) bool {
+            const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
+            return if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
+        }
+        pub fn supportsLastStateOnly(g: *const Self) bool {
+            if (!isMetal4(g.backend)) return false;
+            if (g.gdn) |*k| return k.supportsLastOnly();
+            return true;
+        }
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, rounding: core.hc_pointwise.Rounding) !Self {
             _ = b.commands orelse return error.Qwen4CommandSessionMissing;
             const g = try @import("native_admission.zig").check(c, .metal, p);
             var out: Self = .{ .backend = b, .c = c, .rounding = rounding };
             errdefer out.drop();
+            const metal4 = isMetal4(b);
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
             const projection_text = try Projection.source(a, body, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), false);
             defer a.free(projection_text);
             out.projection = try Projection.Kernels.load(b.device, projection_text, false);
-            if (comptime Bf16 != void) {
-                out.bf16 = try Bf16.load(b.device);
+            if (comptime Bf16 != void) if (metal4) {
+                out.bf16 = try Bf16.load(b.device, true);
                 const pn_rows = @min(@as(usize, 8192), c.context);
                 if (b.device.buffer(pn_rows * c.wide() * 2, M.ResourceOptions.private)) |pn| {
                     out.pre_normed = pn;
                     out.pre_normed_rows = pn_rows;
                 } else |_| {}
-            }
+            };
             const activation_text = try Activation.source(a, body, hc_body, @embedFile("../../../kernels/metal/core/hc_activation.metal"), false);
             defer a.free(activation_text);
             out.activation = try Activation.Kernels.load(b.device, activation_text, false);
@@ -96,10 +106,10 @@ pub fn Gpu(comptime M: type) type {
             if (linear) {
                 const text = try @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), c.key_heads, c.value_heads, c.gate == .sigmoid);
                 defer a.free(text);
-                out.gdn = try Gdn.load(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid);
+                out.gdn = try Gdn.loadMetal4(b.device, text, c.key_heads, c.value_heads, if (c.gate == .silu) .silu else .sigmoid, metal4);
             }
             if (has_indexed) {
-                out.attention = try Attention.load(a, b.device, g);
+                out.attention = try Attention.loadMetal4(a, b.device, g, metal4);
                 const table = try a.alloc(f32, 3 + c.rotary / 2);
                 defer a.free(table);
                 try @import("rotary_table.zig").fill(c.theta, c.rotary, table);

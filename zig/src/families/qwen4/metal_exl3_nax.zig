@@ -48,13 +48,13 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
     return c.experts > 0 and c.quant.mode == .exl3;
 }
 
-/// Scratch bytes needed for EXL3 MoE intermediate rotations, half dot sums, and NAX expert buckets at `rows`.
+/// Scratch bytes needed for EXL3 MoE intermediate rotations, FP32 dot sums, and NAX expert buckets at `rows`.
 pub fn scratchBytes(c: *const cfg.Config, rows: usize) !usize {
     const pairs = try std.math.mul(usize, rows, c.top_k);
     const gu_rot = try std.math.mul(usize, pairs, c.hidden * 2);
-    const gu_sums = try std.math.mul(usize, pairs, c.intermediate * 2);
+    const gu_sums = try std.math.mul(usize, pairs, c.intermediate * 4);
     const act_rot = try std.math.mul(usize, pairs, c.intermediate * 2);
-    const dn_sums = try std.math.mul(usize, pairs, c.hidden * 2);
+    const dn_sums = try std.math.mul(usize, pairs, c.hidden * 4);
     const buckets = align16(pairs * 16) + align16(pairs * 4) * 2 + 16;
     return align16(act_rot) + @max(align16(gu_rot) * 2 + align16(gu_sums) * 2, align16(dn_sums)) + buckets + 256;
 }
@@ -159,8 +159,8 @@ pub fn Experts(comptime M: type) type {
             route_bucket: M.Pipeline,
             gu: [3][5]M.Pipeline,
             down: [3][5]M.Pipeline,
-            fn load(device: M.Device) ?NaxPipes {
-                if (!device.tensorUnits()) return null;
+            fn load(device: M.Device, metal4: bool) ?NaxPipes {
+                if (!metal4 or !device.tensorUnits()) return null;
                 const lib = M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx()) catch return null;
                 defer lib.deinit();
                 const gu_names = [3][5][]const u8{
@@ -247,6 +247,8 @@ pub fn Experts(comptime M: type) type {
             const scratch = try device.buffer(sc_bytes, M.ResourceOptions.private);
             errdefer g.backend.release(scratch);
 
+            const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4");
+            const metal4 = if (has_m4) g.backend.queue.isMetal4() else false;
             var out: Self = .{
                 .a = a,
                 .route = route,
@@ -256,7 +258,7 @@ pub fn Experts(comptime M: type) type {
                 .swiglu_rot_in = swiglu_rot_in,
                 .down_matmul = down_matmul,
                 .rot_out_combine = rot_out_combine,
-                .nax = NaxPipes.load(device),
+                .nax = NaxPipes.load(device, metal4),
                 .scratch = scratch,
                 .max_rows = rows,
             };
@@ -401,9 +403,9 @@ pub fn Experts(comptime M: type) type {
             const xrg = act_bytes;
             const xru = xrg + align16(pairs * hidden * 2);
             const sg = xru + align16(pairs * hidden * 2);
-            const su = sg + align16(pairs * inter * 2);
-            const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 2) * 2;
-            const stage2 = align16(pairs * hidden * 2);
+            const su = sg + align16(pairs * inter * 4);
+            const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 4) * 2;
+            const stage2 = align16(pairs * hidden * 4);
             const buckets = act_bytes + @max(stage1, stage2);
             const bpairs = buckets + align16(pairs * 16);
             const p2s = bpairs + align16(pairs * 4);

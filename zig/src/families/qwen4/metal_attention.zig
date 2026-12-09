@@ -36,6 +36,9 @@ pub fn Kernels(comptime metal: type) type {
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
+            return loadMetal4(a, device, g, false);
+        }
+        pub fn loadMetal4(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry, metal4: bool) !Self {
             const text = try source(a, g);
             defer a.free(text);
             const lib = try metal.Library.fromSource(device, text, metal.CompileOptions.mlx());
@@ -57,7 +60,7 @@ pub fn Kernels(comptime metal: type) type {
                 out.mrope_count += 1;
                 if (out.mrope_pipes[i].maxThreads() < n or out.mrope_pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
             }
-            if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
+            if (metal4) if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
                 if (device.tensorUnits()) {
                     if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
                         defer flib.deinit();
@@ -72,7 +75,7 @@ pub fn Kernels(comptime metal: type) type {
                         } else |_| {}
                     } else |_| {}
                 }
-            }
+            };
             return out;
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.

@@ -24,17 +24,36 @@ const fast_argmax_src =
     \\  const uint ch_sz = ((V + chunks - 1u) / chunks + 3u) & ~3u;
     \\  const uint beg = tg.x * ch_sz, end = min(beg + ch_sz, V);
     \\  device const bfloat* x = logits + ulong(tg.y) * V;
-    \\  float best = -INFINITY; uint at = 0xffffffffu;
-    \\  for (uint i = beg + tid * 4u; i + 3u < end; i += 1024u) {
-    \\    const float4 v = float4(*(const device bfloat4*)(x + i));
-    \\    if (v.x > best || (v.x == best && i < at)) { best = v.x; at = i; }
-    \\    if (v.y > best || (v.y == best && i + 1u < at)) { best = v.y; at = i + 1u; }
-    \\    if (v.z > best || (v.z == best && i + 2u < at)) { best = v.z; at = i + 2u; }
-    \\    if (v.w > best || (v.w == best && i + 3u < at)) { best = v.w; at = i + 3u; }
+    \\  const bool aligned4 = (V & 3u) == 0u;
+    \\  float best = -INFINITY; uint at = 0xffffffffu; bool has_nan = false;
+    \\  for (uint i = beg + tid * 4u; i < end; i += 1024u) {
+    \\    if (aligned4 && i + 3u < end) {
+    \\      const float4 v = float4(*(const device bfloat4*)(x + i));
+    \\      if (isnan(v.x) || isnan(v.y) || isnan(v.z) || isnan(v.w)) {
+    \\        has_nan = true;
+    \\      } else if (!has_nan) {
+    \\        if (v.x > best || (v.x == best && i < at)) { best = v.x; at = i; }
+    \\        if (v.y > best || (v.y == best && i + 1u < at)) { best = v.y; at = i + 1u; }
+    \\        if (v.z > best || (v.z == best && i + 2u < at)) { best = v.z; at = i + 2u; }
+    \\        if (v.w > best || (v.w == best && i + 3u < at)) { best = v.w; at = i + 3u; }
+    \\      }
+    \\    } else {
+    \\      const uint lim = min(i + 4u, end);
+    \\      for (uint k = i; k < lim; ++k) {
+    \\        const float s = float(x[k]);
+    \\        if (isnan(s)) {
+    \\          has_nan = true;
+    \\        } else if (!has_nan && (s > best || (s == best && k < at))) {
+    \\          best = s; at = k;
+    \\        }
+    \\      }
+    \\    }
     \\  }
+    \\  if (has_nan) { best = NAN; at = 0xffffffffu; }
     \\  for (ushort o = 16; o > 0; o >>= 1) {
     \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\    if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
+    \\    if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
+    \\    else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\  }
     \\  if (lane == 0u) { vb[sg] = best; va[sg] = at; }
     \\  threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -42,7 +61,8 @@ const fast_argmax_src =
     \\    best = vb[lane]; at = va[lane];
     \\    for (ushort o = 4; o > 0; o >>= 1) {
     \\      const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\      if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
+    \\      if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
+    \\      else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\    }
     \\    if (lane == 0u) { pv[tg.y * chunks + tg.x] = best; pi[tg.y * chunks + tg.x] = at; }
     \\  }
@@ -54,16 +74,19 @@ const fast_argmax_src =
     \\  float best = -INFINITY; uint at = 0xffffffffu;
     \\  for (uint i = lane; i < chunks; i += 32u) {
     \\    const float v = pv[row * chunks + i]; const uint id = pi[row * chunks + i];
-    \\    if (v > best || (v == best && id < at)) { best = v; at = id; }
+    \\    if (isnan(v)) { best = NAN; at = 0xffffffffu; }
+    \\    else if (!isnan(best) && (v > best || (v == best && id < at))) { best = v; at = id; }
     \\  }
     \\  for (ushort o = 16; o > 0; o >>= 1) {
     \\    const float ob = simd_shuffle_xor(best, o); const uint oa = simd_shuffle_xor(at, o);
-    \\    if (ob > best || (ob == best && oa < at)) { best = ob; at = oa; }
+    \\    if (isnan(ob)) { best = NAN; at = 0xffffffffu; }
+    \\    else if (!isnan(best) && (ob > best || (ob == best && oa < at))) { best = ob; at = oa; }
     \\  }
-    \\  if (lane == 0u) out[row] = at;
+    \\  if (lane == 0u) out[row] = isnan(best) ? 0xffffffffu : at;
     \\}
     \\
 ;
+pub const fast_argmax_source = "#include <metal_stdlib>\nusing namespace metal;\n" ++ fast_argmax_src;
 pub fn source(a: std.mem.Allocator, index: usize, replay: []const u8) ![]u8 {
     return switch (index) {
         0 => a.dupe(u8, @embedFile("../../../kernels/metal/nemotron_sample.metal")),
@@ -102,7 +125,9 @@ pub fn Drawer(comptime M: type, comptime L: type, comptime B: type) type {
                 defer lib.deinit();
                 out.pipes[i] = try M.Pipeline.init(b.device, lib, name, false);
                 if (out.pipes[i].?.maxThreads() < @as(usize, if (i < 2) 1024 else 256) or out.pipes[i].?.simdWidth() != 32) return error.Qwen4DrawThreads;
-                if (i == 1) {
+                const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits") and @hasField(B, "queue");
+                const metal4 = if (has_m4) b.queue.isMetal4() and b.device.tensorUnits() else false;
+                if (i == 1 and metal4) {
                     if (M.Pipeline.init(b.device, lib, "qwen4_argmax_p1", false)) |p1| {
                         if (p1.maxThreads() >= 256) {
                             if (M.Pipeline.init(b.device, lib, "qwen4_argmax_p2", false)) |p2| {
