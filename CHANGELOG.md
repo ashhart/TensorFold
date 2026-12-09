@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Benchmark: reject empty reports, missing metadata or exactness digests, non-finite/non-positive throughput rates, out-of-range regression tolerances, and unverified concurrent cells in `tools/bench_suite.py` comparisons (#7329, refs #6740). Thanks to @garvrao80.
+
 - **Public benchmark suite stream validation** (#7326, @garvrao80): reject incomplete SSE streams, server error events, and empty replies in `tools/bench_suite.py` before overwriting reports.
 
 - **Living Weights memory-pressure refusal** (#7325, @joshuaswarren): preserve `memory_pressure` status and retryable pressure message when fixed-panel measurement fails under memory pressure instead of reporting a generic measurement failure (refs #1389).
