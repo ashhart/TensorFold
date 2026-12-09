@@ -7,7 +7,7 @@
 // Causal multi-row SDPA decode. One workgroup of 256 threads per
 // (query head, row): scores for keys 0..key_end-1 in shared memory,
 // softmax, then a per-dimension weighted V sum over 16-key blocks.
-// Shared usage: 7168*4 + 256*4 + 256*4 = 30720 bytes, at the host's
+// Shared usage: 7168*4 + 256*4 + 256*4 + 4 = 30724 bytes, at the host's
 // declared limit, so the served context is capped by kStreamKeys.
 
 const uint kStreamKeys = 7168u;
