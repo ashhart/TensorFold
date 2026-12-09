@@ -6,6 +6,8 @@ const host_cache = @import("xpu_host_cache.zig");
 const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
+const arena_mod = @import("xpu_arena.zig");
+pub const maxChunkRows = arena_mod.maxChunkRows;
 const Runner = fwd.Runner;
 const linear_n = ld.linear_n;
 const attn_n = ld.attn_n;
@@ -95,46 +97,46 @@ pub const RankActs = struct {
     branch: *anyopaque, // [chunk_rows, 2560] f32
     mtp_branch: *anyopaque, // [chunk_rows, 2560] bf16
     proj: *anyopaque, // [chunk_rows, max(gdn_pw, attn_pw)] bf16
-    // PLE scratch
-    ple_emb: *anyopaque, // [chunk_rows, 2560] bf16
-    ple_keys: *anyopaque, // [chunk_rows, 10240] bf16
-    ple_vals: *anyopaque, // [chunk_rows, 2560] bf16
-    ple_gated: *anyopaque, // [chunk_rows, 10240] bf16
-    ple_pss: *anyopaque, // [chunk_rows, 4] f32
-    ple_nrow: *anyopaque, // [chunk_rows, 10240] bf16
-    // GDN scratch + verify window saved projections & temp end-states
-    gq: *anyopaque, // [chunk_rows, nk, 128] f32
-    gk: *anyopaque, // [chunk_rows, nk, 128] f32
-    gv: *anyopaque, // [chunk_rows, nv, 128] f32
-    ggb: *anyopaque, // [chunk_rows, nv, 2] f32
-    ys: *anyopaque, // [chunk_rows, nv, 128] f32
-    gout: *anyopaque, // [chunk_rows, nv * 128] bf16
-    // QSA Attention scratch
-    q: *anyopaque, // [chunk_rows, nq, 256] bf16
-    iq: *anyopaque, // [chunk_rows, 4, 128] bf16
+    // PLE scratch (arena-bound)
+    ple_emb: *anyopaque = undefined, // [chunk_rows, 2560] bf16
+    ple_keys: *anyopaque = undefined, // [chunk_rows, 10240] bf16
+    ple_vals: *anyopaque = undefined, // [chunk_rows, 2560] bf16
+    ple_gated: *anyopaque = undefined, // [chunk_rows, 10240] bf16
+    ple_pss: *anyopaque = undefined, // [chunk_rows, 4] f32
+    ple_nrow: *anyopaque = undefined, // [chunk_rows, 10240] bf16
+    // GDN scratch (arena-bound)
+    gq: *anyopaque = undefined, // [chunk_rows, nk, 128] f32
+    gk: *anyopaque = undefined, // [chunk_rows, nk, 128] f32
+    gv: *anyopaque = undefined, // [chunk_rows, nv, 128] f32
+    ggb: *anyopaque = undefined, // [chunk_rows, nv, 2] f32
+    ys: *anyopaque = undefined, // [chunk_rows, nv, 128] f32
+    gout: *anyopaque = undefined, // [chunk_rows, nv * 128] bf16
+    // QSA Attention scratch (arena-bound except qsa_shard and qsa_fast)
+    q: *anyopaque = undefined, // [chunk_rows, nq, 256] bf16
+    iq: *anyopaque = undefined, // [chunk_rows, 4, 128] bf16
     qsa_shard: ?*anyopaque,
-    qsa_sc: *anyopaque, // [chunk_rows, nb_max] f32
-    qsa_ids: *anyopaque, // [chunk_rows, 2052] i32
-    qsa_nkr: *anyopaque, // [chunk_rows] i32
-    qsa_spr: *anyopaque, // [chunk_rows] i32
+    qsa_sc: *anyopaque = undefined, // [chunk_rows, nb_max] f32
+    qsa_ids: *anyopaque = undefined, // [chunk_rows, 2052] i32
+    qsa_nkr: *anyopaque = undefined, // [chunk_rows] i32
+    qsa_spr: *anyopaque = undefined, // [chunk_rows] i32
     qsa_fast: ?ctrl_fast.QsaScratch, // radix select scratch, only when the fast kernels loaded
-    pm: *anyopaque, // [chunk_rows, nq, 65] f32
-    pl: *anyopaque, // [chunk_rows, nq, 65] f32
-    po: *anyopaque, // [chunk_rows, nq, 65, 256] f32
-    ao: *anyopaque, // [chunk_rows, nq, 256] bf16
-    agated: *anyopaque, // [chunk_rows, nq * 256] bf16
-    // MoE scratch
-    router_l: *anyopaque, // [chunk_rows, 513] f32
-    picks: *anyopaque, // [chunk_rows, 11] i32
-    wts: *anyopaque, // [chunk_rows, 11] f32
-    active: *anyopaque, // [chunk_rows * 10] i32
-    exp_grp: *anyopaque, // [chunk_rows * 10] i32
+    pm: *anyopaque = undefined, // [chunk_rows, nq, 65] f32
+    pl: *anyopaque = undefined, // [chunk_rows, nq, 65] f32
+    po: *anyopaque = undefined, // [chunk_rows, nq, 65, 256] f32
+    ao: *anyopaque = undefined, // [chunk_rows, nq, 256] bf16
+    agated: *anyopaque = undefined, // [chunk_rows, nq * 256] bf16
+    // MoE scratch (arena-bound except n_act, moe_down, paired partials)
+    router_l: *anyopaque = undefined, // [chunk_rows, 513] f32
+    picks: *anyopaque = undefined, // [chunk_rows, 11] i32
+    wts: *anyopaque = undefined, // [chunk_rows, 11] f32
+    active: *anyopaque = undefined, // [chunk_rows * 10] i32
+    exp_grp: *anyopaque = undefined, // [chunk_rows * 10] i32
     n_act: *anyopaque, // [4] i32
-    row_list: *anyopaque, // [chunk_cap * 11] i32
-    moe_act: *anyopaque, // [chunk_cap * 10, 640] bf16
+    row_list: *anyopaque = undefined, // [chunk_cap * 11] i32
+    moe_act: *anyopaque = undefined, // [chunk_cap * 10, 640] bf16
     moe_down: *anyopaque, // [chunk_cap * 10, 2560] f32
-    sh_act: *anyopaque, // [chunk_cap, sh_w] bf16
-    sh_out: *anyopaque, // [chunk_cap, 2560] f32
+    sh_act: *anyopaque = undefined, // [chunk_cap, sh_w] bf16
+    sh_out: *anyopaque = undefined, // [chunk_cap, 2560] f32
     sh_out_second: ?*anyopaque,
     split_columns: ?*anyopaque,
     // Logits & Draft Head scratch
@@ -151,6 +153,7 @@ pub const RankActs = struct {
     top64_v: ?*anyopaque = null, // [256 * 64] f32
     top64_i: ?*anyopaque = null, // [256 * 64] i32
     row_f32: ?*anyopaque = null, // [vocab] f32
+    phase_arena: arena_mod.Region = undefined,
 };
 
 pub fn allocHostSlice(comptime T: type, d0: *Dev, gpus: []ze.Gpu, count: usize) ![]T {
@@ -166,6 +169,8 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
     const model = shp.model;
     const max_pw = @max(shp.gdn_pw, shp.attn_pw);
     const mtp_fc_rows = streams * chunk_cap;
+    const lay = arena_mod.Layout.compute(shp, chunk_cap, nb_max, mtp_fc_rows);
+    const arena = try d.allocZero(lay.total_bytes);
     var a: RankActs = .{
         .tfq = if (model.format == .tfq) try @import("xpu_tfq.zig").Scratch.init(d, chunk_cap) else null,
         .ids = try d.allocZero(chunk_cap * 4),
@@ -179,42 +184,10 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .branch = try d.allocZero(chunk_cap * model.hidden * 4),
         .mtp_branch = try d.allocZero(chunk_cap * model.hidden * 2),
         .proj = try d.allocZero(chunk_cap * max_pw * 2),
-        .ple_emb = try d.allocZero(chunk_cap * model.hidden * 2),
-        .ple_keys = try d.allocZero(chunk_cap * model.wide() * 2),
-        .ple_vals = try d.allocZero(chunk_cap * model.hidden * 2),
-        .ple_gated = try d.allocZero(mtp_fc_rows * model.hidden * 2),
-        .ple_pss = try d.allocZero(chunk_cap * streams * 4),
-        .ple_nrow = try d.allocZero(chunk_cap * model.wide() * 2),
-        .gq = try d.allocZero(chunk_cap * shp.nk * 128 * 4),
-        .gk = try d.allocZero(chunk_cap * shp.nk * 128 * 4),
-        .gv = try d.allocZero(chunk_cap * shp.nv * 128 * 4),
-        .ggb = try d.allocZero(chunk_cap * shp.nv * 2 * 4),
-        .ys = try d.allocZero(chunk_cap * shp.nv * 128 * 4),
-        .gout = try d.allocZero(chunk_cap * shp.gdn_vdim * 2),
-        .q = try d.allocZero(chunk_cap * shp.nq * head_dim * 2),
-        .iq = try d.allocZero(chunk_cap * index_heads * index_dim * 2),
         .qsa_shard = try @import("xpu_qsa.zig").allocShard(d, shp, chunk_cap),
-        .qsa_sc = try d.allocZero(attn_tile_rows * nb_max * 4),
-        .qsa_ids = try d.allocZero(attn_tile_rows * index_idw * 4),
-        .qsa_nkr = try d.allocZero(attn_tile_rows * 4),
-        .qsa_spr = try d.allocZero(attn_tile_rows * 4),
         .qsa_fast = if (d.kf_ctrl != null) try ctrl_fast.allocQsa(d, attn_tile_rows, nb_max) else null,
-        .pm = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * 4),
-        .pl = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * 4),
-        .po = try d.allocZero(attn_tile_rows * shp.nq * max_attn_slices * head_dim * 4),
-        .ao = try d.allocZero(chunk_cap * shp.nq * head_dim * 2),
-        .agated = try d.allocZero(chunk_cap * shp.attn_odim * 2),
-        .router_l = try d.allocZero(chunk_cap * (model.experts + 1) * 4),
-        .picks = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
-        .wts = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
-        .active = try d.allocZero(chunk_cap * model.topk * 4),
-        .exp_grp = try d.allocZero(chunk_cap * model.topk * 4),
         .n_act = try d.allocZero(16),
-        .row_list = try d.allocZero(chunk_cap * (model.topk + 1) * 4),
-        .moe_act = try d.allocZero(chunk_cap * model.topk * model.expert_width * 2),
         .moe_down = try d.allocZero(chunk_cap * model.topk * model.hidden * 4),
-        .sh_act = try d.allocZero(chunk_cap * @max(shp.sh_w, 16) * 2),
-        .sh_out = try d.allocZero(chunk_cap * model.hidden * 4),
         .sh_out_second = if (shp.pairedPartials()) try d.allocZero(chunk_cap * model.hidden * 4) else null,
         .split_columns = if (shp.pairedPartials())
             try d.allocZero(chunk_cap * @max(shp.gdn_vdim, shp.attn_odim, shp.sh_w) * 2)
@@ -222,6 +195,7 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
             null,
         .shard_logits = try d.allocZero(max_verify_rows * shp.vocab_per * 2),
     };
+    arena_mod.bind(&a, arena, lay);
     if (has_mtp) {
         const sl = shp.draftSlice(rk, draft_total);
         a.shard_dlogits = try d.allocZero(@max(sl.len * 2, 64));
