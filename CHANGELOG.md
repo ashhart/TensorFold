@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan Qwen4 BF16 projection**: batch eight 64-input slice reductions per barrier pass through `sums[8][128]`, cutting workgroup barriers 8x while preserving bit-identical `precise` reduction order (#7254, @joshuaswarren).
+
 - **Vulkan compute subgroups**: opt into `subgroupSizeControl` and `computeFullSubgroups` when advertised and chain 32-lane required subgroup size with `REQUIRE_FULL_SUBGROUPS` when `local[0]` and `maxComputeWorkgroupSubgroups` permit (#7235, @joshuaswarren).
 
 - **Vulkan Q4 projection**: coalesce `qmm_q4_vec4` weight and activation loads across 32-lane teams with a shared-memory reduction (#7251, @joshuaswarren).
