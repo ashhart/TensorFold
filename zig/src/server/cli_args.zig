@@ -61,6 +61,7 @@ pub const Args = struct {
     recall_gib: f64 = 1.0 / 16.0, // the record's disk; its RAM is about twice as much once full
     recall_read_only: bool = false, // read the record, add nothing: what gates and benchmarks run with
     max_tokens: i64 = 4096,
+    clamp_max_tokens: bool = false, // cap explicit max_tokens to remaining context room when a reply fits
     temperature: ?f64 = null,
     prompt_seed: bool = false,
     cache_salt_per_key: bool = false,
