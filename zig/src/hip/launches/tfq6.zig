@@ -24,6 +24,8 @@ pub const Fns = struct {
     moe_down_a16: Function,
     moe_gu_a8: Function,
     moe_down_a8: Function,
+    moe_gu_a8_bm8: Function,
+    moe_down_a8_bm8: Function,
 
     pub fn load(m: Module) Error!Fns {
         return .{
@@ -31,6 +33,8 @@ pub const Fns = struct {
             .moe_down_a16 = try m.function("tf_tfq6_moe_down_a16"),
             .moe_gu_a8 = try m.function("tf_tfq6_moe_gu_a8"),
             .moe_down_a8 = try m.function("tf_tfq6_moe_down_a8"),
+            .moe_gu_a8_bm8 = try m.function("tf_tfq6_moe_gu_a8_bm8"),
+            .moe_down_a8_bm8 = try m.function("tf_tfq6_moe_down_a8_bm8"),
         };
     }
 };
@@ -77,12 +81,24 @@ pub fn fits(dims: u32, inter: u32, experts: u32, item_count: usize, x_div: u32) 
 
 /// Selects the gate+up production kernel matching the group's `prefers_a8` checkpoint property.
 pub fn selectGu(fns: Fns, layer: Layer) Function {
-    return if (layer.prefers_a8) fns.moe_gu_a8 else fns.moe_gu_a16;
+    return selectGuFor(fns, layer, 1);
+}
+
+/// Selects the gate+up kernel for `max_rows`: BM8 for A8 launches with 5+ rows, BM4 for <=4 rows.
+pub fn selectGuFor(fns: Fns, layer: Layer, max_rows: usize) Function {
+    if (!layer.prefers_a8) return fns.moe_gu_a16;
+    return if (max_rows >= 5) fns.moe_gu_a8_bm8 else fns.moe_gu_a8;
 }
 
 /// Selects the down-projection production kernel matching the group's `prefers_a8` checkpoint property.
 pub fn selectDown(fns: Fns, layer: Layer) Function {
-    return if (layer.prefers_a8) fns.moe_down_a8 else fns.moe_down_a16;
+    return selectDownFor(fns, layer, 1);
+}
+
+/// Selects the down-projection kernel for `max_rows`: BM8 for A8 launches with 5+ rows, BM4 for <=4 rows.
+pub fn selectDownFor(fns: Fns, layer: Layer, max_rows: usize) Function {
+    if (!layer.prefers_a8) return fns.moe_down_a16;
+    return if (max_rows >= 5) fns.moe_down_a8_bm8 else fns.moe_down_a8;
 }
 
 /// Fused gate + up + activation TFQ6 MoE over `(items, members)`, routed by `layer.prefers_a8`.
@@ -242,6 +258,8 @@ test "tfq6 launches: geometry bounds, flags, uniformMoe validation and A16/A8 di
         .moe_down_a16 = .{ .r = &r, .handle = @ptrFromInt(32) },
         .moe_gu_a8 = .{ .r = &r, .handle = @ptrFromInt(64) },
         .moe_down_a8 = .{ .r = &r, .handle = @ptrFromInt(96) },
+        .moe_gu_a8_bm8 = .{ .r = &r, .handle = @ptrFromInt(128) },
+        .moe_down_a8_bm8 = .{ .r = &r, .handle = @ptrFromInt(160) },
     };
     const layer_a16: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = false };
     const layer_a8: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = true };
@@ -249,6 +267,14 @@ test "tfq6 launches: geometry bounds, flags, uniformMoe validation and A16/A8 di
     try std.testing.expectEqual(fns.moe_down_a16.handle, selectDown(fns, layer_a16).handle);
     try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGu(fns, layer_a8).handle);
     try std.testing.expectEqual(fns.moe_down_a8.handle, selectDown(fns, layer_a8).handle);
+    try std.testing.expectEqual(fns.moe_gu_a16.handle, selectGuFor(fns, layer_a16, 8).handle);
+    try std.testing.expectEqual(fns.moe_down_a16.handle, selectDownFor(fns, layer_a16, 8).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGuFor(fns, layer_a8, 4).handle);
+    try std.testing.expectEqual(fns.moe_down_a8.handle, selectDownFor(fns, layer_a8, 4).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns, layer_a8, 5).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns, layer_a8, 5).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns, layer_a8, 8).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns, layer_a8, 8).handle);
 
     try moeGu(&r, fns, layer_a16, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
     try moeGu(&r, fns, layer_a8, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);

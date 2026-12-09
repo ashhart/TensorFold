@@ -18,9 +18,9 @@ fn perBlock(c: usize, lpc_log2: u5, halves: c_int) c_int {
     return affine.stream_waves * (@as(c_int, 32) >> lpc_log2) * @divExact(affine.stream_cbs[c], halves);
 }
 
-/// The row tile of `m` rows, an index into `stream_rows`: 1, 2, then 4 rows a block.
+/// The row tile of `m` rows, an index into `stream_rows`: 1, 2, 4, then 8 rows a block.
 pub fn rowTile(m: c_int) usize {
-    return if (m == 1) 0 else if (m == 2) 1 else 2;
+    return if (m == 1) 0 else if (m == 2) 1 else if (m <= 4) 2 else 3;
 }
 
 /// A launch's columns a lane, an index into `stream_cbs`, and its output columns a block.
@@ -75,11 +75,11 @@ test "three rows and more keep the widest that fills the card for 4-bit on every
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 3, 5, 4, 248320, 1, false).at);
 }
 
-test "RDNA3.5 8-bit keeps the narrowest tile through four rows, then widens at five" {
+test "RDNA3.5 8-bit keeps the narrowest tile through four rows; five rows and more take 8x2" {
     try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 3, 5, 8, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 12288, 1, false).at);
     try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 248320, 1, false).at);
-    try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 5, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 5, 5, 8, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3, 4, 5, 8, 248320, 1, false).at);
 }
 
@@ -94,11 +94,13 @@ test "a width no column count fits falls back to the narrowest tile and its bloc
     try std.testing.expectEqual(Tile{ .at = 0, .per_block = 4 }, pick(.rdna3_5, 1, 5, 32, 512, 9, true));
 }
 
-test "the row tile takes 1, 2, then 4 rows a block" {
+test "the row tile takes 1, 2, 4, then 8 rows a block" {
     try std.testing.expectEqual(@as(usize, 0), rowTile(1));
     try std.testing.expectEqual(@as(usize, 1), rowTile(2));
     try std.testing.expectEqual(@as(usize, 2), rowTile(3));
-    try std.testing.expectEqual(@as(usize, 2), rowTile(16));
+    try std.testing.expectEqual(@as(usize, 2), rowTile(4));
+    try std.testing.expectEqual(@as(usize, 3), rowTile(5));
+    try std.testing.expectEqual(@as(usize, 3), rowTile(16));
 }
 
 test "only RDNA3.5's single-round plain routed 4-bit plans of 3 or 4 rows take item_rows; the rest keep it off" {

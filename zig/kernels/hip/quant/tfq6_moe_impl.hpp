@@ -9,10 +9,10 @@ namespace rocm {
 
 static constexpr uint32_t TFQ6_MOE_BM4 = 4u;
 
-struct Tfq6MoeA8Sm {
+template <uint32_t BM = TFQ6_MOE_BM4> struct Tfq6MoeA8Sm {
     alignas(16) uint32_t a8[TFQ6_MOE_BM][32];
     alignas(16) float xsc[TFQ6_MOE_BM];
-    alignas(16) float y[TFQ6_MOE_BM4][128];
+    alignas(16) float y[BM][128];
 };
 
 union Tfq6MoeA16DownSm {
@@ -175,9 +175,10 @@ __device__ __forceinline__ void tfq6_a8_step(const uint32_t* __restrict__ row_w,
     else tfq6_a8_block_step<2, BM>(row_w, row_sc, bc, d, a8, xsc, a8_base, nb, warp, lane, acc_lo, acc_hi);
 }
 
+template <uint32_t BM>
 __device__ __forceinline__ void tfq6_a8_stage(const void* __restrict__ x_in, uint64_t x_base, uint32_t col,
                                               uint32_t in_f32, const uint16_t* __restrict__ su_sv, uint32_t su_off,
-                                              bool use_su, Tfq6MoeA8Sm& sm, uint32_t slot, uint32_t lane) {
+                                              bool use_su, Tfq6MoeA8Sm<BM>& sm, uint32_t slot, uint32_t lane) {
     float4 vx = tfq6_load4_x(x_in, x_base, col, in_f32);
     vx = tfq6_mul_su(vx, su_sv, su_off, col, use_su);
     tfq6_fwht128_simd4(vx, lane);
@@ -301,7 +302,7 @@ __device__ __forceinline__ void tfq6_stage_row(const void* __restrict__ x_in, ui
 }
 
 // Single-projection strip over `nb` rows (`1..BM`), writing pre-FWHT accumulators to `y_out_sm`.
-template <bool A8, bool SKIP_SU, typename StageBuf>
+template <bool A8, bool SKIP_SU, uint32_t BM = TFQ6_MOE_BM4, typename StageBuf>
 __device__ __forceinline__ void tfq6_proj_strip(
     const uint32_t* __restrict__ row_w, const uint16_t* __restrict__ row_sc, const uint16_t* __restrict__ su_sv,
     uint32_t su_off, bool has_su, const void* __restrict__ x_in, uint32_t x_stride, uint32_t in_f32,
@@ -332,31 +333,31 @@ __device__ __forceinline__ void tfq6_proj_strip(
         if (t == 0u) { y_out_sm[0][warp * 16u + g] = acc_lo; y_out_sm[0][warp * 16u + g + 8u] = acc_hi; }
         __syncthreads();
     } else {
-        float acc_lo[TFQ6_MOE_BM4], acc_hi[TFQ6_MOE_BM4];
+        float acc_lo[BM], acc_hi[BM];
 #pragma unroll
-        for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) { acc_lo[m] = 0.0f; acc_hi[m] = 0.0f; }
-        const uint32_t w_bc = warp >> 2, w_m = warp & 3u;
-        for (uint32_t bc = 0u; bc < nbc; bc += 2u) {
+        for (uint32_t m = 0u; m < BM; ++m) { acc_lo[m] = 0.0f; acc_hi[m] = 0.0f; }
+        constexpr uint32_t BC_STEP = 8u / BM;
+        const uint32_t w_bc = (BM == 4u) ? (warp >> 2) : 0u, w_m = (BM == 4u) ? (warp & 3u) : warp;
+        for (uint32_t bc = 0u; bc < nbc; bc += BC_STEP) {
             if (w_m < nb && bc + w_bc < nbc)
                 tfq6_stage_row<A8>(x_in, static_cast<uint64_t>(s_src[w_m]) * x_stride, (bc + w_bc) * 128u + lane * 4u,
                                    in_f32, su_sv, su_off, use_su, sm, warp, lane);
             __syncthreads();
-            const uint32_t clen = (nbc - bc < 2u) ? (nbc - bc) : 2u;
+            const uint32_t clen = (nbc - bc < BC_STEP) ? (nbc - bc) : BC_STEP;
 #pragma unroll 1
             for (uint32_t k = 0u; k < clen; ++k) {
                 if constexpr (A8)
-                    tfq6_a8_step<TFQ6_MOE_BM4>(row_w, row_sc, bc + k, rate_x2, d, sm.a8, sm.xsc, k * 4u, nb, warp, lane,
-                                               acc_lo, acc_hi);
+                    tfq6_a8_step<BM>(row_w, row_sc, bc + k, rate_x2, d, sm.a8, sm.xsc, k * BM, nb, warp, lane, acc_lo,
+                                     acc_hi);
                 else
-                    tfq6_a16_step<TFQ6_MOE_BM4>(row_w, row_sc, bc + k, rate_x2, d, sm.x, k * 4u, nb, warp, lane, acc_lo,
-                                                acc_hi);
+                    tfq6_a16_step<BM>(row_w, row_sc, bc + k, rate_x2, d, sm.x, k * BM, nb, warp, lane, acc_lo, acc_hi);
             }
-            if (bc + 2u < nbc) __syncthreads();
+            if (bc + BC_STEP < nbc) __syncthreads();
         }
         __syncthreads();
         if (t == 0u) {
 #pragma unroll
-            for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) {
+            for (uint32_t m = 0u; m < BM; ++m) {
                 if (m < nb) { y_out_sm[m][warp * 16u + g] = acc_lo[m]; y_out_sm[m][warp * 16u + g + 8u] = acc_hi[m]; }
             }
         }
@@ -365,7 +366,7 @@ __device__ __forceinline__ void tfq6_proj_strip(
 }
 
 // Fused gate + up + activation MoE body (256 threads = 8 wave32s, fused 8-tile burst on same_su m=1).
-template <bool A8, bool SKIP_SU>
+template <bool A8, bool SKIP_SU, uint32_t BM = TFQ6_MOE_BM4>
 __device__ __forceinline__ void tfq6_moe_gu_impl(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x, const int32_t* __restrict__ items,
@@ -380,16 +381,16 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
     const int32_t eid = items[item3], first = items[item3 + 1ull], nrows_i = items[item3 + 2ull];
     if (nrows_i <= 0 || eid < 0 || static_cast<uint32_t>(eid) >= experts) return;
 
-    using StageSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm, Tfq6MoeA16GuSm>::type;
+    using StageSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm<BM>, Tfq6MoeA16GuSm>::type;
     __shared__ StageSm sm;
-    __shared__ alignas(16) float y_up[TFQ6_MOE_BM4][128];
+    __shared__ alignas(16) float y_up[BM][128];
     __shared__ Tfq6ExpertMeta s_em;
-    __shared__ uint32_t s_src[TFQ6_MOE_BM4], s_dst[TFQ6_MOE_BM4];
+    __shared__ uint32_t s_src[BM], s_dst[BM];
 
     const uint32_t tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
     const uint32_t nrows = static_cast<uint32_t>(nrows_i);
     if (tid == 0u) s_em = metas[eid];
-    if (tid < (nrows < TFQ6_MOE_BM4 ? nrows : TFQ6_MOE_BM4)) {
+    if (tid < (nrows < BM ? nrows : BM)) {
         const uint32_t pair = static_cast<uint32_t>(members[first + static_cast<int32_t>(tid)]);
         s_dst[tid] = pair;
         s_src[tid] = pair / x_div;
@@ -407,8 +408,8 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
     const uint32_t* u_rw = words + s_em.up_word_off + static_cast<uint64_t>(br) * nbc * (256ull * s_em.up_rate_x2);
     const uint16_t* u_sc = scales + s_em.up_sc_off + static_cast<uint64_t>(br) * nbc;
 
-    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM4) {
-        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM4) ? (nrows - m0) : TFQ6_MOE_BM4;
+    for (uint32_t m0 = 0u; m0 < nrows; m0 += BM) {
+        const uint32_t nb = (nrows - m0 < BM) ? (nrows - m0) : BM;
         if (m0 > 0u) {
             if (tid < nb) {
                 const uint32_t pair = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
@@ -468,38 +469,35 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
                 }
                 __syncthreads();
             } else {
-                float g_lo[TFQ6_MOE_BM4], g_hi[TFQ6_MOE_BM4], u_lo[TFQ6_MOE_BM4], u_hi[TFQ6_MOE_BM4];
+                float g_lo[BM], g_hi[BM], u_lo[BM], u_hi[BM];
 #pragma unroll
-                for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) { g_lo[m] = 0.0f; g_hi[m] = 0.0f; u_lo[m] = 0.0f; u_hi[m] = 0.0f; }
-                const uint32_t w_bc = warp >> 2, w_m = warp & 3u;
-                for (uint32_t bc = 0u; bc < nbc; bc += 2u) {
+                for (uint32_t m = 0u; m < BM; ++m) { g_lo[m] = 0.0f; g_hi[m] = 0.0f; u_lo[m] = 0.0f; u_hi[m] = 0.0f; }
+                constexpr uint32_t BC_STEP = 8u / BM;
+                const uint32_t w_bc = (BM == 4u) ? (warp >> 2) : 0u, w_m = (BM == 4u) ? (warp & 3u) : warp;
+                for (uint32_t bc = 0u; bc < nbc; bc += BC_STEP) {
                     if (w_m < nb && bc + w_bc < nbc)
                         tfq6_stage_row<A8>(x, static_cast<uint64_t>(s_src[w_m]) * x_stride,
                                            (bc + w_bc) * 128u + lane * 4u, in_f32, su_sv, s_em.gate_su_off, use_su, sm,
                                            warp, lane);
                     __syncthreads();
-                    const uint32_t clen = (nbc - bc < 2u) ? (nbc - bc) : 2u;
+                    const uint32_t clen = (nbc - bc < BC_STEP) ? (nbc - bc) : BC_STEP;
 #pragma unroll 1
                     for (uint32_t k = 0u; k < clen; ++k) {
-                        const uint32_t bc_k = bc + k, slot = k * 4u;
+                        const uint32_t bc_k = bc + k, slot = k * BM;
                         if constexpr (A8) {
-                            tfq6_a8_step<TFQ6_MOE_BM4>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.a8, sm.xsc, slot, nb,
-                                                       warp, lane, g_lo, g_hi);
-                            tfq6_a8_step<TFQ6_MOE_BM4>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.a8, sm.xsc, slot, nb,
-                                                       warp, lane, u_lo, u_hi);
+                            tfq6_a8_step<BM>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.a8, sm.xsc, slot, nb, warp, lane, g_lo, g_hi);
+                            tfq6_a8_step<BM>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.a8, sm.xsc, slot, nb, warp, lane, u_lo, u_hi);
                         } else {
-                            tfq6_a16_step<TFQ6_MOE_BM4>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.x, slot, nb, warp,
-                                                        lane, g_lo, g_hi);
-                            tfq6_a16_step<TFQ6_MOE_BM4>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.x, slot, nb, warp,
-                                                        lane, u_lo, u_hi);
+                            tfq6_a16_step<BM>(g_rw, g_sc, bc_k, s_em.gate_rate_x2, gd, sm.x, slot, nb, warp, lane, g_lo, g_hi);
+                            tfq6_a16_step<BM>(u_rw, u_sc, bc_k, s_em.up_rate_x2, ud, sm.x, slot, nb, warp, lane, u_lo, u_hi);
                         }
                     }
-                    if (bc + 2u < nbc) __syncthreads();
+                    if (bc + BC_STEP < nbc) __syncthreads();
                 }
                 __syncthreads();
                 if (t == 0u) {
 #pragma unroll
-                    for (uint32_t m = 0u; m < TFQ6_MOE_BM4; ++m) {
+                    for (uint32_t m = 0u; m < BM; ++m) {
                         if (m < nb) {
                             sm.y[m][warp * 16u + g] = g_lo[m]; sm.y[m][warp * 16u + g + 8u] = g_hi[m];
                             y_up[m][warp * 16u + g] = u_lo[m]; y_up[m][warp * 16u + g + 8u] = u_hi[m];
@@ -511,11 +509,11 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
         } else {
 #pragma unroll 1
             for (uint32_t p = 0u; p < 2u; ++p) {
-                tfq6_proj_strip<A8, SKIP_SU>(p == 0u ? g_rw : u_rw, p == 0u ? g_sc : u_sc, su_sv,
-                                             p == 0u ? s_em.gate_su_off : s_em.up_su_off, p == 0u ? g_su : u_su, x,
-                                             x_stride, in_f32, s_src, nbc,
-                                             p == 0u ? s_em.gate_rate_x2 : s_em.up_rate_x2, nb, sm,
-                                             p == 0u ? sm.y : y_up, warp, lane);
+                tfq6_proj_strip<A8, SKIP_SU, BM>(p == 0u ? g_rw : u_rw, p == 0u ? g_sc : u_sc, su_sv,
+                                                 p == 0u ? s_em.gate_su_off : s_em.up_su_off, p == 0u ? g_su : u_su, x,
+                                                 x_stride, in_f32, s_src, nbc,
+                                                 p == 0u ? s_em.gate_rate_x2 : s_em.up_rate_x2, nb, sm,
+                                                 p == 0u ? sm.y : y_up, warp, lane);
             }
         }
 
@@ -530,12 +528,12 @@ __device__ __forceinline__ void tfq6_moe_gu_impl(
             const float4 va = tfq6_activate4(vg, vu, act_mode, param0, param1);
             tfq6_store4_y(act_out, static_cast<uint64_t>(s_dst[warp]) * inter, col, va, out_f32);
         }
-        if (m0 + TFQ6_MOE_BM4 < nrows) __syncthreads();
+        if (m0 + BM < nrows) __syncthreads();
     }
 }
 
 // Down-projection MoE over HIP's (expert, first, nrows) plan; zeroes invalid-expert rows.
-template <bool A8, bool SKIP_SV>
+template <bool A8, bool SKIP_SV, uint32_t BM = TFQ6_MOE_BM4>
 __device__ __forceinline__ void tfq6_moe_down_impl(
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
     const Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in, const int32_t* __restrict__ items,
@@ -559,12 +557,12 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
         return;
     }
 
-    using DownSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm, Tfq6MoeA16DownSm>::type;
+    using DownSm = typename Tfq6Cond<A8, Tfq6MoeA8Sm<BM>, Tfq6MoeA16DownSm>::type;
     __shared__ DownSm sm;
     __shared__ Tfq6ExpertMeta s_em;
-    __shared__ uint32_t s_pair[TFQ6_MOE_BM4];
+    __shared__ uint32_t s_pair[BM];
     if (tid == 0u) s_em = metas[eid];
-    if (tid < (nrows < TFQ6_MOE_BM4 ? nrows : TFQ6_MOE_BM4))
+    if (tid < (nrows < BM ? nrows : BM))
         s_pair[tid] = static_cast<uint32_t>(members[first + static_cast<int32_t>(tid)]);
     __syncthreads();
     if (s_em.down_rate_x2 < 3u || s_em.down_rate_x2 > 12u) __builtin_trap();
@@ -574,15 +572,15 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
     const uint32_t* d_rw = words + s_em.down_word_off + static_cast<uint64_t>(br) * nbc * (256ull * s_em.down_rate_x2);
     const uint16_t* d_sc = scales + s_em.down_sc_off + static_cast<uint64_t>(br) * nbc;
 
-    for (uint32_t m0 = 0u; m0 < nrows; m0 += TFQ6_MOE_BM4) {
-        const uint32_t nb = (nrows - m0 < TFQ6_MOE_BM4) ? (nrows - m0) : TFQ6_MOE_BM4;
+    for (uint32_t m0 = 0u; m0 < nrows; m0 += BM) {
+        const uint32_t nb = (nrows - m0 < BM) ? (nrows - m0) : BM;
         if (m0 > 0u) {
             if (tid < nb) s_pair[tid] = static_cast<uint32_t>(members[first + static_cast<int32_t>(m0 + tid)]);
             __syncthreads();
         }
 
-        tfq6_proj_strip<A8, false>(d_rw, d_sc, su_sv, s_em.down_su_off, d_su, act_in, inter, in_f32, s_pair, nbc,
-                                   s_em.down_rate_x2, nb, sm, sm.y, warp, lane);
+        tfq6_proj_strip<A8, false, BM>(d_rw, d_sc, su_sv, s_em.down_su_off, d_su, act_in, inter, in_f32, s_pair, nbc,
+                                       s_em.down_rate_x2, nb, sm, sm.y, warp, lane);
         if (warp < nb) {
             const uint32_t col = br * 128u + lane * 4u;
             float4 vy = *reinterpret_cast<const float4*>(sm.y[warp] + lane * 4u);
@@ -590,7 +588,7 @@ __device__ __forceinline__ void tfq6_moe_down_impl(
             vy = tfq6_mul_su(vy, su_sv, s_em.down_sv_off, col, d_sv);
             tfq6_store4_y(y_out, static_cast<uint64_t>(s_pair[warp]) * dims, col, vy, out_f32);
         }
-        if (m0 + TFQ6_MOE_BM4 < nrows) __syncthreads();
+        if (m0 + BM < nrows) __syncthreads();
     }
 }
 
