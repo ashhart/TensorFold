@@ -141,11 +141,15 @@ pub fn Engine(comptime G: type) type {
             defer if (units) |*s| s.deinit();
             if (units) |s| e.expert_identity = s.identity;
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
-            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
             const expert_bytes = if (use_exl3) blk: {
                 if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
-            } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_bf16_moe) blk: {
+            } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_safetensors_moe) blk: {
+                if (!@hasDecl(G, "safetensorsMoeBytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.safetensorsMoeBytes(&e.reader, &e.c, try admission.maxBatchRows(o), p);
+            } else if (use_bf16_moe) blk: {
                 if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
             } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
@@ -184,7 +188,7 @@ pub fn Engine(comptime G: type) type {
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda and !use_exl3) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
             if (use_exl3) {
@@ -198,6 +202,10 @@ pub fn Engine(comptime G: type) type {
                 } else if (units) |*s| {
                     if (!@hasDecl(G, "loadExlr8")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadExlr8(a, s);
+                } else if (use_safetensors_moe) {
+                    if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, p);
+                    if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
                 } else if (use_bf16_moe) {
                     if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
                     try e.gpu.loadBf16Moe(a, &e.reader, p);

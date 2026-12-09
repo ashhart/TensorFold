@@ -23,7 +23,9 @@ pub fn expertLayout(name: []const u8, map: st.Header) ?ExpertLayout {
     var b: [320]u8 = undefined;
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj", .{name}) catch return null)) return .stacked_bf16;
     if (map.contains(std.fmt.bufPrint(&b, "{s}.gate_up_proj.weight", .{name}) catch return null)) return .stacked_bf16_weight;
-    if (map.contains(std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{name}) catch return null)) return .per_expert_bf16;
+    if (map.get(std.fmt.bufPrint(&b, "{s}.0.gate_proj.weight", .{name}) catch return null)) |e| {
+        if (e.dtype == .bf16) return .per_expert_bf16;
+    }
     return null;
 }
 

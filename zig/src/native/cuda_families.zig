@@ -36,9 +36,10 @@ const ripple_formats = blk: {
 
 const qwen4_formats = blk: {
     const old = flashnext.native.formats;
-    var out: [old.len + 1][]const u8 = undefined;
+    const extra = [_][]const u8{ "modelopt-nvfp4", "fp8-block128", "bf16", "exlr8" };
+    var out: [old.len + extra.len][]const u8 = undefined;
     @memcpy(out[0..old.len], old);
-    out[old.len] = "exlr8";
+    @memcpy(out[old.len..], &extra);
     break :blk out;
 };
 

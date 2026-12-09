@@ -23,7 +23,18 @@ pub const Bundle = struct {
 pub fn family(probe: std.json.Value) bool {
     if (probe != .object) return false;
     const kind = probe.object.get("model_type") orelse return false;
-    return kind == .string and std.mem.eql(u8, kind.string, "qwen4_moe");
+    return kind == .string and (std.mem.eql(u8, kind.string, "qwen4_moe") or std.mem.eql(u8, kind.string, "qwen4_moe_text"));
+}
+
+fn isQwen4Moe35b(a: Allocator, raw: []const u8) bool {
+    const doc = std.json.parseFromSlice(std.json.Value, a, raw, .{}) catch return false;
+    defer doc.deinit();
+    if (!family(doc.value)) return false;
+    const text = doc.value.object.get("text_config") orelse doc.value;
+    if (text != .object) return false;
+    const vocab = text.object.get("vocab_size") orelse return false;
+    const hidden = text.object.get("hidden_size") orelse return false;
+    return vocab == .integer and vocab.integer == 248320 and hidden == .integer and hidden.integer == 2048;
 }
 
 const Paths = struct {
@@ -57,12 +68,12 @@ fn checked(a: Allocator, io: std.Io, path: []const u8, expected: []const u8, lim
 fn paths(a: Allocator, io: std.Io, model_dir: []const u8, exe: ?[]const u8, config_pin: []const u8) !?Paths {
     const config = try std.fs.path.join(a, &.{ model_dir, "config.json" });
     defer a.free(config);
-    const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(64 << 10)) catch |e| switch (e) {
+    const raw_config = std.Io.Dir.cwd().readFileAlloc(io, config, a, .limited(1 << 20)) catch |e| switch (e) {
         error.FileNotFound, error.StreamTooLong => return null,
         else => return e,
     };
     defer a.free(raw_config);
-    if (!matches(raw_config, config_pin) and !@import("qwen4_release").v2b(raw_config)) return null;
+    if (!matches(raw_config, config_pin) and !@import("qwen4_release").v2b(raw_config) and !isQwen4Moe35b(a, raw_config)) return null;
     for ([_][]const u8{ "tokenizer.json", "tokenizer/tokenizer.json" }) |candidate| {
         const path = try std.fs.path.join(a, &.{ model_dir, candidate });
         defer a.free(path);
@@ -141,5 +152,12 @@ test "Qwen4 release assets: old Ultra and V2b select the same digest-checked bun
     try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)) == null);
     try tmp.dir.deleteFile(io, "tokenizer.json");
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{}" });
+    try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)) == null);
+    // Quantized 35B qwen4_moe configs (e.g. NVFP4, Block-FP8) still select the digest-checked bundle; 125B does not.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\"},\"text_config\":{\"vocab_size\":248320,\"hidden_size\":2048}}" });
+    const quant_selected = (try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)).?;
+    try std.testing.expectEqualStrings(want_json, quant_selected.json);
+    try std.testing.expectEqualStrings(want_jinja, quant_selected.jinja);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"text_config\":{\"vocab_size\":248320,\"hidden_size\":2560}}" });
     try std.testing.expect((try paths(mem, io, dir, "release/bin/tensorfold-native", (Pins{}).config)) == null);
 }

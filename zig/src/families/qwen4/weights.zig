@@ -21,6 +21,7 @@ pub const Shape = struct { rank: u8, dims: [3]usize = @splat(1) };
 pub const Role = enum { matrix, norm, conv, scalar_vector, embedding, integer_vector, fp8_table, bf16_table, table_scale, expert_stack };
 pub const PackedPle = enum { scaled_fp8, bf16, exl3 };
 pub const SharedExpert = enum { safetensors, tfp6 };
+pub const RoutedFormat = @import("safetensors_moe.zig").Format;
 pub const Want = struct {
     role: Role,
     shape: Shape,
@@ -30,7 +31,7 @@ pub const Want = struct {
     exl3_part: Exl3Part = .none,
 };
 const Exl3Part = enum { none, routed, ngram_codes, ngram_bias };
-pub const Stats = struct { tensors: usize = 0, matrices: usize = 0, packed_ple: PackedPle = .scaled_fp8, shared_expert: SharedExpert = .safetensors };
+pub const Stats = struct { tensors: usize = 0, matrices: usize = 0, packed_ple: PackedPle = .scaled_fp8, shared_expert: SharedExpert = .safetensors, routed: RoutedFormat = .none };
 
 /// `sink.take(name, want)` receives every required tensor stem. The sink must finish before names are reused.
 pub fn walk(c: *const cfg.Config, ns: Namespace, sink: anytype, p: *cfg.Problem) !void {
@@ -267,10 +268,11 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
         const e = map.get(name) orelse return p.reject(name);
         // The drafter runs each expert's slices in the stored BF16; other expert encodings are refused, not converted.
         if (w.role == .expert_stack) return if (same(e, .bf16, w.shape.dims[0..w.shape.rank])) {} else p.reject(name);
-        if (w.role == .fp8_table or w.role == .bf16_table or w.role == .table_scale) {
+        if (w.role == .table_scale) {
+            if (!same(e, .bf16, &.{1}) and !same(e, .f32, &.{}) and !same(e, .f32, &.{1})) return p.reject(name);
+        } else if (w.role == .fp8_table or w.role == .bf16_table) {
             if (!same(e, if (w.role == .fp8_table) .f8_e4m3 else .bf16, w.shape.dims[0..w.shape.rank])) {
-                if (w.role != .table_scale) return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
-                return p.reject(name);
+                return @import("moe_quant.zig").fileError(p, name, error.Qwen4MoeTableShardShape);
             }
         } else if (w.role == .integer_vector) {
             if (!same(e, .i64, w.shape.dims[0..w.shape.rank])) return p.reject(name);
@@ -300,7 +302,7 @@ pub fn headers(name: []const u8, w: Want, map: st.Header, p: *cfg.Problem) !void
             if ((s.dtype != .bf16 and s.dtype != .f16 and s.dtype != .f32) or !same(s, s.dtype, &.{ n, k / g }) or !same(bias, s.dtype, &.{ n, k / g })) return p.reject(name);
         },
         .fp8 => {
-            if (!same(e, .f8_e4m3, &.{ n, k })) return p.reject(weight);
+            if (w.recipe.group != 0 or !same(e, .f8_e4m3, &.{ n, k })) return p.reject(weight);
             try scalar(map, try std.fmt.bufPrint(&b, "{s}.weight_scale", .{name}), p);
         },
         .nvfp4 => {
@@ -326,11 +328,14 @@ pub fn admit(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.
 }
 
 pub fn admitLayout(a: std.mem.Allocator, c: *const cfg.Config, ns: Namespace, map: st.Header, shared_expert: SharedExpert, p: *cfg.Problem) !Stats {
+    const safetensors_moe = @import("safetensors_moe.zig");
     const packed_ple = try packedPleOf(c, ns, map, p);
-    var sink = HeaderSink{ .a = a, .map = map, .p = p, .stats = .{ .packed_ple = packed_ple, .shared_expert = shared_expert } };
+    const routed = try safetensors_moe.detect(c, ns.prefix(), map, p);
+    var sink = HeaderSink{ .a = a, .map = map, .p = p, .stats = .{ .packed_ple = packed_ple, .shared_expert = shared_expert, .routed = routed } };
     defer sink.used.deinit(a);
     defer sink.projections.deinit(a);
     try walkLayout(c, ns, packed_ple, shared_expert, &sink, p);
+    try safetensors_moe.admit(c, ns.prefix(), routed, map, &sink, p);
     try c.quant.validateUsed(sink.projections, p);
     for (map.keys()) |name| if (!sink.used.contains(name) and !unread(c, ns, name)) return p.reject(name);
     return sink.stats;
@@ -368,12 +373,15 @@ const HeaderSink = struct {
     used: std.StringHashMapUnmanaged(void) = .empty,
     projections: std.StringHashMapUnmanaged(void) = .empty,
     stats: Stats = .{},
-    fn mark(s: *@This(), name: []const u8) !void {
+    pub fn mark(s: *@This(), name: []const u8) !void {
         // Keys live in the validated header, never in the walker's reused name buffer.
         const i = s.map.getIndex(name) orelse return s.p.reject(name);
         const key = s.map.keys()[i];
         if ((try s.used.getOrPut(s.a, key)).found_existing) return s.p.reject(name);
         s.stats.tensors += 1;
+    }
+    pub fn recordProjection(s: *@This(), stored_stem: []const u8) !void {
+        try s.projections.put(s.a, stored_stem, {});
     }
     pub fn take(s: *@This(), name: []const u8, w: Want) !void {
         try headers(name, w, s.map, s.p);
@@ -385,6 +393,13 @@ const HeaderSink = struct {
             return;
         }
         if (ngramPart(w.exl3_part)) return s.mark(name);
+        if (w.role == .table_scale) {
+            const index = s.map.getIndex(name) orelse return s.p.reject(name);
+            const stored = s.map.keys()[index];
+            if (std.mem.endsWith(u8, stored, ".weight_scale"))
+                try s.recordProjection(stored[0 .. stored.len - ".weight_scale".len]);
+            return s.mark(name);
+        }
         if (w.role != .matrix and w.role != .embedding) return s.mark(name);
         s.stats.matrices += 1;
         var keybuf: [320]u8 = undefined;

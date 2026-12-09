@@ -24,7 +24,7 @@ fn isFlashNextRoutedExl3(a: Allocator, io: std.Io, dir: []const u8) bool {
     return routed and dense_out and dense_shared;
 }
 
-/// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a TFQ/EXL3/EXLR8 qwen4_exp pack).
+/// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a supported 35B qwen4_moe checkpoint).
 pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const qwen4 = @import("qwen4").family;
     const tfp6 = std.mem.eql(u8, o.model_type, "qwen4_exp") and qwen4.cuda_tfq6_pack.marked(io, o.dir);
@@ -32,8 +32,10 @@ pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const tfq5 = qwen4.moe_quant.matches(a, io, o.dir, o.model_type);
     // a TFQ5 pack with MLX dense layers goes to Flash Next on a -Dflashnext-qwen4-moe build, which reads both
     const flashnext = tfq5 and @import("cuda").kernels.flashnext_qwen4_moe and qwen4.moe_quant.mlxDense(a, io, o.dir);
+    const sf = qwen4.safetensors_moe.dirFormat(a, io, o.dir, o.model_type);
+    const safetensors = sf != .none and !(@import("cuda").kernels.flashnext_qwen4_moe and sf == .nvfp4);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        tfp6 or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type);
+        tfp6 or qwen4_exl3 or (tfq5 and !flashnext) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or safetensors;
 }
 
 /// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
@@ -110,5 +112,33 @@ test "isQwen4 leaves routed-EXL3 dense-backbone checkpoints to flashnext while k
     try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
     // Routed-EXL3 with non-EXL3 dense/shared .weight tensors falls through to flashnext.
     try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"model.language_model.layers.0.mlp.experts.0.gate_proj.trellis\":\"s0\",\"model.language_model.layers.0.linear_attn.out_proj.weight\":\"s0\",\"model.language_model.layers.0.mlp.shared_expert.gate_proj.weight\":\"s0\"}}" });
+    try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+}
+
+test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 125B flashnext or MLX" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const body35 = "\"text_config\":{\"model_type\":\"qwen4_moe_text\",\"hidden_size\":2048,\"num_experts\":256,\"num_experts_per_tok\":8,\"moe_intermediate_size\":512}";
+    // Official BF16 (both wrapped qwen4_moe and text-only qwen4_moe_text).
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ body35 ++ "}" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp_text" }));
+    // Block-FP8 [128, 128].
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body35 ++ "}" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    // ModelOpt MIXED_PRECISION NVFP4 routes to qwen4 on standard builds and yields to -Dflashnext-qwen4-moe builds.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\",\"quantized_layers\":{\"model.language_model.layers.0.mlp.experts\":{\"quant_algo\":\"NVFP4\",\"group_size\":16}}}," ++ body35 ++ "}" });
+    try std.testing.expectEqual(!@import("cuda").kernels.flashnext_qwen4_moe, isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    // 35B MLX affine stays on flashnext, not qwen4.
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"bits\":4,\"group_size\":32,\"mode\":\"affine\"}," ++ body35 ++ "}" });
+    try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    // 125B Flash Next (hidden 2560, 512 experts) stays on flashnext across BF16, FP8 and NVFP4.
+    const body125 = "\"text_config\":{\"model_type\":\"qwen4_moe_text\",\"hidden_size\":2560,\"num_experts\":512,\"num_experts_per_tok\":10,\"moe_intermediate_size\":640}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"," ++ body125 ++ "}" });
+    try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body125 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
 }

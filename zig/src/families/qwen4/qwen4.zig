@@ -35,6 +35,8 @@ pub const metal_experts = @import("metal_experts.zig");
 pub const metal_gpu = @import("metal_gpu.zig");
 pub const cuda_tfq6_pack = @import("cuda_tfq6_pack.zig");
 pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
+pub const safetensors_moe = @import("safetensors_moe.zig");
+pub const cuda_safetensors_experts = @import("cuda_safetensors_experts.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const exlr8_release = @import("exlr8_release.zig");
 pub const metal_dflash2_kernels = @import("metal_dflash2_kernels.zig");
@@ -170,6 +172,7 @@ test {
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("loop4hc_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
+    _ = @import("safetensors_moe_test.zig");
     _ = @import("metal_q8_test.zig");
     _ = @import("hybrid_ngram");
 }

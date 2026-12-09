@@ -34,8 +34,9 @@ const P = struct {
         return p;
     }
     pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
-        if (@hasDecl(G, "usesTfp6") and c.experts > 0) {
-            if (G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+        if (c.experts > 0) {
+            if (@hasDecl(G, "usesTfp6") and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+            if (F.safetensors_moe.matches(a, io, dir, "qwen4_moe")) return F.serve_context.tfp6_cuda_default;
         }
         return c.context;
     }
