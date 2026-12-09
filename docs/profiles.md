@@ -86,6 +86,9 @@ Coverage includes:
   windows of up to 16 rows once the engine's exactness check against one-row steps passes at load.
 - Qwen on Metal: `TF_QWEN27_METAL_KV_PAGES` (the 27B) and `TF_QWEN35_METAL_KV_PAGES`, where exactly `1` puts keys and
   values in the core pool's pages; `arithmetic` until a main-against-branch token-hash run says otherwise.
+- GLM-5.3-Flash on Metal: `GLM_ROUTE` and `GLM_POOL`, on by default where `0` splits the fused route or gives each
+  stream its own pool; `GLM_COPY`, an off-by-default copy-draft count; `GLM_DRY`, a load probe; and `GLM_LAYERS`, an
+  experimental first-N-layers subset.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the
