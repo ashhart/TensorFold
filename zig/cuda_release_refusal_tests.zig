@@ -3,7 +3,7 @@ const std = @import("std");
 const gate = @import("release_refusal");
 const env = @import("policy_env");
 const expected = "DeepSeek-V4.1 is not served by this release's CUDA server; its native Metal path remains experimental";
-const moss_refusal = "sm_110 product: MOSS-Image is not qualified; serve Qwen3.8-27B";
+const moss_refusal = "sm_110 product: MOSS-Image is not qualified; serve Qwen3.8-27B or Qwen4-35B-A3B";
 const multi_targets: gate.Targets = .{ .built_sm = null, .sms = &.{ 80, 110, 121 } };
 fn check(value: ?[:0]const u8) !void {
     env.value = value;
@@ -74,7 +74,7 @@ test "SM110 product: LFM2 is refused when its fixed device zero is Thor" {
         .model_type = "lfm2_vl",
     }, false, multi_targets, simulatedCapability, &problem));
     defer a.free(problem);
-    const why = "sm_110 product: lfm2_vl is not qualified; serve Qwen3.8-27B";
+    const why = "sm_110 product: lfm2_vl is not qualified; serve Qwen3.8-27B or Qwen4-35B-A3B";
     try std.testing.expectEqualStrings(why, problem);
 }
 
@@ -91,7 +91,7 @@ test "SM110 product: a text model's explicit Thor device takes precedence over t
         .device = 0,
     }, false, multi_targets, simulatedCapability, &problem));
     defer a.free(problem);
-    const why = "sm_110 product: another-family is not qualified; serve Qwen3.8-27B";
+    const why = "sm_110 product: another-family is not qualified; serve Qwen3.8-27B or Qwen4-35B-A3B";
     try std.testing.expectEqualStrings(why, problem);
 }
 
