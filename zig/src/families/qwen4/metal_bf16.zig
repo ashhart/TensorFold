@@ -56,10 +56,12 @@ pub fn Kernels(comptime M: type) type {
             "qwen4_hc_down_inject_ksplit_r4",
             "qwen4_hc_down_inject_ksplit_r8",
             "qwen4_hc_down_inject_ksplit_r16",
+            "qwen4_embed_broadcast",
         };
         const min_threads = [_]usize{
             128, 64,  64,  64,  128, 128, 128, 128, 256, 128, 64,  64,  64,  1024,
             32,  256, 256, 256, 256, 256, 128, 128, 128, 128, 128, 128, 128, 128,
+            256,
         };
         const NaxPipes = struct {
             gemm: M.Pipeline,
@@ -330,7 +332,7 @@ pub fn Kernels(comptime M: type) type {
                 enc.setBuffer(normed_buf, normed_off, 2);
                 enc.setBuffer(y_buf, y_off, 3);
                 enc.setBytes(std.mem.asBytes(&args), 4);
-                enc.dispatchGroups(M.Size.of((hidden + 63) / 64, (rows + 31) / 32, 1), M.Size.of(128, 1, 1));
+                enc.dispatchGroups(M.Size.of((hidden + 63) / 64, (rows + 63) / 64, 1), M.Size.of(128, 1, 1));
                 enc.barrier();
                 return;
             };
@@ -354,6 +356,17 @@ pub fn Kernels(comptime M: type) type {
 
         pub fn qsaMergePipe(k: *const Self) M.Pipeline {
             return k.pipes[19];
+        }
+
+        pub fn embedBroadcast(k: *const Self, enc: M.ComputeEncoder, src: M.Buffer, src_off: usize, dst: M.Buffer, dst_off: usize, rows: usize, hidden: usize, streams: usize) void {
+            const h8: u32 = @intCast(hidden / 8);
+            const args = [4]u32{ h8, @intCast(streams), @intCast(rows), 0 };
+            enc.setPipeline(k.pipes[28]);
+            enc.setBuffer(src, src_off, 0);
+            enc.setBuffer(dst, dst_off, 1);
+            enc.setBytes(std.mem.asBytes(&args), 2);
+            enc.dispatchGroups(M.Size.of((@as(usize, h8) + 255) / 256, rows, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
         }
 
         pub fn hcWritebackNorm(

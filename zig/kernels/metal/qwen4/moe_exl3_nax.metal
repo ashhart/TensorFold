@@ -244,8 +244,13 @@ inline void q4_nax_decode_4bpw_dev(
     thread R& right
 ) {
     const device uint* t1 = t0 + 32u;
-    const uint a0 = t0[s0], a1 = t0[s1], a2 = t0[s2];
-    const uint b0 = t1[s0], b1 = t1[s1], b2 = t1[s2];
+    const uint a0 = t0[s0];
+    const uint2 a12 = *(const device uint2*)(t0 + s1);
+    const uint a1 = a12.x, a2 = a12.y;
+    const uint b0 = t1[s0];
+    const uint2 b12 = *(const device uint2*)(t1 + s1);
+    const uint b1 = b12.x, b2 = b12.y;
+    (void)s2;
     const uint sh_a = sl + 4u, sh_b = 28u - sl, sh_c = sl + 8u, sh_d = 24u - sl;
     const uint sh_e = 12u - sl, sh_f = 8u - sl;
     auto pair = [&](uint sa, uint sb) -> half2 {
@@ -263,34 +268,33 @@ inline void q4_nax_decode_4bpw_dev(
     h = pair(uint(ushort(b2 >> sh_e)), uint(ushort(b2 >> sh_f)));                                   right[14] = h.x; right[15] = h.y;
 }
 
-// Direct-L1 byte-aligned 8.0 bpw NAX fragment decode (zero TG-SRAM, zero inner barriers).
+// Direct-L1 branchless byte-aligned 8.0 bpw NAX fragment decode (simd_shuffle prev word, zero divergence).
 template <bool IS_MCG, typename R>
 inline void q4_nax_decode_8bpw_dev(
     const device uint* t0,
     uint w0,
     bool hi,
+    ushort wm_src,
     thread R& right
 ) {
     const device uint* t1 = t0 + 64u;
+    const uint sh = hi ? 0u : 16u;
     auto pair = [&](uint sa, uint sb) -> half2 {
         if constexpr (IS_MCG) return half2(q4_nax_mcg_half(sa), q4_nax_mcg_half(sb));
         else return q4_nax_mul1_h2(sa, sb);
     };
     auto decode_one = [&](const device uint* tile, uint base) {
         const uint4 v = *(const device uint4*)(tile + w0);
+        const uint wm = simd_shuffle(v.w, wm_src);
+        const uint a0 = hi ? (v.x >> 8) : ((wm << 8) | (v.x >> 24));
+        const uint a1 = hi ? (v.y >> 8) : ((v.x << 8) | (v.y >> 24));
+        const uint a2 = hi ? (v.z >> 8) : ((v.y << 8) | (v.z >> 24));
+        const uint a3 = hi ? (v.w >> 8) : ((v.z << 8) | (v.w >> 24));
         half2 h;
-        if (!hi) {
-            const uint wm = tile[(w0 - 1u) & 63u];
-            h = pair(uint(ushort((wm << 8) | (v.x >> 24))), uint(ushort(v.x >> 16)));   right[base + 0u] = h.x; right[base + 1u] = h.y;
-            h = pair(uint(ushort((v.x << 8) | (v.y >> 24))), uint(ushort(v.y >> 16)));  right[base + 4u] = h.x; right[base + 5u] = h.y;
-            h = pair(uint(ushort((v.y << 8) | (v.z >> 24))), uint(ushort(v.z >> 16)));  right[base + 2u] = h.x; right[base + 3u] = h.y;
-            h = pair(uint(ushort((v.z << 8) | (v.w >> 24))), uint(ushort(v.w >> 16)));  right[base + 6u] = h.x; right[base + 7u] = h.y;
-        } else {
-            h = pair(uint(ushort(v.x >> 8)), uint(ushort(v.x)));  right[base + 0u] = h.x; right[base + 1u] = h.y;
-            h = pair(uint(ushort(v.y >> 8)), uint(ushort(v.y)));  right[base + 4u] = h.x; right[base + 5u] = h.y;
-            h = pair(uint(ushort(v.z >> 8)), uint(ushort(v.z)));  right[base + 2u] = h.x; right[base + 3u] = h.y;
-            h = pair(uint(ushort(v.w >> 8)), uint(ushort(v.w)));  right[base + 6u] = h.x; right[base + 7u] = h.y;
-        }
+        h = pair(uint(ushort(a0)), uint(ushort(v.x >> sh))); right[base + 0u] = h.x; right[base + 1u] = h.y;
+        h = pair(uint(ushort(a1)), uint(ushort(v.y >> sh))); right[base + 4u] = h.x; right[base + 5u] = h.y;
+        h = pair(uint(ushort(a2)), uint(ushort(v.z >> sh))); right[base + 2u] = h.x; right[base + 3u] = h.y;
+        h = pair(uint(ushort(a3)), uint(ushort(v.w >> sh))); right[base + 6u] = h.x; right[base + 7u] = h.y;
     };
     decode_one(t0, 0u);
     decode_one(t1, 8u);
@@ -326,6 +330,8 @@ inline void q4_nax_moe_impl(
     const uint s0 = (4u * hy + 2u * (uint(lane) & 1u) + 31u) & 31u, s1 = (s0 + 1u) & 31u, s2 = (s0 + 2u) & 31u;
     const uint sl = uint(lane) & 8u, w0_8 = 8u * hy + 4u * (uint(lane) & 1u);
     const bool hi_8 = (sl != 0u);
+    const uint idx8_p = ((w0_8 >> 2) + 15u) & 15u;
+    const ushort wm8_src = ushort(((idx8_p & 8u) << 1) | (idx8_p & 7u));
     const device uchar* r0 = d->trellis + ulong(tg_x) * d->tile_n_stride + ulong(kt0) * ulong(TILE_B);
     constexpr bool HAS_HI = (MAX_M > 8u);
     const bool live0 = BUCKETED ? (hy < count) : (hy == 0u);
@@ -352,7 +358,7 @@ inline void q4_nax_moe_impl(
             x1 += 16u;
             left[4] = lx1[0]; left[5] = lx1[1]; left[6] = lx1[2]; left[7] = lx1[3];
         }
-        if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, right);
+        if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, wm8_src, right);
         else q4_nax_decode_4bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), s0, s1, s2, sl, right);
         r0 += TILE_B;
         left[0] = lx0[0]; left[1] = lx0[1]; left[2] = lx0[2]; left[3] = lx0[3];
@@ -453,6 +459,8 @@ static inline void q4_nax_moe_prefill_impl(
     const uint s0 = (4u * hy + 2u * (uint(lane) & 1u) + 31u) & 31u, s1 = (s0 + 1u) & 31u, s2 = (s0 + 2u) & 31u;
     const uint sl = uint(lane) & 8u, w0_8 = 8u * hy + 4u * (uint(lane) & 1u);
     const bool hi_8 = (sl != 0u);
+    const uint idx8_p = ((w0_8 >> 2) + 15u) & 15u;
+    const ushort wm8_src = ushort(((idx8_p & 8u) << 1) | (idx8_p & 7u));
     const device uchar* r0 = active_sg ? (d->trellis + ulong(tile_n) * d->tile_n_stride) : d->trellis;
     const bool has_m1 = count > 16u, has_m2 = IS_P64 && (count > 32u), has_m3 = IS_P64 && (count > 48u);
 
@@ -502,7 +510,7 @@ static inline void q4_nax_moe_prefill_impl(
                 #pragma unroll
                 for (uint sub = 0u; sub < 2u; ++sub) {
                     if (sub == 1u && !has_s1) break;
-                    if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, right);
+                    if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, wm8_src, right);
                     else q4_nax_decode_4bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), s0, s1, s2, sl, right);
                     r0 += TILE_B;
                     run_m(Xcur, 0u, sub * 16u, acc0);
@@ -521,7 +529,7 @@ static inline void q4_nax_moe_prefill_impl(
             *(threadgroup half4*)(Xs + load_r * XLD + load_c) = load_ok ? *(const device half4*)(x_base + step * 16u) : half4(half(0.0));
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (active_sg) {
-                if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, right);
+                if constexpr (IS_8BPW) q4_nax_decode_8bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), w0_8, hi_8, wm8_src, right);
                 else q4_nax_decode_4bpw_dev<IS_MCG>(reinterpret_cast<const device uint*>(r0), s0, s1, s2, sl, right);
                 r0 += TILE_B;
                 run_m(Xs, 0u, 0u, acc0);

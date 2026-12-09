@@ -82,6 +82,14 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     return true;
 }
 
+pub fn embedBroadcast(g: anytype, src: anytype, dst: anytype, hidden: usize, streams: usize) !bool {
+    if (!enabled(g)) return false;
+    const fast = if (g.bf16) |*f| f else return false;
+    if ((hidden & 7) != 0 or (src.offset & 15) != 0 or (dst.offset & 15) != 0 or src.rows == 0) return false;
+    fast.embedBroadcast(try g.encoder(), src.buffer, src.offset, dst.buffer, dst.offset, src.rows, hidden, streams);
+    return true;
+}
+
 pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anytype, next_norm: anytype, eps: f32) !bool {
     if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
@@ -175,23 +183,31 @@ pub fn routedFused(
     dp.rows = @intCast(x.rows);
     if (!Bf16.canHandle(rp, x.offset) or !Bf16.canHandle(srp, x.offset) or !Bf16.canHandle(gp, x.offset) or !Bf16.canHandle(up, x.offset) or !Bf16.canHandle(dp, shared_act.offset) or gp.n != up.n or gp.k != up.k) return false;
     const enc = try g.encoder();
+    if (x.rows == 1 and g.c.experts <= 256) {
+        fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
+        fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, true);
+        ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
+        fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
+        ex.encodeSwigluRot(enc, g, layer, x.rows, picks, false);
+        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
+        ex.encodeDown(enc, g, layer, x.rows, picks, true);
+        ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
+        return true;
+    }
     fast.encode(enc, rp, x.buffer, x.offset, router_w.weight, logits.buffer, logits.offset, logits.width, 0, false);
     fast.encode(enc, srp, x.buffer, x.offset, shared_router_w.weight, shared_gate.buffer, shared_gate.offset, shared_gate.width, 0, false);
     fast.encodeGuSwiglu(enc, gp, x.buffer, x.offset, dense.gate.weight, dense.up.weight, shared_act.buffer, shared_act.offset, true);
-    if (x.rows == 1 and g.c.experts <= 256) {
-        ex.encodeRouteRotGuR1(enc, g, layer, x, logits, picks, weights, false);
-        fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
-    } else if (ex.canRouteBucket(g, layer, x.rows)) {
+    if (ex.canRouteBucket(g, layer, x.rows)) {
         ex.encodeRouteBucket(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodeRotGuIn(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
     } else {
         ex.encodeRoute(enc, g, x.rows, logits, picks, weights, false);
         fast.encode(enc, dp, shared_act.buffer, shared_act.offset, dense.down.weight, shared.buffer, shared.offset, shared.width, 0, true);
         ex.encodePreMatmul(enc, g, layer, x, picks, true);
-        ex.encodeGu(enc, g, layer, x.rows, picks, true);
+        ex.encodeGu(enc, g, layer, x, picks, true);
     }
     ex.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
     ex.encodeDown(enc, g, layer, x.rows, picks, true);
