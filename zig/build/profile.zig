@@ -6,17 +6,21 @@ pub fn wire(b: *std.Build, parent: *std.Build.Step) void {
     const step = b.step("test-profile", "Stable profile registry and raw environment precedence");
     step.dependOn(&b.addRunArtifact(tests).step);
     parent.dependOn(step);
-    walk(b);
+    const enabled = b.option(bool, "cuda-round-attribution", "Build experimental complete CUDA round instrumentation") orelse false;
+    const source = b.option([]const u8, "attribution-source", "Source commit/tree identity embedded in attribution records");
+    if (enabled and source == null) @panic("-Dcuda-round-attribution requires -Dattribution-source=COMMIT:TREE");
+    walkWith(b, enabled, source orelse "unrecorded");
 }
 
 /// Every top-level step's modules import the registry, one module a target (the -Dgpu server's included).
 pub fn walk(b: *std.Build) void {
+    walkWith(b, false, "unrecorded");
+}
+
+fn walkWith(b: *std.Build, enabled: bool, source: []const u8) void {
     const options = b.addOptions();
-    const enabled = b.option(bool, "cuda-round-attribution", "Build experimental complete CUDA round instrumentation") orelse false;
-    const source = b.option([]const u8, "attribution-source", "Source commit/tree identity embedded in attribution records");
-    if (enabled and source == null) @panic("-Dcuda-round-attribution requires -Dattribution-source=COMMIT:TREE");
     options.addOption(bool, "enabled", enabled);
-    options.addOption([]const u8, "source", source orelse "unrecorded");
+    options.addOption([]const u8, "source", source);
     var seen_steps: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var seen_mods: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var per_target: std.StringHashMapUnmanaged(*std.Build.Module) = .empty;
