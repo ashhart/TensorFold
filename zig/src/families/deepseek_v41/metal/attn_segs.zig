@@ -6,6 +6,7 @@ const weights = @import("weights.zig");
 const scratch = @import("scratch.zig");
 const pipelines = @import("pipelines.zig");
 const segs = @import("segs.zig");
+const kv_ = @import("kv.zig");
 
 const Ctx = ctx_.Ctx;
 const Ref = ctx_.Ref;
@@ -44,11 +45,22 @@ pub fn roundTrip(x: *const Ctx, e: mtl.ComputeEncoder, ratio: u32, tab: Ref) voi
     cp.fp4rtSegs(&x.p.compress, e, x.s.latr, x.byRatio(Meta.dest, ratio), tab, segs.rowSlots(x), x.rows, x.c.head_dim);
 }
 
-/// The roped index keys packed into each slot's index keys at the ratio's publish rows.
-pub fn pack(x: *const Ctx, e: mtl.ComputeEncoder, ratio: u32, tab: Ref) void {
+/// The roped index keys stored into each slot's index keys at the ratio's publish rows; false if slots mix key formats.
+pub fn pack(x: *const Ctx, e: mtl.ComputeEncoder, l: u32, ratio: u32, tab: Ref) bool {
+    var kb: ?u32 = null;
+    for (x.segs) |sg| {
+        const rk = sg.slot.regions[l].key_bytes;
+        if (kb == null) kb = rk else if (kb.? != rk) return false;
+    }
     const d = x.c.index_dim;
-    const p: cp.Pack = .{ .blocks = d / 32, .in_stride = d, .code_row = 68, .scale_row = 68, .scale_off = d / 2, .dest = x.byRatio(Meta.dest, ratio) };
-    cp.fp4packSegs(&x.p.compress, e, x.s.ikr, tab, segs.rowSlots(x), x.rows, p);
+    const dest = x.byRatio(Meta.dest, ratio);
+    if ((kb orelse kv_.index_key_bytes) == kv_.index_key_bf16_bytes) {
+        cp.copyBf16Segs(&x.p.compress, e, x.s.ikr, dest, tab, segs.rowSlots(x), x.rows, d);
+    } else {
+        const p: cp.Pack = .{ .blocks = d / 32, .in_stride = d, .code_row = 68, .scale_row = 68, .scale_off = d / 2, .dest = dest };
+        cp.fp4packSegs(&x.p.compress, e, x.s.ikr, tab, segs.rowSlots(x), x.rows, p);
+    }
+    return true;
 }
 
 /// Sparse attention of every row over its slot's window and selected compressed rows.

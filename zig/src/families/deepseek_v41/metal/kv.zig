@@ -9,16 +9,18 @@ pub fn windowSlots(c: *const Config) u32 {
     return c.window + pipelines.max_rows;
 }
 
-/// Bytes of one index key: 64 bytes of E2M1 codes, then four E8M0 scales.
+/// Bytes of one index key: 64 bytes of E2M1 codes, then four E8M0 scales; exact landed slots store 256 bf16 bytes.
 pub const index_key_bytes = 68;
+pub const index_key_bf16_bytes = 256;
 
 /// One layer's regions. The window is mirrored (slot s and s + slots hold one key) so any 128 positions are one run.
 pub const Region = struct {
     window: mtl.Buffer,
     /// compressed latents [positions / ratio][head_dim] bf16, at KV sources only, from byte `pool_off`
     pool: ?mtl.Buffer = null,
-    /// index keys [positions / ratio][68], at KV sources only, from byte `keys_off`
+    /// index keys [positions / ratio][key_bytes], at KV sources only, from byte `keys_off`
     keys: ?mtl.Buffer = null,
+    key_bytes: u32 = index_key_bytes,
     /// where this slot's rows start in `pool` and `keys` (nonzero only in a shared pool's run)
     pool_off: usize = 0,
     keys_off: usize = 0,
@@ -74,15 +76,20 @@ pub const Slot = struct {
 
     /// Every backbone layer's regions for positions [0, limit) and the taps, zeroed; the carry's scores start at -inf.
     pub fn init(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32) !Slot {
-        return make(a, device, c, limit, null);
+        return make(a, device, c, limit, null, index_key_bytes);
+    }
+
+    /// As `init`, storing exact 256-byte bf16 index keys so landed CUDA exports never round or re-quantise.
+    pub fn initExactKeys(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32) !Slot {
+        return make(a, device, c, limit, null, index_key_bf16_bytes);
     }
 
     /// As `init`, but each KV source's latents and keys are the shared pool's buffers; no positions until `bind`.
     pub fn initShared(a: std.mem.Allocator, device: mtl.Device, c: *const Config, shared: Shared) !Slot {
-        return make(a, device, c, 0, shared);
+        return make(a, device, c, 0, shared, index_key_bytes);
     }
 
-    fn make(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32, shared: ?Shared) !Slot {
+    fn make(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32, shared: ?Shared, key_bytes: u32) !Slot {
         const regions = try a.alloc(Region, c.layers);
         errdefer a.free(regions);
         var made: usize = 0;
@@ -91,7 +98,7 @@ pub const Slot = struct {
         for (regions, 0..) |*r, l| {
             const layer: u32 = @intCast(l);
             const wbytes = 2 * @as(usize, windowSlots(c)) * c.head_dim * 2;
-            r.* = .{ .window = try device.buffer(wbytes, opts), .owned = shared == null };
+            r.* = .{ .window = try device.buffer(wbytes, opts), .owned = shared == null, .key_bytes = key_bytes };
             made = l + 1;
             @memset(r.window.contents()[0..wbytes], 0);
             if (!c.isKvSource(layer)) continue;
@@ -102,8 +109,8 @@ pub const Slot = struct {
                 const rows = poolRows(c, layer, limit);
                 r.pool = try device.buffer(@as(usize, rows) * c.head_dim * 2, opts);
                 @memset(r.pool.?.contents()[0 .. @as(usize, rows) * c.head_dim * 2], 0);
-                r.keys = try device.buffer(@as(usize, rows) * index_key_bytes, opts);
-                @memset(r.keys.?.contents()[0 .. @as(usize, rows) * index_key_bytes], 0);
+                r.keys = try device.buffer(@as(usize, rows) * key_bytes, opts);
+                @memset(r.keys.?.contents()[0 .. @as(usize, rows) * key_bytes], 0);
             }
             if (c.compressRatio(layer) > 1) {
                 r.carry = try device.buffer(4 * @as(usize, c.head_dim) * 4, opts);
@@ -125,7 +132,7 @@ pub const Slot = struct {
         for (s.regions, 0..) |*r, l| if (r.pool != null and !r.owned) {
             const row0: usize = @intCast(first / c.compressRatio(@intCast(l)));
             r.pool_off = row0 * c.head_dim * 2;
-            r.keys_off = row0 * index_key_bytes;
+            r.keys_off = row0 * r.key_bytes;
         };
         s.limit = limit;
     }

@@ -43,7 +43,7 @@ fn runs(c: *const Config, slot: *const kv.Slot, len: u64, out: *[4 * 64]Run) []R
         if (r.pool) |p| {
             const rows = poolRowsOf(c, slot, @intCast(l), len);
             out[n] = .{ .buf = p, .off = r.pool_off, .len = rows * c.head_dim * 2 };
-            out[n + 1] = .{ .buf = r.keys.?, .off = r.keys_off, .len = rows * kv.index_key_bytes };
+            out[n + 1] = .{ .buf = r.keys.?, .off = r.keys_off, .len = rows * r.key_bytes };
             n += 2;
         }
         if (r.carry) |k| {
