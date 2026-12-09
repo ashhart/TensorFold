@@ -3,6 +3,7 @@ const impl = @import("metal/metal.zig");
 
 pub const attn_shape = @import("attn_shape.zig"); // prompt attention runs complete head pairs
 pub const csa2_attn = @import("metal/csa2_attn.zig"); // the CSA2 prompt encoder that launches them
+pub const csa2_sgmm = @import("metal/csa2_sgmm.zig");
 
 pub const host = impl.host;
 pub const pipelines = impl.pipelines;
@@ -65,4 +66,5 @@ test {
     _ = impl;
     _ = attn_shape;
     _ = csa2_attn;
+    _ = csa2_sgmm;
 }

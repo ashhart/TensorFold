@@ -11,6 +11,7 @@ const dsv41_fp8_tile = @import("metal_dsv41_fp8_tile.zig");
 const dsv41_topk512 = @import("metal_dsv41_topk512.zig");
 const dsv41_cand = @import("metal_dsv41_cand.zig");
 const dsv41_attn = @import("metal_dsv41_attn.zig");
+const dsv41_csa2_sgmm = @import("metal_dsv41_csa2_sgmm.zig");
 const dsv41_dspark_attn = @import("metal_dsv41_dspark_attn.zig");
 const dsv41_experts = @import("metal_dsv41_experts.zig");
 const dsv41_x3 = @import("metal_dsv41_x3.zig");
@@ -107,6 +108,7 @@ pub const Suites = struct {
     topk: *dsv41_topk512.Suite,
     cand: *dsv41_cand.Suite,
     attn: *dsv41_attn.Suite,
+    csa2_sgmm: *dsv41_csa2_sgmm.Suite,
     dspark_attn: *dsv41_dspark_attn.Suite,
     experts: *dsv41_experts.Suite,
     x3: *dsv41_x3.Suite,
@@ -145,6 +147,8 @@ pub const Suites = struct {
         errdefer cand.destroy();
         const attn = try dsv41_attn.Suite.create(a, device, queue, kernels, only);
         errdefer attn.destroy();
+        const csa2_sgmm = try dsv41_csa2_sgmm.Suite.create(a, device, queue, kernels, only);
+        errdefer csa2_sgmm.destroy();
         const dspark_attn = try dsv41_dspark_attn.Suite.create(a, device, queue, kernels, only);
         errdefer dspark_attn.destroy();
         const experts = try dsv41_experts.Suite.create(a, device, queue, kernels, only);
@@ -193,7 +197,7 @@ pub const Suites = struct {
         errdefer exl3_row.destroy();
         const exl3_rows = try dsv41_exl3_rows.Suite.create(a, device, queue, kernels, only);
         errdefer exl3_rows.destroy();
-        return .{ .a = a, .device = device, .queue = queue, .route_256 = wanted(only, "metal dsv41 route backbone plan 256 tf_dsv41_route_gate_plan_256"), .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .cand = cand, .attn = attn, .dspark_attn = dspark_attn, .experts = experts, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_rows = exl3_rows };
+        return .{ .a = a, .device = device, .queue = queue, .route_256 = wanted(only, "metal dsv41 route backbone plan 256 tf_dsv41_route_gate_plan_256"), .fp8 = fp8, .fp8_mma = fp8_mma, .fp8_tile = fp8_tile, .topk = topk, .cand = cand, .attn = attn, .csa2_sgmm = csa2_sgmm, .dspark_attn = dspark_attn, .experts = experts, .x3 = x3, .xmma = xmma, .ix = ix, .engram = engram, .glue = glue, .compress = compress, .mv = mv, .mv_mma = mv_mma, .vision = vision, .hc = hc, .fold = fold, .glue_tmp = glue_tmp, .fused = fused, .fused2 = fused2, .fused3 = fused3, .fused4 = fused4, .fused5 = fused5, .glue_tmp2 = glue_tmp2, .segs = segs, .segs_ix = segs_ix, .exl3_row = exl3_row, .exl3_rows = exl3_rows };
     }
 
     pub fn destroy(s: *Suites) void {
@@ -221,6 +225,7 @@ pub const Suites = struct {
         s.x3.destroy();
         s.experts.destroy();
         s.dspark_attn.destroy();
+        s.csa2_sgmm.destroy();
         s.attn.destroy();
         s.cand.destroy();
         s.topk.destroy();
@@ -252,6 +257,8 @@ pub const Suites = struct {
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.cand.timing(io);
         try s.attn.invariance(io, seed, t);
         if (std.c.getenv("TF_DSV41_TIME") != null) try s.attn.timing(io);
+        try s.csa2_sgmm.segsParity(seed, t);
+        if (std.c.getenv("TF_DSV41_TIME") != null) try s.csa2_sgmm.timing(io);
         t.failed += try s.ix.invariance(seed);
         t.failed += try s.engram.invariance(seed);
         t.failed += try s.glue.invariance(seed);

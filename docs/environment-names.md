@@ -368,6 +368,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_CONTEXT` | tool, test | other |
 | `TF_DSV41_COPY_DRAFTER` | tool, test | other |
 | `TF_DSV41_COPY_LOGISTIC` | tool, test | other |
+| `TF_DSV41_CSA2_SGMM` | release, tool, test | other |
 | `TF_DSV41_DECODE_TP_LANES` | tool | other |
 | `TF_DSV41_DECODE_TP_PREFILL` | tool | other |
 | `TF_DSV41_DECODE_TP_PROF_ROWS` | tool, test | other |

@@ -251,4 +251,14 @@ pub fn steps(b: *std.Build, metal: *std.Build.Module, sources: *std.Build.Module
     const pocket_run = b.addRunArtifact(b.addTest(.{ .root_module = pocket_mod }));
     pocket_run.has_side_effects = true;
     b.step("test-dsv41-metal-pocket", "DeepSeek-V4.1 Metal: Living Weights shared-expert SwiGLU pocket GPU parity and shard restart").dependOn(&pocket_run.step);
+    const sgmm_mod = b.createModule(.{
+        .root_source_file = b.path("zig/tests/dsv41_metal/csa2_sgmm_test.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "dsv41_metal", .module = quick.pkg }, .{ .name = "metal", .module = metal }, .{ .name = "dsv41", .module = quick.host } },
+    });
+    const sgmm_run = b.addRunArtifact(b.addTest(.{ .root_module = sgmm_mod }));
+    sgmm_run.has_side_effects = true;
+    b.step("test-dsv41-csa2-sgmm", "DeepSeek-V4.1 Metal: pure Metal 3.2 simdgroup_matrix sparse CSA2 GPU parity and benchmark").dependOn(&sgmm_run.step);
 }

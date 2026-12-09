@@ -98,6 +98,8 @@ pub const Scratch = struct {
     meta: Ref = undefined,
     /// each layer's slot table of a launch over several slots: [layers][max_rows] segs.Seg
     segs: Ref = undefined,
+    /// Split-K partials for opt-in Metal 3.2 simdgroup_matrix CSA2 attention ([16][heads][514] fp32)
+    sgmm_parts: Ref = undefined,
     /// an EXL3 pack's launch scratch (rotated rows, then fp32 sums), last so a launch past it fails its bounds check
     x3: Ref = undefined,
 
@@ -170,6 +172,7 @@ pub const Scratch = struct {
         s.sync = L.take(s, &off, 256);
         s.meta = L.take(s, &off, Meta.ints * 4);
         s.segs = L.take(s, &off, @as(usize, c.layers) * R * seg_bytes);
+        s.sgmm_parts = L.take(s, &off, attn.sgmm.scratchBytes(c.heads));
         s.x3 = L.take(s, &off, try pipelines.exl3.scratchBytes(c));
         return off;
     }
