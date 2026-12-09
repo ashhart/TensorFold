@@ -2,7 +2,7 @@
 const std = @import("std");
 pub fn wire(b: *std.Build, qwen: *std.Build.Module, fake: *std.Build.Module) void {
     const source = @embedFile("../src/families/qwen3_5/cuda_native.zig");
-    const begin = std.mem.indexOf(u8, source, "    const e = try E.Engine.init(") orelse @panic("native engine init missing");
+    const begin = std.mem.indexOf(u8, source, "    const e = try E.Engine.initFull(") orelse @panic("native engine init missing");
     const end = std.mem.indexOfPos(u8, source, begin, "    if (o.prompt_int8) {") orelse @panic("native post-init boundary missing");
     const body = source[begin..end];
     const core = qwen.import_table.get("core").?;
