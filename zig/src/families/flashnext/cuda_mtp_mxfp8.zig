@@ -80,12 +80,13 @@ test "a group's scale brings its largest weight under 448 and every code decodes
 }
 
 test "under mxfp8 a drafter linear stored as anything but BF16 stops the load, and checkpoint keeps every format" {
-    defer projection.recode = .checkpoint;
-    projection.recode = .mxfp8;
+    defer projection.closeWindow();
+    projection.openWindow(.mxfp8);
     try projection.recodable("language_model.mtp.fc_embedding", .bf16);
     try std.testing.expectError(error.InvalidEnvironment, projection.recodable("language_model.mtp.fc_embedding", .f8_e4m3));
     try std.testing.expectError(error.InvalidEnvironment, projection.recodable("language_model.mtp.fc_hidden", .u32));
-    projection.recode = .checkpoint;
+    projection.closeWindow();
+    try std.testing.expectEqual(.checkpoint, projection.recode);
     try projection.recodable("language_model.mtp.fc_hidden", .u32);
     // every loader the drafter's window reaches asks before it packs a stored format
     const load_src = @embedFile("cuda_projection_load.zig");
