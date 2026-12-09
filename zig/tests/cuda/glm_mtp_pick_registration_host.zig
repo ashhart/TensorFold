@@ -1,4 +1,4 @@
-//! The actual MTP picker contract constructor and pending launch records, without a GPU.
+//! The actual MTP picker contract constructor and measured launch records, without a GPU.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -48,9 +48,16 @@ test "GLM MTP registration: backend constructor appends the picker and both real
             found += 1;
             try std.testing.expectEqual(@as(u32, 32), r.launch.threads);
             try std.testing.expectEqual(@as(u32, 0), r.launch.dynamic);
+            try std.testing.expectEqual(@as(u32, 80), r.launch.min_sm);
             try std.testing.expect(!r.geometry_pending);
-            for (r.usage) |u| try std.testing.expectEqual(@as(u32, 0), u.regs);
-            try std.testing.expectEqual(@as(usize, 5), try core.contract.registry.checkCuda(a, &.{r}, true));
+            try std.testing.expect(r.later_pending);
+            for (r.usage) |u| {
+                try std.testing.expect(u.regs > 0);
+                try std.testing.expectEqual(@as(u32, 0), u.static);
+                try std.testing.expectEqual(@as(u32, 32), u.bound);
+                try std.testing.expectEqual(@as(u32, 0), u.local);
+            }
+            try std.testing.expectEqual(@as(usize, 0), try core.contract.registry.checkCuda(a, &.{r}, true));
         };
         try std.testing.expectEqual(@as(usize, 1), found);
     }
