@@ -212,7 +212,7 @@ fn readInto(path: [:0]const u8, dst: []u8, off: u64) !void {
 }
 
 /// [O, T, Y, X, C] (MLX's Conv3d) to [O, C, T, Y, X], each output channel's row in place.
-fn turnPatch(gpa: std.mem.Allocator, r: Ref, c: Config) !void {
+pub fn turnPatch(gpa: std.mem.Allocator, r: Ref, c: Config) !void {
     const width: usize = c.patchWidth();
     const row = try gpa.alloc(u16, width);
     defer gpa.free(row);
