@@ -1,6 +1,10 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 // Row RMSNorm: y[i] = gamma[i] * (x[i] * inversesqrt(mean(x^2) + eps)).
 // Gamma is always BF16; input/output element types follow ACT_IN_F32 /
@@ -55,6 +59,9 @@ layout(set = 0, binding = 3, std430) writeonly buffer Y { uint16_t v[]; } ybuf;
 #endif
 
 shared float red[256];
+#ifdef SUBGROUP_FOLD
+shared float reduced;
+#endif
 
 void main() {
     const uint W = params.reduce_size;
@@ -68,11 +75,28 @@ void main() {
         }
         red[lid] = acc;
         barrier();
+#ifdef SUBGROUP_FOLD
+        if (lid < 32u) {
+            // The tree's own pair order on the first three levels; the xor-fold
+            // covers strides 16..1. Bit-identical to red[0] on every lane.
+            precise float p = ((red[lid] + red[lid + 128u]) + (red[lid + 64u] + red[lid + 192u]))
+                            + ((red[lid + 32u] + red[lid + 160u]) + (red[lid + 96u] + red[lid + 224u]));
+            p = p + subgroupShuffleXor(p, 16u);
+            p = p + subgroupShuffleXor(p, 8u);
+            p = p + subgroupShuffleXor(p, 4u);
+            p = p + subgroupShuffleXor(p, 2u);
+            p = p + subgroupShuffleXor(p, 1u);
+            if (subgroupElect()) reduced = p;
+        }
+        barrier();
+        float inv = inversesqrt(reduced / float(W) + params.alpha);
+#else
         for (uint s = 128u; s > 0u; s >>= 1u) {
             if (lid < s) red[lid] += red[lid + s];
             barrier();
         }
         float inv = inversesqrt(red[0] / float(W) + params.alpha);
+#endif
         for (uint i = lid; i < W; i += 256u) {
             float x = readX(base + i);
             float y = bf16_to_f32(uint(gbuf.v[params.rhs_offset + i])) * (x * inv);
@@ -82,6 +106,8 @@ void main() {
             ybuf.v[params.output_offset + row * W + i] = f32_to_bf16(y);
 #endif
         }
+#ifndef SUBGROUP_FOLD
         barrier();
+#endif
     }
 }

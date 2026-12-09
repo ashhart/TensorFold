@@ -48,6 +48,9 @@ pub const Shaders = struct {
     gated_delta_decode_bf16: []align(4) const u8,
     /// fast_norm_gated.comp -DUSE_BF16 (default build, mode 0 at runtime)
     fast_norm_gated_bf16: []align(4) const u8,
+    /// The -DSUBGROUP_FOLD gated-norm variants; null keeps the shared-memory tree.
+    fast_norm_gated_bf16_sg: ?[]align(4) const u8 = null,
+    fast_norm_gated_f32_sg: ?[]align(4) const u8 = null,
     /// copy_general.comp -DUSE_U16
     copy_u16: []align(4) const u8,
     /// conv_dw1d.comp -DUSE_BF16 -DACT_F32: f32 activations over the bf16 taps for the wide layers
@@ -197,13 +200,14 @@ pub const Gdn = struct {
         errdefer g.prefill_bf16.deinit();
         g.decode_bf16 = try dispatch.Pipeline.init(dev, shaders.gated_delta_decode_bf16, .{ .bindings = 10, .push_bytes = full_push_bytes, .writes = (1 << 6) | (1 << 7) });
         errdefer g.decode_bf16.deinit();
-        g.norm_bf16 = try dispatch.Pipeline.init(dev, shaders.fast_norm_gated_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        const sg = dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT != 0 and dev.v11.subgroupSize >= 32;
+        g.norm_bf16 = try dispatch.Pipeline.init(dev, if (sg) shaders.fast_norm_gated_bf16_sg orelse shaders.fast_norm_gated_bf16 else shaders.fast_norm_gated_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_bf16.deinit();
         g.split_f32 = try dispatch.Pipeline.init(dev, shaders.gdn_split_f32, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
         errdefer g.split_f32.deinit();
         g.prefill_f32 = try dispatch.Pipeline.init(dev, shaders.prefill_recur_f32, .{ .bindings = 10, .push_bytes = prefill_push_bytes, .writes = (1 << 6) | (1 << 7) | (1 << 9) });
         errdefer g.prefill_f32.deinit();
-        g.norm_f32 = try dispatch.Pipeline.init(dev, shaders.fast_norm_gated_f32, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
+        g.norm_f32 = try dispatch.Pipeline.init(dev, if (sg) shaders.fast_norm_gated_f32_sg orelse shaders.fast_norm_gated_f32 else shaders.fast_norm_gated_f32, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_f32.deinit();
         g.conv_f32 = try dispatch.Pipeline.init(dev, shaders.conv_dw1d_f32, .{ .bindings = 3, .push_bytes = conv_push_bytes, .writes = 1 << 2 });
         errdefer g.conv_f32.deinit();

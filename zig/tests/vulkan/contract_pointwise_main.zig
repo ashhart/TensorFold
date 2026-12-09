@@ -104,6 +104,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     // Stage 2 tests production RMSNorm, residual add, SwiGLU, preserve-add, output gate and gated norm pipelines.
     var m = try vk.norm_mlp.NormMlp.init(&dev, .{
         .norm_bf16 = &shaders2.norm_bf16,
+        .norm_bf16_sg = &shaders2.norm_bf16_sg,
         .add_bf16 = &shaders2.add_bf16,
         .add_preserve_bf16 = &shaders2.add_preserve_bf16,
         .add_fix_bf16 = &shaders2.add_fix_bf16,
@@ -111,6 +112,9 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .swiglu_bf16 = &shaders2.swiglu_bf16,
         .norm_f32 = &shaders2.norm_f32,
         .norm_f32_in = &shaders2.norm_f32_in,
+        .norm_f32_sg = &shaders2.norm_f32_sg,
+        .norm_f32_in_sg = &shaders2.norm_f32_in_sg,
+        .norm_bf16_in_sg = &shaders2.norm_bf16_in_sg,
         .norm_bf16_in = &shaders2.norm_bf16_in,
         .add_f32 = &shaders2.add_f32,
         .add_wide_bf16 = &shaders2.add_wide_bf16,

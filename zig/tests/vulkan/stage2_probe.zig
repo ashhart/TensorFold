@@ -97,6 +97,7 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
     // The add image requests preservation only when the device advertises it.
     var m = try vk.norm_mlp.NormMlp.init(&dev, .{
         .norm_bf16 = &shaders.norm_bf16,
+        .norm_bf16_sg = &shaders.norm_bf16_sg,
         .add_bf16 = &shaders.add_bf16,
         .add_preserve_bf16 = &shaders.add_preserve_bf16,
         .add_fix_bf16 = &shaders.add_fix_bf16,
@@ -104,6 +105,9 @@ fn probe(a: std.mem.Allocator, clock: Elapsed, vendor: ?u32, timeout: u64) !bool
         .swiglu_bf16 = &shaders.swiglu_bf16,
         .norm_f32 = &shaders.norm_f32,
         .norm_f32_in = &shaders.norm_f32_in,
+        .norm_f32_sg = &shaders.norm_f32_sg,
+        .norm_f32_in_sg = &shaders.norm_f32_in_sg,
+        .norm_bf16_in_sg = &shaders.norm_bf16_in_sg,
         .norm_bf16_in = &shaders.norm_bf16_in,
         .add_f32 = &shaders.add_f32,
         .add_wide_bf16 = &shaders.add_wide_bf16,

@@ -58,6 +58,8 @@ pub fn main(init: std.process.Init) !u8 {
         .prefill_recur_bf16 = &shaders4.prefill_recur_bf16,
         .gated_delta_decode_bf16 = &shaders4.gated_delta_decode_bf16,
         .fast_norm_gated_bf16 = &shaders4.fast_norm_gated_bf16,
+        .fast_norm_gated_bf16_sg = &shaders4.fast_norm_gated_bf16_sg,
+        .fast_norm_gated_f32_sg = &shaders4.fast_norm_gated_f32_sg,
         .copy_u16 = &shaders4.copy_u16,
         .conv_dw1d_f32 = &shaders4.conv_dw1d_f32,
         .gdn_split_f32 = &shaders4.gdn_split_f32,
