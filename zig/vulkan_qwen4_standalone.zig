@@ -74,7 +74,11 @@ pub const Session = struct {
         s.capacity = opts.context;
         s.runtime = try vk.Runtime.open();
         errdefer s.runtime.close();
-        s.device = try vk.Device.open(&s.runtime, .{ .index = opts.device, .features = .{ .storage16 = true, .int16 = true } });
+        s.device = try vk.Device.open(&s.runtime, .{
+            .index = opts.device,
+            .features = .{ .storage16 = true, .int16 = true },
+            .preferred = .{ .subgroup_size_control = true, .compute_full_subgroups = true },
+        });
         errdefer s.device.close();
         var local: u64 = 0;
         for (s.device.memory.memoryHeaps[0..s.device.memory.memoryHeapCount]) |h| {

@@ -3,6 +3,7 @@ const std = @import("std");
 const c = @import("vk");
 const runtime = @import("runtime.zig");
 const Device = @import("device.zig").Device;
+const Features = @import("device.zig").Features;
 const Buffer = @import("memory.zig").Buffer;
 const commands = @import("commands.zig");
 const hazard = @import("hazard.zig");
@@ -95,10 +96,18 @@ pub const Pipeline = struct {
         };
         try check(api.vkCreatePipelineLayout(h, &layout_info, null, &p.pipeline_layout));
         errdefer api.vkDestroyPipelineLayout(h, p.pipeline_layout, null);
+        var subgroup: c.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo = undefined;
+        const subgroup_size = requiredSubgroupSize(dev.features, dev.v13, local);
+        if (subgroup_size) |size| subgroup = .{
+            .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+            .requiredSubgroupSize = size,
+        };
         const pipe_info: c.VkComputePipelineCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             .stage = .{
                 .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .flags = if (subgroup_size == null) 0 else c.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT,
+                .pNext = if (subgroup_size == null) null else &subgroup,
                 .stage = c.VK_SHADER_STAGE_COMPUTE_BIT,
                 .module = module,
                 .pName = "main",
@@ -332,6 +341,17 @@ pub fn localSize(code: []align(4) const u8) Error![3]u32 {
     return out;
 }
 
+const required_subgroup_width: u32 = 32;
+
+fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
+    if (!features.subgroup_size_control or !features.compute_full_subgroups) return null;
+    if (props.requiredSubgroupSizeStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return null;
+    if (props.minSubgroupSize > required_subgroup_width or props.maxSubgroupSize < required_subgroup_width) return null;
+    const threads = @as(u64, local[0]) * local[1] * local[2];
+    if (threads % required_subgroup_width != 0) return null;
+    return required_subgroup_width;
+}
+
 fn instruction(w: []const u32, i: usize) Error![]const u32 {
     const n = w[i] >> 16;
     if (n == 0 or n > w.len - i) return error.BadSpirv;
@@ -419,6 +439,24 @@ test "device limits refuse bindings, push bytes, workgroups and group counts pas
     try std.testing.expectError(error.TooManyBindings, fits(l, .{ .bindings = max_bindings + 1, .push_bytes = 120, .writes = 1 << 10 }, .{ 256, 1, 1 }));
     l.maxPerStageDescriptorStorageBuffers = 8;
     try std.testing.expectError(error.TooManyBindings, fits(l, .{ .bindings = max_bindings, .push_bytes = 120, .writes = 1 << 9 }, .{ 256, 1, 1 }));
+}
+
+test "a 32-lane subgroup is required only when the device advertises it" {
+    const features: Features = .{ .subgroup_size_control = true, .compute_full_subgroups = true };
+    var props = std.mem.zeroes(c.VkPhysicalDeviceVulkan13Properties);
+    props.minSubgroupSize = 8;
+    props.maxSubgroupSize = 64;
+    props.requiredSubgroupSizeStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 32, 1, 1 }));
+    try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 128, 1, 1 }));
+    try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 1024, 1, 1 }));
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(.{ .subgroup_size_control = true }, props, .{ 256, 1, 1 }));
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 16, 1, 1 }));
+    props.maxSubgroupSize = 16;
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 256, 1, 1 }));
+    props.maxSubgroupSize = 64;
+    props.requiredSubgroupSizeStages = c.VK_SHADER_STAGE_VERTEX_BIT;
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 256, 1, 1 }));
 }
 
 test "hazardSplit refuses an unbound pipeline before reading its ranges" {
