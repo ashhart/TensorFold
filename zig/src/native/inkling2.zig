@@ -459,9 +459,10 @@ test "Inkling native longest context accounts target, streams and shared draft s
         try std.testing.expect(bound >= dspark.Drafter.streamBytes(n));
         try std.testing.expect(bound - dspark.Drafter.streamBytes(n) <= dspark.Drafter.ring_slack * token);
     }
-    // 36 GiB of state hold the model's whole window for eight drafted streams.
+    // 36 GiB hold the whole window for one target + eight drafted streams; eight full streams price every target cache.
     const shared = dspark.Drafter.scoreBytes(1, true) - dspark.Drafter.scoreBytes(0, true);
-    try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 8, fixed, token, shared));
+    try std.testing.expectEqual(@as(usize, 262144), longest(36 << 30, 262144, 1, 8 * fixed, 8 * token, shared));
+    try std.testing.expectEqual(@as(usize, 262144), longest(contextStateBytes(262144, 8, fixed, token, shared), 262144, 8, fixed, token, shared));
     // Without the tensor units' store the drafter shares nothing, as on main, so a budget's longest context is main's.
     const bare = dspark.Drafter.scoreBytes(1, false) - dspark.Drafter.scoreBytes(0, false);
     try std.testing.expectEqual(@as(u64, 0), bare);
