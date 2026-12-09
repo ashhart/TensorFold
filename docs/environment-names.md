@@ -159,6 +159,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `GLM_PROMPT` | release, tool, test | other |
 | `GLM_RANKS` | release, tool, test | logs |
 | `GLM_RESIDENCY` | release, tool, test | other |
+| `GLM_RESIDENCY_REQUEST_ONLY` | release, tool, test | other |
 | `GLM_ROUND_PROF` | release, tool, test | logs |
 | `GLM_ROUTE` | release, tool, test | other |
 | `GLM_SAMPLING` | release, tool, test | other |
