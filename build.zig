@@ -179,7 +179,7 @@ pub fn build(b: *std.Build) void {
     server_build.launchHostTests(b, test_step);
     server_build.confidentialXpuHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
-    @import("zig/build/qwen4_ios.zig").steps(b, draft_ids);
+    @import("zig/build/qwen4_ios.zig").steps(b, optimize, draft_ids);
     @import("zig/build/qwen4_loop4hc_host.zig").steps(b, test_step);
     @import("zig/build/qwen4_loop4hc_metal.zig").steps(b);
     @import("zig/build/qwen4_hc_cascade_host.zig").steps(b, test_step);
