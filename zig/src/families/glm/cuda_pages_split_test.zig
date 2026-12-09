@@ -80,6 +80,7 @@ pub const Fake = struct {
         f.e.stream = .{ .d = &f.d, .handle = null };
         f.e.capacity = 4096;
         f.e.seqs = .empty;
+        f.e.snaps = .empty;
         f.e.pages = null;
         f.e.images = null;
         f.e.settings = .{ .kv_split = split };
