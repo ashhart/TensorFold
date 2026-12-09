@@ -83,8 +83,12 @@ pub const Kernels = struct {
         if (budget < device_bytes) return error.Qwen4VulkanGdnBudget;
         const d = b.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
-        if (d.v11.subgroupSupportedOperations & vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT == 0) return error.MissingFeature;
-        if (d.v11.subgroupSize < 32) return error.MissingFeature;
+        const subgroup_ops = d.v11.subgroupSupportedOperations;
+        const subgroup_want = vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 32, 1, 1 }) or
+            !vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 128, 1, 1 })) return error.MissingFeature;
         var prepare = try pipeline(d, images.prepare, 128, .{ .bindings = 7, .push_bytes = @sizeOf(Push), .writes = 0b1100000 });
         errdefer prepare.deinit();
         var recur = try pipeline(d, images.recurrence, 32, .{ .bindings = 5, .push_bytes = @sizeOf(Push), .writes = 0b11000 });
