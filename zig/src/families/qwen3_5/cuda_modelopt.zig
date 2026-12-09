@@ -4,7 +4,6 @@ const cuda = @import("cuda");
 const core = @import("core");
 const geometry = @import("cuda_geometry.zig");
 const engine = @import("cuda_engine.zig");
-
 const Geometry = geometry.Geometry;
 const Kind = geometry.Kind;
 const Kinds = geometry.Kinds;
@@ -15,10 +14,8 @@ const Weight = cuda.qlinear.Weight;
 const DeviceBuffer = cuda.DeviceBuffer;
 const aligned = engine.aligned;
 const padded = cuda.modelopt.padded;
-
 /// The language model's tensors under this prefix, the head at `lm_head` (HF's spelling, not MLX's).
 pub const prefix = "model.language_model.";
-
 /// A module's recipe as this engine serves it: NVFP4 (W4A16 too), per-tensor FP8, or bf16 where none is declared.
 fn kindOf(r: ?core.modelopt.Recipe) !Kind {
     const recipe = r orelse return .bf16;
@@ -29,12 +26,10 @@ fn kindOf(r: ?core.modelopt.Recipe) !Kind {
         else => error.UnsupportedQwenQuantization,
     };
 }
-
 /// A single-format NVFP4 config's `ignore` (or `exclude_modules`) names: modules, or prefixes ending in `*`.
 const Ignored = struct {
     doc: std.json.Parsed(std.json.Value),
     names: []const std.json.Value,
-
     fn read(gpa: std.mem.Allocator, config: []const u8) !Ignored {
         const doc = try std.json.parseFromSlice(std.json.Value, gpa, config, .{});
         errdefer doc.deinit();
@@ -43,7 +38,6 @@ const Ignored = struct {
         if (list != .array) return error.UnsupportedQwenQuantization;
         return .{ .doc = doc, .names = list.array.items };
     }
-
     fn has(i: Ignored, module: []const u8) bool {
         for (i.names) |v| if (v == .string) {
             const n = v.string;
