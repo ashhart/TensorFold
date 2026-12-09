@@ -198,12 +198,14 @@ pub const stage4_shaders_src =
 /// Stage 5's images: the greedy gate's three passes; argreduce_chunk is -DUSE_BF16, combine reduces the f32 partials.
 pub const stage5_variants = [_]ShaderVariant{
     .{ .name = "finite_logits", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{} },
+    .{ .name = "finite_logits_sg", .src = "zig/kernels/vulkan/finite_logits.comp", .defines = &.{"-DSUBGROUP_FOLD"} },
     .{ .name = "argreduce_chunk", .src = "zig/kernels/vulkan/argreduce_chunk.comp", .defines = &.{"-DUSE_BF16"} },
     .{ .name = "argreduce_combine", .src = "zig/kernels/vulkan/argreduce_combine.comp", .defines = &.{} },
 };
 
 pub const stage5_shaders_src =
     \\pub const finite_logits align(4) = @embedFile("finite_logits.spv").*;
+    \\pub const finite_logits_sg align(4) = @embedFile("finite_logits_sg.spv").*;
     \\pub const argreduce_chunk align(4) = @embedFile("argreduce_chunk.spv").*;
     \\pub const argreduce_combine align(4) = @embedFile("argreduce_combine.spv").*;
 ;
