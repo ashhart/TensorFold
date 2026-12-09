@@ -511,6 +511,7 @@ pub fn hostTests(b: *std.Build, step: *std.Build.Step) void {
     // xpu/safetensors.zig's own tests, on the same `core`
     const st_tests = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/safetensors.zig"), .target = host, .imports = &.{.{ .name = "core", .module = core }} });
     for ([_]*std.Build.Module{ xpu, mods.nemotron, cliModule(b, host, .debug, xpu, mods), zeModule(b, host, .debug), st_tests }) |m| step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    @import("xpu_memory_host.zig").steps(b, step, xpu, core);
     // the 27B runner's RoPE tables on core's rope_freq, printed beside the expressions they replaced
     const rope = b.createModule(.{ .root_source_file = b.path("zig/src/xpu/rope_table.zig"), .target = host });
     rope.addImport("core", core);

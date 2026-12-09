@@ -7,9 +7,32 @@ const store = @import("store.zig");
 const tower = @import("tower.zig");
 const rt = xpu.rt;
 const run = tower.run;
+const tiles = xpu.attn_tiles;
 
 /// lfm3_attn_partial's chunk: keys a partial covers.
 const chunk = 128;
+
+/// A pass's binding scratch (q, k, v, a tile's attention partials), from the language model's phase of the arena.
+pub const Scratch = struct {
+    q: u64,
+    k: u64,
+    v: u64,
+    po: u64,
+    pm: u64,
+    pl: u64,
+
+    pub fn alloc(t: cfg.Text, max_rows: usize, span: usize, al: anytype) !Scratch {
+        const slots = tiles.scratchRows(max_rows) * t.heads * ((span + chunk - 1) / chunk);
+        return .{
+            .q = try al.alloc(2 * max_rows * t.heads * t.head_dim),
+            .k = try al.alloc(2 * max_rows * t.kv_heads * t.head_dim),
+            .v = try al.alloc(2 * max_rows * t.kv_heads * t.head_dim),
+            .po = try al.alloc(4 * slots * t.head_dim),
+            .pm = try al.alloc(4 * slots),
+            .pl = try al.alloc(4 * slots),
+        };
+    }
+};
 
 pub const Lm = struct {
     t: cfg.Text,
@@ -29,8 +52,8 @@ pub const Lm = struct {
     last_margin: f32 = 0, // the last pick's lead over the runner-up
     sink: ?tower.Dump = null,
 
-    /// Passes of up to `max_rows` rows over up to `span` positions.
-    pub fn init(gpa: std.mem.Allocator, r: *rt.Runtime, t: cfg.Text, max_rows: usize, span: usize, st: *store.Store) !Lm {
+    /// Passes of up to `max_rows` rows over up to `span` positions; `sc` from Scratch.alloc of the same rows, span.
+    pub fn init(gpa: std.mem.Allocator, r: *rt.Runtime, t: cfg.Text, max_rows: usize, span: usize, st: *store.Store, sc: Scratch) !Lm {
         if (t.head_dim != 128 or t.heads != 2 * t.kv_heads) return error.UnsupportedQwen3AsrGeometry; // GQ = 2
         if (span > t.context) return error.ContextTooLong;
         if (!xpu.kernels.available) return error.BuiltWithoutKernels;
@@ -66,22 +89,20 @@ pub const Lm = struct {
             .ids = &.{},
             .logits = &.{},
         };
-        const qd = t.heads * t.head_dim;
-        const kvd = t.kv_heads * t.head_dim;
-        const kv = t.layers * span * kvd * 2;
+        const kv = t.layers * span * t.kv_heads * t.head_dim * 2;
         lm.b = .{
-            .q = try st.alloc(2 * max_rows * qd),
-            .k = try st.alloc(2 * max_rows * kvd),
-            .v = try st.alloc(2 * max_rows * kvd),
+            .q = sc.q,
+            .k = sc.k,
+            .v = sc.v,
             .logits = try st.alloc(2 * t.vocab),
             .cos = try st.alloc(4 * span * t.head_dim),
             .sin = try st.alloc(4 * span * t.head_dim),
             .kc = try st.alloc(kv),
             .vc = try st.alloc(kv),
-            .po = try st.alloc(4 * max_rows * t.heads * maxc * t.head_dim),
-            .pm = try st.alloc(4 * max_rows * t.heads * maxc),
-            .pl = try st.alloc(4 * max_rows * t.heads * maxc),
-            .gate = try st.alloc(2 * max_rows * t.heads),
+            .po = sc.po,
+            .pm = sc.pm,
+            .pl = sc.pl,
+            .gate = try st.alloc(2 * max_rows * t.heads), // read by every pass: kept out of the arena
         };
         const cs = try gpa.alloc(f32, span * t.head_dim);
         defer gpa.free(cs);
@@ -170,9 +191,8 @@ pub const Lm = struct {
         const t = lm.t;
         const b = lm.b;
         const scale: f32 = @floatCast(1.0 / @sqrt(@as(f64, @floatFromInt(t.head_dim))));
-        const nch = (lm.pos0 + rows + chunk - 1) / chunk;
-        try run(lm.r, &lm.k.part, .{ t.kv_heads, nch, rows }, .{ b.q, lm.kvAt(b.kc, layer), lm.kvAt(b.vc, layer), b.po, b.pm, b.pl, lm.pos0, @as(u32, chunk), lm.cap, @as(u32, 0), t.kv_heads, lm.maxc, scale });
-        try run(lm.r, &lm.k.merge, .{ t.heads, rows, 1 }, .{ b.po, b.pm, b.pl, b.gate, out, lm.pos0, @as(u32, chunk), @as(u32, 0), t.heads, lm.maxc });
+        const pair: tiles.Pair = .{ .r = lm.r, .part = &lm.k.part, .merge = &lm.k.merge, .kc = lm.kvAt(b.kc, layer), .vc = lm.kvAt(b.vc, layer), .po = b.po, .pm = b.pm, .pl = b.pl, .nq = @intCast(t.heads), .nkv = @intCast(t.kv_heads), .head_dim = @intCast(t.head_dim), .chunk = chunk, .ring = @intCast(lm.cap), .window = 0, .maxc = @intCast(lm.maxc), .scale = scale };
+        try pair.attention(.{ .q = b.q, .gate = b.gate, .out = out, .rows = rows, .pos0 = lm.pos0 });
     }
 
     /// out [rows, i] = bf16(bf16(silu(gate)) up) of gu's [gate | up] rows: lfm3_swiglu a row at a time.

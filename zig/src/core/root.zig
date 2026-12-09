@@ -38,6 +38,7 @@ pub const draft_depth = @import("draft_depth.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const CopyIndex = @import("copy_index.zig").CopyIndex;
 pub const recurrent_workspace = @import("recurrent_workspace.zig");
+pub const phase_arena = @import("phase_arena.zig"); // phase-disjoint device buffers sharing one allocation
 pub const tokenizer = @import("tokenizer"); // a module of its own, so the native server shares it
 pub const proposal_rows = @import("proposal_rows.zig");
 pub const torch_pth = @import("torch_pth.zig"); // torch.save archives read without Python: Drama 3's codec and ZONOS3's checkpoints
@@ -113,6 +114,7 @@ pub const scale_pairs = @import("scale_pairs.zig");
 
 test {
     _ = sparse_index;
+    _ = phase_arena;
     _ = scale_pairs;
     _ = sparse_topology;
     _ = nvfp4_store;

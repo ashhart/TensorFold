@@ -4,6 +4,7 @@ const std = @import("std");
 const xpu = @import("xpu");
 const cfg = @import("config.zig");
 const names = @import("names.zig");
+const tiles = xpu.attn_tiles;
 const rt = xpu.rt;
 const ld = xpu.loader;
 
@@ -83,6 +84,10 @@ const ext_bytes: usize = (6 + window_rows) * H * 2;
 const slot_bytes: usize = NKV * HD * 2;
 
 /// `b` from byte `off` on.
+fn addr(b: Buf) u64 {
+    return @intFromPtr(b.ptr.?);
+}
+
 fn from(b: Buf, off: usize) Buf {
     return .{ .rt = b.rt, .ptr = @ptrFromInt(@intFromPtr(b.ptr.?) + off), .len = b.len - off };
 }
@@ -200,9 +205,9 @@ pub const Model = struct {
             .a = try l.empty(w * FF * 2),
             .b = try l.empty(w * FF * 2),
             .act = try l.empty(w * FF * 2),
-            .po = try l.empty(w * NQ * maxc * HD * 4),
-            .pm = try l.empty(w * NQ * maxc * 4),
-            .pl = try l.empty(w * NQ * maxc * 4),
+            .po = try l.empty(tiles.scratchRows(w) * NQ * maxc * HD * 4),
+            .pm = try l.empty(tiles.scratchRows(w) * NQ * maxc * 4),
+            .pl = try l.empty(tiles.scratchRows(w) * NQ * maxc * 4),
             .logits = try l.empty(@as(usize, window_rows) * V * 4),
             .am_scratch = try l.empty(window_rows * argmax_parts * 8),
             .am_out = try l.empty(window_rows * 4),
@@ -433,9 +438,8 @@ pub const Model = struct {
                         try run(&m.k.rope, .{ NKV, k, 1 }, .{ qkv, QKV, NQ * HD, g.q.kc[li], NKV * HD, a.kn, inv, pos, a.ring, cfg.eps });
                         try run(&m.k.vst, .{ NKV * HD / 64, k, 1 }, .{ qkv, QKV, (NQ + NKV) * HD, g.q.vc[li], NKV * HD, pos, a.ring });
                     }
-                    const span = if (a.window == 0) pos + k else @min(pos + k, a.window);
-                    try run(&m.k.part, .{ NKV, (span + chunk - 1) / chunk, k }, .{ q, g.q.kc[li], g.q.vc[li], s.po, s.pm, s.pl, pos, chunk, a.ring, a.window, NKV, m.maxc, scale });
-                    try run(&m.k.merge, .{ NQ, k, 1 }, .{ s.po, s.pm, s.pl, from(s.g, r0 * NQ * 2), from(s.att, r0 * NQ * HD * 2), pos, chunk, a.window, NQ, m.maxc });
+                    const pair: tiles.Pair = .{ .r = m.r, .part = &m.k.part, .merge = &m.k.merge, .kc = addr(g.q.kc[li]), .vc = addr(g.q.vc[li]), .po = addr(s.po), .pm = addr(s.pm), .pl = addr(s.pl), .nq = NQ, .nkv = NKV, .head_dim = HD, .chunk = chunk, .ring = a.ring, .window = a.window, .maxc = m.maxc, .scale = scale };
+                    try pair.attention(.{ .q = addr(q), .gate = addr(from(s.g, r0 * NQ * 2)), .out = addr(from(s.att, r0 * NQ * HD * 2)), .rows = k, .pos0 = pos });
                     r0 += k;
                 }
                 try m.proj(a.o, s.att, s.d, NQ * HD, H, n, H, 0);
