@@ -3,6 +3,8 @@ const std = @import("std");
 const cp = @import("core").checkpoint_metal;
 const cfg = @import("config.zig");
 const projection = @import("projection.zig");
+const mtl = @import("metal");
+const lane = @import("core").lane_projection;
 const row_gpu = @import("core").row_projection;
 const Tensor = cp.Tensor;
 
@@ -36,4 +38,32 @@ pub fn decayLog(t: Tensor, shape: []const usize) !Tensor {
 /// A borrowed quantized tensor as the row kernels' matrix.
 pub fn weightsOf(t: projection.Triple, n: usize, k: usize) row_gpu.Weights {
     return .{ .w = t.weight.buffer, .w_off = t.weight.offset, .scales = t.scales.buffer, .s_off = t.scales.offset, .biases = t.biases.buffer, .b_off = t.biases.offset, .n = n, .k = k, .group = t.group, .bits = t.bits };
+}
+
+/// Mixed stacks keep their members in reg order: quantRuns takes them a row a launch on the lane kernels.
+pub fn plainOne(p: *projection.Linear) void {
+    if (p.runs.len == 0 and p.raw == null and p.bits == 4 and p.group == 64 and p.n % 32 == 0) p.plain = true;
+}
+
+/// Tensor-unit projections leave load in lane_projection.reg_layout, the order quant_gpu's reg kernel reads.
+pub fn laneOrder(a: std.mem.Allocator, device: mtl.Device, layers: anytype, head: projection.Linear) !void {
+    var jobs: std.ArrayList(lane.Order) = .empty;
+    defer jobs.deinit(a);
+    for (layers) |l| {
+        const list = switch (l.mixer) {
+            .linear => |g| [_]projection.Linear{ g.qkv, g.zba, g.out, l.gu, l.down },
+            .attention => |t| [_]projection.Linear{ t.q, t.kv, t.out, l.gu, l.down },
+        };
+        for (list) |p| try regJobs(a, &jobs, p);
+    }
+    try regJobs(a, &jobs, head);
+    if (jobs.items.len > 0) try lane.regOrder(device, jobs.items);
+}
+
+/// Packed 4/5/6-bit g64 matrices use reg order; byte codes keep their layout; 8-bit was prepared earlier.
+pub fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: projection.Linear) std.mem.Allocator.Error!void {
+    for (p.runs) |r| try regJobs(a, jobs, r.linear);
+    if (p.tfq3 != null or p.bf16 != null) return;
+    const reg_bits = p.bits == 4 or p.bits == 5 or p.bits == 6;
+    if (p.runs.len == 0 and !p.bytes and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
 }

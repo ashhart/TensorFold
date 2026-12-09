@@ -145,13 +145,13 @@ pub const Widths = struct {
         if (c.exl3) {
             const layers = try a.alloc([members]Width, c.physicalLayers());
             const ex: Width = .{ .bits = 4, .group = 0, .kind = .exl3 };
-            const bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
+            const native_bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
             for (layers) |*l| {
                 l.* = @splat(ex);
-                l[@backingInt(Member.a)] = bf16;
-                l[@backingInt(Member.b)] = bf16;
+                l[@backingInt(Member.a)] = native_bf16;
+                l[@backingInt(Member.b)] = native_bf16;
             }
-            return .{ .allocator = a, .layers = layers, .embed = bf16, .head = ex };
+            return .{ .allocator = a, .layers = layers, .embed = native_bf16, .head = ex };
         }
         if (!c.looped) {
             var formats = try affine.Formats.init(a, json);

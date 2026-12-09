@@ -33,7 +33,7 @@ test "A_log loads in bf16 or in f32, as mlx-vlm conversions store it, and refuse
 }
 
 test "a stage's uniform MLP check reads only its own layers" {
-    const four: weights.Linear = .{ .words = undefined, .pairs = undefined, .n = 64, .k = 64, .tile = 1, .slices = 1 };
+    const four: @import("projection.zig").Linear = .{ .words = undefined, .pairs = undefined, .n = 64, .k = 64, .tile = 1, .slices = 1 };
     var eight = four;
     eight.bits = 8;
     var layers = [_]weights.Layer{ weights.unowned(.linear), weights.unowned(.attention) };

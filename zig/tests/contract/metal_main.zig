@@ -128,9 +128,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mixed.deinit();
     if (wanted(o, mixed.kernel().spec.name) and @import("metal_support.zig").tensor(tensor, mixed.kernel().spec.name)) try kernels.append(a, mixed.kernel());
     try @import("metal_q27.zig").collectStack(a, device, queue, o.only, &kernels);
-    var q27_tfq3: @import("metal_q27.zig").Tfq3 = .{};
-    defer q27_tfq3.deinit(a);
-    try q27_tfq3.collect(a, device, queue, o.only, &kernels);
+    const q27_tfq3 = try @import("metal_q27.zig").Tfq3.create(a, device, queue, o.only, &kernels);
+    defer q27_tfq3.destroy();
     var rows_list: std.ArrayList(*rows_k.Row) = .empty;
     var proj_list: std.ArrayList(*affine_k.Proj) = .empty;
     defer for (rows_list.items) |r| r.deinit();

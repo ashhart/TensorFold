@@ -581,11 +581,8 @@ test "qwen27 quant: TFQ3 five-row decode closes chunk and encoder boundaries" {
     var r: mtl.Record = .{};
     var pipes = try dispatch.Pipes.initUnits(a, r.device(), false);
     defer pipes.deinit();
-    const tf: projection.Tfq3 = .{
-        .words = .{ .buffer = r.virtual() },
-        .scales = .{ .buffer = r.virtual() },
-        .tables = .{ .buffer = r.virtual() },
-    };
+    const v: projection.Ref = .{ .buffer = r.virtual() };
+    const tf: projection.Tfq3 = .{ .words = v, .scales = v, .tables = v };
     r.count = 0;
     try dispatch.encodeTfq3(&pipes, r.encoder(), tf, 3, 256, 1024, .{ .buffer = r.virtual() }, 1024, .{ .buffer = r.virtual() }, 256, 5);
     try t.expectEqual(@as(usize, 6), r.count);

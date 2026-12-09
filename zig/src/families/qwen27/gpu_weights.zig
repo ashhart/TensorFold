@@ -559,10 +559,7 @@ fn markPlain(layers: []Layer, head: *Linear) void {
     plainOne(head);
 }
 
-/// Mixed stacks keep their members in reg order: quantRuns takes them a row a launch on the lane kernels.
-fn plainOne(p: *Linear) void {
-    if (p.runs.len == 0 and p.raw == null and p.bits == 4 and p.group == 64 and p.n % 32 == 0) p.plain = true;
-}
+const plainOne = native.plainOne;
 
 /// The head's router and shared-expert gate width, read from their tensors' shapes (mtp_widths.zig), refused unequal.
 fn headRouted(b: Builder, c: cfg.Config) !widths.Width {
@@ -589,28 +586,8 @@ pub fn unowned(kind: @import("config.zig").Kind) Layer {
     } };
 }
 
-/// Tensor-unit projections leave load in lane_projection.reg_layout, the order quant_gpu's reg kernel reads.
-pub fn laneOrder(a: std.mem.Allocator, device: mtl.Device, layers: []const Layer, head: Linear) !void {
-    var jobs: std.ArrayList(lane.Order) = .empty;
-    defer jobs.deinit(a);
-    for (layers) |l| {
-        const list = switch (l.mixer) {
-            .linear => |g| [_]Linear{ g.qkv, g.zba, g.out, l.gu, l.down },
-            .attention => |t| [_]Linear{ t.q, t.kv, t.out, l.gu, l.down },
-        };
-        for (list) |p| try regJobs(a, &jobs, p);
-    }
-    try regJobs(a, &jobs, head);
-    if (jobs.items.len > 0) try lane.regOrder(device, jobs.items);
-}
-
-/// Packed 4/5/6-bit g64 matrices use reg order; byte codes keep their layout; 8-bit was prepared earlier.
-pub fn regJobs(a: std.mem.Allocator, jobs: *std.ArrayList(lane.Order), p: Linear) std.mem.Allocator.Error!void {
-    for (p.runs) |r| try regJobs(a, jobs, r.linear);
-    if (p.tfq3 != null or p.bf16 != null) return;
-    const reg_bits = p.bits == 4 or p.bits == 5 or p.bits == 6;
-    if (p.runs.len == 0 and !p.bytes and !p.plain and reg_bits and p.group == 64 and p.n % 32 == 0) try jobs.append(a, .{ .w = .{ .buf = p.words.buffer, .off = p.words.offset }, .n = p.n, .k = p.k, .bits = p.bits });
-}
+pub const laneOrder = native.laneOrder;
+pub const regJobs = native.regJobs;
 
 pub fn ref(t: Tensor) Ref {
     return .{ .buffer = t.buffer, .offset = t.offset };

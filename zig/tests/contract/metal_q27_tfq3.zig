@@ -11,7 +11,20 @@ const g = contract.gates;
 const rig_ = @import("rig.zig");
 
 pub const Suite = struct {
+    a: std.mem.Allocator = undefined,
     probes: std.ArrayList(*Probe) = .empty,
+    pub fn create(a: std.mem.Allocator, d: mtl.Device, q: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !*Suite {
+        const s = try a.create(Suite);
+        s.* = .{ .a = a };
+        errdefer s.destroy();
+        try s.collect(a, d, q, only, kernels);
+        return s;
+    }
+    pub fn destroy(s: *Suite) void {
+        const a = s.a;
+        s.deinit(a);
+        a.destroy(s);
+    }
     pub fn collect(s: *Suite, a: std.mem.Allocator, d: mtl.Device, q: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !void {
         for (catalogue.names, 0..) |symbol, i| for ([_]bool{ false, true }) |bad| {
             const name = try std.fmt.allocPrint(a, "{s}qwen27 tfq3 {s}", .{ if (bad) "control: " else "", symbol });
