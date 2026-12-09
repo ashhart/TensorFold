@@ -19,6 +19,13 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const handoff_run = b.addRunArtifact(b.addTest(.{ .root_module = handoff_geometry, .filters = &.{"handoff geometry:"} }));
     b.step("test-handoff-geometry-cuda-host", "Published configs against the CUDA producer geometry gate without devices").dependOn(&handoff_run.step);
     step.dependOn(&handoff_run.step);
+    const keep_fail = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/kv_share_keep_test.zig"), .target = host }) }));
+    const keep_core = b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{"a failed keep leaves"} }));
+    const keep_step = b.step("test-kv-share-keep-failure-host", "Store-backed prompt keeps fail the pass on table-write errors");
+    keep_step.dependOn(&keep_core.step);
+    keep_step.dependOn(&keep_fail.step);
+    step.dependOn(&keep_core.step);
+    step.dependOn(&keep_fail.step);
     const head_prune = b.addRunArtifact(b.addTest(.{ .root_module = mods.qwen35, .filters = &.{"DFlash head pruning:"} }));
     head_prune.has_side_effects = true;
     b.step("test-qwen35-draft-head-host", "Bounded draft trees retain identical ids, parents and chances").dependOn(&head_prune.step);

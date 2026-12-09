@@ -231,13 +231,36 @@ const Written = struct {
     ids: [4]u32 = @splat(0),
     from: usize = 99,
     cap: usize = 0, // pages a forward may reach: a write ends the table, as mapPages sets caps
+    fail: bool = false,
     fn write(ctx: *anyopaque, ids: []const u32, from: usize) anyerror!void {
         const w: *Written = @ptrCast(@alignCast(ctx));
+        if (w.fail) return error.TableWrite;
         w.from = from;
         w.cap = ids.len;
         @memcpy(w.ids[from..][0 .. ids.len - from], ids[from..]);
     }
 };
+
+test "a failed keep leaves the lease and the store's pages unshared" {
+    var pool = try kv.Pool.init(testing.allocator, 8, 1);
+    defer pool.deinit();
+    var held: [2]u32 = undefined;
+    try testing.expect(pool.hold(&held));
+    var l: kv.Lease = .{};
+    defer pool.finish(&l);
+    try pool.promise(&l, 4);
+    try pool.cover(&l, 4, null);
+    const own = try testing.allocator.dupe(u32, l.ids.items);
+    defer testing.allocator.free(own);
+    var stub: Stub = .{ .held = held };
+    const p: Prompts = .{ .ctx = &stub, .vtable = &Stub.vtable };
+    var w: Written = .{ .fail = true };
+    var owner: u8 = 0;
+    try testing.expectError(error.TableWrite, p.keepPages(testing.allocator, &pool, &l, .of(&.{ 1, 2, 3 }), 512, &owner, 256, .{ .ctx = &w, .write = Written.write }));
+    try testing.expectEqualSlices(u32, own, l.ids.items);
+    for (held) |id| try testing.expectEqual(@as(u32, 1), pool.holders(id));
+    for (held) |id| pool.release(id);
+}
 
 test "keeping swaps the store's pages in and writes the whole table: a table of the prefix alone hides the rest" {
     var pool = try kv.Pool.init(testing.allocator, 8, 1);
