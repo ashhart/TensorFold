@@ -47,4 +47,5 @@ test {
     _ = @import("tfq6_abi.zig");
     _ = @import("hazard.zig");
     _ = @import("commands_test.zig");
+    _ = @import("dispatch_cache.zig");
 }
