@@ -1,6 +1,7 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 const uint NH = 16u;
 const uint NK = 2u;
@@ -52,21 +53,21 @@ const uint GROUPS = 4u;
 layout(set = 0, binding = 2, std430) readonly buffer InverseRope { float v[]; } inv;
 const uint INV = 2u;
 #endif
-shared float reduction[256];
+shared float reduction[8]; // one root per 32-lane group; GROUPS never exceeds 8
 
 float rms(float x, uint width) {
     uint t = gl_LocalInvocationID.x;
-    reduction[t] = x * x;
-    barrier();
+    // The xor butterfly pairs the same lanes in the same order as the old stride-16..1
+    // shared tree, so under precise every lane holds the group's root bits.
+    precise float partial = x * x;
     for (uint d = 16u; d != 0u; d >>= 1u) {
-        if ((t & 31u) < d) {
-            precise float pair = reduction[t] + reduction[t + d];
-            reduction[t] = pair;
-        }
-        barrier();
+        precise float pair = partial + subgroupShuffleXor(partial, d);
+        partial = pair;
     }
+    if ((t & 31u) == 0u) reduction[t >> 5u] = partial;
+    barrier();
     precise float total = 0.0;
-    for (uint g = 0u; g < GROUPS; ++g) total += reduction[g * 32u];
+    for (uint g = 0u; g < GROUPS; ++g) total += reduction[g];
     return 1.0 / sqrt(total / float(width) + p.eps);
 }
 
@@ -152,7 +153,6 @@ layout(local_size_x = 256) in;
 layout(set = 0, binding = 0, std430) readonly buffer IndexQ { uint16_t v[]; } query;
 layout(set = 0, binding = 1, std430) readonly buffer Pool { uint16_t v[]; } pool;
 layout(set = 0, binding = 2, std430) writeonly buffer Scores { float v[]; } scores;
-shared float reduction[256];
 
 void main() {
     uint r = gl_WorkGroupID.y;
@@ -171,17 +171,14 @@ void main() {
                 dot = fma(q, k, dot);
             }
         }
-        reduction[t] = dot;
-        barrier();
+        // The xor butterfly pairs the same lanes in the same order as the old
+        // stride-16..1 shared tree: every lane ends with its group's root bits.
+        precise float partial = dot;
         for (uint d = 16u; d != 0u; d >>= 1u) {
-            if ((t & 31u) < d) {
-                precise float pair = reduction[t] + reduction[t + d];
-                reduction[t] = pair;
-            }
-            barrier();
+            precise float pair = partial + subgroupShuffleXor(partial, d);
+            partial = pair;
         }
-        total += max(reduction[t & ~31u], 0.0);
-        barrier();
+        total += max(partial, 0.0);
     }
     if (b < complete && t % 32u == 0u) scores.v[p.at[2] + r * p.score_stride + b] = total / sqrt(float(DI));
 }
