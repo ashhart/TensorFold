@@ -40,8 +40,7 @@ pub const Graphs = struct {
     pub fn staticReplay(g: *Graphs) !bool {
         if (g.static_replay) |enabled| return enabled;
         const env = @import("sys").environment;
-        const name = "TF_INKLING2_STATIC_GRAPH";
-        g.static_replay = try env.value(bool, name, (env.Process{}).get(name), false);
+        g.static_replay = try env.value(bool, "TF_INKLING2_STATIC_GRAPH", (env.Process{}).get("TF_INKLING2_STATIC_GRAPH"), false);
         return g.static_replay.?;
     }
 
