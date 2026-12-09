@@ -67,9 +67,10 @@ pub fn pick(e: anytype, logits: u64, sums: bool) !chance.Pick {
     try enqueue(e, logits, e.pairs.ptr, sums);
     try e.waiter.synchronize(e.stream);
     try e.checkGathers();
+    const world = e.share.world;
     var all: [ranks.max_world][4]u32 = undefined; // Engine.init refuses a larger world
-    try cuda.memory.download(e.d, e.pairs.ptr, std.mem.asBytes(&all)[0 .. e.share.world * pair_bytes]);
-    return chance.pick(all[0..e.share.world], sums);
+    try cuda.memory.download(e.d, e.pairs.ptr, std.mem.asBytes(&all)[0 .. world * pair_bytes]);
+    return chance.pick(all[0..world], sums);
 }
 
 /// The unchanged top-1 and rank gather into an owned pick slot, with no host read or stream drain.
