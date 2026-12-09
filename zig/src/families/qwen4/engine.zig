@@ -319,7 +319,8 @@ pub fn Engine(comptime G: type) type {
         }
         pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null;
+            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
+            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and can_last_only;
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;

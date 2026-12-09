@@ -66,9 +66,9 @@ pub fn Kernels(comptime M: type) type {
             gu_swiglu: M.Pipeline,
             hc_up_mix: M.Pipeline,
             hc_down_inject: M.Pipeline,
-            fn load(device: M.Device) ?NaxPipes {
+            fn load(device: M.Device, metal4: bool) ?NaxPipes {
                 if (comptime !@hasDecl(M.Device, "tensorUnits") or !@hasDecl(M.Library, "fromSourceNoLog") or !@hasDecl(M.Pipeline, "initOptional")) return null;
-                if (!device.tensorUnits()) return null;
+                if (!metal4 or !device.tensorUnits()) return null;
                 const lib = M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx()) catch return null;
                 defer lib.deinit();
                 const gemm = M.Pipeline.initOptional(device, lib, "qwen4_bf16_nax_gemm", false) catch return null;
@@ -96,16 +96,16 @@ pub fn Kernels(comptime M: type) type {
         nax: ?NaxPipes = null,
         count: usize = 0,
 
-        pub fn load(device: M.Device) !Self {
+        pub fn load(device: M.Device, metal4: bool) !Self {
             if (comptime @hasDecl(M, "objc") and @hasDecl(M.objc, "Pool")) {
                 const pool = M.objc.Pool.push();
                 defer pool.pop();
-                return loadInner(device);
+                return loadInner(device, metal4);
             }
-            return loadInner(device);
+            return loadInner(device, metal4);
         }
 
-        fn loadInner(device: M.Device) !Self {
+        fn loadInner(device: M.Device, metal4: bool) !Self {
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();
             var out: Self = .{};
@@ -116,7 +116,7 @@ pub fn Kernels(comptime M: type) type {
                 out.count += 1;
                 if (pipe.simdWidth() != 32 or pipe.maxThreads() < need) return error.WeightOnlyThreads;
             }
-            out.nax = NaxPipes.load(device);
+            out.nax = NaxPipes.load(device, metal4);
             return out;
         }
 

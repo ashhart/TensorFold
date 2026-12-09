@@ -146,3 +146,44 @@ test "plan: Compact-sized 24 GiB refusal names the largest fitting cache and con
     const impossible: plan.Inventory = .{ .weights = 24 * GiB };
     try t.expectEqualStrings("", try plan.hint(&buf, &c, impossible, refused, available));
 }
+
+test "plan: wide prefill_window requires Metal 4 EXL3 and never fires for TFP6 or non-EXL3" {
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(t.allocator, @import("device_fixture.zig").config, &p);
+    defer c.deinit();
+    c.context = 32768;
+    c.layers = 40;
+    c.hidden = 2048;
+    c.vocab = 248320;
+    c.intermediate = 512;
+    c.streams = 4;
+    c.lowrank = 256;
+    c.heads = 16;
+    c.kv_heads = 2;
+    c.head_dim = 256;
+    c.index_heads = 4;
+    c.index_budget = 512;
+    c.index_ratio = 4;
+    c.key_heads = 16;
+    c.value_heads = 32;
+    c.ple_dim = 2048;
+    c.experts = 256;
+    c.top_k = 8;
+    for (0..c.layers) |layer| c.kinds[layer] = if (layer % 4 == 3) .indexed_attention else .linear_attention;
+    const available: u64 = @as(u64, 128) << 30;
+    const base: plan.Options = .{ .context = 32768, .lanes = 1, .lanes_fixed = true, .prompt_cache_gib = 0 };
+    var m4 = base;
+    m4.metal4 = true;
+    // TFP6 must stay at prefill_window = 16 (<= 128) even with Metal 4 and >= 64 GiB available.
+    const tfp6_fit = try plan.fit(&c, .{ .weights = 20 << 30, .tfp6 = true }, m4, available, &p);
+    try t.expectEqual(@as(usize, 16), tfp6_fit.plan.rows);
+    // Non-EXL3 formats (BF16 MoE / EXLR8 / dense) stay at prefill_window = 16 even with Metal 4.
+    const non_exl3_fit = try plan.fit(&c, .{ .weights = 20 << 30 }, m4, available, &p);
+    try t.expectEqual(@as(usize, 16), non_exl3_fit.plan.rows);
+    // EXL3 with Metal 4 off stays at prefill_window = 16.
+    const exl3_m3_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, base, available, &p);
+    try t.expectEqual(@as(usize, 16), exl3_m3_fit.plan.rows);
+    // EXL3 with Metal 4 on selects wide prefill_window when memory permits.
+    const exl3_m4_fit = try plan.fit(&c, .{ .weights = 20 << 30, .exl3 = true }, m4, available, &p);
+    try t.expectEqual(@as(usize, 8192), exl3_m4_fit.plan.rows);
+}

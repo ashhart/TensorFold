@@ -36,6 +36,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
     // Experts.load builds the block plan only without tensor units; its M5 NAX fallback keeps the batched kernels.
     if (std.mem.startsWith(u8, d.name, "qwen4-native blocks ")) return !device.tensorUnits();
+    if (std.mem.startsWith(u8, d.name, "qwen4-native nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "q27 cache ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
         const units = std.mem.indexOf(u8, d.name, " m5 ") != null or std.mem.indexOf(u8, d.name, " tensor ") != null;
@@ -226,7 +227,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         if (!assemble) return undefined;
         const qwen4 = @import("qwen4").family.limits_sources;
         const body = try qwen4.source(a, d.name);
-        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = body, .language = qwen4.language(d.name) };
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = if (d.offline) body else "", .language = qwen4.language(d.name) };
     }
     if (std.mem.startsWith(u8, d.name, "hc-pointwise ")) {
         if (!assemble) return undefined;

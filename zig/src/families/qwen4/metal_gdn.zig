@@ -50,9 +50,9 @@ pub fn Kernels(comptime metal: type) type {
             recur: metal.Pipeline,
             scratch: metal.Buffer,
             max_r: usize,
-            fn load(device: metal.Device, values: usize) ?ChunkNax {
+            fn load(device: metal.Device, values: usize, metal4: bool) ?ChunkNax {
                 if (comptime !@hasDecl(metal.Device, "tensorUnits") or !@hasDecl(metal.Device, "buffer") or !@hasDecl(metal.Library, "fromSourceNoLog") or !@hasDecl(metal.Pipeline, "initOptional")) return null;
-                if (!device.tensorUnits()) return null;
+                if (!metal4 or !device.tensorUnits()) return null;
                 const lib = metal.Library.fromSourceNoLog(device, chunk_nax_source, metal.CompileOptions.mlx()) catch return null;
                 defer lib.deinit();
                 const qkv = metal.Pipeline.initOptional(device, lib, "qwen4_gdn_chunk_qkv", false) catch return null;
@@ -94,9 +94,15 @@ pub fn Kernels(comptime metal: type) type {
         gate: gdn.Gate,
         control: Control = .production,
         pub fn load(device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate) !Self {
-            return loadControl(std.heap.page_allocator, device, text, keys, values, gate, .production);
+            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, false);
+        }
+        pub fn loadMetal4(device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, metal4: bool) !Self {
+            return loadInner(std.heap.page_allocator, device, text, keys, values, gate, .production, metal4);
         }
         pub fn loadControl(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control) !Self {
+            return loadInner(a, device, text, keys, values, gate, control, false);
+        }
+        fn loadInner(a: std.mem.Allocator, device: metal.Device, text: []const u8, keys: usize, values: usize, gate: gdn.Gate, control: Control, metal4: bool) !Self {
             _ = try gdn.sizes(.{ .rows = 1, .keys = keys, .values = values, .eps = 1e-6 });
             if (values > std.math.maxInt(i32) / (16 * 514)) return error.Qwen4GdnShape;
             const controlled = try @import("gdn_control_source.zig").metal(a, text, control);
@@ -116,7 +122,7 @@ pub fn Kernels(comptime metal: type) type {
                 if (fast_step) |p| p.deinit();
                 if (fast_r1) |p| p.deinit();
             }
-            if (control == .production) if (comptime @hasDecl(metal.Device, "tensorUnits")) {
+            if (control == .production and metal4) if (comptime @hasDecl(metal.Device, "tensorUnits")) if (device.tensorUnits()) {
                 if (metal.Library.fromSource(device, fast_source, metal.CompileOptions.mlx())) |flib| {
                     defer flib.deinit();
                     if (metal.Pipeline.init(device, flib, "qwen4_gdn_step_r1_split", false)) |fr1| {
@@ -150,8 +156,11 @@ pub fn Kernels(comptime metal: type) type {
                     } else |_| {}
                 } else |_| {}
             };
-            const chunk_nax = if (control == .production) ChunkNax.load(device, values) else null;
+            const chunk_nax = if (control == .production) ChunkNax.load(device, values, metal4) else null;
             return .{ .device = device, .pipe = pipe, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
+        }
+        pub fn supportsLastOnly(self: *const Self) bool {
+            return self.fast_step != null and self.fast_norm != null;
         }
         /// The owner drains its queue before releasing a recurrence used by queued work.
         pub fn deinit(self: *Self) void {
@@ -347,6 +356,7 @@ pub fn Kernels(comptime metal: type) type {
                 encoder.barrier();
                 return;
             };
+            if (last_only and p.rows > 1) return error.Qwen4GdnShape;
             encoder.setPipeline(self.pipe);
             if (self.control == .repeat) @import("metal_control.zig").bind(encoder, repeat);
             for (views[0..7], 0..) |view, i| encoder.setBuffer(view.buffer, view.offset, i);

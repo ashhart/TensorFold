@@ -77,6 +77,9 @@ const P = struct {
     pub fn healthy(_: *const Self) bool {
         return true;
     }
+    pub fn isMetal4(p: *const Self) bool {
+        return p.storage.queue.isMetal4();
+    }
     pub fn close(p: *Self) !void {
         try p.commands.deinit();
         p.storage.queue.deinit();
