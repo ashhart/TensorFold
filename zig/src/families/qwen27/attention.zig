@@ -158,6 +158,7 @@ pub const Scratch = struct {
     buffers: [std.enums.values(Field).len]mtl.Buffer,
     limits: Limits,
     tiles: u32,
+    prefix_tiles: u32,
     chunks: u32,
     tail_chunks: u32,
     chunk_rows: usize,
@@ -175,7 +176,7 @@ pub const Scratch = struct {
             made += 1;
         }
         @memset(buffers[@backingInt(Field.pick)].slice(u32, 12), 0); // the pick clears the flag after each read
-        return .{ .buffers = buffers, .limits = limits, .tiles = layout.tiles, .chunks = layout.chunks, .tail_chunks = layout.tail_chunks, .chunk_rows = layout.chunk_rows };
+        return .{ .buffers = buffers, .limits = limits, .tiles = layout.tiles, .prefix_tiles = layout.prefix_tiles, .chunks = layout.chunks, .tail_chunks = layout.tail_chunks, .chunk_rows = layout.chunk_rows };
     }
     pub fn checkPrompt(s: *const Scratch, chunks: u32, tiles: u32, shared: bool) !void {
         if (chunks > s.chunks or tiles > s.tiles) return error.AttentionLimits;
@@ -245,6 +246,8 @@ pub const Attention = struct {
     prefix: [32]mtl.Pipeline, // q27_attn_prefix_1 to _16, then q27_attn_prefix_masked_1 to _16
     io: [14]mtl.Pipeline,
     prompt: ?[6]mtl.Pipeline, // promptPipelines: tensor ops on the M5, simdgroup matrices before it
+    prompt_stream: ?[2]mtl.Pipeline = null, // streaming FlashAttention prompt kernels (zero PO/merge)
+    prompt_stream_sg: u32 = 4,
     units: bool,
     /// Q27_JOIN's pack_b, tail and merges (attention_join.pipelines), taken for a plan with pairs (Plan.pair)
     join: ?[4]mtl.Pipeline = null,
@@ -267,10 +270,33 @@ pub const Attention = struct {
             n += 1;
         }
         const units = device.tensorUnits();
-        return .{ .prefix = p, .io = io, .prompt = promptPipelines(device, library, units) catch |err| if (units) return err else null, .units = units };
+        const stream_sg: u32 = if (std.c.getenv("TF_Q27_ATTN_SG")) |raw| blk: {
+            const v = std.fmt.parseInt(u32, std.mem.span(raw), 10) catch 4;
+            break :blk if (v == 2 or v == 4 or v == 8) v else 4;
+        } else 4;
+        const prompt_stream: ?[2]mtl.Pipeline = if (units) blk: {
+            const n0 = switch (stream_sg) {
+                2 => "q27_attn_prompt_stream_2",
+                4 => "q27_attn_prompt_stream_4",
+                else => "q27_attn_prompt_stream_8",
+            };
+            const n1 = switch (stream_sg) {
+                2 => "q27_attn_prompt_stream_masked_2",
+                4 => "q27_attn_prompt_stream_masked_4",
+                else => "q27_attn_prompt_stream_masked_8",
+            };
+            const p0 = mtl.Pipeline.initOptional(device, library, n0, false) catch break :blk null;
+            const p1 = mtl.Pipeline.initOptional(device, library, n1, false) catch {
+                p0.deinit();
+                break :blk null;
+            };
+            break :blk .{ p0, p1 };
+        } else null;
+        return .{ .prefix = p, .io = io, .prompt = promptPipelines(device, library, units) catch |err| if (units) return err else null, .prompt_stream = prompt_stream, .prompt_stream_sg = stream_sg, .units = units };
     }
     pub fn deinit(a: *Attention) void {
         for (a.prefix ++ a.io) |pipe| pipe.deinit();
+        if (a.prompt_stream) |pipes| for (pipes) |pipe| pipe.deinit();
         if (a.prompt) |pipes| for (pipes) |pipe| pipe.deinit();
         if (a.join) |pipes| for (pipes) |pipe| pipe.deinit();
     }
@@ -485,10 +511,25 @@ pub const Attention = struct {
         const chunks: u32 = @intCast(@divFloor(start + @as(i32, @intCast(plan.rows)) + planning.chunk - 1, planning.chunk));
         // before M5 (no shared prefix) the partials take the tail's buffers, which hold every chunk's packed rows
         const parts = if (g.shared_prefix) [3]Field{ .poa, .pma, .pla } else [3]Field{ .pob, .pmb, .plb };
-        try scratch.checkPrompt(chunks, plan.tiles, g.shared_prefix);
         const args = PromptArgs{ .start = start, .rows = @intCast(plan.rows), .chunks = @intCast(chunks), .rp = @intCast(plan.tiles * 16), .key_stride = @intCast(binding.strides[0][0]), .value_stride = @intCast(binding.strides[0][1]), .scale2 = 0.0625 * std.math.log2e, .kv_heads = @intCast(g.kv_heads) };
         const pairs = prompt_threads / 64; // simdgroup pairs, each halving the head dim of one 16-row tile
         const pick = scratch.get(.pick).buffer;
+        if (a.prompt_stream) |stream_pipes| if (g.shared_prefix) {
+            if (plan.tiles > scratch.tiles) return error.AttentionLimits;
+            const stream_pairs = a.prompt_stream_sg / 2;
+            const stream_threads = a.prompt_stream_sg * 32;
+            encodePick(e, a.prompt.?[4..6].*, binding.get(.caches), args, pick, .{ g.kv_heads, 1, (plan.tiles + stream_pairs - 1) / stream_pairs });
+            for (stream_pipes, [_]usize{ 16, 28 }) |pipe, at| {
+                e.setPipeline(pipe);
+                bind(e, .{ scratch.get(.qa), binding.get(.caches) });
+                e.setValue(args, 2);
+                e.setBuffer(out.buffer, out.offset, 3);
+                e.dispatchIndirect(pick, at, mtl.Size.of(stream_threads, 1, 1));
+            }
+            e.barrier();
+            return;
+        };
+        try scratch.checkPrompt(chunks, plan.tiles, g.shared_prefix);
         encodePick(e, a.prompt.?[4..6].*, binding.get(.caches), args, pick, .{ g.kv_heads, chunks, (plan.tiles + pairs - 1) / pairs });
         for ([_]usize{ 0, 3 }, [_]usize{ 16, 28 }) |which, at| { // one of the two grids is empty: no barrier between
             e.setPipeline(a.prompt.?[which]);
@@ -521,6 +562,7 @@ pub const Attention = struct {
         e.barrier();
         const scale: f32 = 0.0625;
         if (plan.prefix_chunks > 0) {
+            if (g.shared_prefix and plan.tiles > scratch.prefix_tiles) return error.AttentionLimits;
             const sg: u32 = @min(plan.tiles, if (a.units) @as(u32, 2) else if (plan.prefix_chunks >= 64) @as(u32, 6) else 4); // a pair a tile; tensor units take two a group, older chips six on a long cache
             // a stream of one row sees every key its tile reads; only a stream of rows can mask a value
             e.setPipeline(a.prefix[if (plan.rows > plan.streams) 16 + sg - 1 else sg - 1]);

@@ -28,7 +28,12 @@ pub fn fit(c: Config, capacity: u32, window: u32, streams: u32, units: bool, rin
 /// Startup's prompt rows for TF_PROMPT_ROWS `value`: the request if it fits (always when named), at least the window.
 pub fn rows(f: memory.Fit, generation: u32, window: u32, value: ?[]const u8) !u32 {
     const geometry = try Geometry.fromConfig(f.config, f.shared);
-    const wanted = if (f.config.looped) prompt_rows.requestedModel(generation, f.config.moe(), f.config.looped, value) else prompt_rows.frameRequested(generation, f.config.moe(), value, geometry);
+    const wanted = if (f.config.exl3 and f.config.moe() and generation >= 17)
+        prompt_rows.override(value) orelse 2048
+    else if (f.config.looped)
+        prompt_rows.requestedModel(generation, f.config.moe(), f.config.looped, value)
+    else
+        prompt_rows.frameRequested(generation, f.config.moe(), value, geometry);
     return @max(window, try f.choose(wanted, prompt_rows.override(value) != null));
 }
 
