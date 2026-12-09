@@ -30,8 +30,8 @@ pub const Case = struct {
         c.rig.deinit();
         c.base.deinit(c.rig.gpu.gpa);
     }
+    const vt = ct.gates.hooks(Case);
     pub fn kernel(c: *Case) ct.gates.Kernel {
-        const vt = ct.gates.hooks(Case);
         return .{ .spec = .{ .name = c.symbol, .accum = .none, .depth = depth, .out = .raw, .nan = .{ .stated = "the old A8 batched pipeline's exact BF16 bytes, including non-finite rows" }, .replaces = "tfq6 batched A8 GU then down, BF16 scratch and output", .served = &served }, .ctx = c, .vt = &vt, .control = if (c.bad_words) .shapes else null };
     }
     pub fn prepare(c: *Case, shape: ct.spec.Shape, fill: ct.gates.Fill, seed: u64) !bool {
