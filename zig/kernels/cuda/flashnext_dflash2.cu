@@ -9,6 +9,8 @@ namespace {
 constexpr int QH = 16;
 constexpr int KVH = 2;
 constexpr int G = 8;
+constexpr int G_SUB = 4;
+constexpr int G_SPLITS = G / G_SUB;
 constexpr int HD = 128;
 constexpr int CHUNK = 128;
 constexpr int PART = 132;
@@ -181,16 +183,17 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend(
     const uint16_t* __restrict__ q, const uint16_t* __restrict__ kb, const uint16_t* __restrict__ vb,
     const uint16_t* __restrict__ k_ring, const uint16_t* __restrict__ v_ring, const DraftMeta* __restrict__ meta,
     AttendArgs a, float* __restrict__ part) {
-  const int kh = blockIdx.x, row = blockIdx.y, chunk = blockIdx.z, lane = threadIdx.x;
+  const int blk = blockIdx.x, kh = blk / G_SPLITS, g0 = (blk % G_SPLITS) * G_SUB;
+  const int row = blockIdx.y, chunk = blockIdx.z, lane = threadIdx.x;
   const uint32_t anchor = meta->anchor, from = meta->from, lo = meta->lo, retained = meta->retained, keys = meta->keys;
-  if (kh >= KVH || row >= (int)a.rows || (uint32_t)chunk * CHUNK >= keys) return;
+  if (blk >= KVH * G_SPLITS || row >= (int)a.rows || (uint32_t)chunk * CHUNK >= keys) return;
   const uint32_t reach = anchor + row + 1;
   const uint32_t row_lo = max(from, reach > a.window ? reach - a.window : 0u);
-  const uint16_t* qr = q + ((size_t)row * QH + kh * G) * HD;
-  V4 out[G];
-  float maximum[G], total[G];
+  const uint16_t* qr = q + ((size_t)row * QH + kh * G + g0) * HD;
+  V4 out[G_SUB];
+  float maximum[G_SUB], total[G_SUB];
 #pragma unroll
-  for (int g = 0; g < G; ++g) {
+  for (int g = 0; g < G_SUB; ++g) {
     maximum[g] = -CUDART_INF_F;
     total[g] = 0.f;
     out[g] = {0.f, 0.f, 0.f, 0.f};
@@ -200,9 +203,9 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend(
     const uint32_t key = base + lane;
     const bool in_range = key < last, is_ctx = key < retained;
     const bool live = in_range && (!is_ctx || lo + key >= row_lo);
-    float dot[G];
+    float dot[G_SUB];
 #pragma unroll
-    for (int g = 0; g < G; ++g) dot[g] = 0.f;
+    for (int g = 0; g < G_SUB; ++g) dot[g] = 0.f;
     uint32_t row_off = 0;
     if (in_range) {
       const uint32_t krow = is_ctx ? (lo + key) % a.ring : key - retained;
@@ -212,15 +215,15 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend(
       for (int d = 0; d < 32; ++d) {
         const V4 kv = load4(kp + d * 4);
 #pragma unroll
-        for (int g = 0; g < G; ++g) {
+        for (int g = 0; g < G_SUB; ++g) {
           const V4 qv = load4(qr + (g * 32 + d) * 4);
           dot[g] = __fmaf_rn(qv.w, kv.w, __fmaf_rn(qv.z, kv.z, __fmaf_rn(qv.y, kv.y, __fmaf_rn(qv.x, kv.x, dot[g]))));
         }
       }
     }
-    float p[G];
+    float p[G_SUB];
 #pragma unroll
-    for (int g = 0; g < G; ++g) {
+    for (int g = 0; g < G_SUB; ++g) {
       float score = live ? dot[g] * a.scale : -CUDART_INF_F;
       bool nan = isnan(maximum[g]) || __any_sync(0xffffffffu, isnan(score));
       float mx = score;
@@ -246,7 +249,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend(
       const uint16_t* vp = (base + j < retained ? v_ring : vb) + off;
       const V4 x = seen ? load4(vp + lane * 4) : V4{0.f, 0.f, 0.f, 0.f};
 #pragma unroll
-      for (int g = 0; g < G; ++g) {
+      for (int g = 0; g < G_SUB; ++g) {
         const float weight = __shfl_sync(0xffffffffu, p[g], j);
         out[g] = {__fmaf_rn(weight, x.x, out[g].x), __fmaf_rn(weight, x.y, out[g].y),
                   __fmaf_rn(weight, x.z, out[g].z), __fmaf_rn(weight, x.w, out[g].w)};
@@ -254,8 +257,8 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend(
     }
   }
 #pragma unroll
-  for (int g = 0; g < G; ++g) {
-    float* o = part + ((((size_t)row * KVH + kh) * a.chunks + chunk) * G + g) * PART;
+  for (int g = 0; g < G_SUB; ++g) {
+    float* o = part + ((((size_t)row * KVH + kh) * a.chunks + chunk) * G + g0 + g) * PART;
     *reinterpret_cast<float4*>(o + lane * 4) = make_float4(out[g].x, out[g].y, out[g].z, out[g].w);
     if (lane == 0) {
       o[HD] = maximum[g];
@@ -291,7 +294,7 @@ extern "C" __global__ void __launch_bounds__(32) tf_fn_df2_attend_merge(
   else store4(out + qi, {acc.x / total, acc.y / total, acc.z / total, acc.w / total});
 }
 
-extern "C" __global__ void tf_fn_df2_silu_mul(
+extern "C" __global__ void __launch_bounds__(256) tf_fn_df2_silu_mul(
     const uint16_t* __restrict__ gate, const uint16_t* __restrict__ up, ActArgs a, uint16_t* __restrict__ out) {
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= a.count) return;

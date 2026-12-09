@@ -68,8 +68,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             pub const min_prompt: u32 = 512;
         };
         pub const warm_quiet: u64 = 150 * std.time.ns_per_ms; // warm turns: a reply's background pass waits for quiet
-        pub const takes_drafter = true;
-        pub const Options = struct { vision: ?@import("cuda_images.zig").NS(S).Limits = null, context: usize, drafts: bool, drafter: ?[]const u8 = null, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false, loop_adapter: ?[]const u8 = null, loop_passes: usize = 2, loop_cd_omega: ?f32 = null, loop_cd_ref_first: ?bool = null };
+        pub const takes_drafter = flashnext_geom.isQwen4Moe(S);
+        pub const Options = struct { vision: ?@import("cuda_images.zig").NS(S).Limits = null, context: usize, drafts: bool, drafter: ?[]const u8 = null, drafter_bits: u8 = 4, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false, loop_adapter: ?[]const u8 = null, loop_passes: usize = 2, loop_cd_omega: ?f32 = null, loop_cd_ref_first: ?bool = null };
         /// Living Weights' learner (--slide): lessons put neurons in each layer's pocket beside its shared expert.
         pub const slide = slide_mod.Slide(Tri);
         /// The first file a lesson would rewrite through a link, or null: a teaching copy may hard-link the others.
@@ -112,6 +112,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         }
         pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
             return bytes.placementWeightBytes(gpa, io, dir, world, rank, drafts);
+        }
+        pub fn drafterWeightBytes(_: std.mem.Allocator, _: std.Io, o: anytype) !u64 {
+            return if (o.drafts and o.drafter != null) dflash2.fixedBytes() else 0;
         }
         pub const worlds = bytes.worlds; // refused by name before admission and open, which take no others
         pub fn visionBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8, rank: u32, world: u32) !u64 {
@@ -501,7 +504,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 if (path.len == 0 or path.len > w.rows()) return error.CannotRewind;
                 for (path, 0..) |r, i| if (r != i) return error.CannotRewind;
                 const l = try self.lane(w.stream);
-                if (l.draft) |*d| try (if (self.dflash != null) dflash2.Drafter.rollback(self.engine, self.stream, &l.seq, d, path.len) else self.ops().rollback(&l.seq, d, path.len)) else if (path.len != w.rows()) return error.CannotRewind;
+                if (l.draft) |*d| try (if (self.dflash) |df| df.keepLane(self.engine, self.stream, &l.seq, d, &l.dflash, path.len) else self.ops().rollback(&l.seq, d, path.len)) else if (path.len != w.rows()) return error.CannotRewind;
             }
         }
 

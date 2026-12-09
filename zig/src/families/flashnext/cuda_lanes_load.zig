@@ -29,6 +29,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
+            const use_dflash = o.drafts and o.drafter != null;
+            if (use_dflash and !flashnext_geom.isQwen4Moe(S)) return error.UnsupportedDFlash2Target;
+            if (use_dflash and o.tp != 1) return error.FlashNextDrafterRanksUnsupported;
+            if (use_dflash and o.slide) return error.FlashNextDrafterSlideUnsupported;
+            if (use_dflash and captured != null) return error.FlashNextDrafterCapturedUnsupported;
+            if (use_dflash and o.loop_adapter != null) return error.FlashNextDrafterLoopUnsupported;
+            if (use_dflash and o.drafter_bits != 0 and o.drafter_bits != 4) return error.FlashNextDrafterBitsUnsupported;
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
             const served = mode == .modelopt or mode == .exl3 or mode == .tfq3;
@@ -47,11 +54,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
             const page_tokens = try @import("cuda_kv_lanes.zig").NS(S).paging();
-            const use_dflash = o.drafts and o.drafter != null;
-            if (use_dflash and !flashnext_geom.isQwen4Moe(S)) return error.UnsupportedDFlash2Target;
-            if (use_dflash and o.tp != 1) return error.FlashNextDrafterRanksUnsupported;
-            if (use_dflash and captured != null) return error.FlashNextDrafterCapturedUnsupported;
-            if (use_dflash and o.loop_adapter != null) return error.FlashNextDrafterLoopUnsupported;
             if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null or use_dflash)) return error.FlashNextPagesUnsupported;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
             const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
@@ -113,6 +115,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (own.engine.loop != null) own.parts.on = false;
             // external --drafter (DFlash2) or embedded MTP head unless --no-drafts
             if (use_dflash) {
+                if (o.drafter_bits != 0) std.log.info("flashnext CUDA DFlash2: loading published BF16 weights (--drafter-bits {d}; quantized drafter weights not wired)", .{o.drafter_bits});
                 own.dflash = try dflash2.Drafter.init(gpa, io, driver, own.engine, o.drafter.?);
             } else if (o.drafts and (o.tp == 1 or o.rank == 0)) {
                 own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
@@ -187,13 +190,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.engine.carve = plan; // last: nothing after it fails, so the errdefer never closes the engine's
             }
             var facts = own.facts();
-            if (own.head != null) facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").NS(S).kvBytes(window, .full), .dtype = .bf16, .scope = .stream_limit };
+            if (own.dflash != null) {
+                facts.draft_kv = .{ .bytes = dflash2.ringBytes(), .dtype = .bf16 };
+            } else if (own.head != null) {
+                facts.draft_kv = .{ .bytes = 2 * @import("cuda_seq_bytes.zig").NS(S).kvBytes(window, .full), .dtype = .bf16, .scope = .stream_limit };
+            }
             return .{
                 .layout = own.kv.layout,
                 .vision = own.vision,
                 .backend = own.backend(),
                 .facts = facts,
-                .rows = if (own.head != null or own.dflash != null) @intCast(mtp.window()) else 2,
+                .rows = if (own.dflash != null) @intCast(@min(mtp.window(), own.engine.chunk)) else if (own.head != null) @intCast(mtp.window()) else 2,
                 .prompt_rows = @intCast(own.engine.chunk),
                 .stream_bytes = stream_bytes,
                 .carved_bytes = carved_bytes,

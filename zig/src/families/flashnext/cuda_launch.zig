@@ -51,6 +51,8 @@ pub const score = @import("cuda_score.zig").NS(served);
 pub const native = @import("cuda_lanes.zig").Namespace(served, Tri);
 /// Qwen4-35B-A3B (`qwen4_moe`): the same lane backend over the smaller shape set.
 pub const qwen4_moe_native = @import("cuda_lanes.zig").Namespace(flashnext_geom.qwen4_moe, Tri);
+pub const cuda_dflash2_config = @import("cuda_dflash2_config.zig");
+pub const cuda_dflash2_ops = @import("cuda_dflash2_ops.zig");
 /// Our own glue kernels, which every launch takes when no captured set is loaded
 pub const Glue = glue_.Glue;
 pub const batch_lanes = @import("cuda_batch_lanes.zig").NS(served);

@@ -60,6 +60,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             heads: Heads = .full,
             /// Extra pass slots past model layers (--loop-adapter): matching sequence only; no disk.
             extra: Extra = no_extra,
+            /// External DFlash2 sliding-window K/V rings saved at `at` (null when DFlash2 is inactive).
+            dflash_buf: ?cuda.DeviceBuffer = null,
+            dflash_from: u64 = 0,
+            dflash_end: u64 = 0,
         };
 
         /// Where a kept state's pieces sit in its buffer (move's order).
@@ -238,6 +242,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
             cuda.completion.drain(stream.d, stream, "a snapshot drop did not drain");
+            if (snap.dflash_buf) |*b| b.free();
             snap.buf.free();
             gpa.destroy(snap);
         }
