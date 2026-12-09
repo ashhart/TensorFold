@@ -5,7 +5,6 @@
 #include "HAP_perf.h"
 #include "contract_call.h"
 #include "guarded_buffer.h"
-#include "qproj_kernel.h"
 #include "qproj_request.h"
 #include "rms_kernel.h"
 #include "rms_request.h"
@@ -90,15 +89,16 @@ int tf_scale_contract_rpc_run_rms(remote_handle64 handle, const float *input, in
 int tf_scale_contract_rpc_run_qproj(remote_handle64 handle, const float *input, int inputLen,
                                     const unsigned char *weight, int weightLen, float *output, int outputLen,
                                     int rows, int variant, int repetitions, uint64 *cycles) {
+    const int columns = qproj_columns_for_weight(weightLen);
     if (handle != 1 || !input || !weight || !output || !cycles ||
         !valid_qproj_request(rows, variant, repetitions) || inputLen != rows * TF_QPROJ_WIDTH ||
-        weightLen != TF_QPROJ_WEIGHT_BYTES || outputLen != rows * TF_QPROJ_COLUMNS) {
+        columns == 0 || outputLen != rows * columns) {
         return TF_SCALE_BAD_ARGUMENT;
     }
     if (!valid_fp_mode()) {
         return TF_SCALE_FP_MODE_FAILURE;
     }
-    if (!tf_qproj_weights_finite(weight)) {
+    if (!tf_qproj_weights_finite(weight, weightLen)) {
         return TF_SCALE_BAD_ARGUMENT;
     }
 
@@ -106,18 +106,22 @@ int tf_scale_contract_rpc_run_qproj(remote_handle64 handle, const float *input, 
     size_t output_bytes = (size_t)outputLen * sizeof(float);
     size_t input_allocation = input_bytes + 2 * GUARD_BYTES;
     size_t output_allocation = output_bytes + 2 * GUARD_BYTES;
-    unsigned char *memory = malloc(input_allocation + output_allocation + TF_QPROJ_WEIGHT_BYTES + 2 * GUARD_BYTES);
+    const size_t weight_bytes = (size_t)weightLen;
+    unsigned char *memory = malloc(input_allocation + output_allocation + weight_bytes + 2 * GUARD_BYTES);
     if (!memory) {
         return TF_SCALE_ALLOCATION_FAILURE;
     }
     float *src = guarded_buffer(memory, input_bytes);
     float *dst = guarded_buffer(memory + input_allocation, output_bytes);
-    unsigned char *coeff = guarded_buffer(memory + input_allocation + output_allocation, TF_QPROJ_WEIGHT_BYTES);
+    unsigned char *coeff = guarded_buffer(memory + input_allocation + output_allocation, weight_bytes);
     memcpy(src, input, input_bytes);
-    memcpy(coeff, weight, TF_QPROJ_WEIGHT_BYTES);
+    memcpy(coeff, weight, weight_bytes);
     memset(dst, 0x4d, output_bytes);
 
-    void (*run)(float *, const float *, const unsigned char *, int) = variant ? tf_qproj_grouped : tf_qproj_serial;
+    void (*run)(float *, const float *, const unsigned char *, int) =
+        columns == TF_KVPROJ_COLUMNS
+            ? (variant ? tf_kvproj_grouped : tf_kvproj_serial)
+            : (variant ? tf_qproj_grouped : tf_qproj_serial);
     run(dst, src, coeff, rows);
     uint64 start = HAP_perf_get_pcycles();
     __asm__ volatile("" ::: "memory");
@@ -128,8 +132,8 @@ int tf_scale_contract_rpc_run_qproj(remote_handle64 handle, const float *input, 
     uint64 elapsed = HAP_perf_get_pcycles() - start;
     int status = TF_SCALE_INTEGRITY_FAILURE;
     if (guards_intact(src, input_bytes) && guards_intact(dst, output_bytes) &&
-        guards_intact(coeff, TF_QPROJ_WEIGHT_BYTES) && memcmp(src, input, input_bytes) == 0 &&
-        memcmp(coeff, weight, TF_QPROJ_WEIGHT_BYTES) == 0) {
+        guards_intact(coeff, weight_bytes) && memcmp(src, input, input_bytes) == 0 &&
+        memcmp(coeff, weight, weight_bytes) == 0) {
         memcpy(output, dst, output_bytes);
         *cycles = elapsed;
         status = 0;

@@ -14,7 +14,7 @@ _Static_assert(FLT_EVAL_METHOD == 0, "query projection requires binary32 operati
 
 enum {
     BLOCKS = TF_QPROJ_WIDTH / TF_QPROJ_BLOCK,
-    COLUMN_BYTES = BLOCKS * TF_QPROJ_BLOCK_BYTES,
+    COLUMN_BYTES = TF_QPROJ_COLUMN_BYTES,
     PACKED_BYTES = TF_QPROJ_BLOCK / 2,
 };
 
@@ -43,8 +43,8 @@ static inline float scale_f32(const unsigned char *block) {
     return scale;
 }
 
-int tf_qproj_weights_finite(const unsigned char *weight) {
-    for (int offset = 0; offset < TF_QPROJ_WEIGHT_BYTES; offset += TF_QPROJ_BLOCK_BYTES) {
+int tf_qproj_weights_finite(const unsigned char *weight, int bytes) {
+    for (int offset = 0; offset < bytes; offset += TF_QPROJ_BLOCK_BYTES) {
         if ((scale_bits(weight + offset) & 0x7c00u) == 0x7c00u) return 0;
     }
     return 1;
@@ -55,10 +55,10 @@ static inline float unpack(unsigned char packed, int shift, float scale) {
     return scale * (float)quantized;
 }
 
-void tf_qproj_serial(float *dst, const float *src, const unsigned char *weight, int rows) {
+static inline void project_serial(float *dst, const float *src, const unsigned char *weight, int rows, int columns) {
     for (int row = 0; row < rows; ++row) {
         const unsigned char *block = weight;
-        for (int col = 0; col < TF_QPROJ_COLUMNS; ++col) {
+        for (int col = 0; col < columns; ++col) {
             const float *input = src;
             float sum = 0.0f;
             for (int b = 0; b < BLOCKS; ++b, block += TF_QPROJ_BLOCK_BYTES) {
@@ -101,16 +101,32 @@ static inline void dot_pair(float *dst0, float *dst1, const float *src0, const f
     *dst1 = sum1;
 }
 
-void tf_qproj_grouped(float *dst, const float *src, const unsigned char *weight, int rows) {
+static inline void project_grouped(float *dst, const float *src, const unsigned char *weight, int rows, int columns) {
     const unsigned char *column = weight;
     // Each sum follows input order. A pair shares the weight or the input loads.
     if (rows == 2) {
-        for (int col = 0; col < TF_QPROJ_COLUMNS; ++col, column += COLUMN_BYTES) {
-            dot_pair(dst + col, dst + TF_QPROJ_COLUMNS + col, src, src + TF_QPROJ_WIDTH, column, column, 1);
+        for (int col = 0; col < columns; ++col, column += COLUMN_BYTES) {
+            dot_pair(dst + col, dst + columns + col, src, src + TF_QPROJ_WIDTH, column, column, 1);
         }
     } else if (rows == 1) {
-        for (int col = 0; col < TF_QPROJ_COLUMNS; col += 2, column += 2 * COLUMN_BYTES) {
+        for (int col = 0; col < columns; col += 2, column += 2 * COLUMN_BYTES) {
             dot_pair(dst + col, dst + col + 1, src, src, column, column + COLUMN_BYTES, 0);
         }
     }
+}
+
+void tf_qproj_serial(float *dst, const float *src, const unsigned char *weight, int rows) {
+    project_serial(dst, src, weight, rows, TF_QPROJ_COLUMNS);
+}
+
+void tf_qproj_grouped(float *dst, const float *src, const unsigned char *weight, int rows) {
+    project_grouped(dst, src, weight, rows, TF_QPROJ_COLUMNS);
+}
+
+void tf_kvproj_serial(float *dst, const float *src, const unsigned char *weight, int rows) {
+    project_serial(dst, src, weight, rows, TF_KVPROJ_COLUMNS);
+}
+
+void tf_kvproj_grouped(float *dst, const float *src, const unsigned char *weight, int rows) {
+    project_grouped(dst, src, weight, rows, TF_KVPROJ_COLUMNS);
 }
