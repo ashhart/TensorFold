@@ -117,6 +117,8 @@ pub const Fixture = struct {
     rows_per_thread: usize = 1,
     /// Columns a thread computes (qmm_q4_tile_rows: 2, 16 apart in a tile); 2 makes 16 threads a tile a row block.
     columns_per_thread: usize = 1,
+    /// Invocations each output element occupies (qmm_q4_vec4's coalesced teams: 32).
+    lanes_per_output: usize = 1,
     /// Planted control: rows past the last full block are not computed; gate 3 must catch it at a shape with a tail.
     skip_tail: bool = false,
     /// f32 activations: x is stored as f32 (the bf16 values widened exactly) and the output is f32.
@@ -274,7 +276,7 @@ pub const Fixture = struct {
         const p = Params{ .count = @intCast(s.rows * s.n), .output_size = @intCast(s.rows * s.n), .matrix_m = @intCast(s.rows - tail), .matrix_n = @intCast(s.n), .matrix_k = @intCast(s.k) };
         try vk.orExit(vk.upload(f.cmds, f.buffers[4], 0, f.staging, std.mem.sliceAsBytes(f.out), timeout_ns));
         const per_block = if (f.columns_per_thread == 2) (s.n + 31) / 32 * 16 else s.n;
-        const threads = (s.rows + f.rows_per_thread - 1) / f.rows_per_thread * per_block;
+        const threads = (s.rows + f.rows_per_thread - 1) / f.rows_per_thread * per_block * f.lanes_per_output;
         try vk.orExit(f.pipeline.run(f.cmds, std.mem.asBytes(&p), .{ @intCast((threads + local_size_x - 1) / local_size_x), 1, 1 }, timeout_ns));
         if (f.corrupt) |i| {
             var from: usize = 0;
