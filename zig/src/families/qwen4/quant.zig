@@ -118,7 +118,7 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
             .inst3
         else
             return p.reject("quantization_config.codebook");
-        if (o.get("out_scales")) |v| if (v != .null and !f.word(v, "always") and !f.word(v, "auto") and !f.word(v, "never"))
+        if (o.get("out_scales")) |v| if (v != .null and v != .bool and !f.word(v, "always") and !f.word(v, "auto") and !f.word(v, "never"))
             return p.reject("quantization_config.out_scales");
         return .{ .mode = .exl3, .exl3_codebook = codebook };
     }
