@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **XPU Flash Next**: add opt-in TP=2 device-side spin AllReduce (`XPU_TP_SPIN=1`) and fused hyper-connection writeback + RMSNorm (`XPU_TP_HC_FUSE=1`) (#7353).
+
 - **XPU Flash Next**: add opt-in DFlash2 vocabulary shortlist projection with hysteresis widening (`XPU_DF2_SHORTLIST=1`) and TP per-rank top-16 selection with rank-0 merge (`XPU_DF2_TP_TOPK=1`) (#7351).
 
 - **Profile**: register the four CUDA graph-replay opt-outs (`TENSORFOLD_KOLIBRI_GRAPHS`, `TENSORFOLD_DORY_GRAPHS`, `TENSORFOLD_GEMMA4_GRAPHS`, `TENSORFOLD_SPARK_GRAPHS`) so `=0` overrides appear on the startup profile line (#7364).
