@@ -18,7 +18,7 @@ pub fn tableLen(capacity: usize) usize {
 pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
     const fixed = try state.State.pagedBytesOf(gpa, &e.w, e.capacity, tableLen(e.capacity), e.settings.kv_split, e.mtp);
     // TF_GLM_KV_HOST: a page costs the device only its pooled keys (the pages themselves are in host memory)
-    const page = if (kv_host.onHost()) state.pkPageBytes(&e.w) else pageBytes(e);
+    const page = if (kv_host.onHost()) pkPageBytes(e) else pageBytes(e);
     const classes: u32 = if (e.settings.kv_split) @intCast(e.share.world) else 1; // TF_GLM_KV_SPLIT: an owner class a rank
     return .{ .fixed_bytes = fixed + extra, .token_bytes = page / state.page_rows, .page_tokens = state.page_rows, .snap_bytes = 0, .classes = classes };
 }
@@ -26,6 +26,9 @@ pub fn layout(gpa: std.mem.Allocator, e: *const Engine, extra: u64) !kv.Layout {
 /// A page's bytes for engine `e`: its cache format's parts, the target MTP head's only when it is loaded.
 pub fn pageBytes(e: *const Engine) u64 {
     return state.pageBytesOf(&e.w, e.settings.kv8, e.mtp);
+}
+fn pkPageBytes(e: *const Engine) u64 {
+    return state.shapeOfFormat(&e.w, e.settings.kv8, e.mtp).pkPageBytes();
 }
 
 /// A paged sequence of engine `e`'s format on the pages at `at`.
@@ -67,7 +70,7 @@ pub fn ownSequence(e: *Engine) !void {
 fn on(e: *const Engine, base: u64, n: usize) state.Paged {
     const at: state.Paged = .{ .kv = base, .pages = tableLen(e.capacity), .page_bytes = pageBytes(e) };
     if (!e.settings.kv_split) return at;
-    const pooled = state.pkPageBytes(&e.w);
+    const pooled = pkPageBytes(e);
     return .{ .kv = base + n * pooled, .pages = at.pages, .page_bytes = state.latentPageBytesOf(&e.w, e.settings.kv8, e.mtp), .pk = base, .pk_page = pooled, .split = true };
 }
 
@@ -113,9 +116,9 @@ pub const Pages = struct {
                 p.host = try cuda.HostBuffer.allocMapped(e.d, pages * page);
                 p.host_ptr = try p.host.?.device();
             }
-            p.pk_arena = try cuda.DeviceBuffer.alloc(e.d, pages * state.pkPageBytes(&e.w));
+            p.pk_arena = try cuda.DeviceBuffer.alloc(e.d, pages * pkPageBytes(e));
             try kv_host.prepare(e.d, page, e.capacity, e.w.config.latentRow() * 2); // made before the room was read
-            std.log.info("kv host: {d} pages ({d} MiB) in pinned host memory, pooled keys {d} MiB on the device", .{ pages, pages * page >> 20, pages * state.pkPageBytes(&e.w) >> 20 });
+            std.log.info("kv host: {d} pages ({d} MiB) in pinned host memory, pooled keys {d} MiB on the device", .{ pages, pages * page >> 20, pages * pkPageBytes(e) >> 20 });
         }
         errdefer if (p.host) |*h| h.free();
         errdefer if (p.shared) |*h| h.close();
@@ -138,7 +141,7 @@ pub const Pages = struct {
         var at = on(e, p.base(), pages);
         if (p.pk_arena) |a| {
             at.pk = a.ptr;
-            at.pk_page = state.pkPageBytes(&e.w);
+            at.pk_page = pkPageBytes(e);
         }
         for (seqs) |*q| {
             if (q.* != null) return error.SlotTaken; // attach comes before any stream
@@ -186,7 +189,7 @@ pub const Pages = struct {
     /// A page's parts, each at its region's base and stride: the whole page, or its pooled keys and latent rows.
     fn parts(p: *const Pages) [2]struct { at: u64, bytes: u64 } {
         if (!p.e.settings.kv_split) return .{ .{ .at = p.base(), .bytes = p.page }, .{ .at = 0, .bytes = 0 } };
-        const pooled = state.pkPageBytes(&p.e.w);
+        const pooled = pkPageBytes(p.e);
         return .{ .{ .at = p.base(), .bytes = pooled }, .{ .at = p.base() + p.pool.total() * pooled, .bytes = p.page - pooled } };
     }
 
