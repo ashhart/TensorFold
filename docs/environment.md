@@ -589,7 +589,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_PF_TBO_GM_SMS` | a whole count 0 or 8..48 (default 0) |
 | `TF_DSV41_STREAM_RB` | a whole count 0 / 1 / 2 / 4 (default 0) |
 | `TF_DSV41_MHC_PFDEC` | a whole count 0..64 (default 0) |
-| `TF_DSV41_PREFILL` | full or replay |
+| `TF_DSV41_PREFILL` | `full` (default, exact CED decoder suffix cone) or `replay` (opt-in bounded 128-row decoder suffix replay on CUDA and Metal) |
 | `TF_DSV41_PROMPT_TAIL` | verify or prefill |
 | `TF_DSV41_MHC_DEFER_AT` | 0 or off or exchange (case-insensitive) |
 | `TF_DSV41_MHC_DEFER_AT_ROWS` | a whole count 0..64 (default 0) |
