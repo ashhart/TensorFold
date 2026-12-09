@@ -244,7 +244,7 @@ pub const Pages = struct {
         const free_seq = for (p.used) |u| {
             if (!u) break true;
         } else false;
-        const ok = free_seq and ((p.pool.classes == 1 and n > p.pool.total()) or p.pool.fitsAny(n));
+        const ok = free_seq and ((p.pool.classes == 1 and n > p.pool.total()) or p.pool.fitsAny(n) or (p.prompts != null and @import("cuda_snapshot_refs.zig").active(p.e) and p.pool.reclaim(n)));
         p.noteWait(n, prompt, max_tokens, ok, free_seq);
         return ok;
     }

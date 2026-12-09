@@ -15,18 +15,25 @@ const Fake = struct {
     d: *const cuda.Driver,
     stream: cuda.Stream,
     c: @import("config.zig").Config,
-    cur: struct { st: State, in_head: usize = 0 },
+    cur: *types.Seq,
+    share: struct { rank: usize = 0, world: usize = 1 } = .{},
+    pages: ?*@import("cuda_pages.zig").Pages = null,
+    announce: u64 = 0,
+    dropped: std.ArrayList(u32) = .empty,
     capacity: usize = helper.cap,
     mtp: bool,
     share_pages: bool = false,
     snaps: std.AutoHashMapUnmanaged(u64, types.Snap) = .empty,
     snap_pages: ?snaps.pages.Pool = null,
 
+    pub const dropState = @import("cuda_snapshots.zig").drop;
+
     fn deinit(e: *Fake) void {
         var it = e.snaps.valueIterator();
         while (it.next()) |s| snaps.free(e, s);
         e.snaps.deinit(e.gpa);
         e.snap_pages.?.deinit();
+        e.dropped.deinit(e.gpa);
         e.cur.st.deinit();
     }
 };
@@ -64,7 +71,8 @@ test "GLM live-half disk: restored operative bytes and metadata equal fresh acro
             try fresh.restoreHost(.{ .d = &d, .handle = null }, at, mtp, &fresh_bits, .{ 0, 0 });
             const packed_image = try helper.packImage(t.allocator, &d, &fresh, &m.w.config, at, mtp, sh, if (half) h else null);
             defer t.allocator.free(packed_image);
-            var e: Fake = .{ .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .mtp = head, .cur = .{ .st = try State.initFormat(t.allocator, &d, &m.w, helper.cap, false) } };
+            var seq: types.Seq = .{ .st = try State.initFormat(t.allocator, &d, &m.w, helper.cap, false) };
+            var e: Fake = .{ .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .mtp = head, .cur = &seq };
             e.snap_pages = try snaps.pages.Pool.init(t.allocator, &d, 8 << 20, false);
             defer e.deinit();
             try e.snaps.ensureTotalCapacity(t.allocator, 1);

@@ -40,3 +40,23 @@ pub fn Snaps(comptime F: type, comptime image: ?*const api.prompt_cache.rows.Ima
         };
     };
 }
+
+// A chunk-invariant family's rows do not depend on where a pass cuts, so it keeps message starts by default.
+pub fn snapInvariant(comptime F: type) bool {
+    return @hasDecl(F, "snap_cut_invariant") and F.snap_cut_invariant;
+}
+
+/// Request-start spacing: invariant families use their grid; other families retain their opt-in switch.
+pub fn requestStep(comptime F: type) u32 {
+    if (snapInvariant(F)) return if (@hasDecl(F, "snap_grid")) F.snap_grid else F.prompt_rows;
+    if (!@hasDecl(F, "request_starts_switch")) return 0; // each family names its own opt-in, so it turns on alone
+    return requestStepFor(F, @import("profile").lookup(F.request_starts_switch));
+}
+
+/// Only exact 1 turns message starts on; the family's `request_starts_default_on` cannot.
+pub fn requestStepFor(comptime F: type, value: ?[]const u8) u32 {
+    if (value) |v| {
+        if (!std.mem.eql(u8, v, "1")) return 0;
+    } else if (!@hasDecl(F, "request_starts_default_on") or !F.request_starts_default_on) return 0;
+    return if (@hasDecl(F, "request_starts") and F.request_starts) F.snap_grid else 0;
+}
