@@ -133,6 +133,7 @@ pub fn priceWindows(ptr: *anyopaque, io: std.Io, _: *const cuda.Context, _: []co
     try own.b.measure(io);
     const c = own.b.costs[0..own.b.timed];
     std.log.info("ernie5_5: a verify window of 1 row {d:.2} ms, of {d} rows {d:.2} ms", .{ c[0].ms, c.len, c[c.len - 1].ms });
+    if (own.b.halves) std.log.info("ernie5_5: a greedy window of 1 row on the head's halves {d:.2} ms", .{own.b.greedy_ms});
     var out = facts;
     out.window_costs = c;
     return out;

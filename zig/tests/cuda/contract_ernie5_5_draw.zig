@@ -1,4 +1,4 @@
-//! ERNIE 5.5's target draw (ernie5_5/head.cu) under the contract: each row's greedy token, as the host's draw takes it.
+//! ERNIE 5.5's target draw (ernie5_5/head.cu) under the contract: each row's greedy token and logit, as the host's.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -10,14 +10,15 @@ const contract = core.contract;
 const c = contract.spec;
 const g = contract.gates;
 
-/// A planted fault: ties taken to the higher index.
-pub const Fault = enum { none, upper };
+/// A planted fault: ties taken to the higher index, or each row's first logit as its top.
+pub const Fault = enum { none, upper, first_top };
 
 pub const Entry = struct { name: []const u8, symbol: [:0]const u8, fault: Fault = .none };
 
 pub const entries = [_]Entry{
-    .{ .name = "cuda ernie5_5 head tf_ernie55_draw (each fp32 row's lowest greatest index, -0 equal to +0)", .symbol = "tf_ernie55_draw" },
+    .{ .name = "cuda ernie5_5 head tf_ernie55_draw (each fp32 row's lowest greatest index and its logit, -0 equal to +0)", .symbol = "tf_ernie55_draw" },
     .{ .name = "control: ernie5_5 draw taking the highest index of the greatest", .symbol = "tf_ctl_ernie55_draw_upper", .fault = .upper },
+    .{ .name = "control: ernie5_5 draw writing each row's first logit as its top", .symbol = "tf_ctl_ernie55_draw_first_top", .fault = .first_top },
 };
 
 /// Logits above every random one, tied in each row at two of its own places.
@@ -30,7 +31,7 @@ fn noSums(_: c.Shape) usize {
     return 0;
 }
 
-const rule = "the host's first largest logit of each row, -0 equal to +0; a non-finite logit: fault 1, pick 0";
+const rule = "the host's first largest logit of each row, -0 equal to +0, and the logit there; a non-finite logit: fault 1, pick 0";
 
 pub fn spec(e: Entry) c.Spec {
     const tiles = [3]c.Tile{ .{ .size = 8 }, .{ .size = ernie.pick_threads }, .{} };
@@ -58,7 +59,7 @@ pub const Draw = struct {
     shape: c.Shape = undefined,
     z: []f32 = &.{}, // [rows][n] logits
     dev: u64 = 0,
-    out: [2]u64 = @splat(0), // the picks, the faults
+    out: [3]u64 = @splat(0), // the picks, the faults, the picks' logits
     msg: [200]u8 = undefined,
 
     const vt = g.hooks(Draw);
@@ -107,17 +108,17 @@ pub const Draw = struct {
             };
         }
         self.dev = try self.rig.input(std.mem.sliceAsBytes(self.z));
-        self.out = .{ try self.rig.output(shape.rows * 4), try self.rig.output(shape.rows * 4) };
+        self.out = .{ try self.rig.output(shape.rows * 4), try self.rig.output(shape.rows * 4), try self.rig.output(shape.rows * 4) };
         return true;
     }
 
     pub fn run(self: *Draw) !void {
-        try ernie.launchDraw(self.f, self.rig.s, .{ .logits = self.dev, .vocab = self.shape.n, .rows = self.shape.rows, .out = self.out[0], .fault = self.out[1] });
+        try ernie.launchDraw(self.f, self.rig.s, .{ .logits = self.dev, .vocab = self.shape.n, .rows = self.shape.rows, .out = self.out[0], .fault = self.out[1], .top = self.out[2] });
         try self.rig.s.synchronize();
     }
 
     pub fn count(self: *Draw) usize {
-        return self.shape.rows * 8;
+        return self.shape.rows * 12;
     }
 
     pub fn reference(_: *Draw, w: []f64, mag: []f64) !void {
@@ -129,7 +130,7 @@ pub const Draw = struct {
         return try std.fmt.bufPrint(&self.msg, fmt, args);
     }
 
-    /// Each row's host pick and fault to the byte.
+    /// Each row's host pick and fault to the byte, and the logit at the pick to the bit.
     pub fn check(self: *Draw, _: g.Gate) !?[]const u8 {
         const got = try self.rig.outputBytes();
         const rows = self.shape.rows;
@@ -137,10 +138,13 @@ pub const Draw = struct {
         for (0..rows) |r| {
             const found = std.mem.readInt(i32, got[r * 4 ..][0..4], .little);
             const fault = std.mem.readInt(i32, got[(rows + r) * 4 ..][0..4], .little);
+            const logit = std.mem.readInt(u32, got[(2 * rows + r) * 4 ..][0..4], .little);
             const p = want(self.z[r * n ..][0..n]);
             const pick: usize = p orelse 0;
             if (found != @as(i32, @intCast(pick))) return self.fail("row {d} picked {d}, the host picks {d}", .{ r, found, pick });
             if (fault != @intFromBool(p == null)) return self.fail("row {d}'s fault {d} where its logits are {s}", .{ r, fault, if (p == null) "not all finite" else "finite" });
+            const at: u32 = @bitCast(self.z[r * n + pick]);
+            if (logit != at) return self.fail("row {d}'s top 0x{x:0>8}, its logit at {d} is 0x{x:0>8}", .{ r, logit, pick, at });
         }
         return null;
     }
@@ -171,7 +175,7 @@ pub const Set = struct {
     }
 };
 
-/// The draw's gates 1-4 and its control alone.
+/// The draw's gates 1-4 and its controls alone.
 pub fn run(gpu: check_.Gpu) !void {
     const a = gpu.gpa;
     var s = try cuda.Stream.init(gpu.d, false);

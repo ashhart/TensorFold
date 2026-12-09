@@ -42,8 +42,8 @@ pub const Head = struct {
 /// The pick's buffers and sizes.
 pub const Pick = struct { logits: u64, bias: u64, vocab: usize, k: multimax.Coeffs, w1: u64, rank: usize, ev: u64, out: u64, fault: u64 };
 
-/// The draw's buffers: `rows` fp32 rows of `vocab`, an i32 a row for the pick and the fault.
-pub const Draw = struct { logits: u64, vocab: usize, rows: usize, out: u64, fault: u64 };
+/// The draw's buffers: `rows` fp32 rows of `vocab`; a row's pick and fault (i32) and its logit (0: none).
+pub const Draw = struct { logits: u64, vocab: usize, rows: usize, out: u64, fault: u64, top: u64 = 0 };
 
 /// `f`, tf_ernie55_multimax or an entry of the image with its arguments, over n logits at x.
 pub fn launch(f: cuda.Function, s: cuda.Stream, x: u64, n: usize, k: multimax.Coeffs) !void {
@@ -81,5 +81,6 @@ pub fn launchDraw(f: cuda.Function, s: cuda.Stream, p: Draw) !void {
     a.add(@as(i64, @intCast(p.vocab)));
     a.add(p.out);
     a.add(p.fault);
+    a.add(p.top);
     try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(p.rows) }, .block = .{ .x = pick_threads } }, s, &a);
 }
