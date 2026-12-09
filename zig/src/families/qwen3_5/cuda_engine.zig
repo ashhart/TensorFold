@@ -173,6 +173,7 @@ pub const Engine = struct {
     hop: ?stage_fwd.Hop = null, // pipeline stage ring and host boundary
     boundary: ?cuda.HostBuffer = null,
     held: ?*stage_fwd.Held = null, // rank 0 with rounds in flight: head reads later
+    stage_keep: ?Keep = null, // a served ring's rank 0: what its lanes keep of the round (cuda_ring.zig)
     pub const ids_at = Round.ids_at;
     pub const segs_at = Round.segs_at;
     pub const rowseg_at = Round.rowseg_at;
@@ -278,6 +279,7 @@ pub const Engine = struct {
         e.hop = null;
         e.boundary = null;
         e.held = null;
+        e.stage_keep = null;
         e.stream = try cuda.Stream.init(d, true);
         errdefer e.stream.deinit();
         if (span != null) e.boundary = try cuda.HostBuffer.alloc(d, stage_fwd.bytes(g.hidden, grid_rows));

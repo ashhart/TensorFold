@@ -173,6 +173,7 @@
     "TF_SLIDE_FIT_GIB",
     "TF_SLIDE_FIT_REDUCE",
     "TF_SLIDE_POCKET_KEY",
+    "TF_STAGE_RANK",
     "TF_TIMING",
     "TF_X_DRAFT_ATTN_KV",
     "TF_X_DRAFT_CACHE",
@@ -3304,6 +3305,12 @@
       "name": "TF_SLIDE_POCKET_KEY",
       "kind": "environment",
       "reason": "Learning/pocket identity key, not a serving execution selector.",
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_STAGE_RANK",
+      "kind": "environment",
+      "reason": "Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before.",
       "family": "qwen35"
     },
     {

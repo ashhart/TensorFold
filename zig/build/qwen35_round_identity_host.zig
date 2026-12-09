@@ -2,7 +2,7 @@
 const std = @import("std");
 pub fn wire(b: *std.Build, qwen: *std.Build.Module, fake: *std.Build.Module) void {
     const source = @embedFile("../src/families/qwen3_5/cuda_native.zig");
-    const begin = std.mem.indexOf(u8, source, "    const e = try E.Engine.initFull(") orelse @panic("native engine init missing");
+    const begin = std.mem.indexOf(u8, source, "    const e = ring_start.e orelse try E.Engine.initFull(") orelse @panic("native engine init missing");
     const end = std.mem.indexOfPos(u8, source, begin, "    if (o.prompt_int8) {") orelse @panic("native post-init boundary missing");
     const body = source[begin..end];
     const core = qwen.import_table.get("core").?;
@@ -20,6 +20,8 @@ pub fn wire(b: *std.Build, qwen: *std.Build.Module, fake: *std.Build.Module) voi
         \\const fitOf = E.fitOf;
         \\pub fn run(gpa: std.mem.Allocator, io: std.Io, ctx: E.Context, dir: []const u8, o: E.Options,
         \\    attribution: ?*@import("cuda").round_attribution.Trace) !*E.Engine {
+        \\    const NoRing = struct { fn deinit(_: *@This(), _: std.mem.Allocator) void {} };
+        \\    const ring_start: struct { e: ?*E.Engine = null, ring: ?*NoRing = null } = .{}; // one engine
         \\
     ;
     const code = std.fmt.allocPrint(b.allocator, "{s}{s}    return e;\n}}\n", .{ header, body }) catch @panic("out of memory");

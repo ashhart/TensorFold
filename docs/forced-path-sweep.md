@@ -243,5 +243,6 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | qwen35 | `TF_SLIDE_FIT_GIB` | Learning workspace resource bound, not serving execution. |
 | qwen35 | `TF_SLIDE_FIT_REDUCE` | Raw learning-only reduction path, not serving execution. |
 | qwen35 | `TF_SLIDE_POCKET_KEY` | Learning/pocket identity key, not a serving execution selector. |
+| qwen35 | `TF_STAGE_RANK` | Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before. |
 | qwen35 | `TF_TIMING` | Wall-clock timing and logging only; no execution-path or model semantics selector. |
 | qwen35 | `TF_X_DRAFT_CACHE_DIR` | Optional directory override for the CUDA drafter quant cache, not an execution-path selector. |

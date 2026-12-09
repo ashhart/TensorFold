@@ -28,6 +28,7 @@ const prefix_mod = @import("cuda_prefix.zig");
 const kv_pool = @import("core").kv_pool;
 const be = lanes.backend;
 const plan = @import("cuda_native_plan.zig");
+const ring_mod = @import("cuda_ring.zig");
 pub const round_timing = @import("cuda_round_timing.zig");
 pub const vision = @import("cuda_vision.zig");
 pub const slide = @import("cuda_slide.zig");
@@ -79,7 +80,7 @@ pub const explains_open = true;
 /// The server's reading of the room left now; null if unreadable.
 pub const Room = @import("cuda_mtp.zig").Room;
 /// `room`, speculative mode and embedding residency size EXL3/ModelOpt loads before weights are allocated.
-pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, bound: ?*const @import("core").checkpoint_identity.Bound = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, variant: ?[]const u8 = null, loop_adapter: ?[]const u8 = null };
+pub const Options = struct { context: usize, drafts: bool, mtp_drafts: ?u32 = null, segments: usize = 1, slide: bool = false, vision: ?vision.Limits = null, kv8: bool = false, prompt_int8: bool = false, precision: ?enum { full } = null, embedding_residency: @import("cuda_host_embed.zig").Residency = .auto, embedding_residency_explicit: bool = false, rope_yarn: ?f64 = null, room: ?Room = null, drafter: ?[]const u8 = null, bound: ?*const @import("core").checkpoint_identity.Bound = null, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, loops: ?u32 = null, variant: ?[]const u8 = null, loop_adapter: ?[]const u8 = null, stage: ?ring_mod.Ask = null };
 /// The window --context may ask for: the config's, or the YaRN window its block or --rope-yarn makes.
 pub const contextCeiling = plan.contextCeiling;
 
@@ -118,32 +119,8 @@ pub const Loaded = struct {
 
 pub const cacheBytes = plan.cacheBytes;
 pub const cacheBytesWithTaps = plan.cacheBytesWithTaps;
-/// The pool's layout with a drafter (`extra` bytes a stream): its ring and target taps in the run, the rest fixed.
-pub fn pagedLayout(p: *anyopaque, extra: u64) ?kv_pool.Layout {
-    const l: *Lanes = @ptrCast(@alignCast(p));
-    if (l.page_tokens == 0) return null;
-    const ring = l.ringBytes();
-    const in_run = ring + if (l.draft != null or l.mtp != null) l.e.tapBytes() else 0; // DFlash2 and MTP count the target's taps as their own
-    l.extra = @intCast(extra -| in_run);
-    return pages_mod.layout(l.e, l.capacity, l.page_tokens, ring, l.extra);
-}
-
-/// The pool beside the first stream's window (engine_paged: for it too): `streams` more lanes and `pages` pages.
-pub fn attach(p: *anyopaque, streams: u32, pages: usize) !void {
-    const l: *Lanes = @ptrCast(@alignCast(p));
-    const ring = l.ringBytes();
-    // TF_QWEN_KV_SHARE and TF_QWEN_KV_PAGES_ALL: every stream on pages, a lane each (PAGES_ALL: no window reserved)
-    l.paged_only = (l.engine_paged or l.share_snaps > 0) and (streams > 0 or l.engine_paged);
-    const pool_lanes = if (l.paged_only) streams + 1 else streams;
-    l.pages = try pages_mod.Pages.init(l.gpa, l.e, pages_mod.layout(l.e, l.capacity, l.page_tokens, ring, l.extra), l.capacity, ring, pool_lanes, pages);
-    if (pool_lanes > 0) {
-        if (l.draft) |d| d.ring_of = .{ .ctx = l, .ring = Lanes.ringOf, .all = l.engine_paged };
-        if (l.mtp) |m| m.ring_of = .{ .ctx = l, .area = Lanes.ringOf, .all = l.engine_paged };
-    }
-    if (l.share_snaps > 0 and streams > 0) l.prefix = try prefix_mod.Prefix.init(l.gpa, l.e, l.pages.?, l.share_snaps);
-    if (l.prefix != null and prefix_mod.fewSnapshots(l.share_snaps, streams + 1)) std.log.warn("TF_QWEN_KV_SHARE={d} keeps under 4 recurrent-state snapshots a stream at --parallel {d}: live streams evict each other's before a resume; set it to {d} or more", .{ l.share_snaps, streams + 1, 4 * (streams + 1) });
-}
-
+pub const pagedLayout = @import("cuda_native_pool.zig").pagedLayout;
+pub const attach = @import("cuda_native_pool.zig").attach;
 pub const kvHostRefusal = kv_host_mod.refusal;
 /// Host bytes are absent before any geometry or cap read when the switch is unset.
 pub fn kvHostRoom(p: *anyopaque) !u64 {
@@ -166,7 +143,9 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     var o = o_in;
     const looped = try @import("cuda_looped.zig").admit(&o);
     const clef = try decide.check(gpa, io, dir, .{ .drafter = o.drafter != null, .slide = o.slide, .vision = o.vision != null, .kv8 = o.kv8, .prompt_int8 = o.prompt_int8 });
-    var loaded = try openLanes(gpa, io, ctx, dir, kernels, o);
+    var asked = o;
+    if (asked.stage) |*st| st.readout = clef; // a ring refuses the joint head before anything loads
+    var loaded = try openLanes(gpa, io, ctx, dir, kernels, asked);
     if (looped) @import("cuda_looped.zig").plain(&loaded.facts);
     if (!clef) return loaded;
     errdefer loaded.deinit(loaded.ctx);
@@ -201,9 +180,12 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     if (kv_host_mod.onHost() and share_snaps == 0) std.log.warn("TF_QWEN_KV_HOST pins the KV pages in host memory; the prompt cache would pin more beside them: set --prompt-cache-gib to bound it", .{});
     const attribution = try round_timing.install(gpa, io, ctx.d);
     errdefer if (attribution) |x| x.deinit();
-    const e = try E.Engine.initFull(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, null, o.loops, o.variant, o.bound, o.loop_adapter);
+    var ring_start: ring_mod.Start = .{ .gpa = gpa, .io = io, .ctx = ctx, .dir = dir, .kv8 = o.kv8, .fit = fitOf(o), .lanes = if (o.stage) |s| s.lanes else 0, .context = @intCast(o.context), .loops = o.loops, .variant = o.variant, .bound = o.bound };
+    if (o.stage) |ask| try ring_start.lead(ask); // TF_STAGE_*: each refusal by name, then rank 0's layers and the ring
+    const e = ring_start.e orelse try E.Engine.initFull(gpa, io, ctx, dir, o.kv8, fitOf(o), o.context, null, o.loops, o.variant, o.bound, o.loop_adapter);
     e.rollback_capable = o.slide;
     errdefer e.deinit();
+    errdefer if (ring_start.ring) |r| r.deinit(gpa);
     if (o.rope_yarn) |f| { // --rope-yarn over the downloaded config: its table, and the window it allows
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -226,7 +208,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
     const timing = try round_timing.configure(gpa, e.g, attribution);
     errdefer if (timing.trace) |x| gpa.destroy(x);
     const l = try gpa.create(Lanes);
-    l.* = .{ .gpa = gpa, .io = io, .e = e, .capacity = o.context, .mtp_drafts = o.mtp_drafts, .page_tokens = page_tokens, .engine_paged = engine_paged, .page_test = page_test, .share_snaps = share_snaps, .cost_context = ctx, .room = o.room, .startup = e.startup, .vision = v, .target = undefined, .timing_on = timing.on, .trace = timing.trace };
+    l.* = .{ .gpa = gpa, .io = io, .e = e, .capacity = o.context, .mtp_drafts = o.mtp_drafts, .page_tokens = page_tokens, .engine_paged = engine_paged, .page_test = page_test, .share_snaps = share_snaps, .cost_context = ctx, .room = o.room, .startup = e.startup, .vision = v, .target = undefined, .timing_on = timing.on, .trace = timing.trace, .ring = ring_start.ring };
     try @import("cuda_lane_startup.zig").open(l, ctx);
     errdefer gpa.destroy(l);
     return .{
@@ -237,6 +219,7 @@ pub fn openLanes(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, d
         .rows = @intCast(e.window_rows),
         .prompt_rows = @intCast(e.scratch_rows),
         .stream_bytes = try cacheBytes(e, o.context, page_test),
+        .free_streams = if (l.ring) |r| ring_mod.slots(r) else 0, // a ring's slots are allocated now
         .ctx = l,
         .deinit = release,
         .reserve = reserve,
@@ -264,6 +247,7 @@ pub const modelFacts = plan.modelFacts;
 pub const laneFacts = plan.laneFacts;
 fn reserve(p: *anyopaque, streams: u32) anyerror!void {
     const l: *Lanes = @ptrCast(@alignCast(p));
+    if (l.ring) |r| return ring_mod.reserve(l, r, streams);
     try reservation.target(E.Cache, E.Part, l, streams); // with a pool: the first window, the shapes on its lanes
 }
 const drafter_open = @import("cuda_drafter_open.zig");
@@ -271,6 +255,10 @@ pub const Opened = drafter_open.Opened;
 pub const openDrafter = drafter_open.openDrafter;
 pub const finishDrafterOpen = drafter_open.finishDrafterOpen;
 pub const explain = @import("cuda_native_explain.zig").explain;
+/// HTTP threads' readiness: false once a stage ring is lost.
+pub fn healthy(p: *anyopaque) bool {
+    return ring_mod.healthy(@as(*Lanes, @ptrCast(@alignCast(p))));
+}
 fn release(p: *anyopaque) void {
     @as(*Lanes, @ptrCast(@alignCast(p))).deinit();
 }
@@ -321,6 +309,7 @@ pub const Lanes = struct {
     last_mtp_direct_expected: ?mtp_state.View = null,
     /// The readout readout streams fill (none: they are refused) and each one's state, from its first piece to release.
     readout: readout.Side = .{},
+    ring: ?*ring_mod.Ring = null, // TF_STAGE_*: rank 0 of a stage ring, every forward through its Lead
 
     fn deinit(self: *Lanes) void {
         self.readout.deinit(self.gpa, self.e); // drained and closed before any cache a pending piece writes goes
@@ -339,6 +328,7 @@ pub const Lanes = struct {
         if (self.pages) |p| p.deinit();
         if (self.vision) |v| v.deinit();
         self.target.spares.deinit(); // after the host closed the prompt cache, the last to give buffers back
+        if (self.ring) |r| r.deinit(self.gpa); // its slots' caches, then the followers stopped
         self.e.deinit();
         @import("cuda_prefill_trace.zig").close();
         if (self.trace) |x| x.deinit(self.gpa);
@@ -357,6 +347,7 @@ pub const Lanes = struct {
 
     /// A cache for a new stream: a pooled one reset, a pool lane with its pages, else one more window.
     pub fn take(self: *Lanes, prompt: usize, max_new: usize) !*E.Cache {
+        if (self.ring) |r| return ring_mod.open(r);
         if (!self.paged_only) if (self.pool.pop()) |cache| {
             try cache.reset(self.e);
             return cache;
@@ -375,6 +366,7 @@ pub const Lanes = struct {
             E.recurrent.release(cache);
             if (self.caches.count() == 0) E.recurrent.idle(self.e);
         }
+        if (self.ring) |r| return ring_mod.close(r, cache);
         self.pool.append(self.gpa, cache) catch self.drop(cache);
     }
 
@@ -417,7 +409,7 @@ pub const Lanes = struct {
     }
 
     /// The ring in the run of the lane `stream`'s cache holds; null: its cache is a reserved window's.
-    fn ringOf(ptr: *anyopaque, stream: *lanes.Stream) ?u64 {
+    pub fn ringOf(ptr: *anyopaque, stream: *lanes.Stream) ?u64 {
         const self = cast(ptr);
         const cache = self.caches.get(stream) orelse return null;
         return cache.drafter_ring;
@@ -475,8 +467,9 @@ pub const Lanes = struct {
             try self.e.penalties.window(self.gpa, stream, cache.len, token);
             try self.e.penalties.row(self.gpa, 0, stream.penalties, &.{});
         }
-        try self.e.forward(&.{.{ .cache = cache, .rows = 1, .undo = self.e.learning != null }}, &.{token}, .{ .draws = &.{pick(stream.sampling, position)} });
+        try ring_mod.forward(self, cache, 1, @as(?*const E.Images, null), self.e.learning != null, &.{token}, .{ .draws = &.{pick(stream.sampling, position)} });
         cache.last = null;
+        if (self.ring) |r| try ring_mod.keptRows(r, cache, 1);
         return self.e.tokens[0];
     }
 
@@ -504,6 +497,7 @@ pub const Lanes = struct {
                 if (p != cache.len + depth[r] + 1) return error.InvalidQwenPosition;
             }
         }
+        if (self.ring) |r| return ring_mod.verify(self, r, windows, out);
         var at: usize = 0;
         while (at < windows.len) {
             var parts: [E.max_segs]E.Part = undefined;
@@ -547,7 +541,11 @@ pub const Lanes = struct {
 
     /// The accepted path of each window (a chain's prefix or a tree's branch): the state as that chain leaves it.
     fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []const u32) !void {
-        const self = cast(ptr);
+        try keepOn(cast(ptr), windows, paths);
+    }
+
+    /// The lanes' keep, a ring's checks and counts inside it (cuda_ring_keep_test.zig drives it on a fake).
+    pub fn keepOn(self: anytype, windows: []const be.Window, paths: []const []const u32) !void {
         try round_timing.keep(self, windows, paths);
     }
 

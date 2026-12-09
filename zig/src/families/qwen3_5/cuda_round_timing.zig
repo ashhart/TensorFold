@@ -5,6 +5,7 @@ const be = lanes.backend;
 const attribution = @import("cuda").round_attribution;
 pub const install = attribution.Trace.install;
 const platform = @import("sys");
+const ring = @import("cuda_ring.zig");
 pub const Shape = @import("cuda_shapes.zig").Shape;
 pub const Trace = struct {
     const Frame = struct { first: usize, windows: usize, offered: usize, bucket: usize, ms: f64 };
@@ -143,9 +144,11 @@ pub fn keep(self: anytype, windows: []const be.Window, paths: []const []const u3
     defer if (comptime @import("profile").round_attribution.enabled) attribution_scope.end();
     const t0 = std.Io.Clock.awake.now(self.io);
     defer timing("keep", self.io, t0);
+    try ring.kept(self, windows, paths, false); // a ring's paths are checked before any keep
     for (windows, paths) |w, path| {
         const cache = try self.cacheOf(w.stream);
         if (cache.last == null) continue; // already kept: nothing to roll back
         try cache.keep(self.e, path);
     }
+    try ring.kept(self, windows, paths, true);
 }

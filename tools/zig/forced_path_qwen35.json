@@ -1995,6 +1995,11 @@
       "name": "TF_X_DRAFT_CACHE_DIR",
       "kind": "environment",
       "reason": "Optional directory override for the CUDA drafter quant cache, not an execution-path selector."
+    },
+    {
+      "name": "TF_STAGE_RANK",
+      "kind": "environment",
+      "reason": "Starts this process as one rank of a stage ring (RFC #2005); the ring's tokens equal one engine's, and unset keeps one engine as before."
     }
   ]
 }
