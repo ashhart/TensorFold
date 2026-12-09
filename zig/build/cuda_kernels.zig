@@ -100,6 +100,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "flashnext_fact", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt rows on qmm.cu's factored arithmetic
     .{ .name = "flashnext_hcf", .flags = glue, .min_sm = 80 }, // ours: the hyper-connection read-out's prompt tiles, fn_hc's bits
     .{ .name = "flashnext_hcn", .flags = glue, .min_sm = 80 }, // ours: the BF16 read-out's prompt tiles, the normalize folded in
+    .{ .name = "flashnext_hcn_qwen4", .flags = &.{ "-O3", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true", "-DFLASHNEXT_LOWG=4" }, .src = "flashnext_hcn", .min_sm = 80 }, // the same tiles at the Qwen4-35B-A3B shape's 256-wide low rank
     .{ .name = "flashnext_loop", .flags = glue, .min_sm = 80 }, // ours: the looped overlay's entry, mixers and low-rank adds
     .{ .name = "flashnext_fexp", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt pairs' experts on expert_rows' factored arithmetic
     .{ .name = "w4a8_prefill", .flags = &.{"-O3"}, .min_sm = 80 }, // ours: prompt matmuls, int8 activations on MLX affine 4-bit weights
@@ -377,5 +378,5 @@ test "the Qwen4 shape recompiles keep their Flash Next source's flags and add on
         try std.testing.expect(std.mem.startsWith(u8, q.flags[base.flags.len], "-DFLASHNEXT_"));
         seen += 1;
     }
-    try std.testing.expectEqual(@as(usize, 3), seen);
+    try std.testing.expectEqual(@as(usize, 4), seen);
 }

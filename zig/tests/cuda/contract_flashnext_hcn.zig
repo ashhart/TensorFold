@@ -11,10 +11,10 @@ const g = core.contract.gates;
 const tiles = flash.tiles;
 const tk = flash.tile_kernels;
 
-const dims = 2560;
-const streams = 4;
+const dims = flash.shape.dims;
+const streams = flash.shape.streams;
 const wide = dims * streams;
-const low = 320;
+const low = flash.shape.low;
 const n_down = low + streams;
 const nc = dims / 256;
 const eps: f32 = 1e-6;
@@ -236,7 +236,7 @@ pub const Set = struct {
         errdefer glue.deinit();
         var lane = try cuda.qmmf.Lane.load(gpu.d, (try gpu.ctx.capability()) / 10);
         errdefer lane.unload();
-        var t = try tk.TileKernels.load(gpu.d);
+        var t = try tk.TileKernels.load(gpu.d, low == 256);
         errdefer t.unload();
         var ctl = try cuda.Module.load(gpu.d, &controls.bytes);
         errdefer ctl.unload();
@@ -244,7 +244,7 @@ pub const Set = struct {
         try set.lane.loadPrompt(gpu.d); // the engine's lane: qmmf's BF16 prompt tiles (TF_FLASHNEXT_PROMPT_BF16)
         const rz = try set.ctl.function("tf_ctl_hcn_down3_rz");
         try rz.allowDynamicShared(tk.hcnDownSmem(3));
-        const raw = try set.ctl.function("tf_ctl_hcn_up3_raw");
+        const raw = try set.ctl.function(if (low == 256) "tf_ctl_hcn_up3_raw_low4" else "tf_ctl_hcn_up3_raw");
         try raw.allowDynamicShared(tk.hcnUpSmem(tk.hcn_up_mt));
         for (&set.items, entries) |*x, e| x.* = .{
             .rig = .{ .gpu = gpu, .s = s },
