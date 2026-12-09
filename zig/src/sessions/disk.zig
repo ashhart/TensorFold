@@ -509,8 +509,6 @@ pub const Disk = struct {
         if (seg.nbytes % 4 != 0 or h.pos < @as(u64, h.first_page) * h.page or seg.nbytes / 4 != h.pos - @as(u64, h.first_page) * h.page) return error.BadHeader;
         const ids = try d.gpa.alloc(i32, seg.nbytes / 4);
         errdefer d.gpa.free(ids);
-        const sb = try d.staging.get();
-        defer d.staging.put(sb);
         try disk_uring.readIds(d.gpa, &d.staging, f.fd, seg, lay.digests[seg.first_digest..], ids, d.opts.uring);
         return .{ .head = h, .size = st.size, .mtime = st.mtime.sec * std.time.ns_per_s + st.mtime.nsec, .ids = ids };
     }
