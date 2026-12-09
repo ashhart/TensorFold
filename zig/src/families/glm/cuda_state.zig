@@ -69,8 +69,7 @@ pub fn latentPageBytes(w: *const weights.Weights) u64 {
     return latentPageBytesOf(w, false, true);
 }
 pub fn latentPageBytesOf(w: *const weights.Weights, kv8: bool, head: bool) u64 {
-    const s = shapeOfFormat(w, kv8, head);
-    return s.caches * s.latentBytes();
+    return shapeOfFormat(w, kv8, head).caches * shapeOfFormat(w, kv8, head).latentBytes();
 }
 /// A page's bytes: every DSA layer's part, then the MTP layer's.
 pub fn pageBytes(w: *const weights.Weights) u64 {
@@ -394,7 +393,6 @@ pub const Buffers = struct {
         b.* = undefined;
     }
 };
-
 /// A sequence's committed caches on a rank (the Python family's State): KDA conv and states, saved rows, DSA caches.
 pub const State = struct {
     arena: Arena,
