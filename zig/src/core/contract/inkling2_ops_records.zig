@@ -30,7 +30,8 @@ const prompt_64x16_usage = blk: {
     usage[4] = .{ .regs = 161, .static = 20480, .bound = 256 };
     break :blk usage;
 };
-/// The decode row-dot tiles' fixed source: sm_121 measured live by nvcc 13.0.88 (57 and 59 registers); other SMs pending.
+/// The decode row-dot tiles' fixed source: sm_121 measured live by nvcc 13.0.88
+/// (57 and 59 registers); other SMs pending.
 const rowdot_rows16_usage = blk: {
     var usage = registry.none;
     usage[4] = .{ .regs = 57, .static = 16384, .bound = 256 };
