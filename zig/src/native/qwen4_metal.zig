@@ -15,6 +15,10 @@ const P = struct {
     pub fn draftKernelBytes() usize {
         return F.metal_dflash2_kernels.device_bytes;
     }
+    pub fn draftExtraBytes(p: *const Self, vocab: usize, hidden: usize) usize {
+        if (!p.storage.queue.isMetal4()) return 0;
+        return F.metal_dflash2_nax.headBudgetBytes(vocab, hidden, p.storage.device.tensorUnits());
+    }
     pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
         return DraftKernels.load(a, &p.storage);
     }

@@ -252,7 +252,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
         fn drafterBytes(h: *Self, streams: usize, drafts: bool) usize {
             if (!has_draft or !drafts) return 0;
             const b = if (h.bound) |*b| b else return 0;
-            return Dflash.deviceBytes(&b.graph, streams);
+            const extra = if (@hasDecl(P, "draftExtraBytes")) h.p.?.draftExtraBytes(b.graph.config.vocab, b.graph.config.hidden) else 0;
+            return Dflash.deviceBytes(&b.graph, streams) + extra;
         }
         fn healthy(p: *anyopaque) bool {
             const h: *Self = @ptrCast(@alignCast(p));

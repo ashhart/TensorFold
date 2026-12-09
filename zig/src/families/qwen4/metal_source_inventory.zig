@@ -16,6 +16,8 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try add(a, &list, "exlr8-core", @import("metal_exlr8.zig").source);
     try add(a, &list, "exlr8-jobs", @import("metal_exlr8.zig").jobs_source);
     try add(a, &list, "dflash2-scalar", @import("metal_dflash2_source.zig").text);
+    try add(a, &list, "dflash2-q8", @import("metal_dflash2_nax.zig").q8_source);
+    try add(a, &list, "dflash2-q6-nax", @import("metal_dflash2_nax.zig").q6_nax_source);
     try add(a, &list, "dflash2-shared-ops", @embedFile("../../../kernels/metal/core/draft_ops.metal"));
     try add(a, &list, "dflash2-shared-topk", @embedFile("../../../kernels/metal/core/bf16_topk.metal"));
     const empty = struct {};
