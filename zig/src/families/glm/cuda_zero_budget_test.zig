@@ -95,10 +95,12 @@ test "zero grant: a GLM DFlash2 stream cut to none drafts again within a few rou
     var fixed = try cutDepths(m, m.allocate_shared_drafts);
     defer fixed.deinit(std.testing.allocator);
     try std.testing.expect(fixed.items.len >= 3 and std.mem.max(u32, fixed.items[0..3]) > 0);
-    // priced from its cut chances, which only a drafted block refreshes, it stays at none while its peers decode
+    // priced from its cut chances, which only a drafted block refreshes, it stays at none until a re-probe draws one
     var priced = try cutDepths(m, true);
     defer priced.deinit(std.testing.allocator);
-    try std.testing.expect(priced.items.len >= 32 and std.mem.allEqual(u32, priced.items[0..32], 0));
+    const again = for (priced.items, 0..) |d, i| (if (d > 0) break i) else priced.items.len;
+    errdefer std.debug.print("GLM DFlash2 cut: depths {any}\n", .{priced.items});
+    try std.testing.expect(again >= 8 and again < 32);
 }
 
 test "zero grant: GLM DFlash2 skips the actual block pass and transmits a stable proposal mask" {
