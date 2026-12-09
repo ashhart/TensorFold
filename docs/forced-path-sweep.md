@@ -87,9 +87,11 @@ Every alternative uses the default or its declared matched reference. `different
 | qwen35 | `TF_Q27_DFLASH_ABSORB_BATCH` | `0` | metal | host absorb_batch.batches shared-round scheduler with raw flag resolution | `1` (equal) | `zig/src/families/qwen27/dflash/absorb_batch.zig:32` |
 | qwen35 | `TF_Q27_DFLASH_ADAPTIVE_BLOCK` | `0` | metal | host slots.adaptiveBlockEnv raw reader plus drafts_block.adaptive Rule | `1` (equal) | `zig/src/native/qwen27_slots.zig:230` |
 | qwen35 | `TF_Q27_DRAFT_SLOTS` | `8` | metal | host qwen27_drafts.slotsEnv raw reader and 1..max_streams clamping | `1` (equal); `128` (equal) | `zig/src/native/qwen27_drafts.zig:174` |
+| qwen35 | `TF_Q27_DRAFT_TWINS` | `0` | metal | device-only: paired DFlash drafter matmul twins on Metal | `1` (equal) | `zig/src/families/qwen27/dflash/runtime_backend.zig:128` |
 | qwen35 | `TF_Q27_FIVE_BYTES` | `0` | metal | device-only: 5-bit g64 byte-code prompt products on Metal tensor units | `1` (equal) | `zig/src/families/qwen27/projection.zig:36` |
 | qwen35 | `TF_Q27_FLAT_GLUE` | `1` | metal | host setFlatGlue policy plus flat/general selector gates; both globals restored after every case | `0` (equal) | `zig/src/families/qwen27/decode_round.zig:44` |
 | qwen35 | `TF_Q27_GPU_SEEDED_DRAW` | `0` | metal | device-only: Metal GPU software binary64 seeded sampler over host libm | `1` (equal) | `zig/src/families/qwen27/gpu_draw.zig:68` |
+| qwen35 | `TF_Q27_INLINE_SUMS` | `0` | metal | device-only: inline Q4 lane sums on Metal tensor units | `1` (equal) | `zig/src/families/qwen27/model.zig:220` |
 | qwen35 | `TF_Q27_KV_GROW` | `0` | metal | host kv_grow.parse, rows Held and pages capacity arithmetic | `16` (equal); `256` (equal) | `zig/src/families/qwen27/kv_grow.zig:6` |
 | qwen35 | `TF_Q27_METAL4` | unset | metal | host nullable flag with explicit tensorUnits default; real verify queue on Metal | `0` (equal); `1` (equal) | `zig/src/families/qwen27/model.zig:288` |
 | qwen35 | `TF_Q27_MTP_GPU_PICK` | `0` | metal | host strict flag plus production mtp_pick.fused recording and chance decision | `1` (equal) | `zig/src/families/qwen27/mtp_pick.zig:1` |

@@ -1695,6 +1695,38 @@
           "expect": "equal"
         }
       ]
+    },
+    {
+      "name": "TF_Q27_INLINE_SUMS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: inline Q4 lane sums on Metal tensor units",
+      "selector": "zig/src/families/qwen27/model.zig:220",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
+    },
+    {
+      "name": "TF_Q27_DRAFT_TWINS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: paired DFlash drafter matmul twins on Metal",
+      "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:128",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ]
     }
   ],
   "non_selectors": [
