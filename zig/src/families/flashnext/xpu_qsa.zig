@@ -80,7 +80,7 @@ fn select(r: *Runner, rk: usize, pooled: *anyopaque, pos: usize, row: usize, sub
             iq_s, pooled, sub_pos0_i, a.qsa_sc, nb_max, @as(i32, @intCast(sub)),
         });
     }
-    try ctrl_fast.qsaSelect(d, a.qsa_fast, a.qsa_sc, sub_pos0, sub, index.ids, index.nkr, index.spr, nb_max);
+    try ctrl_fast.qsaSelect(d, a.qsa_sc, sub_pos0, sub, index.ids, index.nkr, index.spr, nb_max);
 }
 
 fn attend(r: *Runner, rk: usize, kc: *anyopaque, vc: *anyopaque, pos: usize, row: usize, sub: usize, index: Index) !void {
