@@ -23,10 +23,11 @@ def _run_concurrent_round(url, model, prompts, draft, api_key, concurrency):
     t0 = time.perf_counter()
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
-        futs = {pool.submit(pr._stream_chat, url, model, p, draft, None, api_key): p["id"] for p in prompts}
+        # A one-prompt arm round shares run's skip of a logprobs prompt the backend refuses.
+        futs = {pool.submit(pr._run_arm_round, url, model, [p], draft, api_key): p["id"] for p in prompts}
         for fut in concurrent.futures.as_completed(futs):
             pid = futs[fut]
-            results[pid] = fut.result()
+            results[pid] = fut.result()["prompts"][pid]
     elapsed = max(time.perf_counter() - t0, 1e-9)
     total_toks = sum(r.get("tokens", 0) for r in results.values())
     total_prompt = sum(r.get("prompt_tokens", 0) for r in results.values())
@@ -149,10 +150,15 @@ def assemble_rank_groups(records, pairs=1):
         if not hdata:
             raise ValueError(f"missing head prompt {pid}")
         for g in groups[1:]:
-            if by_group[(g, "base")]["prompts"][pid]["token_sha256"] != bdata["token_sha256"]:
+            if by_group[(g, "base")]["prompts"][pid].get("token_sha256") != bdata.get("token_sha256"):
                 raise ValueError(f"cross-group base token_sha256 divergence on {pid}")
-            if by_group[(g, "head")]["prompts"][pid]["token_sha256"] != hdata["token_sha256"]:
+            if by_group[(g, "head")]["prompts"][pid].get("token_sha256") != hdata.get("token_sha256"):
                 raise ValueError(f"cross-group head token_sha256 divergence on {pid}")
+        if bdata.get("skipped") or hdata.get("skipped"):
+            if not (bdata.get("skipped") and hdata.get("skipped")):
+                raise ValueError(f"prompt {pid!r} was skipped on one arm only")
+            prompt_pairs[pid] = {"base": {"skipped": bdata["skipped"]}, "head": {"skipped": hdata["skipped"]}}
+            continue
         prompt_pairs[pid] = {
             "base": bdata,
             "head": hdata,
