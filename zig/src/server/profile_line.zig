@@ -74,6 +74,8 @@ const TestEnv = struct {
     gemma_draft_trace: ?[]const u8 = null,
     flashnext_no_lone: ?[]const u8 = null,
     flashnext_no_residency: ?[]const u8 = null,
+    xpu_mtp: ?[]const u8 = null,
+    nemo_xpu_mtp: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -103,6 +105,8 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "GEMMA_DRAFT_TRACE")) return e.gemma_draft_trace;
         if (std.mem.eql(u8, name, "FLASHNEXT_NO_LONE")) return e.flashnext_no_lone;
         if (std.mem.eql(u8, name, "FLASHNEXT_NO_RESIDENCY")) return e.flashnext_no_residency;
+        if (std.mem.eql(u8, name, "XPU_MTP")) return e.xpu_mtp;
+        if (std.mem.eql(u8, name, "TENSORFOLD_XPU_MTP")) return e.nemo_xpu_mtp;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -398,4 +402,20 @@ test "profile line: the Metal debug switches show only in their scopes" {
     try std.testing.expectEqualStrings("profile: stable; registered overrides: FLASHNEXT_NO_LONE=1 (debug, env); FLASHNEXT_NO_RESIDENCY=1 (debug, env)", try format(a, .stable, "qwen4_exp", "metal", TestEnv{ .flashnext_no_lone = "1", .flashnext_no_residency = "1" }));
     for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "gemma4", "cuda" }, .{ "qwen4_exp", "cuda" }, .{ "qwen4_exp", "xpu" }, .{ "unknown", "metal" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_round_prof = "1", .gemma_draft_trace = "1", .flashnext_no_lone = "1", .flashnext_no_residency = "1" }));
+}
+
+test "profile line: the XPU MTP switches report exact 0 in their own scopes only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: XPU_MTP=0 (identical, env)", try format(a, .stable, "qwen4_exp", "xpu", TestEnv{ .xpu_mtp = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TENSORFOLD_XPU_MTP=0 (identical, env)", try format(a, .stable, "nemotron_h", "xpu", TestEnv{ .nemo_xpu_mtp = "0" }));
+    for ([_][]const u8{ "1", "", "00", "true", " 0 " }) |raw| {
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4_exp", "xpu", TestEnv{ .xpu_mtp = raw }));
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "nemotron_h", "xpu", TestEnv{ .nemo_xpu_mtp = raw }));
+    }
+    for ([_][2][]const u8{ .{ "qwen4_exp", "cuda" }, .{ "nemotron_h", "cuda" }, .{ "nemotron_h_omni", "xpu" }, .{ "qwen3_5", "xpu" }, .{ "unknown", "xpu" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .xpu_mtp = "0", .nemo_xpu_mtp = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4_exp", "xpu", TestEnv{ .nemo_xpu_mtp = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "nemotron_h", "xpu", TestEnv{ .xpu_mtp = "0" }));
 }

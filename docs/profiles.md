@@ -80,6 +80,8 @@ Coverage includes:
   each stream fixed pages made at open.
 - LFM3-1.7B on CUDA: `TENSORFOLD_LFM3_KV_PAGES`, full-attention caches in pool pages by default, where `0` gives
   each stream fixed pages made at open.
+- Flash Next on XPU (`qwen4_exp`): `XPU_MTP`, MTP drafting on by default, where exact `0` disables it.
+- Nemotron-H on XPU: `TENSORFOLD_XPU_MTP`, where only exact `0` keeps the `mtp-4bit` draft head out.
 - Nemotron-H on Metal: `TF_NEMOTRON_METAL_KV_PAGES`, where exactly `1` puts keys
   and values in the core pool's pages.
 - Qwen3.5-2B on the CPU engine (`zig build native-cpu`): `TF_QWEN35_CPU_WINDOWS`, where exactly `1` admits verify
