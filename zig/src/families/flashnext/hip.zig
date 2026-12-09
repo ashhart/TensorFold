@@ -50,6 +50,7 @@ test {
     _ = @import("hip/mtp_drafts_test.zig");
     _ = @import("hip/staging_test.zig");
     _ = @import("hip/lanes_taps.zig");
+    _ = @import("hip/tree.zig");
     _ = @import("hip/facts.zig");
     _ = @import("hip/costs.zig");
 }

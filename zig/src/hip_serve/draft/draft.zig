@@ -1,5 +1,6 @@
 //! The DFlash2 drafter on HIP behind core/lanes/drafter.zig: a key ring a stream, a block's chain of drafts a hold.
 const std = @import("std");
+const platform = @import("sys");
 const hip = @import("hip");
 const lanes = @import("lanes");
 pub const config = @import("config.zig");
@@ -28,6 +29,8 @@ pub const Target = struct {
     taps: *const config.Taps,
     tp: bool = false,
     prior: []const f64 = &default_prior,
+    /// Maximum tree draft nodes the target verifies in one window (0: chains only).
+    tree_nodes: usize = 0,
 
     pub fn ops(t: Target, arena: *hip.Arena) hip.ops.Ops {
         return .{ .l = t.lib, .bf16 = t.act == .bf16, .stream = t.stream.handle, .arena = arena, .blas = t.blas };
@@ -65,7 +68,7 @@ pub const absorb_rows = hip.draft_ops.most_rows;
 pub const max_streams = 16;
 
 /// A stream's context and the ring it owns.
-const Owned = struct { buf: hip.DeviceBuffer, ctx: Ctx };
+pub const Owned = struct { buf: hip.DeviceBuffer, ctx: Ctx };
 
 /// Wall time the drafter's calls took (each ends on the host; a hold waits for its drafts).
 pub const Times = struct { absorbs: usize = 0, absorb_ns: u64 = 0, holds: usize = 0, hold_ns: u64 = 0 };
@@ -93,6 +96,10 @@ pub const Draft = struct {
     pool: std.ArrayList(*Owned) = .empty,
     /// One more draft's cost: the quickest block hold past the quickest one-draft hold, over the drafts between.
     step_ms: f64 = 1.0,
+    /// Best-first tree nodes grown per hold (0: linear chain mode or TF_NO_TREES=1).
+    tree_nodes: usize = 0,
+    /// Empirical landing calibration for grown tree nodes.
+    landing: select.Landing = .{},
     costs: [16]lanes.config.Cost = undefined,
     n_costs: usize = 0,
     times: Times = .{},
@@ -107,6 +114,8 @@ pub const Draft = struct {
         if (t.head.n != c.vocab or c.block - 1 > context.most_held) return error.UnsupportedDraftConfig;
         const d = try gpa.create(Draft);
         errdefer gpa.destroy(d);
+        const no_trees = platform.environment.read(bool, "TF_NO_TREES", false) catch false;
+        const tree_nodes = if (t.tree_nodes > 0) @min(t.tree_nodes, try select.nodes(context.most_held + 1, no_trees)) else 0;
         d.* = .{
             .gpa = gpa,
             .io = io,
@@ -121,6 +130,7 @@ pub const Draft = struct {
             .blank = undefined,
             .logits = &.{},
             .projected = &.{},
+            .tree_nodes = tree_nodes,
         };
         d.w = try weights.load(gpa, io, t.driver, dir, weights.Shape.of(c));
         errdefer d.w.deinit();
@@ -151,7 +161,7 @@ pub const Draft = struct {
             try d.warm(&owned.ctx, depth);
             q.* = @min(q.*, ms(io, t0));
         };
-        d.step_ms = stepMs(quickest[0], quickest[1], c.block);
+        d.step_ms = if (d.tree_nodes > 0) fixedStepMs(quickest[1], d.tree_nodes) else stepMs(quickest[0], quickest[1], c.block);
         owned.ctx.clear();
         try d.pool.append(gpa, owned);
         d.times = .{};
@@ -300,15 +310,18 @@ pub const Draft = struct {
         const c = d.c;
         const l = d.layout;
         const st = d.scalars.bytes;
-        // a frame's rows are its deepest hold's: the round loop prices a hold by the drafts it asks
-        const block = context.frameBlock(items, c.block);
+        // a frame's rows are its deepest hold's (or full block when growing trees: fixed-block pass)
+        const block = if (d.tree_nodes > 0) c.block else context.frameBlock(items, c.block);
         const B = items.len * block;
-        for (contexts) |ctx| ctx.held_n = 0;
+        for (contexts) |ctx| {
+            ctx.held_n = 0;
+            ctx.grown = 0;
+        }
         // a frame's regions are its own (an absorb's positions may still be going up); it waits at its end
         const ids = std.mem.bytesAsSlice(u32, st[l.ids..][0 .. 4 * B]);
         const pos = std.mem.bytesAsSlice(i32, st[l.pos..][0 .. 4 * B]);
         const segs = std.mem.bytesAsSlice(context.Segment, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len]);
-        const shape: context.Shape = .{ .block = block, .vocab = c.vocab, .mask = c.mask };
+        const shape: context.Shape = .{ .block = block, .vocab = c.vocab, .mask = c.mask, .max_depth = @max(block - 1, d.tree_nodes) };
         try context.stage(shape, items, contexts, @alignCast(ids), @alignCast(pos), @alignCast(segs));
         const s = d.t.stream.handle;
         try hip.raw.upload(d.scalars_dev, l.ids, st[l.ids..][0 .. 4 * B], s);
@@ -346,8 +359,14 @@ pub const Draft = struct {
                 .sampling = it.sampling,
                 .position = it.position,
             };
-            select.chain(cand, it.pending, ctx.held[0..per]);
-            ctx.held_n = @min(it.depth, per);
+            if (d.tree_nodes > 0) {
+                const limit = if (it.depth == 0) 0 else d.tree_nodes;
+                ctx.grown = if (limit > 0) select.grow(context.most_held + 1, cand, it.pending, per, limit, &ctx.held, &ctx.parents, &ctx.own) else 0;
+                ctx.held_n = ctx.grown;
+            } else {
+                select.chain(cand, it.pending, ctx.held[0..per]);
+                ctx.held_n = @min(it.depth, per);
+            }
         }
     }
 
@@ -369,6 +388,8 @@ pub const Draft = struct {
             .hold = holdFn,
             .held = heldFn,
             .release = releaseFn,
+            .tree = treeFn,
+            .chances = chancesFn,
         } };
     }
 
@@ -384,6 +405,7 @@ pub const Draft = struct {
         const d = cast(p);
         const costs = d.costs[0..d.n_costs];
         return .{
+            .fixed_block = d.tree_nodes > 0,
             .depth = @intCast(d.c.block - 1),
             .step_ms = d.step_ms,
             .prior = d.t.prior,
@@ -392,6 +414,7 @@ pub const Draft = struct {
             .stream_bytes = d.streamBytes(),
             .window_costs = costs,
             .lane_costs = costs,
+            .tree_nodes = @intCast(d.tree_nodes),
         };
     }
 
@@ -411,6 +434,13 @@ pub const Draft = struct {
         const dtype: lanes.backend.Features.Dtype = if (d.t.act == .bf16) .bf16 else .f16;
         for (items) |it| {
             const o = d.streams.get(it.stream) orelse return error.UnknownStream;
+            if (it.offered > 0 and o.ctx.grown > 0) {
+                var prefix: [context.most_held + 1]u32 = undefined;
+                for (prefix[0..@min(it.follow.len, prefix.len)], 0..) |*x, i| x.* = @intCast(i);
+                const kept = it.rows orelse prefix[0..@min(it.follow.len, prefix.len)];
+                d.landing.observeTree(it.stream.sampling != null, o.ctx.parents[0..o.ctx.grown], o.ctx.own[0..o.ctx.grown], it.offered, kept);
+            }
+            o.ctx.grown = 0;
             const start = try absorbStart(it, d.c.n_taps * d.c.hidden * 2, dtype);
             const n = if (it.rows) |rs| rs.len else it.features.rows;
             try d.absorbRows(&o.ctx, it.features.buffer, d.t.taps.rows, start, n, it.rows);
@@ -439,6 +469,26 @@ pub const Draft = struct {
             if (o.len > owned.ctx.held_n) return error.TooFewDrafts;
             @memcpy(o, owned.ctx.held[0..o.len]);
         }
+    }
+
+    fn treeFn(p: *anyopaque, s: *Stream, gpa: std.mem.Allocator) anyerror!?lanes.stream.Held {
+        const d = cast(p);
+        const owned = d.streams.get(s) orelse return error.UnknownStream;
+        if (owned.ctx.grown == 0) return null;
+        const tokens = try gpa.dupe(u32, owned.ctx.held[0..owned.ctx.grown]);
+        errdefer gpa.free(tokens);
+        return .{ .count = @intCast(owned.ctx.grown), .tokens = tokens, .parents = try gpa.dupe(i32, owned.ctx.parents[0..owned.ctx.grown]) };
+    }
+
+    fn chancesFn(p: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
+        const d = cast(p);
+        const owned = d.streams.get(s) orelse return error.UnknownStream;
+        if (owned.ctx.grown == 0 or out.len > owned.ctx.grown) return false;
+        const sampled = s.sampling != null;
+        for (out, owned.ctx.parents[0..out.len], owned.ctx.own[0..out.len]) |*o, parent, own| {
+            o.* = d.landing.chance(sampled, own) * (if (parent >= 0) out[@intCast(parent)] else 1);
+        }
+        return true;
     }
 
     fn releaseFn(p: *anyopaque, s: *Stream) void {
@@ -479,6 +529,12 @@ fn ms(io: std.Io, t0: std.Io.Timestamp) f64 {
     return @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
 }
 
+/// A fixed-block tree hold's per-node cost so `most_drafts * step_ms == block_ms`.
+pub fn fixedStepMs(block_ms: f64, nodes: usize) f64 {
+    const each = block_ms / @as(f64, @floatFromInt(@max(1, nodes)));
+    return if (std.math.isFinite(each) and each >= min_step_ms) each else min_step_ms;
+}
+
 /// 16-bit patterns of `kind` as f32.
 pub fn widen(kind: hip.ops.Kind, in: []align(1) const u16, out: []f32) void {
     for (in, out) |h, *o| o.* = if (kind == .f16) @floatCast(@as(f16, @bitCast(h))) else @bitCast(@as(u32, h) << 16);
@@ -488,6 +544,7 @@ test {
     _ = select;
     _ = context;
     _ = frame;
+    _ = @import("tree_test.zig");
 }
 
 test "an absorb starts at its own start, and refuses features whose first row is another position" {

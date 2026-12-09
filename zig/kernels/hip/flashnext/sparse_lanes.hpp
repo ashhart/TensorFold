@@ -16,10 +16,11 @@ __device__ __forceinline__ float lanes_widen(uint32_t h) {
 }
 
 // Block (g, r, p) as sparse_parts over a kKind cache (1 fp16, 2 bf16): a lane a key and kHeads heads, 2 dims a thread.
-template <int kSparseGroup, int kKind>
+template <int kSparseGroup, int kKind, bool kTree = false>
 __device__ void sparse_lanes(const float* q, const void* k, const void* v, const int* ids, long long id_stride,
                              const int* count, const int* sparse, float* parts_o, float* parts_ms, int heads,
-                             int kv_heads, int dims, long long cap, float scale, int parts) {
+                             int kv_heads, int dims, long long cap, float scale, int parts,
+                             const int* tree_tab = nullptr, const int* t_base_ptr = nullptr) {
     constexpr int kWavesTile = kSparseWaves / kLanesTiles;
     constexpr int kHeads = (kSparseGroup + kWavesTile - 1) / kWavesTile;
     constexpr int kHalf = (kSparseGroup + 1) / 2;
@@ -69,7 +70,14 @@ __device__ void sparse_lanes(const float* q, const void* k, const void* v, const
         __syncthreads();
         if (t < kLanesTiles * kSparseTile) {
             const int s = t / kSparseTile, j = t % kSparseTile, at = t0 + s * kSparseTile + j;
-            if (j < tn[s]) keys[s][j] = listed ? ids[r * id_stride + at] : at;
+            if (j < tn[s]) {
+                long long kj = listed ? ids[r * id_stride + at] : at;
+                if constexpr (kTree) {
+                    const int tb = t_base_ptr[0];
+                    if (kj >= tb) kj = tb + tree_tab[r * 19 + 3 + (kj - tb)];
+                }
+                keys[s][j] = kj;
+            }
         }
         __syncthreads();
         for (int i = t; i < kLanesTiles * kSparseTile * chunks; i += kSparseWaves * 32) {
