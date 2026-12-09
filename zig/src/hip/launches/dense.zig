@@ -46,6 +46,7 @@ pub fn shapeOf(tile: Tile, m: c_int, n: c_int, kk: c_int) Shape {
         if (n <= decode_max_cols) {
             if (m == 1) return .dot2_dec1;
             if (m >= 2 and m <= 4) return .dot2_dec4;
+            if (m >= 5 and m <= 16 and n <= 128) return .dot2_dec4;
         }
         return .dot2;
     }

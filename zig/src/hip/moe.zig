@@ -241,8 +241,8 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
         if (kind != .bf16 or x.kind != .bf16 or ex.shared != null) return error.BadShape;
         const act_buf = try o.arena.take(pairs * ex.width * 2);
         const y = try o.arena.of(f32, pairs * ex.dims);
-        try tfq6.moeGu(o.l.r, o.l.tfq6, layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
-        try tfq6.moeDown(o.l.r, o.l.tfq6, layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
+        try tfq6.moeGuWith(o.l.r, tfq6.selectGuFor(o.l.tfq6, layer, rows), layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
+        try tfq6.moeDownWith(o.l.r, tfq6.selectDownFor(o.l.tfq6, layer, rows), layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
         return .{ .y = y };
     }
     const act_t: Tensor = if (try o.projectRoutedAct(x, ex.fused, items, count, members, pairs, slots, @min(tile, rows), ex.limit)) |t| t else blk: {

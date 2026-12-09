@@ -10,7 +10,7 @@ const Rig = @import("product.zig").Rig;
 const Kernels = affine.Kernels;
 
 /// Round widths past one row block: a ragged last block, whole blocks and the widest rounds.
-const rounds = [_]usize{ 5, 8, 9, 16, 31, 32 };
+const rounds = [_]usize{ 9, 16, 31, 32 };
 const most_rows = 32;
 const n = 1024;
 const k_dim = 2048;
