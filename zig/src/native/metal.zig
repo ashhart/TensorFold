@@ -13,7 +13,6 @@ const q27_witness = @import("qwen27_witness.zig");
 const flashnext = @import("flashnext_host.zig");
 const glm = @import("glm_host.zig");
 const glm_dsa = @import("glm_dsa_host.zig");
-const glm_load_plan = @import("../families/glm/load_plan.zig");
 const metal_slide = @import("metal_slide.zig");
 const mem_ctrl = @import("memory_controller.zig");
 const learners = metal_slide.Registry(.{nemotron});
@@ -473,7 +472,7 @@ fn openGlmDsa(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[
     defer pool.pop();
     const limit = if (o.speed_up) |_| ram / 100 * 66 else blk: {
         const text: ?[]const u8 = if (platform.c.getenv("GLM_LOAD_LIMIT_GB")) |v| std.mem.span(v) else null;
-        const l = glm_load_plan.limitFor(ram, ram, text) catch {
+        const l = tf.glm.load_plan.limitFor(ram, ram, text) catch {
             problem.* = "GLM_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 70% of RAM";
             return null;
         };
