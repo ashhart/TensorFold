@@ -263,6 +263,32 @@ test "keeping swaps the store's pages in and writes the whole table: a table of 
     for (held) |id| pool.release(id);
 }
 
+test "a keep whose table upload fails returns the error and leaves the lane's own pages in place" {
+    var pool = try kv.Pool.init(testing.allocator, 8, 1);
+    defer pool.deinit();
+    var held: [2]u32 = undefined;
+    try testing.expect(pool.hold(&held));
+    var l: kv.Lease = .{};
+    defer pool.finish(&l);
+    try pool.promise(&l, 4);
+    try pool.cover(&l, 4, null);
+    const own = try testing.allocator.dupe(u32, l.ids.items);
+    defer testing.allocator.free(own);
+    var stub: Stub = .{ .held = held };
+    const p: Prompts = .{ .ctx = &stub, .vtable = &Stub.vtable };
+    var owner: u8 = 0;
+    const Fail = struct {
+        fn write(_: *anyopaque, _: []const u32, _: usize) anyerror!void {
+            return error.UploadFailed;
+        }
+        var ctx: u8 = 0;
+    };
+    try testing.expectError(error.UploadFailed, p.keepPages(testing.allocator, &pool, &l, .of(&.{ 1, 2, 3 }), 512, &owner, 256, .{ .ctx = &Fail.ctx, .write = Fail.write }));
+    try testing.expectEqualSlices(u32, own, l.ids.items);
+    try testing.expectEqual(@as(u32, 1), pool.holders(held[0]));
+    for (held) |id| pool.release(id);
+}
+
 test "a plan's marks are the lane's own; a blob's pages come from the pool and go back" {
     var pool = try kv.Pool.init(testing.allocator, 4, 1);
     defer pool.deinit();
