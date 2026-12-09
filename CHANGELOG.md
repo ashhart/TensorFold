@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Lanes shared re-probe with backoff** (#7300, @jschmied): re-probe zero-grant shared streams one at a time with exponential backoff, track peak peer width for `SharedFeedbackLost`, and guard `reprobe_after == 0` / `most_drafts == 0` (refs #7135).
+
 - **Flash Next CUDA opt-in TFQ5 FP16 MMA routed MoE** (#7250, @ajensenwaud): add `TF_FLASHNEXT_TFQ5_MMA=1` (default off) tensor-core `BM=16/32/64` kernels for TFQ5 routed prompt MoE with full 5-SM Gate 5 records, `22272/22272` width parity, and minimum grouped-row `moe_act` scratch sizing.
 
 - **Qwen4 Metal 4 NAX Q6 & OTF-Q8 DFlash2 draft heads** (#7217, @BobClawblaw): add Metal 4 NAX Q6 and on-the-fly Q8 DFlash2 draft kernels with exact NaN/Inf propagation, deterministic lowest-index tie-breaking, validated pipeline lifecycle, and full Gate 1–4 + M1–M5 limit coverage.
