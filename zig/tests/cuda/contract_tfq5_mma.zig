@@ -1,4 +1,4 @@
-//! The opt-in TFQ5 MMA MoE kernels against float64 with fp16-rounded rotated inputs, each with a one-item-short control
+//! The opt-in TFQ5 MMA MoE kernels at BM 16, 32 and 64 against float64 with fp16-rounded rotated inputs, two controls
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -29,22 +29,32 @@ fn depth(s: c.Shape) usize {
     return s.k + 48;
 }
 
+fn name(op: Op, tile: prompt.Tile, dropped: bool) []const u8 {
+    if (dropped) return if (op == .gu) "control: cuda flashnext tfq5 mma gate / up BM=16, one item short" else "control: cuda flashnext tfq5 mma down BM=16, one item short";
+    const how = " (opt-in TF_FLASHNEXT_TFQ5_MMA; FP16 inputs, FP32 sums)";
+    return switch (op) {
+        .gu => switch (tile) {
+            inline else => |t| "cuda flashnext tfq5 mma gate / up tf_tfq5_moe_gu_mma" ++ std.fmt.comptimePrint("{d}", .{@backingInt(t)}) ++ " + tf_tfq5_moe_finish_grouped" ++ how,
+        },
+        .down => switch (tile) {
+            inline else => |t| "cuda flashnext tfq5 mma down tf_tfq5_moe_down_mma" ++ std.fmt.comptimePrint("{d}", .{@backingInt(t)}) ++ how,
+        },
+    };
+}
+
 /// shape.rows token rows, shape.n outputs and shape.k inputs a pair; Qwen4-35B-A3B's experts are 512 by 2,048.
-pub fn spec(op: Op, dropped: bool) c.Spec {
-    const names = [_][]const u8{ "cuda flashnext tfq5 mma gate / up tf_tfq5_moe_gu_mma + tf_tfq5_moe_finish_grouped (opt-in TF_FLASHNEXT_TFQ5_MMA; FP16 inputs, FP32 sums)", "cuda flashnext tfq5 mma down tf_tfq5_moe_down_mma (opt-in TF_FLASHNEXT_TFQ5_MMA; FP16 inputs, FP32 sums)" };
-    const faults = [_][]const u8{ "control: cuda flashnext tfq5 mma gate / up, one item short", "control: cuda flashnext tfq5 mma down, one item short" };
-    const i: usize = @backingInt(op);
-    const gu = &[_]c.Shape{ .{ .rows = 17, .n = 512, .k = 2048 }, .{ .rows = 65, .n = 512, .k = 2048 }, .{ .rows = 300, .n = 512, .k = 2048 } };
-    const dn = &[_]c.Shape{ .{ .rows = 17, .n = 2048, .k = 512 }, .{ .rows = 65, .n = 2048, .k = 512 }, .{ .rows = 300, .n = 2048, .k = 512 } };
+pub fn spec(op: Op, tile: prompt.Tile, dropped: bool) c.Spec {
+    const gu = &[_]c.Shape{ .{ .rows = 1, .n = 512, .k = 2048 }, .{ .rows = 17, .n = 512, .k = 2048 }, .{ .rows = 65, .n = 512, .k = 2048 }, .{ .rows = 300, .n = 512, .k = 2048 } };
+    const dn = &[_]c.Shape{ .{ .rows = 1, .n = 2048, .k = 512 }, .{ .rows = 17, .n = 2048, .k = 512 }, .{ .rows = 65, .n = 2048, .k = 512 }, .{ .rows = 300, .n = 2048, .k = 512 } };
     const edge: c.Tile = .{ .size = 128, .step = 128, .min = 128 };
     return .{
-        .name = if (dropped) faults[i] else names[i],
+        .name = name(op, tile, dropped),
         .accum = .f32,
         .depth = depth,
         .ops = 32,
         .out = .f32,
         .nan = .{ .stated = if (op == .gu) gu_rule else down_rule },
-        .tiles = .{ .{ .size = prompt.mma_tile, .step = 1, .min = 1 }, edge, edge },
+        .tiles = .{ .{ .size = @backingInt(tile), .step = 1, .min = 1 }, edge, edge },
         .served = if (op == .gu) gu else dn,
         .sums = .{ .f16 = 4, .bf16 = 0, .exact = false, .why = why },
     };
@@ -62,6 +72,7 @@ fn f(v: u16) f64 {
 pub const Mma = struct {
     rig: rig_.Rig,
     op: Op,
+    tile: prompt.Tile,
     dropped: bool,
     fns: prompt.Grouped,
     tables: *const tf5.UploadedTables,
@@ -101,7 +112,7 @@ pub const Mma = struct {
     const vt = g.hooks(Mma);
 
     pub fn kernel(self: *Mma) g.Kernel {
-        return .{ .spec = spec(self.op, self.dropped), .ctx = self, .vt = &vt, .control = if (self.dropped) .shapes else null };
+        return .{ .spec = spec(self.op, self.tile, self.dropped), .ctx = self, .vt = &vt, .control = if (self.dropped) .shapes else null };
     }
 
     fn dims(self: *Mma) u32 {
@@ -172,7 +183,7 @@ pub const Mma = struct {
         for (0..experts) |e| {
             var held: usize = 0;
             for (self.pick, 0..) |p, at| if (p == e) {
-                if (held % prompt.mma_tile == 0) try items.appendSlice(a, &.{ @intCast(e), @intCast(members.items.len), 0 });
+                if (held % @backingInt(self.tile) == 0) try items.appendSlice(a, &.{ @intCast(e), @intCast(members.items.len), 0 });
                 try members.append(a, @intCast(at));
                 items.items[items.items.len - 1] += 1;
                 held += 1;
@@ -214,11 +225,12 @@ pub const Mma = struct {
         const s = self.shape;
         const dv = self.dev;
         const lut = self.tables.lutFp16Ptr();
+        const at = std.math.log2(@backingInt(self.tile)) - 4;
         var a: cuda.Args = .{};
         if (self.op == .gu) {
             inline for (.{ dv[0], dv[1], dv[2], dv[3], lut, dv[4], dv[6], dv[7], dv[8], self.sums }) |v| a.add(v);
             inline for (.{ self.dims(), self.inter(), experts, top_k, stride, self.dims(), flags }) |v| a.add(v);
-            try cuda.launch.launch(self.fns.gu_mma, .{ .grid = .{ .x = @intCast(s.n / 128 * 2), .y = self.items + 2 }, .block = .{ .x = 256 } }, self.rig.s, &a);
+            try cuda.launch.launch(self.fns.gu_mma[at], .{ .grid = .{ .x = @intCast(s.n / 128 * 2), .y = self.items + 2 }, .block = .{ .x = 256 } }, self.rig.s, &a);
             var b: cuda.Args = .{};
             inline for (.{ dv[2], dv[3], dv[5], self.sums, self.out, self.base }) |v| b.add(v);
             inline for (.{ self.dims(), self.inter(), experts, top_k, stride, stride, @backingInt(fmt.MoeActMode.swiglu_plain) }) |v| b.add(v);
@@ -227,7 +239,7 @@ pub const Mma = struct {
         } else {
             inline for (.{ dv[0], dv[1], dv[2], dv[3], lut, dv[4], dv[6], dv[7], dv[8], self.out }) |v| a.add(v);
             inline for (.{ self.dims(), self.inter(), experts, top_k, stride, top_k, flags }) |v| a.add(v);
-            try cuda.launch.launch(self.fns.down_mma, .{ .grid = .{ .x = @intCast(s.n / 128), .y = self.items + 2 }, .block = .{ .x = 256 } }, self.rig.s, &a);
+            try cuda.launch.launch(self.fns.down_mma[at], .{ .grid = .{ .x = @intCast(s.n / 128), .y = self.items + 2 }, .block = .{ .x = 256 } }, self.rig.s, &a);
         }
         try self.rig.s.synchronize();
     }
@@ -374,7 +386,7 @@ pub const Mma = struct {
         @memset(want, 0);
         try self.reference(want[0..n], want[n..]);
         const got = try self.rig.outputBytes();
-        const sp = spec(self.op, self.dropped);
+        const sp = spec(self.op, self.tile, self.dropped);
         for (want[0..n], want[n..], 0..) |w, m, i| {
             const v = c.read(.f32, got, i);
             const q = if (v == w) 0 else @abs(v - w) / c.bound(sp, self.shape, w, m);
@@ -384,12 +396,12 @@ pub const Mma = struct {
     }
 };
 
-/// Gate / up and down, then each launched one item short as its planted control.
+/// Gate / up and down at each BM, then each launched one item short at BM=16 as its planted control.
 pub const Set = struct {
     a: std.mem.Allocator,
     mod: cuda.Module,
     tables: tf5.UploadedTables,
-    tests: [4]Mma,
+    tests: [8]Mma,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
         const self = try a.create(Set);
@@ -400,7 +412,8 @@ pub const Set = struct {
         self.tables = try tf5.uploadCanonicalTables(gpu.d);
         errdefer self.tables.deinit();
         const fns = try prompt.Grouped.init(self.mod);
-        for (&self.tests, 0..) |*t, i| t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .op = if (i % 2 == 0) .gu else .down, .dropped = i >= 2, .fns = fns, .tables = &self.tables };
+        const tiles = [4]prompt.Tile{ .m16, .m32, .m64, .m16 };
+        for (&self.tests, 0..) |*t, i| t.* = .{ .rig = .{ .gpu = gpu, .s = s }, .op = if (i % 2 == 0) .gu else .down, .tile = tiles[i / 2], .dropped = i >= 6, .fns = fns, .tables = &self.tables };
         errdefer for (&self.tests) |*t| t.deinit();
         for (&self.tests) |*t| try list.append(a, t.kernel());
         return self;
