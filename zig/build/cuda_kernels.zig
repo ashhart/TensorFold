@@ -7,6 +7,8 @@ pub const Kernel = struct {
     flags: []const []const u8,
     src: ?[]const u8 = null,
     arch_specific: bool = false,
+    /// Lowest SM number that automatically takes sm_<n>a when arch_specific is true.
+    arch_specific_min_sm: u32 = 120,
     min_sm: u32 = 0,
     max_sm: u32 = 0,
     /// has a TF_NATIVE_FP_DECODE path (common/fp_pairs.cuh), built by -Dnative-fp-decode
@@ -31,10 +33,10 @@ pub const Target = struct {
 /// One SASS profile: an SM number, plain or arch-specific (`sm_<n>a`).
 pub const Profile = struct { number: u32, arch_specific: bool };
 
-/// Profile `k`'s image holds for `sm` (`sm_<n>a` for arch-specific kernels from 120), or null outside [min_sm, max_sm].
+/// Profile `k`'s image holds for `sm` (`sm_<n>a` from `arch_specific_min_sm`), or null outside [min_sm, max_sm].
 pub fn profile(k: Kernel, sm: Target) ?Profile {
     if (sm.number < k.min_sm or (k.max_sm != 0 and sm.number > k.max_sm)) return null;
-    const added = k.arch_specific and sm.number >= 120 and sm.suffix.len == 0;
+    const added = k.arch_specific and sm.number >= k.arch_specific_min_sm and sm.suffix.len == 0;
     return .{ .number = sm.number, .arch_specific = added or std.mem.eql(u8, sm.suffix, "a") };
 }
 
@@ -378,4 +380,25 @@ test "the Qwen4 shape recompiles keep their Flash Next source's flags and add on
         seen += 1;
     }
     try std.testing.expectEqual(@as(usize, 3), seen);
+}
+
+test "profile: arch_specific_min_sm opts Thor kernels into sm_110a without changing existing sm_120+ kernels" {
+    const blackwell: Kernel = .{ .name = "bw", .flags = &.{}, .arch_specific = true };
+    const thor_a: Kernel = .{ .name = "ta", .flags = &.{}, .arch_specific = true, .arch_specific_min_sm = 110 };
+    try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = false }, profile(blackwell, Target.parse("110")).?);
+    try std.testing.expectEqual(Profile{ .number = 120, .arch_specific = true }, profile(blackwell, Target.parse("120")).?);
+    try std.testing.expectEqual(Profile{ .number = 121, .arch_specific = true }, profile(blackwell, Target.parse("121")).?);
+    try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = true }, profile(thor_a, Target.parse("110")).?);
+    try std.testing.expectEqual(Profile{ .number = 120, .arch_specific = true }, profile(thor_a, Target.parse("120")).?);
+    try std.testing.expectEqual(Profile{ .number = 121, .arch_specific = true }, profile(thor_a, Target.parse("121")).?);
+    for ([_][]const u8{ "80", "86", "89" }) |older| {
+        const expected = Target.parse(older).number;
+        try std.testing.expectEqual(Profile{ .number = expected, .arch_specific = false }, profile(thor_a, Target.parse(older)).?);
+    }
+    for ([_][]const u8{ "tfq5", "ck_lane" }) |name| {
+        const k = for (kernels) |k| {
+            if (std.mem.eql(u8, k.name, name)) break k;
+        } else return error.MissingKernel;
+        try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = false }, profile(k, Target.parse("110")).?);
+    }
 }

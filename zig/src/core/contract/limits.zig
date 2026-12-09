@@ -381,3 +381,22 @@ pub fn vulkanFits(launch: VulkanLaunch, device: VulkanDeviceLimits) error{Unmeas
     }
     return total <= invocations and launch.shared_bytes <= shared;
 }
+
+test "CUDA sm_110 (Thor): target envelope admits DFlash2 and TFQ5 bounds and rejects over-limit launches" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    const t = target(110).?;
+    try std.testing.expectEqual(@as(u32, 110), t.sm);
+    try std.testing.expectEqual(@as(u32, 1536), t.threads_sm);
+    try std.testing.expectEqual(@as(u32, 227 * 1024), t.smem_optin);
+    try std.testing.expect(t.clusters);
+    const df2_attend: CudaLaunch = .{ .name = "tf_fn_df2_attend", .symbol = "tf_fn_df2_attend", .image = "flashnext_dflash2", .threads = 32, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_attend, .{ .regs = 80, .static = 0, .bound = 32 }, t, &out, a));
+    const df2_topk: CudaLaunch = .{ .name = "tf_fn_df2_topk16", .symbol = "tf_fn_df2_topk16", .image = "flashnext_dflash2", .threads = 256, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(df2_topk, .{ .regs = 52, .static = 3076, .bound = 256 }, t, &out, a));
+    const tfq5_gu: CudaLaunch = .{ .name = "tf_tfq5_moe_gu", .symbol = "tf_tfq5_moe_gu", .image = "tfq5", .threads = 256, .min_sm = 80 };
+    try std.testing.expectEqual(@as(usize, 0), try cuda(tfq5_gu, .{ .regs = 143, .static = 13312, .bound = 256 }, t, &out, a));
+    const over_smem: CudaLaunch = .{ .name = "over_smem", .symbol = "over_smem", .image = "k", .threads = 256, .dynamic = 228 * 1024, .opt_in = true };
+    try std.testing.expectEqual(@as(usize, 1), try cuda(over_smem, .{ .regs = 32, .static = 0, .bound = 256 }, t, &out, a));
+}
