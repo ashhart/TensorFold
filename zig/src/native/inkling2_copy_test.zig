@@ -297,7 +297,9 @@ test "Inkling native startup draft_sources reports copies with --drafts, clears 
     target_b.ptr = &dummy;
 
     // 1) Verify DSpark Drafter facts directly enable copy_first.
-    var ds: dspark.Drafter = .{ .gpa = gpa, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined, .capacity = 64 };
+    var ds: dspark.Drafter = .{ .gpa = gpa, .target = undefined, .weights = undefined, .pipelines = undefined, .sampler = undefined, .scratch = undefined };
+    ds.lanes = @TypeOf(ds.lanes).init(gpa, &ds);
+    ds.lanes.capacity = 64;
     const ds_facts = ds.drafter().facts();
     try std.testing.expect(ds_facts.copy_first);
     try std.testing.expectEqual(@as(u32, 7), ds_facts.depth);
