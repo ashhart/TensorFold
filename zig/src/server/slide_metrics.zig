@@ -12,6 +12,8 @@ const schema = @import("slide_metrics_types.zig");
 const panel = @import("slide_panel.zig");
 const graph = @import("slide_graph.zig");
 const chat = @import("chat.zig");
+const api = @import("engine_api");
+const wait = @import("wait_reason.zig");
 const reserved = @import("slide_reserved.zig");
 const Allocator = std.mem.Allocator;
 pub const Report = schema.Report;
@@ -152,11 +154,16 @@ pub fn measure(srv: *Server, cx: *Cx, plan: teach.Plan, id: u32, gone: anytype) 
 /// Only the opt-in gate measures; a failed measurement is recorded and refuses the candidate.
 pub fn candidate(srv: *Server, cx: *Cx, plan: teach.Plan, id: u32, gone: anytype) ?[]const u8 {
     if (!srv.config.slide_drift_gate) return null;
-    const measured = measure(srv, cx, plan, id, gone) catch |err| Report{
-        .status = @errorName(err),
-        .gate = srv.config.slide_drift_gate,
-        .complete = false,
-        .refused = "the fixed panel could not be measured",
+    var probe = cx.*;
+    probe.code = null;
+    const measured = measure(srv, &probe, plan, id, gone) catch |err| blk: {
+        const pressure = err == error.Refused and std.mem.eql(u8, probe.code orelse "", wait.memory_pressure);
+        break :blk Report{
+            .status = if (pressure) wait.memory_pressure else @errorName(err),
+            .gate = srv.config.slide_drift_gate,
+            .complete = false,
+            .refused = if (pressure) api.pressure_message else "the fixed panel could not be measured",
+        };
     };
     srv.slide.evaluated(id, measured) catch return "the fixed panel receipt could not be saved";
     return measured.refused;
