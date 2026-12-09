@@ -434,3 +434,17 @@ fn admissionFirst(source: []const u8) bool {
     body = std.mem.trimStart(u8, body[paired.len..], " \t\r\n");
     return std.mem.startsWith(u8, body, "try fz.window_config.validateForShape(admitted.shape, window, paired);");
 }
+
+test "the load's embedding row check names tensors both 35B index layouts hold" {
+    for ([_][]const u8{ q35_4bit_index, q35_index }) |bytes| {
+        const parsed = try std.json.parseFromSlice(std.json.Value, a, bytes, .{});
+        defer parsed.deinit();
+        const map = parsed.value.object.get("weight_map").?.object;
+        const root = try index_zig.textRoot(map);
+        for ([_][]const u8{ "weight", "scales", "biases" }) |part| {
+            const name = try index_zig.embedName(a, root, part);
+            defer a.free(name);
+            try std.testing.expect(map.get(name) != null);
+        }
+    }
+}
