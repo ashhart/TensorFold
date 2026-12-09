@@ -14,6 +14,10 @@ test "keep others: the registry row names exactly the CUDA families with a host 
             if (j < i and std.mem.eql(u8, E.model_type, F.model_type)) break true;
         } else false;
         cached += @intFromBool(keeps and !again);
+        // a model_type the family also opens counts when the row names it
+        if (@hasDecl(F, "cuda_also_model_types")) {
+            for (F.cuda_also_model_types) |t| cached += @intFromBool(keeps and row.applies(t, "cuda"));
+        }
     }
     try std.testing.expectEqual(row.families.len, cached);
     try std.testing.expectEqual(api.profile.Class.identical, row.class);

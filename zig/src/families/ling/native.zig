@@ -1,4 +1,4 @@
-//! Ling-3.1-flash on the native CUDA server, one GPU or TP=2 over hosts (rank 0 serves, rank 1 follows).
+//! Ling-3.1-flash and Ling-3.2-flash on the native CUDA server: one GPU, or TP=2 where rank 1 follows rank 0.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -9,6 +9,8 @@ const tp = @import("tp.zig");
 const weights = @import("weights.zig");
 
 pub const model_type = "bailing_hybrid";
+/// Ling-3.2-flash: the same text model inside a vision wrapper (config.parse reads its text_config).
+pub const cuda_also_model_types: []const []const u8 = &.{"bailing_moe_v3_vl"};
 pub const formats: []const []const u8 = &.{ "bf16", "exl3" };
 pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;

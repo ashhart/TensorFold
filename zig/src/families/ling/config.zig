@@ -1,6 +1,7 @@
 //! Ling-3.1-flash's shape from config.json (bailing_hybrid), refusing what the engine does not run.
 const std = @import("std");
 const route = @import("route.zig");
+const config_vl = @import("config_vl.zig");
 
 /// Backbone plus MTP layers the per-layer tables hold (Ling-3.1-flash: 72 + 1).
 pub const max_layers = 80;
@@ -71,6 +72,7 @@ pub const Config = struct {
     shared_limit: [max_layers]f32, // share_expert_swiglu_limit_list by layer, 0 for none
     mtp: u32,
     tie: bool,
+    vl: bool, // Ling-3.2's vision wrapper (bailing_moe_v3_vl): the text model under text_config
     eos: [4]u32,
     eos_n: u32,
     bos: ?u32,
@@ -391,15 +393,11 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
     };
     defer parsed.deinit();
     if (parsed.value != .object) return error.BadConfig;
-    const o = parsed.value.object;
-    const arch = o.get("architectures");
-    const ling = arch != null and arch.? == .array and arch.?.array.items.len == 1 and arch.?.array.items[0] == .string and
-        std.mem.eql(u8, arch.?.array.items[0].string, "BailingMoeV3ForCausalLM");
-    if (!ling or !std.mem.eql(u8, text(o, "model_type") orelse "", "bailing_hybrid")) {
-        why.set("not a Ling-3.1 checkpoint: architectures BailingMoeV3ForCausalLM, model_type bailing_hybrid", .{});
-        return error.NotLing;
-    }
+    const top = parsed.value.object;
+    const vl = config_vl.wraps(top);
+    const o = try config_vl.textModel(top, vl, why);
     var c = std.mem.zeroes(Config);
+    c.vl = vl;
     c.hidden = try int(o, "hidden_size", why);
     c.layers = try int(o, "num_hidden_layers", why);
     c.vocab = try int(o, "vocab_size", why);
@@ -452,6 +450,7 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         return error.NumericRange;
     }
     c.rope_style = if (try flag(o, "rope_interleave", true, why)) .gptj else .neox;
+    try config_vl.mropeSection(o, &c, why);
     if (o.get("rope_scaling")) |r| if (r != .null) {
         why.set("rope_scaling: the engine's MLA has plain rope only", .{});
         return error.RopeScaling;
@@ -487,7 +486,8 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         return error.Routing;
     };
     c.moe_inter = try int(o, "moe_intermediate_size", why);
-    const shared_n = if (o.get("num_shared_experts")) |v| (if (v == .null) 0 else try int(o, "num_shared_experts", why)) else 0;
+    // the reference config class defaults to one shared expert; Ling-3.2's text_config leaves the count out
+    const shared_n = if (o.get("num_shared_experts")) |v| (if (v == .null) 0 else try int(o, "num_shared_experts", why)) else 1;
     const shared_w = if (o.get("moe_shared_expert_intermediate_size")) |_| try int(o, "moe_shared_expert_intermediate_size", why) else c.moe_inter;
     c.shared_inter = std.math.mul(u32, shared_n, shared_w) catch {
         why.set("the shared expert's width exceeds the projection size limit", .{});
@@ -499,10 +499,10 @@ fn parseConfig(gpa: std.mem.Allocator, json: []const u8, why: *Why) !Config {
         why.set("layer {d} is dense with a SwiGLU limit: neither list says which a dense MLP takes", .{i});
         return error.LimitList;
     };
-    c.tie = try flag(o, "tie_word_embeddings", false, why);
+    c.tie = try flag(o, "tie_word_embeddings", false, why) or (vl and try flag(top, "tie_word_embeddings", false, why));
     try tokens(o, &c, why);
     try geometry(o, &c, why);
-    try quantization(o, &c, why);
+    try quantization(if (vl) top else o, &c, why);
     return c;
 }
 
