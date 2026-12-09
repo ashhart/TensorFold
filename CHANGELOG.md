@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA dynamic shared-memory launch guard**: enforce fail-closed per-context `smem_optin` validation across direct launches and CUDA graph kernel nodes with refcounted context tracking (#7182, @alexderz).
+
 - **GLM CUDA drafting**: report `shared_heads = block` so untimed shared MTP rounds stay plain while DFlash2 shared rounds and lone MTP rounds keep drafting (refs #7135; #7229, @joshuaswarren).
 
 - **Flash Next HIP drafting**: report `shared_heads = false` so the untimed MTP head drafts lone rounds only and leaves shared decode rounds plain (refs #7135; #7227, @joshuaswarren).
