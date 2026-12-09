@@ -33,6 +33,7 @@ pub fn factsFor(exact_width: u32, streams: usize, drafting: bool, drafts: u32) l
         .batch_rows = @intCast(exact_width * streams),
         .max_streams = @intCast(streams),
         .draft_streams = drafting,
+        .shared_heads = false, // no shared-round price table: a shared round would draft untimed at the widest grant
     };
 }
 
@@ -50,6 +51,12 @@ test "the extracted facts retain the loaded head drafting mode" {
         const facts = factsFor(cache.max_window, 2, drafting, 3);
         try std.testing.expectEqual(drafting, facts.draft_streams);
     }
+}
+
+test "untimed shared rounds keep head drafts out: only lone rounds draft" {
+    const facts = factsFor(cache.max_window, 2, true, 3);
+    try std.testing.expect(facts.draft_streams);
+    try std.testing.expect(!facts.shared_heads);
 }
 
 test "the facts cap shared chains at three, and the default policy asks the lane core for three drafts" {
