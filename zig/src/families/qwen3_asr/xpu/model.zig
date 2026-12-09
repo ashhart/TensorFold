@@ -16,7 +16,7 @@ pub const Dump = xtower.Dump;
 pub const Splice = lm.Splice;
 
 pub const Options = struct {
-    group: usize = 4, // chunks a convolution pass (the conv scratch is linear in it; each output row is its own sum)
+    group: usize = 16, // chunks a convolution pass (4 gives the same bits and 45 MiB less scratch, 7 % slower tower)
     audio_rows: usize, // the longest clip's tower rows
     pass_rows: usize, // the most ids a language model pass takes
     positions: usize, // the most positions the caches hold
