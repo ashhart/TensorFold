@@ -9,21 +9,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const kp = @import("core").kv_prompts;
         const kv = @import("core").kv_pool;
         const snap = @import("cuda_snap.zig").NS(S);
+        const dflash2 = @import("cuda_dflash2.zig").NS(S);
 
-        /// A drafting stream's prompt namespace: the MTP head's rows ride its pages, which others leave unwritten.
+        /// A drafting stream's prompt namespace: the MTP head's rows ride its pages, DFlash2's rings its kept states.
         pub const drafting_namespace: u64 = 1;
 
         /// TF_KV_SHARE at load: on; off where it could keep (unset, no prompt cache); or cannot (no pages, ranks).
         pub const Decision = enum { cannot, off, on };
 
-        /// TF_KV_SHARE's load decision: states asked, pages, one rank, a prompt cache, no mid-pass keeps, no drafter.
-        pub fn decide(states: usize, page_tokens: usize, tp: usize, cache_gib: ?f64, in_pass: ?bool, drafter: bool) !Decision {
+        /// TF_KV_SHARE's one load decision: states asked, on pages, one rank, a prompt cache, no states kept mid-pass.
+        pub fn decide(states: usize, page_tokens: usize, tp: usize, cache_gib: ?f64, in_pass: ?bool) !Decision {
             if (states == 0) return if (tp != 1 or page_tokens == 0) .cannot else .off;
             if (tp != 1) return error.FlashNextShareOnRanks; // rank 0's pool alone would hold the prompts
             if (page_tokens == 0) return error.FlashNextShareNeedsPages;
             if (cache_gib) |g| if (g <= 0) return .off; // --prompt-cache-gib 0: no store, so no share
             if (in_pass == true) return error.FlashNextShareInPass; // its states keep in held pages at the pass's marks
-            if (drafter) return error.FlashNextShareWithDrafter; // a kept state holds no DFlash2 ring
             return .on;
         }
 
@@ -41,8 +41,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        /// A kept state's own part: its DeltaNet states and n-gram tail at `at`, in pages the store holds (`ids`).
-        pub const Held = struct { at: u32, history: [2]i64, ids: []u32 };
+        /// A kept state's DeltaNet states and n-gram tail at `at` in held pages (`ids`); DFlash2's rings in `ring`.
+        pub const Held = struct { at: u32, history: [2]i64, ids: []u32, ring: []u32 = &.{}, ring_from: u64 = 0 };
 
         /// What the store's save and restore are handed: the stream, and the state a resume puts in as its lane opens.
         pub const Owner = struct { s: *lanes.Stream, pending: ?*Held = null };
@@ -132,7 +132,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         return;
                     };
                     if (kept.at != b.from) return error.KeptStateMismatch;
+                    // a drafter's lane resumes with the rings kept beside the state, never with stale ones
+                    if (l.dflash != null and kept.ring.len == 0) return error.KeptStateMismatch;
                     try snap.moveOwn(self.stream, &l.seq, self.kv.pool.?.heldAt(kept.ids), false);
+                    if (l.dflash) |*dl| {
+                        try snap.moveRings(self.stream, dl, self.kv.pool.?.heldAt(kept.ring), false);
+                        dl.resetAt(kept.ring_from);
+                        dl.end = kept.at;
+                    }
                     try self.stream.synchronize();
                     l.seq.history = kept.history;
                     l.seq.fed = kept.at;
@@ -160,10 +167,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const o: *Owner = @ptrCast(@alignCast(owner));
                     const l = try self.lane(o.s);
                     if (l.seq.fed != at) return error.NotAtMark;
-                    if (l.draft) |*d| {
-                        try self.ops().flushLate(&l.seq, d); // pending DeltaNet rows into the states first
-                        if (d.len != at or d.drafted != 0) return error.NotAtMark; // the head's rows end at `at`
+                    if (l.draft) |*d| { // pending DeltaNet rows into the states first
+                        if (l.dflash != null) try dflash2.Drafter.flushLate(self.engine, self.stream, &l.seq, d) else {
+                            try self.ops().flushLate(&l.seq, d);
+                            if (d.len != at or d.drafted != 0) return error.NotAtMark; // the head's rows end at `at`
+                        }
                     }
+                    if (l.dflash) |*dl| if (dl.end != at) return error.NotAtMark; // the rings' rows end at `at`
                     const x = self.kv.pool.?;
                     const held = try self.gpa.create(Held);
                     errdefer self.gpa.destroy(held);
@@ -172,8 +182,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try x.mapped(ids);
                     errdefer cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed kept state did not drain");
                     try snap.moveOwn(self.stream, &l.seq, x.heldAt(ids), true);
+                    var ring: []u32 = &.{};
+                    errdefer kp.dropBlob(self.gpa, &x.pool, &ring);
+                    if (l.dflash) |*dl| {
+                        ring = try kp.holdBlob(self.gpa, &x.pool, x.blobPages(dflash2.ringBytes()));
+                        try x.mapped(ring);
+                        try snap.moveRings(self.stream, dl, x.heldAt(ring), true);
+                    }
                     try self.stream.synchronize();
-                    held.* = .{ .at = at, .history = l.seq.history, .ids = ids };
+                    const ring_from = if (l.dflash) |*dl| dl.from else 0;
+                    held.* = .{ .at = at, .history = l.seq.history, .ids = ids, .ring = ring, .ring_from = ring_from };
                     l.shared.kept += 1;
                     return held;
                 }
@@ -182,13 +200,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn drop(self: *Cuda, kept: *Held) void {
                     cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a kept state's drop did not drain");
                     kp.dropBlob(self.gpa, &self.kv.pool.?.pool, &kept.ids);
+                    kp.dropBlob(self.gpa, &self.kv.pool.?.pool, &kept.ring);
                     self.gpa.destroy(kept);
                 }
 
-                /// Bytes a kept state holds past the store's pages: its own pieces' whole pages, as `save` holds them.
+                /// Bytes a kept state holds past the store's pages: its pieces' and rings' whole pages, as saved.
                 pub fn bytes(self: *Cuda) u64 {
                     const x = self.kv.pool.?;
-                    return x.blobPages(snap.ownBytes(self.engine.heads)) * x.layout.pageBytes();
+                    const ring = if (self.dflash != null) x.blobPages(dflash2.ringBytes()) else 0;
+                    return (x.blobPages(snap.ownBytes(self.engine.heads)) + ring) * x.layout.pageBytes();
                 }
             };
         }
