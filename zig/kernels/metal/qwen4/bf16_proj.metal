@@ -24,7 +24,7 @@ inline bfloat q4_bf16_post(float x, uint act_mode, uint streams) {
     return bfloat(silu);
 }
 
-// Decode single-row GEMV: 4 simdgroups x 2 cols/sg = 8 cols/TG, reusing X loads across 2 weight rows.
+// Decode single-row GEMV: 4 simdgroups x 2 cols/sg = 8 cols/TG, 128-bit uint4 loads with 2x K-unroll.
 [[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_bf16_gemv_r1(
     const device bfloat* X [[buffer(0)]], const device bfloat* W [[buffer(1)]], device bfloat* Y [[buffer(2)]],
     constant Qwen4Bf16Args& a [[buffer(3)]], uint tg [[threadgroup_position_in_grid]],
@@ -35,10 +35,30 @@ inline bfloat q4_bf16_post(float x, uint act_mode, uint streams) {
     const bool has1 = j1 < a.n;
     const device bfloat* w0 = W + ulong(j0) * a.k, *w1 = has1 ? (W + ulong(j1) * a.k) : w0;
     float acc0 = 0.0f, acc1 = 0.0f;
-    for (uint i = 8u * lane; i < a.k; i += 256u) {
-        const float4 x0 = float4(*(const device bfloat4*)(X + i)), x1 = float4(*(const device bfloat4*)(X + i + 4u));
-        acc0 += dot(float4(*(const device bfloat4*)(w0 + i)), x0) + dot(float4(*(const device bfloat4*)(w0 + i + 4u)), x1);
-        if (has1) acc1 += dot(float4(*(const device bfloat4*)(w1 + i)), x0) + dot(float4(*(const device bfloat4*)(w1 + i + 4u)), x1);
+    uint i = 8u * lane;
+    for (; i + 256u < a.k; i += 512u) {
+        const uint4 xa = *(const device uint4*)(X + i), xb = *(const device uint4*)(X + i + 256u);
+        const uint4 w0a = *(const device uint4*)(w0 + i), w0b = *(const device uint4*)(w0 + i + 256u);
+        const uint4 w1a = has1 ? *(const device uint4*)(w1 + i) : uint4(0u);
+        const uint4 w1b = has1 ? *(const device uint4*)(w1 + i + 256u) : uint4(0u);
+        const float4 xa0 = float4(as_type<bfloat4>(xa.xy)), xa1 = float4(as_type<bfloat4>(xa.zw));
+        const float4 xb0 = float4(as_type<bfloat4>(xb.xy)), xb1 = float4(as_type<bfloat4>(xb.zw));
+        acc0 += dot(float4(as_type<bfloat4>(w0a.xy)), xa0) + dot(float4(as_type<bfloat4>(w0a.zw)), xa1);
+        acc0 += dot(float4(as_type<bfloat4>(w0b.xy)), xb0) + dot(float4(as_type<bfloat4>(w0b.zw)), xb1);
+        if (has1) {
+            acc1 += dot(float4(as_type<bfloat4>(w1a.xy)), xa0) + dot(float4(as_type<bfloat4>(w1a.zw)), xa1);
+            acc1 += dot(float4(as_type<bfloat4>(w1b.xy)), xb0) + dot(float4(as_type<bfloat4>(w1b.zw)), xb1);
+        }
+    }
+    for (; i < a.k; i += 256u) {
+        const uint4 xv = *(const device uint4*)(X + i);
+        const uint4 w0v = *(const device uint4*)(w0 + i);
+        const float4 x0 = float4(as_type<bfloat4>(xv.xy)), x1 = float4(as_type<bfloat4>(xv.zw));
+        acc0 += dot(float4(as_type<bfloat4>(w0v.xy)), x0) + dot(float4(as_type<bfloat4>(w0v.zw)), x1);
+        if (has1) {
+            const uint4 w1v = *(const device uint4*)(w1 + i);
+            acc1 += dot(float4(as_type<bfloat4>(w1v.xy)), x0) + dot(float4(as_type<bfloat4>(w1v.zw)), x1);
+        }
     }
     const float s0 = simd_sum(acc0), s1 = simd_sum(acc1);
     if (lane == 0u) { Y[a.col_off + j0] = q4_bf16_post(s0, a.act_mode, a.streams); if (has1) Y[a.col_off + j1] = q4_bf16_post(s1, a.act_mode, a.streams); }
@@ -55,26 +75,28 @@ inline void q4_bf16_gemv_chunk(
     uint i = 8u * lane;
     if constexpr (ROWS <= 8u) {
         for (; i + 256u < a.k; i += 512u) {
-            const float4 wa0 = float4(*(const device bfloat4*)(w + i)), wb0 = float4(*(const device bfloat4*)(w + i + 4u));
-            const float4 wa1 = float4(*(const device bfloat4*)(w + i + 256u)), wb1 = float4(*(const device bfloat4*)(w + i + 260u));
+            const uint4 wva = *(const device uint4*)(w + i), wvb = *(const device uint4*)(w + i + 256u);
+            const float4 wa0 = float4(as_type<bfloat4>(wva.xy)), wb0 = float4(as_type<bfloat4>(wva.zw));
+            const float4 wa1 = float4(as_type<bfloat4>(wvb.xy)), wb1 = float4(as_type<bfloat4>(wvb.zw));
             #pragma unroll
             for (uint r = 0u; r < ROWS; ++r) {
-                const device bfloat* xr = X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i;
-                acc[r] += dot(wa0, float4(*(const device bfloat4*)xr)) + dot(wb0, float4(*(const device bfloat4*)(xr + 4u)));
+                const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i);
+                acc[r] += dot(wa0, float4(as_type<bfloat4>(xv.xy))) + dot(wb0, float4(as_type<bfloat4>(xv.zw)));
             }
             #pragma unroll
             for (uint r = 0u; r < ROWS; ++r) {
-                const device bfloat* xr = X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i + 256u;
-                acc[r] += dot(wa1, float4(*(const device bfloat4*)xr)) + dot(wb1, float4(*(const device bfloat4*)(xr + 4u)));
+                const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i + 256u);
+                acc[r] += dot(wa1, float4(as_type<bfloat4>(xv.xy))) + dot(wb1, float4(as_type<bfloat4>(xv.zw)));
             }
         }
     }
     for (; i < a.k; i += 256u) {
-        const float4 wa = float4(*(const device bfloat4*)(w + i)), wb = float4(*(const device bfloat4*)(w + i + 4u));
+        const uint4 wv = *(const device uint4*)(w + i);
+        const float4 wa = float4(as_type<bfloat4>(wv.xy)), wb = float4(as_type<bfloat4>(wv.zw));
         #pragma unroll
         for (uint r = 0u; r < ROWS; ++r) {
-            const device bfloat* xr = X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i;
-            acc[r] += dot(wa, float4(*(const device bfloat4*)xr)) + dot(wb, float4(*(const device bfloat4*)(xr + 4u)));
+            const uint4 xv = *(const device uint4*)(X + ulong(base + (FULL ? r : min(r, active - 1u))) * a.k + i);
+            acc[r] += dot(wa, float4(as_type<bfloat4>(xv.xy))) + dot(wb, float4(as_type<bfloat4>(xv.zw)));
         }
     }
     #pragma unroll
@@ -120,14 +142,26 @@ inline void q4_bf16_ksplit_chunk(
     float acc[ROWS];
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) acc[r] = 0.0f;
-    for (uint i = 8u * tid; i < a.k; i += 1024u) {
-        const float4 w0 = float4(*(const device bfloat4*)(w + i));
-        const float4 w1 = float4(*(const device bfloat4*)(w + i + 4u));
+    uint i = 8u * tid;
+    if constexpr (ROWS == 1u) {
+        for (; i + 1024u < a.k; i += 2048u) {
+            const uint4 wa = *(const device uint4*)(w + i), wb = *(const device uint4*)(w + i + 1024u);
+            const uint4 xa = *(const device uint4*)(X + ulong(base) * a.k + i);
+            const uint4 xb = *(const device uint4*)(X + ulong(base) * a.k + i + 1024u);
+            acc[0] += dot(float4(as_type<bfloat4>(wa.xy)), float4(as_type<bfloat4>(xa.xy)))
+                    + dot(float4(as_type<bfloat4>(wa.zw)), float4(as_type<bfloat4>(xa.zw)));
+            acc[0] += dot(float4(as_type<bfloat4>(wb.xy)), float4(as_type<bfloat4>(xb.xy)))
+                    + dot(float4(as_type<bfloat4>(wb.zw)), float4(as_type<bfloat4>(xb.zw)));
+        }
+    }
+    for (; i < a.k; i += 1024u) {
+        const uint4 wv = *(const device uint4*)(w + i);
+        const float4 w0 = float4(as_type<bfloat4>(wv.xy)), w1 = float4(as_type<bfloat4>(wv.zw));
         #pragma unroll
         for (uint r = 0u; r < ROWS; ++r) {
             const uint rr = FULL ? r : min(r, active - 1u);
-            const device bfloat* xr = X + ulong(base + rr) * a.k + i;
-            acc[r] += dot(w0, float4(*(const device bfloat4*)xr)) + dot(w1, float4(*(const device bfloat4*)(xr + 4u)));
+            const uint4 xv = *(const device uint4*)(X + ulong(base + rr) * a.k + i);
+            acc[r] += dot(w0, float4(as_type<bfloat4>(xv.xy))) + dot(w1, float4(as_type<bfloat4>(xv.zw)));
         }
     }
     #pragma unroll
@@ -314,7 +348,8 @@ inline void q4_hc_up_mix_chunk(
 }
 
 inline float4 q4_hc_up_row(const thread bfloat4 (&wa)[4], const thread bfloat4 (&wb)[4], const device bfloat* xr) {
-    const float4 x0 = float4(*(const device bfloat4*)xr), x1 = float4(*(const device bfloat4*)(xr + 4u));
+    const uint4 xv = *(const device uint4*)xr;
+    const float4 x0 = float4(as_type<bfloat4>(xv.xy)), x1 = float4(as_type<bfloat4>(xv.zw));
     return float4(simd_sum(dot(float4(wa[0]), x0) + dot(float4(wb[0]), x1)), simd_sum(dot(float4(wa[1]), x0) + dot(float4(wb[1]), x1)),
                   simd_sum(dot(float4(wa[2]), x0) + dot(float4(wb[2]), x1)), simd_sum(dot(float4(wa[3]), x0) + dot(float4(wb[3]), x1)));
 }
@@ -331,7 +366,7 @@ inline void q4_hc_up_mix_multi(
         const ulong wide = 4ul * a.hidden;
         bfloat4 wa[4], wb[4];
         #pragma unroll
-        for (uint s = 0u; s < 4u; ++s) { const device bfloat* wp = W + ulong(s * a.hidden + d) * 256u + i; wa[s] = *(const device bfloat4*)wp; wb[s] = *(const device bfloat4*)(wp + 4u); }
+        for (uint s = 0u; s < 4u; ++s) { const uint4 wv = *(const device uint4*)(W + ulong(s * a.hidden + d) * 256u + i); wa[s] = as_type<bfloat4>(wv.xy); wb[s] = as_type<bfloat4>(wv.zw); }
         for (uint base = 0u; base < a.rows; base += ROWS) {
             const uint active = min(ROWS, a.rows - base);
             float4 my_u = float4(0.0f);
@@ -377,14 +412,15 @@ inline void q4_hc_up_mix_multi(
     const bool has1 = d1 < a.hidden;
     if (a.k == 256u && a.streams == 4u) {
         const uint i = 8u * lane;
-        const float4 x0 = float4(*(const device bfloat4*)(LOW + i)), x1 = float4(*(const device bfloat4*)(LOW + i + 4u));
+        const uint4 xv = *(const device uint4*)(LOW + i);
+        const float4 x0 = float4(as_type<bfloat4>(xv.xy)), x1 = float4(as_type<bfloat4>(xv.zw));
         float a0[4], a1[4];
         #pragma unroll
         for (uint s = 0u; s < 4u; ++s) {
-            const device bfloat* w0 = W + ulong(s * a.hidden + d0) * 256u + i;
-            const device bfloat* w1 = has1 ? (W + ulong(s * a.hidden + d1) * 256u + i) : w0;
-            a0[s] = dot(float4(*(const device bfloat4*)w0), x0) + dot(float4(*(const device bfloat4*)(w0 + 4u)), x1);
-            a1[s] = has1 ? (dot(float4(*(const device bfloat4*)w1), x0) + dot(float4(*(const device bfloat4*)(w1 + 4u)), x1)) : 0.0f;
+            const uint4 w0v = *(const device uint4*)(W + ulong(s * a.hidden + d0) * 256u + i);
+            const uint4 w1v = has1 ? *(const device uint4*)(W + ulong(s * a.hidden + d1) * 256u + i) : uint4(0u);
+            a0[s] = dot(float4(as_type<bfloat4>(w0v.xy)), x0) + dot(float4(as_type<bfloat4>(w0v.zw)), x1);
+            a1[s] = has1 ? (dot(float4(as_type<bfloat4>(w1v.xy)), x0) + dot(float4(as_type<bfloat4>(w1v.zw)), x1)) : 0.0f;
         }
         float t0 = 0.0f, t1 = 0.0f;
         #pragma unroll

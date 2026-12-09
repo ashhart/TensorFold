@@ -108,13 +108,29 @@ inline void q4_bf16_gu_swiglu_multi(
         float ag[ROWS], au[ROWS];
         #pragma unroll
         for (uint r = 0u; r < ROWS; ++r) { ag[r] = 0.0f; au[r] = 0.0f; }
-        for (uint i = 8u * tid; i < a.k; i += 1024u) {
-            const float4 g0 = float4(*(const device bfloat4*)(wg + i)), g1 = float4(*(const device bfloat4*)(wg + i + 4u));
-            const float4 u0 = float4(*(const device bfloat4*)(wu + i)), u1 = float4(*(const device bfloat4*)(wu + i + 4u));
+        uint i = 8u * tid;
+        if constexpr (ROWS == 1u) {
+            for (; i + 1024u < a.k; i += 2048u) {
+                const uint4 ga = *(const device uint4*)(wg + i), gb = *(const device uint4*)(wg + i + 1024u);
+                const uint4 ua = *(const device uint4*)(wu + i), ub = *(const device uint4*)(wu + i + 1024u);
+                const uint4 xa = *(const device uint4*)(X + ulong(base) * a.k + i);
+                const uint4 xb = *(const device uint4*)(X + ulong(base) * a.k + i + 1024u);
+                const float4 xa0 = float4(as_type<bfloat4>(xa.xy)), xa1 = float4(as_type<bfloat4>(xa.zw));
+                const float4 xb0 = float4(as_type<bfloat4>(xb.xy)), xb1 = float4(as_type<bfloat4>(xb.zw));
+                ag[0] += dot(float4(as_type<bfloat4>(ga.xy)), xa0) + dot(float4(as_type<bfloat4>(ga.zw)), xa1);
+                ag[0] += dot(float4(as_type<bfloat4>(gb.xy)), xb0) + dot(float4(as_type<bfloat4>(gb.zw)), xb1);
+                au[0] += dot(float4(as_type<bfloat4>(ua.xy)), xa0) + dot(float4(as_type<bfloat4>(ua.zw)), xa1);
+                au[0] += dot(float4(as_type<bfloat4>(ub.xy)), xb0) + dot(float4(as_type<bfloat4>(ub.zw)), xb1);
+            }
+        }
+        for (; i < a.k; i += 1024u) {
+            const uint4 gv = *(const device uint4*)(wg + i), uv = *(const device uint4*)(wu + i);
+            const float4 g0 = float4(as_type<bfloat4>(gv.xy)), g1 = float4(as_type<bfloat4>(gv.zw));
+            const float4 u0 = float4(as_type<bfloat4>(uv.xy)), u1 = float4(as_type<bfloat4>(uv.zw));
             #pragma unroll
             for (uint r = 0u; r < ROWS; ++r) {
-                const device bfloat* xr = X + ulong(base + min(r, active - 1u)) * a.k + i;
-                const float4 x0 = float4(*(const device bfloat4*)xr), x1 = float4(*(const device bfloat4*)(xr + 4u));
+                const uint4 xv = *(const device uint4*)(X + ulong(base + min(r, active - 1u)) * a.k + i);
+                const float4 x0 = float4(as_type<bfloat4>(xv.xy)), x1 = float4(as_type<bfloat4>(xv.zw));
                 ag[r] += dot(g0, x0) + dot(g1, x1);
                 au[r] += dot(u0, x0) + dot(u1, x1);
             }
@@ -252,4 +268,18 @@ inline bfloat4 q4_hc_branch4(bfloat4 h, bfloat4 br, float g, uint round_mid) {
     const float rv = metal::rsqrt((tg_sum[0] + tg_sum[1] + tg_sum[2] + tg_sum[3] + tg_sum[4] + tg_sum[5] + tg_sum[6] + tg_sum[7]) / float(a.hidden) + a.eps);
     for (uint i = tid * 4u; i < a.hidden; i += 1024u)
         *(device bfloat4*)(NORMED + base + i) = bfloat4((float4(*(const device bfloat4*)(H + base + i)) * rv) * *(const device float4*)(NW + wbase + i));
+}
+
+// Broadcast 1-stream staged token embeddings into S identical HC streams on GPU (4x smaller host stage).
+[[kernel, max_total_threads_per_threadgroup(256)]] void qwen4_embed_broadcast(
+    const device uint4* SRC [[buffer(0)]], device uint4* DST [[buffer(1)]],
+    constant uint4& a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]
+) {
+    const uint r = tg.y, h8 = a.x, streams = a.y, rows = a.z;
+    if (r >= rows) return;
+    const uint c = tg.x * 256u + tid;
+    if (c >= h8) return;
+    const uint4 v = SRC[ulong(r) * h8 + c];
+    const ulong base = ulong(r) * streams * h8 + c;
+    for (uint s = 0u; s < streams; ++s) DST[base + ulong(s) * h8] = v;
 }

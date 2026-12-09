@@ -31,27 +31,41 @@ pub fn runPleBatch(cached: CachedPle, ids_all: []const usize, rows: usize, heads
         fn run(ctx: @This()) void {
             const esz: usize = if (ctx.cached.is_bf16) 2 else 1;
             const row_b = ctx.width * esz;
+            const rps = ctx.cached.rows_per_shard;
+            const lut = &ctx.cached.fp8_lut;
             for (ctx.r0..ctx.r1) |r| {
                 const id_row = ctx.ids[r * ctx.heads ..][0..ctx.heads];
                 const dst_row = ctx.out[r * ctx.ple_dim ..][0..ctx.ple_dim];
                 for (id_row, 0..) |id, j| {
-                    const shard_id = id / ctx.cached.rows_per_shard;
-                    const start = (id % ctx.cached.rows_per_shard) * row_b;
+                    if (j + 2 < ctx.heads) {
+                        const nid = id_row[j + 2];
+                        const nsh = ctx.cached.shards[nid / rps];
+                        @prefetch(nsh.ptr + (nid % rps) * row_b, .{ .rw = .read, .locality = 0, .cache = .data });
+                    }
+                    const shard_id = id / rps;
+                    const start = (id % rps) * row_b;
                     const src = ctx.cached.shards[shard_id][start..][0..row_b];
                     const dst = dst_row[j * ctx.width ..][0..ctx.width];
                     if (ctx.cached.is_bf16) {
                         @memcpy(std.mem.sliceAsBytes(dst), src);
                     } else {
-                        for (dst, src) |*v, code| v.* = ctx.cached.fp8_lut[code];
+                        var k: usize = 0;
+                        while (k + 4 <= ctx.width) : (k += 4) {
+                            dst[k] = lut[src[k]];
+                            dst[k + 1] = lut[src[k + 1]];
+                            dst[k + 2] = lut[src[k + 2]];
+                            dst[k + 3] = lut[src[k + 3]];
+                        }
+                        while (k < ctx.width) : (k += 1) dst[k] = lut[src[k]];
                     }
                 }
             }
         }
     };
     if (rows >= 256) {
-        var threads: [7]std.Thread = undefined;
+        var threads: [23]std.Thread = undefined;
         var spawned: usize = 0;
-        const n_workers: usize = 8;
+        const n_workers: usize = @min(@as(usize, 24), @max(@as(usize, 8), std.Thread.getCpuCount() catch 8));
         const chunk = (rows + n_workers - 1) / n_workers;
         for (1..n_workers) |wi| {
             const r0 = wi * chunk;
