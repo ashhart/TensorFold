@@ -40,7 +40,8 @@ pub const max_tp: usize = 4;
 pub const max_verify_rows: usize = 16;
 pub const chunk_rows: usize = 64;
 pub const default_solo_rows: usize = 2048;
-pub const max_chunk_rows: usize = 2048;
+/// Maximum prefill chunk width (`XPU_CHUNK` / `XPU_CHUNK_SOLO` up to 8192 rows via the shared `RankActs.phase_arena`).
+pub const max_chunk_rows: usize = 8192;
 pub const attn_tile_rows: usize = 64;
 
 pub const Tensor = core.safetensors.Tensor;
