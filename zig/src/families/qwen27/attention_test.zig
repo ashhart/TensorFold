@@ -50,7 +50,7 @@ test "M3 Ultra unlocks 2048-row linear chains without 4x pob over-allocation" {
     try std.testing.expectEqual(@as(u32, 128), (planning.Geometry{ .shared_prefix = false, .fuse_chain = true }).promptRows(2048));
     try std.testing.expectEqual(@as(u32, 128), (planning.Geometry{ .shared_prefix = false, .fuse_chain = false, .wide_prompt = true }).promptRows(2048));
 
-    var chain: [@import("gpu_frame.zig").max_rows]i32 = undefined;
+    var chain: [2048]i32 = undefined;
     for (&chain, 0..) |*p, r| p.* = @as(i32, @intCast(r)) - 1;
     var p = try Plan.init(std.testing.allocator, &.{.{ .parents = &chain, .start = 0, .capacity = 4096 }}, g_m3);
     defer p.deinit();

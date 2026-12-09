@@ -125,7 +125,7 @@ const bf16_proj_source =
 
 /// 64 MiB shared scratch holds 64 lm_head rows or 1000+ MLP rows without overflowing.
 const scratch_bytes: usize = 64 << 20;
-const moe_chunk_rows: u32 = 2048;
+const moe_chunk_rows: u32 = 4096;
 
 fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
@@ -134,8 +134,8 @@ fn align16(v: usize) usize {
 fn moeScratchBytes(c: cfg.Config, rows: usize) usize {
     const pairs = rows * c.top_k;
     const act_bytes = align16(pairs * c.moe_intermediate * 2);
-    const stage1 = align16(pairs * c.hidden * 2) * 2 + align16(pairs * c.moe_intermediate * 2) * 2;
-    const stage2 = align16(pairs * c.hidden * 2);
+    const stage1 = align16(pairs * c.hidden * 2) * 2 + align16(pairs * c.moe_intermediate * 4) * 2;
+    const stage2 = align16(pairs * c.hidden * 4);
     const buckets = align16(pairs * 16) + align16(pairs * 4) * 2 + 16;
     return act_bytes + @max(stage1, stage2) + buckets + 256;
 }
@@ -158,9 +158,9 @@ fn moeScratchOffsets(pairs: usize, hidden: usize, inter: usize) MoeOffsets {
     const xrg = act_bytes;
     const xru = xrg + align16(pairs * hidden * 2);
     const sg = xru + align16(pairs * hidden * 2);
-    const su = sg + align16(pairs * inter * 2);
-    const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 2) * 2;
-    const stage2 = align16(pairs * hidden * 2);
+    const su = sg + align16(pairs * inter * 4);
+    const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 4) * 2;
+    const stage2 = align16(pairs * hidden * 4);
     const buckets = act_bytes + @max(stage1, stage2);
     const bpairs = buckets + align16(pairs * 16);
     const p2s = bpairs + align16(pairs * 4);
@@ -260,7 +260,8 @@ const MoeNaxPipes = struct {
 
     fn load(device: mtl.Device) ?MoeNaxPipes {
         if (!device.tensorUnits()) return null;
-        const lib = mtl.Library.fromSourceNoLog(device, source.moe_exl3_nax, mtl.CompileOptions.mlx()) catch return null;
+        const nax_src = source.moe_exl3_nax ++ "\n" ++ source.moe_exl3_nax_fused;
+        const lib = mtl.Library.fromSourceNoLog(device, nax_src, mtl.CompileOptions.mlx()) catch return null;
         defer lib.deinit();
         const gu_names = [3][5][:0]const u8{
             .{ "qwen4_moe_exl3_nax_gu_m1_mcg", "qwen4_moe_exl3_nax_gu_m8_mcg", "qwen4_moe_exl3_nax_gu_m16_mcg", "qwen4_moe_exl3_nax_gu_p32_mcg", "qwen4_moe_exl3_nax_gu_p64_mcg" },
@@ -374,10 +375,15 @@ const MoeGpu = struct {
             var tmp = n.*;
             tmp.deinit();
         };
-        const sc_bytes = moeScratchBytes(c, moe_chunk_rows);
+        const req_rows: u32 = if (std.c.getenv("TF_PROMPT_ROWS")) |raw| blk: {
+            const v = std.fmt.parseInt(u32, std.mem.span(raw), 10) catch moe_chunk_rows;
+            break :blk if (v >= 16 and v <= 4096 and v % 16 == 0) v else moe_chunk_rows;
+        } else moe_chunk_rows;
+        const chunk_cap: u32 = @max(moe_chunk_rows, req_rows);
+        const sc_bytes = moeScratchBytes(c, chunk_cap);
         const scratch = try device.buffer(sc_bytes, mtl.ResourceOptions.private);
         errdefer scratch.deinit();
-        const shared_gate = try device.buffer(@as(usize, moe_chunk_rows) * 2, mtl.ResourceOptions.private);
+        const shared_gate = try device.buffer(@as(usize, chunk_cap) * 2, mtl.ResourceOptions.private);
         const fuse_rot = if (std.c.getenv("TF_EXL3_FUSE_ROT")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         return .{
             .route = route,
@@ -390,7 +396,7 @@ const MoeGpu = struct {
             .nax = nax,
             .scratch = scratch,
             .shared_gate = shared_gate,
-            .max_rows = moe_chunk_rows,
+            .max_rows = chunk_cap,
             .fuse_rot = fuse_rot,
         };
     }

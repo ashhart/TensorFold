@@ -126,7 +126,7 @@ test "environment: range, enum, whitespace and native prompt geometry refusals a
         .{ "TF_CUDA_CARVEOUT_SOURCE", "1" },                      .{ "TF_CUDA_CARVEOUT_SOURCE", "drm " },
         .{ "TF_CUDA_CARVEOUT_MIB", "0" },                         .{ "TF_CUDA_CARVEOUT_MIB", "18446744073709551615" },
         .{ "TF_ROCE_GID_INDEX", "2147483648" },                   .{ "TF_PROMPT_ROWS", "16" },
-        .{ "TF_PROMPT_ROWS", "129" },                             .{ "TF_PROMPT_ROWS", "2064" },
+        .{ "TF_PROMPT_ROWS", "129" },                             .{ "TF_PROMPT_ROWS", "4112" },
         .{ "TF_PROMPT_ROWS", " 512" },                            .{ "XPU_A8_BITS", "04" },
         .{ "XPU_A8_BITS", "16" },                                 .{ "XPU_TP", "0" },
         .{ "XPU_TP", "3" },                                       .{ "XPU_TP", " 4" },
