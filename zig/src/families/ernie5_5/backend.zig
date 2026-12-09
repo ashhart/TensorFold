@@ -3,6 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const model = @import("model.zig");
+const halves = @import("halves.zig");
 const snap = @import("snap.zig");
 const tp = @import("tp.zig");
 
@@ -42,11 +43,14 @@ pub const Ernie = struct {
     kept: u64 = 0, // states kept: a kept state's id
     costs: [model.window_rows]lanes.config.Cost = undefined, // a verify window's ms by its rows (measure)
     timed: usize = 0,
+    halves: bool = false, // a greedy window's head on each rank's half (TF_ERNIE55_HEAD_HALVES=0: whole)
+    greedy_ms: f64 = 0, // a greedy 1-row window's ms on the halves (measure)
 
     pub fn init(gpa: std.mem.Allocator, m: *model.Model, max_streams: u32) !Ernie {
+        const on = m.halves != null and try @import("sys").environment.read(bool, "TF_ERNIE55_HEAD_HALVES", true);
         var picks = try DeviceBuffer.alloc(m.d, 2 * model.window_rows * 4);
         errdefer picks.free();
-        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab), .picks = picks };
+        return .{ .gpa = gpa, .m = m, .max_streams = max_streams, .host = try gpa.alloc(f32, m.w.config.vocab), .picks = picks, .halves = on };
     }
 
     pub fn deinit(x: *Ernie) void {
@@ -82,17 +86,36 @@ pub const Ernie = struct {
         try x.tell(.{ .feed = .{ .id = o.id, .ids = ids[0..p] } });
         try x.m.feed(&o.st, ids[0..p]);
         for (1..n + 1) |w| for (0..2) |run| {
-            try x.m.s.synchronize();
-            const t0 = std.Io.Clock.awake.now(io);
-            try x.tell(.{ .window = .{ .id = o.id, .ids = ids[p..][0..w] } });
-            try x.m.feedWindow(&o.st, ids[p..][0..w]);
-            try x.m.s.synchronize();
-            const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+            const ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..w], false);
             if (run == 1) x.costs[w - 1] = .{ .width = @intCast(w), .ms = ms };
-            try x.tell(.{ .rewind = .{ .id = o.id, .len = p } });
-            try x.m.rewind(&o.st, p);
         };
         x.timed = n;
+        if (x.halves) for (0..2) |_| {
+            x.greedy_ms = try x.timeWindow(io, o.id, &o.st, p, ids[p..][0..1], true);
+        };
+    }
+
+    /// A window's ms on a stream `p` positions long, then the stream back to them.
+    fn timeWindow(x: *Ernie, io: std.Io, id: u64, st: *model.Stream, p: usize, ids: []const u32, greedy: bool) !f64 {
+        try x.m.s.synchronize();
+        const t0 = std.Io.Clock.awake.now(io);
+        try x.feedVerify(id, st, ids, greedy);
+        try x.m.s.synchronize();
+        const ms = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        try x.tell(.{ .rewind = .{ .id = id, .len = p } });
+        try x.m.rewind(st, p);
+        return ms;
+    }
+
+    /// A verify window's rows here and on the other rank: through the head's halves when `greedy`.
+    fn feedVerify(x: *Ernie, id: u64, st: *model.Stream, ids: []const u32, greedy: bool) !void {
+        if (greedy) {
+            try x.tell(.{ .greedy = .{ .id = id, .ids = ids } });
+            try halves.feed(x.m, st, ids);
+        } else {
+            try x.tell(.{ .window = .{ .id = id, .ids = ids } });
+            try x.m.feedWindow(st, ids);
+        }
     }
 
     /// A model stream of `cap` positions here and on the other rank, and its id; a refusal on either is both ranks'.
@@ -180,6 +203,18 @@ pub const Ernie = struct {
             return token;
         };
         return lanes.gpu_full.draw(gpa, row, s, @intCast(position), null);
+    }
+
+    /// A greedy window's tokens from its halves' tops, picks and faults (halves.zig), one sync.
+    fn readHalves(x: *Ernie, out: []u32) !void {
+        const w = model.window_rows;
+        if (out.len == 0 or out.len > w) return error.ChainWindows;
+        try x.m.s.synchronize();
+        try x.m.checkPeer();
+        var got: [2][halves.words][w]u32 = undefined;
+        try (DeviceBuffer{ .d = x.m.d, .ptr = x.m.hp, .len = @sizeOf(@TypeOf(got)), .borrowed = true }).download(0, std.mem.asBytes(&got));
+        const vh: usize = x.m.w.config.vocab / 2;
+        for (out, 0..) |*t, r| t.* = try halves.pick(.{ @bitCast(got[0][0][r]), @bitCast(got[1][0][r]) }, .{ got[0][1][r], got[1][1][r] }, .{ got[0][2][r], got[1][2][r] }, vh);
     }
 
     /// The positions a stream opens for: its prompt and reply, and a verify window's drafts past them.
@@ -354,14 +389,14 @@ pub const Ernie = struct {
             for (w.positions, 0..) |p, r| if (p != l.len + r + 1) return error.PositionMismatch;
             ids[0] = w.pending;
             @memcpy(ids[1..n], w.tokens);
-            try x.tell(.{ .window = .{ .id = l.id, .ids = ids[0..n] } });
-            try x.m.feedWindow(&l.st, ids[0..n]);
+            const greedy = x.halves and l.sampling == null;
+            try x.feedVerify(l.id, &l.st, ids[0..n], greedy);
             x.fed = null;
             try x.holdTaps(l, l.len, n);
             l.len += n;
             l.verified = n;
             @memcpy(o.drafts, w.tokens);
-            try x.drawRows(l, x.m.logits, w.positions[0], o.sampled);
+            if (greedy) try x.readHalves(o.sampled) else try x.drawRows(l, x.m.logits, w.positions[0], o.sampled);
         }
     }
 

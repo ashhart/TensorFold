@@ -3,5 +3,7 @@ pub fn cases(comptime Case: type) []const Case {
     return &.{
         .{ .name = "TF_ERNIE55_PDL", .raw = "0", .n = 0 },
         .{ .name = "TF_ERNIE55_PDL", .raw = "1", .n = 1 },
+        .{ .name = "TF_ERNIE55_HEAD_HALVES", .raw = "0", .n = 0 },
+        .{ .name = "TF_ERNIE55_HEAD_HALVES", .raw = "1", .n = 1 },
     };
 }

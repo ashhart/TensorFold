@@ -20,9 +20,10 @@ indices and reached without its bias at a third (`ernie5_5-dsp-pick`; two contro
 the bias not added). It has no sums, so gate 4 has nothing to replay.
 
 CUDA also checks ERNIE 5.5's target draw (`ernie5_5/head.cu`, `tf_ernie55_draw`): a block a row of a greedy stream's
-verify window or first draw, the lowest index of the row's greatest fp32 logit, -0 equal to +0, as the backend's host
-draw takes it (`Ernie.draw`; a sampled stream still draws on the host from the fp32 row); a logit that is not finite
-sets the row's fault word and picks 0. Each row's pick and fault must be the host's to the byte, over the release's
-201,216 logits in windows of 8 rows and 1 and the fixture's 2,048, with the greatest tied at two indices of each row
-but the last, whose logits are all below 0 but -0 and then +0 (`ernie5_5-draw`; a control: ties taken to the higher
-index). It has no sums, so gate 4 has nothing to replay.
+verify window or first draw (or a rank's half of the row at two ranks), the lowest index of the row's greatest fp32
+logit, -0 equal to +0, as the backend's host draw takes it (`Ernie.draw`; a sampled stream still draws on the host from
+the fp32 row), and the logit there; a logit that is not finite sets the row's fault word and picks 0. Each row's pick,
+fault and logit must be the host's to the byte, over the release's 201,216 logits in windows of 8 rows and 1 and the
+fixture's 2,048, with the greatest tied at two indices of each row but the last, whose logits are all below 0 but -0
+and then +0 (`ernie5_5-draw`; two controls: ties taken to the higher index, and each row's first logit written for its
+pick's). It has no sums, so gate 4 has nothing to replay.

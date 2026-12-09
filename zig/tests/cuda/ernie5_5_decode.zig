@@ -233,9 +233,16 @@ pub fn run(gpu: check.Gpu) !void {
     var paged_differ: usize = 0;
     for (together, on_pages) |t, q| paged_differ += @intFromBool(!std.mem.eql(u32, t, q));
     try check.expect(paged_differ == 0 and mp.paging.?.pool.idle(), "ernie5_5-decode: on pool pages {d} of 4 streams differ (idle after: {})", .{ paged_differ, mp.paging.?.pool.idle() });
+    // the virtual ranks' greedy windows on each rank's half of the head (halves.zig), then on the whole head
+    try check.expect(kv.halves, "ernie5_5-decode: the virtual ranks' greedy windows are not on the head's halves", .{});
     const vg = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
     const vs = (try lanesRun(a, &kv, &.{.{ .prompt = long, .sampling = sampled }}))[0];
-    try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vs, s1), "ernie5_5-decode: two virtual ranks draw greedy {any} and sampled {any}", .{ vg, vs });
+    // the short prompt's draws in the lower half, the long's in the upper
+    const vt = (try lanesRun(a, &kv, &.{.{ .prompt = short }}))[0];
+    kv.halves = false;
+    const vw = (try lanesRun(a, &kv, &.{.{ .prompt = long }}))[0];
+    kv.halves = true;
+    try check.expect(std.mem.eql(u32, vg, plain) and std.mem.eql(u32, vw, plain) and std.mem.eql(u32, vs, s1) and std.mem.eql(u32, vt, together[2]), "ernie5_5-decode: two virtual ranks draw greedy {any} (the whole head {any}, the short prompt {any}) and sampled {any}", .{ vg, vw, vt, vs });
     // copied drafts: the prompt ends 1790 .. 1781 inside an earlier run 1800 .. 1700, which the greedy draws follow
     const copy_prompt = try a.alloc(u32, 611);
     for (copy_prompt, 0..) |*x, i| x.* = switch (i) {

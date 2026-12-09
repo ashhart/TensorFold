@@ -132,10 +132,10 @@ __device__ __forceinline__ int greatest(float best, int at, int& bad) {
     return won;
 }
 
-// A block a row: its lowest greatest index (-0 equal to +0), or 0 and fault 1 if not all finite.
-template <bool UPPER>
+// A block a row: its lowest greatest index (-0 as +0) and top its logit; 0 and fault 1 if not all finite.
+template <bool UPPER, bool FIRST>
 __device__ __forceinline__ void draw(const float* __restrict__ logits, long long vocab, int* __restrict__ out,
-                                     int* __restrict__ fault) {
+                                     int* __restrict__ fault, float* __restrict__ top) {
     const long long row = blockIdx.x;
     const float* x = logits + row * vocab;
     float best = __uint_as_float(0xff800000u);
@@ -143,22 +143,33 @@ __device__ __forceinline__ void draw(const float* __restrict__ logits, long long
     int bad = 0;
     for (long long j = threadIdx.x; j < vocab; j += blockDim.x) see<UPPER>(x[j], j, best, at, bad);
     const int won = greatest<UPPER>(best, at, bad);
-    if (threadIdx.x == 0) out[row] = won, fault[row] = bad;
+    if (threadIdx.x == 0) {
+        out[row] = won, fault[row] = bad;
+        if (top) top[row] = x[FIRST ? 0 : won];
+    }
 }
 
 }  // namespace ernie55h
 
-// A greedy stream's verify window or first draw: each row's token, 1,024 a row.
+// A greedy window's or first draw's rows (or a rank's half): each its token and logit, 1,024 a row.
 extern "C" __global__ void __launch_bounds__(1024)
-    tf_ernie55_draw(const float* __restrict__ logits, long long vocab, int* __restrict__ out, int* __restrict__ fault) {
-    ernie55h::draw<false>(logits, vocab, out, fault);
+    tf_ernie55_draw(const float* __restrict__ logits, long long vocab, int* __restrict__ out, int* __restrict__ fault,
+                    float* __restrict__ top) {
+    ernie55h::draw<false, false>(logits, vocab, out, fault, top);
 }
 
 // The contract's planted control: ties to the higher index.
 extern "C" __global__ void __launch_bounds__(1024)
     tf_ctl_ernie55_draw_upper(const float* __restrict__ logits, long long vocab, int* __restrict__ out,
-                              int* __restrict__ fault) {
-    ernie55h::draw<true>(logits, vocab, out, fault);
+                              int* __restrict__ fault, float* __restrict__ top) {
+    ernie55h::draw<true, false>(logits, vocab, out, fault, top);
+}
+
+// The contract's planted control: each row's first logit as its top.
+extern "C" __global__ void __launch_bounds__(1024)
+    tf_ctl_ernie55_draw_first_top(const float* __restrict__ logits, long long vocab, int* __restrict__ out,
+                                  int* __restrict__ fault, float* __restrict__ top) {
+    ernie55h::draw<false, true>(logits, vocab, out, fault, top);
 }
 
 // The DSpark hold's draft row: its pick and the next row's Markov input, one block of 1,024.

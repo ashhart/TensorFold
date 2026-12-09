@@ -1,6 +1,7 @@
 //! Rank 1 of two: rank 0's ops (tp.zig) replayed on this rank's half of the model, until rank 0 stops or goes.
 const std = @import("std");
 const model = @import("model.zig");
+const halves = @import("halves.zig");
 const snap = @import("snap.zig");
 const tp = @import("tp.zig");
 
@@ -50,6 +51,7 @@ pub fn loop(gpa: std.mem.Allocator, m: *model.Model, link: *tp.Session) !void {
             },
             .feed => |r| m.feed(try at(&streams, r.id), r.ids) catch |e| if (!refused(e)) return e,
             .window => |r| m.feedWindow(try at(&streams, r.id), r.ids) catch |e| if (!refused(e)) return e,
+            .greedy => |r| halves.feed(m, try at(&streams, r.id), r.ids) catch |e| if (!refused(e)) return e,
             .rewind => |o| m.rewind(try at(&streams, o.id), o.len) catch |e| if (!refused(e)) return e,
             .save => |o| {
                 const k = snap.save(gpa, m, try at(&streams, o.id), o.at) catch null;

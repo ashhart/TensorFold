@@ -11,6 +11,7 @@ const hca_cuda = @import("cuda_hca.zig");
 const index_cuda = @import("cuda_index.zig");
 const head_cuda = @import("cuda_head.zig");
 const route = @import("route.zig");
+const halves = @import("halves.zig");
 const tp = @import("tp");
 
 const DeviceBuffer = cuda.DeviceBuffer;
@@ -91,9 +92,11 @@ pub const Model = struct {
     row: u64 = 0, // the rows folded, then normed
     rown: u64 = 0,
     logits: u64 = 0, // fp32 [heads][vocab]: the last row's MultiMax logits, or a window's rows'
+    halves: ?[2]cuda.qmmf.Weight = null, // split: each rank's half of the head for a greedy window (halves.zig)
+    hp: u64 = 0, // u32 [2][halves.words][window_rows]: the halves' tops, picks and faults, gathered
     buffers: std.ArrayList(DeviceBuffer) = .empty,
 
-    fn buf(m: *Model, len: usize) !u64 {
+    pub fn buf(m: *Model, len: usize) !u64 {
         const b = try DeviceBuffer.alloc(m.d, @max(len, 4));
         errdefer {
             var x = b;
@@ -267,6 +270,7 @@ pub const Model = struct {
         m.row = try m.buf(m.heads() * hidden * 2);
         m.rown = try m.buf(m.heads() * hidden * 2);
         m.logits = try m.buf(m.heads() * @as(usize, c.vocab) * 4);
+        if (split) try halves.init(&m);
         return m;
     }
 
@@ -276,12 +280,12 @@ pub const Model = struct {
     }
 
     /// Whether this process runs rank i's half: both without a peer.
-    fn mine(m: *const Model, i: usize) bool {
+    pub fn mine(m: *const Model, i: usize) bool {
         return if (m.peer) |p| p.rank == i else true;
     }
 
     /// The other rank's partial into its slot of `parts` (fp32 [2][count]): an in-place all-gather; none alone.
-    fn gather(m: *const Model, parts: u64, count: usize) !void {
+    pub fn gather(m: *const Model, parts: u64, count: usize) !void {
         const p = m.peer orelse return;
         try p.comm.allGather(parts + p.rank * count * 4, parts, count, .f32, m.s.handle);
     }
@@ -423,17 +427,21 @@ pub const Model = struct {
         var at: usize = 0;
         while (at < ids.len) {
             const n = @min(m.rows, ids.len - at);
-            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at));
+            try m.chunk(st, ids[at..][0..n], @intFromBool(n == ids.len - at), false);
             at += n;
         }
     }
 
     /// A verify window's `ids` (at most `heads()`) in one call at the stream's next positions: each row's logits.
     pub fn feedWindow(m: *Model, st: *Stream, ids: []const u32) !void {
+        return m.verifyRows(st, ids, false);
+    }
+
+    pub fn verifyRows(m: *Model, st: *Stream, ids: []const u32, half: bool) !void {
         if (ids.len == 0) return error.NoRows;
         if (ids.len > m.heads()) return error.WindowRows;
         if (st.len + ids.len > st.cap) return error.StoreFull;
-        try m.chunk(st, ids, ids.len);
+        try m.chunk(st, ids, ids.len, half);
     }
 
     /// The stream back to its first `len` positions: the next feed writes every row past them again.
@@ -442,8 +450,8 @@ pub const Model = struct {
         st.len = len;
     }
 
-    /// A call's rows; the last `logit_rows` of them folded, normed, through the head and MultiMax (0: none).
-    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize) !void {
+    /// A call's rows; the last `logit_rows` of them folded, normed, through the head (or its halves) and MultiMax.
+    fn chunk(m: *Model, st: *Stream, ids: []const u32, logit_rows: usize, half: bool) !void {
         const c = &m.w.config;
         const k = m.kernels();
         const s = m.s;
@@ -553,6 +561,7 @@ pub const Model = struct {
         const eps: f32 = @floatCast(c.eps);
         try m.k.mhc.head(s, m.res[cur] + (n - logit_rows) * wide * 2, m.w.fold_fnw, m.fold_scale, m.w.fold_base, m.row, .{ .rows = logit_rows }, eps, @floatCast(c.hc.eps));
         try m.k.norms.rms(s, m.row, .bf16, m.w.norm, m.rown, .bf16, logit_rows, hidden, eps);
+        if (half) return halves.run(m, logit_rows);
         try m.k.lane.matmulOut(s, m.rown, hidden, logit_rows, m.w.head, m.logits, .f32, m.part);
         try m.k.head.apply(s, m.logits, logit_rows * c.vocab, head_cuda.multimax.Coeffs.fromBf16(m.w.ranges, m.w.ts));
     }
