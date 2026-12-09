@@ -116,6 +116,7 @@ test "draft sources: CUDA Flash Next follows the loaded checkpoint head" {
     var df: @typeInfo(@typeInfo(@FieldType(@import("flashnext").native.Cuda, "dflash")).optional.child).pointer.child = undefined;
     df.timed_windows = 0;
     df.step_ms = 0;
+    df.chunk_cap = 16;
     b.dflash = &df;
     try check(b.facts(), .{ .kind = "DFlash2", .name = "example/draft" }, true, false);
 }

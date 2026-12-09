@@ -36,6 +36,7 @@ pub const Sets = struct {
     modelopt: *@import("contract_flashnext_modelopt.zig").Set,
     grouped: *Grouped,
     flashnext: *@import("contract_flashnext_more.zig").Set,
+    flashnext_dflash2: *@import("contract_flashnext_dflash2.zig").Set,
     exl3: *@import("contract_exl3.zig").Set,
     tfq5: *@import("contract_tfq5.zig").Set,
     shared_down: *SharedDown,
@@ -119,6 +120,8 @@ pub const Sets = struct {
         try grouped.append(cap, a, list);
         const flashnext = try @import("contract_flashnext_more.zig").Set.init(gpu, s, a, list);
         errdefer flashnext.deinit();
+        const flashnext_dflash2 = try @import("contract_flashnext_dflash2.zig").Set.init(gpu, s, controls, a, list);
+        errdefer flashnext_dflash2.deinit();
         const exl3 = try gpu.gpa.create(@import("contract_exl3.zig").Set);
         exl3.* = .{};
         errdefer {
@@ -221,6 +224,7 @@ pub const Sets = struct {
             .modelopt = modelopt,
             .grouped = grouped,
             .flashnext = flashnext,
+            .flashnext_dflash2 = flashnext_dflash2,
             .exl3 = exl3,
             .tfq5 = tfq5,
             .shared_down = shared_down,
@@ -283,6 +287,7 @@ pub const Sets = struct {
         sets.tfq5.deinit();
         sets.exl3.deinit();
         sets.gpa.destroy(sets.exl3);
+        sets.flashnext_dflash2.deinit();
         sets.flashnext.deinit();
         sets.grouped.deinit();
         sets.gpa.destroy(sets.grouped);

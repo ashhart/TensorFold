@@ -68,7 +68,7 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = try std.fmt.allocPrint(a, "cannot estimate checkpoint weight files ({s}); refusing CUDA admission", .{@errorName(err)});
         return null;
     };
-    const text = if (@hasDecl(F, "placementWeightBytes")) try F.placementWeightBytes(a, io, o.dir, o.tp, o.rank, o.drafts) else if (@hasDecl(F, "weightShare")) share(F, a, io, o.dir, whole, o.drafts, o.rank, o.tp) catch |err| {
+    const text = if (@hasDecl(F, "placementWeightBytes")) try F.placementWeightBytes(a, io, o.dir, o.tp, o.rank, o.drafts and (!@hasDecl(F, "drafterWeightBytes") or o.drafter == null)) else if (@hasDecl(F, "weightShare")) share(F, a, io, o.dir, whole, o.drafts, o.rank, o.tp) catch |err| {
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size this rank's weights ({s})", .{@errorName(err)});
         return null;
     } else whole;
@@ -76,12 +76,17 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = try std.fmt.allocPrint(a, "cannot size the loop adapter ({s}): give its .safetensors file with its .json beside it, and the base checkpoint's config.json", .{@errorName(err)});
         return null;
     } else 0;
+    const drafter: u64 = if (@hasDecl(F, "drafterWeightBytes")) F.drafterWeightBytes(a, io, o) catch |err| {
+        problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the drafter ({s})", .{@errorName(err)});
+        return null;
+    } else 0;
     const tower = @import("cuda_vision_offer.zig").weightBytes(F, a, io, o) catch |err| {
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the vision tower ({s})", .{@errorName(err)});
         return null;
     };
     const with_adapter = std.math.add(u64, text, adapter) catch return error.WeightSizeOverflow;
-    return std.math.add(u64, with_adapter, tower) catch return error.WeightSizeOverflow;
+    const with_drafter = std.math.add(u64, with_adapter, drafter) catch return error.WeightSizeOverflow;
+    return std.math.add(u64, with_drafter, tower) catch return error.WeightSizeOverflow;
 }
 
 /// `F.weightShare`, plain bytes or an error union (a family whose split settings can be refused).
@@ -223,4 +228,23 @@ test "adapter bytes: base and adapter bytes whose sum overflows 64 bits are refu
         }
     };
     try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), try weights(Fits, std.testing.allocator, std.testing.io, open, &problem));
+}
+
+test "drafter bytes: family drafterWeightBytes is included when --drafter is active" {
+    const WithDraft = struct {
+        pub fn tensorWeightBytes(_: Allocator, _: std.Io, _: []const u8, _: bool) !u64 {
+            return 2000;
+        }
+        pub fn drafterWeightBytes(_: Allocator, _: std.Io, o: api.Open) !u64 {
+            return if (o.drafts and o.drafter != null) 800 else 0;
+        }
+    };
+    var problem: []const u8 = "";
+    const plain: api.Open = .{ .dir = "d", .model_type = "test" };
+    try std.testing.expectEqual(@as(?u64, 2000), try weights(WithDraft, std.testing.allocator, std.testing.io, plain, &problem));
+    var drafted = plain;
+    drafted.drafter = "df2";
+    try std.testing.expectEqual(@as(?u64, 2800), try weights(WithDraft, std.testing.allocator, std.testing.io, drafted, &problem));
+    drafted.drafts = false;
+    try std.testing.expectEqual(@as(?u64, 2000), try weights(WithDraft, std.testing.allocator, std.testing.io, drafted, &problem));
 }

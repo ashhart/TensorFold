@@ -14,6 +14,7 @@ pub const cuda_after = @import("registry_media.zig").cuda ++
     @import("act_situ_records.zig").cuda ++
     @import("row_cuda_records.zig").cuda ++
     @import("flashnext_tile_records.zig").cuda ++
+    @import("flashnext_dflash2_cuda_records.zig").cuda ++
     @import("window_rows_records.zig").cuda ++
     @import("modelopt_lane_records.zig").cuda ++
     @import("nvfp4_fact_records.zig").cuda ++
@@ -52,6 +53,7 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("glm_cuda_records.zig").cuda_132 ++
     @import("qwen_served_records.zig").cuda_132 ++
     @import("flashnext_tile_records.zig").cuda_132 ++
+    @import("flashnext_dflash2_cuda_records.zig").cuda_132 ++
     @import("nvfp4_fact_records.zig").cuda_132 ++
     @import("experts_bf16_records.zig").cuda_132 ++
     @import("pocket_records.zig").cuda_132 ++
@@ -59,6 +61,7 @@ pub const nvcc_132_after = @import("registry_learning.zig").cuda_132 ++
     @import("inkling2_cuda_records.zig").cuda_132 ++
     @import("qwen3_asr_cuda_records.zig").cuda_132;
 pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
+    @import("flashnext_dflash2_cuda_records.zig").cuda_133 ++
     @import("glm_cuda_records.zig").cuda_133 ++
     @import("nvcc_133_records.zig").cuda_133 ++
     @import("minimax_cuda_records.zig").cuda_133 ++
@@ -265,6 +268,7 @@ test {
     _ = @import("hy4_index_paged_records.zig");
     _ = @import("qwen4_blocks_records.zig");
     _ = @import("qwen4_metal4_records.zig");
+    _ = @import("flashnext_dflash2_cuda_records.zig");
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
 }

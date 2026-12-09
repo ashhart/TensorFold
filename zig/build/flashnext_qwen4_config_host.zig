@@ -9,5 +9,12 @@ pub fn steps(b: *std.Build, family: *std.Build.Module, all: *std.Build.Step) voi
     const step = b.step("test-flashnext-qwen4-fp8-config-host", "The published Qwen4-35B-A3B-FP8 config admits as qwen4_moe FP8, and one-field mutations are refused by name");
     // only this file's tests: the qwen4_moe instances of the imported files' own tests assume Flash Next's constants
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"qwen4 fp8 config:"} })).step);
+    const dflash = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_flashnext_dflash2.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    if (family.import_table.get("cuda")) |m| dflash.addImport("cuda", m);
+    if (family.import_table.get("core")) |m| dflash.addImport("core", m);
+    dflash.addImport("flashnext", family);
+    const dflash_step = b.step("test-flashnext-dflash2-contract-host", "Flash Next CUDA DFlash2 contract covers 11 launches and 13 planted controls");
+    dflash_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"Flash Next CUDA DFlash2 contract"} })).step);
+    step.dependOn(dflash_step);
     all.dependOn(step);
 }

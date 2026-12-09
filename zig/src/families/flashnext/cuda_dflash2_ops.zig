@@ -149,7 +149,7 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, q: u64, kb: u64, vb: u64, ring_
     a.add(meta);
     a.add(a_in);
     a.add(part);
-    try go(k.attend_fn, s, .{ .x = cfg.kv_heads, .y = a_in.rows, .z = a_in.chunks }, 32, &a);
+    try go(k.attend_fn, s, .{ .x = cfg.kv_heads * 2, .y = a_in.rows, .z = a_in.chunks }, 32, &a);
     var m: cuda.Args = .{};
     m.add(part);
     m.add(a_in);
