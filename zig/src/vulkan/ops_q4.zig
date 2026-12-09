@@ -59,6 +59,8 @@ fn projectGeometry(out: View, x: View, w: View, scales: View, biases: View, k: u
     const want_w = std.math.mul(u64, stored, per_row_w) catch return error.Invalid;
     const want_p = std.math.mul(u64, stored, per_row_p) catch return error.Invalid;
     if (w.elements != want_w or scales.elements != want_p or biases.elements != want_p) return error.Invalid;
+    // `out` is written under a separate bind than the inputs in the chunked path, so Pipeline.disjoint cannot see this.
+    if (out.overlaps(x) or out.overlaps(w) or out.overlaps(scales) or out.overlaps(biases)) return error.Aliased;
     return .{ .m = m, .n = n };
 }
 
@@ -171,6 +173,19 @@ pub fn projectAs(o: *Ops, force: ?Qmm, cmds: *Commands, out: View, x: View, w: V
     const scatter = if (act_f32) &o.copy_u32 else &o.copy_u16;
     const row_words = k / 8;
     const row_groups = k / 64;
+    // Replay the chunk schedule before the first dispatch: a mid-loop slice refusal must not tear output.
+    {
+        var at: u64 = 0;
+        while (at < g.n) {
+            const len = @min(rows, g.n - at);
+            const wv = try w.slice(at * row_words, len * row_words);
+            _ = try scales.slice(at * row_groups, len * row_groups);
+            _ = try biases.slice(at * row_groups, len * row_groups);
+            _ = try block.slice(0, g.m * len);
+            _ = try qmmPipeline(o, force, act_f32, x, wv);
+            at += len;
+        }
+    }
     var first: u64 = 0;
     while (first < g.n) {
         const chunk = @min(rows, g.n - first);
@@ -217,6 +232,8 @@ fn embeddingGeometry(out: View, ids: View, table_w: View, table_s: View, table_b
     const rows = table_w.elements / row_words;
     const want_p = std.math.mul(u64, rows, row_groups) catch return error.Invalid;
     if (table_s.elements != want_p or table_b.elements != want_p) return error.Invalid;
+    // `out` is written by dequant under a separate bind than the gathers, so Pipeline.disjoint cannot see this.
+    if (out.overlaps(ids) or out.overlaps(table_w) or out.overlaps(table_s) or out.overlaps(table_b)) return error.Aliased;
     return .{ .rows = rows, .tokens = tokens };
 }
 
@@ -289,12 +306,34 @@ test "project geometry derives m and n and refuses torn or wrong-kind views" {
     const f32x = try View.init(&buf, .f32, 1024, 3 * 128);
     try testing.expectError(error.Invalid, projectGeometry(out, f32x, w, scales, biases, 128, .rows)); // mixed kinds
     // the wide combination: f32 x and f32 out over the same bf16 scales and biases
-    const f32out = try View.init(&buf, .f32, 8192, 3 * 100);
+    const f32out = try View.init(&buf, .f32, 16384, 3 * 100);
     const g32 = try projectGeometry(f32out, f32x, w, scales, biases, 128, .rows);
     try testing.expectEqual(@as(u64, 3), g32.m);
     try testing.expectEqual(@as(u64, 100), g32.n);
     const torn = try View.init(&buf, .u32, 2048, 100 * 16 + 1);
     try testing.expectError(error.Invalid, projectGeometry(out, x, torn, scales, biases, 128, .rows));
+}
+
+test "project geometry refuses an output that aliases any input view" {
+    const dev: @import("device.zig").Device = undefined;
+    const buf = @import("memory.zig").Buffer{ .dev = &dev, .handle = null, .memory = null, .len = 1 << 20, .kind = .device, .mapped = null, .coherent = false };
+    // Chunked scatters write `out` under a separate bind than the qmm reads, so Pipeline.disjoint cannot see the alias.
+    const x = try View.init(&buf, .bf16, 1024, 3 * 128);
+    const w = try View.init(&buf, .u32, 2048, 100 * 16);
+    const scales = try View.init(&buf, .bf16, 8192, 100 * 2);
+    const biases = try View.init(&buf, .bf16, 8192, 100 * 2);
+    const out_over_x = try View.init(&buf, .bf16, 1024, 3 * 100);
+    try testing.expectError(error.Aliased, projectGeometry(out_over_x, x, w, scales, biases, 128, .rows));
+    const out_over_w = try View.init(&buf, .bf16, 2052, 3 * 100);
+    try testing.expectError(error.Aliased, projectGeometry(out_over_w, x, w, scales, biases, 128, .rows));
+    const out_over_s = try View.init(&buf, .bf16, 8192, 3 * 100);
+    try testing.expectError(error.Aliased, projectGeometry(out_over_s, x, w, scales, biases, 128, .rows));
+    const clean = try View.init(&buf, .bf16, 16384, 3 * 100);
+    const g = try projectGeometry(clean, x, w, scales, biases, 128, .rows);
+    try testing.expectEqual(@as(u64, 100), g.n);
+    // x/w/scales/biases are read-only in every dispatch: overlapping them is legal.
+    const x_over_w = try View.init(&buf, .bf16, 2048, 3 * 128);
+    _ = try projectGeometry(clean, x_over_w, w, scales, biases, 128, .rows);
 }
 
 test "tiled storage holds n rounded up to whole tiles of columns" {
@@ -372,15 +411,95 @@ test "embedding geometry derives rows and tokens and refuses torn tables" {
     const torn_s = try View.init(&buf, .bf16, 4096, 99 * 2);
     try testing.expectError(error.Invalid, embeddingGeometry(out, ids, w, torn_s, biases, 128));
     // k 64 gathers one scale a token: five tokens leave a ragged bf16 pair, six fill whole words.
-    const k64_out5 = try View.init(&buf, .bf16, 8192, 5 * 64);
+    const k64_out5 = try View.init(&buf, .bf16, 12288, 5 * 64);
     const ids6 = try View.init(&buf, .u32, 0, 6);
-    const k64_out6 = try View.init(&buf, .bf16, 8192, 6 * 64);
+    const k64_out6 = try View.init(&buf, .bf16, 12288, 6 * 64);
     const w64 = try View.init(&buf, .u32, 8704, 100 * 8);
     const s64 = try View.init(&buf, .bf16, 8704, 100);
     try testing.expectError(error.Invalid, embeddingGeometry(k64_out5, ids, w64, s64, s64, 64));
     const g64 = try embeddingGeometry(k64_out6, ids6, w64, s64, s64, 64);
     try testing.expectEqual(@as(u64, 6), g64.tokens);
     try testing.expectEqual(@as(u64, 100), g64.rows);
+}
+
+test "embedding geometry refuses an output that aliases the ids or table views" {
+    const dev: @import("device.zig").Device = undefined;
+    const buf = @import("memory.zig").Buffer{ .dev = &dev, .handle = null, .memory = null, .len = 1 << 20, .kind = .device, .mapped = null, .coherent = false };
+    // `out` is written by dequant under a separate bind than the gathers, so Pipeline.disjoint cannot see the alias.
+    const ids = try View.init(&buf, .u32, 0, 5);
+    const w = try View.init(&buf, .u32, 2048, 100 * 16);
+    const scales = try View.init(&buf, .bf16, 8192, 100 * 2);
+    const biases = try View.init(&buf, .bf16, 8192, 100 * 2);
+    const out_over_ids = try View.init(&buf, .bf16, 0, 5 * 128);
+    try testing.expectError(error.Aliased, embeddingGeometry(out_over_ids, ids, w, scales, biases, 128));
+    const out_over_w = try View.init(&buf, .bf16, 2052, 5 * 128);
+    try testing.expectError(error.Aliased, embeddingGeometry(out_over_w, ids, w, scales, biases, 128));
+    const out_over_b = try View.init(&buf, .bf16, 8200, 5 * 128);
+    try testing.expectError(error.Aliased, embeddingGeometry(out_over_b, ids, w, scales, biases, 128));
+    const clean = try View.init(&buf, .bf16, 16384, 5 * 128);
+    const g = try embeddingGeometry(clean, ids, w, scales, biases, 128);
+    try testing.expectEqual(@as(u64, 5), g.tokens);
+}
+
+test "a chunked projection runs the whole schedule: two qmm and two scatter dispatches" {
+    const c = @import("vk");
+    const Calls = struct {
+        var dispatches: usize = 0;
+        var updates: usize = 0;
+        fn updateSets(_: c.VkDevice, _: c_uint, _: [*c]const c.VkWriteDescriptorSet, _: c_uint, _: [*c]const c.VkCopyDescriptorSet) callconv(.c) void {
+            updates += 1;
+        }
+        fn bindPipe(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipeline) callconv(.c) void {}
+        fn bindSets(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipelineLayout, _: c_uint, _: c_uint, _: [*c]const c.VkDescriptorSet, _: c_uint, _: [*c]const c_uint) callconv(.c) void {}
+        fn push(_: c.VkCommandBuffer, _: c.VkPipelineLayout, _: c.VkShaderStageFlags, _: c_uint, _: c_uint, _: ?*const anyopaque) callconv(.c) void {}
+        fn bar(_: c.VkCommandBuffer, _: c.VkPipelineStageFlags, _: c.VkPipelineStageFlags, _: c.VkDependencyFlags, _: c_uint, _: [*c]const c.VkMemoryBarrier, _: c_uint, _: [*c]const c.VkBufferMemoryBarrier, _: c_uint, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {}
+        fn disp(_: c.VkCommandBuffer, _: c_uint, _: c_uint, _: c_uint) callconv(.c) void {
+            dispatches += 1;
+        }
+        fn reset(_: c.VkCommandBuffer, _: c.VkCommandBufferResetFlags) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn beg(_: c.VkCommandBuffer, _: [*c]const c.VkCommandBufferBeginInfo) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+    };
+    var api: @import("device.zig").DeviceApi = undefined;
+    api.vkUpdateDescriptorSets = Calls.updateSets;
+    api.vkCmdBindPipeline = Calls.bindPipe;
+    api.vkCmdBindDescriptorSets = Calls.bindSets;
+    api.vkCmdPushConstants = Calls.push;
+    api.vkCmdPipelineBarrier = Calls.bar;
+    api.vkCmdDispatch = Calls.disp;
+    api.vkResetCommandBuffer = Calls.reset;
+    api.vkBeginCommandBuffer = Calls.beg;
+    var dev: @import("device.zig").Device = undefined;
+    dev.api = api;
+    dev.handle = @ptrFromInt(0x2000);
+    dev.properties = std.mem.zeroes(c.VkPhysicalDeviceProperties);
+    dev.properties.limits.minStorageBufferOffsetAlignment = 4;
+    dev.properties.limits.maxStorageBufferRange = 512;
+    dev.properties.limits.maxComputeWorkGroupCount = .{ 65535, 65535, 65535 };
+    // The five-binding qmm pipes and the four-binding u16 scatter; nothing else is touched.
+    var o: Ops = undefined;
+    o.dev = &dev;
+    o.qmm_q4_vec4 = .{ .dev = &dev, .layout = .{ .bindings = 5, .push_bytes = params.push_bytes, .writes = 1 << 4 }, .local = .{ 256, 1, 1 } };
+    o.copy_u16 = .{ .dev = &dev, .layout = .{ .bindings = 4, .push_bytes = params.push_bytes, .writes = 1 << 2 }, .local = .{ 256, 1, 1 } };
+    o.dummy = .{ .dev = &dev, .handle = @ptrFromInt(0x60), .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    const buf: @import("memory.zig").Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x40), .memory = null, .len = 1 << 20, .kind = .device, .mapped = null, .coherent = false };
+    const buf2: @import("memory.zig").Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x50), .memory = null, .len = 4096, .kind = .device, .mapped = null, .coherent = false };
+    var arena: Arena = .{ .buffer = buf2, .next = 0, .alignment = 4 };
+    var cmds: Commands = .{ .dev = &dev, .pool = undefined, .cmd = @ptrFromInt(0x1000), .fence = undefined };
+    defer cmds.discard();
+    // k = 64, m = 2, n = 18: rows = 16 under a 512-byte range, so the schedule is chunks of 16 and 2.
+    const x = try View.init(&buf, .bf16, 0, 2 * 64);
+    const w = try View.init(&buf, .u32, 256, 18 * 8);
+    const scales = try View.init(&buf, .bf16, 1024, 18);
+    const biases = try View.init(&buf, .bf16, 2048, 18);
+    const out = try View.init(&buf, .bf16, 3072, 2 * 18);
+    try projectAs(&o, null, &cmds, out, x, w, scales, biases, 64, &arena, 1 << 30);
+    try testing.expectEqual(@as(usize, 4), Calls.dispatches);
+    try testing.expectEqual(@as(usize, 4), Calls.updates);
+    try testing.expectEqual(@as(u32, 4), cmds.pending);
 }
 
 test "checkIds refuses any id past the table" {
