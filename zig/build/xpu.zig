@@ -392,7 +392,7 @@ fn hasDpas(device: []const u8) bool {
 }
 
 /// LFM3's forward and engine on the runtime module `xpu`.
-fn lfm3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, xpu: *std.Build.Module) *std.Build.Module {
+pub fn lfm3Module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, xpu: *std.Build.Module) *std.Build.Module {
     const m = b.createModule(.{ .root_source_file = b.path("zig/src/families/lfm3/xpu.zig"), .target = target, .optimize = optimize, .link_libc = true });
     m.addImport("xpu", xpu);
     const core = xpu.import_table.get("core") orelse @panic("lfm3Module: the xpu module imports core");

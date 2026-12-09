@@ -25,9 +25,9 @@ const tile_outs: u32 = if (gen12) 4 else 8;
 
 pub const Table = struct { w: Buf, s: Buf, b: Buf };
 const Conv = struct { in: Table, out: Table, cw: Buf };
-const Attn = struct { q: Table, k: Table, v: Table, g: Table, o: Table, qn: Buf, kn: Buf, ring: u32, window: u32 };
+pub const Attn = struct { q: Table, k: Table, v: Table, g: Table, o: Table, qn: Buf, kn: Buf, ring: u32, window: u32 };
 const Mixer = union(enum) { conv: Conv, attn: Attn };
-const Layer = struct { op_norm: Buf, post_op: Buf, ffn_norm: Buf, post_ffn: Buf, w1: Table, w3: Table, w2: Table, mixer: Mixer };
+pub const Layer = struct { op_norm: Buf, post_op: Buf, ffn_norm: Buf, post_ffn: Buf, w1: Table, w3: Table, w2: Table, mixer: Mixer };
 
 const Kernels = struct {
     embed: rt.Kernel,
@@ -277,6 +277,11 @@ pub const Model = struct {
 
     /// A new stream state at position 0 (zeroed conv rows; KV slots are only read once written).
     pub fn newSeq(m: *Model) !*Seq {
+        return m.newSeqSlots(null);
+    }
+
+    /// newSeq with at most `slots` KV slots an attention layer: a stream that never reaches position `slots`.
+    pub fn newSeqSlots(m: *Model, slots: ?u32) !*Seq {
         const q = try m.gpa.create(Seq);
         errdefer m.gpa.destroy(q);
         q.* = .{};
@@ -286,12 +291,19 @@ pub const Model = struct {
                 q.ext[i] = try m.r.alloc(ext_bytes);
             },
             .attn => |a| {
-                q.kc[i] = try m.r.alloc(@as(usize, a.ring) * slot_bytes);
-                q.vc[i] = try m.r.alloc(@as(usize, a.ring) * slot_bytes);
+                q.kc[i] = try m.r.alloc(@as(usize, @min(slots orelse a.ring, a.ring)) * slot_bytes);
+                q.vc[i] = try m.r.alloc(@as(usize, @min(slots orelse a.ring, a.ring)) * slot_bytes);
             },
         };
         try m.zeroConv(q);
         return q;
+    }
+
+    /// Device bytes newSeqSlots(slots) allocates.
+    pub fn seqBytes(m: *const Model, slots: ?u32) u64 {
+        var n: u64 = 0;
+        for (m.layers) |ly| n += if (ly.mixer == .attn) 2 * @as(u64, @min(slots orelse ly.mixer.attn.ring, ly.mixer.attn.ring)) * slot_bytes else conv_bytes + ext_bytes;
+        return n;
     }
 
     pub fn freeSeq(m: *Model, q: *Seq) void {

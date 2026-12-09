@@ -1,4 +1,4 @@
-//! Host tests of the XPU memory layouts: the attention row tiles and loader staging (runtime), Qwen3-ASR's arena.
+//! Host tests of the XPU memory layouts: attention row tiles, loader staging, Qwen3-ASR's arena, LFM3's timing stream.
 const std = @import("std");
 
 pub fn steps(b: *std.Build, all: *std.Build.Step, xpu: *std.Build.Module, core: *std.Build.Module) void {
@@ -9,4 +9,7 @@ pub fn steps(b: *std.Build, all: *std.Build.Step, xpu: *std.Build.Module, core: 
     const asr_tests = b.addRunArtifact(b.addTest(.{ .root_module = asr, .filters = &.{"qwen3-asr xpu arena"} }));
     b.step("test-qwen3-asr-xpu-host", "Qwen3-ASR's XPU tower | language model arena layout without devices").dependOn(&asr_tests.step);
     all.dependOn(&asr_tests.step);
+    const lfm3 = b.addRunArtifact(b.addTest(.{ .root_module = @import("xpu.zig").lfm3Module(b, host, .debug, xpu), .filters = &.{"lfm3 timing stream"} }));
+    b.step("test-lfm3-xpu-timing-host", "LFM3's XPU timing stream holds KV for its 16 positions only, without devices").dependOn(&lfm3.step);
+    all.dependOn(&lfm3.step);
 }
