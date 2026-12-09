@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal 4 NAX prefill/decode & QSA/HC/PLE optimizations** (#7266, @BobClawblaw): add fused EXL3 prefill Hadamard kernels, branchless 8bpw NAX decode, 16-byte-aligned `uint4` BF16 GEMV, `qwen4_embed_broadcast`, and QSA sparse NaN/row-offset fixes with full M1–M5 contract coverage.
+
 - **Flash Next CUDA affine-4/group-32 scale index** (#7234, @AlexanderYW): port the indexed affine-4/group-32 scale path for Flash Next CUDA experts with explicit `allow_scale_index` plumbing and full Gate 1–4 / memcheck verification.
 
 - **Inkling 2 CUDA whole-block decode glue kernels** (#7286, @jschmied): parallelize `loop_ar`, `mix`, `mix_roles`, `rowdot_small`, and `topk` across full thread blocks with bit-identical arithmetic, delivering ~5.6% faster c1 decode on GB10.
