@@ -70,13 +70,7 @@ const images = struct {
 };
 /// Gates 1-4 on every registered CUDA kernel and each control at its own gate, then gate 5; `args`: contract_shard.zig.
 pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
-    const opt = try @import("contract_shard.zig").parse(gpu.gpa, args);
-    defer opt.deinit(gpu.gpa);
-    if (try gpu.ctx.capability() == 70) return @import("contract_volta.zig").run(gpu, opt);
-    var t0: i96 = undefined;
-    var listed: usize = undefined;
-    const t = try registered(gpu, opt, &t0, &listed);
-    try @import("contract_finish.zig").run(gpu, opt, t, listed, t0);
+    return @import("contract_entry.zig").run(gpu, args, registered);
 }
 // The registered owners and modules end here, before the standalone suites allocate their working sets.
 fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i96, listed: *usize) !g.Tally {
@@ -528,6 +522,11 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer for (&glm_routers) |*x| x.deinit();
     for (&glm_routers) |*x| try kernels.append(a, x.kernel());
     const glm_fns = try glm.glue.Kernels.load(glm_glue);
+    const hc_rows_k = @import("contract_glm_hc_rows.zig");
+    var hc_rows = [_]hc_rows_k.Fixture{ .{ .rig = .{ .gpu = gpu, .s = s }, .glue = glm_fns }, .{ .rig = .{ .gpu = gpu, .s = s }, .glue = glm_fns, .fault = true } };
+    hc_rows[1].glue.hc_partial8_rows = try glm_glue.function("tf_glm_hc_partial8_rows_control");
+    defer for (&hc_rows) |*x| x.deinit();
+    for (&hc_rows) |*x| try kernels.append(a, x.kernel());
     const glm_wide = try @import("contract_glm_wide_expert.zig").Suite.create(gpu, s, &kernels);
     defer glm_wide.destroy();
     var glm_lat = glm_pages_k.LatWrite{ .rig = .{ .gpu = gpu, .s = s }, .f = glm_fns.lat_write };
