@@ -117,6 +117,10 @@ pub const stage2_variants = [_]ShaderVariant{
     .{ .name = "norm_f32", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_F32" } },
     .{ .name = "norm_f32_in", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_BF16" } },
     .{ .name = "norm_bf16_in", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_OUT_F32" } },
+    .{ .name = "norm_bf16_sg", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DSUBGROUP_FOLD" } },
+    .{ .name = "norm_f32_sg", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_F32", "-DSUBGROUP_FOLD" } },
+    .{ .name = "norm_f32_in_sg", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_IN_F32", "-DACT_OUT_BF16", "-DSUBGROUP_FOLD" } },
+    .{ .name = "norm_bf16_in_sg", .src = "zig/kernels/vulkan/fast_norm.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_OUT_F32", "-DSUBGROUP_FOLD" } },
     .{ .name = "add_f32", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{"-DACT_F32"} },
     .{ .name = "add_wide_bf16", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{"-DADD_WIDE"} },
     .{ .name = "add_bf16_f32", .src = "zig/kernels/vulkan/binary_vec.comp", .defines = &.{"-DADD_WIDE_F32"} },
@@ -133,6 +137,10 @@ pub const stage2_shaders_src =
     \\pub const norm_f32 align(4) = @embedFile("norm_f32.spv").*;
     \\pub const norm_f32_in align(4) = @embedFile("norm_f32_in.spv").*;
     \\pub const norm_bf16_in align(4) = @embedFile("norm_bf16_in.spv").*;
+    \\pub const norm_bf16_sg align(4) = @embedFile("norm_bf16_sg.spv").*;
+    \\pub const norm_f32_sg align(4) = @embedFile("norm_f32_sg.spv").*;
+    \\pub const norm_f32_in_sg align(4) = @embedFile("norm_f32_in_sg.spv").*;
+    \\pub const norm_bf16_in_sg align(4) = @embedFile("norm_bf16_in_sg.spv").*;
     \\pub const add_f32 align(4) = @embedFile("add_f32.spv").*;
     \\pub const add_wide_bf16 align(4) = @embedFile("add_wide_bf16.spv").*;
     \\pub const add_bf16_f32 align(4) = @embedFile("add_bf16_f32.spv").*;
@@ -172,6 +180,8 @@ pub const stage4_variants = [_]ShaderVariant{
     .{ .name = "gdn_split_f32", .src = "zig/kernels/vulkan/gdn_split.comp", .defines = &.{"-DACT_F32"} },
     .{ .name = "prefill_recur_f32", .src = "zig/kernels/vulkan/gated_delta_prefill_oracle.comp", .defines = &.{"-DACT_F32"} },
     .{ .name = "fast_norm_gated_f32", .src = "zig/kernels/vulkan/fast_norm_gated.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_F32" } },
+    .{ .name = "fast_norm_gated_bf16_sg", .src = "zig/kernels/vulkan/fast_norm_gated.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DSUBGROUP_FOLD" } },
+    .{ .name = "fast_norm_gated_f32_sg", .src = "zig/kernels/vulkan/fast_norm_gated.comp", .defines = &.{ "-DUSE_BF16", "-DORACLE_QWEN35", "-DACT_F32", "-DSUBGROUP_FOLD" } },
     .{ .name = "gdn_cast_bf16_f32", .src = "zig/kernels/vulkan/cast.comp", .defines = &.{"-DSOURCE_BF16"} },
     .{ .name = "gdn_cast_f32_bf16", .src = "zig/kernels/vulkan/cast.comp", .defines = &.{"-DDEST_BF16"} },
     .{ .name = "gdn_copy_u32", .src = "zig/kernels/vulkan/copy_general.comp", .defines = &.{"-DUSE_U32"} },
@@ -189,6 +199,8 @@ pub const stage4_shaders_src =
     \\pub const gdn_split_f32 align(4) = @embedFile("gdn_split_f32.spv").*;
     \\pub const prefill_recur_f32 align(4) = @embedFile("prefill_recur_f32.spv").*;
     \\pub const fast_norm_gated_f32 align(4) = @embedFile("fast_norm_gated_f32.spv").*;
+    \\pub const fast_norm_gated_bf16_sg align(4) = @embedFile("fast_norm_gated_bf16_sg.spv").*;
+    \\pub const fast_norm_gated_f32_sg align(4) = @embedFile("fast_norm_gated_f32_sg.spv").*;
     \\pub const gdn_cast_bf16_f32 align(4) = @embedFile("gdn_cast_bf16_f32.spv").*;
     \\pub const gdn_cast_f32_bf16 align(4) = @embedFile("gdn_cast_f32_bf16.spv").*;
     \\pub const gdn_copy_u32 align(4) = @embedFile("gdn_copy_u32.spv").*;

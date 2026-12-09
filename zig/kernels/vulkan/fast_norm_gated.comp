@@ -1,6 +1,10 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#ifdef SUBGROUP_FOLD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#endif
 
 // Gated per-head RMSNorm epilogue: normed = round_bf16(w * y * inv) under the
 // BF16 arm (the intermediate round matches the Metal gdn_post path), then
@@ -58,6 +62,9 @@ layout(set = 0, binding = 3, std430) writeonly buffer Out { uint16_t v[]; } obuf
 layout(set = 0, binding = 1, std430) readonly buffer W { uint16_t v[]; } wbuf;
 
 shared float red[256];
+#ifdef SUBGROUP_FOLD
+shared float reduced;
+#endif
 
 void main() {
     const uint width = params.reduce_size;
@@ -75,11 +82,28 @@ void main() {
         }
         red[lid] = acc;
         barrier();
+#ifdef SUBGROUP_FOLD
+        if (lid < 32u) {
+            // The tree's own pair order on the first three levels; the xor-fold
+            // covers strides 16..1. Bit-identical to red[0] on every lane.
+            precise float p = ((red[lid] + red[lid + 128u]) + (red[lid + 64u] + red[lid + 192u]))
+                            + ((red[lid + 32u] + red[lid + 160u]) + (red[lid + 96u] + red[lid + 224u]));
+            p = p + subgroupShuffleXor(p, 16u);
+            p = p + subgroupShuffleXor(p, 8u);
+            p = p + subgroupShuffleXor(p, 4u);
+            p = p + subgroupShuffleXor(p, 2u);
+            p = p + subgroupShuffleXor(p, 1u);
+            if (subgroupElect()) reduced = p;
+        }
+        barrier();
+        float inv = 1.0 / sqrt(reduced / float(width) + params.alpha);
+#else
         for (uint s = 128u; s > 0u; s >>= 1u) {
             if (lid < s) red[lid] += red[lid + s];
             barrier();
         }
         float inv = 1.0 / sqrt(red[0] / float(width) + params.alpha);
+#endif
         for (uint i = lid; i < width; i += 256u) {
 #if defined(ACT_F32)
             float x = ybuf.v[base + i];
@@ -95,6 +119,8 @@ void main() {
             obuf.v[base + i] = f32_to_bf16(outv);
 #endif
         }
+#ifndef SUBGROUP_FOLD
         barrier();
+#endif
     }
 }
