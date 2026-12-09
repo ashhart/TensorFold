@@ -363,7 +363,7 @@ pub const Model = struct {
         return m.openFor(m.store.positions);
     }
 
-    /// A stream of up to `cap` positions (at most the model's): its DSA rows, on a pool that many positions' pages.
+    /// A stream of up to `cap` positions (at most the model's): DSA rows on pool pages, the HCA ring rows it reaches.
     pub fn openFor(m: *Model, cap: usize) !Stream {
         const c = &m.w.config;
         if (cap == 0 or cap > m.store.positions) return error.StoreFull;
@@ -377,7 +377,7 @@ pub const Model = struct {
         var j: usize = 0; // DSA layers so far
         for (st.layers, m.plan.layers[0..c.layers]) |*l, kind| {
             l.* = switch (kind.attention) {
-                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, m.store.rows() * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRing() * 2 * @as(usize, c.hca.head_dim) * 4) } },
+                .hca => .{ .hca = .{ .store = try streamBuf(m, &st, (m.store.compressed() + m.store.windowRows(p)) * @as(usize, c.hca.head_dim) * 2), .st = try streamBuf(m, &st, m.store.stRows(p) * 2 * @as(usize, c.hca.head_dim) * 4) } },
                 .dsa => blk: {
                     const cache = if (m.paging) |*pg| pg.base(j) else try streamBuf(m, &st, p * (@as(usize, c.mla.kv_lora) + c.mla.rope) * 2);
                     j += 1;
