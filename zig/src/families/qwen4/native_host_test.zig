@@ -73,6 +73,68 @@ test "Qwen4 native host: advertised capabilities, real shared host startup and f
     try t.expect(P.live == null);
 }
 
+const PV = struct {
+    const Self = @This();
+    pub const Engine = P.Engine;
+    pub const Drawer = P.Drawer;
+    pub const Vision = struct {
+        pub fn hook(_: *Vision) fixture.A.VisionHook {
+            unreachable;
+        }
+        pub fn offer(_: *Vision) Api.Vision {
+            unreachable;
+        }
+        pub fn deinitDrained(_: *Vision) void {}
+    };
+    a: std.mem.Allocator,
+    storage: support.B = .{},
+    var live: ?*Self = null;
+    pub fn open(mem: std.mem.Allocator, _: std.Io, _: Api.Open) !*Self {
+        const p = try mem.create(Self);
+        p.* = .{ .a = mem };
+        live = p;
+        return p;
+    }
+    pub fn room(_: *Self, _: std.mem.Allocator, _: std.Io) !u64 {
+        return 256 << 20;
+    }
+    pub fn loader(_: *Self) support.Loader {
+        return .{};
+    }
+    pub fn drawer(_: *Self, _: std.mem.Allocator, _: usize, rows: usize, _: usize) !Drawer {
+        return .{ .rows = rows };
+    }
+    pub fn visionBytes(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !u64 {
+        return 0;
+    }
+    pub fn openVision(_: *Self, _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: Api.VisionOpen, _: *@import("config.zig").Problem) !*Vision {
+        return error.PlantedVision;
+    }
+    pub fn healthy(_: *const Self) bool {
+        return true;
+    }
+    pub fn close(p: *Self) !void {
+        try p.storage.drain();
+        try t.expectEqual(@as(usize, 0), p.storage.held);
+        const mem = p.a;
+        mem.destroy(p);
+        live = null;
+    }
+};
+
+test "Qwen4 native host: a failed vision open leaves initialized cleanup state" {
+    var f = try fixture.Fixture.open();
+    defer f.close();
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const path = try std.fmt.allocPrint(arena.allocator(), ".zig-cache/tmp/{s}", .{f.tmp.sub_path});
+    const H = @import("native_host.zig").Host(PV, Api, L);
+    var problem: @import("config.zig").Problem = .{};
+    const o: Api.Open = .{ .dir = path, .model_type = "qwen4", .context = 32, .lanes = 2, .lanes_fixed = true, .prompt_cache_gib = 0, .vision = .{ .image_tokens = 32, .max_images = 1 } };
+    try t.expectError(error.PlantedVision, H.open(a, std.testing.io, o, &problem));
+    try t.expect(PV.live == null);
+}
+
 test "Qwen4 native host: explicit embedding placement uses the platform pinned-memory admission bound" {
     var f = try fixture.Fixture.open();
     defer f.close();
