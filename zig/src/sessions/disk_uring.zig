@@ -90,8 +90,12 @@ pub fn readIds(
     if (uring and seg.nchunks > 1) {
         const slots = try gpa.alloc(u32, @min(seg.nchunks, staging.count));
         defer gpa.free(slots);
-        for (slots) |*sidx| sidx.* = try staging.get();
-        defer for (slots) |sidx| staging.put(sidx);
+        var got: usize = 0;
+        defer for (slots[0..got]) |sidx| staging.put(sidx);
+        for (slots) |*sidx| {
+            sidx.* = try staging.get();
+            got += 1;
+        }
         var spans = try gpa.alloc(Span, slots.len);
         defer gpa.free(spans);
         var ci: u64 = 0;
@@ -101,7 +105,12 @@ pub fn readIds(
                 const c = seg.chunkAt(@intCast(ci + i));
                 spans[i] = .{ .buf = staging.buf(slots[i])[0..c.span], .off = c.off };
             }
-            try readSpans(gpa, fd, spans[0..batch]);
+            readSpans(gpa, fd, spans[0..batch]) catch |e| {
+                if (e != error.RingDisabled) return e;
+                for (slots[0..got]) |sidx| staging.put(sidx);
+                got = 0;
+                return sequential(staging, fd, seg, digests, ids);
+            };
             for (0..batch) |i| {
                 try verifyCopy(spans[i].buf, seg, digests[ci + i], ids, ci + i);
             }
@@ -135,6 +144,46 @@ fn verifyCopy(buf: []align(block) const u8, seg: *const format.Seg, digest: [32]
     std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
     if (!std.mem.eql(u8, &dg, &digest)) return error.ChecksumMismatch;
     @memcpy(std.mem.sliceAsBytes(ids)[ci * seg.chunk ..][0..c.data], buf[0..c.data]);
+}
+
+test "readIds recovers a seg with more chunks than staging slots" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const chunk = 2 * block;
+    const nchunks: u32 = 4; // staging.count (2) < nchunks: the batch loop and the fallback both must cope
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const f = try tmp.dir.createFile(std.testing.io, "ids.bin", .{ .read = true });
+    defer f.close(std.testing.io);
+    const payload = try gpa.alignedAlloc(u8, .fromByteUnits(block), nchunks * chunk);
+    defer gpa.free(payload);
+    for (payload, 0..) |*b, i| b.* = @truncate(i * 7 + 3);
+    _ = try f.writePositionalAll(std.testing.io, payload, 0);
+    const fd = f.handle;
+
+    var seg: format.Seg = .{
+        .name = format.segName("ids"),
+        .kind = .ids,
+        .family = 0,
+        .nbytes = nchunks * chunk,
+        .chunk = chunk,
+        .stride = @intCast(lanes_mod.up(chunk)),
+        .nchunks = nchunks,
+    };
+    var digests: [nchunks][32]u8 = undefined;
+    for (0..nchunks) |ci| {
+        const c = seg.chunkAt(@intCast(ci));
+        std.crypto.hash.sha2.Sha256.hash(payload[c.off .. c.off + c.data], &digests[ci], .{});
+    }
+
+    for ([2]bool{ true, false }) |uring| {
+        var staging = try lanes_mod.Staging.init(gpa, std.testing.io, 2, chunk);
+        defer staging.deinit();
+        const ids = try gpa.alloc(i32, seg.nbytes / 4);
+        defer gpa.free(ids);
+        try readIds(gpa, &staging, fd, &seg, digests[0..], ids, uring);
+        try std.testing.expectEqualSlices(u8, payload, std.mem.sliceAsBytes(ids));
+    }
 }
 
 test "readSpans matches preadAll on a temp file" {
