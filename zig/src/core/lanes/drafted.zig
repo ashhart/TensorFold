@@ -65,7 +65,7 @@ pub const Drafted = struct {
         x.firsts.deinit(x.gpa);
     }
 
-    const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .probabilities = probabilities, .tree = tree, .release = release };
+    const legacy_vtable: be.Backend.VTable = .{ .prefill = prefill, .first = first, .first_masked = firstMasked, .queue = queue, .read = read, .verify = verify, .keep = keep, .draft = draft, .held = held, .held_count = heldCount, .probabilities = probabilities, .tree = tree, .release = release };
     pub fn backend(x: *Drafted) be.Backend {
         const planned = if (x.drafter.proposal_head) |service| service.mode != .legacy and x.drafter.vtable.hold_planned != null and x.drafter.vtable.clear_proposals != null else false;
         return .{ .proposal_head = x.drafter.proposal_head, .ptr = x, .round_observer = x.target.round_observer, .first_before_draft = x.target.first_before_draft or x.drafter.lazy, .keep_full_lone = x.target.keep_full_lone, .penalties = x.target.penalties, .chunk_invariant = x.target.chunk_invariant, .warm_images = x.target.warm_images, .vtable = vtableFor(planned, x.target.vtable.prefill_step != null and x.target.vtable.reports_fill and x.target.vtable.features != null, x.target.vtable.cancel_prefill != null, x.first_rows, x.target.vtable.first_masked != null) };
@@ -118,6 +118,7 @@ pub const Drafted = struct {
         m.mtp_step_ms = d.step_ms;
         m.fixed_draft_block = d.fixed_block;
         m.draft_prior = d.prior;
+        m.lone_draft_prior = d.lone_prior;
         m.plain_guard = d.plain_guard;
         m.draft_streams = d.batched;
         m.shared_heads = target.shared_heads and d.shared_heads;
@@ -358,6 +359,14 @@ pub const Drafted = struct {
             return;
         }
         try x.drafter.held(&.{s}, &.{out});
+    }
+
+    fn heldCount(ptr: *anyopaque, s: *Stream) u32 {
+        const x = self(ptr);
+        const f = x.drafter.vtable.held_len orelse return std.math.maxInt(u32);
+        const lane = x.lanes.getPtr(s) orelse return std.math.maxInt(u32);
+        if (lane.filler > 0) return lane.filler;
+        return f(x.drafter.ptr, s);
     }
 
     /// The target keeps from the windows it verified (host tokens): the round loop's, position for position.
