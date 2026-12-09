@@ -40,6 +40,26 @@ row reductions and causal attention partitions differ from stock MLX's shape-sel
 Another backend can therefore produce different logits or tokens. The contract is exact output within this
 native engine: drafted against plain, and concurrent against solo, at the same settings.
 
+On CUDA, whole-model execution on a discrete GPU can opt this affine 4-bit checkpoint into mapped pinned host
+memory with `--embedding-residency host` for the packed input-embedding words and their BF16 scales and biases.
+Pipeline stages cannot use this option. Pre-open placement admission retains the independently packed LM head and,
+when `--vision` is enabled, accounts for the tower. It checks the mapped table against adjusted physical-memory
+availability while keeping reserved headroom. The estimate covers known minimum startup allocations: temporary
+loader staging, Qwen's fixed warm-up buffers and forward tables, host logits, and enabled drafter staging. It is a
+lower bound because it omits configured forward/projection scratch and optional INT8 prompt workspaces, which family
+initialization checks. The server's existing planners then admit serving streams, host KV, and prompt-cache
+commitments against the reduced availability reading.
+
+| Admission stage | Responsibility |
+| --- | --- |
+| Generic pre-open | Check known minimum allocation estimate, including requested vision; defer configured forward/projection and optional INT8 scratch. |
+| Qwen family initialization | Check configured forward/projection scratch and optional INT8 prompt workspaces before startup. |
+| Existing server planner | Admit serving streams, host KV, and prompt-cache commitments after loading. |
+
+The default `auto` policy and `device` keep these rows on the GPU. The host path is not runtime-qualified for this
+checkpoint; compare it with resident placement for output equality, startup and memory use, prompt time, and decode
+time before relying on it.
+
 At loading, a real-weight check compares two 16-row streams against one-row execution, including committed
 logits, attention caches, recurrent state and partial keeps. A failed numerical check disables wider lanes;
 one-row rounds still go through the shared lane engine. GPU execution failures stop loading.

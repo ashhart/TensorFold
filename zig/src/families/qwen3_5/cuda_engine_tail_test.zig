@@ -58,6 +58,7 @@ const Engine = struct {
     pub fn finishWarm(_: *@This(), _: std.Io, _: i96) !void {
         return error.InjectedWarmFailure;
     }
+    pub fn memoryReceipt(_: *@This(), _: anytype, _: bool) void {}
 };
 fn kit(d: *cuda.Driver) !*Kit {
     const k = try t.allocator.create(Kit);

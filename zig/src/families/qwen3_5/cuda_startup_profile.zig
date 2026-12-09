@@ -1,6 +1,10 @@
 //! Disjoint awake-clock startup phases; calibration completes during open before the lane thread starts.
 const std = @import("std");
 
+pub const cache_capacity = 64;
+pub const prompt_rows = 32;
+pub const tree_rows = 3;
+
 pub const Times = struct {
     load: i96 = 0,
     reserve: i96 = 0,
@@ -22,8 +26,9 @@ pub const Times = struct {
 /// The base target's temporary cache and its warm forwards, with cleanup on a failed warm.
 pub fn withCache(gpa: std.mem.Allocator, io: std.Io, e: anytype, comptime Cache: type) !Times {
     const started = now(io);
-    var cache = try Cache.init(gpa, e, 64);
+    var cache = try Cache.init(gpa, e, cache_capacity);
     errdefer cache.deinit(gpa);
+    errdefer e.drainStream("qwen3_5: failed warm-up did not drain");
     var phases: Times = .{ .reserve = elapsed(io, started) };
     const warming = now(io);
     try e.warmCache(&cache);

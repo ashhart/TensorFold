@@ -13,9 +13,16 @@ import memory_receipts as receipt
 def fixture(rank=1):
     rows = []
     for i, phase in enumerate(["load_begin", "load_end", "cleanup_begin", "cleanup_end"]):
-        rows.append({"schema": 1, "pid": 123, "rank": rank, "phase": phase, "reset": i == 0,
-                     "monotonic_ns": i, "scope": "process_owned_cuda_buffers",
-                     "usage": {"device": 0, "host": 0, "peak": 20, "host_peak": 10}})
+        rows.append({
+            "schema": 1,
+            "pid": 123,
+            "rank": rank,
+            "phase": phase,
+            "reset": phase in {"load_begin", "cleanup_begin"},
+            "monotonic_ns": i,
+            "scope": "process_owned_cuda_buffers",
+            "usage": {"device": 0, "host": 0, "peak": 20, "host_peak": 10},
+        })
     return rows
 
 
@@ -28,9 +35,76 @@ class Receipts(unittest.TestCase):
         for rank in [0, 1]:
             rows = fixture(rank)
             self.assertEqual(receipt.native_receipts(lines(rows), rank)["status"], "recorded")
+            rows[2]["reset"] = False  # Existing non-Qwen cleanup receipts keep this boundary unreset.
+            self.assertEqual(receipt.native_receipts(lines(rows), rank)["status"], "recorded")
+            rows[2]["reset"] = True
             self.assertEqual(receipt.native_receipts(lines(rows[:-1]), rank)["status"], "unmeasured")
             rows[0]["reset"] = False
             self.assertEqual(receipt.native_receipts(lines(rows), rank)["status"], "unmeasured")
+
+    def test_detailed_allocation_phases_are_ordered_inside_load_lifecycle(self):
+        rows = fixture()
+        details = [
+            "embedding_begin", "embedding_allocated",
+            "kernel_init_begin", "kernels_initialized",
+            "weight_load_begin", "weights_loaded",
+            "warmup_begin", "warmup_complete",
+            "int8_init_begin", "int8_initialized",
+            "vision_load_begin", "vision_loaded",
+            "drafter_load_begin", "drafter_loaded",
+            "host_kv_alloc_begin", "host_kv_allocated",
+            "serving_admission_begin", "serving_admitted",
+        ]
+        for index, phase in enumerate(details, start=1):
+            row = dict(rows[0], phase=phase, reset=phase.endswith("_begin") or phase == "host_kv_allocated", monotonic_ns=index)
+            rows.insert(index, row)
+        for index, row in enumerate(rows):
+            row["monotonic_ns"] = index
+        complete = receipt.native_receipts(lines(rows), 1)
+        self.assertEqual(complete["status"], "recorded")
+        self.assertIsNotNone(complete["startup_peak"])
+        rows[1]["reset"] = False
+        invalid_reset = receipt.native_receipts(lines(rows), 1)
+        self.assertEqual(invalid_reset["status"], "unmeasured")
+        self.assertIsNone(invalid_reset["startup_peak"])
+        rows[1]["reset"] = True
+        rows[2], rows[3] = rows[3], rows[2]
+        for index, row in enumerate(rows):
+            row["monotonic_ns"] = index
+        out_of_order = receipt.native_receipts(lines(rows), 1)
+        self.assertEqual(out_of_order["status"], "unmeasured")
+        self.assertIsNone(out_of_order["startup_peak"])
+
+    def test_missing_allocation_end_invalidates_startup_peak(self):
+        rows = fixture()
+        details = [
+            "embedding_begin", "embedding_allocated",
+            "kernel_init_begin", "kernels_initialized",
+            "weight_load_begin", "weights_loaded",
+        ]
+        for index, phase in enumerate(details, start=1):
+            rows.insert(index, dict(rows[0], phase=phase, reset=phase.endswith("_begin"), monotonic_ns=index))
+        rows = [row for row in rows if row["phase"] != "weights_loaded"]
+        for index, row in enumerate(rows):
+            row["monotonic_ns"] = index
+
+        got = receipt.native_receipts(lines(rows), 1)
+        self.assertEqual(got["status"], "unmeasured")
+        self.assertIsNone(got["startup_peak"])
+
+    def test_on_demand_trainer_receipt_is_after_load_and_before_cleanup(self):
+        rows = fixture()
+        rows.insert(2, dict(rows[1], phase="trainer_init_begin", reset=True, monotonic_ns=2))
+        rows.insert(3, dict(rows[1], phase="trainer_initialized", reset=False, monotonic_ns=3))
+        rows.insert(4, dict(rows[1], phase="trainer_init_begin", reset=True, monotonic_ns=4))
+        rows.insert(5, dict(rows[1], phase="trainer_initialized", reset=False, monotonic_ns=5))
+        for index, row in enumerate(rows):
+            row["monotonic_ns"] = index
+        self.assertEqual(receipt.native_receipts(lines(rows), 1)["status"], "recorded")
+        rows[2], rows[3] = rows[3], rows[2]
+        for index, row in enumerate(rows):
+            row["monotonic_ns"] = index
+        self.assertEqual(receipt.native_receipts(lines(rows), 1)["status"], "unmeasured")
 
     def test_invalid_identity_clock_peak_and_missing_fields(self):
         self.assertEqual(receipt.native_receipts(lines(fixture()), 1, 999)["status"], "unmeasured")
@@ -45,10 +119,14 @@ class Receipts(unittest.TestCase):
 
     def test_resets_are_retained_as_separate_intervals(self):
         rows = fixture()
+        rows[0]["usage"].update(device=2, host=3, peak=2, host_peak=3)
+        rows[1]["usage"].update(device=4, host=5, peak=18, host_peak=16)
         rows.insert(2, dict(rows[1], phase="reset", reset=True))
         got = receipt.native_receipts(lines(rows), 1)
         self.assertEqual(got["status"], "recorded")
         self.assertEqual(got["rows"][2]["phase"], "reset")
+        self.assertEqual(got["startup_peak"]["device_bytes"], 18)
+        self.assertEqual(got["startup_peak"]["host_bytes"], 16)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux capture validation")
     def test_invalid_interval_never_launches(self):
@@ -98,6 +176,7 @@ class Receipts(unittest.TestCase):
             report = json.loads((output / "receipt.json").read_text())
             self.assertEqual(receipt.native_receipts((output / "process.log").read_text(), 1, report["pid"])["status"], "recorded")
             self.assertEqual(report["native"]["status"], "unmeasured")
+            self.assertIsNone(report["native"]["startup_peak"])
 
 
 if __name__ == "__main__":
