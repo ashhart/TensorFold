@@ -44,9 +44,9 @@ const Walk = struct {
     fn module(w: *Walk, m: *std.Build.Module, inherited: ?std.Build.ResolvedTarget) void {
         if ((w.seen_mods.getOrPut(w.b.allocator, m) catch @panic("OOM")).found_existing) return;
         const target = m.resolved_target orelse inherited orelse w.b.graph.host;
-        if (m.root_source_file) |root| if (root == .src_path and std.mem.endsWith(u8, root.src_path.sub_path, "core/profile.zig"))
+        if (m.root_source_file) |root| if (root == .src_path and isProfileSource(root.src_path.sub_path))
             m.addImport("round_attribution_options", w.options);
-        if (m.root_source_file) |root| if (root == .src_path and !m.import_table.contains("profile") and !std.mem.endsWith(u8, root.src_path.sub_path, "core/profile.zig"))
+        if (m.root_source_file) |root| if (root == .src_path and !m.import_table.contains("profile") and !isProfileSource(root.src_path.sub_path))
             m.addImport("profile", w.registry(target));
         for (m.import_table.values()) |dep| w.module(dep, target);
     }
@@ -54,7 +54,16 @@ const Walk = struct {
     fn registry(w: *Walk, target: std.Build.ResolvedTarget) *std.Build.Module {
         const key = target.result.zigTriple(w.b.allocator) catch @panic("OOM");
         const slot = w.per_target.getOrPut(w.b.allocator, key) catch @panic("OOM");
-        if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{ .root_source_file = w.b.path("zig/src/core/profile.zig"), .target = target, .link_libc = true });
+        if (!slot.found_existing) slot.value_ptr.* = w.b.createModule(.{
+            .root_source_file = w.b.path("zig/src/core/profile.zig"),
+            .target = target,
+            .link_libc = true,
+            .imports = &.{.{ .name = "round_attribution_options", .module = w.options }},
+        });
         return slot.value_ptr.*;
     }
 };
+
+fn isProfileSource(sub_path: []const u8) bool {
+    return std.mem.endsWith(u8, sub_path, "core/profile.zig") or std.mem.endsWith(u8, sub_path, "core\\profile.zig");
+}
