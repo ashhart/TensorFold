@@ -152,6 +152,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const mtp_depth: u32 = try settings.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try settings.read(f64, "XPU_MTP_CONF", -0.4);
     const host_cache: bool = try settings.read(bool, "XPU_HOST_CACHE", false);
+    const df2_shortlist: bool = try settings.read(bool, "XPU_DF2_SHORTLIST", false);
+    const df2_tp_topk: bool = try settings.read(bool, "XPU_DF2_TP_TOPK", false);
     const ctrl_fast: bool = try settings.read(bool, "XPU_CTRL_FAST", false);
 
     const engine = fn_xpu.Engine.init(gpa, io, o.dir, .{
@@ -165,6 +167,8 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .host_cache = host_cache,
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
+        .df2_shortlist = df2_shortlist,
+        .df2_tp_topk = df2_tp_topk,
         .ctrl_fast = ctrl_fast,
     }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the XPU engine could not load the Flash Next checkpoint from {s} at tp={d}: {s}", .{ o.dir, tp, @errorName(err) });

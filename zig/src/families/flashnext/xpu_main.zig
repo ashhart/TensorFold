@@ -28,6 +28,8 @@ pub fn main(init: std.process.Init) !void {
     const host_cache: bool = try env.read(bool, "XPU_HOST_CACHE", false);
     const drafter: ?[]const u8 = try env.path("XPU_DRAFTER", @import("sys").getenv("XPU_DRAFTER"));
     const tap_mixed = (try env.read(u32, "XPU_DFLASH2_TAP_MODE", 1)) == 1;
+    const df2_shortlist: bool = try env.read(bool, "XPU_DF2_SHORTLIST", false);
+    const df2_tp_topk: bool = try env.read(bool, "XPU_DF2_TP_TOPK", false);
     const ctrl_fast: bool = try env.read(bool, "XPU_CTRL_FAST", false);
 
     var bench_lens: std.ArrayList(usize) = .empty;
@@ -60,6 +62,8 @@ pub fn main(init: std.process.Init) !void {
         .host_cache = host_cache,
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
+        .df2_shortlist = df2_shortlist,
+        .df2_tp_topk = df2_tp_topk,
         .ctrl_fast = ctrl_fast,
     });
     defer e.deinit();

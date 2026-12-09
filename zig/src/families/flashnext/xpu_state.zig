@@ -510,11 +510,13 @@ pub fn snapDrop(r: *Runner, sn: *Snap) void {
 }
 
 /// --drafter: loads the DFlash2 drafter in `dir` onto rank 0 (TP 1, 2 or 4) and allocates `own.df`.
-pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool) !void {
+pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool, df2_shortlist: bool, df2_tp_topk: bool) !void {
     if (r.has_mtp) return error.DrafterWithMtp;
     const d0 = &r.devs[0];
     const df = try dflash2.Drafter.load(r.gpa, r.io, r.ngram.pool, d0, dir, r.shp.model.hidden, r.shp.model.layers, vocab, r.chunk_cap, tap_mixed);
     errdefer r.gpa.destroy(df);
+    df.shortlist_enabled = df2_shortlist;
+    df.tp_topk_enabled = df2_tp_topk;
     if (r.tp > 1) try dflash2.tpCheck(vocab, r.tp, df.cfg.block);
     r.gpus[0] = d0.g;
     df.host_id = try allocHostSlice(i32, d0, r.gpus[0..r.tp], dflash2.max_block);
@@ -526,6 +528,7 @@ pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool) !void {
     r.gpus[0] = d0.g;
     if (r.tp > 1) {
         for (1..r.tp) |rk| try r.devs[rk].g.makeResident(df.h, dflash2.max_block * dflash2.hidden * 2);
+        if (df2_tp_topk) try dflash2.shortlist.initTpTopk(r, df);
         for (0..r.tp) |rk| r.gpus[rk] = r.devs[rk].g;
         try ze.Gpu.sharedEvents(r.gpus[0..r.tp], df.evs[0..r.tp]);
         for (0..r.tp) |rk| r.devs[rk].g = r.gpus[rk];
@@ -537,34 +540,9 @@ pub fn loadDrafter(r: *Runner, dir: []const u8, tap_mixed: bool) !void {
 pub fn dflashPropose(r: *Runner, anchor: u32, committed: usize, want: usize, out: []u32, probs: []f64) !usize {
     const df = r.df orelse return 0;
     try fwd.ops.checkIds(&.{anchor});
+    r.cur.df.widen.observe(anchor);
     if (r.tp == 1) return df.propose(&r.devs[0], &r.cur.df, r.weights[0].embed, r.weights[0].head, anchor, committed, want, out, probs);
-    const d0 = &r.devs[0];
-    const nd = try df.proposeHidden(d0, &r.cur.df, r.weights[0].embed, anchor, committed, @min(want, @min(out.len, probs.len)));
+    const nd = try df.proposeHidden(&r.devs[0], &r.cur.df, r.weights[0].embed, anchor, committed, @min(want, @min(out.len, probs.len)));
     if (nd == 0) return 0;
-    defer {
-        for (1..r.tp) |rk| r.devs[rk].sync() catch {};
-        d0.sync() catch {};
-        for (df.evs[0..r.tp]) |ev| if (ev != null) {
-            ze.check(d0.g.api.zeEventHostReset(ev)) catch {};
-        };
-    }
-    const rows_b = nd * dflash2.hidden * 2;
-    try ze.check(d0.g.api.zeCommandListAppendSignalEvent(d0.list, df.evs[0]));
-    for (1..r.tp) |rk| {
-        const d = &r.devs[rk];
-        const a = &r.acts[rk];
-        try ze.check(d.g.api.zeCommandListAppendWaitOnEvents(d.list, 1, df.evs[0..1].ptr));
-        try d.copy(a.mixed, df.drafts(), rows_b);
-        try fwd.ops.linearBf16(d, r.weights[rk].head, a.mixed, a.shard_logits, nd);
-        try ze.check(d.g.api.zeCommandListAppendSignalEvent(d.list, df.evs[rk]));
-    }
-    try fwd.ops.linearBf16(d0, r.weights[0].head, df.drafts(), r.acts[0].shard_logits, nd);
-    try df.proposeSelector(d0, nd);
-    try ze.check(d0.g.api.zeCommandListAppendWaitOnEvents(d0.list, @intCast(r.tp - 1), df.evs[1..r.tp].ptr));
-    const vp = r.shp.vocab_per;
-    for (0..nd) |row| for (0..r.tp) |src_rk| {
-        const cp = dflash2.shardCopy(row, src_rk, vocab, vp);
-        try d0.copy(ld.off(df.logits, cp.dst), ld.off(r.acts[src_rk].shard_logits, cp.src), cp.len);
-    };
-    return df.proposeFinish(d0, anchor, nd, out, probs);
+    return dflash2.shortlist.proposeTp(r, df, anchor, nd, out, probs);
 }
