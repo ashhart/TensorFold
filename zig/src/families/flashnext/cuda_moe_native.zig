@@ -71,6 +71,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const e = owned.count + 1;
                     const skip: i32 = @intCast(owned.count);
                     try mma.run(tk, self.k.router, self.stream, tl.layer, s.mixed, dims, picks, sl, plan, s.moe_act, s.y, sl, n, e, skip, cuda.tfq3.moe_mma.tileFor(n), 0.0, 1, true);
+                } else if (!tl.layer.has_tfq4 and n > cuda.tfq3_groups.max_per_pair_rows and self.k.tfq3_experts != null) {
+                    const groups = self.k.tfq3_experts.?;
+                    const act_elems = s.cap * s.slots * wt.moe_w;
+                    try groups.run(tk, self.stream, self.k.router, plan, tl.layer, .{ .x = s.mixed, .x_stride = dims, .picks = picks, .pick_stride = sl, .act = s.moe_act, .act_elems = act_elems, .ey = s.y, .out_slot_stride = sl, .rows = n, .top_k = sl - 1, .lim = 0.0, .act_mode = 1, .out_f32 = true });
                 } else {
                     try tk.moe(self.stream, tl.layer, s.mixed, dims, picks, sl, s.y, sl, n, sl - 1, 0.0, 1, true);
                 }
