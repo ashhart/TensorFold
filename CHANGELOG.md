@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: gate `copyInBatch` pre-copy barriers on tracked read/write hazards (#7273). Thanks to @joshuaswarren.
+
 - Server: add opt-in `--vision-image-cache-mib` LRU cache for prepared vision images keyed by model folder, SHA-256, and token cap (#7275).
 
 - CUDA RoCE: include the switchless-mesh HCA reach rule in refused queue-pair warnings (#7269).
