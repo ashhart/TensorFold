@@ -2,6 +2,7 @@
 const std = @import("std");
 const api = @import("engine_api");
 const mtl = @import("metal");
+const sys = @import("sys");
 const tf = @import("tensorfold");
 const tok_mod = @import("tokenizer");
 const cache_fit = @import("cache_fit.zig");
@@ -71,6 +72,11 @@ const Job = struct {
     sink: api.Sink,
     phase: Phase = .prompt,
     step: u32 = 0,
+    prev_dt: f32 = 0,
+    use_gpu_latents: bool = false,
+    sampler: mi.model.Sampler = .euler,
+    teacache: f32 = 0,
+    cfg_stop: f32 = 1.0,
     prompt: ?mi.Prompt = null,
     negative: ?mi.Prompt = null,
     schedule: ?mi.schedule.Schedule = null,
@@ -89,18 +95,81 @@ const Job = struct {
     }
 };
 
+const PromptCacheEntry = struct {
+    ids: []u32 = &.{},
+    rows: []u16 = &.{},
+    tick: u64 = 0,
+};
+
+const PromptCache = struct {
+    pub const cap = 16;
+    entries: [cap]PromptCacheEntry = @splat(.{}),
+    clock: u64 = 0,
+
+    fn deinit(c: *PromptCache, gpa: Allocator) void {
+        for (&c.entries) |*e| {
+            if (e.ids.len > 0) gpa.free(e.ids);
+            if (e.rows.len > 0) gpa.free(e.rows);
+            e.* = .{};
+        }
+    }
+
+    fn get(c: *PromptCache, gpa: Allocator, ids: []const u32) !?[]u16 {
+        for (&c.entries) |*e| {
+            if (e.ids.len == ids.len and std.mem.eql(u32, e.ids, ids)) {
+                c.clock += 1;
+                e.tick = c.clock;
+                return try gpa.dupe(u16, e.rows);
+            }
+        }
+        return null;
+    }
+
+    fn put(c: *PromptCache, gpa: Allocator, ids: []const u32, rows: []const u16) void {
+        var victim: usize = 0;
+        var oldest: u64 = std.math.maxInt(u64);
+        for (c.entries, 0..) |e, i| {
+            if (e.ids.len == 0) {
+                victim = i;
+                break;
+            }
+            if (e.tick < oldest) {
+                oldest = e.tick;
+                victim = i;
+            }
+        }
+        const ids_copy = gpa.dupe(u32, ids) catch return;
+        const rows_copy = gpa.dupe(u16, rows) catch {
+            gpa.free(ids_copy);
+            return;
+        };
+        const slot = &c.entries[victim];
+        if (slot.ids.len > 0) gpa.free(slot.ids);
+        if (slot.rows.len > 0) gpa.free(slot.rows);
+        c.clock += 1;
+        slot.* = .{ .ids = ids_copy, .rows = rows_copy, .tick = c.clock };
+    }
+};
+
 pub const Host = struct {
     gpa: Allocator,
     io: std.Io,
+    dir: []u8 = &.{},
     device: mtl.Device,
-    encoder: *mi.Encoder,
-    model: *mi.Model,
-    decoder: *mi.Decoder,
+    encoder: ?*mi.Encoder = null,
+    model: ?*mi.Model = null,
+    decoder: ?*mi.Decoder = null,
     tokenizer: tok_mod.Tokenizer,
     before: []u32,
     after: []u32,
     empty: []u16,
     scheduler: mi.schedule.Config,
+    prompt_cache: PromptCache = .{},
+    offload_encoder: bool = false,
+    idle_unload_s: u64 = 0,
+    default_sampler: mi.model.Sampler = .euler,
+    default_teacache: f32 = 0.0,
+    default_cfg_stop: f32 = 1.0,
     lora_dir: []u8 = &.{},
     startup: []u8 = &.{},
     info_: api.Info = .{},
@@ -189,6 +258,44 @@ pub const Host = struct {
         return cache_fit.hostMemory(0, reset_peak);
     }
 
+    fn unloadGpu(h: *Host) void {
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        var unloaded = false;
+        if (h.model) |m| {
+            m.deinit();
+            h.model = null;
+            unloaded = true;
+        }
+        if (h.decoder) |d| {
+            d.deinit();
+            h.decoder = null;
+            unloaded = true;
+        }
+        if (h.encoder) |enc| {
+            enc.deinit();
+            h.encoder = null;
+            unloaded = true;
+        }
+        if (unloaded) std.log.info("moss image: idle for {d}s; unloaded GPU weights", .{h.idle_unload_s});
+    }
+
+    fn ensureResident(h: *Host) !void {
+        if (h.model == null) {
+            const tr_dir = try std.fs.path.join(h.gpa, &.{ h.dir, "transformer" });
+            defer h.gpa.free(tr_dir);
+            h.model = try mi.Model.load(h.gpa, h.io, h.device, tr_dir, mi.encoder_config.max_rows, 1024, 1024);
+        }
+        if (h.decoder == null) {
+            const vae_dir = try std.fs.path.join(h.gpa, &.{ h.dir, "vae" });
+            defer h.gpa.free(vae_dir);
+            h.decoder = try mi.Decoder.load(h.gpa, h.io, h.device, vae_dir, 1024, 1024);
+        }
+        if (!h.offload_encoder and h.encoder == null) {
+            h.encoder = try mi.Encoder.load(h.gpa, h.io, h.device, h.dir);
+        }
+    }
+
     fn run(h: *Host) void {
         while (true) {
             h.lock();
@@ -196,6 +303,14 @@ pub const Host = struct {
                 if (h.closing) {
                     h.unlock();
                     return;
+                }
+                const has_gpu = h.model != null or h.decoder != null or h.encoder != null;
+                if (h.idle_unload_s > 0 and has_gpu) {
+                    const timed_out = if (h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromSeconds(@intCast(h.idle_unload_s)), .clock = .awake } })) |_| false else |e| e == error.Timeout;
+                    const still_idle = timed_out and h.queue.len == 0 and !h.closing;
+                    h.unlock();
+                    if (still_idle) h.unloadGpu();
+                    continue;
                 }
                 h.wake.waitUncancelable(h.io, &h.mutex);
                 h.unlock();
@@ -249,22 +364,44 @@ pub const Host = struct {
             },
             .denoise => {
                 const schedule = &j.schedule.?;
+                const m = h.model.?;
                 const at = j.step;
+                const total_steps = schedule.timesteps.len;
                 const sigma_next = schedule.sigmas[at + 1];
                 const by = sigma_next - schedule.sigmas[at];
-                _ = try h.model.forward(&j.prompt.?, j.x, schedule.timesteps[at], null, j.cond);
                 const want_preview = j.request.wantsPreview(at + 1);
-                if (j.request.guidance == 1) {
-                    for (j.x, j.cond, 0..) |*x, cond, i| {
-                        x.* += cond * by;
-                        if (want_preview) j.preview_x[i] = x.* - sigma_next * cond;
+                if (j.use_gpu_latents) {
+                    const frac = @as(f32, @floatFromInt(at)) / @as(f32, @floatFromInt(@max(total_steps, 1)));
+                    const use_cfg = j.request.guidance != 1 and frac < j.cfg_stop;
+                    const step_opts: mi.model.StepOpts = .{
+                        .sampler = j.sampler,
+                        .prev_dt = j.prev_dt,
+                        .teacache = j.teacache,
+                        .step_index = at,
+                        .total_steps = total_steps,
+                        .write_preview = want_preview,
+                    };
+                    if (!use_cfg) {
+                        _ = try m.stepSingle(&j.prompt.?, schedule.timesteps[at], null, by, sigma_next, step_opts);
+                    } else {
+                        _ = try m.stepPair(&j.prompt.?, &j.negative.?, schedule.timesteps[at], negative_skip, j.request.guidance, by, sigma_next, step_opts);
                     }
+                    j.prev_dt = by;
+                    if (want_preview) m.readPreview(j.preview_x);
                 } else {
-                    _ = try h.model.forward(&j.negative.?, j.x, schedule.timesteps[at], negative_skip, j.uncond);
-                    for (j.x, j.cond, j.uncond, 0..) |*x, cond, uncond, i| {
-                        const v = uncond + j.request.guidance * (cond - uncond);
-                        x.* += v * by;
-                        if (want_preview) j.preview_x[i] = x.* - sigma_next * v;
+                    _ = try m.forward(&j.prompt.?, j.x, schedule.timesteps[at], null, j.cond);
+                    if (j.request.guidance == 1) {
+                        for (j.x, j.cond, 0..) |*x, cond, i| {
+                            x.* += cond * by;
+                            if (want_preview) j.preview_x[i] = x.* - sigma_next * cond;
+                        }
+                    } else {
+                        _ = try m.forward(&j.negative.?, j.x, schedule.timesteps[at], negative_skip, j.uncond);
+                        for (j.x, j.cond, j.uncond, 0..) |*x, cond, uncond, i| {
+                            const v = uncond + j.request.guidance * (cond - uncond);
+                            x.* += v * by;
+                            if (want_preview) j.preview_x[i] = x.* - sigma_next * v;
+                        }
                     }
                 }
                 j.step += 1;
@@ -275,7 +412,10 @@ pub const Host = struct {
                 } else {
                     if (!j.request.reportStep(j.step, null)) return .cancelled;
                 }
-                if (mi.schedule.past(schedule.*, j.step)) j.phase = .decode;
+                if (mi.schedule.past(schedule.*, j.step)) {
+                    if (j.use_gpu_latents) m.readLatents(j.x);
+                    j.phase = .decode;
+                }
                 return .more;
             },
             .decode => {
@@ -287,48 +427,78 @@ pub const Host = struct {
 
     fn refine(h: *Host, j: *Job) !void {
         const r = j.request;
+        try h.ensureResident();
+        const m = h.model.?;
+        const d = h.decoder.?;
         const grid = try mi.config.grid(r.width, r.height);
-        try h.model.resize(r.width, r.height);
-        try h.decoder.resize(r.width, r.height);
+        try m.resize(r.width, r.height);
+        try d.resize(r.width, r.height);
         const picks = try h.gpa.alloc(lora.Pick, r.loras.len);
         defer h.gpa.free(picks);
         for (picks, r.loras) |*p, l| p.* = .{ .name = l.name, .scale = l.scale };
-        try h.model.useLoras(h.io, h.lora_dir, picks);
+        try m.useLoras(h.io, h.lora_dir, picks);
         const ids = try bracket(h.gpa, h.before, r.prompt, h.after);
         defer h.gpa.free(ids);
         const negative = if (r.negative.len > 0) try bracket(h.gpa, h.before, r.negative, h.after) else null;
         defer if (negative) |n| h.gpa.free(n);
-        const cond = try h.encode(ids);
+        const cond = try h.encodeCached(ids);
         defer h.gpa.free(cond);
-        j.prompt = try h.model.prompt(cond);
+        j.prompt = try m.prompt(cond);
         if (r.guidance != 1) {
-            const uncond = if (negative) |n| try h.encode(n) else try h.gpa.dupe(u16, h.empty);
+            const uncond = if (negative) |n| try h.encodeCached(n) else try h.gpa.dupe(u16, h.empty);
             defer h.gpa.free(uncond);
-            j.negative = try h.model.prompt(uncond);
+            j.negative = try m.prompt(uncond);
         }
         j.schedule = try mi.schedule.timesteps(h.gpa, h.scheduler, r.steps);
         const count = grid.rows * grid.columns * mi.config.channels;
         j.x = try h.gpa.alloc(f32, count);
         try mi.noise.latents(h.gpa, r.seed, grid.rows, grid.columns, j.x);
-        j.cond = try h.gpa.alloc(f32, count);
-        if (r.guidance != 1) j.uncond = try h.gpa.alloc(f32, count);
+        j.sampler = if (r.sampler) |s| (if (s == .dpmpp_2m) .dpmpp_2m else .euler) else h.default_sampler;
+        j.teacache = r.teacache orelse h.default_teacache;
+        j.cfg_stop = r.cfg_stop orelse h.default_cfg_stop;
+        j.prev_dt = 0;
+        j.use_gpu_latents = !m.hasActiveLora();
+        if (j.use_gpu_latents) {
+            try m.loadLatents(j.x);
+        } else {
+            j.cond = try h.gpa.alloc(f32, count);
+            if (r.guidance != 1) j.uncond = try h.gpa.alloc(f32, count);
+        }
         if (r.observer != null and r.observer.?.preview_interval > 0) {
             j.preview_x = try h.gpa.alloc(f32, count);
         }
         j.rgb = try h.gpa.alloc(u8, @as(usize, r.width) * @as(usize, r.height) * 3);
     }
 
+    fn encodeCached(h: *Host, ids: []const u32) ![]u16 {
+        if (try h.prompt_cache.get(h.gpa, ids)) |hit| return hit;
+        const rows = try h.encode(ids);
+        h.prompt_cache.put(h.gpa, ids, rows);
+        return rows;
+    }
+
     fn encode(h: *Host, ids: []const u32) ![]u16 {
+        var temp_encoder: ?*mi.Encoder = null;
+        defer if (temp_encoder) |enc| enc.deinit();
+        const enc = h.encoder orelse blk: {
+            const loaded = try mi.Encoder.load(h.gpa, h.io, h.device, h.dir);
+            if (h.offload_encoder) {
+                temp_encoder = loaded;
+            } else {
+                h.encoder = loaded;
+            }
+            break :blk loaded;
+        };
         const rows = try h.gpa.alloc(u16, ids.len * mi.encoder_config.hidden);
         errdefer h.gpa.free(rows);
-        try h.encoder.rows(ids, rows, null);
+        try enc.rows(ids, rows, null);
         return rows;
     }
 
     /// Decode clean latent estimate `j.preview_x` and box-downsample to <= 128px / <= 80 KiB PNG.
     fn makePreview(h: *Host, j: *Job) !api.ImagePreview {
         const r = j.request;
-        _ = try h.decoder.decode(j.preview_x, j.rgb);
+        _ = try h.decoder.?.decode(j.preview_x, j.rgb);
         var limit: u16 = api.ImagePreview.max_side;
         while (true) {
             const dims = previewSize(r.width, r.height, limit);
@@ -346,7 +516,7 @@ pub const Host = struct {
 
     fn paint(h: *Host, j: *Job) !void {
         const r = j.request;
-        _ = try h.decoder.decode(j.x, j.rgb);
+        _ = try h.decoder.?.decode(j.x, j.rgb);
         const bytes = try png.encode(r.alloc, j.rgb, r.width, r.height);
         defer r.alloc.free(bytes);
         try r.png.appendSlice(r.alloc, bytes);
@@ -390,13 +560,15 @@ pub const Host = struct {
         drain(h);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        h.model.deinit();
-        h.decoder.deinit();
-        h.encoder.deinit();
+        if (h.model) |m| m.deinit();
+        if (h.decoder) |d| d.deinit();
+        if (h.encoder) |enc| enc.deinit();
+        h.prompt_cache.deinit(h.gpa);
         h.tokenizer.deinit();
         h.gpa.free(h.before);
         h.gpa.free(h.after);
         h.gpa.free(h.empty);
+        if (h.dir.len > 0) h.gpa.free(h.dir);
         if (h.startup.len > 0) h.gpa.free(h.startup);
         if (h.lora_dir.len > 0) h.gpa.free(h.lora_dir);
         h.device.deinit();
@@ -498,27 +670,47 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     h.* = .{
         .gpa = gpa,
         .io = io,
+        .dir = try gpa.dupe(u8, dir),
         .device = undefined,
-        .encoder = undefined,
-        .model = undefined,
-        .decoder = undefined,
+        .encoder = null,
+        .model = null,
+        .decoder = null,
         .tokenizer = undefined,
         .before = &.{},
         .after = &.{},
         .empty = &.{},
         .scheduler = scheduler,
     };
+    errdefer gpa.free(h.dir);
+    if (sys.getenv("TF_MOSS_OFFLOAD_ENCODER")) |v| {
+        h.offload_encoder = std.mem.eql(u8, v, "1") or std.ascii.eqlIgnoreCase(v, "true");
+    }
+    if (sys.getenv("TF_MOSS_IDLE_UNLOAD_S")) |v| {
+        h.idle_unload_s = std.fmt.parseInt(u64, v, 10) catch 0;
+    }
+    if (sys.getenv("TF_MOSS_SAMPLER")) |v| {
+        if (std.mem.eql(u8, v, "dpmpp_2m")) h.default_sampler = .dpmpp_2m;
+    }
+    if (sys.getenv("TF_MOSS_TEACACHE")) |v| {
+        if (std.fmt.parseFloat(f32, v)) |f| {
+            if (std.math.isFinite(f) and f >= 0 and f <= 1) h.default_teacache = f;
+        } else |_| {}
+    }
+    if (sys.getenv("TF_MOSS_CFG_STOP")) |v| {
+        if (std.fmt.parseFloat(f32, v)) |f| {
+            if (std.math.isFinite(f) and f >= 0 and f <= 1) h.default_cfg_stop = f;
+        } else |_| {}
+    }
     h.device = try mtl.Device.init();
     errdefer h.device.deinit();
-    h.encoder = try mi.Encoder.load(gpa, io, h.device, dir);
-    errdefer h.encoder.deinit();
+    errdefer if (h.encoder) |enc| enc.deinit();
+    errdefer if (h.model) |m| m.deinit();
+    errdefer if (h.decoder) |d| d.deinit();
     h.model = try mi.Model.load(gpa, io, h.device, try std.fs.path.join(a, &.{ dir, "transformer" }), mi.encoder_config.max_rows, 1024, 1024);
-    errdefer h.model.deinit();
     h.lora_dir = try lora.folder(gpa, dir);
     errdefer gpa.free(h.lora_dir);
     _ = try lora.cacheBytes();
     h.decoder = try mi.Decoder.load(gpa, io, h.device, try std.fs.path.join(a, &.{ dir, "vae" }), 1024, 1024);
-    errdefer h.decoder.deinit();
     h.tokenizer = try tok_mod.loadTokenizer(io, gpa, try std.fs.path.join(a, &.{ dir, "tokenizer", "tokenizer.json" }));
     errdefer h.tokenizer.deinit();
     h.before = try h.tokenizer.encode(gpa, template_before);
@@ -529,7 +721,7 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
     defer gpa.free(none);
     h.empty = try h.encode(none);
     errdefer gpa.free(h.empty);
-    h.startup = try std.fmt.allocPrint(gpa, "{s}: MOSS-Image's prompt encoder, transformer and Winograd decoder resident; one picture at a time, {d} requests held; SSE progress/previews and runtime LoRAs on", .{ h.device.name(), Queue.depth });
+    h.startup = try std.fmt.allocPrint(gpa, "{s}: MOSS-Image Metal NAX batched CFG, FlashAttention, prompt LRU, {s}, idle_unload={d}s; one picture at a time, {d} requests held; SSE progress/previews, runtime LoRAs and fast sampling on", .{ h.device.name(), if (h.offload_encoder) "on-demand encoder" else "resident encoder", h.idle_unload_s, Queue.depth });
     errdefer gpa.free(h.startup);
     h.info_ = .{
         .name = "MOSS-Image",
@@ -544,6 +736,7 @@ fn openCheckpoint(gpa: Allocator, io: std.Io, dir: []const u8) !api.Opened {
             .progress = true,
             .previews = true,
             .loras = true,
+            .fast_sampling = true,
         },
         .startup = h.startup,
     };

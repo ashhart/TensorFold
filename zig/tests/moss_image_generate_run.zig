@@ -66,9 +66,17 @@ pub fn run(comptime B: type, init: std.process.Init) !u8 {
 
         const x = try a.dupe(f32, start);
         const timings = try a.alloc(guide.Timing, sched.timesteps.len);
-        const total = try guide.denoise(B, a, model, &branches, x, sched.timesteps, sched.sigmas, args.guidance, generate.negative_skip, timings);
+        const total = try guide.denoiseOpts(B, a, model, &branches, x, sched.timesteps, sched.sigmas, args.guidance, generate.negative_skip, timings, .{
+            .sampler = if (args.sampler == .dpmpp_2m) .dpmpp_2m else .euler,
+            .teacache = args.teacache,
+            .cfg_stop = args.cfg_stop,
+        });
         for (timings, 0..) |t, s| std.debug.print("step {d}/{d}: {d:.3} s ({d:.3} s on the GPU)\n", .{ s + 1, sched.timesteps.len, t.wall, t.gpu });
-        std.debug.print("denoise: {d:.2} s for {d} steps ({d} forwards)\n", .{ total, sched.timesteps.len, 2 * sched.timesteps.len });
+        if (comptime @hasDecl(B.mi.Model, "stepPair")) {
+            std.debug.print("denoise: {d:.2} s for {d} steps (sampler={s}, teacache={d:.2} skipped={d}, cfg_stop={d:.2})\n", .{ total, sched.timesteps.len, @tagName(args.sampler), args.teacache, model.tc_skipped, args.cfg_stop });
+        } else {
+            std.debug.print("denoise: {d:.2} s for {d} steps ({d} forwards)\n", .{ total, sched.timesteps.len, 2 * sched.timesteps.len });
+        }
         break :denoise x;
     };
     if (comptime @hasDecl(B.Device, "decode")) {
