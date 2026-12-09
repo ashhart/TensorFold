@@ -403,3 +403,23 @@ test "stable profile: the Metal debug and trace switches report their scopes" {
         try t.expect(e.applies("qwen4_exp", "metal") and !e.applies("qwen4_exp", "cuda") and !e.applies("gemma4", "metal"));
     }
 }
+
+test "stable profile: the XPU MTP switches register scoped and report only exact zero" {
+    const flash = p.entry(.XPU_MTP);
+    try t.expectEqual(p.Class.identical, flash.class);
+    try t.expect(flash.applies("qwen4_exp", "xpu"));
+    try t.expect(!flash.applies("qwen4_exp", "cuda"));
+    try t.expect(!flash.applies("nemotron_h", "xpu"));
+    try t.expect(!flash.applies("qwen3_5", "xpu"));
+    try t.expect(flash.differs("0"));
+    for ([_][]const u8{ "1", "", "00", "true", " 0 ", "off" }) |raw| try t.expect(!flash.differs(raw));
+
+    const nemo = p.entry(.TENSORFOLD_XPU_MTP);
+    try t.expectEqual(p.Class.identical, nemo.class);
+    try t.expect(nemo.applies("nemotron_h", "xpu"));
+    try t.expect(!nemo.applies("nemotron_h", "cuda"));
+    try t.expect(!nemo.applies("nemotron_h_omni", "xpu"));
+    try t.expect(!nemo.applies("qwen4_exp", "xpu"));
+    try t.expect(nemo.differs("0"));
+    for ([_][]const u8{ "1", "", "00", "true", " 0 ", "off" }) |raw| try t.expect(!nemo.differs(raw));
+}
