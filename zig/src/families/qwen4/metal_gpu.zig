@@ -320,9 +320,13 @@ pub fn Gpu(comptime M: type) type {
                 fast.hcNormFused(try g.encoder(), x.rows, g.c.hidden, g.c.streams, eps, x.buffer, x.offset, n.buffer, y.buffer, y.offset);
                 return;
             };
-            const p: @import("hc_layout.zig").Call = .{ .rows = x.rows, .eps = eps };
-            try g.hc.?.encode(try g.encoder(), .sum, p, &.{ try view(Hc.View, x), try view(Hc.View, sums) });
-            try g.hc.?.encode(try g.encoder(), .norm, p, &.{ try view(Hc.View, x), try view(Hc.View, sums), raw(Hc.View, n.buffer), try view(Hc.View, y) });
+            var from: usize = 0;
+            while (from < x.rows) : (from += 128) {
+                const chunk = @min(@as(usize, 128), x.rows - from);
+                const p: @import("hc_layout.zig").Call = .{ .rows = chunk, .eps = eps };
+                try g.hc.?.encode(try g.encoder(), .sum, p, &.{ try view(Hc.View, try x.subRows(from, chunk)), try view(Hc.View, try sums.subRows(from, chunk)) });
+                try g.hc.?.encode(try g.encoder(), .norm, p, &.{ try view(Hc.View, try x.subRows(from, chunk)), try view(Hc.View, try sums.subRows(from, chunk)), raw(Hc.View, n.buffer), try view(Hc.View, try y.subRows(from, chunk)) });
+            }
         }
         pub fn hcActivation(g: *Self, x: Tensor, y: Tensor, streams: usize, injection: bool) !void {
             var from: usize = 0;
@@ -332,7 +336,15 @@ pub fn Gpu(comptime M: type) type {
             }
         }
         pub fn hcMix(g: *Self, up: Tensor, x: Tensor, y: Tensor, _: Tensor) !void {
-            try g.hc.?.encode(try g.encoder(), .mix, .{ .rows = x.rows }, &.{ try view(Hc.View, up), try view(Hc.View, x), try view(Hc.View, y) });
+            var from: usize = 0;
+            while (from < x.rows) : (from += 128) {
+                const chunk = @min(@as(usize, 128), x.rows - from);
+                try g.hc.?.encode(try g.encoder(), .mix, .{ .rows = chunk }, &.{
+                    try view(Hc.View, try up.subRows(from, chunk)),
+                    try view(Hc.View, try x.subRows(from, chunk)),
+                    try view(Hc.View, try y.subRows(from, chunk)),
+                });
+            }
         }
         pub fn writeback(g: *Self, x: Tensor, branch: Tensor, injection: Tensor, y: Tensor) !void {
             var from: usize = 0;
