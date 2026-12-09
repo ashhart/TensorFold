@@ -13,9 +13,10 @@ const View = tensor.View;
 
 pub const Error = dispatch.Error || error{NonFinite};
 
-// finite_logits scans; argreduce_chunk and argreduce_combine reduce; chunk/combine use -DUSE_BF16; scan has no defines.
+// finite_logits scans; argreduce_chunk/combine reduce; -DUSE_BF16 on both; scan also builds -DSUBGROUP_FOLD.
 pub const Shaders = struct {
     finite_logits: []align(4) const u8,
+    finite_logits_sg: ?[]align(4) const u8 = null,
     argreduce_chunk: []align(4) const u8,
     argreduce_combine: []align(4) const u8,
 };
@@ -104,7 +105,9 @@ pub const Greedy = struct {
             .partials = partials,
             .results = results,
         };
-        g.finite_logits = try dispatch.Pipeline.init(dev, shaders.finite_logits, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
+        const arithmetic = dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT != 0;
+        const scan = if (arithmetic and shaders.finite_logits_sg != null) shaders.finite_logits_sg.? else shaders.finite_logits;
+        g.finite_logits = try dispatch.Pipeline.init(dev, scan, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
         errdefer g.finite_logits.deinit();
         g.chunk = try dispatch.Pipeline.init(dev, shaders.argreduce_chunk, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
         errdefer g.chunk.deinit();
