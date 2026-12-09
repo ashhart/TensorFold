@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan Q4 projection**: coalesce `qmm_q4_vec4` weight and activation loads across 32-lane teams with a shared-memory reduction (#7251, @joshuaswarren).
+
 - **Flash Next CUDA TFQ5**: route `qwen4_moe` TFQ5 packs with MLX-quantised dense layers to Flash Next on `-Dflashnext-qwen4-moe` builds and admit TFQ packs in `qwen4MoeServes` (#7246, @ajensenwaud).
 
 - **DeepSeek-V4.1 DSpark drafting**: add opt-in `TF_DSV41_DRAFT_TEMP_SCALE` (default `1.0`) to scale draft proposal temperature while keeping target verification sampling and output tokens bit-identical (#7244, @micachi).
