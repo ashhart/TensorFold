@@ -584,3 +584,5 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_ink2_df2_walk_nonfinite
     __syncthreads();
   }
 }
+
+#include "contract_affine4_part.cuh"

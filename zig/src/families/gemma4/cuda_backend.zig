@@ -101,11 +101,13 @@ pub const Gemma = struct {
             b.* = try cuda.DeviceBuffer.alloc(d, if (i % 2 == 0) cfg.vocab * 2 else @sizeOf(cuda.sample.Rule));
             made += 1;
         }
+        errdefer cuda.completion.drain(d, s, "Gemma CUDA backend initialization did not drain");
         try ag.enable(d, m); // TF_GEMMA4_ARGMAX_GRAPH
         return .{ .gpa = gpa, .d = d, .m = m, .k = k, .s = s, .free = free, .tok = tok, .picks = picks, .greedy = greedy, .meta = meta, .slot_bufs = bufs };
     }
 
     pub fn deinit(x: *Gemma) void {
+        cuda.completion.drain(x.d, x.s, "Gemma CUDA backend did not drain before teardown");
         var it = x.lanes.valueIterator();
         while (it.next()) |l| {
             if (x.pool) |*p| p.finish(&l.lease);

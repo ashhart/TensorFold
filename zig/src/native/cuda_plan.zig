@@ -63,7 +63,7 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
 /// The family's weight plan and the pool it would allocate into, read on a thread with `ctx` current.
 pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, problem: *[]const u8) !?Weighed {
     const pool = try family_memory.pool(a, io, ctx, problem) orelse return null;
-    const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
+    const weights = try family_memory.weights(F, a, io, o, problem, .{}) orelse return null;
     return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
 }
 
