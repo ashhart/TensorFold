@@ -75,5 +75,39 @@ class CiScopeTests(unittest.TestCase):
                 self.assertTrue(scopes["zig"])
                 self.assertTrue(scopes["pytest"])
 
+    def test_pure_python_bench_evidence_and_tests_skip_zig_not_bench_or_pytest(self):
+        paths = (
+            "tools/bench_suite.py",
+            "tools/bench/prompts_v1.json",
+            "tools/bench/mtp2485/test_receipts.py",
+            "tools/evidence_index.py",
+            "tools/evidence_capabilities.py",
+            "tools/tests/test_bench_suite.py",
+            "tools/tests/test_evidence_index.py",
+            "tools/tests/test_leaderboard_verify.py",
+            "tools/tests/fake_served_api.py",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                scopes = ci_scope.classify([path])
+                self.assertFalse(scopes["zig"])
+                self.assertTrue(scopes["pytest"])
+                self.assertTrue(scopes["bench"])
+
+    def test_zig_wired_tools_tests_and_fixtures_still_trigger_zig(self):
+        paths = (
+            "tools/tests/test_draft_parity.py",
+            "tools/tests/test_cuda_prefill_drafter.py",
+            "tools/tests/test_cuda_prefill_ledger.py",
+            "tools/tests/fixtures/proposal-vocab-manifest.json",
+            "tools/tests/fixtures/proposal-vocab-receipts.jsonl",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                scopes = ci_scope.classify([path])
+                self.assertTrue(scopes["zig"])
+                self.assertTrue(scopes["pytest"])
+                self.assertTrue(scopes["bench"])
+
 if __name__ == "__main__":
     unittest.main()
