@@ -5,6 +5,9 @@ const config = @import("config.zig");
 
 pub const Candidates = walker.Candidates;
 pub const chain = walker.chain;
+pub const grow = walker.grow;
+pub const Landing = walker.Landing;
+pub const nodes = walker.nodes;
 
 comptime {
     // a row's candidates fit the walker's arrays

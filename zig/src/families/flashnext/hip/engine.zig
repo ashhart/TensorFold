@@ -38,11 +38,12 @@ pub const narrows = hip.policy.narrows;
 /// Bytes of the pinned staging a forward's uploads and n-gram rows go through.
 const staging_bytes = 64 << 20;
 
-/// A round's shape: each stream's cache slot and rows; one graph serves every later round of it.
+/// A round's shape: each stream's cache slot, rows, and tree mode; one graph serves every later round of it.
 pub const Key = struct {
     count: u32 = 0,
     slots: [forward.max_segs]u32 = @splat(0),
     rows: [forward.max_segs]u8 = @splat(0),
+    tree: bool = false,
 };
 
 /// What a round's launches leave: the forward's rows, the logits and where the arena stands after them.
@@ -386,27 +387,12 @@ pub const Engine = struct {
                 if (!linear) continue;
                 const from = c.snapshot(i, kept - 1);
                 const to = c.linearAt(i);
-                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-                    @ptrFromInt(to.conv),
-                    @ptrFromInt(from.conv),
-                    l.conv_bytes,
-                    s,
-                ));
-                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-                    @ptrFromInt(to.state),
-                    @ptrFromInt(from.state),
-                    l.state_bytes,
-                    s,
-                ));
+                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(to.conv), @ptrFromInt(from.conv), l.conv_bytes, s));
+                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(to.state), @ptrFromInt(from.state), l.state_bytes, s));
             }
         }
         const row = l.tail_bytes / l.tail_rows;
-        try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-            @ptrFromInt(c.tail()),
-            @ptrFromInt(c.cin.base() + kept * row),
-            l.tail_bytes,
-            s,
-        ));
+        try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(c.tail()), @ptrFromInt(c.cin.base() + kept * row), l.tail_bytes, s));
     }
 
     /// A prompt's `tokens` from `c.len` into `c`, kept: the final rows of the last of them.
@@ -470,7 +456,8 @@ pub const Engine = struct {
     /// A round of windows and its logits as `pick` says (rank 0's, after every rank's `choose`).
     pub fn round(e: *Engine, segs: []const forward.Seg, pick: Pick) !Done {
         if (e.stopped) return error.GroupStopped;
-        defer for (segs) |g| {
+        const is_tree = @import("tree.zig").anyTree(segs);
+        defer if (!is_tree) for (segs) |g| {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
         try @import("tail.zig").beforeRound(e);
@@ -480,7 +467,7 @@ pub const Engine = struct {
         e.arena.reset();
         const staged = try forward.stage(&e.weights.model, &e.host, segs, true);
         // a window's plan words are written here, outside the graph its round may replay, which copies them up
-        if (e.weights.model.gdn) |s| for (segs) |g| {
+        if (!is_tree) if (e.weights.model.gdn) |s| for (segs) |g| {
             const p = s.planFor(g.c.id) orelse return error.CachesNotPlanned;
             try p.fill(g.c, g.tokens.len);
         };
@@ -552,7 +539,7 @@ fn body(ctx: Body) anyerror!Done {
 
 fn keyOf(e: *const Engine, segs: []const forward.Seg) !Key {
     if (segs.len > forward.max_segs) return error.TooManyStreams;
-    var k: Key = .{ .count = @intCast(segs.len) };
+    var k: Key = .{ .count = @intCast(segs.len), .tree = @import("tree.zig").anyTree(segs) };
     for (segs, 0..) |g, i| {
         // a graph names its slot's buffers: caches made elsewhere would have it use another stream's or freed memory
         if (g.c.layout.cap != e.o.capacity or !e.pool.holds(g.c)) return error.CachesNotPooled;

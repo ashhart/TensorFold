@@ -6,6 +6,7 @@ const cache = @import("cache.zig");
 const tables = @import("tables.zig");
 const mixers = @import("mixers.zig");
 const ngram = @import("ngram.zig");
+const tree = @import("tree.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -67,8 +68,8 @@ pub fn at(t: Tensor, n: usize) Tensor {
 /// One call's rows: their tokens, the position of the first, and whether they are a window (else a prompt's).
 pub const Call = struct { tokens: []const u32, pos: usize, window: bool, marks: []const Mark = &.{} };
 
-/// One stream's rows in a forward: its caches, its tokens and the position of its first row.
-pub const Seg = struct { c: *cache.Caches, tokens: []const u32, pos: usize, marks: []const Mark = &.{} };
+/// One stream's rows in a forward: its caches, its tokens, first position, optional marks and tree parents.
+pub const Seg = struct { c: *cache.Caches, tokens: []const u32, pos: usize, marks: []const Mark = &.{}, parents: ?[]const i32 = null };
 
 /// A kept row inside a prompt chunk (a multiple of 64): its linear and n-gram state to `side`, as a chunk ending there.
 pub const Mark = struct { row: usize, side: u64 };
@@ -82,28 +83,10 @@ pub fn hcPre(o: Ops, m: *const model.Model, hc: model.Hc, x: Tensor, rows: usize
     const z = try o.project(x, hc.down, rows, true);
     const act = try take(o, m.act, rows * d.low);
     const kind = @backingInt(m.act);
-    try o.l.fn_hc_gates(
-        @ptrFromInt(z.ptr),
-        @ptrFromInt(act.ptr),
-        if (inject) |i| @ptrFromInt(i.ptr) else null,
-        kind,
-        @intCast(rows),
-        @intCast(d.low),
-        @intCast(d.streams),
-        o.stream,
-    );
+    try o.l.fn_hc_gates(@ptrFromInt(z.ptr), @ptrFromInt(act.ptr), if (inject) |i| @ptrFromInt(i.ptr) else null, kind, @intCast(rows), @intCast(d.low), @intCast(d.streams), o.stream);
     const g = try o.project(act, hc.up, rows, true);
     const mixed = try take(o, m.act, rows * d.hidden);
-    try o.l.fn_hc_mix(
-        @ptrFromInt(g.ptr),
-        @ptrFromInt(x.ptr),
-        @ptrFromInt(mixed.ptr),
-        kind,
-        @intCast(rows),
-        @intCast(d.streams),
-        @intCast(d.hidden),
-        o.stream,
-    );
+    try o.l.fn_hc_mix(@ptrFromInt(g.ptr), @ptrFromInt(x.ptr), @ptrFromInt(mixed.ptr), kind, @intCast(rows), @intCast(d.streams), @intCast(d.hidden), o.stream);
     return mixed;
 }
 
@@ -119,31 +102,9 @@ pub fn hcBranch(o: Ops, m: *const model.Model, h: Tensor, branch: Tensor, inject
 }
 
 /// h += round(branch * inject) per stream when a branch is given, then x = the streams normed with `scale`.
-pub fn hcNorm(
-    o: Ops,
-    m: *const model.Model,
-    h: Tensor,
-    branch: ?Tensor,
-    inject: ?Tensor,
-    x: Tensor,
-    scale: u64,
-    rows: usize,
-) !void {
+pub fn hcNorm(o: Ops, m: *const model.Model, h: Tensor, branch: ?Tensor, inject: ?Tensor, x: Tensor, scale: u64, rows: usize) !void {
     const d = m.dims;
-    try o.l.fn_hc_norm(
-        @ptrFromInt(h.ptr),
-        if (branch) |b| @ptrFromInt(b.ptr) else null,
-        if (inject) |i| @ptrFromInt(i.ptr) else null,
-        if (branch != null) @ptrFromInt(h.ptr) else null,
-        @ptrFromInt(x.ptr),
-        @ptrFromInt(scale),
-        @backingInt(m.act),
-        @intCast(rows),
-        @intCast(d.streams),
-        @intCast(d.hidden),
-        d.eps,
-        o.stream,
-    );
+    try o.l.fn_hc_norm(@ptrFromInt(h.ptr), if (branch) |b| @ptrFromInt(b.ptr) else null, if (inject) |i| @ptrFromInt(i.ptr) else null, if (branch != null) @ptrFromInt(h.ptr) else null, @ptrFromInt(x.ptr), @ptrFromInt(scale), @backingInt(m.act), @intCast(rows), @intCast(d.streams), @intCast(d.hidden), d.eps, o.stream);
 }
 
 /// A forward's host inputs, laid out in one span of the staging (byte offsets into it) and sent up in one copy.
@@ -152,8 +113,10 @@ pub const Staged = struct {
     len: usize = 0,
     ids: usize = 0,
     pos: usize = 0,
+    slot: usize = 0,
     ends: usize = 0,
     complete: usize = 0,
+    tree: usize = 0,
     local: usize = 0,
     tap_slot: usize = 0,
     tap_desc: usize = 0,
@@ -162,6 +125,7 @@ pub const Staged = struct {
     biases: usize = 0,
     /// Blocks a window's scores walk: all its caches can hold, so the launch is the same at any position.
     bound: usize = 0,
+    is_tree: bool = false,
     /// The n-gram row ids `run` gathers before the n-gram layer (stage's `later`); the host's allocator, `run` frees.
     later: ?[][ngram.heads]u32 = null,
 };
@@ -188,8 +152,10 @@ pub const Held = struct {
 pub const Inputs = struct {
     ids: u64,
     pos: u64,
+    slot: u64 = 0,
     ends: u64,
     complete: u64,
+    tree: u64 = 0,
     local: u64,
     tap_slot: u64 = 0,
     tap_desc: u64 = 0,
@@ -210,10 +176,12 @@ pub fn stagedBytes(m: *const model.Model, t: *const tables.Tables, rows: usize) 
     const streams_b = try std.math.mul(usize, try std.math.mul(usize, rows, d.streams), 4);
     const row4 = try std.math.mul(usize, rows, 4);
     const local_b = try std.math.mul(usize, n16, 4);
+    const tree_b = try std.math.mul(usize, rows, tree.stride * 4);
+    const tap_desc_b = try std.math.mul(usize, max_segs, 8);
     const words_b = try std.math.mul(usize, n16, t.wordBytes());
     const tbl_b = try std.math.mul(usize, n16, t.tableBytes());
     var used: usize = 0;
-    inline for (.{ streams_b, row4, row4, row4, local_b, words_b, tbl_b, tbl_b }) |sz| {
+    inline for (.{ streams_b, row4, row4, row4, row4, tree_b, local_b, row4, tap_desc_b, words_b, tbl_b, tbl_b }) |sz| {
         used = try align16Checked(try std.math.add(usize, used, sz));
     }
     return used;
@@ -254,13 +222,16 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
     for (segs) |g| rows += g.tokens.len;
     const n16 = rows * ngram.heads;
     const has_taps = window and m.taps.n > 0;
-    var s: Staged = .{ .from = std.mem.alignForward(usize, host.used, 16) };
+    const has_tree = window and tree.anyTree(segs);
+    var s: Staged = .{ .from = std.mem.alignForward(usize, host.used, 16), .is_tree = has_tree };
     var used: usize = 0;
     inline for (.{
         .{ "ids", rows * d.streams * 4 },
         .{ "pos", rows * 4 },
+        .{ "slot", if (has_tree) rows * 4 else 0 },
         .{ "ends", rows * 4 },
         .{ "complete", rows * 4 },
+        .{ "tree", if (has_tree) rows * tree.stride * 4 else 0 },
         .{ "local", n16 * 4 },
         .{ "tap_slot", if (has_taps) rows * 4 else 0 },
         .{ "tap_desc", if (has_taps) segs.len * 8 else 0 },
@@ -293,9 +264,18 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
         for (g.tokens, 0..) |tok, r| {
             if (tok >= d.vocab) return error.InvalidToken; // embed reads the table at id unchecked
             for (0..d.streams) |k| ids[(row + r) * d.streams + k] = @intCast(tok);
-            pos[row + r] = @intCast(g.pos + r);
-            ends[row + r] = @intCast(g.pos + r + 1);
-            complete[row + r] = @intCast((g.pos + r + 1) / d.index_ratio);
+        }
+        if (has_tree) {
+            const slots = ints(span, s.slot, rows);
+            const tab = @as([*][tree.stride]i32, @ptrCast(@alignCast(span[s.tree..].ptr)))[0..rows];
+            try tree.stageSegment(d, &t.hasher, g, m.gdn == null, pos[row..][0..n], slots[row..][0..n], ends[row..][0..n], complete[row..][0..n], tab[row..][0..n], hashed[row..][0..n]);
+        } else {
+            for (0..n) |r| {
+                pos[row + r] = @intCast(g.pos + r);
+                ends[row + r] = @intCast(g.pos + r + 1);
+                complete[row + r] = @intCast((g.pos + r + 1) / d.index_ratio);
+            }
+            t.hasher.ids(g.c.history, g.tokens, hashed[row..][0..n]);
         }
         if (has_taps) {
             if (g.c.tap_desc == 0) return error.NoTaps;
@@ -304,7 +284,6 @@ pub fn stageWith(m: *const model.Model, host: *Host, segs: []const Seg, window: 
             const descs: [*]u64 = @ptrCast(@alignCast(span[s.tap_desc..].ptr));
             descs[si] = g.c.tap_desc;
         }
-        t.hasher.ids(g.c.history, g.tokens, hashed[row..][0..n]);
         row += n;
     }
     // a window's scores walk every block its caches hold: the launch is the same at any position
@@ -355,8 +334,10 @@ pub fn send(o: Ops, host: *Host, s: Staged) !Inputs {
     return .{
         .ids = dst + s.ids,
         .pos = dst + s.pos,
+        .slot = if (s.is_tree) dst + s.slot else 0,
         .ends = dst + s.ends,
         .complete = dst + s.complete,
+        .tree = if (s.is_tree) dst + s.tree else 0,
         .local = dst + s.local,
         .tap_slot = dst + s.tap_slot,
         .tap_desc = dst + s.tap_desc,
@@ -436,19 +417,11 @@ fn ple(
         d.eps,
         o.stream,
     );
-    try o.l.fn_ple_conv(
-        @ptrFromInt(cin),
-        @ptrFromInt(m.ple.conv),
-        @ptrFromInt(gated.ptr),
-        @ptrFromInt(h.ptr),
-        @ptrFromInt(h.ptr),
-        kind,
-        @intCast(rows),
-        @intCast(d.wide()),
-        @intCast(d.ple_taps),
-        @intCast(d.ngram),
-        o.stream,
-    );
+    if (in.tree != 0) {
+        try o.l.fn_ple_conv_tree(@ptrFromInt(cin), @ptrFromInt(m.ple.conv), @ptrFromInt(gated.ptr), @ptrFromInt(h.ptr), @ptrFromInt(h.ptr), @ptrFromInt(in.tree + row0 * tree.stride * 4), kind, @intCast(rows), @intCast(d.wide()), @intCast(d.ple_taps), @intCast(d.ngram), o.stream);
+    } else {
+        try o.l.fn_ple_conv(@ptrFromInt(cin), @ptrFromInt(m.ple.conv), @ptrFromInt(gated.ptr), @ptrFromInt(h.ptr), @ptrFromInt(h.ptr), kind, @intCast(rows), @intCast(d.wide()), @intCast(d.ple_taps), @intCast(d.ngram), o.stream);
+    }
     // a prompt's rows are kept: the tail moves on now; a window's waits for its keep
     if (!call.window) {
         try hip.raw.copy(
@@ -473,7 +446,7 @@ fn ple(
 fn recordTap(o: Ops, m: *const model.Model, segs: []const Seg, in: Inputs, window: bool, mixed: Tensor, rows: usize, layer: usize) !void {
     const ti = m.taps.of(layer) orelse return;
     if (window) {
-        const p: hip.plan_ops.Plan = .{ .args = .{ .pos = in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 }, .rows = rows, .slots = segs.len };
+        const p: hip.plan_ops.Plan = .{ .args = .{ .pos = if (in.tree != 0) in.slot else in.pos, .slot = in.tap_slot, .desc = in.tap_desc, .pages = 1 }, .rows = rows, .slots = segs.len };
         return hip.plan_ops.tap(o, mixed, p, m.dims.hidden, ti, m.taps.n, m.taps.rows);
     }
     var off: usize = 0;
@@ -505,7 +478,7 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
     else
         try o.arena.take((g.c.layout.tail_rows + g.tokens.len) * d.wide() * m.act.size());
     // a window's words go up inside the round: a graph holds the copy, so every replay sends this round's own
-    if (window) if (m.gdn) |s| for (segs) |g| {
+    if (window and !staged.is_tree) if (m.gdn) |s| for (segs) |g| {
         const p = s.planFor(g.c.id) orelse return error.CachesNotPlanned;
         try p.send(o.stream);
     };
@@ -516,17 +489,7 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
             if (staged.later) |ids| try gatherLater(o, host, staged, in, ids);
             var off: usize = 0;
             for (segs, cins[0..segs.len]) |g, cin| {
-                try ple(
-                    o,
-                    m,
-                    host,
-                    g.c,
-                    at(h, off * d.wide()),
-                    .{ .tokens = g.tokens, .pos = g.pos, .window = window, .marks = g.marks },
-                    cin,
-                    in,
-                    off,
-                );
+                try ple(o, m, host, g.c, at(h, off * d.wide()), .{ .tokens = g.tokens, .pos = g.pos, .window = window, .marks = g.marks }, cin, in, off);
                 off += g.tokens.len;
             }
         }
@@ -535,20 +498,8 @@ pub fn run(ops: Ops, m: *const model.Model, host: *Host, segs: []const Seg, wind
         const mixed = try hcPre(o, m, layer.ahc, x, rows, inject);
         if (i > 0) try recordTap(o, m, segs, in, window, mixed, rows, i - 1);
         const branch = switch (layer.mixer) {
-            .linear => |l| try mixers.linear(o, m, l, segs, i, mixed, rows, window),
-            .sparse => |s| try mixers.sparse(
-                o,
-                m,
-                d,
-                s,
-                segs,
-                i,
-                mixed,
-                rows,
-                dev_pos,
-                host,
-                .{ .ends = in.ends, .complete = in.complete, .bound = in.bound },
-            ),
+            .linear => |l| if (in.tree != 0) try tree.linear(o, m, l, segs, i, mixed, rows, in.tree) else try mixers.linear(o, m, l, segs, i, mixed, rows, window),
+            .sparse => |s| if (in.tree != 0) try tree.sparse(o, m, d, s, segs, i, mixed, rows, in) else try mixers.sparse(o, m, d, s, segs, i, mixed, rows, dev_pos, host, .{ .ends = in.ends, .complete = in.complete, .bound = in.bound }),
         };
         try hcBranch(o, m, h, branch, inject, x, layer.mhc.scale, rows);
         const mixed2 = try hcPre(o, m, layer.mhc, x, rows, inject);
