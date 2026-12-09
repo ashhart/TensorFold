@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- KV Share: propagate `keepPages` failures in Spark2.5, Kolibri-1, and Dory instead of continuing with an unkept lease (#7284). Thanks to @joshuaswarren.
+
 - **GLM-5.3 (EXLR8) Metal single-Mac serving**: allow serving on one Mac without `--speed-up` via `Pair.initSolo`, solo `pair_solo_add_rms`/`pair_solo_argmax` kernels, and `GLM_LOAD_LIMIT_GB` RAM limit (fixes #7211; #7261, @joshuaswarren).
 
 - Vulkan: split gated-delta prefill oracle shared staging into `part_a`/`part_b` to halve per-token barriers (#7274). Thanks to @joshuaswarren.
