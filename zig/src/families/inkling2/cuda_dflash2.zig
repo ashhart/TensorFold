@@ -21,12 +21,14 @@ fn nowMs() f64 {
     return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) * 1e-6;
 }
 const absorb_rows = 256;
+/// Rows of a round's streams whose taps are not back to back: gathered for one sweep up to this many.
+const gather_rows = 64;
 pub const max_chunks = (cfg.window_size + cfg.max_block_size + 127) / 128;
 
 const scratch_fields = [_][]const u8{
     "ids",  "resid", "x",  "xc",   "dyn", "q_raw", "k_raw",  "v_raw", "q",    "kb",  "vb",  "part",
     "attn", "y",     "yc", "gate", "up",  "act",   "logits", "hid",   "tval", "tid", "seq", "fcx",
-    "hctx", "ck",    "cv",
+    "hctx", "ck",    "cv", "gx",
 };
 
 pub fn scratchSizesFor(block: usize) [scratch_fields.len]usize {
@@ -62,6 +64,7 @@ pub fn scratchSizesFor(block: usize) [scratch_fields.len]usize {
         a * cfg.hidden * bf,
         a * cfg.kv_width * bf,
         a * cfg.kv_width * bf,
+        gather_rows * cfg.taps_n * cfg.hidden * bf,
     };
 }
 
@@ -115,6 +118,7 @@ const Scratch = struct {
     hctx: cuda.DeviceBuffer,
     ck: cuda.DeviceBuffer,
     cv: cuda.DeviceBuffer,
+    gx: cuda.DeviceBuffer,
 
     fn init(d: *const cuda.Driver, block: usize) !Scratch {
         @setEvalBranchQuota(10_000);
@@ -358,20 +362,71 @@ pub const Drafter = struct {
         try target_ops.rowdot(&d.target_kernels.glue, d.s, x, weight, out, rows, j, width, true, false);
     }
 
-    fn absorbRows(d: *Drafter, lane: *Lane, taps: u64, start: u64, rows: usize) !void {
+    /// Rows of one stream's lane at `start`, read from the target's taps at `src`; runs of them share one pass.
+    const Piece = struct { lane: *Lane, src: u64, start: u64, rows: usize };
+    const Run = struct { pieces: [absorb_rows]Piece = undefined, n: usize = 0, rows: usize = 0, contiguous: bool = true };
+
+    /// One weight sweep for a run of pieces, in place when back to back, else gathered; each piece's k/v to its ring.
+    fn absorbRun(d: *Drafter, run: *Run, row_bytes: usize) !void {
+        if (run.n == 0) return;
+        defer run.* = .{};
         const s = &d.scratch;
-        try d.linear(d.loaded.fc, taps, s.fcx.ptr, rows, cfg.hidden, 4 * cfg.hidden);
+        const rows = run.rows;
+        var src = run.pieces[0].src;
+        if (!run.contiguous) {
+            var at: usize = 0;
+            for (run.pieces[0..run.n]) |p| {
+                try d.target.copy(d.s, s.gx.ptr + at * row_bytes, p.src, p.rows * row_bytes);
+                at += p.rows;
+            }
+            src = s.gx.ptr;
+        }
+        try d.linear(d.loaded.fc, src, s.fcx.ptr, rows, cfg.hidden, 4 * cfg.hidden);
         try ops.norm16(&d.kernels, d.s, s.fcx.ptr, d.loaded.hidden_norm, s.hctx.ptr, rows, &d.config);
         for (d.loaded.activeLayers(), 0..) |layer, i| {
             try d.linear(layer.k_proj, s.hctx.ptr, s.ck.ptr, rows, cfg.kv_width, cfg.hidden);
             try d.linear(layer.v_proj, s.hctx.ptr, s.cv.ptr, rows, cfg.kv_width, cfg.hidden);
-            try ops.ctxKv(&d.kernels, d.s, s.ck.ptr, s.cv.ptr, layer.k_norm, lane.k[i].ptr, lane.v[i].ptr, rows, start, &d.config);
+            var at: usize = 0;
+            for (run.pieces[0..run.n]) |p| {
+                const off = at * cfg.kv_width * 2;
+                try ops.ctxKv(&d.kernels, d.s, s.ck.ptr + off, s.cv.ptr + off, layer.k_norm, p.lane.k[i].ptr, p.lane.v[i].ptr, p.rows, p.start, &d.config);
+                at += p.rows;
+            }
         }
+    }
+
+    /// Joins `p` to the run while scratch holds it (back to back: absorb_rows, gathered: gather_rows), else sweeps.
+    fn addPiece(d: *Drafter, run: *Run, p: Piece, row_bytes: usize) !void {
+        const next = run.n == 0 or (run.contiguous and run.pieces[run.n - 1].src + run.pieces[run.n - 1].rows * row_bytes == p.src);
+        const cap: usize = if (next) absorb_rows else gather_rows;
+        if (run.n > 0 and run.rows + p.rows > cap) return d.restart(run, p, row_bytes);
+        run.pieces[run.n] = p;
+        run.n += 1;
+        run.rows += p.rows;
+        run.contiguous = next;
+    }
+
+    fn restart(d: *Drafter, run: *Run, p: Piece, row_bytes: usize) !void {
+        try d.absorbRun(run, row_bytes);
+        run.pieces[0] = p;
+        run.n = 1;
+        run.rows = p.rows;
     }
 
     fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
         const d = cast(ptr);
         if (items.len == 0) return;
+        var run: Run = .{};
+        const row_bytes = cfg.taps_n * cfg.hidden * 2;
+        // a refused item leaves the items before it absorbed, as when each item swept alone
+        d.planAbsorb(items, &run) catch |err| {
+            d.absorbRun(&run, row_bytes) catch {};
+            return err;
+        };
+        try d.absorbRun(&run, row_bytes);
+    }
+
+    fn planAbsorb(d: *Drafter, items: []const dr.Absorb, run: *Run) !void {
         const row_bytes = cfg.taps_n * cfg.hidden * 2;
         const keep_window: u64 = cfg.window_size + d.config.block;
         for (items) |item| {
@@ -390,7 +445,7 @@ pub const Drafter = struct {
                 const rows: usize = @intCast(@min(absorb_rows, end - position));
                 const offset = f.offset + @as(usize, @intCast(position - item.start)) * row_bytes;
                 if (offset > std.math.maxInt(u64) - f.buffer) return error.DraftFeaturesUnsupported;
-                try d.absorbRows(lane, f.buffer + offset, position, rows);
+                try d.addPiece(run, .{ .lane = lane, .src = f.buffer + offset, .start = position, .rows = rows }, row_bytes);
                 position += rows;
             }
             lane.end = end;
