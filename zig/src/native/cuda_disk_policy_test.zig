@@ -186,7 +186,7 @@ test "disk identity: Flash Next CUDA resolved prompt rows, kernel forms and expe
     k.forms.tfq3_mma = true; // TF_FLASHNEXT_TFQ3_MMA=1: grouped FP16 MMA routed MoE prefill
     try changed.append(t.allocator, try flashKey(&x, &c));
     k.forms.tfq3_mma = false;
-    k.forms.tfq5_mma = true; // TF_FLASHNEXT_TFQ5_MMA=1: FP16 MMA routed MoE on TFQ5 prompt passes
+    k.forms.tfq5_mma = true; // TF_FLASHNEXT_TFQ5_MMA=1: FP16 MMA routed MoE on every TFQ5 pass
     try changed.append(t.allocator, try flashKey(&x, &c));
     k.forms.tfq5_mma = false;
     k.expert_tile = .{ .mod = undefined, .fns = undefined, .resident = .{ 64, 64 }, .selection = .up };
