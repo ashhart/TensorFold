@@ -56,10 +56,11 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
+            const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
-            if (@import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false) catch false) g.enableQ8(a);
+            if (want_q8) g.enableQ8(a);
             return g;
         }
     };

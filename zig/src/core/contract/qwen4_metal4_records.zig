@@ -107,7 +107,45 @@ const draw_argmax = [_]M{
     .{ .name = "qwen4-native draw qwen4_argmax_p2", .threads = 32, .reserved = 32, .tg_memory = 0 },
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ draw_argmax;
+const q8_proj = blk: {
+    const RowSpec = struct { tag: []const u8, r: u32 };
+    const all_rows = [_]RowSpec{
+        .{ .tag = "1", .r = 1 }, .{ .tag = "2", .r = 2 }, .{ .tag = "3", .r = 3 },
+        .{ .tag = "4", .r = 4 }, .{ .tag = "5", .r = 5 }, .{ .tag = "6", .r = 6 },
+        .{ .tag = "7", .r = 7 }, .{ .tag = "8", .r = 8 }, .{ .tag = "16", .r = 16 },
+    };
+    const up_rows = [_][]const u8{ "4", "8", "16" };
+    var out: [41]M = undefined;
+    var at: usize = 0;
+    out[at] = .{ .name = "qwen4-native q8 qwen4_q8_quant", .threads = 32, .reserved = 32, .tg_memory = 0 };
+    at += 1;
+    for (all_rows) |s| {
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_gemv_r" ++ s.tag, .threads = if (s.r == 1) 128 else 64, .reserved = 128, .tg_memory = 0 };
+        at += 1;
+    }
+    for (all_rows) |s| {
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_ksplit_r" ++ s.tag, .threads = 128, .reserved = 128, .tg_memory = 16 * s.r };
+        at += 1;
+    }
+    for (all_rows) |s| {
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_down_r" ++ s.tag, .threads = 128, .reserved = 128, .tg_memory = 16 * s.r };
+        at += 1;
+    }
+    for (all_rows) |s| {
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_gu_swiglu_r" ++ s.tag, .threads = 128, .reserved = 128, .tg_memory = 32 * s.r };
+        at += 1;
+    }
+    out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_up_r1", .threads = 128, .reserved = 128, .tg_memory = 0 };
+    at += 1;
+    for (up_rows) |tag| {
+        out[at] = .{ .name = "qwen4-native q8 qwen4_q8_hc_up_r" ++ tag, .threads = 64, .reserved = 64, .tg_memory = 0 };
+        at += 1;
+    }
+    if (at != out.len) @compileError("q8_proj record count mismatch");
+    break :blk out;
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ draw_argmax ++ q8_proj;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

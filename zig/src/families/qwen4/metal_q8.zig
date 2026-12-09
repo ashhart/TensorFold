@@ -19,6 +19,7 @@ pub fn Cache(comptime M: type) type {
         @hasDecl(M.Buffer, "gpuAddress") and @hasDecl(M.Library, "fromSourceNoLog") and @hasDecl(M.Pipeline, "initOptional");
     return struct {
         const Self = @This();
+        const CacheKey = struct { addr: u64, n: u32, k: u32 };
         const Entry = struct { wq: M.Buffer, sc: M.Buffer };
         const names = [_][]const u8{
             "qwen4_q8_quant",
@@ -63,11 +64,21 @@ pub fn Cache(comptime M: type) type {
             "qwen4_q8_hc_up_r8",
             "qwen4_q8_hc_up_r16",
         };
+        const tg_threads = [_]usize{
+            32,  128, 64,  64,  64,  64,  64,  64,  64,  64,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 64,  64,
+            64,
+        };
+        comptime {
+            if (tg_threads.len != names.len) @compileError("q8 tg_threads length mismatch");
+        }
         device: M.Device,
         a: std.mem.Allocator,
         pipes: [names.len]M.Pipeline = undefined,
         count: usize = 0,
-        map: std.AutoHashMapUnmanaged(u64, Entry) = .empty,
+        map: std.AutoHashMapUnmanaged(CacheKey, Entry) = .empty,
         enabled: bool = false,
 
         pub fn load(a: std.mem.Allocator, device: M.Device) ?Self {
@@ -75,22 +86,22 @@ pub fn Cache(comptime M: type) type {
             if (comptime @hasDecl(M, "objc") and @hasDecl(M.objc, "Pool")) {
                 const pool = M.objc.Pool.push();
                 defer pool.pop();
-                return loadInner(a, device);
+                return loadInner(a, device) catch null;
             }
-            return loadInner(a, device);
+            return loadInner(a, device) catch null;
         }
 
-        fn loadInner(a: std.mem.Allocator, device: M.Device) ?Self {
-            if (comptime !supported) return null;
-            const lib = M.Library.fromSourceNoLog(device, source, M.CompileOptions.mlx()) catch return null;
+        fn loadInner(a: std.mem.Allocator, device: M.Device) !Self {
+            if (comptime !supported) return error.Unsupported;
+            const lib = try M.Library.fromSourceNoLog(device, source, M.CompileOptions.mlx());
             defer lib.deinit();
             var out: Self = .{ .device = device, .a = a, .enabled = true };
             errdefer out.deinit();
-            for (names, 0..) |name, i| {
-                const pipe = M.Pipeline.initOptional(device, lib, name, false) catch return null;
+            for (names, tg_threads, 0..) |name, need, i| {
+                const pipe = try M.Pipeline.initOptional(device, lib, name, false);
                 out.pipes[i] = pipe;
                 out.count += 1;
-                if (pipe.simdWidth() != 32 or pipe.maxThreads() < 32) return null;
+                if (pipe.simdWidth() != 32 or pipe.maxThreads() < need) return error.PipelineLimit;
             }
             return out;
         }
@@ -111,8 +122,9 @@ pub fn Cache(comptime M: type) type {
         fn getOrQuant(c: *Self, enc: M.ComputeEncoder, w_buf: M.Buffer, n: usize, k: usize) ?Entry {
             if (comptime !supported) return null;
             if (!c.enabled or n == 0 or k < 256 or (k & 63) != 0) return null;
-            const key = w_buf.gpuAddress();
+            const key: CacheKey = .{ .addr = w_buf.gpuAddress(), .n = @intCast(n), .k = @intCast(k) };
             if (c.map.get(key)) |e| return e;
+            c.map.ensureUnusedCapacity(c.a, 1) catch return null;
             const wq = c.device.buffer(n * k, M.ResourceOptions.private) catch return null;
             const sc = c.device.buffer(n * (k / 64) * 4, M.ResourceOptions.private) catch {
                 if (comptime @hasDecl(M.Buffer, "deinit")) wq.deinit();
@@ -127,13 +139,7 @@ pub fn Cache(comptime M: type) type {
             enc.dispatchGroups(M.Size.of(k / 64, n, 1), M.Size.of(32, 1, 1));
             enc.barrier();
             const entry: Entry = .{ .wq = wq, .sc = sc };
-            c.map.put(c.a, key, entry) catch {
-                if (comptime @hasDecl(M.Buffer, "deinit")) {
-                    sc.deinit();
-                    wq.deinit();
-                }
-                return null;
-            };
+            c.map.putAssumeCapacity(key, entry);
             return entry;
         }
 

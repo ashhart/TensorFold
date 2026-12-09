@@ -8,6 +8,7 @@ pub fn source(a: std.mem.Allocator, label: []const u8) ![]u8 {
     if (std.mem.startsWith(u8, label, "qwen4-native exlr8 ")) return a.dupe(u8, @import("metal_exlr8.zig").jobs_source);
     if (std.mem.startsWith(u8, label, "qwen4-native bf16 ")) return a.dupe(u8, @import("metal_bf16.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax bf16 ")) return a.dupe(u8, @import("metal_bf16.zig").nax_source);
+    if (std.mem.startsWith(u8, label, "qwen4-native q8 ")) return a.dupe(u8, @import("metal_q8.zig").source);
     if (std.mem.startsWith(u8, label, "qwen4-native gdn-fast ")) return a.dupe(u8, @import("metal_gdn.zig").fast_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax gdn ")) return a.dupe(u8, @import("metal_gdn.zig").chunk_nax_source);
     if (std.mem.startsWith(u8, label, "qwen4-native nax qsa ")) return a.dupe(u8, @import("metal_attention.zig").flash_nax_source);

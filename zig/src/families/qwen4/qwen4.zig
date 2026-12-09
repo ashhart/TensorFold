@@ -28,6 +28,7 @@ pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_exl3 = @import("metal_exl3.zig");
 pub const metal_exl3_nax = @import("metal_exl3_nax.zig");
 pub const metal_bf16 = @import("metal_bf16.zig");
+pub const metal_q8 = @import("metal_q8.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
 pub const moe_metal = @import("moe_metal.zig");
 pub const metal_experts = @import("metal_experts.zig");
@@ -166,6 +167,7 @@ test {
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("loop4hc_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
+    _ = @import("metal_q8_test.zig");
     _ = @import("hybrid_ngram");
 }
 pub const moe_quant = @import("moe_quant.zig");
