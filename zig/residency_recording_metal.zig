@@ -334,11 +334,7 @@ pub const ComputeEncoder = struct {
         if (at == 5) e.record.current.output = b;
     }
     pub fn setValue(e: @This(), v: anytype, at: usize) void {
-        if (!e.record.capture) return;
-        const bytes = std.mem.asBytes(&v);
-        std.debug.assert(bytes.len <= e.record.current.values[at].len);
-        e.record.current.lengths[at] = bytes.len;
-        @memcpy(e.record.current.values[at][0..bytes.len], bytes);
+        e.setBytes(std.mem.asBytes(&v), at);
     }
     pub fn setBytes(e: @This(), bytes: []const u8, at: usize) void {
         if (!e.record.capture) return;
