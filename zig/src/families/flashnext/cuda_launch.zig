@@ -7,6 +7,8 @@ const aot = cuda.aot;
 /// The shape set the lane backend serves: Flash Next's, or qwen4_moe's in a -Dflashnext-qwen4-moe build.
 const served = if (cuda.kernels.flashnext_qwen4_moe) flashnext_geom.qwen4_moe else flashnext_geom.flashnext;
 
+/// The served shape set, which the device tests size their rows by.
+pub const shape = served;
 /// The TF_FLASHNEXT_* startup check; the tool mains take it here, as a file belongs to one module
 pub const env_validate = @import("env_validate.zig");
 pub const embed = @import("cuda_embed.zig");

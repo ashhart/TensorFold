@@ -52,7 +52,8 @@ pub const TileKernels = struct {
     fexp_idx_up: cuda.Function,
     fexp_idx_down: cuda.Function,
 
-    pub fn load(d: *const cuda.Driver) !TileKernels {
+    /// `qwen4`: the 256-wide low-rank build of the read-out tiles (Qwen4-35B-A3B), else Flash Next's 320.
+    pub fn load(d: *const cuda.Driver, qwen4: bool) !TileKernels {
         var k: TileKernels = undefined;
         k.fact_mod = try cuda.Module.load(d, cuda.kernels.flashnext_fact);
         errdefer k.fact_mod.unload();
@@ -76,7 +77,7 @@ pub const TileKernels = struct {
         try k.hcf_down.allowDynamicShared(hcf_down_smem);
         k.hcf_up = try k.hcf_mod.function(cubin_hcf_up);
         try k.hcf_up.allowDynamicShared(hcf_up_smem);
-        k.hcn_mod = try cuda.Module.load(d, cuda.kernels.flashnext_hcn);
+        k.hcn_mod = try cuda.Module.load(d, if (qwen4) cuda.kernels.flashnext_hcn_qwen4 else cuda.kernels.flashnext_hcn);
         errdefer k.hcn_mod.unload();
         for (&k.hcn_down, hcn_down_names, hcn_down_mt) |*f, sym, mt| {
             f.* = try k.hcn_mod.function(sym);
