@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan `qwen4_qsa` subgroup-shuffle reductions** (#7310, @joshuaswarren): replace 32-lane shared-memory reduction trees in `Q4_QSA_SCORE` (28 -> 0 barriers, 0 shared memory) and `rms` (6 -> 1 barriers) with bit-identical `subgroupShuffleXor` butterflies gated on `vk.subgroup.lanes32` (fixes #7309).
+
 - **Vulkan `qwen4_gdn` subgroup-shuffle reductions** (#7280, @joshuaswarren): replace shared-memory reduction trees in `qwen4_gdn.comp` with subgroup-shuffle reductions gated on `vk.subgroup.lanes32` and compute subgroup basic/shuffle support.
 
 - **Opt-in HTTP 400 for pre-stream context refusals** (#7298, @joshuaswarren): add `TF_CONTEXT_LENGTH_HTTP=1` (default off) to answer pre-stream `context_length_exceeded` refusals on streamed endpoints with HTTP 400 JSON instead of an SSE error event (refs #7279).
