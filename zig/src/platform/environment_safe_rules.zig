@@ -88,4 +88,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_MTP_CHAIN", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; greedy TP=2 MTP IDs stay on device between drafts)" },
     .{ .name = "TF_Q27_INLINE_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0, the default, keeps the separate sums pass)" },
     .{ .name = "TF_Q27_DRAFT_TWINS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0, the default, keeps the draft matmul tiles)" },
+    .{ .name = "TF_CUDA_ROUND_POLICY_RECORD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (record diagnostic untraced policy costs)" },
+    .{ .name = "TF_CUDA_ROUND_POLICY_REPLAY", .scope = .cuda, .kind = .path, .forms = "policy cost tape path for both diagnostic arms" },
+    .{ .name = "TF_CUDA_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (experimental complete-round attribution build only; default 0)" },
 };

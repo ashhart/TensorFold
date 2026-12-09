@@ -69,9 +69,6 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_INK2_GPU_TOKENS", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 enables Inkling plain decode GPU token flights)" },
     .{ .name = "TF_INK2_PREFILL_1024", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 keeps 256-row Inkling 2 Mini Metal prompt chunks; 1 takes 1024-row chunks)" },
     .{ .name = "TF_CUDA_PREFILL_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one CUDA Qwen prompt stage ledger)" },
-    .{ .name = "TF_CUDA_ROUND_POLICY_RECORD", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (record diagnostic untraced policy costs)" },
-    .{ .name = "TF_CUDA_ROUND_POLICY_REPLAY", .scope = .cuda, .kind = .path, .forms = "policy cost tape path for both diagnostic arms" },
-    .{ .name = "TF_CUDA_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (experimental complete-round attribution build only; default 0)" },
     .{ .name = "TF_INK2_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; one exact accepted-path receipt per Inkling lane round)" },
     .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 1; 0 runs Kolibri-1's one-row decode steps and multi-row decode rounds eager, with the same tokens)" },
     .{ .name = "TENSORFOLD_KOLIBRI_COUNTERS", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (default 0; 1 counts Kolibri's launches per layer, host side, and runs steps and rounds eager)" },
@@ -559,6 +556,7 @@ pub fn device(flag: ?u32, raw: ?[]const u8) Error!u32 {
     if (flag) |n| return n;
     return @intCast((try checked("TF_CUDA_DEVICE", raw)) orelse 0);
 }
+
 /// TENSORFOLD_PARALLEL's text: the flag wins, else the trimmed setting, else null; bad values are refused by name.
 pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     if (flag) |f| return f;
@@ -567,6 +565,7 @@ pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     return if (text.len == 0) null else text;
 }
 pub const Flags = @import("environment_flags.zig").Flags;
+
 /// The environment is injectable so the actual startup validator runs against host fixtures without a GPU.
 pub fn refusal(a: std.mem.Allocator, environment: anytype, flags: Flags) !?[]const u8 {
     const carve_on = flags.carveout or std.mem.eql(u8, environment.get("TF_CUDA_CARVEOUT") orelse "0", "1");
