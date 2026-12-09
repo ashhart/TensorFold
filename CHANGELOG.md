@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM on Metal: `TF_GLM_METAL_EARLY_DRAFT=1` launches the built-in MTP draft command buffer at the end of drafting so the GPU runs while the host delivers tokens, and drops redundant one-stream copies with identical arithmetic; off by default (#4530).
+
 - GLM-5.3-Flash on CUDA with DFlash2: opt-in `TF_GLM_DFLASH2_ONE_SYNC=1` removes the second redundant stream wait before rank 0's result readback; both candidate and hidden-projection downloads retain their order and bytes, host recording keeps proposal IDs and probability bits identical, and default off retains the original two waits.
 
 - CUDA Qwen NVFP4: a default-off experiment runs the 6144×5120 QMMF projection's two K-slice chains in one physical CTA with the same reduction order and rounding; default output is unchanged.
