@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CLI: print TFQ3 `pw_v3_tables.bin` row-sign declarations and any GLM-refused `nonmoe.tffpw` record in `tensorfold info` (#7268).
+
 - Docs: include the rank auth key setup and `--rank-key` flag in two-host recipe commands and the TP README (#7267).
 
 - CUDA QMMF: add sm_80+ BF16 narrow/prompt tail GEMM kernels (`narrow8`, `narrow48` wk2/wk4, `prompt_k64`) and strided column reduction (`matmulCols`) with guarded dispatch and unit tests (#6284). Thanks to @Morrowmake.
