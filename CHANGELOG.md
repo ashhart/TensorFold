@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **EXL3 Metal quantizer v2** (#7203, @BobClawblaw): add lossless threadgroup-SRAM exact Viterbi (`k4..k8`), Bitonic Island Beam-Viterbi (`2.0..5.0` bpw), fused `sgemm_nn_pair`, doubly-balanced `suh`/`svh` scaling with Hessian/Fisher salience tilting, direct FP32 GPU Hessian rotation with monotonic 2-pass refinement, extended C-ABI, and QEP/Fisher/mixed-BPW Python conversion tooling.
+
 - DeepSeek-V4.1 Metal: re-export `fsr` and `pocket` from `dsv41_metal` so the SSD residency and Living Weights test targets compile and run (#7190). Thanks to @jamesadcock.
 
 - Inkling 2 CUDA: add bit-identical 16-row decode row-dot tiles (`tf_ink2_rowdot_rows16` and `tf_ink2_rowdot_rows16_bf16`) for 8 MiB+ weights at decode depths 9–16, verified by GB10 kernel-contract and bit-exact ABBA (#7117). Thanks to @joshuaswarren.
