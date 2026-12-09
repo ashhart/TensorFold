@@ -27,6 +27,7 @@ pub const Job = struct {
     submitted: i96 = 0,
     admitted_ns: ?i96 = null, // first admission only, retained if a background pass later yields
     fill_wait: usize = 0, // chunk choices it has waited since admission or its last chunk
+    prefill_cached_hint: u32 = 0, // at admission, for ranking only until the first fill
     fill_lent_ns: f64 = 0, // decode time its prompt has lent replies (TENSORFOLD_PREFILL_ORDER=srpt)
     began: i96 = 0,
     /// The engine thread says the prompt pass is going: status readers may count this job's fill atomics.
@@ -62,6 +63,15 @@ pub const Job = struct {
     remote_looked: bool = false, // queued, it was weighed for a remote fill once
     exported: bool = false, // a handoff request's state went to the exporter (or its failure did)
     cut: [1]u32 = .{0}, // a handoff request's one chunk start: its prompt's last token
+
+    /// Fill work at admission. The first fill replaces the estimate with the actually restored prefix.
+    pub fn estimatedPassRows(job: *const Job) u64 {
+        var cached = job.stream.cached;
+        if (!job.fill_began and !job.stream.reuse_failed) {
+            cached = @max(cached, job.prefill_cached_hint);
+        }
+        return job.stream.prompt_len -| cached;
+    }
 
     /// Record first admission once (a family planner's too, a yielding background pass's kept) and clear its wait.
     pub fn noteAdmission(job: *Job) void {

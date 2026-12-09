@@ -36,7 +36,7 @@ fn pick(h: *const LaneHost, among: enum { all, short, long }) ?usize {
             if (j.fill_wait > best.fill_wait) found = i;
         } else if (j.request.background != best.request.background) {
             if (!j.request.background) found = i;
-        } else if (remaining(h, j) < remaining(h, best)) found = i;
+        } else if (@min(remaining(h, j), j.estimatedPassRows()) < @min(remaining(h, best), best.estimatedPassRows())) found = i;
     }
     return found;
 }
@@ -297,7 +297,7 @@ fn srptStep(h: *LaneHost, at: usize, decoding: bool) u64 {
 
 /// A prompt whose whole pass is at most `short_rows` rows (a long prompt's last rows are not).
 fn short(j: *const LaneHost.Job) bool {
-    return j.stream.prompt_len -| j.stream.cached <= Share.short_rows;
+    return j.estimatedPassRows() <= Share.short_rows;
 }
 
 /// Only chunk-invariant backends can take a scheduler cut in place of their own.
