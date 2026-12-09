@@ -348,7 +348,7 @@ const MoeGpu = struct {
     scratch: mtl.Buffer,
     shared_gate: mtl.Buffer,
     max_rows: u32,
-    fuse_rot: bool = true,
+    fuse_rot: bool = false,
 
     fn init(device: mtl.Device, c: cfg.Config) !MoeGpu {
         const pool = mtl.objc.Pool.push();
@@ -378,7 +378,7 @@ const MoeGpu = struct {
         const scratch = try device.buffer(sc_bytes, mtl.ResourceOptions.private);
         errdefer scratch.deinit();
         const shared_gate = try device.buffer(@as(usize, moe_chunk_rows) * 2, mtl.ResourceOptions.private);
-        const fuse_rot = if (std.c.getenv("TF_EXL3_FUSE_ROT")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
+        const fuse_rot = if (std.c.getenv("TF_EXL3_FUSE_ROT")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         return .{
             .route = route,
             .rot_gu_in = rot_gu_in,

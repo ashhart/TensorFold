@@ -33,6 +33,8 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
         .{ "bf16_nax", "zig/kernels/metal/qwen4/bf16_nax.metal" },
         .{ "moe_exl3", "zig/kernels/metal/qwen4/moe_exl3.metal" },
         .{ "moe_exl3_nax", "zig/kernels/metal/qwen4/moe_exl3_nax.metal" },
+        .{ "gdn_chunk_nax", "zig/kernels/metal/qwen4/gdn_chunk_nax.metal" },
+        .{ "gdn_chunk_nax_recur", "zig/kernels/metal/qwen4/gdn_chunk_nax_recur.metal" },
     }) |extra| {
         _ = files.addCopyFile(b.path(extra[1]), b.fmt("{s}.metal", .{extra[0]}));
         index = b.fmt("{s}pub const {s} = @embedFile(\"{s}.metal\");\n", .{ index, extra[0], extra[0] });

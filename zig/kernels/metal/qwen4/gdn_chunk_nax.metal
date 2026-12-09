@@ -427,4 +427,58 @@ inline float q4_gc_softplus(float x) {
         if (half_d == 0u) threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
+
+// Kernel 1A-q27: Pack pre-normalized qwen27 (query, key, value, decay, mixing) into chunk-WY scratch layout.
+// Grid: (NV, (NC * 64) / 8, 1), TG: 128 threads (1 thread per D=128 channel).
+[[kernel, max_total_threads_per_threadgroup(128)]] void q27_gdn_chunk_pack(
+    const device bfloat* query [[buffer(0)]],
+    const device bfloat* key [[buffer(1)]],
+    const device bfloat* value [[buffer(2)]],
+    const device float* decay [[buffer(3)]],
+    const device bfloat* mixing [[buffer(4)]],
+    device uchar* SCR [[buffer(5)]],
+    constant Qwen4GdnChunkArgs& a [[buffer(6)]],
+    uint2 tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    constexpr uint DK = 128u, DV = 128u, RB = 8u;
+    const uint hv = tg.x;
+    const uint r_base = tg.y * RB;
+    const uint r_pad = a.nc * 64u;
+    if (hv >= a.nv || r_base >= r_pad) return;
+
+    const uint NK = a.nk, NV = a.nv;
+    const uint ratio = NV / NK;
+    const uint hk = hv / ratio;
+    const bool owns_k = (hv % ratio) == 0u;
+
+    device bfloat* Q_buf = reinterpret_cast<device bfloat*>(SCR + a.off_q);
+    device bfloat* K_buf = reinterpret_cast<device bfloat*>(SCR + a.off_k);
+    device bfloat* V_buf = reinterpret_cast<device bfloat*>(SCR + a.off_v);
+    device float* LG_buf = reinterpret_cast<device float*>(SCR + a.off_lg);
+    device float* BT_buf = reinterpret_cast<device float*>(SCR + a.off_beta);
+
+    for (uint ri = 0u; ri < RB; ++ri) {
+        const uint r = r_base + ri;
+        const ulong dst_v = (ulong(hv) * r_pad + r) * DV + tid;
+        if (r < a.rows) {
+            V_buf[dst_v] = value[(ulong(r) * NV + hv) * DV + tid];
+            Q_buf[dst_v] = query[(ulong(r) * NK + hk) * DK + tid];
+            if (owns_k) K_buf[(ulong(hk) * r_pad + r) * DK + tid] = key[(ulong(r) * NK + hk) * DK + tid];
+            if (tid == 0u) {
+                const ulong at = ulong(r) * NV + hv;
+                LG_buf[ulong(hv) * r_pad + r] = metal::log(metal::max(decay[at], 1e-30f));
+                BT_buf[ulong(hv) * r_pad + r] = float(mixing[at]);
+            }
+        } else {
+            V_buf[dst_v] = bfloat(0.0f);
+            Q_buf[dst_v] = bfloat(0.0f);
+            if (owns_k) K_buf[(ulong(hk) * r_pad + r) * DK + tid] = bfloat(0.0f);
+            if (tid == 0u) {
+                LG_buf[ulong(hv) * r_pad + r] = 0.0f;
+                BT_buf[ulong(hv) * r_pad + r] = 0.0f;
+            }
+        }
+    }
+}
 #endif
