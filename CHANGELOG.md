@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: add `TF_QWEN4_LAZY_MAPS` (default off; `1` on iOS) to map plain safetensors tensors on first use and read embedding/PLE rows directly from disk without mapping whole shards (#7169). Thanks to @ThinkOffApp.
+
 - Core FSR: enable Darwin-wide uncached reads (macOS/iOS), reuse a single parked read-ahead worker thread per arena, and add owner heat-eviction and `openCached` / `forAhead` reader hooks (#7168). Thanks to @ThinkOffApp.
 
 - Build: add macOS-only `zig build compile-qwen4-ios` compile-check target for the Qwen4 Metal engine (`aarch64-ios`) (#7167). Thanks to @ThinkOffApp.
