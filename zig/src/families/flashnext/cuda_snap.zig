@@ -252,6 +252,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return W.each(try parts(seq, null, 0, &store, &of), &.{}, kept, Copy{ .s = stream, .out = out }, Copy.run);
         }
 
+        /// A DFlash2 lane's K and V rings, layer by layer, to (`out`) or from `kept`, queued on `stream`.
+        pub fn moveRings(stream: cuda.Stream, ring: anytype, kept: @import("core").state_walk.Kept, out: bool) !void {
+            var store: [2 * @typeInfo(@TypeOf(ring.k)).array.len]W.Part = undefined;
+            for (ring.k, ring.v, 0..) |k, v, i| store[2 * i ..][0..2].* = .{ .{ .live = k.ptr, .len = k.len }, .{ .live = v.ptr, .len = v.len } };
+            return W.each(&store, &.{}, kept, Copy{ .s = stream, .out = out }, Copy.run);
+        }
+
         pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
             cuda.completion.drain(stream.d, stream, "a snapshot drop did not drain");
             if (snap.dflash_buf) |*b| b.free();
