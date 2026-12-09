@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **EXL3 Metal quantizer v2** (#7203, @BobClawblaw): add lossless threadgroup-SRAM exact Viterbi (`k4..k8`), Bitonic Island Beam-Viterbi (`2.0..5.0` bpw), fused `sgemm_nn_pair`, doubly-balanced `suh`/`svh` scaling with Hessian/Fisher salience tilting, direct FP32 GPU Hessian rotation with monotonic 2-pass refinement, extended C-ABI, and QEP/Fisher/mixed-BPW Python conversion tooling.
+
 - Docs: add the gfx1201 Flash Next WMMA prompt-tile performance receipt at `57805d5f2` (#7193). Thanks to @timmyit.
 
 - DeepSeek-V4.1 Metal: re-export `fsr` and `pocket` from `dsv41_metal` so the SSD residency and Living Weights test targets compile and run (#7190). Thanks to @jamesadcock.
