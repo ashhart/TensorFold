@@ -96,7 +96,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 r.poison();
                 r.deinit();
             };
-            own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank);
+            own.engine = try prompt.Engine.initRank(gpa, io, driver, &own.stream, dir, o.tp, o.rank, !o.slide);
             errdefer own.engine.deinit();
             own.engine.chunk = chunk;
             if (own.ranks) |r| {

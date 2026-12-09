@@ -109,9 +109,11 @@ pub const kv_pool = @import("kv_pool.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
+pub const scale_pairs = @import("scale_pairs.zig");
 
 test {
     _ = sparse_index;
+    _ = scale_pairs;
     _ = sparse_topology;
     _ = nvfp4_store;
     _ = nvfp4_round;

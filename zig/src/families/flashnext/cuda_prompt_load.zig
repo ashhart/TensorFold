@@ -14,6 +14,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const dense_split = @import("cuda_dense_split.zig").NS(S);
         const Cut = @import("cuda_modelopt_experts.zig").NS(S).Cut;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
+        const scale_idx = @import("cuda_scale_index.zig");
         const heads_cut = @import("heads_cut.zig").NS(S);
 
         const layers_n = wt.layers_n;
@@ -87,6 +88,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Packed gate and up for every routed expert plus the shared expert at index 512.
             experts_up: cuda.DeviceBuffer,
             experts_down: cuda.DeviceBuffer,
+            experts_up_table: cuda.DeviceBuffer,
+            experts_down_table: cuda.DeviceBuffer,
             native_experts: ?mixed.Owned = null,
             /// The input columns of `out` this rank keeps under the dense split (null: the whole projection).
             dense_cut: ?Cut = null,
@@ -117,6 +120,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (self.native_experts) |*e| e.free();
                 self.experts_up.free();
                 self.experts_down.free();
+                self.experts_up_table.free();
+                self.experts_down_table.free();
             }
         };
 
@@ -265,21 +270,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn loadLayer(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, layer: usize) !Layer {
-            return loadLayerRank(gpa, driver, stream, store, pack_fn, layer, 1, 0, null);
+            return loadLayerRank(gpa, driver, stream, store, pack_fn, null, layer, 1, 0, null);
         }
 
-        pub fn loadLayerRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, layer: usize, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
+        pub fn loadLayerRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, pack_idx_fn: ?cuda.Function, layer: usize, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
             var buf: [80]u8 = undefined;
             const base = try std.fmt.bufPrint(&buf, "language_model.model.layers.{d}", .{layer});
-            return loadLayerAtRank(gpa, driver, stream, store, pack_fn, base, linearLayer(layer), layer == ple_layer, world, rank, pocket);
+            return loadLayerAtRank(gpa, driver, stream, store, pack_fn, pack_idx_fn, base, linearLayer(layer), layer == ple_layer, world, rank, pocket);
         }
 
         /// The decoder layer under `base` (the MTP head's layer).
-        pub fn loadLayerAt(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, base: []const u8, linear: bool, with_ple: bool) !Layer {
-            return loadLayerAtRank(gpa, driver, stream, store, pack_fn, base, linear, with_ple, 1, 0, null);
+        pub fn loadLayerAt(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, pack_idx_fn: ?cuda.Function, base: []const u8, linear: bool, with_ple: bool) !Layer {
+            return loadLayerAtRank(gpa, driver, stream, store, pack_fn, pack_idx_fn, base, linear, with_ple, 1, 0, null);
         }
 
-        fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, base: []const u8, linear: bool, with_ple: bool, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
+        fn loadLayerAtRank(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: *cuda.Stream, store: *Store, pack_fn: cuda.Function, pack_idx_fn: ?cuda.Function, base: []const u8, linear: bool, with_ple: bool, world: usize, rank: usize, pocket: ?*Pocket) !Layer {
             // decided before any view is held: deciding maps layer 0's shard
             const heads = try dense_split.heads(store, world);
             const cut: ?Cut = if (!heads.eql(.full)) try Cut.init(dims, world, rank) else null;
@@ -432,6 +437,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             errdefer experts_up.free();
             var experts_down = deadBuf(driver);
             errdefer experts_down.free();
+            var experts_up_table = deadBuf(driver);
+            errdefer experts_up_table.free();
+            var experts_down_table = deadBuf(driver);
+            errdefer experts_down_table.free();
             const fused_bf16 = flashnext_geom.isQwen4Moe(S) and store.has(try std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{mlp_root}));
             if (@import("cuda_tfq3.zig").NS(S).layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
                 defer gpa.free(tffpw_path);
@@ -457,24 +466,52 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     routed[0] = try keepFace(gpa, store, &buf, mlp_root, ".switch_mlp.gate_proj", true, moe_w, dims);
                     routed[1] = try keepFace(gpa, store, &buf, mlp_root, ".switch_mlp.up_proj", true, moe_w, dims);
                     routed[2] = try keepFace(gpa, store, &buf, mlp_root, ".switch_mlp.down_proj", true, dims, moe_w);
-                    var gate_p = try packAll(driver, stream, pack_fn, routed[0], shared[0]);
-                    errdefer gate_p.free();
-                    var up_p = try packAll(driver, stream, pack_fn, routed[1], shared[1]);
-                    errdefer up_p.free();
-                    var down_p = try packAll(driver, stream, pack_fn, routed[2], shared[2]);
-                    errdefer down_p.free();
+                    var up_w = deadBuf(driver);
+                    errdefer up_w.free();
+                    var up_t = deadBuf(driver);
+                    errdefer up_t.free();
+                    if (pack_idx_fn) |pidx| {
+                        const rg: scale_idx.Face = .{ .w = routed[0].w, .s = routed[0].s, .b = routed[0].b, .n = moe_w, .k = dims };
+                        const sg: scale_idx.Face = .{ .w = shared[0].w, .s = shared[0].s, .b = shared[0].b, .n = moe_w, .k = dims };
+                        const ru: scale_idx.Face = .{ .w = routed[1].w, .s = routed[1].s, .b = routed[1].b, .n = moe_w, .k = dims };
+                        const su: scale_idx.Face = .{ .w = shared[1].w, .s = shared[1].s, .b = shared[1].b, .n = moe_w, .k = dims };
+                        if (try scale_idx.packUp(gpa, driver, stream, pidx, experts_n, rg, sg, ru, su)) |p| {
+                            up_w = p.weights;
+                            up_t = p.table;
+                        }
+                    }
+                    if (up_w.len == 0) {
+                        var gate_p = try packAll(driver, stream, pack_fn, routed[0], shared[0]);
+                        errdefer gate_p.free();
+                        var up_p = try packAll(driver, stream, pack_fn, routed[1], shared[1]);
+                        errdefer up_p.free();
+                        up_w = try stackUp(gpa, driver, stream, gate_p, up_p);
+                        gate_p.free();
+                        up_p.free();
+                    }
+                    var down_w = deadBuf(driver);
+                    errdefer down_w.free();
+                    var down_t = deadBuf(driver);
+                    errdefer down_t.free();
+                    if (pack_idx_fn) |pidx| {
+                        const rd: scale_idx.Face = .{ .w = routed[2].w, .s = routed[2].s, .b = routed[2].b, .n = dims, .k = moe_w };
+                        const sd: scale_idx.Face = .{ .w = shared[2].w, .s = shared[2].s, .b = shared[2].b, .n = dims, .k = moe_w };
+                        if (try scale_idx.packDown(gpa, driver, stream, pidx, experts_n, rd, sd)) |p| {
+                            down_w = p.weights;
+                            down_t = p.table;
+                        }
+                    }
+                    if (down_w.len == 0) down_w = try packAll(driver, stream, pack_fn, routed[2], shared[2]);
                     for (&shared) |*f| f.free(gpa);
                     for (&routed) |*f| f.free(gpa);
                     shared = .{ blankFace(), blankFace(), blankFace() };
                     routed = .{ blankFace(), blankFace(), blankFace() };
-                    var combined_up = try stackUp(gpa, driver, stream, gate_p, up_p);
-                    errdefer combined_up.free();
-                    gate_p.free();
-                    up_p.free();
-                    break :legacy_block .{ combined_up, down_p };
+                    break :legacy_block .{ up_w, down_w, up_t, down_t };
                 };
                 experts_up = legacy[0];
                 experts_down = legacy[1];
+                experts_up_table = legacy[2];
+                experts_down_table = legacy[3];
             }
             store.release();
             return .{
@@ -500,6 +537,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .ple_cw = pcw_b,
                 .experts_up = experts_up,
                 .experts_down = experts_down,
+                .experts_up_table = experts_up_table,
+                .experts_down_table = experts_down_table,
                 .native_experts = native_experts,
                 .dense_cut = cut,
                 .heads = heads,
