@@ -14,7 +14,9 @@ const qwen4_gdn = @import("metal_qwen4_gdn.zig");
 const qwen4_argmax = @import("metal_qwen4_argmax.zig");
 const qwen4_nax_bf16 = @import("metal_qwen4_nax_bf16.zig");
 const qwen4_nax_ops = @import("metal_qwen4_nax_ops.zig");
+const qwen4_nax_qsa_sparse = @import("metal_qwen4_nax_qsa_sparse.zig");
 const qwen4_nax_exl3 = @import("metal_qwen4_nax_exl3.zig");
+const qwen4_nax_exl3_fused = @import("metal_qwen4_nax_exl3_fused.zig");
 const qwen4_q8 = @import("metal_qwen4_q8.zig");
 
 pub const Suites = struct {
@@ -31,7 +33,9 @@ pub const Suites = struct {
     argmax: *qwen4_argmax.Suite,
     nax_bf16: *qwen4_nax_bf16.Suite,
     nax_ops: *qwen4_nax_ops.Suite,
+    nax_qsa_sparse: *qwen4_nax_qsa_sparse.Suite,
     nax_exl3: *qwen4_nax_exl3.Suite,
+    nax_exl3_fused: *qwen4_nax_exl3_fused.Suite,
     q8: *qwen4_q8.Suite,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !Suites {
@@ -61,16 +65,22 @@ pub const Suites = struct {
         errdefer nax_bf16.destroy();
         const nax_ops = try qwen4_nax_ops.Suite.create(a, device, queue, kernels, only);
         errdefer nax_ops.destroy();
+        const nax_qsa_sparse = try qwen4_nax_qsa_sparse.Suite.create(a, device, queue, kernels, only);
+        errdefer nax_qsa_sparse.destroy();
         const nax_exl3 = try qwen4_nax_exl3.Suite.create(a, device, queue, kernels, only);
         errdefer nax_exl3.destroy();
+        const nax_exl3_fused = try qwen4_nax_exl3_fused.Suite.create(a, device, queue, kernels, only);
+        errdefer nax_exl3_fused.destroy();
         const q8 = try qwen4_q8.Suite.create(a, device, queue, kernels, only);
         errdefer q8.destroy();
-        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_exl3 = nax_exl3, .q8 = q8 };
+        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8 };
     }
 
     pub fn destroy(s: *Suites) void {
         s.q8.destroy();
+        s.nax_exl3_fused.destroy();
         s.nax_exl3.destroy();
+        s.nax_qsa_sparse.destroy();
         s.nax_ops.destroy();
         s.nax_bf16.destroy();
         s.argmax.destroy();

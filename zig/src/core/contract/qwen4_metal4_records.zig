@@ -32,6 +32,7 @@ const bf16_proj = [_]M{
     .{ .name = "qwen4-native bf16 qwen4_qsa_cache_write", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native bf16 qwen4_qsa_merge_gated", .threads = 256, .reserved = 256, .tg_memory = 0 },
     .{ .name = "qwen4-native bf16 qwen4_hc_writeback_norm", .threads = 256, .reserved = 256, .tg_memory = 32 },
+    .{ .name = "qwen4-native bf16 qwen4_embed_broadcast", .threads = 256, .reserved = 256, .tg_memory = 0 },
 };
 
 const bf16_nax = [_]M{
@@ -102,6 +103,27 @@ const exl3_nax = blk: {
     break :blk out;
 };
 
+const exl3_nax_fused = blk: {
+    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+    const specs = [_]struct { shape: []const u8, tg: u32 }{
+        .{ .shape = "p32", .tg = 8576 },
+        .{ .shape = "p64", .tg = 17152 },
+    };
+    var out: [cbs.len * specs.len]M = undefined;
+    var at: usize = 0;
+    for (cbs) |cb| for (specs) |s| {
+        out[at] = .{
+            .name = "qwen4-native nax exl3 qwen4_moe_exl3_nax_gu_" ++ s.shape ++ "_" ++ cb ++ "_fused",
+            .threads = 128,
+            .reserved = 128,
+            .tg_memory = s.tg,
+            .offline = false,
+        };
+        at += 1;
+    };
+    break :blk out;
+};
+
 const draw_argmax = [_]M{
     .{ .name = "qwen4-native draw qwen4_argmax_p1", .threads = 256, .reserved = 256, .tg_memory = 64 },
     .{ .name = "qwen4-native draw qwen4_argmax_p2", .threads = 32, .reserved = 32, .tg_memory = 0 },
@@ -145,7 +167,7 @@ const q8_proj = blk: {
     break :blk out;
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ draw_argmax ++ q8_proj;
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ draw_argmax ++ q8_proj;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

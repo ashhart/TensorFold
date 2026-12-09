@@ -499,7 +499,7 @@ inline short2 q4_qsa_nax_home(ushort l) {
                 const float mx = simd_max(sc);
                 const float mn = metal::max(m_cur, mx);
                 const float al = (m_cur == -INFINITY) ? 0.0f : metal::exp(m_cur - mn);
-                const float w = (sc > -INFINITY) ? metal::exp(sc - mn) : 0.0f;
+                const float w = (sc == -INFINITY) ? 0.0f : metal::exp(sc - mn);
                 l_cur = l_cur * al + simd_sum(w);
                 m_cur = mn;
                 Ps[hh * LD_P + lane] = bfloat(w);
@@ -543,8 +543,8 @@ inline short2 q4_qsa_nax_home(ushort l) {
     }
 
     if (lane == 0u) {
-        if (sh0 < gqa) InvL[sh0] = (l_s0 > 0.0f) ? (1.0f / l_s0) : 0.0f;
-        if (sh1 < gqa) InvL[sh1] = (l_s1 > 0.0f) ? (1.0f / l_s1) : 0.0f;
+        if (sh0 < gqa) InvL[sh0] = (l_s0 == 0.0f) ? 0.0f : (1.0f / l_s0);
+        if (sh1 < gqa) InvL[sh1] = (l_s1 == 0.0f) ? 0.0f : (1.0f / l_s1);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 

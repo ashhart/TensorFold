@@ -136,7 +136,7 @@ pub fn Kernels(comptime M: type) type {
         }
 
         pub fn canHandle(p: wo.Params, x_offset: usize) bool {
-            return p.format == .bf16 and p.k > 0 and @mod(p.k, 8) == 0 and (x_offset & 7) == 0;
+            return p.format == .bf16 and p.k > 0 and @mod(p.k, 8) == 0 and (x_offset & 15) == 0;
         }
 
         pub fn encode(
