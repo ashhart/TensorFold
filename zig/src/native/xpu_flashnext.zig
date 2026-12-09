@@ -154,6 +154,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const host_cache: bool = try settings.read(bool, "XPU_HOST_CACHE", false);
     const df2_shortlist: bool = try settings.read(bool, "XPU_DF2_SHORTLIST", false);
     const df2_tp_topk: bool = try settings.read(bool, "XPU_DF2_TP_TOPK", false);
+    const df2_async: bool = try settings.read(bool, "XPU_DF2_ASYNC", false);
     const ctrl_fast: bool = try settings.read(bool, "XPU_CTRL_FAST", false);
     const tp_spin: bool = try settings.read(bool, "XPU_TP_SPIN", false);
     const tp_hc_fuse: bool = try settings.read(bool, "XPU_TP_HC_FUSE", false);
@@ -171,6 +172,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .dflash2_tap_mixed = tap_mixed,
         .df2_shortlist = df2_shortlist,
         .df2_tp_topk = df2_tp_topk,
+        .df2_async = df2_async,
         .ctrl_fast = ctrl_fast,
         .tp_spin = tp_spin,
         .tp_hc_fuse = tp_hc_fuse,
