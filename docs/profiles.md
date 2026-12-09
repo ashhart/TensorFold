@@ -65,6 +65,13 @@ Coverage includes:
 - Flash Next on CUDA with `--loop-adapter` at two passes or more: `TF_FLASHNEXT_LOOP_GRAPHS`, verify, shared-window
   and rollback CUDA graphs, and `TF_FLASHNEXT_LOOP_LATE`, a pending-row log per extra DeltaNet slot; both on by
   default, where exact `0` runs the windows eagerly or replays a partial keep.
+- Kolibri-1 and Kolibri-1.1 on CUDA: `TENSORFOLD_KOLIBRI_GRAPHS`, decode steps and multi-row rounds as CUDA graphs
+  by default, where exact `0` runs them eagerly.
+- Dory on CUDA: `TENSORFOLD_DORY_GRAPHS`, decode forwards as CUDA graphs by default, where exact `0` runs them eagerly.
+- Gemma 4 and Gemma 4 Unified on CUDA: `TENSORFOLD_GEMMA4_GRAPHS`, decode forwards as CUDA graphs by default, where
+  exact `0` runs them eagerly.
+- Spark2.5 on CUDA: `TENSORFOLD_SPARK_GRAPHS`, decode forwards as CUDA graphs by default, where exact `0` runs them
+  eagerly.
 - Dory on CUDA: `TENSORFOLD_DORY_KV_PAGES`, full-attention caches in pool pages unless it is exactly `0`; unset,
   every stream's caches are contiguous and made at open.
 - Gemma 4 on CUDA: `TENSORFOLD_GEMMA4_KV_PAGES`, global caches in pool pages by default, where `0` keeps them linear.
