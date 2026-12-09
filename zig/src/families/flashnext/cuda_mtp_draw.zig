@@ -77,7 +77,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// The candidates of `rows` rows of `v` scores, k a row, into d.best.
-        fn candidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, scores: u64, v: usize, ld: usize, rows: usize, k: usize) !struct { vals: []u16, cols: []i32 } {
+        fn candidates(h: anytype, st: cuda.Stream, d: *mtp.Draft, scores: u64, v: usize, ld: usize, rows: usize, k: usize) !struct { vals: []u16, cols: []i32 } {
             const tv = d.best.ptr + mtp_draft.valsAt(d.layout.rows);
             const tc = d.best.ptr + mtp_draft.colsAt(d.layout.rows);
             try h.topk(st, scores, v, ld, rows, k, tv, tc);
@@ -120,7 +120,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// The window's rows drawn at their keyed positions (fed0 + 1 + r), each within its `masks` row if any.
-        pub fn draws(h: *const mtp.Head, st: cuda.Stream, gpa: std.mem.Allocator, d: *mtp.Draft, sm: ?Sampling, masks: []const u32, out: []u32) !void {
+        pub fn draws(h: anytype, st: cuda.Stream, gpa: std.mem.Allocator, d: *mtp.Draft, sm: ?Sampling, masks: []const u32, out: []u32) !void {
             const n = d.rows;
             var pending: [max_rows]u32 = undefined;
             const queued = d.best_queued; // TF_FLASHNEXT_GRAPH_TAIL: the verify's graph queued this best already
@@ -179,7 +179,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// Diagnostic reductions are only queued after a top-k sentinel refuses a verify row.
-        pub fn badCandidates(h: *const mtp.Head, st: cuda.Stream, d: *mtp.Draft, row: usize) !void {
+        pub fn badCandidates(h: anytype, st: cuda.Stream, d: *mtp.Draft, row: usize) !void {
             try h.best(st, d.logits.ptr, vocab, vocab, d.rows, d.best.ptr);
             try download(st, std.mem.sliceAsBytes(d.best_host[0 .. 4 * d.rows]), d.best.ptr);
             badVerify(d, row, d.best_host[row * 4 ..][0..4].*, null, false);

@@ -152,6 +152,7 @@ pub const ernie5_5_dspark: []const u8 = if (available) &Blob("fatbin_ernie5_5_ds
 pub const inkling2_rows: []const u8 = if (available) &Blob("fatbin_inkling2_rows").bytes else &.{};
 pub const inkling2_dspark: []const u8 = if (available) &Blob("fatbin_inkling2_dspark").bytes else &.{};
 pub const inkling2_dflash2: []const u8 = if (available) &Blob("fatbin_inkling2_dflash2").bytes else &.{};
+pub const flashnext_dflash2: []const u8 = if (available) &Blob("fatbin_flashnext_dflash2").bytes else &.{};
 pub const ricursive_dflash2_attn: []const u8 = if (available) &Blob("fatbin_ricursive_dflash2_attn").bytes else &.{};
 pub const ricursive_dflash2: []const u8 = if (available) &Blob("fatbin_ricursive_dflash2").bytes else &.{};
 pub const ricursive: []const u8 = if (available) &Blob("fatbin_ricursive").bytes else &.{};

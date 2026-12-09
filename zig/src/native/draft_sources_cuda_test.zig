@@ -106,11 +106,18 @@ test "draft sources: CUDA Qwen dense and MoE share copy-only target facts" {
 test "draft sources: CUDA Flash Next follows the loaded checkpoint head" {
     var b: @import("flashnext").native.Cuda = undefined;
     b.head = null;
+    b.dflash = null;
     b.depth = 8;
     b.depth_greedy = 8;
     try check(b.facts(), null, true, false);
     b.head = present(@TypeOf(b.head.?));
     try check(b.facts(), null, true, true);
+    b.head = null;
+    var df: @typeInfo(@typeInfo(@FieldType(@import("flashnext").native.Cuda, "dflash")).optional.child).pointer.child = undefined;
+    df.timed_windows = 0;
+    df.step_ms = 0;
+    b.dflash = &df;
+    try check(b.facts(), .{ .kind = "DFlash2", .name = "example/draft" }, true, false);
 }
 
 test "draft sources: CUDA host preserves the calibrated proposal service identity" {

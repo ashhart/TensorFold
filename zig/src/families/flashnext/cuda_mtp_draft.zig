@@ -216,6 +216,53 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return d;
             }
 
+            /// Device bytes `initVerifyOnly` allocates for an external drafter (verify/rollback buffers only).
+            pub fn verifyOnlyBytes(h: Heads) usize {
+                const l = Layout.of(h);
+                const log = if (late()) logBytes() else 0;
+                return l.rows * vocab * 2 + bestBytes(l.rows) + l.saved + linear_n * l.state + log;
+            }
+
+            /// Verify + GDN/QSA rollback state for an external drafter (no embedded MTP KV cache or streams).
+            pub fn initVerifyOnly(gpa: std.mem.Allocator, driver: *cuda.Driver, stream: cuda.Stream, cap: usize, h: Heads) !Draft {
+                const l: Layout = .of(h);
+                const empty: cuda.DeviceBuffer = .{ .d = driver, .ptr = 0, .len = 0, .borrowed = true };
+                var d: Draft = .{
+                    .gen = @import("cuda_window_graph.zig").NS(S).nextGen(),
+                    .stream = stream,
+                    .gpa = gpa,
+                    .cap = cap,
+                    .rows_cap = l.rows,
+                    .kc = empty,
+                    .vc = empty,
+                    .ikc = empty,
+                    .pooled = empty,
+                    .streams = empty,
+                    .out = empty,
+                    .logits = undefined,
+                    .dlogits = empty,
+                    .best = undefined,
+                    .saved = undefined,
+                    .host = undefined,
+                    .layout = l,
+                };
+                d.logits = try cuda.DeviceBuffer.alloc(driver, l.rows * vocab * 2);
+                errdefer d.logits.free();
+                d.best = try cuda.DeviceBuffer.alloc(driver, bestBytes(l.rows));
+                errdefer d.best.free();
+                d.saved = try cuda.DeviceBuffer.alloc(driver, d.layout.saved);
+                errdefer d.saved.free();
+                if (late()) d.log = try cuda.DeviceBuffer.alloc(driver, logBytes());
+                errdefer if (d.log) |*b| b.free();
+                var made: usize = 0;
+                errdefer for (d.spare[0..made]) |*b| b.free();
+                while (made < linear_n) : (made += 1) d.spare[made] = try cuda.DeviceBuffer.alloc(driver, d.layout.state);
+                d.host = try gpa.alloc(u16, l.rows * vocab);
+                errdefer gpa.free(d.host);
+                d.point();
+                return d;
+            }
+
             /// The fixed-size buffers of a draft in one block (initParts).
             pub fn partsBytes(draft_n: usize, rows: usize, h: Heads) usize {
                 const a = std.mem.alignForward;

@@ -222,6 +222,7 @@ pub const kernels = [_]Kernel{
     // ours: Inkling 2's DSpark drafter glue
     .{ .name = "inkling2_dspark", .src = "inkling2/dspark", .flags = glue },
     .{ .name = "inkling2_dflash2", .src = "inkling2/dflash2", .flags = glue }, // Mini's external DFlash2 block, attention and selector
+    .{ .name = "flashnext_dflash2", .flags = glue }, // Flash Next (Qwen4-35B-A3B) external DFlash2 block, attention and selector
     .{ .name = "ricursive_dflash2_attn", .flags = glue, .min_sm = 80 }, // ours: Ripple's DFlash2 draft attention (split over keys, merged) and top-32
     .{ .name = "ricursive", .flags = glue }, // ours: Ripple's glue (embed, add-norms, output gate, FFN activation), glue.metal step for step
     .{ .name = "ricursive_prep", .flags = glue }, // ours: Ripple's attention prep (q/k head norms, RoPE, K and V into rings or pages)

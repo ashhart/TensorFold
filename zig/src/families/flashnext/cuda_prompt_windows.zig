@@ -35,11 +35,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return true;
         }
 
-        /// A stream's window in a shared pass: rows, rollback, hidden rows, scores.
-        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0 };
+        /// A stream's window in a shared pass: rows, rollback, hidden rows, taps and scores.
+        pub const Window = struct { seq: *Seq, ids: []const u32, keep: ?*const batch.Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
 
         /// Several streams' windows in one batched pass; `out` holds all scores.
         pub fn windows(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64) !void {
+            return windowsWithTaps(e, Tri, tri, wins, out, .{});
+        }
+
+        /// Shared verify windows with optional target hidden-state taps for an external drafter (e.g. DFlash2).
+        pub fn windowsWithTaps(e: *Engine, comptime Tri: type, tri: Tri, wins: []const Window, out: u64, taps: batch.Taps) !void {
             if (wins.len == 0) return error.UnexpectedTensor;
             var total: usize = 0;
             var cap: usize = 0;
@@ -62,7 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const scores = try e.reserveScores(cap, s.cap);
             var at: usize = 0;
             for (wins, lanes) |w, *l| {
-                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits };
+                l.* = .{ .seq = w.seq.view(scores), .pos = w.seq.fed, .rows = w.ids.len, .keep = w.keep, .streams = w.streams, .logits = w.logits, .taps = w.taps };
                 @memcpy(ids[at..][0..w.ids.len], w.ids);
                 @memset(untaught[at..][0..w.ids.len], w.seq.untaught);
                 at += w.ids.len;
@@ -80,7 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .m = if (reads == .none) e.shipped() else e.model(),
                 .seq = lanes[0].seq,
                 .lanes = lanes,
-                .hooks = .{ .logits = .all, .logits_out = out },
+                .hooks = .{ .logits = .all, .logits_out = out, .taps = taps },
             };
             const media = for (wins) |w| {
                 if (w.seq.media != null) break true;
@@ -88,7 +93,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
                 // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
                 const attn = @import("cuda_batch_lanes.zig").NS(S).useAttn(&p, ids.len);
-                var key = window_graph.SharedKey.init(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn);
+                var key = window_graph.SharedKey.initTaps(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, taps);
                 if (e.loop) |lp| {
                     try loop_pass.ready(lp, s.cap);
                     var d: loop_graphs.Digest = .{};

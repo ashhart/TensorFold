@@ -7,6 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const lanes = @import("lanes");
         const snap = @import("cuda_snap.zig").NS(S);
         const parts = @import("cuda_batch_state.zig").NS(S);
+        const dflash2 = @import("cuda_dflash2.zig").NS(S);
 
         /// Marks inside a chunk kept without cutting the pass, read once.
         pub fn keepInPass() bool {
@@ -31,7 +32,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null;
                     for (s.reuse.marks) |m| if (m > at and m < stop0) {
                         if (inpass and n < parts.max_marks) {
-                            if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), l.draft != null, l.seq.heads)) |p| {
+                            if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads)) |p| {
                                 l.prepared[n] = p;
                                 marks[n] = .{ .at = m, .base = p.buf.ptr };
                                 n += 1;
@@ -45,7 +46,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// After the pass: each kept state finished, then offered to the cache.
                 pub fn handOver(self: *Cuda, s: *lanes.Stream, l: anytype, marks: []const parts.Mark) !void {
-                    for (l.prepared[0..marks.len]) |p| try snap.finish(self.stream, &l.seq, if (l.draft) |*d| d else null, p.?);
+                    const mtp_d = if (self.head != null) (if (l.draft) |*d| d else null) else null;
+                    for (l.prepared[0..marks.len]) |p| try snap.finish(self.stream, &l.seq, mtp_d, p.?);
                     try self.stream.synchronize();
                     if (s.reuse.hook) |k| for (marks) |m| k.at(k.ptr, s, @intCast(m.at));
                 }
@@ -79,20 +81,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     };
                     if (l.seq.fed != at) return error.NotAtMark;
                     // pending DeltaNet rows into the states first: a snapshot holds them as they stand
-                    if (l.draft) |*d| try self.ops().flushLate(&l.seq, d);
-                    if (self.ranks) |r| return try r.save(&l.seq, if (l.draft) |*d| d else null);
-                    return try snap.save(self.gpa, self.engine.driver, self.stream, &l.seq, if (l.draft) |*d| d else null);
+                    if (l.draft) |*d| {
+                        if (self.dflash != null) try dflash2.Drafter.flushLate(self.engine, self.stream, &l.seq, d) else try self.ops().flushLate(&l.seq, d);
+                    }
+                    const mtp_d = if (self.head != null) (if (l.draft) |*d| d else null) else null;
+                    if (self.ranks) |r| return try r.save(&l.seq, mtp_d);
+                    return try snap.save(self.gpa, self.engine.driver, self.stream, &l.seq, mtp_d);
                 }
 
                 /// The kept state the stream's reuse names, restored when it fits: the prompt pass starts there.
                 pub fn resumeKept(self: *Cuda, s: *lanes.Stream, l: anytype, len: usize) !void {
                     const saved = s.reuse.saved orelse return;
                     const kept: *snap.Snap = @ptrCast(@alignCast(saved));
+                    const mtp_d = if (self.head != null) (if (l.draft) |*d| d else null) else null;
                     if (kept.at != s.reuse.at or kept.at == 0 or kept.at >= len) {
                         s.reuse_failed = true;
-                    } else if (if (self.ranks) |r| r.restore(&l.seq, if (l.draft) |*d| d else null, kept) else snap.restore(self.stream, &l.seq, if (l.draft) |*d| d else null, kept)) |_| {
+                    } else if (if (self.ranks) |r| r.restore(&l.seq, mtp_d, kept) else snap.restore(self.stream, &l.seq, mtp_d, kept)) |_| {
                         l.filled = kept.at;
                         s.cached = @intCast(kept.at);
+                        if (l.dflash) |*dl| dl.resetAt(@intCast(kept.at));
                     } else |err| switch (err) {
                         error.SequenceTooShort, error.NoHeadState => s.reuse_failed = true,
                         else => return err,
@@ -103,8 +110,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const self = of(ptr);
                     const s: *lanes.Stream = @ptrCast(@alignCast(owner orelse return error.NoStream));
                     const l = try self.lane(s);
-                    if (self.ranks) |r| return r.restore(&l.seq, if (l.draft) |*d| d else null, @ptrCast(@alignCast(saved)));
-                    try snap.restore(self.stream, &l.seq, if (l.draft) |*d| d else null, @ptrCast(@alignCast(saved)));
+                    const mtp_d = if (self.head != null) (if (l.draft) |*d| d else null) else null;
+                    if (self.ranks) |r| return r.restore(&l.seq, mtp_d, @ptrCast(@alignCast(saved)));
+                    try snap.restore(self.stream, &l.seq, mtp_d, @ptrCast(@alignCast(saved)));
+                    if (l.dflash) |*dl| dl.resetAt(@intCast(l.seq.fed));
                 }
 
                 pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
