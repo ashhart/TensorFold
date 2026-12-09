@@ -51,7 +51,7 @@ const gdn_fast = [_]M{
 };
 
 const gdn_nax = [_]M{
-    .{ .name = "qwen4-native nax gdn qwen4_gdn_chunk_qkv", .threads = 128, .reserved = 128, .tg_memory = 32, .offline = false },
+    .{ .name = "qwen4-native nax gdn qwen4_gdn_chunk_qkv", .threads = 128, .reserved = 128, .tg_memory = 64, .offline = false },
     .{ .name = "qwen4-native nax gdn qwen4_gdn_chunk_wy", .threads = 128, .reserved = 128, .tg_memory = 21248, .offline = false },
     .{ .name = "qwen4-native nax gdn qwen4_gdn_chunk_recur_nax", .threads = 128, .reserved = 128, .tg_memory = 13824, .offline = false },
 };
