@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- LFM2 MoE and MiniMax M3 on CUDA: a full load now refuses a checkpoint with tensors the engine never binds (MiniMax counts only the language model's own names; layer-prefix loads are unchanged) (#4552).
+
 - Qwen3 on CUDA: loading now refuses a checkpoint with tensors the engine never binds, instead of ignoring them (#4537).
 
 - App: remote MCP servers over Streamable HTTP (public HTTPS by default, pinned DNS, encrypted headers bound to their endpoint), and images returned by MCP tools go to the next model request (see app/docs/mcp-http.md).
