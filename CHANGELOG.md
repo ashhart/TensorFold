@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM on CUDA: `TF_GLM_COPY_SHARE=1` lets shared rounds' copies ride the lone ramp up to each stream's row share, with every reply equal to its alone and draft-off runs; the default path is unchanged (#3333). Thanks to @Bizuayeu.
+
 - **XPU Flash Next**: add opt-in TP=2 device-side spin AllReduce (`XPU_TP_SPIN=1`) and fused hyper-connection writeback + RMSNorm (`XPU_TP_HC_FUSE=1`) (#7353).
 
 - **Qwen4-35B-A3B TFQ5 CUDA decode**: Added shared-memory TFQ5 MoE gate/up SwiGLU and down-projection kernels (`tf_tfq5_moe_gu_swiglu_sx`, `tf_tfq5_moe_down_sx`) keeping the shared expert on its side stream for +13.4% decode throughput (47.0 to 53.3 tok/s, identical tokens 12/12) (#7248). Thanks to @ajensenwaud.
