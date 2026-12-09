@@ -507,14 +507,12 @@ pub const Pool = struct {
         errdefer p.shrink(l, 0);
         if (table) |t| try t.write(t.ctx, l.ids.items, 0);
     }
-
     /// `l`'s table back to `n` pages, the rest to its promise (rows a rolled-back window held; no reader in flight).
     pub fn trim(p: *Pool, l: *Lease, n: usize) void {
         p.enter();
         defer p.leave();
         p.shrink(l, n);
     }
-
     /// Pages past `n` in `l`'s table go back to its promise, as they were before it took them.
     fn shrink(p: *Pool, l: *Lease, n: usize) void {
         while (l.ids.items.len > n) {
@@ -526,7 +524,6 @@ pub const Pool = struct {
             p.cpromised[l.owner] += 1;
         }
     }
-
     /// The first id of `k` consecutive free pages, highest first (the free stack hands out low ids), or null.
     pub fn findRun(p: *const Pool, k: usize) ?u32 {
         if (k == 0 or k > p.refs.len) return null;
@@ -540,7 +537,6 @@ pub const Pool = struct {
         }
         return null;
     }
-
     /// The highest first id of `k` free consecutive pages at a multiple of `step` (> 0), or null.
     pub fn findAligned(p: *const Pool, k: usize, step: usize) ?u32 {
         if (k == 0 or k > p.refs.len) return null;
@@ -550,7 +546,6 @@ pub const Pool = struct {
             if (start < step) return null;
         }
     }
-
     /// `k` consecutive pages from `l`'s promise, held as one run until releaseRun; null: no such run is free now.
     pub fn claimRun(p: *Pool, l: *Lease, k: usize) ?u32 {
         p.enter();
@@ -560,7 +555,6 @@ pub const Pool = struct {
         owners.claimAt(p, l, start, k);
         return start;
     }
-
     /// A run claimed at `start` goes back to the free pages.
     pub fn releaseRun(p: *Pool, start: u32, k: usize) void {
         p.enter();
@@ -571,16 +565,13 @@ pub const Pool = struct {
             retirement.freeOrPend(p, @intCast(id));
         }
     }
-
     pub fn enter(p: *Pool) void {
         p.depth += 1;
     }
-
     pub fn leave(p: *Pool) void {
         p.depth -= 1;
         if (p.depth == 0) if (p.notify) |n| n.call(n.ctx, p);
     }
-
     /// The stream ended (finished, cancelled or failed): its promise and every page it holds go back.
     pub fn finish(p: *Pool, l: *Lease) void {
         p.enter();
@@ -595,7 +586,6 @@ pub const Pool = struct {
 /// The host tier: logical pages in host RAM and device frames that cache them (kv_tier.zig).
 pub const tier = @import("kv_tier.zig");
 pub const Tier = tier.Tier;
-
 test {
     _ = @import("kv_pool_test.zig");
     _ = @import("kv_tier.zig");
