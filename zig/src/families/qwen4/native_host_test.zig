@@ -193,11 +193,25 @@ test "Qwen4 native host: a pack's MTP head drafts by default; --mtp-drafts 0 or 
         const info = opened.engine.info();
         try t.expectEqual(case.drafting, info.draft_sources.mtp);
         try t.expect(info.draft_sources.copies);
+        if (case.drafting) {
+            const h: *H = @ptrCast(@alignCast(opened.ctx));
+            try t.expectEqual(@import("native_host.zig").mtpLoneOnly(case.depth, support.G.kind), h.mtp.?.lone_only);
+        }
     }
     var refused: Api.Open = .{ .dir = "unused", .model_type = "qwen4_moe", .mtp_drafts = 16 };
     try t.expectEqualStrings("Qwen4: --mtp-drafts must be 0 (off) through 15", @import("native_host.zig").refusal(refused).?);
     refused.mtp_drafts = 15;
     try t.expect(@import("native_host.zig").refusal(refused) == null);
+}
+
+test "Qwen4 native host: Metal MTP drafts lone rounds at every depth until a shared-round table lands" {
+    const mtpLoneOnly = @import("native_host.zig").mtpLoneOnly;
+    try t.expect(mtpLoneOnly(null, .cuda));
+    try t.expect(mtpLoneOnly(null, .metal));
+    try t.expect(!mtpLoneOnly(2, .cuda));
+    try t.expect(mtpLoneOnly(2, .metal));
+    try t.expect(mtpLoneOnly(15, .metal));
+    try t.expect(mtpLoneOnly(0, .metal));
 }
 
 fn cachedMtpReply(cut: u32, request_drafts: bool, head_present: bool) !void {
