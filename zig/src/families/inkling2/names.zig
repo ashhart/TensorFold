@@ -70,7 +70,7 @@ fn experts(c: *const Text, i: u32, prec: plan.Precision, sink: anytype) !void {
         const r = rows[n][0];
         const k = rows[n][1];
         switch (prec) {
-            .exl3, .tfq3, .tfq5 => {},
+            .exl3, .tfq3, .tfq5, .tfq6 => {},
             .nvfp4 => {
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight", L, .u8, &.{ e, r, k / 2 });
                 try put(sink, "model.llm.layers.{d}.mlp.experts." ++ w ++ "_weight_scale", L, .f8_e4m3, &.{ e, r, k / 16 });
@@ -254,7 +254,22 @@ fn hasLayerTfp5(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer: usiz
         std.mem.readInt(u32, h[4..8], .little) == tfq3_format.tfq5.format_version;
 }
 
-/// Directory-aware expert precision detection: w13_weight (NVFP4/MXFP8), TFQ5 (`moe_L*.tffp5`), or TFQ3 TFPW.
+fn hasLayerTfp6(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, layer: usize) bool {
+    var fname_buf: [32]u8 = undefined;
+    const fname = std.fmt.bufPrint(&fname_buf, "moe_L{d:0>2}.tffp6", .{layer}) catch return false;
+    const path = std.fs.path.join(gpa, &.{ dir, fname }) catch return false;
+    defer gpa.free(path);
+    const f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer f.close(io);
+    var h: [12]u8 = undefined;
+    if ((f.readPositionalAll(io, &h, 0) catch return false) != h.len) return false;
+    const tfp6 = @import("core").tfq6_format;
+    return std.mem.readInt(u32, h[0..4], .little) == tfp6.magic_tfp6 and
+        std.mem.readInt(u32, h[4..8], .little) == tfp6.format_version and
+        std.mem.readInt(u32, h[8..12], .little) != 0;
+}
+
+/// Directory-aware expert precision detection: w13_weight (NVFP4/MXFP8), TFQ6/TFQ5 `moe_L*.tffp*`, or TFQ3 TFPW.
 pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header, layers: u32, dir: []const u8, out: []plan.Precision) !void {
     if (out.len < layers) return error.PrecisionCount;
     var any_tfq3 = false;
@@ -268,6 +283,8 @@ pub fn precisionsWithDir(gpa: std.mem.Allocator, io: std.Io, entries: st.Header,
                 .f8_e4m3 => .mxfp8,
                 else => return error.ExpertFormat,
             };
+        } else if (hasLayerTfp6(gpa, io, dir, i)) {
+            out[i] = .tfq6;
         } else if (hasLayerTfp5(gpa, io, dir, i)) {
             out[i] = .tfq5;
             any_tfq5 = true;

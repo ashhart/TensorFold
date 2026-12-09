@@ -70,3 +70,23 @@ test "Metal runtime source modes: H3 preserves the loader's complete prefix and 
         try t.expect(std.mem.eql(u8, before, after));
     }
 }
+
+test "Metal runtime source modes: TFQ6 exact production bytes suffix and capability variants" {
+    for ([_]bool{ false, true }) |units| {
+        var arena = std.heap.ArenaAllocator.init(t.allocator);
+        defer arena.deinit();
+        const set = try root.generate(arena.allocator(), units, if (units) 17 else 15);
+        for ([_][]const u8{ "qwen4", "inkling2" }) |family| {
+            const source = if (std.mem.eql(u8, family, "qwen4")) @import("../src/families/qwen4/metal_tfq6.zig").source else @import("../src/families/inkling2/metal/small_tfq6.zig").source;
+            var fallback: usize = 0;
+            var tensor: usize = 0;
+            for (set.entries.items) |e| {
+                if (!std.mem.eql(u8, family, e.family) or !std.mem.startsWith(u8, e.name, "tfq6-")) continue;
+                try t.expectEqualStrings(source, e.text);
+                if (e.options.language == mtl.types.languageVersion(3, 1)) fallback += 1 else tensor += 1;
+            }
+            try t.expectEqual(@as(usize, 1), fallback);
+            try t.expectEqual(@as(usize, if (units) 1 else 0), tensor);
+        }
+    }
+}
