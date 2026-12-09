@@ -40,6 +40,15 @@ pub const Context = struct {
         }
     }
 
+    fn querySharedOptin(d: *const Driver, dev: abi.Device) u32 {
+        const floor = @import("launch.zig").min_shared_optin;
+        var optin: c_int = 0;
+        if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(floor))) {
+            return @intCast(optin);
+        }
+        return floor;
+    }
+
     pub fn init(d: *const Driver, ordinal: c_int) Error!Context {
         try gpuGate(d, ordinal);
         var dev: abi.Device = 0;
@@ -49,13 +58,9 @@ pub const Context = struct {
         errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
         try d.check(d.api.cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
         try @import("context_health.zig").retain(d, ctx);
+        errdefer @import("context_health.zig").release(d, ctx);
+        try @import("launch.zig").retainSharedOptin(ctx, querySharedOptin(d, dev));
         @import("copy_source.zig").setCurrent(ctx);
-        var optin: c_int = 0;
-        const limit: u32 = if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(@import("launch.zig").min_shared_optin)))
-            @intCast(optin)
-        else
-            @import("launch.zig").min_shared_optin;
-        @import("launch.zig").recordSharedOptin(ctx, limit);
         @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
     }
@@ -69,21 +74,12 @@ pub const Context = struct {
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var ctx: abi.Context = null;
         try d.check(d.api.cuDevicePrimaryCtxRetain(&ctx, dev), "cuDevicePrimaryCtxRetain");
-        if (ctx != current) {
-            _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
-            return error.Invalid;
-        }
-        @import("context_health.zig").retain(d, ctx) catch |err| {
-            _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
-            return err;
-        };
+        errdefer _ = d.api.cuDevicePrimaryCtxRelease_v2(dev);
+        if (ctx != current) return error.Invalid;
+        try @import("context_health.zig").retain(d, ctx);
+        errdefer @import("context_health.zig").release(d, ctx);
+        try @import("launch.zig").retainSharedOptin(ctx, querySharedOptin(d, dev));
         @import("copy_source.zig").setCurrent(ctx); // the host made it current: copy sources are tagged with it
-        var optin: c_int = 0;
-        const limit: u32 = if (d.api.cuDeviceGetAttribute(&optin, .max_shared_memory_per_block_optin, dev) == abi.success and optin >= @as(c_int, @intCast(@import("launch.zig").min_shared_optin)))
-            @intCast(optin)
-        else
-            @import("launch.zig").min_shared_optin;
-        @import("launch.zig").recordSharedOptin(ctx, limit);
         @import("launch.zig").setCurrentContext(ctx);
         return .{ .d = d, .device = dev, .handle = ctx };
     }
@@ -95,7 +91,8 @@ pub const Context = struct {
 
         /// Restores this thread's previous context and drops the retain; anything the engine owns is untouched.
         pub fn deinit(v: *View) void {
-            _ = v.ctx.d.api.cuCtxSetCurrent(v.prev);
+            const restored = v.ctx.d.api.cuCtxSetCurrent(v.prev) == abi.success;
+            @import("launch.zig").setCurrentContext(if (restored) v.prev else null);
             _ = v.ctx.d.api.cuDevicePrimaryCtxRelease_v2(v.ctx.device);
             v.* = undefined;
         }
@@ -112,6 +109,7 @@ pub const Context = struct {
         var prev: abi.Context = null;
         _ = d.api.cuCtxGetCurrent(&prev);
         try d.check(d.api.cuCtxSetCurrent(handle), "cuCtxSetCurrent");
+        @import("launch.zig").setCurrentContext(handle);
         return .{ .ctx = .{ .d = d, .device = dev, .handle = handle }, .prev = prev };
     }
 
@@ -119,8 +117,9 @@ pub const Context = struct {
     pub fn deinit(self: *Context) void {
         self.d.synchronize() catch {};
         @import("copy_source.zig").dropSpares(self.d, self.handle); // their pinned bytes go with the context
-        @import("launch.zig").recordSharedOptin(self.handle, 0);
-        if (@import("launch.zig").currentContext() == self.handle) @import("launch.zig").setCurrentContext(null);
+        if (@import("launch.zig").releaseSharedOptin(self.handle) and @import("launch.zig").currentContext() == self.handle) {
+            @import("launch.zig").setCurrentContext(null);
+        }
         _ = self.d.api.cuDevicePrimaryCtxRelease_v2(self.device);
         @import("context_health.zig").release(self.d, self.handle);
         self.* = undefined;

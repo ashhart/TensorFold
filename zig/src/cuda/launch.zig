@@ -82,18 +82,18 @@ pub const Config = struct {
     }
 };
 
-/// Cached per-context opt-in dynamic shared memory ceiling (recorded once at Context.init, never during graph capture).
-const SharedLimitSlot = struct { ctx: abi.Context = null, optin: u32 = 0 };
-var shared_limits_lock: std.atomic.Value(u32) = .init(0);
-var shared_limits: [16]SharedLimitSlot = @splat(.{});
+/// Cached per-context opt-in dynamic shared memory ceiling, refcounted to match `context_health.zig`.
+const SharedLimitSlot = struct { ctx: abi.Context = null, refs: usize = 0, optin: u32 = 0 };
+var shared_limits_mutex: std.atomic.Mutex = .unlocked;
+var shared_limits: [64]SharedLimitSlot = @splat(.{});
 threadlocal var current_ctx: abi.Context = null;
 
 fn lockLimits() void {
-    while (shared_limits_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    while (!shared_limits_mutex.tryLock()) std.Thread.yield() catch {};
 }
 
 fn unlockLimits() void {
-    shared_limits_lock.store(0, .release);
+    shared_limits_mutex.unlock();
 }
 
 /// Tracks the calling thread's current CUDA context for `smem_optin` checks without coupling to `copy_source`.
@@ -105,23 +105,36 @@ pub fn currentContext() abi.Context {
     return current_ctx;
 }
 
-/// Records `optin` bytes as the dynamic shared memory limit for `ctx` (0 clears the slot on teardown).
-pub fn recordSharedOptin(ctx: abi.Context, optin: u32) void {
-    if (ctx == null) return;
+/// Retains a refcounted `smem_optin` ceiling for `ctx`; refuses a 65th distinct context rather than dropping one.
+pub fn retainSharedOptin(ctx: abi.Context, optin: u32) Error!void {
+    if (ctx == null or optin == 0) return error.Invalid;
     lockLimits();
     defer unlockLimits();
-    var free_slot: ?usize = null;
-    for (&shared_limits, 0..) |*slot, i| {
-        if (slot.ctx == ctx) {
-            slot.optin = optin;
-            if (optin == 0) slot.ctx = null;
-            return;
-        }
-        if (slot.ctx == null and free_slot == null) free_slot = i;
-    }
-    if (optin > 0) if (free_slot) |i| {
-        shared_limits[i] = .{ .ctx = ctx, .optin = optin };
+    for (&shared_limits) |*slot| if (slot.refs > 0 and slot.ctx == ctx) {
+        slot.refs += 1;
+        return;
     };
+    for (&shared_limits) |*slot| if (slot.refs == 0) {
+        slot.* = .{ .ctx = ctx, .refs = 1, .optin = optin };
+        return;
+    };
+    return error.OutOfMemory;
+}
+
+/// Releases one retain of `ctx`'s `smem_optin` slot; returns true when the final release cleared it.
+pub fn releaseSharedOptin(ctx: abi.Context) bool {
+    if (ctx == null) return true;
+    lockLimits();
+    defer unlockLimits();
+    for (&shared_limits) |*slot| if (slot.refs > 0 and slot.ctx == ctx) {
+        slot.refs -= 1;
+        if (slot.refs == 0) {
+            slot.* = .{};
+            return true;
+        }
+        return false;
+    };
+    return true;
 }
 
 /// Returns the recorded opt-in dynamic shared memory limit for `ctx` (0 if null or unrecorded).
@@ -130,7 +143,7 @@ fn sharedOptinFor(ctx: abi.Context) u32 {
     lockLimits();
     defer unlockLimits();
     for (shared_limits) |slot| {
-        if (slot.ctx == ctx) return slot.optin;
+        if (slot.refs > 0 and slot.ctx == ctx) return slot.optin;
     }
     return 0;
 }
@@ -140,7 +153,7 @@ pub fn currentSharedOptin() u32 {
     return sharedOptinFor(current_ctx);
 }
 
-/// Architectural minimum dynamic shared memory per block (48 KB) used as a fail-closed floor when attribute query fails.
+/// Architectural 48 KB floor used as a fail-closed fallback when querying `smem_optin` fails.
 pub const min_shared_optin: u32 = 48 * 1024;
 
 /// Refuses any launch requesting dynamic shared memory when `optin` is unknown (`0`) or exceeded (`shared > optin`).
@@ -148,10 +161,17 @@ pub fn checkDynamicShared(shared: u32, optin: u32) Error!void {
     if (shared > 0 and (optin == 0 or shared > optin)) return error.Invalid;
 }
 
+fn resolveContext(ctx: abi.Context, d: *const driver.Driver) abi.Context {
+    if (ctx != null) return ctx;
+    var driver_ctx: abi.Context = null;
+    if (d.api.cuCtxGetCurrent(&driver_ctx) == abi.success) return driver_ctx;
+    return null;
+}
+
 fn validateDynamicSharedFor(ctx: abi.Context, f: Function, shared: u32, allow_contextless_host_mock: bool) Error!void {
     if (shared == 0) return;
     if (allow_contextless_host_mock and ctx == null) return;
-    const optin = sharedOptinFor(ctx);
+    const optin = sharedOptinFor(resolveContext(ctx, f.d));
     if (optin == 0 or shared > optin) {
         if (!@import("builtin").is_test) {
             std.log.err("cuda launch refused: dynamic shared memory {d} B exceeds device smem_optin {d} B ({s})", .{ shared, optin, f.d.functionName(f.handle) });
@@ -160,11 +180,14 @@ fn validateDynamicSharedFor(ctx: abi.Context, f: Function, shared: u32, allow_co
     }
 }
 
-/// Chokepoint validation for every CUDA launch and graph kernel node with dynamic shared memory.
-/// Production builds always fail closed when `optin == 0` (including when no context is current) or `shared > optin`.
-/// Contextless CPU mock-driver unit tests (`builtin.is_test` with `currentContext() == null`) pass through; any active context in tests still fails closed when unrecorded.
+/// Fails closed when dynamic shared memory exceeds `smem_optin` or is unrecorded; falls back to `cuCtxGetCurrent`.
 pub fn validateDynamicShared(f: Function, shared: u32) Error!void {
     return validateDynamicSharedFor(current_ctx, f, shared, @import("builtin").is_test);
+}
+
+/// Strict `validateDynamicShared` against a live or fake driver with `cuCtxGetCurrent` (no contextless test bypass).
+pub fn validateDynamicSharedLive(f: Function, shared: u32) Error!void {
+    return validateDynamicSharedFor(current_ctx, f, shared, false);
 }
 
 /// cuLaunchKernel for plain launches, cuLaunchKernelEx when a cluster, PDL or cooperative attribute is set.
@@ -272,23 +295,31 @@ test "dynamic shared memory guard fails closed when unrecorded and refuses launc
     const fake_ctx: abi.Context = @ptrFromInt(0x7000);
     const prior = currentContext();
     defer setCurrentContext(prior);
-    defer recordSharedOptin(fake_ctx, 0);
     const Fake = struct {
         var calls: usize = 0;
+        var driver_ctx: abi.Context = null;
+        var get_res: abi.Result = abi.success;
         fn launchFn(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
             calls += 1;
             return abi.success;
+        }
+        fn getCurrent(out: *abi.Context) callconv(.c) abi.Result {
+            out.* = driver_ctx;
+            return get_res;
         }
     };
     var d: driver.Driver = undefined;
     d.func_name = null;
     d.api.cuLaunchKernel = Fake.launchFn;
+    d.api.cuCtxGetCurrent = Fake.getCurrent;
     const f: Function = .{ .d = &d, .handle = @ptrFromInt(1) };
     const s: Stream = .{ .d = &d, .handle = @ptrFromInt(2) };
     var a: Args = .{};
 
-    // Production fail-closed contract when current context is null (optin == 0): shared > 0 refused, shared == 0 allowed.
+    // Production fail-closed check when current context is null: shared > 0 refused, shared == 0 allowed.
     setCurrentContext(null);
+    Fake.driver_ctx = null;
+    Fake.get_res = abi.success;
     try std.testing.expectEqual(@as(u32, 0), currentSharedOptin());
     try checkDynamicShared(0, 0);
     try std.testing.expectError(error.Invalid, checkDynamicShared(1, 0));
@@ -297,7 +328,6 @@ test "dynamic shared memory guard fails closed when unrecorded and refuses launc
 
     // Active context with no optin slot recorded: launch() fails closed for shared > 0, allows shared == 0.
     setCurrentContext(fake_ctx);
-    recordSharedOptin(fake_ctx, 0);
     try std.testing.expectEqual(@as(u32, 0), currentSharedOptin());
     Fake.calls = 0;
     try std.testing.expectError(error.Invalid, launch(f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 4096 }, s, &a));
@@ -306,7 +336,8 @@ test "dynamic shared memory guard fails closed when unrecorded and refuses launc
     try std.testing.expectEqual(@as(usize, 1), Fake.calls);
 
     // Recorded V100 96 KB opt-in ceiling: <= 98_304 allowed, 98_305 refused.
-    recordSharedOptin(fake_ctx, 98_304);
+    try retainSharedOptin(fake_ctx, 98_304);
+    defer _ = releaseSharedOptin(fake_ctx);
     try std.testing.expectEqual(@as(u32, 98_304), currentSharedOptin());
     try checkDynamicShared(98_304, currentSharedOptin());
     try std.testing.expectError(error.Invalid, checkDynamicShared(98_305, currentSharedOptin()));
@@ -315,4 +346,80 @@ test "dynamic shared memory guard fails closed when unrecorded and refuses launc
     try std.testing.expectEqual(@as(usize, 0), Fake.calls);
     try launch(f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_304 }, s, &a);
     try std.testing.expectEqual(@as(usize, 1), Fake.calls);
+}
+
+test "dynamic shared memory guard falls back to cuCtxGetCurrent on worker threads and fails closed on errors" {
+    const recorded_ctx: abi.Context = @ptrFromInt(0x7100);
+    const unknown_ctx: abi.Context = @ptrFromInt(0x7101);
+    try retainSharedOptin(recorded_ctx, 98_304);
+    defer _ = releaseSharedOptin(recorded_ctx);
+
+    const Fake = struct {
+        var driver_ctx: abi.Context = null;
+        var get_res: abi.Result = abi.success;
+        var get_calls: usize = 0;
+        fn getCurrent(out: *abi.Context) callconv(.c) abi.Result {
+            get_calls += 1;
+            out.* = driver_ctx;
+            return get_res;
+        }
+        fn worker(d: *const driver.Driver, out_err: *?anyerror) void {
+            const f: Function = .{ .d = d, .handle = @ptrFromInt(1) };
+            out_err.* = blk: {
+                if (currentContext() != null) break :blk error.UnexpectedContext;
+                driver_ctx = recorded_ctx;
+                get_res = abi.success;
+                validateDynamicSharedFor(currentContext(), f, 98_304, false) catch |e| break :blk e;
+                if (validateDynamicSharedFor(currentContext(), f, 98_305, false)) {
+                    break :blk error.ExpectedInvalid;
+                } else |e| if (e != error.Invalid) break :blk e;
+                if (currentContext() != null) break :blk error.UnexpectedPinnedContext;
+
+                driver_ctx = unknown_ctx;
+                if (validateDynamicSharedFor(currentContext(), f, 1, false)) {
+                    break :blk error.ExpectedInvalid;
+                } else |e| if (e != error.Invalid) break :blk e;
+
+                driver_ctx = recorded_ctx;
+                get_res = 1;
+                if (validateDynamicSharedFor(currentContext(), f, 1, false)) {
+                    break :blk error.ExpectedInvalid;
+                } else |e| if (e != error.Invalid) break :blk e;
+                validateDynamicSharedFor(currentContext(), f, 0, false) catch |e| break :blk e;
+                break :blk null;
+            };
+        }
+    };
+    var d: driver.Driver = undefined;
+    d.func_name = null;
+    d.api.cuCtxGetCurrent = Fake.getCurrent;
+    Fake.get_calls = 0;
+    var worker_err: ?anyerror = null;
+    const t = try std.Thread.spawn(.{}, Fake.worker, .{ &d, &worker_err });
+    t.join();
+    if (worker_err) |e| return e;
+    try std.testing.expectEqual(@as(usize, 4), Fake.get_calls);
+}
+
+test "shared_limits refcounts slots and refuses a 65th distinct live context without silent drops" {
+    const prior = currentContext();
+    defer setCurrentContext(prior);
+    var held: usize = 0;
+    defer for (0..held) |i| {
+        _ = releaseSharedOptin(@ptrFromInt(0x20000 + i));
+    };
+    for (0..64) |i| {
+        const ctx: abi.Context = @ptrFromInt(0x20000 + i);
+        try retainSharedOptin(ctx, 49_152 + @as(u32, @intCast(i)));
+        held += 1;
+    }
+    try std.testing.expectError(error.OutOfMemory, retainSharedOptin(@ptrFromInt(0x30000), 98_304));
+    // Re-retaining an existing context succeeds even when all 64 slots are occupied and survives one release.
+    const first: abi.Context = @ptrFromInt(0x20000);
+    try retainSharedOptin(first, 98_304);
+    try std.testing.expect(!releaseSharedOptin(first));
+    setCurrentContext(first);
+    try std.testing.expectEqual(@as(u32, 49_152), currentSharedOptin());
+    setCurrentContext(@ptrFromInt(0x2003f));
+    try std.testing.expectEqual(@as(u32, 49_152 + 63), currentSharedOptin());
 }

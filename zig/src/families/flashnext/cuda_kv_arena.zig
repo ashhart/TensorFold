@@ -226,6 +226,7 @@ pub const Arena = struct {
             const s: *Pieces = @ptrCast(@alignCast(ctx));
             const d = s.d.?;
             if (d.api.cuCtxSetCurrent(s.context) != cuda.abi.success) return false;
+            cuda.launch.setCurrentContext(s.context);
             return d.api.cuStreamCreate(&s.stream, 1) == cuda.abi.success; // CU_STREAM_NON_BLOCKING
         }
         fn zero(ctx: *anyopaque, at: u64, len: usize) anyerror!void {
@@ -237,6 +238,7 @@ pub const Arena = struct {
         fn leave(ctx: *anyopaque) void {
             const s: *Pieces = @ptrCast(@alignCast(ctx));
             _ = s.d.?.api.cuStreamDestroy_v2(s.stream);
+            cuda.launch.setCurrentContext(null);
         }
 
         fn hookAlloc(ctx: *anyopaque, len: usize) ?u64 {
@@ -526,4 +528,41 @@ test "without a device, or for one piece or less, the arena is one cuMemAlloc an
     var b = try Arena.alloc(std.testing.allocator, &d, piece_bytes, 0, null);
     try std.testing.expect(!b.lazy());
     b.free();
+}
+
+test "Arena.Pieces.enter updates launch.currentContext on worker threads and leave clears it" {
+    const FakeCtx = struct {
+        var set_ctx: cuda.abi.Context = null;
+        fn setCurrent(c: cuda.abi.Context) callconv(.c) cuda.abi.Result {
+            set_ctx = c;
+            return cuda.abi.success;
+        }
+        fn streamCreate(out: *cuda.abi.Stream, _: c_uint) callconv(.c) cuda.abi.Result {
+            out.* = @ptrFromInt(0x88);
+            return cuda.abi.success;
+        }
+        fn streamDestroy(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return cuda.abi.success;
+        }
+        fn worker(p: *Arena.Pieces, out_err: *?anyerror) void {
+            out_err.* = blk: {
+                if (!Arena.Pieces.enter(p)) break :blk error.EnterFailed;
+                if (cuda.launch.currentContext() != p.context) break :blk error.ContextNotTracked;
+                Arena.Pieces.leave(p);
+                if (cuda.launch.currentContext() != null) break :blk error.ContextNotCleared;
+                break :blk null;
+            };
+        }
+    };
+    var d: cuda.Driver = undefined;
+    d.api.cuCtxSetCurrent = FakeCtx.setCurrent;
+    d.api.cuStreamCreate = FakeCtx.streamCreate;
+    d.api.cuStreamDestroy_v2 = FakeCtx.streamDestroy;
+    const expected: cuda.abi.Context = @ptrFromInt(0x7200);
+    var p: Arena.Pieces = .{ .gpa = std.testing.allocator, .vmm = undefined, .d = &d, .context = expected };
+    var worker_err: ?anyerror = null;
+    const t = try std.Thread.spawn(.{}, FakeCtx.worker, .{ &p, &worker_err });
+    t.join();
+    if (worker_err) |e| return e;
+    try std.testing.expectEqual(expected, FakeCtx.set_ctx);
 }

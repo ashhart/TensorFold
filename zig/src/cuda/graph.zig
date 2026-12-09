@@ -150,7 +150,6 @@ test "Graph.addKernel and setKernel enforce fail-closed smem_optin guard" {
     const fake_ctx: abi.Context = @ptrFromInt(0x7001);
     const prior = launch.currentContext();
     defer launch.setCurrentContext(prior);
-    defer launch.recordSharedOptin(fake_ctx, 0);
     const Fake = struct {
         var add_calls: usize = 0;
         var set_calls: usize = 0;
@@ -174,13 +173,13 @@ test "Graph.addKernel and setKernel enforce fail-closed smem_optin guard" {
 
     // Unrecorded optin fails closed for shared > 0.
     launch.setCurrentContext(fake_ctx);
-    launch.recordSharedOptin(fake_ctx, 0);
     Fake.add_calls = 0;
     try std.testing.expectError(error.Invalid, g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 4096 }, &a));
     try std.testing.expectEqual(@as(usize, 0), Fake.add_calls);
 
     // Recorded V100 96 KB optin: > 98_304 refused, <= 98_304 allowed.
-    launch.recordSharedOptin(fake_ctx, 98_304);
+    try launch.retainSharedOptin(fake_ctx, 98_304);
+    defer _ = launch.releaseSharedOptin(fake_ctx);
     try std.testing.expectError(error.Invalid, g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_305 }, &a));
     try std.testing.expectEqual(@as(usize, 0), Fake.add_calls);
     const node = try g.addKernel(&.{}, f, .{ .grid = .{ .x = 1 }, .block = .{ .x = 32 }, .shared = 98_304 }, &a);
