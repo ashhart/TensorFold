@@ -19,7 +19,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.NotDFlash2Config, error.BadDFlash2Config, error.UnsupportedDFlash2Config => "--drafter: expected a Qwen4-35B-A3B DFlash2DraftModel checkpoint (5 layers, 2048 hidden, 16q/2kv, block 8, 248320 vocab)",
                 error.BadFlashNextKvPages, error.BadFlashNextPageTest, error.FlashNextPagesUnsupported, error.FlashNextCarveoutUnsupported, error.UnsupportedCheckpoint => explain(err),
                 error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass, error.FlashNextShareWithDrafter => explain(err),
-                error.BadFlashNextStatePages, error.FlashNextStatePagesNeedKvPages, error.PieceOverPage => explain(err),
+                error.BadFlashNextStatePages, error.FlashNextStatePagesNeedKvPages, error.FlashNextStatePagesWithShare, error.PieceOverPage => explain(err),
                 error.UnsupportedLearningFormat, error.TrainingOnCapturedGlue => explain(err),
                 error.VisionWithoutTower => @import("engine_api").visionWords("this Flash Next checkpoint", err),
                 else => null,
@@ -41,6 +41,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.KeptStateMismatch => "the prompt store's kept state did not match where its plan resumed this prompt: retry the request",
                 error.BadFlashNextStatePages => "TF_FLASHNEXT_STATE_PAGES takes 1 (states as pieces on pool pages) or 0",
                 error.FlashNextStatePagesNeedKvPages => "TF_FLASHNEXT_STATE_PAGES puts pool lanes' states on pages: set TF_FLASHNEXT_KV_PAGES too",
+                error.FlashNextStatePagesWithShare => "TF_KV_SHARE keeps each lane's states in its own buffer, not on pool pages: unset TF_FLASHNEXT_STATE_PAGES or TF_KV_SHARE",
                 error.PieceOverPage => "TF_FLASHNEXT_STATE_PAGES: a page must hold a lane's largest piece (a layer's 3 MiB state); the log above names the smallest page that does",
                 error.UnsupportedCheckpoint => "the checkpoint differs from the supported Flash Next CUDA layout; the log names its config field",
                 error.DecodeGraphWithDenseSplit => "TF_FLASHNEXT_DECODE_GRAPH is not qualified with the dense split: unset it or set TF_FLASHNEXT_SPLIT_DENSE=0",
@@ -71,6 +72,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.FlashNextShareNeedsPages,
                 error.FlashNextShareInPass,
                 error.FlashNextShareWithDrafter,
+                error.FlashNextStatePagesWithShare,
             }) |e|
                 try t.expect(open(e) != null);
             try t.expectEqualStrings(explain(error.UnsupportedLearningFormat).?, open(error.UnsupportedLearningFormat).?);

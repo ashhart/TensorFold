@@ -32,6 +32,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const in_pass = @import("cuda_lanes_snap.zig").NS(S).keepInPassSet();
             const decision = try @import("cuda_lanes_share.zig").NS(S).decide(try @import("core").kv_prompts.sharing(), page_tokens, o.tp, o.prompt_cache_gib, in_pass, use_dflash);
             const share = decision == .on;
+            const state_pages = try @import("cuda_kv_lanes.zig").NS(S).statePages();
+            if (state_pages and page_tokens == 0) return error.FlashNextStatePagesNeedKvPages;
+            if (state_pages and share) return error.FlashNextStatePagesWithShare; // a shared lane's states are its own
             // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
@@ -59,8 +62,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
-            const state_pages = try @import("cuda_kv_lanes.zig").NS(S).statePages();
-            if (state_pages and page_tokens == 0) return error.FlashNextStatePagesNeedKvPages;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
             const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
             // Each extra loop slot keeps a log unless TF_FLASHNEXT_LOOP_LATE=0 selects partial keep.
