@@ -168,7 +168,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer k.batch.unload();
                 k.lane = try k.qmm.function(cubin_qmm);
                 try k.lane.allowDynamicShared(qmm_smem);
-                k.tiles = try tk.TileKernels.load(d);
+                k.tiles = try tk.TileKernels.load(d, flashnext_geom.isQwen4Moe(S));
                 errdefer k.tiles.unload();
                 k.router = try cuda.grouped.Router.resolve(k.experts);
                 k.moe = try cuda.experts.RowsExperts.resolve(k.rows);

@@ -114,7 +114,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const up = hc_w.up.native orelse return false;
             return down.mode == .bf16 and up.mode == .bf16 and down.scale == 1.0 and up.scale == 1.0 and streams == 4 and
                 dims % 64 == 0 and down.k == wide and down.n == hc_w.n_down and down.n <= 336 and down.n % 2 == 0 and
-                up.k == low and low == 320 and up.n == wide;
+                up.k == low and (low == 320 or low == 256) and up.n == wide;
         }
 
         /// The down tile whose CTAs take the fewest waves over `sms`.
