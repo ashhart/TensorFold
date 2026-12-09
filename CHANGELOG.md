@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Unified-memory CUDA cold-open settle** (#7299, @joshuaswarren): re-read `/proc/meminfo` + per-CPU free pages on cold CUDA open while unified-memory free bytes are still climbing (up to 30 s, logging each reading), leaving switch preflight and post-load probes sleep-free (fixes #7189).
+
 - **Vulkan `sdpa_decode_native` two-level subgroup reduction** (#7292, @joshuaswarren): replace the 256-wide shared-memory reduction trees with a per-lane gather + 5-step `subgroupShuffleXor` butterfly (~20 -> ~5 barriers/dispatch, bit-identical under `precise`), add shared `vk.subgroup.lanes32` admission, and update `sdpa_shared_bytes` to 30,724 B (fixes #7290).
 
 - **Qwen4 Metal 4 NAX prefill/decode & QSA/HC/PLE optimizations** (#7266, @BobClawblaw): add fused EXL3 prefill Hadamard kernels, branchless 8bpw NAX decode, 16-byte-aligned `uint4` BF16 GEMV, `qwen4_embed_broadcast`, and QSA sparse NaN/row-offset fixes with full M1–M5 contract coverage.
