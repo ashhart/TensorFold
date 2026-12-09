@@ -287,6 +287,8 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `XPU_A8_BITS` | Exactly `4` or `8`, for the XPU quantization study; unset keeps the study's existing setting |
 | `XPU_DRAFTER` | A DFlash2 drafter folder path without control characters, read by the standalone `xpu-flashnext` runner (the server takes `--drafter`); set, Flash Next drafts with it instead of the MTP head (FP8 target only: a 4-bit target refuses the drafter); unset or blank keeps MTP drafts |
 | `XPU_DFLASH2_TAP_MODE` | Flash Next on XPU with a DFlash2 drafter: exactly `mean` or `mixed`; default `mixed` feeds the drafter the next layer's attention input, `mean` the mean of the four streams. It changes only what the drafter proposes; the target checks every draft |
+| `XPU_DF2_SHORTLIST` | Flash Next on XPU with a DFlash2 drafter: exactly `0` or `1`; default 0. `1` narrows the drafter's `lm_head` to 16-aligned Qwen4 vocabulary slices (`[0, 98304)` and `[248000, 248320)`) with per-stream hysteresis widening back to full vocabulary on sustained outside tokens |
+| `XPU_DF2_TP_TOPK` | Flash Next on XPU with a DFlash2 drafter at TP > 1: exactly `0` or `1`; default 0. `1` runs per-rank top-16 selection on each rank's vocabulary shard and merges `[nd, 16]` candidates on rank 0 instead of copying full-vocabulary logits over PCIe |
 | `LFM3_FUSE` | Whole u32 fusion mask; default 7 |
 | `TF_SLIDE_POCKET_KEY` | Exactly `auto`, `reply`, `subject` or `both`; default `auto` |
 | `TF_SLIDE_FIT_GIB` | Whole native-size nonnegative GiB count; default 4 |

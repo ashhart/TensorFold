@@ -34,6 +34,10 @@ pub const Options = struct {
     drafter: ?[]const u8 = null,
     /// XPU_DFLASH2_TAP_MODE: true (mixed, default) taps the next layer's attention input; false (mean) the streams.
     dflash2_tap_mixed: bool = true,
+    /// XPU_DF2_SHORTLIST=1: slices the DFlash2 LM head to Qwen4 shortlist ranges with automatic widening.
+    df2_shortlist: bool = false,
+    /// XPU_DF2_TP_TOPK=1: selects per-rank top-16 DFlash2 logits before merging on rank 0.
+    df2_tp_topk: bool = false,
     /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
     ctrl_fast: bool = false,
 };
@@ -61,7 +65,7 @@ pub const Engine = struct {
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
         const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast);
-        if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed) catch |err| {
+        if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();
             return err;
@@ -498,6 +502,7 @@ test {
     _ = @import("xpu_dflash2_config.zig");
     _ = @import("xpu_dflash2_test.zig");
     _ = @import("xpu_dflash2_mirror_test.zig");
+    _ = @import("xpu_df2_shortlist_test.zig");
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
