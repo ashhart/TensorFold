@@ -1,13 +1,18 @@
-//! lfm3.cl's split-K attention pair over 16-row tiles: rows are independent, so the bits stay; po/pm/pl hold a tile.
+//! lfm3.cl's split-K attention pair over row tiles: rows are independent, so the bits stay; po/pm/pl hold a tile.
 const std = @import("std");
 const rt = @import("rt.zig");
 
-/// Rows a tile's partials hold.
-pub const tile_rows: usize = 16;
+/// Bytes a tile's po (nq heads x maxc chunks x head_dim f32 a row) may take: a pass that fits is one tile.
+pub const budget: usize = 32 << 20;
+
+/// Rows a tile takes: the most whose po fits the budget, at least one.
+pub fn tileRows(nq: usize, maxc: usize, head_dim: usize) usize {
+    return @max(1, budget / (nq * maxc * head_dim * 4));
+}
 
 /// Partial scratch rows for passes of up to `max_rows` rows.
-pub fn scratchRows(max_rows: usize) usize {
-    return @min(max_rows, tile_rows);
+pub fn scratchRows(max_rows: usize, nq: usize, maxc: usize, head_dim: usize) usize {
+    return @min(max_rows, tileRows(nq, maxc, head_dim));
 }
 
 /// A pass's rows: q and out [rows, nq, head_dim] bf16, gate [rows, nq] bf16, device addresses; the first at pos0.
@@ -55,7 +60,7 @@ pub const Pair = struct {
     scale: f32,
 
     pub fn attention(p: Pair, a: Rows) !void {
-        try tilesOf(p, a, tile_rows);
+        try tilesOf(p, a, tileRows(p.nq, p.maxc, p.head_dim));
     }
 
     pub fn tile(p: Pair, t: Tile) !void {
@@ -211,19 +216,47 @@ test "attn tiles: 16-row tiles give the untiled pass's bits on random rows; a pl
             const a: Rows = .{ .q = 0, .gate = 0, .out = 0, .rows = rows, .pos0 = pos0 };
             const whole = try emuRun(gpa, emu, a, rows, false);
             defer gpa.free(whole);
-            const tiled = try emuRun(gpa, emu, a, scratchRows(rows), false);
+            const tiled = try emuRun(gpa, emu, a, @min(rows, 16), false);
             defer gpa.free(tiled);
             try std.testing.expectEqualSlices(u32, @ptrCast(whole), @ptrCast(tiled));
-            const planted = try emuRun(gpa, emu, a, scratchRows(rows), true);
+            const planted = try emuRun(gpa, emu, a, @min(rows, 16), true);
             defer gpa.free(planted);
             if (!std.mem.eql(u32, @ptrCast(whole), @ptrCast(planted))) planted_red += 1;
             // a tile's scratch only: the untiled pass over more rows than a tile refuses it
-            if (rows > tile_rows) {
+            if (rows > 16) {
                 var small = emu;
-                small.scratch_rows = tile_rows;
+                small.scratch_rows = 16;
                 try std.testing.expectError(error.ScratchRows, tilesOf(&small, a, rows));
             }
         }
     };
     try std.testing.expect(planted_red > 0);
+}
+
+/// Counts tiles and checks each fits the scratch the family sizes with scratchRows.
+const Count = struct {
+    nq: u32,
+    head_dim: u32,
+    chunk: u32 = 128,
+    window: u32 = 0,
+    scratch: usize,
+    tiles: usize = 0,
+
+    pub fn tile(c: *Count, t: Tile) !void {
+        if (t.rows > c.scratch) return error.ScratchRows;
+        c.tiles += 1;
+    }
+};
+
+test "attn tiles: a pass whose partials fit the budget is one tile (main's launches); longer ones tile under it" {
+    // nq, positions, pass rows, tiles: Qwen3-ASR 0.6B at 30 s, 2 min, 5 min; LFM3 128-row windows at 4096 and 32768
+    const cases = [_][4]usize{ .{ 16, 846, 397, 1 }, .{ 16, 2081, 1632, 7 }, .{ 16, 4397, 3948, 34 }, .{ 16, 4096, 128, 1 }, .{ 16, 32768, 128, 8 }, .{ 16, 32768, 1, 1 } };
+    for (cases) |k| {
+        const maxc = (k[1] + 127) / 128;
+        const rows = scratchRows(k[2], k[0], maxc, 128);
+        try std.testing.expect(rows * k[0] * maxc * 128 * 4 <= budget);
+        var c: Count = .{ .nq = @intCast(k[0]), .head_dim = 128, .scratch = rows };
+        try tilesOf(&c, .{ .q = 0, .gate = 0, .out = 0, .rows = k[2], .pos0 = 0 }, tileRows(k[0], maxc, 128));
+        try std.testing.expectEqual(k[3], c.tiles);
+    }
 }
