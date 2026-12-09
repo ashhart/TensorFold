@@ -106,8 +106,8 @@ pub fn main(init: std.process.Init) !u8 {
         gemma_list.deinit(a);
     }
     var kernels: std.ArrayList(g.Kernel) = .empty;
-    try @import("metal_tfq6.zig").collect(a, device, queue, o.only, &kernels);
-
+    const tfq6 = try @import("metal_tfq6.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer tfq6.destroy();
     try @import("metal_q27.zig").collectMixed(a, device, queue, o.only, &kernels);
     for (gemma.all_entries) |v| {
         if (!wanted(o, v.name)) continue;

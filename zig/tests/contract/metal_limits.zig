@@ -86,7 +86,7 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
     }
     if (std.mem.startsWith(u8, d.name, "metal TFQ6 ")) {
         if (!assemble) return undefined;
-        return .{ .decl = d, .function = fun, .here = sources.tfq6.source, .pre_m5 = sources.tfq6.source, .language = if (std.mem.indexOf(u8, d.name, " fallback ") != null) mtl.types.languageVersion(3, 1) else mtl.CompileOptions.mlx().language };
+        return .{ .decl = d, .function = fun, .here = sources.tfq6.source, .pre_m5 = sources.tfq6.source, .language = if (std.mem.indexOf(u8, d.name, " fallback ") != null) .{ 3, 1 } else null };
     }
     var text: []const u8 = undefined;
     var head: []const u8 = "";
