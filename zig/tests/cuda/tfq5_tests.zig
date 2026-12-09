@@ -311,6 +311,7 @@ pub fn run(gpu: check.Gpu) !void {
     try testTpGpuParity(gpu, &k5, tables, stream);
     try mixed_tests.testMixedRowblkParity(gpu, &k5, tables, stream, sm);
     try mixed_tests.testMoeParity(gpu, &k5, tables, stream);
+    try @import("tfq5_mma_width_tests.zig").run(gpu, k5.mod, tables, stream);
 }
 
 pub fn bench(gpu: check.Gpu) !void {
