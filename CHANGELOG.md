@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **XPU Flash Next**: add an alias-free `PhaseArena` for disjoint activation scratch phases, raise `XPU_CHUNK`/`XPU_CHUNK_SOLO` cap to 8,192 rows, and vectorize host PLE BF16/Q4 dequantization (#7349).
+
 - **XPU Flash Next**: eliminate register spill in `fn_moe_sh_up_dpas` on Intel Xe2 by streaming K-tiles through a single accumulator pass, bit-exact with `main` (#7348).
 
 - Qwen4: initialize native host cleanup hooks before opening the vision tower so vision startup failures unwind cleanly without reading uninitialized hook state (#7347). Thanks to @joshuaswarren.
