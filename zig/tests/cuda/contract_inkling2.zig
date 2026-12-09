@@ -1,4 +1,4 @@
-//! Inkling 2's CUDA kernels under the contract: attention, glue, experts, tower and projection groups, with controls.
+//! Inkling 2 CUDA contracts: attention, glue, experts, tower, projection groups and loop, with controls.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -13,6 +13,7 @@ pub const Set = struct {
     experts: @import("contract_inkling2_experts.zig").Set = .{},
     loop_math: @import("contract_inkling2_loop_math_extra.zig").Set = .{},
     group5: @import("contract_inkling2_group5.zig").Set = .{},
+    loop: @import("contract_inkling2_loop.zig").Set = .{},
 
     /// The set, its kernels appended to `list`.
     pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !*Set {
@@ -30,10 +31,14 @@ pub const Set = struct {
         try set.loop_math.init(gpu, s, a, list);
         errdefer set.loop_math.deinit();
         try set.group5.add(gpu, s, a, list);
+        errdefer set.group5.deinit();
+        try set.loop.init(gpu, s, a, list);
+        errdefer set.loop.deinit();
         return set;
     }
 
     pub fn deinit(set: *Set) void {
+        set.loop.deinit();
         set.group5.deinit();
         set.loop_math.deinit();
         set.experts.deinit();

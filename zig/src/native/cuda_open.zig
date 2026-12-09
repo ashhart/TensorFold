@@ -59,6 +59,16 @@ pub fn special(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *
     return .{ .opened = try lfm2.open(a, gpa, io, o, problem) };
 }
 
+/// The registry index `o` opens on: a family's own claim, then its model_type, then an alias, at the asked ranks.
+pub fn select(comptime registry: anytype, a: Allocator, io: std.Io, o: api.Open) ?usize {
+    const alias = @import("cuda_alias.zig");
+    inline for (registry, 0..) |F, i| if (ranked(F, o) and alias.claims(F, a, io, o.model_type, o.dir)) return i;
+    inline for (registry, 0..) |F, i| if (std.mem.eql(u8, o.model_type, F.model_type) and ranked(F, o)) return i;
+    const at = alias.which(o.model_type); // indexes the production registry, which is what `select` is called with
+    inline for (registry, 0..) |F, i| if (at == i and ranked(F, o)) return i;
+    return null;
+}
+
 /// A family that names its `ranks` (--tp) opens only at them; another family of its model_type takes the rest.
 pub fn ranked(comptime F: type, o: api.Open) bool {
     return !@hasDecl(F, "ranks") or o.tp == F.ranks;
@@ -141,4 +151,8 @@ test "isQwen4 routes 35B qwen4_moe NVFP4, Block-FP8 and BF16 without claiming 12
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
     try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"fp8\",\"weight_block_size\":[128,128]}," ++ body125 ++ "}" });
     try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+}
+
+test {
+    _ = @import("cuda_select_test.zig");
 }

@@ -29,3 +29,4 @@
 #include "contract_hy4_index_paged_controls.cuh"
 #include "contract_inkling2_controls.cuh"
 #include "contract_wrows_controls.cuh"
+#include "contract_inkling2_loop_controls.cuh"
