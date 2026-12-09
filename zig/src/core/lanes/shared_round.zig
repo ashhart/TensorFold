@@ -125,7 +125,21 @@ pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptim
         }
         try ask(e, requests);
     } else {
-        for (heads.items, budgets) |i, d| try e.draftLate(plans[i].stream, plans[i].position, outcomes[i].follow, outcomes[i].path, d);
+        // heads granted no drafts hold nothing: one call reads all their kept rows (serial heads still hold apart)
+        var zero: usize = 0;
+        for (budgets) |d| zero += @intFromBool(d == 0);
+        if (e.cfg.zero_streams and zero > 1) {
+            const requests = try a.alloc(be.DraftRequest, zero);
+            var n: usize = 0;
+            for (heads.items, budgets) |i, d| if (d == 0) {
+                const s = plans[i].stream;
+                requests[n] = .{ .stream = s, .follow = outcomes[i].follow, .rows = outcomes[i].path, .start = plans[i].position, .position = s.cache_len + 1, .depth = 0 };
+                n += 1;
+            };
+            try ask(e, requests);
+        }
+        for (heads.items, budgets) |i, d| if (d != 0 or zero <= 1 or !e.cfg.zero_streams)
+            try e.draftLate(plans[i].stream, plans[i].position, outcomes[i].follow, outcomes[i].path, d);
     }
     if (e.cfg.root_copies) for (heads.items, budgets) |i, *d| {
         if (plans[i].stream.next) |held| if (held.count == 0) {
