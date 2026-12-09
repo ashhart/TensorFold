@@ -15,6 +15,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import statistics
 import sys
 import time
@@ -289,38 +290,76 @@ def run_suite(
 
 def compare_reports(baseline: dict, candidate: dict, max_regression_pct: float = 0.0) -> list[str]:
     """Fail-closed comparison enforcing identical pack, checkpoint, exact_mode, exact outputs, and non-regression."""
-    errors: list[str] = []
-    if baseline.get("schema") != SCHEMA_RESULT or candidate.get("schema") != SCHEMA_RESULT:
-        errors.append("schema mismatch in benchmark reports")
+    if type(max_regression_pct) not in (int, float) or not 0 <= max_regression_pct <= 100:
+        return ["max_regression_pct must be a finite number between 0 and 100"]
+    errors = []
+    for label, report in (("baseline", baseline), ("candidate", candidate)):
+        error = _comparison_error(report)
+        if error:
+            errors.append(f"{label} {error}")
+    if errors:
         return errors
-    bm = baseline.get("metadata", {})
-    cm = candidate.get("metadata", {})
+    bm = baseline["metadata"]
+    cm = candidate["metadata"]
     for field in ("pack_sha256", "checkpoint", "exact_mode", "seed"):
-        if bm.get(field) != cm.get(field):
-            errors.append(f"metadata mismatch on {field}: baseline={bm.get(field)!r} candidate={cm.get(field)!r}")
+        if bm[field] != cm[field]:
+            errors.append(f"metadata mismatch on {field}: baseline={bm[field]!r} candidate={cm[field]!r}")
     if errors:
         return errors
 
-    b_cells = baseline.get("cells", {})
-    c_cells = candidate.get("cells", {})
+    b_cells = baseline["cells"]
+    c_cells = candidate["cells"]
     for name, b_cell in b_cells.items():
         if name not in c_cells:
             errors.append(f"candidate missing cell {name!r}")
             continue
         c_cell = c_cells[name]
-        if c_cell.get("exactness_sha256") != b_cell.get("exactness_sha256"):
+        if c_cell["exactness_sha256"] != b_cell["exactness_sha256"]:
             errors.append(f"exactness divergence in cell {name!r}")
-        if name == "concurrent" and not c_cell.get("serial_exact_ok", True):
-            errors.append("concurrent cell diverged from serial reference")
-        base_tok = float(b_cell.get("median_tok_s", 0.0))
-        cand_tok = float(c_cell.get("median_tok_s", 0.0))
-        if base_tok > 0.0:
-            floor = base_tok * (1.0 - max_regression_pct / 100.0)
-            if cand_tok < floor:
-                errors.append(
-                    f"cell {name!r} regressed: candidate {cand_tok:.2f} tok/s < floor {floor:.2f} tok/s (baseline {base_tok:.2f})"
-                )
+        base_tok = b_cell["median_tok_s"]
+        cand_tok = c_cell["median_tok_s"]
+        floor = base_tok * (1.0 - max_regression_pct / 100.0)
+        if cand_tok < floor:
+            errors.append(
+                f"cell {name!r} regressed: candidate {cand_tok:.2f} tok/s < floor {floor:.2f} tok/s (baseline {base_tok:.2f})"
+            )
     return errors
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _comparison_error(report: object) -> str | None:
+    """Validate the evidence consumed by comparison for each selected cell."""
+    if not isinstance(report, dict) or report.get("schema") != SCHEMA_RESULT:
+        return "has an invalid benchmark report schema"
+    metadata = report.get("metadata")
+    if not isinstance(metadata, dict):
+        return "is missing a metadata object"
+    if not _is_sha256(metadata.get("pack_sha256")):
+        return "metadata pack_sha256 must be a SHA-256 digest"
+    checkpoint = metadata.get("checkpoint")
+    if not isinstance(checkpoint, str) or not checkpoint.strip():
+        return "metadata checkpoint must be a non-empty string"
+    if metadata.get("exact_mode") not in ("greedy", "seeded"):
+        return "metadata exact_mode must be greedy or seeded"
+    if type(metadata.get("seed")) is not int:
+        return "metadata seed must be an integer"
+    cells = report.get("cells")
+    if not isinstance(cells, dict) or not cells:
+        return "must contain at least one benchmark cell"
+    for name, cell in cells.items():
+        if name not in ALL_CELLS or not isinstance(cell, dict):
+            return f"has an invalid benchmark cell {name!r}"
+        if not _is_sha256(cell.get("exactness_sha256")):
+            return f"cell {name!r} exactness_sha256 must be a SHA-256 digest"
+        rate = cell.get("median_tok_s")
+        if type(rate) not in (int, float) or not 0 < rate <= sys.float_info.max:
+            return f"cell {name!r} median_tok_s must be a finite positive number"
+        if name == "concurrent" and cell.get("serial_exact_ok") is not True:
+            return "concurrent cell requires serial_exact_ok=true"
+    return None
 
 
 def format_markdown(report: dict) -> str:
