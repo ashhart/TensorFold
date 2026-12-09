@@ -175,6 +175,8 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_GLM_GRAPHS` | Exactly `0` or `1`; default off (GLM verify windows replay as CUDA graphs); set on every rank |
 | `TF_GLM_INDEX_SHARE` | Exactly `0` or `1`; default off (a GLM shared verify window's streams over one kept prefix score its index pools once a run); set on every rank; refused beside `TF_GLM_GRAPHS=1` |
 | `TF_GLM_DSCORES` | Exactly `0` or `1`; default on (a GLM decode window's DSA index scores run on glm_index_scores; 0 keeps tf_glm_scores) |
+| `TF_GLM_ABSORB_MMA` | GLM on CUDA: exactly `0` or `1`; default off. `1` runs a 512-wide prompt's absorb and expand (64 rows or more, 16-byte aligned) as head-batched Tensor Core GEMMs; the sums take another order, so tokens can differ from the default |
+| `TF_GLM_FUSED_SPARSE` | GLM on CUDA: exactly `0` or `1`; default off. `1` sizes a 512-wide prefill's attention partials for its dense chunks only, and a larger sparse call runs its chunks in one fused kernel that merges in registers; byte equality with the default chunks and merge is a device contract check. Off keeps the default partials, chunks and merge |
 | `TF_GLM_MOE_DIRECT` | Exactly `0` or `1`; default off. On, a GLM decode window's EXL3 experts read the top-k kernel's flat picks and leave their slot rows in place, summed with the shared expert's row by one kernel: no row copies and no slot write, the same bytes (#3570) |
 | `TF_GLM_DFLASH2_LOG` | Whole unsigned 64-bit count of DFlash2 rounds whose drafts are logged; default 0 |
 | `TF_GLM_DFLASH_MAX_CTX` | Whole prompt length past which a Metal stream drafts with the MTP head instead of DFlash2; `0` drafts with DFlash2 at every length; default 32768 |

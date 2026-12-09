@@ -27,6 +27,8 @@ const switches = [_]Name{
     .{ .name = "TF_GLM_MOE_DIRECT" },
     .{ .name = "TF_GLM_WIDE_EXPERT_TILE" },
     .{ .name = "TF_GLM_PRICED_WINDOWS" },
+    .{ .name = "TF_GLM_ABSORB_MMA" },
+    .{ .name = "TF_GLM_FUSED_SPARSE" },
 };
 const counts = [_][:0]const u8{ "TF_GLM_DFLASH2_LOG", "TF_GLM_DFLASH_MAX_CTX" };
 const reals = [_][:0]const u8{"TF_GLM_DRAFT_CONFIDENCE"};

@@ -58,5 +58,6 @@ test "GLM frozen BF16 exports match every replacement and resource registration"
 
 test {
     _ = @import("tests/cuda/contract_glm_f32w_host.zig");
+    _ = @import("tests/cuda/contract_glm6251_sums.zig");
     _ = @import("tests/cuda/glm_loader_control.zig");
 }

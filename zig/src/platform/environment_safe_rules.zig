@@ -84,4 +84,6 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_VERIFY_OVERLAP", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (0 verifies on a serial encoder; default 1)" },
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
+    .{ .name = "TF_GLM_ABSORB_MMA", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; 1 runs prompt absorb_q and expand_v via head-batched Tensor Core GEMMs)" },
+    .{ .name = "TF_GLM_FUSED_SPARSE", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; 1 fuses a large prompt's sparse attention chunks and sizes partials for dense calls)" },
 };

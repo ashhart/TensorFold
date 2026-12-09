@@ -241,6 +241,7 @@ pub fn setFor(release: ?limits.Nvcc) limits.Nvcc {
 pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
     if (@import("window_rows_records.zig").unmeasuredLater(r.launch.name, release)) return none;
     if (@import("exl3_prompt_pending.zig").owns(r.launch.name)) return none;
+    if (@import("glm_latent_records.zig").owns(r.launch.name)) return none;
     if (release) |v| if (v.major == 13 and v.minor == 0) if (@import("measurements/main_130.zig").lookup(r.launch.name)) |u| return u;
     var u = r.usage;
     const rel = release orelse return u;
@@ -500,6 +501,7 @@ test {
     _ = @import("moss_image_cuda_records.zig");
     _ = @import("sparse_attention_records.zig");
     _ = @import("glm_kv_pending.zig");
+    _ = @import("glm_latent_records.zig");
     _ = @import("glm_launch_records.zig");
     _ = @import("minimax_cuda_records.zig");
     _ = @import("glm_f32w_pending.zig");
