@@ -133,8 +133,10 @@ inline void q27_prompt_step(thread Q27PromptRun& r, int kt, int kend, const devi
   y1 += simd_shuffle_xor(y1, 1); y1 += simd_shuffle_xor(y1, 8);
   if (x0 != -INFINITY) { r.l0 = r.l0 * f0 + y0; r.m0 = nm0; }
   if (x1 != -INFINITY) { r.l1 = r.l1 * f1 + y1; r.m1 = nm1; }
-  _Pragma("clang loop unroll(full)")
-  for (int j = 0; j < 8; j++) for (int i = 0; i < 4; i++) { r.O[j][i] *= f0; r.O[j][4 + i] *= f1; }
+  if (f0 != 1.0f || f1 != 1.0f) {
+    _Pragma("clang loop unroll(full)")
+    for (int j = 0; j < 8; j++) for (int i = 0; i < 4; i++) { r.O[j][i] *= f0; r.O[j][4 + i] *= f1; }
+  }
   _Pragma("clang loop unroll(full)")
   for (int j = 0; j < 8; j += 2) {
     q27_mma_o(r.O[j], r.O[j + 1], p0, q27_vfrag<EDGE, MASKED>(v + kt * PD + j * 16, fm, fn, kt, kend, mask), q27_vfrag<EDGE, MASKED>(v + kt * PD + (j + 1) * 16, fm, fn, kt, kend, mask));

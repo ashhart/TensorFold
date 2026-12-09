@@ -36,6 +36,7 @@ const ChunkNax = struct {
     pack: metal.Pipeline,
     wy: metal.Pipeline,
     recur: metal.Pipeline,
+    recur_marks: ?metal.Pipeline = null,
     scratch: metal.Buffer,
     max_r: usize,
 
@@ -55,6 +56,15 @@ const ChunkNax = struct {
         const recur = metal.Pipeline.initOptional(device, lib, "qwen4_gdn_chunk_recur_nax", false) catch return null;
         errdefer recur.deinit();
         if (pack.maxThreads() < 128 or wy.maxThreads() < 128 or recur.maxThreads() < 128) return null;
+        const recur_marks_raw = metal.Pipeline.initOptional(device, lib, "q27_gdn_chunk_recur_marks_nax", false) catch null;
+        const recur_marks: ?metal.Pipeline = if (recur_marks_raw) |rm| blk: {
+            if (rm.maxThreads() < 128) {
+                rm.deinit();
+                break :blk null;
+            }
+            break :blk rm;
+        } else null;
+        errdefer if (recur_marks) |rm| rm.deinit();
         const max_r = @max(@as(usize, 64), std.mem.alignForward(usize, capacity, 64));
         const max_nc = max_r / 64;
         const nv = shape.c.v_heads;
@@ -64,11 +74,12 @@ const ChunkNax = struct {
         const gend_b = nv * max_nc * 4;
         const total = mat_b * 6 + m_b + vec_b * 2 + gend_b + 256;
         const scratch = device.buffer(total, metal.ResourceOptions.private) catch return null;
-        return .{ .pack = pack, .wy = wy, .recur = recur, .scratch = scratch, .max_r = max_r };
+        return .{ .pack = pack, .wy = wy, .recur = recur, .recur_marks = recur_marks, .scratch = scratch, .max_r = max_r };
     }
 
     fn deinit(cn: *ChunkNax) void {
         cn.scratch.deinit();
+        if (cn.recur_marks) |rm| rm.deinit();
         cn.recur.deinit();
         cn.wy.deinit();
         cn.pack.deinit();
@@ -295,9 +306,17 @@ pub const Pool = struct {
         var scan = profile.begin(pool.profiler, input_encoder, .gdn_scan);
         errdefer scan.cancel();
         const wide = prompt and pool.budget.shape.c.dk == 128 and pool.budget.shape.c.dv % 4 == 0;
-        if (pool.marks) |m| {
+        const marks_aligned = if (pool.marks) |m| blk: {
             if (!wide) return error.BadPromptMarks;
-            try m.scan(layer, prepared, scan.encoder, pool.kernels.chain_wide_marks);
+            if (pool.chunk_nax == null or pool.chunk_nax.?.recur_marks == null or plan.host.segments.len != 1) break :blk false;
+            const seg = plan.host.segments[0];
+            if (seg.rows < 64 or seg.rows > pool.chunk_nax.?.max_r or layer != m.written or layer >= m.layers) break :blk false;
+            for (m.position.rows) |mr| if (mr != 0 and (mr % 64 != 0 or mr > seg.rows)) break :blk false;
+            break :blk true;
+        } else false;
+        if (pool.marks != null and !marks_aligned) {
+            if (!wide) return error.BadPromptMarks;
+            try pool.marks.?.scan(layer, prepared, scan.encoder, pool.kernels.chain_wide_marks);
         } else if (wide and plan.host.segments.len == 1 and pool.chunk_nax != null and plan.host.segments[0].rows >= 64 and plan.host.segments[0].rows <= pool.chunk_nax.?.max_r) {
             const cn = pool.chunk_nax.?;
             const seg = plan.host.segments[0];
@@ -348,14 +367,28 @@ pub const Pool = struct {
             se.dispatchGroups(.{ .width = c.v_heads, .height = nc, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
             se.barrier();
 
-            se.setPipeline(cn.recur);
-            se.setBuffer(prepared.b.state.buffer, prepared.b.state.offset + @as(usize, seg.state_slot) * state_bytes, 0);
-            se.setBuffer(cn.scratch, 0, 1);
-            se.setBuffer(prepared.b.recurrent.buffer, prepared.b.recurrent.offset + first * c.v_heads * 128 * 2, 2);
-            se.setBuffer(prepared.b.next_state.buffer, prepared.b.next_state.offset + @as(usize, seg.next_slot) * state_bytes, 3);
-            se.setValue(cargs, 4);
-            se.dispatchGroups(.{ .width = 4, .height = c.v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
-            se.barrier();
+            if (marks_aligned) {
+                const m = pool.marks.?;
+                se.setPipeline(cn.recur_marks.?);
+                se.setBuffer(prepared.b.state.buffer, prepared.b.state.offset + @as(usize, seg.state_slot) * state_bytes, 0);
+                se.setBuffer(cn.scratch, 0, 1);
+                se.setBuffer(prepared.b.recurrent.buffer, prepared.b.recurrent.offset + first * c.v_heads * 128 * 2, 2);
+                se.setBuffer(prepared.b.next_state.buffer, prepared.b.next_state.offset + @as(usize, seg.next_slot) * state_bytes, 3);
+                se.setValue(cargs, 4);
+                se.setBuffer(m.list, 0, 5);
+                se.setBuffer(m.state, layer * @import("prompt_marks.zig").limit * m.state_bytes, 6);
+                se.dispatchGroups(.{ .width = 4, .height = c.v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                se.barrier();
+            } else {
+                se.setPipeline(cn.recur);
+                se.setBuffer(prepared.b.state.buffer, prepared.b.state.offset + @as(usize, seg.state_slot) * state_bytes, 0);
+                se.setBuffer(cn.scratch, 0, 1);
+                se.setBuffer(prepared.b.recurrent.buffer, prepared.b.recurrent.offset + first * c.v_heads * 128 * 2, 2);
+                se.setBuffer(prepared.b.next_state.buffer, prepared.b.next_state.offset + @as(usize, seg.next_slot) * state_bytes, 3);
+                se.setValue(cargs, 4);
+                se.dispatchGroups(.{ .width = 4, .height = c.v_heads, .depth = 1 }, .{ .width = 128, .height = 1, .depth = 1 });
+                se.barrier();
+            }
         } else prepared.scanChain(scan.encoder, if (wide) pool.kernels.chain_wide else pool.kernels.chain, wide);
         try scan.end();
         var gate = profile.begin(pool.profiler, input_encoder, .gdn_gate);

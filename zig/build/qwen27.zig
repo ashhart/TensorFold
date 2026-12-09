@@ -33,6 +33,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, metal: *st
         .{ "bf16_nax", "zig/kernels/metal/qwen4/bf16_nax.metal" },
         .{ "moe_exl3", "zig/kernels/metal/qwen4/moe_exl3.metal" },
         .{ "moe_exl3_nax", "zig/kernels/metal/qwen4/moe_exl3_nax.metal" },
+        .{ "moe_exl3_nax_fused", "zig/kernels/metal/qwen4/moe_exl3_nax_fused.metal" },
         .{ "gdn_chunk_nax", "zig/kernels/metal/qwen4/gdn_chunk_nax.metal" },
         .{ "gdn_chunk_nax_recur", "zig/kernels/metal/qwen4/gdn_chunk_nax_recur.metal" },
     }) |extra| {

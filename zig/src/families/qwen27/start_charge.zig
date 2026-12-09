@@ -29,7 +29,7 @@ pub fn fit(c: Config, capacity: u32, window: u32, streams: u32, units: bool, rin
 pub fn rows(f: memory.Fit, generation: u32, window: u32, value: ?[]const u8) !u32 {
     const geometry = try Geometry.fromConfig(f.config, f.shared);
     const wanted = if (f.config.exl3 and f.config.moe() and generation >= 17)
-        prompt_rows.override(value) orelse 2048
+        prompt_rows.override(value) orelse 4096
     else if (f.config.looped)
         prompt_rows.requestedModel(generation, f.config.moe(), f.config.looped, value)
     else
