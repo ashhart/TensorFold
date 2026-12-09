@@ -24,7 +24,7 @@ pub fn spec(control: bool) c.Spec {
 }
 
 pub fn scalar(x: f64) f64 {
-    const r = if (x > 0) x else 0;
+    const r = if ((@as(u64, @bitCast(x)) & 0x7fff_ffff_ffff_ffff) > 0x7ff0_0000_0000_0000) 0 else if (x > 0) x else 0;
     return r * r;
 }
 
@@ -115,7 +115,7 @@ pub const Relu = struct {
 test "Ergo activation: every BF16 input agrees with one float64 square and final RNE" {
     for (0..65536) |i| {
         const v = c.fromBf16(@intCast(i));
-        const r: f32 = if (v > 0) v else 0;
+        const r: f32 = if ((@as(u32, @bitCast(v)) & 0x7fff_ffff) > 0x7f80_0000) 0 else if (v > 0) v else 0;
         const expected = c.toBf16(@floatCast(scalar(v)));
         try std.testing.expectEqual(expected, c.toBf16(r * r));
     }
