@@ -48,11 +48,11 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     const metal_draft = b.step("test-qwen4-dflash2-metal-host", "Actual scalar Metal bodies against the serial host kernels");
     metal_draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2 Metal"} })).step);
     const draft = b.step("test-qwen4-dflash2-host", "DFlash2 binding, kernels and exact synthetic lanes without a GPU");
-    draft.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} })).step);
+    _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
-    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+    _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
     const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);

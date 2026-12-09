@@ -22,7 +22,11 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     for ([_]*std.Build.Module{ cuda, mods.core, mods.lanes, mods.nemotron, mods.qwen35, mods.qwen_vision, flashnextModule(b, host, .debug, cuda, mods.core, mods.lanes, mods.qwen_vision, mods.api), lfm2Module(b, host, .debug, cuda, mods.core), mods.radio, mods.nemo_audio, mods.heat, mods.tokenizer, template, native_modules.api, native, stagger(b, host, .debug) }) |m| {
         // The native root compiles every family's open, including Muse's POSIX TP session.
         if (host.result.os.tag == .windows and m == native) continue;
-        step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+        if (m == native_modules.api or m == native) {
+            _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 4);
+        } else {
+            step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
+        }
     }
     const selected = b.option([]const u8, "modelopt-host-filter", "One portable ModelOpt regression") orelse "modelopt host:";
     const run = b.addRunArtifact(b.addTest(.{ .root_module = mods.nemotron, .filters = &.{selected} }));
