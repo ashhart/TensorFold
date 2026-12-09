@@ -14,7 +14,6 @@ const load_admission = @import("load_admission.zig");
 const tfq3 = @import("tfq3.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const D = fz.D;
 const WIDE = fz.WIDE;
 const LAYERS = fz.LAYERS;
 const VOCAB = fz.VOCAB;
@@ -509,8 +508,8 @@ fn finishLoad(context: Construction, r: *Run) !*Engine {
     const ane_loaded: u32 = if (m.ane) |sh| sh.columns else 0;
     std.log.info("flashnext: Neural Engine shared-expert share requested_columns={d} loaded_columns={d} loaded={any} exact_output_qualified={any}", .{ ane_columns, ane_loaded, m.ane != null, ane_policy.exact_output_qualified });
     const ew = m.embed_w orelse [2]usize{ 6, 32 }; // the embedding's bits and group: its kernel reads row id of each
-    for ([_][]const u8{ "weight", "scales", "biases" }, [_]usize{ D * ew[0] / 8, D / ew[1] * 2, D / ew[1] * 2 }) |part, row| {
-        const name = try std.fmt.allocPrint(arena, "language_model.model.embed_tokens.{s}", .{part});
+    for ([_][]const u8{ "weight", "scales", "biases" }, [_]usize{ d * ew[0] / 8, d / ew[1] * 2, d / ew[1] * 2 }) |part, row| {
+        const name = try index_mod.embedName(arena, r.text_root, part); // the shape's rows, under the load's own names
         if ((try r.entry(name)).len < VOCAB * row) return error.InvalidAffineShape; // fewer than VOCAB rows
     }
     e.pr2 = e.pr;
