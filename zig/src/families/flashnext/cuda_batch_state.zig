@@ -210,6 +210,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const ple_lane_bytes = sizes.ple_lane_bytes;
         pub const ple_lanes_bytes = sizes.ple_lanes_bytes;
         pub const tap_lanes_bytes = sizes.tap_lanes_bytes;
+        pub const allExl3Prompt = sizes.allExl3Prompt;
         const hcPartBytes = sizes.hcPartBytes;
         const partRows = sizes.partRows;
 
@@ -436,8 +437,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.shared_up = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_act = try s.add(gpa, d, cap * z.shared * 2);
                 s.shared_out = try s.add(gpa, d, cap * dims * 4);
-                s.moe_act = try s.add(gpa, d, sizes.moeActBytes(cap, z.slots));
-                if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots));
+                s.moe_act = try s.add(gpa, d, sizes.moeActBytesFor(cap, z.slots, z.exl3_prompt));
+                if (z.exl3) s.exl3_scratch = try s.add(gpa, d, sizes.exl3Bytes(cap, z.slots, z.exl3_prompt));
                 s.y = try s.add(gpa, d, (pairs + sizes.extraMoeRows(z.tp) * z.slots) * dims * 4); // exchange pad rows
                 s.branch = try s.add(gpa, d, cap * dims * 2);
                 s.moe_f32 = try s.add(gpa, d, (cap + sizes.extraMoeRows(z.tp)) * dims * 4);

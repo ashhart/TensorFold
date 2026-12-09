@@ -85,6 +85,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer kernels.unload();
                 var scratch = try Scratch.init(driver, !e.batch_k.native_lane.clusters);
                 errdefer scratch.deinit();
+                try ops.ropeInit(&kernels, e.stream.*, config.theta, scratch.inv_pow.ptr);
+                try e.stream.synchronize();
                 var verify_ops = try verify_mod.Verify.init(gpa, driver);
                 errdefer verify_ops.deinit(gpa);
                 const self = try gpa.create(Drafter);
@@ -143,6 +145,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const need = e.batch_k.native_lane.partBytes(rows, w);
                 if (need > self.scratch.qmm_part.len) return error.DFlash2Shape;
                 try e.batch_k.nativeMatmul(stream, x, w.k, rows, w, out, self.scratch.qmm_part.ptr, .bf16);
+            }
+
+            pub fn linearGroup(self: *const Drafter, e: *const prompt.Engine, stream: cuda.Stream, ws: []const cuda.qmmf.Weight, x: u64, outs: []const u64, rows: usize) !void {
+                if (e.batch_k.native_group) |ng| if (cuda.qmmf_group.plan(e.batch_k.native_lane, ws, outs, rows)) |sh| {
+                    return ng.launch(stream, x, rows, ws[0].k, sh, e.batch_k.native_lane.pdl);
+                };
+                for (ws, outs) |w, o| try self.linear(e, stream, w, x, o, rows);
             }
 
             fn absorbRows(self: *Drafter, e: *const prompt.Engine, stream: cuda.Stream, lane: *Lane, taps_ptr: u64, start: u64, rows: usize) !void {
@@ -209,7 +218,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             pub fn verify(self: *const Drafter, comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seq: *prompt.Seq, d: *mtp.Draft, lane: *Lane, ids: []const u32) !void {
                 if (ids.len > lane.taps_cap or ids.len > e.chunk) return error.WindowTooWide;
-                return verify_mod.verify(Tri, tri, e, stream, seq, d, self.config.tapSpec(lane.taps.ptr), ids);
+                return verify_mod.verify(Tri, tri, e, stream, seq, d, &self.verify_ops, self.config.tapSpec(lane.taps.ptr), ids);
             }
 
             pub fn verifyMany(self: *const Drafter, comptime Tri: type, tri: Tri, e: *prompt.Engine, stream: cuda.Stream, seqs: []const *prompt.Seq, ds: []const *mtp.Draft, lanes_in: []const *Lane, idss: []const []const u32, out: u64) !void {
@@ -276,18 +285,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     try ops.norm(&self.kernels, stream, s.resid.ptr, s.yc.ptr, layer.in_norm, s.x.ptr, cfg.block_size, i > 0, &self.config);
                     try self.linear(e, stream, layer.attn_conv.proj.native.?, s.x.ptr, s.dyn.ptr, cfg.block_size);
                     try ops.conv(&self.kernels, stream, s.x.ptr, s.dyn.ptr, layer.attn_conv.base, s.xc.ptr, cfg.block_size, 0);
-                    try self.linear(e, stream, layer.q_proj.native.?, s.xc.ptr, s.q_raw.ptr, cfg.block_size);
-                    try self.linear(e, stream, layer.k_proj.native.?, s.xc.ptr, s.k_raw.ptr, cfg.block_size);
-                    try self.linear(e, stream, layer.v_proj.native.?, s.xc.ptr, s.v_raw.ptr, cfg.block_size);
-                    try ops.blockQkv(&self.kernels, stream, s.q_raw.ptr, s.k_raw.ptr, s.v_raw.ptr, layer.q_norm, layer.k_norm, s.meta.ptr, s.q.ptr, s.kb.ptr, s.vb.ptr, &self.config);
+                    try self.linearGroup(e, stream, &.{ layer.q_proj.native.?, layer.k_proj.native.?, layer.v_proj.native.? }, s.xc.ptr, &.{ s.q_raw.ptr, s.k_raw.ptr, s.v_raw.ptr }, cfg.block_size);
+                    try ops.blockQkv(&self.kernels, stream, s.q_raw.ptr, s.k_raw.ptr, s.v_raw.ptr, layer.q_norm, layer.k_norm, s.inv_pow.ptr, s.meta.ptr, s.q.ptr, s.kb.ptr, s.vb.ptr, &self.config);
                     try ops.attend(&self.kernels, stream, s.q.ptr, s.kb.ptr, s.vb.ptr, lane.k[i].ptr, lane.v[i].ptr, s.meta.ptr, s.part.ptr, s.attn.ptr, a);
                     try self.linear(e, stream, layer.o_proj.native.?, s.attn.ptr, s.y.ptr, cfg.block_size);
                     try ops.conv(&self.kernels, stream, s.y.ptr, s.dyn.ptr, layer.attn_conv.base, s.yc.ptr, cfg.block_size, 1);
                     try ops.norm(&self.kernels, stream, s.resid.ptr, s.yc.ptr, layer.post_norm, s.x.ptr, cfg.block_size, true, &self.config);
                     try self.linear(e, stream, layer.mlp_conv.proj.native.?, s.x.ptr, s.dyn.ptr, cfg.block_size);
                     try ops.conv(&self.kernels, stream, s.x.ptr, s.dyn.ptr, layer.mlp_conv.base, s.xc.ptr, cfg.block_size, 0);
-                    try self.linear(e, stream, layer.gate_proj.native.?, s.xc.ptr, s.gate.ptr, cfg.block_size);
-                    try self.linear(e, stream, layer.up_proj.native.?, s.xc.ptr, s.up.ptr, cfg.block_size);
+                    try self.linearGroup(e, stream, &.{ layer.gate_proj.native.?, layer.up_proj.native.? }, s.xc.ptr, &.{ s.gate.ptr, s.up.ptr }, cfg.block_size);
                     try ops.silu(&self.kernels, stream, s.gate.ptr, s.up.ptr, s.act.ptr, cfg.block_size * cfg.intermediate);
                     try self.linear(e, stream, layer.down_proj.native.?, s.act.ptr, s.y.ptr, cfg.block_size);
                     try ops.conv(&self.kernels, stream, s.y.ptr, s.dyn.ptr, layer.mlp_conv.base, s.yc.ptr, cfg.block_size, 1);
@@ -296,7 +302,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const x_draft = s.x.ptr + cfg.hidden * 2;
                 try self.linear(e, stream, e.head_q.native.?, x_draft, s.logits.ptr, cfg.draft_rows);
                 try self.linear(e, stream, self.loaded.hidden_proj.native.?, x_draft, s.hid.ptr, cfg.draft_rows);
-                try ops.topk(&self.kernels, stream, s.logits.ptr, s.tval.ptr, s.tid.ptr, cfg.draft_rows);
+                try ops.topk(&self.kernels, stream, s.logits.ptr, s.tpv.ptr, s.tpi.ptr, s.tpnf.ptr, s.tval.ptr, s.tid.ptr, cfg.draft_rows);
                 try ops.walkSampled(&self.kernels, stream, s.tval.ptr, s.tid.ptr, s.hid.ptr, self.loaded.pred_cb, self.loaded.succ_cb, s.sample.ptr, s.seq.ptr, &self.config);
             }
 
