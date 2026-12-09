@@ -244,15 +244,76 @@ test "GLM warm peers: link graphs outside a ring of four refuse before NCCL; unn
         var g = Fake.group(0, world);
         Fake.reset();
         var why: []const u8 = "";
-        for ([_]?[]const u8{ null, " " }) |unset| try warm.openLinks(undefined, &g, peers, unset, &why);
+        for ([_]?[]const u8{ null, " " }) |unset| try warm.openLinks(t.io, undefined, &g, peers, unset, &why);
         try t.expectEqualStrings("", why);
-        try t.expectError(error.LinkGraphsUnused, warm.openLinks(undefined, &g, peers, "p.xml,n.xml", &why));
+        try t.expectError(error.LinkGraphsUnused, warm.openLinks(t.io, undefined, &g, peers, "p.xml,n.xml", &why));
         try t.expect(std.mem.indexOf(u8, why, "TF_GLM_PREFILL_REDUCE=ring") != null);
-        try t.expectError(error.LinkGraphs, warm.openLinks(undefined, &g, peers, "p.xml", &why));
+        try t.expectError(error.LinkGraphs, warm.openLinks(t.io, undefined, &g, peers, "p.xml", &why));
         try t.expect(std.mem.indexOf(u8, why, "prev.xml,next.xml") != null);
         try t.expectEqual(@as(usize, 0), Fake.count);
         try t.expect(g.links == null);
     };
+}
+
+test "GLM warm peers: the links' vote opens on every rank's fitting files, none on none, and refuses any unfit rank" {
+    const tally = cuda.ring_links.tally;
+    try t.expect(try tally(&.{ 1, 1, 1, 1 }));
+    try t.expect(!try tally(&.{ 0, 0, 0, 0 }));
+    try t.expectError(error.LinkGraphsDiffer, tally(&.{ 1, 0, 1, 1 }));
+    try t.expectError(error.LinkGraphsUnfit, tally(&.{ 1, 1, 2, 1 }));
+    try t.expectError(error.LinkGraphsUnfit, tally(&.{ 0, 2, 0, 0 }));
+}
+
+test "GLM warm peers: a link file's gpu entries name its end of the link, or no rank" {
+    const next =
+        \\<graphs version="1">
+        \\  <graph id="0" pattern="4" crossnic="1" nchannels="2">
+        \\    <channel>
+        \\      <net dev="1"/>
+        \\      <gpu dev="0" rank="0"/>
+        \\      <net dev="1"/>
+        \\    </channel>
+        \\    <channel>
+        \\      <net dev="3"/>
+        \\      <gpu dev="0" rank="0"/>
+        \\      <net dev="3"/>
+        \\    </channel>
+        \\  </graph>
+        \\</graphs>
+    ;
+    try t.expect(warm.names(next, 0));
+    try t.expect(!warm.names(next, 1));
+    try t.expect(warm.names("<gpu dev='0' rank='1'/>", 1));
+    try t.expect(warm.names("<gpu dev=\"0\"/>", 1)); // NCCL finds this rank's GPU by dev
+    try t.expect(!warm.names("<gpu dev=\"0\" rank=\"0\"/><gpu dev=\"0\" rank=\"1\"/>", 0));
+    for ([_][]const u8{ "<gpu dev=\"0\" rank=0/>", "<gpu dev=\"0\" rank=\"x\"/>", "<gpu dev=\"0\" rank=\"0" }) |bad|
+        try t.expect(!warm.names(bad, 0));
+}
+
+test "GLM warm peers: each rank reads its two link files before the vote; swapped, missing or empty doesn't fit" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "prev.xml", .data = "<gpu dev=\"0\" rank=\"1\"/>" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "next.xml", .data = "<gpu dev=\"0\" rank=\"0\"/>" });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "empty.xml", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    var paths: [4][]const u8 = undefined;
+    for (&paths, [_][]const u8{ "prev.xml", "next.xml", "empty.xml", "gone.xml" }) |*p, name| p.* = try std.fs.path.join(t.allocator, &.{ dir, name });
+    defer for (paths) |p| t.allocator.free(p);
+    const prev, const next, const empty, const gone = paths;
+    var why: []const u8 = "";
+    try t.expect(warm.fits(t.io, .{ prev, next }, &why));
+    try t.expectEqualStrings("", why);
+    try t.expect(!warm.fits(t.io, .{ next, prev }, &why));
+    try t.expect(std.mem.indexOf(u8, why, "needs rank=\"1\"") != null);
+    try t.expect(!warm.fits(t.io, .{ prev, prev }, &why));
+    try t.expect(std.mem.indexOf(u8, why, "needs rank=\"0\"") != null);
+    for ([_][]const u8{ empty, gone }) |bad| {
+        why = "";
+        try t.expect(!warm.fits(t.io, .{ prev, bad }, &why));
+        try t.expect(std.mem.indexOf(u8, why, "missing, empty") != null);
+    }
 }
 
 test {

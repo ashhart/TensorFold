@@ -19,8 +19,8 @@ pub fn plan(rank: usize, call: usize) struct { color: c_int, key: c_int, next: b
     return .{ .color = @intCast(color), .key = if (next) 0 else 1, .next = next };
 }
 
-/// Every rank of four calls it over `comm`. Null when no rank names the graphs (prev, next); a refusal when some do.
-pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, world: usize, graphs: ?[2][]const u8) !?Links {
+/// Every rank of four calls it: null when none names graphs, a refusal when some do or a rank's files don't `fit`.
+pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, world: usize, graphs: ?[2][]const u8, fit: bool) !?Links {
     if (world != 4 or rank >= world) return error.BadWorld;
     var paths: [2][512]u8 = undefined;
     var named: [2][:0]const u8 = undefined;
@@ -29,9 +29,8 @@ pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, 
     };
     var saved: [512]u8 = undefined;
     const was = if (sys.getenv("NCCL_GRAPH_FILE")) |v| std.fmt.bufPrintSentinel(&saved, "{s}", .{v}, 0) catch return error.GraphPathTooLong else null;
-    const votes = try vote(lib, d, comm, rank, graphs != null);
-    if (votes == 0) return null;
-    if (votes != world) return error.LinkGraphsDiffer;
+    const votes = try vote(lib, d, comm, rank, if (graphs == null) 0 else if (fit) 1 else 2);
+    if (!try tally(&votes)) return null;
     var out: Links = .{ .prev = null, .next = null };
     errdefer close(lib, &out);
     defer _ = if (was) |v| sys.env.setenv("NCCL_GRAPH_FILE", v, 1) else sys.env.unsetenv("NCCL_GRAPH_FILE");
@@ -46,20 +45,29 @@ pub fn open(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, 
     return out;
 }
 
-/// How many ranks have both graphs: one byte from each over `comm`, the same count on every rank.
-fn vote(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, yes: bool) !usize {
+/// Each rank's byte over `comm` (0 no graphs, 1 graphs that fit, 2 graphs that don't), the same four on every rank.
+fn vote(lib: *const nccl.Library, d: *const driver.Driver, comm: nccl.Comm, rank: usize, mine: u8) ![4]u8 {
     var s = try stream_.Stream.init(d, false);
     defer s.deinit();
     var dev = try memory.DeviceBuffer.alloc(d, 4);
     defer dev.free();
-    try dev.uploadAsync(rank, &.{@intFromBool(yes)}, s.handle);
+    try dev.uploadAsync(rank, &.{mine}, s.handle);
     try lib.check(lib.api.ncclAllGather(dev.ptr + rank, dev.ptr, 1, .u8, comm, s.handle), "ncclAllGather");
     try s.synchronize();
     var all: [4]u8 = undefined;
     try dev.download(0, &all);
-    var n: usize = 0;
-    for (all) |v| n += v;
-    return n;
+    return all;
+}
+
+/// The votes' verdict, alike on every rank: open the links (true), none named (false), or a refusal.
+pub fn tally(votes: []const u8) error{ LinkGraphsUnfit, LinkGraphsDiffer }!bool {
+    var named: usize = 0;
+    for (votes) |v| {
+        if (v == 2) return error.LinkGraphsUnfit;
+        named += @intFromBool(v != 0);
+    }
+    if (named == 0) return false;
+    return if (named == votes.len) true else error.LinkGraphsDiffer;
 }
 
 pub fn close(lib: *const nccl.Library, l: *Links) void {

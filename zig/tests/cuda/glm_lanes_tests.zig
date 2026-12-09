@@ -79,7 +79,7 @@ pub fn ringLinks(gpu: Gpu, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, 
     var group: cuda.tp_group.Group = .{ .lib = lib.*, .comm = comm, .rank = @intCast(rank), .world = @intCast(world) };
     var problem: []const u8 = "";
     const link_graphs = @import("sys").environment.rawText("TF_GLM_LINK_GRAPHS");
-    warm.openLinks(gpu.d, &group, .of(set.split, set.ring), link_graphs, &problem) catch |err| {
+    warm.openLinks(gpu.io, gpu.d, &group, .of(set.split, set.ring), link_graphs, &problem) catch |err| {
         std.debug.print("REFUSE TF_GLM_LINK_GRAPHS=\"{f}\": {s}\n", .{ std.zig.fmtString(link_graphs orelse ""), problem });
         return err;
     };

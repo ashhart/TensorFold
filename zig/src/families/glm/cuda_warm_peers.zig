@@ -21,7 +21,7 @@ pub const Peers = enum {
 pub fn start(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, diag: *const cuda.p2p_report.Session) !void {
     var why: []const u8 = "";
     const value = @import("sys").environment.rawText("TF_GLM_LINK_GRAPHS");
-    openLinks(d, g, peers, value, &why) catch |err| {
+    openLinks(io, d, g, peers, value, &why) catch |err| {
         if (why.len > 0) std.log.err("TF_GLM_LINK_GRAPHS=\"{f}\": {s}", .{ std.zig.fmtString(value orelse ""), why });
         return err;
     };
@@ -29,7 +29,7 @@ pub fn start(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: 
 }
 
 /// TF_GLM_LINK_GRAPHS (`value`), each link's NCCL graph, on a ring of four: its links (ring_links), every rank or none.
-pub fn openLinks(d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, value: ?[]const u8, problem: *[]const u8) !void {
+pub fn openLinks(io: std.Io, d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, value: ?[]const u8, problem: *[]const u8) !void {
     const named = graphs(value) catch |err| {
         problem.* = "expected two NCCL graph files, the previous link's then the next one's (prev.xml,next.xml)";
         return err;
@@ -39,10 +39,51 @@ pub fn openLinks(d: *const cuda.Driver, g: *cuda.tp_group.Group, peers: Peers, v
         problem.* = "links carry TF_GLM_PREFILL_REDUCE=ring or bi on four ranks";
         return error.LinkGraphsUnused;
     }
-    g.links = cuda.ring_links.open(&g.lib, d, g.comm, g.rank, g.world, named) catch |err| {
+    const fit = if (named) |n| fits(io, n, problem) else true;
+    g.links = cuda.ring_links.open(&g.lib, d, g.comm, g.rank, g.world, named, fit) catch |err| {
         if (err == error.LinkGraphsDiffer) problem.* = "set on some ranks only; every rank or none";
+        if (err == error.LinkGraphsUnfit and fit) problem.* = "another rank's link file is unreadable or names the other end of its link";
         return err;
     };
+}
+
+/// Whether this rank's files read and give its end of each link (prev `rank="1"`, next `"0"`); NCCL doesn't check it.
+pub fn fits(io: std.Io, named: [2][]const u8, problem: *[]const u8) bool {
+    // NCCL keeps at most 64 channels (MAXCHANNELS); a link file's are about 110 bytes each, so 64 KiB is plenty.
+    var buf: [64 << 10]u8 = undefined;
+    const wrong = [2][]const u8{
+        "the previous link's file (the first) needs rank=\"1\" on its gpu entries",
+        "the next link's file (the second) needs rank=\"0\" on its gpu entries",
+    };
+    for (named, [2]u8{ 1, 0 }, wrong) |path, want, why| {
+        const text: []const u8 = std.Io.Dir.cwd().readFile(io, path, &buf) catch "";
+        if (text.len == 0 or text.len == buf.len) {
+            problem.* = "a link file is missing, empty or over 64 KiB";
+            return false;
+        }
+        if (!names(text, want)) {
+            problem.* = why;
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Every `gpu` entry of a graph file has `rank` `want` or no rank (NCCL then finds this rank's GPU by `dev`).
+pub fn names(text: []const u8, want: u8) bool {
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, text, at, "<gpu")) |from| {
+        const end = std.mem.indexOfScalarPos(u8, text, from, '>') orelse return false;
+        at = end;
+        const entry = text[from..end];
+        const key = std.mem.indexOf(u8, entry, " rank=") orelse continue;
+        const rest = entry[key + " rank=".len ..];
+        if (rest.len < 2 or (rest[0] != '"' and rest[0] != '\'')) return false;
+        const close = std.mem.indexOfScalarPos(u8, rest, 1, rest[0]) orelse return false;
+        const rank = std.fmt.parseInt(u32, rest[1..close], 0) catch return false;
+        if (rank != want) return false;
+    }
+    return true;
 }
 
 /// TF_GLM_LINK_GRAPHS's two files, the previous link's then the next one's; null when it is unset, empty or blank.
