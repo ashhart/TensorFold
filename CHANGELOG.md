@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: `--learn-conversations` now works with `TF_GLM_KV_LIVE_HALF=1` at TP=1 and TP=2 by writing canonical live-half state images, checking the image form header before foreground and prefetched payload reads, and refusing cross-form restores (#5436, fixes #4871).
+
 - Step-5 on Metal: `TF_STEP5_VERIFY_SHARED=1` opts into one verify forward for windows totalling at most 16 rows, keeping each stream's attention, indexer and cache separate; default off (#5437).
 
 - CUDA: an opt-in NVFP4 tile for Qwen3.8-27B's MLP projections on sm_120/121 covers 128 columns per block, behind `TF_QMMF_EXACT_TILE=1` and off by default; every output bit is unchanged (#5137).
