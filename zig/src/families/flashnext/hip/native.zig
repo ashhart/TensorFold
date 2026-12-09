@@ -294,7 +294,6 @@ fn promptCacheBytes(flag: ?f64, shared: bool, room: u64, streams: u64) u64 {
 
 test promptCacheBytes {
     const g: u64 = 1 << 30;
-    // a card: host RAM is apart
     try std.testing.expectEqual(@as(u64, 16 * g), promptCacheBytes(null, false, 20 * g, 16 * g));
     // shared: what the streams leave
     try std.testing.expectEqual(@as(u64, 4 * g), promptCacheBytes(null, true, 20 * g, 16 * g));
@@ -318,10 +317,7 @@ fn lanesOf(gpa: std.mem.Allocator, dev: hip.Device, o: anytype, p: Prepared, str
     // kept prompt states live in host memory: --prompt-cache-gib, else 16 GiB (on shared pages, what the streams leave)
     fx.keepPrompts(promptCacheBytes(o.cache_gib, p.shared, p.room, p.per * streams));
     var why: [96]u8 = undefined;
-    const narrowed = if (p.e.narrowed) |n|
-        std.fmt.bufPrint(&why, " ({d}-row chunks would admit fewer of the streams asked for)", .{n}) catch ""
-    else
-        "";
+    const narrowed = if (p.e.narrowed) |n| std.fmt.bufPrint(&why, " ({d}-row chunks would admit fewer of the streams asked for)", .{n}) catch "" else "";
     const startup = try std.fmt.allocPrint(
         gpa,
         "HIP {s} device {d}, rank {d} of {d}: Flash Next, {d:.2} GiB on the device{s}, " ++
