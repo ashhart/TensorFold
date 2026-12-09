@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA and Metal: additive GLPv3 control vectors (`--glp FILE`, `--glp-alpha`) apply per-pass directions at DeepSeek-V4.1's `hc_fold_pre_engram` site and at Qwen3.8-27B's post-block residual site; with no vector loaded the launch list, kernels and saved-state identity are unchanged (#4273).
+
 - App: remote MCP servers over Streamable HTTP (public HTTPS by default, pinned DNS, encrypted headers bound to their endpoint), and images returned by MCP tools go to the next model request (see app/docs/mcp-http.md).
 
 - HIP: move the DFlash2 speculative drafter into `hip_serve` with causal mask support and wire `--drafter` on Flash Next / Qwen4 checkpoints with HIP-graph-safe tap rings (#7016). Thanks to @AbrahamCete.
