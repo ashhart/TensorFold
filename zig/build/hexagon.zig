@@ -30,7 +30,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
         .flags = flags,
     });
     const qproj_tests = b.addExecutable(.{ .name = "tf-hexagon-qproj-host", .root_module = qproj_host });
-    b.step("test-hexagon-qproj-host", "Check the Gemma layer 0 Q4_0 projection and planted faults without the SDK")
+    b.step("test-hexagon-qproj-host", "Check Gemma layer 0 Q4_0 projections and planted faults without the SDK")
         .dependOn(&b.addRunArtifact(qproj_tests).step);
 
     const host_contract = contractModules(b, b.graph.host, .debug);
