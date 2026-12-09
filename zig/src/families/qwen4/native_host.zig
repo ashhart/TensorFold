@@ -1,7 +1,7 @@
 //! Both device factories serve one native forward owner through the existing lane host and prompt-cache store.
 const std = @import("std");
 const cfg = @import("config.zig");
-pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4" };
+pub const formats: []const []const u8 = &.{ "exlr8", "bf16", "mlx-q4g32", "mlx-q4g64", "mlx-q4g128", "mlx-q8g32", "mlx-q8g64", "mlx-q8g128", "modelopt-fp8", "modelopt-nvfp4", "fp8-block128" };
 pub fn refusal(o: anytype) ?[]const u8 {
     return refusalFor(o, .cuda);
 }
@@ -235,7 +235,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             state.pos = 1;
             const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
             const prefill_step: u32 = @intCast(@import("native_admission.zig").prefillWindow(e.o));
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (c.quant.mode == .exl3) "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows" else if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = policyOf(&c, e) });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;
@@ -248,6 +248,18 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 if (selection.reserve_unmet) std.log.warn("{s}", .{message}) else std.log.info("{s}", .{message});
             };
             return .{ .engine = h.host.engine(), .ctx = h, .close = close, .halt = halt };
+        }
+        fn policyOf(c: *const cfg.Config, e: anytype) []const u8 {
+            if (c.quant.mode == .exl3) return "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows";
+            if (e.reader.stats.shared_expert == .tfp6) return "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8";
+            if (comptime @hasField(E, "expert_identity")) if (e.expert_identity != null) return "Qwen4 MoE, EXLR8 routed units with bf16 activations";
+            if (comptime @hasField(@TypeOf(e.reader.stats), "routed")) switch (e.reader.stats.routed) {
+                .nvfp4 => return "Qwen4 MoE, ModelOpt NVFP4 routed experts with bf16 activations",
+                .fp8_block128 => return "Qwen4 MoE, Block-FP8 routed experts with bf16 activations",
+                .bf16_stacked, .bf16_stacked_weight, .bf16_per_expert => return "Qwen4 MoE, BF16 routed experts with bf16 activations",
+                .none => {},
+            };
+            return if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations";
         }
         fn drafterBytes(h: *Self, streams: usize, drafts: bool) usize {
             if (!has_draft or !drafts) return 0;

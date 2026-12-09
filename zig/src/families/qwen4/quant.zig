@@ -7,12 +7,12 @@ pub const Exl3Codebook = enum { inst3, mcg, mul1 };
 pub const Recipe = struct { format: Format = .bf16, group: usize = 0 };
 pub const Config = struct {
     block: f.Object = .empty,
-    mode: enum { bf16, mlx, modelopt, exl3 } = .bf16,
+    mode: enum { bf16, mlx, modelopt, fp8_block, exl3 } = .bf16,
     exl3_codebook: Exl3Codebook = .mul1,
     default: Recipe = .{},
 
     pub fn validateUsed(c: Config, projections: std.StringHashMapUnmanaged(void), p: *f.Problem) !void {
-        if (c.mode == .bf16 or c.mode == .exl3) return;
+        if (c.mode == .bf16 or c.mode == .exl3 or c.mode == .fp8_block) return;
         const block = if (c.mode == .modelopt) blk: {
             const v = c.block.get("quantized_layers") orelse return;
             break :blk try f.object(v, "quantized_layers", p);
@@ -26,6 +26,9 @@ pub const Config = struct {
     pub fn of(c: Config, name: []const u8, p: *f.Problem) !Recipe {
         if (c.mode == .bf16 or c.mode == .exl3) return .{};
         const wanted = keys.canonical(name);
+        if (c.mode == .fp8_block) {
+            return if (try isExcluded(c.block, &.{ "modules_to_not_convert", "ignore", "exclude_modules" }, wanted, p)) .{} else c.default;
+        }
         const block = if (c.mode == .modelopt and c.block.get("quantized_layers") != null)
             try f.object(c.block.get("quantized_layers").?, "quantized_layers", p)
         else
@@ -45,17 +48,22 @@ pub const Config = struct {
         }
         if (found) |recipe| return recipe;
         if (c.mode == .mlx or c.block.get("quantized_layers") != null) return c.default;
-        for ([_][]const u8{ "ignore", "exclude_modules" }) |key| if (c.block.get(key)) |v| {
-            if (v != .array) return p.reject(key);
-            for (v.array.items) |item| {
-                if (item != .string) return p.reject(key);
-                const s = keys.canonical(item.string);
-                if (std.mem.eql(u8, wanted, s) or (s.len > 0 and s[s.len - 1] == '*' and std.mem.startsWith(u8, wanted, s[0 .. s.len - 1]))) return .{};
-            }
-        };
+        if (try isExcluded(c.block, &.{ "ignore", "exclude_modules" }, wanted, p)) return .{};
         return c.default;
     }
 };
+fn isExcluded(block: f.Object, lists: []const []const u8, wanted: []const u8, p: *f.Problem) !bool {
+    for (lists) |key| if (block.get(key)) |v| {
+        if (v == .null) continue;
+        if (v != .array) return p.reject(key);
+        for (v.array.items) |item| {
+            if (item != .string) return p.reject(key);
+            const s = keys.canonical(item.string);
+            if (std.mem.eql(u8, wanted, s) or (s.len > 0 and s[s.len - 1] == '*' and std.mem.startsWith(u8, wanted, s[0 .. s.len - 1]))) return true;
+        }
+    };
+    return false;
+}
 fn mlx(o: f.Object, default_bits: ?usize, p: *f.Problem) !Recipe {
     const bits = if (o.get("bits") != null) try f.int(o, "bits", p) else default_bits orelse return p.reject("quantization.bits");
     if (bits != 4 and bits != 8) return p.reject("quantization.bits");
@@ -114,12 +122,29 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
             return p.reject("quantization_config.out_scales");
         return .{ .mode = .exl3, .exl3_codebook = codebook };
     }
+    if (method != null and f.word(method.?, "fp8")) {
+        try f.known(o, &.{ "quant_method", "weight_block_size", "activation_scheme", "weight_per_tensor", "act_per_tensor", "modules_to_not_convert", "modules_to_convert", "fmt" }, p);
+        try checkBlock128(o, p);
+        if (o.get("activation_scheme")) |v| if (v != .null and !f.word(v, "dynamic")) return p.reject("quantization_config.activation_scheme");
+        if (o.get("fmt")) |v| if (v != .null and !f.word(v, "e4m3")) return p.reject("quantization_config.fmt");
+        for ([_][]const u8{ "weight_per_tensor", "act_per_tensor" }) |key| if (o.get(key)) |v| {
+            if (v != .null and (v != .bool or v.bool)) return p.reject(key);
+        };
+        try checkStringLists(o, &.{ "modules_to_not_convert", "modules_to_convert" }, p);
+        return .{ .block = o, .mode = .fp8_block, .default = .{ .format = .fp8, .group = 128 } };
+    }
     if (method == null or f.word(method.?, "mlx") or f.word(method.?, "affine")) {
         const default = try mlx(o, null, p);
         return .{ .block = o, .mode = .mlx, .default = default };
     }
     if (!f.word(method.?, "modelopt")) return p.reject("quantization_config.quant_method");
-    try f.known(o, &.{ "quant_method", "quant_algo", "quantized_layers", "group_size", "weight_scale_encoding", "kv_cache_quant_algo", "activation_quantization", "activation_quant_algo", "ignore", "exclude_modules" }, p);
+    try f.known(o, &.{ "quant_method", "quant_algo", "quantized_layers", "group_size", "weight_scale_encoding", "kv_cache_quant_algo", "activation_quantization", "activation_quant_algo", "ignore", "exclude_modules", "config_groups", "producer" }, p);
+    try checkStringLists(o, &.{ "ignore", "exclude_modules" }, p);
+    if (o.get("producer")) |v| if (v != .null and v != .object) return p.reject("quantization_config.producer");
+    if (o.get("config_groups")) |v| if (v != .null) {
+        const groups = try f.object(v, "quantization_config.config_groups", p);
+        for (groups.values()) |group| if (group != .object) return p.reject("quantization_config.config_groups");
+    };
 
     const algo = o.get("quant_algo") orelse return p.reject("quantization_config.quant_algo");
     if (f.word(algo, "MIXED_PRECISION")) {
@@ -129,6 +154,20 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
         return .{ .block = o, .mode = .modelopt };
     }
     return .{ .block = o, .mode = .modelopt, .default = try modelopt(o, p) };
+}
+
+fn checkBlock128(o: f.Object, p: *f.Problem) !void {
+    const v = o.get("weight_block_size") orelse return p.reject("quantization_config.weight_block_size");
+    if (v != .array or v.array.items.len != 2) return p.reject("quantization_config.weight_block_size");
+    for (v.array.items) |item| if (item != .integer or item.integer != 128) return p.reject("quantization_config.weight_block_size");
+}
+
+fn checkStringLists(o: f.Object, lists: []const []const u8, p: *f.Problem) !void {
+    for (lists) |key| if (o.get(key)) |v| {
+        if (v == .null) continue;
+        if (v != .array) return p.reject(key);
+        for (v.array.items) |item| if (item != .string) return p.reject(key);
+    };
 }
 
 fn perModule(o: f.Object, p: *f.Problem) !Recipe {
