@@ -4,6 +4,7 @@
 
 // zig/src/families/qwen3_5/forward.zig attention(); zig/kernels/metal/qwen3_5/{layout,attn_partial,attn_merge}.metal.
 const std = @import("std");
+const c = @import("vk");
 const dispatch = @import("dispatch.zig");
 const memory = @import("memory.zig");
 const ops_mod = @import("ops.zig");
@@ -71,6 +72,8 @@ pub const Attention = struct {
     pub fn init(dev: *const Device, shaders: Shaders, ops: *Ops) Error!Attention {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         if (dev.properties.limits.maxComputeSharedMemorySize < sdpa_shared_bytes) return error.MissingFeature;
+        if (dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT == 0) return error.MissingFeature;
+        if (dev.v11.subgroupSize < 32) return error.MissingFeature;
         var a: Attention = .{
             .dev = dev,
             .ops = ops,
