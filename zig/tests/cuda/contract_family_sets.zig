@@ -71,6 +71,7 @@ pub const Sets = struct {
     release_ex: *@import("contract_release_ex_set.zig").Set,
     qsa_cl: *@import("contract_qsa_select_cl.zig").Set,
     fitq: *@import("contract_fitq_run.zig").Set,
+    tfq3_prompt: *@import("contract_tfq3_prompt.zig").Group,
 
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
@@ -215,6 +216,9 @@ pub const Sets = struct {
         const qsa_cl = try @import("contract_qsa_select_cl.zig").Set.init(gpu, s, a, list);
         errdefer qsa_cl.deinit();
         const fitq = try @import("contract_fitq_run.zig").Set.init(gpu, s, a, list);
+        errdefer fitq.deinit();
+        const tfq3_prompt = try @import("contract_tfq3_prompt.zig").Group.create(a, gpu, s, list);
+        errdefer tfq3_prompt.destroy();
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
@@ -277,10 +281,12 @@ pub const Sets = struct {
             .qsa_cl = qsa_cl,
             .fitq = fitq,
             .flashnext_scale_idx = flashnext_scale_idx,
+            .tfq3_prompt = tfq3_prompt,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.tfq3_prompt.destroy();
         sets.fitq.deinit();
         sets.qsa_cl.deinit();
         sets.release_ex.deinit();
