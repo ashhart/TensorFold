@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3 on CUDA: loading now refuses a checkpoint with tensors the engine never binds, instead of ignoring them (#4537).
+
 - Step-5 on Metal: `TF_STEP5_VERIFY_SHARED=1` opts into one verify forward for windows totalling at most 16 rows, keeping each stream's attention, indexer and cache separate; default off (#5437).
 
 - App: remote MCP servers over Streamable HTTP (public HTTPS by default, pinned DNS, encrypted headers bound to their endpoint), and images returned by MCP tools go to the next model request (see app/docs/mcp-http.md).
