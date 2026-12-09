@@ -5,7 +5,7 @@ const sys = @import("sys.zig");
 const words = @import("environment_words.zig");
 pub const Error = error{InvalidEnvironment};
 pub const Scope = enum { common, cuda, metal, xpu, cpu, slide, hooks, dsv41, gemma4, drama3, glm, flashnext, nemotron, minimax_m3, chat, hub, model_switch, stage };
-pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, word_set, pair, peers, layout };
+pub const Kind = enum { u32, u64, size, percent, positive, device, segments, mib, bit_width, word, prompt, flag, present, toggle, real, positive_real, signed_real, range, path, parallel, names, pairs, word_set, pair, peers, layout };
 /// The release from which the server refuses the rank aliases: the one after the release that first ships the flags.
 pub const alias_retire = "1.4.0";
 pub const Rule = struct {
@@ -374,6 +374,7 @@ pub fn registered(comptime name: []const u8) void {
 /// Null means unset, or blank when the row preserves a legacy blank default, never malformed.
 pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     const r = rule(name);
+    if (r.kind == .present) return if (raw != null) 1 else null;
     const raw_text = raw orelse return null;
     if (std.mem.trim(u8, raw_text, " \t\r\n").len == 0) {
         if (!r.blank_default or (r.empty_default_only and raw_text.len != 0)) return error.InvalidEnvironment;
@@ -505,33 +506,38 @@ fn decode(comptime T: type, n: u64) T {
         else => @intCast(n),
     };
 }
-
+/// A named presence rule keeps even empty and zero values set, without a fallible parse.
+pub fn present(comptime name: [:0]const u8, raw: ?[]const u8) bool {
+    comptime {
+        registered(name);
+        if (rule(name).kind != .present) @compileError(name ++ " is not a presence rule");
+    }
+    return raw != null;
+}
+pub fn isSet(comptime name: [:0]const u8) bool {
+    return present(name, sys.getenv(name));
+}
 pub fn canonicalRope() bool {
     return read(bool, "TF_CANONICAL_ROPE", false) catch @panic("TF_CANONICAL_ROPE must be 0 or 1");
 }
-
 pub fn read(comptime T: type, name: [:0]const u8, default: T) Error!T {
     return value(T, name, sys.getenv(name), default);
 }
-
 /// A `.range` setting's lo and hi, or null when unset or blank.
 pub fn range(name: [:0]const u8, raw: ?[]const u8) Error!?[2]u32 {
     const n = (try checked(name, raw)) orelse return null;
     return .{ @intCast(n >> 32), @truncate(n) };
 }
-
 pub fn pair(name: [:0]const u8, raw: ?[]const u8) Error!?[2]u32 {
     std.debug.assert(rule(name).kind == .pair);
     return range(name, raw);
 }
-
 /// A `.path` setting's text, or null when unset or blank; nothing is logged, so the caller words the refusal.
 pub fn path(name: [:0]const u8, raw: ?[]const u8) Error!?[]const u8 {
     std.debug.assert(rule(name).kind == .path);
     _ = (try parse(name, raw)) orelse return null;
     return std.mem.trim(u8, raw.?, rule(name).trim);
 }
-
 /// A `.names` setting's text from the process, or null when unset or blank; a malformed list is logged and refused.
 pub fn list(name: [:0]const u8) Error!?[:0]const u8 {
     std.debug.assert(rule(name).kind == .names);
@@ -539,24 +545,20 @@ pub fn list(name: [:0]const u8) Error!?[:0]const u8 {
     _ = (try checked(name, raw)) orelse return null;
     return raw;
 }
-
 /// One scope's rules in table order, without allocating: the first malformed value is logged and refused.
 pub fn checkScope(scope: Scope, environment: anytype) Error!void {
     for (rules) |r| if (r.matches(scope) and !masked(r, environment)) {
         _ = try checked(r.name, environment.get(r.name));
     };
 }
-
 fn masked(r: Rule, environment: anytype) bool {
     return if (r.alias_of) |canonical| environment.get(canonical) != null else false;
 }
-
 /// Every CUDA entry point shares flag precedence, accepted text and diagnostics.
 pub fn device(flag: ?u32, raw: ?[]const u8) Error!u32 {
     if (flag) |n| return n;
     return @intCast((try checked("TF_CUDA_DEVICE", raw)) orelse 0);
 }
-
 /// TENSORFOLD_PARALLEL's text: the flag wins, else the trimmed setting, else null; bad values are refused by name.
 pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     if (flag) |f| return f;
@@ -565,7 +567,6 @@ pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     return if (text.len == 0) null else text;
 }
 pub const Flags = @import("environment_flags.zig").Flags;
-
 /// The environment is injectable so the actual startup validator runs against host fixtures without a GPU.
 pub fn refusal(a: std.mem.Allocator, environment: anytype, flags: Flags) !?[]const u8 {
     const carve_on = flags.carveout or std.mem.eql(u8, environment.get("TF_CUDA_CARVEOUT") orelse "0", "1");

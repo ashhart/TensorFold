@@ -73,6 +73,7 @@ WRAPPERS = (
     ("zig/src/families/inkling2/metal_exl3/dspark.zig", "envOn", 0, "file"),
     ("zig/src/platform/environment.zig", "read", 1, "public"),
     ("zig/src/platform/environment.zig", "list", 0, "public"),
+    ("zig/src/platform/environment.zig", "isSet", 0, "public"),
     ("zig/src/platform/environment.zig", "get", 1, (("*", r"(?<![\w])(?:[\w.]+\.)?Process\.get\(", 1),
                                                    ("zig/src/platform/environment.zig", r"(?<![\w.])environment\.get\(", 0),
                                                    ("*", r"\bProcess\s*\{\s*\}\s*\)\.get\(", 0))),
