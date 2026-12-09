@@ -105,7 +105,7 @@ def map_names(code: str, fields: set[str]) -> set[str]:
             held |= set(re.findall(rf"\b(\w+)\s*:\s*[?*\s]*(?:const\s+)?{alias}\b", code))
     if "environment.Process" in code:
         held |= set(re.findall(r"\b(\w+)\s*:\s*(?:@import\(\"sys\"\)\.|[\w.]*\.)?environment\.Process\b", code))
-    if not any(name in code for name in held):
+    if not any(name in code for name in held | fields):
         return held
     while True:
         more = {m["new"] for pattern in MAP_ALIAS for m in pattern.finditer(code)
