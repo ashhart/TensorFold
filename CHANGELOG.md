@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: enable opt-in FP8 E4M3 latent KV cache (`--kv-cache fp8`) on shared KV pages (`TF_KV_PAGES=on|1|all`), keeping BF16 as the default (#6250). Thanks to @Alexbob0.
+
 - **Vulkan**: replace shared-memory reductions in `gated_delta_decode` and `qwen4_hc` (`Q4_HC_SUM`/`Q4_HC_NORM`/`Q4_HC_MIX`) with bit-exact Wave32/Wave64-safe subgroup shuffles (#7317).
 
 - **Qwen4 Metal**: double-buffer `gdn_chunk_nax` row-sum threadgroup staging (`sq_sg[2][4]`/`sk_sg[2][4]`) to halve per-row `threadgroup_barrier`s (2 -> 1 per row, 16 -> 8 per workgroup) with bit-identical sums (#7295).
