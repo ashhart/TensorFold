@@ -56,7 +56,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (!hc.norm.prepared or h.rows == 0 or h.rows > G.projection_rows) return false;
-    if ((h.offset & 7) != 0 or (normed.offset & 7) != 0 or (low.offset & 7) != 0 or (g.c.hidden & 3) != 0) return false;
+    if ((h.offset & 7) != 0 or (normed.offset & 15) != 0 or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
     if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(h.rows);
@@ -121,7 +121,7 @@ pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixe
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     const pn = g.pre_normed orelse return false;
-    if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 7) != 0 or (g.c.hidden & 3) != 0) return false;
+    if (rows == 0 or rows > g.pre_normed_rows or rows > G.projection_rows or (low.offset & 15) != 0 or (g.c.hidden & 3) != 0) return false;
     if (hc.down.exl3_halves != 0 or hc.up.exl3_halves != 0) return false;
     var down_p = hc.down.params;
     down_p.rows = @intCast(rows);

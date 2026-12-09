@@ -162,53 +162,52 @@ pub fn Experts(comptime M: type) type {
             down: [3][5]M.Pipeline,
             gu_fused: ?[3][2]M.Pipeline = null,
             fn load(device: M.Device, metal4: bool) ?NaxPipes {
-                if (!metal4 or !device.tensorUnits()) return null;
-                const lib = M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx()) catch return null;
+                return loadInner(device, metal4) catch null;
+            }
+            fn loadInner(device: M.Device, metal4: bool) !NaxPipes {
+                if (!metal4 or !device.tensorUnits()) return error.NaxUnsupported;
+                const lib = try M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx());
                 defer lib.deinit();
-                const gu_names = [3][5][]const u8{
-                    .{ "qwen4_moe_exl3_nax_gu_m1_mcg", "qwen4_moe_exl3_nax_gu_m8_mcg", "qwen4_moe_exl3_nax_gu_m16_mcg", "qwen4_moe_exl3_nax_gu_p32_mcg", "qwen4_moe_exl3_nax_gu_p64_mcg" },
-                    .{ "qwen4_moe_exl3_nax_gu_m1_mul1", "qwen4_moe_exl3_nax_gu_m8_mul1", "qwen4_moe_exl3_nax_gu_m16_mul1", "qwen4_moe_exl3_nax_gu_p32_mul1", "qwen4_moe_exl3_nax_gu_p64_mul1" },
-                    .{ "qwen4_moe_exl3_nax_gu_m1_mul1_8bpw", "qwen4_moe_exl3_nax_gu_m8_mul1_8bpw", "qwen4_moe_exl3_nax_gu_m16_mul1_8bpw", "qwen4_moe_exl3_nax_gu_p32_mul1_8bpw", "qwen4_moe_exl3_nax_gu_p64_mul1_8bpw" },
-                };
-                const dn_names = [3][5][]const u8{
-                    .{ "qwen4_moe_exl3_nax_down_m1_mcg", "qwen4_moe_exl3_nax_down_m8_mcg", "qwen4_moe_exl3_nax_down_m16_mcg", "qwen4_moe_exl3_nax_down_p32_mcg", "qwen4_moe_exl3_nax_down_p64_mcg" },
-                    .{ "qwen4_moe_exl3_nax_down_m1_mul1", "qwen4_moe_exl3_nax_down_m8_mul1", "qwen4_moe_exl3_nax_down_m16_mul1", "qwen4_moe_exl3_nax_down_p32_mul1", "qwen4_moe_exl3_nax_down_p64_mul1" },
-                    .{ "qwen4_moe_exl3_nax_down_m1_mul1_8bpw", "qwen4_moe_exl3_nax_down_m8_mul1_8bpw", "qwen4_moe_exl3_nax_down_m16_mul1_8bpw", "qwen4_moe_exl3_nax_down_p32_mul1_8bpw", "qwen4_moe_exl3_nax_down_p64_mul1_8bpw" },
-                };
-                const gf_names = [3][2][]const u8{
-                    .{ "qwen4_moe_exl3_nax_gu_p32_mcg_fused", "qwen4_moe_exl3_nax_gu_p64_mcg_fused" },
-                    .{ "qwen4_moe_exl3_nax_gu_p32_mul1_fused", "qwen4_moe_exl3_nax_gu_p64_mul1_fused" },
-                    .{ "qwen4_moe_exl3_nax_gu_p32_mul1_8bpw_fused", "qwen4_moe_exl3_nax_gu_p64_mul1_8bpw_fused" },
-                };
+                const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+                const shs = [_][]const u8{ "m1", "m8", "m16", "p32", "p64" };
                 var out: NaxPipes = undefined;
                 out.gu_fused = null;
-                out.bucket = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_bucket", false) catch return null;
+                out.bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_bucket", false);
                 errdefer out.bucket.deinit();
-                out.route_bucket = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false) catch return null;
+                out.route_bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false);
                 var loaded: usize = 0;
                 errdefer {
                     for (0..loaded) |i| if (i < 15) out.gu[i / 5][i % 5].deinit() else out.down[(i - 15) / 5][(i - 15) % 5].deinit();
                     out.route_bucket.deinit();
                 }
-                for (0..30) |i| {
-                    const name = if (i < 15) gu_names[i / 5][i % 5] else dn_names[(i - 15) / 5][(i - 15) % 5];
-                    const pipe = M.Pipeline.initOptional(device, lib, name, false) catch return null;
-                    if (i < 15) out.gu[i / 5][i % 5] = pipe else out.down[(i - 15) / 5][(i - 15) % 5] = pipe;
+                inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
+                    const gp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_" ++ sh ++ "_" ++ cb, false);
+                    out.gu[c][m] = gp;
                     loaded += 1;
-                    if (pipe.maxThreads() < (if (i < 15 and i % 5 < 3) @as(usize, 256) else 128)) return null;
-                }
-                if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return null;
+                    if (gp.maxThreads() < (if (m < 3) @as(usize, 256) else 128)) return error.NaxThreads;
+                };
+                inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
+                    const dp = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_down_" ++ sh ++ "_" ++ cb, false);
+                    out.down[c][m] = dp;
+                    loaded += 1;
+                    if (dp.maxThreads() < 128) return error.NaxThreads;
+                };
+                if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return error.NaxThreads;
                 var gf: [3][2]M.Pipeline = undefined;
                 var lgf: usize = 0;
-                for (0..6) |i| {
-                    gf[i / 2][i % 2] = M.Pipeline.initOptional(device, lib, gf_names[i / 2][i % 2], false) catch break;
-                    lgf += 1;
-                    if (gf[i / 2][i % 2].maxThreads() < 128) break;
-                } else {
-                    out.gu_fused = gf;
-                    return out;
-                }
-                for (0..lgf) |i| gf[i / 2][i % 2].deinit();
+                const fused_ok = blk: {
+                    inline for (cbs, 0..) |cb, c| inline for ([_][]const u8{ "p32", "p64" }, 0..) |sh, m| {
+                        const pipe = M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_nax_gu_" ++ sh ++ "_" ++ cb ++ "_fused", false) catch break :blk false;
+                        if (pipe.maxThreads() < 128) {
+                            pipe.deinit();
+                            break :blk false;
+                        }
+                        gf[c][m] = pipe;
+                        lgf += 1;
+                    };
+                    break :blk true;
+                };
+                if (fused_ok) out.gu_fused = gf else for (0..lgf) |i| gf[i / 2][i % 2].deinit();
                 return out;
             }
             fn deinit(n: *NaxPipes) void {
@@ -280,9 +279,11 @@ pub fn Experts(comptime M: type) type {
             try out.layers.ensureTotalCapacity(a, g.c.layers);
             const pre = reader.namespace.prefix();
             const dg = try a.alloc(ExpertDesc, g.c.experts);
+            defer a.free(dg);
             const du = try a.alloc(ExpertDesc, g.c.experts);
+            defer a.free(du);
             const dd = try a.alloc(ExpertDesc, g.c.experts);
-            defer inline for (.{ dg, du, dd }) |buf| a.free(buf);
+            defer a.free(dd);
 
             for (0..g.c.layers) |l| {
                 var slab_bytes: usize = 0;
@@ -353,13 +354,11 @@ pub fn Experts(comptime M: type) type {
                 const slab = try g.backend.upload(host_slab);
                 errdefer g.backend.release(slab);
                 const base = slab.gpuAddress();
-                for (0..g.c.experts) |e| {
-                    inline for (.{ &dg[e], &du[e], &dd[e] }) |d| {
-                        d.trellis += base;
-                        d.su += base;
-                        d.sv += base;
-                    }
-                }
+                for (0..g.c.experts) |e| inline for (.{ &dg[e], &du[e], &dd[e] }) |d| {
+                    d.trellis += base;
+                    d.su += base;
+                    d.sv += base;
+                };
                 const gb = try g.backend.upload(std.mem.sliceAsBytes(dg));
                 errdefer g.backend.release(gb);
                 const ub = try g.backend.upload(std.mem.sliceAsBytes(du));
@@ -400,7 +399,6 @@ pub fn Experts(comptime M: type) type {
         fn usesSorted(s: *const Self, layer: usize, rows: usize) bool {
             return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows >= 32;
         }
-
         pub fn canRouteBucket(s: *const Self, g: anytype, layer: usize, rows: usize) bool {
             return s.nax != null and s.layers.items[layer].nax_cb != 0 and rows > 1 and rows <= 16 and g.c.experts <= 256 and g.c.top_k > 0 and g.c.top_k <= 8 and g.c.experts >= g.c.top_k;
         }
@@ -465,7 +463,6 @@ pub fn Experts(comptime M: type) type {
             enc.dispatchGroups(.{ .width = rows, .height = 1, .depth = 1 }, .{ .width = 32, .height = 1, .depth = 1 });
             if (with_barrier) enc.barrier();
         }
-
         pub fn canGuFused(s: *const Self, layer: usize, rows: usize) bool {
             return rows >= 32 and s.nax != null and s.nax.?.gu_fused != null and s.layers.items[layer].nax_cb != 0;
         }
