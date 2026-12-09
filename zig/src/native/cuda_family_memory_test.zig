@@ -287,7 +287,7 @@ test "a vision tower's sizing refusal names the field, from the sizing path too"
     };
     var problem: []const u8 = "";
     const o: api.Open = .{ .dir = "d", .model_type = "m", .vision = .{} };
-    try t.expect((try memory.weights(Tower, arena.allocator(), t.io, o, &problem)) == null);
+    try t.expect((try memory.weights(Tower, arena.allocator(), t.io, o, &problem, .{})) == null);
     try t.expectEqualStrings("--vision: vision_config.rope_2d_percent must be 1.0", problem);
     // without the family's explanation the sizing path still names its own failure
     const Plain = struct {
@@ -299,6 +299,6 @@ test "a vision tower's sizing refusal names the field, from the sizing path too"
         }
     };
     problem = "";
-    try t.expect((try memory.weights(Plain, arena.allocator(), t.io, o, &problem)) == null);
+    try t.expect((try memory.weights(Plain, arena.allocator(), t.io, o, &problem, .{})) == null);
     try t.expectEqualStrings("cannot size the vision tower (Hy4VisionFullAttention)", problem);
 }

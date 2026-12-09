@@ -111,10 +111,7 @@ pub fn weights(comptime F: type, a: Allocator, io: std.Io, o: api.Open, problem:
         problem.* = (if (@hasDecl(F, "explains_open")) F.explain(null, err) else null) orelse try std.fmt.allocPrint(a, "cannot size the vision tower ({s})", .{@errorName(err)});
         return null;
     };
-    const with_adapter = std.math.add(u64, text, adapter) catch {
-        problem.* = "checkpoint device weight estimate overflows 64-bit byte accounting";
-        return null;
-    };
+    const with_adapter = std.math.add(u64, text, adapter) catch return error.WeightSizeOverflow;
     const total = std.math.add(u64, with_adapter, tower) catch {
         problem.* = "checkpoint device weight estimate overflows 64-bit byte accounting";
         return null;
@@ -378,11 +375,11 @@ test "adapter bytes: a family with no hook, or a request with no adapter, keeps 
     };
     var problem: []const u8 = "";
     const open: api.Open = .{ .dir = "d", .model_type = "test" };
-    try std.testing.expectEqual(@as(?u64, 1000), try weights(Counted, std.testing.allocator, std.testing.io, open, &problem));
-    try std.testing.expectEqual(@as(?u64, 1000), try weights(None, std.testing.allocator, std.testing.io, open, &problem));
+    try std.testing.expectEqual(@as(?u64, 1000), try weights(Counted, std.testing.allocator, std.testing.io, open, &problem, .{}));
+    try std.testing.expectEqual(@as(?u64, 1000), try weights(None, std.testing.allocator, std.testing.io, open, &problem, .{}));
     var with = open;
     with.loop_adapter = "a.safetensors";
-    try std.testing.expectEqual(@as(?u64, 1500), try weights(None, std.testing.allocator, std.testing.io, with, &problem));
+    try std.testing.expectEqual(@as(?u64, 1500), try weights(None, std.testing.allocator, std.testing.io, with, &problem, .{}));
 }
 
 test "adapter bytes: an adapter that cannot be sized refuses admission and names the problem" {
@@ -393,7 +390,7 @@ test "adapter bytes: an adapter that cannot be sized refuses admission and names
         }
     };
     var problem: []const u8 = "";
-    const got = try weights(Broken, std.testing.allocator, std.testing.io, .{ .dir = "d", .model_type = "test" }, &problem);
+    const got = try weights(Broken, std.testing.allocator, std.testing.io, .{ .dir = "d", .model_type = "test" }, &problem, .{});
     defer if (problem.len > 0) std.testing.allocator.free(problem);
     try std.testing.expectEqual(@as(?u64, null), got);
     try std.testing.expect(std.mem.indexOf(u8, problem, "cannot size the loop adapter (FileNotFound)") != null);
@@ -410,12 +407,12 @@ test "adapter bytes: base and adapter bytes whose sum overflows 64 bits are refu
     };
     var problem: []const u8 = "";
     const open: api.Open = .{ .dir = "d", .model_type = "test" };
-    try std.testing.expectError(error.WeightSizeOverflow, weights(Huge, std.testing.allocator, std.testing.io, open, &problem));
+    try std.testing.expectError(error.WeightSizeOverflow, weights(Huge, std.testing.allocator, std.testing.io, open, &problem, .{}));
     const Fits = struct {
         pub const tensorWeightBytes = Huge.tensorWeightBytes;
         pub fn adapterWeightBytes(_: Allocator, _: std.Io, _: api.Open) !u64 {
             return 499;
         }
     };
-    try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), try weights(Fits, std.testing.allocator, std.testing.io, open, &problem));
+    try std.testing.expectEqual(@as(?u64, std.math.maxInt(u64)), try weights(Fits, std.testing.allocator, std.testing.io, open, &problem, .{}));
 }

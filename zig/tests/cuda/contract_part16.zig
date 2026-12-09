@@ -170,4 +170,18 @@ pub const Set = struct {
         self.good.deinit();
         self.shifted.deinit();
     }
+
+    pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, image: cuda.Module, controls: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !*Set {
+        const self = try a.create(Set);
+        errdefer a.destroy(self);
+        self.* = try init(gpu, s, image, controls);
+        errdefer self.deinit();
+        try self.append(a, kernels);
+        return self;
+    }
+
+    pub fn destroy(self: *Set, a: std.mem.Allocator) void {
+        self.deinit();
+        a.destroy(self);
+    }
 };

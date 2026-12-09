@@ -21,7 +21,7 @@ const Fixture = struct {
     fn init(f: *Fixture) !void {
         f.d = fake.driver();
         const queue: cuda.Stream = .{ .d = &f.d, .handle = @ptrFromInt(1) };
-        f.m = .{ .gpa = a, .d = &f.d, .w = undefined, .geo = geo, .layers = 6, .context = 4096, .slots = 2, .kc = &.{}, .vc = &.{}, .inv_sliding = 0, .inv_global = 0, .s = undefined, .paged = false };
+        f.m = .{ .gpa = a, .d = &f.d, .stream = queue, .w = undefined, .geo = geo, .layers = 6, .context = 4096, .slots = 2, .kc = &.{}, .vc = &.{}, .inv_sliding = 0, .inv_global = 0, .s = undefined, .paged = false };
         errdefer f.m.deinit();
         f.m.kc = try a.alloc(u64, 6);
         f.m.vc = try a.alloc(u64, 6);
