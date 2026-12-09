@@ -16,7 +16,7 @@ pub const Span = struct { buf: []align(block) u8, off: u64 };
 pub fn readSpans(gpa: std.mem.Allocator, fd: linux.fd_t, spans: []Span) !void {
     if (spans.len == 0) return;
     if (@import("builtin").os.tag != .linux) return error.RingDisabled;
-    // An init failure (seccomp, io_uring_disabled, ENOSYS) is RingDisabled: readIds falls back to the sequential preads.
+    // Init failure (seccomp, ENOSYS) is RingDisabled: readIds falls back to the sequential preads.
     var ring = linux.IoUring.init(@min(DEPTH, spans.len), 0) catch return error.RingDisabled;
     defer ring.deinit();
 
