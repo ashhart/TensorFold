@@ -6,7 +6,6 @@ const Io = std.Io;
 const digest_cache = @import("digest_cache.zig");
 const runtime_sha = @import("runtime_sha256.zig");
 const index_format = @import("checkpoint_index.zig");
-const checkpoint = @import("checkpoint.zig");
 
 /// Before any weight loads: config.json (a split's rank left out), the index, each shard's name, size and header.
 pub fn identity(gpa: std.mem.Allocator, io: Io, dir: []const u8) ![32]u8 {
@@ -32,7 +31,7 @@ pub fn shardNames(a: std.mem.Allocator, io: Io, dir: []const u8) ![]const []cons
     return shards(a, io, dir, null);
 }
 
-/// Parse unique sorted shard names from `index_text`, or enumerate model*.safetensors when `index_text` is null.
+/// Parse unique sorted shard names from `index_text`, or unindexed model.safetensors / numbered shards when null.
 pub fn shardsFromText(a: std.mem.Allocator, io: Io, dir: []const u8, index_text: ?[]const u8) ![]const []const u8 {
     var names: std.ArrayList([]const u8) = .empty;
     if (index_text) |text| {
@@ -40,14 +39,50 @@ pub fn shardsFromText(a: std.mem.Allocator, io: Io, dir: []const u8, index_text:
         const map = try index_format.weightMap(root);
         for (map.values()) |v| try names.append(a, v.string);
     } else {
-        const files = try checkpoint.shardFiles(a, io, dir);
-        defer checkpoint.freeShardFiles(a, files);
-        for (files) |path| try names.append(a, try a.dupe(u8, path[dir.len + 1 ..]));
+        try unindexed(a, io, dir, &names);
     }
     std.mem.sort([]const u8, names.items, {}, lessThan);
     var out: std.ArrayList([]const u8) = .empty;
     for (names.items) |n| if (out.items.len == 0 or !std.mem.eql(u8, out.items[out.items.len - 1], n)) try out.append(a, n);
     return out.items;
+}
+
+/// No index: model.safetensors when it is there (the one file, as before), else every model-N-of-M.safetensors shard.
+fn unindexed(a: std.mem.Allocator, io: Io, dir: []const u8, names: *std.ArrayList([]const u8)) !void {
+    if (Io.Dir.cwd().statFile(io, try std.fs.path.join(a, &.{ dir, "model.safetensors" }), .{})) |_| {
+        return names.append(a, "model.safetensors");
+    } else |err| if (err != error.FileNotFound) return err;
+    var d = try Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| {
+        if (!numberedShard(e.name)) continue;
+        // a file system that reports no entry type (some NFS, FUSE and XFS mounts) is asked per entry
+        const file = switch (e.kind) {
+            .file, .sym_link => true,
+            .unknown => if (d.statFile(io, e.name, .{})) |st| st.kind == .file else |_| false,
+            else => false,
+        };
+        if (file) try names.append(a, try a.dupe(u8, e.name));
+    }
+    if (names.items.len == 0) return error.FileNotFound;
+}
+
+/// model-00001-of-00004.safetensors: digits on both sides of "-of-".
+fn numberedShard(name: []const u8) bool {
+    const head = "model-";
+    const tail = ".safetensors";
+    if (!std.mem.startsWith(u8, name, head) or !std.mem.endsWith(u8, name, tail)) return false;
+    const mid = name[head.len .. name.len - tail.len];
+    const of = std.mem.indexOf(u8, mid, "-of-") orelse return false;
+    const digits = struct {
+        fn all(s: []const u8) bool {
+            if (s.len == 0) return false;
+            for (s) |c| if (!std.ascii.isDigit(c)) return false;
+            return true;
+        }
+    };
+    return digits.all(mid[0..of]) and digits.all(mid[of + 4 ..]);
 }
 
 /// The index's shard names (or the one model.safetensors) in name order, each once; the index text goes into `h`.
