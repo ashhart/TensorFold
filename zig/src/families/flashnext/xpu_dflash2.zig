@@ -35,6 +35,8 @@ pub const kv_width: usize = 256; // kv_heads x head_dim: one K or V row of a tok
 pub const qkv_width: usize = 2560; // q 2048 | k 256 | v 256
 pub const q_heads: usize = 16;
 pub const max_block: usize = quant.max_block;
+/// Maximum concurrent async DFlash2 proposal slots in one batched submission (`XPU_DF2_ASYNC=1`).
+pub const max_async_slots: usize = 32;
 /// fn_df2_attend: keys a work-group, floats a (row, head, chunk) partial.
 pub const attend_chunk: usize = 128;
 pub const part_floats: usize = 136;
@@ -187,12 +189,14 @@ pub const Drafter = struct {
     out_p: *anyopaque, // [16] f32
     host_id: []i32 = &.{},
     host_p: []f32 = &.{},
-    evs: [ld.max_tp]ze.H = @splat(null), // TP > 1: rank 0's drafts reach the other ranks
+    evs: [2][ld.max_tp]ze.H = @splat(@splat(null)), // ping-pong TP > 1 draft events
+    ev_slot: u1 = 0,
     rk_topk: [ld.max_tp]?shortlist.RankTopk = @splat(null),
     /// Rows of a prompt below this position are not absorbed (Engine.prefillSpan: the prompt's last window).
     skip_below: usize = 0,
     shortlist_enabled: bool = false,
     tp_topk_enabled: bool = false,
+    async_enabled: bool = false,
 
     /// Loads `dir` (config.json, model.safetensors) onto `d` for a target of `target_layers` layers and `dims` hidden.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, pool: ?*host_pool.Pool, d: *Dev, dir: []const u8, dims: usize, target_layers: usize, vocab: usize, chunk_cap: usize, tap_mixed: bool) !*Drafter {
@@ -443,17 +447,37 @@ pub const Drafter = struct {
 
     /// Up to `want` (at most block - 1) greedy drafts after `anchor` at `committed`, with the target's embed and head.
     pub fn propose(df: *Drafter, d: *Dev, ss: *SeqState, ew: ld.EmbedW, head: Projection, anchor: u32, committed: usize, want: usize, out: []u32, probs: []f64) !usize {
-        if (head.n != df.vocab) return 0;
-        const nd = try df.proposeHidden(d, ss, ew, anchor, committed, @min(want, @min(out.len, probs.len)));
+        const nd = try df.proposeSubmit(d, ss, ew, head, anchor, committed, @min(want, @min(out.len, probs.len)), 0);
+        if (nd == 0) return 0;
+        try d.sync();
+        return df.proposeCollect(0, nd, out, probs);
+    }
+
+    /// Non-blocking TP=1 proposal submission into pinned host `slot` (`< max_async_slots`), with zero host sync.
+    pub fn proposeSubmit(df: *Drafter, d: *Dev, ss: *SeqState, ew: ld.EmbedW, head: Projection, anchor: u32, committed: usize, want: usize, slot: usize) !usize {
+        if (head.n != df.vocab or slot >= max_async_slots) return 0;
+        const nd = try df.proposeHidden(d, ss, ew, anchor, committed, want);
         if (nd == 0) return 0;
         if (df.isNarrow(ss)) {
             try df.proposeShortlistTp1Topk(d, head, nd);
             try df.proposeSelector(d, nd);
-            return df.proposeWalkFromTopk(d, anchor, nd, out, probs);
+            try df.proposeWalkSubmit(d, anchor, nd, slot);
+            return nd;
         }
         try ops.linearBf16(d, head, df.drafts(), df.logits, nd);
         try df.proposeSelector(d, nd);
-        return df.proposeFinish(d, anchor, nd, out, probs);
+        try df.proposeFinishSubmit(d, anchor, nd, slot);
+        return nd;
+    }
+
+    /// Pure host collection after GPU sync for a proposal submitted into `slot`.
+    pub fn proposeCollect(df: *const Drafter, slot: usize, nd: usize, out: []u32, probs: []f64) usize {
+        const base = slot * max_block;
+        for (0..nd) |i| {
+            out[i] = @intCast(df.host_id[base + i]);
+            probs[i] = df.host_p[base + i];
+        }
+        return nd;
     }
 
     /// Projects TP=1 shortlist head and tail slices in-place, selects top-16 per slice, and merges into `tv`/`ti`.
@@ -537,26 +561,35 @@ pub const Drafter = struct {
         try ops.linearBf16(d, df.hp, df.drafts(), df.hid, nd);
     }
 
-    /// Runs `fn_df2_walk` on precomputed `tv`/`ti` and `hid`, copies drafts back to host, and syncs.
-    pub fn proposeWalkFromTopk(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
+    /// Non-blocking walk and D2H copy into pinned host `slot` (`< max_async_slots`), with zero host sync.
+    pub fn proposeWalkSubmit(df: *Drafter, d: *Dev, anchor: u32, nd: usize, slot: usize) !void {
+        const base = slot * max_block;
         try d.launch(df.k.walk, .{ .x = 1 }, .{ df.tv, df.ti, df.hid, df.pcb, df.scb, @as(i32, @intCast(anchor)), @as(i32, @intCast(nd)), @as(i32, @intCast(df.vocab)), df.out_id, df.out_p });
-        try d.copy(df.host_id.ptr, df.out_id, nd * 4);
-        try d.copy(df.host_p.ptr, df.out_p, nd * 4);
-        try d.sync();
-        for (0..nd) |i| {
-            out[i] = @intCast(df.host_id[i]);
-            probs[i] = df.host_p[i];
-        }
-        return nd;
+        try d.copy(df.host_id[base..].ptr, df.out_id, nd * 4);
+        try d.copy(df.host_p[base..].ptr, df.out_p, nd * 4);
     }
 
-    /// With the `nd` draft rows' logits in `logits` and the selector queued: top 16, the walk, the drafts read back.
-    pub fn proposeFinish(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
+    /// Runs `fn_df2_walk` on precomputed `tv`/`ti` and `hid`, copies drafts back to host, and syncs.
+    pub fn proposeWalkFromTopk(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
+        try df.proposeWalkSubmit(d, anchor, nd, 0);
+        try d.sync();
+        return df.proposeCollect(0, nd, out, probs);
+    }
+
+    /// Non-blocking top-16 selection, walk, and D2H copy into pinned host `slot`, with zero host sync.
+    pub fn proposeFinishSubmit(df: *Drafter, d: *Dev, anchor: u32, nd: usize, slot: usize) !void {
         const c = df.cfg;
         const k = df.k;
         const ndu: u32 = @intCast(nd);
         try d.launch(k.topk_1, .{ .x = topk_groups, .y = ndu }, .{ df.logits, @as(i32, @intCast(df.vocab)), @as(f32, @floatCast(c.out_mult)), @as(f32, @floatCast(c.softcap)), df.pv, df.pi });
         try d.launch(k.topk_2, .{ .x = ndu }, .{ df.pv, df.pi, df.tv, df.ti });
-        return df.proposeWalkFromTopk(d, anchor, nd, out, probs);
+        try df.proposeWalkSubmit(d, anchor, nd, slot);
+    }
+
+    /// With the `nd` draft rows' logits in `logits` and the selector queued: top 16, the walk, the drafts read back.
+    pub fn proposeFinish(df: *Drafter, d: *Dev, anchor: u32, nd: usize, out: []u32, probs: []f64) !usize {
+        try df.proposeFinishSubmit(d, anchor, nd, 0);
+        try d.sync();
+        return df.proposeCollect(0, nd, out, probs);
     }
 };

@@ -1058,6 +1058,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_CTRL_FAST` | tool, test | other |
 | `XPU_CTX` | tool | other |
 | `XPU_DEVICE_ID` | tool, test | other |
+| `XPU_DF2_ASYNC` | tool, test | other |
 | `XPU_DF2_SHORTLIST` | tool, test | other |
 | `XPU_DF2_TP_TOPK` | tool, test | other |
 | `XPU_DFLASH2_TAP_MODE` | tool, test | other |

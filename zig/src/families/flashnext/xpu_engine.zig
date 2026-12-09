@@ -5,6 +5,7 @@ pub const ld = @import("xpu_load.zig");
 pub const host_cache = @import("xpu_host_cache.zig");
 pub const fwd = @import("xpu_forward.zig");
 pub const mtp_weights = @import("mtp_weights.zig");
+const df2_async = @import("xpu_df2_async.zig");
 
 pub fn nowNs() u64 {
     var ts: std.c.timespec = undefined;
@@ -38,6 +39,8 @@ pub const Options = struct {
     df2_shortlist: bool = false,
     /// XPU_DF2_TP_TOPK=1: selects per-rank top-16 DFlash2 logits before merging on rank 0.
     df2_tp_topk: bool = false,
+    /// XPU_DF2_ASYNC=1: pipelines multi-stream DFlash2 settle and propose behind one host sync.
+    df2_async: bool = false,
     /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
     ctrl_fast: bool = false,
     /// XPU_TP_SPIN=1: TP=2 decode and verify AllReduces on the event-free peer-store spin kernel; off by default.
@@ -69,7 +72,7 @@ pub const Engine = struct {
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
         const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast);
-        if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk) catch |err| {
+        if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk, o.df2_async) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();
             return err;
@@ -127,6 +130,39 @@ pub const Engine = struct {
     fn dflashDrafts(e: *Engine, anchor: u32, depth: u32, out: []u32, probs: []f64) !usize {
         const room = e.r.cur.cap -| (@as(usize, e.m.pos) + 1);
         return e.r.dflashPropose(anchor, e.m.pos, @min(@as(usize, depth), room), out, probs);
+    }
+
+    /// Reports whether pipelined async DFlash2 commit and propose is active.
+    pub fn df2AsyncOn(e: *const Engine) bool {
+        return if (e.r.df) |df| df.async_enabled else false;
+    }
+
+    /// Resets ping-pong DFlash2 events after an async submission failure.
+    pub fn dflashResetAllEvents(e: *Engine) void {
+        df2_async.resetAllEvents(e.r);
+    }
+
+    /// Non-blocking DFlash2 proposal submission after `first` into `slot` without host sync.
+    pub fn draftSubmitFirst(e: *Engine, first: u32, depth: u32, slot: usize) !usize {
+        if (e.r.df == null) return 0;
+        const room = e.r.cur.cap -| (@as(usize, e.m.pos) + 1);
+        return df2_async.proposeSubmit(e.r, first, e.m.pos, @min(@as(usize, depth), room), slot);
+    }
+
+    /// Non-blocking DFlash2 proposal submission after kept rows into `slot` without host sync.
+    pub fn draftSubmitKept(e: *Engine, follow: []const u32, depth: u32, slot: usize) !usize {
+        if (e.r.df == null or follow.len == 0) return 0;
+        return e.draftSubmitFirst(follow[follow.len - 1], depth, slot);
+    }
+
+    /// Completes all queued async DFlash2 proposals behind one host synchronization.
+    pub fn draftFinish(e: *Engine) !void {
+        try df2_async.proposeSync(e.r);
+    }
+
+    /// Collects the finished async DFlash2 proposal from `slot`.
+    pub fn draftCollect(e: *const Engine, slot: usize, nd: usize, out: []u32, probs: []f64) usize {
+        return df2_async.proposeCollect(e.r, slot, nd, out, probs);
     }
 
     pub fn deinit(e: *Engine) void {
@@ -513,6 +549,7 @@ test {
     _ = @import("xpu_dflash2_test.zig");
     _ = @import("xpu_dflash2_mirror_test.zig");
     _ = @import("xpu_df2_shortlist_test.zig");
+    _ = @import("xpu_df2_async.zig");
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
