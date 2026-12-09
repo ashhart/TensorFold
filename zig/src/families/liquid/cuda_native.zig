@@ -22,8 +22,29 @@ pub fn Native(comptime F: type) type {
 
         /// The server's reading of the room left after the weights; null if unreadable.
         pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
+        /// The embedding residency switch exists only on families that declare its supported enum.
+        fn OptionsType(comptime Residency: ?type) type {
+            return if (Residency) |R| struct {
+                context: usize,
+                drafts: bool,
+                segments: usize = 1,
+                slide: bool = false,
+                lanes: u32 = 8,
+                lanes_fixed: bool = false,
+                room: ?Room = null,
+                embedding_residency: R = .auto,
+            } else struct {
+                context: usize,
+                drafts: bool,
+                segments: usize = 1,
+                slide: bool = false,
+                lanes: u32 = 8,
+                lanes_fixed: bool = false,
+                room: ?Room = null,
+            };
+        }
         /// No `precision` field: the server refuses --precision for this family by name.
-        pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null };
+        pub const Options = OptionsType(if (@hasDecl(F, "EmbeddingResidency")) F.EmbeddingResidency else null);
 
         pub const Loaded = struct {
             backend: lanes.backend.Backend,
@@ -41,6 +62,15 @@ pub fn Native(comptime F: type) type {
         };
 
         const Owned = struct { gpa: std.mem.Allocator, w: wts.Weights, k: kern.Kernels, s: cuda.Stream, m: mdl.Model, lb: be.Liquid };
+
+        /// The model's own mapped weights, excluding reusable pinned staging buffers elsewhere in CUDA.
+        pub fn pinnedResidentBytes(loaded: Loaded) u64 {
+            const own: *const Owned = @ptrCast(@alignCast(loaded.ctx));
+            if (comptime @hasField(wts.Weights, "mapped_embed")) {
+                return if (own.w.mapped_embed) |mapped| @intCast(mapped.bytes.len) else 0;
+            }
+            return 0;
+        }
 
         /// Streams to allocate in `room`: as asked, else the most that fit; a fixed count past them refuses.
         fn fit(room: u64, asked: u32, fixed: bool, plan: anytype) !usize {
@@ -86,15 +116,34 @@ pub fn Native(comptime F: type) type {
         pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
             if (kernels != null) return error.CapturedKernels;
             if (o.lanes_fixed and o.lanes > be.round_rows) return error.ParallelPastRound;
+            if (comptime @hasDecl(F, "hostMappingRequiresDiscreteDevice")) {
+                if (comptime @hasField(Options, "embedding_residency")) {
+                    if (F.hostMappingRequiresDiscreteDevice and o.embedding_residency == .host and (try ctx.attribute(.integrated)) != 0) {
+                        return error.EmbeddingHostOffloadUnavailableOnUnifiedMemory;
+                    }
+                }
+            }
             const own = try gpa.create(Owned);
             errdefer gpa.destroy(own);
             own.* = .{ .gpa = gpa, .w = undefined, .k = undefined, .s = undefined, .m = undefined, .lb = undefined };
-            own.k = try kern.Kernels.load(ctx);
+            if (comptime @hasDecl(F, "EmbeddingResidency")) {
+                own.k = if (o.embedding_residency == .host) try kern.Kernels.loadWithRawHead(ctx) else try kern.Kernels.load(ctx);
+            } else {
+                own.k = try kern.Kernels.load(ctx);
+            }
             errdefer own.k.deinit();
             own.s = try cuda.Stream.init(ctx.d, false);
             errdefer own.s.deinit();
-            own.w = try wts.load(gpa, io, ctx.d, own.s, &own.k, dir, null);
-            errdefer own.w.deinit();
+            var stream_drained = false;
+            if (comptime @hasField(Options, "embedding_residency")) {
+                own.w = try wts.loadWithResidency(gpa, io, ctx.d, own.s, &own.k, dir, null, o.embedding_residency);
+            } else {
+                own.w = try wts.load(gpa, io, ctx.d, own.s, &own.k, dir, null);
+            }
+            errdefer {
+                drainForCleanup(ctx.d, own.s, &stream_drained, "Liquid CUDA weight cleanup could not prove stream completion");
+                own.w.deinit();
+            }
             try F.check(&own.w.config);
             const context = @min(mdl.Model.positions(o.context), own.w.config.context);
             const paged = try pagesOn();
@@ -108,9 +157,15 @@ pub fn Native(comptime F: type) type {
                 return e;
             };
             own.m = try mdl.Model.init(gpa, ctx.d, own.s, &own.w, &own.k, context, n, paged);
-            errdefer own.m.deinit();
+            errdefer {
+                drainForCleanup(ctx.d, own.s, &stream_drained, "Liquid CUDA model cleanup could not prove stream completion");
+                own.m.deinit();
+            }
             own.lb = try be.Liquid.init(gpa, ctx.d, &own.m, &own.k, own.s);
-            errdefer own.lb.deinit();
+            errdefer {
+                drainForCleanup(ctx.d, own.s, &stream_drained, "Liquid CUDA backend cleanup could not prove stream completion");
+                own.lb.deinit();
+            }
             return .{
                 .backend = own.lb.backend(),
                 .facts = own.lb.facts(),
@@ -182,6 +237,7 @@ pub fn Native(comptime F: type) type {
 
         fn release(p: *anyopaque) void {
             const own: *Owned = @ptrCast(@alignCast(p));
+            cuda.completion.drain(own.s.d, own.s, "Liquid CUDA teardown could not prove stream completion before freeing its consumers");
             own.lb.deinit();
             own.m.deinit();
             own.w.deinit();
@@ -190,4 +246,41 @@ pub fn Native(comptime F: type) type {
             own.gpa.destroy(own);
         }
     };
+}
+
+/// Do not release a stream's consumers unless its queued work completed; earlier errdefers may already have drained it.
+fn drainForCleanup(d: *const cuda.Driver, s: cuda.Stream, drained: *bool, why: []const u8) void {
+    const Args = struct {
+        d: *const cuda.Driver,
+        s: cuda.Stream,
+        why: []const u8,
+        fn run(p: *anyopaque) void {
+            const args: *@This() = @ptrCast(@alignCast(p));
+            cuda.completion.drain(args.d, args.s, args.why);
+        }
+    };
+    var args: Args = .{ .d = d, .s = s, .why = why };
+    drainOnce(drained, &args, Args.run);
+}
+
+fn drainOnce(drained: *bool, ctx: *anyopaque, run: *const fn (*anyopaque) void) void {
+    if (drained.*) return;
+    run(ctx);
+    drained.* = true;
+}
+
+test "Liquid partial-open cleanup drains a stream only once" {
+    const Counter = struct {
+        count: usize = 0,
+        fn run(p: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(p));
+            self.count += 1;
+        }
+    };
+    var drained = false;
+    var counter: Counter = .{};
+    drainOnce(&drained, &counter, Counter.run);
+    drainOnce(&drained, &counter, Counter.run);
+    try std.testing.expect(drained);
+    try std.testing.expectEqual(@as(usize, 1), counter.count);
 }

@@ -82,34 +82,46 @@ pub const Rig = struct {
         try b.fill8(0, r.s.handle);
     }
 
-    fn gather(r: *Rig, kind: Kind, out: *std.ArrayList(u8), whole: bool) ![]const u8 {
+    fn gather(r: *Rig, kind: Kind, out: *std.ArrayList(u8)) ![]const u8 {
         try r.s.synchronize();
         out.clearRetainingCapacity();
-        for (r.slots.items) |s| if (s.kind == kind or whole) {
+        for (r.slots.items) |s| if (s.kind == kind) {
             const at = out.items.len;
-            const n = if (whole) s.len + 2 * guard else s.len;
-            try out.resize(r.gpu.gpa, at + n);
-            try s.buf.download(if (whole) 0 else guard, out.items[at..][0..n]);
+            try out.resize(r.gpu.gpa, at + s.len);
+            try s.buf.download(guard, out.items[at..][0..s.len]);
         };
         return out.items;
     }
 
     pub fn outputBytes(r: *Rig) ![]const u8 {
-        return r.gather(.output, &r.outs, false);
+        return r.gather(.output, &r.outs);
     }
 
     pub fn inputBytes(r: *Rig) ![]const u8 {
-        return r.gather(.input, &r.seen, false);
+        return r.gather(.input, &r.seen);
+    }
+
+    /// Downloads only the two guard spans around each payload.
+    fn guardBytes(r: *Rig) ![]const u8 {
+        try r.s.synchronize();
+        r.seen.clearRetainingCapacity();
+        for (r.slots.items) |s| {
+            const at = r.seen.items.len;
+            try r.seen.resize(r.gpu.gpa, at + 2 * guard);
+            try s.buf.download(0, r.seen.items[at..][0..guard]);
+            try s.buf.download(guard + s.len, r.seen.items[at + guard ..][0..guard]);
+        }
+        return r.seen.items;
     }
 
     /// Every guard of every buffer still holds its pattern.
     pub fn intact(r: *Rig) !bool {
-        const all = try r.gather(.input, &r.seen, true);
+        const all = try r.guardBytes();
         var at: usize = 0;
-        for (r.slots.items) |s| {
+        for (r.slots.items) |_| {
             for (all[at..][0..guard]) |v| if (v != pattern) return false;
-            for (all[at + guard + s.len ..][0..guard]) |v| if (v != pattern) return false;
-            at += s.len + 2 * guard;
+            for (all[at + guard ..][0..guard]) |v| if (v != pattern) return false;
+            at += 2 * guard;
         }
         return true;
     }
@@ -122,6 +134,64 @@ pub const Rig = struct {
         return false;
     }
 };
+
+test "guard checks download only the leading and trailing red zones" {
+    const Fake = struct {
+        var calls: usize = 0;
+        var bytes: usize = 0;
+        var offsets: [2]cuda.abi.DevicePtr = undefined;
+
+        fn sync(_: cuda.abi.Stream) callconv(.c) cuda.abi.Result {
+            return 0;
+        }
+
+        fn currentDevice(device: *cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            device.* = 0;
+            return 0;
+        }
+
+        fn attribute(value: *c_int, _: cuda.abi.DeviceAttribute, _: cuda.abi.Device) callconv(.c) cuda.abi.Result {
+            value.* = 0;
+            return 0;
+        }
+
+        fn download(dst: ?*anyopaque, src: cuda.abi.DevicePtr, len: usize) callconv(.c) cuda.abi.Result {
+            offsets[calls] = src;
+            calls += 1;
+            bytes += len;
+            @memset(@as([*]u8, @ptrCast(dst.?))[0..len], pattern);
+            return 0;
+        }
+    };
+
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Fake.sync;
+    d.api.cuCtxGetDevice = Fake.currentDevice;
+    d.api.cuDeviceGetAttribute = Fake.attribute;
+    d.api.cuMemcpyDtoH_v2 = Fake.download;
+    cuda.download_stage.forget();
+    defer cuda.download_stage.forget();
+    var r: Rig = .{
+        .gpu = .{ .d = &d, .ctx = undefined, .gpa = std.testing.allocator, .io = undefined },
+        .s = .{ .d = &d, .handle = null },
+    };
+    defer r.slots.deinit(r.gpu.gpa);
+    defer r.seen.deinit(r.gpu.gpa);
+    Fake.calls = 0;
+    Fake.bytes = 0;
+    const payload_len = 1 << 20;
+    const base = 256;
+    try r.slots.append(r.gpu.gpa, .{
+        .buf = .{ .d = &d, .ptr = base, .len = payload_len + 2 * guard },
+        .len = payload_len,
+        .kind = .scratch,
+    });
+    try std.testing.expect(try r.intact());
+    try std.testing.expectEqual(@as(usize, 2), Fake.calls);
+    try std.testing.expectEqual(@as(usize, 2 * guard), Fake.bytes);
+    try std.testing.expectEqual(@as(cuda.abi.DevicePtr, base), Fake.offsets[0]);
+    try std.testing.expectEqual(@as(cuda.abi.DevicePtr, base + guard + payload_len), Fake.offsets[1]);
+}
 
 test "completed CUDA fixtures release each buffer once and remain reusable" {
     const Fake = struct {

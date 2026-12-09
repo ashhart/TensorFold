@@ -10,6 +10,8 @@ const nvfp4 = @import("nvfp4.zig");
 const ck = @import("ck.zig");
 const exl3 = @import("exl3.zig");
 const ggml = @import("ggml.zig");
+const affine_chunks = @import("affine_chunks.zig");
+const raw_head_mod = @import("qlinear_raw.zig");
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
@@ -55,6 +57,10 @@ pub const AffineN = struct {
     }
 };
 
+pub const AffineNRaw = raw_head_mod.AffineNRaw;
+pub const RawGemvPart = raw_head_mod.RawGemvPart;
+pub const RawHeadKernels = raw_head_mod.RawHeadKernels;
+pub const rawGemvSmem = raw_head_mod.smem;
 /// The width an MLX code of `bits` is served at: its own, but 7 on the 8-bit tiles.
 pub fn servedBits(bits: u8) u8 {
     return if (bits == 7) 8 else bits;
@@ -376,6 +382,7 @@ pub const AffineNKernels = struct {
     g32_split_fns: [2]Function, // [0] bf16 out, [1] f32 out
     g32_prefill_fns: [2]Function, // [0] bf16 out, [1] f32 out (128x128, sk == 1)
     g32_prefill_fold_fns: [2]Function, // [0] bf16 out, [1] f32 out (64x128, sk > 1)
+    raw_head: ?RawHeadKernels = null,
     pack4_fn: Function, // MLX codes of 2 to 4 bits into the affine-4 tiles
     pack8_fn: Function, // MLX codes of 5 to 8 bits into the 8-bit tiles
     pack8_g32_fn: Function, // MLX 8-bit group-32 codes into 8-bit group-32 tiles
@@ -390,12 +397,20 @@ pub const AffineNKernels = struct {
 
     /// From loaded affine8, affine_prefill and affine4_pack modules; GB10 decodes without the split form.
     pub fn resolve(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
-        return resolveWithSplit(d, mod, prefill_mod, pack_mod, sms, gb10, false);
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, false, false);
     }
-
-    /// `resolve`, optionally keeping `Split` allocated on GB10 so small-N group-32 shapes can saturate all SMs.
     pub fn resolveWithSplit(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, force_split, false);
+    }
+    pub fn resolveWithRawHead(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, false, true);
+    }
+    pub fn resolveWithSplitAndRawHead(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool) !AffineNKernels {
+        return resolveImpl(d, mod, prefill_mod, pack_mod, sms, gb10, force_split, true);
+    }
+    fn resolveImpl(d: *const Driver, mod: Module, prefill_mod: Module, pack_mod: Module, sms: usize, gb10: bool, force_split: bool, with_raw_head: bool) !AffineNKernels {
         var a: AffineNKernels = undefined;
+        a.raw_head = null;
         for (tile_widths, &a.gemv_fns, &a.split_fns, &a.prefill_fns, &a.gemv_blocks) |bits, *g, *sp, *pf, *blocks| {
             var name: [32]u8 = undefined;
             g.* = try mod.function(try std.fmt.bufPrintSentinel(&name, "tf_affine{d}_gemv", .{bits}, 0));
@@ -421,6 +436,7 @@ pub const AffineNKernels = struct {
             try a.g32_prefill_fold_fns[i].allowDynamicShared(g32_prefill_fold_smem);
             a.g32_gemv_blocks[i] = @max(1, try a.g32_gemv_fns[i].occupancy(128, g32_gemv_smem)) * sms;
         }
+        if (with_raw_head) a.raw_head = try raw_head_mod.resolve(mod, sms);
         a.pack4_fn = try mod.function("tf_affine8_pack4");
         a.pack8_fn = try mod.function("tf_affine8_pack8");
         a.pack8_g32_fn = try mod.function("tf_affine8_pack8_g32");
@@ -506,7 +522,7 @@ pub const AffineNKernels = struct {
     /// x (rows, k) bf16 with group sums xs -> out (rows, n) bf16; a row's bits the same at every row count up to 16.
     pub fn decode(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineN, out: u64, rows: usize) !void {
         if (q.group == 32) return a.decodeG32(s, x, q.k, q, out, rows, false);
-        if (rows > 16) return error.WindowTooWide;
+        if (rows > affine_chunks.decode_rows_per_tile) return error.WindowTooWide;
         const at = try widthAt(q.bits);
         const sk = splitK(q.n, q.k);
         const tiles = (q.n + 63) / 64;
@@ -525,10 +541,13 @@ pub const AffineNKernels = struct {
         const cfg: launch_.Config = .{ .grid = .{ .x = u(@min(tiles, a.gemv_blocks[at])) }, .block = .{ .x = 128 }, .shared = gemvSmem(q.bits), .pdl = a.pdl };
         try launch_.launch(a.gemv_fns[at], cfg, s, &g);
     }
-
     /// Group-32 8-bit decode over any `rows` (16-row tiles via grid.y): bit-exact with `promptG32`, BF16 or FP32 out.
     pub fn decodeG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
         return g32.decode(a, s, x, ldx, q, out, rows, f32_out);
+    }
+    /// Raw MLX [n, k] packed weights and [n, k/64] BF16 tables -> out (rows, n), byte-equal to tiled decode.
+    pub fn decodeRaw(a: *const AffineNKernels, s: Stream, x: u64, xs: u64, q: AffineNRaw, out: u64, rows: usize) !void {
+        return raw_head_mod.decode(a, s, x, xs, q, out, rows);
     }
 
     /// Prompt rows x (rows, k) -> out (rows, n), bf16: Affine4Kernels.prompt's blocks and bands over AffineN's tiles.
@@ -544,12 +563,10 @@ pub const AffineNKernels = struct {
         const grid = rows_t * ((q.n + 127) / 128);
         try launch_.launch(a.prefill_fns[at], .{ .grid = .{ .x = u(grid) }, .block = .{ .x = 256 }, .shared = prefillSmem(q.bits) }, s, &g);
     }
-
     /// Group-32 8-bit prompt GEMM (128x128 for sk == 1, 64x128 folded for sk > 1): bit-exact with `decodeG32`.
     pub fn promptG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
         return g32.prompt(a, s, x, ldx, q, out, rows, f32_out);
     }
-
     /// Group-32 8-bit matmul over any `rows`: decode/split below 64 rows, prompt GEMM from 64 rows (bit-identical).
     pub fn matmulG32(a: *const AffineNKernels, s: Stream, x: u64, ldx: usize, q: AffineN, out: u64, rows: usize, f32_out: bool) !void {
         return g32.matmul(a, s, x, ldx, q, out, rows, f32_out);
@@ -571,21 +588,11 @@ test "AffineN's tiles hold `bits` a weight over Affine4's padding" {
     try std.testing.expectError(error.UnsupportedWidth, widthAt(4));
 }
 
-test "split_k follows the Python shapes" {
-    try std.testing.expectEqual(@as(usize, 2), splitK(10304, 2688));
-    try std.testing.expectEqual(@as(usize, 8), splitK(2688, 4096));
-    try std.testing.expectEqual(@as(usize, 2), splitK(4608, 2688));
-    try std.testing.expectEqual(@as(usize, 4), splitK(2688, 5376));
-    try std.testing.expectEqual(@as(usize, 1), splitK(131072, 2688));
-}
-
+pub const block = exl3.block;
 test {
     _ = @import("qlinear_test.zig");
     _ = @import("qlinear_many.zig");
     _ = @import("qlinear_g32.zig");
-}
-
-pub const block = exl3.block;
-test {
+    _ = @import("qlinear_raw.zig");
     _ = @import("qlinear_exl3_entry_test.zig");
 }

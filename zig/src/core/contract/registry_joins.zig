@@ -89,6 +89,7 @@ pub const cuda_pending = @import("gemma_exlr8_records.zig").cuda ++ @import("dra
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
     @import("weight_only_fast_records.zig").cuda ++
+    @import("affine_raw_cuda_records.zig").cuda ++
     @import("hc_activation_records.zig").cuda ++
     @import("qwen4_records.zig").cuda ++
     @import("qwen4_moe_records.zig").cuda ++

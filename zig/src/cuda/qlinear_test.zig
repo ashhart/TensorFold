@@ -2,7 +2,8 @@
 const std = @import("std");
 const qmmf = @import("qmmf.zig");
 const exl3 = @import("exl3.zig");
-const Weight = @import("qlinear.zig").Weight;
+const qlinear = @import("qlinear.zig");
+const Weight = qlinear.Weight;
 const Linear = @import("qlinear.zig").Linear;
 const Affine4 = @import("qlinear.zig").Affine4;
 const Stream = @import("stream.zig").Stream;
@@ -56,4 +57,12 @@ test "EXL3 FP32 entries check loading and stride before launching" {
     const loaded: Linear = .{ .exl3 = &dense };
     try std.testing.expectError(error.RowStride, loaded.decodeF32(undefined, w, .{ .x = 0, .ldx = 127 }, 0, 1));
     try std.testing.expectError(error.RowStride, loaded.promptF32(undefined, w, .{ .x = 0, .ldx = 129 }, 0, 1));
+}
+
+test "split_k follows the Python shapes" {
+    try std.testing.expectEqual(@as(usize, 2), qlinear.splitK(10304, 2688));
+    try std.testing.expectEqual(@as(usize, 8), qlinear.splitK(2688, 4096));
+    try std.testing.expectEqual(@as(usize, 2), qlinear.splitK(4608, 2688));
+    try std.testing.expectEqual(@as(usize, 4), qlinear.splitK(2688, 5376));
+    try std.testing.expectEqual(@as(usize, 1), qlinear.splitK(131072, 2688));
 }

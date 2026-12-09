@@ -492,6 +492,10 @@ their 64-value sums bit-equal to the fp32 tree).
 CUDA also checks the MLX affine token rows (4 bits, and 2 to 6 or 8 bits times a bf16 scale, each
 output bit-equal to float64 at its rounding points; two controls, one dropping the rounding point, one folding the scale
 into the group's scale and bias).
+CUDA registers raw MLX affine heads (`tf_affine6_raw_gemv` and `tf_affine8_raw_gemv`) against the resident tiled
+`AffineN.decode`: each reads row-major host-mapped codes, scales and biases, and its gate compares output bytes exactly
+with the tiled decode, including tail shapes. A shifted-weight control must fail that comparison. Their launch usage
+records in `affine_raw_cuda_records.zig` remain pending until compiler receipts are measured.
 CUDA also checks qk_rows' attention inputs at head dims to 512 with a unit v norm and MLX's bf16
 rows (three controls, each dropping one option).
 CUDA also checks `window_attention`'s rows at head dims 256 and 512 (`window_rows.cu`: decode chunks and their merge,
@@ -1384,3 +1388,11 @@ dynamic per-128-block INT8 activation quantization with NaN propagation, `sdot4`
 per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all four RDNA chips (`gfx1030`, `gfx1100`,
 `gfx1151`, `gfx1201`), and two planted controls in `contract_controls.hip` (`tf_ctl_tfq6_moe_gu_omit_su`,
 `tf_ctl_tfq6_moe_down_omit_sv`) drop `S_u` or `S_v` calibration and must go red at `shapes`.
+
+## LFM2-MoE mapped tied-head qualification
+
+The broad `kernel-contract` includes small raw 6/8-bit affine cases when the CUDA device advertises mapped-host
+support. Without that capability, it prints `N/A` and omits only those mapped cases. Run
+`zig build lfm2-moe-host-offload` for the strict production qualification; it fails if mapping is unavailable, checks
+both shifted-pointer controls, and checks complete BF16 output bytes, mapped-input immutability, and mapped/device
+guards at vocabulary 128,000, hidden width 2,048, and rows 1, 2, 3, 4, 8, 9, and 16 for both widths.
