@@ -63,6 +63,7 @@ pub const Features = struct {
     storage16: bool = false,
     storage8: bool = false,
     subgroup_size_control: bool = false,
+    compute_full_subgroups: bool = false,
 };
 
 /// Each Features field, the struct of the feature chain holding its bit and the bit's Vulkan name.
@@ -75,6 +76,7 @@ const feature_bits = .{
     .{ "storage16", "v11", "storageBuffer16BitAccess" },
     .{ "storage8", "v12", "storageBuffer8BitAccess" },
     .{ "subgroup_size_control", "v13", "subgroupSizeControl" },
+    .{ "compute_full_subgroups", "v13", "computeFullSubgroups" },
 };
 
 comptime {
@@ -144,7 +146,7 @@ pub fn refusal(api_version: u32, kind: c.VkPhysicalDeviceType, family: ?u32, lac
 }
 
 /// One enumerated device as selection sees it.
-pub const Candidate = struct { kind: c.VkPhysicalDeviceType, family: u32, refusal: ?Error, lacking: ?[]const u8 = null };
+pub const Candidate = struct { kind: c.VkPhysicalDeviceType, family: u32, refusal: ?Error, lacking: ?[]const u8 = null, available: Features = .{} };
 
 /// `index` when that device is eligible, else the best eligible kind: discrete, integrated, virtual, then any other.
 pub fn choose(candidates: []const Candidate, index: ?u32) Error!usize {
@@ -181,17 +183,27 @@ fn candidate(rt: *const Runtime, pd: c.VkPhysicalDevice, want: Features, props: 
     rt.api.vkGetPhysicalDeviceQueueFamilyProperties(pd, &n, &families);
     const family = computeFamily(families[0..@min(n, families.len)]);
     var lacking: ?[]const u8 = null;
+    var available: Features = .{};
     // the 1.1 to 1.3 feature structs are valid in the chain only on a 1.3 device
     if (runtime.atLeast13(props.apiVersion)) {
         var chain: Chain = undefined;
         chain.link();
         rt.api.vkGetPhysicalDeviceFeatures2(pd, &chain.f2);
-        lacking = missing(want, chain.available());
+        available = chain.available();
+        lacking = missing(want, available);
     }
-    return .{ .kind = props.deviceType, .family = family orelse 0, .refusal = refusal(props.apiVersion, props.deviceType, family, lacking), .lacking = lacking };
+    return .{ .kind = props.deviceType, .family = family orelse 0, .refusal = refusal(props.apiVersion, props.deviceType, family, lacking), .lacking = lacking, .available = available };
 }
 
-pub const Options = struct { index: ?u32 = null, features: Features = .{} };
+pub const Options = struct { index: ?u32 = null, features: Features = .{}, preferred: Features = .{} };
+
+fn enabledFeatures(required: Features, preferred: Features, available: Features) Features {
+    var enabled = required;
+    inline for (@typeInfo(Features).@"struct".field_names) |name| {
+        if (@field(preferred, name) and @field(available, name)) @field(enabled, name) = true;
+    }
+    return enabled;
+}
 
 pub const Device = struct {
     rt: *const Runtime,
@@ -232,6 +244,7 @@ pub const Device = struct {
             }
             return e;
         };
+        const enabled = enabledFeatures(options.features, options.preferred, cands[i].available);
         var dev: Device = .{
             .rt = rt,
             .physical = handles[i],
@@ -244,7 +257,7 @@ pub const Device = struct {
             .v12 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES },
             .v13 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES },
             .memory = undefined,
-            .features = options.features,
+            .features = enabled,
         };
         var p2: c.VkPhysicalDeviceProperties2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dev.v11 };
         dev.v11.pNext = &dev.v12;
@@ -255,7 +268,7 @@ pub const Device = struct {
         dev.v12.pNext = null;
         rt.api.vkGetPhysicalDeviceMemoryProperties(dev.physical, &dev.memory);
         var chain: Chain = undefined;
-        chain.enable(options.features);
+        chain.enable(enabled);
         const priority: f32 = 1;
         const queue_info: c.VkDeviceQueueCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -333,14 +346,24 @@ test "a requested feature the device lacks is named, and only requested bits are
     try std.testing.expectEqual(@as(?[]const u8, null), missing(.{ .float16 = true }, .{ .float16 = true, .int8 = true }));
     try std.testing.expectEqualStrings("storage16", missing(.{ .float16 = true, .storage16 = true }, .{ .float16 = true }).?);
     var chain: Chain = undefined;
-    chain.enable(.{ .float64 = true, .storage8 = true, .subgroup_size_control = true });
+    chain.enable(.{ .float64 = true, .storage8 = true, .subgroup_size_control = true, .compute_full_subgroups = true });
     try std.testing.expectEqual(@as(c.VkBool32, 1), chain.f2.features.shaderFloat64);
     try std.testing.expectEqual(@as(c.VkBool32, 1), chain.v12.storageBuffer8BitAccess);
     try std.testing.expectEqual(@as(c.VkBool32, 1), chain.v13.subgroupSizeControl);
+    try std.testing.expectEqual(@as(c.VkBool32, 1), chain.v13.computeFullSubgroups);
     try std.testing.expectEqual(@as(c.VkBool32, 0), chain.v12.shaderFloat16);
     try std.testing.expectEqual(@as(c.VkBool32, 0), chain.f2.features.shaderInt64);
     try std.testing.expect(chain.f2.pNext == @as(?*anyopaque, &chain.v11));
     try std.testing.expect(chain.v12.pNext == @as(?*anyopaque, &chain.v13));
     const have = chain.available();
-    try std.testing.expect(have.float64 and have.storage8 and have.subgroup_size_control and !have.int8);
+    try std.testing.expect(have.float64 and have.storage8 and have.subgroup_size_control and have.compute_full_subgroups and !have.int8);
+}
+
+test "preferred features are enabled only when the chosen device has them" {
+    const enabled = enabledFeatures(.{ .storage16 = true }, .{
+        .subgroup_size_control = true,
+        .compute_full_subgroups = true,
+    }, .{ .storage16 = true, .subgroup_size_control = true });
+    try std.testing.expect(enabled.storage16 and enabled.subgroup_size_control);
+    try std.testing.expect(!enabled.compute_full_subgroups);
 }

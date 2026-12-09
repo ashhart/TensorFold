@@ -128,7 +128,10 @@ pub const Engine = struct {
         errdefer e.rt.close();
         e.dev = try gpa.create(vk.Device);
         errdefer gpa.destroy(e.dev);
-        e.dev.* = try vk.Device.open(e.rt, .{ .features = .{ .storage16 = true, .int16 = true } });
+        e.dev.* = try vk.Device.open(e.rt, .{
+            .features = .{ .storage16 = true, .int16 = true },
+            .preferred = .{ .subgroup_size_control = true, .compute_full_subgroups = true },
+        });
         errdefer e.dev.close();
         if (got_vendor) |slot| slot.* = e.dev.properties.vendorID;
         try admitVendor(e.dev.properties.vendorID, vendor);
