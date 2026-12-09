@@ -8,6 +8,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const core = @import("core");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const projection = @import("cuda_projection.zig");
+        const block_fp8 = @import("cuda_projection_block_fp8.zig").NS(S);
+        pub const Block8 = block_fp8.Block8;
+        pub const isBlock8 = block_fp8.isBlock8;
+        pub const block8Parts = block_fp8.block8Parts;
+        pub const readBlock8 = block_fp8.readBlock8;
+        pub const readTail = block_fp8.readTail;
+        pub const loadBlock8 = block_fp8.loadBlock8;
         const Cut = @import("cuda_modelopt_experts.zig").NS(S).Cut;
 
         pub const Micro = struct {
@@ -204,6 +211,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return projection.dense(a, d, t);
                 },
                 .f8_e4m3 => {
+                    if (isBlock8(store, prefix)) return loadBlock8(a, d, store, prefix, &.{""}, n, k);
                     var value = try readMicro(a, store, prefix);
                     defer value.deinit(a);
                     if (value.n != n or value.k != k) return error.UnexpectedTensor;
@@ -232,6 +240,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (names.len == 0) return error.UnexpectedTensor;
             var buf: [512]u8 = undefined;
             const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, names[0] }));
+            if (first.dtype == .f8_e4m3 and isBlock8(store, try std.fmt.bufPrint(&buf, "{s}{s}", .{ prefix, names[0] }))) return loadBlock8(a, d, store, prefix, names, n, k);
             if (first.dtype == .f8_e4m3) {
                 var value = try readStitched(a, store, prefix, names);
                 defer value.deinit(a);
@@ -565,6 +574,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test {
             _ = @import("cuda_projection_load_test.zig").NS(S);
+            _ = @import("cuda_projection_block_fp8_test.zig").NS(S);
+            _ = @import("cuda_projection_tail_test.zig").NS(S);
         }
     };
 }

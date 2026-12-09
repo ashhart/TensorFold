@@ -108,6 +108,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             taught_rows: u64 = 0,
             /// The routing and shared widths config.json selects; scratch sized by them.
             widths: @import("cuda_widths.zig").NS(S).Widths = @import("cuda_widths.zig").NS(S).default,
+            /// A loaded projection carries a BF16 tail: scratch holds [cap, tail_n] staging rows.
+            tail_loaded: bool = false,
             /// TF_CUDA_CARVEOUT: carveout and planes a contiguous cache keeps (cuda_carve.zig); null: none.
             carve: ?carveout.Plan = null,
             /// Pass part profiler: present only under TF_FLASHNEXT_ROUND_PROFILE; graph paths stand down.
@@ -205,6 +207,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     learned += used;
                 }
                 e.heads = e.layers[0].heads;
+                for (e.layers[0..e.n_layers]) |*l| e.tail_loaded = e.tail_loaded or l.carriesTail();
                 for (e.layers[0..e.n_layers]) |*l| if (!l.heads.eql(e.heads)) return error.UnexpectedTensor;
                 if (learned > 0) std.log.info("flashnext: the folder's Living Weights pockets hold {d} learned neurons beside the shared experts", .{learned});
                 e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
@@ -383,7 +386,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .tail = e.tail_loaded };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }

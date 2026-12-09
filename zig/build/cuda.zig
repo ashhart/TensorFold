@@ -391,6 +391,9 @@ pub fn hostTests(b: *std.Build, draft_ids: *std.Build.Module, build_options: *st
     @import("flashnext_glue_host.zig").steps(b, cuda, mods.core, flashnext_host, step);
     @import("flashnext_scoring_host.zig").steps(b, cuda, mods.core, mods.lanes, flashnext_host, step);
     @import("flashnext_qwen4_config_host.zig").steps(b, flashnext_host, step);
+    const block_fp8 = b.addRunArtifact(b.addTest(.{ .root_module = flashnext_host, .filters = &.{"block FP8:"} }));
+    b.step("test-flashnext-block-fp8-host", "Block-FP8 projections and their BF16 tail on the FP8G lane, without a device").dependOn(&block_fp8.step);
+    step.dependOn(&block_fp8.step);
     b.step("test-pocket-device-host", "Actual pocket device hooks under CUDA ABI failures, and the row scales a served pass hands them").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext_host, .filters = &.{ "Learning persistence:", "Living Weights serving:" } })).step);
     const train_readout = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_train_readout_test.zig"), .target = host, .link_libc = true });
     var train_readout_imports = flashnext_host.import_table.iterator();
