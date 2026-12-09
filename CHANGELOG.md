@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in HTTP 400 for pre-stream context refusals** (#7298, @joshuaswarren): add `TF_CONTEXT_LENGTH_HTTP=1` (default off) to answer pre-stream `context_length_exceeded` refusals on streamed endpoints with HTTP 400 JSON instead of an SSE error event (refs #7279).
+
 - **Unified-memory CUDA cold-open settle** (#7299, @joshuaswarren): re-read `/proc/meminfo` + per-CPU free pages on cold CUDA open while unified-memory free bytes are still climbing (up to 30 s, logging each reading), leaving switch preflight and post-load probes sleep-free (fixes #7189).
 
 - **Vulkan `sdpa_decode_native` two-level subgroup reduction** (#7292, @joshuaswarren): replace the 256-wide shared-memory reduction trees with a per-lane gather + 5-step `subgroupShuffleXor` butterfly (~20 -> ~5 barriers/dispatch, bit-identical under `precise`), add shared `vk.subgroup.lanes32` admission, and update `sdpa_shared_bytes` to 30,724 B (fixes #7290).
