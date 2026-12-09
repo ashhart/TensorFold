@@ -4,6 +4,7 @@ const cuda = @import("cuda");
 const api = @import("engine_api");
 const budget = @import("cuda_memory.zig");
 const getenv = @import("cuda_device.zig").getenv;
+const settle = @import("cuda_mem_settle.zig");
 const Allocator = std.mem.Allocator;
 
 /// The pool now, read on the thread whose context is current; `problem` names a bad variable.
@@ -14,15 +15,28 @@ pub fn pool(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]cons
 pub fn poolCached(a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     return poolForCached(@import("sys").windows, Sources, a, io, ctx, cached, problem);
 }
+/// A cold open's pool before its load: unified Linux waits for an earlier process's release to settle (#7189).
+pub fn poolSettled(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolSettledFor(@import("sys").windows, Sources, a, io, ctx, problem);
+}
 const Sources = struct {
     pub const procText = budget.procText;
     pub const env = getenv;
+    pub const sleep = settle.sleep;
 };
 /// The served pool decision with only the OS and host probes supplied by a fixture.
 pub fn poolFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolForCached(windows, Host, a, io, ctx, 0, problem);
 }
 pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, false, a, io, ctx, cached, problem);
+}
+/// `poolSettled` over a fixture, whose `sleep` stands in for the wait between readings.
+pub fn poolSettledFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, true, a, io, ctx, 0, problem);
+}
+/// One reading, or with `wait` the settled one; only a unified Linux host that counts procfs probes or sleeps.
+fn poolWith(comptime windows: bool, comptime Host: type, comptime wait: bool, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     const unified = (try ctx.attribute(.integrated)) != 0;
     const card = try ctx.memInfo();
     const counts_text = Host.env("TENSORFOLD_UNIFIED_HOST_COUNTS");
@@ -31,16 +45,16 @@ pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, 
         return null;
     };
     const host_counts = budget.hostCounts(unified, windows, wsl_pool);
-    const text = if (host_counts) Host.procText(a, io, "/proc/meminfo") else null;
-    defer if (text) |bytes| a.free(bytes);
-    // read after MemAvailable, which the lists drain into: a page moving in between is missed, not counted twice
-    const zones = if (host_counts) Host.procText(a, io, "/proc/zoneinfo") else null;
-    defer if (zones) |bytes| a.free(bytes);
-    const measured = budget.counts(host_counts, .{ .total = card.total, .available = card.free }, text) catch {
-        problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
-        return null;
+    const own: budget.MemInfo = .{ .total = card.total, .available = card.free };
+    const host: settle.Reading = if (!host_counts) .{ .measured = own, .counted = own } else (if (wait) settle.settled(Host, a, io) else settle.read(Host, a, io)) catch |err| switch (err) {
+        error.HostMemoryUnavailable => {
+            problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
+            return null;
+        },
+        else => |e| return e,
     };
-    const available = budget.counting(measured, zones);
+    const measured = host.measured;
+    const available = host.counted;
     const free = budget.boundFree(host_counts, available.available, card.free, cached);
     const total = available.total;
     const reserve = budget.reserveBytes(Host.env("TENSORFOLD_MEMORY_RESERVE_GIB"), total, unified) catch {
@@ -149,6 +163,7 @@ test "a family's own prompt-cache budget applies only where the operator set non
 
 test {
     _ = @import("cuda_family_memory_test.zig");
+    _ = settle;
 }
 
 test "weight-files admission: an unreadable named shard refuses before family loading" {

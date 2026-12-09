@@ -251,7 +251,7 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var stamps = if (o.remote_prefill.produce != null) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
     defer if (stamps) |*b| b.deinit(); // the hand-off's name binds this load
     // the weights and pool come from the same plan the switch preflight reads (cuda_plan.zig)
-    const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, problem)) orelse return null;
+    const weighed = (try cuda_plan.weigh(F, a, io, &g.ctx, o, true, problem)) orelse return null;
     const before = weighed.pool;
     const weights = weighed.weights;
     const held0 = weighed.held;

@@ -60,9 +60,9 @@ pub fn resolve(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, prob
     return .{ .open = o, .window = window };
 }
 
-/// The family's weight plan and the pool it would allocate into, read on a thread with `ctx` current.
-pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, problem: *[]const u8) !?Weighed {
-    const pool = try family_memory.pool(a, io, ctx, problem) orelse return null;
+/// The weight plan and the pool it allocates into, on `ctx`'s thread; a `cold` open's pool settles first (#7189).
+pub fn weigh(comptime F: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, cold: bool, problem: *[]const u8) !?Weighed {
+    const pool = try (if (cold) family_memory.poolSettled(a, io, ctx, problem) else family_memory.pool(a, io, ctx, problem)) orelse return null;
     const weights = try family_memory.weights(F, a, io, o, problem) orelse return null;
     return .{ .weights = weights, .pool = pool, .held = cuda.usage(false).device, .host = budget.hostMemory(a, io) };
 }
@@ -122,7 +122,7 @@ fn planWith(comptime F: type, a: Allocator, io: std.Io, asked: api.Open, problem
         return null;
     };
     defer view.deinit();
-    const w = (try weigh(F, a, io, &view.ctx, open, problem)) orelse return null;
+    const w = (try weigh(F, a, io, &view.ctx, open, false, problem)) orelse return null;
     return shape(.{ .open = open, .window = r.window }, w);
 }
 
