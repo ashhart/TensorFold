@@ -49,7 +49,7 @@ pub fn capacitySizes(g: Geometry, p: Call) !Sizes {
 }
 fn sized(g: Geometry, p: Call, live_context: bool) !Sizes {
     try g.validate();
-    if (p.rows == 0 or p.rows > 128 or p.capacity == 0 or p.start > p.capacity or p.rows > p.capacity - p.start or p.capacity > std.math.maxInt(c_int) or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4AttentionShape;
+    if (p.rows == 0 or p.rows > 8192 or p.capacity == 0 or p.start > p.capacity or p.rows > p.capacity - p.start or p.capacity > std.math.maxInt(c_int) or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4AttentionShape;
     const live = if (live_context) p.start + p.rows else p.capacity;
     const stride = @max(@as(usize, 1), live / g.ratio);
     if (try mul(&.{ p.rows, g.projectionWidth() }) > std.math.maxInt(c_int)) return error.Qwen4AttentionShape;

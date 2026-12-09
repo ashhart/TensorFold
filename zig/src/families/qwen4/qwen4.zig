@@ -27,6 +27,7 @@ pub const metal_tfq6_plan = @import("metal_tfq6_plan.zig");
 pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_exl3 = @import("metal_exl3.zig");
 pub const metal_exl3_nax = @import("metal_exl3_nax.zig");
+pub const metal_bf16 = @import("metal_bf16.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
 pub const moe_metal = @import("moe_metal.zig");
 pub const metal_experts = @import("metal_experts.zig");

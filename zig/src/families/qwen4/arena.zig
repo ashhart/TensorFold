@@ -4,13 +4,16 @@ const std = @import("std");
 pub const HeadRows = union(enum) {
     all,
     last,
+    none,
     window: Range,
     pub const Range = struct { start: usize, count: usize };
     pub fn range(selection: HeadRows, rows: usize) !Range {
         if (rows == 0) return error.Qwen4HeadRows;
+        if (selection == .none) return .{ .start = 0, .count = 0 };
         const r: Range = switch (selection) {
             .all => .{ .start = 0, .count = rows },
             .last => .{ .start = rows - 1, .count = 1 },
+            .none => unreachable,
             .window => |r| r,
         };
         if (r.count == 0 or r.start > rows or r.count > rows - r.start) return error.Qwen4HeadRows;

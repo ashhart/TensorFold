@@ -23,7 +23,8 @@ fn generateInternal(a: std.mem.Allocator, units: bool, generation: u32, os_major
     try @import("dsv41.zig").add(&s, device);
     try @import("flashnext.zig").add(&s);
     for (try @import("../src/families/qwen4/metal_source_inventory.zig").generate(a)) |e| {
-        if (std.mem.endsWith(u8, e.name, "-production") or std.mem.endsWith(u8, e.name, "-0") or std.mem.startsWith(u8, e.name, "draw-"))
+        if (std.mem.endsWith(u8, e.name, "-production") or std.mem.endsWith(u8, e.name, "-0") or std.mem.startsWith(u8, e.name, "draw-") or
+            std.mem.eql(u8, e.name, "bf16-proj") or std.mem.eql(u8, e.name, "gdn-fast") or std.mem.eql(u8, e.name, "moe-exl3"))
             try s.raw("qwen4", e.name, e.text);
     }
     try @import("completion.zig").add(&s, device);

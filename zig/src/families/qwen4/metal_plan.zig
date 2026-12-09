@@ -19,8 +19,15 @@ pub const Inventory = struct {
     weights: u64,
     embedding: @import("input_embedding.zig").Bytes = .{},
     tfp6: bool = false,
-    pub fn at(i: Inventory, rows: usize) !u64 {
-        return std.math.add(u64, i.weights, if (i.tfp6) tfp6.scratchBytes(rows) else 0);
+    exl3: bool = false,
+    pub fn at(i: Inventory, c: *const cfg.Config, rows: usize) !u64 {
+        const extra: u64 = if (i.tfp6)
+            tfp6.scratchBytes(rows)
+        else if (i.exl3)
+            try @import("metal_exl3_nax.zig").scratchBytes(c, rows)
+        else
+            0;
+        return std.math.add(u64, i.weights, extra);
     }
 };
 pub const Options = struct {
@@ -35,18 +42,21 @@ pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, c
 pub fn inventory(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, p: *cfg.Problem) !Inventory {
     _ = try admission.check(c, .metal, p);
     const uses_tfp6 = c.experts > 0 and tfp6.hasFirst(a, io, dir);
+    const uses_exl3 = !uses_tfp6 and c.experts > 0 and c.quant.mode == .exl3;
     var reader = try @import("reader.zig").Reader.openLayout(a, io, dir, c, if (uses_tfp6) .tfp6 else .safetensors, p);
     defer reader.close();
-    const uses_bf16_moe = !uses_tfp6 and c.quant.mode != .exl3 and @import("metal_bf16_moe.zig").matches(&reader, c);
+    const uses_bf16_moe = !uses_tfp6 and !uses_exl3 and @import("metal_bf16_moe.zig").matches(&reader, c);
     const experts = if (uses_tfp6)
         try @import("metal_tfq6_layout.zig").bytes(a, io, dir, c, p)
+    else if (uses_exl3)
+        try @import("metal_exl3_nax.zig").bytes(&reader, c, 0, p) - try @import("metal_exl3_nax.zig").scratchBytes(c, 0)
     else if (uses_bf16_moe)
         try @import("metal_bf16_moe.zig").bytes(&reader, c, p)
     else
         try @import("moe_quant.zig").bytes(a, io, dir, c, p);
     const weights = try @import("device_weights.zig").Placed(Storage).measure(a, &reader, c, p);
     const embedding = try @import("input_embedding.zig").measure(Storage, &reader, c, .auto, p);
-    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .embedding = embedding };
+    return .{ .weights = try std.math.add(u64, weights, experts), .tfp6 = uses_tfp6, .exl3 = uses_exl3, .embedding = embedding };
 }
 
 pub fn room(working_set: u64, allocated: u64, reserve: u64) !u64 {
@@ -73,11 +83,17 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
             continue;
         }
-        const plan = admission.Plan.make(c, .metal, try i.at(rows), .{ .capacity = capacity, .window = 16, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding }, p) catch |err| {
-            if (err == error.Qwen4PathDoesNotFit and !o.lanes_fixed) continue;
-            return err;
-        };
-        return .{ .plan = plan, .context = capacity, .streams = streams, .cache = cache, .draw = draw };
+        const all_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 16 };
+        const pw_start: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
+        for (all_pw[pw_start..]) |pw| {
+            const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
+            const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {
+                if (err == error.Qwen4PathDoesNotFit) continue;
+                return err;
+            };
+            return .{ .plan = plan, .context = capacity, .streams = streams, .cache = cache, .draw = draw };
+        }
+        if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
     }
     return error.Qwen4PathDoesNotFit;
 }

@@ -38,6 +38,7 @@ pub fn Ops(comptime G: type) type {
         boundary: graph.Boundary = .attention,
         taps: ?Taps = null,
         finished: usize = 0,
+        pre_normed: bool = false,
         fused_argmax: ?FusedArgmax = null,
         /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
@@ -103,15 +104,18 @@ pub fn Ops(comptime G: type) type {
                     if (token >= o.model.c.vocab) return error.TokenOutOfRange;
                     for (0..streams) |s| try o.scratch.backend.copy(h.buffer, h.offset + (r * streams + s) * bytes, table, token * bytes, bytes);
                 }
+            } else if (comptime @hasDecl(B, "beginStage")) {
+                const count = try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden));
+                const stage = try o.scratch.backend.beginStage(count * 2);
+                errdefer o.scratch.backend.release(stage);
+                const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
+                try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, dst[0..count], o.problem);
+                try o.scratch.backend.commitStage(h.buffer, h.offset, stage, count * 2);
             } else {
                 // Every stream's copy of every row goes up in one staged write.
                 const rows = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, try std.math.mul(usize, streams, hidden)));
                 defer o.host.free(rows);
-                for (tokens, 0..) |token, r| {
-                    const first = rows[r * streams * hidden ..][0..hidden];
-                    try o.model.weights.lookup(o.model.embedding, token, first, o.problem);
-                    for (1..streams) |s| @memcpy(rows[(r * streams + s) * hidden ..][0..hidden], first);
-                }
+                try o.model.weights.lookupEmbedBatch(o.model.embedding, tokens, hidden, streams, rows, o.problem);
                 try o.scratch.backend.write(h.buffer, h.offset, std.mem.sliceAsBytes(rows));
             }
             for (o.embed_patches) |pt| {
@@ -213,12 +217,57 @@ pub fn Ops(comptime G: type) type {
                 .mlp => null,
             };
         }
+        pub fn hyper(o: *Self, layer: usize, b: graph.Boundary, h: Tensor, inject: bool) !?struct { mixed: Tensor, injection: ?Tensor } {
+            if (comptime !@hasDecl(G, "hcFused")) return null;
+            if (o.trace != null) return null;
+            if (o.model.c.hidden == 0 or h.width != o.model.c.wide()) return error.Qwen4HcGeometry;
+            o.part = switch (b) {
+                .attention => .hc_attention,
+                .mlp => .hc_mlp,
+                .readout => .readout,
+            };
+            try o.at(o.part);
+            o.boundary = b;
+            o.trace_layer = if (b == .readout) null else layer;
+            o.trace_scope = hcScope(b);
+            const mark = o.scratch.used;
+            const low = try o.take(h.rows, o.model.c.lowrank);
+            const mixed = try o.take(h.rows, o.model.c.hidden);
+            const inj: ?Tensor = if (inject) try o.take(h.rows, o.model.c.streams) else null;
+            if (o.pre_normed) {
+                o.pre_normed = false;
+                if (comptime @hasDecl(G, "hcFusedPreNormed")) {
+                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b), h.rows, low, mixed, inj)) {
+                        return .{ .mixed = try o.finishMix(mixed), .injection = inj };
+                    }
+                }
+            }
+            const normed = try o.take(h.rows, h.width);
+            if (!try o.gpu.hcFused(o.hc(layer, b), h, normed, low, mixed, inj, o.model.c.eps)) {
+                try o.scratch.rewind(mark);
+                return null;
+            }
+            return .{ .mixed = try o.finishMix(mixed), .injection = inj };
+        }
         pub fn writeback(o: *Self, h: Tensor, branch: Tensor, injection: Tensor) !Tensor {
             // The residual is the only live input after its boundary, so this is the declared exact in-place view.
             try o.at(o.part);
+            o.pre_normed = false;
             try o.gpu.writeback(h, branch, injection, h);
             try o.note(o.trace_layer, o.trace_scope, "residual", h);
             return h;
+        }
+        pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
+            if (comptime @hasDecl(G, "hcWritebackNorm")) {
+                if (o.trace == null) {
+                    try o.at(o.part);
+                    if (try o.gpu.hcWritebackNorm(h, branch, injection, o.hc(next_layer, next_b).norm, o.model.c.eps)) {
+                        o.pre_normed = true;
+                        return h;
+                    }
+                }
+            }
+            return o.writeback(h, branch, injection);
         }
         pub fn denseProject(o: *Self, layer: usize, p: graph.Projection, x: Tensor) !Tensor {
             const d = o.model.layers[layer].dense orelse return error.Qwen4ProjectionRole;
@@ -263,6 +312,9 @@ pub fn Ops(comptime G: type) type {
             var width: usize = 0;
             for (matrices) |m| width = try std.math.add(usize, width, @intCast(m.params.n));
             const out = try o.take(x.rows, width);
+            if (comptime @hasDecl(G, "projectPacked")) {
+                if (try o.gpu.projectPacked(matrices, x, out)) return out;
+            }
             // One row's columns are contiguous, so on Metal and CUDA each product is written into its own slice.
             if (x.rows == 1 and G.kind != .vulkan) {
                 var col: usize = 0;
@@ -378,11 +430,33 @@ pub fn Ops(comptime G: type) type {
         /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.
         fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
             const c = o.model.c;
-            const width = c.ple_dim / ((c.ngram - 1) * c.ngram_heads);
+            const heads = (c.ngram - 1) * c.ngram_heads;
+            const width = c.ple_dim / heads;
+            const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
+            if (comptime @hasDecl(B, "beginStage")) {
+                if (ahead) {
+                    const ple_rows = @import("ple_rows.zig");
+                    ple_rows.adviseWindow(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, .{}) catch {};
+                }
+                const ids_all = try o.host.alloc(usize, try std.math.mul(usize, tokens.len, heads));
+                defer o.host.free(ids_all);
+                const tail = try o.host.alloc(u32, c.ngram - 1);
+                defer o.host.free(tail);
+                @memset(tail, @intCast(c.ple_eos));
+                const kept = @min(tail.len, history.len);
+                @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
+                for (tokens, 0..) |token, r| try w.policy.step(tail, token, ids_all[r * heads ..][0..heads]);
+                const count = try std.math.mul(usize, tokens.len, c.ple_dim);
+                const stage = try o.scratch.backend.beginStage(count * 2);
+                errdefer o.scratch.backend.release(stage);
+                const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
+                try o.model.weights.lookupPleBatch(w.table, ids_all, tokens.len, heads, width, dst[0..count], o.problem);
+                try o.scratch.backend.commitStage(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, stage, count * 2);
+                return;
+            }
             const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
             defer o.host.free(segment);
             const sink: Staged = .{ .segment = segment, .dim = c.ple_dim, .width = width };
-            const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
             try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
             try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
         }
@@ -398,6 +472,7 @@ pub fn Ops(comptime G: type) type {
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const rows = try o.head_rows.range(x.rows);
+            if (rows.count == 0) return x;
             const input = try x.subRows(rows.start, rows.count);
             if (comptime @hasDecl(G, "projectArgmax")) {
                 if (o.fused_argmax) |target| {
@@ -414,6 +489,22 @@ pub fn Ops(comptime G: type) type {
         pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
+            if (comptime @hasDecl(G, "routedFused")) {
+                if (l.dense) |dense| if (l.router) |rw| if (l.shared_router) |srw| {
+                    const mark = o.scratch.used;
+                    const logits = try o.take(x.rows, o.model.c.experts);
+                    const shared_gate = try o.take(x.rows, 1);
+                    const shared_act = try o.take(x.rows, o.model.c.intermediate);
+                    const shared = try o.take(x.rows, x.width);
+                    const y = try o.take(x.rows, x.width);
+                    const top = o.model.c.top_k;
+                    const picks = try o.scratch.take(x.rows, top, .i32);
+                    const weights = try o.take(x.rows, top);
+                    try o.at(.experts);
+                    if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y)) return y;
+                    try o.scratch.rewind(mark);
+                };
+            }
             try o.at(.router);
             const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
             const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
