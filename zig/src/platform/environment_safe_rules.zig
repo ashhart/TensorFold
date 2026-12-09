@@ -85,4 +85,6 @@ pub const rules = [_]Rule{
     .{ .name = "FZ_SETTLE_SYNC", .scope = .flashnext, .kind = .flag, .blank_default = false, .forms = "0 or 1 (set drops the cross-round fence; default unset)" },
     .{ .name = "TF_QWEN4_Q8_BACKBONE", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables on-the-fly group-64 Q8 backbone and lm_head decode/verify projections on Metal; default 0)" },
     .{ .name = "TF_STEP5_VERIFY_SHARED", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 shares one Step-5 decode forward across windows totalling at most 16 rows, with a segment for each stream's cache; default 0)" },
+    .{ .name = "TF_Q27_INLINE_SUMS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0, the default, keeps the separate sums pass)" },
+    .{ .name = "TF_Q27_DRAFT_TWINS", .scope = .metal, .kind = .flag, .forms = "0 or 1 (0, the default, keeps the draft matmul tiles)" },
 };
