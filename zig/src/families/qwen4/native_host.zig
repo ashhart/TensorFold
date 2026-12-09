@@ -27,6 +27,11 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
 }
 /// The MTP head's draft cap per round when --mtp-drafts is not given.
 pub const default_mtp_depth: u32 = 4;
+/// An MTP head drafts shared rounds only where a table timed them; the default and every Metal depth draft lone rounds.
+pub fn mtpLoneOnly(mtp_drafts: ?u32, kind: @import("native_admission.zig").Backend) bool {
+    return mtp_drafts == null or kind == .metal;
+}
+
 pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
     const E = P.Engine;
     const D = P.Drawer;
@@ -206,7 +211,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                     std.log.warn("Qwen4: MTP drafting is off ({s}); copied drafts remain", .{if (why.name().len > 0) why.name() else @errorName(err)});
                     break :mtp;
                 };
-                h.mtp.?.lone_only = o.mtp_drafts == null; // the default drafts where it pays: rounds of one live stream
+                h.mtp.?.lone_only = mtpLoneOnly(o.mtp_drafts, E.Gpu.kind);
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.mtp.?.drafter());
                 h.wrap_ready = true;
                 facts = h.wrap.facts(facts);
