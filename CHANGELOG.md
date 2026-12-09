@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal**: double-buffer `gdn_chunk_nax` row-sum threadgroup staging (`sq_sg[2][4]`/`sk_sg[2][4]`) to halve per-row `threadgroup_barrier`s (2 -> 1 per row, 16 -> 8 per workgroup) with bit-identical sums (#7295).
+
 - CUDA: kernels for Amazon Ergo (its operators and mixed-rate TFQ MoE experts), registered with the kernel contract; serving through the server comes in a later change.
 
 - GLM-5.3-Flash on CUDA at TP=2: `TF_GLM_MTP_CHAIN=1` (off by default) keeps native MTP draft IDs on the GPU between depths and downloads the picks once a round; every output bit is unchanged (#5149).
