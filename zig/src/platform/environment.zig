@@ -323,7 +323,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_ROUND_PROFILE", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
     .{ .name = "TF_FLASHNEXT_LANE_PRICES", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 times lane prices at load and lets them schedule draft depths and budgets)" },
     .{ .name = "TF_FLASHNEXT_VERIFY_HOST_LOGITS", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0)" },
-    .{ .name = "TF_FLASHNEXT_PREFILL_MTP_LEAN", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 keeps only MTP KV/indexer caches during prefill)" },
+    .{ .name = "TF_FLASHNEXT_PREFILL_MTP_LEAN", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 1 for the Qwen4-35B-A3B shape, 0 otherwise; 1 keeps only MTP KV/indexer caches during prefill)" },
     .{ .name = "TF_FLASHNEXT_TFQ3_MMA", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 uses grouped FP16 Tensor-Core MMA kernels for TFQ3 routed MoE prefill)" },
     .{ .name = "TF_FLASHNEXT_TFQ5_MMA", .scope = .flashnext, .kind = .flag, .forms = "0 or 1 (default 0; 1 uses grouped FP16 Tensor-Core MMA kernels for every TFQ5 routed MoE pass)" },
     .{ .name = "TF_FLASHNEXT_DRAFTS", .scope = .flashnext, .kind = .size, .forms = "a whole draft count from 0 to the native size maximum (default 6; clamped to 1 through 15)" },

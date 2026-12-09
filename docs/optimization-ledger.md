@@ -516,7 +516,7 @@ below; these are estimates for planning a port, not results.
     caches, skips proposal attention, experts, last-row outputs, scores and graph capture, and bounds pieces by 3,072
     rows and one quarter of the admitted scratch capacity. #5332 uses that bound to keep the native `fc_h` lane's two
     four-stream `part` slices in the existing allocation while retaining pieces wider than 256 when capacity permits.
-    The default is off and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
+    The default is off (on for the Qwen4-35B-A3B shape) and its `cap / 2`, 256-row plan is unchanged. Host checks cover cache bytes, poisoned outputs and
     scratch plans at one- and five-stream capacities; device byte-equality, memory and timing qualification remain required.
 
 16. **DFlash and DFlash2 drafters.** An external block drafter reads the target's hidden taps and drafts a block (or a
