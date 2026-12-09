@@ -96,15 +96,74 @@ test "shared re-probe: a profitable head returns after a zero-grant run" {
     for (0..2) |i| try t.expect(s.track(i).verified > 0 and s.track(i).held >= s.track(i).verified);
 }
 
-test "shared re-probe: planted off, a frozen stream fails by name (the guard's control)" {
+test "shared re-probe: planted, an engine whose spacing never elapses fails by name (the guard's control)" {
+    var s: Setup = .{};
+    defer s.deinit();
+    try s.init(16);
+    try frozen(&s);
+    s.target.head_accepts = 0;
+    const p0 = s.streams[1].depth.?.p[0];
+    const asked = s.requested();
+    // the plant: the last re-probe is always this round's, so no stream is re-probed again
+    const stuck = struct {
+        fn run(x: *Setup, n: usize) !void {
+            for (0..n) |_| {
+                x.e.reprobe_round = x.e.reprobe_clock + 1;
+                try x.e.step();
+            }
+        }
+    }.run;
+    try t.expectError(error.SharedFeedbackLost, stuck(&s, 800));
+    try t.expectEqual(p0, s.streams[1].depth.?.p[0]); // the prior stayed frozen up to the refusal
+    try t.expectEqual(asked, s.requested());
+}
+
+test "shared re-probe: off (reprobe_after 0) asks none and refuses none" {
     var s: Setup = .{};
     defer s.deinit();
     try s.init(0);
     try frozen(&s);
-    const p0 = s.streams[0].depth.?.p[0];
-    try t.expectError(error.SharedFeedbackLost, s.steps(800));
-    try t.expectEqual(p0, s.streams[0].depth.?.p[0]); // the prior stayed frozen up to the refusal
-    try t.expectEqual(@as(u64, 0), s.track(0).requested);
+    try s.steps(2000);
+    try t.expectEqual(@as(u64, 0), s.requested());
+}
+
+test "shared re-probe: a concurrency drop mid-wait keeps the bound of the wider run" {
+    var s: Setup = .{};
+    defer s.deinit();
+    try s.initN(16, 8);
+    try frozen(&s);
+    s.target.head_accepts = 0;
+    try s.steps(1000);
+    // keep the two longest-waiting streams; the other six end their replies next round
+    var order: [8]usize = .{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    std.mem.sort(usize, &order, &s, struct {
+        fn longer(x: *Setup, i: usize, j: usize) bool {
+            return x.track(i).idle > x.track(j).idle;
+        }
+    }.longer);
+    try t.expect(s.track(order[0]).idle > 128 + 128 * 2); // over a two-stream bound: the drop would refuse it
+    for (order[2..]) |i| s.streams[i].max_new = @intCast(s.streams[i].emitted().len + 1);
+    try s.steps(600);
+    try t.expect(s.track(order[0]).requested > 0);
+}
+
+test "shared re-probe: a model without drafts (most_drafts 0) is never re-probed" {
+    var s: Setup = .{};
+    defer s.deinit();
+    try s.init(16);
+    try frozen(&s);
+    // a backend that reports its own capacity: the model's zero must still rule
+    var vt = s.e.backend.vtable.*;
+    vt.draft_capacity = struct {
+        fn four(_: *anyopaque, _: *lanes.Stream) u32 {
+            return 4;
+        }
+    }.four;
+    s.e.backend.vtable = &vt;
+    s.cfg.most_drafts = 0;
+    const asked = s.requested();
+    try s.steps(600);
+    try t.expectEqual(asked, s.requested());
 }
 
 test "shared re-probe: repeated failure backs off, one stream at a time" {
