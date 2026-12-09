@@ -17,6 +17,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// moeBlockKeep's native layer: each routed pair's fp32 row into y [pairs, dims], the shared slot's on rank 0.
         pub fn run(self: anytype, native: *const mixed.Owned, n: usize, pairs: usize, plan: cuda.grouped.Plan) !void {
             const s = self.s;
+            if (native.exl3) |*el| {
+                const ek = if (self.k.exl3) |*t| t else return error.UnsupportedQuantization;
+                if (s.exl3_scratch == 0) return error.UnsupportedQuantization;
+                const owned = &native.experts;
+                const picks = if (native.world == 1) s.picks else try ownPicks(self, s.picks, s.picks_ep, pairs, owned.first, owned.count);
+                const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
+                if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
+                const side = try shared.fork(self, native, n);
+                const tile: usize = if (n >= 32 and el.layer.codebook == .mul1) 32 else 16;
+                const sc = try cuda.exl3_experts.fusedScratch(s.exl3_scratch, el.layer, n, s.slots);
+                try ek.runWith(self.stream, el.layer, s.mixed, dims, .bf16, picks, 0, n, 0, sc, s.y, .{ .router = &self.k.router, .plan = plan, .tile = tile });
+                if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
+                if (native.world != 1) {
+                    const collective = self.m.collective orelse return error.TensorParallelUnavailable;
+                    if (exchange.rowSplit(native.world, n)) return exchange.run(self, collective, n);
+                    try collective.sum(self.stream, s.y, pairs * dims);
+                }
+                return;
+            }
             if (native.tfq5) |*tl| {
                 const tk = if (self.k.tfq5) |*t| t else return error.UnsupportedQuantization;
                 const owned = &native.experts;

@@ -436,6 +436,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (@import("cuda_tfq3.zig").NS(S).layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
                 defer gpa.free(tffpw_path);
                 native_experts = try @import("cuda_tfq3.zig").NS(S).loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").NS(S).expectedLayer(root), world, rank, cut != null);
+            } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.trellis", .{mlp_root}))) {
+                native_experts = try @import("cuda_exl3.zig").NS(S).loadMixedRank(gpa, driver, store, mlp_root, world, rank, cut != null);
             } else if (fused_bf16 or store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.weight", .{mlp_root}))) {
                 native_experts = try mixed.load(gpa, driver, stream.*, store, mlp_root, world, rank, cut != null, fused_bf16);
             } else {

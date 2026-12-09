@@ -114,6 +114,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq3_mma: ?cuda.tfq3.moe_mma.Kernels = null,
             /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
             tfq5: ?cuda.tfq5.Kernels = null,
+            /// EXL3 routed experts (1..8 bpw trellis) when serving an EXL3 checkpoint.
+            exl3: ?cuda.exl3_experts.Experts = null,
             expert_tile: ?cuda.experts_tile.Tile = null,
             /// The DeltaNet kernels for the whole layer's heads and for a rank's half under the head split (gdnSet).
             gdn: Gdn,
@@ -146,6 +148,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 k.tfq3 = null;
                 k.tfq3_mma = null;
                 k.tfq5 = null;
+                k.exl3 = null;
                 k.pdl = try @import("cuda_pdl.zig").read(d);
                 k.expert_tile = null;
                 k.qmm = try cuda.Module.load(d, cuda.kernels.qmm);
@@ -256,7 +259,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
             }
 
+            pub fn loadExl3(k: *Kernels, d: *const cuda.Driver) !void {
+                if (k.exl3 == null) {
+                    k.exl3 = try cuda.exl3_experts.Experts.load(d);
+                }
+            }
+
             pub fn deinit(k: *Kernels) void {
+                if (k.exl3) |*e| e.unload();
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
                 if (k.expert_tile) |*tile| tile.unload();

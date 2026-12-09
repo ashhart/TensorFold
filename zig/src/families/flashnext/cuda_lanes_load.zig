@@ -30,15 +30,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
-            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(mode == .modelopt, o.tp, o.slide, captured != null)) {
-                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4 on one GPU with our own glue", .{});
+            if (flashnext_geom.isQwen4Moe(S) and !flashnext_geom.qwen4MoeServes(mode == .modelopt or mode == .exl3, o.tp, o.slide, captured != null)) {
+                std.log.warn("flashnext: the qwen4_moe shape serves ModelOpt NVFP4 or EXL3 on one GPU with our own glue", .{});
                 return error.FlashNextQwen4MoeScope;
             }
             if (captured != null and !@import("cuda_widths.zig").NS(S).capturedServes(checked.widths)) {
                 std.log.err("flashnext: config.json's num_experts_per_tok is {d}; a captured kernel set routes top-10 only", .{checked.widths.top_k});
                 return error.FlashNextWidthsOnCapturedGlue;
             }
-            if (o.tp != 1 and mode != .modelopt and mode != .tfq3) return error.FlashNextRanksNeedModelopt;
+            if (o.tp != 1 and mode != .modelopt and mode != .tfq3 and mode != .exl3) return error.FlashNextRanksNeedModelopt;
             if (o.tp != 1 and captured != null) return error.FlashNextRanksOnCapturedGlue;
             // decode graph captures each layer collective; dense split adds its own until qualified later
             if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
