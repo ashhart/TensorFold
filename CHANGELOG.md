@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal 4 NAX Q6 & OTF-Q8 DFlash2 draft heads** (#7217, @BobClawblaw): add Metal 4 NAX Q6 and on-the-fly Q8 DFlash2 draft kernels with exact NaN/Inf propagation, deterministic lowest-index tie-breaking, validated pipeline lifecycle, and full Gate 1–4 + M1–M5 limit coverage.
+
 - **DeepSeek-V4.1 CUDA world-4 release weights** (#3534, @laudney): emit release-format dense/MoE projections, keep FP32 release logits with full-bit `topk_kernel_wide`, key prepared cache by cuts, and admit release checkpoints on CUDA at world 4 behind the preview flag (refs #3527).
 
 - **Vulkan `qwen4_qsa` subgroup-shuffle reductions** (#7310, @joshuaswarren): replace 32-lane shared-memory reduction trees in `Q4_QSA_SCORE` (28 -> 0 barriers, 0 shared memory) and `rms` (6 -> 1 barriers) with bit-identical `subgroupShuffleXor` butterflies gated on `vk.subgroup.lanes32` (fixes #7309).
