@@ -20,6 +20,7 @@ const Model = struct {
     drift: bool = false,
     cumulative: bool = false,
     miss_recall: bool = false,
+    pressure: bool = false,
     writer: enum { normal, replace, reserved_only } = .normal,
     writer_lists: usize = 0,
     read_reserved: bool = false,
@@ -56,6 +57,7 @@ const Model = struct {
         const n = @min(req.prompt.len, bytes.len);
         for (req.prompt[0..n], bytes[0..n]) |v, *b| b.* = @intCast(v);
         const prompt = bytes[0..n];
+        if (m.pressure and std.mem.indexOf(u8, prompt, panel.unrelated[0]) != null) return error.MemoryPressure;
         var answer: ?[]const u8 = null;
         const only_reserved = m.writer == .reserved_only and std.mem.indexOf(u8, prompt, "Write ") != null and std.mem.indexOf(u8, prompt, "questions") != null;
         if (only_reserved or (m.writer == .replace and std.mem.indexOf(u8, prompt, "different short questions that it answers") != null)) {
@@ -137,6 +139,28 @@ test "Slide metrics: real lesson rounds refuse drift and missed external recall 
     try round(true, true, false);
     try round(true, false, true);
     try round(true, false, false);
+}
+
+test "Slide metrics: memory pressure during measurement refuses by name as retryable" {
+    var m: Model = .{ .pressure = true };
+    defer m.inner.deinit();
+    var text: fixture.Text = .{};
+    const srv = try server(&m, &text, true, null);
+    defer srv.deinit();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    var cx: Cx = .{ .a = arena.allocator() };
+    const id = srv.slide.add("I like blue.", "chat", 0);
+    try srv.slide.suppliedRecall(id, &recall);
+    const p = try plan(srv, &cx);
+    var conn: @import("http_conn.zig").Conn = undefined;
+    var out: @import("slide.zig").Out = .{ .conn = &conn, .a = cx.a, .open = false };
+    const result = @import("slide.zig").rounds(srv, cx.a, &cx, p, Stays{}, id, &out);
+    try t.expectEqualStrings(api.pressure_message, result.why.?);
+    try t.expect(!result.recalled[0]);
+    const report = try store.decode(schema.Report, cx.a, srv.slide.find(id).?.evaluation.?);
+    try t.expectEqualStrings(@import("wait_reason.zig").memory_pressure, report.status);
+    try t.expectEqualStrings(api.pressure_message, report.refused.?);
 }
 
 test "Slide metrics: recorded untaught replies do not become a rolling taught baseline" {
