@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: re-export `fsr` and `pocket` from `dsv41_metal` so the SSD residency and Living Weights test targets compile and run (#7190). Thanks to @jamesadcock.
+
 - Inkling 2 CUDA: add bit-identical 16-row decode row-dot tiles (`tf_ink2_rowdot_rows16` and `tf_ink2_rowdot_rows16_bf16`) for 8 MiB+ weights at decode depths 9–16, verified by GB10 kernel-contract and bit-exact ABBA (#7117). Thanks to @joshuaswarren.
 
 - Inkling 2 on Metal: the router and loop gates overlap their independent serial chains with identical output (`TF_INKLING2_METAL_SERIAL=1` restores the serial chains).
