@@ -26,6 +26,10 @@ DEFAULT_PACK = Path(__file__).resolve().parent / "bench" / "prompts_v1.json"
 ALL_CELLS = ("solo_cold", "solo_warm", "concurrent", "agent_replay")
 
 
+class StreamError(RuntimeError):
+    """The response stream did not produce a usable benchmark reply."""
+
+
 def canonical_sha256(obj: object) -> str:
     raw = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -90,6 +94,8 @@ def post_chat_stream(
             if body == "[DONE]":
                 break
             event = json.loads(body)
+            if "error" in event:
+                raise StreamError("server sent an error during the stream")
             usage = event.get("usage")
             if isinstance(usage, dict) and isinstance(usage.get("completion_tokens"), int):
                 completion_tokens = usage["completion_tokens"]
@@ -105,8 +111,12 @@ def post_chat_stream(
             tid = delta.get("token_id")
             if isinstance(tid, int):
                 token_ids.append(tid)
+        else:
+            raise StreamError("stream ended before [DONE]")
 
     t1 = time.perf_counter()
+    if not chunks and not token_ids:
+        raise StreamError("stream completed with no output")
     output_text = "".join(chunks)
     if completion_tokens <= 0:
         completion_tokens = len(token_ids) if token_ids else max(1, len(output_text.split()))
@@ -372,21 +382,25 @@ def main(argv: list[str] | None = None) -> int:
 
     cells = tuple(c.strip() for c in args.cells.split(",") if c.strip())
     flags = [f for f in args.flags.split() if f]
-    report = run_suite(
-        base_url=args.url,
-        model=args.model,
-        backend=args.backend,
-        checkpoint=args.checkpoint,
-        engine_version=args.engine_version,
-        flags=flags,
-        hardware=args.hardware,
-        exact_mode=args.exact_mode,
-        cells=cells,
-        concurrency=args.concurrency,
-        seed=args.seed,
-        pack_path=Path(args.pack),
-        api_key=args.api_key,
-    )
+    try:
+        report = run_suite(
+            base_url=args.url,
+            model=args.model,
+            backend=args.backend,
+            checkpoint=args.checkpoint,
+            engine_version=args.engine_version,
+            flags=flags,
+            hardware=args.hardware,
+            exact_mode=args.exact_mode,
+            cells=cells,
+            concurrency=args.concurrency,
+            seed=args.seed,
+            pack_path=Path(args.pack),
+            api_key=args.api_key,
+        )
+    except StreamError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
     Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     md = format_markdown(report)
     if args.markdown_out:

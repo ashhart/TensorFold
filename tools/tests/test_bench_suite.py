@@ -1,10 +1,13 @@
 import copy
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 import bench_suite as bs
 
@@ -58,6 +61,49 @@ class _MockOpenAIServer:
 
 
 class BenchSuiteTests(unittest.TestCase):
+    def test_incomplete_streams_fail_without_replacing_reports(self):
+        text = b'data: {"choices":[{"delta":{"content":"hello","token_id":7}}]}\n\n'
+        usage = b'data: {"usage":{"completion_tokens":1}}\n\n'
+        done = b"data: [DONE]\n\n"
+        cases = {
+            "empty": (b"", "ended before [DONE]"),
+            "partial": (text + usage, "ended before [DONE]"),
+            "usage only": (usage + done, "no output"),
+            "error event": (text + b'data: {"error":{"message":"fixture details"}}\n\n' + done, "server sent an error"),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "report.json"
+            markdown = Path(td) / "report.md"
+            args = ["run", "--url", "http://unused", "--model", "fixture", "--backend", "cpu",
+                    "--checkpoint", "org/model@rev1", "--cells", "concurrent", "--out", str(out),
+                    "--markdown-out", str(markdown)]
+            for name, (reply, message) in cases.items():
+                with self.subTest(stream=name):
+                    out.write_bytes(b"existing report")
+                    stderr = io.StringIO()
+                    with patch.object(bs.urllib.request, "urlopen", side_effect=lambda *a, **kw: io.BytesIO(reply)):
+                        with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(stderr):
+                            self.assertEqual(bs.main(args), 1)
+                    self.assertIn(message, stderr.getvalue())
+                    self.assertNotIn("fixture details", stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(out.read_bytes(), b"existing report")
+                    self.assertFalse(markdown.exists())
+
+    def test_complete_stream_keeps_text_and_token_id_fallbacks(self):
+        for delta, expected_text, expected_ids, count in (
+            ({"content": "hello world"}, "hello world", [], 2),
+            ({"token_id": 7}, "", [7], 1),
+        ):
+            event = {"choices": [{"delta": delta, "finish_reason": "length"}]}
+            reply = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode()
+            with self.subTest(delta=delta), patch.object(bs.urllib.request, "urlopen", return_value=io.BytesIO(reply)):
+                result = bs.post_chat_stream("http://unused", "fixture", [], 4)
+                self.assertEqual(result["text"], expected_text)
+                self.assertEqual(result["token_ids"], expected_ids)
+                self.assertEqual(result["completion_tokens"], count)
+                self.assertEqual(result["output_sha256"], bs.canonical_sha256({"text": expected_text, "token_ids": expected_ids}))
+
     def test_v1_pack_verifies_checksums(self):
         pack = bs.load_pack()
         self.assertEqual(pack["schema"], bs.SCHEMA_PACK)
