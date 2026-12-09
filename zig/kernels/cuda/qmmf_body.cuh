@@ -6,9 +6,9 @@
     using T = Tile<MODE, BM, BN, WM, WN, STAGES>;
 #endif
 #ifdef TF_QMMF_STRIDED
-    static_assert(BN == 64 || BN == 32, "a block reads one 64-column tile of words and scales, or its half");
+    static_assert(BN == 64 || BN == 32 || (MODE == BF16 && BN == 16), "a block reads 64/32/16-col tiles");
 #else
-    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8) && BN == 128), "packed column tiles");
+    static_assert(BN == 64 || BN == 32 || ((MODE == BF16 || MODE == FP4 || MODE == MXFP8) && BN == 128) || (MODE == BF16 && BN == 16), "packed column tiles");
 #endif
     extern __shared__ __align__(128) unsigned char buf[];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -101,6 +101,10 @@
                 for (int c = tid; c < T::S / 16; c += T::THREADS)
                     cp16(ps + c * 16, bs + (static_cast<size_t>(n0 / 64) * KG + g) * (2 * T::S) + half * T::S + c * 16);
             }
+        } else if constexpr (BN == 16) {
+            const int quarter = (n0 % 64) / 16;
+            for (int c = tid; c < T::W / 16; c += T::THREADS)
+                cp16(pw + c * 16, w + (static_cast<size_t>(n0 / 64) * KG + g) * TILE_BYTES + quarter * (TILE_BYTES / 4) + c * 16);
         } else {
         for (int c = tid; c < T::W / 16; c += T::THREADS) {
             const int t = c / (TILE_BYTES / 16), off = c % (TILE_BYTES / 16);

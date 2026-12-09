@@ -338,3 +338,85 @@ test "bf16 tail dispatch guards narrow8 non-reducing, narrow48 N=41/48, large-N/
     try std.testing.expectEqual(@as(u32, (2560 + 255) / 256), Fake.last_grid_x);
     try std.testing.expectEqual(@as(u32, 3), Fake.last_grid_y);
 }
+
+test "bf16 quarter tiles and narrow-N prompt cluster-K unfuse guard half_below == 0" {
+    const Fake = struct {
+        var last_fn: usize = 0;
+        var grid: [3]u32 = .{ 0, 0, 0 };
+        var block_x: u32 = 0;
+        var shared: u32 = 0;
+        var cluster_z: u32 = 0;
+        var sk: i32 = 0;
+        fn run(h: abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, _: c_uint, _: c_uint, sm: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last_fn = @intFromPtr(h);
+            grid = .{ gx, gy, gz };
+            block_x = bx;
+            shared = sm;
+            cluster_z = 0;
+            sk = @as(*const i32, @ptrCast(@alignCast(args.?[9].?))).*;
+            return abi.success;
+        }
+        fn ex(c: *const abi.LaunchConfig, h: abi.Function, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
+            last_fn = @intFromPtr(h);
+            grid = .{ c.grid_x, c.grid_y, c.grid_z };
+            block_x = c.block_x;
+            shared = c.shared_bytes;
+            cluster_z = 0;
+            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| if (at.id == .cluster_dimension) {
+                cluster_z = at.value.cluster_dim.z;
+            };
+            sk = @as(*const i32, @ptrCast(@alignCast(args.?[9].?))).*;
+            return abi.success;
+        }
+        fn fun(d: *const Driver, id: usize) Function {
+            return .{ .d = d, .handle = @ptrFromInt(id) };
+        }
+    };
+    var d: Driver = undefined;
+    d.api.cuLaunchKernel = Fake.run;
+    d.api.cuLaunchKernelEx = Fake.ex;
+    const base_f = Fake.fun(&d, 10);
+    const cl64_f = Fake.fun(&d, 15);
+    const half_f = Fake.fun(&d, 20);
+    const qtr_f = Fake.fun(&d, 30);
+    const qtr_cl = Fake.fun(&d, 31);
+    var l: Lane = .{
+        .mod = .{ .d = &d, .handle = @ptrFromInt(1) },
+        .fns = @splat(@splat(base_f)),
+        .f32_fns = @splat(@splat(base_f)),
+        .reduce = @splat(base_f),
+        .half = @splat(@splat(@splat(half_f))),
+        .half_below = qmmf.half_below_wide,
+        .quarter = .{ .{ qtr_f, qtr_cl }, .{ qtr_f, qtr_cl } },
+        .quarter_below = qmmf.quarter_below_default,
+        .clusters = true,
+    };
+    l.fns[4][5] = cl64_f; // BF16 BM=64 cluster
+    const s: Stream = .{ .d = &d, .handle = null };
+
+    // Narrow BF16 decode takes 16-col quarter tile (2 warps, 16384 B shared, cluster z=sk)
+    const w_q = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 48, .k = 5120, .npad = 128 }, 8);
+    try l.matmul(s, 0x100, w_q.k, 1, w_q, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 31), Fake.last_fn);
+    try std.testing.expectEqual([3]u32{ 3, 1, 8 }, Fake.grid);
+    try std.testing.expectEqual(@as(u32, 64), Fake.block_x);
+    try std.testing.expectEqual(@as(u32, 16384), Fake.shared);
+    try std.testing.expectEqual(@as(u32, 8), Fake.cluster_z);
+
+    // Narrow-N prompt with clusters unfuses with identical p.sk (bit-exact cluster reduction)
+    const w_p = try pinned(.{ .mode = .bf16, .codes = 0x100, .scales = 0, .n = 256, .k = 5120, .npad = 256 }, 8);
+    try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 15), Fake.last_fn);
+    try std.testing.expectEqual([3]u32{ 16, 1, 8 }, Fake.grid);
+    try std.testing.expectEqual(@as(u32, 8), Fake.cluster_z);
+    try std.testing.expectEqual(@as(i32, 8), Fake.sk);
+
+    // half_below == 0 disables both quarter tiles and prompt unfuse even with non-zero quarter_below
+    l.half_below = 0;
+    try l.matmul(s, 0x100, w_q.k, 1, w_q, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
+    try std.testing.expectEqual(@as(u32, 128), Fake.block_x);
+    try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
+    try std.testing.expectEqual(@as(u32, 0), Fake.cluster_z);
+}
