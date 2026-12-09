@@ -139,32 +139,8 @@ pub fn main(init: std.process.Init) !u8 {
         errdefer r.deinit();
         try @import("contract").register(a, &rows_list, &kernels, r, r.kernel());
     }
-    var pair_list: std.ArrayList(*pair_k.Pair) = .empty;
-    defer {
-        for (pair_list.items) |p| {
-            p.deinit();
-            a.destroy(p);
-        }
-        pair_list.deinit(a);
-    }
-    for (std.enums.values(@import("metal_pair_controls.zig").Mutation)) |m| {
-        for (pair_k.all) |w| {
-            const control_for = switch (m) {
-                .none => true,
-                .stage_peer_half => w == .stage,
-                .gather_own_halves => w == .gather,
-                .argmax_high_tie, .argmax_no_flag => w == .argmax,
-                .pick_no_flag, .pick_high_tie => w == .pick,
-            };
-            if (!control_for) continue;
-            if (!wanted(o, if (m == .none) pair_k.spec(w).name else m.name())) continue;
-            const p = try a.create(pair_k.Pair);
-            errdefer a.destroy(p);
-            p.* = try pair_k.Pair.init(a, device, queue, w, m);
-            errdefer p.deinit();
-            try @import("contract").register(a, &pair_list, &kernels, p, p.kernel());
-        }
-    }
+    var pair_suite = try pair_k.Suite.create(a, device, queue, &kernels, o.only);
+    defer pair_suite.destroy();
     const bolt_suite = try @import("metal_bolt_main.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer bolt_suite.destroy();
     var flash_list: [8]flash.Probe = undefined;
@@ -500,8 +476,8 @@ pub fn main(init: std.process.Init) !u8 {
     var weight_kernels = try weight_only.Kernels.loadWithOptions(device, weight_source, true, .{ .fast = true, .fused_argmax = true });
     defer weight_kernels.deinit();
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
-    try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
-    defer for (&weight_cases) |*case| case.deinit();
+    const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
+    defer for (weight_cases[0..weight_made]) |*case| case.deinit();
     const fused = @import("metal_weight_only_fast.zig").Suite;
     const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();

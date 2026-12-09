@@ -483,3 +483,41 @@ pub const Pair = struct {
         return null;
     }
 };
+
+pub const Suite = struct {
+    a: std.mem.Allocator,
+    list: std.ArrayList(*Pair) = .empty,
+
+    pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !Suite {
+        var s: Suite = .{ .a = a };
+        errdefer s.destroy();
+        for (std.enums.values(controls.Mutation)) |m| {
+            for (all) |w| {
+                const control_for = switch (m) {
+                    .none => true,
+                    .stage_peer_half => w == .stage,
+                    .gather_own_halves => w == .gather,
+                    .argmax_high_tie, .argmax_no_flag => w == .argmax,
+                    .pick_no_flag, .pick_high_tie => w == .pick,
+                };
+                if (!control_for) continue;
+                const label = if (m == .none) spec(w).name else m.name();
+                if (only) |filter| if (std.mem.indexOf(u8, label, filter) == null) continue;
+                const p = try a.create(Pair);
+                errdefer a.destroy(p);
+                p.* = try Pair.init(a, device, queue, w, m);
+                errdefer p.deinit();
+                try contract.register(a, &s.list, kernels, p, p.kernel());
+            }
+        }
+        return s;
+    }
+
+    pub fn destroy(self: *Suite) void {
+        for (self.list.items) |p| {
+            p.deinit();
+            self.a.destroy(p);
+        }
+        self.list.deinit(self.a);
+    }
+};
