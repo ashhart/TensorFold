@@ -120,6 +120,21 @@ TF_QMMF_MANY(tf_qmmf_many64c, 64, true)
 #undef TF_QMMF_MANY
 #include "qmmf_fp4_wide.cuh"
 
+// A real altered-order control: the same operands and slices, K16 groups accumulated in reverse.
+extern "C" __global__ void __launch_bounds__(128) tf_qmmf_fp4_wide_order_control(
+        const __nv_bfloat16* __restrict__ x, const unsigned char* __restrict__ w, const uint8_t* __restrict__ bs,
+        float scale, void* __restrict__ out, float* __restrict__ part, int M, int N, int K, int SK, int npad,
+        int ldx, int group) {
+    constexpr int MODE = FP4, BM = 16, BN = 128, WM = 1, WN = 4, STAGES = 4;
+    constexpr bool F32 = true, CLUSTER = false, FUSE = false;
+    qmm_frag::grid_launch();
+#define TF_QMMF_WFIRST
+#define TF_QMMF_REVERSE_K16
+#include "qmmf_body.cuh"
+#undef TF_QMMF_REVERSE_K16
+#undef TF_QMMF_WFIRST
+}
+
 // The shared down has one K slice; only the output address changes from the existing BF16-weight product.
 #define TF_SHARED_DOWN(NAME, BM, BN) \
 extern "C" __global__ void __launch_bounds__(128) NAME( \
