@@ -452,3 +452,76 @@ KERNEL(256) void fn_df2_walk(global const float *TV, global const int *TI, globa
     barrier(CLK_LOCAL_MEM_FENCE);
   }
 }
+
+// Offset-aware top-16 stage 1: grid (32, rows) scans [0, n_cols) and emits global IDs id_offset + col.
+KERNEL(256) void fn_df2_topk16_stage1_off(global const ushort *LOGITS, int n_cols, int id_offset, float mult,
+                                          float softcap, global float *PV, global int *PI) {
+  local float vals[DF_TK_SLICE];
+  local float rv[16];
+  local int ri[16];
+  const int w = get_group_id(0), row = get_group_id(1);
+  const int lid = get_local_id(0);
+  const int per = (n_cols + DF_TK_WG - 1) / DF_TK_WG;
+  const int lo = w * per;
+  const int n = max(0, min(n_cols, lo + per) - lo);
+  global const ushort *x = LOGITS + (long)row * n_cols + lo;
+  for (int i = lid; i < n; i += 256) vals[i] = df_logit(x[i], mult, softcap);
+  barrier(CLK_LOCAL_MEM_FENCE);
+  float pv = INFINITY;
+  int pi = -1;
+  for (int k = 0; k < DF_TOPK; k++) {
+    float bv = -INFINITY;
+    int bi = INT_MAX;
+    for (int i = lid; i < n; i += 256) {
+      const float v = vals[i];
+      const int id = id_offset + lo + i;
+      if (df_beats(pv, pi, v, id) && df_beats(v, id, bv, bi)) {
+        bv = v;
+        bi = id;
+      }
+    }
+    df_wg_best(&bv, &bi, rv, ri);
+    if (lid == 0) {
+      PV[(row * DF_TK_WG + w) * DF_TOPK + k] = bv;
+      PI[(row * DF_TK_WG + w) * DF_TOPK + k] = bi;
+    }
+    pv = bv;
+    pi = bi;
+  }
+}
+
+// Merge n_sources (<= 16) top-16 lists [n_sources, stride_rows, 16] per row into TV, TI [rows, 16].
+KERNEL(256) void fn_df2_topk16_merge(global const float *V_IN, global const int *I_IN, int n_sources, int stride_rows,
+                                     global float *TV, global int *TI) {
+  local float rv[16];
+  local int ri[16];
+  const int row = get_group_id(0);
+  const int lid = get_local_id(0);
+  const int n_items = n_sources * DF_TOPK;
+  float v0 = -INFINITY;
+  int i0 = INT_MAX;
+  if (lid < n_items) {
+    const int src = lid / DF_TOPK;
+    const int c = lid % DF_TOPK;
+    const long idx = ((long)src * stride_rows + row) * DF_TOPK + c;
+    v0 = V_IN[idx];
+    i0 = I_IN[idx];
+  }
+  float pv = INFINITY;
+  int pi = -1;
+  for (int k = 0; k < DF_TOPK; k++) {
+    float bv = -INFINITY;
+    int bi = INT_MAX;
+    if (df_beats(pv, pi, v0, i0) && df_beats(v0, i0, bv, bi)) {
+      bv = v0;
+      bi = i0;
+    }
+    df_wg_best(&bv, &bi, rv, ri);
+    if (lid == 0) {
+      TV[row * DF_TOPK + k] = bv;
+      TI[row * DF_TOPK + k] = bi;
+    }
+    pv = bv;
+    pi = bi;
+  }
+}
