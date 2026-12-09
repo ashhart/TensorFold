@@ -115,7 +115,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq3: ?cuda.tfq3.Kernels = null,
             /// Opt-in grouped FP16 MMA TFQ3 routed MoE kernels (TF_FLASHNEXT_TFQ3_MMA).
             tfq3_mma: ?cuda.tfq3.moe_mma.Kernels = null,
-            /// The same module's routed experts grouped by expert, for passes past the per-pair kernels' row count.
+            /// Grouped TFQ3 routed experts for passes past the per-pair kernels' row count.
             tfq3_experts: ?cuda.tfq3_groups.Experts = null,
             /// TFQ5 routed experts (1.5..5.0 bpw Gaussian Trellis) when serving a TFQ5 checkpoint.
             tfq5: ?cuda.tfq5.Kernels = null,
@@ -259,7 +259,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         const solo = chunks.soloRows(busy, true) catch busy;
                         break :blk @max(@as(usize, 512), solo);
                     } else state.default_chunk;
-                    // a default prompt chunk's rotated rows at the checkpoint's width, so an expert's rows meet in one launch
+                    // default prompt chunk's rotated rows at the checkpoint's width
                     try tk_mod.reserve(@max(xrot_rows, state.default_chunk) * wt.dims, 0, 64 * 10 * wt.moe_w);
                     k.tfq3_experts = try cuda.tfq3_groups.Experts.resolve(&tk_mod);
                     if (k.forms.tfq3_mma) k.tfq3_mma = try cuda.tfq3.moe_mma.Kernels.resolve(tk_mod.mod_moe);
