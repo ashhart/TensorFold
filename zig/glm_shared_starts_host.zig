@@ -379,7 +379,7 @@ test "GLM shared starts: canonical snapshot and tree holds reclaim safely in a f
         }
         if (mode == .ledger) {
             p.pool.ledger = .{ .ctx = &owner, .want = struct {
-                fn want(_: *const anyopaque, n: usize) usize {
+                fn want(_: *const anyopaque, _: ?u32, n: usize) usize {
                     return n + 5;
                 }
             }.want };
