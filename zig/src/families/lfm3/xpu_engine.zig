@@ -6,6 +6,9 @@ const model = @import("xpu_model.zig");
 
 pub const Options = struct { context: usize = 4096, window_rows: u32 = 64 };
 
+/// KV slots of timeRounds' stream: its windows never pass position window_rows - 1.
+const timing_slots: u32 = model.window_rows;
+
 pub const Engine = struct {
     pub const Sequence = model.Seq;
     pub const Snapshot = model.Snap;
@@ -165,9 +168,10 @@ pub const Engine = struct {
     }
 
     /// Window ms by rows on a scratch sequence: 1, 2, 4, 8, 16 timed (best of 3), the rest interpolated; no head: 0.
+    /// Its windows start at position 0, so its KV holds window_rows slots, not the context's (32768: 389 -> 5 MiB).
     pub fn timeRounds(e: *Engine, ms: []f64) !f64 {
         const prev = e.m.seq;
-        const q = try e.m.newSeq();
+        const q = try e.m.newSeqSlots(timing_slots);
         e.m.bind(q);
         defer {
             e.m.bind(prev);
@@ -234,3 +238,20 @@ pub const Engine = struct {
         try e.r.sync();
     }
 };
+
+test "lfm3 timing stream: KV slots for its 16 positions, not the context's (32768: 389 -> 5 MiB)" {
+    var layers: [cfg.layers]model.Layer = undefined;
+    for (&layers, cfg.schedule) |*ly, kind| {
+        const ring: u32 = if (kind == .sliding_attention) @intCast(cfg.ring(128)) else 32768;
+        ly.mixer = if (kind == .conv) .{ .conv = undefined } else .{ .attn = .{ .q = undefined, .k = undefined, .v = undefined, .g = undefined, .o = undefined, .qn = undefined, .kn = undefined, .ring = ring, .window = @intCast(kind.window()) } };
+    }
+    var m: model.Model = undefined;
+    m.layers = &layers;
+    const slot: u64 = cfg.kv_heads * cfg.head_dim * 2;
+    const attn: u64 = cfg.layers - cfg.count(.conv);
+    const timing = m.seqBytes(timing_slots);
+    try std.testing.expect(timing_slots >= model.window_rows); // timeRounds' windows: positions 0 .. window_rows - 1
+    try std.testing.expectEqual(m.seqBytes(0) + attn * 2 * timing_slots * slot, timing);
+    try std.testing.expect(timing < 6 << 20);
+    try std.testing.expect(m.seqBytes(null) - timing > 380 << 20);
+}
