@@ -86,7 +86,7 @@ pub const entries = [_]Entry{
     },
     .{
         .model_type = "qwen3_5_moe",
-        .formats = affine_widths,
+        .formats = &qwen35_formats,
         .name = "Qwen3.5-MoE",
         .one_mac = true,
         .refuses_learn = true,

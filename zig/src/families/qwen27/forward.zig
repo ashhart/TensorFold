@@ -253,6 +253,11 @@ pub const Stages = struct {
             std.mem.swap(Ref, &s.hidden, &s.residual);
             if (stage_planes.on) try stage_planes.record(s.model.glue, e, .{ .mixer = index }, s.hidden, s.rows);
         }
+        if (comptime @hasDecl(@import("core"), "exl3_projection")) if (layer.exl3_moe) |*emo| {
+            try m.kernels.exl3.?.encodeMoe(m.kernels.profiler, lane.enc, m.config, emo, f, t.at(f.get(.input), h), t.at(f.get(.output), h), t.n);
+            s.pending = f.get(.output);
+            return;
+        };
         if (layer.moe) |*mo| if (!m.moe.?.sorted(mo, m.kernels.prompt)) {
             // decode rows: the routed block runs the shared expert as one more slot of the experts' kernel
             try m.moe.?.block(lane.enc, m.config, mo, f, s.rows, m.kernels.prompt);

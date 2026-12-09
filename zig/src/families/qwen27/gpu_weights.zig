@@ -9,6 +9,7 @@ const row_gpu = @import("core").row_projection;
 const widths = @import("widths.zig");
 const Width = widths.Width;
 const Exl3Run = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.zig").Exl3Run else void;
+const Exl3Moe = if (@hasDecl(@import("core"), "exl3_projection")) @import("exl3.zig").Exl3Moe else void;
 const Ref = projection.Ref;
 const Linear = projection.Linear;
 pub const Tensor = cp.Tensor;
@@ -17,7 +18,7 @@ pub const Attention = struct { q: Linear, kv: Linear, out: Linear, q_norm: Tenso
 /// The routed block: the router (experts, shared gate, zero rows), the stacked experts, the shared expert's matrices.
 pub const Moe = struct { router: row_gpu.Weights, gate: row_gpu.Experts, up: row_gpu.Experts, down: row_gpu.Experts, shared_gate: row_gpu.Weights, shared_up: row_gpu.Weights, shared_down: row_gpu.Weights };
 /// With experts, `gu` and `down` are the shared expert's.
-pub const Layer = struct { norm: Tensor, post_norm: Tensor, gu: Linear, down: Linear, moe: ?Moe = null, mixer: union(@import("config.zig").Kind) { linear: Gdn, attention: Attention } };
+pub const Layer = struct { norm: Tensor, post_norm: Tensor, gu: Linear, down: Linear, moe: ?Moe = null, exl3_moe: ?Exl3Moe = null, mixer: union(@import("config.zig").Kind) { linear: Gdn, attention: Attention } };
 /// The 27B's MTP draft head (`mtp-4bit.safetensors` beside the checkpoint); its norms hold 1 + w, as the 35B's do.
 pub const Mtp = struct { norm_embed: Tensor, norm_hidden: Tensor, fc: Linear, layer: Layer, norm: Tensor };
 
