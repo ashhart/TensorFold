@@ -75,6 +75,7 @@ pub const Early = struct {
     armed: [R]Arm = undefined,
     n_armed: usize = 0,
     chain: ?Chain = null,
+    draft_temp_scale: f64 = 1.0,
     stats: Stats = .{},
     /// tests: every this many chains (0: none) the GPU swaps slot 0's acc 0 and 1, so the chain is dropped
     skew_every: u32 = 0,
@@ -92,6 +93,7 @@ pub const Early = struct {
     const plans_bytes = @as(usize, R) * R * slot_plan_ints * 4;
 
     pub fn init(a: std.mem.Allocator, x: *dspark.Pass) !*Early {
+        const draft_temp_scale = try host.dspark.draftTempScale();
         var picks = try picks_.Picks.init(x.device);
         errdefer picks.deinit();
         const state = try x.device.buffer(state_bytes, mtl.ResourceOptions.shared);
@@ -106,7 +108,7 @@ pub const Early = struct {
             set.commit();
         }
         const e = try a.create(Early);
-        e.* = .{ .a = a, .x = x, .picks = picks, .state = state, .plans = plans };
+        e.* = .{ .a = a, .x = x, .picks = picks, .state = state, .plans = plans, .draft_temp_scale = draft_temp_scale };
         return e;
     }
 
@@ -157,7 +159,7 @@ pub const Early = struct {
             B = @min(B, x.blockOf(g.slot));
             const keyed = if (g.sampling) |s| s.temperature > 0 else false;
             any_keyed = any_keyed or keyed;
-            const p = host.dspark.Params.of(g.sampling, 0);
+            const p = host.dspark.Params.ofScaled(g.sampling, 0, e.draft_temp_scale);
             gpu = gpu and x.drawsOnGpu(p);
             any_topk = any_topk or x.needsTopK(p);
             ch.slots[j] = .{ .slot = g.slot, .start = g.start, .rows = n, .r0 = total_rows, .taps = taps[j] };
@@ -203,7 +205,7 @@ pub const Early = struct {
             }
             const pos_base = g.start + 2;
             slot_descs[j] = .{ .r0 = cs.r0, .n = n, .block = B, .skew = @intFromBool(skew and j == 0), .pos_lo = @truncate(pos_base), .pos_hi = @truncate(pos_base >> 32) };
-            if (ch.gpu) x.mk.?.writeAsk(j, host.dspark.Params.of(g.sampling, 0));
+            if (ch.gpu) x.mk.?.writeAsk(j, host.dspark.Params.ofScaled(g.sampling, 0, e.draft_temp_scale));
             for (0..n) |acc| {
                 const m = all_plans[(j * R + acc) * slot_plan_ints ..][0..slot_plan_ints];
                 for (0..n) |r| {
