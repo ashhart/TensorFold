@@ -174,9 +174,8 @@ test "qmmf exact registration: actual constructor appends every candidate and it
             try std.testing.expectEqual(@as(u32, 128), record.launch.threads);
             try std.testing.expectEqual(wide.shared, record.launch.dynamic);
             try std.testing.expectEqual(@as(usize, 5), record.usage.len);
-            for (record.usage) |usage| try std.testing.expectEqual(@as(u32, 0), usage.regs);
-            const missing: usize = if (record.launch.cluster == 8) 2 else 5;
-            try std.testing.expectEqual(missing, try core.contract.registry.checkCuda(a, &.{record}, true));
+            for (record.usage) |usage| try std.testing.expect(usage.regs > 0 and usage.bound == 128);
+            try std.testing.expectEqual(@as(usize, 0), try core.contract.registry.checkCuda(a, &.{record}, false));
         };
         try std.testing.expectEqual(@as(usize, 1), count);
     }
