@@ -43,3 +43,12 @@ test "lanes32 admits a pinned or fixed-width 32-lane subgroup only" {
     v11.subgroupSize = 16;
     try std.testing.expect(!lanes32(.{}, v11, v13, .{ 32, 1, 1 }));
 }
+
+test "qwen4 HC mix shuffles inside each 32-lane subgroup span" {
+    const src = @import("vulkan_comp_sources").qwen4_hc;
+    const start = std.mem.indexOf(u8, src, "#elif defined(Q4_HC_MIX)").?;
+    const end = std.mem.indexOf(u8, src[start..], "#elif defined(Q4_HC_ACTIVATION)").? + start;
+    const mix = src[start..end];
+    try std.testing.expect(std.mem.indexOf(u8, mix, "const uint group_base = gl_SubgroupInvocationID & ~31u;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, mix, "subgroupShuffle(widened, group_base + lane)") != null);
+}
