@@ -139,7 +139,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         comptime {
             std.debug.assert(layers_n <= 64); // MoeAdd.layers holds a bit a layer
         }
-
+        pub const Taps = @import("cuda_dflash2_config.zig").Taps;
         /// A caller's view into the pass. Without any, the pass is the server's prompt pass.
         pub const Hooks = struct {
             logits: Logits = .last,
@@ -148,6 +148,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             keep: ?*Keep = null,
             /// Device [rows, wide] bf16: rows' streams after the last write-back; 0: none.
             streams: u64 = 0,
+            taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
             /// The rows are prompt tokens (a fill), not a decode or verify window.
@@ -541,8 +542,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub const scoreStride = sizes.scoreStride;
         pub const scoreBytes = sizes.scoreBytes;
-        /// One stream's rows in a shared pass, and its window's rollback and scores.
-        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0 };
+        /// One stream's rows in a shared pass, and its window's rollback, taps and scores.
+        pub const Lane = struct { seq: SeqState, pos: usize, rows: usize = 1, keep: ?*const Keep = null, streams: u64 = 0, logits: u64 = 0, taps: u64 = 0 };
 
         /// The engine's resident weights the pass reads.
         pub const Model = struct {

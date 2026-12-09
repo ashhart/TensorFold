@@ -10,6 +10,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 error.FlashNextRanksOverTwo => "Flash Next on CUDA runs on one GPU or at --tp 2 (two ranks): serve with --tp 1 or --tp 2",
                 error.FlashNextRanksNeedModelopt => "--tp 2 splits Flash Next's ModelOpt and TFQ checkpoints only; serve this MLX checkpoint on one GPU, without --tp",
                 error.FlashNextRanksOnCapturedGlue => "--tp 2 runs Flash Next's own glue, not a captured set: set TENSORFOLD_CUDA_KERNELS=native, or serve on one GPU",
+                error.FlashNextDrafterRanksUnsupported => "--drafter on Flash Next CUDA runs on one GPU (--tp 1); serve without --tp or without --drafter",
+                error.FlashNextDrafterCapturedUnsupported => "--drafter on Flash Next CUDA runs with its own glue; unset TENSORFOLD_CUDA_KERNELS or serve without --drafter",
+                error.FlashNextDrafterLoopUnsupported => "--drafter and --loop-adapter cannot be combined on Flash Next CUDA; serve without one of them",
+                error.UnsupportedDFlash2Target => "--drafter (DFlash2) on Flash Next CUDA requires Qwen4-35B-A3B (2048 hidden) with a dense BF16 embedding table and BF16 lm_head",
+                error.NotDFlash2Config, error.BadDFlash2Config, error.UnsupportedDFlash2Config => "--drafter: expected a Qwen4-35B-A3B DFlash2DraftModel checkpoint (5 layers, 2048 hidden, 16q/2kv, block 8, 248320 vocab)",
                 error.BadFlashNextKvPages, error.BadFlashNextPageTest, error.FlashNextPagesUnsupported, error.FlashNextCarveoutUnsupported, error.UnsupportedCheckpoint => explain(err),
                 error.UnsupportedLearningFormat, error.TrainingOnCapturedGlue => explain(err),
                 error.VisionWithoutTower => @import("engine_api").visionWords("this Flash Next checkpoint", err),
@@ -37,7 +42,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "--tp refusals at load are worded, and a request's words stay out of a load's" {
             const t = @import("std").testing;
-            for ([_]anyerror{ error.FlashNextRanksOverTwo, error.FlashNextRanksNeedModelopt, error.FlashNextRanksOnCapturedGlue }) |e|
+            for ([_]anyerror{
+                error.FlashNextRanksOverTwo,
+                error.FlashNextRanksNeedModelopt,
+                error.FlashNextRanksOnCapturedGlue,
+                error.FlashNextDrafterRanksUnsupported,
+                error.FlashNextDrafterCapturedUnsupported,
+                error.FlashNextDrafterLoopUnsupported,
+                error.UnsupportedDFlash2Target,
+                error.NotDFlash2Config,
+                error.BadDFlash2Config,
+                error.UnsupportedDFlash2Config,
+            }) |e|
                 try t.expect(open(e) != null);
             try t.expectEqualStrings(explain(error.UnsupportedLearningFormat).?, open(error.UnsupportedLearningFormat).?);
             try t.expectEqualStrings(explain(error.FlashNextCarveoutUnsupported).?, open(error.FlashNextCarveoutUnsupported) orelse return error.TestUnexpectedResult);

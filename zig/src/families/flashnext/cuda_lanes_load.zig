@@ -7,6 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const cuda = @import("cuda");
         const prompt = @import("cuda_prompt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
+        const dflash2 = @import("cuda_dflash2.zig").NS(S);
         const ranks = @import("cuda_rank_engine.zig").NS(S);
         const config = @import("cuda_config.zig").NS(S);
         const Glue = @import("cuda_glue.zig").NS(S).Glue;
@@ -46,7 +47,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
             const page_tokens = try @import("cuda_kv_lanes.zig").NS(S).paging();
-            if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null)) return error.FlashNextPagesUnsupported;
+            const use_dflash = o.drafts and o.drafter != null;
+            if (use_dflash and !flashnext_geom.isQwen4Moe(S)) return error.UnsupportedDFlash2Target;
+            if (use_dflash and o.tp != 1) return error.FlashNextDrafterRanksUnsupported;
+            if (use_dflash and captured != null) return error.FlashNextDrafterCapturedUnsupported;
+            if (use_dflash and o.loop_adapter != null) return error.FlashNextDrafterLoopUnsupported;
+            if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null or use_dflash)) return error.FlashNextPagesUnsupported;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
             const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
             // Each extra loop slot keeps a log unless TF_FLASHNEXT_LOOP_LATE=0 selects partial keep.
@@ -105,8 +111,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // --loop-adapter: device overlay, refused beside unsupported modes; each stream owns its caches
             if (o.loop_adapter) |path| own.engine.loop = try @import("cuda_loop.zig").NS(S).attach(own.engine, path, o.loop_passes, .{ .drafts = o.drafts, .tp = o.tp, .slide = o.slide, .paging = page_tokens > 0, .decode_graph = @import("cuda_round_graph.zig").NS(S).enabled(), .pockets = own.engine.pockets.mask() != 0 }, o.loop_cd_omega, o.loop_cd_ref_first);
             if (own.engine.loop != null) own.parts.on = false;
-            // the MTP head unless --no-drafts (TF_FLASHNEXT_DRAFTS and _CONFIDENCE: the chain's rule, 6 and -0.4)
-            if (o.drafts and (o.tp == 1 or o.rank == 0)) {
+            // external --drafter (DFlash2) or embedded MTP head unless --no-drafts
+            if (use_dflash) {
+                own.dflash = try dflash2.Drafter.init(gpa, io, driver, own.engine, o.drafter.?);
+            } else if (o.drafts and (o.tp == 1 or o.rank == 0)) {
                 own.head = try mtp.Head.init(gpa, io, driver, &own.stream, dir, e.widths);
                 const drafts = try @import("sys").environment.read(usize, "TF_FLASHNEXT_DRAFTS", mtp.default_depth);
                 own.depth = @max(1, @min(mtp.max_chain, drafts));
@@ -114,6 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.depth_greedy = @max(1, @min(mtp.max_chain, greedy));
                 own.confidence = try @import("sys").environment.read(f64, "TF_FLASHNEXT_CONFIDENCE", mtp.default_confidence);
             }
+            errdefer if (own.dflash) |df| df.deinit();
             errdefer if (own.head) |h| h.deinit();
             // TF_FLASHNEXT_WINDOW_CHECK=1: the boot self-check measures the copied rows against their one-token steps
             const check = try @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_CHECK", false);
@@ -149,7 +158,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.slide) own.lay = try @import("cuda_slide.zig").NS(S).layoutOf(gpa, io, dir);
             const own_seq_bytes = try prompt.seqBytesPaged(window, try @import("cuda_pages.zig").NS(S).pageTest(), own.engine.heads);
             var stream_bytes = own_seq_bytes + @import("cuda_loop.zig").NS(S).streamBytes(own.engine.loop, window, own.engine.heads);
-            if (own.head) |h| {
+            if (own.dflash != null) {
+                stream_bytes += mtp.Draft.verifyOnlyBytes(own.engine.heads) + dflash2.laneBytes(own.engine.chunk);
+            } else if (own.head) |h| {
                 stream_bytes += mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads);
                 stream_bytes += @import("cuda_loop_draft.zig").NS(S).Extra.bytes(own.engine.loop, mtp.Draft.Layout.of(own.engine.heads), mtp.Draft.late());
             } else if (o.drafts and o.tp == 2) stream_bytes += mtp.Draft.bytes(window, 1, own.engine.chunk, own.engine.heads);
@@ -163,6 +174,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (own.ranks) |r| try load_cache.finishAfter(.{ r, std.math.maxInt(u64) }, ranks.Session.room) else load_cache.finish();
             // weights are in: warm n-gram table into page cache so the first prompt finds rows in RAM
             own.engine.ngram.warm();
+            if (own.dflash) |df| {
+                if (o.context >= 256) try df.warm(@TypeOf(own.tri()), own.tri(), own.engine, own.stream);
+            }
             // carveout planes: excluded from first window unless another cache holds them (slide, page tests)
             var carved_bytes: u64 = 0;
             if (carveout) |c| {
@@ -179,7 +193,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .vision = own.vision,
                 .backend = own.backend(),
                 .facts = facts,
-                .rows = if (own.head != null) @intCast(mtp.window()) else 2,
+                .rows = if (own.head != null or own.dflash != null) @intCast(mtp.window()) else 2,
                 .prompt_rows = @intCast(own.engine.chunk),
                 .stream_bytes = stream_bytes,
                 .carved_bytes = carved_bytes,
@@ -190,6 +204,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .target = own,
                 .own_glue = own.set == null,
                 .follow = if (o.rank != 0) F.follow else null,
+                .draft_kind = if (own.dflash != null) "DFlash2" else null,
             };
         }
 

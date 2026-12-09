@@ -67,6 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.stream = stream;
             self.ranks = null;
             self.head = if (drafting) &head else null;
+            self.dflash = null;
             self.vision = &v;
             self.lanes = .empty;
             self.parts = .{};
@@ -159,6 +160,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.stream = stream;
             self.ranks = null;
             self.head = null;
+            self.dflash = null;
             self.vision = null;
             self.lanes = .empty;
             self.parts = .{};
