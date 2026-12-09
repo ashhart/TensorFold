@@ -37,7 +37,7 @@ pub fn spec(comptime which: enum { scores, tokens, scores_full, tokens_full }) c
     return switch (which) {
         .scores => .{ .name = "cuda glm tf_glm_scores on pages out of order", .accum = .f32, .depth = scoreDepth, .ops = 2, .out = .f32, .served = &.{ .{ .rows = 8, .n = 2048, .k = dk }, .{ .rows = 64, .n = 1024, .k = dk } }, .known = if (glm.index.nan.enabled() catch false) null else .{ .gate = .nonfinite, .finding = nan_relu } },
         .tokens => .{ .name = "cuda glm tf_glm_dsa_tokens on pages out of order", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "integers only: pool ids, positions and page ids" }, .served = &.{ .{ .rows = 8, .n = sparse.topk_pools, .k = 1 }, .{ .rows = 64, .n = sparse.topk_pools, .k = 1 } } },
-        .scores_full => .{ .name = "cuda glm tf_glm_scores, pools of 1 and 64 roped query dims", .accum = .f32, .depth = scoreDepth, .ops = 2, .out = .f32, .served = &.{ .{ .rows = 8, .n = 1024, .k = dk }, .{ .rows = 64, .n = 2048, .k = dk } }, .known = .{ .gate = .nonfinite, .finding = nan_relu } },
+        .scores_full => .{ .name = "cuda glm tf_glm_scores, pools of 1 and 64 roped query dims", .accum = .f32, .depth = scoreDepth, .ops = 2, .out = .f32, .served = &.{ .{ .rows = 8, .n = 1024, .k = dk }, .{ .rows = 64, .n = 2048, .k = dk } }, .known = if (glm.index.nan.enabled() catch false) null else .{ .gate = .nonfinite, .finding = nan_relu } },
         .tokens_full => .{ .name = "cuda glm tf_glm_dsa_tokens, pools of 1", .accum = .none, .depth = noSums, .out = .raw, .nan = .{ .stated = "integers only: pool ids, positions and page ids" }, .served = &.{ .{ .rows = 8, .n = 2048, .k = 1 }, .{ .rows = 64, .n = 2048, .k = 1 } } },
     };
 }

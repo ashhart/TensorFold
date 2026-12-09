@@ -1,10 +1,19 @@
-//! TF_GLM_INDEX_NAN=1's two score kernels: launch records of their own, compiled resources not yet measured.
+//! TF_GLM_INDEX_NAN=1's two score kernels: 5-SM nvcc 13.0.88 resources; later compilers stay pending.
 const std = @import("std");
 const registry = @import("registry.zig");
-/// The launch geometry is the default kernels' (same __launch_bounds__, same image); usage waits for an nvcc receipt.
+const limits = @import("limits.zig");
+
 pub const records = [_]registry.CudaRecord{
-    .{ .launch = .{ .name = "glm_glue tf_glm_scores_nan", .symbol = "tf_glm_scores_nan", .image = "glm_glue", .threads = 128, .min_sm = 80 }, .usage = registry.none },
-    .{ .launch = .{ .name = "glm_index tf_glm_index_scores_nan", .symbol = "tf_glm_index_scores_nan", .image = "glm_index", .threads = 256, .min_sm = 80 }, .usage = registry.none },
+    .{
+        .launch = .{ .name = "glm_glue tf_glm_scores_nan", .symbol = "tf_glm_scores_nan", .image = "glm_glue", .threads = 128, .min_sm = 80 },
+        .usage = .{ .{ .regs = 126, .static = 32768, .bound = 128 }, .{ .regs = 131, .static = 32768, .bound = 128 }, .{ .regs = 131, .static = 32768, .bound = 128 }, .{ .regs = 156, .static = 32768, .bound = 128 }, .{ .regs = 156, .static = 32768, .bound = 128 } },
+        .later_pending = true,
+    },
+    .{
+        .launch = .{ .name = "glm_index tf_glm_index_scores_nan", .symbol = "tf_glm_index_scores_nan", .image = "glm_index", .threads = 256, .min_sm = 80 },
+        .usage = .{ .{ .regs = 128, .static = 32768, .bound = 256 }, .{ .regs = 128, .static = 32768, .bound = 256 }, .{ .regs = 128, .static = 32768, .bound = 256 }, .{ .regs = 125, .static = 32768, .bound = 256 }, .{ .regs = 125, .static = 32768, .bound = 256 } },
+        .later_pending = true,
+    },
 };
 
 fn find(list: []const registry.CudaRecord, symbol: []const u8) ?registry.CudaRecord {
@@ -29,17 +38,14 @@ test "GLM index NaN mode: each alternate kernel has its own launch record beside
     }
 }
 
-test "GLM index NaN mode: an unmeasured alternate kernel borrows no resources and cannot pass the compiled check" {
+test "GLM index NaN mode: nvcc 13.0 records fit every served SM while later compilers stay pending" {
     const t = std.testing;
     for (records) |r| {
-        try t.expect(std.meta.eql(registry.none, r.usage));
-        for ([_]?@import("limits.zig").Nvcc{ null, .{ .major = 13, .minor = 0 }, .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 4 } }) |release|
+        for (r.usage) |u| try t.expect(u.regs > 0);
+        try t.expectEqualDeep(r.usage, registry.usageFor(r, null));
+        try t.expectEqualDeep(r.usage, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
+        for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 13, .minor = 4 } }) |release|
             try t.expect(std.meta.eql(registry.none, registry.usageFor(r, release)));
-        var applicable: usize = 0;
-        for (@import("limits.zig").sms, r.usage) |sm, u| {
-            if (registry.targetDecision(r, sm, u) == .applicable) applicable += 1;
-        }
-        try t.expect(applicable > 0);
-        try t.expectEqual(applicable, try registry.checkCuda(t.allocator, &.{r}, true));
+        try t.expectEqual(@as(usize, 0), try registry.checkCuda(t.allocator, &.{r}, false));
     }
 }
