@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA affine-4/group-32 scale index** (#7234, @AlexanderYW): port the indexed affine-4/group-32 scale path for Flash Next CUDA experts with explicit `allow_scale_index` plumbing and full Gate 1–4 / memcheck verification.
+
 - **Inkling 2 CUDA whole-block decode glue kernels** (#7286, @jschmied): parallelize `loop_ar`, `mix`, `mix_roles`, `rowdot_small`, and `topk` across full thread blocks with bit-identical arithmetic, delivering ~5.6% faster c1 decode on GB10.
 
 - **CUDA sparse indexer 8-row key-reuse kernel** (#7285, @Bizuayeu): add `tf_index_scores_r8` to score 8 rows per block with each key loaded once (bit-identical to `tf_index_scores`) and dispatch ERNIE 5.5 sparse prefill (`n > 8`) onto it.
