@@ -227,6 +227,26 @@ pub const Metadata = struct {
     }
 };
 
+/// A tensor's on-disk byte range inside an open safetensors file (for zero-VA pread()).
+pub const Location = struct {
+    file: Io.File,
+    offset: u64,
+    len: usize,
+
+    pub fn readInto(self: Location, sub_offset: u64, dst: []u8) !void {
+        if (sub_offset > self.len or dst.len > self.len - @as(usize, @intCast(sub_offset))) return error.BadSafetensors;
+        const c_pread = struct {
+            extern "c" fn pread(fd: c_int, buf: *anyopaque, count: usize, offset: i64) isize;
+        }.pread;
+        var done: usize = 0;
+        while (done < dst.len) {
+            const n = c_pread(self.file.handle, dst.ptr + done, dst.len - done, @intCast(self.offset + sub_offset + done));
+            if (n <= 0) return error.InputOutput;
+            done += @intCast(n);
+        }
+    }
+};
+
 /// A file mapped read-only with its header indexed.
 pub const File = struct {
     path: [:0]const u8,
@@ -387,6 +407,12 @@ pub const File = struct {
         const lo = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
         const hi = std.mem.alignForward(usize, @intFromPtr(bytes.ptr) + bytes.len, page);
         _ = std.os.linux.madvise(@ptrFromInt(lo), hi - lo, std.os.linux.MADV.RANDOM);
+    }
+
+    pub fn locate(self: *const File, name: []const u8) ?Location {
+        if (self.snapshot != null) return null;
+        const e = self.names.get(name) orelse return null;
+        return .{ .file = self.file, .offset = self.data + e.begin, .len = e.end - e.begin };
     }
 
     pub fn get(self: *const File, name: []const u8) ?Tensor {
