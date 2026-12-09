@@ -159,3 +159,14 @@ test "GLM-5.3's indexer pattern: layers 0-2 full, then every fourth from 6; shar
     try std.testing.expectEqual([2]u32{ 77440, 154880 }, c.vocabPart());
     try std.testing.expectError(error.BadSplit, split(&c, 0, 3));
 }
+
+test "a one-Mac world splits nothing: rank 0 of 1 keeps every head, expert half, dense row and vocabulary id" {
+    var c: Config = .{};
+    try split(&c, 0, 1);
+    try std.testing.expectEqual(@as(u32, 0), c.head0());
+    try std.testing.expectEqual(c.heads, c.localHeads());
+    try std.testing.expectEqual(@as(u32, 0), c.half0());
+    try std.testing.expectEqual(c.moe_inter / 128, c.localHalves());
+    try std.testing.expectEqual(c.dense_inter, c.localDense());
+    try std.testing.expectEqual([2]u32{ 0, c.vocab }, c.vocabPart());
+}
