@@ -27,11 +27,12 @@ pub fn hostTests(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *s
     }) });
     b.step("tf-exlr8-dump", "Dump named EXLR8 matrices and expert projections as FP32 with xxhash64 and SHA256")
         .dependOn(&b.addInstallArtifact(dump, .{}).step);
-    const run = b.addRunArtifact(tests);
     tests.root_module.addCSourceFile(.{ .file = b.path("zig/tests/exlr8_codebooks_host.cpp"), .flags = &.{ "-std=c++17", "-O2", "-ffp-contract=off", "-fno-exceptions", "-fno-rtti" } });
-    run.setCwd(b.path("."));
-    b.step("test-exlr8", "EXLR8 reader and decoder against the reference loader's layer fixtures").dependOn(&run.step);
-    host_tests.dependOn(&run.step);
+    const exlr8_step = b.step("test-exlr8", "EXLR8 reader and decoder against the reference loader's layer fixtures");
+    for (@import("shard_helper.zig").attach(b, exlr8_step, tests, 4)) |run| {
+        run.setCwd(b.path("."));
+        host_tests.dependOn(&run.step);
+    }
 }
 
 /// The shared test modules (FP64 references, synthetic cases, a real layer's jobs) over one `exlr8` core module.

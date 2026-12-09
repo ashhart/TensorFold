@@ -10,9 +10,9 @@ pub fn tests(b: *std.Build, all: *std.Build.Step) void {
     }), .filters = &.{"Flash Next grouped shared:"} }));
     b.step("test-flashnext-gx-shared-settings-host", "M3-only grouped shared defaults, strict overrides and loader policy").dependOn(&gx_shared.step);
     all.dependOn(&gx_shared.step);
-    const admission = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/flashnext_load_admission_cases.zig"), .target = b.graph.host, .link_libc = true }) }));
-    b.step("test-flashnext-load-admission", "CPU-only Flash Next runtime quantization admission").dependOn(&admission.step);
-    all.dependOn(&admission.step);
+    const admission_mod = b.createModule(.{ .root_source_file = b.path("zig/flashnext_load_admission_cases.zig"), .target = b.graph.host, .link_libc = true });
+    const admission_step = b.step("test-flashnext-load-admission", "CPU-only Flash Next runtime quantization admission");
+    for (@import("shard_helper.zig").attach(b, admission_step, b.addTest(.{ .root_module = admission_mod }), 4)) |r| all.dependOn(&r.step);
     const review = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/flashnext_ssd_review_test.zig"), .target = b.graph.host, .link_libc = true }) }));
     b.step("test-flashnext-ssd-review-host", "SSD startup, cache and ownership regressions without a device").dependOn(&review.step);
     all.dependOn(&review.step);
