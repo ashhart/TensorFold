@@ -222,6 +222,16 @@ pub fn run(gpu: check.Gpu) !void {
     // across the prompt (#3476): every prompt row's logits on two virtual ranks against the unsplit run's
     const rows_unsplit = try promptRows(a, &m, ids);
     const rows_virtual = try promptRows(a, &mv, ids);
+    // a stream opened for a 300-token prompt: its HCA rings 300 rows, not the chunk's 383 and 384; the same logits
+    const short = blk: {
+        const n = 300;
+        var st = try m.openFor(n);
+        defer m.close(&st);
+        try m.feed(&st, ids[0..n]);
+        const last = try a.alloc(f32, v);
+        try m.readLogits(last);
+        break :blk same(last, rows_unsplit[(n - 1) * v ..][0..v]);
+    };
     // the picks layer 2 routes by in the prompt's last chunk, fed whole: how many experts, and each owner's slots
     const tail_rows = prompt_len - (prompt_len - 1) / rows * rows;
     const topk: usize = w.config.moe.topk;
@@ -271,5 +281,6 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(same(whole.logits, turns[0].logits) and same(alone.logits, turns[1].logits), "ernie5_5-model: a stream's logits differ by turns with another ({}, {})", .{ !same(whole.logits, turns[0].logits), !same(alone.logits, turns[1].logits) });
     try check.expect(refused and idle, "ernie5_5-model: the pool admitted a third stream ({}) or is not idle after ({})", .{ !refused, !idle });
     try check.expect(capped, "ernie5_5-model: a stream opened for the prompt took other pages, read other logits or took a row past it", .{});
-    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
+    try check.expect(short, "ernie5_5-model: a stream opened for 300 positions, on rings that wide, read other logits", .{});
+    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages, and for 300 positions on rings that wide; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
 }
