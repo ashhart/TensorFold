@@ -279,14 +279,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             draw_batch: @import("cuda_draw_batch.zig").NS(S).Batch,
             topk_fn: cuda.Function, // fn_row_topk: a row's top_k candidates as drawRow ranks them (cuda_mtp_draw.zig)
 
-            pub fn init(
-                gpa: std.mem.Allocator,
-                io: std.Io,
-                driver: *cuda.Driver,
-                stream: *cuda.Stream,
-                dir: []const u8,
-                main: engine_widths.Widths,
-            ) !*Head {
+            pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, dir: []const u8, main: engine_widths.Widths) !*Head {
                 const batch_on = try @import("cuda_draw_batch.zig").NS(S).enabled();
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
                 const h = try gpa.create(Head);
@@ -305,12 +298,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer h.norm_e.free();
                 h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
                 errdefer h.norm_h.free();
-                // the drafter's own weights only: TF_FLASHNEXT_MTP_WEIGHTS names how its BF16 linears are held
-                const weights = try @import("mtp_weights.zig").format();
-                @import("cuda_projection.zig").recode = weights;
-                @import("cuda_projection.zig").recoded = 0;
-                @import("cuda_projection.zig").kept = 0;
-                defer @import("cuda_projection.zig").recode = .checkpoint;
+                const recode_window = try @import("cuda_projection.zig").MtpWindow.begin();
+                defer recode_window.reset();
                 h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
                 errdefer h.fc_e.free();
                 h.fc_h = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_hidden");
@@ -325,9 +314,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     h.layer = try load.loadLayerAt(gpa, driver, stream, &store, try pack_mod.function(wt.pack_symbol), try @import("cuda_scale_index.zig").resolve(rows_mod, true), "language_model.mtp.layers.0", false, false);
                 }
                 store.dropStaging(); // the head's experts are on the device
-                // the proposal head carries the checkpoint's own rows through its artifact, so it loads outside the window
-                @import("cuda_projection.zig").recode = .checkpoint;
-                if (weights != .checkpoint) std.log.info("flashnext: TF_FLASHNEXT_MTP_WEIGHTS={s} re-coded {d} MiB of the drafter's BF16 linears and left {d} MiB as stored", .{ @tagName(weights), @import("cuda_projection.zig").recoded >> 20, @import("cuda_projection.zig").kept >> 20 });
+                recode_window.finish();
                 errdefer h.layer.free(gpa);
                 // the MTP layer: the main layers' top-k and the shared width
                 if (h.layer.native_experts) |moe| if (engine_widths.mtp(main, moe.shared_width) == null) {

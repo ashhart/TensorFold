@@ -156,6 +156,25 @@ pub var recoded: usize = 0;
 /// The BF16 bytes the open window left as the checkpoint stores them, for the same line.
 pub var kept: usize = 0;
 
+/// Scoped TF_FLASHNEXT_MTP_WEIGHTS window around the drafter's own linear loads.
+pub const MtpWindow = struct {
+    weights: @import("mtp_weights.zig").Format,
+    pub fn begin() !MtpWindow {
+        const w = try @import("mtp_weights.zig").format();
+        recode = w;
+        recoded = 0;
+        kept = 0;
+        return .{ .weights = w };
+    }
+    pub fn reset(_: MtpWindow) void {
+        recode = .checkpoint;
+    }
+    pub fn finish(self: MtpWindow) void {
+        recode = .checkpoint;
+        if (self.weights != .checkpoint) std.log.info("flashnext: TF_FLASHNEXT_MTP_WEIGHTS={s} re-coded {d} MiB of the drafter's BF16 linears and left {d} MiB as stored", .{ @tagName(self.weights), recoded >> 20, kept >> 20 });
+    }
+};
+
 /// Under mxfp8 a drafter linear stored as anything but BF16 stops the load by name rather than loading as stored.
 pub fn recodable(prefix: []const u8, dtype: core.safetensors.DType) !void {
     if (recode == .checkpoint or dtype == .bf16) return;
