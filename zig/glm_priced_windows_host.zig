@@ -69,7 +69,7 @@ fn facts(on: bool, table: ?costs.Table, copies: bool) !void {
     e.drafter = &drafter;
     e.m.priced_windows = on;
     var backend: glm.lanes.Lanes = .{ .x = .{ .e = &e, .link = undefined }, .alone = true, .costs = table };
-    const m = backend.factsWithCopies(copies);
+    const m = backend.factsWithCopies(.{ .copies = copies });
     if (on) {
         try t.expect(m.priced_windows and !m.mtp and m.plain_guard and m.lone_cost_tile == 16);
         if (table) |v| try t.expectApproxEqAbs(v.window[0].ms, m.window_costs[0].ms, 1e-9) else try t.expectEqual(@as(f64, 52), m.window_costs[0].ms);
@@ -78,7 +78,7 @@ fn facts(on: bool, table: ?costs.Table, copies: bool) !void {
         try t.expectEqual(@as(f64, 52), m.window_costs[0].ms);
     }
     e.mtp = true;
-    const serving = backend.factsWithCopies(copies);
+    const serving = backend.factsWithCopies(.{ .copies = copies });
     try t.expect(serving.mtp);
     if (on) if (table) |v| {
         try t.expectApproxEqAbs(v.window[0].ms, serving.window_costs[0].ms, 1e-9);
