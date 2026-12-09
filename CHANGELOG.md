@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Flash Next CUDA DFlash2 drafter**: add external DFlash2 block-8 drafter with CUDA graphs, load-time cost pricing, VRAM accounting, KV-ring prompt-cache snapshots, 5-SM Gate 5 records, and 24 kernel contracts (#7214, @BobClawblaw).
+
 - **Vulkan Qwen4 BF16 projection**: batch eight 64-input slice reductions per barrier pass through `sums[8][128]`, cutting workgroup barriers 8x while preserving bit-identical `precise` reduction order (#7254, @joshuaswarren).
 
 - **Vulkan compute subgroups**: opt into `subgroupSizeControl` and `computeFullSubgroups` when advertised and chain 32-lane required subgroup size with `REQUIRE_FULL_SUBGROUPS` when `local[0]` and `maxComputeWorkgroupSubgroups` permit (#7235, @joshuaswarren).
