@@ -63,8 +63,8 @@ pub const Runner = struct {
     last_rows: u32 = 0,
 
     pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool) !*Runner {
-        const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), ld.max_chunk_rows);
         const model = try ld.geometry.read(gpa, io, dir);
+        const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), st.maxChunkRows(model));
         const shp = try TpShape.forModel(model, tp);
         if (model.format == .tfq and !has_qwen4_tfq) return error.Qwen4TfqPrototypeDisabled;
         if (model.format == .fp8 and !has_qwen4_fp8) return error.Qwen4Fp8PrototypeDisabled;

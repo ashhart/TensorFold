@@ -126,7 +126,7 @@ pub const DConfig = struct {
     }
 };
 
-/// Ring rows above the window: a prompt chunk of up to max_chunk_rows (2048) rows lands without overwriting live keys.
+/// Ring rows above the window: a prompt chunk of up to max_chunk_rows (8192) rows lands without overwriting live keys.
 pub const max_window: usize = 2048;
 pub const max_layers: usize = 8;
 

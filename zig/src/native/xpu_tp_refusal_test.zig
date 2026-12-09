@@ -28,10 +28,13 @@ test "draft sources: XPU refuses --vision and unsupported --tp before device acc
         const hi = try fn_nat.parseChunkOpts("128", "1024");
         try std.testing.expectEqual(@as(u32, 128), hi.busy);
         try std.testing.expectEqual(@as(u32, 1024), hi.solo);
+        const hi8k = try fn_nat.parseChunkOpts("512", "8192");
+        try std.testing.expectEqual(@as(u32, 512), hi8k.busy);
+        try std.testing.expectEqual(@as(u32, 8192), hi8k.solo);
         try std.testing.expectError(error.BadChunk, fn_nat.parseChunkOpts("0", null));
-        try std.testing.expectError(error.BadChunk, fn_nat.parseChunkOpts("2049", null));
+        try std.testing.expectError(error.BadChunk, fn_nat.parseChunkOpts("8193", null));
         try std.testing.expectError(error.BadChunkSolo, fn_nat.parseChunkOpts("128", "64"));
-        try std.testing.expectError(error.BadChunkSolo, fn_nat.parseChunkOpts(null, "4096"));
+        try std.testing.expectError(error.BadChunkSolo, fn_nat.parseChunkOpts(null, "8193"));
     }
     const env = @import("sys").environment;
     try std.testing.expectError(error.InvalidEnvironment, env.parse("XPU_TP", "3"));
