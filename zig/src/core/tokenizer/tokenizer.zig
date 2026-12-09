@@ -102,6 +102,7 @@ pub const Tokenizer = struct {
     decoder: ?steps.Decoder = null,
     raw: Trie = .{},
     normalized: Trie = .{},
+    normalized_masked: Trie = .{},
     specials: std.StringHashMapUnmanaged(void) = .empty,
     memo: ?*Memo = null, // long segments' ids kept between encodes (null: each encode tokenizes everything)
     fast: ?fast_bpe.FastPath = null,
@@ -203,9 +204,9 @@ pub const Tokenizer = struct {
             const request = cursor < valid.spans.len and valid.spans[cursor][0] < seg.end;
             const gap = valid.text[seg.start..seg.end];
             var pre: Pre = .{ .text = gap, .zero = if (seg.start == 0) unicode.decodeAt(gap, 0).len else 0 };
-            const check = request and t.normalized.ends.items.len > 0;
+            const check = request and t.normalized_masked.ends.items.len > 0;
             if (check and t.normalizer != null) pre.text = try t.normalizer.?.apply(&ctx, gap, &pre.zero);
-            if (!check or t.normalized.next(pre.text, 0) == null) {
+            if (!check or t.normalized_masked.next(pre.text, 0) == null) {
                 const from = ids.items.len;
                 try t.encodeSegment(&ctx, gap, seg.start == 0, &ids, if (check) pre else null);
                 if (request) try t.refuseAdded(ids.items[from..]);
@@ -523,7 +524,8 @@ fn addTokens(t: *Tokenizer, keep: Allocator, scratch: Allocator, list: std.json.
     defer arena.deinit();
     var ctx = steps.Context{ .a = arena.allocator(), .matcher = .{ .a = arena.allocator() } };
     for (tokens.items, 0..) |token, index| {
-        if (t.model.id(&t.vocab, token.content) == null) {
+        const only = t.model.id(&t.vocab, token.content) == null;
+        if (only) {
             try t.vocab.put(token.content, token.id);
             try t.model.added_only.put(keep, token.content, {});
         }
@@ -532,12 +534,15 @@ fn addTokens(t: *Tokenizer, keep: Allocator, scratch: Allocator, list: std.json.
         // Normalization changes the matching key; the decoder retains the added token's original spelling.
         try t.id_to_token.put(token.id, token.content);
         try (if (token.normalized) &t.normalized else &t.raw).insert(keep, text, @intCast(index));
+        if (token.normalized and (token.special or only)) try t.normalized_masked.insert(keep, text, @intCast(index));
     }
     if (tokens.items.len > 0) {
         const size = t.id_to_token.tokens.items.len;
         const bits = try keep.alloc(u64, size / 64 + @intFromBool(size % 64 != 0));
         @memset(bits, 0);
-        for (tokens.items) |token| bits[token.id / 64] |= @as(u64, 1) << @as(u6, @intCast(token.id % 64));
+        for (tokens.items) |token| if (token.special or t.model.added_only.contains(token.content)) {
+            bits[token.id / 64] |= @as(u64, 1) << @as(u6, @intCast(token.id % 64));
+        };
         t.added_ids = bits;
     }
 }

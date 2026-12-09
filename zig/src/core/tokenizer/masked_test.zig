@@ -194,6 +194,30 @@ test "a request gap carrying a normalized added spelling still takes the mask" {
     try t.expectEqual(@as(usize, 1), refused.masked);
 }
 
+test "non-special added tokens are ordinary content under a byte-shifting normalizer" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // #7215: Ergo-style tokenizer — newline runs as non-special added tokens under a Replace normalizer.
+    var tokenizer = try tok.parse(a,
+        \\{"added_tokens":[{"content":"\n","special":false,"normalized":true},
+        \\ {"content":"\n\n","special":false,"normalized":true},
+        \\ {"content":"<S>","special":true,"normalized":false}],
+        \\"normalizer":{"type":"Replace","pattern":{"String":" "},"content":"_"},
+        \\"model":{"type":"WordLevel","unk_token":"?","vocab":{"?":0,"a":1,"b":2,"_":3,"\n":4,"<S>":5,"\n\n":6}}}
+    );
+    defer tokenizer.deinit();
+    // Newline runs are normalizer-invariant content: the request mask applies and no added-id refusal fires.
+    const open = try tokenizer.encode(a, "a\nb");
+    const open_run = try tokenizer.encode(a, "a\n\nb");
+    try t.expectEqualSlices(u32, open, try tokenizer.encodeMasked(a, "a\nb", &.{.{ 0, 1 }}));
+    try t.expectEqualSlices(u32, open, try tokenizer.encodeMasked(a, "a\nb", &.{}));
+    try t.expectEqualSlices(u32, open, try tokenizer.encodeMasked(a, "a\nb", &.{.{ 0, 3 }}));
+    try t.expectEqualSlices(u32, open_run, try tokenizer.encodeMasked(a, "a\n\nb", &.{.{ 0, 4 }}));
+    // A special spelling inside a request span is still refused.
+    try t.expectError(error.UnsafeAddedTokenMask, tokenizer.encodeMasked(a, "<S>", &.{.{ 0, 3 }}));
+}
+
 test "request gaps keep the base commit's ids over random and adversarial texts" {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
