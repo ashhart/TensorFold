@@ -126,7 +126,7 @@ pub const Vision = struct {
     eps: f32, // layer_norm_eps
 };
 
-/// Checkpoint quantization declared by config.json: ModelOpt NVFP4, EXL3 pack (kortexa, Mini's or standard), or MLX 4-bit affine g64.
+/// Quantization in config.json: ModelOpt NVFP4, EXL3 pack (kortexa, Mini's or standard), or MLX 4-bit affine g64.
 pub const Quant = enum { modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4, exl3 };
 
 pub const Config = struct {
