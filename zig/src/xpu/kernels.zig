@@ -35,3 +35,11 @@ pub const lfm3_gq2: []const u8 = if (available) &Blob("spv_lfm3_gq2").bytes else
 pub const qwen3_asr: []const u8 = if (available) &Blob("spv_qwen3_asr").bytes else &.{};
 /// Qwen3-ASR's one-row Linear, asr_gemm's bits at one row, in its own image.
 pub const qwen3_asr_mv: []const u8 = if (available) &Blob("spv_qwen3_asr_mv").bytes else &.{};
+/// MLX group 32 (LFM3-VL's text decoder): the same sources with QG=32, and the 8-bit embedding and head.
+pub const attn_g32: []const u8 = if (available) &Blob("spv_attn_g32").bytes else &.{};
+pub const nem_prow_g32: []const u8 = if (available) &Blob("spv_nem_prow_g32").bytes else &.{};
+pub const nem_prow_gen12_g32: []const u8 = if (available) &Blob("spv_nem_prow_gen12_g32").bytes else &.{};
+pub const lfm3_mv_g32: []const u8 = if (available) &Blob("spv_lfm3_mv_g32").bytes else &.{};
+pub const lfm3_q8: []const u8 = if (available) &Blob("spv_lfm3_q8").bytes else &.{};
+/// LFM3-VL's vision tower and projector (bf16, no DPAS).
+pub const lfm3_vit: []const u8 = if (available) &Blob("spv_lfm3_vit").bytes else &.{};
