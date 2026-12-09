@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: initialize native host cleanup hooks before opening the vision tower so vision startup failures unwind cleanly without reading uninitialized hook state (#7347). Thanks to @joshuaswarren.
+
 - Hexagon: add Gemma 4 E4B layer-0 `Q4_0` query-projection kernel contract checks, host reference, and planted-fault controls (#7315). Thanks to @tgerighty.
 
 - Metal: share vision attention head-packing kernels across vision encoders, keeping all vision contract gates and M1–M5 GPU limits green (#7314). Thanks to @jamesadcock.
