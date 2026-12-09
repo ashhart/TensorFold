@@ -10,6 +10,7 @@ const keep = @import("cuda_keep.zig");
 const attribution = @import("cuda_prefill_stages.zig");
 const cuda_solo = @import("cuda_solo.zig");
 const merge = @import("cuda_prefill_merge.zig");
+const ring = @import("cuda_ring.zig");
 
 /// Where a prompt pass from `at` cuts its chunk: grid_rows rows on, or the request's next chunk start before that.
 fn nextCut(len: usize, chunks: []const u32, at: usize, max_rows: u32) usize {
@@ -438,6 +439,12 @@ fn opening(comptime traced: bool, self: anytype, stream: *lanes.Stream, stepped:
     return .{ .at = at, .stepped = stepped, .media = media, .mtp_tap_from = mtp_tap_from, .mtp_prompt_taps = mtp_prompt_taps, .direct_mtp_norm = direct_mtp_norm, .kept = if (shared) |x| .{ .gpa = self.gpa, .marks = x.plan.marks } else null };
 }
 
+/// One chunk's forward: through a served ring's rank 0 when the lanes have one (cuda_ring.zig), else as before.
+fn forwardChunk(self: anytype, cache: anytype, rows: usize, images: ?*const E.Images, ids: []const u32, kept: E.Keep) !void {
+    if (comptime @hasField(@TypeOf(self.*), "ring")) return ring.forward(self, cache, rows, images, true, ids, kept);
+    return self.e.forward(&.{.{ .cache = cache, .rows = rows, .images = images }}, ids, kept);
+}
+
 /// The pass's next cut; true once the prompt is in. A cap cuts inside the cold chunk (on cap_grid): cold cuts all land.
 pub fn chunk(self: anytype, stream: *lanes.Stream, f: *Fill, max_rows: u32) !bool {
     return @call(.always_inline, chunkMode, .{ false, self, stream, f, max_rows });
@@ -488,13 +495,13 @@ fn chunkMode(comptime traced: bool, self: anytype, stream: *lanes.Stream, f: *Fi
         const ticket = if (traced) attribution.chunk(self.e, f.at, forward_end - f.at, unread) else null;
         defer if (traced) attribution.end(ticket);
         errdefer if (traced) attribution.failed(ticket);
-        try self.e.forward(&.{.{ .cache = cache, .rows = forward_end - f.at, .images = if (images) |*im| im else null }}, ids[f.at..forward_end], if (unread) .none else .last);
+        try forwardChunk(self, cache, forward_end - f.at, if (images) |*im| im else null, ids[f.at..forward_end], if (unread) .none else .last);
     } else {
         const unread = forward_end < ids.len and prompt_tail.unread(self.e, images != null);
         const ticket = if (traced) attribution.chunk(self.e, f.at, forward_end - f.at, unread) else null;
         defer if (traced) attribution.end(ticket);
         errdefer if (traced) attribution.failed(ticket);
-        try self.e.forward(&.{.{ .cache = cache, .rows = forward_end - f.at, .images = if (images) |*im| im else null }}, ids[f.at..forward_end], if (unread) .none else .last);
+        try forwardChunk(self, cache, forward_end - f.at, if (images) |*im| im else null, ids[f.at..forward_end], if (unread) .none else .last);
     }
     if (comptime @TypeOf(self.e) == *E.Engine and @hasField(@TypeOf(self.*), "last_mtp_normed")) {
         if (f.direct_mtp_norm) {

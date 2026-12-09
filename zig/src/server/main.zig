@@ -212,7 +212,9 @@ pub fn main(init: std.process.Init) !u8 {
     };
     defer if (held) |h| h.release();
     if (held == null) log.line("{s}", .{unheld});
-    if (args.rank > 0) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
+    // a stage ring's follower too; a bad TF_STAGE_RANK reads 0 here and rank 0's open refuses it by name
+    const stage_follower = (@import("sys").environment.read(u32, "TF_STAGE_RANK", 0) catch 0) > 0;
+    if (args.rank > 0 or stage_follower) { // a rank above 0 serves no HTTP and loads no text: it runs rank 0's steps
         if (!try engines.follow(a, gpa, io, dir, model_type, args, &problem)) return fail(problem);
         return 0;
     }

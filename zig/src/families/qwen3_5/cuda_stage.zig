@@ -63,7 +63,7 @@ pub fn rollback(e: *E.Engine, c: *E.Cache, accepted: u32) !void {
 pub fn forward(e: *E.Engine, parts: []const E.Part, ids: []const u32, mode: plan.Mode, hop: ?driver.Hop) !void {
     e.hop = if (hop) |h| .{ .ctx = h.ctx, .give = h.give, .take = h.take } else null; // the engine builds without stage
     defer e.hop = null;
-    try e.forward(parts, ids, keepOf(mode));
+    try e.forward(parts, ids, e.stage_keep orelse keepOf(mode)); // a served rank 0's lanes say what they keep
 }
 
 /// Rank 0's state between a round's layers and its head, with rounds in flight.

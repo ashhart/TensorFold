@@ -28,9 +28,11 @@ pub const joint = @import("cuda_joint_readout.zig");
 /// The joint schema head on the device (cuda/joint_schema), for the runners.
 pub const joint_schema = @import("cuda_joint_schema");
 pub const stage = @import("cuda_stage.zig");
+pub const ring = @import("cuda_ring.zig");
 
 test {
     _ = @import("cuda_explain_test.zig");
+    _ = @import("cuda_ring_keep_test.zig");
     _ = @import("cuda_projection_many.zig");
     _ = @import("cuda_group_proj.zig");
     _ = @import("cuda_attention.zig");

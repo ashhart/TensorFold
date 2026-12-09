@@ -3,7 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const rope = @import("rope");
 pub const supportsTarget = cuda.round_attribution.supportsTarget;
-pub const Options = struct { rope_yarn: ?f64 = null, context: usize = 4096, kv8: bool = true, slide: bool = false, loops: ?u32 = null, variant: ?[]const u8 = null, bound: ?usize = null };
+pub const Options = struct { rope_yarn: ?f64 = null, context: usize = 4096, kv8: bool = true, slide: bool = false, loops: ?u32 = null, variant: ?[]const u8 = null, bound: ?usize = null, loop_adapter: ?[]const u8 = null };
 pub const Context = struct {
     handle: cuda.abi.Context = null,
     pub fn attribute(_: @This(), tag: anytype) !c_int {
@@ -37,7 +37,7 @@ pub const Engine = struct {
     rollback_capable: bool = false,
     uploaded: ?rope.Rope = null,
     uploads: usize = 0,
-    pub fn initFull(a: std.mem.Allocator, io: std.Io, ctx: Context, dir: []const u8, kv8: bool, fit: void, context: usize, _: anytype, _: anytype, _: anytype, _: anytype) !*Engine {
+    pub fn initFull(a: std.mem.Allocator, io: std.Io, ctx: Context, dir: []const u8, kv8: bool, fit: void, context: usize, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !*Engine {
         return init(a, io, ctx, dir, kv8, fit, context);
     }
     pub fn init(a: std.mem.Allocator, io: std.Io, _: Context, dir: []const u8, kv8: bool, _: void, _: usize) !*Engine {
