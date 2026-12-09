@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Server: add opt-in `--vision-image-cache-mib` LRU cache for prepared vision images keyed by model folder, SHA-256, and token cap (#7275).
+
 - CUDA RoCE: include the switchless-mesh HCA reach rule in refused queue-pair warnings (#7269).
 
 - CLI: print TFQ3 `pw_v3_tables.bin` row-sign declarations and any GLM-refused `nonmoe.tffpw` record in `tensorfold info` (#7268).
