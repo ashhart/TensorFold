@@ -120,22 +120,22 @@ test "limit pins: top_logprobs stays within twenty" {
     }
 }
 
-test "limit pins: a nonempty logit_bias is refused by name" {
+test "limit pins: logit_bias reaches capability admission after numeric parsing" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var cx: errors.Cx = .{ .a = a };
-    _ = try fields.parseNumbers(&cx, try body(a, "{}"));
-    _ = try fields.parseNumbers(&cx, try body(a, "{\"logit_bias\":{}}"));
-    _ = try fields.parseNumbers(&cx, try body(a, "{\"logit_bias\":null}"));
-    const cases = [_]struct { []const u8, []const u8 }{
-        .{ "{\"logit_bias\":{\"42\":-100}}", "logit_bias is not supported by this server" },
-        .{ "{\"logit_bias\":[1,2]}", "logit_bias is not supported by this server" },
-        .{ "{\"logit_bias\":true}", "logit_bias is not supported by this server" },
-    };
-    for (cases) |case| {
-        try std.testing.expectError(error.Refused, fields.parseNumbers(&cx, try body(a, case[0])));
-        try std.testing.expectEqualStrings(case[1], cx.message);
+    for ([_][]const u8{ "{}", "{\"logit_bias\":{}}", "{\"logit_bias\":null}" }) |text| {
+        const parsed = try fields.parseNumbers(&cx, try body(a, text));
+        try std.testing.expectEqual(@as(usize, 0), (try fields.logitBias(&cx, parsed, false, 100)).len);
+    }
+    const biased = try fields.parseNumbers(&cx, try body(a, "{\"logit_bias\":{\"42\":-100}}"));
+    try std.testing.expectEqual(@as(usize, 1), (try fields.logitBias(&cx, biased, true, 100)).len);
+    try std.testing.expectError(error.Refused, fields.logitBias(&cx, biased, false, 100));
+    try std.testing.expectEqualStrings("logit_bias is not supported by this model or backend", cx.message);
+    for ([_][]const u8{ "{\"logit_bias\":[1,2]}", "{\"logit_bias\":true}" }) |text| {
+        try std.testing.expectError(error.Refused, fields.parseNumbers(&cx, try body(a, text)));
+        try std.testing.expectEqualStrings("logit_bias must be an object of token IDs and finite numbers, or null", cx.message);
     }
 }
 

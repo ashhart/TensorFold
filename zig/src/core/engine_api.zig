@@ -14,6 +14,7 @@ pub const stall = @import("lane_stall.zig");
 /// One request's sampling (Python's exact_sampling.Sampling); a request without one decodes greedily.
 pub const Sampling = lanes.Sampling;
 pub const Penalties = lanes.Penalties; // Additive and repetition penalties need their engine's corresponding capability.
+pub const LogitBias = lanes.logit_bias.Entry;
 pub const EmbeddingInfo = lanes.embedding.Info;
 pub const EmbeddingBatch = lanes.embedding.Batch;
 pub const EmbeddingItem = lanes.embedding.Item;
@@ -171,6 +172,7 @@ pub const Info = struct {
     /// Requests' presence_penalty and frequency_penalty change the draws (false: nonzero is refused).
     penalties: bool = false,
     repetition_penalty: bool = false, // Requests' Hugging Face repetition factor changes target draws.
+    logit_bias: bool = false, // sparse request token biases, including hard bans at -100
     /// Requests may ask for ``prompt_logprobs`` (a prompt pass from 0 that reads every row).
     prompt_logprobs: bool = false,
     /// Prompt rows a prefill chunk at most, for the server's chunk starts (0: the engine cuts prompts itself).
@@ -360,6 +362,8 @@ pub const Engine = struct {
     pub fn submit(e: Engine, id: Id, request: *const Request, sink: Sink) SubmitError!void {
         try @import("cache_modes.zig").validate(request.decode_spans);
         const info_ = e.info();
+        if (request.logit_bias.len > 0 and (!info_.logit_bias or request.promptOnly())) return error.InvalidRequest;
+        lanes.logit_bias.check(request.logit_bias) catch return error.InvalidRequest;
         if (request.embedding != null and request.readout != null) return error.InvalidRequest;
         if (request.readout != null) {
             lanes.readout.admit(info_, request) catch return error.InvalidRequest;

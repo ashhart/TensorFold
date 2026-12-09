@@ -30,6 +30,7 @@ pub fn asked(cx: *Cx, body: json.Value, logprobs: ?u8) errors.Refused!bool {
 
 /// The rows a kept_probs request asks the engine for (all 20), or its refusal when the rows can't hold the kept set.
 pub fn admit(cx: *Cx, request: *const api.Request) errors.Refused!u8 {
+    if (request.logit_bias.len > 0) return cx.refuse("kept_probs can't be used with logit_bias: the rows are the model's distribution before token biases");
     if (request.penalties.active()) return cx.refuse("kept_probs can't be used with presence_penalty or frequency_penalty: send both as 0");
     if (request.structure != null) return cx.refuse("kept_probs can't be used with a grammar: the rows are the model's distribution before the grammar's mask");
     if (request.sampling) |s| if (s.temperature > 0 and (s.top_k == 0 or s.top_k > max_top))
@@ -246,6 +247,9 @@ test "admit: 20 rows asked; sampled top_k must fit them, and penalties or a gram
         try std.testing.expectError(error.Refused, admit(&cx, &req));
     }
     req.penalties = .{};
+    req.logit_bias = &.{.{ .token = 0, .value = 1 }};
+    try std.testing.expectError(error.Refused, admit(&cx, &req));
+    req.logit_bias = &.{};
     req.structure = .{ .kind = .json };
     try std.testing.expectError(error.Refused, admit(&cx, &req));
 }
