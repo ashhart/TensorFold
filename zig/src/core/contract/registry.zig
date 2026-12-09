@@ -377,6 +377,8 @@ pub const metal = joins.metal_before ++ [_]M{
     .{ .name = "h3 product 32x64 ragged h3_gemm_32x64_ragged", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "h3 product swiglu h3_gemm_32x32_swiglu", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "h3 product swiglu ragged h3_gemm_32x32_swiglu_ragged", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "metal vision heads g4v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "metal vision heads s5v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_00", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_01", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_10", .threads = 256, .tg_memory = 0, .reserved = 256 },

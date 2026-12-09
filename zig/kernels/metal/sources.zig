@@ -54,8 +54,9 @@ const core_activations = @embedFile("core/activations.metal");
 const vision_helpers = core_activations ++ @embedFile("prefill/vision_glue.metal");
 /// gemm_nax and the image towers' shared glue.
 const vision_glue = gemm_nax ++ vision_helpers;
+const vision_head_glue = vision_glue ++ @embedFile("prefill/vision_heads.h");
 /// Gemma 4's image tower: gemm_nax and its glue (families/gemma4/vision.zig).
-pub const gemma4_vision = vision_glue ++ @embedFile("gemma4/vision.metal");
+pub const gemma4_vision = vision_head_glue ++ @embedFile("gemma4/vision.metal");
 
 /// LFM2-MoE: embedding, norms, the short conv, attention, the route and the experts' glue.
 pub const lfm2 = @embedFile("lfm2/lfm2.metal") ++ @embedFile("lfm2/lfm2_segments.metal");
@@ -334,7 +335,7 @@ pub const step5_sparse = @embedFile("step5/sparse.metal");
 /// Step-5's prompt attention on the tensor units (a KV group's 16 heads one operand; nax.h inlined at load).
 pub const step5_attend_nax = @embedFile("step5/attend_nax.metal");
 /// Step-5's image tower (perception encoder, downsampler convs, projector) on gemm_nax's tensor-unit GEMMs.
-pub const step5_vision = vision_glue ++ @embedFile("step5/vision.metal");
+pub const step5_vision = vision_head_glue ++ @embedFile("step5/vision.metal");
 /// Spark2.5's glue at its PyTorch rounding points: embed, fp32 residual adds and norms, rope, head gate, exact GELU.
 pub const spark25_glue = core_affine_embed ++ @embedFile("core/bf16_matvec.metal") ++ @embedFile("core/bf16_argmax.metal") ++ @embedFile("spark25/glue.metal");
 /// Spark2.5's and Llama's prompt attention on the tensor units (gemma4's prompt kernel; nax.h inlined at load).
