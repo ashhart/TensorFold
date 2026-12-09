@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Metal host tests & contract hygiene**: Fixed `test-inkling2-metal-host` (`visit_dense_test.zig` `DenseWeight` wrapper and `inkling2.zig` 8-stream `longest()` test), updated `TF_DSV41_MARKOV_TOPK` scope in `docs/environment-names.md` so `env_names.py --check` passes with 0 problems, fixed `tf-kernel-contract` teardown UB on skipped `weight_cases` slots, and extracted `metal_pair.Suite` to keep `metal_main.zig` at 576 lines (#7372).
+
 - **XPU Flash Next**: add opt-in DFlash2 vocabulary shortlist projection with hysteresis widening (`XPU_DF2_SHORTLIST=1`) and TP per-rank top-16 selection with rank-0 merge (`XPU_DF2_TP_TOPK=1`) (#7351).
 
 - **XPU Flash Next**: replace the 4-launch QSA radix block selector under `XPU_CTRL_FAST=1` with a single-launch SLM `fn_qsa_topk512_select` kernel and drop intermediate radix scratch buffers (#7350).
