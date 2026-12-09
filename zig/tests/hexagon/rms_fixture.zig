@@ -1,5 +1,6 @@
 //! Run a layer 0 Gemma 4 E4B RMS fixture on the Hexagon contract provider.
 const std = @import("std");
+const fixture_io = @import("fixture_io.zig");
 
 const width = 2560;
 const epsilon: f32 = 1e-6;
@@ -43,27 +44,14 @@ pub const Fixture = struct {
     }
 
     pub fn save(f: *const Fixture, io: std.Io) !void {
-        var file = try std.Io.Dir.cwd().createFileAtomic(io, f.path, .{ .replace = true });
-        defer file.deinit(io);
-        for (f.output) |*v| v.* = @bitCast(std.mem.nativeToLittle(u32, @bitCast(v.*)));
-        try file.file.writePositionalAll(io, std.mem.sliceAsBytes(f.output), 0);
-        try file.replace(io);
+        try fixture_io.writeWords(io, f.path, f.output);
         var out = std.Io.File.stdout().writerStreaming(io, &.{});
         try out.interface.print("rows={d} width={d} variant={d} repeats={d} cycles={d}\n", .{ f.rows, width, f.variant, f.repeats, f.cycles });
     }
 };
 
 fn readWords(arena: std.mem.Allocator, io: std.Io, path: []const u8, n: usize) ![]const f32 {
-    const buf = try arena.alloc(u8, n * 4 + 1);
-    defer arena.free(buf);
-    const raw = try std.Io.Dir.cwd().readFile(io, path, buf);
-    if (raw.len != n * 4) return error.InvalidFixtureLength;
-    const words = try arena.alloc(f32, n);
-    for (words, 0..) |*v, i| {
-        v.* = @bitCast(std.mem.readInt(u32, raw[i * 4 ..][0..4], .little));
-        if (!std.math.isFinite(v.*)) return error.NonfiniteRmsInput;
-    }
-    return words;
+    return fixture_io.readWords(arena, io, path, n, error.NonfiniteRmsInput);
 }
 
 test "RMS fixture accepts an exact binary32 row and rejects short, long and nonfinite input" {

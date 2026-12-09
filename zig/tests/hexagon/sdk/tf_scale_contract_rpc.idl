@@ -6,4 +6,6 @@ interface tf_scale_contract_rpc : remote_handle64 {
     long run_rms(in sequence<float> input, in sequence<float> weight, rout sequence<float> output,
                  in long rows, in long width, in float eps, in long variant, in long repetitions,
                  rout unsigned long long cycles);
+    long run_qproj(in sequence<float> input, in sequence<octet> weight, rout sequence<float> output,
+                   in long rows, in long variant, in long repetitions, rout unsigned long long cycles);
 };
