@@ -10,10 +10,10 @@ constexpr int TK = 32, NSG = 2;
 
 // P: empty, or one Pg (window_pages.cu): key k of slot s at its page, tab[s * stride + k / tok] (no window).
 template <int D, int FAULT, typename... P>
-__device__ __forceinline__ void part_staged_one(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc,
-                                            const __nv_bfloat16* __restrict__ vc, const int* __restrict__ pos,
-                                            const int* __restrict__ slot, float* __restrict__ po, float* __restrict__ pm,
-                                            float* __restrict__ pl, int h, int hk, int win, long long ring, float scale,
+__device__ __forceinline__ void part_staged_one(const __nv_bfloat16* q, const __nv_bfloat16* kc,
+                                            const __nv_bfloat16* vc, const int* pos,
+                                            const int* slot, float* po, float* pm,
+                                            float* pl, int h, int hk, int win, long long ring, float scale,
                                             int c, int chunks, P... pg) {
     constexpr int DPL = D / 32, HW = 4, C = D / 8; // a lane's dims and columns, heads a block (and warp), uint4 a key
     extern __shared__ uint4 tiles[];                       // [NSG][TK][C] K or V tiles; then the runs' partial o
@@ -204,10 +204,10 @@ __device__ __forceinline__ void part_staged_one(const __nv_bfloat16* __restrict_
 
 // part_staged_one over the row's live chunks, as window_rows_part.cuh's part (the same stride and bound).
 template <int D, int FAULT, typename... P>
-__device__ __forceinline__ void part_staged(const __nv_bfloat16* __restrict__ q, const __nv_bfloat16* __restrict__ kc,
-                                            const __nv_bfloat16* __restrict__ vc, const int* __restrict__ pos,
-                                            const int* __restrict__ slot, float* __restrict__ po, float* __restrict__ pm,
-                                            float* __restrict__ pl, int h, int hk, int win, long long ring, float scale,
+__device__ __forceinline__ void part_staged(const __nv_bfloat16* q, const __nv_bfloat16* kc,
+                                            const __nv_bfloat16* vc, const int* pos,
+                                            const int* slot, float* po, float* pm,
+                                            float* pl, int h, int hk, int win, long long ring, float scale,
                                             int chunks, P... pg) {
     const int live = liveChunks(chunks, win, pos[blockIdx.x], FAULT == ALL);
     for (int c = blockIdx.z; c < live; c += gridDim.z) {

@@ -288,12 +288,13 @@ __device__ __noinline__ void wattn_odd(__nv_bfloat16* q, __nv_bfloat16* kc, __nv
 
 template <int D, int WARPS, int HPC, int NS>
 __global__ void __launch_bounds__(32 * WARPS, 1)
-wattn_kernel(__nv_bfloat16* __restrict__ q, __nv_bfloat16* __restrict__ kc,
-             __nv_bfloat16* __restrict__ vc, __nv_bfloat16* __restrict__ out, int p0, int W, int H, int HK,
+wattn_kernel(const __nv_bfloat16* q, const __nv_bfloat16* kc,
+             const __nv_bfloat16* vc, __nv_bfloat16* __restrict__ out, int p0, int W, int H, int HK,
              int G, float scale, int win, int ring) {
     gemma4_pdl::enter();
-    if (wattn_rows<D, WARPS, HPC, NS, false>(q, kc, vc, out, p0, W, H, HK, G, scale, win, ring))
-        wattn_odd<D, WARPS, HPC, NS>(q, kc, vc, out, p0, W, H, HK, G, scale, win, ring);
+    __nv_bfloat16 *qp = const_cast<__nv_bfloat16*>(q), *kcp = const_cast<__nv_bfloat16*>(kc), *vcp = const_cast<__nv_bfloat16*>(vc);
+    if (wattn_rows<D, WARPS, HPC, NS, false>(qp, kcp, vcp, out, p0, W, H, HK, G, scale, win, ring))
+        wattn_odd<D, WARPS, HPC, NS>(qp, kcp, vcp, out, p0, W, H, HK, G, scale, win, ring);
 }
 
 // The paged prompt rows' run again with ODD on: wattn_odd's arithmetic, its own symbol so wattn_odd keeps its name.
@@ -571,16 +572,13 @@ extern "C" __global__ void __launch_bounds__(128) tf_window_decode_tc(
 } // namespace tf_window_prompt
 
 // Head dim 128, eight warps, four or eight query heads a block, eight staging slots.
-template __global__ void tf_window_prompt::wattn_kernel<128, 8, 4, 8>(__nv_bfloat16* __restrict__,
-    __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
-    int, int, float, int, int);
-template __global__ void tf_window_prompt::wattn_kernel<128, 8, 8, 8>(__nv_bfloat16* __restrict__,
-    __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
-    int, int, float, int, int);
+template __global__ void tf_window_prompt::wattn_kernel<128, 8, 4, 8>(const __nv_bfloat16*, const __nv_bfloat16*,
+    const __nv_bfloat16*, __nv_bfloat16* __restrict__, int, int, int, int, int, float, int, int);
+template __global__ void tf_window_prompt::wattn_kernel<128, 8, 8, 8>(const __nv_bfloat16*, const __nv_bfloat16*,
+    const __nv_bfloat16*, __nv_bfloat16* __restrict__, int, int, int, int, int, float, int, int);
 // Ripple's group 10 (no multiple of 4): two query heads a block, so 64 rows a block; each warp's arithmetic as above.
-template __global__ void tf_window_prompt::wattn_kernel<128, 8, 2, 8>(const __nv_bfloat16* __restrict__,
-    const __nv_bfloat16* __restrict__, const __nv_bfloat16* __restrict__, __nv_bfloat16* __restrict__, int, int, int,
-    int, int, float, int, int);
+template __global__ void tf_window_prompt::wattn_kernel<128, 8, 2, 8>(const __nv_bfloat16*, const __nv_bfloat16*,
+    const __nv_bfloat16*, __nv_bfloat16* __restrict__, int, int, int, int, int, float, int, int);
 
 // Kolibri-1's full layers' prompt rows over pages: head dim 128, eight warps, four or eight query heads a block.
 #define TF_WATTN_PG(NAME, HPC)                                                                                       \
