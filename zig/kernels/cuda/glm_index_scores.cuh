@@ -47,7 +47,6 @@ template <bool keep_nan>
 __device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
                         int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
-  glm_pdl::enter();
   using namespace glm_index;
   __shared__ __align__(16) __nv_bfloat16 tile[2][BP * D];  // two key tiles
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, g = lane >> 2, q = lane & 3;
@@ -136,6 +135,7 @@ extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
     tf_glm_index_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
                         int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
   tf_glm_index_scores_body<false>(qi, wts, w_stride, pk, out, pos, rows, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }
 
@@ -143,5 +143,6 @@ extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
     tf_glm_index_scores_nan(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
                         int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
   tf_glm_index_scores_body<true>(qi, wts, w_stride, pk, out, pos, rows, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }
