@@ -320,3 +320,37 @@ test "stable profile: NaN index correction reports an arithmetic opt-in without 
     try t.expect(!e.applies("glm5_next", "metal"));
     try t.expect(!e.applies("qwen3_5", "cuda"));
 }
+
+test "stable profile: GLM's Metal switches report their scopes and directions" {
+    const cases = .{
+        .{ .name = "GLM_ROUTE", .reports = "0" },
+        .{ .name = "GLM_POOL", .reports = "0" },
+    };
+    inline for (cases) |c| {
+        const id = p.registered(c.name) orelse return error.MissingProfileSwitch;
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expectEqualStrings("metal", e.backend);
+        try t.expect(e.report_values != null and e.report_values.?.len == 1 and std.mem.eql(u8, e.report_values.?[0], c.reports));
+        try t.expect(e.differs(c.reports));
+        for ([_][]const u8{ "1", "", "01", "true", "off", " 0 " }) |raw| try t.expect(!e.differs(raw));
+        try t.expect(p.resolve(.stable, id, null) == null);
+        try t.expect(e.applies("glm5_next", "metal"));
+        try t.expect(!e.applies("glm5_next", "cuda"));
+        try t.expect(!e.applies("glm_moe_dsa", "metal"));
+        try t.expect(!e.applies("unknown-model", "metal"));
+    }
+    const copy = p.entry(.GLM_COPY);
+    try t.expectEqual(p.Syntax.count, copy.syntax);
+    try t.expect(copy.differs("3") and copy.differs("8") and !copy.differs("0") and !copy.differs("00"));
+    try t.expect(copy.applies("glm5_next", "metal") and !copy.applies("glm5_next", "cuda"));
+    const dry = p.entry(.GLM_DRY);
+    try t.expectEqual(p.Class.debug, dry.class);
+    try t.expectEqual(p.Syntax.present, dry.syntax);
+    try t.expect(dry.differs("1") and dry.differs("yes"));
+    try t.expect(dry.applies("glm5_next", "metal") and !dry.applies("glm_moe_dsa", "metal"));
+    const layers = p.entry(.GLM_LAYERS);
+    try t.expectEqual(p.Class.experimental, layers.class);
+    try t.expectEqual(p.Syntax.present, layers.syntax);
+    try t.expect(layers.differs("4") and !layers.applies("glm5_next", "cuda"));
+}

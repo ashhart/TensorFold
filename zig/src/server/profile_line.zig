@@ -57,6 +57,11 @@ const TestEnv = struct {
     spark25: ?[]const u8 = null,
     nemotron_metal: ?[]const u8 = null,
     kv_share: ?[]const u8 = null,
+    glm_route: ?[]const u8 = null,
+    glm_pool: ?[]const u8 = null,
+    glm_copy: ?[]const u8 = null,
+    glm_dry: ?[]const u8 = null,
+    glm_layers: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -69,6 +74,11 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "TENSORFOLD_GEMMA4_KV_PAGES")) return e.gemma4;
         if (std.mem.eql(u8, name, "TENSORFOLD_SPARK25_KV_PAGES")) return e.spark25;
         if (std.mem.eql(u8, name, "TF_NEMOTRON_METAL_KV_PAGES")) return e.nemotron_metal;
+        if (std.mem.eql(u8, name, "GLM_ROUTE")) return e.glm_route;
+        if (std.mem.eql(u8, name, "GLM_POOL")) return e.glm_pool;
+        if (std.mem.eql(u8, name, "GLM_COPY")) return e.glm_copy;
+        if (std.mem.eql(u8, name, "GLM_DRY")) return e.glm_dry;
+        if (std.mem.eql(u8, name, "GLM_LAYERS")) return e.glm_layers;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -318,4 +328,18 @@ test "profile line: Qwen's Metal paging shows only for exact 1" {
         defer a.free(line);
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", line);
     }
+}
+
+test "profile line: GLM's Metal switches show only for their family and backend" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_ROUTE=0 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_route = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_POOL=0 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_pool = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_COPY=4 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_copy = "4" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_DRY=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_dry = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_LAYERS=8 (experimental, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_layers = "8" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_route = "1", .glm_pool = "1", .glm_copy = "0" }));
+    for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "glm_moe_dsa", "metal" }, .{ "qwen3_5", "metal" }, .{ "unknown", "metal" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_route = "0", .glm_pool = "0", .glm_copy = "4", .glm_dry = "1", .glm_layers = "8" }));
 }
