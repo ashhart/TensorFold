@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 CUDA router**: coerce NaN `score + bias` loads to `-INFINITY` in `tf_ink2_topk` so all-NaN router rows pick in bounds without OOB reads/writes (fixes #7158; #7233, @joshuaswarren).
+
 - **Flash Next CUDA EXL3 routed experts**: add routed-EXL3 loader, `mul1`/`mcg`/`3inst` dispatch, TP=2 dense/shared & MTP memory accounting, and opener routing (#7213, @BobClawblaw).
 
 - **Vulkan memory allocation**: prefer `DEVICE_LOCAL` memory types without `HOST_VISIBLE` for device buffers so non-ReBAR maps avoid small host-visible BAR heaps (#7237, @joshuaswarren).
