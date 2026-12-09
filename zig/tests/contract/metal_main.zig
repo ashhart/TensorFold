@@ -561,6 +561,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer mc_suite.destroy();
     const qwen3_asr = try @import("metal_qwen3_asr.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer qwen3_asr.destroy();
+    const vision_heads = try @import("metal_vision_heads.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer vision_heads.destroy();
     var dory_suite: @import("metal_dory.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer dory_suite.deinit();
     try dory_suite.collect(o.only);
