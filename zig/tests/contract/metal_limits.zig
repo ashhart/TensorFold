@@ -33,6 +33,7 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) return device.tensorUnits();
+    if (std.mem.startsWith(u8, d.name, "metal TFQ6 tensor ")) return device.tensorUnits();
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
     // Experts.load builds the block plan only without tensor units; its M5 NAX fallback keeps the batched kernels.
     if (std.mem.startsWith(u8, d.name, "qwen4-native blocks ")) return !device.tensorUnits();
@@ -82,6 +83,10 @@ fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comp
         else
             &.{ sources.core_exlr8_projection, sources.core_exlr8_prompt }) else if (dense) sources.core_exlr8_dense else sources.core_exlr8_projection;
         return .{ .decl = d, .function = fun, .here = if (prompt) try tf.frags.source(device, a, text) else text, .pre_m5 = if (prompt) try preM5(a, "", text) else text };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal TFQ6 ")) {
+        if (!assemble) return undefined;
+        return .{ .decl = d, .function = fun, .here = sources.tfq6.source, .pre_m5 = sources.tfq6.source, .language = if (std.mem.indexOf(u8, d.name, " fallback ") != null) mtl.types.languageVersion(3, 1) else mtl.CompileOptions.mlx().language };
     }
     var text: []const u8 = undefined;
     var head: []const u8 = "";

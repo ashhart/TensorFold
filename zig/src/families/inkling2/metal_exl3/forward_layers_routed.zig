@@ -144,7 +144,7 @@ pub fn routedExperts(m: *const Model, st: *Stages, s: *state.Scratch, layer: usi
     const precision: experts.Format = switch (m.weight_plan.at(@intCast(layer)).precision) {
         .nvfp4 => .nvfp4,
         .mxfp8 => .mxfp8,
-        .exl3, .tfq3, .tfq5 => unreachable, // an EXL3 layer always has the store; mixed packs are refused at load
+        .exl3, .tfq3, .tfq5, .tfq6 => unreachable, // an EXL3 layer always has the store; mixed packs are refused at load
     };
     const gu_call = experts.Call{ .rows = @intCast(rows), .k = state.hidden, .n = state.intermediate, .format = precision };
     const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = precision };

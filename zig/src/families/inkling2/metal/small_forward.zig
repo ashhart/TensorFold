@@ -200,6 +200,11 @@ fn attendSegments(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, v: 
 }
 
 fn routedExperts(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, layer_idx: usize, rows: usize) !void {
+    if (m.tfq6) |*t| {
+        try t.encode(e, layer_idx, at(s.mlp_normed, 0), at(s.route_ids, 0), at(s.gu, 0), at(s.down, 0), rows);
+        glue.expertCombine(&m.pipes.glue, e, at(s.down, 0), at(s.route_weights, 0), at(s.mlp_out, 0), @intCast(rows), state.hidden);
+        return;
+    }
     const exp = &m.weights.layers[layer_idx].experts;
     if (exp.shard_ids.len > 0) e.useResources(exp.shard_ids, mtl.ResourceUsage.read);
     const total_rows = rows * state.experts_per_token;

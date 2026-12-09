@@ -483,3 +483,36 @@ test "fp8/ue8m0 config with all-MXFP8 w13_weight headers resolves every layer to
     try names.precisions(entries, c.text.layers, &prec);
     for (prec) |p_i| try t.expectEqual(plan.Precision.mxfp8, p_i);
 }
+
+test "precisionsWithDir detects TFP6 v6 shards so downstream engines refuse them by name, not NoExperts" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var hdr: [16]u8 = @splat(0);
+    std.mem.writeInt(u32, hdr[0..4], 0x36504654, .little); // "TFP6"
+    std.mem.writeInt(u32, hdr[4..8], 6, .little);
+    std.mem.writeInt(u32, hdr[8..12], 384, .little); // num_tensors
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L00.tffp6", .data = &hdr });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = &hdr });
+
+    const empty: st.Header = .empty;
+    var prec: [2]plan.Precision = undefined;
+    try names.precisionsWithDir(t.allocator, t.io, empty, 2, dir, &prec);
+    try t.expectEqual(plan.Precision.tfq6, prec[0]);
+    try t.expectEqual(plan.Precision.tfq6, prec[1]);
+
+    // A zero-tensor shard is not a TFP6 expert shard: detection falls through to NoExperts.
+    std.mem.writeInt(u32, hdr[8..12], 0, .little);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = &hdr });
+    try t.expectError(error.NoExperts, names.precisionsWithDir(t.allocator, t.io, empty, 2, dir, &prec));
+
+    // A wrong version is not detected either.
+    std.mem.writeInt(u32, hdr[8..12], 384, .little);
+    std.mem.writeInt(u32, hdr[4..8], 5, .little);
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "moe_L01.tffp6", .data = &hdr });
+    try t.expectError(error.NoExperts, names.precisionsWithDir(t.allocator, t.io, empty, 2, dir, &prec));
+}

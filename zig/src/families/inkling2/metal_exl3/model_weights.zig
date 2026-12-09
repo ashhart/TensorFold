@@ -149,7 +149,7 @@ fn matrix(c: *const ck.Checkpoint, layer: u32, comptime suffix: []const u8, prec
             .scale = try get(c, base ++ "_weight_scale", .{layer}, .u8, &.{ e, rows, k / 32 }),
         },
         .exl3 => return null, // the trellis store reads these layers' tensors itself
-        .tfq3, .tfq5 => return error.UnsupportedExpertFormat,
+        .tfq3, .tfq5, .tfq6 => return error.UnsupportedExpertFormat,
     }
 }
 

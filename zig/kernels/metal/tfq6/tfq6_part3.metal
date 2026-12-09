@@ -122,10 +122,10 @@ kernel void tfq6_moe_gate_up_silu_bf16(
 
     if (sg == 0u) {
         float4 act = float4(
-            (gv.x / (1.0f + exp(-gv.x))) * uv.x,
-            (gv.y / (1.0f + exp(-gv.y))) * uv.y,
-            (gv.z / (1.0f + exp(-gv.z))) * uv.z,
-            (gv.w / (1.0f + exp(-gv.w))) * uv.w
+            tfq6m_activate(gv.x, uv.x, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.y, uv.y, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.z, uv.z, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.w, uv.w, P.act_mode, P.cap0, P.cap1)
         );
         tfq6_store4_padded(ACT_OUT + (ulong(row) * P.top_k + slot) * P.orig_n, r0, P.orig_n, lane, act, 0u);
     }
@@ -541,10 +541,10 @@ kernel void tfq6_moe_gu_swiglu_batched(
             uv *= float4(float(svp[lane]), float(svp[lane + 32u]), float(svp[lane + 64u]), float(svp[lane + 96u]));
         }
         float4 act = float4(
-            (gv.x / (1.0f + exp(-gv.x))) * uv.x,
-            (gv.y / (1.0f + exp(-gv.y))) * uv.y,
-            (gv.z / (1.0f + exp(-gv.z))) * uv.z,
-            (gv.w / (1.0f + exp(-gv.w))) * uv.w
+            tfq6m_activate(gv.x, uv.x, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.y, uv.y, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.z, uv.z, P.act_mode, P.cap0, P.cap1),
+            tfq6m_activate(gv.w, uv.w, P.act_mode, P.cap0, P.cap1)
         );
         tfq6_store4_padded(ACT_OUT + ulong(sm_slots[rl]) * P.orig_n, r0, P.orig_n, lane, act, 0u);
     }

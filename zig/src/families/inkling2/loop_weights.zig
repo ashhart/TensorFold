@@ -178,7 +178,7 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
             .nvfp4, .mxfp8 => {},
             .tfq3 => any_tfq3 = true,
             .tfq5 => any_tfq5 = true,
-            .exl3 => return error.UnsupportedExpertFormat,
+            .exl3, .tfq6 => return error.UnsupportedExpertFormat,
         }
     }
     if ((any_tfq3 or any_tfq5) and (io_opt == null or dir_opt == null)) return error.UnsupportedExpertFormat;
