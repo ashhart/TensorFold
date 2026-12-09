@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan**: replace shared-memory reductions in `gated_delta_decode` and `qwen4_hc` (`Q4_HC_SUM`/`Q4_HC_NORM`/`Q4_HC_MIX`) with bit-exact Wave32/Wave64-safe subgroup shuffles (#7317).
+
 - **Qwen4 Metal**: double-buffer `gdn_chunk_nax` row-sum threadgroup staging (`sq_sg[2][4]`/`sk_sg[2][4]`) to halve per-row `threadgroup_barrier`s (2 -> 1 per row, 16 -> 8 per workgroup) with bit-identical sums (#7295).
 
 - CUDA: kernels for Amazon Ergo (its operators and mixed-rate TFQ MoE experts), registered with the kernel contract; serving through the server comes in a later change.
