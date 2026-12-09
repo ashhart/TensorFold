@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Opt-in HTTP 400 for pre-stream context refusals** (#7298, @joshuaswarren): add `TF_CONTEXT_LENGTH_HTTP=1` (default off) to answer pre-stream `context_length_exceeded` refusals on streamed endpoints with HTTP 400 JSON instead of an SSE error event (refs #7279).
+
 - **Vulkan `sdpa_decode_native` two-level subgroup reduction** (#7292, @joshuaswarren): replace the 256-wide shared-memory reduction trees with a per-lane gather + 5-step `subgroupShuffleXor` butterfly (~20 -> ~5 barriers/dispatch, bit-identical under `precise`), add shared `vk.subgroup.lanes32` admission, and update `sdpa_shared_bytes` to 30,724 B (fixes #7290).
 
 - **Qwen4 Metal 4 NAX prefill/decode & QSA/HC/PLE optimizations** (#7266, @BobClawblaw): add fused EXL3 prefill Hadamard kernels, branchless 8bpw NAX decode, 16-byte-aligned `uint4` BF16 GEMV, `qwen4_embed_broadcast`, and QSA sparse NaN/row-offset fixes with full M1–M5 contract coverage.
