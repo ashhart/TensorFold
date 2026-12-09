@@ -533,7 +533,8 @@ pub fn Ops(comptime G: type) type {
             o.ane = null;
             try o.scratch.rewind(o.layer_mark);
             o.finished += 1;
-            if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
+            // Periodic commits overlap later layer encoding; streaming EXL3 flushes per layer.
+            if (comptime @hasDecl(G, "flush_every")) if (!((comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3()) and o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
     };
 }

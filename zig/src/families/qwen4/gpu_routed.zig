@@ -13,6 +13,9 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
                     const mark = o.scratch.used;
                     const logits = try o.take(x.rows, o.model.c.experts);
                     const shared_gate = try o.take(x.rows, 1);
+                    const streaming = (comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3();
+                    const shared_g: ?Tensor = if (streaming) try o.take(x.rows, o.model.c.intermediate) else null;
+                    const shared_u: ?Tensor = if (streaming) try o.take(x.rows, o.model.c.intermediate) else null;
                     const shared_act = try o.take(x.rows, o.model.c.intermediate);
                     const shared = try o.take(x.rows, x.width);
                     const y = try o.take(x.rows, x.width);
@@ -20,7 +23,7 @@ pub fn Routed(comptime G: type, comptime Self: type) type {
                     const picks = try o.scratch.take(x.rows, top, .i32);
                     const weights = try o.take(x.rows, top);
                     try o.at(.experts);
-                    if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y)) return y;
+                    if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y)) return y;
                     try o.scratch.rewind(mark);
                 };
             }
