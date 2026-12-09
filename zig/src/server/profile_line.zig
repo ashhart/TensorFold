@@ -62,6 +62,14 @@ const TestEnv = struct {
     glm_copy: ?[]const u8 = null,
     glm_dry: ?[]const u8 = null,
     glm_layers: ?[]const u8 = null,
+    glm_mtp: ?[]const u8 = null,
+    glm_prompt: ?[]const u8 = null,
+    glm_residency: ?[]const u8 = null,
+    glm_sparse_nax: ?[]const u8 = null,
+    glm_ranks: ?[]const u8 = null,
+    glm_ep_trace: ?[]const u8 = null,
+    glm_windows: ?[]const u8 = null,
+    glm_no_warmup: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -79,6 +87,14 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "GLM_COPY")) return e.glm_copy;
         if (std.mem.eql(u8, name, "GLM_DRY")) return e.glm_dry;
         if (std.mem.eql(u8, name, "GLM_LAYERS")) return e.glm_layers;
+        if (std.mem.eql(u8, name, "GLM_MTP")) return e.glm_mtp;
+        if (std.mem.eql(u8, name, "GLM_PROMPT")) return e.glm_prompt;
+        if (std.mem.eql(u8, name, "GLM_RESIDENCY")) return e.glm_residency;
+        if (std.mem.eql(u8, name, "GLM_SPARSE_NAX")) return e.glm_sparse_nax;
+        if (std.mem.eql(u8, name, "GLM_RANKS")) return e.glm_ranks;
+        if (std.mem.eql(u8, name, "GLM_EP_TRACE")) return e.glm_ep_trace;
+        if (std.mem.eql(u8, name, "GLM_WINDOWS")) return e.glm_windows;
+        if (std.mem.eql(u8, name, "GLM_NO_WARMUP")) return e.glm_no_warmup;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -342,4 +358,21 @@ test "profile line: GLM's Metal switches show only for their family and backend"
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_route = "1", .glm_pool = "1", .glm_copy = "0" }));
     for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "glm_moe_dsa", "metal" }, .{ "qwen3_5", "metal" }, .{ "unknown", "metal" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_route = "0", .glm_pool = "0", .glm_copy = "4", .glm_dry = "1", .glm_layers = "8" }));
+}
+
+test "profile line: GLM's Metal host switches show only for their family and backend" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_MTP=0 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_mtp = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_PROMPT=0 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_prompt = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_RESIDENCY=0 (identical, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_residency = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_SPARSE_NAX=0 (arithmetic, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_sparse_nax = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_RANKS=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_ranks = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_EP_TRACE=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_ep_trace = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_WINDOWS=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_windows = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_NO_WARMUP=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_no_warmup = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_mtp = "1", .glm_prompt = "1", .glm_residency = "1", .glm_sparse_nax = "1", .glm_ranks = "0" }));
+    for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "glm_moe_dsa", "metal" }, .{ "qwen3_5", "metal" }, .{ "unknown", "metal" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_mtp = "0", .glm_prompt = "0", .glm_residency = "0", .glm_sparse_nax = "0", .glm_ranks = "1", .glm_ep_trace = "1", .glm_windows = "1", .glm_no_warmup = "1" }));
 }

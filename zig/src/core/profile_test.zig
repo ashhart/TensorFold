@@ -353,3 +353,33 @@ test "stable profile: GLM's Metal switches report their scopes and directions" {
     try t.expectEqual(p.Syntax.present, layers.syntax);
     try t.expect(layers.differs("4") and !layers.applies("glm5_next", "cuda"));
 }
+
+test "stable profile: GLM's Metal host switches report their scopes and directions" {
+    const identical = .{ "GLM_MTP", "GLM_PROMPT", "GLM_RESIDENCY" };
+    inline for (identical) |name| {
+        const id = p.registered(name) orelse return error.MissingProfileSwitch;
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expectEqualStrings("metal", e.backend);
+        try t.expect(e.differs("0"));
+        for ([_][]const u8{ "1", "", "00", "true", "off", " 0 " }) |raw| try t.expect(!e.differs(raw));
+        try t.expect(p.resolve(.stable, id, null) == null);
+        try t.expect(e.applies("glm5_next", "metal"));
+        try t.expect(!e.applies("glm5_next", "cuda"));
+        try t.expect(!e.applies("glm_moe_dsa", "metal"));
+    }
+    const nax = p.entry(.GLM_SPARSE_NAX);
+    try t.expectEqual(p.Class.arithmetic, nax.class);
+    try t.expect(nax.differs("0") and !nax.differs("1"));
+    try t.expect(nax.applies("glm5_next", "metal") and !nax.applies("glm5_next", "cuda"));
+    const ranks = p.entry(.GLM_RANKS);
+    try t.expectEqual(p.Class.debug, ranks.class);
+    try t.expect(ranks.differs("1") and !ranks.differs("0"));
+    for ([_]p.Switch{ .GLM_EP_TRACE, .GLM_WINDOWS, .GLM_NO_WARMUP }) |id| {
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.debug, e.class);
+        try t.expectEqual(p.Syntax.present, e.syntax);
+        try t.expect(e.differs("1") and e.differs("yes"));
+        try t.expect(e.applies("glm5_next", "metal") and !e.applies("glm_moe_dsa", "metal"));
+    }
+}
