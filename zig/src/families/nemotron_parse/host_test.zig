@@ -41,6 +41,17 @@ test "Parse config accepts its graph and refuses wrong arithmetic and conflictin
     try std.testing.expectError(error.BadParseConfig, c.validate(a, "[]"));
 }
 
+test "Parse lane facts keep the untimed one-step head out of shared rounds" {
+    const facts = @import("lane_facts.zig").factsFor(true, 4);
+    try std.testing.expect(facts.mtp);
+    try std.testing.expect(facts.speculate);
+    try std.testing.expect(facts.draft_streams);
+    try std.testing.expect(!facts.shared_heads);
+    try std.testing.expectEqual(@as(u32, 32), facts.exact_width);
+    try std.testing.expectEqual(@as(u32, 128), facts.batch_rows);
+    try std.testing.expectEqual(@as(u32, 4), facts.max_streams);
+}
+
 fn replace(text: []const u8, old: []const u8, new: []const u8) ![]u8 {
     const at = std.mem.indexOf(u8, text, old) orelse return error.MissingTestField;
     return std.mem.concat(a, u8, &.{ text[0..at], new, text[at + old.len ..] });
