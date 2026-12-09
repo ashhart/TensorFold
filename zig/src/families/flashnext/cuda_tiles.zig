@@ -179,5 +179,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var a = cuda.experts.Affine4Experts.argsOf(x, x_stride, slot_n, w, kg, nb, plan, out, n);
             try cuda.launch.launch(f, .{ .grid = .{ .x = @intCast(items * cdiv(nb, wn)) }, .block = .{ .x = 256 }, .shared = tk.fexp_smem }, stream, &a);
         }
+
+        /// `experts` reading scale/bias pairs through `table` when nonzero, otherwise the direct `experts` kernel.
+        pub fn expertsMaybeIdx(stream: cuda.Stream, f: cuda.Function, f_idx: cuda.Function, wn: usize, x: u64, x_stride: usize, slot_n: usize, w: u64, table: u64, kg: usize, nb: usize, plan: cuda.grouped.Plan, out: u64, n: usize, items: usize) !void {
+            if (table == 0) return experts(stream, f, wn, x, x_stride, slot_n, w, kg, nb, plan, out, n, items);
+            var a = cuda.experts.RowsExperts.argsOfIdx(x, x_stride, slot_n, w, table, kg, nb, plan, out, n);
+            try cuda.launch.launch(f_idx, .{ .grid = .{ .x = @intCast(items * cdiv(nb, wn)) }, .block = .{ .x = 256 }, .shared = tk.fexp_idx_smem }, stream, &a);
+        }
     };
 }

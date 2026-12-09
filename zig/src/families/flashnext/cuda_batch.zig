@@ -422,14 +422,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         // prompt rows on 64-pair factored tiles, expert_rows' bits
                         try self.k.router.route(self.stream, s.picks, pairs, e, tk.fexp_tile, plan);
                         const items64 = cdiv(pairs, tk.fexp_tile) + e;
-                        try tiles.experts(self.stream, self.k.tiles.fexp_up, 2, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items64);
-                        try tiles.experts(self.stream, self.k.tiles.fexp_down, 4, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items64);
+                        try tiles.expertsMaybeIdx(self.stream, self.k.tiles.fexp_up, self.k.tiles.fexp_idx_up, 2, s.mixed, dims, s.slots, lw.experts_up.ptr, lw.experts_up_table.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items64);
+                        try tiles.expertsMaybeIdx(self.stream, self.k.tiles.fexp_down, self.k.tiles.fexp_idx_down, 4, s.moe_act, moe_w, 0, lw.experts_down.ptr, lw.experts_down_table.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items64);
                         return;
                     }
                     try self.k.router.route(self.stream, s.picks, pairs, e, rows_tile, plan);
                     const items = cdiv(pairs, rows_tile) + e;
-                    try self.k.moe.run(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
-                    try self.k.moe.run(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
+                    try self.k.moe.runMaybeIdx(self.stream, true, s.mixed, dims, s.slots, lw.experts_up.ptr, lw.experts_up_table.ptr, dims / 32, moe_w / 32, plan, s.moe_act, moe_w, items);
+                    try self.k.moe.runMaybeIdx(self.stream, false, s.moe_act, moe_w, 0, lw.experts_down.ptr, lw.experts_down_table.ptr, moe_w / 32, dims / 32, plan, s.y, dims, items);
                 }
 
                 // ---- the pass ----

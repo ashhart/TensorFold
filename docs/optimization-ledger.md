@@ -84,7 +84,7 @@ last two hold the families with only a Metal, HIP or scoring backend.
 | 25. TP ranks | done H[#655] | done C[#1771] H[#817] | done [#855] | yes | done¹ |
 | 26. Pipeline | done [#2115] | yes | yes | yes | yes |
 | 27. Profiles | done [#1944] | done [#1944] | done [#1959] | done [#1944] | done [#2061] |
-| 28. Scale index | ? | done M[#2760] M[#2805] | ? | ? | ? |
+| 28. Scale index | ? | done C M[#2760] M[#2805] | ? | ? | ? |
 | 29. DSpine | done C[#2633] | no (no drafter) | no (no drafter) | no (no drafter) | no (no drafter) |
 | 30. Small-kernel fusion | ? | failed H[#1603] | ? | ? | ? |
 | 31. Stream-tile prefetch | ? | failed H[#1603] | ? | ? | ? |
@@ -630,8 +630,13 @@ below; these are estimates for planning a port, not results.
     table of pairs gives a kernel the same two values from fewer bytes. Flash Next's 4-bit expert kernels read it on
     Macs before tensor units ([#2760], plan in [#2751]); its prompt gathers and grouped expert kernels read it too,
     the routed experts' stored arrays are released and it is the default, `TF_FLASHNEXT_SCALE_INDEX=0` turning it
-    off ([#2805]). The dense rows still read the stored arrays. `?` cells: the same count has not been run on those
-    checkpoints.
+    off ([#2805]). On CUDA, Flash Next's affine-4/group-32 expert kernels (`experts_rows`, `flashnext_fexp`,
+    `experts_pack`) pack routed and shared experts with one shared 16-bit pair table per projection (hoisted to
+    `core/scale_pairs.zig`, on by default, `TF_FLASHNEXT_SCALE_INDEX=0` or `--slide` turning it off): on a GB10 with
+    `TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP`, resident model memory drops 76.61 → 69.42 GiB (−7.19 GiB), load time
+    drops 162.7 → 108.7 s, drafted 1-stream greedy decode gains +2.8..+3.1% (4-stream +2.2..+3.2%) with bit-identical
+    tokens, and cold 2k TTFT is +1.5..+1.7%. The dense rows still read the stored arrays. `?` cells: the same count
+    has not been run on those checkpoints.
 
 29. **DSpine drafter.** Tencent's DSpine-b16 for Qwen3.8-27B, opt-in by `--drafter` with its folder, never the
     default. It reuses DFlash2's taps and tap ring and adds a code bridge and an exact-sender table.

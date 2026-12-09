@@ -37,6 +37,7 @@ pub const Sets = struct {
     grouped: *Grouped,
     flashnext: *@import("contract_flashnext_more.zig").Set,
     flashnext_dflash2: *@import("contract_flashnext_dflash2.zig").Set,
+    flashnext_scale_idx: *@import("contract_flashnext_scale_index.zig").Set,
     exl3: *@import("contract_exl3.zig").Set,
     tfq5: *@import("contract_tfq5.zig").Set,
     shared_down: *SharedDown,
@@ -73,6 +74,8 @@ pub const Sets = struct {
     pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
         errdefer bf16_experts.deinit();
+        const flashnext_scale_idx = try @import("contract_flashnext_scale_index.zig").Set.init(gpu, s, a, list);
+        errdefer flashnext_scale_idx.deinit();
         const nvfp4_round = try @import("contract_nvfp4_round.zig").Set.init(gpu, s, a, list);
         errdefer nvfp4_round.deinit();
         const mxfp4_experts = try @import("contract_experts_mxfp4.zig").Set.init(gpu, s, a, list);
@@ -269,6 +272,7 @@ pub const Sets = struct {
             .release_ex = release_ex,
             .qsa_cl = qsa_cl,
             .fitq = fitq,
+            .flashnext_scale_idx = flashnext_scale_idx,
         };
     }
 
@@ -333,6 +337,7 @@ pub const Sets = struct {
         sets.nvfp4_round.deinit();
         sets.gigachat4_norm.deinit();
         sets.bf16_experts.deinit();
+        sets.flashnext_scale_idx.deinit();
         sets.mxfp4_experts.deinit();
     }
 

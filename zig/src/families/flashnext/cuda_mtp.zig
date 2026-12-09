@@ -314,8 +314,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 {
                     var pack_mod = try cuda.Module.load(driver, cuda.kernels.experts_pack);
                     defer pack_mod.unload();
-                    const pack_fn = try pack_mod.function(wt.pack_symbol);
-                    h.layer = try load.loadLayerAt(gpa, driver, stream, &store, pack_fn, "language_model.mtp.layers.0", false, false);
+                    var rows_mod = try cuda.Module.load(driver, cuda.kernels.experts_rows);
+                    defer rows_mod.unload();
+                    h.layer = try load.loadLayerAt(gpa, driver, stream, &store, try pack_mod.function(wt.pack_symbol), try @import("cuda_scale_index.zig").resolve(rows_mod, true), "language_model.mtp.layers.0", false, false);
                 }
                 store.dropStaging(); // the head's experts are on the device
                 errdefer h.layer.free(gpa);
