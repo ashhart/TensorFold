@@ -1,47 +1,25 @@
-//! Batched chunk reads for sessions/disk on one io_uring: every chunk in the device queue at once.
-//! `readSpans` submits every (page-aligned buffer, file offset) pair to the ring — O_DIRECT staging buffers
-//! registered as fixed buffers when the kernel takes them, plain ring reads otherwise — and reaps as completions
-//! land, so the queue stays full instead of one pread-per-chunk on the caller thread. The sequential
-//! `lanes.preadAll` loops in disk.zig stay the path when io_uring is unavailable or TF_SESSIONS_DISK_URING=0
-//! (the engram_rows_linux convention). A span's buffer belongs to the caller and is untouched by anything else
-//! until `readSpans` returns.
-
+// Batched chunk reads for sessions/disk on one io_uring; TF_SESSIONS_DISK_URING=0 keeps the sequential preads.
 const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
 const posix = std.posix;
 const lanes_mod = @import("lanes.zig");
+const format = @import("format.zig");
 const block = lanes_mod.block;
 
 const DEPTH = 32; // in-flight chunks; 1 MiB staging slots put ~32 MiB in the device queue
 
-var env_cache: ?bool = null;
-
-/// TF_SESSIONS_DISK_URING=0 turns the ring off (an A/B on a container that allows it); default on.
-pub fn enabled() bool {
-    if (env_cache == null) env_cache = readFlag();
-    return env_cache.?;
-}
-
-fn readFlag() bool {
-    if (@import("builtin").os.tag != .linux) return false;
-    const on = std.c.getenv("TF_SESSIONS_DISK_URING") orelse return true;
-    return !std.mem.eql(u8, std.mem.span(on), "0");
-}
-
 /// One aligned read: `buf` must be page-aligned and whole its length is the read's span (the O_DIRECT contract).
 pub const Span = struct { buf: []align(block) u8, off: u64 };
 
-/// Reads every span through one io_uring; returns after the last byte lands. Raises ReadFailed like
-/// lanes.preadAll; ShortRead when a span reaches the end of file with bytes still owed.
+/// Reads every span through one io_uring; returns after the last byte lands. ReadFailed/ShortRead like lanes.preadAll.
 pub fn readSpans(gpa: std.mem.Allocator, fd: linux.fd_t, spans: []Span) !void {
     if (spans.len == 0) return;
-    if (!enabled()) return error.RingDisabled;
+    if (@import("builtin").os.tag != .linux) return error.RingDisabled;
     var ring = try linux.IoUring.init(@min(DEPTH, spans.len), 0);
     defer ring.deinit();
 
-    // Register the spans as fixed buffers once: the kernel pins each page for every later read into it instead of
-    // pin/unpin per chunk. A refusal (RLIMIT_MEMLOCK) falls back to plain ring reads, still batched.
+    // Fixed buffers: the kernel pins pages once for every later read; a refusal falls back to plain ring reads.
     const iovecs = try gpa.alloc(posix.iovec, spans.len);
     defer gpa.free(iovecs);
     for (spans, 0..) |sp, i| iovecs[i] = .{ .base = sp.buf.ptr, .len = sp.buf.len };
@@ -59,7 +37,7 @@ pub fn readSpans(gpa: std.mem.Allocator, fd: linux.fd_t, spans: []Span) !void {
     var in_flight: usize = 0;
     var cqes: [DEPTH]linux.io_uring_cqe = undefined;
     while (done_count < spans.len) {
-        // Fill the queue: pending spans only — a span in flight is not resubmitted.
+        // Fill the queue: pending spans only (a span in flight is not resubmitted).
         var submitted: usize = 0;
         for (states, 0..) |*st, i| {
             if (in_flight + submitted >= DEPTH) break;
@@ -98,9 +76,68 @@ pub fn readSpans(gpa: std.mem.Allocator, fd: linux.fd_t, spans: []Span) !void {
     }
 }
 
+/// Reads a restore file's ids chunks (batched when `uring`, preads otherwise), SHA-256 verified.
+pub fn readIds(
+    gpa: std.mem.Allocator,
+    staging: *lanes_mod.Staging,
+    fd: linux.fd_t,
+    seg: *const format.Seg,
+    digests: []const [32]u8,
+    ids: []i32,
+    uring: bool,
+) !void {
+    if (uring and seg.nchunks > 1) {
+        const slots = try gpa.alloc(u32, @min(seg.nchunks, staging.count));
+        defer gpa.free(slots);
+        for (slots) |*sidx| sidx.* = try staging.get();
+        defer for (slots) |sidx| staging.put(sidx);
+        var spans = try gpa.alloc(Span, slots.len);
+        defer gpa.free(spans);
+        var ci: u64 = 0;
+        while (ci < seg.nchunks) {
+            const batch = @min(spans.len, seg.nchunks - ci);
+            for (0..batch) |i| {
+                const c = seg.chunkAt(@intCast(ci + i));
+                spans[i] = .{ .buf = staging.buf(slots[i])[0..c.span], .off = c.off };
+            }
+            try readSpans(gpa, fd, spans[0..batch]);
+            for (0..batch) |i| {
+                try verifyCopy(spans[i].buf, seg, digests[ci + i], ids, ci + i);
+            }
+            ci += batch;
+        }
+        return;
+    }
+    return sequential(staging, fd, seg, digests, ids);
+}
+
+fn sequential(
+    staging: *lanes_mod.Staging,
+    fd: linux.fd_t,
+    seg: *const format.Seg,
+    digests: []const [32]u8,
+    ids: []i32,
+) !void {
+    const sb = try staging.get();
+    defer staging.put(sb);
+    const buf = staging.buf(sb);
+    for (0..seg.nchunks) |ci| {
+        const c = seg.chunkAt(@intCast(ci));
+        try lanes_mod.preadAll(fd, buf[0..c.span], c.off);
+        try verifyCopy(buf, seg, digests[ci], ids, ci);
+    }
+}
+
+fn verifyCopy(buf: []align(block) const u8, seg: *const format.Seg, digest: [32]u8, ids: []i32, ci: usize) !void {
+    const c = seg.chunkAt(@intCast(ci));
+    var dg: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
+    if (!std.mem.eql(u8, &dg, &digest)) return error.ChecksumMismatch;
+    @memcpy(std.mem.sliceAsBytes(ids)[ci * seg.chunk ..][0..c.data], buf[0..c.data]);
+}
+
 test "readSpans matches preadAll on a temp file" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    if (!enabled()) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

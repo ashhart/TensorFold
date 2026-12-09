@@ -1,12 +1,9 @@
 //! Matched before/after reads for sessions/disk.zig: sequential preadAll chunks vs the io_uring batch reader.
-//! Random 1 MiB-aligned chunk reads (the readFile ids geometry) from one file, arms alternated A B B A per
-//! round, page cache dropped for the file before every arm (POSIX_FADV_DONTNEED), every arm of a round reading
-//! the same extents. Usage: mflashkv_disk_bench <file> <reads> <rounds>
 
 const std = @import("std");
 const linux = std.os.linux;
-const disk_uring = @import("sessions/disk_uring.zig");
-const lanes_mod = @import("sessions/lanes.zig");
+const disk_uring = @import("disk_uring.zig");
+const lanes_mod = @import("lanes.zig");
 const block = lanes_mod.block;
 const posix = std.posix;
 
@@ -90,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     std.debug.print("MEDIAN pread seq (before): {d:.0} MB/s (n={d})\nMEDIAN uring batch (after): {d:.0} MB/s (n={d})\n", .{
-        median(mbps_seq[0..seq_n]), seq_n,
+        median(mbps_seq[0..seq_n]),   seq_n,
         median(mbps_ring[0..ring_n]), ring_n,
     });
 }
