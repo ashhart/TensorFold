@@ -23,6 +23,16 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     const rms_tests = b.addExecutable(.{ .name = "tf-hexagon-rms-host", .root_module = rms_host });
     b.step("test-hexagon-rms-host", "Check the Gemma layer 0 RMS kernels and planted faults without the SDK").dependOn(&b.addRunArtifact(rms_tests).step);
 
+    const qproj_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    qproj_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    qproj_host.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/qproj_kernel.c", "zig/tests/hexagon/test_qproj_kernel.c" },
+        .flags = flags,
+    });
+    const qproj_tests = b.addExecutable(.{ .name = "tf-hexagon-qproj-host", .root_module = qproj_host });
+    b.step("test-hexagon-qproj-host", "Check the Gemma layer 0 Q4_0 projection and planted faults without the SDK")
+        .dependOn(&b.addRunArtifact(qproj_tests).step);
+
     const host_contract = contractModules(b, b.graph.host, .debug);
     host_contract.runner.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.runner.addCSourceFiles(.{

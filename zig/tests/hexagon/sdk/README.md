@@ -64,3 +64,34 @@ cmp serial.f32le grouped.f32le
 The arguments after the input files select the row count (1 or 2), kernel (0 serial, 1 grouped), repetitions (1 to 2,000) and output file. Each input row contains 2,560 scaled embedding values. The 2,560 gain values come from `blk.0.attn_norm.weight`. All files contain little-endian FP32 words. Each call reports the cycles spent on the DSP for its requested repetitions.
 
 The serial kernel starts each row at zero. From left to right it squares each value and adds it to the sum. It divides the sum by 2,560, adds epsilon (1e-6), takes the square root and then the reciprocal. Each output multiplies the input by that reciprocal, then by the gain. Each operation rounds to binary32. The grouped kernel retains this addition order. Compare the serial and grouped files byte for byte and check the serial output against an independent numerical reference.
+
+### Gemma 4 E4B layer 0 query projection
+
+Build the provider and Arm64 runner as above. Run synthetic bit fixtures and
+planted controls without the SDK with `zig build test-hexagon-qproj-host`.
+
+The query projection takes the `--rms` output for one decode row or two
+prefill rows. It uses the 2,949,120 packed bytes of `blk.0.attn_q.weight`
+from the [pinned Gemma 4 E4B IT QAT GGUF](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf/blob/4b4a2c1d584be7264f87aac328a1bc739ce81b6c/gemma-4-E4B_q4_0-it.gguf).
+For that exact file, extract the tensor with GNU `dd` and verify its hash:
+
+```sh
+dd if=model.gguf of=query.q4_0 iflag=skip_bytes,count_bytes skip=2937195552 count=2949120 status=none
+echo 'a35bab4dd2ebbda19733975515cae2b02d183d65023ba2e91cf117ec70a4fc05  query.q4_0' | sha256sum -c
+./tf-hexagon-contract ./libtf-scale-transport.so --qproj rms.f32le query.q4_0 2 0 1 serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --qproj rms.f32le query.q4_0 2 1 1 grouped.f32le
+cmp serial.f32le grouped.f32le
+```
+
+The arguments after the input files select rows (1 or 2), variant (0 serial,
+1 grouped), repetitions (1 to 32) and output file. The runner writes 2,048
+little-endian FP32 words per output row. It checks the input length and
+finiteness and the Q4_0 block scales before it opens FastRPC.
+
+Each block stores a little-endian binary16 scale and 16 packed bytes. The
+low nibbles come first, then the high nibbles. Subtract 8 from each nibble and
+multiply it by the scale. For each output, start at positive zero and add the
+products in input index order. The multiply and add round separately in binary32.
+The grouped kernel keeps the same order for each output. Compare both variants
+bit for bit and check the serial result against an independent reference.
+The reported cycles cover projection calls on the DSP after one warmup.
