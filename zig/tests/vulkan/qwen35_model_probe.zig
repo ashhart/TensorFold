@@ -254,7 +254,7 @@ fn bundle() engine_mod.ShaderBundle {
             .fast_norm_gated_f32 = &q35s.fast_norm_gated_f32,
             .copy_u32 = &q35s.gdn_copy_u32,
         },
-        .greedy = .{ .finite_logits = &q35s.finite_logits, .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
+        .greedy = .{ .finite_logits = &q35s.finite_logits, .finite_logits_sg = &q35s.finite_logits_sg, .argreduce_chunk = &q35s.argreduce_chunk, .argreduce_combine = &q35s.argreduce_combine },
     };
 }
 
