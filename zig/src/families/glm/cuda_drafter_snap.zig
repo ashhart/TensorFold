@@ -19,6 +19,7 @@ pub fn append(e: anytype, plan: anytype) !?i64 {
 
 /// The ring as a direct span after the target's MLA, indexer and MTP spans; a restore adds it as its keep did.
 pub fn span(e: anytype, plan: anytype) !i64 {
+    if (comptime !@hasField(@TypeOf(e.*), "drafter")) return error.SnapshotShape;
     const dr = e.drafter orelse return error.SnapshotShape;
     const s = try dr.snapshotSlot(e.slot);
     if (plan.count == plan.parts.len) return error.SnapshotShape;
@@ -30,6 +31,7 @@ pub fn span(e: anytype, plan: anytype) !i64 {
 
 /// After a restore whose state kept a ring: its context origin (a state without one restarts at its position instead).
 pub fn restore(e: anytype, from: i64) !void {
+    if (comptime !@hasField(@TypeOf(e.*), "drafter")) return error.SnapshotShape;
     const dr = e.drafter orelse return error.SnapshotShape;
     const s = try dr.snapshotSlot(e.slot);
     s.from = from;
