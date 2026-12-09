@@ -33,6 +33,7 @@ pub fn steps(b: *std.Build, draft_ids: *std.Build.Module, all: *std.Build.Step) 
             .{ .name = "core", .module = mods.core },
             .{ .name = "canon", .module = canon },
             .{ .name = "mesh", .module = @import("mesh.zig").module(b, host, .debug, canon) }, // over that one canon
+            .{ .name = "tp", .module = @import("tp.zig").module(b, host, .debug, cuda) },
         },
     });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm_test })).step);
