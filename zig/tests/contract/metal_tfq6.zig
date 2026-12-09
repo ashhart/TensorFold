@@ -235,3 +235,18 @@ pub const Probe = struct {
     }
     const vt: g.VTable = .{ .prepare = prepare, .run = run, .output = output, .inputs = inputs, .intact = intact, .overlap = overlap, .count = count, .reference = reference, .check = check, .replaced = replaced };
 };
+
+/// Collects every probe variant under `only` into the shared kernel list; probes die when the list does.
+pub fn collect(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !void {
+    var probes: [48]Probe = undefined;
+    var made: usize = 0;
+    defer for (probes[0..made]) |*probe| probe.deinit();
+    for ([_]bool{ true, false }) |fallback| for (0..symbols.len) |which| for ([_]u32{ 1, 2 }) |mode| for (std.enums.values(Fault)) |fault| {
+        if (!fallback and !device.tensorUnits()) continue;
+        if (mode == 1 and fault == .abi32) continue;
+        if (only) |needle| if (std.mem.indexOf(u8, needle, "TFQ6") == null and std.mem.indexOf(u8, symbols[which], needle) == null) continue;
+        probes[made] = try Probe.init(a, device, queue, which, mode, fault, fallback);
+        made += 1;
+        try kernels.append(a, probes[made - 1].kernel());
+    };
+}
