@@ -56,7 +56,6 @@ pub fn factsCopyMatch(d: anytype) i64 {
     return copyMatch(d.e.g, d.c.kind);
 }
 
-
 test {
     _ = tree;
     _ = @import("cuda_draft_copy_test.zig");

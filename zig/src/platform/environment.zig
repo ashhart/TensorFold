@@ -559,7 +559,6 @@ pub fn device(flag: ?u32, raw: ?[]const u8) Error!u32 {
     if (flag) |n| return n;
     return @intCast((try checked("TF_CUDA_DEVICE", raw)) orelse 0);
 }
-
 /// TENSORFOLD_PARALLEL's text: the flag wins, else the trimmed setting, else null; bad values are refused by name.
 pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     if (flag) |f| return f;
