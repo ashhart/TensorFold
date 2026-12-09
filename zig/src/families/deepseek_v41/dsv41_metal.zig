@@ -58,6 +58,8 @@ pub const experts_exl3 = impl.experts_exl3;
 pub const weights_exl3 = impl.weights_exl3;
 pub const moe_exl3 = impl.moe_exl3;
 pub const exl3_fixture = impl.exl3_fixture;
+pub const tail_input = impl.tail_input;
+pub const tail_target = impl.tail_target;
 
 test {
     _ = impl;

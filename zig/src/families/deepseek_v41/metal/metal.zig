@@ -55,10 +55,13 @@ pub const experts_exl3 = @import("experts_exl3.zig");
 pub const weights_exl3 = @import("weights_exl3.zig");
 pub const moe_exl3 = @import("moe_exl3.zig");
 pub const exl3_fixture = @import("exl3_fixture.zig");
+pub const tail_input = @import("tail_input.zig");
+pub const tail_target = @import("tail_target.zig");
 
 test {
     _ = fsr;
     _ = @import("published_admission_test.zig");
+    _ = tail_input;
     std.testing.refAllDecls(@This());
     _ = ctx;
     _ = forward;

@@ -78,6 +78,8 @@ pub const Options = struct {
     trace: bool = false,
     /// DSpark's taps: boundaries entering target layers write the streams' mean into "w.taps" bf16 [n, 3 x hidden]
     taps: bool = false,
+    /// disaggregated front stage (layers 0..31): finish CED decoder replay with postOnly into w.x0
+    front_stage: bool = false,
     /// rows a prefill segment holds at most (forward.pchunk): sizes the SWA staging ring (block_prefill.zig)
     prefill_rows: i64 = 2048,
     /// TF_DSV41_PF_4K: prefill segments up to 4,096 rows, router in 2,048-row launches; off: 2,048 (longer refused)
@@ -502,9 +504,14 @@ pub const Emitter = struct {
 
     /// Every launch of a decode window of `n` rows from `start` over `layers` (ascending), and the head when `head`.
     pub fn window(e: *Emitter, layers: []const u32, head: bool) !void {
+        return e.windowWith(layers, head, true);
+    }
+
+    pub fn windowWith(e: *Emitter, layers: []const u32, head: bool, embedding: bool) !void {
         // the window's positions and streams (this rank's embedding rows, their all-sum: the first exchange)
         try e.glue("positions", &.{ try e.pos(), try e.buf("w.pos64", .{}, .i64, &.{e.n}), try e.buf("w.lo", .{}, .i32, &.{e.n}) });
-        try e.glue("embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, e.cfg.hidden }) });
+        if (embedding) try e.glue("embed", &.{ try e.streams(), try e.buf("w.recv.moe", .{}, .bf16, &.{ e.o.world, e.n, e.cfg.hidden }) });
+        const entry: moe.Mode = if (embedding) .site1 else .site2;
         for (layers, 0..) |L, i| {
             if (i > 0) e.begin = .layer;
             e.layer_ratio = e.cfg.compressRatio(L);
@@ -512,8 +519,8 @@ pub const Emitter = struct {
                 // an Engram block after the first: the last exchange's post alone, Engram, then a site2 collapse
                 if (i > 0) try moe.postOnly(e, null);
                 try moe.engram(e, L);
-                try moe.mhc(e, L, "hc_attn", if (i == 0) .site1 else .site2);
-            } else try moe.mhc(e, L, "hc_attn", if (i == 0) .site1 else .boundary);
+                try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .site2);
+            } else try moe.mhc(e, L, "hc_attn", if (i == 0) entry else .boundary);
             try e.attention(L);
             try e.prefetchF(L);
             const D: i64 = e.cfg.hidden;
@@ -538,16 +545,20 @@ pub const Emitter = struct {
 
 /// The window's calls (arena-owned by `a`).
 pub fn emit(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o: Options, layers: []const u32, n: i64, start: i64, head: bool) ![]calls.Call {
+    var e = try initWindow(a, cfg, w, o, layers, n, start);
+    try e.windowWith(layers, head, true);
+    if (o.holdsDeferred(n)) calls.holdDeferred(e.out.items);
+    return e.out.items;
+}
+
+pub fn initWindow(a: std.mem.Allocator, cfg: *const Config, w: *const Widths, o: Options, layers: []const u32, n: i64, start: i64) !Emitter {
     try cfg.validate();
     if (o.world == 0 or o.world > 8 or (o.world != 3 and (cfg.heads % o.world != 0 or cfg.o_groups % o.world != 0)) or
         n < 1 or n > 64 or start < 0 or o.limit < n or start > o.limit - n or
         o.rope_rows < n or start > o.rope_rows - n) return error.InvalidBlock;
     _ = partition.outputGroups(cfg.o_groups, o.rank, o.world) catch return error.InvalidBlock;
     try @import("block_admission.zig").options(cfg, o, layers, n);
-    var e: Emitter = .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = n, .start = start };
-    try e.window(layers, head);
-    if (o.holdsDeferred(n)) calls.holdDeferred(e.out.items);
-    return e.out.items;
+    return .{ .a = a, .cfg = cfg, .w = w, .o = o, .n = n, .start = start };
 }
 
 /// exl3 expert_loads.k2_range: the instance covering a layer's half-bit widths [lo, hi].

@@ -333,6 +333,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DRAMA_REFERENCE_CACHE` | release, tool, test | other |
 | `TF_DRM_CARD` | release, tool, test | loads |
 | `TF_DSPINE_WINDOW` | release, tool, test | other |
+| `TF_DSV41_3NODE_TIMING` | tool, test | logs |
 | `TF_DSV41_ACCEPT_LOG` | tool, test | writes |
 | `TF_DSV41_ADMIT_CACHE_KEEP_GB` | tool, test | other |
 | `TF_DSV41_ADMIT_FREE_FLOOR_GIB` | tool, test | other |
@@ -414,6 +415,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_FLOOR_PRICE` | tool, test | other |
 | `TF_DSV41_FLOOR_REFUSE_S` | tool, test | other |
 | `TF_DSV41_FORMS_INPLACE` | tool, test | other |
+| `TF_DSV41_FRONT_ONCE` | tool, test | other |
+| `TF_DSV41_FRONT_STAGE` | tool, test | other |
+| `TF_DSV41_FRONT_TIMING` | tool, test | logs |
 | `TF_DSV41_GEN_STREAMS` | tool, test | other |
 | `TF_DSV41_GM_GU2` | tool, test | other |
 | `TF_DSV41_GM_V2` | tool, test | other |
@@ -554,6 +558,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_SMALL` | tool, test | other |
 | `TF_DSV41_SPEC_DRAFT` | tool, test | other |
 | `TF_DSV41_SPEC_NUCLEUS` | tool, test | other |
+| `TF_DSV41_STAGE_LINK` | tool, test | loads |
+| `TF_DSV41_STAGE_PEER` | tool, test | other |
 | `TF_DSV41_STALL_EXIT_S` | tool, test | other |
 | `TF_DSV41_STREAM_LAZY` | tool, test | other |
 | `TF_DSV41_STREAM_RB` | tool, test | other |

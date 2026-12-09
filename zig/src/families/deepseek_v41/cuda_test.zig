@@ -1,6 +1,9 @@
 const std = @import("std");
 const dk = @import("dsv41_kernels");
 test {
+    _ = @import("stage_range.zig");
+    _ = @import("stage_cache.zig");
+    _ = @import("front_sync.zig");
     _ = @import("load_test.zig");
     _ = @import("load_chunk_test.zig");
     _ = @import("named.zig");

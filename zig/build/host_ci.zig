@@ -69,6 +69,7 @@ const linux_compile = [_][]const u8{
 };
 
 const linux_deepseek = [_][]const u8{
+    "test-deepseek-v41-tail",
     "test-dsv41-device-host",
     "test-dsv41-exl3-experts-host",
     "test-dsv41-forward",
@@ -325,6 +326,7 @@ const macos_adapters = [_][]const u8{
 const macos_native = [_][]const u8{"test-native"};
 
 const macos_deepseek = [_][]const u8{
+    "test-deepseek-v41-tail",
     "test-dsv41-device-host",
     "test-dsv41-draft",
     "test-dsv41-forward",

@@ -5,6 +5,10 @@ const cuda = @import("cuda");
 const tp = @import("tp");
 const calls = @import("block_calls.zig");
 const block = @import("block.zig");
+const block_stage = @import("block_stage.zig");
+const stage = @import("stage_range.zig");
+const stage_cache = @import("stage_cache.zig");
+const fwd_stage = @import("forward_stage.zig");
 const buffers = @import("buffers.zig");
 const run = @import("run.zig");
 const Config = @import("config.zig").Config;
@@ -71,6 +75,8 @@ pub const Forward = struct {
     ids_own: std.ArrayList(u32) = .empty,
     /// the backbone layers the forward runs (all of them unless a gate runs a prefix)
     layers: ?[]const u32 = null,
+    stage_rank: ?stage.Rank = null,
+    front_stage: bool = false,
     /// TP: rank 0 leads (sends each forward operation to the others over the plan link); the others `follow`
     link: ?*tp.planlink.PlanLink = null,
     /// a follower's drafter (the leader's lanes ask its pass; every rank runs it)
@@ -195,7 +201,8 @@ pub const Forward = struct {
     /// The backbone's layers, then the head.
     pub fn backbone(f: *Forward, a: std.mem.Allocator) ![]const u32 {
         if (f.layers) |ls| return ls;
-        const ls = try a.alloc(u32, f.cfg.layers);
+        const count: u32 = if (f.front_stage) stage.front_end else f.cfg.layers;
+        const ls = try a.alloc(u32, count);
         for (ls, 0..) |*l, i| l.* = @intCast(i);
         return ls;
     }
@@ -213,7 +220,12 @@ pub const Forward = struct {
         if (f.programs.get(n)) |cs| return cs;
         const a = f.arena.allocator();
         // the emitter's positions only size the indexer's scores at the window's end; the largest the slot reaches
-        const cs = try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), n, f.opts.limit - n, true);
+        const cs = if (f.stage_rank) |rank|
+            (try block_stage.emitStage(a, f.cfg, f.widths, f.opts, rank, n, f.opts.limit - n)).calls
+        else if (f.front_stage)
+            (try block_stage.emitFront(a, f.cfg, f.widths, f.opts, n, f.opts.limit - n)).calls
+        else
+            try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), n, f.opts.limit - n, true);
         try f.programs.put(f.gpa, n, cs);
         return cs;
     }
@@ -268,6 +280,38 @@ pub const Forward = struct {
 
     /// One decode window: `ids` at the slot's position. This rank's logits stay in the runner's "w.logits".
     pub fn window(f: *Forward, ids_in: []const u32) !void {
+        if (f.stage_rank != null) return error.StageNeedsBoundary;
+        return windowWithBoundary(f, ids_in, null, null);
+    }
+
+    pub const StageBuffers = fwd_stage.StageBuffers;
+    pub const FrontOutput = fwd_stage.FrontOutput;
+
+    /// Run this stage's part of a text window. Caller keeps or drops the pending rows after all stages finish.
+    pub fn windowStage(f: *Forward, ids: []const u32, row: StageBuffers) !void {
+        try fwd_stage.checkStageBuffers(f, ids, row);
+        return windowWithBoundary(f, ids, row, null);
+    }
+
+    /// Run TP front stage (layers 0..31) for a decode/verify window and download layer-32 boundary + candidates.
+    pub fn windowFront(f: *Forward, ids: []const u32, out: FrontOutput) !void {
+        try fwd_stage.checkFrontOutput(f, ids, out);
+        return windowWithBoundary(f, ids, null, out);
+    }
+
+    pub fn stageCache(f: *Forward, pool: []stage_cache.PoolRow, keys: []stage_cache.KeyRow) !void {
+        return fwd_stage.stageCache(f, pool, keys);
+    }
+
+    pub fn frontCache(f: *Forward, first: u64, pool: []stage_cache.PoolRow, keys: []stage_cache.KeyRow) !void {
+        return fwd_stage.frontCache(f, first, pool, keys);
+    }
+
+    pub fn frontReplayOutput(f: *Forward, rows: u32, out: FrontOutput) !void {
+        return fwd_stage.frontReplayOutput(f, rows, out);
+    }
+
+    fn windowWithBoundary(f: *Forward, ids_in: []const u32, row: ?StageBuffers, front_out: ?FrontOutput) !void {
         // the forward's own copy: keep() reads the ids (Engram's tail) after the caller's slice may be gone
         if (ids_in.ptr != f.ids_own.items.ptr) {
             f.ids_own.clearRetainingCapacity();
@@ -291,19 +335,34 @@ pub const Forward = struct {
         defer tf.stop();
         f.runner.rows = @intCast(ids.len); // l2pf: wider windows skip the prefetch sites
         try f.transaction.begin(f, @intCast(ids.len));
-        if (try f.graphedWindow(ids)) return f.gatedEnd();
+        if (row == null and try f.graphedWindow(ids)) {
+            try f.gatedEnd();
+            if (front_out) |fo| try fwd_stage.downloadGraphedFront(f, fo);
+            return;
+        }
         // the gate (its worker reads every layer at once) or every layer's reads in flight while the calls are emitted
         f.gated = try f.armEngram(&.{.{ .ids = ids, .tail = f.slot.tail[0..f.slot.tail_len] }}, @intCast(ids.len));
         if (!f.gated) f.issueEngram(ids, f.slot.tail[0..f.slot.tail_len]);
         // the window's calls at its position (the indexer's scores and top-k grow with the cache: NK = end / ratio)
         var wa = std.heap.ArenaAllocator.init(f.gpa);
         defer wa.deinit();
-        const cs = try block.emit(wa.allocator(), f.cfg, f.widths, f.opts, try f.backbone(wa.allocator()), @intCast(ids.len), @intCast(f.slot.pos), true);
+        const a = wa.allocator();
+        const n: i64 = @intCast(ids.len);
+        const start: i64 = @intCast(f.slot.pos);
+        const stage_window = if (f.stage_rank) |rank|
+            try block_stage.emitStage(a, f.cfg, f.widths, f.opts, rank, n, start)
+        else if (f.front_stage)
+            try block_stage.emitFront(a, f.cfg, f.widths, f.opts, n, start)
+        else
+            null;
+        const cs = if (stage_window) |p| p.calls else try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), n, start, true);
+        if (stage_window) |p| if (row) |r| try fwd_stage.uploadStageInput(f, p, r);
         f.ids = ids;
         f.slot.pending = .{ .start = f.slot.pos, .n = @intCast(ids.len) };
         f.runner.glue = .{ .ctx = f, .run = glueFn };
         try f.runner.timedWindow(cs);
         try f.gatedEnd();
+        if (stage_window) |p| try fwd_stage.downloadStageOutput(f, p, row, front_out);
     }
 
     pub const greedy = fwd_sample.greedy;
