@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Metal Qwen3.8-27B: `TF_Q27_INLINE_SUMS=1` computes lane projections' group sums inside the projection on M5 (no separate sums launch), and `TF_Q27_DRAFT_TWINS=1` gives the DFlash2 drafter the verified scalar and paired matmul twins on M3; same outputs, both off by default (#4560).
+
 - Step-5 on Metal: `TF_STEP5_VERIFY_SHARED=1` opts into one verify forward for windows totalling at most 16 rows, keeping each stream's attention, indexer and cache separate; default off (#5437).
 
 - CUDA: an opt-in NVFP4 tile for Qwen3.8-27B's MLP projections on sm_120/121 covers 128 columns per block, behind `TF_QMMF_EXACT_TILE=1` and off by default; every output bit is unchanged (#5137).
