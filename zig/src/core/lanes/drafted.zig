@@ -120,6 +120,7 @@ pub const Drafted = struct {
         m.draft_prior = d.prior;
         m.plain_guard = d.plain_guard;
         m.draft_streams = d.batched;
+        m.zero_streams = d.zero_streams;
         m.shared_heads = target.shared_heads and d.shared_heads;
         m.draft_probabilities = false;
         m.head_trees = d.trees;
