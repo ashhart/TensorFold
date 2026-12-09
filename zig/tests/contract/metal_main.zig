@@ -116,8 +116,8 @@ pub fn main(init: std.process.Init) !u8 {
         tap_made += 1;
         try kernels.append(a, tap_probes[tap_made - 1].kernel());
     };
-    try @import("metal_tfq6.zig").collect(a, device, queue, o.only, &kernels);
-
+    const tfq6 = try @import("metal_tfq6.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer tfq6.destroy();
     try @import("metal_q27.zig").collectMixed(a, device, queue, o.only, &kernels);
     for (gemma.all_entries) |v| {
         if (!wanted(o, v.name)) continue;
