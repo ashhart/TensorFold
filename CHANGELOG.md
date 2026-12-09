@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **GLM CUDA drafting**: report `shared_heads = block` so untimed shared MTP rounds stay plain while DFlash2 shared rounds and lone MTP rounds keep drafting (refs #7135; #7229, @joshuaswarren).
+
 - **TFQ3 Metal prefill**: keep the 16x128 cross-block accumulator in per-lane registers (`acc[16]`) instead of `tg_acc`, cutting static threadgroup memory from 20 KiB to 12 KiB with 0-ULP parity (#7239, @joshuaswarren).
 
 - **Inkling 2 CUDA router**: coerce NaN `score + bias` loads to `-INFINITY` in `tf_ink2_topk` so all-NaN router rows pick in bounds without OOB reads/writes (fixes #7158; #7233, @joshuaswarren).
