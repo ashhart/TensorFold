@@ -30,7 +30,7 @@ A failed table cannot produce a successful two-table result. Each invocation sta
 
 ## Hexagon layer 0 operator fixtures
 
-The `--rms` and `--qproj` modes use the same synchronous FastRPC session. Both accept one or two rows of 2,560 finite little-endian FP32 values. RMS accepts one FP32 gain vector. Query projection accepts a 2,048-output Q4_0 weight matrix with finite block scales.
+The `--rms`, `--qproj` and `--kvproj` modes use the same synchronous FastRPC session. Each accepts one or two rows of 2,560 finite little-endian FP32 values. RMS accepts one FP32 gain vector. Query projection accepts a 2,048-output Q4_0 matrix, and key or value projection accepts a 512-output Q4_0 matrix. All packed block scales must be finite.
 
 | From | Event | Guard | To | Effect |
 |---|---|---|---|---|
@@ -42,4 +42,4 @@ The `--rms` and `--qproj` modes use the same synchronous FastRPC session. Both a
 | Open | Close | Call and close succeeded | Closed | Replace the output file and report DSP cycles |
 | Open | Close | Call or close failed | Closed | Exit without publishing the output |
 
-An open failure leaves the runner closed. The runner publishes output only after a successful call and close. An invalid query projection result also leaves any existing output file in place. Each retry validates both files and opens a new session. [RMS fixture](../zig/tests/hexagon/rms_fixture.zig) · [Query projection fixture](../zig/tests/hexagon/qproj_fixture.zig) · [Session owner](../zig/tests/hexagon/contract_main.zig)
+An open failure leaves the runner closed. The runner publishes output only after a successful call and close. An invalid projection result also leaves any existing output file in place. Each retry validates both files and opens a new session. [RMS fixture](../zig/tests/hexagon/rms_fixture.zig) · [Projection fixtures](../zig/tests/hexagon/qproj_fixture.zig) · [Session owner](../zig/tests/hexagon/contract_main.zig)

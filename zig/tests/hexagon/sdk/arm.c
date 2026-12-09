@@ -1,7 +1,6 @@
 #include <stdint.h>
 
 #include "contract_call.h"
-#include "qproj_kernel.h"
 #include "qproj_request.h"
 #include "rms_request.h"
 #include "tf_scale_contract_rpc.h"
@@ -53,16 +52,27 @@ int tf_rms_contract_run(uint64_t handle, const float *src, const float *weight, 
     return status;
 }
 
-int tf_qproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
-                          int rows, int variant, int repetitions, uint64_t *cycles) {
+static int run_projection(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                          int rows, int variant, int repetitions, uint64_t *cycles, int columns) {
     if (!src || !weight || !dst || !cycles || !valid_qproj_request(rows, variant, repetitions)) {
         return TF_SCALE_BAD_ARGUMENT;
     }
     uint64 device_cycles;
-    int status = tf_scale_contract_rpc_run_qproj(handle, src, rows * TF_QPROJ_WIDTH, weight, TF_QPROJ_WEIGHT_BYTES,
-                                                 dst, rows * TF_QPROJ_COLUMNS, rows, variant, repetitions, &device_cycles);
+    int status = tf_scale_contract_rpc_run_qproj(handle, src, rows * TF_QPROJ_WIDTH, weight,
+                                                columns * TF_QPROJ_COLUMN_BYTES, dst, rows * columns,
+                                                rows, variant, repetitions, &device_cycles);
     if (!status) {
         *cycles = device_cycles;
     }
     return status;
+}
+
+int tf_qproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                          int rows, int variant, int repetitions, uint64_t *cycles) {
+    return run_projection(handle, src, weight, dst, rows, variant, repetitions, cycles, TF_QPROJ_COLUMNS);
+}
+
+int tf_kvproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
+                           int rows, int variant, int repetitions, uint64_t *cycles) {
+    return run_projection(handle, src, weight, dst, rows, variant, repetitions, cycles, TF_KVPROJ_COLUMNS);
 }
