@@ -18,6 +18,14 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `GLM_COPY` | Whole number 0 through 8; default `0` (off). GLM-5.3-Flash on Metal: a round copies what followed the reply's last N+1 tokens earlier as drafted rows; copied drafts still verify. |
 | `GLM_DRY` | Presence only. GLM-5.3-Flash on Metal: the load stops with `DryRun` before weights map — a load probe with no serving output. |
 | `GLM_LAYERS` | Whole layer count. GLM-5.3-Flash on Metal: load only the first N layers; a bad count fails the load. Fixture and depth probes. |
+| `GLM_MTP` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: a `0`-valued setting loads without the MTP head — no drafts, and its memory stays on disk. Drafts still verify, so a `0` value changes speed, not output. |
+| `GLM_PROMPT` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: prompt rows run in chunks; a `0`-valued setting runs the prompt unchunked. |
+| `GLM_RESIDENCY` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: `0` keeps eligible buffers out of the shared residency policy; every other value refuses the load. |
+| `GLM_SPARSE_NAX` | Exactly `0` or `1`; default `1`. GLM-5.3-Flash on Metal: the prompt's sparse MLA runs on the tensor units; a `0`-valued setting takes the row kernel and keeps its output beside its queries. |
+| `GLM_RANKS` | Exactly `0` or `1`; default `0`. GLM-5.3-Flash on Metal: `1` logs the expert-parallel rank table at load; forced off under TP2. |
+| `GLM_EP_TRACE` | Presence only. GLM-5.3-Flash on Metal, paired ranks: traces the expert-parallel link. |
+| `GLM_WINDOWS` | Presence only. GLM-5.3-Flash on Metal: logs the decode windows' rows and picks. |
+| `GLM_NO_WARMUP` | Presence only. GLM-5.3-Flash on Metal: skips the load-time warmup prefill. |
 | `TF_CACHE_EVICT` | `main` (default) or `decayed_resume`. The opt-in gives recently resumed RAM snapshots bounded recency credit, within the same cache budget. It changes victim choice, not stored state or token arithmetic. Paged stores keep their own policy. Blank keeps `main`; other values are refused at server startup. |
 | `TENSORFOLD_VIDEO_TOKENS` | Nonnegative whole video-token budget; default 16384; stored as an unsigned 64-bit count |
 | `TENSORFOLD_MAX_PDF_PAGES` | Whole count 1 through 4294967295, capped by `--vision-max-images`; default min(16, image limit) |
