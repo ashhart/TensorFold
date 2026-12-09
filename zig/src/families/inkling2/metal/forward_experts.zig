@@ -25,6 +25,13 @@ pub fn routed(m: *const Model, e: mtl.ComputeEncoder, s: *state.Scratch, layer: 
     const w = &m.weights.layers[layer];
     const lp = m.weight_plan.at(@intCast(layer)).precision;
     const down_call = experts.Call{ .rows = @intCast(rows), .k = state.intermediate, .n = state.hidden, .format = if (lp == .mxfp8) .mxfp8 else .nvfp4 };
+    if (m.exlr8) |routed_exlr8| {
+        try routed_exlr8.run(e, layer, s.mlp_normed, s.route_ids, rows, s.down);
+        e.barrier();
+        try experts.combine(&m.experts, e, x(at(s.down, 0)), x(at(s.route_ids, 0)), x(at(s.route_weights, 0)), x(at(s.mlp_out, 0)), down_call);
+        e.barrier();
+        return;
+    }
     _ = @import("explain.zig").reportExpert(lp, rows, m.experts.mma != null); // main's TF_EXPLAIN line
     if (lp == .tfq5) {
         try m.dispatchTfq5Moe(e, w.tfq5 orelse return error.Tfq5NotLoaded, s.mlp_normed, s.route_ids, s.gu, s.down, rows);

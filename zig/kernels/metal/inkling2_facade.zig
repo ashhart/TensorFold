@@ -9,6 +9,7 @@ pub const affine4 = owner.affine4;
 pub const experts = owner.experts;
 pub const experts_mma = owner.experts_mma;
 pub const experts_units = owner.experts_units;
+pub const exlr8 = owner.exlr8;
 pub const dense_mma = owner.dense_mma;
 pub const dense_tiled = owner.dense_tiled;
 pub const loop = owner.loop;

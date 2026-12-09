@@ -575,14 +575,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     var ink2_dflash2 = try ink.cuda_dflash2_ops.Kernels.load(gpu.d);
     defer ink2_dflash2.unload();
     var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;
-    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{
-        .a = a,
-        .arena = .init(a),
-        .rig = .{ .gpu = gpu, .s = s },
-        .kernels = &ink2_dflash2,
-        .controls = &mods[5],
-        .entry = entry,
-    };
+    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{ .a = a, .arena = .init(a), .rig = .{ .gpu = gpu, .s = s }, .kernels = &ink2_dflash2, .controls = &mods[5], .entry = entry };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
@@ -595,5 +588,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer gemma_exlr8.destroy();
     const exlr8_v4 = try @import("contract_exlr8_v4.zig").Suite.create(a, gpu, s, &kernels);
     defer exlr8_v4.destroy();
+    const ink2_exlr8 = try @import("inkling2_exlr8_contract").Cuda.Suite.create(a, .{ .d = gpu.d, .s = s }, &kernels, null);
+    defer ink2_exlr8.destroy();
     return @import("contract_after.zig").gates(gpu, &kernels, opt, t0, listed);
 }

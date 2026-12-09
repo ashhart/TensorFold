@@ -6,6 +6,8 @@ const config = @import("config.zig");
 const plan_ = @import("plan.zig");
 const modelopt = @import("modelopt.zig");
 const weights = @import("weights.zig");
+const cuda_exlr8 = @import("cuda_exlr8.zig");
+const bind = @import("exlr8_bind.zig");
 
 pub const Controller = weights.Controller;
 pub const Attention = weights.Attention;
@@ -44,6 +46,8 @@ pub const Weights = struct {
     tfq3_layers: std.ArrayList(cuda.tfq3.OwnedMoeLayer) = .empty,
     tfq5_tables: ?cuda.tfq5.UploadedTables = null,
     tfq5_layers: std.ArrayList(cuda.tfq5.OwnedMoeLayer) = .empty,
+    /// An EXLR8 release's routed experts, every physical layer's (cuda_exlr8); the other forms stay unset.
+    exlr8: ?*cuda_exlr8.Experts = null,
     bytes: usize = 0,
 
     pub fn hasTfq3(w: *const Weights) bool {
@@ -55,6 +59,7 @@ pub const Weights = struct {
     }
 
     pub fn deinit(w: *Weights) void {
+        if (w.exlr8) |x| x.deinit();
         for (w.tfq5_layers.items) |*l| l.deinit();
         w.tfq5_layers.deinit(w.gpa);
         if (w.tfq5_tables) |*t| t.deinit();
@@ -81,10 +86,16 @@ const Loader = struct {
     dir: ?[]const u8,
     world: u32 = 1,
     rank: u32 = 0,
+    /// An EXLR8 release: no routed expert is in the checkpoint; cuda_exlr8 uploads them after the text tensors.
+    exlr8: bool = false,
 
     pub fn experts(l: *Loader, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, i: u32, out: *Layer) !void {
         out.tfq3_experts = null;
         out.tfq5_experts = null;
+        if (l.exlr8) {
+            out.experts = std.mem.zeroes(modelopt.Layer);
+            return;
+        }
         if (p.layers[i].precision == .tfq5) {
             out.experts = std.mem.zeroes(modelopt.Layer);
             const t5 = l.w.tfq5_tables orelse return error.MissingTfq5Tables;
@@ -168,7 +179,21 @@ pub fn loadWithRank(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, c
     return loadImpl(gpa, io, d, ck, c, p, dir, world, rank);
 }
 
+/// An EXLR8 release on one rank: every text tensor from its non-expert file, then the routed experts `b` bound.
+pub fn loadExlr8(gpa: std.mem.Allocator, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, b: *const bind.Bound) !Weights {
+    var w = try loadCore(gpa, null, d, ck, c, p, null, 1, 0, true);
+    errdefer w.deinit();
+    const x = try cuda_exlr8.Experts.load(gpa, d, b, c.text.experts);
+    w.exlr8 = x;
+    w.bytes += x.bytes;
+    return w;
+}
+
 fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir_opt: ?[]const u8, world: u32, rank: u32) !Weights {
+    return loadCore(gpa, io_opt, d, ck, c, p, dir_opt, world, rank, false);
+}
+
+fn loadCore(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: *core.Checkpoint, c: *const config.Config, p: plan_.Plan, dir_opt: ?[]const u8, world: u32, rank: u32, exlr8: bool) !Weights {
     if (c.text.loop == null) return error.Inkling2LoopRequired;
     if (world > 1) _ = try cuda.tfq3_format.tfq_tp.computeExpertRange(c.text.experts, world, rank);
     var any_tfq3 = false;
@@ -210,7 +235,7 @@ fn loadImpl(gpa: std.mem.Allocator, io_opt: ?std.Io, d: *const cuda.Driver, ck: 
     w.layers = try gpa.alloc(Layer, c.text.layers);
     w.attn_queries = try gpa.alloc(u64, c.text.layers);
     w.mlp_queries = try gpa.alloc(u64, c.text.layers);
-    var l: Loader = .{ .w = &w, .arena = arena, .d = d, .io = io_opt, .dir = dir_opt, .world = world, .rank = rank };
+    var l: Loader = .{ .w = &w, .arena = arena, .d = d, .io = io_opt, .dir = dir_opt, .world = world, .rank = rank, .exlr8 = exlr8 };
     try weights.fill(&l, ck, c, p);
     return w;
 }

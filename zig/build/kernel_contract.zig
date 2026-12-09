@@ -285,6 +285,8 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "inkling2_small_ops_plan", .module = inkling2_small_ops_plan },
         },
     }) });
+    engine.addImport("core", engine);
+    exe.root_module.addImport("inkling2_exlr8_contract", @import("inkling2_exlr8_contract.zig").module(b, target, optimize, engine, engine, exe.root_module.import_table.get("contract").?));
     const mixed_check = b.addExecutable(.{ .name = "tf-q27-mixed", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/q27_mixed_run.zig"),
         .target = target,

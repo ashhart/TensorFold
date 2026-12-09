@@ -100,7 +100,8 @@ pub const cuda_pending = @import("gemma_exlr8_records.zig").cuda ++ @import("dra
     @import("inkling2_ops_records.zig").pending ++
     @import("registry_media.zig").cuda_pending ++
     @import("h3_image_cuda_records.zig").records ++
-    @import("dense_rows_cuda_pending.zig").records;
+    @import("dense_rows_cuda_pending.zig").records ++
+    @import("inkling2_experts_records.zig").cuda_pending;
 pub const metal_before = @import("fsr_records.zig").metal ++
     @import("tfq3_records.zig").metal ++
     @import("scale_index_records.zig").metal ++

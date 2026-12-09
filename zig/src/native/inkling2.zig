@@ -5,6 +5,7 @@ const api = @import("engine_api");
 const lanes = @import("lanes");
 const cache_room = api.cache_room;
 const Model = @import("../families/inkling2/metal/model.zig").Model;
+const bind = @import("../families/inkling2/exlr8_bind.zig");
 const st = @import("../families/inkling2/metal/state.zig");
 const backend = @import("../families/inkling2/metal/backend.zig");
 const dspark = @import("../families/inkling2/metal/dspark.zig");
@@ -145,6 +146,13 @@ fn contextProblem(window: i64, fits: usize) ?[]const u8 {
 pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const inkling2_exl3 = @import("inkling2_exl3.zig");
     if (inkling2_exl3.shouldHandle(a, io, o.dir, o)) return inkling2_exl3.open(a, gpa, io, o, problem);
+    const exlr8 = @import("../families/inkling2/exlr8_release.zig");
+    if (drafterDirectory(o)) |d| if (exlr8.drafterRefusal(io, d)) |why| {
+        problem.* = why;
+        return null;
+    };
+    // An EXLR8 release is known by its own files; its inherited quantization_config never reaches ModelOpt.
+    const release = exlr8.is(io, o.dir);
     if (refusal(o)) |why| {
         problem.* = why;
         return null;
@@ -161,7 +169,16 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     };
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const model = Model.load(gpa, io, o.dir) catch |err| {
+    var bound: ?bind.Bound = null;
+    defer if (bound) |*b| b.deinit(io);
+    if (release) {
+        var why: []const u8 = "";
+        bound = bind.serve(a, gpa, io, o.dir, null, "Metal", &why) catch |err| {
+            problem.* = if (why.len > 0) why else try std.fmt.allocPrint(a, "inkling2_loop EXLR8 release: {s}", .{@errorName(err)});
+            return null;
+        };
+    }
+    const model = (if (bound) |*b| Model.loadExlr8(gpa, io, o.dir, b) else Model.load(gpa, io, o.dir)) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the native Inkling 2 Mini engine cannot load this checkpoint ({s})", .{@errorName(err)});
         return null;
     };

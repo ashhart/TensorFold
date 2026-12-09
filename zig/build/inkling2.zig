@@ -14,11 +14,13 @@ pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, runner: *std.Build.Module) void {
     _ = strip;
     runner.addImport("inkling2", module(b, target, optimize, cuda, core, lanes));
+    runner.addImport("inkling2_exlr8_contract", @import("inkling2_exlr8_contract.zig").cudaModule(b, target, optimize, runner.import_table.get("inkling2").?, core));
 }
 
 /// The family's host regressions (config, chat wiring, reply split, admission, the attention plan) in `all`.
 pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, all: *std.Build.Step) void {
     const fam = module(b, host, .debug, cuda, core, lanes);
+    @import("inkling2_exlr8_contract.zig").cudaHost(b, host, fam, core);
     const run = b.addRunArtifact(b.addTest(.{ .root_module = fam }));
     const step = b.step("test-inkling2-cuda-host", "Inkling 2's CUDA family host regressions (no GPU work)");
     step.dependOn(&run.step);
@@ -46,6 +48,13 @@ pub fn hostTests(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build
     b.step("test-inkling2-rowdot-stage-host", "Production row-dot staging loads on host words, without CUDA").dependOn(&stage_test.step);
     step.dependOn(&stage_test.step);
     all.dependOn(&stage_test.step);
+    const jobs = b.createModule(.{ .root_source_file = b.path("zig/inkling2_exlr8_jobs_test.zig"), .target = host, .optimize = .debug, .link_libc = true, .link_libcpp = true });
+    jobs.addImport("core", core);
+    jobs.addCSourceFile(.{ .file = b.path("zig/tests/cuda/inkling2_exlr8_jobs_host.cpp"), .flags = &.{"-std=c++17"} });
+    const jobs_test = b.addRunArtifact(b.addTest(.{ .root_module = jobs }));
+    b.step("test-inkling2-exlr8-jobs-host", "Shared EXLR8 selector initializes every picked slot, including invalid IDs").dependOn(&jobs_test.step);
+    step.dependOn(&jobs_test.step);
+    all.dependOn(&jobs_test.step);
     const dflash = b.createModule(.{ .root_source_file = b.path("zig/tests/cuda/contract_inkling2_dflash2.zig"), .target = host, .optimize = .debug, .link_libc = true });
     for ([_][]const u8{ "cuda", "core", "inkling2" }, [_]*std.Build.Module{ cuda, core, fam }) |n, m| dflash.addImport(n, m);
     const dflash_contract = b.addRunArtifact(b.addTest(.{ .root_module = dflash, .filters = &.{"CUDA DFlash2 contract"} }));

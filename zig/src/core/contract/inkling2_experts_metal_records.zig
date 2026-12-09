@@ -15,6 +15,9 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 experts tf_ink2_nvfp4_down_grouped", .threads = 64, .tg_memory = 6848, .reserved = 64 },
     .{ .name = "metal inkling2 experts tf_ink2_mxfp8_gu_grouped", .threads = 64, .tg_memory = 4928, .reserved = 64 },
     .{ .name = "metal inkling2 experts tf_ink2_mxfp8_down_grouped", .threads = 64, .tg_memory = 5440, .reserved = 64 },
+    // EXLR8 job selection and activation (inkling2/exlr8.metal): no threadgroup memory; receipts with a Mac's first run
+    .{ .name = "metal inkling2 experts tf_ink2_exlr8_jobs", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "metal inkling2 experts tf_ink2_exlr8_act", .threads = 256, .tg_memory = 0, .reserved = 256 },
 };
 
 test "Inkling2 expert launches carry no fabricated M1/M2 compile receipts" {
