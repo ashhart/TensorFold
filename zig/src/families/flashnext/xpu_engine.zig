@@ -40,6 +40,10 @@ pub const Options = struct {
     df2_tp_topk: bool = false,
     /// XPU_CTRL_FAST=1: radix QSA select and the fast router/MoE control kernels; off by default.
     ctrl_fast: bool = false,
+    /// XPU_TP_SPIN=1: TP=2 decode and verify AllReduces on the event-free peer-store spin kernel; off by default.
+    tp_spin: bool = false,
+    /// XPU_TP_HC_FUSE=1: fuse TP=2 spin AllReduce with HC writeback and RMSNorm (needs XPU_TP_SPIN=1).
+    tp_hc_fuse: bool = false,
 };
 
 pub const Engine = struct {
@@ -70,6 +74,12 @@ pub const Engine = struct {
             runner.deinit();
             return err;
         };
+        if (o.tp_spin) runner.loadTpSpin() catch |err| {
+            std.log.err("XPU_TP_SPIN failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
+        if (o.tp_hc_fuse) runner.loadTpHcFuse();
         e.* = .{
             .gpa = gpa,
             .r = runner,
@@ -512,6 +522,7 @@ test {
     _ = @import("xpu_prefill_test.zig");
     _ = @import("xpu_arena.zig");
     _ = @import("xpu_ple.zig");
+    _ = @import("xpu_tp_hc_fuse_test.zig");
 }
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
