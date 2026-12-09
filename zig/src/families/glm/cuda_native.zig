@@ -585,5 +585,4 @@ test "the plan's window, the context and a verify window, takes the pages of a s
         try std.testing.expectEqual(pages_mod.tableLen(capacity(context)), l.pages(context + window_rows));
     }
 }
-
 pub const linkCapacity = @import("cuda_link.zig").linkCapacity;

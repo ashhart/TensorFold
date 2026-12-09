@@ -272,10 +272,7 @@ pub const Forward = struct {
     }
     /// This rank's DSA output-column transport, absent on an unsupported local exchange.
     pub fn dsaColumns(f: *const Forward, r: Rank) ?dsa_block.Columns {
-        return switch (f.exchange) {
-            .local => null,
-            .nccl => |x| .{ .lib = x.lib, .comm = x.comm, .collective = x.collective, .rank = r.w.share.rank, .world = r.w.share.world },
-        };
+        return dsa_block.columnsFor(f.exchange, r.w.share.rank, r.w.share.world);
     }
 
     /// forward._ffn: the dense MLP or MoE block on b.normed into this rank's slot.
@@ -484,7 +481,6 @@ pub const Forward = struct {
         for (f.ranks) |r| try glue.streamMean(f.set(), f.stream, r.b.x, r.b.hidden, R, c.hidden, c.hc);
         if (pf) |p| try p.join(f.stream);
     }
-
     /// The final norm and this rank's rows of the head (a prompt buffer's last row only).
     pub fn finish(f: *const Forward, R: usize, head: bool) !void {
         prof_mod.context(f.prof, null, null, .chunk);
@@ -504,7 +500,6 @@ pub const Forward = struct {
             try projection.matmul(f.set(), f.stream, r.w.head, b.fnormed + first * c.hidden * 2, c.hidden, b.logits, b.kda.mm_part, head_rows, r.w.share.vocab.len(), c.hidden, false);
         }
     }
-
     /// mtp.mtp_forward: caches from mtp_len, drafts in b.logits; `r.segs` runs one pass across several streams.
     pub fn mtp(f: *const Forward, ids: []const i32, hidden: []const u64) !void {
         return f.mtpMode(ids, hidden, true);

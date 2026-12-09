@@ -413,6 +413,14 @@ pub fn commit(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
     try writeKeys(k, stream, l, c, s, rows, pos);
 }
 
+/// This rank's DSA output-column transport, absent on an unsupported local exchange.
+pub fn columnsFor(exchange: anytype, rank: usize, world: usize) ?Columns {
+    return switch (exchange) {
+        .local => null,
+        .nccl => |x| .{ .lib = x.lib, .comm = x.comm, .collective = x.collective, .rank = rank, .world = world },
+    };
+}
+
 /// One segment's cache writes from row `r0` after `prepare` ran across a shared batch.
 pub fn writeKeysAt(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r0: usize, rows: usize, pos: u64) !void {
     var v = s;
