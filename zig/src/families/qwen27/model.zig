@@ -340,6 +340,7 @@ fn metal4Wanted() !bool {
 /// Default frame rows follow attention geometry; a validated environment override keeps its width.
 pub fn promptRows(c: cfg.Config, generation: u32, geometry: @import("attention_plan.zig").Geometry) u32 {
     const value = (platform.environment.Process{}).get("TF_PROMPT_ROWS");
+    if (c.exl3 and c.moe() and generation >= 17) return @import("prompt_rows.zig").override(value) orelse 2048;
     if (c.looped) return @import("prompt_rows.zig").requestedModel(generation, c.moe(), c.looped, value);
     return @import("prompt_rows.zig").frameRequested(generation, c.moe(), value, geometry);
 }

@@ -24,9 +24,10 @@ pub const Exl3Linear = projection.Exl3Linear;
 pub const Exl3Moe = struct {
     router: Bf16Mat,
     shared_gate: Bf16Mat,
-    shared_g: Bf16Mat,
-    shared_u: Bf16Mat,
-    shared_down: Bf16Mat,
+    shared_g: ?Bf16Mat = null,
+    shared_u: ?Bf16Mat = null,
+    shared_down: ?Bf16Mat = null,
+    shared_affine: bool = false,
     slab: mtl.Buffer,
     gate_desc: mtl.Buffer,
     up_desc: mtl.Buffer,
@@ -124,7 +125,7 @@ const bf16_proj_source =
 
 /// 64 MiB shared scratch holds 64 lm_head rows or 1000+ MLP rows without overflowing.
 const scratch_bytes: usize = 64 << 20;
-const moe_chunk_rows: u32 = 1024;
+const moe_chunk_rows: u32 = 2048;
 
 fn align16(v: usize) usize {
     return std.mem.alignForward(usize, v, 16);
@@ -132,14 +133,11 @@ fn align16(v: usize) usize {
 
 fn moeScratchBytes(c: cfg.Config, rows: usize) usize {
     const pairs = rows * c.top_k;
-    const gu_rot = pairs * c.hidden * 2;
-    const gu_sums = pairs * c.moe_intermediate * 4;
-    const act_rot = pairs * c.moe_intermediate * 2;
-    const dn_sums = pairs * c.hidden * 4;
-    const stage1 = align16(gu_rot) * 2 + align16(gu_sums) * 2;
-    const stage2 = align16(dn_sums);
-    const buckets = align16(pairs * 16) + align16(pairs * 4) + 16;
-    return align16(act_rot) + @max(stage1, stage2) + buckets + 256;
+    const act_bytes = align16(pairs * c.moe_intermediate * 2);
+    const stage1 = align16(pairs * c.hidden * 2) * 2 + align16(pairs * c.moe_intermediate * 2) * 2;
+    const stage2 = align16(pairs * c.hidden * 2);
+    const buckets = align16(pairs * 16) + align16(pairs * 4) * 2 + 16;
+    return act_bytes + @max(stage1, stage2) + buckets + 256;
 }
 
 const MoeOffsets = struct {
@@ -151,6 +149,7 @@ const MoeOffsets = struct {
     sd: usize,
     buckets: usize,
     bpairs: usize,
+    p2s: usize,
     bcount: usize,
 };
 
@@ -159,11 +158,12 @@ fn moeScratchOffsets(pairs: usize, hidden: usize, inter: usize) MoeOffsets {
     const xrg = act_bytes;
     const xru = xrg + align16(pairs * hidden * 2);
     const sg = xru + align16(pairs * hidden * 2);
-    const su = sg + align16(pairs * inter * 4);
-    const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 4) * 2;
-    const stage2 = align16(pairs * hidden * 4);
+    const su = sg + align16(pairs * inter * 2);
+    const stage1 = align16(pairs * hidden * 2) * 2 + align16(pairs * inter * 2) * 2;
+    const stage2 = align16(pairs * hidden * 2);
     const buckets = act_bytes + @max(stage1, stage2);
     const bpairs = buckets + align16(pairs * 16);
+    const p2s = bpairs + align16(pairs * 4);
     return .{
         .act = 0,
         .xrg = xrg,
@@ -173,7 +173,8 @@ fn moeScratchOffsets(pairs: usize, hidden: usize, inter: usize) MoeOffsets {
         .sd = act_bytes,
         .buckets = buckets,
         .bpairs = bpairs,
-        .bcount = bpairs + align16(pairs * 4),
+        .p2s = p2s,
+        .bcount = p2s + align16(pairs * 4),
     };
 }
 
@@ -255,6 +256,7 @@ const MoeNaxPipes = struct {
     route_bucket: mtl.Pipeline,
     gu: [3][5]mtl.Pipeline,
     down: [3][5]mtl.Pipeline,
+    gu_fused: ?[3][2]mtl.Pipeline = null,
 
     fn load(device: mtl.Device) ?MoeNaxPipes {
         if (!device.tensorUnits()) return null;
@@ -270,7 +272,13 @@ const MoeNaxPipes = struct {
             .{ "qwen4_moe_exl3_nax_down_m1_mul1", "qwen4_moe_exl3_nax_down_m8_mul1", "qwen4_moe_exl3_nax_down_m16_mul1", "qwen4_moe_exl3_nax_down_p32_mul1", "qwen4_moe_exl3_nax_down_p64_mul1" },
             .{ "qwen4_moe_exl3_nax_down_m1_mul1_8bpw", "qwen4_moe_exl3_nax_down_m8_mul1_8bpw", "qwen4_moe_exl3_nax_down_m16_mul1_8bpw", "qwen4_moe_exl3_nax_down_p32_mul1_8bpw", "qwen4_moe_exl3_nax_down_p64_mul1_8bpw" },
         };
+        const fused_names = [3][2][:0]const u8{
+            .{ "qwen4_moe_exl3_nax_gu_p32_mcg_fused", "qwen4_moe_exl3_nax_gu_p64_mcg_fused" },
+            .{ "qwen4_moe_exl3_nax_gu_p32_mul1_fused", "qwen4_moe_exl3_nax_gu_p64_mul1_fused" },
+            .{ "qwen4_moe_exl3_nax_gu_p32_mul1_8bpw_fused", "qwen4_moe_exl3_nax_gu_p64_mul1_8bpw_fused" },
+        };
         var out: MoeNaxPipes = undefined;
+        out.gu_fused = null;
         out.bucket = mtl.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_bucket", false) catch return null;
         errdefer out.bucket.deinit();
         out.route_bucket = mtl.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false) catch return null;
@@ -294,10 +302,31 @@ const MoeNaxPipes = struct {
             if (p.maxThreads() < 128) return null;
         }
         if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return null;
+        var fused: [3][2]mtl.Pipeline = undefined;
+        var loaded_fused: usize = 0;
+        var fused_ok = true;
+        for (0..6) |i| {
+            const p = mtl.Pipeline.initOptional(device, lib, fused_names[i / 2][i % 2], false) catch {
+                fused_ok = false;
+                break;
+            };
+            fused[i / 2][i % 2] = p;
+            loaded_fused += 1;
+            if (p.maxThreads() < 128) {
+                fused_ok = false;
+                break;
+            }
+        }
+        if (fused_ok) {
+            out.gu_fused = fused;
+        } else {
+            for (0..loaded_fused) |i| fused[i / 2][i % 2].deinit();
+        }
         return out;
     }
 
     fn deinit(p: *MoeNaxPipes) void {
+        if (p.gu_fused) |*f| for (0..3) |c| for (0..2) |m| f[c][m].deinit();
         for (0..3) |c| for (0..5) |m| {
             p.down[c][m].deinit();
             p.gu[c][m].deinit();
@@ -319,6 +348,7 @@ const MoeGpu = struct {
     scratch: mtl.Buffer,
     shared_gate: mtl.Buffer,
     max_rows: u32,
+    fuse_rot: bool = true,
 
     fn init(device: mtl.Device, c: cfg.Config) !MoeGpu {
         const pool = mtl.objc.Pool.push();
@@ -345,9 +375,10 @@ const MoeGpu = struct {
             tmp.deinit();
         };
         const sc_bytes = moeScratchBytes(c, moe_chunk_rows);
-        const scratch = try device.buffer(sc_bytes, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+        const scratch = try device.buffer(sc_bytes, mtl.ResourceOptions.private);
         errdefer scratch.deinit();
-        const shared_gate = try device.buffer(@as(usize, moe_chunk_rows) * 2, mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+        const shared_gate = try device.buffer(@as(usize, moe_chunk_rows) * 2, mtl.ResourceOptions.private);
+        const fuse_rot = if (std.c.getenv("TF_EXL3_FUSE_ROT")) |v| !std.mem.eql(u8, std.mem.span(v), "0") else true;
         return .{
             .route = route,
             .rot_gu_in = rot_gu_in,
@@ -360,6 +391,7 @@ const MoeGpu = struct {
             .scratch = scratch,
             .shared_gate = shared_gate,
             .max_rows = moe_chunk_rows,
+            .fuse_rot = fuse_rot,
         };
     }
 
@@ -494,7 +526,7 @@ pub const Gpu = struct {
                 enc.setBuffer(y.buffer, y.offset, 2);
                 enc.setValue(args, 3);
                 if (small_n) {
-                    enc.dispatchGroups(.{ .width = (mat.n + 63) / 64, .height = (rows + 31) / 32 }, .{ .width = 128 });
+                    enc.dispatchGroups(.{ .width = (mat.n + 63) / 64, .height = (rows + 63) / 64 }, .{ .width = 128 });
                 } else {
                     enc.dispatchGroups(.{ .width = (mat.n + 127) / 128, .height = (rows + 63) / 64 }, .{ .width = 128 });
                 }
@@ -540,7 +572,7 @@ pub const Gpu = struct {
             enc.setBuffer(um.weight, um.offset, 2);
             enc.setBuffer(act.buffer, act.offset, 3);
             enc.setValue(args, 4);
-            enc.dispatchGroups(.{ .width = (gm.n + 63) / 64, .height = (rows + 31) / 32 }, .{ .width = 128 });
+            enc.dispatchGroups(.{ .width = (gm.n + 63) / 64, .height = (rows + 63) / 64 }, .{ .width = 128 });
             if (with_barrier) enc.barrier();
             return;
         };
@@ -622,6 +654,7 @@ pub const Gpu = struct {
             const off = moeScratchOffsets(pairs, hidden, inter);
             const xc = projection.Ref{ .buffer = x.buffer, .offset = x.offset + @as(usize, done) * hidden * 2 };
             const yc = projection.Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, done) * hidden * 2 };
+            const shared_out_c = projection.Ref{ .buffer = shared_out.buffer, .offset = shared_out.offset + @as(usize, done) * hidden * 2 };
             const args = MoeArgs{
                 .rows = rows,
                 .hidden = @intCast(hidden),
@@ -639,12 +672,26 @@ pub const Gpu = struct {
                 .use_buckets = @intFromBool(rows > 1),
             };
             const use_nax = moe.nax != null and emo.nax_cb != 0;
+            const sorted = use_nax and rows >= 32;
+            const use_fused_gu = sorted and (hidden & 127) == 0 and moe.fuse_rot and moe.nax.?.gu_fused != null;
+            const sorted_args = MoeArgs{
+                .rows = rows,
+                .hidden = @intCast(hidden),
+                .num_experts = @intCast(experts),
+                .top_k = @intCast(top_k),
+                .moe_inter = @intCast(inter),
+                .has_shared = if (sorted) 3 else 1,
+            };
             const can_route_bucket = use_nax and rows > 1 and rows <= 16 and experts <= 256 and top_k > 0 and top_k <= 8;
 
-            // 1. Router logits + shared gate + shared SwiGLU activation in parallel before first barrier.
+            // 1. Router logits + shared gate (+ BF16 shared SwiGLU if not precomputed by affine path) before first barrier.
             g.encodeBf16Mat(enc, emo.router, xc, logits, rows, @intCast(experts), 0, false);
-            g.encodeBf16Mat(enc, emo.shared_gate, xc, shared_gate, rows, 1, 0, false);
-            g.encodeBf16GuSwiglu(enc, emo.shared_g, emo.shared_u, xc, shared_act, rows, true);
+            if (!emo.shared_affine) {
+                g.encodeBf16Mat(enc, emo.shared_gate, xc, shared_gate, rows, 1, 0, false);
+                g.encodeBf16GuSwiglu(enc, emo.shared_g.?, emo.shared_u.?, xc, shared_act, rows, true);
+            } else {
+                g.encodeBf16Mat(enc, emo.shared_gate, xc, shared_gate, rows, 1, 0, true);
+            }
 
             // 2. Overlap shared_down with routing (+ input rotation or bucketing).
             if (rows == 1 and experts <= 256) {
@@ -661,7 +708,11 @@ pub const Gpu = struct {
                 }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
                 enc.setValue(args, 8);
                 enc.dispatchGroups(.{ .width = hidden / 128, .height = pairs }, .{ .width = 64 });
-                g.encodeBf16Mat(enc, emo.shared_down, shared_act, shared_out, rows, @intCast(hidden), 0, true);
+                if (!emo.shared_affine) {
+                    g.encodeBf16Mat(enc, emo.shared_down.?, shared_act, shared_out_c, rows, @intCast(hidden), 0, true);
+                } else {
+                    enc.barrier();
+                }
             } else if (can_route_bucket) {
                 enc.setPipeline(moe.nax.?.route_bucket);
                 inline for (.{
@@ -674,7 +725,11 @@ pub const Gpu = struct {
                 }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
                 enc.setValue(nargs, 6);
                 enc.dispatchGroups(.{ .width = 1 }, .{ .width = 256 });
-                g.encodeBf16Mat(enc, emo.shared_down, shared_act, shared_out, rows, @intCast(hidden), 0, true);
+                if (!emo.shared_affine) {
+                    g.encodeBf16Mat(enc, emo.shared_down.?, shared_act, shared_out_c, rows, @intCast(hidden), 0, true);
+                } else {
+                    enc.barrier();
+                }
                 enc.setPipeline(moe.rot_gu_in);
                 inline for (.{
                     .{ xc.buffer, xc.offset },
@@ -684,7 +739,8 @@ pub const Gpu = struct {
                     .{ moe.scratch, off.xrg },
                     .{ moe.scratch, off.xru },
                 }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-                enc.setValue(args, 6);
+                enc.setValue(sorted_args, 6);
+                enc.setBuffer(moe.scratch, off.bpairs, 7);
                 enc.dispatchGroups(.{ .width = (hidden + 511) / 512, .height = pairs }, .{ .width = 128 });
                 enc.barrier();
             } else {
@@ -694,18 +750,11 @@ pub const Gpu = struct {
                 enc.setBuffer(weights.buffer, weights.offset, 2);
                 enc.setValue(args, 3);
                 enc.dispatchGroups(.{ .width = rows }, .{ .width = 32 });
-                g.encodeBf16Mat(enc, emo.shared_down, shared_act, shared_out, rows, @intCast(hidden), 0, true);
-                enc.setPipeline(moe.rot_gu_in);
-                inline for (.{
-                    .{ xc.buffer, xc.offset },
-                    .{ emo.gate_desc, @as(usize, 0) },
-                    .{ emo.up_desc, @as(usize, 0) },
-                    .{ picks.buffer, picks.offset },
-                    .{ moe.scratch, off.xrg },
-                    .{ moe.scratch, off.xru },
-                }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-                enc.setValue(args, 6);
-                enc.dispatchGroups(.{ .width = (hidden + 511) / 512, .height = pairs }, .{ .width = 128 });
+                if (!emo.shared_affine) {
+                    g.encodeBf16Mat(enc, emo.shared_down.?, shared_act, shared_out_c, rows, @intCast(hidden), 0, true);
+                } else {
+                    enc.barrier();
+                }
                 if (use_nax and rows > 1) {
                     enc.setPipeline(moe.nax.?.bucket);
                     inline for (.{
@@ -713,15 +762,48 @@ pub const Gpu = struct {
                         .{ moe.scratch, off.buckets },
                         .{ moe.scratch, off.bpairs },
                         .{ moe.scratch, off.bcount },
+                        .{ moe.scratch, off.p2s },
                     }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-                    enc.setValue(nargs, 4);
+                    enc.setValue(nargs, 5);
                     enc.dispatchGroups(.{ .width = 1 }, .{ .width = 256 });
+                    if (sorted) enc.barrier();
                 }
-                enc.barrier();
+                if (!use_fused_gu) {
+                    enc.setPipeline(moe.rot_gu_in);
+                    inline for (.{
+                        .{ xc.buffer, xc.offset },
+                        .{ emo.gate_desc, @as(usize, 0) },
+                        .{ emo.up_desc, @as(usize, 0) },
+                        .{ picks.buffer, picks.offset },
+                        .{ moe.scratch, off.xrg },
+                        .{ moe.scratch, off.xru },
+                    }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
+                    enc.setValue(sorted_args, 6);
+                    enc.setBuffer(moe.scratch, off.bpairs, 7);
+                    enc.dispatchGroups(.{ .width = (hidden + 511) / 512, .height = pairs }, .{ .width = 128 });
+                    enc.barrier();
+                }
             }
 
-            // 3. Routed gate + up EXL3 matmul (Metal 4 NAX m1/m8/m16/p32/p64 or fallback).
-            if (use_nax) {
+            // 3. Routed gate + up EXL3 matmul (fused H_128 prefill NAX, standard NAX, or fallback).
+            if (use_fused_gu) {
+                const fi: usize = if (rows < 1024) 0 else 1;
+                enc.setPipeline(moe.nax.?.gu_fused.?[@as(usize, emo.nax_cb - 1)][fi]);
+                inline for (.{
+                    .{ xc.buffer, xc.offset },
+                    .{ emo.gate_desc, @as(usize, 0) },
+                    .{ emo.up_desc, @as(usize, 0) },
+                    .{ moe.scratch, off.buckets },
+                    .{ moe.scratch, off.bpairs },
+                    .{ moe.scratch, off.bcount },
+                    .{ moe.scratch, off.sg },
+                    .{ moe.scratch, off.su },
+                }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
+                enc.setValue(nargs, 8);
+                const bmax: usize = if (fi == 1) 64 else 32;
+                const max_b = @min(pairs, experts + pairs / bmax);
+                enc.dispatchGroups(.{ .width = (inter + 127) / 128, .height = max_b, .depth = 2 }, .{ .width = 128 });
+            } else if (use_nax) {
                 const mi: usize = if (rows == 1) 0 else if (rows <= 8) 1 else if (rows < 32) 2 else if (rows < 1024) 3 else 4;
                 enc.setPipeline(moe.nax.?.gu[@as(usize, emo.nax_cb - 1)][mi]);
                 inline for (.{
@@ -771,7 +853,8 @@ pub const Gpu = struct {
                 .{ picks.buffer, picks.offset },
                 .{ moe.scratch, off.act },
             }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-            enc.setValue(args, 7);
+            enc.setValue(sorted_args, 7);
+            enc.setBuffer(moe.scratch, off.bpairs, 8);
             enc.dispatchGroups(.{ .width = (inter + 511) / 512, .height = pairs }, .{ .width = 128 });
             enc.barrier();
 
@@ -816,11 +899,12 @@ pub const Gpu = struct {
                 .{ emo.down_desc, @as(usize, 0) },
                 .{ picks.buffer, picks.offset },
                 .{ weights.buffer, weights.offset },
-                .{ shared_out.buffer, shared_out.offset },
+                .{ shared_out_c.buffer, shared_out_c.offset },
                 .{ shared_gate.buffer, shared_gate.offset },
                 .{ yc.buffer, yc.offset },
             }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
-            enc.setValue(args, 7);
+            enc.setValue(sorted_args, 7);
+            enc.setBuffer(moe.scratch, off.p2s, 8);
             enc.dispatchGroups(.{ .width = hidden / 128, .height = rows }, .{ .width = 256 });
             enc.barrier();
 
@@ -841,10 +925,10 @@ pub const prefixes = [_][]const u8{
 };
 
 /// Deferred tensors stay in their shard files until loadWeights packs them into owned layouts without RAM duplication.
-pub fn deferred(name: []const u8, _: usize) bool {
-    return std.mem.endsWith(u8, name, ".linear_attn.in_proj_a.weight") or
-        std.mem.endsWith(u8, name, ".linear_attn.in_proj_b.weight") or
-        std.mem.indexOf(u8, name, ".mlp.experts.") != null;
+pub fn deferred(name: []const u8, size: usize) bool {
+    return std.mem.indexOf(u8, name, ".mlp.experts.") != null or
+        std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null or
+        wts.repacked(name, size);
 }
 
 fn f32ToBf16(x: f32) u16 {
@@ -1010,9 +1094,10 @@ fn loadExl3MoeLayer(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Chec
 
     const router = try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.gate"), c.experts, c.hidden);
     const shared_gate = try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert_gate"), 1, c.hidden);
-    const shared_g = try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.gate_proj"), c.intermediate, c.hidden);
-    const shared_u = try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.up_proj"), c.intermediate, c.hidden);
-    const shared_down = try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.down_proj"), c.hidden, c.intermediate);
+    const shared_affine = ck.has(try cat(ta, lp, "mlp.shared_expert.gate_proj.scales"));
+    const shared_g: ?Bf16Mat = if (shared_affine) null else try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.gate_proj"), c.intermediate, c.hidden);
+    const shared_u: ?Bf16Mat = if (shared_affine) null else try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.up_proj"), c.intermediate, c.hidden);
+    const shared_down: ?Bf16Mat = if (shared_affine) null else try loadBf16Mat(a, device, ck, stage, owned, try cat(ta, lp, "mlp.shared_expert.down_proj"), c.hidden, c.intermediate);
 
     var slab_bytes: usize = 0;
     var max_trellis_bytes: usize = 0;
@@ -1143,6 +1228,7 @@ fn loadExl3MoeLayer(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Chec
         .shared_g = shared_g,
         .shared_u = shared_u,
         .shared_down = shared_down,
+        .shared_affine = shared_affine,
         .slab = slab,
         .gate_desc = gb,
         .up_desc = ub,
@@ -1227,8 +1313,51 @@ fn loadMat(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, s
 
 const Part = struct { name: []const u8, n: usize };
 
+fn readTensorAny(ck: *const cp.Checkpoint, stage: *cp.Stage, name: []const u8) !cp.Tensor {
+    if (ck.tensors.contains(name)) return ck.get(name);
+    return stage.read(ck, name);
+}
+
 fn loadLinear(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Checkpoint, stage: *cp.Stage, owned: *std.ArrayList(mtl.Buffer), exl3_runs: *std.ArrayList([]Exl3Run), parts: []const Part, k: usize) !projection.Linear {
     if (parts.len == 0) return error.BadProjectionShape;
+    {
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const ta = arena.allocator();
+        const first_scales = try std.mem.concat(ta, u8, &.{ parts[0].name, ".scales" });
+        if (ck.has(first_scales)) {
+            if (parts.len > 3) return error.BadProjectionShape;
+            var to_stage: [9][]const u8 = undefined;
+            var n_stage: usize = 0;
+            var names: [9][]const u8 = undefined;
+            for (parts, 0..) |p, i| {
+                for ([_][]const u8{ ".weight", ".scales", ".biases" }, 0..) |sfx, j| {
+                    const nm = try std.mem.concat(ta, u8, &.{ p.name, sfx });
+                    names[i * 3 + j] = nm;
+                    if (!ck.tensors.contains(nm)) {
+                        to_stage[n_stage] = nm;
+                        n_stage += 1;
+                    }
+                }
+            }
+            if (n_stage > 0) try stage.reserve(ck, to_stage[0..n_stage]);
+            defer if (n_stage > 0) stage.reset();
+            var triples: [3]projection.Triple = undefined;
+            for (parts, 0..) |p, i| {
+                const wt = try readTensorAny(ck, stage, names[i * 3]);
+                const sc = try readTensorAny(ck, stage, names[i * 3 + 1]);
+                const bi = try readTensorAny(ck, stage, names[i * 3 + 2]);
+                if (wt.rank != 2 or wt.dtype != .u32 or wt.shape[0] != p.n or wt.shape[1] == 0) return error.BadNativeTensor;
+                if (sc.rank != 2 or sc.dtype != .bf16 or sc.shape[0] != p.n or sc.shape[1] == 0) return error.BadNativeTensor;
+                if (bi.rank != 2 or bi.dtype != .bf16 or bi.shape[0] != p.n or bi.shape[1] != sc.shape[1]) return error.BadNativeTensor;
+                if ((wt.shape[1] * 32) % k != 0 or k % sc.shape[1] != 0) return error.BadAffineMetadata;
+                const bits: u8 = @intCast((wt.shape[1] * 32) / k);
+                const group: u32 = @intCast(k / sc.shape[1]);
+                triples[i] = .{ .weight = wt, .scales = sc, .biases = bi, .bits = bits, .group = group, .gn = p.n };
+            }
+            return projection.prepare(device, a, owned, triples[0..parts.len], 32);
+        }
+    }
     const runs = try a.alloc(Exl3Run, parts.len);
     errdefer a.free(runs);
     var first: u32 = 0;
@@ -1331,13 +1460,15 @@ pub fn loadWeights(a: std.mem.Allocator, device: mtl.Device, ck: *const cp.Check
             const emo = try loadExl3MoeLayer(a, device, ck, &stage, &owned, lp, c);
             total_moe_slab_bytes += emo.slab.length();
             if (i == 0) first_nax_cb = emo.nax_cb;
-            const gu = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
+            const dummy_ref = projection.Ref{ .buffer = owned.items[0] };
+            const dummy_lin = projection.Linear{ .words = dummy_ref, .pairs = dummy_ref, .n = 0, .k = 0, .tile = 32, .slices = 1, .bits = 16, .group = 0 };
+            const gu = if (emo.shared_affine) try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
                 .{ .name = try cat(ta, lp, "mlp.shared_expert.gate_proj"), .n = c.intermediate },
                 .{ .name = try cat(ta, lp, "mlp.shared_expert.up_proj"), .n = c.intermediate },
-            }, c.hidden);
-            const down = try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
+            }, c.hidden) else dummy_lin;
+            const down = if (emo.shared_affine) try loadLinear(a, device, ck, &stage, &owned, &exl3_runs, &.{
                 .{ .name = try cat(ta, lp, "mlp.shared_expert.down_proj"), .n = c.hidden },
-            }, c.intermediate);
+            }, c.intermediate) else dummy_lin;
             l.* = .{
                 .norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "input_layernorm.weight")), c.hidden),
                 .post_norm = try scalarBf16(a, device, &owned, try ck.get(try cat(ta, lp, "post_attention_layernorm.weight")), c.hidden),
