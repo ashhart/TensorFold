@@ -63,8 +63,7 @@ const fn_groups_k = @import("contract_flashnext_groups.zig");
 const q35_contiguous = @import("contract_q35_contiguous.zig");
 const ink2_dflash2_k = @import("contract_inkling2_dflash2.zig");
 const ink = @import("inkling2");
-const contract = core.contract;
-const g = contract.gates;
+const g = core.contract.gates;
 const kk = cuda.kernels;
 const images = struct {
     pub const controls align(16) = @embedFile("fatbin_contract_controls").*;
@@ -114,9 +113,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     defer rank_sum.unload();
     var kernels: std.ArrayList(g.Kernel) = .empty;
     defer kernels.deinit(a);
-    var exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.load(gpu, s, lane, cap);
-    defer exact_tiles.deinit();
-    try exact_tiles.append(a, &kernels);
+    const exact_tiles = try @import("contract_qmmf_exact.zig").Registrations.create(a, gpu, s, lane, cap, &kernels);
+    defer exact_tiles.destroy(a);
     var vit = try cuda.vit.Kernels.load(gpu.d);
     defer vit.unload();
     var glue: [12]vit_k.Glue = undefined;

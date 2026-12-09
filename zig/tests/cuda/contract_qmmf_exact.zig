@@ -264,6 +264,18 @@ pub const Registrations = struct {
     pub fn append(self: *Registrations, a: std.mem.Allocator, kernels: *std.ArrayList(g.Kernel)) !void {
         for (self.products[0..self.len]) |*p| try kernels.append(a, p.kernel());
     }
+    pub fn create(a: std.mem.Allocator, gpu: check.Gpu, s: cuda.Stream, lane: q.Lane, sm: u32, kernels: *std.ArrayList(g.Kernel)) !*Registrations {
+        const self = try a.create(Registrations);
+        errdefer a.destroy(self);
+        self.* = try load(gpu, s, lane, sm);
+        errdefer self.deinit();
+        try self.append(a, kernels);
+        return self;
+    }
+    pub fn destroy(self: *Registrations, a: std.mem.Allocator) void {
+        self.deinit();
+        a.destroy(self);
+    }
 };
 
 test "qmmf exact tile: registrations cover both output types, merge forms, K splits and the altered-order control" {
