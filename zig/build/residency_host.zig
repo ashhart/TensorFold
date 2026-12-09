@@ -4,7 +4,7 @@ const std = @import("std");
 pub fn steps(b: *std.Build) void {
     const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) metal.linkSystemLibrary("objc", .{});
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling" } }));
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = metal, .filters = &.{ "residency", "a set is built", "buffers made later", "a join whose", "an operator load ceiling", "parts:" } }));
     const first_touch_mod = b.createModule(.{ .root_source_file = b.path("zig/src/metal/first_touch_test.zig"), .target = b.graph.host, .link_libc = true });
     if (b.graph.host.result.os.tag == .macos) first_touch_mod.linkSystemLibrary("objc", .{});
     const first_touch_run = b.addRunArtifact(b.addTest(.{ .root_module = first_touch_mod, .filters = &.{"first touch:"} }));

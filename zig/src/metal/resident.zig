@@ -1,9 +1,9 @@
-//! A served model's buffers in one residency set, kept wired by the server's idle keepalive, inside its load limit.
+//! A served model's buffers in residency sets on its queue, kept wired by the idle keepalive, inside its load limit.
 const std = @import("std");
 const runtime = @import("metal.zig");
 const cache_fit = runtime.ResidencySet;
 
-/// macOS unwires GPU memory after ~1-2 s idle and a request re-wires it all: keepalive ticks use the set.
+/// macOS unwires GPU memory after ~1-2 s idle and a request re-wires it all: keepalive ticks use the sets.
 pub const Resident = Owner(runtime);
 pub const Fields = @import("resident_fields.zig").Fields;
 pub const fields = Fields(runtime);
@@ -12,11 +12,12 @@ pub fn Owner(comptime Metal: type) type {
     const mtl = Metal;
     return struct {
         const Self = @This();
-        held: Held(mtl.ResidencySet, mtl.Buffer),
+        const Weights = Held(mtl.ResidencySet, mtl.Buffer);
+        held: Weights,
         io: std.Io,
         mutex: std.Io.Mutex = .init,
         work: mtl.Queue,
-        scratch: mtl.Buffer, // inside the set: the keepalive's tick copies 16 bytes within it
+        scratch: mtl.Buffer, // inside a part: the keepalive's tick copies 16 bytes within it
 
         /// Optional host hook run after limit admission and before requestResidency() wires allocations.
         pub const PreTouch = struct {
@@ -36,33 +37,37 @@ pub fn Owner(comptime Metal: type) type {
 
         /// As holdUnder, invoking an optional host first-touch hook before requestResidency() wires the set.
         pub fn holdUnderWithPreTouch(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, work: mtl.Queue, buffers: []const mtl.Buffer, name: []const u8, limit: ?u64, pre_touch: ?PreTouch) !?Self {
-            const set = try device.residencySet(buffers.len + 1);
-            errdefer set.deinit();
+            var parts: Weights.Split = .{};
+            errdefer parts.deinit();
+            const want = Weights.Split.countFor(buffers, mtl.ResidencySet.totalRam());
+            while (parts.n < want) : (parts.n += 1) parts.sets[parts.n] = try device.residencySet(buffers.len + 1);
             const scratch = try device.buffer(64, mtl.ResourceOptions.shared);
             errdefer scratch.deinit();
-            var held = try Held(mtl.ResidencySet, mtl.Buffer).initUnder(gpa, io, set, buffers, scratch, name, mtl.ResidencySet.totalRam(), limit) orelse {
+            var held = try Weights.initUnder(gpa, io, parts, buffers, scratch, name, mtl.ResidencySet.totalRam(), limit) orelse {
                 scratch.deinit();
-                set.deinit();
+                parts.deinit();
                 return null;
             };
             errdefer held.deinit();
             if (pre_touch) |hook| hook.run(hook.ctx);
-            set.requestResidency();
-            work.addResidencySet(set);
+            for (held.parts.used()) |set| {
+                set.requestResidency();
+                work.addResidencySet(set);
+            }
             if (limit) |n| {
                 std.log.info("{s}: {d:.1} GiB kept wired between requests, inside the {d:.1} GiB load limit", .{ name, mtl.ResidencySet.gibs(held.bytes), mtl.ResidencySet.gibs(@min(n, held.ram.?)) });
             } else std.log.info("{s}: {d:.1} GiB kept wired between requests, inside 70% of {d:.0} GiB of RAM", .{ name, mtl.ResidencySet.gibs(held.bytes), mtl.ResidencySet.gibs(held.ram.?) });
             return .{ .held = held, .io = io, .work = work, .scratch = scratch };
         }
 
-        /// Buffers made after the set join it at the next flush, if they fit beside what it holds; else they stay out.
+        /// Buffers made later join the sets at the next flush, if they fit beside what they hold; else they stay out.
         pub fn add(r: *Self, buffers: []const mtl.Buffer) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
             _ = r.held.join(buffers);
         }
 
-        /// `add`, committed now: buffers the next round reads (a stream's slot), so no round mixes them with the set's.
+        /// `add`, committed now: buffers the next round reads (a stream's slot), so no round mixes them with the sets'.
         pub fn addNow(r: *Self, buffers: []const mtl.Buffer) void {
             _ = r.tryAddNow(buffers);
         }
@@ -76,7 +81,7 @@ pub fn Owner(comptime Metal: type) type {
             return true;
         }
 
-        /// A buffer about to be freed leaves the set now: the set holds its own reference until a commit drops it.
+        /// A buffer about to be freed leaves its set now: the set holds its own reference until a commit drops it.
         pub fn remove(r: *Self, buffer: mtl.Buffer) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
@@ -123,56 +128,127 @@ pub fn Owner(comptime Metal: type) type {
             r.mutex.unlock(r.io);
         }
 
-        /// Flush waiting joins and commit a small blit through the set; the Resident must stay put.
+        /// Flush waiting joins and commit a small blit through the sets; the Resident must stay put.
         pub fn target(r: *Self) mtl.keepalive.Target {
-            return .{ .queue = r.work, .sets = @as(*const [1]mtl.ResidencySet, &r.held.set), .scratch = r.scratch, .flush = .{ .ctx = r, .run = flushFn }, .hold = .{ .ctx = r, .lock = lockFn, .unlock = unlockFn } };
+            return .{ .queue = r.work, .sets = r.sets(), .scratch = r.scratch, .flush = .{ .ctx = r, .run = flushFn }, .hold = .{ .ctx = r, .lock = lockFn, .unlock = unlockFn } };
         }
 
-        /// Detach the residency set from a faulted queue and attach it to a replacement queue.
+        /// The parts the buffers are spread over; the Resident must stay put.
+        pub fn sets(r: *const Self) []const mtl.ResidencySet {
+            return r.held.parts.used();
+        }
+
+        /// Detach the residency sets from a faulted queue and attach them to a replacement queue.
         pub fn rebindQueue(r: *Self, new_queue: mtl.Queue) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
-            r.work.removeResidencySet(r.held.set);
+            for (r.sets()) |set| r.work.removeResidencySet(set);
             r.work = new_queue;
-            r.work.addResidencySet(r.held.set);
+            for (r.sets()) |set| r.work.addResidencySet(set);
         }
 
         pub fn deinit(r: *Self) void {
             r.mutex.lockUncancelable(r.io);
             defer r.mutex.unlock(r.io);
-            r.work.removeResidencySet(r.held.set);
+            for (r.held.parts.used()) |set| r.work.removeResidencySet(set);
             r.held.deinit();
-            r.held.set.deinit();
+            r.held.parts.deinit();
             r.scratch.deinit();
         }
     };
 }
 
-/// What a residency set holds and what waits to join it, inside its load limit (`Set` is a counting fake in tests).
+/// Sets used as one, each buffer in the lightest: one set holding most of RAM stalls requests at submit (#5556).
+pub fn Parts(comptime Set: type, comptime Buf: type) type {
+    return struct {
+        const Self = @This();
+        pub const max = 6;
+        sets: [max]Set = undefined,
+        n: usize = 0,
+        bytes: [max]u64 = @splat(0),
+        dirty: [max]bool = @splat(false),
+
+        /// One part per eighth of RAM the buffers fill, up to six; later joins spread over the same parts.
+        pub fn countFor(buffers: []const Buf, ram: ?u64) usize {
+            const part = (ram orelse return 1) / 8;
+            if (part == 0) return 1;
+            var total: u64 = 0;
+            for (buffers) |b| total +|= b.length();
+            return std.math.clamp(std.math.divCeil(u64, total, part) catch 1, 1, max);
+        }
+
+        /// A single part: tests and owners that do not split.
+        pub fn one(set: Set) Self {
+            var p: Self = .{ .n = 1 };
+            p.sets[0] = set;
+            return p;
+        }
+
+        pub fn used(p: *const Self) []const Set {
+            return p.sets[0..p.n];
+        }
+
+        /// `b` into the lightest part, staged until the next commit; the part's index, for its removal.
+        pub fn add(p: *Self, b: Buf) u8 {
+            var i: usize = 0;
+            for (1..p.n) |j| if (p.bytes[j] < p.bytes[i]) {
+                i = j;
+            };
+            p.sets[i].add(b);
+            p.bytes[i] += b.length();
+            p.dirty[i] = true;
+            return @intCast(i);
+        }
+
+        /// `b` out of part `i`, where `add` put it.
+        pub fn remove(p: *Self, b: Buf, i: u8) void {
+            std.debug.assert(i < p.n);
+            p.sets[i].remove(b);
+            p.bytes[i] -= b.length();
+            p.dirty[i] = true;
+        }
+
+        /// Commit only the parts whose members changed.
+        pub fn commit(p: *Self) void {
+            for (p.sets[0..p.n], p.dirty[0..p.n]) |set, *d| if (d.*) {
+                set.commit();
+                d.* = false;
+            };
+        }
+
+        pub fn deinit(p: *Self) void {
+            for (p.sets[0..p.n]) |set| set.deinit();
+            p.n = 0;
+        }
+    };
+}
+
+/// What the parts hold and what waits to join them, inside the load limit (`Set` is a counting fake in tests).
 pub fn Held(comptime Set: type, comptime Buf: type) type {
     return struct {
         const Self = @This();
-        const Member = struct { bytes: u64, joined: bool };
+        pub const Split = Parts(Set, Buf);
+        const Member = struct { bytes: u64, part: ?u8 }; // null: waiting to join
 
         gpa: std.mem.Allocator,
         io: std.Io,
-        set: Set,
+        parts: Split,
         name: []const u8,
         ram: ?u64,
         limit: ?u64 = null,
-        bytes: u64 = 0, // the set's buffers and those waiting to join it: what the bound counts
+        bytes: u64 = 0, // the parts' buffers and those waiting to join them: what the bound counts
         members: std.AutoHashMapUnmanaged(usize, Member) = .empty,
         joining: std.ArrayList(Buf) = .empty, // added and committed at the next flush, never during a request
         mutex: std.Io.Mutex = .init, // the engine's thread joins and leaves, the keepalive's ticker flushes
 
-        /// `buffers` and `extra` in `set`, committed, if together they fit; else null and nothing is added.
-        pub fn init(gpa: std.mem.Allocator, io: std.Io, set: Set, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64) !?Self {
-            return initUnder(gpa, io, set, buffers, extra, name, ram, null);
+        /// `buffers` and `extra` in `parts`, committed, if together they fit; else null and nothing is added.
+        pub fn init(gpa: std.mem.Allocator, io: std.Io, parts: Split, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64) !?Self {
+            return initUnder(gpa, io, parts, buffers, extra, name, ram, null);
         }
 
         /// A family-selected ceiling applies at creation and to every later join.
-        pub fn initUnder(gpa: std.mem.Allocator, io: std.Io, set: Set, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64, limit: ?u64) !?Self {
-            var h: Self = .{ .gpa = gpa, .io = io, .set = set, .name = name, .ram = ram, .limit = limit };
+        pub fn initUnder(gpa: std.mem.Allocator, io: std.Io, parts: Split, buffers: []const Buf, extra: Buf, name: []const u8, ram: ?u64, limit: ?u64) !?Self {
+            var h: Self = .{ .gpa = gpa, .io = io, .parts = parts, .name = name, .ram = ram, .limit = limit };
             errdefer h.members.deinit(gpa);
             try h.members.ensureTotalCapacity(gpa, @intCast(buffers.len + 1));
             for (buffers) |b| h.remember(b);
@@ -184,25 +260,24 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             }
             for (buffers) |b| h.place(b);
             h.place(extra);
-            h.set.commit();
+            h.parts.commit();
             return h;
         }
 
         fn remember(h: *Self, b: Buf) void {
             const gop = h.members.getOrPutAssumeCapacity(key(b));
             if (gop.found_existing) return;
-            gop.value_ptr.* = .{ .bytes = b.length(), .joined = false };
+            gop.value_ptr.* = .{ .bytes = b.length(), .part = null };
             h.bytes +|= b.length();
         }
 
         fn place(h: *Self, b: Buf) void {
             const member = h.members.getPtr(key(b)).?;
-            if (member.joined) return;
-            member.joined = true;
-            h.set.add(b);
+            if (member.part != null) return;
+            member.part = h.parts.add(b);
         }
 
-        /// `buffers` (those not yet members) wait to join, if they fit beside the set; false: refused, logged.
+        /// `buffers` (those not yet members) wait to join, if they fit beside the parts; false: refused, logged.
         pub fn join(h: *Self, buffers: []const Buf) bool {
             h.mutex.lockUncancelable(h.io);
             defer h.mutex.unlock(h.io);
@@ -223,22 +298,22 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             for (buffers) |b| {
                 const gop = h.members.getOrPutAssumeCapacity(key(b));
                 if (gop.found_existing) continue;
-                gop.value_ptr.* = .{ .bytes = b.length(), .joined = false };
+                gop.value_ptr.* = .{ .bytes = b.length(), .part = null };
                 h.joining.appendAssumeCapacity(b);
             }
             h.bytes += more;
             return true;
         }
 
-        /// `b` leaves before its owner frees it: out of the set with a commit of its own, or off the waiting list.
+        /// `b` leaves before its owner frees it: out of its part with a commit of its own, or off the waiting list.
         pub fn leave(h: *Self, b: Buf) void {
             h.mutex.lockUncancelable(h.io);
             defer h.mutex.unlock(h.io);
             const m = h.members.fetchRemove(key(b)) orelse return;
             h.bytes -= m.value.bytes;
-            if (m.value.joined) {
-                h.set.remove(b);
-                h.set.commit(); // nothing else is staged, so this drops only the set's reference to `b`
+            if (m.value.part) |i| {
+                h.parts.remove(b, i);
+                h.parts.commit(); // nothing else is staged, so this drops only the part's reference to `b`
                 return;
             }
             for (h.joining.items, 0..) |w, i| if (key(w) == key(b)) {
@@ -253,10 +328,9 @@ pub fn Held(comptime Set: type, comptime Buf: type) type {
             defer h.mutex.unlock(h.io);
             if (h.joining.items.len == 0) return;
             for (h.joining.items) |b| {
-                h.set.add(b);
-                h.members.getPtr(key(b)).?.joined = true;
+                h.members.getPtr(key(b)).?.part = h.parts.add(b);
             }
-            h.set.commit();
+            h.parts.commit();
             h.joining.clearRetainingCapacity();
         }
 
@@ -325,13 +399,15 @@ test "a set is built only inside the 70% limit, and never when RAM could not be 
     const scratch: Fake.Buffer = .{ .id = &ids[3], .len = 64 };
     var f: Fake = .{};
     const H = Held(FakeSet, Fake.Buffer);
-    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .{ .f = &f }, &big, scratch, "test", 240 * GiB)) == null);
-    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .{ .f = &f }, &big, scratch, "test", null)) == null);
+    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &big, scratch, "test", 240 * GiB)) == null);
+    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &big, scratch, "test", null)) == null);
     try std.testing.expectEqual(Fake{}, f); // a refused set adds and commits nothing
-    var h = (try H.init(std.testing.allocator, std.testing.io, .{ .f = &f }, &big, scratch, "test", 256 * GiB)).?;
+    var h = (try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &big, scratch, "test", 256 * GiB)).?;
     defer h.deinit();
     try std.testing.expectEqual(Fake{ .adds = 3, .commits = 1 }, f);
     try std.testing.expectEqual(172 * GiB + 64, h.bytes);
+    const huge = [_]Fake.Buffer{ .{ .id = &ids[0], .len = std.math.maxInt(u64) }, .{ .id = &ids[1], .len = std.math.maxInt(u64) } };
+    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &huge, scratch, "test", 256 * GiB)) == null); // counts saturate
 }
 
 test "buffers made later wait for a flush inside the limit, and leave at once before they are freed" {
@@ -343,7 +419,7 @@ test "buffers made later wait for a flush inside the limit, and leave at once be
     const partials: Fake.Buffer = .{ .id = &ids[3], .len = 4 * GiB };
     const late: Fake.Buffer = .{ .id = &ids[4], .len = GiB };
     var f: Fake = .{};
-    var h = (try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .{ .f = &f }, &weights, scratch, "test", 256 * GiB)).?;
+    var h = (try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &weights, scratch, "test", 256 * GiB)).?;
     defer h.deinit();
     f = .{};
     try std.testing.expect(h.join(&.{state})); // 174 GiB with the margin: inside 179.2
@@ -383,7 +459,7 @@ test "a join whose bookkeeping cannot grow refuses whole: nothing counted, stage
     while (true) : (at += 1) { // fail each allocation the join makes in turn, until one join needs no more
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{});
         var f: Fake = .{};
-        var h = (try Held(FakeSet, Fake.Buffer).init(failing.allocator(), std.testing.io, .{ .f = &f }, &weights, scratch, "test", 256 * GiB)).?;
+        var h = (try Held(FakeSet, Fake.Buffer).init(failing.allocator(), std.testing.io, .one(.{ .f = &f }), &weights, scratch, "test", 256 * GiB)).?;
         defer h.deinit();
         const before = h.bytes;
         f = .{};
@@ -420,10 +496,10 @@ test "an operator load ceiling holds the shared host and stays in force for late
     const cap: u64 = 214_700_000_000;
     const H = Held(FakeSet, Fake.Buffer);
     var f: Fake = .{};
-    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .{ .f = &f }, &buffers, scratch, "test", 256 * GiB)) == null);
-    try std.testing.expect((try H.initUnder(std.testing.allocator, std.testing.io, .{ .f = &f }, &buffers, scratch, "test", null, cap)) == null);
+    try std.testing.expect((try H.init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &buffers, scratch, "test", 256 * GiB)) == null);
+    try std.testing.expect((try H.initUnder(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &buffers, scratch, "test", null, cap)) == null);
     try std.testing.expectEqual(Fake{}, f);
-    const opened = try H.initUnder(std.testing.allocator, std.testing.io, .{ .f = &f }, &buffers, scratch, "test", 256 * GiB, cap);
+    const opened = try H.initUnder(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &buffers, scratch, "test", 256 * GiB, cap);
     try std.testing.expect(opened != null);
     var h = opened.?;
     defer h.deinit();
@@ -469,7 +545,7 @@ test "residency allocation: aliased load buffers count once against the initial 
     const weights: Fake.Buffer = .{ .id = &ids[0], .len = 100 * gib };
     const scratch: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
     var f: Fake = .{};
-    const opened = try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .{ .f = &f }, &.{ weights, weights }, scratch, "alias", 256 * gib);
+    const opened = try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &.{ weights, weights }, scratch, "alias", 256 * gib);
     try std.testing.expect(opened != null);
     var h = opened.?;
     defer h.deinit();
@@ -485,7 +561,7 @@ test "residency allocation: repeated later aliases consume room only once and re
     const scratch: Fake.Buffer = .{ .id = &ids[1], .len = 64 };
     const cache: Fake.Buffer = .{ .id = &ids[2], .len = 45 * gib };
     var f: Fake = .{};
-    var h = (try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .{ .f = &f }, &.{weights}, scratch, "alias", 256 * gib)).?;
+    var h = (try Held(FakeSet, Fake.Buffer).init(std.testing.allocator, std.testing.io, .one(.{ .f = &f }), &.{weights}, scratch, "alias", 256 * gib)).?;
     defer h.deinit();
     try std.testing.expect(h.join(&.{ cache, cache, weights }));
     try std.testing.expectEqual(145 * gib + 64, h.bytes);
@@ -496,6 +572,10 @@ test "residency allocation: repeated later aliases consume room only once and re
     try std.testing.expect(h.join(&.{cache}));
     h.leave(cache);
     try std.testing.expectEqual(100 * gib + 64, h.bytes);
+}
+
+test {
+    _ = @import("resident_parts_test.zig");
 }
 
 pub const Streams = @import("stream_resident.zig").Streams;
