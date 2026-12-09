@@ -1,6 +1,8 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 // Causal multi-row SDPA decode. One workgroup of 256 threads per
 // (query head, row): scores for keys 0..key_end-1 in shared memory,
@@ -70,6 +72,7 @@ layout(set = 0, binding = 3, std430) writeonly buffer Y { uint16_t v[]; } ybuf;
 shared float scores[kStreamKeys];
 shared float red[256];
 shared float qs[256];
+shared float reduced;
 
 void main() {
     const uint head = gl_WorkGroupID.x;
@@ -106,12 +109,20 @@ void main() {
     }
     red[thread] = lmax;
     barrier();
-    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
-        if (thread < stride) red[thread] = nan_max(red[thread], red[thread + stride]);
-        barrier();
-    }
-    float m = red[0];
-    barrier(); // every thread must consume red[0] before red[] is reused for the lsum reduction below
+    // The 256-wide tree's first three levels become a per-lane gather on
+    // subgroup 0 in the same order, and its last five an xor butterfly:
+    // lane 0 lands the tree's red[0] bit-for-bit.
+    precise float mg = thread < 32u
+        ? nan_max(nan_max(nan_max(red[thread], red[thread + 128u]),
+                          nan_max(red[thread + 64u], red[thread + 192u])),
+                  nan_max(nan_max(red[thread + 32u], red[thread + 160u]),
+                          nan_max(red[thread + 96u], red[thread + 224u])))
+        : -3.4028234663852886e38;
+    for (uint stride = 16u; stride > 0u; stride >>= 1u)
+        mg = nan_max(mg, subgroupShuffleXor(mg, stride));
+    if (thread == 0u) reduced = mg;
+    barrier();
+    float m = reduced;
 
     uint obase = row * params.out_strides[0] + head * D + thread;
     uint v0 = k_head_base + thread;
@@ -135,11 +146,17 @@ void main() {
     }
     red[thread] = lsum;
     barrier();
-    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
-        if (thread < stride) red[thread] += red[thread + stride];
-        barrier();
+    precise float sg = thread < 32u
+        ? ((red[thread] + red[thread + 128u]) + (red[thread + 64u] + red[thread + 192u])) +
+          ((red[thread + 32u] + red[thread + 160u]) + (red[thread + 96u] + red[thread + 224u]))
+        : 0.0;
+    for (uint stride = 16u; stride > 0u; stride >>= 1u) {
+        precise float pair = sg + subgroupShuffleXor(sg, stride);
+        sg = pair;
     }
-    float denom = red[0];
+    if (thread == 0u) reduced = sg;
+    barrier();
+    float denom = reduced;
 
     // Sequential over the visible keys, 16-key blocks then the tail.
     float acc = 0.0;
