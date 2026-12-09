@@ -26,6 +26,28 @@ pub const Layout = struct { bindings: u32, push_bytes: u32, writes: u32 };
 /// A device-local byte range for one binding.
 pub const Binding = struct { buffer: *const Buffer, offset: u64 = 0, len: u64 };
 
+/// Sets the cache can hold per pipeline before a miss falls back to the leased ring.
+pub const cache_max = 512;
+
+/// What makes two binds the same descriptor set: the buffers' serials and handles and their byte ranges.
+const CacheKey = struct {
+    n: u8,
+    parts: [max_bindings]Part,
+    const Part = struct { serial: u64, handle: u64, offset: u64, len: u64 };
+    fn slice(k: *const CacheKey) []const Part {
+        return k.parts[0..k.n];
+    }
+    fn hash(k: *const CacheKey) u64 {
+        return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(k.slice()));
+    }
+    fn same(k: *const CacheKey, e: *const CacheKey) bool {
+        if (k.n != e.n) return false;
+        for (k.parts[0..k.n], e.parts[0..e.n]) |a, b|
+            if (a.serial != b.serial or a.handle != b.handle or a.offset != b.offset or a.len != b.len) return false;
+        return true;
+    }
+};
+
 pub const Pipeline = struct {
     dev: *const Device,
     layout: Layout,
@@ -41,6 +63,10 @@ pub const Pipeline = struct {
     next_slot: usize = 0,
     bound: bool = false,
     staged: [max_bindings]c.VkDescriptorBufferInfo = undefined,
+    /// The staged bindings' key and a pool of never-rewritten cached sets; a repeat bind needs no descriptor write.
+    key: CacheKey = .{ .n = 0, .parts = @splat(.{ .serial = 0, .handle = 0, .offset = 0, .len = 0 }) },
+    cache_pool: c.VkDescriptorPool = null,
+    cache: [cache_max]?struct { key: CacheKey, set: c.VkDescriptorSet } = @splat(null),
     /// The byte range of each binding of the current bind, for the hazard check of the next run.
     ranges: [max_bindings]hazard.Range = undefined,
 
@@ -137,6 +163,15 @@ pub const Pipeline = struct {
             .pSetLayouts = &set_layouts,
         };
         try check(api.vkAllocateDescriptorSets(h, &alloc_info, &p.sets));
+        const csize: c.VkDescriptorPoolSize = .{ .type = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = layout.bindings * cache_max };
+        const cinfo: c.VkDescriptorPoolCreateInfo = .{
+            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .maxSets = cache_max,
+            .poolSizeCount = 1,
+            .pPoolSizes = &csize,
+        };
+        try check(api.vkCreateDescriptorPool(h, &cinfo, null, &p.cache_pool));
+        errdefer api.vkDestroyDescriptorPool(h, p.cache_pool, null);
         return p;
     }
 
@@ -144,6 +179,7 @@ pub const Pipeline = struct {
     pub fn deinit(p: *Pipeline) void {
         const api = &p.dev.api;
         const h = p.dev.handle;
+        api.vkDestroyDescriptorPool(h, p.cache_pool, null);
         api.vkDestroyDescriptorPool(h, p.pool, null);
         api.vkDestroyPipeline(h, p.pipeline, null);
         api.vkDestroyPipelineLayout(h, p.pipeline_layout, null);
@@ -160,8 +196,10 @@ pub const Pipeline = struct {
             infos[i] = try b.buffer.descriptor(b.offset, b.len);
         }
         try disjoint(bindings, p.layout.writes);
+        p.key = .{ .n = @intCast(bindings.len), .parts = @splat(.{ .serial = 0, .handle = 0, .offset = 0, .len = 0 }) };
         for (bindings, 0..) |b, i| {
             p.staged[i] = infos[i];
+            p.key.parts[i] = .{ .serial = b.buffer.serial, .handle = @intFromPtr(b.buffer.handle.?), .offset = b.offset, .len = b.len };
             p.ranges[i] = .{ .buffer = @intFromPtr(b.buffer.handle), .start = b.offset, .end = b.offset + b.len };
         }
         p.bound = true;
@@ -176,7 +214,71 @@ pub const Pipeline = struct {
         return null;
     }
 
-    fn checkoutSet(p: *Pipeline, cmds: *commands.Commands, timeout_ns: ?u64) Error!struct { set: c.VkDescriptorSet, slot: usize } {
+    /// The cached set for an earlier identical bind, or null; a hit needs no descriptor write or lease.
+    fn cacheFind(p: *const Pipeline, key: *const CacheKey) ?c.VkDescriptorSet {
+        var i = key.hash() % cache_max;
+        var probes: usize = 0;
+        while (probes < cache_max) : ({
+            i = (i + 1) % cache_max;
+            probes += 1;
+        }) {
+            const e = p.cache[i] orelse return null;
+            if (key.same(&e.key)) return e.set;
+        }
+        return null;
+    }
+
+    /// The slot an entry for this key holds or should take, or null when the table is full.
+    fn cacheSlot(p: *const Pipeline, key: *const CacheKey) ?usize {
+        var i = key.hash() % cache_max;
+        var probes: usize = 0;
+        while (probes < cache_max) : ({
+            i = (i + 1) % cache_max;
+            probes += 1;
+        }) {
+            const e = &(p.cache[i] orelse return i);
+            if (key.same(&e.key)) return i;
+        }
+        return null;
+    }
+
+    /// A fresh never-rewritten set for the staged bindings from the cache pool, or null to lease from the ring.
+    fn cacheWrite(p: *Pipeline) ?c.VkDescriptorSet {
+        if (p.cache_pool == null) return null; // a pipeline built outside init has no cache
+        const i = p.cacheSlot(&p.key) orelse return null;
+        var set: c.VkDescriptorSet = null;
+        const layouts = [_]c.VkDescriptorSetLayout{p.set_layout};
+        const alloc_info: c.VkDescriptorSetAllocateInfo = .{
+            .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = p.cache_pool,
+            .descriptorSetCount = 1,
+            .pSetLayouts = &layouts,
+        };
+        if (p.dev.api.vkAllocateDescriptorSets(p.dev.handle, &alloc_info, &set) != c.VK_SUCCESS) return null;
+        p.writeSet(set);
+        p.cache[i] = .{ .key = p.key, .set = set };
+        return set;
+    }
+
+    /// Writes one set's storage-buffer descriptors from the staged bindings.
+    fn writeSet(p: *Pipeline, set: c.VkDescriptorSet) void {
+        var writes: [max_bindings]c.VkWriteDescriptorSet = undefined;
+        for (0..p.layout.bindings) |i| {
+            writes[i] = .{
+                .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = set,
+                .dstBinding = @intCast(i),
+                .descriptorCount = 1,
+                .descriptorType = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &p.staged[i],
+            };
+        }
+        p.dev.api.vkUpdateDescriptorSets(p.dev.handle, p.layout.bindings, &writes, 0, null);
+    }
+
+    fn checkoutSet(p: *Pipeline, cmds: *commands.Commands, timeout_ns: ?u64) Error!struct { set: c.VkDescriptorSet, slot: ?usize } {
+        if (p.cacheFind(&p.key)) |set| return .{ .set = set, .slot = null };
+        if (p.cacheWrite()) |set| return .{ .set = set, .slot = null };
         const sid = try cmds.streamId();
         var slot = p.findFreeSlot();
         if (slot == null) {
@@ -193,18 +295,7 @@ pub const Pipeline = struct {
             };
         }
         const idx = slot orelse return error.DescriptorSetsBusy;
-        var writes: [max_bindings]c.VkWriteDescriptorSet = undefined;
-        for (0..p.layout.bindings) |i| {
-            writes[i] = .{
-                .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = p.sets[idx],
-                .dstBinding = @intCast(i),
-                .descriptorCount = 1,
-                .descriptorType = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                .pBufferInfo = &p.staged[i],
-            };
-        }
-        p.dev.api.vkUpdateDescriptorSets(p.dev.handle, p.layout.bindings, &writes, 0, null);
+        p.writeSet(p.sets[idx]);
         p.leases[idx] = .{ .stream = sid, .epoch = cmds.epoch };
         p.next_slot = (idx + 1) % batch_max;
         return .{ .set = p.sets[idx], .slot = idx };
@@ -263,7 +354,7 @@ pub const Pipeline = struct {
         const split = try p.hazardSplit(&reads, &writes);
         const leased = try p.checkoutSet(cmds, timeout_ns);
         const cmd = cmds.begin() catch |e| {
-            p.leases[leased.slot] = .{};
+            if (leased.slot) |l| p.leases[l] = .{};
             return e;
         };
         if (cmds.hazards.conflicts(split.reads, split.writes)) {
@@ -581,4 +672,93 @@ test "fence-tied descriptor checkout handles >1024 dispatches, interleaved strea
     defer Mock.wait_result = c.VK_SUCCESS;
     try std.testing.expectError(error.Timeout, cd.submit(1000));
     try std.testing.expect(!commands.isLeaseFree(leased_sid, leased_ep));
+}
+
+test "a repeated bind checks out a cached set without a second descriptor write" {
+    const Mock = struct {
+        var updates: usize = 0;
+        var next_set: usize = 0x800;
+        fn okResetCmd(_: c.VkCommandBuffer, _: c.VkCommandBufferResetFlags) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okBegin(_: c.VkCommandBuffer, _: [*c]const c.VkCommandBufferBeginInfo) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okEnd(_: c.VkCommandBuffer) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okSubmit(_: c.VkQueue, _: c_uint, _: [*c]const c.VkSubmitInfo, _: c.VkFence) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okWait(_: c.VkDevice, _: c_uint, _: [*c]const c.VkFence, _: c.VkBool32, _: c_ulonglong) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okResetFence(_: c.VkDevice, _: c_uint, _: [*c]const c.VkFence) callconv(.c) c.VkResult {
+            return c.VK_SUCCESS;
+        }
+        fn okAlloc(_: c.VkDevice, _: [*c]const c.VkDescriptorSetAllocateInfo, sets: [*c]c.VkDescriptorSet) callconv(.c) c.VkResult {
+            sets[0] = @ptrFromInt(next_set);
+            next_set += 8;
+            return c.VK_SUCCESS;
+        }
+        fn noopUpdate(_: c.VkDevice, _: c_uint, _: [*c]const c.VkWriteDescriptorSet, _: c_uint, _: [*c]const c.VkCopyDescriptorSet) callconv(.c) void {
+            updates += 1;
+        }
+        fn noopBindPipe(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipeline) callconv(.c) void {}
+        fn noopBindDesc(_: c.VkCommandBuffer, _: c.VkPipelineBindPoint, _: c.VkPipelineLayout, _: c_uint, _: c_uint, _: [*c]const c.VkDescriptorSet, _: c_uint, _: [*c]const c_uint) callconv(.c) void {}
+        fn noopDispatch(_: c.VkCommandBuffer, _: c_uint, _: c_uint, _: c_uint) callconv(.c) void {}
+        fn noopBarrier(_: c.VkCommandBuffer, _: c.VkPipelineStageFlags, _: c.VkPipelineStageFlags, _: c.VkDependencyFlags, _: c_uint, _: [*c]const c.VkMemoryBarrier, _: c_uint, _: [*c]const c.VkBufferMemoryBarrier, _: c_uint, _: [*c]const c.VkImageMemoryBarrier) callconv(.c) void {}
+    };
+    var dev: Device = undefined;
+    dev.handle = @ptrFromInt(0x1000);
+    dev.queue = @ptrFromInt(0x2000);
+    dev.properties = std.mem.zeroes(c.VkPhysicalDeviceProperties);
+    dev.properties.limits.maxComputeWorkGroupCount = .{ 65535, 65535, 65535 };
+    dev.properties.limits.minStorageBufferOffsetAlignment = 16;
+    dev.properties.limits.maxStorageBufferRange = 1 << 20;
+    dev.api.vkResetCommandBuffer = Mock.okResetCmd;
+    dev.api.vkBeginCommandBuffer = Mock.okBegin;
+    dev.api.vkEndCommandBuffer = Mock.okEnd;
+    dev.api.vkQueueSubmit = Mock.okSubmit;
+    dev.api.vkWaitForFences = Mock.okWait;
+    dev.api.vkResetFences = Mock.okResetFence;
+    dev.api.vkUpdateDescriptorSets = Mock.noopUpdate;
+    dev.api.vkAllocateDescriptorSets = Mock.okAlloc;
+    dev.api.vkCmdBindPipeline = Mock.noopBindPipe;
+    dev.api.vkCmdBindDescriptorSets = Mock.noopBindDesc;
+    dev.api.vkCmdDispatch = Mock.noopDispatch;
+    dev.api.vkCmdPipelineBarrier = Mock.noopBarrier;
+    var p: Pipeline = .{ .dev = &dev, .layout = .{ .bindings = 2, .push_bytes = 0, .writes = 0b10 }, .local = .{ 64, 1, 1 } };
+    for (&p.sets, 0..) |*s, idx| s.* = @ptrFromInt(0x10000 + idx * 8);
+    p.cache_pool = @ptrFromInt(0x5000);
+    const in_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .serial = 11, .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    const out_buf: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x20), .serial = 12, .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    var ca: commands.Commands = .{ .dev = &dev, .pool = undefined, .cmd = @ptrFromInt(0x3000), .fence = @ptrFromInt(0x4000) };
+    defer ca.discard();
+    const both: [2]Binding = .{ .{ .buffer = &in_buf, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } };
+    try p.bind(&both);
+    try p.run(&ca, &.{}, .{ 1, 1, 1 }, 1000);
+    try std.testing.expectEqual(1, Mock.updates);
+    // The identical rebind reuses the cached set: no second descriptor write.
+    try p.bind(&both);
+    try p.run(&ca, &.{}, .{ 1, 1, 1 }, 1000);
+    try std.testing.expectEqual(1, Mock.updates);
+    // A changed range misses and writes a second cached set.
+    try p.bind(&.{ .{ .buffer = &in_buf, .len = 128 }, .{ .buffer = &out_buf, .len = 64 } });
+    try p.run(&ca, &.{}, .{ 1, 1, 1 }, 1000);
+    try std.testing.expectEqual(2, Mock.updates);
+    // A recreated buffer at the same handle and range still misses: the serial differs.
+    const recycled: Buffer = .{ .dev = &dev, .handle = @ptrFromInt(0x10), .serial = 99, .memory = null, .len = 256, .kind = .device, .mapped = null, .coherent = false };
+    try p.bind(&.{ .{ .buffer = &recycled, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } });
+    try p.run(&ca, &.{}, .{ 1, 1, 1 }, 1000);
+    try std.testing.expectEqual(3, Mock.updates);
+    // Past the cache bound, misses lease from the submission ring as before.
+    var miss_buf: Buffer = in_buf;
+    for (0..cache_max + 2) |i| {
+        miss_buf.serial = 1000 + @as(u64, @intCast(i));
+        try p.bind(&.{ .{ .buffer = &miss_buf, .len = 64 }, .{ .buffer = &out_buf, .len = 64 } });
+        try p.run(&ca, &.{}, .{ 1, 1, 1 }, 1000);
+    }
+    try std.testing.expectEqual(3 + cache_max + 2, Mock.updates);
+    try ca.submit(1000);
 }

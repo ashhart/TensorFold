@@ -18,9 +18,14 @@ const host_cached: c.VkMemoryPropertyFlags = c.VK_MEMORY_PROPERTY_HOST_CACHED_BI
 /// VK_WHOLE_SIZE.
 const whole_size: c.VkDeviceSize = std.math.maxInt(u64);
 
+/// Creation order of live buffers; a reused handle or struct address can never alias an older buffer's serial.
+var next_serial = std.atomic.Value(u64).init(1);
+
 pub const Buffer = struct {
     dev: *const Device,
     handle: c.VkBuffer,
+    /// Unique per created buffer; a cache key on serial, offset and length can never name a different buffer.
+    serial: u64 = 0,
     memory: c.VkDeviceMemory,
     /// The VkBuffer's size in bytes.
     len: u64,
@@ -65,7 +70,7 @@ pub const Buffer = struct {
             mapped = @as([*]u8, @ptrCast(p orelse return error.VulkanFailed));
         }
         const coherent = dev.memory.memoryTypes[index].propertyFlags & host_coherent != 0;
-        return .{ .dev = dev, .handle = handle, .memory = memory, .len = len, .kind = kind, .mapped = mapped, .coherent = coherent };
+        return .{ .dev = dev, .handle = handle, .serial = next_serial.fetchAdd(1, .monotonic), .memory = memory, .len = len, .kind = kind, .mapped = mapped, .coherent = coherent };
     }
 
     /// Frees the buffer; call only when no submission using it can still be pending.
