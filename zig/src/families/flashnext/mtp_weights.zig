@@ -65,7 +65,7 @@ test "every loader in the drafter's window packs through denseFor, and the draft
     const load_src = @embedFile("cuda_projection_load.zig");
     try std.testing.expectEqual(4, std.mem.count(u8, load_src, "projection.denseFor(prefix"));
     try std.testing.expectEqual(2, std.mem.count(u8, @embedFile("cuda_prompt_wt.zig"), "projection.denseFor(prefix"));
-    try std.testing.expectEqual(2, std.mem.count(u8, @embedFile("cuda_mtp_load.zig"), "projection.dense("));
+    try std.testing.expectEqual(3, std.mem.count(u8, @embedFile("cuda_mtp_load.zig"), "projection.dense("));
 }
 
 test "unset and blank read checkpoint, the two words read as themselves, and other text is refused" {
