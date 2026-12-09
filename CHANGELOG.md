@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM: `GLM_BOUNDARY_TRACE=1` logs each Metal request-boundary submit with its residency changes and GPU start and end times, to find the pause in #5556; off by default, and nothing changes while it is off (#5577).
+
 - GLM CUDA: enable opt-in FP8 E4M3 latent KV cache (`--kv-cache fp8`) on shared KV pages (`TF_KV_PAGES=on|1|all`), keeping BF16 as the default (#6250). Thanks to @Alexbob0.
 
 - CUDA: opt-in complete-round attribution for speculative decoding (`TF_CUDA_ROUND_TRACE`), including MLX affine-4 group-64 prompt and verify projections, fused member descriptors, per-round stage/gap reports and a local one/four-stream decode recipe. Controlled off/on comparisons replay the same untraced policy costs and refuse mismatched workloads; unset diagnostic switches retain the serving path (#5263).
