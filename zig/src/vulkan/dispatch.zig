@@ -348,7 +348,8 @@ fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Pro
     if (props.requiredSubgroupSizeStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return null;
     if (props.minSubgroupSize > required_subgroup_width or props.maxSubgroupSize < required_subgroup_width) return null;
     const threads = @as(u64, local[0]) * local[1] * local[2];
-    if (threads % required_subgroup_width != 0) return null;
+    if (local[0] == 0 or local[0] % required_subgroup_width != 0) return null;
+    if (threads > @as(u64, props.maxComputeWorkgroupSubgroups) * required_subgroup_width) return null;
     return required_subgroup_width;
 }
 
@@ -446,12 +447,20 @@ test "a 32-lane subgroup is required only when the device advertises it" {
     var props = std.mem.zeroes(c.VkPhysicalDeviceVulkan13Properties);
     props.minSubgroupSize = 8;
     props.maxSubgroupSize = 64;
+    props.maxComputeWorkgroupSubgroups = 32;
     props.requiredSubgroupSizeStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
     try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 32, 1, 1 }));
     try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 128, 1, 1 }));
     try std.testing.expectEqual(@as(?u32, 32), requiredSubgroupSize(features, props, .{ 1024, 1, 1 }));
     try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(.{ .subgroup_size_control = true }, props, .{ 256, 1, 1 }));
     try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 16, 1, 1 }));
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 16, 2, 1 }));
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 0, 1, 1 }));
+    props.maxComputeWorkgroupSubgroups = 31;
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 1024, 1, 1 }));
+    props.maxComputeWorkgroupSubgroups = 0;
+    try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 256, 1, 1 }));
+    props.maxComputeWorkgroupSubgroups = 32;
     props.maxSubgroupSize = 16;
     try std.testing.expectEqual(@as(?u32, null), requiredSubgroupSize(features, props, .{ 256, 1, 1 }));
     props.maxSubgroupSize = 64;
