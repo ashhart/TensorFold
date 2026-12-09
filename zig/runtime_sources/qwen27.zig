@@ -45,6 +45,8 @@ pub fn add(s: *Set) !void {
     try s.fragments("sensenova", "awq_w4a16", ksrc.qwen27_awq_w4a16);
     try s.raw("qwen27", "moe-pocket", ksrc.qwen3_5_moe_pocket);
     try s.raw("qwen27", "dspine", ksrc.qwen27_dspine);
+    const tfq3_parts = [_][]const u8{ ksrc.qwen27_tfq3.header, ksrc.qwen27_tfq3.common, ksrc.qwen27_tfq3.dense_decode, ksrc.qwen27_tfq3.dense_prefill };
+    try s.fragmentsFrom("qwen27", "tfq3", &tfq3_parts, try std.mem.concat(s.a, u8, &tfq3_parts));
 }
 
 fn attentionOrigins(s: *Set, prompt: bool, paged: bool) ![]const []const u8 {

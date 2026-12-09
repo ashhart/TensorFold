@@ -9,6 +9,8 @@ const Ref = projection.Ref;
 pub fn encode(k: *quant.Kernels, input_encoder: mtl.ComputeEncoder, p: projection.Linear, x: Ref, xs: ?quant.Sums, dims: Ref, y: Ref, rows: u32, skip: u32, cut: [2]u32) !void {
     if (skip > 0 or cut[1] > 0 or rows == 0) return error.BadCoreProjectionRows;
     for (p.runs) |run| {
+        const y_run = Ref{ .buffer = y.buffer, .offset = y.offset + @as(usize, run.first) * 2 };
+        if (try @import("tfq3_dispatch.zig").dispatchExtra(k, input_encoder, run.linear, x, y_run, p.k, p.n, rows)) continue;
         if (run.linear.bytes) { // a byte member writes its columns of the fused rows itself
             try quant_bytes.product(k, input_encoder, run.linear, x, .{ .buffer = y.buffer, .offset = y.offset + @as(usize, run.first) * 2 }, rows, p.n);
             continue;

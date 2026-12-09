@@ -32,6 +32,7 @@ pub fn requireMapped(d: limits.MetalLaunch) !void {
 /// Only launches the loader can build on this device enter the limits compiler; declarations are checked first.
 pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) return device.tensorUnits();
+    if (std.mem.startsWith(u8, d.name, "qwen27 tfq3 ")) return device.tensorUnits() == (std.mem.indexOf(u8, d.name, " tensor ") != null);
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) return device.tensorUnits();
     if (std.mem.eql(u8, d.name, "metal inkling2 vision ik2_gemm_bf16_nt_rows")) return !device.tensorUnits();
     // Experts.load builds the block plan only without tensor units; its M5 NAX fallback keeps the batched kernels.
@@ -63,6 +64,11 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
 
 fn resolve(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch, comptime assemble: bool) !Launch {
     const fun = d.name[std.mem.lastIndexOfScalar(u8, d.name, ' ').? + 1 ..];
+    if (std.mem.startsWith(u8, d.name, "qwen27 tfq3 ")) {
+        if (!assemble) return undefined;
+        const body = try tf.qwen27.tfq3_dispatch.buildSource(a, device.tensorUnits());
+        return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "q27 cache ") or std.mem.startsWith(u8, d.name, "q27 stack ") or std.mem.startsWith(u8, d.name, "q27 qk ") or std.mem.startsWith(u8, d.name, "q27 mixed ")) {
         if (!assemble) return undefined;
         const resolved = try @import("metal_q27_limits.zig").resolve(a, device, d.name, d.offline);

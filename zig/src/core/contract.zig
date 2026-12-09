@@ -3,6 +3,7 @@ pub const delta_slots_ref = @import("contract/delta_slots_ref.zig");
 pub const inkling2_attn_ref = @import("contract/inkling2_attn_ref.zig");
 pub const inkling2_attn_xpu = @import("contract/inkling2_attn_xpu.zig");
 pub const delta_slots_records = @import("contract/delta_slots_records.zig");
+pub const q27_tfq3 = @import("contract/q27_tfq3.zig");
 pub const spec = @import("contract/contract.zig");
 pub const gates = @import("contract/gates.zig");
 /// A probe and its kernel published together: see contract/register.zig.

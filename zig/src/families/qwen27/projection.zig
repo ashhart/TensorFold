@@ -3,6 +3,7 @@ const shared = @import("core").dflash_projection;
 const std = @import("std");
 const mtl = @import("metal");
 pub const Ref = shared.Ref;
+pub const Tfq3 = shared.Tfq3;
 pub const Linear = shared.Linear;
 pub const Run = shared.Run;
 pub const Triple = shared.Triple;

@@ -1,0 +1,1 @@
+- #4974: Load native Qwen27 TFQ3 checkpoints on Metal with checked host layouts.

@@ -8,6 +8,18 @@ pub const row_projection = @import("src/core/row_projection.zig");
 pub const affine_mm = @import("src/core/affine_mm.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 
+test "Metal family contract: all Qwen27 TFQ3 production pipeline names have numeric and resource cases" {
+    const catalogue = @import("contract").q27_tfq3;
+    const names = comptime std.meta.fieldNames(@import("src/families/qwen27/tfq3_dispatch.zig").Pipe);
+    try std.testing.expectEqual(@as(usize, 25), names.len);
+    inline for (names, 0..) |name, i| {
+        try std.testing.expectEqualStrings("q27_" ++ name, catalogue.names[i]);
+        const s = catalogue.spec(i, catalogue.names[i]);
+        try std.testing.expect(s.served.len > 0);
+        try std.testing.expect(catalogue.threads(i) > 0);
+    }
+}
+
 test "Metal family contract: llama registrations cover the loader including QKV bias" {
     try @import("tests/contract/metal_llama_all.zig").requireComplete();
 }

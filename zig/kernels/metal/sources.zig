@@ -28,6 +28,8 @@ pub const qwen27_qk_cache = @import("qwen27/qk_cache.zig");
 pub const qwen27_paged = @import("qwen27/paged.zig");
 /// The 27B's DSpine drafter: its code bridge and exact-sender greedy table (families/qwen27/dspine/kernels.zig).
 pub const qwen27_dspine = @embedFile("qwen27/dspine.metal");
+/// Qwen27 TFQ3 (3/4/5-bit 2D-AffineCoset/half4) and BF16 linear kernels.
+pub const qwen27_tfq3 = @import("qwen27_tfq3/sources.zig");
 
 pub const qwen35 = @import("qwen3_5/kernels.zig");
 pub const qwen35_layout = @embedFile("qwen3_5/layout.metal");
