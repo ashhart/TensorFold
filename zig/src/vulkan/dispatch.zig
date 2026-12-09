@@ -347,7 +347,7 @@ pub fn localSize(code: []align(4) const u8) Error![3]u32 {
 
 const required_subgroup_width: u32 = 32;
 
-fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
+pub fn requiredSubgroupSize(features: Features, props: c.VkPhysicalDeviceVulkan13Properties, local: [3]u32) ?u32 {
     if (!features.subgroup_size_control or !features.compute_full_subgroups) return null;
     if (props.requiredSubgroupSizeStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return null;
     if (props.minSubgroupSize > required_subgroup_width or props.maxSubgroupSize < required_subgroup_width) return null;

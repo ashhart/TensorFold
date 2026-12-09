@@ -12,6 +12,7 @@ const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const commands = @import("commands.zig");
 const Device = @import("device.zig").Device;
+const subgroup = @import("subgroup.zig");
 const Commands = commands.Commands;
 const Buffer = memory.Buffer;
 // dispatch.Error adds ContextTooLong; long prefixes refuse, geometry never falls through, and there is no CPU fallback.
@@ -29,8 +30,8 @@ pub const theta: f32 = 1e7;
 pub const scale: f32 = 1.0 / 16.0;
 // bf16 stages kStreamKeys f32 slots; long prefixes refuse, not truncate; p1/p2 is not wired.
 pub const max_visible_keys: u64 = 7168;
-/// s_qrow (256) + s_stream (7168) + s_tree (256) f32 words.
-const sdpa_shared_bytes: u64 = 30720;
+/// s_qrow (256) + s_stream (7168) + s_tree (256) + reduced (1) f32 words.
+const sdpa_shared_bytes: u64 = 30724;
 
 // The compiled shader images Attention runs; every field is a real SPIR-V image of the named variant.
 pub const Shaders = struct {
@@ -72,8 +73,11 @@ pub const Attention = struct {
     pub fn init(dev: *const Device, shaders: Shaders, ops: *Ops) Error!Attention {
         if (!dev.features.storage16 or !dev.features.int16) return error.MissingFeature;
         if (dev.properties.limits.maxComputeSharedMemorySize < sdpa_shared_bytes) return error.MissingFeature;
-        if (dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT == 0) return error.MissingFeature;
-        if (dev.v11.subgroupSize < 32) return error.MissingFeature;
+        const subgroup_ops = dev.v11.subgroupSupportedOperations;
+        const subgroup_want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (dev.v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!subgroup.lanes32(dev.features, dev.v11, dev.v13, .{ 256, 1, 1 })) return error.MissingFeature;
         var a: Attention = .{
             .dev = dev,
             .ops = ops,
