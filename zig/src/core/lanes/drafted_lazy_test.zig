@@ -218,3 +218,20 @@ test "lazy absorb: a first round of no drafts absorbs nothing, the prompt's last
     try std.testing.expectEqual(@as(u32, 0), plain.after);
     try std.testing.expectEqual(@as(?u64, null), plain.first);
 }
+
+test "lazy absorb: a shared round's heads granted no drafts absorb in one call, the rounds unchanged" {
+    const dt = @import("drafted_test.zig");
+    // rounds of two streams or more draft none: their heads absorb only, until one stream is left (2 -> 1)
+    var cases = [_]dt.Case{ .{ .prompt = &dt.p1, .max_new = 60, .plain_streams = 2 }, .{ .prompt = &dt.p2, .max_new = 30 }, .{ .prompt = &dt.long, .sampling = dt.sampled, .max_new = 45 } };
+    const one = try dt.run(&cases, .wrapped, false);
+    defer dt.freeOut(one);
+    cases[0].zero_off = true;
+    const each = try dt.run(&cases, .wrapped, false);
+    defer dt.freeOut(each);
+    for (each.tokens, one.tokens) |a, b| try std.testing.expectEqualSlices(u32, a, b);
+    try std.testing.expectEqual(each.drafted, one.drafted);
+    try std.testing.expectEqual(each.accepted, one.accepted);
+    try std.testing.expect(one.drafted > 0); // the stream left alone drafted
+    try std.testing.expectEqual(each.head.rows, one.head.rows); // the same rows reached the drafter
+    try std.testing.expect(one.head.absorbs < each.head.absorbs); // in fewer calls
+}
