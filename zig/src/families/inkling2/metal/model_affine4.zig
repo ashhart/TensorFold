@@ -96,7 +96,7 @@ fn loadExpert(c: *const ck.Checkpoint, denom: Tensor, layer: u32, comptime role:
             .weight = try get(c, base ++ ".weight", .{layer}, .u32, &.{ e, rows, k / 4 }),
             .scale = try get(c, base ++ ".scales", .{layer}, .u8, &.{ e, rows, k / 32 }),
         },
-        .exl3, .tfq3, .tfq5 => return error.UnsupportedInkling2ExpertFormat,
+        .exl3, .tfq3, .tfq5, .tfq6 => return error.UnsupportedInkling2ExpertFormat,
     }
 }
 
