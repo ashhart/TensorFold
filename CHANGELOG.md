@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: opt-in complete-round attribution for speculative decoding (`TF_CUDA_ROUND_TRACE`), including MLX affine-4 group-64 prompt and verify projections, fused member descriptors, per-round stage/gap reports and a local one/four-stream decode recipe. Controlled off/on comparisons replay the same untraced policy costs and refuse mismatched workloads; unset diagnostic switches retain the serving path (#5263).
+
 - GLM on CUDA: the index scores keep NaN from a visible key, so the kernel contract's nonfinite gates pass on GB10; finite outputs are unchanged (#4377).
 
 - GLM: `GLM_BOUNDARY_TRACE=1` logs each Metal request-boundary submit with its residency changes and GPU start and end times, to find the pause in #5556; off by default, and nothing changes while it is off (#5577).
