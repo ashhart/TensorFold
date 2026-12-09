@@ -81,6 +81,12 @@ pub const Kernels = struct {
         try geometry(c, p);
         const d = b.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
+        // score and the shared rms reduce inside 32-lane groups by subgroup shuffle.
+        const subgroup_ops = d.v11.subgroupSupportedOperations;
+        const subgroup_want = vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 256, 1, 1 })) return error.MissingFeature;
         var table: [3 + g.rotary / 2]f32 = undefined;
         try @import("rotary_table.zig").fill(c.theta, g.rotary, &table);
         const rope = try b.upload(std.mem.sliceAsBytes(table[3..]));
