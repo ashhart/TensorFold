@@ -8,7 +8,7 @@ const dispatch = @import("moe_route_dispatch.zig");
 const tfq6_source = @import("kernel_sources").tfq6;
 
 const runtime = @import("metal_tfq6_sources.zig");
-const source = runtime.source;
+pub const source = runtime.source;
 const block_source = runtime.block_source;
 const group_source = runtime.group_source;
 const checks = @import("metal_tfq6_check.zig");
