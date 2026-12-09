@@ -14,35 +14,70 @@ pub fn pool(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]cons
 pub fn poolCached(a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     return poolForCached(@import("sys").windows, Sources, a, io, ctx, cached, problem);
 }
+/// A cold open's pool before its load: unified Linux waits for an earlier process's release to settle (#7189).
+pub fn poolSettled(a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolSettledFor(@import("sys").windows, Sources, a, io, ctx, problem);
+}
 const Sources = struct {
     pub const procText = budget.procText;
     pub const env = getenv;
+    /// Between a pool's readings while its host's free figure still climbs.
+    pub fn settle(io: std.Io) void {
+        std.Io.sleep(io, .fromMilliseconds(settle_interval_ms), .awake) catch {};
+    }
 };
 /// The served pool decision with only the OS and host probes supplied by a fixture.
 pub fn poolFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
     return poolForCached(windows, Host, a, io, ctx, 0, problem);
 }
 pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, false, a, io, ctx, cached, problem);
+}
+/// `poolSettled` over a fixture, whose `settle` stands in for the wait between readings.
+pub fn poolSettledFor(comptime windows: bool, comptime Host: type, a: Allocator, io: std.Io, ctx: *const cuda.Context, problem: *[]const u8) !?budget.Pool {
+    return poolWith(windows, Host, true, a, io, ctx, 0, problem);
+}
+/// One reading, or with `wait` the settled one; only a unified Linux host that counts procfs probes or sleeps.
+fn poolWith(comptime windows: bool, comptime Host: type, comptime wait: bool, a: Allocator, io: std.Io, ctx: *const cuda.Context, cached: u64, problem: *[]const u8) !?budget.Pool {
     const unified = (try ctx.attribute(.integrated)) != 0;
-    const card = try ctx.memInfo();
+    var card = try ctx.memInfo();
     const counts_text = Host.env("TENSORFOLD_UNIFIED_HOST_COUNTS");
     const wsl_pool = budget.wslPool(counts_text, Host.env("WSL_DISTRO_NAME")) catch {
         problem.* = try @import("sys").environment.describe(a, "TENSORFOLD_UNIFIED_HOST_COUNTS", counts_text.?);
         return null;
     };
     const host_counts = budget.hostCounts(unified, windows, wsl_pool);
-    const text = if (host_counts) Host.procText(a, io, "/proc/meminfo") else null;
-    defer if (text) |bytes| a.free(bytes);
-    // read after MemAvailable, which the lists drain into: a page moving in between is missed, not counted twice
-    const zones = if (host_counts) Host.procText(a, io, "/proc/zoneinfo") else null;
-    defer if (zones) |bytes| a.free(bytes);
-    const measured = budget.counts(host_counts, .{ .total = card.total, .available = card.free }, text) catch {
-        problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
-        return null;
-    };
-    const available = budget.counting(measured, zones);
-    const free = budget.boundFree(host_counts, available.available, card.free, cached);
-    const total = available.total;
+    var measured: budget.MemInfo = .{ .total = card.total, .available = card.free };
+    var counted = measured;
+    if (host_counts) {
+        var host = hostCounted(Host, a, io, .{ .total = card.total, .available = card.free }) catch {
+            problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
+            return null;
+        };
+        if (wait) {
+            std.log.info("the CUDA host reads {d:.2} GiB free", .{toGib(host.counted.available)});
+            // a rising reading is the previous server still releasing its memory (#7189): wait for it to settle
+            var waited: u64 = 0;
+            while (waited < settle_ms) : (waited += settle_interval_ms) {
+                Host.settle(io);
+                card = try ctx.memInfo();
+                const next = hostCounted(Host, a, io, .{ .total = card.total, .available = card.free }) catch {
+                    problem.* = "cannot read or parse /proc/meminfo's MemTotal and MemAvailable; refusing CUDA unified-memory admission";
+                    return null;
+                };
+                std.log.info("the CUDA host reads {d:.2} GiB free", .{toGib(next.counted.available)});
+                if (next.counted.available <= host.counted.available +| settle_within) {
+                    host = next;
+                    break;
+                }
+                host = next;
+            }
+        }
+        measured = host.measured;
+        counted = host.counted;
+    }
+    const free = budget.boundFree(host_counts, counted.available, card.free, cached);
+    const total = counted.total;
     const reserve = budget.reserveBytes(Host.env("TENSORFOLD_MEMORY_RESERVE_GIB"), total, unified) catch {
         problem.* = try std.fmt.allocPrint(a, "TENSORFOLD_MEMORY_RESERVE_GIB={s}: a number of GiB from {d} to the memory's size", .{ Host.env("TENSORFOLD_MEMORY_RESERVE_GIB").?, budget.floor(unified).least });
         return null;
@@ -52,6 +87,21 @@ pub fn poolForCached(comptime windows: bool, comptime Host: type, a: Allocator, 
         return null;
     };
     return .{ .free = free, .total = total, .reserve = reserve, .limit = limit, .unified = unified, .parked = free -| measured.available };
+}
+
+// a restart's previous server returns memory over tens of seconds (#7189)
+const settle_interval_ms: u64 = 2_000;
+const settle_within: u64 = 512 << 20;
+const settle_ms: u64 = 30_000;
+
+/// The host's own counts, MemAvailable then its parked pages (a page moving in between is missed, not counted twice).
+fn hostCounted(comptime Host: type, a: Allocator, io: std.Io, card: budget.MemInfo) error{HostMemoryUnavailable}!struct { measured: budget.MemInfo, counted: budget.MemInfo } {
+    const text = Host.procText(a, io, "/proc/meminfo") orelse return error.HostMemoryUnavailable;
+    defer a.free(text);
+    const zones = Host.procText(a, io, "/proc/zoneinfo");
+    defer if (zones) |bytes| a.free(bytes);
+    const measured = try budget.counts(true, card, text);
+    return .{ .measured = measured, .counted = budget.counting(measured, zones) };
 }
 
 /// `F`'s weight bytes on this rank: tensors or files, a split's share, a tower beside; null if tensors are unreadable.

@@ -2,6 +2,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const poolFor = @import("cuda_family_memory.zig").poolFor;
 const poolForCached = @import("cuda_family_memory.zig").poolForCached;
+const poolSettledFor = @import("cuda_family_memory.zig").poolSettledFor;
 const toGib = @import("cuda_family_memory.zig").toGib;
 const cacheBytes = @import("cuda_memory.zig").cacheBytes;
 const t = std.testing;
@@ -13,6 +14,7 @@ const Fake = struct {
     var zones: ?[]const u8 = null;
     var probes: usize = 0;
     var zone_probes: usize = 0;
+    var settles: usize = 0;
     var reserve: ?[:0]const u8 = null; // TENSORFOLD_MEMORY_RESERVE_GIB
     fn attribute(out: *c_int, _: cuda.abi.DeviceAttribute, _: c_int) callconv(.c) cuda.abi.Result {
         out.* = integrated;
@@ -24,13 +26,18 @@ const Fake = struct {
         free.* = card_free;
         return 0;
     }
+    var script: []const ?[]const u8 = &.{}; // when set, the next meminfo probes read these, then `text`
+    pub fn settle(_: std.Io) void {
+        settles += 1;
+    }
     pub fn procText(a: std.mem.Allocator, _: std.Io, path: []const u8) ?[]u8 {
         if (std.mem.eql(u8, path, "/proc/zoneinfo")) {
             zone_probes += 1;
             return a.dupe(u8, zones orelse return null) catch null;
         }
         probes += 1;
-        return a.dupe(u8, text orelse return null) catch null;
+        const body = if (probes <= script.len) script[probes - 1] else text;
+        return a.dupe(u8, body orelse return null) catch null;
     }
     var host_counts: ?[:0]const u8 = null;
     var wsl_distro: ?[:0]const u8 = null;
@@ -301,4 +308,70 @@ test "a vision tower's sizing refusal names the field, from the sizing path too"
     problem = "";
     try t.expect((try memory.weights(Plain, arena.allocator(), t.io, o, &problem)) == null);
     try t.expectEqualStrings("cannot size the vision tower (Hy4VisionFullAttention)", problem);
+}
+
+test "Windows pool: only a cold open waits for a restart still releasing host memory" {
+    var driver: cuda.Driver = undefined;
+    const ctx = unifiedCtx(&driver);
+    var problem: []const u8 = "";
+    const g: u64 = 1 << 30;
+    Fake.missing = false;
+    Fake.integrated = 1;
+    Fake.zones = null;
+    Fake.card_free = 128 << 30;
+    defer Fake.card_free = 40 << 30;
+    Fake.probes = 0;
+    Fake.settles = 0;
+    defer Fake.script = &.{};
+    Fake.script = &.{
+        "MemTotal: 134217728 kB\nMemAvailable: 16777216 kB\n",
+        "MemTotal: 134217728 kB\nMemAvailable: 25165824 kB\n",
+        "MemTotal: 134217728 kB\nMemAvailable: 25165824 kB\n",
+    };
+    // post-load and live probes keep the immediate reading
+    var pool = (try poolFor(false, Fake, t.allocator, t.io, &ctx, &problem)).?;
+    try t.expectEqual(16 * g, pool.free);
+    try t.expectEqual(@as(usize, 1), Fake.probes);
+    try t.expectEqual(@as(usize, 0), Fake.settles);
+    // the previous server's memory is still coming back: cold open reads again while the figure climbs
+    Fake.probes = 0;
+    pool = (try poolSettledFor(false, Fake, t.allocator, t.io, &ctx, &problem)).?;
+    try t.expectEqual(24 * g, pool.free);
+    try t.expectEqual(@as(usize, 3), Fake.probes);
+    try t.expectEqual(@as(usize, 2), Fake.settles);
+    // a figure that falls is not a release still landing: the lower reading stands without more waiting
+    Fake.script = &.{
+        "MemTotal: 134217728 kB\nMemAvailable: 25165824 kB\n",
+        "MemTotal: 134217728 kB\nMemAvailable: 16777216 kB\n",
+    };
+    Fake.probes = 0;
+    Fake.settles = 0;
+    pool = (try poolSettledFor(false, Fake, t.allocator, t.io, &ctx, &problem)).?;
+    try t.expectEqual(16 * g, pool.free);
+    try t.expectEqual(@as(usize, 2), Fake.probes);
+    try t.expectEqual(@as(usize, 1), Fake.settles);
+}
+
+test "Windows pool: a cold open whose free figure keeps climbing is bounded, and the latest reading stands" {
+    var driver: cuda.Driver = undefined;
+    const ctx = unifiedCtx(&driver);
+    var problem: []const u8 = "";
+    const g: u64 = 1 << 30;
+    Fake.missing = false;
+    Fake.integrated = 1;
+    Fake.zones = null;
+    Fake.card_free = 128 << 30;
+    defer Fake.card_free = 40 << 30;
+    Fake.probes = 0;
+    Fake.settles = 0;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var texts: [16]?[]const u8 = undefined;
+    for (&texts, 0..) |*body, i| body.* = try std.fmt.allocPrint(arena.allocator(), "MemTotal: 134217728 kB\nMemAvailable: {d} kB\n", .{(8 + i * 4) << 20});
+    Fake.script = &texts;
+    defer Fake.script = &.{};
+    const pool = (try poolSettledFor(false, Fake, t.allocator, t.io, &ctx, &problem)).?;
+    try t.expectEqual(68 * g, pool.free);
+    try t.expectEqual(@as(usize, 16), Fake.probes);
+    try t.expectEqual(@as(usize, 15), Fake.settles);
 }
