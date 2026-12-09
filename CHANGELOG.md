@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Hexagon**: verify Gemma 4 E4B layer 0 key and value Q4_0 projections on Hexagon CDSP V75 with host fixtures, planted faults, and cycle reductions (#7369).
+
 - **Inkling 2 Small Metal DSpark**: Added Inkling 2 Small BF16 DSpark Metal kernels, speculative drafter integration, and 7-kernel/7-control Metal contract coverage (#5114). Thanks to @trozzelle.
 
 - **Qwen-VL Metal**: Added block-streamed Metal vision encoder reusing a single page-aligned staging buffer with bit-equal parity to the resident tower, purgeable buffer teardown hints, and a 32 MiB iOS attention-scratch cap (#7391). Thanks to @BobClawblaw.
