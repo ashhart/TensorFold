@@ -81,7 +81,7 @@ inline void tfq5_gemm_bf16_body(
             sb[(k0 + 1u) * 16u + out_r1] = wv[5];
             sb[(k0 + 8u) * 16u + out_r1] = wv[6];
             sb[(k0 + 9u) * 16u + out_r1] = wv[7];
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
 
             simdgroup_half8x8 B00, B01, B10, B11;
             simdgroup_load(B00, sb,                 16u);
@@ -101,7 +101,7 @@ inline void tfq5_gemm_bf16_body(
                     simdgroup_multiply_accumulate(blk_acc[m][1], A1, B11, blk_acc[m][1]);
                 }
             }
-            simdgroup_barrier(mem_flags::mem_threadgroup);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
 
         float fsc = float(sc_row[bc]);
@@ -110,10 +110,10 @@ inline void tfq5_gemm_bf16_body(
             if (m * 8u < nb) {
                 simdgroup_store(blk_acc[m][0], sf,      16u);
                 simdgroup_store(blk_acc[m][1], sf + 8u, 16u);
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                threadgroup_barrier(mem_flags::mem_threadgroup);
                 float4 add = *reinterpret_cast<const threadgroup float4*>(sf + r_l * 16u + c4);
                 acc[m] = fma(add, fsc, acc[m]);
-                simdgroup_barrier(mem_flags::mem_threadgroup);
+                threadgroup_barrier(mem_flags::mem_threadgroup);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
