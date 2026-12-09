@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: enable opt-in FP8 E4M3 latent KV cache (`--kv-cache fp8`) on shared KV pages (`TF_KV_PAGES=on|1|all`), keeping BF16 as the default (#6250). Thanks to @Alexbob0.
+
 - DeepSeek-V4.1 prefill hand-off: the host-only library that turns a CUDA prompt state into the neutral bf16/f32 parts of the hand-off and back (record codecs, FP4 packers that refuse a row their format cannot hold exactly, the part plan); nothing calls it yet. The checkpoint name both ends of a hand-off compare now hashes every shard byte as well as the config, index and headers (read once, then from the file-digest cache until a file changes), and a server started for a hand-off refuses to start when its checkpoint cannot be read or checked. The name binds the files the server loaded: each is stamped (device, inode, size, modify and change times) before the load reads a byte, the name is hashed after the load under those stamps, and a file replaced or rewritten in between refuses the start instead of naming another checkpoint (#3563). Thanks to @BlivionIaG.
 
 - Metal: the one-row BF16 matvec computes several outputs per SIMD group and shares their input loads, with identical output (Inkling 2, Spark2.5, Llama).
