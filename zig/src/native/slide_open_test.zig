@@ -46,7 +46,7 @@ pub fn qwen27RopeChecks(comptime open: anytype) !void {
     const a = arena.allocator();
     const io = std.testing.io;
     var why: []const u8 = "";
-    try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "d", .model_type = "qwen3_5", .rope_yarn = 2.0 }, &why)) == null);
+    try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "d", .model_type = "nemotron_h", .rope_yarn = 2.0 }, &why)) == null);
     try std.testing.expectEqualStrings("--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn", why);
     try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "d", .model_type = "qwen3_5", .context = 300000 }, &why)) == null);
     try std.testing.expectEqualStrings("--context 300000 is outside this Qwen checkpoint's 1 to 262,144 tokens", why);
