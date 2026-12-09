@@ -316,7 +316,7 @@ pub const Engine = struct {
             ex_owned = true;
             try @import("cuda_exlr8_weights.zig").load(e, r);
         } else try @import("cuda_engine_tail.zig").loadWeights(e, io, dir, &ck, @intCast(10 * major + minor));
-        if (e.mo) |*m| try m.reserveParts(e);
+        if (e.mo) |*m| try m.prepare(e, @intCast(10 * major + minor));
         try @import("cuda_engine_tail.zig").finishBound(e, io, started, bound);
         return e;
     }
