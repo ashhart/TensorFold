@@ -16,8 +16,8 @@ const experts = 384;
 const top = 8;
 const route_scale: f32 = 8;
 
-const topk_rule = "the 8 largest score + bias, the lower id on ties, a NaN never picked, a pick's value then -inf; " ++
-    "weights score / (sum of the picks' scores + 1e-20) x 8 in fp32";
+const topk_rule = "the 8 largest score + bias, the lower id on ties, a NaN load as -inf (an all-NaN row repeats the " ++
+    "lowest id, weights NaN), a pick's value then -inf; weights score / (sum of the picks' scores + 1e-20) x 8 in fp32";
 
 /// Rows x experts x picks: every row of a call, a block each.
 pub fn topkSpec(unbiased: bool) c.Spec {
@@ -67,6 +67,13 @@ pub const Topk = struct {
             for (0..E / 2) |e| self.scores[2 * E + 2 * e] = -ref.inf;
             for ([_]usize{ 3, 40 }) |e| self.scores[3 * E + e] = ref.inf;
             self.scores[3 * E + 41] = -ref.inf;
+            if (shape.rows >= 5) { // all-NaN row: repeats the lowest id, weights NaN
+                for (self.scores[4 * E ..][0..E]) |*v| v.* = ref.nan;
+            }
+            if (shape.rows >= 6) { // the same with one finite control at id 42: it is the first pick, then the lowest id repeats
+                for (self.scores[5 * E ..][0..E]) |*v| v.* = ref.nan;
+                self.scores[5 * E + 42] = 0.5;
+            }
         }
         const zero = try a.alloc(f32, E);
         defer a.free(zero);
@@ -93,7 +100,10 @@ pub const Topk = struct {
         defer a.free(sel);
         for (0..rows) |r| {
             const sc = self.scores[r * E ..][0..E];
-            for (sel, sc, self.bias) |*v, x, b| v.* = x + b;
+            for (sel, sc, self.bias) |*v, x, b| {
+                const s = x + b;
+                v.* = if (std.math.isNan(s)) -std.math.inf(f32) else s;
+            }
             var ids: [32]usize = undefined;
             var t: f32 = 0;
             for (0..K) |k| {

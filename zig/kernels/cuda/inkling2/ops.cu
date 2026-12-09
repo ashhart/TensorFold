@@ -323,7 +323,7 @@ extern "C" __global__ void __launch_bounds__(kStreamWarps * 32) tf_ink2_rowdot_s
         }
 }
 
-// Router picks per row: top-K of score + bias (ties to the lower id), weights score / sum(scores) * scale (fp32).
+// Router top-K of score + bias per row (ties to the lower id, NaN as -inf), weights score / sum(scores) x scale (fp32).
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __restrict__ scores, const float* __restrict__ bias,
                                                               int* __restrict__ pick, float* __restrict__ wts, int E, int K,
                                                               float scale) {
@@ -337,7 +337,8 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __re
     const int per = (E + blockDim.x - 1) / blockDim.x;
     for (int i = 0; i < per && i < 8; ++i) {
         const int e = threadIdx.x + i * blockDim.x;
-        sel[i] = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        const float s = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        sel[i] = s == s ? s : -INFINITY;
     }
     for (int k = 0; k < K; ++k) {
         float v = -INFINITY;
