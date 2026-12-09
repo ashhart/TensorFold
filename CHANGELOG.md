@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM CUDA: enable opt-in FP8 E4M3 latent KV cache (`--kv-cache fp8`) on shared KV pages (`TF_KV_PAGES=on|1|all`), keeping BF16 as the default (#6250). Thanks to @Alexbob0.
+
 - Metal Qwen3.8-27B: `TF_Q27_INLINE_SUMS=1` computes lane projections' group sums inside the projection on M5 (no separate sums launch), and `TF_Q27_DRAFT_TWINS=1` gives the DFlash2 drafter the verified scalar and paired matmul twins on M3; same outputs, both off by default (#4560).
 
 - CUDA: kernels for Amazon Ergo (its operators and mixed-rate TFQ MoE experts), registered with the kernel contract; serving through the server comes in a later change.
