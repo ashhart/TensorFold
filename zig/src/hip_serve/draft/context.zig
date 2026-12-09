@@ -8,13 +8,16 @@ pub const Segment = hip.draft_ops.Segment;
 /// Drafts a stream holds at most: a block of 16, the ring's padded block (config.ringRows), but its pending row.
 pub const most_held = 15;
 
-/// A stream's context: its layers' key and value ring (device address) over [begin, end), and the chain it holds.
+/// A stream's context: its layers' key/value ring (device address) over [begin, end), and the chain or tree held.
 pub const Ctx = struct {
     ring: u64,
     begin: u64 = 0,
     end: u64 = 0,
     held: [most_held]u32 = undefined,
     held_n: usize = 0,
+    parents: [most_held]i32 = undefined,
+    own: [most_held]f64 = undefined,
+    grown: usize = 0,
 
     /// The context emptied, its ring kept.
     pub fn clear(ctx: *Ctx) void {
@@ -70,19 +73,20 @@ pub fn causalMask(block: usize, out: []u32) !void {
 }
 
 /// What a frame needs of the config.
-pub const Shape = struct { block: usize, vocab: usize, mask: u32 };
+pub const Shape = struct { block: usize, vocab: usize, mask: u32, max_depth: usize = 0 };
 
 /// A frame's ids (pending, then masks), rope positions (the context's end + m % block) and segments, checked.
 pub fn stage(s: Shape, items: []const dr.Hold, contexts: []const *Ctx, ids: []u32, pos: []i32, segs: []Segment) !void {
     const rows = items.len * s.block;
     if (items.len == 0 or contexts.len != items.len or ids.len < rows or pos.len < rows or segs.len < items.len)
         return error.BadDraftFrame;
+    const depth_limit = if (s.max_depth > 0) s.max_depth else s.block - 1;
     for (items, contexts, 0..) |it, ctx, index| {
         if (it.position == 0 or ctx.end != it.position - 1 or ctx.begin > ctx.end) return error.DraftContextBehind;
         if (it.position + s.block > std.math.maxInt(i32)) return error.PositionTooFar;
         // a tree's mask has to keep each row's own key first: a row that sees no key comes out of the merge as NaN
         if (it.lanes != null) return error.TreesUnsupported;
-        if (it.pending >= s.vocab or it.depth > s.block - 1) return error.BadDraftFrame;
+        if (it.pending >= s.vocab or it.depth > depth_limit) return error.BadDraftFrame;
         for (contexts[0..index]) |prior| {
             if (ctx == prior or ctx.ring == prior.ring) return error.OverlappingDraftContexts;
         }
