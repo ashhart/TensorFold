@@ -16,13 +16,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// TF_KV_SHARE at load: on; off where it could keep (unset, no prompt cache); or cannot (no pages, ranks).
         pub const Decision = enum { cannot, off, on };
 
-        /// TF_KV_SHARE's one load decision: states asked, on pages, one rank, a prompt cache, no states kept mid-pass.
-        pub fn decide(states: usize, page_tokens: usize, tp: usize, cache_gib: ?f64, in_pass: ?bool) !Decision {
+        /// TF_KV_SHARE's load decision: states asked, pages, one rank, a prompt cache, no mid-pass keeps, no drafter.
+        pub fn decide(states: usize, page_tokens: usize, tp: usize, cache_gib: ?f64, in_pass: ?bool, drafter: bool) !Decision {
             if (states == 0) return if (tp != 1 or page_tokens == 0) .cannot else .off;
             if (tp != 1) return error.FlashNextShareOnRanks; // rank 0's pool alone would hold the prompts
             if (page_tokens == 0) return error.FlashNextShareNeedsPages;
             if (cache_gib) |g| if (g <= 0) return .off; // --prompt-cache-gib 0: no store, so no share
             if (in_pass == true) return error.FlashNextShareInPass; // its states keep in held pages at the pass's marks
+            if (drafter) return error.FlashNextShareWithDrafter; // a kept state holds no DFlash2 ring
             return .on;
         }
 

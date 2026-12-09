@@ -27,14 +27,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (o.tp != 1 and o.tp != 2) return error.FlashNextRanksOverTwo;
             if (o.rank >= o.tp) return error.BadRank;
             const page_tokens = try @import("cuda_kv_lanes.zig").NS(S).paging();
-            // TF_KV_SHARE, decided once: refused on ranks, without pages or with in-pass keeps; off without a cache
+            const use_dflash = o.drafts and o.drafter != null;
+            // TF_KV_SHARE once: refused on ranks, without pages, with in-pass keeps or a drafter; off without a cache
             const in_pass = @import("cuda_lanes_snap.zig").NS(S).keepInPassSet();
-            const decision = try @import("cuda_lanes_share.zig").NS(S).decide(try @import("core").kv_prompts.sharing(), page_tokens, o.tp, o.prompt_cache_gib, in_pass);
+            const decision = try @import("cuda_lanes_share.zig").NS(S).decide(try @import("core").kv_prompts.sharing(), page_tokens, o.tp, o.prompt_cache_gib, in_pass, use_dflash);
             const share = decision == .on;
             // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
-            const use_dflash = o.drafts and o.drafter != null;
             if (use_dflash and !flashnext_geom.isQwen4Moe(S)) return error.UnsupportedDFlash2Target;
             if (use_dflash and o.tp != 1) return error.FlashNextDrafterRanksUnsupported;
             if (use_dflash and o.slide) return error.FlashNextDrafterSlideUnsupported;

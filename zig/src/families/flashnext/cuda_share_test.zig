@@ -39,20 +39,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ seq.conv, seq.state, (&seq.tail)[0..1] };
         }
 
-        test "Flash Next share: the load decides once: states asked, pages, one rank, a prompt cache; else refused by name, or off" {
+        test "Flash Next share: the load decides once: states asked, pages, one rank, a prompt cache, no drafter; else refused or off" {
             const Decision = share.Decision;
-            try t.expectEqual(Decision.on, try share.decide(4, 256, 1, null, null));
-            try t.expectEqual(Decision.on, try share.decide(4, 256, 1, 2, false)); // KEEP_INPASS=0: cut at marks anyway
+            try t.expectEqual(Decision.on, try share.decide(4, 256, 1, null, null, false));
+            try t.expectEqual(Decision.on, try share.decide(4, 256, 1, 2, false, false)); // KEEP_INPASS=0: cut at marks anyway
             // --prompt-cache-gib 0: no store, so share off, like other families without one; the host reads this
-            try t.expectEqual(Decision.off, try share.decide(4, 256, 1, 0, null));
-            try t.expectEqual(Decision.off, try share.decide(4, 256, 1, 0, true));
-            try t.expectEqual(Decision.off, try share.decide(0, 256, 1, null, true)); // unset: off where it could keep
-            try t.expectEqual(Decision.cannot, try share.decide(0, 256, 2, null, null)); // unset: never
-            try t.expectEqual(Decision.cannot, try share.decide(0, 0, 1, null, null));
-            try t.expectError(error.FlashNextShareNeedsPages, share.decide(4, 0, 1, null, null)); // never copies
-            try t.expectError(error.FlashNextShareNeedsPages, share.decide(4, 0, 1, 0, null));
-            try t.expectError(error.FlashNextShareOnRanks, share.decide(4, 256, 2, null, null));
-            try t.expectError(error.FlashNextShareInPass, share.decide(4, 256, 1, null, true)); // never quietly ignored
+            try t.expectEqual(Decision.off, try share.decide(4, 256, 1, 0, null, false));
+            try t.expectEqual(Decision.off, try share.decide(4, 256, 1, 0, true, false));
+            try t.expectEqual(Decision.off, try share.decide(0, 256, 1, null, true, false)); // unset: off where it could keep
+            try t.expectEqual(Decision.cannot, try share.decide(0, 256, 2, null, null, false)); // unset: never
+            try t.expectEqual(Decision.cannot, try share.decide(0, 0, 1, null, null, false));
+            try t.expectError(error.FlashNextShareNeedsPages, share.decide(4, 0, 1, null, null, false)); // never copies
+            try t.expectError(error.FlashNextShareNeedsPages, share.decide(4, 0, 1, 0, null, false));
+            try t.expectError(error.FlashNextShareOnRanks, share.decide(4, 256, 2, null, null, false));
+            try t.expectError(error.FlashNextShareInPass, share.decide(4, 256, 1, null, true, false)); // never quietly ignored
+            try t.expectError(error.FlashNextShareWithDrafter, share.decide(4, 256, 1, null, null, true)); // nor a drafter
+            try t.expectEqual(Decision.off, try share.decide(4, 256, 1, 0, null, true));
+            try t.expectEqual(Decision.off, try share.decide(0, 256, 1, null, null, true));
         }
 
         test "Flash Next share: at --parallel 1 the one stream's window is pages set aside first, under a page past its own window" {
@@ -80,7 +83,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer cuda.completion.drain(&d, e.stream.*, "the test driver must drain before it leaves");
             const l = pages.layout(64, 16, null, 0);
             for ([_]?f64{ null, 0 }) |cache| {
-                const on = try share.decide(4, 16, 1, cache, null) == .on;
+                const on = try share.decide(4, 16, 1, cache, null, false) == .on;
                 var st: pages.State = .{ .layout = if (on) pages.ownStates(l) else l, .share = on };
                 try st.attach(t.allocator, &e, 64, 2, 3 * l.runPages() + 16, null, null);
                 defer st.pool.?.deinit();
@@ -362,7 +365,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(u64, 0xa), q.images[0].hash);
         }
 
-        test "Flash Next share: TF_KV_SHARE on ranks, without pages or with in-pass keeps is refused at load, before any read" {
+        test "Flash Next share: TF_KV_SHARE on ranks, without pages, with in-pass keeps or --drafter is refused at load, before any read" {
             if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
             const env = @import("sys").env;
             const names = [_][*:0]const u8{ "TF_KV_SHARE", "TF_FLASHNEXT_KV_PAGES", "TF_FLASHNEXT_KEEP_INPASS" };
@@ -379,7 +382,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // every driver entry point undefined: the refusal comes before the first call
             var driver: cuda.Driver = undefined;
             const ctx: cuda.Context = .{ .d = &driver, .device = 0, .handle = null };
-            const Case = struct { share: ?[*:0]const u8, pages: ?[*:0]const u8, tp: usize, cache: ?f64 = null, in_pass: ?[*:0]const u8 = null, refused: ?anyerror };
+            const Case = struct { share: ?[*:0]const u8, pages: ?[*:0]const u8, tp: usize, cache: ?f64 = null, in_pass: ?[*:0]const u8 = null, drafter: ?[]const u8 = null, refused: ?anyerror };
             for ([_]Case{
                 .{ .share = "4", .pages = null, .tp = 1, .refused = error.FlashNextShareNeedsPages },
                 .{ .share = "4", .pages = null, .tp = 1, .cache = 0, .refused = error.FlashNextShareNeedsPages },
@@ -391,10 +394,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .{ .share = "4", .pages = "256", .tp = 1, .in_pass = "0", .refused = null },
                 .{ .share = "4", .pages = "256", .tp = 1, .in_pass = "1", .cache = 0, .refused = null }, // off
                 .{ .share = null, .pages = "256", .tp = 1, .in_pass = "1", .refused = null },
+                .{ .share = "4", .pages = "256", .tp = 1, .drafter = "df2", .refused = error.FlashNextShareWithDrafter },
+                .{ .share = "4", .pages = "256", .tp = 1, .cache = 0, .drafter = "df2", .refused = null }, // off
             }) |c| {
                 for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
-                const got = @import("cuda_launch.zig").native.open(t.allocator, t.io, &ctx, "no-such-checkpoint", null, .{ .context = 4096, .drafts = false, .tp = c.tp, .prompt_cache_gib = c.cache });
-                if (c.refused) |e| try t.expectError(e, got) else try t.expect(if (got) |_| false else |e| e != error.FlashNextShareOnRanks and e != error.FlashNextShareNeedsPages and e != error.FlashNextShareInPass);
+                const F = @import("cuda_launch.zig").native;
+                if (c.drafter != null and !F.takes_drafter) continue; // --drafter: a -Dflashnext-qwen4-moe build's cases
+                const got = F.open(t.allocator, t.io, &ctx, "no-such-checkpoint", null, .{ .context = 4096, .drafts = c.drafter != null, .drafter = c.drafter, .tp = c.tp, .prompt_cache_gib = c.cache });
+                const named = [_]anyerror{ error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass, error.FlashNextShareWithDrafter };
+                if (c.refused) |e| try t.expectError(e, got) else try t.expect(if (got) |_| false else |e| std.mem.indexOfScalar(anyerror, &named, e) == null);
             }
         }
     };
