@@ -98,11 +98,13 @@
     "TF_Q27_DFLASH_ABSORB_BATCH",
     "TF_Q27_DFLASH_ADAPTIVE_BLOCK",
     "TF_Q27_DRAFT_SLOTS",
+    "TF_Q27_DRAFT_TWINS",
     "TF_Q27_FIVE_BYTES",
     "TF_Q27_FLAT_GLUE",
     "TF_Q27_GEMM",
     "TF_Q27_GPU_SEEDED_DRAW",
     "TF_Q27_IDLE_RELEASE",
+    "TF_Q27_INLINE_SUMS",
     "TF_Q27_KV_GROW",
     "TF_Q27_METAL4",
     "TF_Q27_MTP_GPU_PICK",
@@ -1771,6 +1773,23 @@
       "family": "qwen35"
     },
     {
+      "name": "TF_Q27_DRAFT_TWINS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: paired DFlash drafter matmul twins on Metal",
+      "selector": "zig/src/families/qwen27/dflash/runtime_backend.zig:128",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
       "name": "TF_Q27_FIVE_BYTES",
       "kind": "environment",
       "backends": [
@@ -1813,6 +1832,23 @@
       "default": "0",
       "host": "device-only: Metal GPU software binary64 seeded sampler over host libm",
       "selector": "zig/src/families/qwen27/gpu_draw.zig:68",
+      "alternatives": [
+        {
+          "value": "1",
+          "expect": "equal"
+        }
+      ],
+      "family": "qwen35"
+    },
+    {
+      "name": "TF_Q27_INLINE_SUMS",
+      "kind": "environment",
+      "backends": [
+        "metal"
+      ],
+      "default": "0",
+      "host": "device-only: inline Q4 lane sums on Metal tensor units",
+      "selector": "zig/src/families/qwen27/model.zig:220",
       "alternatives": [
         {
           "value": "1",
