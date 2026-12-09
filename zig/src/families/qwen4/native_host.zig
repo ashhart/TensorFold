@@ -162,19 +162,26 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
-                const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
-                h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
-                    if (err == error.Qwen4PathDoesNotFit) {
-                        if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
-                        if (!o.lanes_fixed) continue;
-                    }
-                    return err;
-                };
-                break;
+                const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
+                const pw_start: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
+                const prefill_candidates: []const usize = if (comptime E.Gpu.kind == .metal) metal_pw[pw_start..] else &.{0};
+                var opened = false;
+                for (prefill_candidates) |pw| {
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
+                        if (err == error.Qwen4PathDoesNotFit) continue;
+                        return err;
+                    };
+                    opened = true;
+                    break;
+                }
+                if (opened) break;
+                if (@hasDecl(P, "fitHint")) if (o.lanes_fixed or streams == 1) P.fitHint(a, io, o, &c, room, p);
+                if (o.lanes_fixed) return error.Qwen4PathDoesNotFit;
             }
             const e = h.e orelse return error.Qwen4PathDoesNotFit;
             if (e.mapped_selection) |selection| cache = selection.cache;
-            h.d = try platform.drawer(a, e.c.vocab, e.plan.rows, e.o.streams);
+            h.d = try platform.drawer(a, e.c.vocab, try @import("native_admission.zig").verifyRows(e.o), e.o.streams);
             h.drawer_ready = true;
             h.adapter = try A.init(a, e, &h.d);
             h.adapter_ready = true;
@@ -225,7 +232,8 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var state = e.slots[0].state;
             state.pos = 1;
             const draft_sources: Api.DraftSources = if (has_draft and h.dflash != null) .{ .drafter = .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter.? } } else .{};
-            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = 16, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (c.quant.mode == .exl3) "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows" else if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
+            const prefill_step: u32 = @intCast(@import("native_admission.zig").prefillWindow(e.o));
+            h.host = Api.LaneHost.init(a, io, &h.core, .{ .name = "qwen4", .lanes = @intCast(e.o.streams), .context_window = @intCast(e.o.capacity), .context_fitted = e.o.capacity != cap, .structures = true, .penalties = @hasDecl(D, "penalize"), .prefill_step = prefill_step, .vision = vision_offer, .prompt_cache = cache > 0, .warm_turns = cache > 0, .plain_only = !o.drafts, .draft_sources = draft_sources, .prompt_cache_capacity = .{ .budget_bytes = cache, .minimum_state_bytes = try A.Snap.charge(&state) }, .policy = if (c.quant.mode == .exl3) "Qwen4 MoE, EXL3 projections and experts with disk-mapped n-gram rows" else if (e.reader.stats.shared_expert == .tfp6) "Qwen4 MoE, TFP6 routed and shared experts with checkpoint-flagged A8" else if (if (@hasField(E, "expert_identity")) e.expert_identity != null else false) "Qwen4 MoE, EXLR8 routed units with bf16 activations" else if (c.experts > 0) "Qwen4 MoE, TFQ5 routed weights with bf16 activations" else "Qwen4 dense, stored weights with bf16 activations" });
             h.host.health = .{ .ctx = h, .read = healthy };
             h.host.explain = .{ .ctx = h, .text = explain };
             h.host.cache = if (cache > 0) &h.store else null;

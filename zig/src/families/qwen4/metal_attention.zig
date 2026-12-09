@@ -5,6 +5,10 @@ const generation = @import("metal_attention_source.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
+pub const flash_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/qsa_flash_nax.metal");
+const FlashArgs = extern struct { rows: u32, start: u32, heads: u32, kv: u32, proj_w: u32, round_mid: u32, scale: f32, pad0: u32 = 0 };
+const SparseArgs = extern struct { rows: u32, heads: u32, kv: u32, proj_w: u32, ids_stride: u32, round_mid: u32, scale: f32, pad0: u32 = 0 };
+const IdxScoresArgs = extern struct { rows: u32, nb: u32, widest: u32, top: u32 };
 pub const Sizes = struct { bytes: [18]usize, score_stride: usize };
 pub fn sizes(g: qsa.Geometry, p: qsa.Call) !Sizes {
     try generation.validate(g);
@@ -26,6 +30,9 @@ pub fn Kernels(comptime metal: type) type {
         geometry: qsa.Geometry,
         pipes: [6]metal.Pipeline = undefined,
         mrope_pipes: [2]metal.Pipeline = undefined,
+        flash_nax: ?metal.Pipeline = null,
+        sparse_nax: ?metal.Pipeline = null,
+        idx_scores_nax: ?metal.Pipeline = null,
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
@@ -50,10 +57,29 @@ pub fn Kernels(comptime metal: type) type {
                 out.mrope_count += 1;
                 if (out.mrope_pipes[i].maxThreads() < n or out.mrope_pipes[i].simdWidth() != 32) return error.Qwen4AttentionThreads;
             }
+            if (comptime @hasDecl(metal.Device, "tensorUnits") and @hasDecl(metal.Library, "fromSourceNoLog") and @hasDecl(metal.Pipeline, "initOptional")) {
+                if (device.tensorUnits()) {
+                    if (metal.Library.fromSourceNoLog(device, flash_nax_source, metal.CompileOptions.mlx())) |flib| {
+                        defer flib.deinit();
+                        if (metal.Pipeline.initOptional(device, flib, "qwen4_qsa_flash_nax", false)) |fp| {
+                            if (fp.maxThreads() >= 128) out.flash_nax = fp else fp.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.initOptional(device, flib, "qwen4_qsa_sparse_flash_nax", false)) |sp| {
+                            if (sp.maxThreads() >= 128) out.sparse_nax = sp else sp.deinit();
+                        } else |_| {}
+                        if (metal.Pipeline.initOptional(device, flib, "qwen4_qsa_idx_scores_nax", false)) |ip| {
+                            if (ip.maxThreads() >= 128) out.idx_scores_nax = ip else ip.deinit();
+                        } else |_| {}
+                    } else |_| {}
+                }
+            }
             return out;
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            if (k.idx_scores_nax) |ip| ip.deinit();
+            if (k.sparse_nax) |sp| sp.deinit();
+            if (k.flash_nax) |fp| fp.deinit();
             for (k.mrope_pipes[0..k.mrope_count]) |pipe| pipe.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
             k.* = undefined;
@@ -64,10 +90,51 @@ pub fn Kernels(comptime metal: type) type {
         fn ints(e: metal.ComputeEncoder, values: []const i32, index: usize) void {
             e.setBytes(std.mem.sliceAsBytes(values), index);
         }
+        fn intsSlot(meta: ?metal.Buffer, stride: usize, e: metal.ComputeEncoder, slot: usize, values: []const i32, index: usize) !void {
+            if (values.len <= 1024) {
+                e.setBytes(std.mem.sliceAsBytes(values), index);
+                return;
+            }
+            if (comptime !@hasDecl(metal.Buffer, "contents")) return error.Qwen4AttentionBuffer;
+            const mb = meta orelse return error.Qwen4AttentionBuffer;
+            const off = slot * stride * @sizeOf(i32);
+            const src = std.mem.sliceAsBytes(values);
+            @memcpy(mb.contents()[off .. off + src.len], src);
+            e.setBuffer(mb, off, index);
+        }
+        const CacheArgs = extern struct { rows: u32, start: u32, kv: u32, proj_w: u32, index_dim: u32, v_off: u32, ik_off: u32, write_k: u32 = 1 };
+        const MergeArgs = extern struct { rows: u32, heads: u32, parts: u32, proj_w: u32, round_mid: u32, pad0: u32 = 0 };
         pub fn encode(k: *const Self, session: anytype, p: qsa.Call, v: [18]View) !void {
-            return k.encodeMrope(session, p, v, null);
+            return k.encodeFastMrope(session, p, v, null, null, null, 0, false, null);
         }
         pub fn encodeMrope(k: *const Self, session: anytype, p: qsa.Call, v: [18]View, mrope: ?Mrope) !void {
+            return k.encodeFastMrope(session, p, v, null, null, null, 0, false, mrope);
+        }
+        pub fn encodeFast(
+            k: *const Self,
+            session: anytype,
+            p: qsa.Call,
+            v: [18]View,
+            cache_pipe: ?metal.Pipeline,
+            merge_pipe: ?metal.Pipeline,
+            gated_out: ?View,
+            round_mid: u32,
+            need_scores: bool,
+        ) !void {
+            return k.encodeFastMrope(session, p, v, cache_pipe, merge_pipe, gated_out, round_mid, need_scores, null);
+        }
+        pub fn encodeFastMrope(
+            k: *const Self,
+            session: anytype,
+            p: qsa.Call,
+            v: [18]View,
+            cache_pipe: ?metal.Pipeline,
+            merge_pipe: ?metal.Pipeline,
+            gated_out: ?View,
+            round_mid: u32,
+            need_scores: bool,
+            mrope: ?Mrope,
+        ) !void {
             const g = k.geometry;
             const z = try sizes(g, p);
             const plan = try Plan.init(g, p);
@@ -88,34 +155,63 @@ pub fn Kernels(comptime metal: type) type {
                 const y = ranges[j];
                 if (if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len) return error.Qwen4AttentionAlias;
             };
+            const direct_k = cache_pipe != null and !need_scores;
+            const k_dst: View = if (direct_k) .{
+                .buffer = v[8].buffer,
+                .offset = v[8].offset + p.start * g.kv * 256 * 2,
+                .len = p.rows * g.kv * 256 * 2,
+            } else v[7];
+            const meta: ?metal.Buffer = if (comptime @hasDecl(metal.Device, "buffer"))
+                if (p.rows > 1024) try k.device.buffer(5 * p.rows * @sizeOf(i32), metal.ResourceOptions.shared) else null
+            else
+                null;
+            defer if (comptime @hasDecl(metal.Buffer, "deinit")) if (meta) |mb| mb.deinit();
             var e = try session.encoder();
             if (mrope) |mr| {
                 if (mr.pos3.len < p.rows * 3) return error.Qwen4AttentionBuffer;
                 e.setPipeline(k.mrope_pipes[0]);
-                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], v[7], v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
+                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], k_dst, v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
                 ints(e, mr.pos3[0 .. p.rows * 3], 1);
             } else {
                 e.setPipeline(k.pipes[0]);
-                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], v[7], v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
-                ints(e, plan.positions[0..p.rows], 1);
+                bind(e, &.{ v[0], v[1], v[2], v[3], v[5], v[6], k_dst, v[10] }, &.{ 0, 2, 3, 4, 6, 7, 8, 9 });
+                try intsSlot(meta, p.rows, e, 0, plan.positions[0..p.rows], 1);
             }
             e.setBytes(std.mem.asBytes(&p.eps), 5);
             e.dispatchGroups(metal.Size.of(1, g.heads + g.kv + g.index_heads, p.rows), metal.Size.of(256, 1, 1));
-            e.barrier();
-            const kv_row = g.kv * 256 * 2;
-            try session.copy(v[8].buffer, v[8].offset + p.start * kv_row, v[7].buffer, v[7].offset, p.rows * kv_row);
-            for (0..p.rows) |r| {
-                const pack_row = v[0].offset + r * g.projectionWidth() * 2;
-                try session.copy(v[9].buffer, v[9].offset + (p.start + r) * kv_row, v[0].buffer, pack_row + (2 * g.heads + g.kv) * 256 * 2, kv_row);
-                try session.copy(v[11].buffer, v[11].offset + (p.start + r) * g.index_dim * 2, v[0].buffer, pack_row + (2 * (g.heads + g.kv) * 256 + g.index_heads * g.index_dim) * 2, g.index_dim * 2);
+            if (!direct_k) e.barrier();
+            if (cache_pipe) |cp| {
+                const ca: CacheArgs = .{
+                    .rows = @intCast(p.rows),
+                    .start = @intCast(p.start),
+                    .kv = @intCast(g.kv),
+                    .proj_w = @intCast(g.projectionWidth()),
+                    .index_dim = @intCast(g.index_dim),
+                    .v_off = @intCast((2 * g.heads + g.kv) * 256),
+                    .ik_off = @intCast(2 * (g.heads + g.kv) * 256 + g.index_heads * g.index_dim),
+                    .write_k = @intFromBool(!direct_k),
+                };
+                e.setPipeline(cp);
+                bind(e, &.{ v[0], v[7], v[8], v[9], v[11] }, &.{ 0, 1, 2, 3, 4 });
+                e.setBytes(std.mem.asBytes(&ca), 5);
+                e.dispatchGroups(metal.Size.of(g.kv + 1, p.rows, 1), metal.Size.of(256, 1, 1));
+                e.barrier();
+            } else {
+                const kv_row = g.kv * 256 * 2;
+                try session.copy(v[8].buffer, v[8].offset + p.start * kv_row, v[7].buffer, v[7].offset, p.rows * kv_row);
+                for (0..p.rows) |r| {
+                    const pack_row = v[0].offset + r * g.projectionWidth() * 2;
+                    try session.copy(v[9].buffer, v[9].offset + (p.start + r) * kv_row, v[0].buffer, pack_row + (2 * g.heads + g.kv) * 256 * 2, kv_row);
+                    try session.copy(v[11].buffer, v[11].offset + (p.start + r) * g.index_dim * 2, v[0].buffer, pack_row + (2 * (g.heads + g.kv) * 256 + g.index_heads * g.index_dim) * 2, g.index_dim * 2);
+                }
+                e = try session.encoder();
             }
-            e = try session.encoder();
             if (plan.pool_count > 0) {
-                const first: i32 = @intCast(plan.first_pool);
                 if (mrope) |mr| {
                     if (mr.block_pos3.len < plan.pool_count * 3) return error.Qwen4AttentionBuffer;
                     e.setPipeline(k.mrope_pipes[1]);
                     bind(e, &.{ v[11], v[4], v[5] }, &.{ 0, 2, 4 });
+                    const first: i32 = @intCast(plan.first_pool);
                     e.setBytes(std.mem.asBytes(&first), 1);
                     e.setBytes(std.mem.asBytes(&p.eps), 3);
                     e.setBuffer(v[12].buffer, v[12].offset + plan.first_pool * g.index_dim * 2, 5);
@@ -123,6 +219,7 @@ pub fn Kernels(comptime metal: type) type {
                 } else {
                     e.setPipeline(k.pipes[1]);
                     bind(e, &.{ v[11], v[4], v[5] }, &.{ 0, 2, 4 });
+                    const first: i32 = @intCast(plan.first_pool);
                     e.setBytes(std.mem.asBytes(&first), 1);
                     e.setBytes(std.mem.asBytes(&p.eps), 3);
                     e.setBuffer(v[12].buffer, v[12].offset + plan.first_pool * g.index_dim * 2, 5);
@@ -132,36 +229,114 @@ pub fn Kernels(comptime metal: type) type {
             }
             // Scores and select write only for rows past top complete blocks, and parts reads ids only there.
             var widest: usize = 0;
-            for (plan.complete[0..p.rows], plan.sparse[0..p.rows]) |blocks, sparse| {
-                if (sparse != 0) widest = @max(widest, @as(usize, @intCast(blocks)));
+            if (need_scores) {
+                widest = z.score_stride;
+            } else {
+                for (plan.complete[0..p.rows], plan.sparse[0..p.rows]) |blocks, sparse| {
+                    if (sparse != 0) widest = @max(widest, @as(usize, @intCast(blocks)));
+                }
             }
             if (widest > 0) {
                 const shape = [_]i32{ @intCast(p.rows), @intCast(z.score_stride) };
-                e.setPipeline(k.pipes[2]);
-                bind(e, &.{ v[10], v[12], v[13] }, &.{ 0, 2, 5 });
-                ints(e, &.{@intCast(p.rows)}, 1);
-                ints(e, &.{@intCast(z.score_stride)}, 3);
-                ints(e, plan.complete[0..p.rows], 4);
-                e.dispatchGroups(metal.Size.of((widest + 7) / 8, (p.rows + 7) / 8, 1), metal.Size.of(256, 1, 1));
+                if (p.rows >= 16 and g.index_heads == 4 and g.index_dim == 128 and !need_scores) {
+                    if (k.idx_scores_nax) |ip| {
+                        const ia: IdxScoresArgs = .{
+                            .rows = @intCast(p.rows),
+                            .nb = @intCast(z.score_stride),
+                            .widest = @intCast(widest),
+                            .top = @intCast(g.top),
+                        };
+                        e.setPipeline(ip);
+                        bind(e, &.{ v[10], v[12], v[13] }, &.{ 0, 1, 3 });
+                        try intsSlot(meta, p.rows, e, 1, plan.complete[0..p.rows], 2);
+                        e.setBytes(std.mem.asBytes(&ia), 4);
+                        e.dispatchGroups(metal.Size.of((widest + 63) / 64, (p.rows + 15) / 16, 1), metal.Size.of(128, 1, 1));
+                    } else {
+                        e.setPipeline(k.pipes[2]);
+                        bind(e, &.{ v[10], v[12], v[13] }, &.{ 0, 2, 5 });
+                        ints(e, &.{@intCast(p.rows)}, 1);
+                        ints(e, &.{@intCast(z.score_stride)}, 3);
+                        try intsSlot(meta, p.rows, e, 1, plan.complete[0..p.rows], 4);
+                        e.dispatchGroups(metal.Size.of((widest + 7) / 8, (p.rows + 7) / 8, 1), metal.Size.of(256, 1, 1));
+                    }
+                } else {
+                    e.setPipeline(k.pipes[2]);
+                    bind(e, &.{ v[10], v[12], v[13] }, &.{ 0, 2, 5 });
+                    ints(e, &.{@intCast(p.rows)}, 1);
+                    ints(e, &.{@intCast(z.score_stride)}, 3);
+                    try intsSlot(meta, p.rows, e, 1, plan.complete[0..p.rows], 4);
+                    e.dispatchGroups(metal.Size.of((widest + 7) / 8, (p.rows + 7) / 8, 1), metal.Size.of(256, 1, 1));
+                }
                 e.barrier();
                 e.setPipeline(k.pipes[3]);
                 bind(e, &.{ v[13], v[14] }, &.{ 0, 4 });
                 ints(e, &shape, 1);
-                ints(e, plan.complete[0..p.rows], 2);
-                ints(e, plan.ends[0..p.rows], 3);
+                try intsSlot(meta, p.rows, e, 1, plan.complete[0..p.rows], 2);
+                try intsSlot(meta, p.rows, e, 2, plan.ends[0..p.rows], 3);
                 e.dispatchGroups(metal.Size.of(p.rows, 1, 1), metal.Size.of(1024, 1, 1));
                 e.barrier();
             }
+            if (widest == 0 and p.rows >= 32 and !need_scores) if (k.flash_nax) |fp| if (gated_out) |go| {
+                const fa: FlashArgs = .{
+                    .rows = @intCast(p.rows),
+                    .start = @intCast(p.start),
+                    .heads = @intCast(g.heads),
+                    .kv = @intCast(g.kv),
+                    .proj_w = @intCast(g.projectionWidth()),
+                    .round_mid = round_mid,
+                    .scale = 0.0625,
+                };
+                e.setPipeline(fp);
+                bind(e, &.{ v[6], v[8], v[9], v[0], go }, &.{ 0, 1, 2, 3, 4 });
+                e.setBytes(std.mem.asBytes(&fa), 5);
+                e.dispatchGroups(metal.Size.of(g.heads, (p.rows + 31) / 32, 1), metal.Size.of(128, 1, 1));
+                e.barrier();
+                return;
+            };
+            if (widest > 0 and p.rows >= 32 and !need_scores and g.heads / g.kv <= 8) if (k.sparse_nax) |sp| if (gated_out) |go| {
+                const sa: SparseArgs = .{
+                    .rows = @intCast(p.rows),
+                    .heads = @intCast(g.heads),
+                    .kv = @intCast(g.kv),
+                    .proj_w = @intCast(g.projectionWidth()),
+                    .ids_stride = @intCast(try g.ids()),
+                    .round_mid = round_mid,
+                    .scale = 0.0625,
+                };
+                e.setPipeline(sp);
+                bind(e, &.{ v[6], v[8], v[9], v[0], v[14], go }, &.{ 0, 1, 2, 3, 4, 7 });
+                try intsSlot(meta, p.rows, e, 3, plan.keys[0..p.rows], 5);
+                try intsSlot(meta, p.rows, e, 4, plan.sparse[0..p.rows], 6);
+                e.setBytes(std.mem.asBytes(&sa), 8);
+                e.dispatchGroups(metal.Size.of(g.kv, p.rows, 1), metal.Size.of(128, 1, 1));
+                e.barrier();
+                return;
+            };
             e.setPipeline(k.pipes[4]);
             bind(e, &.{ v[6], v[8], v[9], v[14], v[15], v[16] }, &.{ 0, 1, 3, 4, 9, 10 });
             ints(e, &.{ 1, @intCast(g.kv), @intCast(p.capacity), 256 }, 2);
             ints(e, &.{ @intCast(p.rows), @intCast(try g.ids()) }, 5);
-            ints(e, plan.keys[0..p.rows], 6);
-            ints(e, plan.sparse[0..p.rows], 7);
+            try intsSlot(meta, p.rows, e, 3, plan.keys[0..p.rows], 6);
+            try intsSlot(meta, p.rows, e, 4, plan.sparse[0..p.rows], 7);
             const scale: f32 = 0.0625;
             e.setBytes(std.mem.asBytes(&scale), 8);
             e.dispatchGroups(metal.Size.of(g.heads, p.rows, generation.parts), metal.Size.of(256, 1, 1));
             e.barrier();
+            if (merge_pipe) |mp| if (gated_out) |go| {
+                const ma: MergeArgs = .{
+                    .rows = @intCast(p.rows),
+                    .heads = @intCast(g.heads),
+                    .parts = @intCast(generation.parts),
+                    .proj_w = @intCast(g.projectionWidth()),
+                    .round_mid = round_mid,
+                };
+                e.setPipeline(mp);
+                bind(e, &.{ v[15], v[16], v[0], go }, &.{ 0, 1, 2, 3 });
+                e.setBytes(std.mem.asBytes(&ma), 4);
+                e.dispatchGroups(metal.Size.of(g.heads, p.rows, 1), metal.Size.of(256, 1, 1));
+                e.barrier();
+                return;
+            };
             e.setPipeline(k.pipes[5]);
             bind(e, &.{ v[15], v[16], v[0], v[17] }, &.{ 0, 1, 2, 3 });
             e.dispatchGroups(metal.Size.of(1, g.heads, p.rows), metal.Size.of(256, 1, 1));
