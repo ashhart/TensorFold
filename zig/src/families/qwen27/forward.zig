@@ -254,6 +254,20 @@ pub const Stages = struct {
             if (stage_planes.on) try stage_planes.record(s.model.glue, e, .{ .mixer = index }, s.hidden, s.rows);
         }
         if (comptime @hasDecl(@import("core"), "exl3_projection")) if (layer.exl3_moe) |*emo| {
+            if (emo.shared_affine) {
+                const width: u32 = @intCast(m.config.intermediate);
+                var up = f.get(.mixed);
+                up.offset += @as(usize, width) * 2;
+                const in_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.sums)), .stride = sums(f, .sums, s.rows).stride };
+                try m.kernels.quant(lane.enc, layer.gu, t.at(f.get(.input), h), in_sums, t.dims, t.at(f.get(.mixed), layer.gu.n), t.n);
+                lane.enc.barrier();
+                const act = t.at(f.get(.activated), width);
+                try m.kernels.mlp(lane.enc, t.at(f.get(.mixed), layer.gu.n), t.at(up, layer.gu.n), t.dims, act, t.sums(f.get(.act_sums)), width, t.n);
+                lane.enc.barrier();
+                const act_sums: @import("quant_gpu.zig").Sums = .{ .ref = t.sums(f.get(.act_sums)), .stride = sums(f, .act_sums, s.rows).stride };
+                try m.kernels.quant(lane.enc, layer.down, act, act_sums, t.dims, t.at(f.get(.mixed), h), t.n);
+                lane.enc.barrier();
+            }
             try m.kernels.exl3.?.encodeMoe(m.kernels.profiler, lane.enc, m.config, emo, f, t.at(f.get(.input), h), t.at(f.get(.output), h), t.n);
             s.pending = f.get(.output);
             return;

@@ -18,6 +18,7 @@ pub const logit_rows = 128;
 pub fn allocationSizes(config: Config, capacity: u32) [std.enums.values(Field).len]usize {
     const mp = 16 * ((capacity + 15) / 16);
     const slots: usize = if (config.moe()) capacity * (config.top_k + 1) else 0; // a row's picks and its shared expert
+    const affine_moe_slots: usize = if (config.moe() and !config.exl3) slots else 0;
     return .{
         capacity * 4,                                                                       8 * 4,                                                                                                                                  3 * capacity * 4,
         capacity * config.hidden * 2,                                                       capacity * config.hidden * 2,                                                                                                           capacity * config.hidden * 2,
@@ -33,10 +34,10 @@ pub fn allocationSizes(config: Config, capacity: u32) [std.enums.values(Field).l
         capacity * 4,                                                                       capacity * @sizeOf(@import("core").tree_slots.Step),
             // the routed block: a row's logits, its picks and weights, the sorted slots, the experts' rows
                                                                                            capacity * routerRows(config) * 2,
-        slots * 4,                                                                          slots * 4,                                                                                                                              (config.experts + 1) * 4,
-        slots * 4,                                                                          slots * 4,                                                                                                                              slots * config.hidden * 2,
-        slots * config.moe_intermediate * 2,                                                slots * config.moe_intermediate * 2,                                                                                                    slots * config.moe_intermediate * 2,
-        slots * config.hidden * 2,                                                          slots * @max(config.hidden, config.moe_intermediate) / 64 * 4,
+        slots * 4,                                                                          slots * 4,                                                                                                                              if (affine_moe_slots > 0) (config.experts + 1) * 4 else 0,
+        affine_moe_slots * 4,                                                               affine_moe_slots * 4,                                                                                                                   affine_moe_slots * config.hidden * 2,
+        affine_moe_slots * config.moe_intermediate * 2,                                     affine_moe_slots * config.moe_intermediate * 2,                                                                                         affine_moe_slots * config.moe_intermediate * 2,
+        affine_moe_slots * config.hidden * 2,                                               affine_moe_slots * @max(config.hidden, config.moe_intermediate) / 64 * 4,
         8 * 4, // the prompt tail's dims: its rows, then the whole chunk's padded rows (the group sums' stride)
         if (config.looped) capacity * 2 * config.hidden * 2 else 0,
         if (config.looped) capacity * 6 * 2 else 0,
