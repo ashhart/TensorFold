@@ -24,6 +24,7 @@ pub const Options = struct {
     dup: tree.Dup = .{}, // sibling pricing: TF_DSV41_TREE_DUP_MS a sibling, its pending row counted
     slots: u32 = 4, // streams at once
     spec: spec_mod.Settings = .{}, // the speculative pass (TF_DSV41_SPEC_DRAFT / _SPEC_NUCLEUS)
+    draft_temp_scale: f64 = 1.0, // TF_DSV41_DRAFT_TEMP_SCALE: scale for draft proposal temperature
     plain_streams_default: usize = 0, // depth.plain_streams when TF_DSV41_DRAFT_PLAIN_STREAMS is unset
     lane_alloc: bool = false, // measured width and priced copy windows (TF_DSV41_LANE_ALLOC, CUDA serving)
     steps: bool = false, // prompts a step at a time between rounds (lane_steps.zig), for a target with pieces
@@ -72,6 +73,7 @@ pub const Lanes = struct {
     conf: []f32,
     cand: []i32,
     base: []f32,
+    draft_temp_scale: f64 = 1.0,
     /// the speculative pass (null: off)
     spec: ?spec_mod.Spec = null,
     /// each slot's stream state (null: free)
@@ -501,7 +503,7 @@ pub const Lanes = struct {
             st.start = at;
             if (!asks_now) continue; // no drafts asked, or the plain switch: a round this wide drafts none
             if (n == x.opts.slots) return error.TooManySlots;
-            asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.of(r.stream.sampling, at) };
+            asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, x.draft_temp_scale) };
             whose[n] = st;
             depths[n] = r.depth;
             n += 1;

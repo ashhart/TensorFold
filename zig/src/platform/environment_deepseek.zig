@@ -1,5 +1,5 @@
 //! DeepSeek runtime settings, validated in the family scope before resources are opened.
-pub fn rules(comptime Rule: type) [125]Rule {
+pub fn rules(comptime Rule: type) [126]Rule {
     return .{
         .{ .name = "TF_DSV41_AOT_TRACE", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
         .{ .name = "TF_DSV41_GRAMMAR_TOKENIZER", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
@@ -100,6 +100,7 @@ pub fn rules(comptime Rule: type) [125]Rule {
         .{ .name = "TF_DSV41_CODE_ACCEPT", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_DRAFT_SKIP", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_SAMPLED_CAL", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
+        .{ .name = "TF_DSV41_DRAFT_TEMP_SCALE", .scope = .dsv41, .kind = .real, .trim = " \t\r\n", .forms = "a finite draft temperature scale of at least 0 (1 = unchanged, 0 = greedy draft)" },
         .{ .name = "TF_DSV41_HYBRID_SPARK", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },
         .{ .name = "TF_DSV41_HYBRID_MAX_ROWS", .scope = .dsv41, .kind = .size, .min = 16, .max = 64, .trim = " \t\r\n", .forms = "a whole count 16..64 (default 32 when enabled, 16 when off)" },
         .{ .name = "TF_DSV41_C1_CONCAVE_COPY", .scope = .dsv41, .kind = .toggle, .trim = " \t\r\n", .no_word = false, .yes_word = false, .forms = "0, 1, on, off, true or false (any case)" },

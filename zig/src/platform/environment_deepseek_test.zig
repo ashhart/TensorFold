@@ -125,6 +125,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_CODE_ACCEPT", "1" },
         .{ "TF_DSV41_DRAFT_SKIP", "1" },
         .{ "TF_DSV41_SAMPLED_CAL", "1" },
+        .{ "TF_DSV41_DRAFT_TEMP_SCALE", "0.7" },
         .{ "TF_DSV41_HYBRID_SPARK", "1" },
         .{ "TF_DSV41_HYBRID_MAX_ROWS", "32" },
         .{ "TF_DSV41_C1_CONCAVE_COPY", "1" },
@@ -200,6 +201,7 @@ test "DeepSeek runtime: bounds and tool controls never leak into common startup"
         .{ "TF_DSV41_GRAPH_BUCKET_GROW", "0.5" }, .{ "TF_DSV41_GRAPH_BUCKET_GROW", "17" },
         .{ "TF_DSV41_MAX_ROWS", "17" },           .{ "TF_DSV41_TREE", "1" },
         .{ "TF_DSV41_DRAFT_DEPTH", "16" },        .{ "TF_DSV41_STALL_EXIT_S", "18446744074" },
+        .{ "TF_DSV41_DRAFT_TEMP_SCALE", "-0.1" }, .{ "TF_DSV41_DRAFT_TEMP_SCALE", "nan" },
     }) |c| try t.expectError(error.InvalidEnvironment, e.parse(c[0], c[1]));
     for ([_][]const u8{ "COUNT", "FN_LAYERS", "TF_TP_WORLD", "TF_TP_RANK", "HOME", "TF_DSV41_SESSION_SLOTS_TURNS" }) |name|
         for (e.rules) |r| try t.expect(!std.mem.eql(u8, name, r.name));
