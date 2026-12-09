@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA Qwen NVFP4: a default-off experiment runs the 6144×5120 QMMF projection's two K-slice chains in one physical CTA with the same reduction order and rounding; default output is unchanged.
+
 - Flash Next on CUDA prefill: `TF_FLASHNEXT_FACT_ROWS=128` gives the routed NVFP4 experts 128-row prompt items that share each staged weight tile, so an expert with more than 64 tokens in a chunk no longer re-reads its weights; the per-row arithmetic is unchanged; default 64 (#4500).
 
 - **XPU Flash Next**: add opt-in DFlash2 vocabulary shortlist projection with hysteresis widening (`XPU_DF2_SHORTLIST=1`) and TP per-rank top-16 selection with rank-0 merge (`XPU_DF2_TP_TOPK=1`) (#7351).
