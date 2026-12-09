@@ -540,7 +540,6 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.GlmShareNeedsPages => "TF_KV_SHARE keeps prompts as KV pool pages: set TF_KV_PAGES=on as well",
         error.GlmShareTooMany => std.fmt.comptimePrint("TF_KV_SHARE keeps at most {d} states: set {d} or fewer", .{ kv.most_snaps, kv.most_snaps }),
         error.BadCopyPolicy => "TF_GLM_COPIES: expected 0 or 1 for verified root/context copies",
-        error.GlmCopyShareWithoutCopies => "TF_GLM_COPY_SHARE=1 widens TF_GLM_COPIES=1's copies in shared rounds: set TF_GLM_COPIES=1 as well, or unset TF_GLM_COPY_SHARE",
         error.InvalidEnvironment => "a TF_GLM_* setting is malformed: the error line before this one names it, its value and the accepted form",
         error.GlmKvHostNeedsPages => "TF_GLM_KV_HOST keeps the KV pool's pages in host memory: set TF_KV_PAGES=on (and --kv-cache bf16) as well",
         error.TooManyRanks => std.fmt.comptimePrint("GLM-5.3-Flash on CUDA runs on at most {d} ranks: launch with --tp {d} or fewer", .{ ranks.max_world, ranks.max_world }),
@@ -550,7 +549,7 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.SharesNotOnRanks => "full GLM-5.3 sums in three shares: serve it at TF_GLM_WORLD 1 (all three on one GPU) or 3",
         error.SharesOneRankEach => "full GLM-5.3 at TF_GLM_WORLD 1 runs its three shares in one process: serve without --drafter, --vision, --mtp-confidence, KV pages, packed linears, prompt logprobs or structured output",
         error.SharesKeepNoStates => "full GLM-5.3 at TF_GLM_WORLD 1 keeps no prompt states yet: serve with --prompt-cache-gib 0",
-        else => startup.explain(err), // TF_GLM_KV_SPLIT's refusals
+        else => @import("cuda_copy_policy.zig").explain(err) orelse startup.explain(err), // copy-share and KV-split refusals
     };
 }
 
