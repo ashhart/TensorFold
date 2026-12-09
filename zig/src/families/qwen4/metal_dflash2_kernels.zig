@@ -2,6 +2,7 @@
 const std = @import("std");
 const hk = @import("dflash2_host_kernels.zig");
 pub const source = @import("metal_dflash2_source.zig");
+pub const nax = @import("metal_dflash2_nax.zig");
 pub const device_bytes = source.device_bytes;
 pub const host = hk;
 
@@ -9,6 +10,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
     const B = @import("metal_storage.zig").Backend(M);
     const Scratch = @import("arena.zig").Arena(B);
     const T = Scratch.Tensor;
+    const Q = if (@hasDecl(M, "Pipeline") and @hasDecl(M.Queue, "isMetal4")) nax.Quant(M) else void;
     comptime {
         if (@sizeOf(Top.contract.Row) != 136 or Top.contract.max_rows != 16) @compileError("DFlash2 top-k budget changed");
     }
@@ -23,6 +25,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         inverse: B.Buffer,
         result: B.Buffer,
         scores: B.Buffer,
+        quant: if (Q != void) ?Q else void = if (Q != void) null else {},
         pub fn load(a: std.mem.Allocator, b: *B) !*Self {
             const k = try a.create(Self);
             errdefer a.destroy(k);
@@ -44,11 +47,15 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             const result = try b.allocate(source.result_bytes);
             errdefer b.release(result);
             const scores = try b.allocate(source.score_bytes);
-            k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result };
+            const quant: if (Q != void) ?Q else void = if (comptime Q != void)
+                if (b.queue.isMetal4()) Q.load(a, b) catch null else null
+            else {};
+            k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result, .quant = quant };
             return k;
         }
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
+            if (comptime Q != void) if (k.quant) |*q| q.deinit();
             k.b.release(k.scores);
             k.b.release(k.result);
             k.b.release(k.inverse);
@@ -168,6 +175,40 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
                     values[r * kk + j] = entry.score;
                 }
             }
+        }
+        pub fn quantActive(k: *const Self) bool {
+            return if (comptime Q != void) k.quant != null else false;
+        }
+        pub fn usesNax(k: *const Self) bool {
+            return if (comptime Q != void) if (k.quant) |*q| q.usesNax() else false else false;
+        }
+        pub fn beginQuant(k: *Self) !void {
+            if (comptime Q != void) if (k.quant) |*q| return q.beginQuant();
+        }
+        pub fn abortQuant(k: *Self) void {
+            if (comptime Q != void) if (k.quant) |*q| q.abortQuant();
+        }
+        pub fn finishQuant(k: *Self) !void {
+            if (comptime Q != void) if (k.quant) |*q| return q.finishQuant();
+        }
+        pub fn clearQuant(k: *Self) void {
+            if (comptime Q != void) if (k.quant) |*q| q.clear();
+        }
+        pub fn quantizeMatrix(k: *Self, key: usize, src: B.Buffer, n: u32, cols: u32) !bool {
+            return if (comptime Q != void) if (k.quant) |*q| q.quantizeMatrix(key, src, n, cols) else false else false;
+        }
+        pub fn quantizeHead(k: *Self, src: B.Buffer, n: u32, cols: u32, max_rows: u32, max_topk: u32) !bool {
+            return if (comptime Q != void) if (k.quant) |*q| q.quantizeHead(src, n, cols, max_rows, max_topk) else false else false;
+        }
+        pub fn projectQuant(k: *Self, key: usize, x: T, scratch: *Scratch) !?T {
+            return if (comptime Q != void) if (k.quant) |*q| q.project(key, x, scratch) else null else null;
+        }
+        pub fn headTopk(k: *Self, x: T, kk: u32) !bool {
+            return if (comptime Q != void) if (k.quant) |*q| q.headTopk(x, kk) else false else false;
+        }
+        pub fn readHeadTopk(k: *Self, rows: usize, kk: u32, ids: []u32, values: []f32) !void {
+            if (comptime Q != void) if (k.quant) |*q| return q.readHeadTopk(rows, kk, ids, values);
+            return error.DraftOperatorShape;
         }
     };
 }

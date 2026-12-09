@@ -38,6 +38,8 @@ pub fn Ops(comptime E: type, comptime K: type) type {
     const wo = @import("core").weight_only;
     return struct {
         const Self = @This();
+        const has_quant = @hasDecl(K, "quantActive");
+        const fused_head_handle: u64 = std.math.maxInt(u64);
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -51,7 +53,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             staged: ?[2]u64 = null, // the kept range before a stage, until its frame completes
             staged_frame: u64 = 0,
         };
-        const Weight = union(enum) { matrix: Matrix, vector: T, base: T };
+        const Weight = union(enum) { matrix: Matrix, quant: usize, vector: T, base: T };
         a: std.mem.Allocator,
         e: *E,
         k: *K,
@@ -67,9 +69,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         submitted: bool = true,
         done: u64 = 0, // the last frame submitted without error
         failed: bool = false, // a submit failed: device work was dropped, so no later draft reads its caches
+        head_quant: bool = false,
         problem: cfg.Problem = .{},
         digest: u64 = 0, // every lattice read back, hashed in order: equal inputs must give an equal digest
-        /// Uploads the draft's tensors (matrices bf16, norms widened to f32); codebooks stay with the host selector.
+        /// Uploads the draft's tensors (matrices bf16 or OTF-Q8, norms f32); codebooks stay with the host selector.
         pub fn init(a: std.mem.Allocator, e: *E, k: *K, g: *const dw.Graph, streams: usize) !*Self {
             const c = g.config;
             if (c.variant != .dflash2 or c.hidden != e.c.hidden or streams == 0) return error.DFlash2Target;
@@ -79,13 +82,36 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.* = .{ .a = a, .e = e, .k = k, .c = c, .scratch = undefined, .taps = undefined, .caches = &.{}, .cap = cap };
             errdefer o.freeWeights();
             const dummy = try o.own(try e.backend.allocate(64));
-            for ([_]dw.Tensor{ g.fusion, g.hidden_projection }) |t| try o.matrix(t, dummy);
+            const use_quant = (comptime has_quant) and k.quantActive();
+            var staging: std.ArrayList(B.Buffer) = .empty;
+            defer {
+                for (staging.items) |sb| e.backend.release(sb);
+                staging.deinit(a);
+            }
+            var quant_open = false;
+            if (comptime has_quant) if (use_quant) {
+                try k.beginQuant();
+                quant_open = true;
+            };
+            errdefer if (comptime has_quant) if (use_quant) {
+                if (quant_open) k.abortQuant();
+                k.clearQuant();
+            };
+            try o.matrixMaybeQuant(g.fusion, dummy, use_quant, &staging);
+            try o.matrix(g.hidden_projection, dummy);
             for ([_]dw.Tensor{ g.hidden_norm, g.norm }) |t| try o.vector(t);
             for (g.layers) |l| {
-                for ([_]dw.Tensor{ l.attention.q, l.attention.k, l.attention.v, l.attention.o, l.mlp.gate, l.mlp.up, l.mlp.down, l.attention_conv.projection, l.mlp_conv.projection }) |t| try o.matrix(t, dummy);
+                for ([_]dw.Tensor{ l.attention.q, l.attention.k, l.attention.v, l.attention.o, l.mlp.gate, l.mlp.up, l.mlp.down, l.attention_conv.projection, l.mlp_conv.projection }) |t| try o.matrixMaybeQuant(t, dummy, use_quant, &staging);
                 for ([_]dw.Tensor{ l.input_norm, l.post_norm, l.attention.q_norm, l.attention.k_norm }) |t| try o.vector(t);
                 for ([_]dw.Tensor{ l.attention_conv.base, l.mlp_conv.base }) |t| try o.put(t, .{ .base = try o.upload(t.bytes, .bf16, t.bytes.len / 2) });
             }
+            if (comptime has_quant) if (use_quant) {
+                if (e.model.head.params.format == .bf16 and e.model.head.params.n == c.vocab and e.model.head.params.k == c.hidden) {
+                    o.head_quant = try k.quantizeHead(e.model.head.weight, c.vocab, c.hidden, c.depth(), c.topk);
+                }
+                try k.finishQuant();
+                quant_open = false;
+            };
             const tap = try o.own(try e.backend.allocate(absorb_rows * @as(usize, c.tapWidth()) * 2));
             o.taps = .{ .buffer = tap, .offset = 0, .rows = absorb_rows, .width = c.tapWidth(), .kind = .bf16 };
             o.caches = try a.alloc(Cache, streams);
@@ -99,6 +125,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.scratch.close() catch {};
             for (o.caches) |*x| o.dropCache(x);
             o.a.free(o.caches);
+            if (comptime has_quant) o.k.clearQuant();
             o.freeWeights();
             o.views.deinit(o.a);
             o.a.destroy(o);
@@ -125,6 +152,28 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const p: wo.Params = .{ .rows = 1, .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .format = .bf16, .group = 64, .scale_kind = .bf16 };
             _ = try wo.validate(p);
             try o.put(t, .{ .matrix = .{ .weight = (try o.upload(t.bytes, .bf16, t.bytes.len / 2)).buffer, .scales = dummy, .biases = dummy, .params = p } });
+        }
+        fn matrixMaybeQuant(o: *Self, t: dw.Tensor, dummy: B.Buffer, use_quant: bool, staging: *std.ArrayList(B.Buffer)) !void {
+            if (comptime has_quant) if (use_quant) {
+                if (t.rank != 2 or t.dtype != .bf16) return error.DraftOperatorShape;
+                const p: wo.Params = .{ .rows = 1, .n = @intCast(t.shape[0]), .k = @intCast(t.shape[1]), .format = .bf16, .group = 64, .scale_kind = .bf16 };
+                _ = try wo.validate(p);
+                const buf = try o.e.backend.upload(t.bytes);
+                var staged = false;
+                errdefer if (!staged) o.e.backend.release(buf);
+                try staging.append(o.a, buf);
+                staged = true;
+                const key = @intFromPtr(t.bytes.ptr);
+                if (try o.k.quantizeMatrix(key, buf, @intCast(t.shape[0]), @intCast(t.shape[1]))) {
+                    return o.put(t, .{ .quant = key });
+                }
+                _ = staging.pop();
+                staged = false;
+                const kept = try o.own(buf);
+                staged = true;
+                return o.put(t, .{ .matrix = .{ .weight = kept, .scales = dummy, .biases = dummy, .params = p } });
+            };
+            return o.matrix(t, dummy);
         }
         fn vector(o: *Self, t: dw.Tensor) !void {
             if (t.rank != 1 or t.dtype != .bf16) return error.DraftOperatorShape;
@@ -248,11 +297,15 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
             const o = of(p);
             if (mode != .bf16_reference) return error.DraftPreparationUnqualified;
-            const m = switch (try o.weight(w)) {
-                .matrix => |m| m,
+            const in = try o.get(x);
+            switch (try o.weight(w)) {
+                .matrix => |m| return o.view(try o.projectMatrix(m, in)),
+                .quant => |key| {
+                    if (comptime has_quant) if (try o.k.projectQuant(key, in, &o.scratch)) |y| return o.view(y);
+                    return error.DraftOperatorShape;
+                },
                 else => return error.DraftOperatorShape,
-            };
-            return o.view(try o.projectMatrix(m, try o.get(x)));
+            }
         }
         fn norm(p: *anyopaque, _: u64, x: op.View, n: op.Norm) !op.View {
             const o = of(p);
@@ -317,23 +370,33 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn head(p: *anyopaque, _: u64, x: op.View) !op.Head {
             const o = of(p);
             if (o.e.model.head.params.n != o.c.vocab) return error.DraftCandidateId;
-            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, try o.get(x))) };
+            const in = try o.get(x);
+            if (comptime has_quant) if (o.head_quant and try o.k.headTopk(in, o.c.topk)) {
+                return .{ .logits = .{ .handle = fused_head_handle, .rows = @intCast(in.rows), .width = o.c.vocab, .stride = o.c.vocab, .dtype = .bf16 } };
+            };
+            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, in)) };
         }
         /// The frame's work is submitted, then each row's top-k and its selector projection are read back.
         fn lattice(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
             const o = of(p);
-            const logits = try o.get(h.logits);
+            const fused = (comptime has_quant) and h.logits.handle == fused_head_handle;
+            const logits: ?T = if (fused) null else try o.get(h.logits);
             const hidden = try o.get(projected);
-            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != logits.rows) return error.DraftOperatorShape;
+            const rows: usize = if (logits) |l| l.rows else h.logits.rows;
+            if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
+            if (fused and (rows == 0 or h.logits.width != c.vocab)) return error.DraftOperatorShape;
             try o.submit();
-            const rows = logits.rows;
             var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
             errdefer o.a.free(out.candidates);
             out.unary = try o.a.alloc(f32, out.candidates.len);
             errdefer o.a.free(out.unary);
             out.projected = try o.a.alloc(f32, rows * c.rank);
             errdefer o.a.free(out.projected);
-            try o.k.topk(logits, c.topk, out.candidates, out.unary);
+            if (fused) {
+                try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
+            } else {
+                try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
+            }
             const raw = try o.a.alloc(u16, out.projected.len);
             defer o.a.free(raw);
             try o.e.backend.read(hidden.buffer, hidden.offset, std.mem.sliceAsBytes(raw));

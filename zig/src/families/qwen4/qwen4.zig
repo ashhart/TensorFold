@@ -38,6 +38,7 @@ pub const exl3_checkpoint = @import("exl3_checkpoint.zig");
 pub const cuda_gpu = @import("cuda_gpu.zig");
 pub const exlr8_release = @import("exlr8_release.zig");
 pub const metal_dflash2_kernels = @import("metal_dflash2_kernels.zig");
+pub const metal_dflash2_nax = @import("metal_dflash2_nax.zig");
 pub const cuda_dflash2_kernels = @import("cuda_dflash2_kernels.zig");
 pub const dflash2_serve = @import("dflash2_serve.zig");
 pub const reader = @import("reader.zig");
@@ -113,7 +114,9 @@ test {
     _ = @import("dflash2_host_kernels_test.zig");
     _ = @import("dflash2_cuda_host_test.zig");
     _ = @import("dflash2_metal_host_test.zig");
+    _ = @import("dflash2_nax_host_test.zig");
     _ = @import("metal_dflash2_source.zig");
+    _ = @import("metal_dflash2_nax.zig");
     _ = @import("cuda_dflash2_kernels.zig");
     _ = @import("device_weights_test.zig");
     _ = @import("ple_rows_test.zig");
