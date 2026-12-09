@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **XPU Flash Next**: add opt-in TP=2 device-side spin AllReduce (`XPU_TP_SPIN=1`) and fused hyper-connection writeback + RMSNorm (`XPU_TP_HC_FUSE=1`) (#7353).
+
 - **Qwen4-35B-A3B TFQ5 CUDA decode**: Added shared-memory TFQ5 MoE gate/up SwiGLU and down-projection kernels (`tf_tfq5_moe_gu_swiglu_sx`, `tf_tfq5_moe_down_sx`) keeping the shared expert on its side stream for +13.4% decode throughput (47.0 to 53.3 tok/s, identical tokens 12/12) (#7248). Thanks to @ajensenwaud.
 
 - GLM on Metal: `TF_GLM_METAL_EARLY_DRAFT=1` launches the built-in MTP draft command buffer at the end of drafting so the GPU runs while the host delivers tokens, and drops redundant one-stream copies with identical arithmetic; off by default (#4530).
