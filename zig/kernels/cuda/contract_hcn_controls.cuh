@@ -15,3 +15,10 @@ extern "C" __global__ void __launch_bounds__(256) tf_ctl_hcn_up3_raw(
     float* __restrict__ XSM, int M, int D, int NC, float eps) {
     hcn::upmix_body<3, 5, true>(ACT, W, H, PSS, SCALE, MIXED, XSM, M, D, NC, eps);
 }
+
+extern "C" __global__ void __launch_bounds__(256) tf_ctl_hcn_up3_raw_low4(
+    const __nv_bfloat16* __restrict__ ACT, const uint2* __restrict__ W, const __nv_bfloat16* __restrict__ H,
+    const float* __restrict__ PSS, const float* __restrict__ SCALE, __nv_bfloat16* __restrict__ MIXED,
+    float* __restrict__ XSM, int M, int D, int NC, float eps) {
+    hcn::upmix_body<3, 4, true>(ACT, W, H, PSS, SCALE, MIXED, XSM, M, D, NC, eps);
+}

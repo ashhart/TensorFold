@@ -52,6 +52,7 @@ pub const qmm_prefill: []const u8 = if (available) &Blob("fatbin_qmm_prefill").b
 pub const flashnext_fact: []const u8 = if (available) &Blob("fatbin_flashnext_fact").bytes else &.{};
 pub const flashnext_hcf: []const u8 = if (available) &Blob("fatbin_flashnext_hcf").bytes else &.{};
 pub const flashnext_hcn: []const u8 = if (available) &Blob("fatbin_flashnext_hcn").bytes else &.{};
+pub const flashnext_hcn_qwen4: []const u8 = if (available) &Blob("fatbin_flashnext_hcn_qwen4").bytes else &.{};
 pub const flashnext_loop: []const u8 = if (available) &Blob("fatbin_flashnext_loop").bytes else &.{};
 pub const flashnext_fexp: []const u8 = if (available) &Blob("fatbin_flashnext_fexp").bytes else &.{};
 pub const w4a8_prefill: []const u8 = if (available) &Blob("fatbin_w4a8_prefill").bytes else &.{};
