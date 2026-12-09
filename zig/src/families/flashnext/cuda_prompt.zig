@@ -213,6 +213,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.batch_k = try batch.Kernels.load(driver);
                 errdefer e.batch_k.deinit();
                 if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
+                if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, e.model_dir)) try e.batch_k.loadExl3(driver);
                 e.batch_k.native_lane.fuse_split_n = fuse_split_n;
                 e.batch_s = null;
                 e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
@@ -383,7 +384,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 // head_local: the draft head's lanes on one GPU, a pass's rows split
                 const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows };
+                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null };
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
                 return &e.batch_s.?;
             }

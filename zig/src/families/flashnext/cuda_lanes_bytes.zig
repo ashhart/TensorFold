@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
         pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
             if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").NS(S).deviceWeightBytes(gpa, io, dir, true) catch 0;
+            if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, dir)) return @import("cuda_exl3.zig").NS(S).deviceWeightBytes(gpa, io, dir, true) catch 0;
             const main = weights.deviceBytes(gpa, io, dir) catch return 0;
             return main + mtp.headBytes(headFormat(gpa, io, dir) catch return 0, headShared(gpa, io, dir) catch mtp.Shared{ .width = weights.moe_w });
         }
@@ -21,6 +22,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const mode = try config.mode(gpa, io, dir);
             if (mode == .tfq3) {
                 return @import("cuda_tfq3.zig").NS(S).deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
+            }
+            if (mode == .exl3) {
+                return @import("cuda_exl3.zig").NS(S).deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
             }
             if (mode == .modelopt) {
                 const main = try @import("cuda_rank_memory.zig").NS(S).estimate(gpa, io, dir, world, rank);

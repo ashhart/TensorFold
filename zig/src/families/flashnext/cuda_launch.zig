@@ -489,6 +489,7 @@ test {
     _ = @import("cuda_seq_parts_test.zig").NS(served);
     _ = @import("cuda_config.zig").NS(served);
     _ = @import("cuda_tfq3.zig").NS(served);
+    _ = @import("cuda_exl3.zig").NS(served);
     _ = @import("cuda_lanes_explain.zig").NS(served);
     _ = @import("cuda_projection_load.zig").NS(served);
     _ = @import("cuda_rank_engine.zig").NS(served);

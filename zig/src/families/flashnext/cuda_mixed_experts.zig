@@ -9,6 +9,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const routed = @import("cuda_modelopt_experts.zig").NS(S);
         const projections = @import("cuda_projection_load.zig").NS(S);
 
+        pub const Exl3 = struct {
+            uploader: cuda.exl3_upload.Uploader,
+            layer: cuda.exl3_experts.Layer,
+
+            pub fn deinit(self: *Exl3) void {
+                self.uploader.deinit();
+                self.* = undefined;
+            }
+        };
+
         pub const Owned = struct {
             experts: routed.Owned,
             tfq3: ?cuda.tfq3.OwnedMoeLayer = null,
@@ -16,6 +26,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             tfq4_tables: ?cuda.tfq4.UploadedTables = null,
             tfq5: ?cuda.tfq5.OwnedMoeLayer = null,
             tfq5_tables: ?cuda.tfq5.UploadedTables = null,
+            exl3: ?Exl3 = null,
             shared: [3]wt.Q4,
             rank: usize,
             world: usize,
@@ -24,6 +35,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             shared_width: usize = wt.moe_w,
 
             pub fn free(self: *Owned) void {
+                if (self.exl3) |*e| e.deinit();
                 if (self.tfq5) |*t| t.deinit();
                 if (self.tfq5_tables) |*t| t.deinit();
                 if (self.tfq3) |*t| t.deinit();
