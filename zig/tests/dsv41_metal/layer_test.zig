@@ -25,6 +25,7 @@ test {
     _ = @import("units_test.zig");
     _ = @import("tile_test.zig");
     _ = @import("exl3_test.zig");
+    _ = @import("exl3_fast_test.zig");
     _ = @import("vision_test.zig");
 }
 

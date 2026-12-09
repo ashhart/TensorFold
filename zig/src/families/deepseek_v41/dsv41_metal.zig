@@ -10,6 +10,7 @@ pub const pipelines = impl.pipelines;
 pub const glue = impl.glue;
 pub const mv = impl.mv;
 pub const mv_mma = impl.mv_mma;
+pub const gate_fast = impl.gate_fast;
 pub const weights = impl.weights;
 pub const fsr = impl.fsr;
 pub const mapped = impl.mapped;

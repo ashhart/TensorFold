@@ -20,6 +20,7 @@ pub const hc = @import("hc.zig");
 pub const glue_k = @import("glue_k.zig");
 pub const fold = @import("fold.zig");
 pub const exl3 = @import("exl3_lane.zig");
+pub const gate_fast = @import("gate_fast.zig");
 
 /// Rows a decode launch carries at most (the row kernels' widest tier).
 pub const max_rows = 16;
@@ -73,8 +74,18 @@ pub const Pipelines = struct {
     /// an EXL3 pack's projections, gate/up and routed experts; null for the release's format
     x3: ?exl3.Pipes,
     fold: fold.Pipelines,
+    gate_fast: gate_fast.Pipelines,
+
+    pub const LoadOptions = struct {
+        exl3_fast: bool = false,
+        exl3_moe128: ?bool = null,
+    };
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device, c: *const Config) !Pipelines {
+        return loadWith(a, device, c, .{});
+    }
+
+    pub fn loadWith(a: std.mem.Allocator, device: mtl.Device, c: *const Config, opts: LoadOptions) !Pipelines {
         try check(c);
         var p: Pipelines = undefined;
         p.fp8 = try fp8.Pipelines.load(device);
@@ -124,7 +135,9 @@ pub const Pipelines = struct {
         errdefer p.glue_k.deinit();
         p.fold = try fold.Pipelines.load(device);
         errdefer p.fold.deinit();
-        p.x3 = if (c.format == .exl3) try exl3.Pipes.load(device) else null;
+        p.gate_fast = try gate_fast.Pipelines.load(device);
+        errdefer p.gate_fast.deinit();
+        p.x3 = if (c.format == .exl3) try exl3.Pipes.loadWith(device, .{ .fast_moe = opts.exl3_fast, .moe128 = opts.exl3_moe128 }) else null;
         return p;
     }
 
@@ -153,6 +166,7 @@ pub const Pipelines = struct {
         if (p.x3) |*x| x.deinit();
         p.glue_k.deinit();
         p.fold.deinit();
+        p.gate_fast.deinit();
     }
 };
 

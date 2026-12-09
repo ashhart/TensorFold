@@ -76,6 +76,7 @@ pub const exl3_format = @import("core/exl3_format.zig");
 pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
+pub const exl3_fast = @import("core/exl3_fast.zig");
 pub const exl3_nax = @import("core/exl3_nax.zig");
 pub const exl3_quant = @import("exl3_quant");
 pub const exl3_projection_row_ref = exl3_projection.row_ref;

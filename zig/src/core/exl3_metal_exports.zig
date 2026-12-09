@@ -2,3 +2,4 @@
 pub const exl3_projection = @import("exl3_projection.zig");
 pub const exl3_projection_row_ref = exl3_projection.row_ref;
 pub const exl3_projection_decode = exl3_projection.decoder;
+pub const exl3_fast = @import("exl3_fast.zig");

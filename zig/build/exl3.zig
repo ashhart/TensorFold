@@ -4,11 +4,18 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const files = b.addWriteFiles();
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_projection.metal"), "exl3_projection.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_rows.metal"), "exl3_rows.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_common.metal"), "exl3_fast_common.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_dense.metal"), "exl3_fast_dense.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_moe.metal"), "exl3_fast_moe.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_moe128.metal"), "exl3_fast_moe128.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_sgmm.metal"), "exl3_fast_sgmm.metal");
+    _ = files.addCopyFile(b.path("zig/kernels/metal/core/exl3_fast_epilogue.metal"), "exl3_fast_epilogue.metal");
     _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/segs.h"), "segs.h");
     _ = files.addCopyFile(b.path("zig/kernels/metal/deepseek_v41/fused.metal"), "fused.metal");
     const sources = b.createModule(.{
         .root_source_file = files.add("sources.zig", "pub const core_exl3_projection = @embedFile(\"exl3_projection.metal\");\n" ++
             "pub const core_exl3_rows = core_exl3_projection ++ @embedFile(\"exl3_rows.metal\");\n" ++
+            "pub const core_exl3_fast = @embedFile(\"exl3_fast_common.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_dense.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_moe128.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_sgmm.metal\") ++ \"\\n\" ++ @embedFile(\"exl3_fast_epilogue.metal\");\n" ++
             "pub const dsv41 = struct {\n    pub const fused = @embedFile(\"segs.h\") ++ @embedFile(\"fused.metal\");\n};\n"),
     });
     const exl3_core = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_core_exports.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -47,7 +54,23 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     host_step.dependOn(&load_check.step);
     host_step.dependOn(&core_host.step);
     host_step.dependOn(&host.step);
+    const fast_dispatch_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_fast_dispatch.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) }));
+    fast_dispatch_host.setCwd(b.path("."));
+    const fast_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_fast.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = imports,
+    }) }));
+    fast_host.setCwd(b.path("."));
     host_step.dependOn(&oracle_tests.step);
+    host_step.dependOn(&fast_dispatch_host.step);
+    host_step.dependOn(&fast_host.step);
     host_tests.dependOn(host_step);
     const gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exl3_projection_gpu_test.zig"),
@@ -66,5 +89,17 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     gpu_run.setCwd(b.path("."));
     b.step("test-exl3-gpu", "EXL3 Metal arithmetic, row windows, routes and validation regressions")
         .dependOn(&gpu_run.step);
+    const fast_gpu = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exl3_fast_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = imports,
+    }) });
+    const fast_gpu_run = b.addRunArtifact(fast_gpu);
+    fast_gpu_run.setCwd(b.path("."));
+    fast_gpu_run.has_side_effects = true;
+    b.step("test-exl3-fast", "Pure Metal 3.2 EXL3 fast dense, indirect-bucketed MoE, SGMM, fused epilogue parity and benchmark")
+        .dependOn(&fast_gpu_run.step);
     @import("exl3_quant.zig").metalTargets(b, target, optimize, metal, exl3_core, projection);
 }

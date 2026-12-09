@@ -6,6 +6,7 @@ pub const pipelines = @import("pipelines.zig");
 pub const glue = @import("glue.zig");
 pub const mv = @import("mv.zig");
 pub const mv_mma = @import("mv_mma.zig");
+pub const gate_fast = @import("gate_fast.zig");
 pub const weights = @import("weights.zig");
 pub const fsr = @import("fsr.zig");
 pub const mapped = @import("mapped.zig");
