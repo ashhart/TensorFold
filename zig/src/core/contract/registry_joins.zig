@@ -97,6 +97,7 @@ pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++
     @import("nemotron_draw_records.zig").records ++
     @import("cuda_lane_pending.zig").records ++
     @import("glm_index_nan_pending.zig").records ++
+    @import("qmmf_quarter_records.zig").cuda ++
     @import("moss_image_encoder_records.zig").records ++
     @import("moss_image_decoder_records.zig").records ++
     @import("weight_only_records.zig").cuda ++
@@ -286,4 +287,5 @@ test {
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
     _ = @import("fitq_cuda_records.zig");
+    _ = @import("qmmf_quarter_records.zig");
 }
