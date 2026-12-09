@@ -319,14 +319,15 @@ pub fn Engine(comptime G: type) type {
         }
         pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
-            var batch: Batch = .{ .items = items };
+            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null;
+            var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
             const head_rows = try selection.range(count);
             if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
             for (items) |item| {
                 _ = try e.own(item.state);
-                try item.state.canBegin(item.tokens.len);
+                try item.state.canBeginMode(item.tokens.len, last_only);
                 for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
             }
             const tokens = try e.a.alloc(u32, count);
@@ -373,6 +374,10 @@ pub fn Engine(comptime G: type) type {
                 patch_off += item.tokens.len;
             }
             var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            if (comptime @hasField(G, "last_state_only")) e.gpu.last_state_only = last_only;
+            defer if (comptime @hasField(G, "last_state_only")) {
+                e.gpu.last_state_only = false;
+            };
             var keeper: Keeper = .{ .e = e, .items = items };
             if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
             const logits = if (e.loop4hc) |*rt| blk: {
@@ -411,7 +416,7 @@ pub fn Engine(comptime G: type) type {
         }
         /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
         pub fn featureRows(e: *const Self) usize {
-            return ringRows(e.o.window, e.absorb_rows);
+            return ringRows(@max(e.o.window, admission.prefillWindow(e.o)), e.absorb_rows);
         }
         /// A slot's ring rows at `window` with a drafter's longest pass `absorb_rows` (0: a window).
         pub fn ringRows(window: usize, absorb_rows: usize) usize {

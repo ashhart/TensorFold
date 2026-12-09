@@ -30,6 +30,16 @@ fn seed(tail: []u32, eos: u32, history: []const u32) void {
     @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
 }
 
+/// Advises the pages for `tokens` after `history` without reading row payloads.
+pub fn adviseWindow(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngram.View, eos: u32, history: []const u32, tokens: []const u32, width: usize, problem: anytype, to: mapped.Advise) !void {
+    const heads = (policy.ngram - 1) * policy.heads_per_ngram;
+    const ids = try a.alloc(usize, heads);
+    defer a.free(ids);
+    const tail = try a.alloc(u32, policy.ngram - 1);
+    defer a.free(tail);
+    try ahead(a, weights, table, policy, eos, history, tokens, width, problem, ids, tail, to);
+}
+
 /// The window's row ids hashed on a copy of the tail, their stored bytes' pages advised at once; reads nothing.
 fn ahead(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngram.View, eos: u32, history: []const u32, tokens: []const u32, width: usize, problem: anytype, ids: []usize, tail: []u32, to: mapped.Advise) !void {
     if (!@hasDecl(@TypeOf(weights.*), "rowBytes")) return;

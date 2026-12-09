@@ -34,6 +34,7 @@ pub const Options = struct {
     variant: ?[]const u8 = null,
     capacity: usize,
     window: usize = serving_window,
+    prefill_window: usize = 0,
     streams: usize = 1,
     budget: u64,
     config_digest: ?[32]u8 = null,
@@ -45,8 +46,14 @@ pub const Options = struct {
     loops: ?u32 = null,
     ane_columns: u32 = 0,
 };
-pub fn maxBatchRows(o: Options) !usize {
+pub fn prefillWindow(o: Options) usize {
+    return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;
+}
+pub fn verifyRows(o: Options) !usize {
     return @min(@as(usize, 128), try std.math.mul(usize, o.window, o.streams));
+}
+pub fn maxBatchRows(o: Options) !usize {
+    return @max(prefillWindow(o), try verifyRows(o));
 }
 pub const Plan = struct {
     /// fp16 program weights plus input/output planes for the opted-in ANE share.
@@ -69,9 +76,12 @@ pub const Plan = struct {
         const g = try check(c, backend, p);
         if (o.capacity == 0 or o.capacity > c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
         if (o.window == 0 or o.window > 16) return p.reject("--window");
+        if (o.prefill_window > 8192) return p.reject("--window");
         if (o.streams == 0 or o.streams > 128) return p.reject("--parallel");
         const rows = try maxBatchRows(o);
-        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = @min(o.window, o.capacity), .logit_rows = rows, .streams = o.streams, .capacity = o.capacity }));
+        const call_rows = @min(@max(o.window, prefillWindow(o)), o.capacity);
+        const logit_rows = try verifyRows(o);
+        const scratch = try std.math.add(usize, extra_scratch, try scratchBytes(c, g, backend, .{ .rows = rows, .call_rows = call_rows, .logit_rows = logit_rows, .streams = o.streams, .capacity = o.capacity }));
         const layout = layout_opt orelse try @import("state_layout.zig").Layout.of(c, o.capacity);
         const state = try layout.deviceBytes(o.window);
         const logits = try std.math.mul(usize, c.vocab, 2);

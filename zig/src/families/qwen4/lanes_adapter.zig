@@ -145,7 +145,8 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 return error.Yielded;
             }
             if (lane.filled == s.prompt_len) return true;
-            var end = @min(s.prompt_len, lane.filled + l.e.o.window);
+            const step_win = if (s.images.len > 0) @min(@as(usize, 256), @import("native_admission.zig").prefillWindow(l.e.o)) else @import("native_admission.zig").prefillWindow(l.e.o);
+            var end = @min(s.prompt_len, lane.filled + step_win);
             for (s.chunks) |cut| if (cut > lane.filled) {
                 end = @min(end, cut);
                 break;
@@ -155,7 +156,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 break;
             };
             var problem: cfg.Problem = .{};
-            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) .last else .all;
+            const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
             try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);

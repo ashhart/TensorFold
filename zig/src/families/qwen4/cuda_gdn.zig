@@ -10,7 +10,7 @@ pub fn weightFlags(conv_bf16: bool, norm_bf16: bool) u4 {
 }
 pub const Sizes = struct { projection: usize, conv_state: usize, snapshots: usize, conv_weight: usize, state: usize, scalar: usize, norm: usize, output: usize, sums: usize };
 pub fn sizes(p: Params) !Sizes {
-    if (p.rows == 0 or p.rows > 128 or p.keys == 0 or p.values == 0 or p.keys > p.values or p.values % p.keys != 0 or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4GdnShape;
+    if (p.rows == 0 or p.rows > 8192 or p.keys == 0 or p.values == 0 or p.keys > p.values or p.values % p.keys != 0 or !std.math.isFinite(p.eps) or p.eps <= 0) return error.Qwen4GdnShape;
     if (p.weight_flags & 4 != 0 and p.weight_flags & 2 == 0) return error.Qwen4GdnShape;
     const channels = try std.math.add(usize, try std.math.mul(usize, p.keys, 256), try std.math.mul(usize, p.values, 128));
     const width = try std.math.add(usize, channels, try std.math.mul(usize, p.values, 130));

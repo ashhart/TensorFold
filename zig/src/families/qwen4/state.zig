@@ -31,6 +31,7 @@ pub fn State(comptime B: type) type {
         rows: usize = 0,
         phase: Phase = .empty,
         base_valid: bool = false,
+        last_only_run: bool = false,
         vision: ?Vision = null,
         recorded: [cfg.max_layers]bool = @splat(false),
         /// Allocation alone queues no writes; reset initializes the frame after ownership has transferred.
@@ -66,6 +67,7 @@ pub fn State(comptime B: type) type {
             s.base_pos = 0;
             s.rows = 0;
             s.base_valid = false;
+            s.last_only_run = false;
             s.vision = null;
             s.phase = .ready;
         }
@@ -87,12 +89,12 @@ pub fn State(comptime B: type) type {
         }
         pub fn row(s: *const Self, index: usize, range: layout_.Range) !View {
             if ((s.phase != .working and s.phase != .verified) or index >= s.rows) return error.Qwen4StateRow;
-            return s.frame(index + 2, range);
+            return s.frame(if (s.last_only_run) 2 else index + 2, range);
         }
         /// One layer's outputs occupy the same range in each complete kept frame, separated by the frame stride.
         pub fn rowSpan(s: *const Self, range: layout_.Range) !View {
             var out = try s.row(0, range);
-            out.len = try std.math.add(usize, try std.math.mul(usize, s.rows - 1, s.layout.state_bytes), range.bytes);
+            out.len = if (s.last_only_run) range.bytes else try std.math.add(usize, try std.math.mul(usize, s.rows - 1, s.layout.state_bytes), range.bytes);
             if (out.offset > s.bytes or out.len > s.bytes - out.offset) return error.Qwen4StateRange;
             return out;
         }
@@ -106,17 +108,24 @@ pub fn State(comptime B: type) type {
             s.pos = to;
         }
         pub fn canBegin(s: *const Self, rows: usize) !void {
+            return s.canBeginMode(rows, false);
+        }
+        pub fn canBeginMode(s: *const Self, rows: usize, last_only: bool) !void {
             if (s.phase != .ready) return error.Qwen4StatePhase;
-            if (rows == 0 or rows > s.window or rows > s.layout.capacity - s.pos) return error.Qwen4StateCapacity;
+            if (rows == 0 or (!last_only and rows > s.window) or rows > s.layout.capacity - s.pos) return error.Qwen4StateCapacity;
         }
         pub fn begin(s: *Self, rows: usize) !void {
-            try s.canBegin(rows);
+            return s.beginMode(rows, false);
+        }
+        pub fn beginMode(s: *Self, rows: usize, last_only: bool) !void {
+            try s.canBeginMode(rows, last_only);
             s.base_valid = false;
             s.poison();
             try s.backend.copy(s.buffer, s.layout.kv_bytes + s.layout.state_bytes, s.buffer, s.layout.kv_bytes, s.layout.state_bytes);
             s.base_pos = s.pos;
             s.rows = rows;
             s.base_valid = true;
+            s.last_only_run = last_only;
             s.recorded = @splat(false);
             s.phase = .working;
         }
@@ -141,12 +150,14 @@ pub fn State(comptime B: type) type {
         /// The shared lane verifier passes a prefix count; no discarded row's recurrent state is replayed or reused.
         pub fn keep(s: *Self, count: usize) !void {
             if (s.phase != .verified or count > s.rows) return error.Qwen4StatePhase;
-            const source = if (count == 0) @as(usize, 1) else count + 1;
+            if (s.last_only_run and count != 0 and count != s.rows) return error.Qwen4StatePhase;
+            const source = if (count == 0) @as(usize, 1) else if (s.last_only_run) @as(usize, 2) else count + 1;
             s.poison();
             try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
             s.pos = s.base_pos + count;
             s.rows = 0;
             s.base_valid = false;
+            s.last_only_run = false;
             s.phase = .ready;
         }
         /// An interrupted forward rolls back to its untouched base; a failed base copy requires reset instead.
@@ -157,6 +168,7 @@ pub fn State(comptime B: type) type {
             s.pos = s.base_pos;
             s.rows = 0;
             s.base_valid = false;
+            s.last_only_run = false;
             s.phase = .ready;
         }
     };
