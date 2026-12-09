@@ -324,7 +324,18 @@ test "shared head costs: facts().draft_streams is true for shared MTP and false 
     try std.testing.expect(shared_lanes.facts().draft_streams);
 }
 
-test "shared head costs: a 3-stream shared MTP round sends one draft message to a fake Leader; lone and alone keep serial draft" {
+test "shared head costs: facts().shared_heads is true only where a shared price table exists" {
+    var e: engine.Engine = undefined;
+    e.mtp = true;
+    e.drafter = null;
+    e.m.priced_windows = false;
+    var shared_lanes: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
+    try std.testing.expect(!shared_lanes.facts().shared_heads); // shared MTP has no table: lone rounds only
+    e.drafter = @ptrFromInt(16);
+    try std.testing.expect(shared_lanes.facts().shared_heads); // DFlash2 prices its shared rounds
+}
+
+test "shared head costs: a 3-stream shared MTP round verifies without head drafts (no shared table); lone and alone keep serial draft" {
     const a = std.testing.allocator;
     var real_e: engine.Engine = undefined;
     real_e.mtp = true;
@@ -353,7 +364,7 @@ test "shared head costs: a 3-stream shared MTP round sends one draft message to 
     fb.x.shared_drafts = 0;
     fb.x.keeps = 0;
     fb.shared_verifies = 0;
-    _ = try core.step(); // one 3-stream shared verify + draft round
+    _ = try core.step(); // one 3-stream shared verify round: the head gets zero unpriced draft depth
     try std.testing.expectEqual(@as(usize, 1), fb.shared_verifies);
     try std.testing.expectEqual(@as(usize, 1), fb.x.draftMessages());
     try std.testing.expectEqual(@as(usize, 1), fb.x.shared_drafts);
@@ -363,7 +374,7 @@ test "shared head costs: a 3-stream shared MTP round sends one draft message to 
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, fb.x.last_slots[0..3]);
     for (fb.x.last_kept[0..3], fb.x.last_depths[0..3]) |kept, depth| {
         try std.testing.expect(kept >= 1);
-        try std.testing.expect(depth >= 1);
+        try std.testing.expectEqual(@as(usize, 0), depth);
     }
 
     // One-stream round keeps today's lone Leader.draft path.
