@@ -89,6 +89,9 @@ Coverage includes:
 - GLM-5.3-Flash on Metal: `GLM_ROUTE` and `GLM_POOL`, on by default where `0` splits the fused route or gives each
   stream its own pool; `GLM_COPY`, an off-by-default copy-draft count; `GLM_DRY`, a load probe; and `GLM_LAYERS`, an
   experimental first-N-layers subset.
+- GLM-5.3-Flash on Metal: `GLM_MTP` and `GLM_PROMPT`, on by default where `0` drops the draft head or the chunked
+  prompt; `GLM_RESIDENCY`, a strict 0/1 buffer-residency policy; `GLM_SPARSE_NAX`, where `0` takes the prompt's row
+  kernel (`arithmetic`); and the debug switches `GLM_RANKS`, `GLM_EP_TRACE`, `GLM_WINDOWS` and `GLM_NO_WARMUP`.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the
