@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA sparse indexer 8-row key-reuse kernel** (#7285, @Bizuayeu): add `tf_index_scores_r8` to score 8 rows per block with each key loaded once (bit-identical to `tf_index_scores`) and dispatch ERNIE 5.5 sparse prefill (`n > 8`) onto it.
+
 - Qwen4 Metal: add opt-in on-the-fly group-64 Q8 decode backbone (`TF_QWEN4_Q8_BACKBONE`) with 41 M1–M5 launch records and live kernel contracts (#7259). Thanks to @BobClawblaw.
 
 - Flash Next CUDA: add opt-in `TF_KV_SHARE` paged KV prompt cache sharing across streams without per-agent copies (#7241). Thanks to @JDLondon7.
