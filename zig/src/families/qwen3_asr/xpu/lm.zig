@@ -22,7 +22,8 @@ pub const Scratch = struct {
     pl: u64,
 
     pub fn alloc(t: cfg.Text, max_rows: usize, span: usize, al: anytype) !Scratch {
-        const slots = tiles.scratchRows(max_rows) * t.heads * ((span + chunk - 1) / chunk);
+        const maxc = (span + chunk - 1) / chunk;
+        const slots = tiles.scratchRows(max_rows, t.heads, maxc, t.head_dim) * t.heads * maxc;
         return .{
             .q = try al.alloc(2 * max_rows * t.heads * t.head_dim),
             .k = try al.alloc(2 * max_rows * t.kv_heads * t.head_dim),
