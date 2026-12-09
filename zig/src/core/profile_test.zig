@@ -434,3 +434,31 @@ test "stable profile: the Qwen4 dual-backend switches report only their scopes" 
         try t.expect(!e.applies("qwen4_moe", "cuda") and !e.applies("qwen4_moe_text", "cuda") and !e.applies("qwen4_exp", "metal") and !e.applies("qwen4_exp", "cuda") and !e.applies("unknown", "metal"));
     }
 }
+
+test "stable profile: the MTP draft switches report their off or on direction in their served scopes" {
+    const cases = .{
+        .{ .name = "TF_MTP_TREES", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "1" },
+        .{ .name = "TF_NO_TREES", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "1" },
+        .{ .name = "TF_MTP_BATCH", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "0" },
+        .{ .name = "TF_MTP_PLAIN_GUARD", .families = &.{"sensenova_loop"}, .backend = "metal", .reports = "0" },
+    };
+    inline for (cases) |c| {
+        const id = p.registered(c.name) orelse return error.MissingProfileSwitch;
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expectEqualStrings(c.backend, e.backend);
+        try t.expect(e.report_values != null and e.report_values.?.len == 1 and std.mem.eql(u8, e.report_values.?[0], c.reports));
+        try t.expect(e.differs(c.reports));
+        for ([_][]const u8{ "1", "0", "", "00", "true", "off", " 1 ", "1\n" }) |raw| {
+            if (!std.mem.eql(u8, raw, c.reports)) try t.expect(!e.differs(raw));
+        }
+        try t.expect(p.resolve(.stable, id, null) == null);
+        inline for (c.families) |family| {
+            try t.expect(e.applies(family, c.backend));
+            try t.expect(!e.applies(family, if (std.mem.eql(u8, c.backend, "cuda")) "metal" else "cuda"));
+        }
+        try t.expect(!e.applies("unknown-model", c.backend));
+    }
+    try t.expect(!p.entry(.TF_MTP_TREES).applies("sensenova_loop", "cuda"));
+    try t.expect(!p.entry(.TF_MTP_PLAIN_GUARD).applies("qwen3_5", "metal"));
+}

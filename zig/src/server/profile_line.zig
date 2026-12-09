@@ -79,6 +79,10 @@ const TestEnv = struct {
     qwen4_fast_proj: ?[]const u8 = null,
     qwen4_fused_argmax: ?[]const u8 = null,
     qwen4_lazy_maps: ?[]const u8 = null,
+    mtp_trees: ?[]const u8 = null,
+    mtp_batch: ?[]const u8 = null,
+    no_trees: ?[]const u8 = null,
+    mtp_guard: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -113,6 +117,10 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "TF_QWEN4_FAST_PROJ")) return e.qwen4_fast_proj;
         if (std.mem.eql(u8, name, "TF_QWEN4_FUSED_ARGMAX")) return e.qwen4_fused_argmax;
         if (std.mem.eql(u8, name, "TF_QWEN4_LAZY_MAPS")) return e.qwen4_lazy_maps;
+        if (std.mem.eql(u8, name, "TF_MTP_TREES")) return e.mtp_trees;
+        if (std.mem.eql(u8, name, "TF_MTP_BATCH")) return e.mtp_batch;
+        if (std.mem.eql(u8, name, "TF_NO_TREES")) return e.no_trees;
+        if (std.mem.eql(u8, name, "TF_MTP_PLAIN_GUARD")) return e.mtp_guard;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -437,4 +445,19 @@ test "profile line: the Qwen4 dual-backend switches report per scope" {
     for ([_][2][]const u8{ .{ "qwen4_moe", "cuda" }, .{ "qwen4_moe_text", "cuda" }, .{ "qwen4_exp", "metal" }, .{ "qwen4", "xpu" }, .{ "unknown", "cuda" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], env));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4", "metal", TestEnv{ .qwen4_fast_proj = "0", .qwen4_fused_argmax = "yes", .qwen4_lazy_maps = "" }));
+}
+
+test "profile line: the MTP draft switches show only their reported direction and scopes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_TREES=1 (identical, env)", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .mtp_trees = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_NO_TREES=1 (identical, env)", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .no_trees = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_BATCH=0 (identical, env)", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .mtp_batch = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_PLAIN_GUARD=0 (identical, env)", try format(a, .stable, "sensenova_loop", "metal", TestEnv{ .mtp_guard = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .mtp_trees = "0", .mtp_batch = "1", .no_trees = "0" }));
+    for ([_][2][]const u8{ .{ "qwen3_5", "metal" }, .{ "qwen3_5", "cpu" }, .{ "sensenova_loop", "cuda" }, .{ "unknown", "cuda" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0", .mtp_guard = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "sensenova_loop", "metal", TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen3_5", "metal", TestEnv{ .mtp_guard = "0" }));
 }

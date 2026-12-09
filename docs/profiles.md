@@ -100,6 +100,11 @@ Coverage includes:
   and the residency hold off.
 - Qwen4 on Metal and CUDA: `TF_QWEN4_FAST_PROJ`, `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
   identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
+- Qwen3.5 on CUDA: `TF_MTP_TREES` and `TF_NO_TREES`, where exactly `1` turns tree drafting on or keeps chains only,
+  and `TF_MTP_BATCH`, batched draft forwards by default where exact `0` keeps one stream at a time; drafted tokens
+  still verify, so the emitted text is unchanged.
+- SenseNova-Loop on Metal: `TF_MTP_PLAIN_GUARD`, a plain-round fallback alongside MTP on by default, where exact
+  `0` drops it.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the
