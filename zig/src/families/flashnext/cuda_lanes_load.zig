@@ -41,6 +41,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (use_dflash and captured != null) return error.FlashNextDrafterCapturedUnsupported;
             if (use_dflash and o.loop_adapter != null) return error.FlashNextDrafterLoopUnsupported;
             if (use_dflash and o.drafter_bits != 0 and o.drafter_bits != 4) return error.FlashNextDrafterBitsUnsupported;
+            if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null)) return error.FlashNextPagesUnsupported;
             const checked = try config.read(gpa, io, dir);
             const mode = checked.mode;
             const served = mode == .modelopt or mode == .exl3 or mode == .tfq3;
@@ -58,7 +59,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (@import("cuda_round_graph.zig").NS(S).enabled() and try @import("cuda_dense_split.zig").NS(S).appliesDir(gpa, io, dir, o.tp)) return error.DecodeGraphWithDenseSplit;
             if (o.slide and (mode != .affine or o.tp != 1)) return error.UnsupportedLearningFormat;
             if (o.slide and captured != null) return error.TrainingOnCapturedGlue;
-            if (page_tokens > 0 and (o.tp != 1 or o.slide or captured != null or use_dflash)) return error.FlashNextPagesUnsupported;
             // pending DeltaNet rows run on one GPU only: TF_FLASHNEXT_KEEP_LATE=1 with tensor parallel is refused
             const Draft = @import("cuda_mtp_draft.zig").NS(S).Draft;
             // Each extra loop slot keeps a log unless TF_FLASHNEXT_LOOP_LATE=0 selects partial keep.

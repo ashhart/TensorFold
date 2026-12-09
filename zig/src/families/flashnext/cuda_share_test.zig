@@ -365,7 +365,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqual(@as(u64, 0xa), q.images[0].hash);
         }
 
-        test "Flash Next share: TF_KV_SHARE on ranks, without pages, with in-pass keeps or --drafter is refused at load, before any read" {
+        test "Flash Next share: TF_KV_SHARE on ranks, without pages, with in-pass keeps or --drafter is refused at load; pages draft" {
             if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
             const env = @import("sys").env;
             const names = [_][*:0]const u8{ "TF_KV_SHARE", "TF_FLASHNEXT_KV_PAGES", "TF_FLASHNEXT_KEEP_INPASS" };
@@ -396,13 +396,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .{ .share = null, .pages = "256", .tp = 1, .in_pass = "1", .refused = null },
                 .{ .share = "4", .pages = "256", .tp = 1, .drafter = "df2", .refused = error.FlashNextShareWithDrafter },
                 .{ .share = "4", .pages = "256", .tp = 1, .cache = 0, .drafter = "df2", .refused = null }, // off
+                .{ .share = null, .pages = "256", .tp = 1, .drafter = "df2", .refused = null }, // DFlash2 on pages
             }) |c| {
                 for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
                 const F = @import("cuda_launch.zig").native;
                 if (c.drafter != null and !F.takes_drafter) continue; // --drafter: a -Dflashnext-qwen4-moe build's cases
                 const got = F.open(t.allocator, t.io, &ctx, "no-such-checkpoint", null, .{ .context = 4096, .drafts = c.drafter != null, .drafter = c.drafter, .tp = c.tp, .prompt_cache_gib = c.cache });
                 const named = [_]anyerror{ error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass, error.FlashNextShareWithDrafter };
-                if (c.refused) |e| try t.expectError(e, got) else try t.expect(if (got) |_| false else |e| std.mem.indexOfScalar(anyerror, &named, e) == null);
+                // a drafter's case passes the pages gate too
+                if (c.refused) |e| try t.expectError(e, got) else try t.expect(if (got) |_| false else |e| std.mem.indexOfScalar(anyerror, &named, e) == null and (c.drafter == null or e != error.FlashNextPagesUnsupported));
             }
         }
     };
