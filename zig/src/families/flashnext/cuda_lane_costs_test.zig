@@ -24,6 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const m = costs.facts(true, true, &c, 6, 8, false);
             try std.testing.expectEqual(@as(usize, 8), m.window_costs.len);
             try std.testing.expectEqual(@as(usize, 8), m.shared_costs.len);
+            try std.testing.expect(m.shared_heads); // priced shared rounds may grant head drafts
             try std.testing.expectEqual(@as(f64, 0.35), m.mtp_step_ms);
             try std.testing.expectEqual(@as(f64, 0), m.draft_step_ms); // a lone head pass drafts one chain a step
             try std.testing.expect(!m.draft_probabilities); // priced rounds choose their depth from the tables
@@ -42,6 +43,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectEqual(@as(usize, 0), plain.shared_costs.len);
             try std.testing.expectEqual(@as(f64, 0), plain.mtp_step_ms);
             try std.testing.expect(!plain.window_costs_lone);
+            try std.testing.expect(!plain.shared_heads); // no shared table: lone rounds alone draft
             try std.testing.expect(plain.draft_probabilities); // no prices: main's grant rule drafts the full chain
             var cfg = try lanes.Config.init(test_alloc, plain, plain.exact_width, plain.drafts);
             defer cfg.deinit(test_alloc);
@@ -368,6 +370,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .batch_rows = mtp.round_rows,
                     .max_streams = 32,
                     .draft_streams = batched,
+                    .shared_heads = false,
                 };
                 try same(parent, costs.facts(true, false, &c, 6, 8, batched));
                 const on = costs.facts(true, true, &c, 6, 8, batched);

@@ -68,6 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .window_costs = if (priced) |m| m.window[0..m.windows] else &.{},
                 .window_costs_lone = priced != null,
                 .shared_costs = if (priced) |m| m.shared[0..m.shareds] else &.{},
+                .shared_heads = priced != null, // no shared table: lone rounds alone draft
                 .mtp_step_ms = if (priced) |m| m.step_ms else 0,
                 // one batched head pass drafts every stream's chain: a later draft costs one more row's step
                 .draft_step_ms = if (priced != null and batched) priced.?.step_ms else 0,
