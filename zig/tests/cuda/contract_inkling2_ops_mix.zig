@@ -46,22 +46,38 @@ fn witnessSeed() u64 {
 }
 const witness_shape = [_]c.Shape{.{ .rows = 9, .n = mini_hidden, .k = 5 }};
 
+/// Exhaustive spec label per mix Form so adding a Form variant cannot out-of-bounds index a name table.
+fn mixName(f: Form, narrow: bool, reg: bool) []const u8 {
+    if (reg) return switch (f) {
+        .attn => "inkling2 ops tf_ink2_mix_reg attention (3 queries, bf16 stream)",
+        .mlp => "inkling2 ops tf_ink2_mix_reg MLP (1 query, fp32 residual)",
+        .first => "inkling2 ops tf_ink2_mix_reg layer 0 (no query)",
+        .message => "inkling2 ops tf_ink2_mix_reg message role (fp32 state, no query)",
+    };
+    return if (narrow) switch (f) {
+        .attn => "inkling2 ops tf_ink2_mix attention (3 queries, bf16 stream)",
+        .mlp => "inkling2 ops tf_ink2_mix MLP (1 query, fp32 residual)",
+        .first => "inkling2 ops tf_ink2_mix layer 0 (no query)",
+        .message => "inkling2 ops tf_ink2_mix message role (fp32 state, no query)",
+    } else switch (f) {
+        .attn => "inkling2 ops tf_ink2_mix_rows attention (3 queries, bf16 stream)",
+        .mlp => "inkling2 ops tf_ink2_mix_rows MLP (1 query, fp32 residual)",
+        .first => "inkling2 ops tf_ink2_mix_rows layer 0 (no query)",
+        .message => "inkling2 ops tf_ink2_mix_rows message role (fp32 state, no query)",
+    };
+}
+
 /// Rows x hidden x blocks (completed blocks + the partial): mix_rows takes calls of more than 16 rows, mix the rest.
 pub fn mixSpec(f: Form, narrow: bool, reg: bool, fault: Fault, probe: bool, witness: bool) c.Spec {
     const wide = &[_]c.Shape{ .{ .rows = 17, .n = small_hidden, .k = 9 }, .{ .rows = 64, .n = small_hidden, .k = 5 }, .{ .rows = 2048, .n = small_hidden, .k = 9 }, .{ .rows = 128, .n = small_hidden, .k = 1 }, .{ .rows = 32, .n = small_hidden, .k = 2 }, .{ .rows = 17, .n = mini_hidden, .k = 5 }, .{ .rows = 64, .n = mini_hidden, .k = 3 }, .{ .rows = 2048, .n = mini_hidden, .k = 5 }, .{ .rows = 128, .n = mini_hidden, .k = 1 }, .{ .rows = 32, .n = mini_hidden, .k = 2 } };
     const decode = &[_]c.Shape{ .{ .rows = 1, .n = small_hidden, .k = 9 }, .{ .rows = 16, .n = small_hidden, .k = 9 }, .{ .rows = 8, .n = small_hidden, .k = 5 }, .{ .rows = 2, .n = small_hidden, .k = 1 }, .{ .rows = 4, .n = small_hidden, .k = 2 }, .{ .rows = 1, .n = mini_hidden, .k = 5 }, .{ .rows = 16, .n = mini_hidden, .k = 5 }, .{ .rows = 8, .n = mini_hidden, .k = 3 }, .{ .rows = 2, .n = mini_hidden, .k = 1 }, .{ .rows = 4, .n = mini_hidden, .k = 2 } };
     const one = &[_]c.Shape{ .{ .rows = 17, .n = small_hidden, .k = 1 }, .{ .rows = 2048, .n = small_hidden, .k = 1 }, .{ .rows = 64, .n = small_hidden, .k = 1 }, .{ .rows = 17, .n = mini_hidden, .k = 1 }, .{ .rows = 2048, .n = mini_hidden, .k = 1 }, .{ .rows = 64, .n = mini_hidden, .k = 1 } };
     const one_decode = &[_]c.Shape{ .{ .rows = 1, .n = small_hidden, .k = 1 }, .{ .rows = 16, .n = small_hidden, .k = 1 }, .{ .rows = 5, .n = small_hidden, .k = 1 }, .{ .rows = 1, .n = mini_hidden, .k = 1 }, .{ .rows = 16, .n = mini_hidden, .k = 1 }, .{ .rows = 5, .n = mini_hidden, .k = 1 } };
-    const names = [2][3][]const u8{
-        .{ "inkling2 ops tf_ink2_mix_rows attention (3 queries, bf16 stream)", "inkling2 ops tf_ink2_mix_rows MLP (1 query, fp32 residual)", "inkling2 ops tf_ink2_mix_rows layer 0 (no query)" },
-        .{ "inkling2 ops tf_ink2_mix attention (3 queries, bf16 stream)", "inkling2 ops tf_ink2_mix MLP (1 query, fp32 residual)", "inkling2 ops tf_ink2_mix layer 0 (no query)" },
-    };
     // tf_ink2_mix_reg: Mini's decode rows (at most ink.ops.mix_reg_width columns), up to 8 completed blocks
     const reg_decode = &[_]c.Shape{ .{ .rows = 1, .n = mini_hidden, .k = 9 }, .{ .rows = 4, .n = mini_hidden, .k = 5 }, .{ .rows = 16, .n = mini_hidden, .k = 9 }, .{ .rows = 8, .n = mini_hidden, .k = 3 }, .{ .rows = 2, .n = mini_hidden, .k = 1 }, .{ .rows = 1, .n = mini_hidden, .k = 2 }, .{ .rows = 3, .n = reg_widest, .k = 9 }, .{ .rows = 1, .n = reg_widest, .k = 1 } };
     const reg_one = &[_]c.Shape{ .{ .rows = 1, .n = mini_hidden, .k = 1 }, .{ .rows = 16, .n = mini_hidden, .k = 1 }, .{ .rows = 5, .n = mini_hidden, .k = 1 }, .{ .rows = 2, .n = reg_widest, .k = 1 } };
-    const reg_names = [3][]const u8{ "inkling2 ops tf_ink2_mix_reg attention (3 queries, bf16 stream)", "inkling2 ops tf_ink2_mix_reg MLP (1 query, fp32 residual)", "inkling2 ops tf_ink2_mix_reg layer 0 (no query)" };
     var s: c.Spec = .{
-        .name = if (reg) reg_names[@backingInt(f)] else names[@intFromBool(narrow)][@backingInt(f)],
+        .name = mixName(f, narrow, reg),
         .accum = .f32,
         .depth = depth,
         .out = .bf16,
@@ -290,4 +306,15 @@ test "mix normalizes each FP32 query term before reduction and scales after its 
     const old = raw_dot * inv * inverse_root_h;
     try std.testing.expectEqual(@as(u32, 0xbfbffffb), @as(u32, @bitCast(scaled)));
     try std.testing.expectEqual(@as(u32, 0xbfbffffa), @as(u32, @bitCast(old)));
+}
+
+test "mixSpec: covers every Form across mix_rows, mix and mix_reg without bounds traps" {
+    for ([_]Form{ .attn, .mlp, .first, .message }) |form| {
+        for ([_]bool{ false, true }) |narrow| {
+            const s = mixSpec(form, narrow, false, .none, false, false);
+            try std.testing.expect(s.name.len > 0);
+        }
+        const rs = mixSpec(form, false, true, .none, false, false);
+        try std.testing.expect(rs.name.len > 0);
+    }
 }
