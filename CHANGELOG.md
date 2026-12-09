@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA: add shared FITQ kernels across seven fatbins (load, Hadamard rotation, decode, prefill, fused norm/SiLU, uniform and mixed-code MoE), host wrappers, and kernel-contract suites with five-SM nvcc 13.0.88 resource records (#6788). Thanks to @Morrowmake.
+
 - Vulkan: cache descriptor sets per pipeline by buffer serial and range with leased-ring fallback (#7257). Thanks to @joshuaswarren.
 
 - Flash Next CUDA: speed up >128K decode context selection with an 8-block cluster radix sort (`fn_qsa_select_cl`) (#7249). Thanks to @ajensenwaud.
