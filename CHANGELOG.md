@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4 CUDA: support serving 35B `qwen4_moe` / `qwen4_moe_text` safetensors checkpoints across ModelOpt `MIXED_PRECISION` NVFP4, Block-FP8 `[128, 128]`, and BF16 via existing embedded CUDA MoE kernels, plus pinned `qwen4-ultra` tokenizer asset matching for 35B `tiktoken.model` checkpoints (#7335, refs #6281). Thanks to @lotar.
+
 - DeepSeek-V4.1 Metal: add pure Metal 3.2 EXL3 fast MoE kernels, unique-expert indirect bucketing, fused RoPE/SwiGLU/combine epilogues, vectorized router gate, and chip-aware `moe128` vs 16-col `W=8` dispatch (`TF_EXL3_FAST`, `TF_EXL3_FAST_MOE128`) (#7333).
 
 - DeepSeek-V4.1 Metal: add opt-in Metal 3.2 `simdgroup_matrix` sparse CSA2 attention (`TF_DSV41_CSA2_SGMM=1`, default off) operating directly on BF16 KV pools with Split-K and replay-floor support, verified bit-exact and M1–M5 limit-clean (#7331).
