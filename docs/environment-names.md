@@ -671,6 +671,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GLM_CONTEXT_CEILING` | release, tool, test | other |
 | `TF_GLM_COPIES` | release, tool, test | other |
 | `TF_GLM_DENSE_BITS` | release, tool, test | other |
+| `TF_GLM_DENSE_LEAN_TILE` | release, tool, test | other |
 | `TF_GLM_DFLASH2_LOG` | release, tool, test | logs-content |
 | `TF_GLM_DFLASH2_PROF` | release, tool, test | logs |
 | `TF_GLM_DFLASH_MAX_CTX` | release, tool, test | other |
