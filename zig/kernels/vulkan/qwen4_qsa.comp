@@ -250,7 +250,9 @@ layout(set = 0, binding = 2, std430) readonly buffer VCache { uint16_t v[]; } va
 layout(set = 0, binding = 3, std430) readonly buffer Selected { uint v[]; } selected;
 layout(set = 0, binding = 4, std430) writeonly buffer PartOutput { float v[]; } part_out;
 layout(set = 0, binding = 5, std430) writeonly buffer PartStats { float v[]; } part_stats;
-shared float reduction[256];
+// Four steps share each barrier pass: one shared tree covers the batch,
+// so the workgroup pays 7 barriers per 32 keys, not per 8.
+shared float reduction[4][256];
 shared float maxima[8];
 shared float totals[8];
 shared float tile[8][256];
@@ -277,31 +279,41 @@ void main() {
     }
     float m = neg_inf();
     float l = 0.0;
-    for (uint step = 0u; step < (hi - lo + 7u) / 8u; ++step) {
-        uint j = lo + group + step * 8u;
-        float dot = 0.0;
-        uint key_index = 0u;
-        if (j < hi) {
-            key_index = sparse ? selected.v[p.at[3] + r * IDS + j] : j;
-            for (uint i = 0u; i < 8u; ++i) dot = fma(q[i], widen(keys.v[p.at[1] + (key_index * NK + kvh) * HD + lane * 8u + i]), dot);
+    const uint nsteps = (hi - lo + 7u) / 8u;
+    for (uint step0 = 0u; step0 < nsteps; step0 += 4u) {
+        const uint sbatch = min(4u, nsteps - step0);
+        uint key_index[4];
+        for (uint s = 0u; s < sbatch; ++s) {
+            uint j = lo + group + (step0 + s) * 8u;
+            float dot = 0.0;
+            key_index[s] = 0u;
+            if (j < hi) {
+                key_index[s] = sparse ? selected.v[p.at[3] + r * IDS + j] : j;
+                for (uint i = 0u; i < 8u; ++i) dot = fma(q[i], widen(keys.v[p.at[1] + (key_index[s] * NK + kvh) * HD + lane * 8u + i]), dot);
+            }
+            reduction[s][t] = dot;
         }
-        reduction[t] = dot;
         barrier();
         for (uint d = 16u; d != 0u; d >>= 1u) {
             if (lane < d) {
-                precise float sum = reduction[t] + reduction[t + d];
-                reduction[t] = sum;
+                for (uint s = 0u; s < sbatch; ++s) {
+                    precise float sum = reduction[s][t] + reduction[s][t + d];
+                    reduction[s][t] = sum;
+                }
             }
             barrier();
         }
-        if (j < hi) {
-            float score = reduction[group * 32u];
-            float next = max(m, score);
-            float old = exp(m - next);
-            float e = exp(score - next);
-            l = fma(l, old, e);
-            for (uint i = 0u; i < 8u; ++i) out_value[i] = fma(e, widen(values.v[p.at[2] + (key_index * NK + kvh) * HD + lane * 8u + i]), out_value[i] * old);
-            m = next;
+        for (uint s = 0u; s < sbatch; ++s) {
+            uint j = lo + group + (step0 + s) * 8u;
+            if (j < hi) {
+                float score = reduction[s][group * 32u];
+                float next = max(m, score);
+                float old = exp(m - next);
+                float e = exp(score - next);
+                l = fma(l, old, e);
+                for (uint i = 0u; i < 8u; ++i) out_value[i] = fma(e, widen(values.v[p.at[2] + (key_index[s] * NK + kvh) * HD + lane * 8u + i]), out_value[i] * old);
+                m = next;
+            }
         }
         barrier();
     }
