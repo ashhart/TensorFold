@@ -53,6 +53,8 @@ pub const Options = struct {
     max_images: u32 = 4,
     /// TF_DSV41_POOL_TOKENS: positions every slot shares (null: `context` positions a slot)
     pool_tokens: ?u64 = null,
+    /// TF_DSV41_STAGE_LINK: MCDMA stage link descriptor JSON for 3-node disaggregated EXL3 tail (layers 32..39)
+    stage_link: ?[]const u8 = null,
     bound: ?*const @import("core").checkpoint_identity.Bound = null,
 };
 
@@ -97,16 +99,22 @@ pub const Boot = struct {
         b.vw = null;
         b.c = try Config.readBound(a, io, dir, o.bound, o.small);
         const c = &b.c;
+        const tail = o.stage_link != null;
+        if (tail) try host.stage_range.validate(c);
+        const first_layer: u32 = if (tail) host.stage_range.ranges[2].first else 0;
+        const slots: u32 = if (tail) 1 else o.slots;
         const blocks = try blocksOf(c.dspark_block);
         c.dspark_block = blocks.wide;
         admission.checkDrafts(c, o.drafts) catch |err| {
             std.log.err("dsv41 metal: DSpark drafts run on the release's FP8 blocks only; serve an EXL3 pack with --no-drafts", .{});
             return err;
         };
-        const context: u32 = @intCast(@min(o.context orelse 262144, c.rope.max_positions));
+        const default_ctx: u64 = if (tail) 131072 else 262144;
+        const max_ctx: u64 = if (tail) @min(host.stage_range.max_context, c.rope.max_positions) else c.rope.max_positions;
+        const context: u32 = @intCast(@min(o.context orelse default_ctx, max_ctx));
         var why: []const u8 = pool.name;
         var why_buf: [320]u8 = undefined;
-        const ps = pool.setting(o.pool_tokens, o.slots, context, &why, &why_buf) catch |e| {
+        const ps = if (tail) null else pool.setting(o.pool_tokens, slots, context, &why, &why_buf) catch |e| {
             std.log.err("dsv41 metal: {s}", .{why});
             return e;
         };
@@ -119,27 +127,38 @@ pub const Boot = struct {
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
-        b.w = try model_weights.Model.load(a, io, b.device, b.queue, &pack, c, null);
+        b.w = try model_weights.Model.loadRange(a, io, b.device, b.queue, &pack, c, first_layer, null);
         errdefer b.w.deinit();
-        if (ps) |x| try fits(b.device, c, x, o.slots);
+        if (ps) |x| try fits(b.device, c, x, slots);
         if (o.drafts and c.mtp_layers > 0) b.ds = try dspark.loadWeights(a, io, b.device, &pack, c);
         errdefer if (b.ds) |*w| w.deinit();
-        try b.loadVision(io, dir, &pack, o);
+        if (!tail) try b.loadVision(io, dir, &pack, o);
         errdefer b.closeVision();
         b.tables = try rope.Tables.init(b.device, c, limit);
         errdefer b.tables.deinit();
         b.s = try scratch.Scratch.init(b.device, c, limit);
         errdefer b.s.deinit();
-        const lookup = try b.engram(io, dir, o);
+        const lookup = if (tail) null else try b.engram(io, dir, o);
         errdefer b.closeEngram();
+        const front: ?*host.front_rpc.Client = if (o.stage_link) |link_path| blk: {
+            std.log.info("dsv41 metal: connecting disaggregated MCDMA RoCE front stage via {s}", .{link_path});
+            const cl = try host.front_rpc.Client.open(a, io, link_path);
+            std.log.info("dsv41 metal: disaggregated MCDMA RoCE front stage connected (tail layers {d}..{d})", .{ first_layer, c.layers - 1 });
+            break :blk cl;
+        } else null;
+        var front_owned = front != null;
+        errdefer if (front_owned) if (front) |cl| cl.close();
         const r = b.w.report();
         var seat_buf: [256]u8 = undefined;
-        const seats = pool.seatWords(&seat_buf, o.slots, limit, ps, pool_bufs.bytesPerBlock(c));
-        std.log.info("dsv41 metal: {d} layers, {d} shards ({d} MiB mapped, {d} MiB copied), {s}, DSpark {s}", .{ c.layers, r.shards, r.shard_bytes >> 20, r.arena_bytes >> 20, seats, if (b.ds != null) "on" else "off" });
+        const seats = pool.seatWords(&seat_buf, slots, limit, ps, pool_bufs.bytesPerBlock(c));
+        std.log.info("dsv41 metal: layers {d}..{d} ({d} shards, {d} MiB mapped, {d} MiB copied), {s}, DSpark {s}", .{ first_layer, c.layers - 1, r.shards, r.shard_bytes >> 20, r.arena_bytes >> 20, seats, if (b.ds != null) "on" else "off" });
         const env: target_.Env = .{ .device = b.device, .queue = b.queue, .c = c, .p = &b.p, .tables = &b.tables, .s = &b.s, .model = b.w.view(), .lookup = lookup, .vision = if (b.vw) |*w| .{ .kit = &b.kit.?, .w = w } else null };
         const markov_topk = try environment.read(u32, "TF_DSV41_MARKOV_TOPK", 64);
+        const front_timing = try environment.read(bool, "TF_DSV41_3NODE_TIMING", false);
         if (o.bound) |bn| try bn.referenced();
-        return serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null }, .{ .slots = o.slots, .limit = limit, .drafts = o.drafts, .cache_bytes = o.cache_bytes, .steps = o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        const served = try serve.Metal.open(a, .{ .env = env, .top = &b.w.top, .dspark = if (b.ds) |*w| w else null, .owner = .{ .ctx = b, .close = close }, .resident = if (b.w.resident) |*wr| wr else null, .images = if (b.vw != null) .{ .io = io, .tokens = o.image_tokens, .count = o.max_images } else null, .front = front }, .{ .slots = slots, .limit = limit, .drafts = o.drafts, .cache_bytes = if (tail) 0 else o.cache_bytes, .steps = if (tail) false else o.steps, .decode_share = o.decode_share, .gpu_chain = try environment.read(bool, "TF_DSV41_MARKOV_GPU", true), .narrow = blocks.narrow, .round_prof = o.round_prof, .front_timing = front_timing, .pool = ps, .markov_topk = markov_topk, .identity = try identity(a, io, dir, b.device, b.ds != null, o.bound) });
+        front_owned = false;
+        return served;
     }
 
     /// The tower's kernels and weights, and each layer's image routing bias attached to the backbone's layers.

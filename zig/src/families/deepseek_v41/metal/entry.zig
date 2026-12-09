@@ -35,19 +35,21 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         };
         return null;
     };
+    const stage_link = try env.path("TF_DSV41_STAGE_LINK", env.Process.get(.{}, "TF_DSV41_STAGE_LINK"));
     const opts: pkg.boot.Options = .{
-        .slots = @max(1, @min(o.lanes, 16)),
+        .slots = if (stage_link != null) 1 else @max(1, @min(o.lanes, 16)),
         .context = if (o.context) |c| @intCast(@max(c, 1)) else null,
         .drafts = o.drafts,
-        .cache_bytes = if (o.prompt_cache_gib) |g| @intFromFloat(@max(g, 0) * (1 << 30)) else 4 << 30,
-        .vision = o.vision != null,
+        .cache_bytes = if (stage_link != null) 0 else if (o.prompt_cache_gib) |g| @intFromFloat(@max(g, 0) * (1 << 30)) else 4 << 30,
+        .vision = stage_link == null and o.vision != null,
         .image_tokens = if (o.vision) |v| v.image_tokens else 4096,
         .max_images = if (o.vision) |v| v.max_images else 4,
         .small = try env.read(bool, "TF_DSV41_SMALL", false),
-        .steps = steps,
+        .steps = if (stage_link != null) false else steps,
         .decode_share = o.decode_share,
         .round_prof = try env.read(bool, "TF_DSV41_ROUND_PROF", false),
-        .pool_tokens = try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
+        .pool_tokens = if (stage_link != null) null else try env.read(?u64, "TF_DSV41_POOL_TOKENS", null),
+        .stage_link = stage_link,
     };
     var bound = if (o.remote_prefill.on()) try @import("core").checkpoint_identity.Bound.stamp(gpa, io, o.dir) else null;
     defer if (bound) |*bn| bn.deinit();

@@ -197,11 +197,20 @@ pub const Scratch = struct {
 
     /// Records for `rows` consecutive positions from `p0` of one stream, written before the launch's encode.
     pub fn writeRows(s: *const Scratch, c: *const Config, p0: u32, rows: u32) !void {
-        return s.writeSpans(c, &.{.{ .p0 = p0, .n = rows }});
+        return s.writeSpansFloor(c, &.{.{ .p0 = p0, .n = rows }}, 0);
+    }
+
+    /// Records for `rows` consecutive positions from `p0` with SWA lower bound `wlo` (CED replay tail).
+    pub fn writeRowsFloor(s: *const Scratch, c: *const Config, p0: u32, rows: u32, wlo: u32) !void {
+        return s.writeSpansFloor(c, &.{.{ .p0 = p0, .n = rows }}, wlo);
     }
 
     /// Records for several slots' rows: each span's consecutive positions, spans one after another in row order.
     pub fn writeSpans(s: *const Scratch, c: *const Config, spans: []const Span) !void {
+        return s.writeSpansFloor(c, spans, 0);
+    }
+
+    fn writeSpansFloor(s: *const Scratch, c: *const Config, spans: []const Span, wlo: u32) !void {
         var total: u32 = 0;
         for (spans) |sp| total += sp.n;
         if (total == 0 or total > R) return error.BadRows;
@@ -210,7 +219,7 @@ pub const Scratch = struct {
         var r0: u32 = 0;
         for (spans, 0..) |sp, j| {
             if (sp.n == 0) return error.BadRows;
-            for (0..sp.n) |i| writeRow(m, c, sp.p0 + @as(u32, @intCast(i)), r0 + @as(u32, @intCast(i)), @intCast(i));
+            for (0..sp.n) |i| writeRow(m, c, sp.p0 + @as(u32, @intCast(i)), r0 + @as(u32, @intCast(i)), @intCast(i), wlo);
             @memset(m[Meta.rowseg + r0 ..][0..sp.n], @intCast(j));
             r0 += sp.n;
         }
@@ -224,7 +233,7 @@ pub const seg_bytes = 72;
 pub const Span = struct { p0: u32, n: u32 };
 
 /// Row `r` of the launch at position `pos`; `local` is its index among its own slot's rows (a scatter's destination).
-fn writeRow(m: []i32, c: *const Config, pos: u32, r: usize, local: usize) void {
+fn writeRow(m: []i32, c: *const Config, pos: u32, r: usize, local: usize, wlo: u32) void {
     const nw = kv.windowSlots(c);
     m[Meta.pos + r] = @intCast(pos);
     m[Meta.iota + r] = @intCast(local);
@@ -237,8 +246,9 @@ fn writeRow(m: []i32, c: *const Config, pos: u32, r: usize, local: usize) void {
     const w = kv.windowRows(c, pos);
     m[Meta.wdest + 2 * r] = @intCast(w[0]);
     m[Meta.wdest + 2 * r + 1] = @intCast(w[1]);
-    const lo: u32 = if (pos + 1 > c.window) pos + 1 - c.window else 0;
-    const meta = attn.Meta{ .pos = @intCast(pos), .wofs = @intCast(lo % nw), .wbase = @intCast(lo), .cofs = 0, .ncomp = 0 };
+    const base_lo: u32 = if (pos + 1 > c.window) pos + 1 - c.window else 0;
+    const lo: u32 = @max(base_lo, wlo);
+    const meta = attn.Meta{ .pos = @intCast(pos), .wofs = @intCast(lo % nw), .wbase = @intCast(lo), .cofs = 0, .ncomp = 0, .wlo = @intCast(wlo) };
     var comp = meta;
     comp.ncomp = attn.max_selected;
     @memcpy(m[Meta.attn_swa + 8 * r ..][0..8], @as(*const [8]i32, @ptrCast(&meta)));

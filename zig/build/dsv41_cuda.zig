@@ -40,6 +40,13 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("dsv41_kernels", dk);
     const tp = @import("tp.zig").module(b, target, optimize, cuda);
     m.addImport("tp", tp);
+    m.addImport("fabric", b.createModule(.{
+        .root_source_file = b.path("zig/src/fabric/fabric.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "verbs", .module = tp.import_table.get("verbs").? }},
+    }));
     m.addImport("kv", @import("dsv41_state.zig").kvModuleAt(b, target, optimize, cuda, tp));
     @import("dsv41_draft.zig").addImportsAt(b, m, target, optimize);
     return m;

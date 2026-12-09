@@ -348,7 +348,10 @@ pub const Seg = struct {
                 try e.glue("trace", &.{ y, .{ .i = L } });
             }
         }
-        if (head) try s.final();
+        if (head)
+            try s.final()
+        else if (s.part == .decoder and e.o.front_stage)
+            try s.postOnly(try e.buf("w.x0", .{}, .bf16, &.{ n, 4 * D }));
         s.unpend();
     }
 

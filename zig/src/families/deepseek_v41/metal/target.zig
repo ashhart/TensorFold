@@ -23,6 +23,7 @@ const round_prof = @import("round_prof.zig");
 const pool_ = @import("pool.zig");
 const pool_bufs = @import("pool_bufs.zig");
 const pooled = @import("target_pool.zig");
+const tail_target = @import("tail_target.zig");
 const iface = host.iface;
 const lanes = host.lanes;
 const Config = host.config.Config;
@@ -54,6 +55,9 @@ pub const Options = struct {
     /// the weights' residency owner, which the target's own buffers join inside its load limit (null: none join)
     resident: ?*mtl.resident.Resident = null,
     pool: ?pool_.Setting = null, // TF_DSV41_POOL_TOKENS: null keeps `limit` positions per slot
+    /// optional MCDMA RoCE front-stage client for 3-node disaggregated EXL3 tail serving (owned by Target once given)
+    front: ?*host.front_rpc.Client = null,
+    front_timing: bool = false,
 };
 /// The drafter's work behind a window: `queue` right after its command buffers, `drain` before the target writes.
 pub const Behind = struct {
@@ -70,7 +74,8 @@ pub const Target = struct {
     env: Env,
     opt: Options,
     b: forward.Bufs,
-    pr: prompt.Prompt,
+    pr: ?prompt.Prompt = null,
+    front: ?*tail_target.FrontState = null,
     slots: []Slot,
     cache: snapshots.Store,
     stats: Stats = .{},
@@ -98,11 +103,16 @@ pub const Target = struct {
         _ = try prompt.check(c);
         const t = try a.create(Target);
         errdefer a.destroy(t);
-        t.* = .{ .a = a, .env = env, .opt = opt, .b = undefined, .pr = undefined, .slots = &.{}, .cache = .{ .a = a, .cap = opt.cache_bytes } };
+        t.* = .{ .a = a, .env = env, .opt = opt, .b = undefined, .pr = null, .front = null, .slots = &.{}, .cache = .{ .a = a, .cap = opt.cache_bytes } };
         t.b = try forward.Bufs.init(env.device, c);
         errdefer t.b.deinit();
-        t.pr = try prompt.Prompt.init(env.device, c, opt.prompt, opt.limit);
-        errdefer t.pr.deinit();
+        if (opt.front) |client| {
+            t.front = try tail_target.FrontState.init(a, client, opt.front_timing);
+        } else {
+            t.pr = try prompt.Prompt.init(env.device, c, opt.prompt, opt.limit);
+        }
+        errdefer if (t.pr) |*p| p.deinit();
+        errdefer if (t.front) |fs| fs.deinit();
         t.pick_vals = try a.alloc(f64, picks.rows * @as(usize, c.vocab));
         errdefer a.free(t.pick_vals);
         t.pick_ids = try a.alloc(u64, c.vocab);
@@ -113,11 +123,16 @@ pub const Target = struct {
         const slots = try a.alloc(Slot, opt.slots);
         errdefer a.free(slots);
         var made: usize = 0;
-        errdefer for (slots[0..made]) |*s| freeSlot(a, s);
-        const cap = try prompt.tailRows(c, opt.prompt);
+        errdefer for (slots[0..made]) |*s| s.deinit(a);
+        const cap: u32 = if (t.front != null) 1 else try prompt.tailRows(c, opt.prompt);
         const ptb = @max(4, @as(usize, ringRows(c)) * tapWidth(c) * 2);
         for (slots) |*s| {
-            var st = if (t.pbufs) |*pb| try kv.Slot.initShared(a, env.device, c, pb.shared()) else try kv.Slot.init(a, env.device, c, opt.limit);
+            var st = if (t.front != null)
+                try kv.Slot.initTail(a, env.device, c, opt.limit, env.model.first_layer)
+            else if (t.pbufs) |*pb|
+                try kv.Slot.initShared(a, env.device, c, pb.shared())
+            else
+                try kv.Slot.init(a, env.device, c, opt.limit);
             errdefer st.deinit();
             var tail = try prompt.Tail.init(env.device, c, cap);
             errdefer tail.deinit();
@@ -146,27 +161,10 @@ pub const Target = struct {
         if (t.joined) std.log.info("dsv41 target: {d:.1} GiB of buffers joined the weights' residency set", .{mtl.ResidencySet.gibs(bytes)});
     }
     fn ownBuffers(t: *const Target, out: *std.ArrayList(mtl.Buffer)) !void {
-        try out.appendSlice(t.a, &.{ t.b.buf, t.pr.s.buf, t.pr.b.buf, t.env.s.buf, t.env.tables.window, t.env.tables.compressed });
+        try out.appendSlice(t.a, &.{ t.b.buf, t.env.s.buf, t.env.tables.window, t.env.tables.compressed });
+        if (t.pr) |p| try out.appendSlice(t.a, &.{ p.s.buf, p.b.buf });
         try pooled.appendBuffers(t, out);
-        for (t.slots) |*s| {
-            for (s.kv.regions) |r| {
-                try out.append(t.a, r.window);
-                if (r.owned) inline for (.{ "pool", "keys" }) |f| if (@field(r, f)) |b| try out.append(t.a, b);
-                inline for (.{ "carry", "inputs" }) |f| if (@field(r, f)) |b| try out.append(t.a, b);
-            }
-            if (s.kv.taps) |b| try out.append(t.a, b);
-            try out.appendSlice(t.a, &.{ s.tail.x, s.tail.pre, s.ptaps });
-        }
-    }
-    fn freeSlot(a: Allocator, s: *Slot) void {
-        s.kv.deinit();
-        s.tail.deinit();
-        s.ptaps.deinit();
-        a.free(s.ring);
-        s.hist.deinit(a);
-        s.hit.deinit(a);
-        a.free(s.images);
-        if (s.image_rows) |*r| r.deinit();
+        for (t.slots) |*s| try s.appendBuffers(t.a, out);
     }
     pub fn deinit(t: *Target) void {
         t.tree.deinit(t);
@@ -177,11 +175,12 @@ pub const Target = struct {
             for (bufs.items) |b| t.opt.resident.?.remove(b);
         }
         if (t.tower) |*w| w.deinit();
-        for (t.slots) |*s| freeSlot(t.a, s);
+        for (t.slots) |*s| s.deinit(t.a);
         t.a.free(t.slots);
         pooled.deinit(t);
         t.cache.deinit();
-        t.pr.deinit();
+        if (t.pr) |*p| p.deinit();
+        if (t.front) |fs| fs.deinit();
         t.b.deinit();
         t.a.free(t.pick_vals);
         t.a.free(t.pick_ids);
@@ -198,8 +197,11 @@ pub const Target = struct {
         return c.dspark_targets.len * c.hidden;
     }
 
+    const full_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit };
+    const tail_vtable: iface.Target.VTable = .{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .images = imagesFn };
+
     pub fn target(t: *Target) iface.Target {
-        return .{ .ptr = t, .vtable = &.{ .prefill = prefill, .window = window, .keep = keep, .taps = taps, .release = release, .resumed = resumedFn, .history = history, .begin = steps.begin, .piece = steps.piece, .finish = steps.finish, .images = imagesFn, .admit = pooled.admit } };
+        return .{ .ptr = t, .vtable = if (t.front != null) &tail_vtable else &full_vtable };
     }
 
     pub fn self(ptr: *anyopaque) *Target {
@@ -257,6 +259,7 @@ pub const Target = struct {
 
     fn prefill(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self(ptr);
+        if (t.front) |fs| return tail_target.prefill(t, fs, slot, ids, smp, draw);
         const st = try t.startPrompt(slot, ids);
         errdefer pooled.giveBackAll(t, slot);
         const s = st.s;
@@ -264,7 +267,7 @@ pub const Target = struct {
         if (st.hit) |e| if (e.ids.len == prompt_ids.len) return t.endPrompt(s, e.logits.?, smp, draw);
         // states later prompts can resume from that share less than all of this one (kept as the prompt passes them)
         for (t.keepPoints(prompt_ids, s.resumed)) |end| if (end > 0) try t.keepAt(s, end);
-        t.pr.run(t.promptEnv(), &s.kv, &s.tail, prompt_ids) catch |e| return t.fail(e);
+        t.pr.?.run(t.promptEnv(), &s.kv, &s.tail, prompt_ids) catch |e| return t.fail(e);
         return t.endPrompt(s, null, smp, draw);
     }
 
@@ -295,7 +298,7 @@ pub const Target = struct {
         s.open = false;
         s.rows = 0;
         s.hit_on = false;
-        t.pr.forget(&s.tail);
+        t.pr.?.forget(&s.tail);
         t.stats.prompts += 1;
         // a kept state that starts this prompt (not one that ends inside an image's span), else a cleared slot
         var hit = if (t.cache.on()) t.cache.best(ids) else null;
@@ -312,7 +315,7 @@ pub const Target = struct {
         if (s.image_rows) |*r| r.deinit();
         s.image_rows = null;
         if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.opt.prompt.chunk, at);
-        t.pr.images = if (s.image_rows) |*r| r else null;
+        t.pr.?.images = if (s.image_rows) |*r| r else null;
         s.resumed = at;
         s.tail.end = at;
         s.tail.done = at;
@@ -324,7 +327,7 @@ pub const Target = struct {
 
     /// The prompt's rows to `end`, short of its end, with the decoder's cone there: its taps and that state kept.
     pub fn keepAt(t: *Target, s: *Slot, end: u32) !void {
-        t.pr.run(t.promptEnv(), &s.kv, &s.tail, s.hist.items[0..end]) catch |e| return t.fail(e);
+        t.pr.?.run(t.promptEnv(), &s.kv, &s.tail, s.hist.items[0..end]) catch |e| return t.fail(e);
         t.ringTaps(s, end);
         t.cache.save(t.env.c, &s.kv, s.hist.items[0..end], s.ring, null) catch {};
     }
@@ -332,14 +335,15 @@ pub const Target = struct {
     /// The taps rows the last prompt run wrote, its rows before `end`, into the ring.
     fn ringTaps(t: *const Target, s: *Slot, end: u32) void {
         const c = t.env.c;
-        const tr = t.pr.tapRows(c);
-        for (0..t.pr.taps) |i| t.ringPut(s, end - t.pr.taps + i, tr[i * tapWidth(c) ..][0..tapWidth(c)]);
+        const p = &t.pr.?;
+        const tr = p.tapRows(c);
+        for (0..p.taps) |i| t.ringPut(s, end - p.taps + i, tr[i * tapWidth(c) ..][0..tapWidth(c)]);
     }
 
     /// The prompt's rows are in (`hit`: a kept state's logits, else the prompt head's): taps, choice, the slot live.
     pub fn endPrompt(t: *Target, s: *Slot, hit: ?[]const f32, smp: ?lanes.Sampling, draw: u64) !u32 {
         const c = t.env.c;
-        t.pr.images = null;
+        t.pr.?.images = null;
         if (s.image_rows) |*r| r.deinit();
         s.image_rows = null;
         const n: u32 = @intCast(s.hist.items.len);
@@ -347,11 +351,12 @@ pub const Target = struct {
         const V: usize = c.vocab;
         var logits: []const f32 = undefined;
         if (hit) |l| logits = l else {
-            const all = t.pr.logits(c);
-            logits = all[(t.pr.head - 1) * V ..][0..V];
+            const p = &t.pr.?;
+            const all = p.logits(c);
+            logits = all[(p.head - 1) * V ..][0..V];
             t.ringTaps(s, n);
         }
-        t.promptTaps(s, n);
+        t.fillPromptTaps(s, n);
         const choice = try pick.choose(t, logits, draw, smp);
         s.base = n;
         s.live = true;
@@ -389,7 +394,7 @@ pub const Target = struct {
     }
 
     /// The taps of the prompt's last rows (the ring's, up to `ring rows`) in order, for `taps` after a prefill.
-    fn promptTaps(t: *const Target, s: *Slot, n: u32) void {
+    pub fn fillPromptTaps(t: *const Target, s: *Slot, n: u32) void {
         const c = t.env.c;
         const w = tapWidth(c);
         s.after_prompt = true;
@@ -438,6 +443,7 @@ pub const Target = struct {
 
     /// One launch over the rows of these segments (distinct slots, at most R rows in all).
     fn windowGroup(t: *Target, group: []const iface.Segment, choices: [][]u32) !void {
+        if (t.front) |fs| return tail_target.windowGroup(t, fs, group, choices);
         const c = t.env.c;
         const V: usize = c.vocab;
         var total: u32 = 0;
@@ -512,6 +518,7 @@ pub const Target = struct {
     /// Keep the window's first rows (a chain from row 0): later rows' ids go, the compressor's carry rewinds.
     fn keep(ptr: *anyopaque, slot: u32, path: []const u32) anyerror!void {
         const t = self(ptr);
+        if (t.front) |fs| return tail_target.keep(t, fs, slot, path);
         if (slot >= t.slots.len) return error.NoSlot;
         const s = &t.slots[slot];
         if (!s.open) return error.NoWindow;
@@ -566,6 +573,7 @@ pub const Target = struct {
     /// The request ended: its state is kept (the prompt cache) when every launch of it completed.
     fn release(ptr: *anyopaque, slot: u32) void {
         const t = self(ptr);
+        if (t.front) |fs| return tail_target.release(t, fs, slot);
         if (slot >= t.slots.len) return;
         const s = &t.slots[slot];
         if (s.filling) steps.abandon(t, s, slot);

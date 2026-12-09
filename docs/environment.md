@@ -637,6 +637,12 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_BOOT_MEASURED` | auto or 1 or on or yes or true or 0 or off or no or false (case-insensitive) |
 | `TF_DSV41_KV_SPLIT_COMPACT` | 0 or off or no or false or 1 or on or yes or true or force (case-insensitive) |
 | `TF_DSV41_PREFILL_CHUNK` | a whole count 32..4096, a multiple of 16 (default automatic) |
+| `TF_DSV41_FRONT_STAGE` | 0 or 1; `1` opens a CUDA DeepSeek-V4.1 TP rank as a headless front stage (layers 0..31, no LM head or DSpark) for disaggregated 3-node serving |
+| `TF_DSV41_FRONT_ONCE` | 0 or 1; `1` stops `tf-dsv41 front-serve` after one client disconnect or connect timeout instead of re-entering the accept loop |
+| `TF_DSV41_FRONT_TIMING` | 0 or 1; `1` logs per-RPC front-stage prefill and window timings on stderr |
+| `TF_DSV41_3NODE_TIMING` | 0 or 1; `1` logs per-round front RDMA and Metal tail GPU timings on stderr |
+| `TF_DSV41_STAGE_PEER` | a whole fabric peer rank from 0 to 4294967295 overriding the default peer selected from the MCDMA stage link descriptor JSON |
+| `TF_DSV41_STAGE_LINK` | a path without control characters to the MCDMA stage link descriptor JSON; enables 3-node disaggregated Metal tail mode (layers 32..39 + LM head + DSpark) |
 
 `TF_DSV41_GRAPH_ROWS_MAX` keeps both readers: graph capture requires 1–64, while draft pricing clamps to its window.
 `TF_DSV41_PF_4K=1` still requires `TF_DSV41_PF_4K_MEMORY_OK=1`; configured prompt rows must then equal 4096.

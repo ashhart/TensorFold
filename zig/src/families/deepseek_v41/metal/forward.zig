@@ -19,8 +19,8 @@ const eng = pipelines.engram;
 const cv = ctx_.cv;
 const R = pipelines.max_rows;
 
-/// The weights a forward reads: the model's top tensors and every backbone layer in order.
-pub const Model = struct { top: *const weights.Top, layers: []const weights.Layer };
+/// The weights a forward reads: the model's top tensors and the backbone layers starting at `first_layer`.
+pub const Model = struct { top: *const weights.Top, layers: []const weights.Layer, first_layer: u32 = 0 };
 
 /// Where Engram rows come from: the family's hashes over the token history, then a row source (null: index rows).
 pub const Lookup = struct { a: std.mem.Allocator, host: *const host.engram_host.Host, source: ?host.engram_host.Source, stats: ?*const host.engram_rows.Stats = null };
@@ -160,7 +160,7 @@ pub fn encodeEmbed(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Buf
 pub fn encodeLayer(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, i: usize) !void {
     const c = x.c;
     const w = &m.layers[i];
-    if (w.layer != i) return error.LayerOrder;
+    if (w.layer != m.first_layer + i) return error.LayerOrder;
     const a = i % 2;
     if (std.mem.indexOfScalar(u32, c.engram_layers.items(), w.layer)) |li| {
         try engram(x, e, b, w, li, b.streams[a]);
@@ -219,11 +219,13 @@ pub fn encodeHead(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs
 
 /// The whole decode forward in one encoder (serial or concurrent), after `prepare` and the scratch's row records.
 pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs) !void {
-    if (m.layers.len != x.c.layers) return error.LayerOrder;
+    if (m.first_layer + m.layers.len != x.c.layers) return error.LayerOrder;
     if (x.rows == 0 or x.rows > R or x.rows != x.total()) return error.BadRows;
     segs.declare(x, e);
-    try encodeEmbed(x, e, m, b);
-    e.barrier();
+    if (m.first_layer == 0) {
+        try encodeEmbed(x, e, m, b);
+        e.barrier();
+    }
     for (0..m.layers.len) |i| try encodeLayer(x, e, m, b, i);
     try encodeHead(x, e, m, b);
 }
@@ -258,7 +260,12 @@ pub fn runWith(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks) 
 }
 
 pub fn runTimed(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks, rec: ?*round_prof.Round) !void {
-    if (m.layers.len != x.c.layers) return error.LayerOrder;
+    return runTail(x, q, m, b, h, rec, true);
+}
+
+/// Tail-capable forward runner: runs `m.first_layer .. c.layers` and optionally skips the output head (CED replay).
+pub fn runTail(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks, rec: ?*round_prof.Round, run_head: bool) !void {
+    if (m.first_layer + m.layers.len != x.c.layers) return error.LayerOrder;
     if (x.rows == 0 or x.rows > R or x.rows != x.total()) return error.BadRows;
     var cbs: [max_buffers]mtl.CommandBuffer = undefined;
     var n: usize = 0;
@@ -271,14 +278,14 @@ pub fn runTimed(x: *const Ctx, q: mtl.Queue, m: Model, b: *const Bufs, h: Hooks,
     while (true) {
         const hi = chunkEnd(lo, m.layers.len);
         if (n == max_buffers) return error.TooManyBuffers;
-        if (h.rows) |f| for (x.c.engram_layers.items(), 0..) |id, li| if (id >= lo and id < hi) f(h.ctx, li) catch |err| {
+        if (h.rows) |f| for (x.c.engram_layers.items(), 0..) |id, li| if (id >= m.first_layer + lo and id < m.first_layer + hi) f(h.ctx, li) catch |err| {
             if (n > 0) cbs[n - 1].wait();
             return err;
         };
         const cb = q.commandBuffer();
         const e = cb.compute(.concurrent);
         segs.declare(x, e);
-        const ok = encodeRange(x, e, m, b, lo, hi);
+        const ok = encodeRange(x, e, m, b, lo, hi, run_head);
         e.end();
         ok catch |err| {
             if (n > 0) cbs[n - 1].wait();
@@ -326,14 +333,14 @@ fn bookBuffers(r: *round_prof.Round, cbs: []const mtl.CommandBuffer, committed: 
 
 const secondsNs = round_prof.secondsNs;
 
-/// Layers lo .. hi of the forward, the embedding before layer 0 and the head after the last.
-fn encodeRange(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, lo: usize, hi: usize) !void {
-    if (lo == 0) {
+/// Layers lo .. hi of the forward, the embedding before layer 0 (full model only) and the head after the last.
+fn encodeRange(x: *const Ctx, e: mtl.ComputeEncoder, m: Model, b: *const Bufs, lo: usize, hi: usize, run_head: bool) !void {
+    if (lo == 0 and m.first_layer == 0) {
         try encodeEmbed(x, e, m, b);
         e.barrier();
     }
     for (lo..hi) |i| try encodeLayer(x, e, m, b, i);
-    if (hi == m.layers.len) try encodeHead(x, e, m, b);
+    if (run_head and hi == m.layers.len) try encodeHead(x, e, m, b);
 }
 
 test "a round's command buffers: one layer, then four even parts of the rest" {
