@@ -84,3 +84,11 @@ pub fn blockChancesWithCut(requests: anytype, records: anytype, priced: bool, cu
         if (!priced) @import("dflash_draw.zig").holdChain(l.chances[0..l.held_n], cut);
     }
 }
+
+/// Startup refusal wording for GLM copy-share policy errors.
+pub fn explain(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.GlmCopyShareWithoutCopies => "TF_GLM_COPY_SHARE=1 widens TF_GLM_COPIES=1's copies in shared rounds: set TF_GLM_COPIES=1 as well, or unset TF_GLM_COPY_SHARE",
+        else => null,
+    };
+}
