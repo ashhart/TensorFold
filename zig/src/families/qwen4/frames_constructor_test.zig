@@ -8,6 +8,9 @@ const fitq_index_bytes = @sizeOf(@FieldType(@import("core").checkpoint.Checkpoin
 const safetensors_file_bytes = @sizeOf(@import("core").safetensors.File);
 // File.filtered adds one aligned word to safetensors.File across Linux, macOS, and Windows.
 const file_filtered_bytes = @alignOf(@import("core").safetensors.File);
+// Engine holds Options twice (o and mapped_selection.?.options); unmapped fits in existing padding.
+const stream_opt_bytes = 2 * @sizeOf(@FieldType(@import("native_admission.zig").Options, "expert_cache_bytes"));
+const owner_extra_bytes = fitq_index_bytes + stream_opt_bytes;
 // Main e2a3e09dda: Windows mapped-file descriptors differ; State and Slot have the same 64-bit shape on all three OSes.
 const main_record = if (@import("builtin").os.tag == .windows)
     "7ff49b1d1ae8a079f1a73ee80f636eb9d7e4f8de29ae71ec1e0f0399d73a9408"
@@ -26,11 +29,11 @@ const Host = struct {
     fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const h: *Host = @ptrCast(@alignCast(ctx));
         h.calls += 1;
-        // The first allocation owns the checkpoint's FITQ index; the single shard-list slot owns File.filtered.
+        // First allocation owns FITQ+cache budget; shard-slot owns File.filtered; compare rest.
         const owner = h.calls == 1;
         if (owner) std.debug.assert(n == @sizeOf(E));
         const shard_slot = !owner and h.shard_slot == null and n == safetensors_file_bytes;
-        const recorded = if (owner) n - fitq_index_bytes else if (shard_slot) n - file_filtered_bytes else n;
+        const recorded = if (owner) n - owner_extra_bytes else if (shard_slot) n - file_filtered_bytes else n;
         h.note(&.{ 1, recorded, alignment.toByteUnits() });
         if (h.calls == h.fail_at) return null;
         const out = t.allocator.rawAlloc(n, alignment, ra) orelse return null;
@@ -42,7 +45,7 @@ const Host = struct {
     fn free(ctx: *anyopaque, bytes: []u8, alignment: std.mem.Alignment, ra: usize) void {
         const h: *Host = @ptrCast(@alignCast(ctx));
         const recorded = if (h.owner == bytes.ptr)
-            bytes.len - fitq_index_bytes
+            bytes.len - owner_extra_bytes
         else if (h.shard_slot == bytes.ptr)
             bytes.len - file_filtered_bytes
         else

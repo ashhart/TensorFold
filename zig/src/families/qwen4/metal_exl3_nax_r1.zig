@@ -147,7 +147,6 @@ pub fn encodeGuSwiglu(
     with_barrier: bool,
 ) void {
     const nargs: Args = .{ .rows = 1, .hidden = @intCast(c.hidden), .num_experts = @intCast(c.experts), .top_k = @intCast(c.top_k), .moe_inter = @intCast(c.intermediate), .use_buckets = 0 };
-    enc.useResource(layer.slab, M.ResourceUsage.read);
     enc.setPipeline(pipe);
     inline for (.{ .{ scratch, off.xrg }, .{ scratch, off.xru }, .{ layer.gate, 0 }, .{ layer.up, 0 }, .{ layer.down, 0 }, .{ picks.buffer, picks.offset }, .{ scratch, off.sg }, .{ scratch, off.su }, .{ scratch, off.act }, .{ cnt, 0 } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
     enc.setBytes(std.mem.asBytes(&nargs), 10);
@@ -173,7 +172,6 @@ pub fn encodeDownComb(
     with_shared: bool,
 ) void {
     const nargs: Args = .{ .rows = 1, .hidden = @intCast(c.hidden), .num_experts = @intCast(c.experts), .top_k = @intCast(c.top_k), .moe_inter = @intCast(c.intermediate), .use_buckets = @intFromBool(with_shared) };
-    enc.useResource(layer.slab, M.ResourceUsage.read);
     enc.setPipeline(pipe);
     inline for (.{ .{ scratch, off.act }, .{ layer.down, 0 }, .{ picks.buffer, picks.offset }, .{ weights.buffer, weights.offset }, .{ shared.buffer, shared.offset }, .{ shared_gate.buffer, shared_gate.offset }, .{ scratch, off.sd }, .{ y.buffer, y.offset }, .{ cnt, counterDownOffset(c) } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
     enc.setBytes(std.mem.asBytes(&nargs), 9);
