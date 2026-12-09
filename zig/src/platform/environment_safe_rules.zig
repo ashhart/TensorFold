@@ -94,4 +94,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_CUDA_ROUND_POLICY_REPLAY", .scope = .cuda, .kind = .path, .forms = "policy cost tape path for both diagnostic arms" },
     .{ .name = "TF_CUDA_ROUND_TRACE", .scope = .cuda, .kind = .flag, .forms = "0 or 1 (experimental complete-round attribution build only; default 0)" },
     .{ .name = "TF_GLM_DFLASH2_ONE_SYNC", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 0; one synchronization before the same two DFlash2 readback downloads)" },
+    .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1: commit built-in MTP drafts early and reuse one-stream absorb outputs; default 0)" },
 };
