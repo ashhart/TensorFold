@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA at TP=2: `TF_GLM_MTP_CHAIN=1` (off by default) keeps native MTP draft IDs on the GPU between depths and downloads the picks once a round; every output bit is unchanged (#5149).
+
 - GLM-5.3-Flash on CUDA: `--learn-conversations` now works with `TF_GLM_KV_LIVE_HALF=1` at TP=1 and TP=2 by writing canonical live-half state images, checking the image form header before foreground and prefetched payload reads, and refusing cross-form restores (#5436, fixes #4871).
 
 - Metal Qwen3.8-27B: `TF_Q27_INLINE_SUMS=1` computes lane projections' group sums inside the projection on M5 (no separate sums launch), and `TF_Q27_DRAFT_TWINS=1` gives the DFlash2 drafter the verified scalar and paired matmul twins on M3; same outputs, both off by default (#4560).
