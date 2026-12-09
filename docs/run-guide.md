@@ -144,6 +144,7 @@ The GLP flags are left out where the build cannot serve them (everything but Met
 | `--loop-cd-ref prev\|first` | Which hidden state `--loop-cd-omega` extrapolates from: `prev` (default; the sidecar's `loop_cd_ref` sets the default) is the last pass's input, as the overlay's vLLM plugin does; `first` is pass 0's output, as the overlay's C++ engine does. The two are the same at two passes. `first` keeps one more bf16 row of the streams (20 KiB) for each row of a pass's scratch, allocated only with `first` and a weight other than 0. |
 | `--speed-up FILE` | Rank and link settings for two-Mac Flash Next or GLM serving. |
 | `--max-tokens N` | Default reply limit, 4096; requests can override it. |
+| `--clamp-max-tokens` | When a prompt fits the context window with at least one reply token left, cap explicit `max_tokens`, `max_completion_tokens` or `max_output_tokens` to the remaining room instead of refusing with `context_length_exceeded`. Off by default. |
 | `--temperature T` | Sampling temperature; zero requests greedy decoding. |
 | `--prompt-seed` | Use native prompt-derived keys instead of the fresh OS fallback; request and configured default seeds still win. |
 | `--top-p P`, `--top-k K`, `--min-p P` | Sampling defaults. |
