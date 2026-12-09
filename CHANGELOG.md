@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- DeepSeek-V4.1 Metal: add pure Metal 3.2 EXL3 fast MoE kernels, unique-expert indirect bucketing, fused RoPE/SwiGLU/combine epilogues, vectorized router gate, and chip-aware `moe128` vs 16-col `W=8` dispatch (`TF_EXL3_FAST`, `TF_EXL3_FAST_MOE128`) (#7333).
+
 - DeepSeek-V4.1 Metal: add opt-in Metal 3.2 `simdgroup_matrix` sparse CSA2 attention (`TF_DSV41_CSA2_SGMM=1`, default off) operating directly on BF16 KV pools with Split-K and replay-floor support, verified bit-exact and M1–M5 limit-clean (#7331).
 
 - Benchmark: reject empty reports, missing metadata or exactness digests, non-finite/non-positive throughput rates, out-of-range regression tolerances, and unverified concurrent cells in `tools/bench_suite.py` comparisons (#7329, refs #6740). Thanks to @garvrao80.
