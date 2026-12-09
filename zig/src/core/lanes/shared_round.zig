@@ -76,6 +76,7 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, plans.len, next_ctx)
     else
         try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, whos.len, next_ctx);
+    if (!calibration) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });

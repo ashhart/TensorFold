@@ -27,6 +27,7 @@ pub const State = struct {
     copy_rounds: u64 = 0,
     seen: []u64 = &.{},
     depth_rounds: u64 = 0,
+    reprobe: @import("shared_reprobe.zig").Track = .{},
 
     pub fn deinit(st: *State, gpa: Allocator) void {
         gpa.free(st.p);
@@ -132,6 +133,13 @@ pub const Rule = struct {
         const st = &who.state.*.?;
         st.depth_rounds += 1;
         const n = @min(@max(proposed, 0), @as(i64, @intCast(p.len)));
+        var expected: f64 = 0;
+        var chain: f64 = 1;
+        for (p[0..@intCast(n)]) |x| {
+            chain *= x;
+            expected += chain;
+        }
+        st.reprobe.observed(expected, accepted, @max(1, r.k.reprobe_after / 2));
         var j: i64 = 0;
         while (j < n) : (j += 1) {
             if (accepted < j) break;
@@ -564,6 +572,7 @@ test {
     _ = @import("shared_price_8_test.zig");
     _ = @import("shared_price_modes_test.zig");
     _ = @import("shared_hold_pass_test.zig");
+    _ = @import("shared_reprobe.zig");
 }
 
 test {

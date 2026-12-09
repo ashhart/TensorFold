@@ -351,7 +351,7 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         for (probs[0][0..counts[0]]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));
         try trail.event(e, &.{ f("ev", trail.str("lone-price")), f("stream", trail.str(plans[0].stream.id)), f("rows", trail.int(counts[0] + 1)), f("expected", ev.bits(expected)), f("ms", if (ms) |value| ev.bits(value) else .null), f("probe", .{ .bool = trial != null }) });
-    }
+    } else @import("shared_reprobe.zig").keep(e, plans, counts, probs);
     for (plans, counts, probs) |*p, c, pr| {
         if (p.kind == .head) {
             p.stream.granted = c;
