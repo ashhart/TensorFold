@@ -73,7 +73,7 @@ test "GLM HC rows: contract registers every requested width and a real wrong-row
     for (registry.cuda) |r| try t.expect(!std.mem.startsWith(u8, r.launch.symbol, "tf_glm_hc_partial8_rows"));
     for (registry.cuda_pending) |r| if (std.mem.startsWith(u8, r.launch.symbol, "tf_glm_hc_partial8_rows")) {
         records += 1;
-        try t.expectEqual(@as(usize, @import("core").contract.limits.sms.len), try registry.checkCuda(t.allocator, &.{r}, true));
+        try t.expectEqual(@as(usize, 0), try registry.checkCuda(t.allocator, &.{r}, false));
         try t.expect(r.launch.threads == 1024 and r.launch.dynamic == 0);
         try t.expectEqualDeep(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 3 }));
     };

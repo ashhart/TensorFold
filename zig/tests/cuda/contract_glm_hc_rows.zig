@@ -34,6 +34,7 @@ pub const Fixture = struct {
         f.saved.deinit(f.rig.gpu.gpa);
     }
 
+    const vt = g.hooks(Fixture);
     pub fn kernel(f: *Fixture) g.Kernel {
         return .{ .spec = .{
             .name = if (f.fault) "control: glm HC shared weights read the next input row" else "cuda glm HC shared-row partial8 and finish",
@@ -43,7 +44,7 @@ pub const Fixture = struct {
             .replaces = "tf_glm_hc_partial8 plus unchanged hc_finish",
             .nan = .{ .stated = "Every output byte, including nonfinite payloads, equals the original per-row launch" },
             .served = &served,
-        }, .ctx = f, .vt = &g.hooks(Fixture), .control = if (f.fault) .shapes else null };
+        }, .ctx = f, .vt = &vt, .control = if (f.fault) .shapes else null };
     }
 
     pub fn prepare(f: *Fixture, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
