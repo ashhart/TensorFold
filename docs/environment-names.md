@@ -956,6 +956,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_ROCE_MAX_KB` | release, tool, test | other |
 | `TF_ROUND_LOG` | release, tool, test | logs |
 | `TF_ROUND_PROFILE` | release, tool, test | logs |
+| `TF_SESSIONS_DISK_URING` | tool, test | other |
 | `TF_SHARED_PRICE_LOG` | release, tool, test | logs |
 | `TF_SLIDE_AUTO` | release, tool, test | learns |
 | `TF_SLIDE_AUTO_ALL` | release, tool, test | learns |
