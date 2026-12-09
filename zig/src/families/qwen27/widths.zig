@@ -125,11 +125,18 @@ pub const Widths = struct {
             const ex: Width = .{ .bits = 4, .group = 0, .kind = .exl3 };
             const bf16: Width = .{ .bits = 16, .group = 0, .kind = .bf16 };
             for (layers) |*l| {
-                l.* = @splat(ex);
-                l[@backingInt(Member.a)] = bf16;
-                l[@backingInt(Member.b)] = bf16;
+                if (c.moe()) {
+                    l.* = @splat(bf16);
+                    l[@backingInt(Member.egate)] = ex;
+                    l[@backingInt(Member.eup)] = ex;
+                    l[@backingInt(Member.edown)] = ex;
+                } else {
+                    l.* = @splat(ex);
+                    l[@backingInt(Member.a)] = bf16;
+                    l[@backingInt(Member.b)] = bf16;
+                }
             }
-            return .{ .allocator = a, .layers = layers, .embed = bf16, .head = ex };
+            return .{ .allocator = a, .layers = layers, .embed = bf16, .head = if (c.moe()) bf16 else ex };
         }
         if (!c.looped) {
             var formats = try affine.Formats.init(a, json);
@@ -240,31 +247,38 @@ pub fn admit(w: *const Widths, c: cfg.Config, chip: Chip, why: *Why) !void {
             };
         }
     };
-    if (c.moe()) for (0..c.layers) |i| {
-        for (routed) |m| {
-            const x = w.of(i, m);
-            checkRouted(c, chip, m, x) catch |err| {
-                why.* = .{ .layer = i, .module = leaf(c, m), .width = x, .reason = err };
-                return error.UnqualifiedQwenFormat;
-            };
-        }
-        // the router matrix stacks the shared gate's row under the experts': one width for both
-        const r = w.of(i, .router);
-        const g = w.of(i, .shared_gate);
-        if (r.bits != g.bits or r.group != g.group) {
-            why.* = .{ .layer = i, .module = leaf(c, .shared_gate), .width = g, .reason = error.SharedGateWidth };
-            return error.UnqualifiedQwenFormat;
-        }
-        // decode runs the shared expert as the experts' extra slot: one width for each pair
-        for ([_][2]Member{ .{ .gate, .egate }, .{ .up, .eup }, .{ .down, .edown } }) |pair| {
-            const x = w.of(i, pair[0]);
-            const e = w.of(i, pair[1]);
-            if (x.bits != e.bits or x.group != e.group) {
-                why.* = .{ .layer = i, .module = leaf(c, pair[0]), .width = x, .reason = error.SharedExpertWidth };
+    if (c.moe()) {
+        if (c.exl3) {
+            if (c.hidden == 0 or c.moe_intermediate == 0 or c.hidden % 128 != 0 or c.moe_intermediate % 128 != 0 or c.experts == 0 or c.experts > 512 or c.top_k == 0 or c.top_k > 16 or c.top_k > c.experts) {
+                why.* = .{ .layer = 0, .module = leaf(c, .egate), .width = w.of(0, .egate), .reason = error.UnsupportedExpertShape };
                 return error.UnqualifiedQwenFormat;
             }
+        } else for (0..c.layers) |i| {
+            for (routed) |m| {
+                const x = w.of(i, m);
+                checkRouted(c, chip, m, x) catch |err| {
+                    why.* = .{ .layer = i, .module = leaf(c, m), .width = x, .reason = err };
+                    return error.UnqualifiedQwenFormat;
+                };
+            }
+            // the router matrix stacks the shared gate's row under the experts': one width for both
+            const r = w.of(i, .router);
+            const g = w.of(i, .shared_gate);
+            if (r.bits != g.bits or r.group != g.group) {
+                why.* = .{ .layer = i, .module = leaf(c, .shared_gate), .width = g, .reason = error.SharedGateWidth };
+                return error.UnqualifiedQwenFormat;
+            }
+            // decode runs the shared expert as the experts' extra slot: one width for each pair
+            for ([_][2]Member{ .{ .gate, .egate }, .{ .up, .eup }, .{ .down, .edown } }) |pair| {
+                const x = w.of(i, pair[0]);
+                const e = w.of(i, pair[1]);
+                if (x.bits != e.bits or x.group != e.group) {
+                    why.* = .{ .layer = i, .module = leaf(c, pair[0]), .width = x, .reason = error.SharedExpertWidth };
+                    return error.UnqualifiedQwenFormat;
+                }
+            }
         }
-    };
+    }
     if (w.embed.kind == .bf16) {
         if (c.hidden == 0 or c.vocab == 0) {
             why.* = .{ .module = "embed_tokens", .width = w.embed, .reason = error.BadEmbedding };
@@ -596,4 +610,28 @@ test "looped affine resolves explicit unquantized embeddings as bf16 while keepi
     const bad_head = try testConfig(a, "{\"bits\":4,\"group_size\":64,\"mode\":\"affine\",\"model.embed_tokens\":false,\"lm_head\":false}");
     defer a.free(bad_head);
     try std.testing.expectError(error.UnqualifiedQwenFormat, Widths.resolveModel(a, bad_head, c_loop));
+}
+
+test "qwen3_5_moe exl3 resolves bf16 backbone and exl3 routed experts and admits Ornith-1.5-122B" {
+    const a = std.testing.allocator;
+    const text =
+        \\{"model_type":"qwen3_5_moe","text_config":{"model_type":"qwen3_5_moe_text","hidden_size":3072,"intermediate_size":1024,
+        \\"moe_intermediate_size":1024,"shared_expert_intermediate_size":1024,"num_experts":256,"num_experts_per_tok":8,
+        \\"num_hidden_layers":48,"num_attention_heads":32,"num_key_value_heads":2,"head_dim":256,"vocab_size":248320,
+        \\"linear_num_key_heads":16,"linear_num_value_heads":64,"linear_key_head_dim":128,"linear_value_head_dim":128,
+        \\"linear_conv_kernel_dim":4,"partial_rotary_factor":0.25,"eos_token_id":248044},
+        \\"quantization_config":{"quant_method":"exl3","bits":4.0,"head_bits":16,"codebook":"mul1"}}
+    ;
+    const c = try cfg.parse(a, text, null);
+    try std.testing.expect(c.exl3 and c.moe() and c.renorm);
+    var w = try Widths.resolveModel(a, text, c);
+    defer w.deinit();
+    try std.testing.expectEqual(Kind.bf16, w.embed.kind);
+    try std.testing.expectEqual(Kind.bf16, w.head.kind);
+    try std.testing.expectEqual(Kind.bf16, w.of(0, .router).kind);
+    try std.testing.expectEqual(Kind.exl3, w.of(0, .egate).kind);
+    try std.testing.expectEqual(Kind.exl3, w.of(0, .eup).kind);
+    try std.testing.expectEqual(Kind.exl3, w.of(0, .edown).kind);
+    var why: Why = .{};
+    try admit(&w, c, .{ .tensor_units = true }, &why);
 }
