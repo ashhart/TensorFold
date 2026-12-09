@@ -265,6 +265,7 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
             a.y[(size_t)p * a.d + n + j] = o[j];
         }
     } else {
+        if (!a.wts) return; // skip reading untouched/shared slots when combine is disabled
 #pragma unroll
         for (int j = 0; j < 4; ++j) o[j] = a.y[(size_t)p * a.d + n + j];
     }

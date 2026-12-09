@@ -7,12 +7,30 @@ const Allocator = std.mem.Allocator;
 /// `opened`: a family outside the table answered (null: refused, `problem` set); `not_mine`: the table decides.
 pub const Answer = union(enum) { not_mine, opened: ?api.Opened };
 
+/// Whether `dir` is a Flash Next routed-EXL3 checkpoint (EXL3 routed experts on a non-EXL3 dense backbone).
+fn isFlashNextRoutedExl3(a: Allocator, io: std.Io, dir: []const u8) bool {
+    const path = std.fs.path.join(a, &.{ dir, "model.safetensors.index.json" }) catch return false;
+    defer a.free(path);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 26)) catch return false;
+    defer a.free(text);
+    const has = struct {
+        fn any(haystack: []const u8, k0: []const u8, k1: []const u8) bool {
+            return std.mem.indexOf(u8, haystack, k0) != null or std.mem.indexOf(u8, haystack, k1) != null;
+        }
+    }.any;
+    const routed = has(text, "\"model.language_model.layers.0.mlp.experts.0.gate_proj.trellis\"", "\"language_model.model.layers.0.mlp.experts.0.gate_proj.trellis\"");
+    const dense_out = has(text, "\"model.language_model.layers.0.linear_attn.out_proj.weight\"", "\"language_model.model.layers.0.linear_attn.out_proj.weight\"");
+    const dense_shared = has(text, "\"model.language_model.layers.0.mlp.shared_expert.gate_proj.weight\"", "\"language_model.model.layers.0.mlp.shared_expert.gate_proj.weight\"");
+    return routed and dense_out and dense_shared;
+}
+
 /// Whether `o` routes to the Qwen4 CUDA engine (dense Qwen4 or a TFQ/EXL3/EXLR8 qwen4_exp pack).
 pub fn isQwen4(a: Allocator, io: std.Io, o: api.Open) bool {
     const qwen4 = @import("qwen4").family;
     const tfp6 = std.mem.eql(u8, o.model_type, "qwen4_exp") and qwen4.cuda_tfq6_pack.marked(io, o.dir);
+    const qwen4_exl3 = qwen4.exl3_checkpoint.matches(a, io, o.dir, o.model_type) and !isFlashNextRoutedExl3(a, io, o.dir);
     return std.mem.eql(u8, o.model_type, "qwen4") or std.mem.eql(u8, o.model_type, "qwen4_text") or
-        tfp6 or qwen4.exl3_checkpoint.matches(a, io, o.dir, o.model_type) or qwen4.moe_quant.matches(a, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type);
+        tfp6 or qwen4_exl3 or qwen4.moe_quant.matches(a, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type);
 }
 
 /// Whether `special` opens `o` outside the CUDA registry table (so registry default-spill must not apply).
@@ -74,4 +92,20 @@ test "isSpecial claims qwen4_exp TFQ6 and EXLR8 packs without claiming plain qwe
     try tmp.dir.createDirPath(io, "dense");
     try tmp.dir.writeFile(io, .{ .sub_path = "dense/exlr8-vocab.safetensors", .data = "x" });
     try std.testing.expect(isSpecial(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+}
+
+test "isQwen4 leaves routed-EXL3 dense-backbone checkpoints to flashnext while keeping full-EXL3 on qwen4" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}" });
+    // Config-only or full-EXL3 (.trellis dense backbone) still routes to qwen4.
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"model.language_model.layers.0.mlp.experts.0.gate_proj.trellis\":\"s0\",\"model.language_model.layers.0.linear_attn.out_proj.trellis\":\"s0\"}}" });
+    try std.testing.expect(isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
+    // Routed-EXL3 with non-EXL3 dense/shared .weight tensors falls through to flashnext.
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = "{\"weight_map\":{\"model.language_model.layers.0.mlp.experts.0.gate_proj.trellis\":\"s0\",\"model.language_model.layers.0.linear_attn.out_proj.weight\":\"s0\",\"model.language_model.layers.0.mlp.shared_expert.gate_proj.weight\":\"s0\"}}" });
+    try std.testing.expect(!isQwen4(std.testing.allocator, io, .{ .dir = dir, .model_type = "qwen4_exp" }));
 }

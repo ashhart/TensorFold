@@ -274,7 +274,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Rank-local resident device bytes for an EXL3 routed-experts Flash Next checkpoint.
         pub fn deviceWeightBytesRank(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
-            _ = drafts;
             if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
             var store = try wt.Store.open(gpa, io, dir);
             defer store.deinit();
@@ -293,7 +292,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer file.close(io);
                 var tensors = file.names.iterator();
                 while (tensors.next()) |tensor| {
-                    total = try std.math.add(u64, total, try tensorBytes(tensor.key_ptr.*, tensor.value_ptr.*, world, rank, split));
+                    total = try std.math.add(u64, total, try tensorBytes(tensor.key_ptr.*, tensor.value_ptr.*, world, rank, split, drafts));
                 }
             }
             return total;
@@ -303,12 +302,25 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return deviceWeightBytesRank(gpa, io, dir, 1, 0, drafts);
         }
 
-        fn tensorBytes(name: []const u8, e: core.safetensors.Entry, world: usize, rank: usize, split: bool) !u64 {
-            const bytes: u64 = e.end - e.begin;
+        fn isMtp(name: []const u8) bool {
+            return std.mem.startsWith(u8, name, "language_model.mtp.") or std.mem.startsWith(u8, name, "mtp.");
+        }
+
+        fn tensorBytes(name: []const u8, e: core.safetensors.Entry, world: usize, rank: usize, split: bool, drafts: bool) !u64 {
+            if (isMtp(name)) {
+                if (!drafts or rank != 0) return 0;
+                return tensorBytesBody(name, e, 1, 0, false);
+            }
             if (wt.hostOnly(name)) return 0;
+            return tensorBytesBody(name, e, world, rank, split);
+        }
+
+        fn tensorBytesBody(name: []const u8, e: core.safetensors.Entry, world: usize, rank: usize, split: bool) !u64 {
+            const bytes: u64 = e.end - e.begin;
             if (split) if (try dense_split.headBytes(name, e, world)) |cut| return cut;
-            if (split and e.dtype == .bf16 and e.rank == 2) if (dense_split.axisOf(name)) |axis| return dense_split.residentBytes(e.dim(0), e.dim(1), axis, world);
-            if (rank != 0 and std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null) return 0;
+            if (split and (e.dtype == .bf16 or e.dtype == .f8_e4m3 or e.dtype == .u8) and e.rank == 2)
+                if (dense_split.axisOf(name)) |axis| return dense_split.residentBytesFor(e.dtype, e.dim(0), e.dim(1), axis, world);
+            if (!split and rank != 0 and std.mem.indexOf(u8, name, ".mlp.shared_expert.") != null) return 0;
             if (std.mem.indexOf(u8, name, ".mlp.experts.") != null) {
                 if (std.mem.endsWith(u8, name, ".mul1") or std.mem.endsWith(u8, name, ".mcg")) return 0;
                 if (std.mem.endsWith(u8, name, ".su") or std.mem.endsWith(u8, name, ".sv")) {
@@ -320,6 +332,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (e.dtype == .f8_e4m3 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
                 const codes = try std.math.mul(u64, cuda.mxfp8.padded(e.dim(0)), e.dim(1));
                 return try std.math.add(u64, codes, codes / 32);
+            }
+            if (e.dtype == .u8 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
+                const codes = try std.math.mul(u64, cuda.nvfp4.padded(e.dim(0)), e.dim(1));
+                return try std.math.add(u64, codes, codes / 8);
             }
             if (e.dtype == .bf16 and e.rank == 2 and std.mem.endsWith(u8, name, ".weight")) {
                 if (std.mem.indexOf(u8, name, ".mlp.gate.") != null or std.mem.indexOf(u8, name, ".shared_expert_gate.") != null) return bytes;
@@ -356,9 +372,30 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "tensorBytes partitions EXL3 expert trellises across ranks and ignores codebook markers" {
             const tr: core.safetensors.Entry = .{ .dtype = .i16, .rank = 3, .shape = .{ 128, 32, 64, 1, 1 }, .begin = 0, .end = 128 * 32 * 64 * 2 };
             const mk: core.safetensors.Entry = .{ .dtype = .i32, .rank = 0, .shape = .{ 1, 1, 1, 1, 1 }, .begin = 0, .end = 4 };
-            try std.testing.expectEqual(@as(u64, 524288), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.trellis", tr, 1, 0, false));
-            try std.testing.expectEqual(@as(u64, 262144), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.trellis", tr, 2, 0, false));
-            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.mul1", mk, 1, 0, false));
+            try std.testing.expectEqual(@as(u64, 524288), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.trellis", tr, 1, 0, false, false));
+            try std.testing.expectEqual(@as(u64, 262144), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.trellis", tr, 2, 0, false, false));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("model.language_model.layers.0.mlp.experts.0.gate_proj.mul1", mk, 1, 0, false, false));
+        }
+
+        test "tensorBytes counts split MXFP8 and BF16 shared experts on both TP ranks and respects drafts for MTP" {
+            const fp8_shared: core.safetensors.Entry = .{ .dtype = .f8_e4m3, .rank = 2, .shape = .{ 640, 2560, 1, 1, 1 }, .begin = 0, .end = 640 * 2560 };
+            const shared_name = "model.language_model.layers.0.mlp.shared_expert.gate_proj.weight";
+            // Split TP=2 cuts 640 -> 320 rows, padded to 384 with 1/32 block scales on both ranks.
+            for (0..2) |rank| {
+                try std.testing.expectEqual(@as(u64, 384 * 2560 * 33 / 32), try tensorBytes(shared_name, fp8_shared, 2, rank, true, false));
+            }
+            // Unsplit TP=2 keeps shared_expert whole on rank 0 and 0 on rank 1.
+            try std.testing.expectEqual(@as(u64, 640 * 2560 * 33 / 32), try tensorBytes(shared_name, fp8_shared, 2, 0, false, false));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes(shared_name, fp8_shared, 2, 1, false, false));
+            // MTP weights count only on rank 0 when drafts=true; vision remains host-only.
+            const mtp_fc: core.safetensors.Entry = .{ .dtype = .bf16, .rank = 2, .shape = .{ 2560, 2560, 1, 1, 1 }, .begin = 0, .end = 2560 * 2560 * 2 };
+            const mtp_exp: core.safetensors.Entry = .{ .dtype = .bf16, .rank = 3, .shape = .{ 256, 1024, 2048, 1, 1 }, .begin = 0, .end = 256 * 1024 * 2048 * 2 };
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("mtp.fc_embedding.weight", mtp_fc, 1, 0, false, false));
+            try std.testing.expectEqual(@as(u64, 2560 * 2560 * 2), try tensorBytes("mtp.fc_embedding.weight", mtp_fc, 2, 0, true, true));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("mtp.fc_embedding.weight", mtp_fc, 2, 1, true, true));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("language_model.mtp.layers.0.mlp.experts.gate_up_proj", mtp_exp, 2, 0, true, false));
+            try std.testing.expectEqual(@as(u64, 256 * 1024 * 2048 * 2), try tensorBytes("language_model.mtp.layers.0.mlp.experts.gate_up_proj", mtp_exp, 2, 0, true, true));
+            try std.testing.expectEqual(@as(u64, 0), try tensorBytes("vision_tower.blocks.0.attn.qkv.weight", mtp_fc, 1, 0, false, true));
         }
 
         test "mismatch accepts mul1/mcg/3inst EXL3 configs and refuses unknown codebooks" {
