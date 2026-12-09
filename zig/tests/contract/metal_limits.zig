@@ -37,6 +37,7 @@ pub fn supported(device: mtl.Device, d: limits.MetalLaunch) bool {
     // Experts.load builds the block plan only without tensor units; its M5 NAX fallback keeps the batched kernels.
     if (std.mem.startsWith(u8, d.name, "qwen4-native blocks ")) return !device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "qwen4-native nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
+    if (std.mem.startsWith(u8, d.name, "qwen4-native dflash2 nax ")) return @import("metal_support.zig").tensor(device.tensorUnits(), d.name);
     if (std.mem.startsWith(u8, d.name, "q27 cache ")) return device.tensorUnits();
     if (std.mem.startsWith(u8, d.name, "qwen27 prompt ")) {
         const units = std.mem.indexOf(u8, d.name, " m5 ") != null or std.mem.indexOf(u8, d.name, " tensor ") != null;

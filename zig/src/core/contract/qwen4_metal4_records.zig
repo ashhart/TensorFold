@@ -167,7 +167,22 @@ const q8_proj = blk: {
     break :blk out;
 };
 
-pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ draw_argmax ++ q8_proj;
+const dflash2_nax = [_]M{
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_quant_q8", .threads = 32, .reserved = 32, .tg_memory = 0 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_gemv_r1", .threads = 128, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_gemv_r4", .threads = 64, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_gemv_r8", .threads = 64, .reserved = 128, .tg_memory = 0 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_ksplit_r1", .threads = 128, .reserved = 128, .tg_memory = 16 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_ksplit_r4", .threads = 128, .reserved = 128, .tg_memory = 64 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_ksplit_r8", .threads = 128, .reserved = 128, .tg_memory = 128 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_q8_head_topk", .threads = 256, .reserved = 256, .tg_memory = 7168 },
+    .{ .name = "qwen4-native dflash2 q8 qwen4_df_topk_p2", .threads = 256, .reserved = 256, .tg_memory = 64 },
+    .{ .name = "qwen4-native dflash2 q6 qwen4_df_bf16_to_f16", .threads = 256, .reserved = 256, .tg_memory = 0 },
+    .{ .name = "qwen4-native dflash2 q6 qwen4_df_quant_q6_nax", .threads = 32, .reserved = 32, .tg_memory = 192 },
+    .{ .name = "qwen4-native dflash2 nax qwen4_df_q6_nax_head_topk", .threads = 128, .reserved = 128, .tg_memory = 3584, .offline = false },
+};
+
+pub const metal = bf16_proj ++ bf16_nax ++ gdn_fast ++ gdn_nax ++ qsa_nax ++ exl3_base ++ exl3_nax ++ exl3_nax_fused ++ draw_argmax ++ q8_proj ++ dflash2_nax;
 
 test "Qwen4 Metal 4 fast/NAX records: each record is registered once and fits M1-M5 declarations" {
     for (metal) |record| {

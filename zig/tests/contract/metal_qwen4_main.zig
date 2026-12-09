@@ -18,6 +18,7 @@ const qwen4_nax_qsa_sparse = @import("metal_qwen4_nax_qsa_sparse.zig");
 const qwen4_nax_exl3 = @import("metal_qwen4_nax_exl3.zig");
 const qwen4_nax_exl3_fused = @import("metal_qwen4_nax_exl3_fused.zig");
 const qwen4_q8 = @import("metal_qwen4_q8.zig");
+const qwen4_dflash2_nax = @import("metal_qwen4_dflash2_nax.zig");
 
 pub const Suites = struct {
     exlr8: *@import("metal_qwen4_exlr8.zig").Suite,
@@ -37,6 +38,7 @@ pub const Suites = struct {
     nax_exl3: *qwen4_nax_exl3.Suite,
     nax_exl3_fused: *qwen4_nax_exl3_fused.Suite,
     q8: *qwen4_q8.Suite,
+    dflash2_nax: *qwen4_dflash2_nax.Suite,
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !Suites {
         const exlr8 = try @import("metal_qwen4_exlr8.zig").Suite.create(a, device, queue, kernels, only);
@@ -73,10 +75,13 @@ pub const Suites = struct {
         errdefer nax_exl3_fused.destroy();
         const q8 = try qwen4_q8.Suite.create(a, device, queue, kernels, only);
         errdefer q8.destroy();
-        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8 };
+        const dflash2_nax = try qwen4_dflash2_nax.Suite.create(a, device, queue, kernels, only);
+        errdefer dflash2_nax.destroy();
+        return .{ .exlr8 = exlr8, .moe = moe, .blocks = blocks, .hc = hc, .qsa_select = qsa_select, .qsa_scores = qsa_scores, .qsa_attn = qsa_attn, .qsa_norm = qsa_norm, .ple = ple, .gdn = gdn, .argmax = argmax, .nax_bf16 = nax_bf16, .nax_ops = nax_ops, .nax_qsa_sparse = nax_qsa_sparse, .nax_exl3 = nax_exl3, .nax_exl3_fused = nax_exl3_fused, .q8 = q8, .dflash2_nax = dflash2_nax };
     }
 
     pub fn destroy(s: *Suites) void {
+        s.dflash2_nax.destroy();
         s.q8.destroy();
         s.nax_exl3_fused.destroy();
         s.nax_exl3.destroy();

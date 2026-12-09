@@ -259,3 +259,186 @@ test "Qwen4 DFlash2 Q8 and NAX Q6 group-64 quantization retain accurate dot prod
     try t.expect(@abs(dot8 - ref) < 0.05);
     try t.expect(@abs(dot6 - ref) < 0.20);
 }
+
+test "Qwen4 DFlash2 Quant/NaxPipes load: partial failure and limit rejection leak zero pipelines" {
+    const Mock = struct {
+        pub const State = struct {
+            live_pipes: usize = 0,
+            pipe_calls: usize = 0,
+            opt_calls: usize = 0,
+            fail_pipe_at: ?usize = null,
+            fail_opt_at: ?usize = null,
+            low_threads_at: ?usize = null,
+            bad_simd_at: ?usize = null,
+            low_opt_at: ?usize = null,
+            bad_opt_simd_at: ?usize = null,
+            tensor_units: bool = true,
+        };
+        pub const objc = struct {
+            pub const Id = usize;
+            pub const Pool = struct {
+                pub fn push() @This() {
+                    return .{};
+                }
+                pub fn pop(_: @This()) void {}
+            };
+            pub fn msg(comptime R: type, id: Id, _: []const u8, _: anytype) R {
+                return id;
+            }
+        };
+        pub const ResourceOptions = struct {
+            pub const shared: u32 = 0;
+        };
+        pub const CompileOptions = struct {
+            language: u32 = 0,
+            math_functions: enum { fast, precise } = .fast,
+            pub fn mlx() @This() {
+                return .{ .language = 41 };
+            }
+        };
+        pub const Size = struct {
+            width: usize,
+            height: usize,
+            depth: usize,
+            pub fn of(w: usize, h: usize, d: usize) @This() {
+                return .{ .width = w, .height = h, .depth = d };
+            }
+        };
+        pub const Device = struct {
+            id: usize = 1,
+            st: *State,
+            pub fn tensorUnits(d: @This()) bool {
+                return d.st.tensor_units;
+            }
+        };
+        pub const Queue = struct {
+            id: usize = 1,
+            pub fn commandBuffer(_: @This()) CommandBuffer {
+                return .{};
+            }
+        };
+        pub const CommandBuffer = struct {
+            pub fn commit(_: @This()) void {}
+            pub fn wait(_: @This()) void {}
+            pub fn failure(_: @This()) ?usize {
+                return null;
+            }
+        };
+        pub const CommandSession = struct {
+            queue: Queue = .{},
+            pub fn drain(_: *@This()) !void {}
+        };
+        pub const Buffer = struct {
+            pub fn deinit(_: @This()) void {}
+        };
+        pub const Library = struct {
+            pub fn fromSource(_: Device, _: []const u8, _: CompileOptions) !@This() {
+                return .{};
+            }
+            pub fn fromSourceNoLog(_: Device, _: []const u8, _: CompileOptions) !@This() {
+                return .{};
+            }
+            pub fn deinit(_: @This()) void {}
+        };
+        pub const Pipeline = struct {
+            st: *State,
+            max_t: usize,
+            simd_w: usize,
+            pub fn init(d: Device, _: Library, _: []const u8, _: bool) !@This() {
+                const idx = d.st.pipe_calls;
+                d.st.pipe_calls += 1;
+                if (d.st.fail_pipe_at) |at| if (idx == at) return error.NoPipe;
+                d.st.live_pipes += 1;
+                const mt: usize = if (d.st.low_threads_at != null and idx == d.st.low_threads_at.?) 128 else 256;
+                const sw: usize = if (d.st.bad_simd_at != null and idx == d.st.bad_simd_at.?) 16 else 32;
+                return .{ .st = d.st, .max_t = mt, .simd_w = sw };
+            }
+            pub fn initOptional(d: Device, _: Library, _: []const u8, _: bool) !@This() {
+                const idx = d.st.opt_calls;
+                d.st.opt_calls += 1;
+                if (d.st.fail_opt_at) |at| if (idx == at) return error.NoOptPipe;
+                d.st.live_pipes += 1;
+                const mt: usize = if (d.st.low_opt_at != null and idx == d.st.low_opt_at.?) 64 else 256;
+                const sw: usize = if (d.st.bad_opt_simd_at != null and idx == d.st.bad_opt_simd_at.?) 16 else 32;
+                return .{ .st = d.st, .max_t = mt, .simd_w = sw };
+            }
+            pub fn simdWidth(p: @This()) usize {
+                return p.simd_w;
+            }
+            pub fn maxThreads(p: @This()) usize {
+                return p.max_t;
+            }
+            pub fn deinit(p: @This()) void {
+                p.st.live_pipes -= 1;
+            }
+        };
+        pub const ComputeEncoder = struct {};
+    };
+    const B = @import("metal_storage.zig").Backend(Mock);
+    const Q = @import("metal_dflash2_nax.zig").Quant(Mock);
+
+    // 1. Q8 pipeline failure at index 5 frees all 5 prior pipelines.
+    {
+        var st: Mock.State = .{ .fail_pipe_at = 5 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        try t.expectError(error.NoPipe, Q.load(a, &b));
+        try t.expectEqual(@as(usize, 6), st.pipe_calls);
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 2. Q8 maxThreads() == 128 on 256-thread q8_head_topk (idx 7) rejects and frees all 8 created pipelines.
+    {
+        var st: Mock.State = .{ .low_threads_at = 7 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        try t.expectError(error.PipelineLimit, Q.load(a, &b));
+        try t.expectEqual(@as(usize, 8), st.pipe_calls);
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 3. Q8 simdWidth() != 32 rejects and frees prior pipelines.
+    {
+        var st: Mock.State = .{ .bad_simd_at = 3 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        try t.expectError(error.PipelineLimit, Q.load(a, &b));
+        try t.expectEqual(@as(usize, 4), st.pipe_calls);
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 4. NaxPipes partial init failure on head_topk (opt idx 2) frees bf16_to_f16 and quant, keeping 9 Q8 pipes.
+    {
+        var st: Mock.State = .{ .fail_opt_at = 2 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        var q = try Q.load(a, &b);
+        try t.expect(q.nax == null);
+        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        q.deinit();
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 5. NaxPipes maxThreads() < 128 on head_topk (opt idx 2) frees all 3 NAX pipes without leaking.
+    {
+        var st: Mock.State = .{ .low_opt_at = 2 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        var q = try Q.load(a, &b);
+        try t.expect(q.nax == null);
+        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        q.deinit();
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 6. NaxPipes simdWidth() != 32 on quant (opt idx 1) frees bf16_to_f16 and quant without leaking.
+    {
+        var st: Mock.State = .{ .bad_opt_simd_at = 1 };
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        var q = try Q.load(a, &b);
+        try t.expect(q.nax == null);
+        try t.expectEqual(@as(usize, 9), st.live_pipes);
+        q.deinit();
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+    // 7. Full load creates 9 Q8 + 3 NAX = 12 pipelines and deinit releases all 12.
+    {
+        var st: Mock.State = .{};
+        var b: B = .{ .device = .{ .st = &st }, .queue = .{} };
+        var q = try Q.load(a, &b);
+        try t.expect(q.nax != null);
+        try t.expectEqual(@as(usize, 12), st.live_pipes);
+        q.deinit();
+        try t.expectEqual(@as(usize, 0), st.live_pipes);
+    }
+}
