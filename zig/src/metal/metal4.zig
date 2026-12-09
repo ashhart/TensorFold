@@ -39,14 +39,7 @@ const feedback_naps = 200_000;
 
 /// The Objective-C block ABI for the commit feedback handler: a global block, so nothing copies or frees it.
 const BlockDescriptor = extern struct { reserved: c_ulong, size: c_ulong, signature: [*:0]const u8 };
-const Block = extern struct {
-    isa: *const anyopaque,
-    flags: c_int,
-    reserved: c_int,
-    invoke: *const fn (*const Block, Id) callconv(.c) void,
-    descriptor: *const BlockDescriptor,
-    slot: *Slot,
-};
+const Block = extern struct { isa: *const anyopaque, flags: c_int, reserved: c_int, invoke: *const fn (*const Block, Id) callconv(.c) void, descriptor: *const BlockDescriptor, slot: *Slot };
 extern const _NSConcreteGlobalBlock: anyopaque;
 const block_global: c_int = 1 << 28;
 const block_signature: c_int = 1 << 30;
@@ -313,7 +306,16 @@ pub fn forget(buffer: Id) void {
     if (!any_queue or registered.load(.acquire) == 0) return;
     for (&registry) |*r| if (r.load(.acquire)) |q| q.drop(buffer);
 }
-
+/// Wait for idle queues and remove dropped allocations from Metal 4 residency sets so OS/Jetsam reclaims pages.
+pub fn purgeDropped() void {
+    if (!any_queue or registered.load(.acquire) == 0) return;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    for (&registry) |*r| if (r.load(.acquire)) |q| {
+        if (q.tick > 0) _ = q.reach(q.tick, wait_ms);
+        q.drain();
+    };
+}
 fn nap(ns: u64) void {
     const t: std.c.timespec = .{ .sec = 0, .nsec = @intCast(ns) };
     _ = sys.c.nanosleep(&t, null);
@@ -569,17 +571,14 @@ pub const State = struct {
     pub fn roundBegin(q: *State, name: []const u8) void {
         if (q.timeline) |t| t.begin(name);
     }
-
     /// After the round's last wait: a stamped round's stages are read and summed.
     pub fn roundEnd(q: *State) void {
         if (q.timeline) |t| t.end();
     }
 };
-
 pub fn waitForFence(e: Id, fence: Id) void {
     objc.msg(void, e, "waitForFence:beforeEncoderStages:", .{ fence, stage_dispatch });
 }
-
 pub fn updateFence(e: Id, fence: Id) void {
     objc.msg(void, e, "updateFence:afterEncoderStages:", .{ fence, stage_dispatch });
 }

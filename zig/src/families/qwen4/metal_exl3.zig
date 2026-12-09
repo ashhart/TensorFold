@@ -32,6 +32,14 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         }
 
         pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
+            return bytesBudgeted(r, c, rows, 0);
+        }
+
+        pub fn bytesBudgeted(r: *Reader, c: *const cfg.Config, rows: usize, cache_bytes: u64) !usize {
+            var prob: cfg.Problem = .{};
+            if (cache_bytes > 0) {
+                return @import("metal_exl3_nax.zig").bytesBudgeted(r, c, rows, cache_bytes, &prob);
+            }
             var total = (try layout(c, rows)).bytes;
             const prefix = r.namespace.prefix();
             for (r.header.keys(), r.header.values()) |key, t| {
@@ -39,7 +47,6 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 total = try std.math.add(usize, total, std.mem.alignForward(usize, t.end - t.begin, 4));
             }
             const base = try std.math.add(usize, total, c.layers * c.experts * group_count * @sizeOf(Ex.ExpertDescriptor));
-            var prob: cfg.Problem = .{};
             const nax = @import("metal_exl3_nax.zig").bytes(r, c, rows, &prob) catch 0;
             return @max(base, nax);
         }
@@ -96,6 +103,10 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
         }
 
         pub fn load(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, p: *cfg.Problem) !Self {
+            return loadBudgeted(a, r, g, rows, 0, p);
+        }
+
+        pub fn loadBudgeted(a: std.mem.Allocator, r: *Reader, g: anytype, rows: usize, cache_bytes: u64, p: *cfg.Problem) !Self {
             const c = g.c;
             const device = g.backend.device;
             var projections = try Ex.Pipelines.load(device);
@@ -105,9 +116,10 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             errdefer work.deinit();
             const use_nax = (comptime NaxMoe != void and @hasDecl(M.Queue, "isMetal4")) and g.backend.queue.isMetal4() and c.experts > 0;
             if (use_nax) {
-                const nax_moe = try NaxMoe.load(a, r, g, rows, p);
+                const nax_moe = try NaxMoe.loadBudgeted(a, r, g, rows, cache_bytes, p);
                 return .{ .a = a, .projections = projections, .layers = &.{}, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .nax_moe = nax_moe };
             }
+            if (cache_bytes > 0) return error.Qwen4RoutedLayer;
             const source = @import("limits_sources.zig").exl3_moe_source;
             const lib = try M.Library.fromSource(device, source, M.CompileOptions.mlx());
             defer lib.deinit();
@@ -125,6 +137,19 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
                 ready += 1;
             }
             return .{ .a = a, .projections = projections, .layers = layers, .work = work, .plane = memory.plane, .scratch_offset = memory.scratch_offset, .route = route, .mix = mix };
+        }
+
+        pub fn isStreaming(s: *const Self) bool {
+            return if (comptime NaxMoe != void) (if (s.nax_moe) |*nax| nax.isStreaming() else false) else false;
+        }
+        pub fn suspendCache(s: *Self, b: anytype) void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| nax.suspendCache(b);
+        }
+        pub fn resumeCache(s: *Self, device: M.Device, b: anytype) !void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| try nax.resumeCache(device, b);
+        }
+        pub fn stats(s: *const Self) @import("metal_exl3_lru.zig").LruStats {
+            return if (comptime NaxMoe != void) (if (s.nax_moe) |*nax| nax.stats() else .{}) else .{};
         }
 
         pub fn deinit(s: *Self, b: anytype) void {

@@ -127,31 +127,43 @@ pub fn Gpu(comptime M: type) type {
             return out;
         }
         pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
-            if (Routed == void) return error.Qwen4RoutedLayer;
-            g.experts = try Routed.load(a, io, dir, g, rows, p);
+            g.experts = if (Routed == void) return error.Qwen4RoutedLayer else try Routed.load(a, io, dir, g, rows, p);
         }
         pub fn loadExlr8(g: *Self, a: std.mem.Allocator, source: *const @import("exlr8_experts.zig").Source) !void {
-            if (Exlr8 == void) return error.Qwen4RoutedLayer;
-            g.exlr8 = try Exlr8.load(a, g, source);
+            g.exlr8 = if (Exlr8 == void) return error.Qwen4RoutedLayer else try Exlr8.load(a, g, source);
         }
         pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            return Exl3.bytes(reader, c, rows);
+            return exl3BytesBudgeted(reader, c, rows, 0);
         }
-        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, _: anytype, rows: usize, p: *cfg.Problem) !void {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            g.exl3 = try Exl3.load(a, reader, g, rows, p);
+        pub fn exl3BytesBudgeted(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize, cache_bytes: u64) !usize {
+            return if (Exl3 == void) error.Qwen4RoutedLayer else Exl3.bytesBudgeted(reader, c, rows, cache_bytes);
+        }
+        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, m: anytype, rows: usize, p: *cfg.Problem) !void {
+            return g.loadExl3Budgeted(a, reader, m, rows, 0, p);
+        }
+        pub fn loadExl3Budgeted(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, _: anytype, rows: usize, cache_bytes: u64, p: *cfg.Problem) !void {
+            g.exl3 = if (Exl3 == void) return error.Qwen4RoutedLayer else try Exl3.loadBudgeted(a, reader, g, rows, cache_bytes, p);
+        }
+        pub fn exl3Stats(g: *const Self) @import("metal_exl3_lru.zig").LruStats {
+            return if (Exl3 != void) (if (g.exl3) |*v| v.stats() else .{}) else .{};
+        }
+        pub fn isStreamingExl3(g: *const Self) bool {
+            return if (Exl3 != void) (if (g.exl3) |*v| v.isStreaming() else false) else false;
+        }
+        pub fn suspendExl3Lru(g: *Self) void {
+            if (Exl3 != void) if (g.exl3) |*v| v.suspendCache(g.backend);
+        }
+        pub fn resumeExl3Lru(g: *Self) !void {
+            if (Exl3 != void) if (g.exl3) |*v| try v.resumeCache(g.backend.device, g.backend);
         }
         pub fn usesBf16Moe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return Bf16Moe != void and bf16_moe.matches(reader, c);
         }
         pub fn bf16MoeBytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, p: *cfg.Problem) !usize {
-            if (Bf16Moe == void) return error.Qwen4RoutedLayer;
-            return bf16_moe.bytes(reader, c, p);
+            return if (Bf16Moe == void) error.Qwen4RoutedLayer else bf16_moe.bytes(reader, c, p);
         }
         pub fn loadBf16Moe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, p: *cfg.Problem) !void {
-            if (Bf16Moe == void) return error.Qwen4RoutedLayer;
-            g.bf16_moe = try Bf16Moe.load(a, reader, g, p);
+            g.bf16_moe = if (Bf16Moe == void) return error.Qwen4RoutedLayer else try Bf16Moe.load(a, reader, g, p);
         }
         pub fn usesTfp6(a: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return Tfp6 != void and packed_moe.hasFirst(a, io, dir);
@@ -162,21 +174,17 @@ pub fn Gpu(comptime M: type) type {
             return std.math.add(usize, layers, packed_moe.scratchBytes(rows) + try packed_moe.blockScratch(c.hidden, c.intermediate, rows, b.device.tensorUnits()));
         }
         pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
-            if (Tfp6 == void) return error.Qwen4RoutedLayer;
-            g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+            g.tfp6 = if (Tfp6 == void) return error.Qwen4RoutedLayer else try Tfp6.load(a, io, dir, g, rows, budget, p);
         }
         pub fn loadLoop4Hc(g: *Self, _: std.mem.Allocator) !void {
-            if (g.loop4hc != null) return;
-            g.loop4hc = try Loop4Hc.load(g.backend.device);
+            if (g.loop4hc == null) g.loop4hc = try Loop4Hc.load(g.backend.device);
         }
         pub fn loadHcCascade(g: *Self, _: std.mem.Allocator) !void {
-            if (g.hc_cascade != null) return;
-            g.hc_cascade = try HcCascade.load(g.backend.device);
+            if (g.hc_cascade == null) g.hc_cascade = try HcCascade.load(g.backend.device);
         }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
-            if (Tfp6 == void) return error.Qwen4RoutedLayer;
-            const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
-            try packed_experts.shared(g, layer, x, acts, out);
+            const pe = if (Tfp6 == void) return error.Qwen4RoutedLayer else if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
+            try pe.shared(g, layer, x, acts, out);
         }
         pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
             if (Exl3 != void) if (g.exl3) |*v| return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, y);
@@ -244,7 +252,7 @@ pub fn Gpu(comptime M: type) type {
         }
         /// GPU timestamps' host clock; other hosts only compile the profiled path.
         pub fn profileNow(_: *Self) f64 {
-            return if (comptime @import("builtin").os.tag == .macos) M.clock.seconds() else 0;
+            return if (comptime @import("builtin").os.tag.isDarwin()) M.clock.seconds() else 0;
         }
         /// TF_QWEN4_PROFILE only: the open command buffer's GPU seconds, after committing it and waiting.
         pub fn profileCut(g: *Self) !f64 {
@@ -304,8 +312,8 @@ pub fn Gpu(comptime M: type) type {
         pub fn hcFusedPreNormed(g: *Self, hc: Model.Hc, rows: usize, low: Tensor, mixed: Tensor, inject_out: ?Tensor, up_tmp: ?Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out, up_tmp) else false;
         }
-        pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
-            return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y) else false;
+        pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_g: ?Tensor, shared_u: ?Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
+            return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y) else false;
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
             const proj = g.projection orelse return false;
@@ -352,11 +360,7 @@ pub fn Gpu(comptime M: type) type {
             var from: usize = 0;
             while (from < x.rows) : (from += 128) {
                 const chunk = @min(@as(usize, 128), x.rows - from);
-                try g.hc.?.encode(try g.encoder(), .mix, .{ .rows = chunk }, &.{
-                    try view(Hc.View, try up.subRows(from, chunk)),
-                    try view(Hc.View, try x.subRows(from, chunk)),
-                    try view(Hc.View, try y.subRows(from, chunk)),
-                });
+                try g.hc.?.encode(try g.encoder(), .mix, .{ .rows = chunk }, &.{ try view(Hc.View, try up.subRows(from, chunk)), try view(Hc.View, try x.subRows(from, chunk)), try view(Hc.View, try y.subRows(from, chunk)) });
             }
         }
         pub fn writeback(g: *Self, x: Tensor, branch: Tensor, injection: Tensor, y: Tensor) !void {
@@ -570,11 +574,7 @@ pub fn Gpu(comptime M: type) type {
         }
         pub fn ple(g: *Self, _: *Scratch, w: Model.Ple, state: anytype, layer: usize, projections: Tensor, h: Tensor, gated: Tensor, normed: Tensor, cin: Tensor) !void {
             const l = state.layout.layers[layer];
-            try g.lexical.?.encodeLastOnly(g.backend.commands.?, h.rows, .{
-                try view(Ple.View, projections),               try view(Ple.View, h),      raw(Ple.View, w.key_norm.buffer), raw(Ple.View, w.query_norm.buffer), raw(Ple.View, w.conv_norm.buffer),
-                try view(Ple.View, gated),                     try view(Ple.View, normed), try view(Ple.View, cin),          raw(Ple.View, w.conv),              stateView(Ple.View, try state.current(l.ple)),
-                stateView(Ple.View, try state.rowSpan(l.ple)),
-            }, state.layout.state_bytes, g.last_state_only);
+            try g.lexical.?.encodeLastOnly(g.backend.commands.?, h.rows, .{ try view(Ple.View, projections), try view(Ple.View, h), raw(Ple.View, w.key_norm.buffer), raw(Ple.View, w.query_norm.buffer), raw(Ple.View, w.conv_norm.buffer), try view(Ple.View, gated), try view(Ple.View, normed), try view(Ple.View, cin), raw(Ple.View, w.conv), stateView(Ple.View, try state.current(l.ple)), stateView(Ple.View, try state.rowSpan(l.ple)) }, state.layout.state_bytes, g.last_state_only);
         }
         pub fn loop4hcWorkspaceEntry(g: *Self, w: *const LoopWeights, p_idx: usize, base: Tensor, prevs: []const Tensor, tilde: Tensor, cat: Tensor, base_rms: Tensor, mid: Tensor, out: Tensor) !void {
             const k = if (g.loop4hc) |*v| v else return error.Qwen4Loop4HcMissing;

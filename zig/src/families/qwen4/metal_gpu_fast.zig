@@ -290,6 +290,8 @@ pub fn routedFused(
     x: anytype,
     logits: anytype,
     shared_gate: anytype,
+    shared_g: anytype,
+    shared_u: anytype,
     shared_act: anytype,
     shared: anytype,
     picks: anytype,
@@ -302,6 +304,50 @@ pub fn routedFused(
     const exw = if (g.exl3) |*v| v else return false;
     if (comptime !@hasField(@TypeOf(exw.*), "nax_moe")) return false;
     const ex = if (exw.nax_moe) |*nax| nax else return false;
+    if (ex.isStreaming()) {
+        if (layer >= ex.layers.items.len or x.rows == 0 or x.rows > ex.max_rows or x.rows > G.projection_rows) return false;
+        const cmd = g.backend.commands orelse return false;
+        // CB #1 (open): router + shared_router + route (or route+bucket for small multi-row).
+        if (!(try g.projectPair(router_w, shared_router_w, x, logits, shared_gate))) {
+            try g.project(router_w, x, logits);
+            try g.project(shared_router_w, x, shared_gate);
+        }
+        const enc0 = try cmd.encoder();
+        const did_bucket = ex.canRouteBucket(g, layer, x.rows);
+        if (did_bucket) {
+            ex.encodeRouteBucket(enc0, g, x.rows, logits, picks, weights, true);
+        } else {
+            ex.encodeRoute(enc0, g, x.rows, logits, picks, weights, true);
+        }
+        const route_cb = (cmd.active orelse return false).retain();
+        defer route_cb.release();
+        try g.flush();
+        // CB #2: shared_expert runs concurrently on GPU while CPU waits for CB #1 and streams missed LRU experts.
+        if (!(try g.sharedGuSwiglu(dense.gate, dense.up, x, shared_act))) {
+            const sg = shared_g orelse return error.Qwen4RoutedLayer;
+            const su = shared_u orelse return error.Qwen4RoutedLayer;
+            if (!(try g.projectPair(dense.gate, dense.up, x, sg, su))) {
+                try g.project(dense.gate, x, sg);
+                try g.project(dense.up, x, su);
+            }
+            try g.swiglu(sg, su, shared_act);
+        }
+        try g.project(dense.down, shared_act, shared);
+        try g.flush();
+        // Wait only for CB #1 (route) while GPU executes CB #2 (shared_expert); ensureActive is disjoint from CB #2.
+        try cmd.waitOnly(route_cb);
+        try ex.ensureActive(layer, picks.buffer, picks.offset, x.rows * g.c.top_k, g.c.experts);
+        // CB #3 (open): MoE matmuls + combine run after CB #2 in queue order.
+        const enc2 = try cmd.encoder();
+        ex.useWeightResources(enc2, layer);
+        if (did_bucket) {
+            ex.encodeRotGuIn(enc2, g, layer, x, picks, true);
+        } else {
+            ex.encodePreMatmul(enc2, g, layer, x, picks, true);
+        }
+        ex.encodeMatmulsAndCombine(enc2, g, layer, x, shared_gate, shared, picks, weights, y);
+        return true;
+    }
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
     if (layer >= ex.layers.items.len or x.rows == 0 or x.rows > ex.max_rows or x.rows > G.projection_rows) return false;

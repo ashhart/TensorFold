@@ -166,6 +166,18 @@ pub const Checkpoint = struct {
         return error.MissingTensor;
     }
 
+    /// On-disk file handle and byte range of header tensor `short` (works in both mapped and lazy modes).
+    pub fn locate(self: *Checkpoint, short: []const u8) !st.Location {
+        var buf: [320]u8 = undefined;
+        const name = try self.scoped(&buf, short);
+        for (self.files.items) |*f| if (f.locate(name)) |loc| {
+            try self.used.put(self.gpa, f.names.getKey(name).?, {});
+            return loc;
+        };
+        std.log.err("checkpoint has no tensor {s}", .{name});
+        return error.MissingTensor;
+    }
+
     /// One more file (an MTP head beside the model's files).
     pub fn add(self: *Checkpoint, dir: []const u8, name: []const u8) !void {
         if (!index_format.plainName(name)) return error.BadIndex;

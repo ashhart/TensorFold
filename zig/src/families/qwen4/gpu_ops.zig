@@ -518,10 +518,12 @@ pub fn Ops(comptime G: type) type {
             if (comptime @hasDecl(G, "routedFused")) if (l.dense) |dense| if (l.router) |rw| if (l.shared_router) |srw| {
                 const mark, const top = .{ o.scratch.used, o.model.c.top_k };
                 const logits, const shared_gate = .{ try o.take(x.rows, o.model.c.experts), try o.take(x.rows, 1) };
+                const streaming = (comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3();
+                const shared_g: ?Tensor, const shared_u: ?Tensor = if (streaming) .{ try o.take(x.rows, o.model.c.intermediate), try o.take(x.rows, o.model.c.intermediate) } else .{ null, null };
                 const shared_act, const shared, const y = .{ try o.take(x.rows, o.model.c.intermediate), try o.take(x.rows, x.width), try o.take(x.rows, x.width) };
                 const picks, const weights = .{ try o.scratch.take(x.rows, top, .i32), try o.take(x.rows, top) };
                 try o.at(.experts);
-                if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y)) return y;
+                if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y)) return y;
                 try o.scratch.rewind(mark);
             };
             try o.at(.router);
@@ -591,8 +593,8 @@ pub fn Ops(comptime G: type) type {
             o.ane = null;
             try o.scratch.rewind(o.layer_mark);
             o.finished += 1;
-            // A commit every few layers starts the device while later layers encode; the profile makes its own splits.
-            if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
+            // A commit every few layers starts the device while later layers encode; streaming EXL3 flushes per layer.
+            if (comptime @hasDecl(G, "flush_every")) if (!((comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3()) and o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
     };
 }

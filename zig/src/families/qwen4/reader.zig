@@ -30,7 +30,8 @@ pub const Reader = struct {
     /// `openLayout` with the choice of maps made by the caller: `lazy` is refused where a loader keeps mapped slices.
     pub fn openMaps(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, shared_expert: weights.SharedExpert, lazy: bool, p: *cfg.Problem) !Reader {
         const release = @import("exlr8_release.zig");
-        if (lazy and (release.is(io, dir) or c.quant.mode == .exl3)) return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders and EXL3 checkpoints are mapped whole");
+        if (lazy and (release.is(io, dir) or (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir))))
+            return p.reject("TF_QWEN4_LAZY_MAPS=1: EXLR8 release folders and EXL3 sidecar checkpoints are mapped whole");
         var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else if (lazy) try checkpoint.Checkpoint.openModelLazy(a, io, dir) else try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
@@ -67,6 +68,9 @@ pub const Reader = struct {
     pub fn get(r: *Reader, name: []const u8) !st.Tensor {
         return r.checkpoint.get(name);
     }
+    pub fn locate(r: *Reader, name: []const u8) !st.Location {
+        return r.checkpoint.locate(name);
+    }
     /// Tensor `name` with its dtype and shape; lazy, the header's alone with no byte mapped (`readAt` reads them).
     pub fn outline(r: *Reader, name: []const u8) !st.Tensor {
         if (!r.lazy) return r.get(name);
@@ -88,23 +92,27 @@ pub const Reader = struct {
             .parts = .{ .trellis = try r.part(stem, "trellis"), .suh = try r.part(stem, "suh"), .svh = try r.part(stem, "svh") },
         };
     }
+    fn readU32(r: *Reader, name: []const u8) !u32 {
+        if (!r.lazy) return std.mem.readInt(u32, (try r.get(name)).bytes[0..4], .little);
+        var b4: [4]u8 = undefined;
+        try r.checkpoint.readAt(name, 0, &b4);
+        return std.mem.readInt(u32, &b4, .little);
+    }
     fn constants(r: *Reader, c: *const cfg.Config, p: *cfg.Problem) !void {
         for (r.header.keys()) |name| {
+            const e = r.header.get(name).?;
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mul1")) {
-                const t = try r.get(name);
-                if (!t.is(.i32, &.{}) or std.mem.readInt(u32, t.bytes[0..4], .little) != @import("core").exl3_format.Mul1Mul)
+                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name) != @import("core").exl3_format.Mul1Mul)
                     return p.reject(name);
             }
             if (c.quant.mode == .exl3 and std.mem.endsWith(u8, name, ".mcg")) {
-                const t = try r.get(name);
-                if (!t.is(.i32, &.{}) or std.mem.readInt(u32, t.bytes[0..4], .little) != @import("core").exl3_format.McgMul)
+                if (e.dtype != .i32 or e.rank != 0 or try r.readU32(name) != @import("core").exl3_format.McgMul)
                     return p.reject(name);
             }
             if (std.mem.endsWith(u8, name, ".input_scale") or std.mem.endsWith(u8, name, ".input_scale_2") or std.mem.endsWith(u8, name, ".weight_scale_2") or
-                (std.mem.endsWith(u8, name, ".weight_scale") and r.header.get(name).?.dtype == .f32))
+                (std.mem.endsWith(u8, name, ".weight_scale") and e.dtype == .f32))
             {
-                const t = try r.get(name);
-                const value: f32 = @bitCast(std.mem.readInt(u32, t.bytes[0..4], .little));
+                const value: f32 = @bitCast(try r.readU32(name));
                 if (!std.math.isFinite(value)) return p.reject(name);
             }
         }
