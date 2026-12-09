@@ -154,6 +154,36 @@ const ExtraEnv = struct {
     }
 };
 
+test "profile line: CUDA graph-off switches report exact zero for their model types only" {
+    const a = std.testing.allocator;
+    const cases = .{
+        .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .families = &.{ "kolibri1", "kolibri1_1" } },
+        .{ .name = "TENSORFOLD_GEMMA4_GRAPHS", .families = &.{ "gemma4", "gemma4_unified" } },
+        .{ .name = "TENSORFOLD_SPARK_GRAPHS", .families = &.{"spark2_5"} },
+        .{ .name = "TENSORFOLD_DORY_GRAPHS", .families = &.{"dory"} },
+    };
+    inline for (cases) |c| {
+        const env: ExtraEnv = .{ .name = c.name, .value = "0" };
+        inline for (c.families) |family| {
+            const line = try format(a, .stable, family, "cuda", env);
+            defer a.free(line);
+            const expected = try std.fmt.allocPrint(a, "profile: stable; registered overrides: {s}=0 (identical, env)", .{c.name});
+            defer a.free(expected);
+            try std.testing.expectEqualStrings(expected, line);
+        }
+        for ([_][2][]const u8{ .{ "unknown", "cuda" }, .{ c.families[0], "metal" } }) |scope| {
+            const line = try format(a, .stable, scope[0], scope[1], env);
+            defer a.free(line);
+            try std.testing.expectEqualStrings("profile: stable; registered overrides: none", line);
+        }
+        for ([_][]const u8{ "1", "", "00", "false", "off", " 0 ", "0\n" }) |raw| {
+            const line = try format(a, .stable, c.families[0], "cuda", ExtraEnv{ .name = c.name, .value = raw });
+            defer a.free(line);
+            try std.testing.expectEqualStrings("profile: stable; registered overrides: none", line);
+        }
+    }
+}
+
 test "profile line: new rows and every grouped member report real names and scoped classes" {
     const a = std.testing.allocator;
     for ([_]struct { name: []const u8, raw: []const u8, family: []const u8, backend: []const u8, class: []const u8 }{
