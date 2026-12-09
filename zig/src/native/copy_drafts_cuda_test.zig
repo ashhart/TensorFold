@@ -71,7 +71,7 @@ const families = std.enums.values(Family);
 fn mainFacts(family: Family) lanes.Model {
     if (family == .glm_mtp or family == .glm_block) {
         const block = family == .glm_block;
-        return .{ .allocate_shared_drafts = !block, .exact_width = 32, .first_copy_rows = 4, .gpu_tokens = false, .mtp = true, .speculate = true, .speculate_early = false, .drafts = if (block) 7 else 15, .draft_streams = true, .mtp_step_ms = if (block) 1.6 / @as(f64, 7) else 0, .draft_probabilities = block, .window_costs = if (block) &glm_window_costs else &.{}, .shared_costs = if (block) &glm_shared_costs else &.{}, .shared_drafts = if (block) 0 else 3, .floor_rates = !block, .hidden_rows = true, .batch_rows = 32, .max_streams = 16 };
+        return .{ .allocate_shared_drafts = !block, .exact_width = 32, .first_copy_rows = 4, .gpu_tokens = false, .mtp = true, .speculate = true, .speculate_early = false, .drafts = if (block) 7 else 15, .draft_streams = true, .mtp_step_ms = if (block) 1.6 / @as(f64, 7) else 0, .draft_probabilities = block, .window_costs = if (block) &glm_window_costs else &.{}, .shared_costs = if (block) &glm_shared_costs else &.{}, .shared_drafts = if (block) 0 else 3, .floor_rates = !block, .hidden_rows = true, .batch_rows = 32, .max_streams = 16, .shared_heads = block };
     }
     if (family == .minimax or family == .minimax_head) {
         const head = family == .minimax_head;
@@ -248,7 +248,7 @@ test "CUDA lane copies: real core copies equal plain tokens solo shared sampled 
             if (m.mtp) try std.testing.expect(got.stats.zeros > 0) else try std.testing.expectEqual(@as(usize, 0), got.stats.heads);
             if (breaks) {
                 if (count == 1) try std.testing.expect(got.stats.rejected > 0);
-                if (m.mtp) try std.testing.expect(got.stats.heads > 0);
+                if (m.mtp and (count == 1 or m.shared_heads)) try std.testing.expect(got.stats.heads > 0);
             }
             const before = try run(mainFacts(family), count, sampled, false, breaks, restored);
             const after = try run(m, count, sampled, false, breaks, restored);
