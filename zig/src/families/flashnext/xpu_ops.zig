@@ -365,7 +365,7 @@ pub fn attnMultiRank(r: *Runner, rk: usize, lw: *const LayerW, ai: usize, seqs: 
                 iq_s, rs.pooled[ai], pos0_i, sc_s, nb_max, m_i,
             });
         }
-        try ctrl_fast.qsaSelect(d, a.qsa_fast, sc_s, pos0, m, ids_s, nkr_s, spr_s, nb_max);
+        try ctrl_fast.qsaSelect(d, sc_s, pos0, m, ids_s, nkr_s, spr_s, nb_max);
 
         const max_nkeys = @min(pos0 + m, 2051);
         const ns = if (d.tfq != null) 16 else @max((max_nkeys + 31) / 32, 1);
