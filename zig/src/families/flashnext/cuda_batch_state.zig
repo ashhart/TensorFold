@@ -146,8 +146,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Device [rows, vocab] bf16 for `.all` (else the pass's own buffer for the last row).
             logits_out: u64 = 0,
             keep: ?*Keep = null,
-            /// Device [rows, wide] bf16: rows' streams after the last write-back; 0: none.
-            streams: u64 = 0,
+            streams: u64 = 0, // Device [rows, wide] bf16: rows' streams after last write-back; 0: none.
             taps: Taps = .{}, // target hidden-state taps for an external drafter (e.g. DFlash2); count 0: none
             /// A training pass's adds to each layer's MoE output, in place of the model's own (Model.pocket).
             moe_add: ?MoeAdd = null,
