@@ -1,4 +1,5 @@
 #include "qproj_kernel.h"
+#include "sdk/qproj_request.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -12,7 +13,16 @@ enum {
     MAX_OUTPUTS = 2 * TF_QPROJ_COLUMNS,
 };
 
-static const kernel_fn kernels[] = {tf_qproj_serial, tf_qproj_grouped};
+struct projection_shape {
+    int columns;
+    int weight_bytes;
+    kernel_fn kernels[2];
+};
+
+static const struct projection_shape shapes[] = {
+    {TF_QPROJ_COLUMNS, TF_QPROJ_WEIGHT_BYTES, {tf_qproj_serial, tf_qproj_grouped}},
+    {TF_KVPROJ_COLUMNS, TF_KVPROJ_WEIGHT_BYTES, {tf_kvproj_serial, tf_kvproj_grouped}},
+};
 static const float guard = -345.5f;
 static unsigned char weight[TF_QPROJ_WEIGHT_BYTES];
 static float src[2 * TF_QPROJ_WIDTH];
@@ -60,18 +70,19 @@ static int matches(int count) {
            memcmp(guarded + 1, expected, (size_t)count * sizeof(*expected)) == 0;
 }
 
-static int check_case(int rows) {
-    int count = rows * TF_QPROJ_COLUMNS;
+static int check_case(const struct projection_shape *shape, int rows) {
+    int columns = shape->columns;
+    int count = rows * columns;
     for (int row = 0; row < rows; ++row) {
-        for (int col = 0; col < TF_QPROJ_COLUMNS; ++col) {
-            expected[row * TF_QPROJ_COLUMNS + col] = reference_dot(src + row * TF_QPROJ_WIDTH, col, 0);
+        for (int col = 0; col < columns; ++col) {
+            expected[row * columns + col] = reference_dot(src + row * TF_QPROJ_WIDTH, col, 0);
         }
     }
-    for (size_t k = 0; k < sizeof(kernels) / sizeof(kernels[0]); ++k) {
+    for (size_t k = 0; k < sizeof(shape->kernels) / sizeof(shape->kernels[0]); ++k) {
         for (int i = 0; i < count + 2; ++i) guarded[i] = guard;
-        kernels[k](guarded + 1, src, weight, rows);
+        shape->kernels[k](guarded + 1, src, weight, rows);
         if (!matches(count)) {
-            fprintf(stderr, "query projection kernel %zu mismatch or overwrite for %d rows\n", k, rows);
+            fprintf(stderr, "projection kernel %zu mismatch or overwrite for %d rows, %d columns\n", k, rows, columns);
             return 1;
         }
     }
@@ -83,23 +94,23 @@ static uint32_t next(uint32_t *state) {
     return *state;
 }
 
-static int check_dense(void) {
+static int check_dense(const struct projection_shape *shape) {
     uint32_t state = UINT32_C(0xb4adf110);
     for (int i = 0; i < 2 * TF_QPROJ_WIDTH; ++i) {
         src[i] = (float)((int)(next(&state) >> 16) - 32768) * 0x1.001p-13f;
     }
-    for (int offset = 0; offset < TF_QPROJ_WEIGHT_BYTES; offset += TF_QPROJ_BLOCK_BYTES) {
+    for (int offset = 0; offset < shape->weight_bytes; offset += TF_QPROJ_BLOCK_BYTES) {
         unsigned char *block = weight + offset;
         uint32_t half = next(&state) >> 16;
         if ((half & 0x7c00u) == 0x7c00u) half ^= 0x0400u;
         set_scale(block, half);
         for (int i = 2; i < TF_QPROJ_BLOCK_BYTES; ++i) block[i] = (unsigned char)(next(&state) >> 24);
     }
-    if (!tf_qproj_weights_finite(weight)) {
+    if (!tf_qproj_weights_finite(weight, shape->weight_bytes)) {
         fputs("scale validation rejected finite weights\n", stderr);
         return 1;
     }
-    return check_case(1) || check_case(2);
+    return check_case(shape, 1) || check_case(shape, 2);
 }
 
 static void init_block(int col, int index, uint32_t half) {
@@ -108,8 +119,8 @@ static void init_block(int col, int index, uint32_t half) {
     memset(block + 2, 0x88, TF_QPROJ_BLOCK_BYTES - 2);
 }
 
-static int check_layout_and_scales(void) {
-    int last = TF_QPROJ_COLUMNS - 1;
+static int check_layout_and_scales(const struct projection_shape *shape) {
+    int last = shape->columns - 1;
     memset(src, 0, sizeof(src));
     memset(weight, 0, sizeof(weight));
     src[0] = 1.0f;
@@ -134,7 +145,7 @@ static int check_layout_and_scales(void) {
         init_block(col, 0, finite[i]);
         block_at(col, 0)[2] = 0x89;
     }
-    if (!tf_qproj_weights_finite(weight) || check_case(1)) return 1;
+    if (!tf_qproj_weights_finite(weight, shape->weight_bytes) || check_case(shape, 1)) return 1;
     if (expected[0] != -27.0f) {
         fputs("the layout fixture has an incorrect reference value\n", stderr);
         return 1;
@@ -150,7 +161,7 @@ static int check_layout_and_scales(void) {
     unsigned char *tail = block_at(last, BLOCKS - 1);
     for (size_t i = 0; i < sizeof(specials) / sizeof(specials[0]); ++i) {
         set_scale(tail, specials[i]);
-        if (tf_qproj_weights_finite(weight)) {
+        if (tf_qproj_weights_finite(weight, shape->weight_bytes)) {
             fputs("scale validation accepted a nonfinite scale in the last block\n", stderr);
             return 1;
         }
@@ -158,7 +169,9 @@ static int check_layout_and_scales(void) {
     return 0;
 }
 
-static int check_order_and_faults(void) {
+static int check_order_and_faults(const struct projection_shape *shape) {
+    int columns = shape->columns;
+    int outputs = 2 * columns;
     memset(src, 0, sizeof(src));
     memset(weight, 0, sizeof(weight));
     src[0] = 0x1p24f;
@@ -174,32 +187,32 @@ static int check_order_and_faults(void) {
     init_block(1, 1, 0x3e00);
     block_at(1, 0)[2] = 0x89;
     block_at(1, 1)[2] = 0x89;
-    if (check_case(2)) return 1;
-    if (expected[0] != 0x1p24f || expected[TF_QPROJ_COLUMNS + 1] != 0.0f) {
+    if (check_case(shape, 2)) return 1;
+    if (expected[0] != 0x1p24f || expected[columns + 1] != 0.0f) {
         fputs("the accumulation fixture has an incorrect reference value\n", stderr);
         return 1;
     }
 
     guarded[1] = reference_dot(src, 0, 1);
-    if (matches(MAX_OUTPUTS)) {
+    if (matches(outputs)) {
         fputs("the check accepted a reversed reduction\n", stderr);
         return 1;
     }
     guarded[1] = expected[0];
-    guarded[TF_QPROJ_COLUMNS + 2] = fmaf(0x1.000002p+0f, 1.5f, -0x1.800004p+0f);
-    if (matches(MAX_OUTPUTS)) {
+    guarded[columns + 2] = fmaf(0x1.000002p+0f, 1.5f, -0x1.800004p+0f);
+    if (matches(outputs)) {
         fputs("the check accepted a fused multiply and add\n", stderr);
         return 1;
     }
-    guarded[TF_QPROJ_COLUMNS + 2] = expected[TF_QPROJ_COLUMNS + 1];
-    guarded[MAX_OUTPUTS] = nextafterf(guarded[MAX_OUTPUTS], INFINITY);
-    if (matches(MAX_OUTPUTS)) {
+    guarded[columns + 2] = expected[columns + 1];
+    guarded[outputs] = nextafterf(guarded[outputs], INFINITY);
+    if (matches(outputs)) {
         fputs("the check accepted a change in the last output\n", stderr);
         return 1;
     }
-    guarded[MAX_OUTPUTS] = expected[MAX_OUTPUTS - 1];
-    guarded[MAX_OUTPUTS + 1] = 0.0f;
-    if (matches(MAX_OUTPUTS)) {
+    guarded[outputs] = expected[outputs - 1];
+    guarded[outputs + 1] = 0.0f;
+    if (matches(outputs)) {
         fputs("the check accepted an overwrite past the last output\n", stderr);
         return 1;
     }
@@ -207,7 +220,15 @@ static int check_order_and_faults(void) {
 }
 
 int main(void) {
-    if (check_dense() || check_layout_and_scales() || check_order_and_faults()) return 1;
-    puts("Q4_0 query projection host fixtures and four planted faults passed");
+    for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
+        const struct projection_shape *shape = &shapes[i];
+        if (qproj_columns_for_weight(shape->weight_bytes) != shape->columns ||
+            qproj_columns_for_weight(shape->weight_bytes - 1) || qproj_columns_for_weight(shape->weight_bytes + 1)) {
+            fputs("packed projection size check failed\n", stderr);
+            return 1;
+        }
+        if (check_dense(shape) || check_layout_and_scales(shape) || check_order_and_faults(shape)) return 1;
+    }
+    puts("Q4_0 projection host fixtures and four planted faults per shape passed");
     return 0;
 }

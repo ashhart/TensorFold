@@ -95,3 +95,32 @@ products in input index order. The multiply and add round separately in binary32
 The grouped kernel keeps the same order for each output. Compare both variants
 bit for bit and check the serial result against an independent reference.
 The reported cycles cover projection calls on the DSP after one warmup.
+
+### Gemma 4 E4B layer 0 key and value projections
+
+Build both provider libraries and the Arm64 runner as above. Use the same RMS
+input rows and the same ordered binary32 reference as for query projection.
+The `--kvproj` mode takes one 737,280-byte packed matrix per invocation and
+writes 512 FP32 values for each input row. The row, variant and repetition
+arguments are the same as for `--qproj`.
+
+With the same pinned GGUF, extract `blk.0.attn_k.weight` and
+`blk.0.attn_v.weight` and verify their hashes:
+
+```sh
+dd if=model.gguf of=key.q4_0 iflag=skip_bytes,count_bytes skip=2933497888 count=737280 status=none
+dd if=model.gguf of=value.q4_0 iflag=skip_bytes,count_bytes skip=2940145696 count=737280 status=none
+sha256sum -c <<'EOF'
+8557fcc5018b2b7313a574e074ff379435447f27a35c327f70294203027e00f6  key.q4_0
+254bc37ba45636f5df017e74e6adc5b3c523d58bb82c85a0183eb5d00e1ea389  value.q4_0
+EOF
+for matrix in key value; do
+    ./tf-hexagon-contract ./libtf-scale-transport.so --kvproj rms.f32le "$matrix.q4_0" 2 0 1 "$matrix.serial.f32le"
+    ./tf-hexagon-contract ./libtf-scale-transport.so --kvproj rms.f32le "$matrix.q4_0" 2 1 1 "$matrix.grouped.f32le"
+    cmp "$matrix.serial.f32le" "$matrix.grouped.f32le"
+done
+```
+
+Compare each serial file with its independent reference. The SDK-free
+`test-hexagon-qproj-host` target covers both output widths and requires the
+four planted faults to fail for each width.
