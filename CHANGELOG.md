@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: move the DFlash2 speculative drafter into `hip_serve` with causal mask support and wire `--drafter` on Flash Next / Qwen4 checkpoints with HIP-graph-safe tap rings (#7016). Thanks to @AbrahamCete.
+
 - Server: add `--clamp-max-tokens` CLI flag to clamp explicit per-request `max_tokens` limits to remaining context room instead of refusing (#7282, fixes #7278). Thanks to @vincenzopalazzo.
 
 - Qwen4: add `TF_QWEN4_LAZY_MAPS` (default off; `1` on iOS) to map plain safetensors tensors on first use and read embedding/PLE rows directly from disk without mapping whole shards (#7169). Thanks to @ThinkOffApp.
