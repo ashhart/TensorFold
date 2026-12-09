@@ -238,8 +238,8 @@ __device__ __forceinline__ void tfq5m_down(
 }
 
 // tf_tfq5_moe_gu_mma{16,32,64} and tf_tfq5_moe_down_mma{16,32,64}: the launcher picks BM by pass width.
-#define TFQ5M_ENTRIES(BM) \
-extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_mma##BM( \
+#define TFQ5M_ENTRIES(BM, GU_NAME, DOWN_NAME) \
+extern "C" __global__ __launch_bounds__(256) void GU_NAME( \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv, \
     const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const void* __restrict__ x, \
     const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members, \
@@ -248,7 +248,7 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_gu_mma##BM( \
     tfq5m_gu<BM>(words, scales, su_sv, metas, lut_f16, x, items, counts, members, sums, dims, inter, experts, top_k, \
                  pick_stride, x_stride, flags); \
 } \
-extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down_mma##BM( \
+extern "C" __global__ __launch_bounds__(256) void DOWN_NAME( \
     const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv, \
     const Tfq5ExpertMeta* __restrict__ metas, const uint16_t* __restrict__ lut_f16, const float* __restrict__ act, \
     const int32_t* __restrict__ items, const int32_t* __restrict__ counts, const int32_t* __restrict__ members, \
@@ -257,7 +257,7 @@ extern "C" __global__ __launch_bounds__(256) void tf_tfq5_moe_down_mma##BM( \
     tfq5m_down<BM>(words, scales, su_sv, metas, lut_f16, act, items, counts, members, ey, dims, inter, experts, top_k, \
                    pick_stride, out_slot_stride, flags); \
 }
-TFQ5M_ENTRIES(16)
-TFQ5M_ENTRIES(32)
-TFQ5M_ENTRIES(64)
+TFQ5M_ENTRIES(16, tf_tfq5_moe_gu_mma16, tf_tfq5_moe_down_mma16)
+TFQ5M_ENTRIES(32, tf_tfq5_moe_gu_mma32, tf_tfq5_moe_down_mma32)
+TFQ5M_ENTRIES(64, tf_tfq5_moe_gu_mma64, tf_tfq5_moe_down_mma64)
 #undef TFQ5M_ENTRIES
