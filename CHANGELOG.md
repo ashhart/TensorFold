@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **TFQ5 Metal prefill GEMM**: promote the four `tfq5_gemm_bf16` staging and accumulator-drain barriers from `simdgroup_barrier` to `threadgroup_barrier` to prevent cooperative matrix reordering (fixes #6927; #7236, @joshuaswarren).
+
 - **Flash Next CUDA drafting**: report `shared_heads = priced != null` so unpriced shared rounds stay plain while priced shared rounds and lone rounds keep drafting (refs #7135; #7231, @joshuaswarren).
 
 - **CUDA dynamic shared-memory launch guard**: enforce fail-closed per-context `smem_optin` validation across direct launches and CUDA graph kernel nodes with refcounted context tracking (#7182, @alexderz).
