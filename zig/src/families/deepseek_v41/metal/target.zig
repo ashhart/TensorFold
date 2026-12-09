@@ -255,6 +255,18 @@ pub const Target = struct {
         return out;
     }
 
+    /// Whether `slot` is the only active or filling slot on this target.
+    fn soloSlot(t: *const Target, slot: u32) bool {
+        for (t.slots, 0..) |*s, i| if (i != slot and (s.live or s.filling)) return false;
+        return true;
+    }
+
+    /// Widen active chunk rows to `solo_chunk` while `slot` runs alone; narrow back when any other slot is active.
+    pub fn updateChunk(t: *Target, slot: u32) void {
+        const o = t.opt.prompt;
+        t.pr.active_chunk = if (t.soloSlot(slot) and o.solo_chunk > o.chunk) o.solo_chunk else o.chunk;
+    }
+
     fn prefill(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling, draw: u64) anyerror!u32 {
         const t = self(ptr);
         const st = try t.startPrompt(slot, ids);
@@ -262,6 +274,7 @@ pub const Target = struct {
         const s = st.s;
         const prompt_ids = s.hist.items; // image positions carry their virtual ids
         if (st.hit) |e| if (e.ids.len == prompt_ids.len) return t.endPrompt(s, e.logits.?, smp, draw);
+        t.updateChunk(slot);
         // states later prompts can resume from that share less than all of this one (kept as the prompt passes them)
         for (t.keepPoints(prompt_ids, s.resumed)) |end| if (end > 0) try t.keepAt(s, end);
         t.pr.run(t.promptEnv(), &s.kv, &s.tail, prompt_ids) catch |e| return t.fail(e);
@@ -311,7 +324,7 @@ pub const Target = struct {
         // rows a failed whole prompt left are freed; the shared prompt runner reads this slot's rows, or none
         if (s.image_rows) |*r| r.deinit();
         s.image_rows = null;
-        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.opt.prompt.chunk, at);
+        if (images.len > 0) s.image_rows = try vrows.Rows.build(t.a, t.env.device, &t.tower.?, images, @intCast(ids.len), t.pr.max_chunk, at);
         t.pr.images = if (s.image_rows) |*r| r else null;
         s.resumed = at;
         s.tail.end = at;

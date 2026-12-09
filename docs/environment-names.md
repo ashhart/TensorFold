@@ -387,6 +387,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DRAFT_TIMED` | tool, test | other |
 | `TF_DSV41_DSPARK_BLOCK` | tool, test | other |
 | `TF_DSV41_ENGRAM_AIO` | tool, test | other |
+| `TF_DSV41_CHUNK_SOLO` | tool, test | other |
 | `TF_DSV41_ENGRAM_CACHE` | tool, test | other |
 | `TF_DSV41_ENGRAM_DIR` | tool, test | loads |
 | `TF_DSV41_ENGRAM_GATE` | tool, test | other |

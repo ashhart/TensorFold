@@ -41,6 +41,7 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
     if (start > s.resumed) t.stats.most_between = @max(t.stats.most_between, t.stats.launches - s.mark);
     // the shorter states `prefill` keeps as the prompt passes them (Target.keepPoints), kept as the pieces pass them
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end and k <= end) try t.keepAt(s, k);
+    t.updateChunk(slot);
     t.pr.encode(t.promptEnv(), &s.kv, &s.tail, s.hist.items, @intCast(end)) catch |e| return t.fail(e);
     t.stats.pieces += 1;
     s.mark = t.stats.launches;
@@ -59,6 +60,7 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     }
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end) try t.keepAt(s, k);
     const env = t.promptEnv();
+    t.updateChunk(slot);
     t.pr.encode(env, &s.kv, &s.tail, s.hist.items, n) catch |e| return t.fail(e);
     const td = prompt.now();
     t.pr.finish(env, &s.kv, &s.tail) catch |e| return t.fail(e);
