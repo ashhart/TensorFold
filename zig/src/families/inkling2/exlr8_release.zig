@@ -23,7 +23,7 @@ pub fn drafterRefusal(io: std.Io, path: []const u8) ?[]const u8 {
 }
 
 /// Which path a folder's experts take: an EXLR8 release by its own files, else config.json's quantization.
-pub const Route = enum { exlr8, modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1 };
+pub const Route = enum { exlr8, modelopt_nvfp4, exl3_kortexa_v1, exl3_mini_v1, mlx_affine4 };
 
 pub fn route(io: std.Io, dir: []const u8, c: *const config.Config) Route {
     if (is(io, dir)) return .exlr8;
