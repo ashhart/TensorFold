@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon: add Gemma 4 E4B layer-0 `Q4_0` query-projection kernel contract checks, host reference, and planted-fault controls (#7315). Thanks to @tgerighty.
+
 - Metal: share vision attention head-packing kernels across vision encoders, keeping all vision contract gates and M1–M5 GPU limits green (#7314). Thanks to @jamesadcock.
 
 - LFM2 MoE and MiniMax M3 on CUDA: a full load now refuses a checkpoint with tensors the engine never binds (MiniMax counts only the language model's own names; layer-prefix loads are unchanged) (#4552).
