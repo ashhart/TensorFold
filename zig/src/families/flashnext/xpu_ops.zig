@@ -99,6 +99,10 @@ pub fn outputPartials(r: *Runner, rk: usize, q: ld.ColumnProjection, x: *anyopaq
 
 pub fn hcReadout(d: *Dev, a: *RankActs, hc: HcW, h_ptr: *anyopaque, br_ptr: *anyopaque, inj_in: *anyopaque, has_br: i32, rows: usize) !void {
     try d.launch(d.k.hc_writeback_norm, .{ .x = 4, .y = @intCast(rows) }, .{ h_ptr, br_ptr, inj_in, hc.scale, a.norm, eps, has_br });
+    try hcReadoutPostNorm(d, a, hc, rows);
+}
+
+pub fn hcReadoutPostNorm(d: *Dev, a: *RankActs, hc: HcW, rows: usize) !void {
     if (try q4fast.hcReadout(d, a, hc, rows)) return;
     if (try prefill.hcReadout(d, a, hc, rows)) return;
     const ndn_i: i32 = @intCast(hc.n_down);
@@ -418,6 +422,8 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
     }
 
     // Layer 0 across all streams at once!
+    const tp_hc = @import("xpu_tp_hc_fuse.zig");
+    const fuse_hc = tp_hc.eligible(r, total);
     {
         for (0..r.tp) |rk| {
             const d = &r.devs[rk];
@@ -427,14 +433,10 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
             try r.gdnMultiRank(rk, lw, 0, seqs, wins, total, out_dst);
         }
-        if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
+        try tp_hc.finishLayerAttn(r, 0, total, br_dst[0..r.tp], fuse_hc);
         for (0..r.tp) |rk| {
-            const d = &r.devs[rk];
-            const a = &r.acts[rk];
-            const lw = &r.weights[rk].layers[0];
-            try hcReadout(d, a, lw.mlp_hc, a.h, a.branch, a.inj, 1, total);
-            const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
-            try r.moeRank(rk, lw, total, moe_dst);
+            const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else r.acts[rk].branch;
+            try r.moeRank(rk, &r.weights[rk].layers[0], total, moe_dst);
         }
         try r.finishMoe(total, br_dst[0..r.tp]);
         for (0..r.tp) |rk| {
@@ -487,7 +489,11 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
             const lw = &r.weights[rk].layers[l];
-            try hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, total);
+            if (fuse_hc and l > 1) {
+                try hcReadoutPostNorm(d, a, lw.attn_hc, total);
+            } else {
+                try hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, total);
+            }
             if (rk == 0) if (r.df) |df| if (df.tapSlotForNextLayer(l)) |tap_idx| {
                 try df.captureTap(d, a.h, a.mixed, df.taps, total, tap_idx, 0);
             };
@@ -498,17 +504,12 @@ pub fn verifyMulti(r: *Runner, seqs: []*Seq, wins: []const []const u32) !void {
                 try r.attnMultiRank(rk, lw, ld.attnIndex(l), seqs, wins, total, out_dst);
             }
         }
-        if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], total * r.shp.model.hidden);
+        try tp_hc.finishLayerAttn(r, l, total, br_dst[0..r.tp], fuse_hc);
         for (0..r.tp) |rk| {
-            const d = &r.devs[rk];
-            const a = &r.acts[rk];
-            const lw = &r.weights[rk].layers[l];
-            try hcReadout(d, a, lw.mlp_hc, a.h, a.branch, a.inj, 1, total);
-            const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
-            try r.moeRank(rk, lw, total, moe_dst);
+            const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else r.acts[rk].branch;
+            try r.moeRank(rk, &r.weights[rk].layers[l], total, moe_dst);
         }
-        try r.finishMoe(total, br_dst[0..r.tp]);
-        pending_br = 1;
+        try tp_hc.finishLayerMoe(r, l, total, br_dst[0..r.tp], fuse_hc, &pending_br);
     }
 
     // Final writeback, per-stream stream saving, and `total`-row logits head + argmax!

@@ -150,6 +150,10 @@ pub const queue_in_order: u32 = 1 << 1;
 pub const ListDesc = extern struct { stype: u32 = 0xf, pNext: ?*const anyopaque = null, ordinal: u32 = 0, flags: u32 = 0 };
 pub const list_in_order: u32 = 1 << 3;
 pub const DeviceAllocDesc = extern struct { stype: u32 = 0x15, pNext: ?*const anyopaque = null, flags: u32 = 0, ordinal: u32 = 0 };
+/// ZE_extension_memory_compression_hints descriptor (stype 0x1000b) chained on DeviceAllocDesc.pNext.
+pub const MemoryCompressionHintsExtDesc = extern struct { stype: u32 = 0x1000b, pNext: ?*const anyopaque = null, flags: u32 = compression_uncompressed };
+/// ZE_MEMORY_COMPRESSION_HINTS_EXT_FLAG_UNCOMPRESSED: keep P2P spin buffers and epoch flags out of render compression.
+pub const compression_uncompressed: u32 = 1 << 1;
 pub const HostAllocDesc = extern struct { stype: u32 = 0x16, pNext: ?*const anyopaque = null, flags: u32 = 0 };
 pub const ModuleDesc = extern struct {
     stype: u32 = 0x1b,
@@ -431,6 +435,15 @@ pub const Gpu = struct {
     pub fn deviceAlloc(g: *Gpu, size: usize) Error!*anyopaque {
         var p: ?*anyopaque = null;
         try check(g.api.zeMemAllocDevice(g.context, &.{}, size, 4096, g.device, &p));
+        return g.keepMem(p.?);
+    }
+
+    pub fn deviceAllocUncompressed(g: *Gpu, size: usize) Error!*anyopaque {
+        const hint: MemoryCompressionHintsExtDesc = .{};
+        const desc: DeviceAllocDesc = .{ .pNext = &hint };
+        var p: ?*anyopaque = null;
+        const rc = g.api.zeMemAllocDevice(g.context, &desc, size, 4096, g.device, &p);
+        if (rc != 0 or p == null) return g.deviceAlloc(size);
         return g.keepMem(p.?);
     }
 

@@ -10,6 +10,7 @@ pub const ops = @import("xpu_ops.zig");
 pub const dflash2 = @import("xpu_dflash2.zig");
 const q4fast = @import("xpu_q4fast.zig");
 const prefill = @import("xpu_prefill.zig");
+const tp_hc = @import("xpu_tp_hc_fuse.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
 pub const has_qwen4_tfq = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
@@ -49,6 +50,7 @@ pub const Runner = struct {
     draft_ids: []u32 = &.{},
     has_mtp: bool = false,
     host_cache: bool = false,
+    tp_hc_fuse: bool = false,
     df: ?*dflash2.Drafter = null, // --drafter: DFlash2 drafter on rank 0 (TP 1, 2 or 4)
     // Shared USM host staging for zero-sync DMA uploads & fast small readbacks
     host_ids: []i32 = &.{},
@@ -202,6 +204,8 @@ pub const Runner = struct {
     pub const snapDrop = st.snapDrop;
     pub const loadDrafter = st.loadDrafter;
     pub const dflashPropose = st.dflashPropose;
+    pub const loadTpSpin = tp_hc.loadTpSpin;
+    pub const loadTpHcFuse = tp_hc.loadTpHcFuse;
     pub const gdnRank = ops.gdnRank;
     const qsa = @import("xpu_qsa.zig");
     pub const attnRank = qsa.attnRank;
@@ -247,6 +251,7 @@ pub const Runner = struct {
         }
 
         // Queue Layer 0 across all TP GPUs so hardware executes Layer 0 in parallel with CPU PLE gather!
+        const fuse_hc = tp_hc.eligible(r, rows);
         {
             for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
@@ -256,22 +261,13 @@ pub const Runner = struct {
                 const out_dst = if (r.shp.reducesAttention()) r.comm.currentSendBuf(rk) else a.branch;
                 try r.gdnRank(rk, lw, 0, &s.ranks[rk], rows, inplace, out_dst);
             }
-            if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            try tp_hc.finishLayerAttn(r, 0, rows, br_dst[0..r.tp], fuse_hc);
             for (0..r.tp) |rk| {
-                const d = &r.devs[rk];
-                const a = &r.acts[rk];
-                const lw = &r.weights[rk].layers[0];
-                try ops.hcReadout(d, a, lw.mlp_hc, a.h, a.branch, a.inj, 1, rows);
-                const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
-                try r.moeRank(rk, lw, rows, moe_dst);
+                const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else r.acts[rk].branch;
+                try r.moeRank(rk, &r.weights[rk].layers[0], rows, moe_dst);
             }
             try r.finishMoe(rows, br_dst[0..r.tp]);
-            // Write Layer 0's MoE branch back into H before Layer 1 PLE runs!
-            for (0..r.tp) |rk| {
-                const d = &r.devs[rk];
-                const a = &r.acts[rk];
-                try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });
-            }
+            for (0..r.tp) |rk| try r.devs[rk].launch(r.devs[rk].k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ r.acts[rk].h, r.acts[rk].branch, r.acts[rk].inj, @as(i32, 1) });
         }
 
         // Gather Layer 1 PLE n-gram embeddings from host RAM while GPUs execute Layer 0!
@@ -288,7 +284,11 @@ pub const Runner = struct {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
-                try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
+                if (fuse_hc and l > 1) {
+                    try ops.hcReadoutPostNorm(d, a, lw.attn_hc, rows);
+                } else {
+                    try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
+                }
             }
             if (df_pass) |dp| if (r.df.?.tapSlotForNextLayer(l)) |ti| try r.df.?.captureTap(&r.devs[0], r.acts[0].h, r.acts[0].mixed, dp.taps, rows, ti, dp.row0);
             if (inplace and !ld.linearLayer(l) and qsa.useShards(r, pos0, rows)) {
@@ -305,21 +305,12 @@ pub const Runner = struct {
                     try r.attnRank(rk, lw, rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos0, rows, out_dst);
                 }
             }
-            if (r.shp.reducesAttention()) try r.comm.allReduceF32(r.gpus[0..r.tp], r.lists[0..r.tp], null, br_dst[0..r.tp], rows * r.shp.model.hidden);
+            try tp_hc.finishLayerAttn(r, l, rows, br_dst[0..r.tp], fuse_hc);
             for (0..r.tp) |rk| {
-                const d = &r.devs[rk];
-                const a = &r.acts[rk];
-                const lw = &r.weights[rk].layers[l];
-                try ops.hcReadout(d, a, lw.mlp_hc, a.h, a.branch, a.inj, 1, rows);
+                const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else r.acts[rk].branch;
+                try r.moeRank(rk, &r.weights[rk].layers[l], rows, moe_dst);
             }
-            for (0..r.tp) |rk| {
-                const a = &r.acts[rk];
-                const lw = &r.weights[rk].layers[l];
-                const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else a.branch;
-                try r.moeRank(rk, lw, rows, moe_dst);
-            }
-            try r.finishMoe(rows, br_dst[0..r.tp]);
-            pending_br = 1;
+            try tp_hc.finishLayerMoe(r, l, rows, br_dst[0..r.tp], fuse_hc, &pending_br);
         }
 
         // Finalize Layer 47 MoE writeback into `a.h` ([rows, 10240] bf16)

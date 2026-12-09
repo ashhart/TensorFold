@@ -31,6 +31,8 @@ pub fn main(init: std.process.Init) !void {
     const df2_shortlist: bool = try env.read(bool, "XPU_DF2_SHORTLIST", false);
     const df2_tp_topk: bool = try env.read(bool, "XPU_DF2_TP_TOPK", false);
     const ctrl_fast: bool = try env.read(bool, "XPU_CTRL_FAST", false);
+    const tp_spin: bool = try env.read(bool, "XPU_TP_SPIN", false);
+    const tp_hc_fuse: bool = try env.read(bool, "XPU_TP_HC_FUSE", false);
 
     var bench_lens: std.ArrayList(usize) = .empty;
     defer bench_lens.deinit(gpa);
@@ -65,6 +67,8 @@ pub fn main(init: std.process.Init) !void {
         .df2_shortlist = df2_shortlist,
         .df2_tp_topk = df2_tp_topk,
         .ctrl_fast = ctrl_fast,
+        .tp_spin = tp_spin,
+        .tp_hc_fuse = tp_hc_fuse,
     });
     defer e.deinit();
     e.r.ngram.waitWarm();

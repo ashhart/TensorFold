@@ -1085,6 +1085,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_ROWS_PROBE` | tool | other |
 | `XPU_TIMING` | tool | logs |
 | `XPU_TP` | tool, test | other |
+| `XPU_TP_HC_FUSE` | tool, test | other |
+| `XPU_TP_SPIN` | tool, test | other |
 | `XPU_TREE` | tool, test | other |
 | `XPU_VERIFY_TEST` | tool | other |
 | `all_proxy` | release, tool, test | other |
