@@ -39,6 +39,7 @@ pub fn main(init: std.process.Init) !u8 {
 fn shaderSet() vk.greedy.Shaders {
     return .{
         .finite_logits = &shaders.finite_logits,
+        .finite_logits_sg = &shaders.finite_logits_sg,
         .argreduce_chunk = &shaders.argreduce_chunk,
         .argreduce_combine = &shaders.argreduce_combine,
     };
