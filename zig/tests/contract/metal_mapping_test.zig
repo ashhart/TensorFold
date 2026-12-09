@@ -150,3 +150,23 @@ test "Metal launch map: every DSpark tensor-unit launch is M5-only and resolves"
     }
     try std.testing.expectEqual(@as(usize, 2), count);
 }
+
+test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launches support M1-M5" {
+    var nax_count: usize = 0;
+    var base_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "qwen4-native nax ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            nax_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native bf16 ") or std.mem.startsWith(u8, d.name, "qwen4-native gdn-fast ") or std.mem.startsWith(u8, d.name, "qwen4-native exl3") or std.mem.startsWith(u8, d.name, "qwen4-native draw ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            base_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 41), nax_count);
+    try std.testing.expectEqual(@as(usize, 43), base_count);
+}

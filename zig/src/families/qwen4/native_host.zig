@@ -118,11 +118,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             const mode: @import("input_embedding.zig").Residency = if (o.embedding_residency) |v| std.meta.stringToEnum(@import("input_embedding.zig").Residency, @tagName(v)).? else .auto;
             if (mode != .auto and E.Gpu.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             _ = try @import("native_admission.zig").check(&c, E.Gpu.kind, p);
+            const uses_tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
             // --no-drafts never drafts, so it never reads --drafter's files (missing or not, they refuse nothing)
             if (o.drafts) if (o.drafter) |dir| {
                 // the reader layout the engine will use: packed TFP6 shared experts where the device takes them
-                const tfp6 = if (@hasDecl(E.Gpu, "usesTfp6")) c.experts > 0 and E.Gpu.usesTfp6(a, io, o.dir) else false;
-                h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (tfp6) .tfp6 else .safetensors, has_draft, p);
+                h.bound = try @import("dflash2.zig").startup(a, io, o.dir, dir, &c, if (uses_tfp6) .tfp6 else .safetensors, has_draft, p);
             };
             h.p = try P.open(a, io, o);
             const platform = h.p.?;
@@ -162,9 +162,11 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 }
                 const pinned: u64 = if (mode == .host) if (@hasDecl(P, "pinnedRoom")) platform.pinnedRoom(a, io) catch return p.reject("--embedding-residency host: available host memory cannot be measured") else 0 else 0;
                 const shared_pool = if (mode == .host) if (@hasDecl(P, "sharedPool")) try platform.sharedPool() else false else false;
+                const is_metal4 = if (@hasDecl(P, "isMetal4")) platform.isMetal4() else false;
+                const wide_prefill = (comptime E.Gpu.kind == .metal) and is_metal4 and c.experts > 0 and c.quant.mode == .exl3 and !uses_tfp6;
                 const metal_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 0 };
                 const pw_start: usize = if (room >= @as(u64, 64) << 30) 0 else if (room >= @as(u64, 32) << 30) 1 else if (room >= @as(u64, 16) << 30) 2 else 6;
-                const prefill_candidates: []const usize = if (comptime E.Gpu.kind == .metal) metal_pw[pw_start..] else &.{0};
+                const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
                     const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };

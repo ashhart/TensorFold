@@ -3,7 +3,14 @@ const std = @import("std");
 const core = @import("core");
 const Bf16Mod = @import("metal_bf16.zig");
 
+fn enabled(g: anytype) bool {
+    const M = @TypeOf(g.*).Metal;
+    const has_m4 = comptime @hasDecl(M, "Queue") and @hasDecl(M.Queue, "isMetal4") and @hasDecl(M, "Device") and @hasDecl(M.Device, "tensorUnits");
+    return if (has_m4) g.backend.queue.isMetal4() and g.backend.device.tensorUnits() else false;
+}
+
 pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype, y1: anytype) !bool {
+    if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(@TypeOf(g.*).Metal);
     var p0 = w0.params;
@@ -20,6 +27,7 @@ pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype
 }
 
 pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !bool {
+    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -43,6 +51,7 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
 }
 
 pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, eps: f32) !bool {
+    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -74,6 +83,7 @@ pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytyp
 }
 
 pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anytype, next_norm: anytype, eps: f32) !bool {
+    if (!enabled(g)) return false;
     const fast = if (g.bf16) |*f| f else return false;
     const pn = g.pre_normed orelse return false;
     if (!next_norm.prepared or h.rows == 0 or h.rows > g.pre_normed_rows) return false;
@@ -98,6 +108,7 @@ pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anyty
 }
 
 pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
+    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -142,6 +153,7 @@ pub fn routedFused(
     weights: anytype,
     y: anytype,
 ) !bool {
+    if (!enabled(g)) return false;
     const G = @TypeOf(g.*);
     if (comptime !@hasDecl(core, "exl3_projection")) return false;
     const exw = if (g.exl3) |*v| v else return false;

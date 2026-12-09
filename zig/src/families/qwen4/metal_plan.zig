@@ -35,6 +35,7 @@ pub const Options = struct {
     lanes: u32 = 8,
     lanes_fixed: bool = false,
     prompt_cache_gib: ?f64 = null,
+    metal4: bool = false,
 };
 pub const Fit = struct { plan: admission.Plan, context: usize, streams: usize, cache: u64, draw: u64 };
 
@@ -84,7 +85,17 @@ pub fn fit(c: *const cfg.Config, i: Inventory, o: Options, available: u64, p: *c
             continue;
         }
         const all_pw = [_]usize{ 8192, 4096, 2048, 1024, 512, 256, 16 };
-        const pw_start: usize = if (available >= @as(u64, 64) << 30) 0 else if (available >= @as(u64, 32) << 30) 1 else if (available >= @as(u64, 16) << 30) 2 else 6;
+        const wide_prefill = o.metal4 and i.exl3 and !i.tfp6;
+        const pw_start: usize = if (!wide_prefill)
+            6
+        else if (available >= @as(u64, 64) << 30)
+            0
+        else if (available >= @as(u64, 32) << 30)
+            1
+        else if (available >= @as(u64, 16) << 30)
+            2
+        else
+            6;
         for (all_pw[pw_start..]) |pw| {
             const o_pw: admission.Options = .{ .capacity = capacity, .window = 16, .prefill_window = pw, .streams = streams, .budget = available - cache - draw, .embedding = i.embedding };
             const plan = admission.Plan.make(c, .metal, try i.at(c, try admission.maxBatchRows(o_pw)), o_pw, p) catch |err| {

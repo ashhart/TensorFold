@@ -135,6 +135,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("qwen4_records.zig").metal ++
     @import("qwen4_dflash2_records.zig").metal ++
     @import("qwen4_blocks_records.zig").metal ++
+    @import("qwen4_metal4_records.zig").metal ++
     @import("qwen35_ane_records.zig").records ++
     @import("tree_round_metal_records.zig").records ++
     @import("q27_stack_records.zig").records ++
@@ -263,6 +264,7 @@ test {
     _ = @import("hy4_mla_paged_records.zig");
     _ = @import("hy4_index_paged_records.zig");
     _ = @import("qwen4_blocks_records.zig");
+    _ = @import("qwen4_metal4_records.zig");
     _ = @import("dory_metal_records.zig");
     _ = @import("dsv41_release_records.zig");
 }
