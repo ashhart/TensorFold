@@ -71,6 +71,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.vision = &v;
             self.lanes = .empty;
             self.parts = .{};
+            self.kv = .{};
             defer {
                 var it = self.lanes.valueIterator();
                 while (it.next()) |l| drop(&self, l);
@@ -164,6 +165,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.vision = null;
             self.lanes = .empty;
             self.parts = .{};
+            self.kv = .{};
             defer self.lanes.deinit(a);
             var s = try lanes.Stream.init(a, .{ .id = "release", .prompt = &.{ 1, 2, 3 }, .max_new = 1 });
             defer s.deinit(a);
