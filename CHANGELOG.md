@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Nemotron Parse HIP drafting**: report `shared_heads = false` so the untimed one-step draft head drafts lone rounds only and leaves shared decode rounds plain (refs #7135; #7225, @joshuaswarren).
+
 - **Tokenizer request masking**: mask only declared-special and `added_only` tokens in request spans so non-special vocabulary added tokens such as newline runs encode as ordinary text (fixes #7215; #7223, @joshuaswarren).
 
 - **Flash Next CUDA**: enabled `snap_fork` so prompts parting mid-message learn and resume at `part - 1` with bit-exact replies (#7220).
