@@ -262,6 +262,6 @@ test "GLM snapshots: TF_GLM_KEPT_SLOT defaults on, parses strictly and every ran
     try t.expectEqualStrings("TF_GLM_KEPT_SLOT: 0 or 1", problem);
     const h: [32]u8 = @splat(0);
     var all = [_]ranks.Fingerprint{ ranks.Fingerprint.of(2, 0, on, 8192, false, h, h, h), ranks.Fingerprint.of(2, 1, off, 8192, false, h, h, h) };
-    try t.expectEqual(@as(u32, 25), all[0].layout);
+    try t.expectEqual(@as(u32, 33), all[0].layout);
     try t.expectEqual(ranks.Mismatch{ .field = .kept_slot, .rank = 1 }, ranks.mismatch(&all).?);
 }
