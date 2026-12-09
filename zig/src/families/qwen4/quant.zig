@@ -23,8 +23,31 @@ pub const Config = struct {
         }
     }
 
+    fn matchesSuffix(name: []const u8, suffix: []const u8) bool {
+        if (std.mem.eql(u8, name, suffix)) return true;
+        return name.len > suffix.len and name[name.len - suffix.len - 1] == '.' and std.mem.endsWith(u8, name, suffix);
+    }
+
     pub fn of(c: Config, name: []const u8, p: *f.Problem) !Recipe {
-        if (c.mode == .bf16 or c.mode == .exl3) return .{};
+        if (c.mode == .bf16) return .{};
+        if (c.mode == .exl3) {
+            if (c.default.format == .bf16) return .{};
+            const wanted_exl3 = keys.canonical(name);
+            // Keep token lookup table and tiny MoE router gates in BF16.
+            if (matchesSuffix(wanted_exl3, "embed_tokens") or
+                matchesSuffix(wanted_exl3, "mlp.gate") or
+                matchesSuffix(wanted_exl3, "mlp.shared_expert_gate"))
+                return .{};
+            if (c.block.get("backbone_exclude")) |v| {
+                if (v != .array) return p.reject("backbone_exclude");
+                for (v.array.items) |item| {
+                    if (item != .string) return p.reject("backbone_exclude");
+                    const s = keys.canonical(item.string);
+                    if (matchesSuffix(wanted_exl3, s)) return .{};
+                }
+            }
+            return c.default;
+        }
         const wanted = keys.canonical(name);
         if (c.mode == .fp8_block) {
             return if (try isExcluded(c.block, &.{ "modules_to_not_convert", "ignore", "exclude_modules" }, wanted, p)) .{} else c.default;
@@ -120,7 +143,15 @@ pub fn parse(root: f.Object, text: f.Object, p: *f.Problem) !Config {
             return p.reject("quantization_config.codebook");
         if (o.get("out_scales")) |v| if (v != .null and v != .bool and !f.word(v, "always") and !f.word(v, "auto") and !f.word(v, "never"))
             return p.reject("quantization_config.out_scales");
-        return .{ .mode = .exl3, .exl3_codebook = codebook };
+        var default: Recipe = .{};
+        if (o.get("backbone_bits")) |bv| if (bv != .null) {
+            const bb = try f.int(o, "backbone_bits", p);
+            if (bb != 4 and bb != 8) return p.reject("backbone_bits");
+            const bg = try f.natural(o, "backbone_group_size", 64, p);
+            if (bg != 32 and bg != 64 and bg != 128) return p.reject("backbone_group_size");
+            default = .{ .format = if (bb == 4) .mlx4 else .mlx8, .group = bg };
+        };
+        return .{ .block = o, .mode = .exl3, .exl3_codebook = codebook, .default = default };
     }
     if (method != null and f.word(method.?, "fp8")) {
         try f.known(o, &.{ "quant_method", "weight_block_size", "activation_scheme", "weight_per_tensor", "act_per_tensor", "modules_to_not_convert", "modules_to_convert", "fmt" }, p);

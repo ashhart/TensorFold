@@ -481,6 +481,8 @@ pub fn main(init: std.process.Init) !u8 {
     const fused = @import("metal_weight_only_fast.zig").Suite;
     const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
     defer fused_argmax.destroy();
+    const mlx4_suite = try @import("metal_weight_only_mlx4.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer mlx4_suite.destroy();
     const hc = @import("metal_hc_activation.zig");
     const hc_source = try hc.text(a);
     defer a.free(hc_source);
@@ -557,6 +559,7 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
+        if (wanted(o, "weight-only mlx4")) try mlx4_suite.rowCountInvariant(device, queue);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
