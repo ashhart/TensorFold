@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM-5.3-Flash on CUDA: with `TF_GLM_REQUEST_STARTS=1` and a prompt cache, a warm pass runs after each reply so the next turn resumes past it, every message start becomes a prompt cut, and a new request stops a background warm pass at its next chunk; at TP=2 rank 0's setting goes to every rank, and with the variable unset nothing changes (#3147, for #3109).
+
 - **XPU Flash Next**: add an alias-free `PhaseArena` for disjoint activation scratch phases, raise `XPU_CHUNK`/`XPU_CHUNK_SOLO` cap to 8,192 rows, and vectorize host PLE BF16/Q4 dequantization (#7349).
 
 - **XPU Flash Next**: eliminate register spill in `fn_moe_sh_up_dpas` on Intel Xe2 by streaming K-tiles through a single accumulator pass, bit-exact with `main` (#7348).
