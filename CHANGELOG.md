@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next on CUDA: `TF_FLASHNEXT_MTP_WEIGHTS=mxfp8` (opt-in) re-codes the MTP drafter's BF16 linears to MXFP8 as they load, so a draft pass reads about half their bytes; replies are unchanged because the verify forward checks every draft. `checkpoint`, the default (also unset or blank), keeps the rows as stored; any other value, `mxfp8` on Metal or HIP, or a drafter linear stored as anything but BF16 stops the start naming the setting (#3218, refs #3162). Thanks to @BadAd84.
+
 - GLM: `GLM_BOUNDARY_TRACE=1` logs each Metal request-boundary submit with its residency changes and GPU start and end times, to find the pause in #5556; off by default, and nothing changes while it is off (#5577).
 
 - GLM CUDA: enable opt-in FP8 E4M3 latent KV cache (`--kv-cache fp8`) on shared KV pages (`TF_KV_PAGES=on|1|all`), keeping BF16 as the default (#6250). Thanks to @Alexbob0.
