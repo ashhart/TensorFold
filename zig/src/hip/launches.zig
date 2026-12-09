@@ -44,6 +44,7 @@ const elementwise = @import("launches/elementwise.zig");
 const draw = @import("launches/draw.zig");
 const tp = @import("launches/tp.zig");
 const flashnext = @import("launches/flashnext.zig");
+pub const flashnext_tree = @import("launches/flashnext_tree.zig");
 const mamba = @import("launches/mamba.zig");
 const nemotron_moe = @import("launches/nemotron_moe.zig");
 const columns = @import("launches/columns.zig");
@@ -118,6 +119,8 @@ pub const Launcher = struct {
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
     fnx: flashnext.Fns,
+    /// Flash Next's tree-speculative kernels (in the flashnext code object).
+    fnx_tree: flashnext_tree.Fns,
     /// Nemotron's Mamba-2 mixer kernels.
     mamba: mamba.Fns,
     /// Nemotron-H's MoE pick and relu^2 (nemotron_moe.hpp).
@@ -374,7 +377,9 @@ pub const Launcher = struct {
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
-        l.fnx = try flashnext.Fns.load(l.mods[@backingInt(kernels.Group.flashnext)]);
+        const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
+        l.fnx = try flashnext.Fns.load(fnx_mod);
+        l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
         return l;
     }
 
@@ -461,6 +466,18 @@ pub const Launcher = struct {
     pub const fn_idx_select = flashnext.idxSelect;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
+    pub const fn_qk_rope_slot = flashnext_tree.qkRopeSlot;
+    pub const fn_ple_conv_tree = flashnext_tree.pleConvTree;
+    pub const fn_idx_pool_tree = flashnext_tree.idxPoolTree;
+    pub const fn_idx_scores_tree = flashnext_tree.idxScoresTree;
+    pub const fn_sparse_attention_tree = flashnext_tree.sparseAttentionTree;
+    pub const fn_conv_split_tree = flashnext_tree.convSplitTree;
+    pub const fn_gdn_tree = flashnext_tree.gdnTree;
+    pub const fn_gdn_replay_tree = flashnext_tree.gdnReplayTree;
+    pub const fn_tree_kv_keep = flashnext_tree.treeKvKeep;
+    pub const fn_tree_tail_keep = flashnext_tree.treeTailKeep;
+    pub const fn_tree_linear_keep = flashnext_tree.treeLinearKeep;
+    pub const FnTreePath = flashnext_tree.TreePath;
     pub const tf_mamba_conv = mamba.tf_mamba_conv;
     pub const tf_mamba_dt = mamba.tf_mamba_dt;
     pub const tf_mamba_scan = mamba.tf_mamba_scan;

@@ -145,8 +145,10 @@ pub const Plan = struct {
         return p.dev.base() + 4 * (Layout.start(p.layers) + slot * Layout.desc(p.layers));
     }
 
+    pub const Kept = struct { k: u64, v: u64, gate: u64, beta: u64 };
+
     /// Linear layer `layer`'s section-major k, v, gate and beta over the window's row `at`.
-    pub fn keptOf(p: *const Plan, layer: usize, at: usize) struct { k: u64, v: u64, gate: u64, beta: u64 } {
+    pub fn keptOf(p: *const Plan, layer: usize, at: usize) Kept {
         const kw = p.key_heads * p.key_dim;
         const vw = p.value_heads * p.value_dim;
         const rows = p.rows;
@@ -155,6 +157,17 @@ pub const Plan = struct {
         const v = base + 4 * rows * kw + 4 * at * vw;
         const gate = base + 4 * rows * (kw + vw) + 4 * at * p.value_heads;
         return .{ .k = k, .v = v, .gate = gate, .beta = gate + 4 * rows * p.value_heads };
+    }
+
+    /// Linear layer slot `slot`'s fixed-room section-major k, v, gate and beta (graph-invariant offsets for tree keep).
+    pub fn keptTreeOf(p: *const Plan, slot: usize) Kept {
+        const kw = p.key_heads * p.key_dim;
+        const vw = p.value_heads * p.value_dim;
+        const base = p.kept.base() + slot * p.kept_stride;
+        const k = base;
+        const v = base + 4 * p.room * kw;
+        const gate = v + 4 * p.room * vw;
+        return .{ .k = k, .v = v, .gate = gate, .beta = gate + 4 * p.room * p.value_heads };
     }
 
     /// The conv samples of layer `layer` (the window's `channels` a row).

@@ -5,3 +5,5 @@
 #include "indexer.hpp"
 #include "sparse.hpp"
 #include "sparse_lanes.hpp"
+#include "tree.hpp"
+#include "tree_gdn.hpp"
