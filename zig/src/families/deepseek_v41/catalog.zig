@@ -45,6 +45,7 @@ const images = [_][]const u8{
     "dsv41_rel",
     "dsv41_rel_glue",
     "dsv41_rel_ex",
+    "dsv41_glp_add",
 };
 fn function(out: *abi.Function, module: abi.Module, name: [*:0]const u8) callconv(.c) abi.Result {
     const image = images[@intFromPtr(module.?) - 1];
@@ -116,6 +117,10 @@ pub fn collectWithLimit(optin: u32) !void {
     inline for (.{ "tf_exl3_group", "tf_exl3_experts_rot_in", "tf_exl3_grouped_0", "tf_exl3_grouped_1", "tf_exl3_grouped_2", "tf_exl3_gateup_epilogue", "tf_exl3_down_combine", "tf_exl3_plan_rotate", "tf_exl3_plan_finish" }) |name| _ = try m[33].function(name);
     inline for (.{ "tf_exl3_rotate_f", "tf_exl3_rotate_h", "tf_exl3_codebook", "tf_exl3_unpack", "tf_exl3_tc_0", "tf_exl3_tc_1", "tf_exl3_tc_2", "tf_exl3_prompt_0", "tf_exl3_prompt_1", "tf_exl3_prompt_2" }) |name| _ = try m[34].function(name);
     @import("catalog_geometry.zig").release(try dk.release.Functions.resolve(m[35], m[36]));
+    const steering = try dk.glp.Functions.resolve(m[38]);
+    inline for (.{ steering.stream, steering.writer, steering.final }) |f|
+        entries[@intFromPtr(f.handle.?) - 1].threads = dk.glp.NT;
+    entries[@intFromPtr(steering.final.handle.?) - 1].shared = 2 * dk.glp.max_width;
     for (entries[0..count]) |entry| @import("catalog_geometry.zig").base(entry.image, entry.name[0..entry.len]);
 }
 pub fn main(init: std.process.Init) !void {

@@ -4,6 +4,10 @@ test {
     _ = @import("stage_range.zig");
     _ = @import("stage_cache.zig");
     _ = @import("front_sync.zig");
+    _ = @import("default_program_test.zig");
+    _ = @import("default_boot_test.zig");
+    _ = @import("session_launch_test.zig");
+    _ = @import("target_cache_test.zig");
     _ = @import("load_test.zig");
     _ = @import("load_chunk_test.zig");
     _ = @import("named.zig");
@@ -11,6 +15,9 @@ test {
     _ = @import("block_test.zig");
     _ = @import("release_dense.zig");
     _ = @import("release_moe.zig");
+    _ = @import("glp_plan.zig");
+    _ = @import("glp_agree.zig");
+    _ = @import("block_glp_test.zig");
     inline for (.{ @import("block.zig").Emitter, @import("block_attn.zig"), @import("block_index.zig"), @import("block_moe.zig"), @import("block_prefetch.zig"), @import("block_wide.zig"), @import("buffers.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("catalog_test.zig");
     _ = @import("cuda_format.zig");
