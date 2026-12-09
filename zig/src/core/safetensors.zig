@@ -227,6 +227,8 @@ pub const Metadata = struct {
     }
 };
 
+pub const Location = @import("safetensors_location.zig").Location;
+
 /// A file mapped read-only with its header indexed.
 pub const File = struct {
     path: [:0]const u8,
@@ -398,6 +400,12 @@ pub const File = struct {
         const lo = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr), page);
         const hi = std.mem.alignForward(usize, @intFromPtr(bytes.ptr) + bytes.len, page);
         _ = std.os.linux.madvise(@ptrFromInt(lo), hi - lo, std.os.linux.MADV.RANDOM);
+    }
+
+    pub fn locate(self: *const File, name: []const u8) ?Location {
+        if (self.snapshot != null) return null;
+        const e = self.names.get(name) orelse return null;
+        return .{ .file = self.file, .offset = self.data + e.begin, .len = e.end - e.begin };
     }
 
     pub fn get(self: *const File, name: []const u8) ?Tensor {

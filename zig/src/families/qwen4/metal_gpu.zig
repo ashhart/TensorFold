@@ -149,12 +149,28 @@ pub fn Gpu(comptime M: type) type {
             g.exlr8 = try Exlr8.load(a, g, source);
         }
         pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            return Exl3.bytes(reader, c, rows);
+            return exl3BytesBudgeted(reader, c, rows, 0);
         }
-        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, _: anytype, rows: usize, p: *cfg.Problem) !void {
-            if (Exl3 == void) return error.Qwen4RoutedLayer;
-            g.exl3 = try Exl3.load(a, reader, g, rows, p);
+        pub fn exl3BytesBudgeted(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize, cache_bytes: u64) !usize {
+            return if (Exl3 == void) error.Qwen4RoutedLayer else Exl3.bytesBudgeted(reader, c, rows, cache_bytes);
+        }
+        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, m: anytype, rows: usize, p: *cfg.Problem) !void {
+            return g.loadExl3Budgeted(a, reader, m, rows, 0, p);
+        }
+        pub fn loadExl3Budgeted(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, _: anytype, rows: usize, cache_bytes: u64, p: *cfg.Problem) !void {
+            g.exl3 = if (Exl3 == void) return error.Qwen4RoutedLayer else try Exl3.loadBudgeted(a, reader, g, rows, cache_bytes, p);
+        }
+        pub fn exl3Stats(g: *const Self) @import("metal_exl3_lru.zig").LruStats {
+            return if (Exl3 != void) (if (g.exl3) |*v| v.stats() else .{}) else .{};
+        }
+        pub fn isStreamingExl3(g: *const Self) bool {
+            return if (Exl3 != void) (if (g.exl3) |*v| v.isStreaming() else false) else false;
+        }
+        pub fn suspendExl3Lru(g: *Self) void {
+            if (Exl3 != void) if (g.exl3) |*v| v.suspendCache(g.backend);
+        }
+        pub fn resumeExl3Lru(g: *Self) !void {
+            if (Exl3 != void) if (g.exl3) |*v| try v.resumeCache(g.backend.device, g.backend);
         }
         pub fn usesBf16Moe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
             return Bf16Moe != void and bf16_moe.matches(reader, c);
@@ -260,7 +276,7 @@ pub fn Gpu(comptime M: type) type {
             g.backend.commands.?.discard();
         }
         pub fn profileNow(_: *Self) f64 {
-            return if (comptime @import("builtin").os.tag == .macos) M.clock.seconds() else 0;
+            return if (comptime @import("builtin").os.tag.isDarwin()) M.clock.seconds() else 0;
         }
         /// TF_QWEN4_PROFILE only: the open command buffer's GPU seconds, after committing it and waiting.
         pub fn profileCut(g: *Self) !f64 {
@@ -330,8 +346,8 @@ pub fn Gpu(comptime M: type) type {
         pub fn hcFusedPreNormed(g: *Self, hc: Model.Hc, rows: usize, low: Tensor, mixed: Tensor, inject_out: ?Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out) else false;
         }
-        pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
-            return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y) else false;
+        pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_g: ?Tensor, shared_u: ?Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
+            return if (comptime Bf16 != void) fast_ops.routedFused(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y) else false;
         }
         pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
             const proj = g.projection orelse return false;
