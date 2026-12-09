@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 3-node disaggregated CUDA front + Metal tail** (#7323, @ashhart): add headless CUDA `front_stage` prefill (`forward_prefill.zig` `.whole` fix), 100%-accept `front.keep()` KV sync, 5-min idle RoCE `peerStatus` reconnect loop (`front_serve.zig`), and MCDMA RoCEv2 disaggregated front/tail stage plumbing (`test-deepseek-v41-tail`).
+
 - **Flash Next CUDA DFlash2 on KV pages** (#7320, @JDLondon7): allow `--drafter` on `TF_FLASHNEXT_KV_PAGES` (36/36 paged-vs-contiguous token-identical on GB10) and refuse `TF_KV_SHARE` with `--drafter` by name (`FlashNextShareWithDrafter`) before checkpoint read.
 
 - **Lanes shared re-probe with backoff** (#7300, @jschmied): re-probe zero-grant shared streams one at a time with exponential backoff, track peak peer width for `SharedFeedbackLost`, and guard `reprobe_after == 0` / `most_drafts == 0` (refs #7135).
