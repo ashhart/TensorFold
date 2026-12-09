@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CUDA dynamic shared-memory launch guard**: enforce fail-closed per-context `smem_optin` validation across direct launches and CUDA graph kernel nodes with refcounted context tracking (#7182, @alexderz).
+
 - **Flash Next HIP drafting**: report `shared_heads = false` so the untimed MTP head drafts lone rounds only and leaves shared decode rounds plain (refs #7135; #7227, @joshuaswarren).
 
 - **Qwen4 Metal 4 NAX kernels**: add opt-in (`TF_METAL4=1`) Metal 4 NAX prefill/decode kernels, wide EXL3 prefill windows, FP32 MoE scratch sums, fail-closed NaN argmax, and M1–M5 kernel-contract coverage (#7216, @BobClawblaw).
