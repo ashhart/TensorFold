@@ -44,6 +44,7 @@ pub const Engine = struct {
         e.loader = try xpu.loader.Loader.init(gpa, &e.r, dir);
         e.window_rows = o.window_rows;
         e.m = try model.Model.load(gpa, &e.r, &e.loader, &e.c, @intCast(o.context), o.window_rows);
+        e.loader.releaseStage();
         e.own = e.m.own.*;
         gpa.destroy(e.m.own);
         e.m.own = &e.own;

@@ -1,9 +1,13 @@
 //! Alias-free 256-byte-aligned phase overlay arena for Flash Next XPU rank activations.
 const std = @import("std");
 const ld = @import("xpu_load.zig");
+const phase_arena = @import("core").phase_arena;
 const TpShape = ld.TpShape;
 
-pub const alignment: usize = 256;
+pub const alignment = phase_arena.alignment;
+const bump = phase_arena.bump;
+pub const ptrAt = phase_arena.ptrAt;
+const expectDisjoint = phase_arena.expectDisjoint;
 
 /// Largest safe chunk width for `model`, keeping `chunk * model.topk <= 65536` for 16-bit `EXP_GRP` pair offsets.
 pub fn maxChunkRows(model: ld.geometry.Shape) usize {
@@ -15,12 +19,6 @@ pub const Region = struct {
     ptr: *anyopaque,
     bytes: usize,
 };
-
-fn bump(cursor: *usize, bytes: usize) usize {
-    const start = std.mem.alignForward(usize, cursor.*, alignment);
-    cursor.* = start + @max(bytes, 1);
-    return start;
-}
 
 /// Byte offsets of phase-disjoint buffers inside one shared device allocation.
 pub const Layout = struct {
@@ -190,21 +188,6 @@ pub fn bind(acts: anytype, arena: *anyopaque, lay: Layout) void {
     acts.sh_act = ptrAt(arena, lay.sh_act);
     acts.sh_out = ptrAt(arena, lay.sh_out);
     acts.phase_arena = .{ .ptr = arena, .bytes = lay.total_bytes };
-}
-
-/// Offset a device pointer by `byte_off` bytes inside the shared phase arena.
-pub fn ptrAt(base: *anyopaque, byte_off: usize) *anyopaque {
-    return @ptrFromInt(@intFromPtr(base) + byte_off);
-}
-
-fn expectDisjoint(spans: []const [2]usize, limit: usize) !void {
-    for (spans, 0..) |a, i| {
-        try std.testing.expectEqual(@as(usize, 0), a[0] % alignment);
-        try std.testing.expect(a[0] + a[1] <= limit);
-        for (spans[i + 1 ..]) |b| {
-            try std.testing.expect(a[0] + a[1] <= b[0] or b[0] + b[1] <= a[0]);
-        }
-    }
 }
 
 test "PhaseArena phases are 256-byte aligned, internally disjoint, and strictly smaller than sum" {

@@ -10,11 +10,13 @@ const store = @import("store.zig");
 const xtower = @import("tower.zig");
 const xlm = @import("lm.zig");
 
+const arena = core.phase_arena;
+
 pub const Dump = xtower.Dump;
 pub const Splice = lm.Splice;
 
 pub const Options = struct {
-    group: usize = 16, // chunks a convolution pass
+    group: usize = 4, // chunks a convolution pass (the conv scratch is linear in it; each output row is its own sum)
     audio_rows: usize, // the longest clip's tower rows
     pass_rows: usize, // the most ids a language model pass takes
     positions: usize, // the most positions the caches hold
@@ -31,6 +33,7 @@ pub const Model = struct {
     lb: lm.Buffers,
     tr: xtower.Tower,
     lr: xlm.Lm,
+    arena_bytes: usize, // the tower's and the language model's pass scratch, one allocation
 
     /// The checkpoint at `dir` on the device (every tensor used), with scratch for `o`'s clips and passes.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, r: *xpu.rt.Runtime, dir: []const u8, c: cfg.Config, o: Options) !*Model {
@@ -53,11 +56,18 @@ pub const Model = struct {
         errdefer m.tw.deinit(gpa);
         errdefer m.lw.deinit(gpa);
         m.weight_bytes = m.st.bytes;
-        m.tb = try tower.Buffers.alloc(c.audio, o.group, o.audio_rows, &m.st);
-        m.lb = try lm.Buffers.alloc(c.text, o.pass_rows, &m.st);
+        var tw: arena.Phase = .{};
+        var la: arena.Phase = .{};
+        _ = try scratch(c, o, &tw, &la);
+        m.arena_bytes = @max(tw.bytes(), la.bytes());
+        tw = .{ .base = try m.st.alloc(m.arena_bytes) };
+        la = .{ .base = tw.base };
+        const s = try scratch(c, o, &tw, &la);
+        m.tb = s.tb;
+        m.lb = s.lb;
         m.tr = try xtower.Tower.init(r, &m.st);
         errdefer m.tr.deinit();
-        m.lr = try xlm.Lm.init(gpa, r, c.text, o.pass_rows, o.positions, &m.st);
+        m.lr = try xlm.Lm.init(gpa, r, c.text, o.pass_rows, o.positions, &m.st, s.sc);
         return m;
     }
 
@@ -94,3 +104,54 @@ pub const Model = struct {
         return lm.forward(&m.lr, m.c.text, &m.lw, m.lb, ids, pos, audio);
     }
 };
+
+const Scratch = struct { tb: tower.Buffers, lb: lm.Buffers, sc: xlm.Scratch };
+
+/// The pass scratch, the tower's from `tw` and the language model's from `la`: encode, then passes, never at once.
+fn scratch(c: cfg.Config, o: Options, tw: anytype, la: anytype) !Scratch {
+    return .{
+        .tb = try tower.Buffers.alloc(c.audio, o.group, o.audio_rows, tw),
+        .lb = try lm.Buffers.alloc(c.text, o.pass_rows, la),
+        .sc = try xlm.Scratch.alloc(c.text, o.pass_rows, o.positions, la),
+    };
+}
+
+/// Each phase's buffers as [offset, bytes] spans: an allocator for the schedules that records what it hands out.
+const Spans = struct {
+    ph: arena.Phase = .{},
+    list: [24][2]usize = undefined,
+    n: usize = 0,
+
+    pub fn alloc(s: *Spans, bytes: usize) !u64 {
+        const at = try s.ph.alloc(bytes);
+        s.list[s.n] = .{ @intCast(at), bytes };
+        s.n += 1;
+        return at;
+    }
+};
+
+test "qwen3-asr xpu arena: each phase's buffers disjoint, the arena their larger phase, under 1 GiB" {
+    const a06: cfg.Audio = .{ .d = 896, .layers = 18, .heads = 14, .ffn = 3584, .mels = 128, .conv = 480, .out = 1024, .window = 50, .window_infer = 800, .positions = 1500, .conv_chunks = 500 };
+    const t06: cfg.Text = .{ .hidden = 1024, .layers = 28, .heads = 16, .kv_heads = 8, .head_dim = 128, .intermediate = 3072, .vocab = 151936, .eps = 1e-6, .theta = 1e6, .context = 65536 };
+    var a17 = a06;
+    a17.d = 1024;
+    a17.layers = 24;
+    a17.heads = 16;
+    a17.ffn = 4096;
+    a17.out = 2048;
+    var t17 = t06;
+    t17.hidden = 2048;
+    t17.intermediate = 6144;
+    // 30 s and 5 min clips (13 rows a second of audio), the prompt one pass, 448 new tokens
+    for ([_]cfg.Config{ .{ .audio = a06, .text = t06, .audio_token = 1, .audio_start = 2, .audio_end = 3 }, .{ .audio = a17, .text = t17, .audio_token = 1, .audio_start = 2, .audio_end = 3 } }) |c| {
+        for ([_]usize{ 390, 3900 }) |rows| for ([_]usize{ 4, 16 }) |group| {
+            const o: Options = .{ .group = group, .audio_rows = rows, .pass_rows = rows + 16, .positions = rows + 16 + 449 };
+            var sp: [2]Spans = .{ .{}, .{} };
+            _ = try scratch(c, o, &sp[0], &sp[1]);
+            const total = @max(sp[0].ph.bytes(), sp[1].ph.bytes());
+            try std.testing.expect(total < sp[0].ph.bytes() + sp[1].ph.bytes());
+            try std.testing.expect(total < 1 << 30);
+            for (&sp) |*s| try arena.expectDisjoint(s.list[0..s.n], total);
+        };
+    }
+}

@@ -5,7 +5,7 @@ const qa = @import("qwen3_asr");
 const tok = @import("tokenizer");
 const host = qa.host;
 
-const usage = "usage: tf-qwen3-asr-xpu MODEL_DIR CLIP.wav [--case DIR [--ids-only]] [--tokens N]\n" ++
+const usage = "usage: tf-qwen3-asr-xpu MODEL_DIR CLIP.wav [--case DIR [--ids-only]] [--tokens N] [--group N]\n" ++
     "  with a case: exit 1 when the prompt ids or the greedy ids (the transcript) differ from the case's\n";
 const eos = [_]u32{ 151645, 151643 };
 
@@ -56,6 +56,7 @@ const Compare = struct {
     }
 
     fn report(c: *Compare, stage: []const u8, vals: []const f64) !void {
+        std.debug.print("BITS {s:<12} {x:0>16}\n", .{ stage, std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(vals)) });
         // not every layer is in a case, and a shared case may leave out a stage's file (conv1, conv2)
         const want = c.case.floats(c.gpa, stage) catch |e| return if (e == error.NoSuchStage or e == error.FileNotFound) {} else e;
         defer c.gpa.free(want);
@@ -85,6 +86,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     var case_dir: ?[]const u8 = null;
     var max_new: usize = 448;
+    var group: ?usize = null; // chunks a convolution pass (the model's default when not given)
     var ids_only = false; // a case of ids and margins only: no stage compared
     var i: usize = 3;
     while (i < args.len) : (i += 2) {
@@ -96,6 +98,8 @@ pub fn main(init: std.process.Init) !u8 {
             return 2;
         } else if (std.mem.eql(u8, args[i], "--case")) case_dir = args[i + 1] else if (std.mem.eql(u8, args[i], "--tokens")) {
             max_new = try std.fmt.parseInt(usize, args[i + 1], 10);
+        } else if (std.mem.eql(u8, args[i], "--group")) {
+            group = try std.fmt.parseInt(usize, args[i + 1], 10);
         } else {
             std.debug.print(usage, .{});
             return 2;
@@ -125,7 +129,8 @@ pub fn main(init: std.process.Init) !u8 {
     var r = try xpu.rt.Runtime.init(&ctx, stream);
     defer r.deinit();
     const t_load = seconds();
-    const opts: qa.Options = .{ .audio_rows = plan.rows, .pass_rows = ids.len, .positions = ids.len + max_new + 1 };
+    var opts: qa.Options = .{ .audio_rows = plan.rows, .pass_rows = ids.len, .positions = ids.len + max_new + 1 };
+    if (group) |g| opts.group = g;
     const m = try qa.Model.load(gpa, io, &r, args[1], cfg, opts);
     defer m.deinit();
     var rows_buf = try r.alloc(plan.rows * cfg.audio.out * 2);
