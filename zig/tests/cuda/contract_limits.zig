@@ -117,12 +117,13 @@ pub fn live(gpu: check.Gpu, only: []const []const u8, sh: shard.Shard, coverage:
         std.debug.print("{s} limits live sm_{d} {s}: the driver says {d}, the table {d}\n", .{ if (got == d[2]) "PASS" else "FAIL", sm, d[0], got, d[2] });
     };
     var said: ?limits.Nvcc = null;
+    const base_len = if (sm == 70) contract.volta_cuda_records.sm70.len else registry.all_cuda.len;
     const list: []const registry.CudaRecord = if (sm == 70)
         &(contract.volta_cuda_records.sm70 ++ registry.cuda_controls)
     else
         &(registry.all_cuda ++ registry.cuda_controls);
-    for (list) |r| {
-        const control = std.mem.startsWith(u8, r.launch.name, "control");
+    for (list, 0..) |r, idx| {
+        const control = idx >= base_len;
         if (!full and !after.wanted(r.launch.name, only)) continue;
         coverage.of += 1;
         if (!sh.owns(coverage.of - 1)) continue;
@@ -243,8 +244,8 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         for (limits.sms) |t| release = release or img.sm == t.sm;
     }
     if (!release and !thor and !volta) return error.NoKnownSmInFatbins;
-    if (release or thor) for (registry.all_cuda ++ registry.cuda_controls) |r| {
-        const control = std.mem.startsWith(u8, r.launch.name, "control");
+    if (release or thor) for (registry.all_cuda ++ registry.cuda_controls, 0..) |r, idx| {
+        const control = idx >= registry.all_cuda.len;
         const any_target = for (limits.sms, 0..) |target, index| {
             if (registry.targetDecision(r, target, r.usage[index]) == .applicable) break true;
         } else false;
@@ -255,7 +256,10 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         }
         const path = try std.fmt.allocPrint(a, "{s}/{s}.fatbin", .{ dir, r.launch.image });
         defer a.free(path);
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 28));
+        const bytes = std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 28)) catch |err| {
+            std.debug.print("FAIL limits {s}: missing fatbin {s} (build fatbins and kernel-contract-fatbins)\n", .{ r.launch.name, path });
+            return err;
+        };
         defer a.free(bytes);
         const imgs = try contract.cubin.images(a, bytes);
         defer contract.cubin.freeImages(a, imgs);

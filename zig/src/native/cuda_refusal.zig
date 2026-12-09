@@ -8,53 +8,8 @@ const glm_model_type = "glm5_next"; // GLM-5.3-Flash's (glm.cuda_native.model_ty
 
 pub const Targets = struct { built_sm: ?u32, sms: []const u32, with_kernels: bool = true };
 pub const productStartup = @import("cuda_sm70_refusal.zig").productStartup;
-/// Refuse unqualified Thor product combinations before dispatching to a model loader.
-pub fn sm110Startup(
-    a: std.mem.Allocator,
-    io: std.Io,
-    o: api.Open,
-    moss_image: bool,
-    targets: Targets,
-    capability: *const fn (std.mem.Allocator, ?u32, *[]const u8) anyerror!?u32,
-    problem: *[]const u8,
-) !bool {
-    if (targets.built_sm) |sm| {
-        if (sm != 110) return false;
-    } else {
-        if (targets.sms.len < 2 or std.mem.indexOfScalar(u32, targets.sms, 110) == null) return false;
-        // The MOSS-Image and LFM2 loaders open CUDA device 0 regardless of the default device.
-        const fixed_device = moss_image or std.mem.eql(u8, o.model_type, "lfm2_vl");
-        const selected = (try capability(a, if (fixed_device) 0 else o.device, problem)) orelse return true;
-        if (selected != 110) return false;
-    }
-    return sm110Product(a, io, o, moss_image, problem);
-}
-
-/// The first Thor product serves Qwen3.8-27B text with DFlash2 on one GPU.
-pub fn sm110Product(a: std.mem.Allocator, io: std.Io, o: api.Open, moss_image: bool, problem: *[]const u8) !bool {
-    const model = if (moss_image) "MOSS-Image" else o.model_type;
-    if (!std.mem.eql(u8, model, qwen35.native.model_type)) {
-        problem.* = try std.fmt.allocPrint(a, "sm_110 product: {s} is not qualified; serve Qwen3.8-27B", .{model});
-        return true;
-    }
-    problem.* = if (o.tp != 1 or o.rank != 0)
-        "sm_110 product: --tp and --rank must select one GPU"
-    else if (o.vision != null)
-        "sm_110 product: --vision is not qualified; serve text without --vision"
-    else if (o.precision == .full)
-        "sm_110 product: --precision full is not qualified; use checkpoint precision"
-    else if (o.mtp_drafts != null)
-        "sm_110 product: --mtp-drafts is not qualified; use the DFlash2 drafter"
-    else if (!o.drafts or o.drafter == null)
-        "sm_110 product: use --drafter with a DFlash2 checkpoint and omit --no-drafts"
-    else if (o.drafter_bits != 4)
-        "sm_110 product: --drafter-bits must be 4 for the qualified DFlash2 path"
-    else if (!(try qwen35.geometry.Geometry.read(a, io, o.dir)).sm110Product())
-        "sm_110 product: use the Qwen3.8-27B MLX affine 4-bit/group-64 or NVIDIA ModelOpt NVFP4 checkpoint"
-    else
-        return false;
-    return true;
-}
+pub const sm110Startup = @import("cuda_sm110_refusal.zig").startup;
+pub const sm110Product = @import("cuda_sm110_refusal.zig").product;
 
 const loopFlags = @import("cuda_loop_refusal.zig").check;
 

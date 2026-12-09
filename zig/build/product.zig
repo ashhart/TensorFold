@@ -1,27 +1,15 @@
 //! `zig build -Dgpu=<gpu>`: one stripped server for one hardware GPU, every model family, nothing else.
 const std = @import("std");
 const catalog = @import("cuda_kernels.zig");
-const caps = @import("../src/hip/caps.zig");
-const gpu_builds = @import("../src/cuda/gpu_builds.zig");
+const product_gpu = @import("product_gpu.zig");
 
 /// The `-Dgpu` name, or null for the development build.
 pub fn requested(b: *std.Build) ?[]const u8 {
-    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or a HIP arch (gfx1201 ...)");
+    return b.option([]const u8, "gpu", "Build one server for one GPU: sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, thor, spark, or a HIP arch (gfx1201 ...)");
 }
 
-/// A CUDA SM as `-Dsm` spells it, or an exact HIP architecture.
-const Gpu = union(enum) { cuda: []const u8, hip: []const u8 };
-
-/// The backend and architecture `name` means, or null.
-fn parseGpu(name: []const u8) ?Gpu {
-    if (std.mem.eql(u8, name, "spark")) return .{ .cuda = "121" };
-    if (std.mem.startsWith(u8, name, "sm_")) {
-        inline for (gpu_builds.sms) |sm| if (std.mem.eql(u8, name[3..], std.fmt.comptimePrint("{d}", .{sm}))) return .{ .cuda = name[3..] };
-        return null;
-    }
-    if (std.mem.indexOfScalar(u8, name, ':') == null and caps.Caps.of(name) != null) return .{ .hip = name };
-    return null;
-}
+pub const Gpu = product_gpu.Gpu;
+pub const parseGpu = product_gpu.parse;
 
 /// Every option the product reads, declared before any refusal so that `zig build --help` with any option works.
 const Options = struct {
@@ -73,7 +61,7 @@ fn undeclared(b: *std.Build) ?[]const u8 {
 
 /// Why `-Dgpu=name` with these options builds nothing, or null when it builds.
 fn refusal(b: *std.Build, name: []const u8, gpu: ?Gpu, o: Options) ?[]const u8 {
-    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
+    const g = gpu orelse return b.fmt("-Dgpu={s}: not a GPU this build knows; use sm_70, sm_80, sm_86, sm_89, sm_110, sm_120, sm_121, thor, spark, or an exact HIP arch from zig/src/hip/caps.zig", .{name});
     if (o.sm) return "-Dsm: -Dgpu sets the architecture";
     if (o.hip) return b.fmt("-Dhip: -Dgpu={s} chooses the backend", .{name});
     if (o.hip_options.hip_arch != null) return "-Dhip-arch: -Dgpu sets the architecture";
