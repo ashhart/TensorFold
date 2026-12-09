@@ -198,7 +198,12 @@ fn attention(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, rows:
         .cs = cv(attn.Ref, table),
         .o = cv(attn.Ref, x.at(s.o, o, 2 * QH)),
     };
-    try attn.encodePrompt(&x.p.attn, e, b, .{ .rows = no, .heads = c.heads, .out = .bf16 });
+    const call: attn.Call = .{ .rows = no, .heads = c.heads, .out = .bf16 };
+    if (x.p.attn.sgmm_pipes) |*sp| {
+        try attn.sgmm.encodeSingle(sp, e, attn.sgmmBind(b), attn.sgmmCall(call));
+    } else {
+        try attn.encodePrompt(&x.p.attn, e, b, call);
+    }
     try cut(x, .core);
     try output(x, e, w, o);
 }

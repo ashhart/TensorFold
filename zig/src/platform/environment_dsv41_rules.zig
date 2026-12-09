@@ -103,4 +103,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DSV41_3NODE_TIMING", .scope = .dsv41, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_DSV41_STAGE_PEER", .scope = .dsv41, .kind = .u32, .forms = "a whole fabric peer rank from 0 to 4294967295" },
     .{ .name = "TF_DSV41_STAGE_LINK", .scope = .dsv41, .kind = .path, .forms = "a path without control characters to the MCDMA stage link descriptor JSON" },
+    .{ .name = "TF_DSV41_CSA2_SGMM", .scope = .metal, .kind = .flag, .forms = "0 or 1 (1 enables pure Metal 3.2 simdgroup_matrix sparse CSA2 attention; default 0)" },
 };

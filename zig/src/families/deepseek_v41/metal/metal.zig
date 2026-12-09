@@ -18,6 +18,7 @@ pub const scratch = @import("scratch.zig");
 pub const ctx = @import("ctx.zig");
 pub const layer = @import("layer.zig");
 pub const attn = @import("attn.zig");
+pub const csa2_sgmm = @import("csa2_sgmm.zig");
 pub const indexer = @import("indexer.zig");
 pub const segs = @import("segs.zig");
 pub const moe = @import("moe.zig");
