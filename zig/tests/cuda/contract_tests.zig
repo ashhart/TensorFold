@@ -552,6 +552,8 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     var glm_controls = @import("contract_glm_controls.zig").Controls.init(gpu, s, glm_fns, glm_tokens.f, glm_ops);
     defer glm_controls.deinit();
     try glm_controls.append(a, &kernels);
+    const glm_prompt_r3 = try @import("contract_glm_prompt_resident.zig").Suite.create(gpu, s, &kernels);
+    defer glm_prompt_r3.destroy();
     const mla = try @import("contract_mla.zig").Group.create(a, gpu, s, glm_fns.merge, &kernels);
     defer mla.destroy();
     var q35_flat_mod = try cuda.Module.load(gpu.d, kk.qwen35);
@@ -575,14 +577,7 @@ fn registered(gpu: check.Gpu, opt: @import("contract_shard.zig").Options, t0: *i
     var ink2_dflash2 = try ink.cuda_dflash2_ops.Kernels.load(gpu.d);
     defer ink2_dflash2.unload();
     var ink2_dflash2_probes: [ink2_dflash2_k.entries.len]ink2_dflash2_k.Probe = undefined;
-    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{
-        .a = a,
-        .arena = .init(a),
-        .rig = .{ .gpu = gpu, .s = s },
-        .kernels = &ink2_dflash2,
-        .controls = &mods[5],
-        .entry = entry,
-    };
+    for (&ink2_dflash2_probes, ink2_dflash2_k.entries) |*probe, entry| probe.* = .{ .a = a, .arena = .init(a), .rig = .{ .gpu = gpu, .s = s }, .kernels = &ink2_dflash2, .controls = &mods[5], .entry = entry };
     defer for (&ink2_dflash2_probes) |*probe| probe.deinit();
     for (&ink2_dflash2_probes) |*probe| try kernels.append(a, probe.kernel());
     const families = try @import("contract_family_sets.zig").Sets.init(gpu, s, mods[5], a, &kernels, &affine4, cap);
