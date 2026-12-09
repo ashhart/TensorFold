@@ -42,6 +42,10 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         // TF_WO_SPLIT appends its own source to either library.
         try add(a, &list, try std.fmt.allocPrint(a, "projection-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.split, controls));
         try add(a, &list, try std.fmt.allocPrint(a, "projection-wo-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.fast ++ projection_text.split, controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-mlx4-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.mlx4, controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-mlx4-wo-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.mlx4 ++ projection_text.fast, controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-mlx4-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.mlx4 ++ projection_text.split, controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-mlx4-wo-split-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, projection_text.default ++ projection_text.mlx4 ++ projection_text.fast ++ projection_text.split, controls));
         try add(a, &list, try std.fmt.allocPrint(a, "projection-wide-{d}", .{@intFromBool(controls)}), try wide.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));

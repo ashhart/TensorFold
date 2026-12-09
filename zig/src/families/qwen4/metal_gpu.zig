@@ -66,6 +66,7 @@ pub fn Gpu(comptime M: type) type {
         pub const ProjectionKernels = Projection;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const batch_ops = @import("metal_gpu_batch.zig");
+        pub const HcKernels = Hc;
         pub const kind: @import("native_admission.zig").Backend = .metal;
         /// Void when the core lacks the UTQ launchers; UTQ packs then refuse at open.
         pub const UtqWeights = Utq;
@@ -129,7 +130,7 @@ pub fn Gpu(comptime M: type) type {
             const body = @embedFile("../../../kernels/metal/core/weight_only.h");
             const hc_body = @embedFile("../../../kernels/metal/core/hc_activation.h");
             const wo_policy = try Projection.readPolicy();
-            const projection_text = try Projection.scalarSource(a, body, @import("metal_projection_text.zig").wrapper(wo_policy), false);
+            const projection_text = try Projection.scalarSource(a, body, @import("metal_projection_text.zig").wrapperMlx4(wo_policy), false);
             defer a.free(projection_text);
             const wide_text = try Projection.source(a, body, @embedFile("../../../kernels/metal/core/weight_only_wide.h"), @embedFile("../../../kernels/metal/core/weight_only_wide.metal"), false);
             defer a.free(wide_text);
@@ -339,6 +340,7 @@ pub fn Gpu(comptime M: type) type {
             if (comptime Q8 != void) if (g.q8) |*q8| if (p.format == .bf16) {
                 if (q8.tryEncodeAct(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, 0, 1, true)) return;
             };
+            if (try fast_ops.tryFastMlx4(g, w, x, y)) return;
             var from: usize = 0;
             while (from < x.rows) : (from += core.weight_only.max_rows) {
                 const n = @min(core.weight_only.max_rows, x.rows - from);
@@ -373,9 +375,12 @@ pub fn Gpu(comptime M: type) type {
             }
             return true;
         }
-        pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, eps: f32) !bool {
+        pub fn sharedGuSwiglu(g: *Self, gate_m: Model.Matrix, up_m: Model.Matrix, x: Tensor, act: Tensor) !bool {
+            return if (comptime Bf16 != void) fast_ops.sharedGuSwiglu(g, gate_m, up_m, x, act) else false;
+        }
+        pub fn hcFused(g: *Self, hc: Model.Hc, h: Tensor, normed: Tensor, low: Tensor, mixed: Tensor, inject_out: ?Tensor, up_tmp: ?Tensor, eps: f32) !bool {
             if (Utq != void) if (g.utq != null) return utq_fused.hcFused(g, hc, h, normed, low, mixed, inject_out, eps);
-            return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, eps) else false;
+            return if (comptime Bf16 != void) fast_ops.hcFused(g, hc, h, normed, low, mixed, inject_out, up_tmp, eps) else false;
         }
         pub fn embedBroadcast(g: *Self, src: Tensor, dst: Tensor, hidden: usize, streams: usize) !bool {
             return if (comptime Bf16 != void) fast_ops.embedBroadcast(g, src, dst, hidden, streams) else false;
@@ -384,9 +389,9 @@ pub fn Gpu(comptime M: type) type {
             if (Utq != void) if (g.utq != null) return utq_fused.hcWritebackNorm(g, h, branch, injection, next_norm, eps);
             return if (comptime Bf16 != void) fast_ops.hcWritebackNorm(g, h, branch, injection, next_norm, eps) else false;
         }
-        pub fn hcFusedPreNormed(g: *Self, hc: Model.Hc, rows: usize, low: Tensor, mixed: Tensor, inject_out: ?Tensor) !bool {
+        pub fn hcFusedPreNormed(g: *Self, hc: Model.Hc, rows: usize, low: Tensor, mixed: Tensor, inject_out: ?Tensor, up_tmp: ?Tensor) !bool {
             if (Utq != void) if (g.utq != null) return utq_fused.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out);
-            return if (comptime Bf16 != void) fast_ops.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out) else false;
+            return if (comptime Bf16 != void) fast_ops.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out, up_tmp) else false;
         }
         pub fn routedFused(g: *Self, layer: usize, router_w: Model.Matrix, shared_router_w: Model.Matrix, dense: Model.Dense, x: Tensor, logits: Tensor, shared_gate: Tensor, shared_g: ?Tensor, shared_u: ?Tensor, shared_act: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, y: Tensor) !bool {
             if (Utq != void) if (g.utq != null) return utq_fused.routed(g, layer, router_w, shared_router_w, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y);
