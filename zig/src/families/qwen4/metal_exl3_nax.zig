@@ -158,9 +158,9 @@ pub fn Experts(comptime M: type) type {
         const NaxPipes = struct {
             bucket: M.Pipeline,
             route_bucket: M.Pipeline,
-            gu: [3][5]M.Pipeline,
-            down: [3][5]M.Pipeline,
-            gu_fused: ?[3][2]M.Pipeline = null,
+            gu: [4][5]M.Pipeline,
+            down: [4][5]M.Pipeline,
+            gu_fused: ?[4][2]M.Pipeline = null,
             fn load(device: M.Device, metal4: bool) ?NaxPipes {
                 return loadInner(device, metal4) catch null;
             }
@@ -168,7 +168,7 @@ pub fn Experts(comptime M: type) type {
                 if (!metal4 or !device.tensorUnits()) return error.NaxUnsupported;
                 const lib = try M.Library.fromSourceNoLog(device, nax_source, M.CompileOptions.mlx());
                 defer lib.deinit();
-                const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+                const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw", "mul1_2p5bpw" };
                 const shs = [_][]const u8{ "m1", "m8", "m16", "p32", "p64" };
                 var out: NaxPipes = undefined;
                 out.gu_fused = null;
@@ -177,7 +177,7 @@ pub fn Experts(comptime M: type) type {
                 out.route_bucket = try M.Pipeline.initOptional(device, lib, "qwen4_moe_exl3_route_bucket", false);
                 var loaded: usize = 0;
                 errdefer {
-                    for (0..loaded) |i| if (i < 15) out.gu[i / 5][i % 5].deinit() else out.down[(i - 15) / 5][(i - 15) % 5].deinit();
+                    for (0..loaded) |i| if (i < 20) out.gu[i / 5][i % 5].deinit() else out.down[(i - 20) / 5][(i - 20) % 5].deinit();
                     out.route_bucket.deinit();
                 }
                 inline for (cbs, 0..) |cb, c| inline for (shs, 0..) |sh, m| {
@@ -193,7 +193,7 @@ pub fn Experts(comptime M: type) type {
                     if (dp.maxThreads() < 128) return error.NaxThreads;
                 };
                 if (out.bucket.maxThreads() < 256 or out.route_bucket.maxThreads() < 256) return error.NaxThreads;
-                var gf: [3][2]M.Pipeline = undefined;
+                var gf: [4][2]M.Pipeline = undefined;
                 var lgf: usize = 0;
                 const fused_ok = blk: {
                     inline for (cbs, 0..) |cb, c| inline for ([_][]const u8{ "p32", "p64" }, 0..) |sh, m| {
@@ -211,8 +211,8 @@ pub fn Experts(comptime M: type) type {
                 return out;
             }
             fn deinit(n: *NaxPipes) void {
-                if (n.gu_fused) |*f| for (0..3) |c| for (0..2) |m| f[c][m].deinit();
-                for (0..3) |c| for (0..5) |m| {
+                if (n.gu_fused) |*f| for (0..4) |c| for (0..2) |m| f[c][m].deinit();
+                for (0..4) |c| for (0..5) |m| {
                     n.down[c][m].deinit();
                     n.gu[c][m].deinit();
                 };
@@ -323,12 +323,9 @@ pub fn Experts(comptime M: type) type {
                             const n_pairs = n_tiles / 2;
                             const src_ks = n_tiles * tile_b;
                             const dst_ns = k_tiles * pair_b;
-                            for (0..k_tiles) |kt| {
-                                const src_row = kt * src_ks;
-                                for (0..n_pairs) |np| {
-                                    @memcpy(host_slab[toff + np * dst_ns + kt * pair_b ..][0..pair_b], tt.bytes[src_row + np * pair_b ..][0..pair_b]);
-                                }
-                            }
+                            for (0..n_pairs) |np| for (0..k_tiles) |kt| {
+                                @memcpy(host_slab[toff + np * dst_ns + kt * pair_b ..][0..pair_b], tt.bytes[kt * src_ks + np * pair_b ..][0..pair_b]);
+                            };
                         } else {
                             @memcpy(host_slab[toff..][0..tt.bytes.len], tt.bytes);
                         }
@@ -345,6 +342,8 @@ pub fn Experts(comptime M: type) type {
                             @intCast(info.codebook)
                         else if (pair_repack and info.halves == 16 and info.codebook == 2)
                             3
+                        else if (pair_repack and info.halves == 5 and info.codebook == 2)
+                            4
                         else
                             0;
                         if (cb_slot == 0 or (nax_cb != 0 and nax_cb != cb_slot)) nax_ok = false else nax_cb = cb_slot;
@@ -489,7 +488,7 @@ pub fn Experts(comptime M: type) type {
             const l = s.layers.items[layer];
             const args: Args = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .has_shared = 1 };
             const nargs: NaxArgs = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .use_buckets = @intFromBool(rows > 1) };
-            if (s.nax != null and l.nax_cb != 0) {
+            if (s.nax != null and l.nax_cb != 0 and !(rows == 1 and l.nax_cb == 4)) {
                 const mi: usize = if (rows == 1) 0 else if (rows <= 8) 1 else if (rows < 32) 2 else if (rows < 1024) 3 else 4;
                 if (mi >= 3) if (s.nax.?.gu_fused) |gf| {
                     enc.useResource(l.slab, M.ResourceUsage.read);
@@ -539,7 +538,7 @@ pub fn Experts(comptime M: type) type {
             const l = s.layers.items[layer];
             const args: Args = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .has_shared = 1 };
             const nargs: NaxArgs = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .use_buckets = @intFromBool(rows > 1) };
-            if (s.nax != null and l.nax_cb != 0) {
+            if (s.nax != null and l.nax_cb != 0 and !(rows == 1 and l.nax_cb == 4)) {
                 const mi: usize = if (rows == 1) 0 else if (rows <= 8) 1 else if (rows < 32) 2 else if (rows < 1024) 3 else 4;
                 enc.setPipeline(s.nax.?.down[@as(usize, l.nax_cb - 1)][mi]);
                 inline for (.{ .{ s.scratch, off.act }, .{ l.down, 0 }, .{ picks.buffer, picks.offset }, .{ s.scratch, off.buckets }, .{ s.scratch, off.bpairs }, .{ s.scratch, off.bcount }, .{ s.scratch, off.sd } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
