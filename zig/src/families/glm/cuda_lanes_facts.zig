@@ -34,6 +34,7 @@ pub fn of(self: anytype) lanes.Model {
         .draft_confidence = if (block) null else self.mtp_confidence,
         .window_costs = if (costs) |c| &c.window else if (block) &copy_policy.window_costs else &.{},
         .shared_costs = if (block) &copy_policy.shared_costs else &.{}, // DFlash2's shared rounds keep main's prices
+        .shared_heads = block, // the shared MTP head has no table: only lone rounds draft
         .window_costs_lone = costs != null, // timed windows are one stream's: shared rounds keep the rule they had
         .shared_drafts = if (block) 0 else shared_head_drafts,
         .floor_rates = !block, // a chain's step costs a forward: --mtp-confidence cuts the rates' depth, not max_drafts
