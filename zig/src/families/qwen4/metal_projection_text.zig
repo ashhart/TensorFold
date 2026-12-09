@@ -15,3 +15,9 @@ pub fn wrapper(policy: anytype) []const u8 {
     if (policy.any()) return if (policy.split) default ++ fast ++ split else default ++ fast;
     return if (policy.split) default ++ split else default;
 }
+
+pub const mlx4 = @embedFile(dir ++ "weight_only_mlx4.metal");
+pub fn wrapperMlx4(policy: anytype) []const u8 {
+    if (policy.any()) return if (policy.split) default ++ mlx4 ++ fast ++ split else default ++ mlx4 ++ fast;
+    return if (policy.split) default ++ mlx4 ++ split else default ++ mlx4;
+}
