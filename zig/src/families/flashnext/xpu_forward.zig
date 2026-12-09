@@ -376,7 +376,7 @@ pub const Runner = struct {
             try r.syncAll();
             r.last_rows = 0;
         }
-        if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, rows, df.skip_below);
+        if (inplace) if (r.df) |df| try df.absorb(&r.devs[0], &s.df, df.taps, pos0, ids, df.skip_below);
         if (inplace) {
             s.pos += @intCast(rows);
             s.win_open = false;
@@ -438,7 +438,7 @@ pub const Runner = struct {
             // Keep last accepted row's streams in `last_streams` as well
             try d.copy(rs.last_streams, off(rs.verify_streams, (k - 1) * r.shp.model.wide() * 2), r.shp.model.wide() * 2);
         }
-        if (r.df) |df| try df.absorb(&r.devs[0], &s.df, s.df.vtaps.?, s.win_pos0, k, 0);
+        if (r.df) |df| try df.absorb(&r.devs[0], &s.df, s.df.vtaps.?, s.win_pos0, s.win_ids[0..k], 0);
 
         if (kept < s.win_rows) {
             var hist = s.win_history;
