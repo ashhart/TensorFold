@@ -70,12 +70,10 @@ pub const Seq = struct {
 /// Rows of a verified window at most (all streams' rows of a shared forward), and streams a shared forward takes.
 pub const window_rows: u32 = 16;
 pub const max_streams: u32 = 8;
-
 /// A stream's rows in one forward: `ids` at the stream's own position (its window, or one row of several streams).
 pub const Seg = struct { q: *Seq, ids: []const u32 };
 /// What a forward leaves: nothing, the last row's logits and argmax (a prompt), or every row's (verified windows).
 pub const Out = enum { none, last, rows };
-
 /// A picture's image rows (LFM3-VL), bf16 [n][2048]: they replace the embeddings of prompt positions at .. at + n.
 pub const Image = struct { rows: Buf, at: u32, n: u32 };
 
