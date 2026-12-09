@@ -299,6 +299,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_CANONICAL_ROPE` | release, tool, test | other |
 | `TF_CHECKPOINT_REVISION` | release, tool, test | other |
 | `TF_COMM_BACKEND` | release, tool, test | other |
+| `TF_CONTEXT_LENGTH_HTTP` | release, tool, test | other |
 | `TF_COOP_SPLIT` | release, tool, test | other |
 | `TF_COST_KEY_TRACE` | release, tool, test | logs |
 | `TF_CUDA_CARVEOUT` | release, tool, test | other |
