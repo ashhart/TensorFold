@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Vulkan: cache descriptor sets per pipeline by buffer serial and range with leased-ring fallback (#7257). Thanks to @joshuaswarren.
+
 - Flash Next CUDA: speed up >128K decode context selection with an 8-block cluster radix sort (`fn_qsa_select_cl`) (#7249). Thanks to @ajensenwaud.
 
 - Vulkan: batch Qwen4 QSA PARTS step reductions per barrier pass (#7263). Thanks to @joshuaswarren.
