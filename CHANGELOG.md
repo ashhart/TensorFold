@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **CI**: shard slow single-process host test binaries (`test-qwen4-host`, `test-qwen4-dflash2-host`, `test-flashnext-pack-host`, `test-flashnext-pack-cache-host`, `test-flashnext-load-admission`, `test-exlr8`, `test-runtime-api`, and CUDA native host tests) across parallel `--tf-shard` runs with zero dropped tests, and skip Zig builds in `tools/ci_scope.py` for pure-Python `tools/bench*`, `tools/evidence_*`, and non-Zig `tools/tests/*` PRs (#7355).
+
 - GLM-5.3-Flash on CUDA: with `TF_GLM_REQUEST_STARTS=1` and a prompt cache, a warm pass runs after each reply so the next turn resumes past it, every message start becomes a prompt cut, and a new request stops a background warm pass at its next chunk; at TP=2 rank 0's setting goes to every rank, and with the variable unset nothing changes (#3147, for #3109).
 
 - **XPU Flash Next**: add an alias-free `PhaseArena` for disjoint activation scratch phases, raise `XPU_CHUNK`/`XPU_CHUNK_SOLO` cap to 8,192 rows, and vectorize host PLE BF16/Q4 dequantization (#7349).
