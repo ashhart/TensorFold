@@ -236,17 +236,38 @@ pub const Probe = struct {
     const vt: g.VTable = .{ .prepare = prepare, .run = run, .output = output, .inputs = inputs, .intact = intact, .overlap = overlap, .count = count, .reference = reference, .check = check, .replaced = replaced };
 };
 
-/// Collects every probe variant under `only` into the shared kernel list; probes die when the list does.
-pub fn collect(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, only: ?[]const u8, kernels: *std.ArrayList(g.Kernel)) !void {
-    var probes: [48]Probe = undefined;
-    var made: usize = 0;
-    defer for (probes[0..made]) |*probe| probe.deinit();
-    for ([_]bool{ true, false }) |fallback| for (0..symbols.len) |which| for ([_]u32{ 1, 2 }) |mode| for (std.enums.values(Fault)) |fault| {
-        if (!fallback and !device.tensorUnits()) continue;
-        if (mode == 1 and fault == .abi32) continue;
-        if (only) |needle| if (std.mem.indexOf(u8, needle, "TFQ6") == null and std.mem.indexOf(u8, symbols[which], needle) == null) continue;
-        probes[made] = try Probe.init(a, device, queue, which, mode, fault, fallback);
-        made += 1;
-        try kernels.append(a, probes[made - 1].kernel());
-    };
-}
+/// Owns every TFQ6 probe variant collected under `only` until the contract runner finishes.
+pub const Suite = struct {
+    a: std.mem.Allocator,
+    probes: std.ArrayList(*Probe) = .empty,
+
+    pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
+        const s = try a.create(Suite);
+        s.* = .{ .a = a };
+        errdefer s.destroy();
+        var buf: [160]u8 = undefined;
+        for ([_]bool{ true, false }) |fallback| for (0..symbols.len) |which| for ([_]u32{ 1, 2 }) |mode| for (std.enums.values(Fault)) |fault| {
+            if (!fallback and !device.tensorUnits()) continue;
+            if (mode == 1 and fault == .abi32) continue;
+            const name = std.fmt.bufPrint(&buf, "{s}TFQ6 {s} mode {d} {t} {s}", .{ if (fault == .none) "metal " else "control: ", if (fallback) "fallback" else "tensor", mode, fault, symbols[which] }) catch unreachable;
+            if (only) |needle| if (std.mem.indexOf(u8, name, needle) == null) continue;
+            const probe = try a.create(Probe);
+            probe.* = Probe.init(a, device, queue, which, mode, fault, fallback) catch |err| {
+                a.destroy(probe);
+                return err;
+            };
+            try s.probes.append(a, probe);
+            try kernels.append(a, probe.kernel());
+        };
+        return s;
+    }
+
+    pub fn destroy(s: *Suite) void {
+        for (s.probes.items) |probe| {
+            probe.deinit();
+            s.a.destroy(probe);
+        }
+        s.probes.deinit(s.a);
+        s.a.destroy(s);
+    }
+};
