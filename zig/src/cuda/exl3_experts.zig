@@ -148,6 +148,8 @@ pub const Experts = struct {
     gateup: Function,
     down_combine: Function,
     wide: Function = undefined, // tf_exl3_grouped_wide_2: 32-member items by 64 columns, mul1
+    k8_nt4: Function = undefined, // tf_exl3_grouped_mul1_k8_nt4: 4-bit mul1, 64 columns
+    k8_nt2: Function = undefined, // tf_exl3_grouped_mul1_k8_nt2: 4-bit mul1, 32 columns
     capped: Function = undefined, // the gate/up epilogue for act_mode 3
     prompt: prompt.Kernels = undefined,
     plan_rotate: Function = undefined,
@@ -179,6 +181,8 @@ pub const Experts = struct {
         };
         e.gateup = try e.mod.function("tf_exl3_gateup_epilogue");
         e.wide = try e.mod.function("tf_exl3_grouped_wide_2");
+        e.k8_nt4 = try e.mod.function("tf_exl3_grouped_mul1_k8_nt4");
+        e.k8_nt2 = try e.mod.function("tf_exl3_grouped_mul1_k8_nt2");
         e.capped = try e.mod.function("tf_exl3_gateup_capped");
         e.down_combine = try e.mod.function("tf_exl3_down_combine");
         return e;
@@ -263,11 +267,14 @@ pub const Experts = struct {
         r.add(i32d(d));
         r.add(i32d(slots));
         r.add(i32d(l.experts));
-        try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
+        try launch_.launch(e.rot_in, .{ .grid = .{ .x = @intCast(p), .y = @intCast(d / 128), .z = if (l.shared_input) 1 else 2 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &r);
 
+        const gu_k8 = !wide and l.codebook == .mul1 and l.uniform_k2_gu == 8 and w % 64 == 0;
+        const gu_fn = if (gu_k8) e.k8_nt4 else proj;
+        const gu_cols: usize = if (gu_k8) 64 else cols;
         var g: launch_.Args = .{};
         g.add(sc.xg);
-        g.add(sc.xu);
+        g.add(if (l.shared_input) sc.xg else sc.xu);
         g.add(l.gate);
         g.add(l.up);
         g.add(l.gate_k2);
@@ -287,7 +294,7 @@ pub const Experts = struct {
         g.add(i32d(l.gu_stride));
         g.add(std_a);
         g.add(skip_a);
-        try launch_.launch(proj, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &g);
+        try launch_.launch(gu_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(w / gu_cols), .z = @intCast(2 * g_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &g);
 
         var ep: launch_.Args = .{};
         ep.add(sc.z);
@@ -305,6 +312,10 @@ pub const Experts = struct {
         if (l.act_mode == 3) for (l.caps) |c| ep.add(c); // tf_exl3_gateup_capped's CappedArgs
         try launch_.launch(if (l.act_mode == 3) e.capped else e.gateup, .{ .grid = .{ .x = @intCast(p), .y = @intCast(w / 128), .z = 1 }, .block = .{ .x = 32, .y = 1, .z = 1 } }, s, &ep);
 
+        const dn_k8_nt2 = !wide and l.codebook == .mul1 and l.uniform_k2_d == 8 and rows <= 2 and d % 32 == 0;
+        const dn_k8_nt4 = !dn_k8_nt2 and !wide and l.codebook == .mul1 and l.uniform_k2_d == 8 and d % 64 == 0;
+        const dn_fn = if (dn_k8_nt2) e.k8_nt2 else if (dn_k8_nt4) e.k8_nt4 else proj;
+        const dn_cols: usize = if (dn_k8_nt2) 32 else if (dn_k8_nt4) 64 else cols;
         var dn: launch_.Args = .{};
         dn.add(sc.xd);
         dn.add(sc.xd);
@@ -327,7 +338,7 @@ pub const Experts = struct {
         dn.add(@as(i32, 0));
         dn.add(std_a);
         dn.add(skip_a);
-        try launch_.launch(proj, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / cols), .z = @intCast(d_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
+        try launch_.launch(dn_fn, .{ .grid = .{ .x = @intCast(nx), .y = @intCast(d / dn_cols), .z = @intCast(d_sk * mtu) }, .block = .{ .x = 128, .y = 1, .z = 1 } }, s, &dn);
 
         var cb: launch_.Args = .{};
         cb.add(sc.z);
