@@ -46,8 +46,9 @@ pub const Buffer = struct {
         if (reqs.size > dev.v11.maxMemoryAllocationSize) return error.TooLarge;
         const required = if (kind == .device) device_local else host_visible;
         const preferred = if (kind == .device) 0 else host_coherent | host_cached;
+        const avoid = if (kind == .device) host_visible else 0;
         // the spec guarantees every buffer a DEVICE_LOCAL and a HOST_VISIBLE | HOST_COHERENT type
-        const index = memoryType(&dev.memory, reqs.memoryTypeBits, required, preferred) orelse return error.VulkanFailed;
+        const index = memoryType(&dev.memory, reqs.memoryTypeBits, required, preferred, avoid) orelse return error.VulkanFailed;
         const alloc: c.VkMemoryAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = reqs.size,
@@ -130,16 +131,21 @@ pub fn fits(len: u64, max_buffer: u64, max_allocation: u64) Error!void {
     if (len > max_buffer or len > max_allocation) return error.TooLarge;
 }
 
-/// The first type in `bits` with every `required` flag, preferring one that also has every `preferred` flag.
-pub fn memoryType(props: *const c.VkPhysicalDeviceMemoryProperties, bits: u32, required: u32, preferred: u32) ?u32 {
-    var fallback: ?u32 = null;
+/// The first type in `bits` with every `required` flag, preferring one with every `preferred` and no `avoid` flag.
+pub fn memoryType(props: *const c.VkPhysicalDeviceMemoryProperties, bits: u32, required: u32, preferred: u32, avoid: u32) ?u32 {
+    var preferred_fallback: ?u32 = null;
+    var required_fallback: ?u32 = null;
     const count = @min(props.memoryTypeCount, props.memoryTypes.len);
     for (props.memoryTypes[0..count], 0..) |t, i| {
         if (bits >> @intCast(i) & 1 == 0 or t.propertyFlags & required != required) continue;
-        if (t.propertyFlags & preferred == preferred) return @intCast(i);
-        if (fallback == null) fallback = @intCast(i);
+        if (t.propertyFlags & preferred != preferred) {
+            if (required_fallback == null) required_fallback = @intCast(i);
+            continue;
+        }
+        if (t.propertyFlags & avoid == 0) return @intCast(i);
+        if (preferred_fallback == null) preferred_fallback = @intCast(i);
     }
-    return fallback;
+    return preferred_fallback orelse required_fallback;
 }
 
 test "ranges stay inside their buffer without overflow" {
@@ -176,13 +182,24 @@ test "memory types honor the buffer's bits, required flags and preferred flags" 
     props.memoryTypes[0].propertyFlags = host_visible | host_coherent;
     props.memoryTypes[1].propertyFlags = device_local;
     props.memoryTypes[2].propertyFlags = host_visible | host_coherent | host_cached;
-    try std.testing.expectEqual(@as(?u32, 1), memoryType(&props, 0b111, device_local, 0));
-    try std.testing.expectEqual(@as(?u32, 2), memoryType(&props, 0b111, host_visible, host_coherent | host_cached));
-    try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b011, host_visible, host_coherent | host_cached));
-    try std.testing.expectEqual(@as(?u32, null), memoryType(&props, 0b010, host_visible, 0));
-    try std.testing.expectEqual(@as(?u32, null), memoryType(&props, 0b101, device_local, 0));
+    try std.testing.expectEqual(@as(?u32, 1), memoryType(&props, 0b111, device_local, 0, 0));
+    try std.testing.expectEqual(@as(?u32, 2), memoryType(&props, 0b111, host_visible, host_coherent | host_cached, 0));
+    try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b011, host_visible, host_coherent | host_cached, 0));
+    try std.testing.expectEqual(@as(?u32, null), memoryType(&props, 0b010, host_visible, 0, 0));
+    try std.testing.expectEqual(@as(?u32, null), memoryType(&props, 0b101, device_local, 0, 0));
     props.memoryTypeCount = 2;
-    try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b111, host_visible, host_coherent | host_cached));
+    try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b111, host_visible, host_coherent | host_cached, 0));
     props.memoryTypeCount = 99;
-    try std.testing.expectEqual(@as(?u32, 2), memoryType(&props, 0b111, host_visible, host_coherent | host_cached));
+    try std.testing.expectEqual(@as(?u32, 2), memoryType(&props, 0b111, host_visible, host_coherent | host_cached, 0));
+}
+
+test "device buffers prefer local-only memory over a smaller host-visible BAR heap" {
+    var props = std.mem.zeroes(c.VkPhysicalDeviceMemoryProperties);
+    props.memoryTypeCount = 3;
+    props.memoryTypes[0].propertyFlags = device_local | host_visible | host_coherent;
+    props.memoryTypes[1].propertyFlags = device_local;
+    props.memoryTypes[2].propertyFlags = host_visible | host_coherent;
+    try std.testing.expectEqual(@as(?u32, 1), memoryType(&props, 0b111, device_local, 0, host_visible));
+    props.memoryTypeCount = 1;
+    try std.testing.expectEqual(@as(?u32, 0), memoryType(&props, 0b111, device_local, 0, host_visible));
 }
