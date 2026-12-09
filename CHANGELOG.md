@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Vulkan `qwen4_gdn` subgroup-shuffle reductions** (#7280, @joshuaswarren): replace shared-memory reduction trees in `qwen4_gdn.comp` with subgroup-shuffle reductions gated on `vk.subgroup.lanes32` and compute subgroup basic/shuffle support.
+
 - **Opt-in HTTP 400 for pre-stream context refusals** (#7298, @joshuaswarren): add `TF_CONTEXT_LENGTH_HTTP=1` (default off) to answer pre-stream `context_length_exceeded` refusals on streamed endpoints with HTTP 400 JSON instead of an SSE error event (refs #7279).
 
 - **Unified-memory CUDA cold-open settle** (#7299, @joshuaswarren): re-read `/proc/meminfo` + per-CPU free pages on cold CUDA open while unified-memory free bytes are still climbing (up to 30 s, logging each reading), leaving switch preflight and post-load probes sleep-free (fixes #7189).
