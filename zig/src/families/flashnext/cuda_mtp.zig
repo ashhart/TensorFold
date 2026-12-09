@@ -298,6 +298,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer h.norm_e.free();
                 h.norm_h = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nh));
                 errdefer h.norm_h.free();
+                // one-thread head load: thread-local window, and the NVFP4 experts never pack through dense or denseFor
                 const recode_window = try @import("cuda_projection.zig").MtpWindow.begin();
                 defer recode_window.reset();
                 h.fc_e = try fc(gpa, driver, &store, &buf, "language_model.mtp.fc_embedding");
