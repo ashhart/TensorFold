@@ -196,6 +196,30 @@ test "stable profile: Gemma 4, Spark2.5, LFM2.5 and LFM3 paging is off only for 
     try t.expect(!p.entry(.TENSORFOLD_LFM3_KV_PAGES).applies("lfm3", "metal"));
 }
 
+test "stable profile: the CUDA graph-off switches report only exact zero in their served scopes" {
+    const cases = .{
+        .{ .name = "TENSORFOLD_KOLIBRI_GRAPHS", .families = &.{ "kolibri1", "kolibri1_1" } },
+        .{ .name = "TENSORFOLD_GEMMA4_GRAPHS", .families = &.{ "gemma4", "gemma4_unified" } },
+        .{ .name = "TENSORFOLD_SPARK_GRAPHS", .families = &.{"spark2_5"} },
+        .{ .name = "TENSORFOLD_DORY_GRAPHS", .families = &.{"dory"} },
+    };
+    inline for (cases) |c| {
+        const id = p.registered(c.name) orelse return error.MissingProfileSwitch;
+        const e = p.entry(id);
+        try t.expectEqual(p.Syntax.count, e.syntax);
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expect(e.report_values != null and e.report_values.?.len == 1 and std.mem.eql(u8, e.report_values.?[0], "0"));
+        try t.expect(e.differs("0"));
+        for ([_][]const u8{ "1", "", "00", "false", "off", " 0 ", "0\n" }) |raw| try t.expect(!e.differs(raw));
+        try t.expect(p.resolve(.stable, id, null) == null);
+        inline for (c.families) |family| {
+            try t.expect(e.applies(family, "cuda"));
+            try t.expect(!e.applies(family, "metal"));
+        }
+        try t.expect(!e.applies("unknown-model", "cuda"));
+    }
+}
+
 test "stable profile: Nemotron's paging on Metal has its own scope" {
     const e = p.entry(.TF_NEMOTRON_METAL_KV_PAGES);
     try t.expectEqual(p.Syntax.one, e.syntax);
