@@ -15,4 +15,4 @@ pub const records = head ++ @import("dsv41_fold_records.zig").records ++ @import
     @import("dsv41_fused_records.zig").records ++ @import("dsv41_route_records.zig").records ++
     @import("dsv41_dspark_records.zig").records ++
     @import("dsv41_vision_records.zig").records ++ @import("dsv41_exl3_records.zig").records ++
-    @import("dsv41_exl3_rows_records.zig").records;
+    @import("dsv41_exl3_rows_records.zig").records ++ @import("dsv41_exl3_fast_records.zig").records;

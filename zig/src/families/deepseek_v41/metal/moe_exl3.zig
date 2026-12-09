@@ -1,4 +1,4 @@
-//! A layer's MoE over an EXL3 pack: main's gate, route and plan, then the routed and shared experts' trellises.
+//! DeepSeek-V4.1 EXL3 MoE: fast Metal 3.2 indirect MoE + epilogues + gate_fast, or exact TwoSum fallback.
 const mtl = @import("metal");
 const ctx_ = @import("ctx.zig");
 const weights = @import("weights.zig");
@@ -10,6 +10,7 @@ const g = pipelines.glue;
 const ex = pipelines.experts;
 const f = pipelines.fused;
 const lane = pipelines.exl3;
+const gf = pipelines.gate_fast;
 const cv = ctx_.cv;
 
 /// moe.zig's `encodeWith` on the trellises: each expert reads act_quant(x), as the shared FP8 expert does.
@@ -18,21 +19,40 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, m: 
     const s = x.s;
     const R = x.rows;
     const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+    const rt: g.Route = .{ .logits = s.logits, .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = s.image, .picks = s.picks, .weights = s.wts };
+
+    if (p.fast) |*fp| {
+        if (lane.canFastExperts(m.experts, c.hidden, c.expert_width, sh.topk, R)) {
+            gf.encode(&x.p.gate_fast, e, cv(gf.Ref, s.hn2), cv(gf.Ref, w.gate_w), cv(gf.Ref, s.logits), .{
+                .rows = R,
+                .k = c.hidden,
+                .n = sh.experts,
+                .x_stride = c.hidden,
+                .bf16_w = 1,
+            });
+            try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
+            if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
+            g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
+            e.barrier();
+            try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
+            ex.use(e, w.backing());
+            try lane.expertsFast(fp, e, s.hq2, m.experts, s.picks, s.wts, s.sout, s.mout, s.x3, R, c.hidden, c.expert_width, sh.topk, c.swiglu_limit, true);
+            g.hcpost(&x.p.glue, e, s.mout, j.res, j.post, j.comb, j.out, R, c.hidden);
+            return;
+        }
+    }
+
     const call: ex.Call = .{ .rows = R, .k = c.hidden, .n = c.expert_width, .experts = sh.experts, .topk = sh.topk };
     try ex.check(call);
     const route: ex.Route = .{ .ids = cv(ex.Ref, s.picks), .weights = cv(ex.Ref, s.wts), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
-    const rt: g.Route = .{ .logits = s.logits, .bias = w.gate_b, .bias_vl = w.gate_bvl orelse w.gate_b, .image = s.image, .picks = s.picks, .weights = s.wts };
-    // the gate's fp32 logits of the bf16 weight; the shared w1 and w3 with their clamped SwiGLU and its act_quant
     try g.mv(&x.p.glue, e, s.hn2, w.gate_w, s.logits, R, c.hidden, sh.experts, true);
     try lane.gateUp(p, e, m.m.shared[0], m.m.shared[2], s.hq2, s.sact, s.sactq, R, c.swiglu_limit, s.x3);
     if (fin) |mx| f.mixFinish(&x.p.fused, e, mx, R);
-    // sqrt(softplus) + bias, top-k, weights times the route scale; then the routed plan
     g.route(sh.route, e, rt, R, sh.topk, c.routed_scale);
     e.barrier();
     ex.use(e, w.backing());
     ex.plan(&x.p.experts, e, route, call);
     e.barrier();
-    // gate/up with the route weight inside, down into experts.zig's layout; the shared w2; the join
     try lane.experts(p, e, s.hq2, m.experts, route, s.act, s.eout, s.x3, call, c.swiglu_limit);
     try x.x3Proj(e, m.m.shared[1], s.sactq, s.sout, false);
     moe.join(x, e, sh, j, call);

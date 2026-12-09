@@ -38,6 +38,8 @@ pub const compress = segs_h ++ @embedFile("compress.metal");
 pub const mv = @embedFile("mv.metal");
 /// DeepSeek-V4.1 prompt matvecs on simdgroup MMA: bit-identical to mv.metal.
 pub const mv_mma = @embedFile("mv_mma.metal");
+/// DeepSeek-V4.1 vectorized multi-row router gate (4 warps/TG, ushort4 loads, zero TG mem, bf16 & f16 weights).
+pub const gate_fast = @embedFile("gate_fast.metal");
 /// DeepSeek-V4.1 candidate blocks: block maxima, the newest block pinned, an exact top-2048 as a byte mask.
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.

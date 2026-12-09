@@ -123,7 +123,9 @@ pub const Boot = struct {
         errdefer b.device.deinit();
         b.queue = try openQueue(b.device, b.device.hasMetal4());
         errdefer b.queue.deinit();
-        b.p = try pipelines.Pipelines.load(a, b.device, c);
+        const exl3_fast_on = try environment.read(bool, "TF_EXL3_FAST", true);
+        const exl3_moe128 = try environment.read(?bool, "TF_EXL3_FAST_MOE128", null);
+        b.p = try pipelines.Pipelines.loadWith(a, b.device, c, .{ .exl3_fast = exl3_fast_on, .exl3_moe128 = exl3_moe128 });
         errdefer b.p.deinit();
         var pack = if (o.bound) |bn| try host.pack.Pack.openBound(a, io, bn) else try host.pack.Pack.open(a, io, dir);
         defer pack.deinit();
