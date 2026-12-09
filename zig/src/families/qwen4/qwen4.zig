@@ -173,6 +173,7 @@ test {
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("loop4hc_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
+    _ = @import("metal_hc_slice_test.zig");
     _ = @import("safetensors_moe_test.zig");
     _ = @import("metal_q8_test.zig");
     _ = @import("hybrid_ngram");

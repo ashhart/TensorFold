@@ -286,9 +286,11 @@ test "Qwen4 EXL3 Mia-AiLab: config variants, dual-backend admission, inline BF16
         "{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":\"always\",\"bits\":3,\"expert_bpw\":2.6667,\"head_bits\":6,\"quantized_scope\":\"full_16gb\",\"mtp_quantized\":true,\"quantizer_identity\":{\"has_post_ldlq_sv\":true}}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":\"always\",\"bits\":4,\"expert_bpw\":4.0,\"head_bits\":8,\"quantized_scope\":\"full_16gb\",\"mtp_quantized\":true}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}",
+        "{\"quant_method\":\"exl3\",\"codebook\":\"mul1\",\"out_scales\":true}",
+        "{\"quant_method\":\"exl3\",\"codebook\":\"mul1\",\"out_scales\":false}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"inst3\"}",
     };
-    const expected_cb = [_]exl3.Codebook{ .mcg, .mcg, .mcg, .mul1, .inst3 };
+    const expected_cb = [_]exl3.Codebook{ .mcg, .mcg, .mcg, .mul1, .mul1, .mul1, .inst3 };
     for (variants, expected_cb) |qjson, cb| {
         var p: cfg.Problem = .{};
         var c = try cfg.parse(a, try miaConfig(mem, qjson), &p);
@@ -321,6 +323,7 @@ test "Qwen4 EXL3 Mia-AiLab: config variants, dual-backend admission, inline BF16
         "{\"quant_method\":\"exl3\"}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"bogus\"}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":\"bogus\"}",
+        "{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":123}",
         "{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"activation_quant_algo\":\"FP8\"}",
     }) |bad_q| {
         var p: cfg.Problem = .{};
