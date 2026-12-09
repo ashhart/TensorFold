@@ -75,6 +75,12 @@ pub const Kernels = struct {
         try g.validate();
         const d = storage.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
+        // sum/mix reductions use subgroup shuffles over a guaranteed 32-lane span.
+        const subgroup_ops = d.v11.subgroupSupportedOperations;
+        const subgroup_want = vk.c.VK_SUBGROUP_FEATURE_BASIC_BIT | vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (d.v11.subgroupSupportedStages & vk.c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return error.MissingFeature;
+        if (subgroup_ops & subgroup_want != subgroup_want) return error.MissingFeature;
+        if (!vk.subgroup.lanes32(d.features, d.v11, d.v13, .{ 256, 1, 1 })) return error.MissingFeature;
         var k: Kernels = .{ .storage = storage, .geometry = g, .round_product = round_product };
         var built: usize = 0;
         errdefer for (k.pipes[0..built]) |*pipe| pipe.deinit();

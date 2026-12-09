@@ -1,6 +1,8 @@
 #version 460
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 
 layout(local_size_x = 256) in;
 layout(push_constant, std430) uniform Params {
@@ -39,7 +41,7 @@ float silu(float value) {
 #if defined(Q4_HC_SUM)
 layout(set = 0, binding = 0, std430) readonly buffer Residual { uint16_t v[]; } h;
 layout(set = 0, binding = 1, std430) writeonly buffer Sums { float v[]; } sums;
-shared float partial[256];
+shared float partial[8];
 
 void main() {
     uint t = gl_LocalInvocationID.x;
@@ -47,19 +49,17 @@ void main() {
     uint chunk = gl_WorkGroupID.x;
     uint stream = gl_WorkGroupID.z;
     float x = widen(h.v[p.at[0] + (row * p.streams + stream) * p.width + chunk * 256u + t]);
-    partial[t] = x * x;
-    barrier();
-    // Reproduce the eight logical 32-wide butterfly roots on wave32 and wave64 devices.
-    for (uint span = 16u; span > 0u; span >>= 1u) {
-        if ((t & 31u) < span) {
-            precise float pair = partial[t] + partial[t + span];
-            partial[t] = pair;
-        }
-        barrier();
+    // Xor butterfly pairs the same lanes the stride tree did, so subgroup
+    // lane zero's sum carries the old partial[t] bits exactly.
+    precise float group_sum = x * x;
+    for (uint mask = 16u; mask > 0u; mask >>= 1u) {
+        group_sum += subgroupShuffleXor(group_sum, mask);
     }
+    if ((t & 31u) == 0u) partial[t / 32u] = group_sum;
+    barrier();
     if (t == 0u) {
         precise float total = 0.0;
-        for (uint group = 0u; group < 8u; ++group) total += partial[group * 32u];
+        for (uint group = 0u; group < 8u; ++group) total += partial[group];
         sums.v[p.at[1] + (row * (p.width / 256u) + chunk) * p.streams + stream] = total;
     }
 }
@@ -68,22 +68,19 @@ layout(set = 0, binding = 0, std430) readonly buffer Residual { uint16_t v[]; } 
 layout(set = 0, binding = 1, std430) readonly buffer Sums { float v[]; } sums;
 layout(set = 0, binding = 2, std430) readonly buffer Gain { float v[]; } gain;
 layout(set = 0, binding = 3, std430) writeonly buffer Normalized { uint16_t v[]; } normalized;
-shared float rinv;
 
 void main() {
-    uint t = gl_LocalInvocationID.x;
     uint row = gl_WorkGroupID.y;
     uint stream = gl_WorkGroupID.z;
     uint chunks = p.width / 256u;
-    if (t == 0u) {
-        precise float total = 0.0;
-        for (uint chunk = 0u; chunk < chunks; ++chunk) {
-            total += sums.v[p.at[1] + (row * chunks + chunk) * p.streams + stream];
-        }
-        precise float mean = total / float(p.width) + p.eps;
-        rinv = 1.0 / sqrt(mean);
+    // Every lane replays the same serial chunk sum, so each register copy
+    // holds the bits the shared rinv broadcast used to carry.
+    precise float total = 0.0;
+    for (uint chunk = 0u; chunk < chunks; ++chunk) {
+        total += sums.v[p.at[1] + (row * chunks + chunk) * p.streams + stream];
     }
-    barrier();
+    precise float mean = total / float(p.width) + p.eps;
+    float rinv = 1.0 / sqrt(mean);
     uint col = stream * p.width + gl_GlobalInvocationID.x;
     uint i = row * p.streams * p.width + col;
     precise float value = (widen(h.v[p.at[0] + i]) * rinv) * gain.v[p.at[2] + col];
@@ -94,7 +91,6 @@ layout(set = 0, binding = 0, std430) readonly buffer Up { uint16_t v[]; } up;
 layout(set = 0, binding = 1, std430) readonly buffer Normalized { uint16_t v[]; } normalized;
 layout(set = 0, binding = 2, std430) writeonly buffer Mixed { uint16_t v[]; } mixed;
 layout(set = 0, binding = 3, std430) writeonly buffer Sums { float v[]; } sums;
-shared float values[256];
 
 void main() {
     uint row = gl_WorkGroupID.y;
@@ -107,11 +103,13 @@ void main() {
     }
     uint16_t result = narrow(total / float(p.streams));
     mixed.v[p.at[2] + row * p.width + col] = result;
-    values[t] = widen(result);
-    barrier();
+    float widened = widen(result);
+    // Serial lane-order reads keep the old values[] accumulation order, so
+    // each subgroup root's sum matches the shared-memory pass bit-for-bit.
+    const uint group_base = gl_SubgroupInvocationID & ~31u;
+    precise float sum = 0.0;
+    for (uint lane = 0u; lane < 32u; ++lane) sum += subgroupShuffle(widened, group_base + lane);
     if ((t & 31u) == 0u) {
-        precise float sum = 0.0;
-        for (uint lane = 0u; lane < 32u; ++lane) sum += values[t + lane];
         sums.v[p.at[3] + row * (p.width / 32u) + col / 32u] = sum;
     }
 }
