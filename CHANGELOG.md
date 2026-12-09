@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA Qwen NVFP4: a default-off experiment runs the 6144×5120 QMMF projection's two K-slice chains in one physical CTA with the same reduction order and rounding; default output is unchanged.
+
 - Flash Next on CUDA prefill: `TF_FLASHNEXT_FACT_ROWS=128` gives the routed NVFP4 experts 128-row prompt items that share each staged weight tile, so an expert with more than 64 tokens in a chunk no longer re-reads its weights; the per-row arithmetic is unchanged; default 64 (#4500).
 
 - **Qwen3.8-27B CUDA**: run Looped Qwen3.8-27B checkpoints behind `--loop-adapter` (`TF_LOOP_ADAPTER`) and `--loops`, with a bit-for-bit host serial forward reference and self-check (#7370; carries #7108, #7109 by @philip-pentatonic).
