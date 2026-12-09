@@ -25,9 +25,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const y_bytes = exchange.clearedRows(native.world, n) * s.slots * dims * 4;
                 if (clearsY(native.world, native.rank)) try self.stream.d.check(self.stream.d.api.cuMemsetD8Async(s.y, 0, y_bytes, self.stream.handle), "cuMemsetD8Async");
                 const side = try shared.fork(self, native, n);
-                const tile: usize = if (n >= 32 and el.layer.codebook == .mul1) 32 else 16;
-                const sc = try cuda.exl3_experts.fusedScratch(s.exl3_scratch, el.layer, n, s.slots);
-                try ek.runWith(self.stream, el.layer, s.mixed, dims, .bf16, picks, 0, n, 0, sc, s.y, .{ .router = &self.k.router, .plan = plan, .tile = tile });
+                if (n >= 64 and cuda.exl3_experts.prompt.eligible(el.layer)) {
+                    const psc = try cuda.exl3_experts.prompt.scratch(s.exl3_scratch, el.layer, n, s.slots);
+                    try ek.prompt.run(ek, self.k.router, self.stream, el.layer, s.mixed, dims, picks, n, psc, plan, s.y, el.layer.experts);
+                } else {
+                    const tile: usize = if (n >= 32 and el.layer.codebook == .mul1) 32 else 16;
+                    const sc = try cuda.exl3_experts.fusedScratch(s.exl3_scratch, el.layer, n, s.slots);
+                    try ek.runWith(self.stream, el.layer, s.mixed, dims, .bf16, picks, 0, n, 0, sc, s.y, .{ .router = &self.k.router, .plan = plan, .tile = tile });
+                }
                 if (side != null) try shared.join(self, side, native, n) else try @import("cuda_shared_split.zig").NS(S).run(self, native, n);
                 if (native.world != 1) {
                     const collective = self.m.collective orelse return error.TensorParallelUnavailable;
