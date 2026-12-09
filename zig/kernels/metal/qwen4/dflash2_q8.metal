@@ -17,11 +17,13 @@ struct Qwen4DfChar8 { char4 a, b; };
   if (g >= groups || row >= a.n) return;
   const size_t base = (size_t)row * a.k + (size_t)g * 64u + 2u * lane;
   const float w0 = float(W[base]), w1 = float(W[base + 1u]);
+  const bool has_nan = simd_any(isnan(w0) || isnan(w1));
+  const bool has_inf = simd_any(isinf(w0) || isinf(w1));
   const float am = simd_max(max(fabs(w0), fabs(w1)));
-  const float sc = am > 0.0f ? (am / 127.0f) : 0.0f;
-  const float inv = am > 0.0f ? (127.0f / am) : 0.0f;
-  const int q0 = int(clamp(rint(w0 * inv), -127.0f, 127.0f));
-  const int q1 = int(clamp(rint(w1 * inv), -127.0f, 127.0f));
+  const float sc = has_nan ? NAN : (has_inf ? INFINITY : (am > 0.0f ? (am / 127.0f) : 0.0f));
+  const float inv = (!has_nan && !has_inf && am > 0.0f) ? (127.0f / am) : 0.0f;
+  const int q0 = has_nan ? 1 : (has_inf ? (isinf(w0) ? (w0 > 0.0f ? 127 : -127) : 0) : int(clamp(rint(w0 * inv), -127.0f, 127.0f)));
+  const int q1 = has_nan ? 1 : (has_inf ? (isinf(w1) ? (w1 > 0.0f ? 127 : -127) : 0) : int(clamp(rint(w1 * inv), -127.0f, 127.0f)));
   const int q2 = simd_shuffle_down(q0, 1u);
   const int q3 = simd_shuffle_down(q1, 1u);
   if ((lane & 1u) == 0u) {
@@ -30,7 +32,12 @@ struct Qwen4DfChar8 { char4 a, b; };
   if (lane == 0u) S[(size_t)row * groups + g] = sc;
 }
 
-// Multi-row Q8 GEMV: 1 col/SG with K-unroll-2 (halves accumulator registers and doubles TG occupancy).
+inline float df_q8_scaled_dot8(float4 w0, float4 w1, float s, float4 x0, float4 x1) {
+  const float d = dot(w0, x0) + dot(w1, x1);
+  return (isinf(s) && d == 0.0f && !any(w0 != 0.0f) && !any(w1 != 0.0f)) ? 0.0f : (d * s);
+}
+
+// Multi-row Q8 GEMV: 1 col/SG with K-unroll-2 (bit-exact with qwen4_df_q8_gemv_r1).
 template <uint ROWS, bool FULL>
 inline void df_q8_gemv_chunk(
     const device bfloat* X, const device Qwen4DfChar8* wq, const device float* sc,
@@ -48,12 +55,12 @@ inline void df_q8_gemv_chunk(
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki0;
-      acc[r] = fma(dot(w0a, float4(*(const device bfloat4*)xr)) + dot(w0b, float4(*(const device bfloat4*)(xr + 4u))), s0, acc[r]);
+      acc[r] += df_q8_scaled_dot8(w0a, w0b, s0, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki0 + 256u;
-      acc[r] = fma(dot(w1a, float4(*(const device bfloat4*)xr)) + dot(w1b, float4(*(const device bfloat4*)(xr + 4u))), s1, acc[r]);
+      acc[r] += df_q8_scaled_dot8(w1a, w1b, s1, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
   }
   for (; k0 < a.k; k0 += 256u) {
@@ -64,7 +71,7 @@ inline void df_q8_gemv_chunk(
     #pragma unroll
     for (uint r = 0u; r < ROWS; ++r) {
       const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki;
-      acc[r] = fma(dot(wa, float4(*(const device bfloat4*)xr)) + dot(wb, float4(*(const device bfloat4*)(xr + 4u))), s, acc[r]);
+      acc[r] += df_q8_scaled_dot8(wa, wb, s, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
     }
   }
   #pragma unroll
@@ -123,11 +130,11 @@ DF_Q8_GEMV_KERNEL(qwen4_df_q8_gemv_r8, 8u)
     const float4 x1 = float4(*(const device bfloat4*)(X + ki + 4u));
     const Qwen4DfChar8 c0 = wq0[(k0 >> 3) + lane];
     const float s0 = sc0[(k0 >> 6) + (lane >> 3)];
-    acc0 = fma(dot(float4(c0.a), x0) + dot(float4(c0.b), x1), s0, acc0);
+    acc0 += df_q8_scaled_dot8(float4(c0.a), float4(c0.b), s0, x0, x1);
     if (has1) {
       const Qwen4DfChar8 c1 = wq1[(k0 >> 3) + lane];
       const float s1 = sc1[(k0 >> 6) + (lane >> 3)];
-      acc1 = fma(dot(float4(c1.a), x0) + dot(float4(c1.b), x1), s1, acc1);
+      acc1 += df_q8_scaled_dot8(float4(c1.a), float4(c1.b), s1, x0, x1);
     }
   }
   const float r0 = simd_sum(acc0), r1 = simd_sum(acc1);
@@ -156,7 +163,7 @@ inline void df_q8_ksplit_chunk(
       for (uint r = 0u; r < ROWS; ++r) {
         const uint rr = FULL ? r : min(r, active - 1u);
         const device bfloat* xr = X + ulong(base_r + rr) * a.k + ki;
-        acc[r] = fma(dot(w0, float4(*(const device bfloat4*)xr)) + dot(w1, float4(*(const device bfloat4*)(xr + 4u))), s, acc[r]);
+        acc[r] += df_q8_scaled_dot8(w0, w1, s, float4(*(const device bfloat4*)xr), float4(*(const device bfloat4*)(xr + 4u)));
       }
     }
   }
@@ -201,60 +208,21 @@ DF_Q8_KSPLIT_KERNEL(qwen4_df_q8_ksplit_r1, 1u)
 DF_Q8_KSPLIT_KERNEL(qwen4_df_q8_ksplit_r4, 4u)
 DF_Q8_KSPLIT_KERNEL(qwen4_df_q8_ksplit_r8, 8u)
 
-// Fused Q8 gate + up + SwiGLU for 8-row draft block: FULL unroll, parametric SGs (128t), reads X once.
-template <bool FULL>
-inline void df_q8_gu_chunk(
-    const device bfloat* X, const device Qwen4DfChar8* wgq, const device float* sbg,
-    const device Qwen4DfChar8* wuq, const device float* sbu, device bfloat* A,
-    constant Qwen4DfQArgs& a, uint j, uint lane, uint base_r, uint active) {
-  float ag[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-  float au[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-  for (uint k0 = 0u; k0 < a.k; k0 += 256u) {
-    const uint wi = (k0 >> 3) + lane, si = (k0 >> 6) + (lane >> 3);
-    const Qwen4DfChar8 cg = wgq[wi], cu = wuq[wi];
-    const float sgv = sbg[si], suv = sbu[si];
-    const float4 wg0 = float4(cg.a), wg1 = float4(cg.b);
-    const float4 wu0 = float4(cu.a), wu1 = float4(cu.b);
-    const uint ki = k0 + 8u * lane;
-    #pragma unroll
-    for (uint r = 0u; r < 8u; ++r) {
-      const device bfloat* xr = X + ulong(base_r + (FULL ? r : min(r, active - 1u))) * a.k + ki;
-      const float4 x0 = float4(*(const device bfloat4*)xr);
-      const float4 x1 = float4(*(const device bfloat4*)(xr + 4u));
-      ag[r] = fma(dot(wg0, x0) + dot(wg1, x1), sgv, ag[r]);
-      au[r] = fma(dot(wu0, x0) + dot(wu1, x1), suv, au[r]);
+inline void df_topk16_insert(
+    float v, uint j, threadgroup float* vals, threadgroup uint* ids,
+    thread float& cur_min, thread uint& cur_id, thread uint& cur_pos, thread bool& has_nan) {
+  if (isnan(v)) { has_nan = true; return; }
+  if (v > cur_min || (v == cur_min && j < cur_id)) {
+    vals[cur_pos] = v;
+    ids[cur_pos] = j;
+    float mn = vals[0];
+    uint mid = ids[0], mp = 0u;
+    for (uint m = 1u; m < 16u; ++m) {
+      if (vals[m] < mn || (vals[m] == mn && ids[m] > mid)) { mn = vals[m]; mid = ids[m]; mp = m; }
     }
-  }
-  #pragma unroll
-  for (uint r = 0u; r < 8u; ++r) {
-    const float g = float(bfloat(simd_sum(ag[r])));
-    const float u = float(bfloat(simd_sum(au[r])));
-    if (lane == 0u && r < active) {
-      const float e = precise::exp(-fabs(g)), y = 1.0f / (1.0f + e);
-      const float s = g < 0.0f ? e * y : y;
-      A[ulong(base_r + r) * a.ldy + j] = bfloat(float(bfloat(g * s)) * u);
-    }
-  }
-}
-
-[[kernel, max_total_threads_per_threadgroup(128)]] void qwen4_df_q8_gu_silu_r8(
-    const device bfloat* X [[buffer(0)]],
-    const device Qwen4DfChar8* Wgq [[buffer(1)]], const device float* Sg [[buffer(2)]],
-    const device Qwen4DfChar8* Wuq [[buffer(3)]], const device float* Su [[buffer(4)]],
-    device bfloat* A [[buffer(5)]], constant Qwen4DfQArgs& a [[buffer(6)]],
-    uint tg [[threadgroup_position_in_grid]], uint sgs [[simdgroups_per_threadgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint j = tg * sgs + sg;
-  if (a.rows == 0u || j >= a.n) return;
-  const uint kw = a.k >> 3, kg = a.k >> 6;
-  const device Qwen4DfChar8* wgq = Wgq + ulong(j) * kw;
-  const device float* sbg = Sg + ulong(j) * kg;
-  const device Qwen4DfChar8* wuq = Wuq + ulong(j) * kw;
-  const device float* sbu = Su + ulong(j) * kg;
-  for (uint base_r = 0u; base_r < a.rows; base_r += 8u) {
-    const uint active = min(8u, a.rows - base_r);
-    if (active == 8u) df_q8_gu_chunk<true>(X, wgq, sbg, wuq, sbu, A, a, j, lane, base_r, 8u);
-    else df_q8_gu_chunk<false>(X, wgq, sbg, wuq, sbu, A, a, j, lane, base_r, active);
+    cur_min = mn;
+    cur_id = mid;
+    cur_pos = mp;
   }
 }
 
@@ -271,8 +239,11 @@ inline void df_q8_gu_chunk(
     #pragma unroll
     for (uint r = 0u; r < 7u; ++r) { sv[sg][r][lane] = -INFINITY; si[sg][r][lane] = 0xffffffffu; }
   }
+  simdgroup_barrier(mem_flags::mem_threadgroup);
   float cur_min[7] = { -INFINITY, -INFINITY, -INFINITY, -INFINITY, -INFINITY, -INFINITY, -INFINITY };
+  uint cur_id[7] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
   uint cur_pos[7] = { 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+  bool row_nan[7] = { false, false, false, false, false, false, false };
   const uint chunk_sz = (a.n + a.chunks - 1u) / a.chunks;
   const uint beg = tg * chunk_sz;
   const uint end = min(beg + chunk_sz, a.n);
@@ -297,8 +268,8 @@ inline void df_q8_gu_chunk(
         const device bfloat* xr = X + ulong(min(r, a.rows - 1u)) * a.k + ki;
         const float4 x0 = float4(*(const device bfloat4*)xr);
         const float4 x1 = float4(*(const device bfloat4*)(xr + 4u));
-        a0[r] = fma(dot(w0a, x0) + dot(w0b, x1), s0, a0[r]);
-        a1[r] = fma(dot(w1a, x0) + dot(w1b, x1), s1, a1[r]);
+        a0[r] += df_q8_scaled_dot8(w0a, w0b, s0, x0, x1);
+        a1[r] += df_q8_scaled_dot8(w1a, w1b, s1, x0, x1);
       }
     }
     #pragma unroll
@@ -306,41 +277,42 @@ inline void df_q8_gu_chunk(
       const float v0 = simd_sum(a0[r]);
       const float v1 = has1 ? simd_sum(a1[r]) : -INFINITY;
       if (lane == 0u && r < a.rows) {
-        if (v0 > cur_min[r]) {
-          sv[sg][r][cur_pos[r]] = v0; si[sg][r][cur_pos[r]] = j0;
-          float mn = sv[sg][r][0]; uint mp = 0u;
-          for (uint m = 1u; m < 16u; ++m) if (sv[sg][r][m] < mn) { mn = sv[sg][r][m]; mp = m; }
-          cur_min[r] = mn; cur_pos[r] = mp;
-        }
-        if (has1 && v1 > cur_min[r]) {
-          sv[sg][r][cur_pos[r]] = v1; si[sg][r][cur_pos[r]] = j1;
-          float mn = sv[sg][r][0]; uint mp = 0u;
-          for (uint m = 1u; m < 16u; ++m) if (sv[sg][r][m] < mn) { mn = sv[sg][r][m]; mp = m; }
-          cur_min[r] = mn; cur_pos[r] = mp;
-        }
+        df_topk16_insert(v0, j0, sv[sg][r], si[sg][r], cur_min[r], cur_id[r], cur_pos[r], row_nan[r]);
+        if (has1) df_topk16_insert(v1, j1, sv[sg][r], si[sg][r], cur_min[r], cur_id[r], cur_pos[r], row_nan[r]);
       }
+    }
+  }
+  if (lane == 0u) {
+    for (uint r = 0u; r < a.rows; ++r) {
+      if (row_nan[r]) { sv[sg][r][0] = NAN; si[sg][r][0] = 0u; }
     }
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (sg < a.rows) {
     float lv[4]; uint li[4];
+    bool lane_nan = false;
     #pragma unroll
     for (uint c = 0u; c < 4u; ++c) {
       const uint idx = lane + c * 32u;
       lv[c] = sv[idx >> 4][sg][idx & 15u];
       li[c] = si[idx >> 4][sg][idx & 15u];
+      if (isnan(lv[c])) lane_nan = true;
     }
     const size_t out_base = ((size_t)sg * a.chunks + tg) * a.top;
-    for (uint m = 0u; m < a.top; ++m) {
-      float bv = lv[0]; uint bi = li[0], bp = 0u;
-      #pragma unroll
-      for (uint c = 1u; c < 4u; ++c) {
-        if (lv[c] > bv || (lv[c] == bv && li[c] < bi)) { bv = lv[c]; bi = li[c]; bp = c; }
+    if (simd_any(lane_nan)) {
+      if (lane < a.top) { VOUT[out_base + lane] = NAN; IOUT[out_base + lane] = 0u; }
+    } else {
+      for (uint m = 0u; m < a.top; ++m) {
+        float bv = lv[0]; uint bi = li[0], bp = 0u;
+        #pragma unroll
+        for (uint c = 1u; c < 4u; ++c) {
+          if (lv[c] > bv || (lv[c] == bv && li[c] < bi)) { bv = lv[c]; bi = li[c]; bp = c; }
+        }
+        const float gm = simd_max(bv);
+        const uint gi = simd_min(bv == gm ? bi : 0xffffffffu);
+        if (bi == gi && gi != 0xffffffffu) { lv[bp] = -INFINITY; li[bp] = 0xffffffffu; }
+        if (lane == 0u) { VOUT[out_base + m] = gm; IOUT[out_base + m] = gi; }
       }
-      const float gm = simd_max(bv);
-      const uint gi = simd_min(bv == gm ? bi : 0xffffffffu);
-      if (bi == gi) lv[bp] = -INFINITY;
-      if (lane == 0u) { VOUT[out_base + m] = gm; IOUT[out_base + m] = gi; }
     }
   }
 }
@@ -358,10 +330,25 @@ inline void df_q8_gu_chunk(
   float lv[24];
   uint li[24];
   uint cnt = 0u;
+  bool local_nan = false;
   for (uint idx = t; idx < p.n && cnt < 24u; idx += 256u) {
-    lv[cnt] = VIN[base + idx];
+    const float v = VIN[base + idx];
+    if (isnan(v)) local_nan = true;
+    lv[cnt] = v;
     li[cnt] = IIN[base + idx];
     ++cnt;
+  }
+  const bool sg_has_nan = simd_any(local_nan);
+  if (lane == 0u) sg_v[sg] = sg_has_nan ? NAN : 0.0f;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u) {
+    const bool any_nan = simd_any(lane < 8u && isnan(sg_v[lane]));
+    if (lane == 0u) sg_v[0] = any_nan ? NAN : 0.0f;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (isnan(sg_v[0])) {
+    if (t < p.k) { VOUT[(size_t)row * p.k + t] = NAN; IOUT[(size_t)row * p.k + t] = 0u; }
+    return;
   }
   for (uint m = 0u; m < p.k; ++m) {
     float bv = -INFINITY;
@@ -385,6 +372,6 @@ inline void df_q8_gu_chunk(
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (cnt > 0u && bi == sg_i[0]) lv[bp] = -INFINITY;
+    if (cnt > 0u && bi == sg_i[0] && sg_i[0] != 0xffffffffu) { lv[bp] = -INFINITY; li[bp] = 0xffffffffu; }
   }
 }

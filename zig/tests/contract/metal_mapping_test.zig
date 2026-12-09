@@ -155,12 +155,24 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
     var nax_count: usize = 0;
     var base_count: usize = 0;
     var q8_count: usize = 0;
+    var df_nax_count: usize = 0;
+    var df_base_count: usize = 0;
     for (registry.all_metal) |d| {
         if (std.mem.startsWith(u8, d.name, "qwen4-native nax ")) {
             try launches.requireMapped(d);
             try std.testing.expect(!launches.supported(.{ .units = false }, d));
             try std.testing.expect(launches.supported(.{ .units = true }, d));
             nax_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native dflash2 nax ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            df_nax_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native dflash2 q8 ") or std.mem.startsWith(u8, d.name, "qwen4-native dflash2 q6 ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            df_base_count += 1;
         } else if (std.mem.startsWith(u8, d.name, "qwen4-native q8 ")) {
             try launches.requireMapped(d);
             try std.testing.expect(launches.supported(.{ .units = false }, d));
@@ -176,4 +188,6 @@ test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launc
     try std.testing.expectEqual(@as(usize, 47), nax_count);
     try std.testing.expectEqual(@as(usize, 41), q8_count);
     try std.testing.expectEqual(@as(usize, 44), base_count);
+    try std.testing.expectEqual(@as(usize, 1), df_nax_count);
+    try std.testing.expectEqual(@as(usize, 11), df_base_count);
 }

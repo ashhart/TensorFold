@@ -16,10 +16,14 @@ pub const HeadTopkArgs = extern struct { rows: u32, n: u32, k: u32, chunks: u32,
 pub const TopkP2Args = extern struct { rows: u32, n: u32, k: u32 };
 
 const q_names = [_][:0]const u8{
-    "qwen4_df_quant_q8",     "qwen4_df_q8_gemv_r1",   "qwen4_df_q8_gemv_r4",   "qwen4_df_q8_gemv_r8",
-    "qwen4_df_q8_ksplit_r1", "qwen4_df_q8_ksplit_r4", "qwen4_df_q8_ksplit_r8", "qwen4_df_q8_gu_silu_r8",
-    "qwen4_df_q8_head_topk", "qwen4_df_topk_p2",
+    "qwen4_df_quant_q8",     "qwen4_df_q8_gemv_r1",   "qwen4_df_q8_gemv_r4",
+    "qwen4_df_q8_gemv_r8",   "qwen4_df_q8_ksplit_r1", "qwen4_df_q8_ksplit_r4",
+    "qwen4_df_q8_ksplit_r8", "qwen4_df_q8_head_topk", "qwen4_df_topk_p2",
 };
+const q_tg_threads = [_]usize{ 32, 128, 64, 64, 128, 128, 128, 256, 256 };
+comptime {
+    if (q_tg_threads.len != q_names.len) @compileError("dflash2 q8 tg_threads length mismatch");
+}
 const QKernel = enum {
     quant_q8,
     q8_r1,
@@ -28,7 +32,6 @@ const QKernel = enum {
     q8_ks_r1,
     q8_ks_r4,
     q8_ks_r8,
-    q8_gu_silu_r8,
     q8_head_topk,
     topk_p2,
 };
@@ -74,20 +77,20 @@ pub fn Quant(comptime M: type) type {
         bf16_to_f16: M.Pipeline,
         quant: M.Pipeline,
         head_topk: M.Pipeline,
-        fn load(device: M.Device) ?@This() {
-            if (!device.tensorUnits()) return null;
+        fn load(device: M.Device) !@This() {
+            if (!device.tensorUnits()) return error.Unsupported;
             const opts: M.CompileOptions = .{ .language = M.CompileOptions.mlx().language, .math_functions = .precise };
-            const lib = M.Library.fromSourceNoLog(device, q6_nax_source, opts) catch return null;
+            const lib = try M.Library.fromSourceNoLog(device, q6_nax_source, opts);
             defer lib.deinit();
-            const bf16_to_f16 = M.Pipeline.initOptional(device, lib, "qwen4_df_bf16_to_f16", false) catch return null;
+            const bf16_to_f16 = try M.Pipeline.initOptional(device, lib, "qwen4_df_bf16_to_f16", false);
             errdefer bf16_to_f16.deinit();
-            const quant = M.Pipeline.initOptional(device, lib, "qwen4_df_quant_q6_nax", false) catch return null;
+            if (bf16_to_f16.simdWidth() != 32 or bf16_to_f16.maxThreads() < 256) return error.PipelineLimit;
+            const quant = try M.Pipeline.initOptional(device, lib, "qwen4_df_quant_q6_nax", false);
             errdefer quant.deinit();
-            const head_topk = M.Pipeline.initOptional(device, lib, "qwen4_df_q6_nax_head_topk", false) catch return null;
-            if (bf16_to_f16.maxThreads() < 256 or quant.maxThreads() < 32 or head_topk.maxThreads() < 128) {
-                head_topk.deinit();
-                return null;
-            }
+            if (quant.simdWidth() != 32 or quant.maxThreads() < 32) return error.PipelineLimit;
+            const head_topk = try M.Pipeline.initOptional(device, lib, "qwen4_df_q6_nax_head_topk", false);
+            errdefer head_topk.deinit();
+            if (head_topk.simdWidth() != 32 or head_topk.maxThreads() < 128) return error.PipelineLimit;
             return .{ .bf16_to_f16 = bf16_to_f16, .quant = quant, .head_topk = head_topk };
         }
         fn deinit(p: *@This()) void {
@@ -120,18 +123,27 @@ pub fn Quant(comptime M: type) type {
         allocs: std.ArrayList(B.Buffer) = .empty,
 
         pub fn load(a: std.mem.Allocator, b: *B) !Self {
+            if (comptime @hasDecl(M, "objc") and @hasDecl(M.objc, "Pool")) {
+                const pool = M.objc.Pool.push();
+                defer pool.pop();
+                return loadInner(a, b);
+            }
+            return loadInner(a, b);
+        }
+
+        fn loadInner(a: std.mem.Allocator, b: *B) !Self {
             var q: Self = .{ .a = a, .b = b };
             errdefer q.deinit();
-            const pool = M.objc.Pool.push();
-            defer pool.pop();
             const opts: M.CompileOptions = .{ .language = M.CompileOptions.mlx().language, .math_functions = .precise };
             const lib = try M.Library.fromSource(b.device, q8_source, opts);
             defer lib.deinit();
-            for (q_names, 0..) |name, i| {
-                q.q_pipes[i] = try M.Pipeline.init(b.device, lib, name, false);
+            for (q_names, q_tg_threads, 0..) |name, need, i| {
+                const p = try M.Pipeline.init(b.device, lib, name, false);
+                q.q_pipes[i] = p;
                 q.q_pipes_made += 1;
+                if (p.simdWidth() != 32 or p.maxThreads() < need) return error.PipelineLimit;
             }
-            q.nax = NaxPipes.load(b.device);
+            q.nax = NaxPipes.load(b.device) catch null;
             return q;
         }
 
