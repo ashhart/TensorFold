@@ -22,6 +22,8 @@ const max_pixels: usize = 1572864;
 const max_steps: i64 = 200;
 const max_prompt_bytes = 16 * 1024;
 
+pub const Sampler = enum { euler, dpmpp_2m };
+
 pub const Args = struct {
     out: []const u8,
     prompt: []const u8,
@@ -31,6 +33,9 @@ pub const Args = struct {
     steps: usize = 50,
     guidance: f32 = 3.0,
     seed: u64 = 42,
+    sampler: Sampler = .euler,
+    teacache: f32 = 0.0,
+    cfg_stop: f32 = 1.0,
 };
 
 pub const Error = error{
@@ -48,7 +53,7 @@ pub const Error = error{
 };
 
 /// The options taken, matched on the token after `--`.
-pub const Option = enum { prompt, negative, width, height, steps, seed, guidance };
+pub const Option = enum { prompt, negative, width, height, steps, seed, guidance, sampler, teacache, @"cfg-stop" };
 
 /// Whether `token` names the pipeline's skip-layer guidance, dashed or bare: `--slg`, `--slg-layers`, `slg_scale`.
 fn skipLayer(token: []const u8) bool {
@@ -92,6 +97,19 @@ fn guidanceScale(text: []const u8) Error!f32 {
     const value = std.fmt.parseFloat(f32, text) catch return error.BadValue;
     if (!std.math.isFinite(value) or value < 1) return error.BadValue;
     return value;
+}
+
+/// A unit-interval float from 0 to 1 (teacache threshold or cfg-stop fraction).
+fn unitFraction(text: []const u8) Error!f32 {
+    const value = std.fmt.parseFloat(f32, text) catch return error.BadValue;
+    if (!std.math.isFinite(value) or value < 0 or value > 1) return error.BadValue;
+    return value;
+}
+
+fn samplerValue(text: []const u8) Error!Sampler {
+    if (std.mem.eql(u8, text, "euler")) return .euler;
+    if (std.mem.eql(u8, text, "dpmpp_2m")) return .dpmpp_2m;
+    return error.BadValue;
 }
 
 /// A prompt's text: blank unless `blank_ok` is refused, as is one past the byte cap; the trimmed text comes back.
@@ -141,6 +159,9 @@ pub fn parse(tokens: []const []const u8, refused: *?[]const u8, option: *?Option
                 .steps => args.steps = try stepCount(value),
                 .seed => args.seed = try seedValue(value),
                 .guidance => args.guidance = try guidanceScale(value),
+                .sampler => args.sampler = try samplerValue(value),
+                .teacache => args.teacache = try unitFraction(value),
+                .@"cfg-stop" => args.cfg_stop = try unitFraction(value),
             }
             // The side a refused pair names: the last one given.
             if (given == .width or given == .height) side = given;
@@ -178,6 +199,8 @@ fn valueReason(given: Option, e: Error) []const u8 {
         },
         .seed => "must be a whole number from 0",
         .guidance => "must be a finite number from 1",
+        .sampler => "must be one of: euler, dpmpp_2m",
+        .teacache, .@"cfg-stop" => "must be a finite number from 0 to 1",
         .prompt, .negative => switch (e) {
             error.EmptyPrompt => "is blank",
             else => "is longer than 16384 bytes",

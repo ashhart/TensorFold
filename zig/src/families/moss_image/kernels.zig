@@ -1,6 +1,7 @@
 //! MOSS-Image's Metal pipelines: core_qwen_vision's bf16 and fp32-sum projections, then its own source.
 const std = @import("std");
 const mtl = @import("metal");
+const sys = @import("sys");
 const sources = @import("kernel_sources");
 const frags = @import("../../core/frags.zig");
 pub const Ref = @import("../../core/qwen_vl/weights.zig").Ref;
@@ -31,6 +32,14 @@ pub const names = [_][]const u8{
     "mi_lora_a",
     "mi_lora_b",
     "mi_round_f32_bf16",
+    "mi_f32_to_bf16",
+    "mi_cfg_euler",
+    "mi_cfg_dpmpp2m",
+    "mi_sub_bf16_v4",
+    "mi_add_bf16_v4",
+    "mi_rel_l1_part",
+    "mi_copy_bf16_v4",
+    "mi_flash_attn_nax",
     "me_norm",
     "me_head",
     "me_attention",
@@ -49,11 +58,23 @@ pub const Kernels = struct {
     tower: mtl.Library,
     own: mtl.Library,
     p: [names.len]mtl.Pipeline,
+    nax_gemm: ?mtl.Pipeline = null,
+    gemm_mode: u8 = 3, // 3 = hybrid optimal (mi_nax_gemm for N<=4096, qwv_gemm for N>4096)
+    fast_attn: bool = true,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device) !Kernels {
         const src = try frags.source(device, gpa, sources.core_qwen_vision);
         defer gpa.free(src);
         var k: Kernels = undefined;
+        k.nax_gemm = null;
+        k.gemm_mode = 3;
+        k.fast_attn = true;
+        if (sys.getenv("TF_MI_GEMM")) |v| {
+            if (std.mem.eql(u8, v, "0")) k.gemm_mode = 0 else if (std.mem.eql(u8, v, "1")) k.gemm_mode = 1;
+        }
+        if (sys.getenv("TF_MI_FAST_ATTN")) |v| {
+            if (std.mem.eql(u8, v, "0")) k.fast_attn = false;
+        }
         k.tower = try mtl.Library.fromSource(device, src, mtl.CompileOptions.mlx());
         errdefer k.tower.deinit();
         const own = try frags.source(device, gpa, sources.moss_image);
@@ -66,10 +87,12 @@ pub const Kernels = struct {
             k.p[i] = try mtl.Pipeline.init(device, if (i < tower_count) k.tower else k.own, name, false);
             made += 1;
         }
+        k.nax_gemm = mtl.Pipeline.init(device, k.own, "mi_nax_gemm", false) catch null;
         return k;
     }
 
     pub fn deinit(k: *Kernels) void {
+        if (k.nax_gemm) |p| p.deinit();
         for (k.p) |p| p.deinit();
         k.own.deinit();
         k.tower.deinit();
@@ -80,8 +103,22 @@ pub const Kernels = struct {
         @compileError("no pipeline " ++ name);
     }
 
-    /// y [M, N] = x [M, K] w^T in bf16 with fp32 sums (tfp::gemm_nax), w as stored [N, K].
+    /// y [M, N] = x [M, K] w^T in bf16 with fp32 sums, selecting the fastest NAX kernel by shape.
     pub fn linear(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, w: Ref, y: Ref, M: usize, N: usize, K: usize) void {
+        const use_m4 = (k.gemm_mode == 1) or (k.gemm_mode == 3 and N <= 4096 and M >= 64);
+        if (use_m4) {
+            if (k.nax_gemm) |pipe| {
+                const params = extern struct { rows: u32, n: u32, k: u32, ldy: u32 }{
+                    .rows = @intCast(M),
+                    .n = @intCast(N),
+                    .k = @intCast(K),
+                    .ldy = @intCast(N),
+                };
+                Kernels.bind(e, pipe, &.{ x, w, y }, params);
+                e.dispatchGroups(mtl.Size.of((N + 127) / 128, (M + 63) / 64, 1), mtl.Size.of(128, 1, 1));
+                return;
+            }
+        }
         const tn = (N + 127) / 128;
         const tm = (M + 63) / 64;
         e.setPipeline(k.p[@as(usize, @intFromBool(M % 64 == 0)) * 2 + @intFromBool(N % 128 == 0)]);
@@ -93,6 +130,70 @@ pub const Kernels = struct {
         e.setBytes(std.mem.asBytes(&p), 2);
         e.setBuffer(y.buf, y.off, 3);
         e.dispatchThreads(mtl.Size.of(tn * 4 * 32, (tm + 3) / 4 * 4, 2), mtl.Size.of(32, 4, 2));
+    }
+
+    /// Vectorized bf16 copy inside the compute encoder (count elements, must be multiple of 4).
+    pub fn copyBf16(k: *const Kernels, e: mtl.ComputeEncoder, src: Ref, dst: Ref, count: usize) void {
+        const count4: u32 = @intCast(count / 4);
+        Kernels.bind(e, k.get("mi_copy_bf16_v4"), &.{ src, dst }, count4);
+        e.dispatchGroups(mtl.Size.of((count4 + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// dst = a - b in bf16 (count elements, multiple of 4).
+    pub fn subBf16(k: *const Kernels, e: mtl.ComputeEncoder, a: Ref, b: Ref, dst: Ref, count: usize) void {
+        const count4: u32 = @intCast(count / 4);
+        Kernels.bind(e, k.get("mi_sub_bf16_v4"), &.{ a, b, dst }, count4);
+        e.dispatchGroups(mtl.Size.of((count4 + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// x += res in bf16 (count elements, multiple of 4).
+    pub fn addBf16(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, res: Ref, count: usize) void {
+        const count4: u32 = @intCast(count / 4);
+        Kernels.bind(e, k.get("mi_add_bf16_v4"), &.{ x, res }, count4);
+        e.dispatchGroups(mtl.Size.of((count4 + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// Partial L1 reduction for TeaCache: writes `groups * 2` f32 values into `out`.
+    pub fn relL1Part(k: *const Kernels, e: mtl.ComputeEncoder, curr: Ref, prev: Ref, out: Ref, count: usize, groups: usize) void {
+        const count4: u32 = @intCast(count / 4);
+        Kernels.bind(e, k.get("mi_rel_l1_part"), &.{ curr, prev, out }, count4);
+        e.dispatchGroups(mtl.Size.of(groups, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// Vectorized f32 -> bf16 latent cast on GPU (count elements, must be multiple of 4).
+    pub fn f32ToBf16(k: *const Kernels, e: mtl.ComputeEncoder, src: Ref, dst: Ref, count: usize) void {
+        const count4: u32 = @intCast(count / 4);
+        Kernels.bind(e, k.get("mi_f32_to_bf16"), &.{ src, dst }, count4);
+        e.dispatchGroups(mtl.Size.of((count4 + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// GPU-resident CFG + Euler update on f32 latents.
+    pub fn cfgEuler(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, cond: Ref, uncond: Ref, preview_x: Ref, count: usize, guidance: f32, dt: f32, sigma_next: f32, write_preview: bool) void {
+        const params = extern struct { count: u32, write_preview: u32, guidance: f32, dt: f32, sigma_next: f32 }{
+            .count = @intCast(count),
+            .write_preview = @intFromBool(write_preview),
+            .guidance = guidance,
+            .dt = dt,
+            .sigma_next = sigma_next,
+        };
+        Kernels.bind(e, k.get("mi_cfg_euler"), &.{ x, cond, uncond, preview_x }, params);
+        e.dispatchGroups(mtl.Size.of((count + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+
+    /// GPU-resident CFG + 2nd-order FlowMatch DPM++ 2M update on f32 latents.
+    pub fn cfgDpm2m(k: *const Kernels, e: mtl.ComputeEncoder, x: Ref, cond: Ref, uncond: Ref, prev_v: Ref, preview_x: Ref, count: usize, guidance: f32, dt: f32, c_curr: f32, c_prev: f32, sigma_next: f32, has_prev: bool, write_preview: bool) void {
+        const params = extern struct { count: u32, write_preview: u32, has_prev: u32, guidance: f32, dt: f32, c_curr: f32, c_prev: f32, sigma_next: f32 }{
+            .count = @intCast(count),
+            .write_preview = @intFromBool(write_preview),
+            .has_prev = @intFromBool(has_prev),
+            .guidance = guidance,
+            .dt = dt,
+            .c_curr = c_curr,
+            .c_prev = c_prev,
+            .sigma_next = sigma_next,
+        };
+        Kernels.bind(e, k.get("mi_cfg_dpmpp2m"), &.{ x, cond, uncond, prev_v, preview_x }, params);
+        e.dispatchGroups(mtl.Size.of((count + 255) / 256, 1, 1), mtl.Size.of(256, 1, 1));
     }
 
     /// sum [M, N] fp32 = x [M, K] w^T (one split-K part, N % 64 = 0); caller applies bias or LoRA and rounds once.
@@ -151,6 +252,17 @@ pub const Kernels = struct {
 
     /// o = softmax(q k^T / sqrt(128)) v, every row to every row: q, k, v [count, L, 128], o rows [L, count * 128].
     pub fn attention(k: *const Kernels, e: mtl.ComputeEncoder, q: Ref, kb: Ref, vb: Ref, o: Ref, L: usize, count: usize) void {
+        if (k.fast_attn and L >= 64) {
+            const params = extern struct { L: u32, heads: u32, scale2: f32, pad0: u32 }{
+                .L = @intCast(L),
+                .heads = @intCast(count),
+                .scale2 = (1.0 / @sqrt(@as(f32, 128.0))) * 1.44269504089,
+                .pad0 = 0,
+            };
+            Kernels.bind(e, k.get("mi_flash_attn_nax"), &.{ q, kb, vb, o }, params);
+            e.dispatchGroups(mtl.Size.of((L + 63) / 64, count, 1), mtl.Size.of(128, 1, 1));
+            return;
+        }
         attend(e, k.p[attention_first + attentionForm(L)], q, kb, vb, o, L, count);
     }
 

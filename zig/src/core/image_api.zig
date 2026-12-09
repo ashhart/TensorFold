@@ -13,7 +13,11 @@ pub const ImageInfo = struct {
     progress: bool = false, // the engine calls `reportStep` after each step, so `stream` is served
     previews: bool = false, // the engine also passes a preview when `wantsPreview`, so `preview_interval` is served
     loras: bool = false, // the engine runs a request's `loras` as runtime overlays, so the field is served
+    fast_sampling: bool = false, // the engine accepts `sampler`, `teacache` and `cfg_stop`
 };
+
+/// Sampling integrator for flow-matching image models.
+pub const ImageSampler = enum { euler, dpmpp_2m };
 
 /// One runtime LoRA a request names: an adapter in the engine's LoRA folder and the strength it runs at.
 pub const LoraPick = struct { name: []const u8, scale: f32 = 1 };
@@ -52,6 +56,12 @@ pub const ImageRequest = struct {
     observer: ?ImageObserver = null,
     /// Runtime LoRAs, in order; empty runs the checkpoint's weights alone.
     loras: []const LoraPick = &.{},
+    /// Optional sampler override; null uses the engine's configured default (euler).
+    sampler: ?ImageSampler = null,
+    /// Optional TeaCache relative-L1 skip threshold (0 = off, typical 0.15-0.25); null uses engine default.
+    teacache: ?f32 = null,
+    /// Optional dynamic CFG stop fraction (0..1, 1 = always CFG); null uses engine default.
+    cfg_stop: ?f32 = null,
 
     /// Whether `reportStep` for this step must carry a preview; false without an observer, so no preview is made.
     pub fn wantsPreview(r: *const ImageRequest, step: u32) bool {
