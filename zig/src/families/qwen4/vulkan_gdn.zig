@@ -83,6 +83,8 @@ pub const Kernels = struct {
         if (budget < device_bytes) return error.Qwen4VulkanGdnBudget;
         const d = b.dev;
         if (!d.features.storage16 or !d.features.int16) return error.MissingFeature;
+        if (d.v11.subgroupSupportedOperations & vk.c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT == 0) return error.MissingFeature;
+        if (d.v11.subgroupSize < 32) return error.MissingFeature;
         var prepare = try pipeline(d, images.prepare, 128, .{ .bindings = 7, .push_bytes = @sizeOf(Push), .writes = 0b1100000 });
         errdefer prepare.deinit();
         var recur = try pipeline(d, images.recurrence, 32, .{ .bindings = 5, .push_bytes = @sizeOf(Push), .writes = 0b11000 });
