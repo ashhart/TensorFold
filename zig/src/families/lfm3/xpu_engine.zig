@@ -167,8 +167,7 @@ pub const Engine = struct {
         return 0;
     }
 
-    /// Window ms by rows on a scratch sequence: 1, 2, 4, 8, 16 timed (best of 3), the rest interpolated; no head: 0.
-    /// Its windows start at position 0, so its KV holds window_rows slots, not the context's (32768: 389 -> 5 MiB).
+    /// Window ms by rows on a 16-slot scratch sequence: 1, 2, 4, 8, 16 timed (best of 3), the rest interpolated.
     pub fn timeRounds(e: *Engine, ms: []f64) !f64 {
         const prev = e.m.seq;
         const q = try e.m.newSeqSlots(timing_slots);
