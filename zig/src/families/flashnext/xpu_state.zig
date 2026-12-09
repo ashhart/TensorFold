@@ -3,7 +3,6 @@ const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const host_cache = @import("xpu_host_cache.zig");
-const ctrl_fast = @import("xpu_ctrl_fast.zig");
 const fwd = @import("xpu_forward.zig");
 const dflash2 = @import("xpu_dflash2.zig");
 const arena_mod = @import("xpu_arena.zig");
@@ -111,7 +110,7 @@ pub const RankActs = struct {
     ggb: *anyopaque = undefined, // [chunk_rows, nv, 2] f32
     ys: *anyopaque = undefined, // [chunk_rows, nv, 128] f32
     gout: *anyopaque = undefined, // [chunk_rows, nv * 128] bf16
-    // QSA Attention scratch (arena-bound except qsa_shard and qsa_fast)
+    // QSA Attention scratch (arena-bound except qsa_shard)
     q: *anyopaque = undefined, // [chunk_rows, nq, 256] bf16
     iq: *anyopaque = undefined, // [chunk_rows, 4, 128] bf16
     qsa_shard: ?*anyopaque,
@@ -119,7 +118,6 @@ pub const RankActs = struct {
     qsa_ids: *anyopaque = undefined, // [chunk_rows, 2052] i32
     qsa_nkr: *anyopaque = undefined, // [chunk_rows] i32
     qsa_spr: *anyopaque = undefined, // [chunk_rows] i32
-    qsa_fast: ?ctrl_fast.QsaScratch, // radix select scratch, only when the fast kernels loaded
     pm: *anyopaque = undefined, // [chunk_rows, nq, 65] f32
     pl: *anyopaque = undefined, // [chunk_rows, nq, 65] f32
     po: *anyopaque = undefined, // [chunk_rows, nq, 65, 256] f32
@@ -185,7 +183,6 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .mtp_branch = try d.allocZero(chunk_cap * model.hidden * 2),
         .proj = try d.allocZero(chunk_cap * max_pw * 2),
         .qsa_shard = try @import("xpu_qsa.zig").allocShard(d, shp, chunk_cap),
-        .qsa_fast = if (d.kf_ctrl != null) try ctrl_fast.allocQsa(d, attn_tile_rows, nb_max) else null,
         .n_act = try d.allocZero(16),
         .moe_down = try d.allocZero(chunk_cap * model.topk * model.hidden * 4),
         .sh_out_second = if (shp.pairedPartials()) try d.allocZero(chunk_cap * model.hidden * 4) else null,
