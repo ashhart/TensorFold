@@ -9,7 +9,7 @@ const startup = @import("cuda_startup_costs.zig");
 pub const Served = struct {
     backend: lanes.backend.Backend,
     facts: lanes.Model,
-    target: lanes.Model = .{}, // the family's own facts: each wrap starts from these, so Drafted's AND/OR never go sticky
+    target: lanes.Model = .{}, // the family's own facts: every wrap starts here, so Drafted's AND/OR never stick
     stream_bytes: usize,
     held: ?*Held = null,
     source: ?api.DraftSources.Named = null,
@@ -251,7 +251,7 @@ test "--drafter: the served facts carry what the drafter timed at reserve, not t
     try std.testing.expectEqual(@as(usize, 2), s.facts.window_costs.len);
     try std.testing.expect(s.facts.limit_shared_drafts == base.limit_shared_drafts); // the rest as the drafter set it
     try std.testing.expectEqual(@as(u32, 3), s.facts.drafts);
-    try std.testing.expect(s.facts.shared_heads); // what the drafter reports at reserve, not the AND with its open facts
+    try std.testing.expect(s.facts.shared_heads); // the drafter's reserve facts, not the AND with its open ones
     const again = s.facts;
     try s.reserve(8); // a drafter whose facts did not change at reserve serves the facts it had
     try std.testing.expectEqualDeep(again, s.facts);

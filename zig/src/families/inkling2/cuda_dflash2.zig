@@ -494,7 +494,7 @@ test "DFlash2 CUDA shared rounds are priced by the target's timed rows and a ser
     for (&d.shared, round_costs.widths) |*c, w| c.* = .{ .width = w, .ms = 40 + @as(f64, @floatFromInt(w)) };
     d.n_shared = round_costs.widthsFor(4, cfg.block_size);
     d.hold = .{.{ .streams = 1, .depth = 7, .ms = 7.9 }};
-    const m = wrapped.facts(target_facts); // the host's reserve wraps the target's own facts again (cuda_drafted.zig:24)
+    const m = wrapped.facts(target_facts); // the host's reserve wraps the target's own facts again
     try std.testing.expect(m.shared_heads and m.limit_shared_drafts and m.hold_costs.len == 1 and m.window_costs.len == 0);
     try std.testing.expectEqual(@as(f64, 4 * 7.9), lanes.hold_price.holdMs(m.hold_costs, 4, 3)); // serial: a block each
     var c = try lanes.Config.init(a, m, 8, 7);
