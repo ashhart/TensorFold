@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: add opt-in `TF_KV_SHARE` paged KV prompt cache sharing across streams without per-agent copies (#7241). Thanks to @JDLondon7.
+
 - Flash Next CUDA: speed up Qwen4 TFQ5 prompt processing with grouped MoE kernels (`tf_tfq5_moe_gu_grouped`, `tf_tfq5_moe_finish_grouped`, `tf_tfq5_moe_down_grouped`) (#7247). Thanks to @ajensenwaud.
 
 - KV Share: propagate `keepPages` failures in Spark2.5, Kolibri-1, and Dory instead of continuing with an unkept lease (#7284). Thanks to @joshuaswarren.
