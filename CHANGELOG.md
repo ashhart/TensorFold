@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA RoCE: include the switchless-mesh HCA reach rule in refused queue-pair warnings (#7269).
+
 - CLI: print TFQ3 `pw_v3_tables.bin` row-sign declarations and any GLM-refused `nonmoe.tffpw` record in `tensorfold info` (#7268).
 
 - Docs: include the rank auth key setup and `--rank-key` flag in two-host recipe commands and the TP README (#7267).
