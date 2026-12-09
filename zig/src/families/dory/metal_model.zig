@@ -155,7 +155,9 @@ pub const SamplePipes = pipes.SamplePipes;
 pub const isHighCoreDevice = pipes.isHighCoreDevice;
 pub const exl3M3Source = pipes.exl3M3Source;
 pub const exl3NaxSource = pipes.exl3NaxSource;
+pub const nvfp4NaxSource = pipes.nvfp4NaxSource;
 pub const glueSource = pipes.glueSource;
+pub const dflash2Source = pipes.dflash2Source;
 pub const attentionSource = pipes.attentionSource;
 pub const max_taps = pipes.max_taps;
 

@@ -3,6 +3,7 @@ const std = @import("std");
 const mtl = @import("metal");
 const lanes = @import("lanes");
 const st = @import("metal_state.zig");
+const dc = @import("metal_dflash2_config.zig");
 const fwd = @import("metal_run.zig");
 const parent = @import("metal_backend.zig");
 
@@ -36,7 +37,7 @@ pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.St
     self.model.queue.roundBegin(std.fmt.bufPrint(&rname_buf, "dory_pf_{d}_{d}", .{ cache.len, ids.len }) catch "dory_pf");
     defer self.model.queue.roundEnd();
     const max_chunk: usize = self.model.prompt_rows;
-    const keep_tail: usize = 2048 + 16;
+    const keep_tail = dc.global_window + dc.max_block;
     const has_marks = if (stream) |sm| sm.reuse.marks.len > 0 else false;
 
     if (ids.len <= max_chunk and !has_marks) {

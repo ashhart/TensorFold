@@ -4,6 +4,7 @@ const mtl = @import("metal");
 const lanes = @import("lanes");
 const st = @import("metal_state.zig");
 const snap_mod = @import("metal_snap.zig");
+const score_mod = @import("metal_score.zig");
 const prefill_mod = @import("metal_backend_prefill.zig");
 const verify_mod = @import("metal_backend_verify.zig");
 const fwd = @import("metal_run.zig");
@@ -17,6 +18,8 @@ pub const Options = struct {
     streams: u32 = 4,
     budget: u64,
     r1_cascade: bool = false,
+    /// Per-stream external drafter KV bytes (2DSD-DFlash NVFP4 rings), included in poolCappedLanes.
+    draft_lane_bytes: u64 = 0,
 };
 
 pub const Room = struct {
@@ -189,7 +192,7 @@ pub const Metal = struct {
             self.options.capacity,
             self.model.sliding_ring,
             self.options.r1_cascade,
-        );
+        ) + self.options.draft_lane_bytes;
         const fit: u32 = @intCast(@min(@as(u64, std.math.maxInt(u32)), @max(@as(u64, 1), self.options.budget / @max(per_stream, 1))));
         return @min(self.options.streams, fit);
     }
@@ -334,6 +337,8 @@ pub const Metal = struct {
                 .draft = draftFn,
                 .release = releaseFn,
                 .first_row = verify_mod.firstRowFn,
+                .score = scoreFn,
+                .decide = decideFn,
                 .held = heldFn,
                 .reports_fill = true,
             },
@@ -467,6 +472,14 @@ pub const Metal = struct {
 
     pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream) !void {
         return prefill_mod.feed(self, cache, ids, stream);
+    }
+
+    fn scoreFn(ptr: *anyopaque, prompt: []const u32, labels: []const u32, out_logits: []f64, mass: bool) !f64 {
+        return score_mod.score(cast(ptr), prompt, labels, out_logits, mass);
+    }
+
+    fn decideFn(ptr: *anyopaque, trunk: []const u32, branches: []const []const u32, counts: []const usize, labels: []const u32, out_logits: []f64, problem: *[]const u8) !void {
+        return score_mod.decide(cast(ptr), trunk, branches, counts, labels, out_logits, problem);
     }
 
     fn draftFn(_: *anyopaque, requests: []const be.DraftRequest) !void {

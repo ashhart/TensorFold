@@ -100,7 +100,7 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
                     if (!accept.isChain(parents)) p.parents = try a.dupe(i32, parents);
                 }
             } else {
-                p.held = q.count;
+                p.held = if (e.backend.vtable.held_count) |hc| @min(q.count, hc(e.backend.ptr, s)) else q.count;
                 if (s.lanes) |*l| {
                     // a held tree is a lone stream's (shared rounds verify chains); a chain's lanes are observed too
                     if (q.parents) |parents| {
@@ -586,8 +586,7 @@ pub fn build(e: *Engine, p: Plan, early: bool) !be.Window {
 }
 
 pub fn rowParents(e: *Engine, w: be.Window) ![]const i32 {
-    if (w.parents) |p| return p;
-    return accept.rowParents(e.arena.allocator(), w.rows(), null);
+    return w.parents orelse accept.rowParents(e.arena.allocator(), w.rows(), null);
 }
 
 /// The rows' tokens: the pending one, then the drafts (held drafts as the backend read them back).
