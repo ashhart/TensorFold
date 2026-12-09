@@ -64,10 +64,10 @@ pub fn Ops(comptime G: type) type {
                     !a.isFitq() and !b.isFitq() and a.exl3_halves == 0 and b.exl3_halves == 0;
                 const exl3_pair = a.exl3_halves != 0 and b.exl3_halves != 0 and x.rows <= 16;
                 const most: usize = if (@hasDecl(G, "projection_rows")) G.projection_rows else x.rows;
-                if ((utq_pair or (exl3_pair and x.rows <= most)) and o.trace == null and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
+                const dense_pair = (comptime G.kind == .metal) and a.exl3_halves == 0 and b.exl3_halves == 0 and x.rows <= most;
+                if ((dense_pair or utq_pair or (exl3_pair and x.rows <= most)) and o.trace == null and x.rows != 0 and x.kind == .bf16 and x.width == a.params.k and x.width == b.params.k) {
                     const mark = o.scratch.used;
-                    const ya = try o.take(x.rows, @intCast(a.params.n));
-                    const yb = try o.take(x.rows, @intCast(b.params.n));
+                    const ya, const yb = .{ try o.take(x.rows, @intCast(a.params.n)), try o.take(x.rows, @intCast(b.params.n)) };
                     if (try o.gpu.projectPair(a, b, x, ya, yb)) return .{ ya, yb };
                     try o.scratch.rewind(mark);
                 }
@@ -253,19 +253,16 @@ pub fn Ops(comptime G: type) type {
                 return .{ .mixed = mixed, .injection = inj };
             };
             const mark = o.scratch.used;
-            const low = try o.take(h.rows, o.model.c.lowrank);
-            const mixed = try o.take(h.rows, o.model.c.hidden);
-            const inj: ?Tensor = if (inject) try o.take(h.rows, o.model.c.streams) else null;
+            const low, const mixed = .{ try o.take(h.rows, o.model.c.lowrank), try o.take(h.rows, o.model.c.hidden) };
+            const inj: ?Tensor, const hc_w = .{ if (inject) try o.take(h.rows, o.model.c.streams) else null, o.hc(layer, b) };
+            const up_t: ?Tensor = if (h.rows >= 32 and hc_w.up.params.format == .mlx4 and o.model.c.quant.mode == .exl3) try o.take(@min(h.rows, 128), o.model.c.wide()) else null;
             if (o.pre_normed) {
                 o.pre_normed = false;
-                if (comptime @hasDecl(G, "hcFusedPreNormed")) {
-                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b).*, h.rows, low, mixed, inj)) {
-                        return .{ .mixed = try o.finishMix(mixed), .injection = inj };
-                    }
-                }
+                if (comptime @hasDecl(G, "hcFusedPreNormed")) if (try o.gpu.hcFusedPreNormed(hc_w.*, h.rows, low, mixed, inj, up_t))
+                    return .{ .mixed = try o.finishMix(mixed), .injection = inj };
             }
             const normed = try o.take(h.rows, h.width);
-            if (!try o.gpu.hcFused(o.hc(layer, b).*, h, normed, low, mixed, inj, o.model.c.eps)) {
+            if (!try o.gpu.hcFused(hc_w.*, h, normed, low, mixed, inj, up_t, o.model.c.eps)) {
                 try o.scratch.rewind(mark);
                 return null;
             }
