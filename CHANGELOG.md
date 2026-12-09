@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen3 on CUDA: loading now refuses a checkpoint with tensors the engine never binds, instead of ignoring them (#4537).
+
 - App: remote MCP servers over Streamable HTTP (public HTTPS by default, pinned DNS, encrypted headers bound to their endpoint), and images returned by MCP tools go to the next model request (see app/docs/mcp-http.md).
 
 - HIP: move the DFlash2 speculative drafter into `hip_serve` with causal mask support and wire `--drafter` on Flash Next / Qwen4 checkpoints with HIP-graph-safe tap rings (#7016). Thanks to @AbrahamCete.
