@@ -34,6 +34,7 @@ pub const Product = struct {
     x: u64 = 0,
     out: u64 = 0,
     base: u64 = 0,
+    const vt = g.hooks(Product);
     pub fn kernel(p: *Product) g.Kernel {
         return .{ .spec = .{
             .name = if (p.control) (if (p.wide) "control: GLM dense lean down wrong scale" else "control: GLM dense lean up wrong scale") else (if (p.wide) "cuda GLM dense lean down replacement" else "cuda GLM dense lean up replacement"),
@@ -43,7 +44,7 @@ pub const Product = struct {
             .nan = .{ .stated = rule },
             .replaces = if (p.control) null else "prompt_lean<0,128,256,1,8,3>",
             .served = if (p.wide) &down_shapes else &up_shapes,
-        }, .ctx = p, .vt = &g.hooks(Product), .control = if (p.control) .shapes else null };
+        }, .ctx = p, .vt = &vt, .control = if (p.control) .shapes else null };
     }
     pub fn deinit(p: *Product) void {
         p.rig.deinit();
