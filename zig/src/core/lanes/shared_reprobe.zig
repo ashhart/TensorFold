@@ -8,6 +8,7 @@ const ctx = @import("ctx_bucket.zig");
 /// A stream's zero-grant run and its re-probes, kept with its depth state (dropped with the stream's round state).
 pub const Track = struct {
     idle: u64 = 0, // eligible shared rounds since its last feedback or re-probe
+    peers: u64 = 0, // the most streams a shared round of this idle run held: the lost-feedback bound's width
     wait: u64 = 0, // rounds the next re-probe waits (0: k.reprobe_after)
     rows: ?u32 = null, // a re-probe's drafts, asked this round and kept at the next verify
     probed: bool = false, // this round's verify holds a re-probe: its observation leaves the wait doubled
@@ -22,6 +23,7 @@ pub const Track = struct {
     /// A verified head draft: feedback. `enough` priced grants in a row that kept what they priced end the backoff.
     pub fn observed(t: *Track, expected: f64, accepted: i64, enough: u64) void {
         t.idle = 0;
+        t.peers = 0;
         if (t.probed) {
             t.probed = false;
             return;
@@ -54,7 +56,7 @@ fn capacity(e: *Engine, s: *Stream) u32 {
 fn eligible(e: *Engine, p: win.Plan) bool {
     const s = p.stream;
     return s.drafts and !s.finished and !s.paused and s.force.items.len == 0 and s.draftRoom() > 1 and
-        p.kind != .copy and !p.context_copy and capacity(e, s) > 0;
+        p.kind != .copy and !p.context_copy and e.cfg.most_drafts > 0 and capacity(e, s) > 0;
 }
 
 /// After a shared round's budgets: count each eligible head stream's run, ask one re-probe, refuse a lost stream.
@@ -78,6 +80,7 @@ pub fn apply(e: *Engine, plans: []const win.Plan, heads: []const usize, budgets:
         _ = try e.rule.rates(win.who(plans[i].stream));
         const t = &plans[i].stream.depth.?.reprobe;
         t.idle += 1;
+        t.peers = @max(t.peers, plans.len);
         if (budgets[h] == 0) t.broken(); // a zero grant ends the run of priced verifies
         any = true;
         const wait = if (t.wait == 0) k.reprobe_after else t.wait;
@@ -109,11 +112,12 @@ pub fn apply(e: *Engine, plans: []const win.Plan, heads: []const usize, budgets:
         t.rows = rows;
         t.requested += 1;
         t.idle = 0;
+        t.peers = 0;
         t.wait = @min(2 * (if (t.wait == 0) k.reprobe_after else t.wait), @max(k.reprobe_after, k.plain_wait_most));
     }
-    // a re-probe every spacing reaches every eligible stream within the longest wait and the widest spacing a stream
-    const most = cap + cap * plans.len;
-    for (heads) |i| if (eligible(e, plans[i])) if (plans[i].stream.depth) |st| if (st.reprobe.idle > most) {
+    if (k.reprobe_after == 0) return; // re-probes off: no stream is owed one
+    // every eligible stream is reached within the widest wait for each peer its idle run saw (a later drop keeps it)
+    for (heads) |i| if (eligible(e, plans[i])) if (plans[i].stream.depth) |st| if (st.reprobe.idle > cap + cap * st.reprobe.peers) {
         std.log.warn("lanes: shared stream {s} took no draft feedback for {d} rounds", .{ plans[i].stream.id, st.reprobe.idle });
         return error.SharedFeedbackLost;
     };
