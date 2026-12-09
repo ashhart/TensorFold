@@ -4,6 +4,7 @@ const std = @import("std");
 const linux = std.os.linux;
 const Io = std.Io;
 const lanes_mod = @import("lanes.zig");
+const disk_uring = @import("disk_uring.zig");
 const Lanes = lanes_mod.Lanes;
 const Staging = lanes_mod.Staging;
 const Op = lanes_mod.Op;
@@ -508,6 +509,52 @@ pub const Disk = struct {
         errdefer d.gpa.free(ids);
         const sb = try d.staging.get();
         defer d.staging.put(sb);
+        if (seg.nchunks > 1) {
+            // Batched: every chunk in the device queue at once (O_DIRECT staging slots registered as fixed
+            // buffers), then verify+copy per chunk as its completion lands. Sequential preads stay the path when
+            // the ring is off (TF_SESSIONS_DISK_URING=0) or unavailable.
+            const slots = try d.gpa.alloc(u32, @min(seg.nchunks, d.staging.count));
+            defer d.gpa.free(slots);
+            for (slots) |*sidx| sidx.* = try d.staging.get();
+            defer for (slots) |sidx| d.staging.put(sidx);
+            var spans = try d.gpa.alloc(disk_uring.Span, slots.len);
+            defer d.gpa.free(spans);
+            for (slots, 0..) |sidx, i| spans[i] = .{ .buf = d.staging.buf(sidx), .off = 0 };
+            var ci: u64 = 0;
+            while (ci < seg.nchunks) {
+                const batch = @min(spans.len, seg.nchunks - ci);
+                for (0..batch) |i| {
+                    const c = seg.chunkAt(@intCast(ci + i));
+                    spans[i].off = c.off;
+                    spans[i].buf = d.staging.buf(slots[i])[0..c.span];
+                }
+                disk_uring.readSpans(d.gpa, f.fd, spans[0..batch]) catch |e| switch (e) {
+                    error.RingDisabled => {
+                        for (0..seg.nchunks) |cj| {
+                            const c = seg.chunkAt(@intCast(cj));
+                            const buf = d.staging.buf(sb);
+                            try lanes_mod.preadAll(f.fd, buf[0..c.span], c.off);
+                            var dg: [32]u8 = undefined;
+                            std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
+                            if (!std.mem.eql(u8, &dg, &lay.digests[seg.first_digest + cj])) return error.ChecksumMismatch;
+                            @memcpy(std.mem.sliceAsBytes(ids)[@as(usize, cj) * seg.chunk ..][0..c.data], buf[0..c.data]);
+                        }
+                        return .{ .head = h, .size = st.size, .mtime = st.mtime.sec * std.time.ns_per_s + st.mtime.nsec, .ids = ids };
+                    },
+                    else => return e,
+                };
+                for (0..batch) |i| {
+                    const c = seg.chunkAt(@intCast(ci + i));
+                    const buf = spans[i].buf;
+                    var dg: [32]u8 = undefined;
+                    std.crypto.hash.sha2.Sha256.hash(buf[0..c.data], &dg, .{});
+                    if (!std.mem.eql(u8, &dg, &lay.digests[seg.first_digest + ci + i])) return error.ChecksumMismatch;
+                    @memcpy(std.mem.sliceAsBytes(ids)[@as(usize, ci + i) * seg.chunk ..][0..c.data], buf[0..c.data]);
+                }
+                ci += batch;
+            }
+            return .{ .head = h, .size = st.size, .mtime = st.mtime.sec * std.time.ns_per_s + st.mtime.nsec, .ids = ids };
+        }
         for (0..seg.nchunks) |ci| {
             const c = seg.chunkAt(@intCast(ci));
             const buf = d.staging.buf(sb);
