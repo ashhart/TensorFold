@@ -566,7 +566,6 @@ pub fn parallel(flag: ?[]const u8, raw: ?[]const u8) Error!?[]const u8 {
     const text = std.mem.trim(u8, raw orelse return null, rule("TENSORFOLD_PARALLEL").trim);
     return if (text.len == 0) null else text;
 }
-
 pub const Flags = @import("environment_flags.zig").Flags;
 
 /// The environment is injectable so the actual startup validator runs against host fixtures without a GPU.
