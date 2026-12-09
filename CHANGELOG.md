@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **XPU Flash Next**: replace the 4-launch QSA radix block selector under `XPU_CTRL_FAST=1` with a single-launch SLM `fn_qsa_topk512_select` kernel and drop intermediate radix scratch buffers (#7350).
+
 - **Profile**: register the four CUDA graph-replay opt-outs (`TENSORFOLD_KOLIBRI_GRAPHS`, `TENSORFOLD_DORY_GRAPHS`, `TENSORFOLD_GEMMA4_GRAPHS`, `TENSORFOLD_SPARK_GRAPHS`) so `=0` overrides appear on the startup profile line (#7364).
 
 - **Qwen3.8-27B CUDA**: run Looped Qwen3.8-27B checkpoints behind `--loop-adapter` (`TF_LOOP_ADAPTER`) and `--loops`, with a bit-for-bit host serial forward reference and self-check (#7370; carries #7108, #7109 by @philip-pentatonic).
