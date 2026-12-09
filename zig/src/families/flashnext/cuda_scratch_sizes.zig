@@ -41,6 +41,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cuda.exl3_experts.fusedBytes(shape, cap, slot_n) catch unreachable;
         }
 
+        /// moe_act's bytes for `cap` rows of `slot_n` slots: their bf16 pairs, and never under one TFQ5 grouped row.
+        pub fn moeActBytes(cap: usize, slot_n: usize) usize {
+            return @max(cap * slot_n * wt.moe_w * 2, (slot_n - 1) * cuda.tfq5_prompt.pairFloats(wt.moe_w) * 4);
+        }
+
         /// hc_part's rows of (low + 4) floats: hc_sk slices of each kept row.
         pub fn hcPartRows(cap: usize, keep_rows: usize) usize {
             return @max(@max(cap, hc_sk * keep_rows), @max(hc_sk * @min(cap, 63), @as(usize, 8) * @min(cap, 255)));
