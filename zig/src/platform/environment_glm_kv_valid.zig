@@ -1,5 +1,5 @@
-//! Valid parse cases for GLM KV split and early-draft environment settings.
-pub fn cases(comptime Case: type) [6]Case {
+//! Valid parse cases for GLM KV split, early-draft and DSA-columns environment settings.
+pub fn cases(comptime Case: type) [8]Case {
     return .{
         .{ .name = "TF_GLM_KV_SPLIT", .raw = "0", .n = 0 },
         .{ .name = "TF_GLM_KV_SPLIT", .raw = "off", .n = 1 },
@@ -7,5 +7,7 @@ pub fn cases(comptime Case: type) [6]Case {
         .{ .name = "TF_GLM_KV_SPLIT", .raw = "on", .n = 3 },
         .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .raw = "0", .n = 0 },
         .{ .name = "TF_GLM_METAL_EARLY_DRAFT", .raw = "1", .n = 1 },
+        .{ .name = "TF_GLM_DSA_COLUMNS", .raw = "0", .n = 0 },
+        .{ .name = "TF_GLM_DSA_COLUMNS", .raw = "1", .n = 1 },
     };
 }
