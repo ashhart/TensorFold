@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **DeepSeek-V4.1 CUDA world-4 release weights** (#3534, @laudney): emit release-format dense/MoE projections, keep FP32 release logits with full-bit `topk_kernel_wide`, key prepared cache by cuts, and admit release checkpoints on CUDA at world 4 behind the preview flag (refs #3527).
+
 - **Vulkan `qwen4_qsa` subgroup-shuffle reductions** (#7310, @joshuaswarren): replace 32-lane shared-memory reduction trees in `Q4_QSA_SCORE` (28 -> 0 barriers, 0 shared memory) and `rms` (6 -> 1 barriers) with bit-identical `subgroupShuffleXor` butterflies gated on `vk.subgroup.lanes32` (fixes #7309).
 
 - **Vulkan `qwen4_gdn` subgroup-shuffle reductions** (#7280, @joshuaswarren): replace shared-memory reduction trees in `qwen4_gdn.comp` with subgroup-shuffle reductions gated on `vk.subgroup.lanes32` and compute subgroup basic/shuffle support.
