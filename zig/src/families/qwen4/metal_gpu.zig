@@ -205,6 +205,9 @@ pub fn Gpu(comptime M: type) type {
         pub fn deinitDrained(g: *Self) void {
             g.drop();
         }
+        pub fn enableQ8(g: *Self, a: std.mem.Allocator) void {
+            if (comptime Bf16 != void) if (g.bf16) |*b| b.enableQ8(a, g.backend.device);
+        }
         pub fn begin(g: *Self) !void {
             try g.backend.commands.?.begin();
         }

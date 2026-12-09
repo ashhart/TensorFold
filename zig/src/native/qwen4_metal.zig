@@ -59,6 +59,7 @@ const P = struct {
             var g = try G.load(a, b, c, problem, .hf);
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
+            if (@import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false) catch false) g.enableQ8(a);
             return g;
         }
     };
