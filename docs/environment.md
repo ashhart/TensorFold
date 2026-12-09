@@ -53,7 +53,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_CUDA_CARVEOUT_KEY_FILE` | A path without control characters to a file whose first line is the daemon's key, or empty for none; atticd keeps it at `/etc/spark-attic/key`. It is read only when the source is `daemon` and `TF_CUDA_CARVEOUT_KEY` is unset. A file that is missing, not a regular file, empty on its first line or 256 bytes or more on it stops the load; the message names this setting but never shows the path or what the file holds |
 | `TF_CUDA_CARVEOUT_MIB` | Positive whole MiB count whose byte size fits the platform, or empty for 1792 MiB |
 | `TENSORFOLD_KOLIBRI_COUNTERS` | Kolibri-1 and 1.1 on CUDA: exactly `0` or `1`; unset or blank is `0`. `1` counts each layer's launches and rows host side for the device checks (`kolibri-audit-counts`) and runs decode steps and rounds eager; tokens are the same either way |
-| `TENSORFOLD_KOLIBRI_GRAPHS` | Kolibri-1 on CUDA: exactly `0` or `1`; unset or blank is `1`. `1` replays one-row decode steps and multi-row decode rounds from CUDA graphs captured once a shape; `0` runs both eager. Tokens are the same either way |
+| `TENSORFOLD_KOLIBRI_GRAPHS` | Kolibri-1 and 1.1 on CUDA: exactly `0` or `1`; unset or blank is `1`. `1` replays one-row decode steps and multi-row decode rounds from CUDA graphs captured once a shape; `0` runs both eager. Tokens are the same either way |
 | `TF_CUDA_POOL_AFTER_WARMUP` | Dense Qwen 3.5/3.8 on CUDA: exactly `0` or `1`; default `0` (blank is refused). `1` sizes the still-empty KV page pool again after warm-up from the free memory then measured, under the same reserve and cap; it applies only to a one-rank paged serve with `--prompt-cache-gib 0` and without `--slide` or vision, and other modes keep their startup pool. A pool that cannot keep its pages and the reserve is refused by name; `/memory` reports the decision |
 | `TF_DRM_CARD` | A device path without control characters to a DRM card, or empty for `/dev/dri/card0`; read only while the carveout is on and its source is `drm` |
 | `TF_QWEN4_CUDA_EXL3` | Qwen4 on CUDA: exactly `0` or `1`; default `0` (off). `1` admits Qwen4 EXL3 checkpoints on native CUDA using BF16 activations and KV, whose logits may differ from FP16 ExLlamaV3; unset, blank or `0` refuses EXL3 checkpoints and leaves non-EXL3 Qwen4 paths untouched |
@@ -463,6 +463,12 @@ These settings retain their existing boolean policies rather than gaining new al
   round's live arguments; capture/refresh refusal keeps the direct path. `0` provides the same-kernel eager A/B arm.
 - Kolibri pages: exact `TENSORFOLD_KOLIBRI_KV_PAGES=0` disables requested pages; other text keeps the option unchanged.
 - Dory pages: unset or exact `TENSORFOLD_DORY_KV_PAGES=0` uses windows; every other present value selects pages.
+- Gemma 4 graph replay: exact `TENSORFOLD_GEMMA4_GRAPHS=0` runs CUDA decode forwards eagerly; unset, empty and every
+  other value keeps graph replay.
+- Spark2.5 graph replay: exact `TENSORFOLD_SPARK_GRAPHS=0` runs CUDA decode forwards eagerly; unset, empty and every
+  other value keeps graph replay.
+- Dory graph replay: exact `TENSORFOLD_DORY_GRAPHS=0` runs CUDA decode forwards eagerly; unset, empty and every other
+  value keeps graph replay.
 - `TF_SLIDE_EDIT`, `TF_SLIDE_PROBE` and `TF_SLIDE_ROUTED` select modes by presence, even empty or `0`; probe wins over edit.
 - `TF_COOP_SPLIT` retains its first-character `0` disabling rule, `TF_NEMOTRON_TRACE` its first-character `1` trace rule,
   and `TF_SLIDE_FIT_REDUCE` its exact `tree` reduction selection. These developer switches keep their existing semantics.
