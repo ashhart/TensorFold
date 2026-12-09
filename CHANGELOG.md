@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Qwen4 Metal SIMD-parallel MoE router** (#6663, @kckylechen1): upgrade `q4_route` from a 1-thread serial insertion sort to a deterministic 32-lane SIMD-parallel Batcher sort with exact raw-logit reload across all Metal Qwen4 MoE backends, delivering 2.9%–5.5% faster end-to-end decode and prefill on Apple M5 Ultra with bit-identical outputs.
+
 - LFM2 MoE and MiniMax M3 on CUDA: a full load now refuses a checkpoint with tensors the engine never binds (MiniMax counts only the language model's own names; layer-prefix loads are unchanged) (#4552).
 
 - Qwen3 on CUDA: loading now refuses a checkpoint with tensors the engine never binds, instead of ignoring them (#4537).
