@@ -67,6 +67,14 @@ pub const Params = struct {
         return .{ .seed = s.seed & ((@as(u64, 1) << 63) - 1), .pos0 = p + 1, .top_k = s.top_k, .sampled = true, .temperature = s.temperature, .top_p = s.top_p, .min_p = s.min_p };
     }
 
+    /// Like `of`, scaling draft proposal temperature by `scale` (1.0 = unchanged, 0.0 = greedy draft).
+    pub fn ofScaled(smp: ?Sampling, p: u64, scale: f64) Params {
+        if (scale == 1.0) return of(smp, p);
+        const s = smp orelse return .{ .pos0 = p + 1 };
+        if (s.temperature <= 0.0 or scale <= 0.0) return .{ .pos0 = p + 1 };
+        return .{ .seed = s.seed & ((@as(u64, 1) << 63) - 1), .pos0 = p + 1, .top_k = s.top_k, .sampled = true, .temperature = s.temperature * scale, .top_p = s.top_p, .min_p = s.min_p };
+    }
+
     pub fn sampling(p: Params) ?Sampling {
         if (!p.sampled) return null;
         return .{ .seed = p.seed, .temperature = p.temperature, .top_k = p.top_k, .top_p = p.top_p, .min_p = p.min_p };
@@ -402,4 +410,9 @@ test "the context ring and the block's ids" {
     blockIds(s, 42, &ids);
     try std.testing.expectEqualSlices(u32, &.{ 42, 128799, 128799, 128799, 128799 }, &ids);
     try std.testing.expectEqual(@as(usize, 2), accept(&.{ 1, 5, 6, 9 }, &.{ 5, 6, 7, 8 }));
+}
+
+/// Read TF_DSV41_DRAFT_TEMP_SCALE (default 1.0 = unchanged, 0.0 = greedy draft).
+pub fn draftTempScale() !f64 {
+    return @import("sys").environment.read(f64, "TF_DSV41_DRAFT_TEMP_SCALE", 1.0);
 }

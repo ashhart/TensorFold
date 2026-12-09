@@ -92,3 +92,19 @@ test "the chain's lanes: markovZ and the confidences bit for bit the one-at-a-ti
         }
     }
 }
+
+test "dspark Params.ofScaled scales draft temperature and supports greedy 0.0" {
+    const smp: @import("lanes").Sampling = .{ .seed = (@as(u64, 1) << 63) | 77, .temperature = 0.8, .top_k = 20, .top_p = 0.95, .min_p = 0.05 };
+    const base = Params.of(smp, 100);
+    try std.testing.expectEqual(base, Params.ofScaled(smp, 100, 1.0));
+    const half = Params.ofScaled(smp, 100, 0.5);
+    try std.testing.expect(half.sampled);
+    try std.testing.expectEqual(base.seed, half.seed);
+    try std.testing.expectEqual(base.pos0, half.pos0);
+    try std.testing.expectEqual(base.top_k, half.top_k);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.4), half.temperature, 1e-12);
+    const greedy_p = Params.ofScaled(smp, 100, 0.0);
+    try std.testing.expect(!greedy_p.sampled);
+    try std.testing.expectEqual(@as(u64, 101), greedy_p.pos0);
+    try std.testing.expect(!Params.ofScaled(null, 100, 0.5).sampled);
+}
