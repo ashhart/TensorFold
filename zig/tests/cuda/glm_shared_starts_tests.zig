@@ -149,7 +149,7 @@ pub fn sharedCheck(gpu: Gpu, checkpoint: []const u8) !void {
     const budget = 4 * e.stateBytes(capacity - 64);
     e.share_pages = true;
     try x.snapshots(budget);
-    std.debug.print("STATE shared-starts page_bytes={d} pool_pages={d} snapshot_budget={d} slot_fixed={d}\n", .{ l.pageBytes(), count, budget, try glm.forward.State.pagedBytes(gpu.gpa, &e.w, capacity, glm.pages.tableLen(capacity)) });
+    std.debug.print("STATE shared-starts page_bytes={d} pool_pages={d} snapshot_budget={d} slot_fixed={d}\n", .{ l.pageBytes(), count, budget, try glm.forward.State.pagedBytes(gpu.gpa, &e.w, capacity, glm.pages.tableLen(capacity), e.settings.kv_split) });
     memoryReceipt("ready", budget_limit.effective);
     const Case = struct { at: u32, cuts: []const u32 };
     const cases = [_]Case{
