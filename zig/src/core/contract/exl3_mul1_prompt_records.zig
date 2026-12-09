@@ -1,0 +1,30 @@
+//! Mul1 4-bit prompt GEMMs, fused rot_in, and FIXED_K2=8 grouped decode on CUDA (exl3_experts.cu).
+const std = @import("std");
+const registry = @import("registry.zig");
+const limits = @import("limits.zig");
+
+/// Usage zero (no nvcc 13.0 record yet); nvcc 13.3's five-SM receipts are in measurements/pending_133.zig.
+pub const cuda = [_]registry.CudaRecord{
+    .{ .launch = .{ .name = "exl3_experts tf_exl3_grouped_mul1_k8_nt4", .symbol = "tf_exl3_grouped_mul1_k8_nt4", .image = "exl3_experts", .threads = 128, .min_sm = 80 }, .usage = registry.none },
+    .{ .launch = .{ .name = "exl3_experts tf_exl3_grouped_mul1_k8_nt2", .symbol = "tf_exl3_grouped_mul1_k8_nt2", .image = "exl3_experts", .threads = 128, .min_sm = 80 }, .usage = registry.none },
+    .{ .launch = .{ .name = "exl3_experts tf_exl3_experts_rot_in_fused", .symbol = "tf_exl3_experts_rot_in_fused", .image = "exl3_experts", .threads = 256, .min_sm = 80 }, .usage = registry.none },
+    .{ .launch = .{ .name = "exl3_experts tf_exl3_prompt_gu_mul1", .symbol = "tf_exl3_prompt_gu_mul1", .image = "exl3_experts", .threads = 256, .min_sm = 80 }, .usage = registry.none },
+    .{ .launch = .{ .name = "exl3_experts tf_exl3_prompt_down_mul1", .symbol = "tf_exl3_prompt_down_mul1", .image = "exl3_experts", .threads = 256, .min_sm = 80 }, .usage = registry.none },
+};
+
+test "exl3 mul1 prompt and k8 records stay pending on 13.0 and fit all five SMs on 13.3" {
+    const a = std.testing.allocator;
+    for (cuda) |r| {
+        var found: usize = 0;
+        for (registry.all_cuda) |active| found += @intFromBool(std.mem.eql(u8, active.launch.name, r.launch.name));
+        try std.testing.expectEqual(@as(usize, 1), found);
+        try std.testing.expectEqualDeep(registry.none, registry.usageFor(r, .{ .major = 13, .minor = 0 }));
+        const usage_133 = registry.usageFor(r, .{ .major = 13, .minor = 3 });
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(a);
+        for (limits.sms, usage_133) |t, u| {
+            try std.testing.expect(u.regs > 0);
+            try std.testing.expectEqual(@as(usize, 0), try limits.cuda(r.launch, u, t, &out, a));
+        }
+    }
+}
