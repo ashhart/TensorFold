@@ -30,6 +30,7 @@ pub fn main(init: std.process.Init) !void {
     const tap_mixed = (try env.read(u32, "XPU_DFLASH2_TAP_MODE", 1)) == 1;
     const df2_shortlist: bool = try env.read(bool, "XPU_DF2_SHORTLIST", false);
     const df2_tp_topk: bool = try env.read(bool, "XPU_DF2_TP_TOPK", false);
+    const df2_async: bool = try env.read(bool, "XPU_DF2_ASYNC", false);
     const ctrl_fast: bool = try env.read(bool, "XPU_CTRL_FAST", false);
     const tp_spin: bool = try env.read(bool, "XPU_TP_SPIN", false);
     const tp_hc_fuse: bool = try env.read(bool, "XPU_TP_HC_FUSE", false);
@@ -66,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
         .dflash2_tap_mixed = tap_mixed,
         .df2_shortlist = df2_shortlist,
         .df2_tp_topk = df2_tp_topk,
+        .df2_async = df2_async,
         .ctrl_fast = ctrl_fast,
         .tp_spin = tp_spin,
         .tp_hc_fuse = tp_hc_fuse,
