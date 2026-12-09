@@ -45,9 +45,9 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     try out.writer.writeAll(try std.mem.replaceOwned(u8, a, new, "#include \"tfq6_common.cuh\"", ""));
     const route = @embedFile("../kernels/cuda/qwen4_moe_route.cuh");
     const mix = try edit.function(route, "__device__ __forceinline__ void mix_row(");
-    try out.writer.writeAll("\nconstexpr unsigned q4_top = 8;\ntemplate<int fault>\n");
+    try out.writer.writeAll("\nconstexpr unsigned q4_top = 8;\ninline float expert_float(__nv_bfloat16 x) { return __bfloat162float(x); }\ninline float expert_float(float x) { return x; }\ntemplate<int fault, typename ExpertValue>\n");
     try out.writer.writeAll(mix);
-    try out.writer.writeAll("\nnamespace bad_combine { template<int fault>\n");
+    try out.writer.writeAll("\nnamespace bad_combine { template<int fault, typename ExpertValue>\n");
     try out.writer.writeAll(try std.mem.replaceOwned(u8, a, mix, "for (unsigned j = 0; j < q4_top; ++j)", "for (int j = q4_top - 1; j >= 0; --j)"));
     try out.writer.writeAll("\n}\n");
     try out.writer.writeAll(@embedFile("../tests/qwen4/moe_decode_cases.h"));

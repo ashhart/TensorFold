@@ -31,10 +31,11 @@ pub const Case = struct {
         c.base.deinit(c.rig.gpu.gpa);
     }
     pub fn kernel(c: *Case) ct.gates.Kernel {
-        return .{ .spec = .{ .name = c.symbol, .accum = .none, .depth = depth, .out = .raw, .nan = .{ .stated = "the old A8 batched pipeline's exact BF16 bytes, including non-finite rows" }, .replaces = "tfq6 batched A8 GU then down, BF16 scratch and output", .served = &served }, .ctx = c, .vt = &ct.gates.hooks(Case), .control = if (c.bad_words) .shapes else null };
+        const vt = ct.gates.hooks(Case);
+        return .{ .spec = .{ .name = c.symbol, .accum = .none, .depth = depth, .out = .raw, .nan = .{ .stated = "the old A8 batched pipeline's exact BF16 bytes, including non-finite rows" }, .replaces = "tfq6 batched A8 GU then down, BF16 scratch and output", .served = &served }, .ctx = c, .vt = &vt, .control = if (c.bad_words) .shapes else null };
     }
     pub fn prepare(c: *Case, shape: ct.spec.Shape, fill: ct.gates.Fill, seed: u64) !bool {
-        if (shape.rows != 1 or (shape.n != 1 and shape.n != 8) or shape.k != H) return false;
+        if ((fill != .nonfinite and shape.rows != 1) or (shape.n != 1 and shape.n != 8) or shape.k != H) return false;
         c.rig.reset();
         const a = c.rig.gpu.gpa;
         const rate: u32 = @intCast(3 + seed % 10);
