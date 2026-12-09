@@ -1,9 +1,12 @@
 """Unit tests for TP>1 rank-group receipt assembly and workload profiles (#6216)."""
+import argparse
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import perf_receipt as pr
@@ -59,6 +62,33 @@ def make_group_record(rank_group, arm, tok_s, workload="prefill", concurrency=4,
     }
     rec["record_sha256"] = pr.sha256_bytes(pr.canonical_json(rec))
     return rec
+
+
+def group_args(arm):
+    parser = argparse.ArgumentParser()
+    prm.add_subparsers(parser.add_subparsers(dest="cmd"))
+    return parser.parse_args(["record-group", "--arm", arm, "--url", "http://127.0.0.1:1", "--rank-group", "tp2",
+                              "--world-size", "2", "--topology", "tp=2", "--checkpoint-id", "org/model@rev1",
+                              "--chip", "gb10-pair", "--claim", "TP=2 decodes with the same tokens.",
+                              "--base-sha", BASE_SHA, "--head-sha", HEAD_SHA, "--out", "unused.json"])
+
+
+def record_with_refusals(arm, refuse):
+    """record-group on a fake server that refuses logprobs on the prompts `refuse` picks."""
+    def fake_stream(url, model, prompt, draft, seed_override=None, api_key="", timeout=300):
+        if refuse(prompt):
+            body = json.dumps({"error": {"message": pr.LOGPROBS_REFUSAL, "type": "invalid_request_error"}})
+            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(body.encode()))
+        seed = prompt.get("seed") if seed_override is None else seed_override
+        tok = pr.sha256_bytes(f"{prompt['id']}:{seed}".encode())
+        return {"tokens": 64, "prompt_tokens": 32, "cached_tokens": 0, "complete": True, "token_sha256": tok,
+                "output_sha256": tok, "tok_s": 100.0, "ttft_s": 0.1, "wall_s": 1.0}
+    orig = pr._stream_chat
+    pr._stream_chat = fake_stream
+    try:
+        return prm.record_rank_group(group_args(arm))
+    finally:
+        pr._stream_chat = orig
 
 
 class MultiRankReceiptTests(unittest.TestCase):
@@ -123,6 +153,28 @@ class MultiRankReceiptTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             loaded = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(prm.verify_assembled(loaded, expect_world_size=2, expect_workload="concurrent"), [])
+
+    def test_record_group_skips_a_refused_logprobs_prompt_on_both_arms(self):
+        recs = [record_with_refusals(arm, lambda p: p.get("logprobs")) for arm in ("base", "head")]
+        lp = next(p["id"] for p in pr.load_pack()[0]["prompts"] if p.get("logprobs"))
+        self.assertEqual(recs[0]["prompts"][lp], {"skipped": pr.SKIP_REASON})
+        receipt = prm.assemble_rank_groups(recs)
+        self.assertEqual(receipt["prompts"][lp], {"base": {"skipped": pr.SKIP_REASON},
+                                                  "head": {"skipped": pr.SKIP_REASON}})
+        self.assertEqual(prm.verify_assembled(receipt, expect_world_size=2, allow_no_speedup=True), [])
+
+    def test_record_group_raises_a_refusal_on_a_prompt_without_logprobs(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            record_with_refusals("base", lambda p: p["id"] == "prose_greedy")
+
+    def test_assemble_refuses_a_skip_on_one_arm(self):
+        lp = next(p["id"] for p in pr.load_pack()[0]["prompts"] if p.get("logprobs"))
+        base = make_group_record("g0", "base", 100.0)
+        del base["record_sha256"]
+        base["prompts"][lp] = {"skipped": pr.SKIP_REASON}
+        base["record_sha256"] = pr.sha256_bytes(pr.canonical_json(base))
+        with self.assertRaises(ValueError):
+            prm.assemble_rank_groups([base, make_group_record("g0", "head", 110.0)])
 
 
 if __name__ == "__main__":
