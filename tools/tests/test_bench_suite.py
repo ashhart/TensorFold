@@ -187,6 +187,68 @@ class BenchSuiteTests(unittest.TestCase):
             )
         self.assertFalse(rep["cells"]["concurrent"]["serial_exact_ok"])
 
+    def test_compare_cli_rejects_empty_reports_and_invalid_rates(self):
+        report = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "greedy", "seed": 0},
+            "cells": {"solo_cold": {"exactness_sha256": "b" * 64, "median_tok_s": 100.0}},
+        }
+        cases = [("empty reports", {"schema": bs.SCHEMA_RESULT}, {"schema": bs.SCHEMA_RESULT}, "metadata")]
+        for rate in ("NaN", float("nan"), float("inf"), -1, 0, True, None, 10**400):
+            candidate = copy.deepcopy(report)
+            candidate["cells"]["solo_cold"]["median_tok_s"] = rate
+            cases.append((f"rate {rate!r}", report, candidate, "median_tok_s"))
+        with tempfile.TemporaryDirectory() as td:
+            base_path, candidate_path = Path(td) / "base.json", Path(td) / "candidate.json"
+            for name, baseline, candidate, field in cases:
+                with self.subTest(case=name):
+                    base_path.write_text(json.dumps(baseline), encoding="utf-8")
+                    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+                    with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                        status = bs.main(["compare", "--baseline", str(base_path), "--candidate", str(candidate_path)])
+                    self.assertEqual(status, 1)
+                    self.assertIn(field, stderr.getvalue())
+                    self.assertEqual(stdout.getvalue(), "")
+
+    def test_compare_requires_metadata_hashes_and_serial_evidence(self):
+        report = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "greedy", "seed": 0},
+            "cells": {"concurrent": {"exactness_sha256": "b" * 64, "median_tok_s": 100, "serial_exact_ok": True}},
+        }
+        self.assertEqual(bs.compare_reports(report, report), [])
+        for section, field in (
+            ("metadata", "pack_sha256"), ("metadata", "checkpoint"), ("metadata", "exact_mode"), ("metadata", "seed"),
+            ("concurrent", "exactness_sha256"), ("concurrent", "median_tok_s"), ("concurrent", "serial_exact_ok"),
+        ):
+            with self.subTest(missing=field):
+                incomplete = copy.deepcopy(report)
+                entry = incomplete["metadata"] if section == "metadata" else incomplete["cells"]["concurrent"]
+                del entry[field]
+                self.assertTrue(any(field in error for error in bs.compare_reports(incomplete, incomplete)))
+        for field, value in (("exactness_sha256", "z" * 64), ("serial_exact_ok", 1), ("serial_exact_ok", False)):
+            with self.subTest(field=field, value=value):
+                invalid = copy.deepcopy(report)
+                invalid["cells"]["concurrent"][field] = value
+                self.assertTrue(any(field in error for error in bs.compare_reports(invalid, report)))
+                self.assertTrue(any(field in error for error in bs.compare_reports(report, invalid)))
+        self.assertTrue(bs.compare_reports(report, {**report, "cells": {}}))
+        self.assertTrue(bs.compare_reports([], report))
+        for tolerance in (float("nan"), float("inf"), -1, 101, True):
+            with self.subTest(tolerance=tolerance):
+                self.assertTrue(any("max_regression_pct" in error for error in bs.compare_reports(report, report, tolerance)))
+
+    def test_compare_accepts_selected_cells_and_valid_extra_candidate_cells(self):
+        cell = {"exactness_sha256": "b" * 64, "median_tok_s": 100}
+        baseline = {
+            "schema": bs.SCHEMA_RESULT,
+            "metadata": {"pack_sha256": "a" * 64, "checkpoint": "org/model@rev1", "exact_mode": "seeded", "seed": 2},
+            "cells": {"solo_cold": cell},
+        }
+        candidate = {**baseline, "cells": {**baseline["cells"], "agent_replay": cell}}
+        self.assertEqual(bs.compare_reports(baseline, candidate), [])
+        self.assertTrue(any("missing cell" in error for error in bs.compare_reports(candidate, baseline)))
+
 
 if __name__ == "__main__":
     unittest.main()
