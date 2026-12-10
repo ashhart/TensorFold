@@ -103,6 +103,14 @@ pub fn Pass(comptime R: type) type {
             try p.k.norms.addRmsTail(p.s, x.h, r, w, x.h, x.x, null, p.rows, p.g.hidden, p.g.eps, tail);
         }
 
+        /// Carry a materialized pass-end norm into the next pass as its residual.
+        pub fn carryNormalized(p: *const P) !void {
+            const x = p.m.s;
+            const d = p.m.d;
+            const bytes = p.rows * p.g.hidden * 2;
+            try d.check(d.api.cuMemcpyDtoDAsync_v2(x.h, x.x, bytes, p.s.handle), "cuMemcpyDtoDAsync");
+        }
+
         /// out [rows, f] = bf16(bf16(silu(gate)) * up) from gate|up [rows, 2 f].
         pub fn siluMul(p: *const P, gu: u64, out: u64, f: usize) !void {
             try p.k.siluMul(p.s, gu, out, p.rows, f);

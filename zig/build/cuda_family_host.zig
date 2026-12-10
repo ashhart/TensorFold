@@ -46,12 +46,12 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     }), .filters = &.{"SM110 CUDA driver:"} }));
     b.step("test-cuda-driver-sm110-host", "SM110 CUDA device matching without loading a driver").dependOn(&sm110_driver.step);
     step.dependOn(&sm110_driver.step);
-    const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/loop_schedule_test.zig"), .target = host }) }));
+    const loop_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/loop_schedule_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
     const loop_step = b.step("test-qwen35-loop-host", "Loop configuration and execution slots without devices");
     loop_step.dependOn(&loop_tests.step);
     const looped_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_adapter_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
     loop_step.dependOn(&looped_tests.step);
-    const looped_schedule_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_schedule_test.zig"), .target = host }) }));
+    const looped_schedule_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_schedule_test.zig"), .target = host, .imports = &.{.{ .name = "core", .module = mods.core }} }) }));
     loop_step.dependOn(&looped_schedule_tests.step);
     step.dependOn(&looped_schedule_tests.step);
     const id_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen3_5/looped_identity_test.zig"), .target = host }) }));
@@ -73,7 +73,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
     const loop_table_run = b.addRunArtifact(b.addTest(.{ .root_module = loop_table, .filters = &.{"SenseNova loop config table:"} }));
     loop_step.dependOn(&loop_table_run.step);
     step.dependOn(&loop_table_run.step);
-    const serial_mod = b.createModule(.{ .root_source_file = b.path("zig/qwen35_looped_serial_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "cuda", .module = cuda }} });
+    const serial_mod = b.createModule(.{ .root_source_file = b.path("zig/qwen35_looped_serial_host.zig"), .target = host, .optimize = .debug, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } } });
     const serial_run = b.addRunArtifact(b.addTest(.{ .root_module = serial_mod }));
     loop_step.dependOn(&serial_run.step);
     step.dependOn(&serial_run.step);

@@ -2,11 +2,13 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const dense = @import("cuda_dense");
+const loop = @import("core").loop_order;
 const c = @import("config.zig");
 const weights = @import("weights.zig");
 
 const R = @This();
 const P = *const dense.Pass(R);
+const order = loop.Order.init(c.physical_layers, 0, c.physical_layers, c.passes) catch unreachable;
 const N = dense.Native(R);
 pub const native = struct {
     pub const model_type = N.model_type;
@@ -72,32 +74,18 @@ pub const Kernels = struct {
 
     fn rotate(k: *const Kernels, p: P) !void {
         const x = p.m.s;
-        var args: cuda.Args = .{};
-        for ([_]u64{ x.acc, p.m.inv, x.pos, x.q, x.kv }) |v| args.add(v);
-        args.add(@as(c_int, c.heads));
-        args.add(@as(c_int, c.kv_heads));
-        try cuda.launch.launch(k.rope, .{
-            .grid = .{ .x = @intCast(p.rows), .y = c.heads + 2 * c.kv_heads, .z = 1 },
-            .block = .{ .x = c.head_dim / 2 },
-        }, p.s, &args);
+        try dense.rope.qkv128(k.rope, p.s, x.acc, null, p.m.inv, x.pos, x.q, x.kv, p.rows, c.heads, c.kv_heads);
     }
 };
 
 // The author's eager CPU rotary frequencies at the pinned revision, stored as IEEE FP32 words.
-const inv_freq: [c.head_dim / 2]f32 = blk: {
-    @setEvalBranchQuota(20_000);
-    var out: [c.head_dim / 2]f32 = undefined;
-    var words = std.mem.tokenizeScalar(u8, @embedFile("rope_inv_freq.txt"), '\n');
-    for (&out) |*value| value.* = @bitCast(std.fmt.parseInt(u32, words.next().?, 0) catch unreachable);
-    if (words.next() != null) @compileError("too many Nanbeige rotary frequencies");
-    break :blk out;
-};
+const inv_freq = dense.rope.referenceWords(c.head_dim / 2, @embedFile("rope_inv_freq.txt"));
 
 pub fn geometry(a: std.mem.Allocator, io: std.Io, dir: []const u8) !dense.Geometry {
     try c.read(a, io, dir);
     return .{
         .hidden = c.hidden,
-        .layers = c.physical_layers * c.passes,
+        .layers = order.len,
         .heads = c.heads,
         .kv_heads = c.kv_heads,
         .head_dim = c.head_dim,
@@ -119,15 +107,14 @@ pub fn embed(p: P) !void {
 
 pub fn layer(p: P, slot: usize) !void {
     const x = p.m.s;
-    const physical = slot % c.physical_layers;
-    const w = p.w.layers[physical];
-    if (slot == c.physical_layers) {
+    const visit = order.at(slot);
+    const w = p.w.layers[visit.layer];
+    if (visit.repeat_start) {
         try p.norm(x.r, p.w.norm);
         try p.tap("pass0.final_norm", x.x, c.hidden);
-        const d = p.m.d;
-        try d.check(d.api.cuMemcpyDtoDAsync_v2(x.h, x.x, p.rows * c.hidden * 2, p.s.handle), "cuMemcpyDtoDAsync");
+        try p.carryNormalized();
     }
-    try p.norm(if (physical == 0) null else x.r, w.ln1);
+    try p.norm(if (visit.layer == 0) null else x.r, w.ln1);
     try tapLayer(p, "input_norm", slot, x.x, c.hidden);
     try p.projectF32(w.qkv, x.x, x.acc);
     try p.own.rotate(p);
@@ -147,10 +134,10 @@ pub fn layer(p: P, slot: usize) !void {
 
 fn tapLayer(p: P, stage: []const u8, slot: usize, ptr: u64, width: usize) !void {
     if (p.taps == null) return;
-    const l = slot % c.physical_layers;
-    if (l != 0 and l != c.physical_layers - 1) return;
+    const visit = order.at(slot);
+    if (visit.layer != 0 and visit.layer != c.physical_layers - 1) return;
     var key: [64]u8 = undefined;
-    const label = try std.fmt.bufPrint(&key, "pass{d}.layer{d}.{s}", .{ slot / c.physical_layers, l, stage });
+    const label = try std.fmt.bufPrint(&key, "pass{d}.layer{d}.{s}", .{ visit.pass, visit.layer, stage });
     try p.tap(label, ptr, width);
 }
 
