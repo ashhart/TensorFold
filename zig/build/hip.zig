@@ -195,6 +195,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(&qwen3_host.step);
     b.step("test-qwen3-hip-host", "Qwen3 dense config, checkpoint prefix and lm_head rows on the CPU").dependOn(&qwen3_host.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve })).step);
+    const draft_tree_host = b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{ "treeFn and chancesFn", "fixedStepMs", "context.stage honors max_depth", "Draft.treeNodesFor" } }));
+    draft_tree_host.has_side_effects = true;
+    b.step("test-hip-draft-tree-host", "HIP DFlash2 tree callbacks, depth and strict control parsing without devices").dependOn(&draft_tree_host.step);
     const parse_host = b.addRunArtifact(b.addTest(.{ .root_module = host.parse }));
     test_step.dependOn(&parse_host.step);
     b.step("test-nemotron-parse-prefill-host", "Parse cancelled-prefill prefix retention without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse, .filters = &.{"Parse cancelled prefill"} })).step);
