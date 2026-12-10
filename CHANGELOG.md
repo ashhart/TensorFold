@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: share coalesced 32-key ring KV loads across GQA queries in `tf_draft_attn_partial` (`213 -> 111–123` VGPRs, `0` spills/scratch on `gfx1030..gfx1201`, non-finite mask safe) (#7446)
+
 - Sessions: batch disk ID chunk reads on one `io_uring` with fixed staging buffers and automatic sequential fallback (`TF_SESSIONS_DISK_URING`, 3.0x cold NVMe) (#7283)
 
 - ERNIE 5.5 CUDA: draw greedy verify windows on device and split the LM head across both TP=2 ranks (`TF_ERNIE55_HEAD_HALVES`, +5.22%–6.5% TP=2 decode, bit-exact) (#7430)
