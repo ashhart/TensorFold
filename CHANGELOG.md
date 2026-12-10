@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: tree-speculative DFlash2 verification for Flash Next, with strict `TF_NO_TREES` and `TF_DRAFT_NODES` validation at startup (#7434)
+
 - HIP: unify the TFQ6 MoE gate+up decode loop and trim VGPR pressure (gfx1151 `gu_a16` 164→121, `down_a8` 174→115 VGPRs, 0 spills/scratch, bit-identical) (#7456)
 
 - HIP: TFQ6 MoE prefill fuses pre-quantized A8 activations with 2x8 WMMA wave tiling, with a monotonic scratch floor (#7454)
