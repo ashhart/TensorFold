@@ -154,7 +154,7 @@ fn rowsOf(s: *const gpu.Scratch) Ref {
 
 /// Dispatch dense projection via M5 NAX split-K when available (unless GLM_DENSE_LEGACY is set), else EXLR8 dense.
 pub fn projectDense(K: *const Kernels, e: mtl.ComputeEncoder, x: Ref, k: *const gpu.Packed, g: gpu.Groups, y: Ref, rows: u32, x_stride: usize, y_stride: usize, y_f32: bool) !void {
-    if (K.k.dense_m5_1 != null and rows <= 16 and @import("sys").c.getenv("GLM_DENSE_LEGACY") == null) {
+    if (K.k.dense_m5_1 != null and rows <= 16 and !K.k.dense_legacy) {
         kn.denseM5(&K.k, e, x, k.dense(g), y, rows, x_stride, y_stride, y_f32);
         return;
     }
@@ -289,7 +289,7 @@ pub fn expertsGpu(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: 
 /// Fused router + shared MLP + M5 NAX EXL3 routed experts for 1-16 decode rows.
 pub fn routeAndExpertsExl3(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mtl.ComputeEncoder, c: *const cfg.Config, rows: u32, x: Ref, out: Ref) !void {
     const exm = &(L.exl3 orelse return error.MissingGlmExperts);
-    const use_m5 = exm.fast_m5 and K.k.exl3_gu2_m5 != null and c.experts <= 256 and @import("sys").c.getenv("GLM_EXL3_LEGACY") == null;
+    const use_m5 = exm.fast_m5 and K.k.exl3_gu2_m5 != null and c.experts <= 256 and !K.k.exl3_legacy;
     if (!use_m5) {
         try route(K, L, s, e, c, rows, x, null, null);
         return expertsExl3(K, L, s, e, c, rows, out);

@@ -157,3 +157,14 @@ fn preadAll(fd: platform.c.fd_t, dst: []u8, offset: u64) !void {
         done += @intCast(n);
     }
 }
+
+test "TensorLoc.is validates dtype, rank and dimensions" {
+    var shape: [st.max_rank]usize = @splat(0);
+    shape[0] = 6144;
+    shape[1] = 1536;
+    const loc: TensorLoc = .{ .shard = 0, .offset = 0, .len = 6144 * 1536 * 2, .dtype = .bf16, .rank = 2, .shape = shape };
+    try std.testing.expect(loc.is(.bf16, &.{ 6144, 1536 }));
+    try std.testing.expect(!loc.is(.f16, &.{ 6144, 1536 }));
+    try std.testing.expect(!loc.is(.bf16, &.{6144}));
+    try std.testing.expect(!loc.is(.bf16, &.{ 6144, 1535 }));
+}

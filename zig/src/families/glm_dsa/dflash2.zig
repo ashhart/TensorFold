@@ -296,7 +296,7 @@ pub const Drafter = struct {
     fn projectRows(K: *const ly.Kernels, e: mtl.ComputeEncoder, x: Ref, k: *const gpu.Packed, g: gpu.Groups, y: Ref, rows: u32, x_stride: usize, y_stride: usize) !void {
         if (rows <= 16) {
             try ly.projectDense(K, e, x, k, g, y, rows, x_stride, y_stride, true);
-        } else if (K.k.dense_m5_prompt != null and @import("sys").c.getenv("GLM_DENSE_LEGACY") == null) {
+        } else if (K.k.dense_m5_prompt != null and !K.k.dense_legacy) {
             kn.denseM5Prompt(&K.k, e, x, k.dense(g), y, rows, x_stride, y_stride, true);
         } else {
             try ly.pp.encodeDense(&K.pp, e, x, k.dense(g), y, rows, x_stride, y_stride, true);

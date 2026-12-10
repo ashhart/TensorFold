@@ -38,16 +38,9 @@ pub fn exl3RotateInGu(p: anytype, e: mtl.ComputeEncoder, x: Ref, ids: Ref, desc_
     e.dispatchGroups(.{ .width = a.k / 128, .height = a.pairs, .depth = 2 }, .{ .width = 32 });
 }
 
-fn exl3SkMode(rows: u32) u32 {
-    _ = rows;
-    if (@import("sys").c.getenv("GLM_EXL3_SK")) |v| {
-        return std.fmt.parseInt(u32, std.mem.span(v), 10) catch 8;
-    }
-    return 8;
-}
-
 pub fn exl3MatmulGu2M5(p: anytype, e: mtl.ComputeEncoder, rot_g: Ref, rot_u: Ref, desc_g: Ref, desc_u: Ref, counts: Ref, members: Ref, meta: mtl.Buffer, sums_g: Ref, sums_u: Ref, a: Exl3MatmulArgs, rows: u32) void {
-    const sk = exl3SkMode(rows);
+    _ = rows;
+    const sk = p.exl3_sk;
     const pipe = if (sk == 1) p.exl3_gu2_m5_sk1.? else if (sk == 4) p.exl3_gu2_m5_sk4.? else p.exl3_gu2_m5.?;
     const threads: usize = if (sk == 1) 32 else if (sk == 4) 128 else 256;
     e.setPipeline(pipe);
@@ -67,7 +60,8 @@ pub fn exl3SwigluRot(p: anytype, e: mtl.ComputeEncoder, sums_g: Ref, sums_u: Ref
 }
 
 pub fn exl3MatmulDownM5(p: anytype, e: mtl.ComputeEncoder, rot_d: Ref, desc_d: Ref, counts: Ref, members: Ref, meta: mtl.Buffer, sums_d: Ref, a: Exl3MatmulArgs, rows: u32) void {
-    const sk = exl3SkMode(rows);
+    _ = rows;
+    const sk = p.exl3_sk;
     const pipe = if (sk == 1) p.exl3_down_m5_sk1.? else if (sk == 4) p.exl3_down_m5_sk4.? else p.exl3_down_m5.?;
     const threads: usize = if (sk == 1) 32 else if (sk == 4) 128 else 256;
     e.setPipeline(pipe);
@@ -88,7 +82,7 @@ pub fn exl3DownCombine(p: anytype, e: mtl.ComputeEncoder, sums_d: Ref, desc_d: R
 pub fn denseM5(p: anytype, e: mtl.ComputeEncoder, x: Ref, t: @import("../../core/exlr8_dense_gpu.zig").Tables, y: Ref, rows: u32, x_stride: usize, y_stride: usize, y_f32: bool) void {
     var pipe: mtl.Pipeline = undefined;
     var threads: usize = 256;
-    if (rows <= 8 and t.count <= 32 and @import("sys").c.getenv("GLM_DENSE_SK8") == null) {
+    if (rows <= 8 and t.count <= 32 and !p.dense_sk8) {
         pipe = if (rows == 1) p.dense_m5_1_sk16.? else p.dense_m5_8_sk16.?;
         threads = 512;
     } else {

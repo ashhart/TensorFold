@@ -133,6 +133,11 @@ pub const Pipelines = struct {
     mla_absorb_m5: ?mtl.Pipeline = null,
     mla_absorb_m5_bf16: ?mtl.Pipeline = null,
     index_scores_m5: ?mtl.Pipeline = null,
+    mla_legacy: bool = false,
+    dense_legacy: bool = false,
+    exl3_legacy: bool = false,
+    dense_sk8: bool = false,
+    exl3_sk: u32 = 8,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -199,6 +204,12 @@ pub const Pipelines = struct {
         p.mla_absorb_m5 = null;
         p.mla_absorb_m5_bf16 = null;
         p.index_scores_m5 = null;
+        const sys_c = @import("sys").c;
+        p.mla_legacy = sys_c.getenv("GLM_MLA_LEGACY") != null;
+        p.dense_legacy = sys_c.getenv("GLM_DENSE_LEGACY") != null;
+        p.exl3_legacy = sys_c.getenv("GLM_EXL3_LEGACY") != null;
+        p.dense_sk8 = sys_c.getenv("GLM_DENSE_SK8") != null;
+        p.exl3_sk = if (sys_c.getenv("GLM_EXL3_SK")) |v| std.fmt.parseInt(u32, std.mem.span(v), 10) catch 8 else 8;
         if (device.tensorUnits()) {
             const m5_src = try frags.source(device, gpa, sources.glm_dsa_exl3_m5);
             defer gpa.free(m5_src);
@@ -273,7 +284,7 @@ pub fn prep(p: *const Pipelines, e: mtl.ComputeEncoder, proj: Ref, w_qa: Ref, w_
 
 /// Every head's latent query (W_uk^T q_nope) and roped q_rope for 1-16+ rows (M5 NAX when available).
 pub fn absorb(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.Buffer, rows: Ref, a: MlaArgs, qlat: Ref, qrope: Ref, inv: Ref) void {
-    if (p.mla_absorb_m5 != null and @import("sys").c.getenv("GLM_MLA_LEGACY") == null) {
+    if (p.mla_absorb_m5 != null and !p.mla_legacy) {
         e.setPipeline(p.mla_absorb_m5.?);
         bind(e, 0, q);
         e.setBuffer(weights, 0, 1);
@@ -294,7 +305,7 @@ pub fn absorb(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, weights: mtl.B
 
 /// Each (row, head)'s splits over its key list, then the merge into the latent output (M5 NAX FlashMLA when available).
 pub fn attend(p: *const Pipelines, e: mtl.ComputeEncoder, qlat: Ref, qrope: Ref, rows: Ref, keys: Ref, cache: Ref, a: MlaArgs, partial: Ref, olat: Ref) void {
-    const use_m5 = @import("sys").c.getenv("GLM_MLA_LEGACY") == null;
+    const use_m5 = !p.mla_legacy;
     // For >= 32 rows (prefill), 2 head-blocks x rows >= 64 TGs avoids split-K partial/merge traffic.
     if (use_m5 and a.rows >= 32 and p.mla_attend_m5_nosplit != null) {
         e.setPipeline(p.mla_attend_m5_nosplit.?);
@@ -347,7 +358,7 @@ pub fn indexScoresRows(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj:
 
 /// The blocked scan's scores: M5 NAX (64 keys/TG) when available, else scalar blocked scan (256 keys/TG).
 pub fn indexScoresBlock(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj: Ref, cache: Ref, rows: Ref, a: IndexArgs, score: Ref, inv: Ref, last_pos: u32) void {
-    if (p.index_scores_m5 != null and @import("sys").c.getenv("GLM_MLA_LEGACY") == null) {
+    if (p.index_scores_m5 != null and !p.mla_legacy) {
         e.setPipeline(p.index_scores_m5.?);
         inline for (.{ q, proj, cache, rows }, 0..) |r, i| bind(e, i, r);
         e.setValue(a, 4);
