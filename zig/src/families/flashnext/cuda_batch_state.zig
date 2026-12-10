@@ -568,6 +568,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         };
 
         pub const Gather = @import("cuda_prompt_gather.zig").NS(S).Gather;
+        test "exl3: scratch omits fourteen classic buffers but preserves common and head-local staging" {
+            try @import("cuda_scratch_layout_test.zig").check(Scratch, @import("cuda_exl3_scratch.zig").NS(S).order);
+        }
 
         pub const Pg = @import("cuda_glue.zig").NS(S).Pg;
     };

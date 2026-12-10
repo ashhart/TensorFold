@@ -349,7 +349,7 @@ const stock_rules = [_]Rule{
     .{ .name = "TF_FLASHNEXT_REPEAT", .scope = .flashnext, .kind = .size, .forms = "a whole decode repeat count (default 1)" },
     .{ .name = "TF_FLASHNEXT_SEED", .scope = .flashnext, .kind = .u64, .blank_default = false, .forms = "a whole unsigned 64-bit sampling seed (unset keeps sampling off)" },
 } ++ @import("environment_deepseek.zig").rules(Rule) ++ @import("environment_nemotron_rules.zig").rules ++ @import("environment_remote.zig").rules(Rule) ++ @import("environment_qwen4_lazy.zig").rules(Rule);
-pub const rules = stock_rules ++ @import("environment_flashnext_exl3_rules.zig").rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules ++ @import("environment_flashnext_rules.zig").rules ++ @import("environment_loop_rules.zig").rules ++ @import("environment_ernie5_5_rules.zig").rules;
+pub const rules = @import("environment_flashnext_prefill_rules.zig").rules(Rule) ++ stock_rules ++ @import("environment_flashnext_exl3_rules.zig").rules ++ @import("environment_safe_rules.zig").rules ++ @import("environment_dsv41_rules.zig").rules ++ @import("environment_inkling2_rules.zig").rules(Rule) ++ @import("environment_stage_rules.zig").rules ++ @import("environment_flashnext_rules.zig").rules ++ @import("environment_loop_rules.zig").rules ++ @import("environment_ernie5_5_rules.zig").rules;
 /// An alias the server refuses at `version` (semantic versions; a pre-release is before its release), else null.
 pub fn retired(name: []const u8, version: []const u8) ?Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) {
@@ -363,14 +363,12 @@ pub fn rule(name: []const u8) Rule {
     for (rules) |r| if (std.mem.eql(u8, name, r.name)) return r;
     @panic("unregistered strict environment parser");
 }
-
 /// A compile error unless `name` has a row, so a strict read can never reach `rule`'s panic at run time.
 pub fn registered(comptime name: []const u8) void {
     @setEvalBranchQuota(20 * rules.len * 64);
     for (rules) |r| if (std.mem.eql(u8, r.name, name)) return;
     @compileError(name ++ " has no row in platform/environment.zig");
 }
-
 /// Null means unset, or blank when the row preserves a legacy blank default, never malformed.
 pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     const r = rule(name);
@@ -440,7 +438,6 @@ pub fn parse(name: []const u8, raw: ?[]const u8) Error!?u64 {
     if (std.mem.eql(u8, name, "TF_PREFILL_CHUNK") and n % 16 != 0) return error.InvalidEnvironment; // whole page rows
     return n;
 }
-
 /// A switch: 0 or 1, or the word forms older readers took, in any case; 0 is off.
 fn toggle(r: Rule, text: []const u8) ?u64 {
     if (!r.yes_word and std.ascii.eqlIgnoreCase(text, "yes")) return null;
@@ -449,7 +446,6 @@ fn toggle(r: Rule, text: []const u8) ?u64 {
         if (std.ascii.eqlIgnoreCase(text, v)) return i / 4;
     return null;
 }
-
 /// Finite only; `.real` is at least 0, `.positive_real` above 0, and a set `max` caps either.
 fn real(r: Rule, text: []const u8) Error!f64 {
     const x = std.fmt.parseFloat(f64, text) catch return error.InvalidEnvironment;
@@ -463,18 +459,15 @@ fn real(r: Rule, text: []const u8) Error!f64 {
     if (r.max != std.math.maxInt(u64) and x > @as(f64, @floatFromInt(r.max))) return error.InvalidEnvironment;
     return x;
 }
-
 /// A `.path` setting's text is never shown: a key pasted into it by mistake would reach the log.
 pub fn describe(a: std.mem.Allocator, name: []const u8, raw: []const u8) ![]const u8 {
     if (rule(name).kind == .path) return std.fmt.allocPrint(a, "{s}: expected {s}", .{ name, rule(name).forms });
     return std.fmt.allocPrint(a, "{s}=\"{f}\": expected {s}", .{ name, std.zig.fmtString(raw), rule(name).forms });
 }
-
 /// A registered setting's raw text, for readers that parse it against runtime bounds the table cannot name.
 pub fn rawText(name: [:0]const u8) ?[]const u8 {
     return sys.getenv(name);
 }
-
 /// A direct family/tool entry point gets the same refusal even when it has no server problem buffer.
 pub fn checked(name: [:0]const u8, raw: ?[]const u8) Error!?u64 {
     return parse(name, raw) catch {

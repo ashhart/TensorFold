@@ -388,6 +388,11 @@ stops the start with the variable, the supplied text and the accepted forms.
 
 | Variable | Accepted explicit value |
 | --- | --- |
+| `TF_FLASHNEXT_EXL3_PREFILL` | Full-pack only: `0` or `1`, default `1`; disabled full-pack selection leaves existing loaders unchanged. |
+| `TF_FLASHNEXT_EXL3_PREFILL_ROWS` | Nonnegative rows; unset reserves 4096 serving rows and uses up to 8192 general rows. |
+| `TF_FLASHNEXT_EXL3_PREFILL_RING`, `TF_FLASHNEXT_EXL3_PREFILL_OVERLAP` | `0` or `1`, default `1`, within full-pack deep prefill. |
+| `TF_FLASHNEXT_EXL3_PREFILL_RING_AHEAD` | Nonnegative ring lookahead count, default `1`. |
+| `TF_FLASHNEXT_EXL3_PREFILL_REDUCED_BRANCH`, `TF_FLASHNEXT_EXL3_PREFILL_TWO_CHUNK` | `0` or `1`, default `0`; select the author's optional branch/window paths. |
 | `TF_FLASHNEXT_PDL` | Exactly `0` or `1`; default off. Native CUDA sm90+ launches guarded HC, GDN, attention, router and qmmf entries dependently. Routed expert plans and kernels keep their existing launches. CUDA assembly and full-model exactness gates are required before enabling |
 | `TF_FLASHNEXT_HIP_TAIL_GRAPH` | Exactly `0` or `1`; default off. HIP tail graphs on one admitted stream and one rank, with the normal graph policy enabled. Keeps draw-result waits and protects staging reuse; device exactness and timing qualification remain required |
 | `TF_FLASHNEXT_PROMPT_BF16` | Exactly `0` or `1`; default on |

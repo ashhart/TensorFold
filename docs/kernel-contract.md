@@ -1346,6 +1346,9 @@ page z as chunk z, the per-rank merge one chunk short, and the sink merge with e
 body is Hy4-flash's (`tf_hy4_attend_merge`, which now instantiates it from `common/mla.cuh` in its own image), and
 `tf-cuda-test mla-sink` checks the two give the same bytes at Hy4-flash's shapes.
 
+The opt-in full-pack deep-prefill kernels, replacement oracles and typed FP64 partials have
+[their contract coverage and device gates](flashnext-exl3-kernel-contract.md). Host checks do not qualify the GPU path.
+
 ## CUDA records per nvcc release
 
 nvcc allocates registers differently from one release to the next, so the CUDA records are kept per release.

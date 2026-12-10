@@ -21,13 +21,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const device = try @import("sys").environment.read(bool, "TF_FLASHNEXT_EXL3_ROUTED", false);
             return .{ .routed_on_host = !device };
         }
-
         /// The MTP head's placement: TF_FLASHNEXT_EXL3_MTP_RESIDENT=1 keeps its routed experts on device.
         pub fn headOptions(o: Options) !Options {
             const resident = try @import("sys").environment.read(bool, "TF_FLASHNEXT_EXL3_MTP_RESIDENT", false);
             return .{ .routed_on_host = o.routed_on_host and !resident };
         }
-
         /// Whether `dir`'s config.json admits as Mode.exl3 (any other mode, or a refusal: false).
         pub fn isExl3(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
             return (config.mode(gpa, io, dir) catch return false) == .exl3;
@@ -89,7 +87,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             return total;
         }
-
         /// The MTP head's device bytes: its `mtp.*` tensors placed as main layers' are (its routed experts under same
         pub fn headBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, main: Options) !u64 {
             const o = try headOptions(main);

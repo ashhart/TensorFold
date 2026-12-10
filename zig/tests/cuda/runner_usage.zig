@@ -1,5 +1,9 @@
 //! CUDA test runner help, kept separate from command dispatch.
 pub const text =
+    \\  exl3-prefill-contract     the prefill expert tiles alone through the contract (gates 1-4 and the control)
+    \\  exl3-promptd-contract     the prompt tiles in decode's bytes (tf_exl3_promptd_*) alone through the contract
+    \\  exl3-tppf-contract        the TP prefill's rotate, combine, finish and place launches alone through the contract
+    \\  exl3-tpprefill RANK WORLD PORT DIR IDS NS ROWS CAP deep|both DUMP [--greedy N] [--both-max N]  EXL3 deep prefill at tp=1/2 vs the batched pass and tp=1
     \\usage: tf-cuda-test <command>
     \\  qwen4                     synthetic native Qwen4: binary64 logits/tokens, state seams, lanes and copied drafts
     \\  qwen4-exl3-contract       Verify the FP16 projection, FP32 expert combine and their CUDA launch records

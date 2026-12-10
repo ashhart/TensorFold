@@ -30,7 +30,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn retainSettleGraphs() bool {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_GRAPH_PARITY", false) catch false;
         }
-
         /// Enable graphs only when no pooled EXL3 layer needs uncapturable host picks.
         pub fn admits(layers: []const @import("cuda_prompt_load.zig").NS(S).Layer) bool {
             return enabled() and !@import("exl3/model/cuda_exl3_pass.zig").NS(S).waitsHost(layers);

@@ -166,6 +166,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const h = o.h;
                     if (next.len == 0) return;
                     if (d.len + next.len > d.cap) return error.PromptTooLong;
+                    if (e.exl3_lanes and try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).head(Tri, o, d, next, rows, scores)) return;
                     const want = if (lean) plan.reservePrefillRows(next.len) else plan.reserveRows(next.len);
                     const s = try e.reserve(want);
                     const piece = if (lean)

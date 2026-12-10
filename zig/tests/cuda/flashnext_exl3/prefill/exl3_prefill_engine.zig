@@ -32,7 +32,7 @@ pub const Eng = struct {
         g.stream = try cuda.Stream.init(gpu.d, true);
         g.glue = try flash.Glue.load(gpu.d);
         const t0 = check.now(gpu.io);
-        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, 1, 0);
+        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, 1, 0, false);
         try flash.exl3.kv.setup(g.e, true); // the server's load hook: EXL3 scratch format, chunk and head rows
         var free0: usize = 0;
         var total: usize = 0;
@@ -251,11 +251,11 @@ pub fn engineRun(gpu: Gpu, dir: []const u8, args: []const [:0]const u8) !void {
         };
         const margin_old = promote(old[to[0]]) - promote(old[to[1]]);
         std.debug.print("CMP {d:6} tokens: last-row logits max |d| {d:.4} (peak {d:.2}, {d:.1}% of logits bit-equal); top-1 {d} vs {d} ({s}, batched-pass margin {d:.4}); top-5 overlap {d}/5\n", .{ n, dmax, peak, 100 * @as(f64, @floatFromInt(same)) / vocab, to[0], tn[0], if (to[0] == tn[0]) "equal" else "DIFFERENT", margin_old, overlap });
-        if (to[0] != tn[0] and margin_old > 0.25) all_ok = false;
+        if (same != vocab) all_ok = false;
     };
     const ps = g.poolStats();
     std.debug.print("pool overall: {d} rounds, {d} copies, hit {d:.1}%\n", .{ ps.rounds, ps.misses, 100 * @as(f64, @floatFromInt(ps.hit_slots)) / @as(f64, @floatFromInt(@max(1, ps.hit_slots + ps.miss_slots))) });
-    try check.expect(all_ok, "top-1 equal wherever the batched pass's margin exceeds bf16 noise", .{});
+    try check.expect(all_ok, "deep and batched prefill give identical last-row logit bytes", .{});
     check.pass("engine prefill measured", .{});
 }
 

@@ -93,7 +93,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const partRowsFor = sizes.partRowsFor;
         const hostAt = Scratch.hostAt;
         /// The buffers in the order `allocationSizes` lists their sizes.
-        const order = [_][]const u8{
+        pub const order = [_][]const u8{
             "ids",        "pos",        "h",       "pss",       "norm",        "rinv",       "dn",          "hc_part",     "hc_up",       "native_part", "act",
             "xs_act",     "inj",        "mixed",   "xsm",       "proj",        "rank_input", "rank_gather", "rank_output", "rank_result", "part",        "gout",
             "gxs",        "ys",         "gq",      "gk",        "gv",          "ggb",        "q",           "iq",          "po",          "pm",          "pl",

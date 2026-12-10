@@ -181,6 +181,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             own.next = 0;
             if (o.slide) own.lay = try @import("cuda_slide.zig").NS(S).layoutOf(gpa, io, dir);
             const scratch_bytes = if (mode == .exl3_full) cuda.usage(false).device -| persistent_bytes else 0;
+            const deep_before = cuda.usage(false).device;
+            if (mode == .exl3_full) try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).reserveFor(own.engine, o.context, o.tp);
+            const deep_bytes = if (mode == .exl3_full) cuda.usage(false).device -| deep_before else 0;
             const own_seq_bytes = try prompt.seqBytesPaged(window, try @import("cuda_pages.zig").NS(S).pageTest(), own.engine.heads);
             var stream_bytes: u64 = own_seq_bytes + @import("cuda_loop.zig").NS(S).streamBytes(own.engine.loop, window, own.engine.heads);
             if (own.dflash != null) {
@@ -194,8 +197,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 stream_bytes = own_seq_bytes;
                 // an EXL3 rank 1 keeps no head cache
                 if (own.head) |h| {
-                    stream_bytes = try std.math.add(u64, stream_bytes, mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads));
-                } else if (o.drafts and o.tp == 2) stream_bytes = try std.math.add(u64, stream_bytes, mtp.Draft.bytes(if (mode == .exl3_full) 1 else window, 1, own.engine.chunk, own.engine.heads));
+                    stream_bytes = try std.math.add(u64, stream_bytes, mtp.Draft.bytes(window, h.ids.len, try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).draftRows(own.engine), own.engine.heads));
+                } else if (o.drafts and o.tp == 2) stream_bytes = try std.math.add(u64, stream_bytes, mtp.Draft.bytes(if (mode == .exl3_full) 1 else window, 1, try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).draftRows(own.engine), own.engine.heads));
                 if (o.vision) |v| stream_bytes = try std.math.add(u64, stream_bytes, try std.math.add(u64, try std.math.mul(u64, v.image_tokens, @import("cuda_prompt_wt.zig").NS(S).dims * 2), try std.math.mul(u64, 16, o.context)));
             }
             if (page_tokens > 0) {
@@ -227,6 +230,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const ledger: memory.Ledger = .{
                     .persistent = persistent_bytes,
                     .scratch = scratch_bytes,
+                    .deep_prefill = try std.math.add(u64, deep_bytes, attached.prefill_window_bytes),
                     .pool_scratch = attached.scratch_bytes,
                     .expert_pools = attached.device_bytes,
                     .reservation = .{ .stream_bytes = stream_bytes, .streams = if (stream_bytes == 0) 0 else pool_budget.other / stream_bytes },
@@ -264,7 +268,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .facts = facts,
                 .rows = if (own.dflash != null) @intCast(@min(mtp.window(), own.engine.chunk)) else if (own.head != null) @intCast(mtp.window()) else 2,
                 .prompt_rows = @intCast(own.engine.chunk),
-                .snap_grid = if (mode == .exl3_full) @intCast(own.engine.chunk) else 0,
                 .host_snaps = host_snaps,
                 .stream_bytes = if (share) own.kv.layout.?.fixed_bytes else stream_bytes, // shared: its own lane's
                 .carved_bytes = carved_bytes,

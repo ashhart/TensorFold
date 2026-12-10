@@ -610,6 +610,13 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_EXL3_LAYER_TELEMETRY` | release, tool, test | logs |
 | `TF_FLASHNEXT_EXL3_LINE_DELTAS` | release, tool, test | loads |
 | `TF_FLASHNEXT_EXL3_MTP_RESIDENT` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_OVERLAP` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_REDUCED_BRANCH` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_RING` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_RING_AHEAD` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_ROWS` | release, tool, test | loads |
+| `TF_FLASHNEXT_EXL3_PREFILL_TWO_CHUNK` | release, tool, test | loads |
 | `TF_FLASHNEXT_EXL3_PROFILE_DIR` | release, tool, test | writes, loads |
 | `TF_FLASHNEXT_EXL3_PROFILE_SIZING` | release, tool, test | loads |
 | `TF_FLASHNEXT_EXL3_ROUTED` | release, tool, test | loads |

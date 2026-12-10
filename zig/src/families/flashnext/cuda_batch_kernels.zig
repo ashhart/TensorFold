@@ -233,9 +233,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             /// TF_FLASHNEXT_PROFILE=1: each chunk's wall time (synchronized) and its host n-gram gather on stderr.
-            pub fn profile() bool {
-                // the startup check refused every malformed value already, so a plain default stands here
-                return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
+            pub fn profile() @import("sys").environment.Error!bool {
+                return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false);
             }
 
             /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass time by part on the stream clock (cuda_round_prof.zig).

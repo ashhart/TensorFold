@@ -246,6 +246,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             pub fn deinit(e: *Engine) void {
                 if (e.prof) |*p| p.deinit();
+                if (e.exl3_lanes) @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).releaseFor(e);
                 e.round_graph.clear();
                 e.graphs.clear(e.gpa);
                 e.pockets.deinit();
@@ -402,7 +403,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, e.scratchSizes(cap));
                 return &e.batch_s.?;
             }
-
             /// The scratch's sizes for `rows`: format, head_local's rows (main's unless EXL3) and if lane reduces.
             pub fn scratchSizes(e: *const Engine, rows: usize) @import("cuda_batch_state.zig").NS(S).Sizes {
                 const one = @import("cuda_batch_state.zig").NS(S).head_rows_one;
@@ -416,6 +416,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             fn forwardUnmeasured(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
+                if (e.exl3_lanes and try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).forward(e, Tri, tri, seq, ids, hooks)) return;
                 if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
                 const s = try e.reserve(@min(ids.len, e.chunk));
                 const scores = try e.reserveScores(seq.cap, s.cap);

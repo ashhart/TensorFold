@@ -47,7 +47,7 @@ float32 partials; finish's flat order, bf16 merges, input write and float32 part
 NaN, input and weight faults. `test-flashnext-tppf-contract-host` uses the same oracles and checks
 cross-degree equality, including cancellation whose exact sum is 2.
 
-Flash Next's 13 EXL3 launches (`flashnext_exl3_pending.zig`) carry only an nvcc 13.4 receipt: they stay pending under
+Flash Next's 14 EXL3 launches (`flashnext_exl3_pending.zig`) carry only an nvcc 13.4 receipt: they stay pending under
 13.0 to 13.3 and take their 13.4 usage from `cuda_134`, which `pending_132.lookup` serves for that release.
 The first, `fn_exl3_split_f16`, also runs gates 1 to 4 on the CUDA runner (`contract_flashnext_exl3.zig`): an fp16
 row splits into bf16 hi = bf16(x) and lo = bf16(x - hi), every output's bits must equal float64's (NaN stays NaN; an
@@ -55,5 +55,5 @@ infinity gives hi = Inf and lo = NaN), and the device's hi + lo must equal x for
 hold all 65,536 fp16 patterns and partial last blocks (n = 1,000 and 65,537). Three controls go red: one flushing NaN
 and Inf to zero (gate 1), one launching whole blocks only (gate 3, at every tail) and one writing hi over its input
 (gate 2). Gate 4 is N/A: it has no sums.
-The other 12 launches of the set also run gates 1 to 4 on the CUDA runner (see the coverage above): the canonical tree
+The other 13 launches of the set also run gates 1 to 4 on the CUDA runner (see the coverage above): the canonical tree
 and finish, the pick mask, the prefill's rotate, gate-up, down, combine, finish and place, and the prompt tiles.

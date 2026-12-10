@@ -249,13 +249,15 @@ pub const Pool = struct {
     pub fn plan(p: *Pool, picks: []const i32, rows: usize) !*const Round {
         return p.planInternal(picks, rows, true);
     }
+    pub fn planUnobserved(p: *Pool, picks: []const i32, rows: usize) !*const Round {
+        return p.planInternal(picks, rows, false);
+    }
 
     /// The round's stamp and number wrap at 2^32: they order resident lines and swaps, never output bytes.
     fn nextRound(p: *Pool) void {
         p.now +%= 1;
         p.round_no +%= 1;
     }
-
     fn planInternal(p: *Pool, picks: []const i32, rows: usize, observe: bool) !*const Round {
         if (rows == 0 or rows > p.opt.max_rows or picks.len != rows * p.opt.slots) return error.Invalid;
         p.nextRound();

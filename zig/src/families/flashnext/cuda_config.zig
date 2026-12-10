@@ -310,7 +310,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 },
             }
         }
-
         fn parse(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !std.json.Parsed(std.json.Value) {
             const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
             defer gpa.free(path);

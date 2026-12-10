@@ -509,7 +509,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try std.testing.expectError(error.BadRank, memory.placement(a, std.testing.io, dir, 3, 0, false));
             try std.testing.expectError(error.BadRank, memory.placement(a, std.testing.io, dir, 2, 2, false));
         }
-
         test "exl3: each rank's FP64 partials sit where the finish's table reads them, at every world" {
             const bytes = @sizeOf(f64);
             for (1..9) |world| for ([_]usize{ 1, 5, moe_rows }) |rows| {
@@ -550,7 +549,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(np, read);
             };
         }
-
         test "exl3: the head splits at 128-column blocks and a shard's tiles are the full matrix's columns" {
             try std.testing.expectEqual([2]usize{ 0, 124_160 }, try headCut(248_320, 2, 0));
             try std.testing.expectEqual([2]usize{ 124_160, 248_320 }, try headCut(248_320, 2, 1));

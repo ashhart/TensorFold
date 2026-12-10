@@ -198,8 +198,9 @@ apply.
 The EXL3 layer diagnostic compares the float64 oracle with the canonical FP32 MoE branch
 consumed by writeback, not with a rank's local expert slots.
 
-EXL3 keeps its configured prompt cuts, including cache marks; `TF_FLASHNEXT_KEEP_INPASS` does not enable in-pass
-snapshots for this format. Classic checkpoints retain main's in-pass marks and per-lane convolution histories.
+The full-pack path keeps configured cache marks at arbitrary rows, including between deep-prefill chunks.
+`TF_FLASHNEXT_KEEP_INPASS` does not enable in-pass snapshots for this format. Classic checkpoints retain their
+in-pass marks and per-lane convolution histories.
 
 
 ### TP integration scope

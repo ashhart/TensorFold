@@ -99,7 +99,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             saved: Buf = .{ .ptr = 0x2200_0000 },
             keep: parts.Keep = .{},
         };
-
         /// The pass's scratch and model as the pieces read them: no layers, so no pooled EXL3 experts block the graph.
         const Scratch = struct { s: *const parts.Scratch, m: struct { layers: []const @import("cuda_prompt_load.zig").NS(S).Layer = &.{} } = .{} };
 

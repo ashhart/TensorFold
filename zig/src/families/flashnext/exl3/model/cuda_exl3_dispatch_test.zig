@@ -60,6 +60,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             scratch.router_l = 3;
             scratch.picks = 4;
             scratch.wts = 5;
+            scratch.slots = 11;
             var pass: batch.Pass(MockTri) = .{
                 .gpa = std.testing.allocator,
                 .io = undefined,
