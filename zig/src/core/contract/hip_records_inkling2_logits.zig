@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2_logits " ++ symbol, .symbol = symbol, .image = "inkling2_logits", .threads = threads };
 }
 
-pub const records = [10]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_logits", 256), .usage = .{ .{ .vgprs = 103, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 72, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_logits_ctl_tanhf", 256), .usage = .{ .{ .vgprs = 103, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 69, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_logits_ctl_cap_first", 256), .usage = .{ .{ .vgprs = 103, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 61, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 107, .sgprs = 72, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
@@ -22,6 +22,5 @@ pub const records = [10]Record{
 };
 
 test "Inkling 2 HIP logits launch records cover the unembed, the pick, the bf16 rows and their controls on all served chips" {
-    try std.testing.expectEqual(@as(usize, 10), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

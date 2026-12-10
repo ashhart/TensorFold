@@ -6,13 +6,15 @@ fn portable(comptime name: []const u8, m1: u32, m2: u32) M {
     return .{ .name = "hy4 affine_experts " ++ name, .threads = 128, .tg_memory = 0, .m1 = m1, .m2 = m2 };
 }
 
+// every pipeline the loader builds; Hy4's rows a job launch only the 32-row GLU and scatter gathers
+const products = .{ "tf_affine_mm", "tf_affine_gather_32", "tf_affine_gather_64", "tf_affine_gather_scatter_32", "tf_affine_gather_scatter_64", "tf_affine_gather_glu_32", "tf_affine_gather_glu_64" };
+
 /// metal_tensor_experts' affine_mm (tensor units only): row sums 24 groups wide, every product 128 threads.
-fn units(comptime bits: []const u8) [8]M {
+fn units(comptime bits: []const u8) [1 + products.len]M {
     const head = "hy4 units affine_mm " ++ bits ++ " ";
-    var out: [8]M = undefined;
+    var out: [1 + products.len]M = undefined;
     out[0] = .{ .name = head ++ "tf_affine_row_sums", .threads = 24, .tg_memory = 0, .offline = false };
-    // every pipeline the loader builds; Hy4's rows a job launch only the 32-row GLU and scatter gathers
-    inline for (.{ "tf_affine_mm", "tf_affine_gather_32", "tf_affine_gather_64", "tf_affine_gather_scatter_32", "tf_affine_gather_scatter_64", "tf_affine_gather_glu_32", "tf_affine_gather_glu_64" }, 1..) |f, i| {
+    inline for (products, 1..) |f, i| {
         out[i] = .{ .name = head ++ f, .threads = 128, .tg_memory = 9728, .offline = false };
     }
     return out;

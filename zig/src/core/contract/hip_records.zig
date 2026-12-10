@@ -501,7 +501,7 @@ pub const records = own_records ++ @import("hip_records_stream.zig").records ++ 
     @import("hip_records_vision.zig").records ++ @import("hip_records_dense_text.zig").records ++ @import("hip_records_families.zig").all ++ @import("hip_records_skew.zig").records ++ @import("hip_records_gdn.zig").records ++ @import("hip_records_nvfp4.zig").records ++ @import("hip_records_flashnext_index.zig").records;
 
 /// Gate 5's planted HIP controls: a launch past its __launch_bounds__, and 72 KiB of LDS where a workgroup has 64.
-pub const controls = [2]Record{
+pub const controls = [_]Record{
     .{
         .launch = .{
             .name = "control: past its bounds",

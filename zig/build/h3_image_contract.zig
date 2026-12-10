@@ -2,13 +2,17 @@
 const std = @import("std");
 
 /// The edit encoder's, prompt path's and image decoder's kernel sources (each module embeds one .metal file).
-pub fn sources(b: *std.Build) [3]std.Build.Module.Import {
-    return .{
-        .{ .name = "h3_image_encoder_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/image_encoder.zig") }) },
-        .{ .name = "h3_prompt_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/prompt_kernels.zig") }) },
-        .{ .name = "h3_image_decoder_kernels", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/h3/image_decoder.zig") }) },
-    };
+pub fn sources(b: *std.Build) [kernel_files.len]std.Build.Module.Import {
+    var out: [kernel_files.len]std.Build.Module.Import = undefined;
+    for (kernel_files, &out) |f, *o| o.* = .{ .name = f[0], .module = b.createModule(.{ .root_source_file = b.path(f[1]) }) };
+    return out;
 }
+
+const kernel_files = [_][2][]const u8{
+    .{ "h3_image_encoder_kernels", "zig/kernels/metal/h3/image_encoder.zig" },
+    .{ "h3_prompt_kernels", "zig/kernels/metal/h3/prompt_kernels.zig" },
+    .{ "h3_image_decoder_kernels", "zig/kernels/metal/h3/image_decoder.zig" },
+};
 
 /// macOS: `tf-h3-image-contract` (gates 1-4, controls, this GPU's limits) and `h3-image-contract`, which runs it.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {

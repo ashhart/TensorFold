@@ -10,7 +10,7 @@ fn rowsScore(comptime symbol: []const u8, comptime rows: u32, usage: [limits.rdn
     return .{ .launch = .{ .name = name, .symbol = symbol, .image = "plan_rows", .threads = 128, .dynamic = rows * 16 * 256 * 4 }, .usage = usage };
 }
 
-pub const records = [4]Record{
+pub const records = [_]Record{
     rowsScore("tf_plan_lone_score256_f16", 1, .{
         .{ .vgprs = 108, .sgprs = 77, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
         .{ .vgprs = 108, .sgprs = 77, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
