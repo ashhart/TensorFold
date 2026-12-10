@@ -1,6 +1,6 @@
 //! The XPU runner's view of the Gemma 4 E4B: the family's admitted geometry, and the widths its kernels read.
 const std = @import("std");
-const family = @import("cuda_config.zig");
+const family = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 
 const Width = family.widths.Width;
 

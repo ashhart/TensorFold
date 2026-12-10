@@ -1,7 +1,7 @@
-//! layer_input.zig for CUDA builds, rule for rule (cuda_config.zig and the core module in place of its imports).
+//! layer_input.zig for CUDA builds, rule for rule (config_base + cuda_widths and core in place of its imports).
 const std = @import("std");
 const bf16_round = @import("core").bf16_round;
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 
 // One-row steps match MLX 0.32.4's SHA-256 prints (tools/zig/gemma4_e4b_layer_input_oracle.py); M > 1: up to 0.05% off.
 
