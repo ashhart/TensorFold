@@ -47,6 +47,8 @@ pub const Options = struct {
     tp_spin: bool = false,
     /// XPU_TP_HC_FUSE=1: fuse TP=2 spin AllReduce with HC writeback and RMSNorm (needs XPU_TP_SPIN=1).
     tp_hc_fuse: bool = false,
+    /// XPU_GDN_CHUNK=1: chunked-WY DPAS3 GDN prefill + 128-GRF fast front/norm for rows >= 64; off by default.
+    gdn_chunk: bool = false,
 };
 
 pub const Engine = struct {
@@ -83,6 +85,11 @@ pub const Engine = struct {
             return err;
         };
         if (o.tp_hc_fuse) runner.loadTpHcFuse();
+        if (o.gdn_chunk) runner.loadGdnChunk() catch |err| {
+            std.log.err("XPU_GDN_CHUNK failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
         e.* = .{
             .gpa = gpa,
             .r = runner,
@@ -554,6 +561,7 @@ test {
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
     _ = @import("xpu_gdn_exact_test.zig");
+    _ = @import("xpu_gdn_chunk_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");
     _ = @import("xpu_q4fast_test.zig");
     _ = @import("xpu_prefill_test.zig");

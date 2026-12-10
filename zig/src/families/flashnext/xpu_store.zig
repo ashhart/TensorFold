@@ -201,6 +201,7 @@ pub const Dev = struct {
     kf_fuse: ?q4fast.FuseKernels = null,
     kf_prefill: ?prefill.Kernels = null,
     base_mod: ze.H = null,
+    kf_gdn_chunk: ?@import("xpu_gdn_chunk.zig").Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
@@ -302,7 +303,6 @@ pub const Dev = struct {
         d.allocated += sz;
         return d.g.deviceAlloc(sz);
     }
-
     pub fn freeBuf(d: *Dev, p: *anyopaque, bytes: usize) void {
         const sz = @max(bytes, 64);
         d.allocated -|= sz;

@@ -1084,6 +1084,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_FP64_SAVE_X` | tool | writes-content |
 | `XPU_FP64_SWIGLU_MAX_REL_L2` | tool | other |
 | `XPU_FP64_THREADS` | tool, test | other |
+| `XPU_GDN_CHUNK` | tool, test | other |
 | `XPU_GEMM_ZEBIN` | tool | loads |
 | `XPU_HOST_CACHE` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
