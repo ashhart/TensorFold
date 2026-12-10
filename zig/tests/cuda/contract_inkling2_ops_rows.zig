@@ -184,12 +184,13 @@ pub fn decode16Spec(d: Dot, short: bool) c.Spec {
 }
 
 /// ops.rowdot's whole-row staging: odd J idles a warp, 8192 columns fill 48 KiB; short zeroes x's last 128 columns
-pub fn smallSpec(d: Dot, short: bool) c.Spec {
+pub fn smallSpec(d: Dot, short: bool, reversed: bool) c.Spec {
     const served: []const c.Shape = switch (d) {
         .router => &.{ .{ .rows = 1, .n = 128, .k = 2304 }, .{ .rows = 4, .n = 128, .k = 2304 }, .{ .rows = 2, .n = 128, .k = 2304 }, .{ .rows = 3, .n = 127, .k = 2304 }, .{ .rows = 4, .n = 1, .k = 128 }, .{ .rows = 2, .n = 33, .k = 8192 }, .{ .rows = 1, .n = 227, .k = 2304 } },
         .sink => &.{ .{ .rows = 1, .n = 24, .k = 2304 }, .{ .rows = 4, .n = 24, .k = 2304 }, .{ .rows = 2, .n = 24, .k = 2304 }, .{ .rows = 3, .n = 3, .k = 384 } },
         else => &.{ .{ .rows = 1, .n = 32, .k = 2304 }, .{ .rows = 4, .n = 16, .k = 2304 }, .{ .rows = 3, .n = 32, .k = 2304 }, .{ .rows = 4, .n = 15, .k = 2304 }, .{ .rows = 2, .n = 31, .k = 256 } },
     };
+    if (reversed) return .{ .name = "control: inkling2 ops tf_ink2_rowdot_small sinks over x and W reversed, posing as tf_ink2_rowdot", .accum = .f32, .depth = dotDepth, .out = .bf16, .served = served[0..2], .replaces = "tf_ink2_rowdot" };
     const name = if (short) "control: inkling2 ops tf_ink2_rowdot_small router missing x's last 128 columns" else switch (d) {
         .router => "inkling2 ops tf_ink2_rowdot_small router (fp32 sigmoid scores)",
         .sink => "inkling2 ops tf_ink2_rowdot_small attention sinks (bf16 sigmoid)",
@@ -215,6 +216,8 @@ pub const Rowdot = struct {
     stream: bool = false, // with tiles: the stream's shapes, through ops.rowdot against tf_ink2_rowdot
     decode16: bool = false, // with tiles: decode rows 9..16 on 8 MiB+ weights, the 16-row tile's band
     small: bool = false, // with tiles: decode rows under 1 MiB of weights, through ops.rowdot against tf_ink2_rowdot
+    reversed: bool = false, // with small: the control, x's and W's rows reversed (the same dots, summed downward)
+    rdev: [2]u64 = @splat(0),
     shape: c.Shape = undefined,
     x: []u16 = &.{},
     w: []u16 = &.{},
@@ -237,12 +240,12 @@ pub const Rowdot = struct {
         if (self.staged) return stage.spec(self.pattern, self.short, self.offset, self.stage_probe, dotDepth);
         if (self.stream) return streamSpec(self.dot);
         if (self.decode16) return decode16Spec(self.dot, self.short);
-        if (self.small) return smallSpec(self.dot, self.short);
+        if (self.small) return smallSpec(self.dot, self.short, self.reversed);
         return dotSpec(self.dot, self.tiles, self.short, self.offset);
     }
 
     pub fn control(self: *const Rowdot) ?g.Gate {
-        return if (self.short) .shapes else null;
+        return if (self.short or self.reversed) .shapes else null;
     }
 
     pub fn free(self: *Rowdot, a: std.mem.Allocator) void {
@@ -288,6 +291,15 @@ pub const Rowdot = struct {
         if (fill == .nonfinite or (self.staged and self.pattern == .nonfinite and fill == .random)) ref.plant(u16, self.x, shape.rows, K, ref.asBf);
         if (self.staged and self.pattern == .nonfinite and fill == .random) ref.plant(u16, self.w, shape.n, K, ref.asBf);
         self.dev = .{ try self.upload(a, rig, self.x), try self.upload(a, rig, self.w) };
+        if (self.reversed) {
+            const rx = try a.dupe(u16, self.x);
+            defer a.free(rx);
+            const rw = try a.dupe(u16, self.w);
+            defer a.free(rw);
+            core.contract.order_witness.reverseRows(u16, rx, K);
+            core.contract.order_witness.reverseRows(u16, rw, K);
+            self.rdev = .{ try ref.input(rig, rx), try ref.input(rig, rw) };
+        }
         if (self.tile_rows != shape.rows) {
             const padded = try a.alloc(u16, self.tile_rows * K);
             defer a.free(padded);
@@ -329,9 +341,9 @@ pub const Rowdot = struct {
     pub fn run(self: *Rowdot, rig: *rig_.Rig) !void {
         if (self.short and !self.tiles) return self.plain(rig.s, self.out, self.shape.k - 32);
         if (!self.tiles) return self.plain(rig.s, self.out, self.shape.k);
-        const x = if (self.short) self.planted else self.dev[0];
+        const x = if (self.short) self.planted else if (self.reversed) self.rdev[0] else self.dev[0];
         const kern = if (self.prompt_64x16) ops.contractKernels(self.kern) else self.kern.*;
-        try ops.rowdot(&kern, rig.s, x, self.dev[1], self.tile_out, self.tile_rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
+        try ops.rowdot(&kern, rig.s, x, if (self.reversed) self.rdev[1] else self.dev[1], self.tile_out, self.tile_rows, self.shape.n, self.shape.k, bf16Out(self.dot), sigmoidOf(self.dot));
         if (self.tile_out != self.out) {
             const b: cuda.DeviceBuffer = .{ .d = rig.gpu.d, .ptr = self.out, .len = self.outBytes(), .borrowed = true };
             try b.copyFrom(0, self.tile_out, self.outBytes(), rig.s.handle);
