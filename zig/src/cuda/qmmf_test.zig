@@ -411,7 +411,16 @@ test "bf16 quarter tiles and narrow-N prompt cluster-K unfuse guard half_below =
     try std.testing.expectEqual(@as(u32, 8), Fake.cluster_z);
     try std.testing.expectEqual(@as(i32, 8), Fake.sk);
 
+    // Low-SM GPUs (< 96 SMs, e.g. 48-SM GB10) keep quarter_below == 0 and pdl == false, so prompt unfuse stays off
+    l.half_below = qmmf.half_below_default;
+    l.quarter_below = 0;
+    try std.testing.expect(!l.pdl);
+    try l.matmul(s, 0x100, w_p.k, 256, w_p, 0x200, 0);
+    try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
+    try std.testing.expectEqual(@as(u32, 0), Fake.cluster_z);
+
     // half_below == 0 disables both quarter tiles and prompt unfuse even with non-zero quarter_below
+    l.quarter_below = qmmf.quarter_below_default;
     l.half_below = 0;
     try l.matmul(s, 0x100, w_q.k, 1, w_q, 0x200, 0);
     try std.testing.expectEqual(@as(usize, 10), Fake.last_fn);
