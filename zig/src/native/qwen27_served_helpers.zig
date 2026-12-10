@@ -28,8 +28,8 @@ pub fn gibBytes(gib: f64) u64 {
 
 /// The drafter's config probe runs after the target loads: off a pair rank 1's refused-load teardown path.
 pub fn drafterProbe(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, drafter: ?[]const u8, a: std.mem.Allocator, why: *[]const u8) !void {
-    if (drafter) |d| _ = q.dflash.admit.admit(gpa, io, dir, d) catch |err| {
-        why.* = try drafterRefusal(a, dir, d, err);
+    if (drafter) |d| q.drafter.admit(gpa, io, dir, d) catch |err| {
+        why.* = try @import("qwen27_mtp_flags.zig").drafterRefusal(a, dir, d, err);
         return err;
     };
 }

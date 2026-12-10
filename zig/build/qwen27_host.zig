@@ -170,7 +170,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step, build_options: *std.Buil
         b.step("test-qwen27-gpu-ring-host", "Qwen27 Metal GPU next-token draw policy and lanes gpu_tokens parity on the CPU").dependOn(&ring_host.step);
         test_step.dependOn(&ring_host.step);
         dspineHost(b, dspineRecording(b));
-        fullCacheHost(b, mods.engine, api, mods.metal, mods.living);
+        fullCacheHost(b, mods.engine, api, mods.metal, mods.living, build_options);
         b.step("test-sensenova-mtp-scratch-host", "SenseNova MTP scratch allocation sizes on the host").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.engine, .filters = &.{"mtp scratch"} })).step);
         const mac = b.resolveTargetQuery(.{ .cpu_arch = .aarch64, .os_tag = .macos });
         const mac_mods = @import("metal_targets.zig").metalEngineModules(b, mac, .Debug, draft_ids);
@@ -282,6 +282,7 @@ fn fullCacheHost(
     api: *std.Build.Module,
     metal: *std.Build.Module,
     living: *std.Build.Module,
+    build_options: *std.Build.Module,
 ) void {
     const root = b.createModule(.{
         .root_source_file = b.path("zig/src/native/qwen27_full_cache_host_test.zig"),
