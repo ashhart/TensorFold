@@ -745,6 +745,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_GRAMMAR_HEAD_SUBSET_MAX` | release, tool, test | other |
 | `TF_GRAPH_CACHE` | release, tool, test | other |
 | `TF_GRAPH_LOG` | release, tool, test | logs |
+| `TF_HC_CASCADE_ADAPTER` | release, tool, test | loads |
+| `TF_HC_CASCADE_PHASE_GATED` | release, tool, test | other |
 | `TF_HEAD_GEOMETRY` | release, tool, test | other |
 | `TF_HEAT_HIGH` | release, tool, test | other |
 | `TF_HEAT_LOW` | release, tool, test | other |
