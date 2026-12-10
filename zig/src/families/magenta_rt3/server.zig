@@ -336,18 +336,22 @@ const ServerState = struct {
             parsed_req = ws.parseHttpRequest(buf.items) catch return;
             if (parsed_req != null) break;
         }
-        const req = parsed_req orelse return;
+        const head_req = parsed_req orelse return;
         const max_body: usize = 32 * 1024 * 1024;
-        if (req.content_length > max_body) {
+        if (head_req.content_length > max_body) {
             ws.writeHttpResponse(self.gpa, fd, 413, "Payload Too Large", "application/json", "", "{\"error\":\"body too large\"}") catch {};
             return;
         }
-        while (buf.items.len < req.header_end + req.content_length) {
+        const total_need = head_req.header_end + head_req.content_length;
+        buf.ensureTotalCapacity(self.gpa, total_need) catch return;
+        while (buf.items.len < total_need) {
             if (!ws.pollReadable(fd, 15000)) return;
             const n = posix.system.read(fd, &tmp, tmp.len);
             if (n <= 0) return;
             buf.appendSlice(self.gpa, tmp[0..@intCast(n)]) catch return;
         }
+        // Re-parse header slices after body reads so reallocations cannot leave dangling pointers.
+        const req = (ws.parseHttpRequest(buf.items) catch return) orelse return;
         const body = buf.items[req.header_end .. req.header_end + req.content_length];
 
         if (std.mem.eql(u8, req.method, "OPTIONS") or std.mem.eql(u8, req.path, "/favicon.ico")) {

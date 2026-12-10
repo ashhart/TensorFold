@@ -133,18 +133,23 @@ test "magenta_rt3 Metal: synthetic tiny Depthformer multi-step determinism and R
         .codebook_size = 1024,
         .reserved_tokens = 6,
     };
-    const eng = try Engine.openSynthetic(t.allocator, tiny, 12345, false);
+    const eng = try Engine.openSynthetic(t.allocator, tiny, 12345, true);
     defer eng.close();
 
-    // Greedy run 1 vs reset + greedy run 2 must be token-for-token identical across 6 frames (past window wrap!).
-    const samp = config.Sampling{ .temperature = 0.0, .top_k = 1, .seed = 7 };
-    var run1: [6][12]u32 = undefined;
-    for (0..6) |f| run1[f] = try eng.stepTokens(null, null, .bass, .{}, 6, samp, null);
+    // Full-duplex stepAudio + reset + repeat must be bit-identical across frames (zeroing GPU conv history).
+    const samp = config.Sampling{ .temperature = 1.0, .top_k = 30, .seed = 7 };
+    var in_pcm: [config.samples_per_frame][2]f32 = undefined;
+    for (&in_pcm, 0..) |*s, i| {
+        const v: f32 = @floatCast(0.25 * @sin(2.0 * std.math.pi * 440.0 * @as(f64, @floatFromInt(i)) / 48000.0));
+        s.* = .{ v, -v };
+    }
+    var run1: [2][config.samples_per_frame][2]f32 = undefined;
+    for (0..2) |f| _ = try eng.stepAudio(&in_pcm, null, .bass, .{}, 6, samp, null, &run1[f]);
     try eng.reset();
-    for (0..6) |f| {
-        const got = try eng.stepTokens(null, null, .bass, .{}, 6, samp, null);
-        try t.expectEqualSlices(u32, &run1[f], &got);
-        for (got) |code| try t.expect(code < 1024);
+    for (0..2) |f| {
+        var got: [config.samples_per_frame][2]f32 = undefined;
+        _ = try eng.stepAudio(&in_pcm, null, .bass, .{}, 6, samp, null, &got);
+        try t.expectEqualSlices(u8, std.mem.asBytes(&run1[f]), std.mem.asBytes(&got));
     }
 
     // RVQ encode/decode GPU check with orthogonal codebook entries.

@@ -140,10 +140,34 @@ pub const SpectroStream = struct {
         return s;
     }
 
+    fn zeroBuf(self: *SpectroStream, addr: u64, bytes: usize) void {
+        @memset(self.g.host(addr, bytes), 0);
+    }
+
     pub fn reset(self: *SpectroStream) !void {
         try self.g.flush();
         self.stft.reset();
         self.istft.reset();
+        self.zeroBuf(self.enc6_h3, 2 * 5 * 512 * 4);
+        self.zeroBuf(self.enc6_hr, 2 * 5 * 512 * 4);
+        self.zeroBuf(self.btn_h1, 2 * 5 * 256 * 4);
+        self.zeroBuf(self.btn_h2, 2 * 5 * 256 * 4);
+        self.zeroBuf(self.dec_in_h1, 2 * 5 * 512 * 4);
+        self.zeroBuf(self.dec_in_h2, 2 * 5 * 512 * 4);
+        self.zeroBuf(self.dec0_ht, 3 * 5 * 512 * 4);
+        self.zeroBuf(self.dec0_h3, 2 * 5 * 1024 * 4);
+        for (0..2) |grp| {
+            self.zeroBuf(self.enc_base_hist[grp], 6 * 480 * 2 * 4);
+            self.zeroBuf(self.dec_out_hist[grp], 6 * 480 * 64 * 4);
+            for (0..6) |i| {
+                const eb = enc_blocks[i];
+                self.zeroBuf(self.enc_h3[grp][i], 2 * eb.f_in * eb.c_in * 4);
+                self.zeroBuf(self.enc_hr[grp][i], (eb.kt - eb.st) * eb.f_in * eb.c_in * 4);
+                const db = dec_blocks[i + 1];
+                self.zeroBuf(self.dec_ht[grp][i], (db.kt - 1) * db.f_in * db.c_in * 4);
+                self.zeroBuf(self.dec_h3[grp][i], 2 * db.f_out * db.c_out * 4);
+            }
+        }
     }
 
     fn runConv(self: *SpectroStream, x: u64, hist: u64, pair: wts.ConvPair, y: u64, sp: k.Conv2dSpec) void {
