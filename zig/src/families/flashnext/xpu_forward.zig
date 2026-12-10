@@ -206,6 +206,7 @@ pub const Runner = struct {
     pub const dflashPropose = st.dflashPropose;
     pub const loadTpSpin = tp_hc.loadTpSpin;
     pub const loadTpHcFuse = tp_hc.loadTpHcFuse;
+    pub const loadGdnChunk = @import("xpu_gdn_chunk.zig").loadRunner;
     pub const gdnRank = ops.gdnRank;
     const qsa = @import("xpu_qsa.zig");
     pub const attnRank = qsa.attnRank;

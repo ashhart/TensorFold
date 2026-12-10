@@ -62,6 +62,7 @@ pub const rules = [_]Rule{
     .{ .name = "XPU_CTRL_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next's radix QSA select and fast router/MoE control kernels; default 0)" },
     .{ .name = "XPU_TP_SPIN", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next TP=2 AllReduces of up to 48 rows on the event-free peer-store spin kernel; default 0)" },
     .{ .name = "XPU_TP_HC_FUSE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 fuses Flash Next TP=2 spin AllReduce with 4-stream HC writeback and RMSNorm; requires XPU_TP_SPIN=1 and tp 2; default 0)" },
+    .{ .name = "XPU_GDN_CHUNK", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next Gated DeltaNet prefill of 64 rows or more on chunked-WY DPAS3 and 128-GRF front/norm kernels; default 0)" },
     .{ .name = "XPU_DEVICE_ID", .scope = .xpu, .kind = .positive, .base = 0, .forms = "a nonzero PCI device id in decimal or 0x hex" },
     .{ .name = "TF_XPU_FAST_Q4", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables opt-in fast split-K BF16 Q4-G32 decode kernels)" },
     .{ .name = "TF_XPU_FAST_PREFILL", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables opt-in 256-GRF BF16 Q4-G32 prefill GEMMs)" },

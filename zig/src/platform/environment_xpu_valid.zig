@@ -1,4 +1,4 @@
-//! Valid parse cases for XPU Flash Next DFlash2 rules.
+//! Valid parse cases for XPU Flash Next rules.
 pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
     return Cases(Case).all;
 }
@@ -9,6 +9,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "XPU_DRAFTER", .raw = "/models/Qwen4-35B-A3B-Dflash2", .n = 0 },
             .{ .name = "XPU_DFLASH2_TAP_MODE", .raw = "mean", .n = 0 },
             .{ .name = "XPU_DFLASH2_TAP_MODE", .raw = "mixed", .n = 1 },
+            .{ .name = "XPU_GDN_CHUNK", .raw = "0", .n = 0 },
+            .{ .name = "XPU_GDN_CHUNK", .raw = "1", .n = 1 },
         };
     };
 }
