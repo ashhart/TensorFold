@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Core diffusion: add shared deterministic noise, FP32 `FlowMatchEulerDiscreteScheduler`, `UniPCMultistepScheduler`, and CFG primitives under `core/diffusion` (#7436)
+
 - HIP: add `R=8 CB=2` stream affine kernels, extend dense `dot2_dec4` to `m=5..16, n<=128`, and add TFQ6 MoE `BM=8` for `rows>=5` (0 spills/scratch on `gfx1030..gfx1201`, 0-bit exact) (#7433)
 
 - ERNIE 5.5 CUDA: launch decode `qmmf` linears with programmatic dependent launch (`TF_ERNIE55_PDL`, default on `sm_90+`, +4.19% TP=2 decode, bit-exact) (#7396)
