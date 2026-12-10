@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The batched pass: a chunk of rows through each layer at once, each row's bits those of a one-row pass.
+        // The batched pass: a chunk of rows through each layer at once, each row's bits those of a one-row pass.
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -15,6 +15,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const late = @import("cuda_batch_late.zig").NS(S);
         const hc = @import("cuda_batch_hc.zig").NS(S);
         const gdn_lanes = @import("cuda_batch_gdn_lanes.zig").NS(S);
+        const exl3_pass = @import("exl3/model/cuda_exl3_pass.zig").NS(S);
         const batch_lanes = @import("cuda_batch_lanes.zig").NS(S);
         const tiles = @import("cuda_tiles.zig").NS(S);
         const tk = @import("cuda_tile_kernels.zig");
@@ -120,19 +121,27 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 prepared: bool = false,
                 /// The pending write-back's branch sits in fp32 in moe_f32 (something added to it, or it is kept).
                 pending_f32: bool = false,
-                /// stageWindow queued the pass's uploads (ids, positions, n-gram rows): it launches kernels.
+                /// The EXL3 canonical branch is already reduced into moe_f32.
+                canon_f32: bool = false,
+                /// This layer's out projection leaves part's other slices alone; its writeback adds zero slice once.
+                zero_slices: bool = false,
+                /// stageWindow queued pass's uploads (ids, positions, n-gram rows): it launches kernels alone (graphs).
                 staged: bool = false,
                 /// This round's lanes take their attention in one launch a kernel (batch_lanes).
                 lanes_attn: bool = false,
                 /// The engine's part profiler (TF_FLASHNEXT_ROUND_PROFILE): null unless the switch is on.
                 prof: ?*round_prof.Prof = null,
                 /// Looped overlay LoRAs for this step (cuda_loop_pass.zig); null uses stock blocks.
-                lora: ?@import("cuda_loop_state.zig").At = null,
+                lora: ?@import("cuda_loop_state.zig").NS(S).At = null,
 
                 // ---- launches ----
 
                 /// qmm.cu's arithmetic over m rows into out (bf16) or part (fp32 K slices); the slices.
                 pub fn lane(self: *Self, x: u64, xs: u64, w: Q4, out: u64, part: u64, m: usize, sk: usize) !usize {
+                    if (w.exl3) |e| {
+                        try exl3_pass.lane(self, x, e, out, part, m, sk);
+                        return sk; // the first slice written, the other sk - 1 zero-filled (cuda_exl3_pass.lane)
+                    }
                     return if (w.isSplitParts()) hc.laneParts(self, x, w, out, m, sk) else tiles.matmul(self.k, self.stream, x, xs, w, out, part, self.s.native_part, m, sk, tiles.reducedOk(self.tri));
                 }
                 pub fn sumSlices(self: *Self, part: u64, out: u64, bf16: bool, n: usize, sk: usize) !void {
@@ -224,10 +233,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
 
                 pub fn pleBlock(self: *Self, lw: *const Layer, ids: []const u32) !void {
+                    if (lw.key.exl3 != null) return @import("cuda_batch_ple.zig").NS(S).pleBlock(self, lw, ids);
                     const s = self.s;
                     const n = self.rows;
                     // the rows' n-gram embeddings (host gathers from the mapped table) are already uploaded by `stage`
-                    _ = ids;
                     _ = try self.lane(s.ple_emb, s.ple_xs, lw.key, s.ple_keys, s.dummy, n, 1);
                     const vsk = try self.lane(s.ple_emb, s.ple_xs, lw.val, s.dummy, s.ple_part, n, 4);
                     try self.sumSlices(s.ple_part, s.ple_vals, true, n * dims, vsk);
@@ -409,6 +418,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const s = self.s;
                     const n = self.rows;
                     const pairs = n * s.slots;
+                    if (lw.exl3) |x| {
+                        if (x.needsPool()) return error.Exl3PoolNotAttached;
+                        if (keep.moe_x != 0) try self.copy(keep.moe_x, s.mixed, n * dims * 2);
+                        try exl3_pass.moe(self, lw, x);
+                        if (keep.moe_ids != 0) try self.copy(keep.moe_ids, s.picks, pairs * 4);
+                        if (keep.moe_wts != 0) try self.copy(keep.moe_wts, s.wts, pairs * 4);
+                        return;
+                    }
                     try self.copy(keep.moe_x, s.mixed, n * dims * 2);
                     try self.tri.routerMany(s.mixed, lw.router.ptr, s.router_l, dims, n);
                     if (self.lora) |at| try loop_pass.router(self, at);
@@ -477,6 +494,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     self.pending = null;
                     self.pending_f32 = false;
                     if (prof) |p| p.begin();
+                    self.canon_f32 = false;
                     // the gather writes the scratch's pinned rows, so the last pass's uploads must have read them first
                     if (!self.prepared and !self.staged) try s.ready();
                     const emb = s.hostEmb(n);

@@ -103,6 +103,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var d = Fake.init(deny, 0);
                 var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(325) };
                 var e: prompt.Engine = undefined;
+                @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
                 e.gpa = t.allocator;
                 e.driver = &d;
                 e.stream = &stream;
@@ -127,6 +128,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var d = Fake.init(0, fail_fill);
                 var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(326) };
                 var e: prompt.Engine = undefined;
+                @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
                 e.gpa = t.allocator;
                 e.driver = &d;
                 e.stream = &stream;
@@ -143,6 +145,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = Fake.init(0, 0);
             var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(327) };
             var e: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             e.gpa = t.allocator;
             e.driver = &d;
             e.stream = &stream;
@@ -198,6 +201,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = Fake.init(0, 0);
             var stream: cuda.Stream = .{ .d = &d, .handle = @ptrFromInt(329) };
             var e: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             e.gpa = t.allocator;
             e.driver = &d;
             e.stream = &stream;

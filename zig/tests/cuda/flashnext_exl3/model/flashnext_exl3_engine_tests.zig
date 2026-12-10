@@ -43,7 +43,7 @@ const Eng = struct {
         g.stream = try cuda.Stream.init(gpu.d, true);
         g.glue = try flash.Glue.load(gpu.d);
         const t0 = check.now(gpu.io);
-        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, 1, 0);
+        g.e = try prompt.Engine.initRank(gpu.gpa, gpu.io, @constCast(gpu.d), &g.stream, dir, 1, 0, true);
         try flash.exl3.kv.setup(g.e, true); // the server's load hook: EXL3 scratch format, chunk and head rows
         const t1 = check.now(gpu.io);
         // as cuda_lanes_load.open: the pass's scratch for a full chunk and the block scores, then the stream's caches

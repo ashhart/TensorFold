@@ -1,15 +1,15 @@
 const flashnext_geom = @import("cuda_shape.zig");
 
-const name = "TF_FLASHNEXT_DRAFT_HEAD";
-
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The draft vocabulary borrows exact rows of the checkpoint's dense or affine language head.
+        const name = "TF_FLASHNEXT_DRAFT_HEAD";
+
+        // The draft vocabulary borrows exact rows of the checkpoint's dense or affine language head.
         const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const core = @import("core");
-        const projection = @import("cuda_projection.zig");
+        const projection = @import("cuda_projection.zig").NS(S);
         const environment = @import("sys").environment;
 
         /// How a bf16 language head's draft rows are held; the order is the setting's accepted words.
@@ -30,6 +30,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn draft(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, artifact: *const core.proposal_vocab.Artifact, role: Mode) !wt.Q4 {
             const ids = artifact.ids();
             const affine = role == .affine4;
+            if (store.full_pack) if (try @import("exl3/tp/cuda_exl3_mtp.zig").NS(S).draft(a, d, store, ids, affine)) |q| return q;
             const tensor = try store.tensor("language_model.lm_head.weight");
             if (tensor.dtype == .bf16) {
                 if (!tensor.is(.bf16, &.{ wt.vocab, wt.dims })) return error.UnexpectedTensor;

@@ -2,11 +2,12 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! A shared round's streams drafted in one head pass a step (cuda_lanes.zig's draftFn), and the depth log.
+        // A shared round's streams drafted in one head pass a step (cuda_lanes.zig's draftFn), and the depth log.
         const std = @import("std");
         const lanes = @import("lanes");
         const mtp = @import("cuda_mtp.zig").NS(S);
         const mtp_ops = @import("cuda_mtp_ops.zig").NS(S);
+        const exl3_draft = @import("exl3/model/exl3_draft_policy.zig");
         const be = lanes.backend;
 
         /// TF_FLASHNEXT_BATCH_HEADS=0 drafts a shared round's streams one at a time.
@@ -28,21 +29,58 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// A round's greedy chains: depth (main's 6 past `wideStreams()` drafting) and the configured stop.
         pub const Rule = struct { greedy: usize, greedy_stop: f64 };
 
+        fn poolLines(self: anytype) usize {
+            if (@hasField(@TypeOf(self.*), "exl3")) {
+                if (self.exl3) return self.exl3_pool_lines;
+            }
+            return 0;
+        }
+
+        pub const shared_stop: f64 = 0.6;
         pub fn rule(self: anytype, width: usize) Rule {
+            if (@hasField(@TypeOf(self.*), "exl3")) if (self.exl3) {
+                const shared = sharedRule() and busy(&self.lanes);
+                const wide_greedy = if (width <= wideStreams()) self.depth_greedy else @min(self.depth_greedy, mtp.default_depth);
+                return .{ .greedy = exl3_draft.greedyDepth(poolLines(self), shared, wide_greedy), .greedy_stop = if (shared) shared_stop else self.confidence };
+            };
+
             const greedy = if (width <= wideStreams()) self.depth_greedy else @min(self.depth_greedy, mtp.default_depth);
             const stop = self.confidence;
             return .{ .greedy = greedy, .greedy_stop = stop };
         }
 
-        /// A chain's stop rule: a greedy stream's from the round, a sampled stream's always the engine's.
+        /// A chain's stop rule: a greedy stream's from the round, a sampled stream's from EXL3 policy or engine.
         pub fn stopFor(self: anytype, r: Rule, sm: ?mtp.Sampling) f64 {
-            return if (mtp.isSampled(sm)) self.confidence else r.greedy_stop;
+            if (mtp.isSampled(sm)) return exl3_draft.sampledStop(poolLines(self), sharedRule() and busy(&self.lanes), self.confidence);
+            return r.greedy_stop;
+        }
+
+        /// Chain depth cap for a stream in a round, applying EXL3 shared-round sampled limits when pooled.
+        pub fn depthFor(self: anytype, r: Rule, sm: ?mtp.Sampling) usize {
+            const sampled = exl3_draft.sampledDepth(poolLines(self), sharedRule() and busy(&self.lanes), self.depth);
+            return mtp.depthFor(sm, sampled, r.greedy);
         }
 
         /// TF_FLASHNEXT_GREEDY_WIDE: the round width up to which greedy chains keep depth.
         pub const default_wide: usize = 4;
         fn wideStreams() usize {
             return @import("sys").environment.read(usize, "TF_FLASHNEXT_GREEDY_WIDE", default_wide) catch default_wide;
+        }
+
+        fn sharedRule() bool {
+            return @import("sys").environment.read(bool, "TF_FLASHNEXT_SHARED_DRAFTS", true) catch true;
+        }
+
+        /// More than one stream in `lanes` is neither finished nor paused: decoding, filling or resuming.
+        pub fn busy(lanes_map: anytype) bool {
+            var open: usize = 0;
+            var it = lanes_map.keyIterator();
+            while (it.next()) |st| {
+                if (st.*.finished or st.*.paused) continue;
+                open += 1;
+                if (open > 1) return true;
+            }
+            return false;
         }
 
         /// Requests without trees or media drafted together: draftFn's rollbacks.
@@ -74,7 +112,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 if (r.position != l.seq.fed + 1) return error.PositionMismatch;
                 const room = l.seq.cap - l.seq.fed - 1;
-                counts[n] = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rl.greedy)), room);
+                counts[n] = @min(@min(r.depth, depthFor(self, rl, r.stream.sampling)), room);
                 if (r.rows) |path| {
                     nexts[n] = r.follow[0..path.len];
                     rows[n] = d.streams.ptr;

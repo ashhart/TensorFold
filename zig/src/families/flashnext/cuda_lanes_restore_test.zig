@@ -60,6 +60,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var driver = Device.driver();
             var stream: cuda.Stream = .{ .d = &driver, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &driver;
             engine.stream = &stream;
@@ -97,6 +98,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.ranks = &rank;
             self.head = if (drafting) &head else null;
             self.dflash = null;
+            self.exl3 = false;
+            self.kv = .{};
             self.lanes = .empty;
             self.parts = .{};
             self.kv = .{};
@@ -154,6 +157,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var driver = Device.driver();
             var stream: cuda.Stream = .{ .d = &driver, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &driver;
             engine.stream = &stream;

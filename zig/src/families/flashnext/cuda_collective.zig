@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! One two-rank NCCL owner. Nonblocking initialization and collectives observe the control peer and a deadline.
+        // One two-rank NCCL owner. Nonblocking initialization and collectives observe the control peer and a deadline.
         const std = @import("std");
         const cuda = @import("cuda");
         const wire = @import("cuda_rank_wire.zig");
@@ -26,6 +26,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             failed: bool = false,
             round_graph: ?*@import("cuda_round_graph.zig").NS(S).Cache = null,
             roce: ?*cuda.roce.Gather = null,
+            /// How long a wait polls before it sleeps between polls; an EXL3 engine sets it.
+            spin_ns: u64 = 0,
 
             /// `link` has completed the source/settings handshake; it stays owned by the caller.
             pub fn init(link: wire.Link, rank: usize, timeout_ms: u64) !Collective {
@@ -80,6 +82,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             fn wait(c: *Collective, stream: ?cuda.Stream, until: u64) !void {
                 errdefer c.abort();
+                var spin_until: u64 = 0;
                 while (true) {
                     try c.link.checkPeer();
                     if (wire.now() >= until) return error.RankTimeout;
@@ -90,6 +93,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         if (stream) |s| {
                             if (try s.done()) return;
                         } else return;
+                    }
+                    if (c.spin_ns != 0) {
+                        if (spin_until == 0) spin_until = wire.now() + c.spin_ns;
+                        if (wire.now() < spin_until) {
+                            std.atomic.spinLoopHint();
+                            continue;
+                        }
                     }
                     wire.pause();
                 }
@@ -158,6 +168,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// FP32 rank blocks are concatenated without rounding or reduction.
             pub fn gatherF32(c: *Collective, stream: cuda.Stream, local: u64, out: u64, count: usize) !void {
                 return c.gatherType(stream, local, out, count, .f32);
+            }
+
+            /// Concatenate rank blocks without reduction; count is in eight-byte doubles.
+            pub fn gatherF64(c: *Collective, stream: cuda.Stream, local: u64, out: u64, count: usize) !void {
+                return c.gatherType(stream, local, out, count, .f64);
             }
 
             fn gatherType(c: *Collective, stream: cuda.Stream, local: u64, out: u64, count: usize, dtype: nccl.DataType) !void {

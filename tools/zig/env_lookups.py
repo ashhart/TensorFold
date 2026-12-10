@@ -70,6 +70,7 @@ WRAPPERS = (
     ("zig/src/native/qwen27_share_fit.zig", "env", 0, "file"),
     ("zig/src/native/xpu_nem.zig", "getenv", 0, "file"),
     ("zig/src/platform/environment.zig", "rawText", 0, "public"),
+    ("zig/src/platform/environment.zig", "readPath", 0, "public"),
     ("zig/src/families/inkling2/metal_exl3/dspark.zig", "envOn", 0, "file"),
     ("zig/src/platform/environment.zig", "read", 1, "public"),
     ("zig/src/platform/environment.zig", "list", 0, "public"),
@@ -88,6 +89,8 @@ VALUES = (("value", 1), ("parse", 0), ("path", 0), ("check", 0), ("range", 0))
 
 # A computed lookup by file and printed call, with its names, "profile", "registry" or "list:<array constant>".
 NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
+    ("zig/src/families/flashnext/cuda_mtp_load.zig", "environment.read(u1,name,@backingInt(default_mode))"): ("TF_FLASHNEXT_DRAFT_HEAD",),
+    ("zig/src/families/flashnext/cuda_mtp_load.zig", "environment.value(u1,name,raw,@backingInt(default_mode))"): ("TF_FLASHNEXT_DRAFT_HEAD",),
     ("zig/src/cli/pull_auth.zig", "environment.path(name,hub.envValue(env,name))"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/cli/pull_auth.zig", "hub.envValue(env,name)"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN"),

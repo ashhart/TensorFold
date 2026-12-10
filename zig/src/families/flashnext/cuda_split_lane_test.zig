@@ -163,6 +163,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             fn layer(r: *Rig, k: usize, native: bool, cut: ?Cut) Layer {
                 const z: cuda.DeviceBuffer = .{ .d = &r.d, .ptr = 0, .len = 0 };
                 var lw: Layer = undefined;
+                lw.exl3 = null;
                 lw.heads = if (cut != null) .half else .full;
                 lw.out = .{ .w = z, .s = z, .b = z, .n = dims, .k = k, .native = if (native) cuda.modelopt.bf16Weight(0x2000, dims, k) else null };
                 if (cut != null) {
@@ -370,6 +371,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             r.k.affine_n.g32_prefill_fns = .{ .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) }, .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) } };
             r.k.affine_n.g32_prefill_fold_fns = .{ .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) }, .{ .d = &r.d, .handle = @ptrFromInt(affine8_fold_id) } };
             native.shared[2].native = null;
+            native.shared[2].exl3 = null;
             native.shared[2].affine8 = .{ .w = 0x3000, .s = 0x3100, .b = 0x3200, .n = dims, .k = wt.moe_w, .npad = dims, .bits = 8, .group = 32 };
             for ([_]usize{ 1, 64 }) |rows| {
                 Rec.n = 0;
