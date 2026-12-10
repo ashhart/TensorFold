@@ -12,6 +12,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.muse_glimmer_exl3_fuse", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_ops", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.muse_glimmer_dflash2", .reason = "the engine loads prebuilt muse_glimmer metallibs; these texts are for kernel contracts" },
+    .{ .path = "kernel_sources.magenta_rt3", .reason = "standalone Magenta RealTime 3 binaries compile these sources directly with precise math" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
     .{ .path = "kernel_sources.core_w4a8_nax", .reason = "isolated W4A8/W8A8 NAX operators with no engine loader yet; register them once one serves them" },
     .{ .path = "kernel_sources.nemotron_paged.glue_names", .reason = "pipeline symbols, not Metal source" },
