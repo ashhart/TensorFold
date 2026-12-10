@@ -200,6 +200,7 @@ pub const Dev = struct {
     kf_q4: ?q4fast.Q4FastKernels = null,
     kf_fuse: ?q4fast.FuseKernels = null,
     kf_prefill: ?prefill.Kernels = null,
+    base_mod: ze.H = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},
@@ -215,6 +216,7 @@ pub const Dev = struct {
             .tfq => if (@hasDecl(kbin, "flashnext_ultra")) &kbin.flashnext_ultra else return error.Qwen4TfqPrototypeDisabled,
         };
         const m = try d.g.module(image);
+        d.base_mod = m;
         const mg = try d.g.module(if (model.layers == 40) &kbin.flashnext35_gdnexact else &kbin.flashnext_gdnexact);
         const gdn_wg: u32 = if (model.layers == 40) 512 else 768;
         d.k = .{
@@ -295,7 +297,6 @@ pub const Dev = struct {
     pub fn sync(d: *Dev) !void {
         try ze.check(d.g.api.zeCommandListHostSynchronize(d.list, std.math.maxInt(u64)));
     }
-
     pub fn allocBuf(d: *Dev, bytes: usize) !*anyopaque {
         const sz = @max(bytes, 64);
         d.allocated += sz;

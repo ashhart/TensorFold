@@ -64,6 +64,14 @@ test "flashnext xpu prefill: 35B and 125B grid geometry and expGrp64 encoding" {
     try std.testing.expectEqual(@as(u32, 3), pf.hcDownX(324, 7));
     try std.testing.expectEqual(@as(u32, 64), pf.hcUpmixX(2048 * 4));
     try std.testing.expectEqual(@as(u32, 80), pf.hcUpmixX(2560 * 4));
+    try std.testing.expectEqual(@as(u32, 32), pf.hcUpmixPre128X(2048 * 4));
+    try std.testing.expectEqual(@as(u32, 40), pf.hcUpmixPre128X(2560 * 4));
+    try std.testing.expectEqual(@as(u32, 1), pf.hcUpmixPre128Y(32));
+    try std.testing.expectEqual(@as(u32, 2), pf.hcUpmixPre128Y(33));
+    try std.testing.expectEqual(@as(u32, 5), pf.routerV2X(256));
+    try std.testing.expectEqual(@as(u32, 9), pf.routerV2X(512));
+    try std.testing.expectEqual(@as(u32, 1), pf.routerV2Y(128));
+    try std.testing.expectEqual(@as(u32, 2), pf.routerV2Y(129));
     try std.testing.expectEqual(@as(u32, 8), pf.moeUpX(512));
     try std.testing.expectEqual(@as(u32, 10), pf.moeUpX(640));
     try std.testing.expectEqual(@as(u32, 16), pf.moeDownX(2048));
@@ -148,4 +156,5 @@ test "flashnext xpu prefill: the kernel sources turn contraction off and compile
     }
     var lines = std.mem.splitScalar(u8, build, '\n');
     while (lines.next()) |line| if (std.mem.indexOf(u8, line, "_fast.cl\", \"") != null) try t.expect(std.mem.indexOf(u8, line, "-cl-mad-enable") == null);
+    try t.expect(std.mem.indexOf(u8, @embedFile("fn_prefill_fast_cl"), "void fn_router_dpas_v2(") != null);
 }
