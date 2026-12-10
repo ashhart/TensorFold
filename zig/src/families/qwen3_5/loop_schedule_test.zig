@@ -148,3 +148,32 @@ test "mHC decisions follow every checkpoint step and plain identity" {
         pending = d.pending;
     }
 }
+
+test "SenseNova Loop-9B: each configured pass count preserves every legacy typed slot and mHC edge" {
+    const ref = @import("loop_legacy_test_ref.zig");
+    const parsed = try std.json.parseFromSlice(std.json.Value, t.allocator, json, .{});
+    defer parsed.deinit();
+    const published = try config.parse(parsed.value.object, 32);
+    var linear: [32]bool = @splat(true);
+    for (&linear, 0..) |*delta, i| delta.* = (i + 1) % 4 != 0;
+    for (1..5) |passes| {
+        const cfg = try published.withLoops(passes);
+        const wanted = ref.expected(&linear, cfg);
+        var actual = try schedule.build(&linear, cfg);
+        try t.expectEqual(wanted.deltas, actual.deltas);
+        try t.expectEqual(wanted.attentions, actual.attentions);
+        try t.expectEqualDeep(wanted.slice(), actual.slice());
+        try t.expectEqual(@as(?usize, null), firstMismatch(wanted.slice(), actual.slice()));
+        // Move the first repeated full-attention visit one KV slot forward.
+        if (passes > 1) {
+            const at = published.end + 3;
+            actual.steps[at].attention = actual.steps[at].attention.? + 1;
+            try t.expectEqual(@as(?usize, at), firstMismatch(wanted.slice(), actual.slice()));
+        }
+    }
+}
+
+fn firstMismatch(wanted: []const schedule.Step, actual: []const schedule.Step) ?usize {
+    for (wanted, actual, 0..) |w, a, i| if (!std.meta.eql(w, a)) return i;
+    return null;
+}
