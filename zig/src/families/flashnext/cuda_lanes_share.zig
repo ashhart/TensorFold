@@ -180,10 +180,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     var ids = try kp.holdBlob(self.gpa, &x.pool, x.blobPages(snap.ownBytes(l.seq.heads)));
                     errdefer kp.dropBlob(self.gpa, &x.pool, &ids);
                     try x.mapped(ids);
-                    errdefer cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed kept state did not drain");
-                    try snap.moveOwn(self.stream, &l.seq, x.heldAt(ids), true);
                     var ring: []u32 = &.{};
                     errdefer kp.dropBlob(self.gpa, &x.pool, &ring);
+                    errdefer cuda.completion.drain(self.engine.driver, self.stream, "flashnext: a failed kept state did not drain");
+                    try snap.moveOwn(self.stream, &l.seq, x.heldAt(ids), true);
                     if (l.dflash) |*dl| {
                         ring = try kp.holdBlob(self.gpa, &x.pool, x.blobPages(dflash2.ringBytes()));
                         try x.mapped(ring);
