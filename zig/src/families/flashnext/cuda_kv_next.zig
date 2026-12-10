@@ -42,7 +42,8 @@ test "mapped ahead: the pages the free stack hands out next, page 0 first, then 
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 3 }, nextPages(&pool, none, out[0..4]));
     var held: [5]u32 = undefined;
     try std.testing.expect(pool.hold(&held));
-    try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, nextPages(&pool, none, out[0..4])); // what a keep leaves next
+    // what a keep leaves next
+    try std.testing.expectEqualSlices(u32, &.{ 5, 6, 7, 8 }, nextPages(&pool, none, out[0..4]));
     for (held) |id| pool.release(id);
     try std.testing.expectEqual(@as(usize, 64), nextPages(&pool, none, &out).len);
     try std.testing.expect(pool.idle());

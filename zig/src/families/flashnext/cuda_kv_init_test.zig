@@ -416,11 +416,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             while (id * pb >= 3 * arena.piece_bytes) : (id -= 2) freed[id] = true;
             @memset(freed[0..8], true);
             for (0..count) |i| if (freed[count - 1 - i]) try pool.pool.drop(@intCast(count - 1 - i)); // page 0 on top
-            try std.testing.expect(pool.pool.findRun(l.statePages()) == null); // no run the state could take: pieces only
+            // no run the state could take: pieces only
+            try std.testing.expect(pool.pool.findRun(l.statePages()) == null);
 
             try std.testing.expect(!pool.waits(512, false)); // alone: nothing posted, the open maps on its own thread
             try std.testing.expect(s.ahead == null and std.mem.indexOfScalar(bool, &mapped, true) == null);
-            try std.testing.expect(pool.waits(512, true)); // beside a stream: its state pages' piece 3 and its pages' piece 0
+            // beside a stream: its state pages' piece 3 and its pages' piece 0
+            try std.testing.expect(pool.waits(512, true));
             s.ahead.?.settle();
             try std.testing.expectEqualSlices(bool, &.{ true, false, false, true }, &mapped);
             try std.testing.expect(!pool.waits(512, true)); // mapped: the open goes on
