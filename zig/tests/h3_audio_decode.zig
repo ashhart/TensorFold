@@ -7,6 +7,19 @@ extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
 extern "c" fn fwrite(ptr: *const anyopaque, size: usize, count: usize, file: *anyopaque) usize;
 extern "c" fn fclose(file: *anyopaque) c_int;
 
+const vae_ch: usize = 32;
+/// Output samples per latent frame.
+const samples_per_frame: usize = 800;
+
+/// The latent frames (207 by default): positive, within the WAV's 32-bit RIFF length, and the floats two planes.
+fn latentFrames(floats: usize, arg: ?[]const u8) !usize {
+    const frames: usize = if (arg) |a| try std.fmt.parseInt(usize, a, 10) else 207;
+    if (frames == 0 or frames > (std.math.maxInt(u32) - 36) / (samples_per_frame * 4)) return error.BadLatentFrames;
+    if (floats % (vae_ch * frames) != 0) return error.BadLatentLength;
+    if (floats / (vae_ch * frames) != 2) return error.NotTwoPlanes;
+    return frames;
+}
+
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 4 and args.len != 5) {
@@ -20,11 +33,9 @@ pub fn main(init: std.process.Init) !void {
     const latents_bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], gpa, .limited(1 << 30));
     defer gpa.free(latents_bytes);
     const latents = @as([]const f32, @alignCast(std.mem.bytesAsSlice(f32, latents_bytes)));
-    const vae_ch: usize = 32;
     // the latent frame count comes from the caller when the input is not the released 207-frame shape
-    const frames: usize = if (args.len == 5) try std.fmt.parseInt(usize, args[4], 10) else 207;
-    if (latents.len % (vae_ch * frames) != 0) return error.BadLatentLength;
-    const batch = latents.len / vae_ch / frames; // expect 2 on the released case
+    const frames = try latentFrames(latents.len, if (args.len == 5) args[4] else null);
+    const batch = latents.len / vae_ch / frames; // two planes, checked above
     const T: usize = frames;
     std.debug.print("latents: {d} floats => {d} x {d} x {d}\n", .{ latents.len, batch, vae_ch, T });
 
@@ -117,13 +128,10 @@ fn loadMeanStd(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, mean: *[32]f
 test "stereo output interleaves the two planes, not one plane twice" {
     // planar buffer: [L0, L1, L2, R0, R1, R2] must give frames (L0, R0), not (L0, L1)
     const wave = [_]f32{ 0.5, -0.5, 0.25, 0.75, -0.75, 0.125 };
-    const path = "/tmp/h3_stereo_regression.wav";
-    const wf = fopen(path, "wb") orelse return error.CannotWrite;
-    writeStereo(&wave, 3, 1.0, wf);
-    _ = fclose(wf);
-    const bytes = std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(1 << 20)) catch return error.CannotRead;
+    const bytes = try writtenStereo(&wave, 3);
     defer std.testing.allocator.free(bytes);
-    // 6 stereo frames x 2 bytes: frame 0 = (L0, R0)
+    // 3 stereo frames of two 2-byte samples: frame 0 = (L0, R0)
+    try std.testing.expectEqual(@as(usize, 12), bytes.len);
     const l0: i16 = std.mem.readInt(i16, bytes[0..2], .little);
     const r0: i16 = std.mem.readInt(i16, bytes[2..4], .little);
     const l1: i16 = std.mem.readInt(i16, bytes[4..6], .little);
@@ -134,4 +142,46 @@ test "stereo output interleaves the two planes, not one plane twice" {
     try std.testing.expectEqual(@as(i16, 4095), r2);
     // the old bug read channel two from the first plane, giving L1 instead of R0
     try std.testing.expect(r0 != l1);
+}
+
+/// What writeStereo puts in a file: written to a test-only temporary folder, read back, the folder removed.
+fn writtenStereo(wave: []const f32, nsamp: usize) ![]u8 {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    const path = try std.fmt.allocPrintSentinel(std.testing.allocator, "{s}/stereo.wav", .{dir}, 0);
+    defer std.testing.allocator.free(path);
+    const wf = fopen(path, "wb") orelse return error.CannotWrite;
+    writeStereo(wave, nsamp, 1.0, wf);
+    _ = fclose(wf);
+    return tmp.dir.readFileAlloc(std.testing.io, "stereo.wav", std.testing.allocator, .limited(1 << 20));
+}
+
+test "the latent frames are refused at zero, past the WAV's 32-bit length, and unless the floats are two planes" {
+    try std.testing.expectEqual(@as(usize, 207), try latentFrames(2 * 32 * 207, null));
+    try std.testing.expectEqual(@as(usize, 1), try latentFrames(2 * 32, "1"));
+    try std.testing.expectError(error.BadLatentFrames, latentFrames(0, "0"));
+    try std.testing.expectError(error.BadLatentFrames, latentFrames(2 * 32, "0"));
+    // the largest count whose data and RIFF lengths fit 32 bits, then one more
+    const top: usize = (std.math.maxInt(u32) - 36) / (800 * 4);
+    var buf: [24]u8 = undefined;
+    try std.testing.expectEqual(top, try latentFrames(2 * 32 * top, try std.fmt.bufPrint(&buf, "{d}", .{top})));
+    try std.testing.expectError(error.BadLatentFrames, latentFrames(2 * 32 * (top + 1), try std.fmt.bufPrint(&buf, "{d}", .{top + 1})));
+    try std.testing.expectError(error.BadLatentFrames, latentFrames(64, "18446744073709551615"));
+    try std.testing.expectError(error.InvalidCharacter, latentFrames(2 * 32 * 5, "five"));
+    // one plane would read the second past the wave's end; three would drop one
+    try std.testing.expectError(error.NotTwoPlanes, latentFrames(32 * 207, null));
+    try std.testing.expectError(error.NotTwoPlanes, latentFrames(3 * 32 * 5, "5"));
+    try std.testing.expectError(error.NotTwoPlanes, latentFrames(0, "5"));
+    try std.testing.expectError(error.BadLatentLength, latentFrames(2 * 32 * 5 + 1, "5"));
+}
+
+test "one stereo frame holds the first plane's sample, then the second's, at full scale" {
+    const wave = [_]f32{ 1.5, -2.0 };
+    const bytes = try writtenStereo(&wave, 1);
+    defer std.testing.allocator.free(bytes);
+    try std.testing.expectEqual(@as(usize, 4), bytes.len);
+    try std.testing.expectEqual(@as(i16, 32767), std.mem.readInt(i16, bytes[0..2], .little));
+    try std.testing.expectEqual(@as(i16, -32767), std.mem.readInt(i16, bytes[2..4], .little));
 }

@@ -93,7 +93,10 @@ pub fn main(init: std.process.Init) !void {
     const nv = model.video * model.video_in;
     const na = model.audio * model.audio_in;
     const video = try case.copy(f32, gpa, try case.at("video", .f32, nv), nv);
-    var audio = try case.copy(f32, gpa, try case.at("audio", .f32, na), na);
+    // the copy this run owns; `audio` is the rows being stepped, the start's copy once a re-voice begins
+    const audio_owned = try case.copy(f32, gpa, try case.at("audio", .f32, na), na);
+    defer gpa.free(audio_owned);
+    var audio = audio_owned;
     const video_start = try case.copy(f32, gpa, try case.at("video", .f32, nv), nv);
     const audio_start = try case.copy(f32, gpa, try case.at("audio", .f32, na), na);
     const expect_video = try case.copy(f32, gpa, try case.at("video_velocity", .f32, nv), nv);

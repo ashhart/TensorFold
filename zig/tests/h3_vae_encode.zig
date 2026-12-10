@@ -51,9 +51,9 @@ fn saveF32(gpa: std.mem.Allocator, path: []const u8, data: []const f32) !void {
 pub fn main(init: std.process.Init) !void {
     const gpa = std.heap.page_allocator;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 4) {
+    if (args.len < 7) {
         std.debug.print("usage: tf-h3-vae-encode pipeline_dir weights_dir input.f32 T H W", .{});
-        return;
+        return error.BadArguments;
     }
     const device = try mtl.Device.init();
     const decoder = try vit.Decoder.load(gpa, init.io, device, args[1]);
