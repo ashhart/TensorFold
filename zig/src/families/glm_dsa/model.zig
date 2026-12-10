@@ -55,7 +55,7 @@ pub const Model = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, device: mtl.Device, dir: []const u8, c: cfg.Config, layers: u32, mtp: bool, context: u32, slots: u32, pair: ?*pr.Pair, limit: u64) !Model {
         if (layers == 0 or layers > c.layers) return error.BadGlmLayers;
         const is_exl3 = w_exl3.isExl3Checkpoint(gpa, io, dir);
-        const kv_fp8 = is_exl3 and @import("sys").c.getenv("GLM_KV_BF16") == null;
+        const kv_fp8 = is_exl3 and try @import("precision.zig").readKvFp8();
         var m: Model = .{ .gpa = gpa, .c = c, .K = try ly.Kernels.load(gpa, device, &c), .layers = try gpa.alloc(ly.Layer, layers), .mtp = null, .vocab = undefined, .pair = pair, .is_exl3 = is_exl3, .kv_fp8 = kv_fp8, .logits = undefined, .head = undefined, .limit = limit, .device = device };
         var loaded_layers: usize = 0;
         errdefer {

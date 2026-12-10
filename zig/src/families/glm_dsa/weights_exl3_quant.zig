@@ -1,11 +1,10 @@
 //! On-load quantization and packing helpers for BF16/FP8/INT4 core dense weights in GLM-5.3 EXL3 checkpoints.
 const std = @import("std");
-const platform = @import("sys");
 const ex = @import("../../core/exlr8.zig");
 const sr = @import("shard_reader.zig");
 const pack = ex.pack;
 
-pub const CoreQuant = enum { bf16, fp8, int4 };
+pub const CoreQuant = @import("precision.zig").CoreQuant;
 pub const dense_int4_tile: u32 = 14;
 pub const dense_fp8_tile: u32 = 15;
 
@@ -20,12 +19,9 @@ pub fn putFromReader(p: *pack.Pack, ck: *sr.ShardReader, loc: sr.TensorLoc) !u64
     return at;
 }
 
-pub fn coreQuantMode() CoreQuant {
-    const v = platform.c.getenv("GLM_CORE_QUANT") orelse return .int4;
-    const s = std.mem.span(v);
-    if (std.mem.eql(u8, s, "bf16")) return .bf16;
-    if (std.mem.eql(u8, s, "fp8")) return .fp8;
-    return .int4;
+/// TF_GLM_DSA_CORE_QUANT: unset keeps the stored bf16; fp8 and int4 are opt-in requantizations.
+pub fn coreQuantMode() !CoreQuant {
+    return @import("precision.zig").readCoreQuant();
 }
 
 inline fn bf16ToF32(bits: u16) f32 {

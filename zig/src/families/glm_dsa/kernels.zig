@@ -205,9 +205,10 @@ pub const Pipelines = struct {
         p.mla_absorb_m5_bf16 = null;
         p.index_scores_m5 = null;
         const sys_c = @import("sys").c;
-        p.mla_legacy = sys_c.getenv("GLM_MLA_LEGACY") != null;
-        p.dense_legacy = sys_c.getenv("GLM_DENSE_LEGACY") != null;
-        p.exl3_legacy = sys_c.getenv("GLM_EXL3_LEGACY") != null;
+        const m5_on = try @import("precision.zig").readM5(); // default off: main's kernels
+        p.mla_legacy = !m5_on or sys_c.getenv("GLM_MLA_LEGACY") != null;
+        p.dense_legacy = !m5_on or sys_c.getenv("GLM_DENSE_LEGACY") != null;
+        p.exl3_legacy = !m5_on or sys_c.getenv("GLM_EXL3_LEGACY") != null;
         p.dense_sk8 = sys_c.getenv("GLM_DENSE_SK8") != null;
         p.exl3_sk = if (sys_c.getenv("GLM_EXL3_SK")) |v| std.fmt.parseInt(u32, std.mem.span(v), 10) catch 8 else 8;
         if (device.tensorUnits()) {

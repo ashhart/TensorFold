@@ -211,7 +211,7 @@ pub fn loadLayer(device: mtl.Device, ck: *ShardReader, c: *const cfg.Config, n: 
         .mlp = undefined,
     };
 
-    const mode = coreQuantMode();
+    const mode = try coreQuantMode();
     const x_lo: u32 = @intCast(p.dense_jobs.items.len);
     _ = try loadCoreLinear(ck, p, n, "self_attn.q_a_proj.weight", c.q_lora, hid, 0, mode);
     _ = try loadCoreLinear(ck, p, n, "self_attn.kv_a_proj_with_mqa.weight", c.kv_lora + c.rope, hid, wt.kv_col, mode);
@@ -350,7 +350,7 @@ pub fn loadVocab(gpa: std.mem.Allocator, device: mtl.Device, ck: *ShardReader, c
     const norm_t = try ck.expect("model.norm.weight", .bf16, &.{c.hidden});
     const norm = try putFromReader(&p, ck, norm_t);
     const head_t = try ck.expect("lm_head.weight", .bf16, &.{ c.vocab, c.hidden });
-    const head_mode: CoreQuant = if (coreQuantMode() == .bf16) .bf16 else .fp8;
+    const head_mode: CoreQuant = if (try coreQuantMode() == .bf16) .bf16 else .fp8;
     const head = try putQuantRows(&p, ck, head_t, c.vocab, c.hidden, 0, head_mode);
 
     var groups: [1]gpu.Groups = undefined;
