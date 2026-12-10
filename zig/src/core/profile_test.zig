@@ -383,3 +383,23 @@ test "stable profile: GLM's Metal host switches report their scopes and directio
         try t.expect(e.applies("glm5_next", "metal") and !e.applies("glm_moe_dsa", "metal"));
     }
 }
+
+test "stable profile: the Metal debug and trace switches report their scopes" {
+    const prof = p.entry(.GLM_ROUND_PROF);
+    try t.expectEqual(p.Class.debug, prof.class);
+    try t.expect(prof.differs("1") and !prof.differs("0"));
+    try t.expect(prof.applies("glm5_next", "metal") and !prof.applies("glm5_next", "cuda") and !prof.applies("qwen4_exp", "metal"));
+    const trace = p.entry(.GEMMA_DRAFT_TRACE);
+    try t.expectEqual(p.Class.debug, trace.class);
+    try t.expectEqual(p.Syntax.present, trace.syntax);
+    try t.expect(trace.differs("1") and trace.differs("yes"));
+    try t.expect(trace.applies("gemma4", "metal") and trace.applies("gemma4_unified", "metal"));
+    try t.expect(!trace.applies("gemma4", "cuda") and !trace.applies("glm5_next", "metal"));
+    for ([_]p.Switch{ .FLASHNEXT_NO_LONE, .FLASHNEXT_NO_RESIDENCY }) |id| {
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.debug, e.class);
+        try t.expectEqual(p.Syntax.present, e.syntax);
+        try t.expect(e.differs("1") and e.differs("anything"));
+        try t.expect(e.applies("qwen4_exp", "metal") and !e.applies("qwen4_exp", "cuda") and !e.applies("gemma4", "metal"));
+    }
+}
