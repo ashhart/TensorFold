@@ -2,6 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
+const bf16 = @import("cuda_dense").bf16_weights;
 const c = @import("config.zig");
 
 const Tensor = core.checkpoint_host.Tensor;
@@ -12,22 +13,14 @@ const Layer = struct { ln1: u64, ln2: u64, qkv: Weight, o: Weight, gate_up: Weig
 
 pub const Weights = struct {
     gpa: std.mem.Allocator,
-    buffers: std.ArrayList(Buffer) = .empty,
+    buffers: bf16.Buffers = .{},
     layers: [c.physical_layers]Layer = undefined,
     embed: u64 = 0,
     norm: u64 = 0,
     head: Weight = undefined,
 
     pub fn deinit(w: *Weights) void {
-        for (w.buffers.items) |*b| b.free();
         w.buffers.deinit(w.gpa);
-    }
-
-    fn alloc(w: *Weights, d: *const cuda.Driver, bytes: usize) !Buffer {
-        try w.buffers.ensureUnusedCapacity(w.gpa, 1);
-        const b = try Buffer.alloc(d, bytes);
-        w.buffers.appendAssumeCapacity(b);
-        return b;
     }
 };
 
@@ -78,32 +71,6 @@ pub fn weightBytes(a: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
     return (try Source.inspect(&ck)).bytes;
 }
 
-const Loader = struct {
-    w: *Weights,
-    packer: *const cuda.modelopt.Packer,
-    stage: Buffer,
-    s: cuda.Stream,
-
-    fn raw(l: Loader, t: Tensor) !u64 {
-        const b = try l.w.alloc(l.s.d, t.bytes.len);
-        try b.upload(0, t.bytes);
-        return b.ptr;
-    }
-
-    fn lane(l: Loader, tensors: []const Tensor, k: usize) !Weight {
-        var bytes: usize = 0;
-        for (tensors) |t| {
-            try l.stage.upload(bytes, t.bytes);
-            bytes += t.bytes.len;
-        }
-        const n = bytes / (k * 2);
-        const b = try l.w.alloc(l.s.d, cuda.modelopt.padded(n) * k * 2);
-        try l.packer.bf16Lane(l.s, l.stage.ptr, b.ptr, n, k);
-        try l.s.synchronize(); // the next projection reuses the upload buffer
-        return cuda.modelopt.bf16Weight(b.ptr, n, k);
-    }
-};
-
 pub fn load(a: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8) !Weights {
     var ck = try core.Checkpoint.openModel(a, io, dir);
     defer ck.close();
@@ -114,17 +81,14 @@ pub fn load(a: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Str
     defer stage.free();
     var w: Weights = .{ .gpa = a };
     errdefer w.deinit();
-    errdefer {
-        cuda.completion.drain(d, s, "Nanbeige BF16 packing stream did not drain before freeing buffers");
-        cuda.completion.drain(d, .{ .d = d, .handle = null }, "Nanbeige BF16 uploads did not drain before freeing buffers");
-    }
-    const l: Loader = .{ .w = &w, .packer = &packer, .stage = stage, .s = s };
-    w.embed = try l.raw(src.embed);
-    w.norm = try l.raw(src.norm);
+    const l: bf16.Loader = .{ .a = a, .buffers = &w.buffers, .pack = &packer, .stage = stage, .s = s };
+    errdefer l.settle();
+    w.embed = try l.raw(&.{src.embed});
+    w.norm = try l.raw(&.{src.norm});
     w.head = try l.lane(&.{src.head}, c.hidden);
     for (&w.layers, &src.layers) |*out, t| out.* = .{
-        .ln1 = try l.raw(t[0]),
-        .ln2 = try l.raw(t[1]),
+        .ln1 = try l.raw(&.{t[0]}),
+        .ln2 = try l.raw(&.{t[1]}),
         .qkv = try l.lane(t[2..5], c.hidden),
         .o = try l.lane(t[5..6], c.q_width),
         .gate_up = try l.lane(t[6..8], c.hidden),
