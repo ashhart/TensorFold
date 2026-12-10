@@ -1,4 +1,4 @@
-//! Choose sibling drafts and their Markov continuations.
+//! Choose sibling drafts and their Markov continuations; the held drafts' landing chances.
 const Allocator = @import("std").mem.Allocator;
 const ln = @import("lanes.zig");
 const dspark = @import("dspark.zig");
@@ -19,4 +19,14 @@ pub fn siblings(opts: ln.Options, a: Allocator, st: *ln.St, m: dspark.Markov, p:
         st.sib_len[j] = @intCast(1 + more);
     }
     st.n_sib = @intCast(got);
+}
+
+/// Each held draft's chance of landing: the running product of the raw confidences, 0 past the held drafts.
+pub fn probabilities(st: *const ln.St, out: []f64) bool {
+    var run: f64 = 1.0;
+    for (out, 0..) |*o, i| {
+        run *= if (i < st.n) st.conf[i] else 0.0;
+        o.* = run;
+    }
+    return st.n > 0;
 }

@@ -584,14 +584,7 @@ pub const Lanes = struct {
 
     /// Each held draft's chance of landing from the raw confidences (the engine's own allocation, without the policy).
     fn probabilities(ptr: *anyopaque, s: *Stream, out: []f64) anyerror!bool {
-        const x = self(ptr);
-        const st = try x.get(s);
-        var run: f64 = 1.0;
-        for (out, 0..) |*o, i| {
-            run *= if (i < st.n) st.conf[i] else 0.0;
-            o.* = run;
-        }
-        return st.n > 0;
+        return @import("lanes_siblings.zig").probabilities(try self(ptr).get(s), out);
     }
 
     pub fn release(ptr: *anyopaque, s: *Stream) void {
