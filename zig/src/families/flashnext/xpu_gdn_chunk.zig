@@ -113,11 +113,23 @@ pub fn loadIfEnabled(d: anytype, opt_in: bool) !void {
 }
 
 pub fn loadRunner(r: anytype) !void {
+    errdefer deinitRunner(r);
     for (0..r.tp) |rk| {
         try loadIfEnabled(&r.devs[rk], true);
         if (r.devs[rk].kf_gdn_chunk != null and r.acts[rk].gdn_chunk == null) {
             r.acts[rk].gdn_chunk = try Scratch.alloc(&r.devs[rk], r.shp.nv, r.chunk_cap);
         }
+        r.gpus[rk] = r.devs[rk].g;
+    }
+}
+
+pub fn deinitRunner(r: anytype) void {
+    for (0..r.tp) |rk| {
+        if (r.acts[rk].gdn_chunk) |sc| {
+            sc.free(&r.devs[rk]);
+            r.acts[rk].gdn_chunk = null;
+        }
+        r.devs[rk].kf_gdn_chunk = null;
         r.gpus[rk] = r.devs[rk].g;
     }
 }
