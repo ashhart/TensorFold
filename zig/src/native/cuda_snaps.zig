@@ -19,8 +19,8 @@ pub fn warmQuiet(comptime F: type) u64 {
     return if (@hasDecl(F, "warm_quiet")) F.warm_quiet else 0;
 }
 
-/// Native CUDA families own their grid; a loaded `snap_grid` (the prefill step) keeps states on chunk starts only.
-pub fn passRules(comptime F: type, prompt_rows: u32, snap_grid: u32) api.prompt_cache.Rules {
+/// Native CUDA families own their grid, independently of the server's template chunk starts.
+pub fn passRules(comptime F: type, prompt_rows: u32) api.prompt_cache.Rules {
     var rules = cacheRules(F);
     rules.chunk = prompt_rows;
     if (@hasDecl(F, "snap_repeat_min")) rules.repeat_min = if (std.c.getenv("TF_FLASHNEXT_REPEAT_CACHE")) |v| (if (std.mem.eql(u8, std.mem.span(v), "0")) 0 else F.snap_repeat_min) else F.snap_repeat_min;
@@ -114,7 +114,7 @@ test "a family with snap_grid keeps on its chunk starts, any other at any row as
     for ([_]?[:0]const u8{ null, "", "0", "2", "1" }) |v| {
         _ = if (v) |s| env.setenv(Tail.snap_tail, s, 1) else env.unsetenv(Tail.snap_tail);
         const on = v != null and std.mem.eql(u8, v.?, "1");
-        try std.testing.expect(cacheRules(Tail).tail == on and passRules(Tail, 2048, 0).tail == on);
+        try std.testing.expect(cacheRules(Tail).tail == on and passRules(Tail, 2048).tail == on);
     }
     try std.testing.expect(!cacheRules(Other).tail);
 }
@@ -125,12 +125,12 @@ test "the ladder stays off unless TF_PROMPT_INTERMEDIATE is set" {
         pub const snap_intermediate = .{ .tokens = 8192, .most = 4 };
     };
     _ = env.unsetenv("TF_PROMPT_INTERMEDIATE");
-    try std.testing.expectEqual(@as(u32, 0), passRules(Ladder, 512, 0).intermediate);
+    try std.testing.expectEqual(@as(u32, 0), passRules(Ladder, 512).intermediate);
     _ = env.setenv("TF_PROMPT_INTERMEDIATE", "0", 1);
     defer _ = env.unsetenv("TF_PROMPT_INTERMEDIATE");
-    try std.testing.expectEqual(@as(u32, 0), passRules(Ladder, 512, 0).intermediate);
+    try std.testing.expectEqual(@as(u32, 0), passRules(Ladder, 512).intermediate);
     _ = env.setenv("TF_PROMPT_INTERMEDIATE", "1", 1);
-    try std.testing.expectEqual(@as(u32, 8192), passRules(Ladder, 512, 0).intermediate);
+    try std.testing.expectEqual(@as(u32, 8192), passRules(Ladder, 512).intermediate);
 }
 
 test {
@@ -284,33 +284,38 @@ test "request starts: opt in is explicit, eligible and independent of cache rule
     try std.testing.expectEqual(@import("profile").Class.arithmetic, @import("profile").entry(.TF_QWEN_REQUEST_STARTS).class);
 }
 
-test "a family that names its prefill step keeps marks on chunk starts, so a resumed pass cuts as a fresh one" {
-    const Exl3 = struct {};
-    const Stub = struct {
-        fn bytes(_: *anyopaque, _: u32) u64 {
-            return 0;
-        }
-        fn save(_: *anyopaque, _: ?*anyopaque, _: u32) anyerror!api.prompt_cache.Saved {
-            return error.Unused;
-        }
-        fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) anyerror!void {}
-        fn drop(_: *anyopaque, _: api.prompt_cache.Saved) void {}
-    };
-    var unused: u8 = 0;
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const prompt = try arena.allocator().alloc(u32, 12780);
-    for (prompt, 0..) |*t, i| t.* = @intCast(i);
-    const vtable: api.prompt_cache.Snapshots.VTable = .{ .bytes = Stub.bytes, .save = Stub.save, .restore = Stub.restore, .drop = Stub.drop };
-    const copies: api.prompt_cache.Snapshots = .{ .ptr = &unused, .vtable = &vtable };
-    // any row: the history mark cuts the cold pass's last chunk to 7 rows, a different kernel path than the fresh pass
-    var any = api.prompt_cache.Store.init(std.testing.allocator, copies, passRules(Exl3, 4096, 0), 1 << 30);
-    defer any.deinit();
-    const loose = try any.marks(arena.allocator(), prompt, 0, 12773, &.{}, &.{}, &.{});
-    try std.testing.expect(std.mem.indexOfScalar(u32, loose, 12773) != null);
-    var grid = api.prompt_cache.Store.init(std.testing.allocator, copies, passRules(Exl3, 4096, 4096), 1 << 30);
-    defer grid.deinit();
-    const exact = try grid.marks(arena.allocator(), prompt, 0, 12773, &.{}, &.{}, &.{});
-    try std.testing.expect(std.mem.indexOfScalar(u32, exact, 12288) != null);
-    for (exact) |m| try std.testing.expectEqual(@as(u32, 0), m % 4096);
+/// A full-pack decoder's prefill grid; zero preserves the family's existing cache rules.
+pub fn loadedRules(comptime F: type, prompt_rows: u32, snap_grid: u32) api.prompt_cache.Rules {
+    var rules = passRules(F, prompt_rows);
+    if (snap_grid > 0) {
+        rules.chunk_starts = false;
+        rules.planned = true;
+        rules.grid = snap_grid;
+    }
+    return rules;
+}
+
+pub fn loadedGrid(loaded: anytype) u32 {
+    return if (@hasField(@TypeOf(loaded), "snap_grid")) loaded.snap_grid else 0;
+}
+
+pub fn storeRulesLoaded(comptime F: type, tp: u32, prompt_rows: u32, snap_grid: u32) api.prompt_cache.Rules {
+    var rules = storeRules(F, tp, prompt_rows);
+    if (snap_grid > 0) {
+        rules.chunk_starts = false;
+        rules.planned = true;
+        rules.grid = snap_grid;
+    }
+    return rules;
+}
+
+test "EXL3 loaded grid: zero retains main rules and nonzero uses the loaded prefill boundary" {
+    const Family = struct {};
+    const default = passRules(Family, 3072);
+    try std.testing.expectEqualDeep(default, loadedRules(Family, 3072, 0));
+    try std.testing.expectEqualDeep(storeRules(Family, 1, 3072), storeRulesLoaded(Family, 1, 3072, 0));
+    const full = loadedRules(Family, 4096, 4096);
+    try std.testing.expect(full.planned and full.grid == 4096 and full.chunk == 4096 and !full.chunk_starts);
+    const loaded = .{ .snap_grid = @as(u32, 4096) };
+    try std.testing.expectEqual(@as(u32, 4096), loadedGrid(loaded));
 }

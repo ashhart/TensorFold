@@ -5,7 +5,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         //! Prompt-only MTP pieces retain identical cache bytes while unread proposal outputs stay poisoned.
         const std = @import("std");
         const cuda = @import("cuda");
-        const flash = @import("cuda_launch.zig");
+        const flash = @import("cuda_launch.zig").NS(S);
         const B = flash.prompt.batch;
         const mtp = @import("cuda_mtp.zig").NS(S);
         const pieces = @import("cuda_mtp_pieces.zig").NS(S);
@@ -72,6 +72,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             s.pm = 0;
             s.pl = 0;
             var lw: Layer = undefined;
+            lw.exl3 = null;
             lw.heads = .full;
             lw.q_scale.ptr = 0;
             lw.k_scale.ptr = 0;
@@ -218,6 +219,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var engine: PieceEngine = .{ .table = .{}, .stream = &stream };
             var head: mtp.Head = undefined;
             head.draft.native = null;
+            head.draft.exl3 = null;
             head.draft.affine8 = null;
             const owner: PieceOwner = .{ .e = &engine, .tri = .{}, .h = &head };
             var scratch: PieceScratch = .{};

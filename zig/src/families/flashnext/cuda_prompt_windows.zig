@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Several streams' drafted windows in one batched pass (Engine.windows), each row's bits its lone pass's.
+        // Several streams' drafted windows in one batched pass (Engine.windows), each row's bits its lone pass's.
         const std = @import("std");
         const cuda = @import("cuda");
         const prompt = @import("cuda_prompt.zig").NS(S);
@@ -17,7 +17,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A drafted window on one GPU as a graph; true once run.
         pub fn forwardGraph(e: *Engine, comptime Tri: type, p: *batch.Pass(Tri), seq: *Seq, ids: []const u32, hooks: batch.Hooks) !bool {
-            if (!window_graph.enabled() or hooks.logits != .all or hooks.host_logits or hooks.moe_add != null) return false;
+            if (!window_graph.admits(p.m.layers) or hooks.logits != .all or
+                hooks.host_logits or hooks.moe_add != null) return false;
             if (ids.len > @import("cuda_mtp.zig").NS(S).max_rows or ids.len > p.s.cap or e.collective != null or seq.media != null or p.m.pocket != null) return false;
             // --loop-adapter: scratch and extra pass Keeps (spare states, logs) join key (cuda_loop_graphs.zig)
             if (e.loop != null and !loop_graphs.graphsOn()) return false;
@@ -90,7 +91,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const media = for (wins) |w| {
                 if (w.seq.media != null) break true;
             } else false;
-            if (window_graph.enabled() and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
+            if (window_graph.admits(p.m.layers) and reads == .none and p.m.pocket == null and e.collective == null and !media and (e.loop == null or loop_graphs.graphsOn())) {
                 // on one GPU: staged, then the pass as a graph keyed by every lane's buffers
                 const attn = @import("cuda_batch_lanes.zig").NS(S).useAttn(&p, ids.len);
                 var key = window_graph.SharedKey.initTaps(lanes, s, scores, @intFromPtr(p.m.layers.ptr), out, attn, taps);

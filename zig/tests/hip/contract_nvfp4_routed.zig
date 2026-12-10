@@ -103,6 +103,7 @@ fn roundAcc(acc: c.Accum, v: f64) f64 {
         .f32 => @as(f64, @as(f32, @floatCast(v))),
         .bf16 => core.bf16_round.bf16(v),
         .f16 => @as(f64, @as(f16, @floatCast(v))),
+        .f64 => v,
         .none => unreachable,
     };
 }

@@ -9,7 +9,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const mtp_bytes = @import("cuda_mtp_bytes.zig").NS(S);
         const draw_batch = @import("cuda_draw_batch.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
-        const weights_mod = @import("cuda_dflash2_weights.zig");
+        const weights_mod = @import("cuda_dflash2_weights.zig").NS(S);
 
         pub const absorb_rows: usize = 256;
         pub const max_chunks: usize = (cfg.window_size + cfg.block_size + 127) / 128; // 17

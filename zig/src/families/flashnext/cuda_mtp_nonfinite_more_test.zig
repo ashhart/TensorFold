@@ -63,6 +63,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             y.dlogits.ptr = 0x3400;
             const st: cuda.Stream = .{ .d = &driver, .handle = null };
             var e: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             e.gpa = a;
             var calls: usize = 0;
             var lanes: usize = 0;
@@ -307,6 +308,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var outs: [8]*mtp.Chain = undefined;
             const st: cuda.Stream = .{ .d = &driver, .handle = null };
             var e: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             e.gpa = a;
             var calls: usize = 0;
             var lanes: usize = 0;

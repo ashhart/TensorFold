@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Lane admission through the real lane opener with virtual device allocations, without loading CUDA.
+        // Lane admission through the real lane opener with virtual device allocations, without loading CUDA.
         const std = @import("std");
         const cuda = @import("cuda");
         const lanes = @import("lanes");
@@ -24,6 +24,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     r.driver = fixtures.fakeDriver();
                     r.stream = .{ .d = &r.driver, .handle = null };
                     r.engine = undefined;
+                    @import("cuda_engine_test_defaults.zig").NS(S).classic(&r.engine);
                     r.engine.gpa = a;
                     r.engine.driver = &r.driver;
                     r.engine.stream = &r.stream;

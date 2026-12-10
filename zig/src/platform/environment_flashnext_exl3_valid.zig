@@ -1,0 +1,20 @@
+const Case = @import("environment_valid_cases.zig").Case;
+pub const valid = [_]Case{
+    .{ .name = "TF_FLASHNEXT_SHARED_DRAFTS", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_SHARED_DRAFTS", .raw = "1", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_MTP_RESIDENT", .raw = "1", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_CACHE_TELEMETRY", .raw = "1", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_LAYER_TELEMETRY", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_SNAP_HOST", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXL3_ARCH", .raw = "unqualified", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXL3_LINE_DELTAS", .raw = "20:+1,15:-1", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXL3_PROFILE_SIZING", .raw = "1", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_STREAMS", .raw = "8", .n = 8 },
+    .{ .name = "TF_FLASHNEXT_EXPERT_LINES", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXPERT_RESERVE_MB", .raw = "17592186044415", .n = 17592186044415 },
+    .{ .name = "TF_FLASHNEXT_PLE_READ", .raw = "pread", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_PROFILE_DIR", .raw = "/var/lib/exl3 profiles", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXL3_ROUTED", .raw = "device", .n = 1 },
+    .{ .name = "TF_FLASHNEXT_EXL3_FULL_PACK", .raw = "0", .n = 0 },
+    .{ .name = "TF_FLASHNEXT_EXL3_FULL_PACK", .raw = "1", .n = 1 },
+};
