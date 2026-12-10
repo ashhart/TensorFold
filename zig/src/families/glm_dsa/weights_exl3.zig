@@ -230,7 +230,7 @@ pub fn loadLayer(device: mtl.Device, ck: *ShardReader, c: *const cfg.Config, n: 
     var kvb_w: u64 = 0;
     var kvb_s: u64 = 0;
     var kvb_bf16 = true;
-    var uv_fmt: u32 = @intFromEnum(ex.dense.Format.bf16);
+    var uv_fmt: u32 = @backingInt(ex.dense.Format.bf16);
     if (mode == .bf16) {
         kvb_w = try putFromReader(p, ck, kvb_t);
     } else {
@@ -249,7 +249,7 @@ pub fn loadLayer(device: mtl.Device, ck: *ShardReader, c: *const cfg.Config, n: 
         kvb_w = w_off;
         kvb_s = s_off;
         kvb_bf16 = false;
-        uv_fmt = @intFromEnum(ex.dense.Format.fp8_block);
+        uv_fmt = @backingInt(ex.dense.Format.fp8_block);
     }
     const uv_lo: u32 = @intCast(p.dense_jobs.items.len);
     for (0..nh) |h| {

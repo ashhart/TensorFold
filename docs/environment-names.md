@@ -138,7 +138,12 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `GLM_BOUNDARY_TRACE` | release, tool, test | logs |
 | `GLM_CHUNK` | release, tool, test | other |
 | `GLM_COPY` | release, tool, test | other |
+| `GLM_CORE_QUANT` | release, tool, test | other |
 | `GLM_CUTS` | release, tool, test | other |
+| `GLM_DENSE_LEGACY` | release, tool, test | other |
+| `GLM_DENSE_SK8` | release, tool, test | other |
+| `GLM_DRAFTER` | release, tool, test | loads |
+| `GLM_DRAFTER_QUANT` | release, tool, test | other |
 | `GLM_DRAFT_HEAD_Q4` | release, tool, test | other |
 | `GLM_DRAFT_VOCAB` | release, tool, test | other |
 | `GLM_DRY` | release, tool, test | other |
@@ -147,8 +152,12 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `GLM_EP_DELAY_US` | release, tool, test | other |
 | `GLM_EP_SPLIT` | release, tool, test | other |
 | `GLM_EP_TRACE` | release, tool, test | logs |
+| `GLM_EXL3_LEGACY` | release, tool, test | other |
+| `GLM_EXL3_SK` | release, tool, test | other |
+| `GLM_KV_BF16` | release, tool, test | other |
 | `GLM_LAYERS` | release, tool, test | other |
 | `GLM_LOAD_LIMIT_GB` | release, tool, test | other |
+| `GLM_MLA_LEGACY` | release, tool, test | other |
 | `GLM_MTP` | release, tool, test | other |
 | `GLM_NO_WARMUP` | release, tool, test | other |
 | `GLM_POOL` | release, tool, test | other |

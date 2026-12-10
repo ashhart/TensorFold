@@ -221,7 +221,7 @@ pub fn putBf16Rows(p: *pack.Pack, ck: *sr.ShardReader, loc: sr.TensorLoc, out: u
     const w_off = try putFromReader(p, ck, loc);
     const job_idx: u32 = @intCast(p.dense_jobs.items.len);
     try p.dense_jobs.append(p.gpa, .{
-        .format = @intFromEnum(ex.dense.Format.bf16),
+        .format = @backingInt(ex.dense.Format.bf16),
         .out0 = 0,
         .outs = @intCast(out),
         .in0 = 0,
@@ -282,7 +282,7 @@ pub fn putQuantRows(p: *pack.Pack, ck: *sr.ShardReader, loc: sr.TensorLoc, out: 
         quantizeInt4RowsRange(src, dst_w, dst_s, in, 0, out);
         const job_idx: u32 = @intCast(p.dense_jobs.items.len);
         try p.dense_jobs.append(p.gpa, .{
-            .format = @intFromEnum(ex.dense.Format.int4),
+            .format = @backingInt(ex.dense.Format.int4),
             .out0 = 0,
             .outs = @intCast(out),
             .in0 = 0,
@@ -335,7 +335,7 @@ pub fn putQuantRows(p: *pack.Pack, ck: *sr.ShardReader, loc: sr.TensorLoc, out: 
     quantizeFp8RowsRange(src, dst_w, dst_s, in, 0, out);
     const job_idx: u32 = @intCast(p.dense_jobs.items.len);
     try p.dense_jobs.append(p.gpa, .{
-        .format = @intFromEnum(ex.dense.Format.fp8_row),
+        .format = @backingInt(ex.dense.Format.fp8_row),
         .out0 = 0,
         .outs = @intCast(out),
         .in0 = 0,
