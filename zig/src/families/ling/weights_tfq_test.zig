@@ -85,7 +85,7 @@ test "a rank's row cut computes the whole tensor's rows bit for bit, column cuts
     for (full, sum) |a, b| try t.expectApproxEqRel(a, b, 1e-9);
 }
 
-test "cuts off the 128 grid, cuts of padded tensors, mixed rates and A8 tensors are refused" {
+test "cuts off the 128 grid, cuts of padded tensors and mixed rates are refused" {
     var f: Fixture = undefined;
     f.init(1);
     var l: tq.Lists = .{};
@@ -98,8 +98,39 @@ test "cuts off the 128 grid, cuts of padded tensors, mixed rates and A8 tensors 
     const first: cuts.Span = .{ .lo = 0, .hi = 128 };
     try t.expectError(error.TpCut, tq.place(t.allocator, &l, f.shard(), m, .{ .out = &.{first} }, null));
     f.metas[0].orig_r = 0;
-    f.metas[0].flags |= tfq6.flag_a8_hadamard;
+    f.metas[0].flags |= tfq6.flag_per_rowblk_rate;
     try t.expectError(error.Tfq6Format, tq.place(t.allocator, &l, f.shard(), m, .{}, null));
+}
+
+test "an A8 tensor cuts to the same words, scales, S_u and S_v as its A16 twin" {
+    var f: Fixture = undefined;
+    f.init(5);
+    const c: cuts.Cut = .{ .in = .{ .lo = 128, .hi = 256 } };
+    var plain: tq.Lists = .{};
+    defer plain.deinit(t.allocator);
+    const pp = try tq.place(t.allocator, &plain, f.shard(), &f.metas[0], c, null);
+    f.metas[0].flags |= tfq6.flag_a8_hadamard;
+    var a8: tq.Lists = .{};
+    defer a8.deinit(t.allocator);
+    const pa = try tq.place(t.allocator, &a8, f.shard(), &f.metas[0], c, null);
+    try t.expectEqualDeep(pp, pa);
+    try t.expectEqualSlices(u32, plain.words.items, a8.words.items);
+    try t.expectEqualSlices(u16, plain.scales.items, a8.scales.items);
+    try t.expectEqualSlices(u16, plain.susv.items, a8.susv.items); // S_u of columns 128..256: whole A8 blocks
+}
+
+test "a layer's experts are all A8 or all A16" {
+    var f: Fixture = undefined;
+    f.init(2);
+    var a8: ?bool = null;
+    try tq.sameA8(&a8, &f.metas[0]);
+    try t.expectEqual(@as(?bool, false), a8);
+    f.metas[0].flags |= tfq6.flag_a8_hadamard;
+    try t.expectError(error.Tfq6MixedA8Group, tq.sameA8(&a8, &f.metas[0]));
+    a8 = null;
+    try tq.sameA8(&a8, &f.metas[0]);
+    try tq.sameA8(&a8, &f.metas[0]);
+    try t.expectEqual(@as(?bool, true), a8);
 }
 
 test "an expert's descriptor points at its three cuts and flags each S_u and S_v it has" {

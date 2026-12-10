@@ -63,8 +63,9 @@ fn halves(gpa: std.mem.Allocator, l: *std.ArrayList(u16), v: []align(1) const u1
 
 /// Tensor `m` of `sh` into `l`, whole or cut on 128-blocks; a cut copies each super-block's words and scale as stored.
 pub fn place(gpa: std.mem.Allocator, l: *Lists, sh: Shard, m: Meta, c: Cut, su_at: ?u32) !Placed {
-    if (m.isMixed() or m.hasA8()) {
-        std.log.warn("{s}: mixed row-block rates and A8 tensors are not read yet", .{m.nameSlice()});
+    // A8 keeps the weight bytes; its activations scale per 128 columns, so a cut on that grid keeps the math
+    if (m.isMixed()) {
+        std.log.warn("{s}: mixed row-block rates are not read yet", .{m.nameSlice()});
         return error.Tfq6Format;
     }
     const cut = c.out.len > 0 or c.in != null;
@@ -266,6 +267,7 @@ pub fn experts(r: *proj.Reader, p: *Pack, i: u32, count: usize, width: usize, di
     const metas = try r.gpa.alloc(tfq6.ExpertMeta, count);
     defer r.gpa.free(metas);
     var nb: [32]u8 = undefined;
+    var a8: ?bool = null; // the kernels take a layer's experts all A8 or all A16
     for (metas, 0..) |*em, e| {
         var got: [3]Meta = undefined;
         for (&got, [_][]const u8{ "gate", "up", "down" }, 0..) |*g, role, j| {
@@ -277,12 +279,17 @@ pub fn experts(r: *proj.Reader, p: *Pack, i: u32, count: usize, width: usize, di
                 std.log.err("layer {d} expert {d} {s}: [{d}, {d}], expected [{d}, {d}]", what);
                 return error.UnexpectedTensor;
             }
+            sameA8(&a8, g.*) catch |err| {
+                std.log.err("layer {d} expert {d} {s}: A8 and A16 experts in one layer", .{ i, e, role });
+                return err;
+            };
         }
         const pg = try place(r.gpa, &l, sh.*, got[0], .{ .out = &.{s} }, null);
         const shared_su = got[0].hasSu() and got[1].hasSu() and got[0].su_off == got[1].su_off;
         const pu = try place(r.gpa, &l, sh.*, got[1], .{ .out = &.{s} }, if (shared_su) pg.su else null);
         const pd = try place(r.gpa, &l, sh.*, got[2], .{ .in = s }, null);
         em.* = expertMeta(pg, pu, pd);
+        if (a8 == true) em.flags |= 64;
     }
     var b: [96]u8 = undefined;
     const pre = "model.layers.{d}.mlp.experts.";
@@ -295,7 +302,14 @@ pub fn experts(r: *proj.Reader, p: *Pack, i: u32, count: usize, width: usize, di
         .inter = @intCast(s.len()),
         .experts = @intCast(count),
         .total_experts = @intCast(count),
+        .prefers_a8 = a8 orelse false,
     };
+}
+
+/// `m`'s A8 flag against the layer's so far (`a8`): the MoE kernels take a layer all A8 or all A16.
+pub fn sameA8(a8: *?bool, m: Meta) !void {
+    if ((a8.* orelse m.hasA8()) != m.hasA8()) return error.Tfq6MixedA8Group;
+    a8.* = m.hasA8();
 }
 
 /// One expert's descriptor in the MoE kernels' form, from where its three cuts landed.
