@@ -60,8 +60,10 @@ const P = struct {
     }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
+            const want_nax = try @import("sys").environment.read(bool, "TF_QWEN4_TARGET_NAX_Q8", false);
             const want_q8 = try @import("sys").environment.read(bool, "TF_QWEN4_Q8_BACKBONE", false);
             var g = try G.load(a, b, c, problem, .hf);
+            g.nax_q8.enabled = want_nax and b.queue.isMetal4() and b.device.tensorUnits();
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
