@@ -6,7 +6,7 @@ const spec = contract.spec;
 const rows = @import("checkpoint_rows.zig");
 const rms = @import("rms_fixture.zig");
 const qproj = @import("qproj_fixture.zig");
-const gguf = @import("core").gguf;
+const Checkpoint = @import("gemma_gguf").Checkpoint;
 const embeddings = @import("gemma_embeddings");
 
 const Variant = enum(c_int) { serial, grouped };
@@ -141,15 +141,14 @@ pub fn main(init: std.process.Init) !u8 {
         , .{});
         return 2;
     }
-    var checkpoint: ?gguf.File = null;
+    var checkpoint: ?Checkpoint = null;
     defer if (checkpoint) |*f| f.close(init.io);
     var ids: []const u32 = &.{};
     var tables: [2]embeddings.Table = undefined;
     if (model) {
         var err = std.Io.File.stderr().writerStreaming(init.io, &.{});
-        checkpoint = try gguf.File.open(init.gpa, init.io, args[3], .{});
-        if (!try @import("hexagon_inspector").validate(&checkpoint.?.document, &err.interface)) return 2;
-        tables = try embeddings.tables(&checkpoint.?.document);
+        checkpoint = try Checkpoint.open(init.gpa, init.io, args[3], &err.interface) orelse return 2;
+        tables = try embeddings.tables(checkpoint.?.document());
         ids = try rows.tokenIds(init.arena.allocator(), tables, args[4..]);
     }
     var fixture = if (norm) try rms.Fixture.load(init.arena.allocator(), init.io, args[3..]) else null;
