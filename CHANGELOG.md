@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- GLM on CUDA: a finished stream's kept prompt state stays in its slot until the slot is reused, so long multi-turn sessions keep their cache (`TF_GLM_KEPT_SLOT=0` restores copy-on-finish).
+
 - Flash Next XPU: add opt-in pipelined DFlash2 commit and propose submission (`XPU_DF2_ASYNC=1`, default off) behind one host synchronization using device-reset ping-pong events, composing with shortlist widening and TP top-16 merge (#7352). Thanks to @tolewis.
 
 - GLM-5.3-Flash on CUDA, TP=2: opt-in `TF_GLM_PREFILL_TRACE=PATH` writes a per-rank cold-prefill stage ledger (attention, experts, MTP, exchanges, host gaps); tokens are unchanged, and unset keeps the untraced launches.
