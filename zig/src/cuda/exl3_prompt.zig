@@ -8,6 +8,7 @@ const Function = @import("module.zig").Function;
 const Stream = @import("stream.zig").Stream;
 
 pub const tile = 64;
+pub const mul1_tile = 32;
 pub const Scratch = struct { xg: u64, xu: u64, xd: u64, rows: usize, slots: usize };
 /// A group's verified half-bit width: its own field, else uniform_k2; 0 when unverified or the two disagree.
 fn verified(group: u32, uniform: u32) u32 {
@@ -105,7 +106,8 @@ pub const Kernels = struct {
         const skip_id: i32 = if (skip) |id| i(id) else -1;
         const pairs = rows * sc.slots;
         const w = widths(l);
-        try router.route(s, picks, pairs, count, tile, p);
+        const row_tile: usize = if (l.codebook == .mul1) mul1_tile else tile;
+        try router.route(s, picks, pairs, count, row_tile, p);
         if (l.shared_input) {
             try go(k.rotate, s, .{ rows, l.dims / 128, 1 }, 32, .{ x, i(stride), l.suh_g, sc.xg, i(l.dims) });
         } else if (l.dims % 1024 == 0 and stride % 4 == 0 and k.rot_in_fused != null) {
@@ -117,7 +119,7 @@ pub const Kernels = struct {
             inline for (.{ x, i(stride), @as(i32, @backingInt(ex.DType.bf16)), picks, l.suh_g, l.suh_u, sc.xg, sc.xu, i(l.dims), i(sc.slots), i(l.experts) }) |v| args.add(v);
             try launch.launch(e.rot_in, .{ .grid = .{ .x = @intCast(pairs), .y = @intCast(l.dims / 128), .z = 2 }, .block = .{ .x = 32 } }, s, &args);
         }
-        const items = grouped.maxItems(pairs, count, tile);
+        const items = grouped.maxItems(pairs, count, row_tile);
         const gu = .{ sc.xg, sc.xu, l.gate, l.up, p.items, p.counts, p.members, l.svh_g, l.svh_u, l.suh_d, sc.xd, i(l.dims), i(l.width), i(if (l.shared_input) sc.slots else 1), l.limit, l.act_mode, skip_id };
         if (l.codebook == .mul1) {
             try go(k.gateup_mul1.?, s, .{ l.width / 128, items, 1 }, 256, gu);
