@@ -57,12 +57,12 @@ pub const Kernels = struct {
     pdl: bool, // dependent launches: a matmul's weights stream in while the kernel before it finishes
 
     pub fn load(m: cuda.Module) !Kernels {
-        var k: Kernels = .{ .by_rows = undefined, .packed_rows = undefined, .tile_packed = undefined, .prompt = try m.function("glm_mm16_rows"), .prompt12 = try m.function("glm_mm12_rows"), .reduce = try m.function("glm_mm_reduce"), .tile = try m.function("glm_mm_tile16"), .tile12 = try m.function("glm_mm_tile12"), .pdl = true };
+        var k: Kernels = .{ .by_rows = undefined, .packed_rows = undefined, .tile_packed = undefined, .prompt = try m.function("glm_mm16_rows"), .prompt12 = undefined, .reduce = try m.function("glm_mm_reduce"), .tile = try m.function("glm_mm_tile16"), .tile12 = undefined, .pdl = true };
         inline for (.{ "glm_mm16_16", "glm_mm16_32", "glm_mm16_64", "glm_mm16_128" }, 0..) |name, i| {
             k.by_rows[i] = try m.function(name);
             try k.by_rows[i].allowDynamicShared(smem(bucket(i)));
         }
-        inline for (widths[1..], 0..) |b, wi| {
+        inline for (widths[1..4], 0..) |b, wi| {
             inline for (.{ 16, 32, 64, 128 }, 0..) |bm, i| {
                 k.packed_rows[wi][i] = try m.function(std.fmt.comptimePrint("glm_mm{d}_{d}", .{ b, bm }));
                 try k.packed_rows[wi][i].allowDynamicShared(sharedBytes(b, bm));
@@ -70,9 +70,18 @@ pub const Kernels = struct {
             if (b != 12) k.tile_packed[wi] = try m.function(std.fmt.comptimePrint("glm_mm_tile{d}", .{b}));
         }
         try k.prompt.allowDynamicShared(smem(128));
-        try k.prompt12.allowDynamicShared(sharedBytes(12, 128));
         k.pdl = cuda_pdl.on();
         return k;
+    }
+    /// Load exact-width kernels only after an explicit width-12 selection.
+    pub fn enable12(k: *Kernels, m: cuda.Module) !void {
+        k.prompt12 = try m.function("glm_mm12_rows");
+        k.tile12 = try m.function("glm_mm_tile12");
+        inline for (.{ 16, 32, 64, 128 }, 0..) |bm, i| {
+            k.packed_rows[3][i] = try m.function(std.fmt.comptimePrint("glm_mm12_{d}", .{bm}));
+            try k.packed_rows[3][i].allowDynamicShared(sharedBytes(12, bm));
+        }
+        try k.prompt12.allowDynamicShared(sharedBytes(12, 128));
     }
 };
 

@@ -33,9 +33,8 @@ pub const Settings = struct {
     dsa_columns: bool = false, // TF_GLM_DSA_COLUMNS=1: exact Flash BF16 output shards over two tiled ranks
     heat: ?heat.Bands = null, // TF_HEAT_HIGH and TF_HEAT_LOW (upstream's names): a prompt chunk waits on every rank's hottest zone
     layers: u32 = 0, // TF_GLM_LAYERS: the first this many layers only, a thin model for one-GPU checks (0: all)
-    dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: the dense linears packed at load to 4, 6 or 8 bits, 12 (bf16 exactly) or 16 (bf16)
+    dense_bits: u8 = 16, // TF_GLM_DENSE_BITS: explicit 4/6/8, exact 12, or BF16 16 (default)
     head_bits: u8 = 16, // TF_GLM_HEAD_BITS: the head, likewise
-    bits_named: bool = false, // either bits set: else a GB10 holds both at 12 (exactBits)
     roce_multi: bool = false, // TF_GLM_ROCE_MULTI: 1 (three ranks or more: small all-gathers on fabric/tp's multirank RoCE beside NCCL) or 0
     roce_wide: bool = false, // TF_ROCE=1: at three ranks or more the RoCE gather and the drafter MLP split (two ranks: always)
     kv_host: u8 = 0, // TF_GLM_KV_HOST=1: KV pages in host memory (1); with TF_GLM_KV_HOST_SHARED=1, one copy a host (2)
@@ -189,7 +188,6 @@ pub const Settings = struct {
                     return error.BadSetting;
                 },
             };
-            s.bits_named = true;
         };
         s.heat = heat.bandsFrom(get("TF_HEAT_HIGH"), get("TF_HEAT_LOW")) catch {
             problem.* = "TF_HEAT_HIGH and TF_HEAT_LOW: both or neither, in degrees, with low at or under high";
@@ -254,16 +252,6 @@ pub const Settings = struct {
             return error.BadSetting;
         }
         return s;
-    }
-
-    /// The bits the linears tile to on `cap`: unnamed bits on glm_mm hold bf16 exactly at 12 on a GB10 (sm_121).
-    pub fn exactBits(s: Settings, cap: usize) Settings {
-        var out = s;
-        if (!s.bits_named and s.tiled and cap == 121) {
-            out.dense_bits = 12;
-            out.head_bits = 12;
-        }
-        return out;
     }
 };
 

@@ -178,6 +178,7 @@ pub const Engine = struct {
         const block32 = if (is_tfq3 or exl3.isExl3(gpa, text)) null else try @import("cuda_experts.zig").wantsBlock32(gpa, text);
         var m = try fw.Modules.load(d, ctx, block32, c.rope != 0, is_tfq3);
         errdefer m.deinit();
+        if (o.settings.dense_bits == 12 or o.settings.head_bits == 12) try m.mm.enable12(m.mods[7]);
         if (c.exl3_mul1) m.mul1 = try @import("cuda_mul1.zig").Runtime.init(d);
         const pair = prompt_pair.wanted(o.settings.pair, o.settings.solo, world);
         const joint_experts = pair and o.settings.pair_experts;
@@ -194,7 +195,7 @@ pub const Engine = struct {
         if (o.settings.mtp_chain and o.mtp and !o.drafter and world == 2 and !c.dsa)
             e.mtp_pick = try m.mods[6].function("tf_glm_mtp_pick");
         if (e.mtp_pick != null and rank == 0) std.log.info("glm: TF_GLM_MTP_CHAIN=1, greedy MTP IDs stay on device between drafts", .{});
-        e.settings = if (held.count == 1) o.settings.exactBits(try ctx.capability()) else o.settings;
+
         const has_packs = e.settings.dense_bits != 16 or e.settings.head_bits != 16;
         if (has_packs and !o.settings.tiled) return error.PackedNeedsGlmMm;
         if (held.count > 1) try held_shares.refused(&o, o.drafter, o.vision != null or has_packs);

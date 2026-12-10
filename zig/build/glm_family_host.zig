@@ -194,7 +194,7 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     const resident = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "resident slots:", "GLM snapshots: TF_GLM_KEPT_SLOT defaults" } }));
     b.step("test-glm-kept-slot-host", "Resident layout partition, strict opt-out parsing and rank agreement without devices").dependOn(&resident.step);
     step.dependOn(&resident.step);
-    b.step("test-glm-prompt-settings-host", "Actual opt-in settings and rank agreement on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "prompt K experiment", "TF_GLM_PAIR_EXPERTS", "TF_GLM_PREFILL_OVERLAP", "startup switches", "nvfp4 paired prompt staging bytes", "plan sizes as the Python" } })).step);
+    b.step("test-glm-prompt-settings-host", "Actual opt-in settings and rank agreement on the CPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "width 12", "prompt K experiment", "TF_GLM_PAIR_EXPERTS", "TF_GLM_PREFILL_OVERLAP", "startup switches", "nvfp4 paired prompt staging bytes", "plan sizes as the Python" } })).step);
     b.step("test-glm-dsa-columns-host", "GLM DSA output-column sharding, environment and gather planning without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{ "GLM strict env:", "GLM DSA columns:", "GLM DSA column transport:" } })).step);
     const preflight = b.createModule(.{
         .root_source_file = b.path("zig/glm_dsa_preflight_host.zig"),
