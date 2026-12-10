@@ -329,7 +329,7 @@ pub const entries = [_]Entry{
 };
 
 comptime {
-    @setEvalBranchQuota(20000);
+    @setEvalBranchQuota(40000);
     for (std.enums.values(Switch)) |id| {
         var found = false;
         for (entries) |e| if (e.id == id) {
