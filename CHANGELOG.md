@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: build and dispatch fused BF16 read-out tiles for the Qwen4-35B-A3B 256-wide low-rank shape via `flashnext_hcn_qwen4` (up to 1.53x faster on GB10, bit-equal) (#7381). Thanks to @philip-pentatonic.
+
 - DeepSeek-V4.1: allow external packed Engram tables when a quantized checkpoint omits the source Engram embed tensors, preserving header, row-count, and optional full-shard SHA-256 verification (#7408, carries #7405). Thanks to @EugeneClaw.
 
 - CUDA QMMF: add 16-column BF16 quarter tiles (`qmmf_kernel`, `tf_qmmf_group_bf16_quarter{_c}`), high-SM (`>= 96` SMs) half/quarter thresholds, and high-SM prompt cluster-K unfuse (`+1.01%` RTX 5090 decode, bit-equal, opt-out via `TF_QMMF_HALF_BELOW=0`) (#7367). Thanks to @BobClawblaw.
