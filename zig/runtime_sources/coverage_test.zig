@@ -9,6 +9,7 @@ const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.drama3", .reason = "the engine loads prebuilt Drama3 metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.zonos3", .reason = "the engine loads prebuilt ZONOS3 metallibs; these texts are for kernel contracts" },
     .{ .path = "kernel_sources.qwen3_asr", .reason = "the binding embeds a prebuilt Qwen3-ASR metallib; this text is for kernel contracts" },
+    .{ .path = "kernel_sources.magenta_rt3", .reason = "standalone Magenta RealTime 3 binaries compile these sources directly with precise math" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
     .{ .path = "kernel_sources.nemotron_paged.glue_names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "kernel_sources.nemotron_paged.partial_names", .reason = "pipeline symbols, not Metal source" },
