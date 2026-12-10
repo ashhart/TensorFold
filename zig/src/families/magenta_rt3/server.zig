@@ -373,6 +373,22 @@ const ServerState = struct {
             ws.writeHttpResponse(self.gpa, fd, 200, "OK", "application/json", "", j) catch {};
             return;
         }
+        if (std.mem.eql(u8, req.method, "GET") and std.mem.eql(u8, req.path, "/v1/models")) {
+            var jbuf: [384]u8 = undefined;
+            const mid = if (self.synthetic) "mrt3_synthetic" else "mrt3_base";
+            const j = std.fmt.bufPrint(&jbuf, "{{\"object\":\"list\",\"data\":[{{\"id\":\"{s}\",\"object\":\"model\",\"owned_by\":\"google\",\"capabilities\":{{\"music\":true,\"streaming_ws\":true,\"audio_to_audio\":true}}}}]}}", .{mid}) catch return;
+            ws.writeHttpResponse(self.gpa, fd, 200, "OK", "application/json", "", j) catch {};
+            return;
+        }
+        if (std.mem.eql(u8, req.method, "GET") and std.mem.eql(u8, req.path, "/v1/memory")) {
+            var jbuf: [256]u8 = undefined;
+            const df_mb = @as(f64, @floatFromInt(self.eng.weights.df.total_bytes)) / 1e6;
+            const ss_mb = if (self.eng.weights.ss) |ss| @as(f64, @floatFromInt(ss.total_bytes)) / 1e6 else 0.0;
+            const peak_mb = @as(f64, @floatFromInt(self.eng.g.peak)) / 1e6;
+            const j = std.fmt.bufPrint(&jbuf, "{{\"depthformer_mb\":{d:.1},\"spectrostream_mb\":{d:.1},\"gpu_peak_mb\":{d:.1}}}", .{ df_mb, ss_mb, peak_mb }) catch return;
+            ws.writeHttpResponse(self.gpa, fd, 200, "OK", "application/json", "", j) catch {};
+            return;
+        }
         if (std.mem.eql(u8, req.method, "GET") and std.mem.eql(u8, req.path, "/v1/info")) {
             var jbuf: [512]u8 = undefined;
             const has_mc = self.mc != null;
