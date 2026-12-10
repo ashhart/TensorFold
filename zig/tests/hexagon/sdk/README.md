@@ -125,3 +125,45 @@ done
 Compare each serial file with its independent reference. The SDK-free
 `test-hexagon-qproj-host` target covers both output widths and requires the
 four planted faults to fail for each width.
+
+### Gemma 4 E4B layer 0 query and key normalization and RoPE
+
+Build the provider and runner as above. The SDK-free
+`zig build test-hexagon-qk-rope-host` checks all four row and head shapes
+against an FP64 reference. It also checks repeatability, output guards and
+controls for missing rotation, adjacent-coordinate pairing and a reused position.
+
+The input is the FP32 output of `--qproj` for queries or `--kvproj` for keys.
+Use the corresponding 256-word gain from the same pinned GGUF.
+
+```sh
+dd if=model.gguf of=q-gain.f32le iflag=skip_bytes,count_bytes skip=2940144672 count=1024 status=none
+dd if=model.gguf of=k-gain.f32le iflag=skip_bytes,count_bytes skip=2934235168 count=1024 status=none
+sha256sum -c <<'HASHES'
+9bd79dd6adec377becdb3b6438691fa38b20e17c40826eb5698e16086093b347  q-gain.f32le
+3945bd6a02a7ff0e9dc52f6008c989907a7e91e6a8ded0de5c588fed739a8970  k-gain.f32le
+HASHES
+
+./tf-hexagon-contract ./libtf-scale-transport.so --qk-rope q-prefill.f32le q-gain.f32le 8 0 2 0 1 q-serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --qk-rope q-prefill.f32le q-gain.f32le 8 0 2 1 1 q-grouped.f32le
+cmp q-serial.f32le q-grouped.f32le
+
+./tf-hexagon-contract ./libtf-scale-transport.so --qk-rope k-decode.f32le k-gain.f32le 2 2 1 0 1 k-serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --qk-rope k-decode.f32le k-gain.f32le 2 2 1 1 1 k-grouped.f32le
+cmp k-serial.f32le k-grouped.f32le
+```
+
+The arguments select heads (8 query or 2 key), first position, rows (1 or 2),
+variant (0 serial or 1 grouped), repetitions (1 to 32) and output. Each row
+advances the position by one. The two-token prefill uses positions 0 and 1.
+The forced token that follows it uses position 2. Check both head counts in
+both phases.
+
+The existing ordered RMS kernel operates on each 256-value head with
+epsilon 1e-6. The host derives binary32 sine and cosine coefficients from the
+sliding-layer theta of 10,000. Each pair contains coordinates `i` and
+`i + 128` in the same head. The DSP computes `x*c - y*s` and `y*c + x*s`
+with separate binary32 products and final addition or subtraction. Compare
+the serial and grouped files byte for byte. Compare each serial output with
+an independent FP64 calculation on the same input, gain and positions. This
+fixture ends before any KV cache write or attention.

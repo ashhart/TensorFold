@@ -35,6 +35,8 @@ rms_runtime=$("$HEXAGON_CC" -mv75 -G0 -fPIC -print-file-name=libgcc.a)
     -Wall -Wextra -Werror -c "$kernel/rms_kernel.c" -o rms_kernel.o
 "$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
     -Wall -Wextra -Werror -c "$kernel/qproj_kernel.c" -o qproj_kernel.o
+"$HEXAGON_CC" -mv75 -O3 -fPIC -fno-fast-math -ffp-contract=off -fno-vectorize -fno-slp-vectorize \
+    -Wall -Wextra -Werror -c "$kernel/qk_rope_kernel.c" -o qk_rope_kernel.o
 "$HEXAGON_CC" -mv75 -O2 -fPIC -Wall -Wextra -Werror \
     -I"$kernel" -I. -I"$include" -I"$include/stddef" \
     -c "$provider/contract_call.c" -o contract_call.o
@@ -44,6 +46,6 @@ rms_runtime=$("$HEXAGON_CC" -mv75 -G0 -fPIC -print-file-name=libgcc.a)
 "$HEXAGON_CC" -mv75 -O2 -fPIC -I. -I"$include" -I"$include/stddef" \
     -c "tf_scale_contract_rpc_skel.c" -o skel.o
 "$HEXAGON_CC" -mv75 -fPIC -shared -nostdlib -o libtf_scale_contract_rpc_skel.so \
-    dsp.o contract_call.o kernel.o rms_kernel.o qproj_kernel.o skel.o "$rms_runtime" -lc
+    dsp.o contract_call.o kernel.o rms_kernel.o qproj_kernel.o qk_rope_kernel.o skel.o "$rms_runtime" -lc
 
 cp libtf-scale-transport.so libtf_scale_contract_rpc_skel.so "$out/"

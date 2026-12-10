@@ -33,6 +33,17 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     b.step("test-hexagon-qproj-host", "Check Gemma layer 0 Q4_0 projections and planted faults without the SDK")
         .dependOn(&b.addRunArtifact(qproj_tests).step);
 
+    const qk_host = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true });
+    qk_host.addIncludePath(b.path("zig/kernels/hexagon"));
+    qk_host.addCSourceFiles(.{
+        .files = &.{ "zig/kernels/hexagon/qk_rope_kernel.c", "zig/kernels/hexagon/rms_kernel.c", "zig/tests/hexagon/test_qk_rope_kernel.c" },
+        .flags = flags,
+    });
+    qk_host.linkSystemLibrary("m", .{});
+    const qk_tests = b.addExecutable(.{ .name = "tf-hexagon-qk-rope-host", .root_module = qk_host });
+    b.step("test-hexagon-qk-rope-host", "Check Gemma layer 0 Q/K normalization and RoPE without the SDK")
+        .dependOn(&b.addRunArtifact(qk_tests).step);
+
     const host_contract = contractModules(b, b.graph.host, .debug);
     host_contract.runner.addIncludePath(b.path("zig/kernels/hexagon"));
     host_contract.runner.addCSourceFiles(.{
