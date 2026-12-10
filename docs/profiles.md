@@ -98,6 +98,8 @@ Coverage includes:
 - Gemma 4 on Metal: `GEMMA_DRAFT_TRACE`, a per-hold draft trace on stderr.
 - Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
   and the residency hold off.
+- Qwen4 on Metal and CUDA: `TF_QWEN4_FAST_PROJ`, `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
+  identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the

@@ -76,6 +76,9 @@ const TestEnv = struct {
     flashnext_no_residency: ?[]const u8 = null,
     xpu_mtp: ?[]const u8 = null,
     nemo_xpu_mtp: ?[]const u8 = null,
+    qwen4_fast_proj: ?[]const u8 = null,
+    qwen4_fused_argmax: ?[]const u8 = null,
+    qwen4_lazy_maps: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -107,6 +110,9 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "FLASHNEXT_NO_RESIDENCY")) return e.flashnext_no_residency;
         if (std.mem.eql(u8, name, "XPU_MTP")) return e.xpu_mtp;
         if (std.mem.eql(u8, name, "TENSORFOLD_XPU_MTP")) return e.nemo_xpu_mtp;
+        if (std.mem.eql(u8, name, "TF_QWEN4_FAST_PROJ")) return e.qwen4_fast_proj;
+        if (std.mem.eql(u8, name, "TF_QWEN4_FUSED_ARGMAX")) return e.qwen4_fused_argmax;
+        if (std.mem.eql(u8, name, "TF_QWEN4_LAZY_MAPS")) return e.qwen4_lazy_maps;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -418,4 +424,17 @@ test "profile line: the XPU MTP switches report exact 0 in their own scopes only
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .xpu_mtp = "0", .nemo_xpu_mtp = "0" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4_exp", "xpu", TestEnv{ .nemo_xpu_mtp = "0" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "nemotron_h", "xpu", TestEnv{ .xpu_mtp = "0" }));
+}
+
+test "profile line: the Qwen4 dual-backend switches report per scope" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const env: TestEnv = .{ .qwen4_fast_proj = "1", .qwen4_fused_argmax = "1", .qwen4_lazy_maps = "1" };
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4", "metal", env));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4_text", "cuda", env));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_QWEN4_FAST_PROJ=1 (identical, env); TF_QWEN4_FUSED_ARGMAX=1 (identical, env); TF_QWEN4_LAZY_MAPS=1 (identical, env)", try format(a, .stable, "qwen4_moe", "metal", env));
+    for ([_][2][]const u8{ .{ "qwen4_moe", "cuda" }, .{ "qwen4_moe_text", "cuda" }, .{ "qwen4_exp", "metal" }, .{ "qwen4", "xpu" }, .{ "unknown", "cuda" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], env));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen4", "metal", TestEnv{ .qwen4_fast_proj = "0", .qwen4_fused_argmax = "yes", .qwen4_lazy_maps = "" }));
 }

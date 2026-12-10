@@ -91,6 +91,9 @@ pub const Switch = enum {
     GEMMA_DRAFT_TRACE,
     FLASHNEXT_NO_LONE,
     FLASHNEXT_NO_RESIDENCY,
+    TF_QWEN4_FAST_PROJ,
+    TF_QWEN4_FUSED_ARGMAX,
+    TF_QWEN4_LAZY_MAPS,
     TF_LFM3_PARALLEL_REPAIR,
     slide_learn_mode,
     TF_DSV41_EXPERT_TOPP,
@@ -195,6 +198,9 @@ const qwen: []const []const u8 = &.{ "qwen3_5", "qwen3_5_moe", "sensenova_loop" 
 const nemotron: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni" };
 const slide_cuda: []const []const u8 = &.{ "nemotron_h", "nemotron_h_omni", "qwen3_5" };
 const flash: []const []const u8 = &.{"qwen4_exp"};
+const qwen4_families: []const []const u8 = &.{ "qwen4", "qwen4_text", "qwen4_moe", "qwen4_moe_text" };
+const qwen4_cuda_families: []const []const u8 = &.{ "qwen4", "qwen4_text" };
+const qwen4_scopes: []const Scope = &.{ .{ .backend = "cuda", .families = qwen4_cuda_families }, .{ .backend = "metal", .families = qwen4_families } };
 /// GLM-5.3-Flash and full GLM-5.3 on the one GLM CUDA engine.
 const glm: []const []const u8 = &.{ "glm5_next", "glm_moe_dsa" };
 /// The CUDA families whose host prompt cache the generic CUDA host builds (cuda_keep_others_test.zig checks the list).
@@ -287,6 +293,9 @@ pub const entries = [_]Entry{
     .{ .id = .GEMMA_DRAFT_TRACE, .families = &.{ "gemma4", "gemma4_unified" }, .backend = "metal", .class = .debug, .syntax = .present, .effect = "Present: log each hold's anchor, depth and drafts on stderr", .evidence = "trace switch" },
     .{ .id = .FLASHNEXT_NO_LONE, .families = &.{"qwen4_exp"}, .backend = "metal", .class = .debug, .syntax = .present, .effect = "Present: keep the lone-stream lane off", .evidence = "scheduling probe; serving output unchanged" },
     .{ .id = .FLASHNEXT_NO_RESIDENCY, .families = &.{"qwen4_exp"}, .backend = "metal", .class = .debug, .syntax = .present, .effect = "Present: skip holding the model's memory resident", .evidence = "residency probe; serving output unchanged" },
+    .{ .id = .TF_QWEN4_FAST_PROJ, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 runs the vectorized weight-only projections; unset keeps the plain ones", .evidence = "documented bit-for-bit arithmetic order on Metal and CUDA" },
+    .{ .id = .TF_QWEN4_FUSED_ARGMAX, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 fuses the BF16 LM head with exact greedy argmax; unset keeps the separate launches", .evidence = "documented exact argmax; full logits never written" },
+    .{ .id = .TF_QWEN4_LAZY_MAPS, .families = qwen4_families, .backend = "multiple", .scopes = qwen4_scopes, .class = .identical, .report_values = &.{"1"}, .effect = "Exact 1 maps each checkpoint tensor on first use; unset maps every shard whole (iOS defaults on)", .evidence = "mapping strategy only; documented same rows, weights and tokens" },
     .{ .id = .TF_LFM3_PARALLEL_REPAIR, .families = &.{"lfm3"}, .backend = "metal", .class = .identical, .syntax = .one, .effect = "Only exact 1 parallelizes LFM3's exact range repair; unset keeps inline replay", .evidence = "KF14; default off; Metal two-path byte gate required" },
     .{ .id = .TF_DSV41_EXPERT_TOPP, .families = &.{"deepseek_v41"}, .class = .experimental, .syntax = .present, .effect = "Expert top-p routing mass", .evidence = "#2370" },
     .{ .id = .TF_DSV41_NUCLEUS, .families = &.{"deepseek_v41"}, .class = .arithmetic, .syntax = .present, .effect = "Nucleus candidate count", .evidence = "#2370" },
