@@ -59,7 +59,6 @@ pub const Runner = struct {
     host_ids: []i32 = &.{},
     host_ple: []u16 = &.{},
     ple_async: ?*ple_async.PleAsync = null,
-    ple_async_b: []u16 = &.{},
     ple_next_tokens: ?[]const u32 = null,
     host_tok: []i32 = &.{},
     host_best: []f32 = &.{},

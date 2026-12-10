@@ -54,6 +54,7 @@ pub const PleAsync = struct {
     done_cond: std.Io.Condition = .init,
     ngram: *const ple.Ngram,
     slots: [2]Slot = .{ .{}, .{} },
+    slabs: [2][]u16 = .{ &.{}, &.{} },
     scratch: [2][]i64 = .{ &.{}, &.{} },
     busy_slot: ?usize = null,
     thread: ?std.Thread = null,
@@ -211,31 +212,40 @@ pub const PleAsync = struct {
     }
 };
 
-/// Initialize the double-buffered async PLE worker and second pinned host slab on `r`.
+/// Slice the next prefill chunk within `[next_pos, limit)` when it qualifies for async prefetch (`> 16` rows).
+pub fn nextLookahead(tokens: []const u32, next_pos: usize, limit: usize, step: usize) ?[]const u32 {
+    if (next_pos >= limit) return null;
+    const next_n = @min(step, limit - next_pos);
+    return if (next_n > 16) tokens[next_pos .. next_pos + next_n] else null;
+}
+
+/// Initialize the double-buffered async PLE worker and its dedicated pinned host slabs on `r`.
 pub fn load(r: anytype) !void {
     if (r.ple_async != null) return;
-    const second = try st.allocHostSlice(u16, &r.devs[0], r.gpus[0..r.tp], r.chunk_cap * r.shp.model.hidden);
-    errdefer r.devs[0].g.free(@ptrCast(second.ptr));
-    r.gpus[0] = r.devs[0].g;
+    const count = r.chunk_cap * r.shp.model.hidden;
+    const slab0 = try st.allocHostSlice(u16, &r.devs[0], r.gpus[0..r.tp], count);
+    errdefer r.devs[0].g.free(@ptrCast(slab0.ptr));
+    const slab1 = try st.allocHostSlice(u16, &r.devs[0], r.gpus[0..r.tp], count);
+    errdefer r.devs[0].g.free(@ptrCast(slab1.ptr));
     const pa = try r.gpa.create(PleAsync);
     errdefer r.gpa.destroy(pa);
     pa.* = try PleAsync.init(r.gpa, r.io, &r.ngram, r.chunk_cap * ple.max_heads);
     errdefer pa.deinit(r.gpa);
     try pa.spawnWorker();
+    pa.slabs = .{ slab0, slab1 };
+    r.gpus[0] = r.devs[0].g;
     r.ple_async = pa;
-    r.ple_async_b = second;
 }
 
-/// Stop the async PLE worker and release its second pinned slab on `r`.
+/// Stop the async PLE worker and release its dedicated pinned slabs on `r`.
 pub fn deinitRunner(r: anytype) void {
     if (r.ple_async) |pa| {
+        const slabs = pa.slabs;
         pa.deinit(r.gpa);
         r.gpa.destroy(pa);
         r.ple_async = null;
-    }
-    if (r.ple_async_b.len > 0) {
-        r.devs[0].g.free(@ptrCast(r.ple_async_b.ptr));
-        r.ple_async_b = &.{};
+        for (slabs) |slab| if (slab.len > 0) r.devs[0].g.free(@ptrCast(slab.ptr));
+        r.gpus[0] = r.devs[0].g;
     }
 }
 
@@ -245,7 +255,7 @@ pub fn beginChunk(r: anytype, s: anytype, ids: []const u32, pos0: usize) !?Match
     const pa = r.ple_async orelse return null;
     const ple_dims = r.shp.model.hidden;
     if (pa.findPrefetched(@intFromPtr(s), pos0, hashChunk(&s.history, ids), ids.len * ple_dims)) |m| return m;
-    const gen = try pa.startFromTokens(0, r.ngram.hash, &s.history, ids, r.host_ple[0 .. ids.len * ple_dims], pos0, @intFromPtr(s));
+    const gen = try pa.startFromTokens(0, r.ngram.hash, &s.history, ids, pa.slabs[0][0 .. ids.len * ple_dims], pos0, @intFromPtr(s));
     return .{ .slot = 0, .gen = gen };
 }
 
@@ -263,10 +273,10 @@ pub fn finishChunk(r: anytype, s: anytype, ple_slot: ?Match, ids: []const u32, p
         }
         if (r.ple_next_tokens) |next_toks| if (next_toks.len > 16) {
             const alt: usize = 1 - m.slot;
-            const alt_buf = if (alt == 0) r.host_ple else r.ple_async_b;
-            _ = try pa.startFromTokens(alt, r.ngram.hash, &s.history, next_toks, alt_buf[0 .. next_toks.len * ple_dims], pos0 + rows, @intFromPtr(s));
+            _ = try pa.startFromTokens(alt, r.ngram.hash, &s.history, next_toks, pa.slabs[alt][0 .. next_toks.len * ple_dims], pos0 + rows, @intFromPtr(s));
         };
     } else {
+        if (r.ple_async) |pa| pa.discardPending();
         try r.ngram.rows(&s.history, ids, r.host_ple[0 .. rows * ple_dims]);
         for (0..r.tp) |rk| {
             try r.devs[rk].copy(r.acts[rk].ple_emb, r.host_ple.ptr, rows * ple_dims * 2);

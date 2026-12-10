@@ -299,8 +299,7 @@ pub const Engine = struct {
         var t: usize = 0;
         while (t < head_ids.len) {
             const n = @min(step, head_ids.len - t);
-            const next_n = @min(step, head_ids.len - (t + n));
-            e.r.ple_next_tokens = if (next_n > 16) head_ids[t + n .. t + n + next_n] else null;
+            e.r.ple_next_tokens = ple_async.nextLookahead(head_ids, t + n, head_ids.len, step);
             defer e.r.ple_next_tokens = null;
             try e.r.forwardPass(head_ids[t .. t + n], true, .none, null);
             e.m.pos = e.r.cur.pos;
@@ -319,8 +318,7 @@ pub const Engine = struct {
         var t: usize = from;
         while (t < to) {
             const n = @min(step, to - t);
-            const next_n = @min(step, prompt.len - (t + n));
-            e.r.ple_next_tokens = if (next_n > 16) prompt[t + n .. t + n + next_n] else null;
+            e.r.ple_next_tokens = ple_async.nextLookahead(prompt, t + n, to, step);
             defer e.r.ple_next_tokens = null;
             const last = (t + n == prompt.len);
             try e.r.forwardPass(prompt[t .. t + n], true, if (last) .last else .none, if (e.r.has_mtp) save_dsts else null);
