@@ -197,12 +197,17 @@ pub const router_tile_smem: u32 = 2 * (64 + 32) * (64 + 8) * 2;
 
 /// glue.router: out [m][ne] fp32 = x . w rows; d a multiple of router_ks x 64, rows on 16 bytes; K slices in `part`.
 pub fn router(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, out: u64, part: u64, m: usize, d: usize, ne: usize) !void {
+    try routerParts(set, stream, x, x_stride, w, part, m, d, ne);
+    try sliceSum(set, stream, part, out, m * ne, router_ks, true);
+}
+
+/// glue.router's K slices alone: part [router_ks][m][ne] fp32, for a caller that adds them in order itself.
+pub fn routerParts(set: Set, stream: cuda.Stream, x: u64, x_stride: usize, w: u64, part: u64, m: usize, d: usize, ne: usize) !void {
     if (d % (router_ks * 64) != 0) return error.RouterWidth; // the Python family's single-pass _router: no GLM width
     if (x % 16 != 0 or x_stride % 8 != 0 or w % 16 != 0) return error.RowShape; // the tiles stage rows by cp.async
     var a: cuda.Args = .{};
     inline for (.{ x, w, part, i64of(m), i64of(x_stride), i64of(d), i64of(ne), @as(c_int, router_ks) }) |v| a.add(v);
     try cuda_pdl.launch(set.glue.router_tile, .{ .grid = .{ .x = cdiv(m, 64), .y = cdiv(ne, 32), .z = router_ks }, .block = .{ .x = 128 }, .shared = router_tile_smem }, stream, &a);
-    try sliceSum(set, stream, part, out, m * ne, router_ks, true);
 }
 
 /// glue.select: top_k by sigmoid + bias (lower id on ties), normed, times `scale`, then shared; `flat`: [rows][top_k].
