@@ -1,6 +1,9 @@
 //! Native pure-Zig MusicCoCa text style embedder + 12-level RVQ reading Google's .tflite FlatBuffers directly.
 const std = @import("std");
 const spm = @import("spm.zig");
+const mapper_mod = @import("musiccoca_mapper.zig");
+
+pub const WeightedPrompt = struct { text: []const u8, weight: f32 = 1.0 };
 
 pub const max_seq: usize = 128;
 pub const dim: usize = 768;
@@ -84,6 +87,7 @@ const Layer = struct {
 pub const MusicCoCa = struct {
     gpa: std.mem.Allocator,
     tok: spm.Tokenizer,
+    mapper: ?mapper_mod.Mapper = null,
     te_raw: []align(4) u8,
     rvq_raw: []align(4) u8,
     embed_table: []const f32, // [16000, 768]
@@ -126,9 +130,14 @@ pub const MusicCoCa = struct {
         const rvq_raw = try readAlignedFile(gpa, io, rvq_path);
         errdefer gpa.free(rvq_raw);
 
+        const map_path = try std.fmt.bufPrint(&pbuf, "{s}/mapper.tflite", .{dir});
+        var mapper = mapper_mod.Mapper.loadFile(gpa, io, map_path) catch null;
+        errdefer if (mapper) |*m| m.deinit();
+
         var self = MusicCoCa{
             .gpa = gpa,
             .tok = tok,
+            .mapper = mapper,
             .te_raw = te_raw,
             .rvq_raw = rvq_raw,
             .embed_table = undefined,
@@ -154,9 +163,14 @@ pub const MusicCoCa = struct {
     }
 
     pub fn deinit(self: *MusicCoCa) void {
+        if (self.mapper) |*m| m.deinit();
         self.tok.deinit();
         self.gpa.free(self.te_raw);
         self.gpa.free(self.rvq_raw);
+    }
+
+    pub fn hasMapper(self: *const MusicCoCa) bool {
+        return self.mapper != null;
     }
 
     fn parseTextEncoder(self: *MusicCoCa) !void {
@@ -299,8 +313,8 @@ pub const MusicCoCa = struct {
         return @floatCast(0.5 * @as(f64, x) * (1.0 + erf_v));
     }
 
-    /// Embed a text prompt into an L2-normalized 768-d MusicCoCa embedding vector.
-    pub fn embedText(self: *const MusicCoCa, prompt: []const u8) ![dim]f32 {
+    /// Embed a text prompt into a raw (unnormalized) 768-d MusicCoCa vector before mapper/L2-norm.
+    pub fn embedTextRaw(self: *const MusicCoCa, prompt: []const u8) ![dim]f32 {
         const raw_ids = try self.tok.encode(self.gpa, prompt);
         defer self.gpa.free(raw_ids);
         const seq_len = @min(raw_ids.len + 1, max_seq);
@@ -414,11 +428,70 @@ pub const MusicCoCa = struct {
         var out: [dim]f32 = undefined;
         linearRow(&pooled, self.pool_wo, self.pool_bo, &out_raw);
         layerNormRow(&out_raw, self.pool_s, self.pool_b, &out);
+        return out;
+    }
+
+    pub fn l2Normalize(v: [dim]f32) [dim]f32 {
+        var out = v;
         var norm2: f64 = 0;
         for (out) |x| norm2 += @as(f64, x) * @as(f64, x);
-        const inv: f32 = @floatCast(1.0 / @sqrt(@max(norm2, 1e-12)));
+        if (norm2 <= 0) return out;
+        const inv: f32 = @floatCast(1.0 / @sqrt(norm2));
         for (&out) |*x| x.* *= inv;
         return out;
+    }
+
+    /// Embed a text prompt into an L2-normalized 768-d MusicCoCa style vector (optionally via mapper.tflite).
+    pub fn embedText(self: *const MusicCoCa, prompt: []const u8, use_mapper: bool, seed: u64) ![dim]f32 {
+        const raw = try self.embedTextRaw(prompt);
+        const mapped = if (use_mapper and self.mapper != null) self.mapper.?.map(raw, seed) else raw;
+        return l2Normalize(mapped);
+    }
+
+    /// Blend weighted text prompts in L2-normalized 768-d MusicCoCa space, then re-normalize.
+    pub fn embedWeighted(self: *const MusicCoCa, items: []const WeightedPrompt, use_mapper: bool, seed: u64) ![dim]f32 {
+        var acc: [dim]f32 = @splat(0);
+        for (items, 0..) |it, idx| {
+            if (it.weight == 0 or it.text.len == 0) continue;
+            const e = try self.embedText(it.text, use_mapper, seed +% idx);
+            for (0..dim) |j| acc[j] = @mulAdd(f32, it.weight, e[j], acc[j]);
+        }
+        return l2Normalize(acc);
+    }
+
+    /// Parse comma-separated weighted prompt specs ("disco funk:0.7, jazz piano:0.3") or plain text.
+    pub fn parseWeightedSpec(gpa: std.mem.Allocator, spec: []const u8) ![]WeightedPrompt {
+        var list: std.ArrayList(WeightedPrompt) = .empty;
+        errdefer list.deinit(gpa);
+        // Only split on commas when at least one segment carries an explicit `:weight` suffix.
+        var has_weights = false;
+        var scan = std.mem.splitScalar(u8, spec, ',');
+        while (scan.next()) |seg| {
+            if (std.mem.lastIndexOfScalar(u8, seg, ':')) |col| {
+                const tail = std.mem.trim(u8, seg[col + 1 ..], " \t");
+                if (std.fmt.parseFloat(f32, tail) catch null != null) has_weights = true;
+            }
+        }
+        if (!has_weights) {
+            const trimmed = std.mem.trim(u8, spec, " \t");
+            if (trimmed.len > 0) try list.append(gpa, .{ .text = trimmed, .weight = 1.0 });
+            return list.toOwnedSlice(gpa);
+        }
+        var it = std.mem.splitScalar(u8, spec, ',');
+        while (it.next()) |seg| {
+            const s = std.mem.trim(u8, seg, " \t");
+            if (s.len == 0) continue;
+            if (std.mem.lastIndexOfScalar(u8, s, ':')) |col| {
+                const tail = std.mem.trim(u8, s[col + 1 ..], " \t");
+                if (std.fmt.parseFloat(f32, tail) catch null) |w| {
+                    const txt = std.mem.trim(u8, s[0..col], " \t");
+                    if (txt.len > 0) try list.append(gpa, .{ .text = txt, .weight = w });
+                    continue;
+                }
+            }
+            try list.append(gpa, .{ .text = s, .weight = 1.0 });
+        }
+        return list.toOwnedSlice(gpa);
     }
 
     /// Quantize a 768-d embedding (L2-normalized internally) into 12 MusicCoCa RVQ style tokens [0..1023].
@@ -452,15 +525,36 @@ pub const MusicCoCa = struct {
         return codes;
     }
 
-    /// End-to-end text prompt -> 12 MusicCoCa RVQ style tokens.
+    /// End-to-end text prompt (or weighted spec) -> 12 MusicCoCa RVQ style tokens.
     pub fn encodePrompt(self: *const MusicCoCa, prompt: []const u8) ![rvq_levels]i32 {
-        return self.tokenizeEmbedding(try self.embedText(prompt));
+        return self.encodePromptOpts(prompt, self.mapper != null, 0);
+    }
+
+    pub fn encodePromptOpts(self: *const MusicCoCa, prompt: []const u8, use_mapper: bool, seed: u64) ![rvq_levels]i32 {
+        const items = try parseWeightedSpec(self.gpa, prompt);
+        defer self.gpa.free(items);
+        if (items.len == 0) return error.EmptyPrompt;
+        const emb = try self.embedWeighted(items, use_mapper, seed);
+        return self.tokenizeEmbedding(emb);
     }
 };
 
-test "MusicCoCa exact GELU helper matches known values" {
+test "MusicCoCa exact GELU and weighted prompt parser" {
     const t = std.testing;
     try t.expectApproxEqAbs(@as(f32, 0.0), MusicCoCa.geluExact(0.0), 1e-6);
     try t.expectApproxEqAbs(@as(f32, 0.8413447), MusicCoCa.geluExact(1.0), 1e-5);
     try t.expectApproxEqAbs(@as(f32, -0.1586553), MusicCoCa.geluExact(-1.0), 1e-5);
+
+    const plain = try MusicCoCa.parseWeightedSpec(t.allocator, "warm, mellow jazz piano");
+    defer t.allocator.free(plain);
+    try t.expectEqual(@as(usize, 1), plain.len);
+    try t.expectEqualStrings("warm, mellow jazz piano", plain[0].text);
+
+    const blend = try MusicCoCa.parseWeightedSpec(t.allocator, "disco funk:0.7, jazz piano:0.3");
+    defer t.allocator.free(blend);
+    try t.expectEqual(@as(usize, 2), blend.len);
+    try t.expectEqualStrings("disco funk", blend[0].text);
+    try t.expectApproxEqAbs(@as(f32, 0.7), blend[0].weight, 1e-6);
+    try t.expectEqualStrings("jazz piano", blend[1].text);
+    try t.expectApproxEqAbs(@as(f32, 0.3), blend[1].weight, 1e-6);
 }
