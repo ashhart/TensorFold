@@ -101,4 +101,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards Flash BF16 DSA q_a|kv_a and indexer.qb output columns over exactly two tiled ranks; unset or blank keeps replicated weights)" },
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
+    .{ .name = "TF_GLM_DSA_KV_FP8", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 stores GLM-5.3 EXL3 latent and index caches as FP8)" },
+    .{ .name = "TF_GLM_DSA_CORE_QUANT", .scope = .metal, .kind = .word, .words = &.{ "bf16", "fp8", "int4" }, .blank_default = false, .forms = "bf16, fp8 or int4 (unset: bf16, the GLM-5.3 EXL3 checkpoint's stored core weights)" },
+    .{ .name = "TF_GLM_DSA_M5", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 runs GLM-5.3's M5 NAX kernels on a Mac with tensor units)" },
+    .{ .name = "TF_GLM_DSA_INDEX_COVERAGE", .scope = .metal, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 scores every visible key in GLM-5.3's legacy blocked index scan)" },
 };

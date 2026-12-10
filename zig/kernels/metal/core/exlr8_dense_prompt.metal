@@ -19,6 +19,29 @@ inline void tf_dense_codes(const device uchar* W, TfDenseJob j, uint o, uint i, 
       for (uint n = 0; n < 8; ++n) w[n] = float(int((q >> (4 * n)) & 15u) - 8);
       break;
     }
+    case TF_INT4_TILE: {
+      const uint nt = o >> 5, rr = o & 31u, g = rr >> 3, hy = rr & 7u;
+      const uint kt = i >> 5, in32 = i & 31u, q0 = (in32 & 15u) >> 2, hi = (in32 >= 16u) ? 16u : 0u;
+      const uint k_tiles = j.in_total >> 5;
+      const ulong base = (ulong(nt) * k_tiles + kt) * 128ul + g * 32u + hy * 4u + q0;
+      const device uint* wp = reinterpret_cast<const device uint*>(W + j.w) + base;
+      const uint u0 = (wp[0] >> hi) & 0xFFFFu;
+      const uint u1 = (wp[1] >> hi) & 0xFFFFu;
+      for (uint n = 0; n < 4; ++n) w[n] = float(int((u0 >> (4 * n)) & 15u) - 8);
+      for (uint n = 0; n < 4; ++n) w[4 + n] = float(int((u1 >> (4 * n)) & 15u) - 8);
+      break;
+    }
+    case TF_FP8_TILE: {
+      const uint nt = o >> 5, rr = o & 31u, g = rr >> 3, hy = rr & 7u;
+      const uint kt = i >> 4, q0 = (i & 15u) >> 2;
+      const uint k_tiles = j.in_total >> 4;
+      const ulong base = (ulong(nt) * k_tiles + kt) * 128ul + g * 32u + hy * 4u + q0;
+      const device uint* wp = reinterpret_cast<const device uint*>(W + j.w) + base;
+      const uint u0 = wp[0], u1 = wp[1];
+      for (uint n = 0; n < 4; ++n) w[n] = tf_e4m3((u0 >> (8 * n)) & 0xFFu);
+      for (uint n = 0; n < 4; ++n) w[4 + n] = tf_e4m3((u1 >> (8 * n)) & 0xFFu);
+      break;
+    }
     case TF_BF16: {
       const uint4 q = *reinterpret_cast<const device uint4*>(W + j.w + 2 * (ulong(o) * j.in_total + i));
       const uint u[4] = {q.x, q.y, q.z, q.w};
@@ -37,7 +60,7 @@ inline void tf_dense_codes(const device uchar* W, TfDenseJob j, uint o, uint i, 
 
 // The inputs a scale covers (the sums are scaled at each group's end) and the scale of output o's group at input i.
 inline uint tf_dense_group(TfDenseJob j) {
-  return j.format == TF_INT4 || j.format == TF_INT4_IN ? 32u : j.format == TF_FP8_BLOCK ? 128u : j.ins;
+  return j.format == TF_INT4 || j.format == TF_INT4_IN || j.format == TF_INT4_TILE ? 32u : j.format == TF_FP8_BLOCK ? 128u : j.ins;
 }
 inline float tf_dense_scale(const device uchar* W, TfDenseJob j, uint o, uint i) {
   switch (j.format) {
@@ -46,8 +69,14 @@ inline float tf_dense_scale(const device uchar* W, TfDenseJob j, uint o, uint i)
       const ulong g = ulong(i / 128) * j.out_total + o;
       return float(*reinterpret_cast<const device half*>(W + j.s + 2 * (g * 4 + (i % 128) / 32)));
     }
+    case TF_INT4_TILE: {
+      const uint nt = o >> 5, rr = o & 31u;
+      const uint k_tiles = j.in_total >> 5;
+      return float(reinterpret_cast<const device half*>(W + j.s)[(ulong(nt) * k_tiles + (i >> 5)) * 32ul + rr]);
+    }
     case TF_FP8_BLOCK: return reinterpret_cast<const device float*>(W + j.s)[ulong(o / 128) * ((j.in_total + 127) / 128) + i / 128];
-    case TF_FP8_ROW: return reinterpret_cast<const device float*>(W + j.s)[o];
+    case TF_FP8_ROW:
+    case TF_FP8_TILE: return reinterpret_cast<const device float*>(W + j.s)[o];
     default: return 1.0f;
   }
 }

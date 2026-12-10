@@ -15,13 +15,15 @@ const Script = struct {
     prompt: [4096]u32 = undefined,
     count: usize = 0,
     emit: []const u32 = &.{2},
+    name: []const u8 = "stub",
+    off_effort: ?[]const u8 = null,
 
     fn engine(s: *Script) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
     fn info(ctx: *anyopaque) api.Info {
-        _ = ctx;
-        return .{ .context_window = 262144 };
+        const s: *Script = @ptrCast(@alignCast(ctx));
+        return .{ .name = s.name, .context_window = 262144, .off_effort = s.off_effort };
     }
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const s: *Script = @ptrCast(@alignCast(ctx));
@@ -370,6 +372,42 @@ test "thinking request: --reasoning-effort never reaches a thinking-off prompt, 
     try effortOff("high", off, null, "Reasoning Effort: Max");
     try effortOff("high", ",\"thinking\":false", null, "Reasoning Effort: Max");
     try effortOff("high", off ++ ",\"reasoning_effort\":\"low\"", "low", "Reasoning Effort: Low"); // the request's own
+}
+
+test "thinking request: GLM 5.3 glm-dsa off lowers Reasoning Effort to low unless the request names one" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = @embedFile("fixtures/thinking/glm53-tokenizer_config.json");
+    var f = try @import("thinking_family_fixture.zig").init(t.allocator, t.io, @embedFile("fixtures/thinking/glm53.jinja"), config, "glm_moe_dsa");
+    defer f.deinit();
+    var problem: []const u8 = "";
+    const hf = try HfText.load(t.allocator, t.io, f.path, null, a, &problem);
+    defer hf.deinit();
+    const text = hf.text();
+    const messages = (try json.parse(a, "[{\"role\":\"user\",\"content\":\"H\"}]")).ok;
+    const low_raw = try text.render(a, messages, .{ .enable_thinking = false, .reasoning_effort = "low" }, &problem);
+    try t.expect(std.mem.indexOf(u8, low_raw.text, "Reasoning Effort: Low") != null);
+    const low_ids = try std.mem.concat(a, u32, &.{ try low_raw.encode(text, a, &problem), &.{301} });
+    const high_raw = try text.render(a, messages, .{ .enable_thinking = false, .reasoning_effort = "high" }, &problem);
+    try t.expect(std.mem.indexOf(u8, high_raw.text, "Reasoning Effort: High") != null);
+    const high_ids = try std.mem.concat(a, u32, &.{ try high_raw.encode(text, a, &problem), &.{301} });
+    var script: Script = .{ .name = "glm-dsa-exl3-zig", .off_effort = "minimal" };
+    const srv = try Server.init(t.allocator, t.io, script.engine(), text, .{
+        .served_name = "m",
+        .model_ids = &.{"m"},
+        .enable_thinking = false,
+        .use_drafts = false,
+    }, null);
+    defer srv.deinit();
+    try t.expectEqualStrings("low", srv.off_effort.?);
+    _ = try post(srv, a, &script, "");
+    try t.expectEqualSlices(u32, low_ids, script.prompt[0..script.count]);
+    _ = try post(srv, a, &script, off);
+    try t.expectEqualSlices(u32, low_ids, script.prompt[0..script.count]);
+    _ = try post(srv, a, &script, off ++ ",\"reasoning_effort\":\"high\"");
+    try t.expectEqualSlices(u32, high_ids, script.prompt[0..script.count]);
 }
 
 test "thinking request: Qwen3.8 off takes a named effort, which its template reads only while thinking" {

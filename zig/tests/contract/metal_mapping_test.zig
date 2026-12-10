@@ -116,6 +116,24 @@ test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and o
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "flashnext ane fnext_ane_other", .threads = 64, .tg_memory = 0 }));
 }
+test "Metal launch map: GLM-5.3 single-Mac launches resolve; the M5 ones need tensor units" {
+    var m5: usize = 0;
+    var df2: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "glm dsa m5 ")) {
+            m5 += 1;
+            try launches.requireMapped(d);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+        } else if (std.mem.startsWith(u8, d.name, "glm dsa df2 ")) {
+            df2 += 1;
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 3), m5);
+    try std.testing.expectEqual(@as(usize, 1), df2);
+}
 test "Metal launch map: Qwen4 expert blocks, grouped router and check kernels follow their loader" {
     const want = [_]struct { []const u8, u32 }{
         .{ "qwen4-native blocks tfq6_block_quant", 32 },           .{ "qwen4-native blocks tfq6_block_dot", 128 },

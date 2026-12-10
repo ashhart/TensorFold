@@ -351,6 +351,8 @@ pub fn main(init: std.process.Init) !u8 {
     try glm_launches.collect(o.only);
     var glm_tap = try @import("metal_glm_tap_ring.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_tap.destroy();
+    const glm_dsa = try @import("metal_glm_dsa.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer glm_dsa.destroy();
     var core_rows = try @import("metal_core_rows.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_rows.destroy();
     var core_glue = try @import("metal_core_glue.zig").Suite.create(a, device, queue, &kernels, o.only);

@@ -87,17 +87,22 @@ pub const max_experts = max_rows * 8 + 1;
 pub const gu_cap = max_experts * 2 * 16;
 
 /// The rows a prompt window takes at most: attention runs them 16 at a time, the experts all at once.
-pub const prompt_rows = 512;
+pub const prompt_rows = 1024;
+/// Rows per EXL3 MoE prefill sub-chunk (bounds EXL3 scratch to ~16 MiB).
+pub const exl3_prompt_chunk = 64;
 
 /// A prompt window's buffers beside the 16-row scratch: its rows' hidden states and the experts' work for all of them.
 pub const Prompt = struct {
     h: mtl.Buffer,
     x: mtl.Buffer,
+    y: mtl.Buffer,
     rot: mtl.Buffer,
     proj: mtl.Buffer,
     q_resid: mtl.Buffer,
     qq: mtl.Buffer,
     qidx: mtl.Buffer,
+    qlat: mtl.Buffer,
+    qrope: mtl.Buffer,
     olat: mtl.Buffer,
     o: mtl.Buffer,
     keys: mtl.Buffer,
@@ -123,11 +128,24 @@ pub const Prompt = struct {
     jobs: mtl.Buffer,
     members: mtl.Buffer,
     dispatch: mtl.Buffer,
+    exl3_x_bf16: mtl.Buffer,
+    exl3_gate: mtl.Buffer,
+    exl3_up: mtl.Buffer,
+    exl3_act_bf16: mtl.Buffer,
+    exl3_down: mtl.Buffer,
+    exl3_shared: mtl.Buffer,
+    exl3_scratch: mtl.Buffer,
+    exl3_members: mtl.Buffer,
+    exl3_meta: mtl.Buffer,
+    exl3_rot_g: mtl.Buffer,
+    exl3_rot_u: mtl.Buffer,
+    exl3_rot_d: mtl.Buffer,
     /// Expert tiles of 32 rows a window makes at most, and the gate/up jobs before the down ones.
     tiles: u32,
     gu_cap: u32,
 
     pub fn init(device: mtl.Device, c: *const cfg.Config, context: u32) !Prompt {
+        _ = context;
         const P: usize = prompt_rows;
         const nh: usize = c.localHeads();
         const S = P * slots;
@@ -138,17 +156,28 @@ pub const Prompt = struct {
         var q: Prompt = undefined;
         q.tiles = tiles;
         q.gu_cap = cap;
+        const EC: usize = exl3_prompt_chunk;
+        const EP: usize = EC * c.topk;
+        const exl3_scratch_bytes = @max(
+            EP * c.hidden * 2 + EP * c.moe_inter * 4,
+            EP * c.moe_inter * 2 + EP * c.hidden * 4,
+        ) + 64;
         const sizes = .{
-            .{ &q.h, P * c.hidden * 4 },                 .{ &q.x, P * c.hidden * 4 },                                                    .{ &q.rot, P * 16384 * 4 },
-            .{ &q.proj, P * 2784 * 4 },                  .{ &q.q_resid, P * c.q_lora * 4 },                                              .{ &q.qq, P * nh * c.qHead() * 4 },
-            .{ &q.qidx, P * c.i_heads * c.i_dim * 4 },   .{ &q.olat, P * nh * c.kv_lora * 4 },                                           .{ &q.o, P * nh * c.v_dim * 4 },
-            .{ &q.keys, P * c.i_topk * 4 },              .{ &q.score, P * @as(usize, context) * 4 },                                     .{ &q.logits, P * c.experts * 4 },
-            .{ &q.rows, P * @sizeOf(kn.Row) },           .{ &q.ids, P * 4 },                                                             .{ &q.pick, P * c.topk * 4 },
-            .{ &q.rows_mtp, P * @sizeOf(kn.Row) },       .{ &q.ids_mtp, P * 4 },                                                         .{ &q.picks, P * 4 },
-            .{ &q.idx, P * 4 },                          .{ &q.wts8, P * c.topk * 4 },                                                   .{ &q.gu, S * 2 * loc * 4 },
-            .{ &q.act, S * loc * 4 },                    .{ &q.arot, S * loc * 4 },                                                      .{ &q.z, S * c.hidden * 4 },
-            .{ &q.wts, S * 4 },                          .{ &q.sv, S * 4 },                                                              .{ &q.suh, S * 4 },
-            .{ &q.members, @as(usize, tiles) * 64 * 4 }, .{ &q.jobs, (@as(usize, cap) + @as(usize, tiles) * 48) * @sizeOf(ex.job.Job) }, .{ &q.dispatch, 32 },
+            .{ &q.h, P * c.hidden * 4 },                   .{ &q.x, P * c.hidden * 4 },                                                    .{ &q.y, P * c.hidden * 4 },
+            .{ &q.rot, P * 16384 * 4 },                    .{ &q.proj, P * 2784 * 4 },                                                     .{ &q.q_resid, P * c.q_lora * 4 },
+            .{ &q.qq, P * nh * c.qHead() * 4 },            .{ &q.qidx, P * c.i_heads * c.i_dim * 4 },                                      .{ &q.qlat, P * nh * c.kv_lora * 2 },
+            .{ &q.qrope, P * nh * c.rope * 4 },            .{ &q.olat, P * nh * c.kv_lora * 4 },                                           .{ &q.o, P * nh * c.v_dim * 4 },
+            .{ &q.keys, P * c.i_topk * 4 },                .{ &q.score, 64 },                                                              .{ &q.logits, P * c.experts * 4 },
+            .{ &q.rows, P * @sizeOf(kn.Row) },             .{ &q.ids, P * 4 },                                                             .{ &q.pick, P * c.topk * 4 },
+            .{ &q.rows_mtp, P * @sizeOf(kn.Row) },         .{ &q.ids_mtp, P * 4 },                                                         .{ &q.picks, P * 4 },
+            .{ &q.idx, P * 4 },                            .{ &q.wts8, P * c.topk * 4 },                                                   .{ &q.gu, S * 2 * loc * 4 },
+            .{ &q.act, S * loc * 4 },                      .{ &q.arot, S * loc * 4 },                                                      .{ &q.z, S * c.hidden * 4 },
+            .{ &q.wts, S * 4 },                            .{ &q.sv, S * 4 },                                                              .{ &q.suh, S * 4 },
+            .{ &q.members, @as(usize, tiles) * 64 * 4 },   .{ &q.jobs, (@as(usize, cap) + @as(usize, tiles) * 48) * @sizeOf(ex.job.Job) }, .{ &q.dispatch, 32 },
+            .{ &q.exl3_x_bf16, EC * c.hidden * 2 },        .{ &q.exl3_gate, EP * c.moe_inter * 4 },                                        .{ &q.exl3_up, EP * c.moe_inter * 4 },
+            .{ &q.exl3_act_bf16, EP * c.moe_inter * 2 },   .{ &q.exl3_down, EP * c.hidden * 4 },                                           .{ &q.exl3_shared, P * c.hidden * 4 },
+            .{ &q.exl3_scratch, exl3_scratch_bytes },      .{ &q.exl3_members, @as(usize, c.experts) * P * 4 },                            .{ &q.exl3_meta, 1024 * 4 },
+            .{ &q.exl3_rot_g, P * c.topk * c.hidden * 2 }, .{ &q.exl3_rot_u, P * c.topk * c.hidden * 2 },                                  .{ &q.exl3_rot_d, P * c.topk * c.moe_inter * 2 },
         };
         inline for (sizes) |e| e[0].* = try device.buffer(@max(e[1], 16), mtl.ResourceOptions.shared);
         for (q.idx.slice(u32, P), 0..) |*v, i| v.* = @intCast(i);
@@ -193,6 +222,19 @@ pub const Scratch = struct {
     moe_jobs: mtl.Buffer,
     members: mtl.Buffer,
     dispatch: mtl.Buffer,
+    exl3_x_bf16: mtl.Buffer,
+    exl3_gate: mtl.Buffer,
+    exl3_up: mtl.Buffer,
+    exl3_act_bf16: mtl.Buffer,
+    exl3_down: mtl.Buffer,
+    exl3_shared: mtl.Buffer,
+    exl3_scratch: mtl.Buffer,
+    exl3_counts: mtl.Buffer,
+    exl3_members: mtl.Buffer,
+    exl3_meta: mtl.Buffer,
+    exl3_rot_g: mtl.Buffer,
+    exl3_rot_u: mtl.Buffer,
+    exl3_rot_d: mtl.Buffer,
     context: u32,
     /// The rows table's first entry for this window (a prompt window's 16-row part).
     rows_off: usize = 0,
@@ -205,16 +247,26 @@ pub const Scratch = struct {
         var s: Scratch = undefined;
         s.context = context;
         s.rows_off = 0;
+        const EP = R * c.topk;
+        const exl3_scratch_bytes = @max(
+            EP * c.hidden * 2 + EP * c.moe_inter * 4,
+            EP * c.moe_inter * 2 + EP * c.hidden * 4,
+        ) + 64;
         const sizes = .{
-            .{ &s.h, R * c.hidden * f },                                         .{ &s.x, R * c.hidden * f },              .{ &s.proj, R * 2784 * f },
-            .{ &s.q_resid, R * c.q_lora * f },                                   .{ &s.rot, R * 16384 * f },               .{ &s.q, R * nh * c.qHead() * f },
-            .{ &s.qidx, R * c.i_heads * c.i_dim * f },                           .{ &s.qlat, R * nh * c.kv_lora * f },     .{ &s.qrope, R * nh * c.rope * f },
-            .{ &s.score, R * @as(usize, context) * f },                          .{ &s.keys, R * c.i_topk * 4 },           .{ &s.rows, R * @sizeOf(kn.Row) },
-            .{ &s.partial, R * nh * kn.splits * 514 * f },                       .{ &s.olat, R * nh * c.kv_lora * f },     .{ &s.o, R * nh * c.v_dim * f },
-            .{ &s.y, 2 * R * c.hidden * f },                                     .{ &s.logits, R * c.experts * f },        .{ &s.gu, P * 2 * c.moe_inter * f },
-            .{ &s.act, P * c.moe_inter * f },                                    .{ &s.arot, P * c.moe_inter * f },        .{ &s.z, P * c.hidden * f },
-            .{ &s.wts, P * f },                                                  .{ &s.sv, P * 4 },                        .{ &s.suh, P * 4 },
-            .{ &s.moe_jobs, (gu_cap + max_experts * 48) * @sizeOf(ex.job.Job) }, .{ &s.members, max_experts * 2 * R * 4 }, .{ &s.dispatch, 32 },
+            .{ &s.h, R * c.hidden * f },                                         .{ &s.x, R * c.hidden * f },                    .{ &s.proj, R * 2784 * f },
+            .{ &s.q_resid, R * c.q_lora * f },                                   .{ &s.rot, R * 16384 * f },                     .{ &s.q, R * nh * c.qHead() * f },
+            .{ &s.qidx, R * c.i_heads * c.i_dim * f },                           .{ &s.qlat, R * nh * c.kv_lora * f },           .{ &s.qrope, R * nh * c.rope * f },
+            .{ &s.score, R * @as(usize, context) * f },                          .{ &s.keys, R * c.i_topk * 4 },                 .{ &s.rows, R * @sizeOf(kn.Row) },
+            .{ &s.partial, R * nh * kn.splits * 514 * f },                       .{ &s.olat, R * nh * c.kv_lora * f },           .{ &s.o, R * nh * c.v_dim * f },
+            .{ &s.y, 2 * R * c.hidden * f },                                     .{ &s.logits, R * c.experts * f },              .{ &s.gu, P * 2 * c.moe_inter * f },
+            .{ &s.act, P * c.moe_inter * f },                                    .{ &s.arot, P * c.moe_inter * f },              .{ &s.z, P * c.hidden * f },
+            .{ &s.wts, P * f },                                                  .{ &s.sv, P * 4 },                              .{ &s.suh, P * 4 },
+            .{ &s.moe_jobs, (gu_cap + max_experts * 48) * @sizeOf(ex.job.Job) }, .{ &s.members, max_experts * 2 * R * 4 },       .{ &s.dispatch, 32 },
+            .{ &s.exl3_x_bf16, R * c.hidden * 2 },                               .{ &s.exl3_gate, EP * c.moe_inter * f },        .{ &s.exl3_up, EP * c.moe_inter * f },
+            .{ &s.exl3_act_bf16, EP * c.moe_inter * 2 },                         .{ &s.exl3_down, EP * c.hidden * f },           .{ &s.exl3_shared, R * c.hidden * f },
+            .{ &s.exl3_scratch, exl3_scratch_bytes },                            .{ &s.exl3_counts, @as(usize, c.experts) * 4 }, .{ &s.exl3_members, @as(usize, c.experts) * R * 4 },
+            .{ &s.exl3_meta, 300 * 4 },                                          .{ &s.exl3_rot_g, EP * c.hidden * 2 },          .{ &s.exl3_rot_u, EP * c.hidden * 2 },
+            .{ &s.exl3_rot_d, EP * c.moe_inter * 2 },
         };
         inline for (sizes) |e| e[0].* = try device.buffer(@max(e[1], 16), mtl.ResourceOptions.shared);
         for (&s.route) |*b| b.* = try device.buffer(64 << 10, mtl.ResourceOptions.shared);
