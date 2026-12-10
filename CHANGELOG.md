@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- **Inkling 2 Small Metal DSpark**: Added Inkling 2 Small BF16 DSpark Metal kernels, speculative drafter integration, and 7-kernel/7-control Metal contract coverage (#5114). Thanks to @trozzelle.
+
 - ERNIE 5.5 on CUDA: split `tf_ernie55_mhc_pre` into `tf_ernie55_mhc_mix` (one block per mix) and `tf_ernie55_mhc_pre_mixed` for verify-window row counts, bit-identical to pre (+11.67% TP=2 GB10 decode, #7386, refs #4926). Thanks to @Bizuayeu.
 
 - GLM-5.3-Flash on CUDA at TP=2: opt-in `TF_GLM_DSA_COLUMNS=1` shards the BF16 DSA projections by output columns across the two ranks and gathers them back, so each rank reads half those weights while every output byte is unchanged; it refuses before loading for other worlds, formats and models. Unset or `0` keeps them replicated (#5391).
