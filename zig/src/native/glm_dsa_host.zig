@@ -45,7 +45,7 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
 /// Any chunk end may be a mark: every prompt row's arithmetic is the same whatever window it runs in.
 const cache_rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = false, .min_prompt = 0, .chunk = g.gpu.prompt_rows };
 
-/// GLM-5.3 on one Mac (EXLR8 or EXL3) or on the pair named by `speed_up` (EXLR8), `window` tokens a stream, `streams` streams.
+/// GLM-5.3 on one Mac (EXLR8 or EXL3) or a pair named by `speed_up` (EXLR8); `window` tokens, `streams` streams.
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: ?[]const u8, drafter: ?[]const u8, streams: u32, limit: u64, cache_gib: ?f64, decode_share: ?f64) !*Host {
     const e = try g.engine.Engine.loadWithDrafter(gpa, io, dir, speed_up, null, true, drafter, window + g.engine.max_depth + 2 * g.gpu.max_rows, streams, limit);
     errdefer e.deinit();
