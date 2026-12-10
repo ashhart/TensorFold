@@ -81,9 +81,9 @@ off-grid row with `error.NotExact` rather than rounding.
 
 ## Assumptions that the library cannot prove
 
-* The Metal engines compute the same normed, roped, compressed row as CUDA for the same tokens, to bf16 noise. The
-  library converts layouts; it does not make two engines agree. A first comparison run measures it.
-* The drafter ring of a position is `p % 128`-indexed on both sides. A wrong drafter ring only lowers draft acceptance.
+* Transport and layout conversion require byte equality. Backend continuation equality remains unqualified until the
+  current producer/consumer pair passes serial-versus-handoff token checks. No numerical tolerance is an acceptance
+  condition. Drafter history must be checked in the same qualification; it is not presumed harmless.
 * A ratio-2 carry is the projection of position `upto-1`; only the odd-`upto` case occupies a slot on Metal (the other is
   reset: kv 0, score `-inf`).
 
@@ -111,14 +111,18 @@ reply is one token, and the state at the cut goes to the producer (`cuda_export_
   their own (at most two at a time, a third converts inline), so the decode lanes keep running; a decoder that asks before the
   parts are done waits for them (`.wait` on a link, a held request over HTTP). The raw bytes are freed when the parts stand.
 * The model name binds the checkpoint the server loaded (`checkpoint_identity.Bound`). Before the load reads a byte,
-  config.json, the index and every shard it names are stamped (device, inode, size, modify and change times); after the
-  load the name hashes the config, index, shard headers and every shard byte (cached per file under that same stamp),
-  and every file is checked against its stamp before and after the hash. The decoder must serve identical bytes, or
-  give the manifest's name. A file replaced or rewritten between the stamp and the name, a shard that cannot be read,
-  or one that does not match its recorded sha256 refuses the start: no name is given and nothing is exported.
-  Not covered: a write that keeps a file's size and both of its times (only a write in the same clock tick as the
-  file's last change on a coarse-clock filesystem), a change after the name, and files outside the checkpoint folder
-  (the assets folder, `TF_DSV41_PREPARED` images, which are keyed by the pack's full digest read in the same load).
+  `Bound.stamp` opens config.json, the index and every shard the index names (with no index, `model.safetensors` or
+  every numbered `model-N-of-M` shard), keeps those handles, and records each file's sha256 and its device, inode, size
+  and times. The loader reads each shard through its held handle, not by path, and checks the bytes it read against the
+  recorded sha256 (`verifyShardBytes`; `verifyShardHandle` checks a whole handle the same way); a mismatch marks the
+  binding changed. The name hashes the config, the index, each shard's name, size and header, and every shard byte read
+  again through its held handle; each shard must match its recorded sha256 (and its file name, for a shard stored as a
+  `blobs/<sha256>` file), and every path must still open the same file with the recorded bytes, checked before and after
+  the hash. The decoder must serve identical bytes, or give the manifest's name. A shard the index names that is missing
+  or cannot be read, a file replaced or rewritten since the stamp, or any mismatch refuses the start: no name is given
+  and nothing is exported.
+  Not covered: a change after the name, and files outside the checkpoint folder (the assets folder, `TF_DSV41_PREPARED`
+  images, which are keyed by the pack's full digest read in the same load).
 
 The engine refuses, at start-up and by name, a configuration it cannot export: no session store (`TF_DSV41_POOL_TOKENS`), a
 non-default prompt shape, and fp4 comp rows. Replay prefill is exported, with `TF_DSV41_PF_4K` and the other knobs that need
