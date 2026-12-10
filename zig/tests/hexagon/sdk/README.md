@@ -130,8 +130,10 @@ four planted faults to fail for each width.
 
 Build the provider and runner as above. The SDK-free
 `zig build test-hexagon-qk-rope-host` checks all four row and head shapes
-against an FP64 reference. It also checks repeatability, output guards and
-controls for missing rotation, adjacent-coordinate pairing and a reused position.
+byte for byte against an independent reference that rounds each step to
+binary32. It also checks repeatability, output guards and controls for a
+one-bit output error, reversed RMS accumulation, missing rotation,
+adjacent-coordinate pairing and a reused position.
 
 The input is the FP32 output of `--qproj` for queries or `--kvproj` for keys.
 Use the corresponding 256-word gain from the same pinned GGUF.
@@ -165,5 +167,6 @@ sliding-layer theta of 10,000. Each pair contains coordinates `i` and
 `i + 128` in the same head. The DSP computes `x*c - y*s` and `y*c + x*s`
 with separate binary32 products and final addition or subtraction. Compare
 the serial and grouped files byte for byte. Compare each serial output with
-an independent FP64 calculation on the same input, gain and positions. This
-fixture ends before any KV cache write or attention.
+an independent calculation that rounds each arithmetic step to binary32 and
+uses the same input, gain and trig coefficients. This fixture ends before any
+KV cache write or attention.
