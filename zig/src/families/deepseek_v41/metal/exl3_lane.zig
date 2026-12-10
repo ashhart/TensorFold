@@ -20,6 +20,8 @@ pub const LoadOptions = struct {
     fast_moe: bool = false,
     /// Optional `TF_EXL3_FAST_MOE128={0,1}` override; `null` uses chip-aware auto-dispatch.
     moe128: ?bool = null,
+    /// TF_EXL3_ROW_SPLIT_K: K slices for the opt-in Split-K Compensated TwoSum; 0 keeps the default.
+    split_k: u32 = 0,
 };
 
 pub const Pipes = struct {
@@ -35,6 +37,16 @@ pub const Pipes = struct {
     pub fn loadWith(device: mtl.Device, opts: LoadOptions) !Pipes {
         var rows = try x3.Pipelines.load(device);
         errdefer rows.deinit();
+        const want = if (rows.row_split != null and rows.row_reduce != null) opts.split_k else 0;
+        if (want > x3.max_split_k) return error.InvalidExl3SplitK;
+        rows.split_k = want;
+        // One partials buffer for the widest served shape: 32768 columns x at most max_split_k slices x 2 floats.
+        if (rows.split_k > 1) {
+            const widest: u32 = 32768;
+            const bytes = std.math.mul(usize, rows.split_k, @as(usize, widest) * @sizeOf(f32) * 2) catch return error.InvalidExl3SplitK;
+            rows.split_partials = try device.buffer(bytes, mtl.ResourceOptions.shared);
+            rows.split_n = widest;
+        }
         var pair = try x3.gate_up.Pipelines.load(device);
         errdefer pair.deinit();
         var ex_p = try xe.Pipelines.load(device);

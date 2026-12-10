@@ -235,6 +235,151 @@ kernel void tf_exl3_matmul_hoisted(const device half* x [[buffer(0)]],
   sums[nb + col] = high + low;
 }
 
+// Compensated helpers for the opt-in arm: two float2 chains and an FMA-based step.
+inline void tf_exl3_twosum2(thread float2& hi, thread float2& lo, float2 add) {
+  const float2 next = hi + add, b = next - hi;
+  lo += (hi - (next - b)) + (add - b);
+  hi = next;
+}
+inline void tf_exl3_add_hilo2(thread float2& hi, thread float2& lo, float2 b_hi, float2 b_lo) {
+  tf_exl3_twosum2(hi, lo, b_hi);
+  lo += b_lo;
+}
+inline void tf_exl3_ftsum2(thread float2& hi, thread float2& lo, float2 x, float2 w) {
+  // TwoProd: p is the rounded product, pe its exact rounding error.
+  const float2 p = x * w;
+  const float2 pe = fma(x, w, -p);
+  // Knuth TwoSum: no magnitude assumption between hi and p.
+  const float2 s = hi + p;
+  const float2 v = s - hi;
+  const float2 se = (hi - (s - v)) + (p - v);
+  hi = s;
+  lo += se + pe;
+}
+
+// Opt-in Split-K Compensated TwoSum: one contiguous K slice per threadgroup, merged in ascending slice order.
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_matmul_row_split(const device half* x [[buffer(0)]],
+                                                                          const device uchar* trellis [[buffer(1)]],
+                                                                          device float2* partials [[buffer(2)]],
+                                                                          constant TfExl3Args& a [[buffer(3)]],
+                                                                          uint lane [[thread_index_in_simdgroup]],
+                                                                          uint3 tg [[threadgroup_position_in_grid]]) {
+  const uint col = lane % 16, nb = tg.x * 32 + (lane & 16u), ring = 128 * a.halves;
+  const uint slices = a.expert_id, z = tg.y;
+  const uint kblocks = a.k / 16, per = (kblocks + slices - 1) / slices;
+  const uint b0 = z * per, b1 = min(b0 + per, kblocks);
+  uint maps[16];
+  for (uint r = 0; r < 16; ++r) {
+    // The stream position placed at (row r, column col): tf_exl3_matmul's fragment placement inverted.
+    const uint p = 8 * (4 * (col % 8) + (r % 8) / 2) + 4 * (col / 8) + 2 * (r / 8) + (r % 2);
+    const uint end = ((p + 1) * a.halves - ((a.halves & 1u) ? ((p + 1) & 1u) : 0u)) / 2;
+    const uint start = (end + ring - 16) % ring;
+    const uint wi = start / 32, next = wi + 1 == 4 * a.halves ? 0 : wi + 1;
+    maps[r] = wi | ((start % 32) << 6) | (next << 11);
+  }
+  const device uchar* column = trellis + ulong(nb / 16) * a.tile_n_stride;
+  float2 acc_hi = float2(0.0f), acc_lo = float2(0.0f);
+  for (uint b = b0; b < b1; ++b) {
+    const device ushort* tile = reinterpret_cast<const device ushort*>(column + ulong(b) * a.tile_k_stride);
+    const float xs = float(x[b * 16 + col]);
+    float2 thi = float2(0.0f), tlo = float2(0.0f);
+    for (uint r = 0; r < 16; r += 2) {
+      const float w0 = float(tf_exl3_value(tf_exl3_mapped_state(tile, maps[r]), a.codebook));
+      const float w1 = float(tf_exl3_value(tf_exl3_mapped_state(tile, maps[r + 1]), a.codebook));
+      tf_exl3_ftsum2(thi, tlo, float2(simd_shuffle(xs, ushort(r)), simd_shuffle(xs, ushort(r + 1))), float2(w0, w1));
+    }
+    tf_exl3_add_hilo2(acc_hi, acc_lo, thi, tlo);
+  }
+  // The two lanes are independent sums; fold them into one compensated (high, low) pair.
+  float m_hi = acc_hi.x, m_lo = acc_lo.x;
+  {
+    const float s = m_hi + acc_hi.y;
+    const float v = s - m_hi;
+    m_lo += (m_hi - (s - v)) + (acc_hi.y - v) + acc_lo.y;
+    m_hi = s;
+    // Normalize so (high, low) is a true two-term expansion before it leaves the kernel.
+    const float n = m_hi + m_lo;
+    const float nv = n - m_hi;
+    m_lo = (m_hi - (n - nv)) + (m_lo - nv);
+    m_hi = n;
+  }
+  partials[ulong(nb + col) * slices + z] = float2(m_hi, m_lo);
+}
+
+// Opt-in arm specialised to mul1: the codebook test is resolved at compile time.
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_matmul_row_split_mul1(const device half* x [[buffer(0)]],
+                                                                          const device uchar* trellis [[buffer(1)]],
+                                                                          device float2* partials [[buffer(2)]],
+                                                                          constant TfExl3Args& a [[buffer(3)]],
+                                                                          uint lane [[thread_index_in_simdgroup]],
+                                                                          uint3 tg [[threadgroup_position_in_grid]]) {
+  const uint col = lane % 16, nb = tg.x * 32 + (lane & 16u), ring = 128 * a.halves;
+  const uint slices = a.expert_id, z = tg.y;
+  const uint kblocks = a.k / 16, per = (kblocks + slices - 1) / slices;
+  const uint b0 = z * per, b1 = min(b0 + per, kblocks);
+  uint maps[16];
+  for (uint r = 0; r < 16; ++r) {
+    // The stream position placed at (row r, column col): tf_exl3_matmul's fragment placement inverted.
+    const uint p = 8 * (4 * (col % 8) + (r % 8) / 2) + 4 * (col / 8) + 2 * (r / 8) + (r % 2);
+    const uint end = ((p + 1) * a.halves - ((a.halves & 1u) ? ((p + 1) & 1u) : 0u)) / 2;
+    const uint start = (end + ring - 16) % ring;
+    const uint wi = start / 32, next = wi + 1 == 4 * a.halves ? 0 : wi + 1;
+    maps[r] = wi | ((start % 32) << 6) | (next << 11);
+  }
+  const device uchar* column = trellis + ulong(nb / 16) * a.tile_n_stride;
+  float2 acc_hi = float2(0.0f), acc_lo = float2(0.0f);
+  for (uint b = b0; b < b1; ++b) {
+    const device ushort* tile = reinterpret_cast<const device ushort*>(column + ulong(b) * a.tile_k_stride);
+    const float xs = float(x[b * 16 + col]);
+    float2 thi = float2(0.0f), tlo = float2(0.0f);
+    for (uint r = 0; r < 16; r += 2) {
+      const uint s0 = uint(tf_exl3_mapped_state(tile, maps[r]));
+      const uint s1 = uint(tf_exl3_mapped_state(tile, maps[r + 1]));
+      // mul1 (codebook 2): the constant and the byte-sum FMA are fixed at compile time.
+      const uint q0 = s0 * 0x83DCD12Du, q1 = s1 * 0x83DCD12Du;
+      const uint h0 = 1024 + (q0 & 255) + ((q0 >> 8) & 255) + ((q0 >> 16) & 255) + (q0 >> 24);
+      const uint h1 = 1024 + (q1 & 255) + ((q1 >> 8) & 255) + ((q1 >> 16) & 255) + (q1 >> 24);
+      const float w0 = float(half(fma(float(h0), float(as_type<half>(ushort(0x1EEE))), float(as_type<half>(ushort(0xC931))))));
+      const float w1 = float(half(fma(float(h1), float(as_type<half>(ushort(0x1EEE))), float(as_type<half>(ushort(0xC931))))));
+      tf_exl3_ftsum2(thi, tlo, float2(simd_shuffle(xs, ushort(r)), simd_shuffle(xs, ushort(r + 1))), float2(w0, w1));
+    }
+    tf_exl3_add_hilo2(acc_hi, acc_lo, thi, tlo);
+  }
+  // The two lanes are independent sums; fold them into one compensated (high, low) pair.
+  float m_hi = acc_hi.x, m_lo = acc_lo.x;
+  {
+    const float s = m_hi + acc_hi.y;
+    const float v = s - m_hi;
+    m_lo += (m_hi - (s - v)) + (acc_hi.y - v) + acc_lo.y;
+    m_hi = s;
+    // Normalize so (high, low) is a true two-term expansion before it leaves the kernel.
+    const float n = m_hi + m_lo;
+    const float nv = n - m_hi;
+    m_lo = (m_hi - (n - nv)) + (m_lo - nv);
+    m_hi = n;
+  }
+  partials[ulong(nb + col) * slices + z] = float2(m_hi, m_lo);
+}
+
+// Fixed-order compensated merge, slice 0 first, carrying (high, low) as one compensated value.
+[[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_matmul_row_reduce(const device float2* partials [[buffer(0)]],
+                                                                          device float* sums [[buffer(1)]],
+                                                                          constant TfExl3Args& a [[buffer(2)]],
+                                                                          uint lane [[thread_index_in_simdgroup]],
+                                                                          uint3 tg [[threadgroup_position_in_grid]]) {
+  const uint col = lane % 16, nb = tg.x * 32 + (lane & 16u);
+  float high = 0, low = 0;
+  for (uint z = 0; z < a.expert_id; ++z) {
+    const float2 p = partials[ulong(nb + col) * a.expert_id + z];
+    // Each slice's partial is already a (high, low) expansion; merge both terms with Knuth TwoSum.
+    const float next = high + p.x;
+    const float part = next - high;
+    low += (high - (next - part)) + (p.x - part) + p.y;
+    high = next;
+  }
+  sums[nb + col] = high + low;
+}
+
 // Decode-path projection: one row and 32 columns per threadgroup.
 [[kernel, max_total_threads_per_threadgroup(32)]] void tf_exl3_matmul_route32(const device half* x [[buffer(0)]],
                                   const device uchar* trellis [[buffer(1)]],
