@@ -1094,6 +1094,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_MTP_DEPTH` | tool, test | other |
 | `XPU_MULTI_TEST` | tool | other |
 | `XPU_OVERLAP_PROBE` | tool | other |
+| `XPU_PLE_ASYNC` | tool, test | other |
 | `XPU_PREFILL_INT4` | tool, test | other |
 | `XPU_PREFILL_INT4_SITES` | tool, test | other |
 | `XPU_PREFILL_INT8` | tool, test | other |

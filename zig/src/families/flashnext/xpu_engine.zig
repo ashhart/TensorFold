@@ -6,6 +6,7 @@ pub const host_cache = @import("xpu_host_cache.zig");
 pub const fwd = @import("xpu_forward.zig");
 pub const mtp_weights = @import("mtp_weights.zig");
 const df2_async = @import("xpu_df2_async.zig");
+const ple_async = @import("xpu_ple_async.zig");
 
 pub fn nowNs() u64 {
     var ts: std.c.timespec = undefined;
@@ -51,6 +52,8 @@ pub const Options = struct {
     gdn_chunk: bool = false,
     /// XPU_TP_SP_HC=1: TP=2 sequence-parallel HC sublayers with bit-exact FP32 ReduceScatter; default off.
     tp_sp_hc: bool = false,
+    /// XPU_PLE_ASYNC=1: overlap host PLE staging with GPU execution via double-buffered slabs; off by default.
+    ple_async: bool = false,
 };
 
 pub const Engine = struct {
@@ -94,6 +97,10 @@ pub const Engine = struct {
         };
         if (o.tp_sp_hc) runner.loadTpSpHc() catch |err| {
             std.log.err("XPU_TP_SP_HC failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
+        if (o.ple_async) ple_async.load(runner) catch |err| {
             runner.deinit();
             return err;
         };
@@ -211,6 +218,7 @@ pub const Engine = struct {
 
     pub fn freeSeq(e: *Engine, s: *Sequence) void {
         if (s == &e.own) return;
+        if (e.r.ple_async) |pa| pa.discardPending();
         if (e.r.cur == s) e.bind(&e.own);
         if (s.slot < e.seqs.len and e.seqs[s.slot] == s) e.seqs[s.slot] = null;
         e.r.freeSeq(s);
@@ -227,6 +235,7 @@ pub const Engine = struct {
     }
 
     pub fn reset(e: *Engine) !void {
+        if (e.r.ple_async) |pa| pa.discardPending();
         try e.r.resetSeq(e.r.cur);
         e.m.pos = 0;
     }
@@ -290,6 +299,9 @@ pub const Engine = struct {
         var t: usize = 0;
         while (t < head_ids.len) {
             const n = @min(step, head_ids.len - t);
+            const next_n = @min(step, head_ids.len - (t + n));
+            e.r.ple_next_tokens = if (next_n > 16) head_ids[t + n .. t + n + next_n] else null;
+            defer e.r.ple_next_tokens = null;
             try e.r.forwardPass(head_ids[t .. t + n], true, .none, null);
             e.m.pos = e.r.cur.pos;
             t += n;
@@ -307,6 +319,9 @@ pub const Engine = struct {
         var t: usize = from;
         while (t < to) {
             const n = @min(step, to - t);
+            const next_n = @min(step, prompt.len - (t + n));
+            e.r.ple_next_tokens = if (next_n > 16) prompt[t + n .. t + n + next_n] else null;
+            defer e.r.ple_next_tokens = null;
             const last = (t + n == prompt.len);
             try e.r.forwardPass(prompt[t .. t + n], true, if (last) .last else .none, if (e.r.has_mtp) save_dsts else null);
             e.m.pos = e.r.cur.pos;
@@ -393,6 +408,7 @@ pub const Engine = struct {
     }
 
     pub fn snapRestore(e: *Engine, sn: *const Snapshot) !void {
+        if (e.r.ple_async) |pa| pa.discardPending();
         try e.r.snapRestore(sn);
         e.m.pos = e.r.cur.pos;
     }
@@ -574,6 +590,7 @@ test {
     _ = @import("xpu_prefill_test.zig");
     _ = @import("xpu_arena.zig");
     _ = @import("xpu_ple.zig");
+    _ = @import("xpu_ple_async_test.zig");
     _ = @import("xpu_tp_hc_fuse_test.zig");
     _ = @import("xpu_tp_sphc_test.zig");
 }

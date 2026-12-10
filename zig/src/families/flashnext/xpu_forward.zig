@@ -4,6 +4,7 @@ const ze = @import("ze");
 const tp_mod = @import("xpu_tp");
 const kbin = @import("xpu_flashnext_kernels");
 const ple = @import("xpu_ple.zig");
+const ple_async = @import("xpu_ple_async.zig");
 const ld = @import("xpu_load.zig");
 pub const st = @import("xpu_state.zig");
 pub const ops = @import("xpu_ops.zig");
@@ -57,6 +58,9 @@ pub const Runner = struct {
     // Shared USM host staging for zero-sync DMA uploads & fast small readbacks
     host_ids: []i32 = &.{},
     host_ple: []u16 = &.{},
+    ple_async: ?*ple_async.PleAsync = null,
+    ple_async_b: []u16 = &.{},
+    ple_next_tokens: ?[]const u32 = null,
     host_tok: []i32 = &.{},
     host_best: []f32 = &.{},
     host_topv: []f32 = &.{},
@@ -183,6 +187,7 @@ pub const Runner = struct {
     pub fn deinit(r: *Runner) void {
         r.syncAll() catch {};
         @import("xpu_gdn_chunk.zig").deinitRunner(r);
+        ple_async.deinitRunner(r);
         for (0..r.tp) |rk| r.devs[rk].deinit();
         r.ngram.deinit();
         if (r.draft_ids.len > 0) r.gpa.free(r.draft_ids);
@@ -240,6 +245,8 @@ pub const Runner = struct {
             @memcpy(s.win_ids[0..rows], ids);
         }
 
+        const ple_slot = try ple_async.beginChunk(r, s, ids, pos0);
+        errdefer if (r.ple_async) |pa| pa.discardPending();
         // Stage token IDs into USM & queue async DMA + Embed + ALL of Layer 0 BEFORE host PLE gather!
         for (ids, 0..) |tok, i| r.host_ids[i] = @intCast(tok);
         var br_dst: [max_tp]*anyopaque = undefined;
@@ -277,11 +284,7 @@ pub const Runner = struct {
         }
 
         // Gather Layer 1 PLE n-gram embeddings from host RAM while GPUs execute Layer 0!
-        try r.ngram.rows(&s.history, ids, r.host_ple[0 .. rows * r.shp.model.hidden]);
-        for (0..r.tp) |rk| {
-            try r.devs[rk].copy(r.acts[rk].ple_emb, r.host_ple.ptr, rows * r.shp.model.hidden * 2);
-            try r.pleRank(rk, &r.weights[rk].layers[1], &s.ranks[rk], rows, inplace);
-        }
+        try ple_async.finishChunk(r, s, ple_slot, ids, pos0, inplace);
 
         // Queue Layers 1..47!
         const sp_hc = sp_hc_mod.eligible(r, rows, save_prompt_streams != null, logits_mode == .all);
