@@ -19,7 +19,7 @@ pub const Geometry = struct {
     theta: ?f64 = null, // 1-D RoPE base (rope.zig's inverse frequencies on the device); null: no rotary positions
     inv_freq: ?[]const f32 = null, // the reference's own inverse frequencies, when its pow is not correctly rounded
     /// Use the same segmented FP32 attention in prefill and verified windows.
-    prompt_attention: enum { tiled, segmented } = .tiled,
+    prompt_attention: enum { tiled, segmented, segmented_pair } = .tiled,
 
     pub fn qWidth(g: Geometry) usize {
         return g.heads * g.head_dim;
@@ -76,6 +76,8 @@ pub fn attentionShape(g: Geometry) error{ UnsupportedDenseHeadDim, UnsupportedDe
     if (g.head_dim != 64 and g.head_dim != 128) return error.UnsupportedDenseHeadDim;
     if (g.kv_heads == 0 or g.heads % g.kv_heads != 0 or g.group() > max_group) return error.UnsupportedDenseGroup;
     const group_n = g.group();
+    if (g.prompt_attention == .segmented_pair and (g.head_dim != 128 or group_n != 6))
+        return error.UnsupportedDenseGroup;
     for (instances) |in| if (in.d == g.head_dim and group_n % in.hpc == 0) return .{
         .pattn = in.symbol,
         .chunk = if (g.head_dim == 128) "tf_nemo_attn_chunk_segs" else "tf_paged_attn_chunk_segs_64",
@@ -183,6 +185,31 @@ fn signatureProblem(comptime T: type, comptime name: []const u8, comptime params
 
 fn shapeOf(heads: usize, kv_heads: usize, head_dim: usize) !Shape {
     return attentionShape(.{ .hidden = heads * head_dim, .layers = 1, .heads = heads, .kv_heads = kv_heads, .head_dim = head_dim, .vocab = 1, .eps = 1e-6, .context = 1, .acc = 1, .wide = 1, .mid = 1 });
+}
+
+test "paired segmented prompt requires G6 with 128-wide heads and keeps the original decode merge" {
+    var g: Geometry = .{
+        .hidden = 768,
+        .layers = 1,
+        .heads = 12,
+        .kv_heads = 2,
+        .head_dim = 128,
+        .vocab = 1,
+        .eps = 1e-6,
+        .context = 1,
+        .acc = 1,
+        .wide = 1,
+        .mid = 1,
+        .prompt_attention = .segmented_pair,
+    };
+    const shape = try attentionShape(g);
+    try std.testing.expectEqualStrings("tf_nemo_attn_chunk_segs", shape.chunk);
+    try std.testing.expectEqualStrings("tf_nemo_attn_merge_segs", shape.merge);
+    g.head_dim = 64;
+    try std.testing.expectError(error.UnsupportedDenseGroup, attentionShape(g));
+    g.head_dim = 128;
+    g.heads = 8;
+    try std.testing.expectError(error.UnsupportedDenseGroup, attentionShape(g));
 }
 
 test "attention shapes: dots 12/2 x 128, 16/8 x 128, 16/8 x 64 and 32/8 x 64" {

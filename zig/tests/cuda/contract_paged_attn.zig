@@ -129,7 +129,7 @@ pub fn spec(f: Cfg) c.Spec {
 }
 
 /// nemotron_attention.cu's AttnSegs (paged_attn.cuh): each stream's caches, position, page table and first row.
-const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
+pub const AttnSegs = extern struct { kc: [max_segs]u64, vc: [max_segs]u64, meta: [max_segs]u64, pt: [max_segs]u64, ps: i64, row0: [max_segs]c_int, n: c_int };
 
 /// One stream: its rows from row0 on at positions pos0.., and its pages (the first of them at `first` in `ids`).
 const Seg = struct { row0: usize, rows: usize, pos0: usize, first: usize, pages: usize };
@@ -271,6 +271,15 @@ pub const Paged = struct {
         self.arena.items[self.keyAt(s, p, 2 % f.hk)] = c.toBf16(std.math.nan(f32));
     }
 
+    /// The second row's key and value in an otherwise finite head must stay invisible to row zero.
+    pub fn plantFuture(self: *Paged) !void {
+        const s = self.segs.items[0];
+        const hk = self.f.hk - 1;
+        self.arena.items[self.keyAt(s, s.pos0 + 1, hk)] = c.toBf16(std.math.nan(f32));
+        self.arena.items[self.value(s, s.pos0 + 1, hk)] = c.toBf16(std.math.inf(f32));
+        self.dev.arena = try self.rig.input(std.mem.sliceAsBytes(self.arena.items));
+    }
+
     /// Gate 4: every key of the stream alike (each p is 1); values mirrored over the keys row 0 sees, 0 after them.
     fn stress(self: *Paged, rng: std.Random) !void {
         const a = self.rig.gpu.gpa;
@@ -309,7 +318,7 @@ pub const Paged = struct {
                 }
                 sg.ps = @intCast(self.ps());
                 sg.n = @intCast(self.segs.items.len);
-                try self.decode(self.fns, sg, n, self.dev.q, self.dev.out);
+                try self.decode(false, self.fns, sg, n, self.dev.q, self.dev.out);
             },
             .prompt => |p| {
                 const x = self.segs.items[0];
@@ -329,19 +338,33 @@ pub const Paged = struct {
         try s.synchronize();
     }
 
-    fn decode(self: *Paged, fns: [2]cuda.Function, sg: AttnSegs, n: usize, q: u64, out: u64) !void {
+    pub fn promptSegments(self: *const Paged) AttnSegs {
+        var sg = std.mem.zeroes(AttnSegs);
+        sg.kc[0] = self.dev.arena;
+        sg.vc[0] = sg.kc[0] + page * self.kvd() * 2;
+        sg.meta[0] = self.dev.meta;
+        sg.pt[0] = self.dev.ids;
+        sg.ps = @intCast(self.ps());
+        sg.n = 1;
+        return sg;
+    }
+
+    pub fn decode(self: *Paged, comptime pair: bool, fns: [2]cuda.Function, sg: AttnSegs, n: usize, q: u64, out: u64) !void {
         const f = self.f;
         const group = f.h / f.hk;
         var a: cuda.Args = .{};
         a.add(sg);
         a.add(q);
         inline for (.{ "po", "pm", "pl" }) |name| a.add(@field(self.dev, name));
-        for ([_]usize{ f.h * f.d, f.h, f.hk, group, page, self.nch }) |v| a.add(@as(c_int, @intCast(v)));
+        for ([_]usize{ f.h * f.d, f.h, f.hk }) |v| a.add(@as(c_int, @intCast(v)));
+        if (!pair) for ([_]usize{ group, page }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(@as(c_int, @intCast(self.nch)));
         a.add(@as(f32, @floatCast(self.scale())));
+        if (pair) a.add(@as(c_int, @intCast(n)));
         const grid: cuda.launch.Dim3 = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = 1 };
         try cuda.launch.launch(fns[0], .{
-            .grid = .{ .x = grid.x, .y = grid.y, .z = @intCast(@min(self.nch, chunk_blocks)) },
-            .block = .{ .x = 256 },
+            .grid = .{ .x = if (pair) (grid.x + 1) / 2 else grid.x, .y = grid.y, .z = @intCast(@min(self.nch, chunk_blocks)) },
+            .block = .{ .x = if (pair) 192 else 256 },
         }, self.rig.s, &a);
         var b: cuda.Args = .{};
         b.add(sg);
@@ -438,6 +461,7 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
     try fn_.allowDynamicShared(p.smem);
     const d = dense.d128.decode;
     const decode_fns = [2]cuda.Function{ try segs.function(d.chunk), try segs.function(d.merge) };
+    const pair_fns = [2]cuda.Function{ try segs.function("tf_paged_attn_prompt_pair_128_g6"), decode_fns[1] };
     var test_case: Paged = .{
         .rig = .{ .gpu = gpu, .s = stream },
         .f = .{ .name = "48/8 prompt versus serial", .h = 48, .hk = 8, .d = 128, .form = dense.p128, .served = &dense.prompt48 },
@@ -455,15 +479,9 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
         test_case.dev.po = try test_case.rig.scratch(parts * test_case.f.d * 4);
         test_case.dev.pm = try test_case.rig.scratch(parts * 4);
         test_case.dev.pl = try test_case.rig.scratch(parts * 4);
-        var sg = std.mem.zeroes(AttnSegs);
-        sg.kc[0] = test_case.dev.arena;
-        sg.vc[0] = sg.kc[0] + page * test_case.kvd() * 2;
-        sg.pt[0] = test_case.dev.ids;
-        sg.ps = @intCast(test_case.ps());
-        sg.n = 1;
+        var sg = test_case.promptSegments();
         if (probe) {
-            sg.meta[0] = test_case.dev.meta;
-            try test_case.decode(decode_fns, sg, shape.rows, test_case.dev.q, test_case.dev.out);
+            try test_case.decode(true, pair_fns, sg, shape.rows, test_case.dev.q, test_case.dev.out);
             if (try test_case.check(.nonfinite)) |finding| {
                 std.log.err("GQA-6 segmented prompt nonfinite: {s}", .{finding});
                 return error.NonFiniteAttention;
@@ -482,15 +500,15 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
             const pos: i32 = @intCast(shape.k + r);
             sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&pos));
             const offset = r * row_elements * 2;
-            try test_case.decode(decode_fns, sg, 1, test_case.dev.q + offset, out + offset);
+            try test_case.decode(false, decode_fns, sg, 1, test_case.dev.q + offset, out + offset);
         }
         const serial = try gpu.gpa.dupe(u8, try test_case.rig.bytes(out, n * 2));
         defer gpu.gpa.free(serial);
         const multi = try test_case.rig.output(n * 2);
         const p0: i32 = @intCast(shape.k);
         sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&p0));
-        try test_case.decode(decode_fns, sg, shape.rows, test_case.dev.q, multi);
-        try check.sameBytes("GQA-6 segmented multi-row vs serial attention", try test_case.rig.bytes(multi, n * 2), serial);
+        try test_case.decode(true, pair_fns, sg, shape.rows, test_case.dev.q, multi);
+        try check.sameBytes("GQA-6 paired prompt vs serial attention", try test_case.rig.bytes(multi, n * 2), serial);
         var differed: usize = 0;
         var max_abs: f64 = 0;
         for (0..n) |i| {
