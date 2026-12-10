@@ -11,7 +11,7 @@ const gpa = std.testing.allocator;
 
 const Case = struct { prompt: []const u32, max_new: u32 = 60, sampling: ?lanes.Sampling = null, drafts: bool = true, copies: bool = false };
 
-const Setup = struct { siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, lane_alloc: bool = false, draft_temp_scale: f64 = 1.0 };
+const Setup = struct { siblings: u32 = 0, joint: u2 = 1, skip: bool = true, costs: Prices = .served, slots: u32 = 4, dims: twin.Dims = .{}, depth: depth.Settings = .{}, spec: bool = false, lane_alloc: bool = false, draft_temp_scale: f64 = 1.0, draft_temp_adapt: bool = false };
 
 const Prices = enum { served, flat, cheap };
 
@@ -65,7 +65,7 @@ fn run(cases: []const Case, setup: Setup) !Run {
         set.joint = setup.joint;
         set.skip = setup.skip;
         break :d set;
-    }, .spec = .{ .on = setup.spec }, .draft_temp_scale = setup.draft_temp_scale, .lane_alloc = setup.lane_alloc });
+    }, .spec = .{ .on = setup.spec }, .draft_temp_scale = setup.draft_temp_scale, .draft_temp_adapt = setup.draft_temp_adapt, .lane_alloc = setup.lane_alloc });
     defer x.deinit();
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -303,5 +303,19 @@ test "draft_temp_scale preserves exact serial parity at T>0 with spec active" {
             try std.testing.expectEqualSlices(u32, want, r.out[0]);
             try std.testing.expectEqual(@as(u64, 0), r.spec.miss.get(.inputs));
         }
+    }
+}
+
+test "draft_temp_adapt preserves exact serial parity at T>0 with spec active" {
+    const cases = [_]Case{
+        .{ .prompt = &p1, .sampling = hot, .max_new = 40 },
+        .{ .prompt = &p2, .sampling = .{ .temperature = 0.6, .top_p = 0.9, .seed = 7 }, .max_new = 40 },
+    };
+    for (cases) |c| {
+        var baseline = try run(&.{c}, .{ .spec = true, .draft_temp_scale = 1.0 });
+        defer baseline.deinit();
+        var adapted = try run(&.{c}, .{ .spec = true, .draft_temp_scale = 0.7, .draft_temp_adapt = true });
+        defer adapted.deinit();
+        try std.testing.expectEqualSlices(u32, baseline.out[0], adapted.out[0]);
     }
 }
