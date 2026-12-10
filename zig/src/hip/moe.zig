@@ -239,6 +239,23 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     const n = live(pairs, r.rows, @min(cut, rows), count);
     if (ex.tfq6) |layer| {
         if (kind != .bf16 or x.kind != .bf16 or ex.shared != null) return error.BadShape;
+        if (layer.dims != ex.dims or layer.inter != ex.width) return error.BadShape;
+        if (tfq6.useWmmaFused(o.l.tfq6, layer, rows)) {
+            const dn_bytes = tfq6.fusedDownScratchBytes(pairs, ex.width) orelse return error.BadShape;
+            // Keep scratch arena usage monotonic across the rows=15..16 fused transition.
+            const bf16_act = std.math.mul(usize, pairs * ex.width, 2) catch return error.BadShape;
+            const dn_alloc = if (rows < 2 * tfq6.wmma_min_rows) @max(dn_bytes, bf16_act) else dn_bytes;
+            const dn_base = try o.arena.take(dn_alloc);
+            const y_elems = std.math.mul(usize, pairs, ex.dims) catch return error.BadShape;
+            const y_bytes = std.math.mul(usize, y_elems, @sizeOf(f32)) catch return error.BadShape;
+            const y = try o.arena.of(f32, y_elems);
+            const gu_sc = tfq6.fusedGuScratch(y, y_bytes, pairs, ex.dims) orelse return error.BadShape;
+            const dn_sc = tfq6.fusedDownScratch(dn_base, pairs, ex.width) orelse return error.BadShape;
+            try tfq6.moePrepGuA8(o.l.r, o.l.tfq6, layer, x.ptr, items, members, gu_sc, n, @intCast(slots), @intCast(ex.dims), .{ .in_f32 = false }, o.stream);
+            try tfq6.moeGuA8WmmaFused(o.l.r, o.l.tfq6, layer, gu_sc, items, dn_sc, n, .swiglu_plain, 0, 0, .{ .out_f32 = false }, o.stream);
+            try tfq6.moeDownA8WmmaFused(o.l.r, o.l.tfq6, layer, dn_sc, items, members, y, n, .{ .out_f32 = true }, o.stream);
+            return .{ .y = y };
+        }
         const act_buf = try o.arena.take(pairs * ex.width * 2);
         const y = try o.arena.of(f32, pairs * ex.dims);
         try tfq6.moeGuWith(o.l.r, tfq6.selectGuFor(o.l.tfq6, layer, rows), layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
