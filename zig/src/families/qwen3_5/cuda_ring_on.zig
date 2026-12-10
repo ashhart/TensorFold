@@ -83,33 +83,49 @@ pub const Start = struct {
     }
 
     pub fn join(s: *Start) !void {
-        const e = s.e.?;
         const path = try std.fs.path.join(s.gpa, &.{ s.dir, "config.json" });
         defer s.gpa.free(path);
         const config = try std.Io.Dir.cwd().readFileAlloc(s.io, path, s.gpa, .limited(1 << 22));
         defer s.gpa.free(config);
+        const steps: Joining = .{ .s = s, .e = s.e.?, .config = config };
+        s.ring = try stage.served.join(Ring, s.gpa, steps); // a follower has served by now: null
+    }
+};
+
+/// `served.join`'s steps on the Qwen binding: the link, the boot, a follower's rounds, rank 0's `Lead`.
+const Joining = struct {
+    s: *Start,
+    e: *E.Engine,
+    config: []const u8,
+
+    pub fn open(j: Joining) !stage.Ring {
+        return stage.Ring.open(j.s.set.options(S.fingerprint(j.config, j.s.set.layout())));
+    }
+
+    pub fn boot(j: Joining, link: *stage.Ring) !u64 {
+        const s = j.s;
         const layout = s.set.layout();
-        const r = try s.gpa.create(Ring);
-        errdefer s.gpa.destroy(r);
-        r.link = try stage.Ring.open(s.set.options(S.fingerprint(config, layout)));
-        errdefer r.link.close();
-        errdefer r.link.stop();
-        const own = try S.describe(e, s.set.rank, s.set.world, layout[s.set.rank], s.lanes, s.context);
-        const model: stage.boot.Model = .{ .version = S.version, .kv_dtype = own.kv_dtype, .layers = @intCast(e.g.model().layers), .boundary = own.boundary, .shapes = own.shapes, .taps = &.{} };
-        const next = try S.bootRing(s.gpa, &r.link, &own, &model, layout);
+        const own = try S.describe(j.e, s.set.rank, s.set.world, layout[s.set.rank], s.lanes, s.context);
+        const model: stage.boot.Model = .{ .version = S.version, .kv_dtype = own.kv_dtype, .layers = @intCast(j.e.g.model().layers), .boundary = own.boundary, .shapes = own.shapes, .taps = &.{} };
+        const next = try S.bootRing(s.gpa, link, &own, &model, layout);
         const mine = layout[s.set.rank];
         std.log.info("stage ring: rank {d} of {d}, layers [{d},{d}), {d} streams of {d} tokens, one round at a time", .{ s.set.rank, s.set.world, mine.first, mine.end, s.lanes, s.context });
-        if (s.set.rank != 0) {
-            defer s.gpa.destroy(r);
-            defer r.link.close();
-            defer r.link.stop();
-            return S.serve(s.gpa, e, &r.link, s.lanes, s.context, next);
-        }
-        r.lead = try S.Lead.init(s.gpa, e, &r.link, s.lanes, s.context, next);
-        errdefer r.lead.deinit(s.gpa);
-        r.served = .{ .lead = &r.lead, .io = s.io };
+        return next;
+    }
+
+    pub fn leads(j: Joining) bool {
+        return j.s.set.rank == 0;
+    }
+
+    pub fn serve(j: Joining, link: *stage.Ring, next: u64) !void {
+        return S.serve(j.s.gpa, j.e, link, j.s.lanes, j.s.context, next);
+    }
+
+    pub fn lead(j: Joining, r: *Ring, next: u64) !void {
+        r.lead = try S.Lead.init(j.s.gpa, j.e, &r.link, j.s.lanes, j.s.context, next);
+        errdefer r.lead.deinit(j.s.gpa);
+        r.served = .{ .lead = &r.lead, .io = j.s.io };
         try r.served.start();
-        s.ring = r;
     }
 };
 

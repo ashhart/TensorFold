@@ -33,6 +33,7 @@ pub const ring = @import("cuda_ring.zig");
 test {
     _ = @import("cuda_explain_test.zig");
     _ = @import("cuda_ring_keep_test.zig");
+    _ = @import("cuda_ring_ask_test.zig");
     _ = @import("cuda_projection_many.zig");
     _ = @import("cuda_group_proj.zig");
     _ = @import("cuda_attention.zig");

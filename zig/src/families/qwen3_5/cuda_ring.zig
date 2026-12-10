@@ -20,3 +20,14 @@ pub const open = Impl.open;
 pub const close = Impl.close;
 pub const keptRows = Impl.keptRows;
 pub const slots = Impl.slots;
+
+/// TF_KV_SHARE as the prompt store reads it: unset, blank or 0 keep copies; a count or bad text counts as asked.
+pub fn kvShare() bool {
+    return (@import("core").kv_prompts.sharing() catch return true) > 0;
+}
+
+/// TF_STAGE_* on a family the ring does not serve: refused by name on every rank; null: no ring, or the family serves.
+pub fn other(comptime Family: type, asked: bool) ?[]const u8 {
+    if (!asked or comptime @hasField(Family.Options, "stage")) return null;
+    return "a stage ring (TF_STAGE_*) serves " ++ @import("cuda_native.zig").model_type ++ " checkpoints on CUDA so far: unset TF_STAGE_RANK";
+}

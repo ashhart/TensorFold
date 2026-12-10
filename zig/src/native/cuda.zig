@@ -275,6 +275,10 @@ fn openWith(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, asked: a
     var probe: Probe = .{ .a = a, .io = io, .ctx = &g.ctx, .held = held0, .weights = weights, .problem = problem };
     var opts: F.Options = .{ .context = @intCast(window), .drafts = o.drafts, .segments = segments, .slide = o.slide };
     if (comptime @hasField(F.Options, "stage")) opts.stage = @import("cuda_stage_ring.zig").ask(o);
+    if (@import("cuda_stage_ring.zig").other(F)) |why| { // TF_STAGE_RANK=0 on another family: not one engine silently
+        problem.* = why;
+        return null;
+    }
     if (!family_options.setBound(F, o, &opts, if (stamps) |*b| b else null, problem)) return null;
     if (@hasField(F.Options, "room")) opts.room = .{ .ctx = &probe, .read = Probe.read };
     if (admission.device_need > (admission.device.room() orelse 0)) {
