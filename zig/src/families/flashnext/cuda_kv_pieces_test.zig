@@ -48,7 +48,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const run = lanes.layout(40960, 256, head, 0);
             const l = try lanes.layoutPieces(40960, 256, head, 0);
             try t.expectEqual(@as(usize, 41), run.statePages());
-            try t.expectEqual(kv.groups.Pieces{ .n = 186, .pages = 37, .bytes = 288_993_792 }, l.pieces.?); // 48-row windows
+            // 48-row windows
+            try t.expectEqual(kv.groups.Pieces{ .n = 186, .pages = 37, .bytes = 288_993_792 }, l.pieces.?);
             try t.expectEqual(@as(usize, 37), l.statePages());
             try t.expectEqual(@as(u64, 0), l.run_bytes);
             try t.expectEqual(@as(u64, 31_457_280 + 23_838_720), l.outside);
@@ -127,7 +128,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 defer t.allocator.free(store);
                 try t.expect(p.pool.hold(store));
                 var i: u32 = 1;
-                while (i < count) : (i += 2) try p.pool.drop(i); // the store keeps every other page: no two free side by side
+                // the store keeps every other page: no two free side by side
+                while (i < count) : (i += 2) try p.pool.drop(i);
                 if (!pieced) {
                     try t.expectError(error.LaneMemory, p.open(1));
                     try t.expect(!p.fits(1));

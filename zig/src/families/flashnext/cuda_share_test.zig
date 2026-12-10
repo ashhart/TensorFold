@@ -399,7 +399,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .{ .share = null, .pages = "256", .tp = 1, .drafter = "df2", .refused = null }, // DFlash2 on pages
                 .{ .share = "4", .pages = "256", .tp = 1, .state = "1", .refused = error.FlashNextStatePagesWithShare },
                 .{ .share = "4", .pages = "256", .tp = 1, .cache = 0, .state = "1", .refused = null }, // off
-                .{ .share = null, .pages = "256", .tp = 1, .state = "1", .refused = null }, // pieces without TF_KV_SHARE
+                // pieces without TF_KV_SHARE
+                .{ .share = null, .pages = "256", .tp = 1, .state = "1", .refused = null },
             }) |c| {
                 for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass, c.state }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
                 const F = @import("cuda_launch.zig").native;
