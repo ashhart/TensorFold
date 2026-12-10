@@ -90,7 +90,7 @@ pub const Tokenizer = struct {
                             switch (w2) {
                                 0 => {
                                     const v = try readVarint(sub, &j);
-                                    if (f2 == 3 and v >= 1 and v <= 6) kind = @enumFromInt(@as(u32, @intCast(v)));
+                                    if (f2 == 3 and v >= 1 and v <= 6) kind = @fromBackingInt(@intCast(@as(u32, @intCast(v))));
                                 },
                                 2 => {
                                     const l2: usize = @intCast(try readVarint(sub, &j));

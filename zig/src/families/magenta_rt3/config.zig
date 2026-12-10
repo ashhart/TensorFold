@@ -63,7 +63,7 @@ pub const Role = enum(i32) {
     pub fn channelToken(self: Role) i32 {
         return switch (self) {
             .masked => @intCast(num_reserved_tokens),
-            else => @as(i32, @intCast(num_reserved_tokens + 1)) + @intFromEnum(self),
+            else => @as(i32, @intCast(num_reserved_tokens + 1)) + @backingInt(self),
         };
     }
 };

@@ -291,6 +291,46 @@ pub fn decodeStereoWav(gpa: std.mem.Allocator, bytes: []const u8) !StereoAudio {
     return .{ .rate = rate, .frames = out };
 }
 
+/// Windowed-sinc stereo resampler (Hann-windowed 16-tap radius with anti-alias cutoff on downsampling).
+pub fn resampleStereo(gpa: std.mem.Allocator, src: []const [2]f32, src_rate: u32, dst_rate: u32) ![][2]f32 {
+    if (src_rate == 0 or dst_rate == 0) return error.InvalidSampleRate;
+    if (src_rate == dst_rate) return gpa.dupe([2]f32, src);
+    if (src.len == 0) return gpa.alloc([2]f32, 0);
+    const ratio: f64 = @as(f64, @floatFromInt(src_rate)) / @as(f64, @floatFromInt(dst_rate));
+    const dst_len: usize = @max(@as(usize, 1), @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(src.len)) / ratio))));
+    const out = try gpa.alloc([2]f32, dst_len);
+    const cutoff: f64 = @min(1.0, 1.0 / ratio);
+    const half_width: f64 = 16.0 / cutoff;
+    const hw_i: isize = @intFromFloat(@ceil(half_width));
+    const src_len_i: isize = @intCast(src.len);
+
+    for (out, 0..) |*dst, i| {
+        const center = (@as(f64, @floatFromInt(i)) + 0.5) * ratio - 0.5;
+        const c_idx: isize = @intFromFloat(@floor(center));
+        const lo = @max(@as(isize, 0), c_idx - hw_i);
+        const hi = @min(src_len_i - 1, c_idx + hw_i);
+        var acc0: f64 = 0;
+        var acc1: f64 = 0;
+        var wsum: f64 = 0;
+        var k = lo;
+        while (k <= hi) : (k += 1) {
+            const x = center - @as(f64, @floatFromInt(k));
+            if (@abs(x) >= half_width) continue;
+            const win = 0.5 * (1.0 + @cos(std.math.pi * x / half_width));
+            const sx = x * cutoff;
+            const sinc = if (@abs(sx) < 1e-9) 1.0 else @sin(std.math.pi * sx) / (std.math.pi * sx);
+            const w = win * sinc * cutoff;
+            const s = src[@intCast(k)];
+            acc0 += w * s[0];
+            acc1 += w * s[1];
+            wsum += w;
+        }
+        const inv = if (wsum > 1e-9) 1.0 / wsum else 0.0;
+        dst.* = .{ @floatCast(acc0 * inv), @floatCast(acc1 * inv) };
+    }
+    return out;
+}
+
 /// Encode 48 kHz stereo PCM16 RIFF WAVE bytes.
 pub fn encodeStereoWav16(gpa: std.mem.Allocator, frames: []const [2]f32, rate: u32) ![]u8 {
     const data_len: u32 = @intCast(frames.len * 4);
@@ -369,4 +409,17 @@ test "fft960 round-trip and streaming stereo STFT/iSTFT exact reconstruction" {
     try t.expectEqual(@as(u32, 48000), dec.rate);
     try t.expectEqual(cfg.samples_per_frame, dec.frames.len);
     try t.expectApproxEqAbs(in_frame[100][0], dec.frames[100][0], 1e-4);
+
+    // Resampling 44.1 kHz -> 48 kHz preserves a 440 Hz tone accurately.
+    var s44: [4410][2]f32 = undefined;
+    for (&s44, 0..) |*dst, idx| {
+        const v: f32 = @floatCast(0.5 * @sin(2.0 * std.math.pi * 440.0 * @as(f64, @floatFromInt(idx)) / 44100.0));
+        dst.* = .{ v, -v };
+    }
+    const s48 = try resampleStereo(t.allocator, &s44, 44100, 48000);
+    defer t.allocator.free(s48);
+    try t.expectEqual(@as(usize, 4800), s48.len);
+    const mid_expected: f32 = @floatCast(0.5 * @sin(2.0 * std.math.pi * 440.0 * 2400.0 / 48000.0));
+    try t.expectApproxEqAbs(mid_expected, s48[2400][0], 1e-2);
+    try t.expectApproxEqAbs(-mid_expected, s48[2400][1], 1e-2);
 }
