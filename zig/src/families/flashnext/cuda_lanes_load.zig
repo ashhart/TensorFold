@@ -32,6 +32,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const in_pass = @import("cuda_lanes_snap.zig").NS(S).keepInPassSet();
             const decision = try @import("cuda_lanes_share.zig").NS(S).decide(try @import("core").kv_prompts.sharing(), page_tokens, o.tp, o.prompt_cache_gib, in_pass, use_dflash);
             const share = decision == .on;
+            const state_pages = try @import("cuda_kv_lanes.zig").NS(S).statePages();
+            if (state_pages and page_tokens == 0) return error.FlashNextStatePagesNeedKvPages;
+            if (state_pages and share) return error.FlashNextStatePagesWithShare; // a shared lane's states are its own
             // refused before stream, glue or capture loads: largest pass, wider at --parallel 1 on one rank
             const chunk = try @import("cuda_chunk.zig").NS(S).soloRows(try prompt.chunkRows(), o.one_stream and o.tp == 1);
             _ = try @import("cuda_modelopt_threads.zig").NS(S).configured(); // TF_FLASHNEXT_LOAD_THREADS, refused before any load
@@ -177,7 +180,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 own.kv.head = if (own.head) |h| .{ .draft_n = h.ids.len, .rows = own.engine.chunk } else null;
                 const head_bytes = if (own.head) |h| mtp.Draft.bytes(window, h.ids.len, own.engine.chunk, own.engine.heads) else 0;
                 const kvl = @import("cuda_kv_lanes.zig").NS(S);
-                const l = kvl.layout(o.context, page_tokens, own.kv.head, stream_bytes - own_seq_bytes - head_bytes);
+                const extra = stream_bytes - own_seq_bytes - head_bytes;
+                const l = if (state_pages) try kvl.layoutPieces(o.context, page_tokens, own.kv.head, extra) else kvl.layout(o.context, page_tokens, own.kv.head, extra);
                 // TF_KV_SHARE: each lane's states its own, none in the pool
                 own.kv.layout = if (share) kvl.ownStates(l) else l;
                 own.kv.share = share;

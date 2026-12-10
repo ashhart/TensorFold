@@ -645,6 +645,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_FLASHNEXT_SHARD_HEAD` | release, tool, test | other |
 | `TF_FLASHNEXT_SHARED_SIDE` | release, tool, test | other |
 | `TF_FLASHNEXT_SPLIT_DENSE` | release, tool, test | other |
+| `TF_FLASHNEXT_STATE_PAGES` | release, tool, test | other |
 | `TF_FLASHNEXT_TABLE_WARM` | release, tool, test | other |
 | `TF_FLASHNEXT_TEMPERATURE` | release, tool, test | other |
 | `TF_FLASHNEXT_TFQ3_MMA` | release, tool, test | other |
