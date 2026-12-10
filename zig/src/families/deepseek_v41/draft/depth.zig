@@ -23,7 +23,8 @@ pub const Settings = struct {
     code_accept: bool = false, // TF_DSV41_CODE_ACCEPT: expand high-acceptance short-context chains
     context_bucket: u64 = 2048, // TF_DSV41_GRAPH_BUCKET; short contexts only use its linear buckets
     plain_streams: usize = 0, // TF_DSV41_DRAFT_PLAIN_STREAMS: a round with this many active streams or more decodes plain; 0 = off
-    sampled_cal: bool = false, // TF_DSV41_SAMPLED_CAL: separate greedy (T=0) and sampled (T>0) calibration
+    sampled_cal: bool = false,
+    forespark: bool = false, // TF_DSV41_FORESPARK: bucket-aware work-conserving fractional joint allocator // TF_DSV41_SAMPLED_CAL: separate greedy (T=0) and sampled (T>0) calibration
 };
 
 /// [E(0) .. E(len)]: tokens a round verifying k drafts commits on average, into `out` (len + 1).
@@ -323,20 +324,27 @@ pub const Depth = struct {
             const cal = d.calForConst(a.sampled);
             for (a.conf[0..t.*], qb[0..t.*], 0..) |p, *q, j| q.* = cal.q(j, p);
             st.q1 = if (t.* > 0) qb[0] else null;
-            s.* = .{ .qs = qb[0..t.*], .least = if (t.* == 0 or (two and d.set.skip and a.first != null)) 0 else 1, .top = t.* };
+            const allow_zero = (two or d.set.forespark) and d.set.skip and a.first != null;
+            s.* = .{ .qs = qb[0..t.*], .least = if (t.* == 0 or allow_zero) 0 else 1, .top = t.* };
         }
-        const r = d.jointRate(asks.len + other_windows);
-        if (two) {
-            const tp = try d.gpa.alloc(?f64, asks.len);
-            defer d.gpa.free(tp);
-            const w = try d.gpa.alloc(f64, asks.len);
-            defer d.gpa.free(w);
-            for (asks, tp) |a, *x| x.* = try d.tpr(a.slot);
-            joint.weights(tp, d.set.fair, w);
-            for (slots, w) |*s, x| s.weight = x;
+        if (d.set.forespark) {
+            const n_win = asks.len + other_windows;
+            const fixed_ms = d.costs.draft + d.costs.slot * @as(f64, @floatFromInt(n_win -| 1));
+            _ = try joint.allocateForeSpark(d.gpa, slots, others, d.costs, fixed_ms, d.set.max_rows, 0.35, ks);
+        } else {
+            const r = d.jointRate(asks.len + other_windows);
+            if (two) {
+                const tp = try d.gpa.alloc(?f64, asks.len);
+                defer d.gpa.free(tp);
+                const w = try d.gpa.alloc(f64, asks.len);
+                defer d.gpa.free(w);
+                for (asks, tp) |a, *x| x.* = try d.tpr(a.slot);
+                joint.weights(tp, d.set.fair, w);
+                for (slots, w) |*s, x| s.weight = x;
+            }
+            _ = try joint.allocate(d.gpa, slots, others, d.costs, r, d.set.max_rows, ks);
+            try d.expand(asks, others, other_windows, ks);
         }
-        _ = try joint.allocate(d.gpa, slots, others, d.costs, r, d.set.max_rows, ks);
-        try d.expand(asks, others, other_windows, ks);
         var rows: u64 = others;
         var drafts: u64 = 0;
         var zero: u64 = 0;
