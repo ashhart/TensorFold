@@ -27,20 +27,20 @@ pub fn one(e: *Engine, s: *Stream, plan: Plan, windows: []const be.Window, out: 
             }
         }
     }
-    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows));
+    mark(e, windows);
     try b.verify(windows, out);
     return true;
 }
 
-/// A shared round's verify over windows that fit (preempting victims when supported); false when none run.
+/// The policy clock's verify mark (attribution builds), right before a verify (or its issue).
+pub fn mark(e: *Engine, windows: []const be.Window) void {
+    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows));
+}
+
+/// A shared round's windows that fit (preempting victims when supported), ready to verify; false when none run.
 pub fn shared(e: *Engine, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Verified, total: *u64) !bool {
     const b = e.backend;
-    const grow = b.vtable.grow orelse {
-        if (plans.*.len == 0) return false;
-        if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows.*));
-        try b.verify(windows.*, out.*);
-        return true;
-    };
+    const grow = b.vtable.grow orelse return plans.*.len > 0;
     var n: usize = 0;
     const len = plans.*.len;
     var i: usize = 0;
@@ -75,8 +75,5 @@ pub fn shared(e: *Engine, plans: *[]Plan, windows: *[]be.Window, out: *[]be.Veri
     plans.* = plans.*[0..n];
     windows.* = windows.*[0..n];
     out.* = out.*[0..n];
-    if (n == 0) return false;
-    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.verify, @import("policy_clock.zig").verifyKey(windows.*));
-    try b.verify(windows.*, out.*);
-    return true;
+    return n > 0;
 }
