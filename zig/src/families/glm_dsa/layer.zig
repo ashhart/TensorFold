@@ -215,6 +215,7 @@ pub fn denseMlp(K: *const Kernels, L: *const Layer, s: *const gpu.Scratch, e: mt
     const m = L.w.mlp.dense;
     const n = c.localDense();
     try linear(K, L, e, m.gate, L.groups[Layer.mlp_gate_g], x, c.hidden, ref(s.rot), ref(s.gu), 2 * n, rows);
+    if (m.gate == .trellis or m.up == .trellis) e.barrier();
     try linear(K, L, e, m.up, L.groups[Layer.mlp_up_g], x, c.hidden, ref(s.rot), .{ .buf = s.gu, .off = n * 4 }, 2 * n, rows);
     e.barrier();
     kn.siluMul(&K.k, e, ref(s.gu), .{ .width = n, .x_stride = 2 * n, .y_stride = n }, ref(s.act), rows);

@@ -38,16 +38,24 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
             e.queue = record.queue();
             e.context = 4;
             e.resident = null;
+            e.dflash = null;
             e.m.c = .{ .hidden = 64, .layers = 1, .vocab = 32, .experts = 4, .topk = 1, .heads = 2, .dense_inter = 128, .moe_inter = 128, .q_lora = 64, .kv_lora = 64, .i_heads = 1, .i_topk = 4 };
+            e.m.is_exl3 = false;
+            e.m.kv_fp8 = false;
+            e.m.dflash = null;
             try buffers.fill(&e.m);
             try buffers.fill(&e.m.K);
+            try buffers.fill(&e.m.K.exl3);
             try buffers.fill(&e.m.vocab.k);
+            e.m.vocab.embed_bf16 = null;
             try buffers.fill(&e.m.head);
             var layer: [1]g.layer.Layer = undefined;
             try buffers.fill(&layer[0].k);
             layer[0].cache = try buffers.take(4 * 1152);
             layer[0].index_cache = try buffers.take(4 * 256);
             layer[0].desc = try buffers.take(64);
+            layer[0].exl3 = null;
+            layer[0].kv_fp8 = false;
             e.m.layers = &layer;
             e.m.mtp = null;
             if (mtp) {
@@ -56,6 +64,8 @@ test "residency owner GLM DSA: actual scratch, packed weights, transport, MTP an
                 extra.cache = try buffers.take(4 * 1152);
                 extra.index_cache = try buffers.take(4 * 256);
                 extra.desc = null;
+                extra.exl3 = null;
+                extra.kv_fp8 = false;
                 e.m.mtp = extra;
             }
             var pair: @import("src/core/pair.zig").Pair = undefined;
