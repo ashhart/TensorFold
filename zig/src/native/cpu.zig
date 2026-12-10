@@ -42,6 +42,7 @@ pub fn chip(a: Allocator) ?[]const u8 {
 pub fn refusal(a: Allocator, o: api.Open) !?[]const u8 {
     if (try o.slideRefusal(a, "the CPU")) |why| return why;
     if (o.fsrRefusal("cpu")) |why| return why;
+    if (o.hcCascadeRefusal()) |why| return why;
     if (o.vision != null) return "--vision: the CPU engine reads text only";
     if (o.drafter != null) return "--drafter: the CPU engine runs plain decoding; serve without --drafter";
     if (o.speed_up != null) return "--speed-up: the CPU engine runs on one host";
@@ -107,4 +108,13 @@ test "the CPU engine refuses device-only flags before reading a checkpoint" {
     const why = (try refusal(a, slide)).?;
     defer a.free(why);
     try std.testing.expect(std.mem.startsWith(u8, why, "--slide"));
+    var cascade = base;
+    cascade.hc_cascade = "  adapter.safetensors  ";
+    try std.testing.expect(std.mem.startsWith(u8, (try refusal(a, cascade)).?, "--hc-cascade:"));
+    var mode = base;
+    mode.hc_cascade_phase_gated = false;
+    try std.testing.expect(std.mem.startsWith(u8, (try refusal(a, mode)).?, "--hc-cascade-mode:"));
+    var cascade_off = base;
+    cascade_off.hc_cascade = " off ";
+    try std.testing.expectEqual(@as(?[]const u8, null), try refusal(a, cascade_off));
 }

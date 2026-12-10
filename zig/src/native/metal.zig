@@ -88,6 +88,12 @@ const Host = struct {
         h.gpa.destroy(h);
     }
 };
+fn earlyHcCascadeRefusal(o: api.Open) ?[]const u8 {
+    if (std.mem.eql(u8, o.model_type, "fish_omni") or std.mem.eql(u8, o.model_type, "zonos3") or
+        std.mem.eql(u8, o.model_type, "kimi_k3") or std.mem.eql(u8, o.model_type, "kimi_k31"))
+        return o.hcCascadeRefusal();
+    return null;
+}
 /// The engine for `o.dir`, or null with `problem` set when no Metal engine reads the checkpoint.
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
     const report = @import("sys").optional_libraries.atBoundary();
@@ -99,6 +105,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (o.prompt_int8 or (o.rope_yarn != null and !q27_eng.isSenseNova(o.model_type))) {
         problem.* = if (o.prompt_int8) prompt_int8_refusal else "--rope-yarn: the Metal engine has no YaRN rope; serve without --rope-yarn";
+        return null;
+    }
+    if (earlyHcCascadeRefusal(o)) |why| {
+        problem.* = why;
         return null;
     }
     if (std.mem.eql(u8, o.model_type, "fish_omni")) return @import("drama_open.zig").openMetal(a, gpa, io, o, problem);
@@ -117,6 +127,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         qwen4.metal_tfq6.matches(gpa, io, o.dir, o.model_type) or qwen4.moe_quant.matches(gpa, io, o.dir, o.model_type) or qwen4.exlr8_release.matches(io, o.dir, o.model_type) or
         (std.mem.eql(u8, o.model_type, "qwen4_exp") and @import("qwen4_metal.zig").ownsQwen4Moe(a, io, o.dir)))
         return @import("qwen4_metal.zig").open(a, gpa, io, o, problem);
+    if (o.hcCascadeRefusal()) |why| {
+        problem.* = why;
+        return null;
+    }
     if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("qwen3_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "mistral_contrastive")) return @import("mistral_contrastive_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "hy_v4_flash")) return @import("hy4_metal.zig").open(a, gpa, io, o, problem);
@@ -301,6 +315,7 @@ fn refusal(a: Allocator, o: api.Open, dense: bool) !?[]const u8 {
     if (o.kv8) return "--kv-cache fp8 keeps fp8 caches on CUDA; the Metal engines keep bf16: serve without it";
     if (o.prompt_int8) return prompt_int8_refusal;
     if (o.loops != null and !std.mem.eql(u8, t, "dory") and !std.mem.eql(u8, t, "inkling2_loop")) return "--loops: Metal supports --loops for Qwen4 Loop4-HC checkpoints only; serve without it";
+    if (o.hcCascadeRefusal()) |why| return why;
     const supports_v3 = !mem_ctrl.useLegacyPocket() and metal_families.supportsV3Slide(t);
     if (!learners.supports(t) and !supports_v3) if (try o.slideRefusal(a, "Macs")) |why| return why;
     if (@import("qwen27_mtp.zig").refusal(o.mtp_drafts, o.mtp_confidence, o.drafter != null, metal_families.supportsQwenMtp(t, dense))) |why| return why;
@@ -565,4 +580,12 @@ test "qwen27 rope policy: --rope-yarn and resolved ceiling refusals" {
 
 test "--loops is refused by non-Qwen4 Metal families before any load" {
     try @import("loops_open_test.zig").check(refusal, open);
+}
+
+test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families before any load" {
+    try @import("loops_open_test.zig").checkHcCascade(refusal, open);
+}
+
+test "HC-Cascade Metal refusal: early and post-qwen4 families" {
+    try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
 }

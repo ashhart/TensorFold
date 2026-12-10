@@ -45,6 +45,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     const limits = @import("limits_sources.zig");
     for (std.enums.values(@import("moe_contract.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "moe-route-group-{t}", .{control}), try limits.moeGroup(a, @backingInt(control)));
     try add(a, &list, "loop4hc", @import("metal_loop4hc.zig").source());
+    try add(a, &list, "hc-cascade", @import("metal_hc_cascade.zig").source());
     for (0..2) |geometry| {
         var problem: cfg.Problem = .{};
         var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &problem);

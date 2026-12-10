@@ -246,5 +246,56 @@ pub fn Weights(comptime M: type, comptime Ex: type) type {
             enc.dispatchThreads(.{ .width = c.hidden, .height = rows }, .{ .width = 128 });
             enc.barrier();
         }
+
+        pub fn forwardRoutedOnly(s: *Self, g: anytype, layer: usize, x: anytype, picks: anytype, weights: anytype, acts: anytype, y: anytype) !void {
+            if (comptime NaxMoe != void) if (s.nax_moe) |*nax| {
+                if (layer >= nax.layers.items.len or x.rows == 0 or x.rows > nax.max_rows) return error.Qwen4RouterShape;
+                _ = try routing.checked(x, x.rows, g.c.hidden, .bf16);
+                _ = try routing.checked(picks, x.rows, g.c.top_k, .i32);
+                _ = try routing.checked(weights, x.rows, g.c.top_k, .bf16);
+                _ = try routing.checked(y, x.rows, g.c.hidden, .bf16);
+                const enc = try g.backend.commands.?.encoder();
+                nax.encodePreMatmul(enc, g, layer, x, picks, true);
+                nax.encodeGu(enc, g, layer, x, picks, true);
+                nax.encodeSwigluRot(enc, g, layer, x.rows, picks, true);
+                nax.encodeDown(enc, g, layer, x.rows, picks, true);
+                nax.encodeCombineMode(enc, g, layer, x.rows, y, y, picks, weights, y, false);
+                return;
+            };
+            const c = g.c;
+            const rows = x.rows;
+            const pairs = rows * c.top_k;
+            if (layer >= s.layers.len or rows == 0 or pairs * c.intermediate * 2 > s.plane) return error.Qwen4RouterShape;
+            _ = try routing.checked(x, rows, c.hidden, .bf16);
+            _ = try routing.checked(picks, rows, c.top_k, .i32);
+            _ = try routing.checked(weights, rows, c.top_k, .bf16);
+            _ = try routing.checked(y, rows, c.hidden, .bf16);
+            const down: @TypeOf(x) = .{ .buffer = s.work, .offset = 0, .rows = rows, .width = c.top_k * c.hidden, .kind = .f32, .allocation_bytes = try std.math.mul(usize, pairs, c.hidden * @sizeOf(f32)) };
+            const enc = try g.backend.commands.?.encoder();
+            const weights_buffer = s.layers[layer];
+            enc.useResource(weights_buffer, M.ResourceUsage.read);
+            var act = acts;
+            act.rows = pairs;
+            act.width = c.intermediate;
+            const plane_bytes = pairs * c.intermediate * 2;
+            const gate: @TypeOf(x) = .{ .buffer = s.work, .offset = 0, .rows = pairs, .width = c.intermediate, .kind = .bf16, .allocation_bytes = plane_bytes };
+            var up = gate;
+            up.offset = s.plane;
+            const desc_stride = c.experts * @sizeOf(Ex.ExpertDescriptor);
+            for ([_]@TypeOf(x){ gate, up }, 0..) |out, j| {
+                try Ex.encodeIndexed(&s.projections, enc, .{ .descriptors = .{ .buffer = weights_buffer, .offset = j * desc_stride }, .count = c.experts, .k = c.hidden, .n = c.intermediate }, view(x), view(out), s.scratch(), .{ .count = pairs, .x_stride = c.hidden, .y_stride = c.intermediate, .routes = .{ .ids = view(picks), .repeat = c.top_k } });
+                enc.barrier();
+            }
+            var at: usize = 0;
+            while (at < pairs) {
+                const count = @min(pairs - at, 128);
+                try g.swiglu(try gate.subRows(at, count), try up.subRows(at, count), try act.subRows(at, count));
+                at += count;
+            }
+            enc.barrier();
+            try Ex.encodeIndexed(&s.projections, enc, .{ .descriptors = .{ .buffer = weights_buffer, .offset = 2 * desc_stride }, .count = c.experts, .k = c.intermediate, .n = c.hidden }, view(act), view(down), s.scratch(), .{ .output = .f32, .count = pairs, .x_stride = c.intermediate, .y_stride = c.hidden, .routes = .{ .ids = view(picks) } });
+            enc.barrier();
+            try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, c.hidden, c.top_k, down, weights, y, true);
+        }
     };
 }
