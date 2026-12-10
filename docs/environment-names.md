@@ -92,9 +92,9 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `COUNT` | tool | other |
 | `CUDA_VISIBLE_DEVICES` | release, tool, test | other |
 | `DRAMA_LOAD_LIMIT_GB` | release, tool, test | other |
-| `DUMP_CONV_IN` | test | writes-content |
-| `DUMP_GN1` | test | writes-content |
-| `DUMP_L0B0` | test | writes-content |
+| `DUMP_CONV_IN` | tool | writes-content |
+| `DUMP_GN1` | tool | writes-content |
+| `DUMP_L0B0` | tool | writes-content |
 | `DYLD_FALLBACK_LIBRARY_PATH` | release, tool, test | loads |
 | `DYLD_LIBRARY_PATH` | release, tool, test | loads |
 | `FLASHNEXT_LOAD_LIMIT_GB` | release, tool, test | other |
