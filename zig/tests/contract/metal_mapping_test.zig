@@ -115,6 +115,7 @@ test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and o
     }
     try std.testing.expectEqual(@as(usize, 2), count);
     try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "flashnext ane fnext_ane_other", .threads = 64, .tg_memory = 0 }));
+}
 test "Metal launch map: GLM-5.3 single-Mac launches resolve; the M5 ones need tensor units" {
     var m5: usize = 0;
     var df2: usize = 0;
