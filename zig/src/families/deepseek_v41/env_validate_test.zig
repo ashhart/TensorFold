@@ -107,7 +107,7 @@ test "DeepSeek strict env: every switch refuses garbage and keeps 0, 1 and its e
 }
 
 test "DeepSeek strict env: the word forms belong to exactly the switches that read words on main" {
-    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "SAMPLED_CAL", "HYBRID_SPARK", "C1_CONCAVE_COPY", "COPY_LOGISTIC", "HYBRID_CONTAINS", "SPEC_DRAFT", "SPEC_NUCLEUS", "DRAFT_TEMP_ADAPT" };
+    const words = [_][]const u8{ "MHC_DEFER", "COEF_LATE", "LOOKUP", "LOOKUP_PLAN", "CODE_ACCEPT", "DRAFT_SKIP", "SAMPLED_CAL", "HYBRID_SPARK", "C1_CONCAVE_COPY", "COPY_LOGISTIC", "HYBRID_CONTAINS", "SPEC_DRAFT", "SPEC_NUCLEUS", "DRAFT_TEMP_ADAPT", "FORESPARK" };
     var toggles: usize = 0;
     for (e.rules) |r| if (r.scope == .dsv41 and r.kind == .toggle) {
         toggles += 1;
@@ -147,6 +147,9 @@ test "DeepSeek strict env: every numeric refusal is named, not defaulted or clam
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "1", true);
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "0", true);
     try check("TF_DSV41_DRAFT_TEMP_ADAPT", "2", false);
+    try check("TF_DSV41_FORESPARK", "1", true);
+    try check("TF_DSV41_FORESPARK", "0", true);
+    try check("TF_DSV41_FORESPARK", "2", false);
 }
 
 test "DeepSeek strict env: layer ranges, row buckets and image modes refuse ignored tails" {

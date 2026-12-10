@@ -224,6 +224,7 @@ pub fn depthSettings(get: *const fn ([*:0]const u8) ?[]const u8) !depth.Settings
         s.max_rows = @max(1, @min(v, costs_mod.max_rows));
     s.plain_streams = try @import("sys").environment.value(usize, "TF_DSV41_DRAFT_PLAIN_STREAMS", get("TF_DSV41_DRAFT_PLAIN_STREAMS"), s.plain_streams);
     s.sampled_cal = try @import("sys").environment.value(bool, "TF_DSV41_SAMPLED_CAL", get("TF_DSV41_SAMPLED_CAL"), s.sampled_cal);
+    s.forespark = try @import("sys").environment.value(bool, "TF_DSV41_FORESPARK", get("TF_DSV41_FORESPARK"), s.forespark);
     return s;
 }
 
