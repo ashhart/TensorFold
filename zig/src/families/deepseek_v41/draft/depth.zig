@@ -308,6 +308,7 @@ pub const Depth = struct {
             return;
         }
         const two = d.set.joint == 2;
+        const forespark = d.set.forespark and others == 0 and other_windows == 0;
         const qbuf = try d.gpa.alloc([slot_rows]f64, asks.len);
         defer d.gpa.free(qbuf);
         const slots = try d.gpa.alloc(joint.Slot, asks.len);
@@ -324,10 +325,10 @@ pub const Depth = struct {
             const cal = d.calForConst(a.sampled);
             for (a.conf[0..t.*], qb[0..t.*], 0..) |p, *q, j| q.* = cal.q(j, p);
             st.q1 = if (t.* > 0) qb[0] else null;
-            const allow_zero = (two or d.set.forespark) and d.set.skip and a.first != null;
+            const allow_zero = (two or forespark) and d.set.skip and a.first != null;
             s.* = .{ .qs = qb[0..t.*], .least = if (t.* == 0 or allow_zero) 0 else 1, .top = t.* };
         }
-        if (d.set.forespark) {
+        if (forespark) {
             const n_win = asks.len + other_windows;
             const fixed_ms = d.costs.draft + d.costs.slot * @as(f64, @floatFromInt(n_win -| 1));
             _ = try joint.allocateForeSpark(d.gpa, slots, others, d.costs, fixed_ms, d.set.max_rows, 0.35, ks);
