@@ -97,6 +97,61 @@ pub fn allocate(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, 
     return best;
 }
 
+fn bucketRows(r: u64) u64 {
+    for ([_]u64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |b| {
+        if (b >= r) return b;
+    }
+    return r;
+}
+
+/// Work-conserving bucket-aware fractional throughput joint allocator (TF_DSV41_FORESPARK=1).
+pub fn allocateForeSpark(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, fixed_ms: f64, max_rows: u64, bucket_blend: f64, ks: []usize) !f64 {
+    var base: u64 = shared;
+    var base_tok: f64 = 0.0;
+    var cands: std.ArrayList(Cand) = .empty;
+    defer cands.deinit(gpa);
+    var g: std.ArrayList(f64) = .empty;
+    defer g.deinit(gpa);
+    for (slots, ks, 0..) |s, *k, i| {
+        const lo = @min(s.least, s.top);
+        k.* = lo;
+        base += 1 + lo;
+        var surv: f64 = 1.0;
+        base_tok += 1.0;
+        for (0..lo) |j| {
+            surv *= s.qs[j];
+            base_tok += surv;
+        }
+        g.clearRetainingCapacity();
+        try gains(s.qs, lo, @max(lo, s.top), &g, gpa);
+        for (g.items, 0..) |x, j| try cands.append(gpa, .{ .neg = -x * s.weight, .slot = @intCast(i), .pos = @intCast(lo + j) });
+    }
+    std.mem.sort(Cand, cands.items, {}, before);
+    const room = if (max_rows > base) max_rows - base else 0;
+    const effMs = struct {
+        fn of(c: Costs, r: u64, blend: f64) f64 {
+            const cont = c.rowsMs(@intCast(r));
+            if (blend <= 0.0) return cont;
+            const bkt = c.rowsMs(@intCast(bucketRows(r)));
+            return (1.0 - blend) * cont + blend * bkt;
+        }
+    }.of;
+    var best_m: usize = 0;
+    var best_tps: f64 = base_tok / (effMs(costs, base, bucket_blend) + fixed_ms);
+    var acc_tok: f64 = base_tok;
+    for (0..@min(room, cands.items.len)) |i| {
+        acc_tok += -cands.items[i].neg;
+        const r = base + i + 1;
+        const tps = acc_tok / (effMs(costs, r, bucket_blend) + fixed_ms);
+        if (tps > best_tps + eps) {
+            best_m = i + 1;
+            best_tps = tps;
+        }
+    }
+    for (cands.items[0..best_m]) |c| ks[c.slot] += 1;
+    return best_tps;
+}
+
 /// Expand an allocation only when expected tokens / full round ms improves 1%; scans all row counts (nonconvex).
 pub fn expand(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, fixed_ms: f64, max_rows: u64, priced_rows: ?u64, ks: []usize) !usize {
     var rows: u64 = shared;
@@ -207,4 +262,20 @@ test "allocate equals brute force over every allocation" {
         try std.testing.expectApproxEqAbs(best, try objective(gpa, &slots, &ks, 1, costs, rate), 1e-9);
         try std.testing.expectApproxEqAbs(got, best, 1e-9);
     }
+}
+
+test "allocateForeSpark drops low-confidence slots and maximizes bucket-aware fractional throughput" {
+    const gpa = std.testing.allocator;
+    var verify = [_]f64{ 22, 26, 29, 33, 37, 42, 43, 47, 57, 58, 61, 66, 68, 74, 74, 75 };
+    const c: Costs = .{ .verify = &verify, .draft = 4.0, .slot = 0.2 };
+    const hi = [_]f64{ 0.95, 0.95, 0.95, 0.95, 0.95 };
+    const lo = [_]f64{ 0.05, 0.05, 0.05, 0.05, 0.05 };
+    const slots = [_]Slot{
+        .{ .qs = &hi, .least = 0, .top = 5 },
+        .{ .qs = &lo, .least = 0, .top = 5 },
+    };
+    var ks = [_]usize{ 0, 0 };
+    _ = try allocateForeSpark(gpa, &slots, 0, c, 4.2, 16, 0.35, &ks);
+    try std.testing.expect(ks[0] >= 4);
+    try std.testing.expectEqual(@as(usize, 0), ks[1]);
 }
