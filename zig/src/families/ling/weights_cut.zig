@@ -130,8 +130,9 @@ fn exl3(r: *Reader, module: []const u8, n: usize, k: usize, cut: Cut) !cuda.exl3
 
 /// A bf16 (or an EXL3 pack's fp16) linear cut by output rows, or by input columns, rounded to bf16 for the lanes.
 fn plain(r: *Reader, module: []const u8, n: usize, k: usize, cut: Cut) !Proj {
-    var b: [256]u8 = undefined;
-    const t = try r.ck.get(try std.fmt.bufPrint(&b, "{s}.weight", .{module}));
+    var wide: std.ArrayList(u8) = .empty;
+    defer wide.deinit(r.gpa);
+    const t = try r.plainWeight(module, n, k, &wide);
     if (!(t.is(.bf16, &.{ n, k }) or t.is(.f16, &.{ n, k }))) return error.UnexpectedTensor;
     var host: std.ArrayList(u8) = .empty;
     defer host.deinit(r.gpa);

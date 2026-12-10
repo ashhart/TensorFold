@@ -62,6 +62,9 @@ pub const Ffn = union(enum) { dense: Mlp, moe: Moe };
 
 pub const Layer = struct { index: u32, attn_norm: u64, mlp_norm: u64, mixer: Mixer, ffn: Ffn };
 
+/// The MTP layer's own tensors beside its MLA + MoE layer: the two input norms, eh_proj [hidden, 2 hidden], its norm.
+pub const Mtp = struct { enorm: u64, hnorm: u64, eh: Proj, norm: u64 };
+
 pub const Options = struct {
     globals: bool = true, // embedding, final norm and head
     experts: ?usize = null, // the first n routed experts of each MoE layer only (tests on a partial checkpoint)
@@ -78,6 +81,7 @@ pub const Weights = struct {
     norm: u64 = 0,
     head: ?Proj = null, // null when tied: the embedding's rows
     layers: []Layer = &.{},
+    mtp: ?Mtp = null, // loaded with the MTP layer (the last of `layers`)
 
     pub fn deinit(w: *Weights) void {
         w.drop(true);
@@ -270,6 +274,13 @@ const Loader = struct {
             .ffn = if (c.isMoe(i)) .{ .moe = try L.moe(i) } else .{ .dense = try L.mlp(try std.fmt.bufPrint(&b, "model.layers.{d}.mlp.", .{i}), .dense_gate) },
         };
     }
+
+    /// The MTP layer's own tensors: eh_proj whole on every rank (its output is the full residual row).
+    fn mtp(L: *Loader, i: u32) !Mtp {
+        const e = try L.small(i, .mtp_enorm, .bf16);
+        const h = try L.small(i, .mtp_hnorm, .bf16);
+        return .{ .enorm = e, .hnorm = h, .eh = try L.lin(i, .mtp_eh), .norm = try L.small(i, .mtp_final_norm, .bf16) };
+    }
 };
 
 /// Layer i's expert bias as fp32, refused by name when a routing group holds +inf and -inf (it scores NaN).
@@ -288,7 +299,7 @@ pub fn routerBias(r: *proj.Reader, i: u32) !u64 {
     return r.small(m, r.c.experts, .f32);
 }
 
-/// Backbone layers `layers` from `ck`, each tensor in its stored format; `stream` blocking. FP8 and NVFP4 are refused.
+/// Layers `layers` from `ck`, the MTP layer last, each tensor in its stored format; FP8 and NVFP4 are refused.
 pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, pack: *const cuda.modelopt.Packer, ck: *core.Checkpoint, c: Config, layers: []const u32, opts: Options) !Weights {
     if (c.quant == .fp8_block128 or c.quant == .nvfp4) {
         std.log.err("a {t} checkpoint: Ling on CUDA loads EXL3 packs (and bf16 for checks); FP8 and NVFP4 are not loaded yet", .{c.quant});
@@ -307,8 +318,9 @@ pub fn load(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, 
     const out = try gpa.alloc(Layer, layers.len);
     errdefer gpa.free(out);
     for (layers, out) |i, *l| {
-        if (i >= c.layers) return error.BadLayer;
+        if (i >= c.layers + c.mtp) return error.BadLayer;
         l.* = try L.layer(i);
+        if (i >= c.layers) w.mtp = try L.mtp(i);
         ck.release(); // a layer's pages out of the cache before the next: the GPU shares this memory
     }
     w.layers = out;
@@ -342,7 +354,16 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, why: *config.Wh
     const cwd = std.Io.Dir.cwd();
     const json = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "config.json" }), a, .limited(1 << 22));
     const hf = cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ dir, "hf_quant_config.json" }), a, .limited(1 << 22)) catch null;
-    const c = try config.parseWith(gpa, json, hf, why);
+    var c = try config.parseWith(gpa, json, hf, why);
     try kdaGeometry(&c, why);
-    return .{ .ck = try core.Checkpoint.openModel(gpa, io, dir), .c = c };
+    var ck = try core.Checkpoint.openModel(gpa, io, dir);
+    if (c.mtp == 0) c.mtp = mtpLayers(&ck, c.layers);
+    return .{ .ck = ck, .c = c };
+}
+
+/// MTP layers the config leaves out (Ling-3.2-flash declares none, yet ships one): 1 when layer `layers` has enorm.
+pub fn mtpLayers(ck: *core.Checkpoint, layers: u32) u32 {
+    var b: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(&b, "model.layers.{d}.enorm.weight", .{layers}) catch return 0;
+    return @intFromBool(ck.has(name));
 }

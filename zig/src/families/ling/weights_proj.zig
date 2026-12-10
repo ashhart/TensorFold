@@ -106,6 +106,22 @@ pub fn toBf16(v: f32) u16 {
     return @intCast((b + 0x7fff + ((b >> 16) & 1)) >> 16);
 }
 
+/// An e4m3fn code's value: bias 7, subnormals below exponent 1; 0x7f and 0xff are NaN.
+pub fn e4m3(code: u8) f32 {
+    const e: i32 = (code >> 3) & 15;
+    const m: f32 = @floatFromInt(code & 7);
+    const normal = (1 + m / 8) * std.math.pow(f32, 2, @floatFromInt(e - 7));
+    const v = if (code & 0x7f == 0x7f) std.math.nan(f32) else if (e == 0) m / 8 * 0x1p-6 else normal;
+    return if (code & 0x80 != 0) -v else v;
+}
+
+test "e4m3 codes: one, the largest normal (448), the smallest subnormal, negatives" {
+    try std.testing.expectEqual(@as(f32, 1), e4m3(0x38));
+    try std.testing.expectEqual(@as(f32, 448), e4m3(0x7e));
+    try std.testing.expectEqual(@as(f32, 0x1p-9), e4m3(0x01));
+    try std.testing.expectEqual(@as(f32, -1.5), e4m3(0xbc));
+}
+
 /// Element i of a bf16 or fp32 tensor.
 pub fn value(t: Tensor, i: usize) !f32 {
     return switch (t.dtype) {
@@ -222,7 +238,9 @@ pub const Reader = struct {
     }
 
     fn bf16(r: *Reader, module: []const u8, n: usize, k: usize) !Proj {
-        const t = try r.ck.get(try r.name(module, "weight"));
+        var wide: std.ArrayList(u8) = .empty;
+        defer wide.deinit(r.gpa);
+        const t = try r.plainWeight(module, n, k, &wide);
         // an EXL3 pack stores what it left unquantized as fp16: rounded to bf16 here, the lanes' plain format
         if (r.c.quant == .exl3 and t.is(.f16, &.{ n, k })) {
             var host: std.ArrayList(u8) = .empty;
@@ -235,6 +253,23 @@ pub const Reader = struct {
         }
         if (!t.is(.bf16, &.{ n, k })) return wrong(module, .bf16, t, n, k);
         return r.bf16Of(module, t, n, k);
+    }
+
+    /// `module`'s plain weight; an FP8 one, such as the MTP layer's g_proj in TFQ6 packs, is widened to bf16.
+    pub fn plainWeight(r: *Reader, module: []const u8, n: usize, k: usize, host: *std.ArrayList(u8)) !Tensor {
+        var t = try r.ck.get(try r.name(module, "weight"));
+        if (!t.is(.f8_e4m3, &.{ n, k })) return t;
+        const s = try r.ck.get(try r.name(module, "weight_scale_inv"));
+        const kb = (k + 127) / 128;
+        if (s.dtype != .f32 or s.numel() != (n + 127) / 128 * kb) return wrong(module, .fp8_block128, s, n, k);
+        try host.ensureTotalCapacity(r.gpa, n * k * 2);
+        for (0..n) |i| for (0..k) |j| {
+            const v = e4m3(t.bytes[i * k + j]) * try value(s, i / 128 * kb + j / 128);
+            host.appendSliceAssumeCapacity(std.mem.asBytes(&toBf16(v)));
+        };
+        t.dtype = .bf16;
+        t.bytes = host.items;
+        return t;
     }
 
     pub fn bf16Of(r: *Reader, module: []const u8, t: Tensor, n: usize, k: usize) !Proj {
