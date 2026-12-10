@@ -495,3 +495,86 @@ KERNEL(128) void fn_router_dpas_mm(global const ushort *X, global const int *W, 
     }
   }
 }
+
+#if !defined(FN_QWEN4_FP8) && !defined(FN_QWEN4_TFQ_ULTRA)
+// 128-GRF W4A16 HC up-mix (2D block reads/prefetch/writes, 1 barrier): Grid (FN_HIDDEN/64, ceil(R/32)), WG=256.
+KERNEL(256) void fn_hc_upmix_pre128(global const ushort *ACT, global const ushort *NORM, global const uint *W,
+                                    global const ushort *S, global const ushort *B, global ushort *MIXED, int R) {
+  const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int s = sg >> 2, n_loc = sg & 3;
+  const int m0 = (int)get_group_id(1) * 32;
+  const int nb_h = (int)get_group_id(0) * 4 + n_loc;
+  const int nb = s * (FN_HIDDEN / 16) + nb_h;
+  const int r_base = s * 8;
+  const int hnb = FN_WIDE * 2;
+  const int low_groups = FN_HC_RANK / 32;
+  local float sig_slm[4][4][4][128] __attribute__((aligned(64)));
+
+  __attribute__((opencl_unroll_hint)) for (int st = 0; st < 4; st++) {
+    intel_sub_group_2d_block_prefetch_16b_8r16x1c((global void *)NORM, hnb, R, hnb,
+                                                 (int2)(st * FN_HIDDEN + nb_h * 16, m0 + r_base));
+  }
+
+  float8 c0 = (float8)(0.0f), c1 = (float8)(0.0f), c2 = (float8)(0.0f), c3 = (float8)(0.0f);
+  __attribute__((opencl_unroll_hint)) for (int g = 0; g < low_groups; g++) {
+    ushort ab[64];
+    intel_sub_group_2d_block_read_16b_32r16x2c((global void *)ACT, FN_HC_RANK * 2, R, FN_HC_RANK * 2,
+                                               (int2)(g * 32, m0), ab);
+    const long tg = (long)nb * low_groups + g;
+    const uint4 w = intel_sub_group_block_read4(W + tg * 64);
+    const float sc = bf(intel_sub_group_block_read_us(S + tg * 16));
+    const float bi = bf(intel_sub_group_block_read_us(B + tg * 16));
+    int8 b0, b1;
+    unpack_q4_dpas(w.s0, w.s1, w.s2, w.s3, &b0, &b1);
+    for (int k = 0; k < 4; k++) {
+      const short8 a_lo = as_short8(vload8(0, ab + k * 8));
+      const short8 a_hi = as_short8(vload8(0, ab + 32 + k * 8));
+      const float8 xs = dpas32_8(a_lo, a_hi, ONES_BF16, ONES_BF16);
+      const float8 d = dpas32_8(a_lo, a_hi, b0, b1);
+      const float8 cur = (k == 0 ? c0 : (k == 1 ? c1 : (k == 2 ? c2 : c3)));
+      const float8 f = fma(xs, (float8)(bi), fma(d, (float8)(sc), cur));
+      if (k == 0) c0 = f;
+      else if (k == 1) c1 = f;
+      else if (k == 2) c2 = f;
+      else c3 = f;
+    }
+  }
+
+  float8 cv[4] = {c0, c1, c2, c3};
+  __attribute__((opencl_unroll_hint)) for (int k = 0; k < 4; k++) {
+    const float8 g = (float8)(rbf(tf_sigmoid(rbf(cv[k].s0))), rbf(tf_sigmoid(rbf(cv[k].s1))),
+                              rbf(tf_sigmoid(rbf(cv[k].s2))), rbf(tf_sigmoid(rbf(cv[k].s3))),
+                              rbf(tf_sigmoid(rbf(cv[k].s4))), rbf(tf_sigmoid(rbf(cv[k].s5))),
+                              rbf(tf_sigmoid(rbf(cv[k].s6))), rbf(tf_sigmoid(rbf(cv[k].s7))));
+    intel_sub_group_block_write8((local uint *)&sig_slm[s][n_loc][k][0], as_uint8(g));
+  }
+  barrier(CLK_LOCAL_MEM_FENCE);
+
+  ushort h0[8], h1[8], h2[8], h3[8];
+  intel_sub_group_2d_block_read_16b_8r16x1c((global void *)NORM, hnb, R, hnb, (int2)(0 * FN_HIDDEN + nb_h * 16, m0 + r_base), h0);
+  intel_sub_group_2d_block_read_16b_8r16x1c((global void *)NORM, hnb, R, hnb, (int2)(1 * FN_HIDDEN + nb_h * 16, m0 + r_base), h1);
+  intel_sub_group_2d_block_read_16b_8r16x1c((global void *)NORM, hnb, R, hnb, (int2)(2 * FN_HIDDEN + nb_h * 16, m0 + r_base), h2);
+  intel_sub_group_2d_block_read_16b_8r16x1c((global void *)NORM, hnb, R, hnb, (int2)(3 * FN_HIDDEN + nb_h * 16, m0 + r_base), h3);
+  const float8 g0 = as_float8(intel_sub_group_block_read8((const local uint *)&sig_slm[0][n_loc][s][0]));
+  const float8 g1 = as_float8(intel_sub_group_block_read8((const local uint *)&sig_slm[1][n_loc][s][0]));
+  const float8 g2 = as_float8(intel_sub_group_block_read8((const local uint *)&sig_slm[2][n_loc][s][0]));
+  const float8 g3 = as_float8(intel_sub_group_block_read8((const local uint *)&sig_slm[3][n_loc][s][0]));
+  ushort ob[8];
+  __attribute__((opencl_unroll_hint)) for (int j = 0; j < 8; j++) {
+    float total = rbf(g0[j] * bf(h0[j]));
+    total += rbf(g1[j] * bf(h1[j]));
+    total += rbf(g2[j] * bf(h2[j]));
+    total += rbf(g3[j] * bf(h3[j]));
+    ob[j] = to_bf(total * 0.25f);
+  }
+  const int mb = FN_HIDDEN * 2;
+  if (m0 + r_base + 8 <= R) {
+    intel_sub_group_2d_block_write_16b_8r16x1c((global void *)MIXED, mb, R, mb, (int2)(nb_h * 16, m0 + r_base), ob);
+  } else {
+    __attribute__((opencl_unroll_hint)) for (int j = 0; j < 8; j++) {
+      const int row = m0 + r_base + j;
+      if (row < R) MIXED[(long)row * FN_HIDDEN + nb_h * 16 + lane] = ob[j];
+    }
+  }
+}
+#endif

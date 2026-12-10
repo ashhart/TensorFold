@@ -471,6 +471,43 @@ KERNEL(256) void fn_moe_combine(global const float *MOE_DOWN, global const float
   OUT[(long)r * FN_HIDDEN + col] = total;
 }
 
+#ifndef FN_QWEN4_TFQ_ULTRA
+// 128-GRF vectorized FP32 MoE combine in exact ascending slot order: Grid (FN_HIDDEN/256, R), WG=128.
+KERNEL(128) void fn_moe_combine_128(global const float *MOE_DOWN, global const float *SH_OUT,
+                                    global const int *ACTIVE, global const int *ROW_LIST, global const float *WTS,
+                                    global float *OUT, int has_sh, int R) {
+  const int col = (int)get_group_id(0) * 256 + (int)get_local_id(0) * 2;
+  const int r = (int)get_group_id(1);
+  if (col >= FN_HIDDEN || r >= R) return;
+  int pair[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) pair[c] = ROW_LIST[(long)r * FN_EXPERT_SLOTS + c];
+  bool live[FN_TOPK];
+  bool on = true;
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    on = on && pair[c] >= 0;
+    live[c] = on;
+    if (!on) pair[c] = 0;
+  }
+  float w[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    const int slot = (ACTIVE[pair[c]] >> 10) & 0xF;
+    w[c] = WTS[(long)r * FN_EXPERT_SLOTS + (live[c] ? slot : 0)];
+  }
+  float2 md[FN_TOPK];
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++)
+    md[c] = vload2(0, MOE_DOWN + (long)pair[c] * FN_HIDDEN + col);
+  float2 total = (float2)(0.0f);
+  __attribute__((opencl_unroll_hint)) for (int c = 0; c < FN_TOPK; c++) {
+    if (live[c]) total = fma(md[c], (float2)(w[c]), total);
+  }
+  if (has_sh) {
+    const float2 sh = vload2(0, SH_OUT + (long)r * FN_HIDDEN + col);
+    total = fma(sh, (float2)(WTS[(long)r * FN_EXPERT_SLOTS + FN_TOPK]), total);
+  }
+  vstore2(total, 0, OUT + (long)r * FN_HIDDEN + col);
+}
+#endif
+
 #ifdef FN_QWEN4_FP8
 KERNEL(256) void fn_split_columns(global const ushort *X, global ushort *Y, int half_width) {
   const long r = get_group_id(1);
