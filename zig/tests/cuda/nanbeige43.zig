@@ -9,6 +9,12 @@ const writeNpy = @import("dots_tests.zig").writeNpy;
 
 const Case = struct { ids: []const u32, tap_rows: []const usize };
 
+fn readCase(gpu: check.Gpu, path: []const u8) !std.json.Parsed(Case) {
+    const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, gpu.gpa, .limited(1 << 20));
+    defer gpu.gpa.free(json);
+    return std.json.parseFromSlice(Case, gpu.gpa, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+}
+
 const Taps = struct {
     gpu: check.Gpu,
     s: cuda.Stream,
@@ -42,9 +48,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         return error.MissingArgument;
     }
     const a = gpu.gpa;
-    const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, args[1], a, .limited(1 << 20));
-    defer a.free(json);
-    const parsed = try std.json.parseFromSlice(Case, a, json, .{ .ignore_unknown_fields = true });
+    const parsed = try readCase(gpu, args[1]);
     defer parsed.deinit();
     const ids = parsed.value.ids;
     if (ids.len == 0 or ids.len > dense.model.round_rows) return error.BadOracleInput;
@@ -124,9 +128,7 @@ pub fn cache(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const a = gpu.gpa;
     const context = try std.fmt.parseInt(usize, args[2], 10);
     if (context != 2048 and context != 8192) return error.BadOracleInput;
-    const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, args[1], a, .limited(1 << 20));
-    defer a.free(json);
-    const parsed = try std.json.parseFromSlice(Case, a, json, .{ .ignore_unknown_fields = true });
+    const parsed = try readCase(gpu, args[1]);
     defer parsed.deinit();
     const case_ids = parsed.value.ids;
     if (case_ids.len < 2) return error.BadOracleInput;
@@ -166,4 +168,119 @@ pub fn cache(gpu: check.Gpu, args: []const [:0]const u8) !void {
     });
     if (!eq(u8, &uncut, &cut) or !eq(u8, &uncut, &warm) or !eq(u8, &cross_cold, &cross_warm))
         return error.LogitsDifferAfterReuse;
+}
+
+/// Compare native BF16 logit bytes across a real prompt batch and one-row decode.
+pub fn parity(gpu: check.Gpu, args: []const [:0]const u8) !void {
+    if (args.len < 2 or args.len > 3) {
+        std.debug.print("usage: tf-cuda-test nanbeige43-window-parity MODEL_DIR CASE.json [ROWS]\n", .{});
+        return error.MissingArgument;
+    }
+    const a = gpu.gpa;
+    const parsed = try readCase(gpu, args[1]);
+    defer parsed.deinit();
+    const case_ids = parsed.value.ids;
+    const count = if (args.len == 3) try std.fmt.parseInt(usize, args[2], 10) else case_ids.len;
+    if (count < 2 or count > 129 or case_ids.len == 0) return error.BadOracleInput;
+    const ids = try a.alloc(u32, count);
+    defer a.free(ids);
+    for (ids, 0..) |*id, i| id.* = case_ids[i % case_ids.len];
+
+    const opened = try family.native.open(a, gpu.io, gpu.ctx, args[0], null, .{
+        .context = 8192,
+        .drafts = false,
+        .lanes = 1,
+    });
+    defer opened.deinit(opened.ctx);
+    const d = opened.target;
+    try family.native.attach(opened.ctx, 1, 2);
+    try d.m.mapPages(d.e.s, 0, &.{0}, 0);
+    try d.m.mapPages(d.e.s, 1, &.{1}, 0);
+    const n = @min(ids.len, dense.model.round_rows);
+    const first = ids.len - n;
+    const row_bytes = d.m.g.vocab * 2;
+    const batched = try a.alloc(u8, n * row_bytes);
+    defer a.free(batched);
+    const serial = try a.alloc(u8, row_bytes);
+    defer a.free(serial);
+    try dense.pass.forward(family, d.e, &.{.{ .slot = 0, .p0 = 0, .tokens = ids }}, true, first, n);
+    try d.e.s.synchronize();
+    try cuda.memory.download(gpu.d, d.m.s.logits, batched);
+
+    var mismatch: ?usize = null;
+    var different: usize = 0;
+    for (ids, 0..) |_, p| {
+        try dense.pass.forward(family, d.e, &.{.{ .slot = 1, .p0 = p, .tokens = ids[p..][0..1] }}, false, 0, @intFromBool(p >= first));
+        if (p < first) continue;
+        try d.e.s.synchronize();
+        try cuda.memory.download(gpu.d, d.m.s.logits, serial);
+        const row = batched[(p - first) * row_bytes ..][0..row_bytes];
+        if (!std.mem.eql(u8, row, serial)) {
+            if (mismatch == null) mismatch = p;
+            different += 1;
+        }
+    }
+    std.log.info("Nanbeige prompt rows {d}, compared {d}: {d} differ in BF16 logits, first {any}", .{ ids.len, n, different, mismatch });
+    if (different != 0) return error.WindowLogitsDiffer;
+}
+
+const First = struct { ms: f64, id: u32 };
+
+fn firstToken(gpu: check.Gpu, opened: family.native.Loaded, ids: []const u32) !First {
+    var s = try lanes.Stream.init(gpu.gpa, .{
+        .id = "nanbeige43-ttft",
+        .prompt = ids,
+        .max_new = 1,
+        .eos = &.{166101},
+        .drafts = false,
+    });
+    defer s.deinit(gpu.gpa);
+    const b = opened.backend;
+    defer b.release(&s);
+    const start = std.Io.Clock.awake.now(gpu.io);
+    try b.prefill(&s);
+    const id = try b.read(try b.first(&s, ids.len));
+    const elapsed = start.durationTo(std.Io.Clock.awake.now(gpu.io));
+    return .{ .ms = @as(f64, @floatFromInt(elapsed.toNanoseconds())) / 1e6, .id = id };
+}
+
+/// Same loaded checkpoint, no prefix reuse, native prefill through first greedy token.
+pub fn ttft(gpu: check.Gpu, args: []const [:0]const u8) !void {
+    if (args.len != 3) {
+        std.debug.print("usage: tf-cuda-test nanbeige43-ttft MODEL_DIR CASE.json 2048|8192\n", .{});
+        return error.MissingArgument;
+    }
+    const a = gpu.gpa;
+    const context = try std.fmt.parseInt(usize, args[2], 10);
+    if (context != 2048 and context != 8192) return error.BadOracleInput;
+    const parsed = try readCase(gpu, args[1]);
+    defer parsed.deinit();
+    if (parsed.value.ids.len == 0) return error.BadOracleInput;
+    const ids = try a.alloc(u32, context - 1);
+    defer a.free(ids);
+    for (ids, 0..) |*id, i| id.* = parsed.value.ids[i % parsed.value.ids.len];
+    const opened = try family.native.open(a, gpu.io, gpu.ctx, args[0], null, .{
+        .context = context,
+        .drafts = false,
+        .lanes = 1,
+    });
+    defer opened.deinit(opened.ctx);
+    const d = opened.target;
+    try family.native.attach(opened.ctx, 0, d.m.perSlot());
+
+    const Mode = @TypeOf(d.m.g.prompt_attention);
+    for ([_]Mode{ .tiled, .segmented }) |mode| {
+        d.m.g.prompt_attention = mode;
+        _ = try firstToken(gpu, opened, ids);
+    }
+    var runs: [4]First = undefined;
+    for ([_]Mode{ .tiled, .segmented, .segmented, .tiled }, &runs) |mode, *row| {
+        d.m.g.prompt_attention = mode;
+        row.* = try firstToken(gpu, opened, ids);
+    }
+    const tiled_ms = (runs[0].ms + runs[3].ms) / 2;
+    const segmented_ms = (runs[1].ms + runs[2].ms) / 2;
+    std.log.info("TTFT context {d}, prompt {d}: tiled {d:.3} ms, segmented {d:.3} ms, ratio {d:.3}; ABBA {any}", .{
+        context, ids.len, tiled_ms, segmented_ms, segmented_ms / tiled_ms, runs,
+    });
 }
