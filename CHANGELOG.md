@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA EXL3: add mul1 4-bit prompt GEMMs, fused `rot_in` and fixed-K grouped tiles for EXL3 experts (RTX 5090 `+3.26%`, token-equal; 0 spills on sm_80..121) (#7366)
+
 - Qwen4: add the opt-in HC-Cascade v4.0 standalone adapter on host and Metal (`TF_HC_CASCADE_*`, Apple M5 Ultra 6/6 parity, picks unchanged) (#7451)
 
 - Hexagon: load the pinned Gemma 4 E4B IT Q4_0 GGUF from a file or a checkpoint directory through the shared Gemma loader (#7415)
