@@ -3,7 +3,7 @@ const std = @import("std");
 
 pub fn steps(b: *std.Build, cuda: *std.Build.Module, flashnext: *std.Build.Module, native: *std.Build.Module) void {
     b.step("test-flashnext-warm-host", "Actual CUDA warm image policy and lane admission without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{ "a reply's warm pass", "four concurrent streams all retain MTP", "eight concurrent streams all retain MTP" } })).step);
-    const pieces = b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{ "cuda_kv_pieces_test.", "cuda_kv_init_test." } }));
+    const pieces = b.addRunArtifact(b.addTest(.{ .root_module = flashnext, .filters = &.{ "cuda_kv_pieces_test.", "cuda_kv_init_test.", "cuda_lanes_verify_test.", "graph tail:", "window graph" } }));
     b.step("test-flashnext-state-pages-host", "State pieces, scattered-page lookahead and failed opens without devices").dependOn(&pieces.step);
     const rule_tests = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_lanes_draft_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
     var rule_imports = flashnext.import_table.iterator();
