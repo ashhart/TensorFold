@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "contract_call.h"
+#include "qk_rope_kernel.h"
 #include "qproj_request.h"
 #include "rms_request.h"
 #include "tf_scale_contract_rpc.h"
@@ -75,4 +76,20 @@ int tf_qproj_contract_run(uint64_t handle, const float *src, const unsigned char
 int tf_kvproj_contract_run(uint64_t handle, const float *src, const unsigned char *weight, float *dst,
                            int rows, int variant, int repetitions, uint64_t *cycles) {
     return run_projection(handle, src, weight, dst, rows, variant, repetitions, cycles, TF_KVPROJ_COLUMNS);
+}
+
+int tf_qk_rope_contract_run(uint64_t handle, const float *src, const float *weight, const float *trig, float *dst,
+                             int rows, int heads, int variant, int repetitions, uint64_t *cycles) {
+    if (!src || !weight || !trig || !dst || !cycles || !valid_qk_rope_request(rows, heads, variant, repetitions)) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    int count = rows * heads * TF_QK_ROPE_WIDTH;
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_qk_rope(handle, src, count, weight, TF_QK_ROPE_WIDTH,
+                                                   trig, rows * TF_QK_ROPE_WIDTH, dst, count,
+                                                   rows, heads, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
 }

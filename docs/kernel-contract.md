@@ -218,6 +218,17 @@ The V75 test runs one FP32 multiply per element. The input and scale are binary3
 
 `zig build test-hexagon-scale-host` runs the bit fixtures and planted controls without the SDK. On the board, the contract compares the grouped kernel with the scalar kernel on the same DSP. The shape cases cover Gemma’s 256- and 2,560-element embeddings, a two-row input and the four-element group boundaries. The controls drop a NaN, damage an output guard and change the last result by one bit. This scalar worker has no GPU launch grid or shared workgroup memory. [Device build and run instructions](../zig/tests/hexagon/sdk/README.md)
 
+### Hexagon Gemma 4 E4B query and key rotation
+
+The layer 0 fixture applies the ordered binary32 RMS baseline to each 256-value query or key head, then rotates
+split-half pairs using the selected position's FP32 sine and cosine coefficients. The two variants use the same
+multiply and addition order. The SDK-free gate checks all four one- and two-row shapes with 2 or 8 heads against
+an FP64 reference, with five grouped repeats and controls for rotation omission, adjacent pairing and position reuse.
+Each device invocation runs one fixture on the V75 scalar worker under FastRPC. The runner checks RPC success
+and output finiteness. Run all four shapes on the device, then compare the saved outputs across variants and
+against the FP64 reference.
+[Device build and run instructions](../zig/tests/hexagon/sdk/README.md#gemma-4-e4b-layer-0-query-and-key-normalization-and-rope)
+
 ## Adding a kernel
 
 1. Write its test type in `zig/tests/contract/` (Metal), `zig/tests/cuda/contract_*.zig` (CUDA),

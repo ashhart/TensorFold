@@ -8,4 +8,7 @@ interface tf_scale_contract_rpc : remote_handle64 {
                  rout unsigned long long cycles);
     long run_qproj(in sequence<float> input, in sequence<octet> weight, rout sequence<float> output,
                    in long rows, in long variant, in long repetitions, rout unsigned long long cycles);
+    long run_qk_rope(in sequence<float> input, in sequence<float> weight, in sequence<float> trig,
+                     rout sequence<float> output, in long rows, in long heads, in long variant,
+                     in long repetitions, rout unsigned long long cycles);
 };
