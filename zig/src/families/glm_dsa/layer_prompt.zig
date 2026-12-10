@@ -22,7 +22,7 @@ fn at(b: mtl.Buffer, row: u32, width: usize) Ref {
     return .{ .buf = b, .off = @as(usize, row) * width * 4 };
 }
 
-/// Dense projection for prompt windows: uses M5 split-K NAX for small chunks (<= 32 rows) and M5 64-row NAX for large chunks.
+/// Prompt dense projection: M5 split-K NAX for small chunks (<= 32 rows) and M5 64-row NAX for larger chunks.
 fn promptDense(K: *const ly.Kernels, e: mtl.ComputeEncoder, x: Ref, k: *const gpu.Packed, g: gpu.Groups, y: Ref, rows: u32, x_stride: usize, y_stride: usize, y_f32: bool) !void {
     if (K.k.dense_m5_prompt != null and @import("sys").c.getenv("GLM_DENSE_LEGACY") == null) {
         if (rows <= 32) {
