@@ -431,6 +431,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "nanbeige43-cache")) return @import("nanbeige43.zig").cache(gpu, rest);
     if (std.mem.eql(u8, cmd, "nanbeige43-oracle")) return @import("nanbeige43.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "gqa6-prompt-serial")) return @import("contract_paged_attn.zig").comparePromptSerial(gpu);
+    if (std.mem.eql(u8, cmd, "gqa6-prompt-pair")) return @import("contract_paged_pair.zig").compare(gpu);
     if (std.mem.eql(u8, cmd, "kernel-contract")) return contract_tests.run(gpu, rest);
     if (std.mem.eql(u8, cmd, "gb10-grouped-contract")) return @import("contract_gb10_many.zig").runAll(gpu);
     if (std.mem.eql(u8, cmd, "qmm-prefill-many-contract")) return qmm_prefill_many_contract.run(gpu);

@@ -313,18 +313,19 @@ pub fn ttft(gpu: check.Gpu, args: []const [:0]const u8) !void {
     try family.native.attach(opened.ctx, 0, d.m.perSlot());
 
     const Mode = @TypeOf(d.m.g.prompt_attention);
-    for ([_]Mode{ .tiled, .segmented }) |mode| {
+    for ([_]Mode{ .segmented, .segmented_pair }) |mode| {
         d.m.g.prompt_attention = mode;
         _ = try firstToken(gpu, opened, ids);
     }
     var runs: [4]First = undefined;
-    for ([_]Mode{ .tiled, .segmented, .segmented, .tiled }, &runs) |mode, *row| {
+    for ([_]Mode{ .segmented, .segmented_pair, .segmented_pair, .segmented }, &runs) |mode, *row| {
         d.m.g.prompt_attention = mode;
         row.* = try firstToken(gpu, opened, ids);
     }
-    const tiled_ms = (runs[0].ms + runs[3].ms) / 2;
-    const segmented_ms = (runs[1].ms + runs[2].ms) / 2;
-    std.log.info("TTFT context {d}, prompt {d}: tiled {d:.3} ms, segmented {d:.3} ms, ratio {d:.3}; ABBA {any}", .{
-        context, ids.len, tiled_ms, segmented_ms, segmented_ms / tiled_ms, runs,
+    for (runs[1..]) |row| if (row.id != runs[0].id) return error.GreedyTokenMismatch;
+    const segmented_ms = (runs[0].ms + runs[3].ms) / 2;
+    const pair_ms = (runs[1].ms + runs[2].ms) / 2;
+    std.log.info("TTFT context {d}, prompt {d}: segmented {d:.3} ms, paired {d:.3} ms, ratio {d:.3}; ABBA {any}", .{
+        context, ids.len, segmented_ms, pair_ms, pair_ms / segmented_ms, runs,
     });
 }
