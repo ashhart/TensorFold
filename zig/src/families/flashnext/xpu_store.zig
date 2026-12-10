@@ -202,6 +202,7 @@ pub const Dev = struct {
     kf_prefill: ?prefill.Kernels = null,
     base_mod: ze.H = null,
     kf_gdn_chunk: ?@import("xpu_gdn_chunk.zig").Kernels = null,
+    kf_sphc: ?@import("xpu_tp_sphc.zig").Kernels = null,
     staging: []u8 = &.{},
     staging_used: usize = 0,
     snap_staging: []u8 = &.{},

@@ -1,6 +1,13 @@
 //! Multi-GPU Level Zero P2P collectives (TP=1, 2, 4) on Intel Xe2 using cross-device events and a 4-slot P2P ring.
 const std = @import("std");
 const ze = @import("ze");
+const tp_sp = @import("tp_sp.zig");
+
+pub const SpSlice = tp_sp.SpSlice;
+pub const spSlice = tp_sp.spSlice;
+pub const RsPlan = tp_sp.RsPlan;
+pub const rsPlan = tp_sp.rsPlan;
+pub const RsSlices = tp_sp.RsSlices;
 
 pub const MAX_TP = 4;
 pub const RING_SLOTS = 4;
@@ -59,6 +66,7 @@ pub const Kernels = struct {
 pub const TpComm = struct {
     tp: usize,
     max_bytes: usize,
+    rs_cap: usize = 0,
     paired_f32: bool = false,
     send_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
     rs_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
@@ -94,10 +102,11 @@ pub const TpComm = struct {
 
         const send_bytes = c.max_bytes * @as(usize, if (paired_f32) 2 else 1);
         const rs_cap = (c.max_bytes / c.tp + 4095) / 4096 * 4096;
+        c.rs_cap = rs_cap;
         for (gpus, 0..) |*g, r| {
             for (0..RING_SLOTS) |s| {
-                c.send_buf[r][s] = try g.deviceAlloc(send_bytes);
-                c.rs_buf[r][s] = try g.deviceAlloc(rs_cap);
+                c.send_buf[r][s] = try g.deviceAllocUncompressed(send_bytes);
+                c.rs_buf[r][s] = try g.deviceAllocUncompressed(rs_cap);
             }
             const m = try g.module(tp_bin);
             c.mods[r] = m;
@@ -254,8 +263,15 @@ pub const TpComm = struct {
         return @ptrFromInt(@intFromPtr(c.currentSendBuf(r)) + c.max_bytes);
     }
 
-    fn readyEv(c: *TpComm, s: usize, r: usize) ze.H {
+    pub fn readyEv(c: *TpComm, s: usize, r: usize) ze.H {
         return c.events[(s * 2 + 0) * c.tp + r];
+    }
+
+    pub fn nextStep(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H) !usize {
+        if (c.step >= MAX_PIPE_STEPS) try c.syncAll(gpus, lists);
+        const s = c.step;
+        c.step += 1;
+        return s;
     }
 
     fn rsEv(c: *TpComm, s: usize, r: usize) ze.H {
@@ -498,5 +514,29 @@ pub const TpComm = struct {
                 }
             }
         }
+    }
+
+    pub fn spFits(c: *const TpComm, rows: usize, dims: usize) bool {
+        return tp_sp.spFits(c, rows, dims);
+    }
+
+    pub fn barrierEvents(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H) !void {
+        return tp_sp.barrierEvents(c, gpus, lists);
+    }
+
+    pub fn reduceScatterPushF32(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, rows: usize, dims: usize) !RsSlices {
+        return tp_sp.reduceScatterPushF32(c, gpus, lists, rows, dims, RING_SLOTS);
+    }
+
+    pub fn allGatherBf16Direct(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, bufs: []const *anyopaque, rows: usize, dims: usize) !void {
+        return tp_sp.allGatherBf16Direct(c, gpus, lists, bufs, rows, dims);
+    }
+
+    pub fn pushToRank0(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, src_rk1: *anyopaque, bytes: usize) !*anyopaque {
+        return tp_sp.pushToRank0(c, gpus, lists, src_rk1, bytes, RING_SLOTS);
+    }
+
+    pub fn broadcastRowBf16(c: *TpComm, gpus: []ze.Gpu, lists: []const ze.H, src_rk1: *anyopaque, dsts_rk0: []const *anyopaque, bytes: usize) !void {
+        return tp_sp.broadcastRowBf16(c, gpus, lists, src_rk1, dsts_rk0, bytes, RING_SLOTS);
     }
 };

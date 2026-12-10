@@ -308,6 +308,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `XPU_TP_SPIN` | Flash Next on XPU at TP=2: exactly `0` or `1`; default 0. `1` enables device-side cross-GPU spin AllReduce for small `<= 16`-row transfers using atomic sequence flags |
 | `XPU_TP_HC_FUSE` | Flash Next on XPU at TP=2: exactly `0` or `1`; default 0. `1` fuses the TP=2 spin AllReduce with hyper-connection writeback and RMSNorm on the decode/verify path (bit-exact with unfused) |
 | `XPU_GDN_CHUNK` | Flash Next on XPU: exactly `0` or `1`; default 0. `1` runs Gated DeltaNet prefill of 64 rows or more on the chunked-WY DPAS3 kernels (`fn_gdn_chunk.cl`) paired with 128-GRF zero-SLM `fn_gdn_front_fast` and `fn_gdn_norm_fast` |
+| `XPU_TP_SP_HC` | Flash Next on XPU at TP=2: exactly `0` or `1`; default 0. `1` runs sequence-parallel hyper-connection sublayers for `rows >= 64` (FP32 ReduceScatter + slice readout + BF16 AllGather of `mixed`, bit-exact with stock AllReduce) |
 | `TF_PREFILL_MIN` | With `--prefill-from`: whole prompt-token count a pull must reach past the Mac's own prefix; default 4096 |
 | `TF_PREFILL_CHUNK` | With `--prefill-from`: positive multiple of 16; a pulled prefix ends on this boundary; default 512 |
 | `TF_PREFILL_KEEP` | With `--prefill-from`: exactly `0` or `1`; keeps states built on a pulled prefix, marked remote, so a chat's next turn resumes on the Mac; default 1 |
