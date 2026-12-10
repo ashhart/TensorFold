@@ -9,8 +9,8 @@ const glue = @import("graph.zig").glue;
 
 /// The longest chain one round drafts (TF_LING_MTP_DRAFTS).
 pub const max_drafts = 6;
-/// Drafts a round by default: the depth that priced best on code, chat, agent and report prompts (results/s1-mtp.md).
-pub const default_drafts = 3;
+/// Drafts a round at most by default: deeper chains never priced ahead at TP=2 on the TFQ6 pack (results/s1-mtp.md).
+pub const default_drafts = 2;
 
 /// The MTP layer's graph over a view of the weights (its layer alone, its norm as `norm`) and its scratch.
 pub const Head = struct {
