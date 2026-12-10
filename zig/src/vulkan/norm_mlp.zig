@@ -1,11 +1,11 @@
 // Norm/SwiGLU build with -DUSE_BF16; binary_vec is bf16 by default (no defines); runtime has no CPU fallback.
 const std = @import("std");
-const c = @import("vk");
 const dispatch = @import("dispatch.zig");
 const memory = @import("memory.zig");
 const params = @import("stage1_params");
 const tensor = @import("tensor.zig");
 const Device = @import("device.zig").Device;
+const subgroup = @import("subgroup.zig");
 const Commands = @import("commands.zig").Commands;
 const add_fix = @import("add_fix.zig");
 const Buffer = memory.Buffer;
@@ -132,7 +132,7 @@ pub const NormMlp = struct {
             .dummy = try Buffer.init(dev, .device, dummy_bytes),
         };
         errdefer m.dummy.deinit();
-        const sg = dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT != 0 and dev.v11.subgroupSize >= 32;
+        const sg = subgroup.shuffle32(dev.features, dev.v11, dev.v13);
         m.norm_bf16 = try dispatch.Pipeline.init(dev, if (sg) shaders.norm_bf16_sg orelse shaders.norm_bf16 else shaders.norm_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer m.norm_bf16.deinit();
         m.add_bf16 = try dispatch.Pipeline.init(dev, addImage(shaders, fix, dev.v12.shaderDenormPreserveFloat32 != 0), .{ .bindings = 3, .push_bytes = add_push_bytes, .writes = 1 << 2 });
