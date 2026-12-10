@@ -106,6 +106,8 @@ fn bucketRows(r: u64) u64 {
 
 /// Work-conserving bucket-aware fractional throughput joint allocator (TF_DSV41_FORESPARK=1).
 pub fn allocateForeSpark(gpa: Allocator, slots: []const Slot, shared: u64, costs: Costs, fixed_ms: f64, max_rows: u64, bucket_blend: f64, ks: []usize) !f64 {
+    // Callers supply all-DSpark rounds: other windows' expected output is not modeled here.
+    std.debug.assert(shared == 0);
     var base: u64 = shared;
     var base_tok: f64 = 0.0;
     var cands: std.ArrayList(Cand) = .empty;
@@ -278,4 +280,64 @@ test "allocateForeSpark drops low-confidence slots and maximizes bucket-aware fr
     _ = try allocateForeSpark(gpa, &slots, 0, c, 4.2, 16, 0.35, &ks);
     try std.testing.expect(ks[0] >= 4);
     try std.testing.expectEqual(@as(usize, 0), ks[1]);
+}
+
+test "all-DSpark fractional objective equals brute force across floors, row caps and bucket blends" {
+    const gpa = std.testing.allocator;
+    var verify = [_]f64{ 22, 26, 29, 33, 37, 42, 43, 47, 57, 58, 61, 66, 68, 74, 74, 75 };
+    const costs: Costs = .{ .verify = &verify, .draft = 4.0 };
+    const reference = struct {
+        fn objective(slots: []const Slot, ks: []const usize, c: Costs, blend: f64) f64 {
+            var tokens: f64 = 0;
+            var rows: u64 = 0;
+            for (slots, ks) |s, k| {
+                rows += 1 + k;
+                tokens += 1;
+                var survival: f64 = 1;
+                for (s.qs[0..k]) |q| {
+                    survival *= q;
+                    tokens += survival;
+                }
+            }
+            var bucket = rows;
+            for ([_]u64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |b| {
+                if (b >= rows) {
+                    bucket = b;
+                    break;
+                }
+            }
+            const ms = (1 - blend) * c.rowsMs(@intCast(rows)) + blend * c.rowsMs(@intCast(bucket));
+            return tokens / (ms + c.draft);
+        }
+    }.objective;
+    var prng = std.Random.DefaultPrng.init(17);
+    const rnd = prng.random();
+    for (0..200) |_| {
+        var qs: [3][5]f64 = undefined;
+        var slots: [3]Slot = undefined;
+        var base: u64 = slots.len;
+        for (&slots, &qs) |*s, *q| {
+            for (q) |*x| x.* = rnd.float(f64);
+            s.* = .{ .qs = q, .least = rnd.uintLessThan(usize, 2), .top = 1 + rnd.uintLessThan(usize, 5) };
+            base += s.least;
+        }
+        const cap = base + rnd.uintLessThan(u64, 19 - base);
+        for ([_]f64{ 0, 0.35, 1 }) |blend| {
+            var ks: [3]usize = undefined;
+            const got = try allocateForeSpark(gpa, &slots, 0, costs, costs.draft, cap, blend, &ks);
+            var best = -std.math.inf(f64);
+            for (slots[0].least..slots[0].top + 1) |a| for (slots[1].least..slots[1].top + 1) |b| for (slots[2].least..slots[2].top + 1) |c| {
+                if (3 + a + b + c > cap) continue;
+                best = @max(best, reference(&slots, &.{ a, b, c }, costs, blend));
+            };
+            var rows: u64 = slots.len;
+            for (slots, ks) |s, k| {
+                try std.testing.expect(k >= s.least and k <= s.top);
+                rows += k;
+            }
+            try std.testing.expect(rows <= cap);
+            try std.testing.expectApproxEqAbs(best, reference(&slots, &ks, costs, blend), 1e-12);
+            try std.testing.expectApproxEqAbs(best, got, 1e-12);
+        }
+    }
 }
