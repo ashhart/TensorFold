@@ -525,6 +525,7 @@ pub const Fx = struct {
             const p = lane.pending orelse continue;
             const is_prefix = try tree.validatePath(if (p.is_tree) p.parents[0..p.rows] else null, p.rows, path);
             if (p.is_tree or !is_prefix) {
+                if (f.link != null) return error.TreesNotBuilt;
                 if (f.e.tail) |*t| t.clear();
                 try tree.keepTree(f.e, &lane.caches, p.tokens[0..p.rows], path, is_prefix);
                 lane.pending = null;
