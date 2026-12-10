@@ -254,6 +254,7 @@ pub fn retainedTapHost(b: *std.Build, target: std.Build.ResolvedTarget, test_ste
         },
     });
     engine.addImport("engine_api", api);
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = target, .optimize = .Debug }));
     _ = engineModules(b, target, metal, engine.import_table.get("kernel_sources").?, engine);
     const root = b.createModule(.{
         .root_source_file = b.path("zig/retained_taps_host.zig"),
