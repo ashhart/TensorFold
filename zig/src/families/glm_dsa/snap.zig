@@ -2,6 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const ly = @import("layer.zig");
+const df2 = @import("dflash2_types.zig");
 const R = @import("gpu.zig").max_rows;
 const Engine = @import("engine.zig").Engine;
 
@@ -56,6 +57,13 @@ fn copy(e: *Engine, i: u32, at: u32, buf: mtl.Buffer, out: bool) !void {
     const hid: usize = e.m.c.hidden * 4;
     const tail = (2 * R + @as(usize, i)) * hid;
     if (out) b.copy(e.xs, tail, buf, off, hid) else b.copy(buf, off, e.xs, tail, hid);
+    if (!out) if (e.dflash) |df| {
+        const ring_bytes: usize = @as(usize, df2.window_cap) * df2.kv_heads * df2.head_dim * 2;
+        for (0..df2.num_layers) |li| {
+            b.fill(df.slots[i].k_rings[li], 0, ring_bytes, 0);
+            b.fill(df.slots[i].v_rings[li], 0, ring_bytes, 0);
+        }
+    };
     b.end();
     cb.commit();
     cb.wait();
@@ -85,7 +93,7 @@ pub fn restore(e: *Engine, i: u32, id: u32) !void {
     try copy(e, i, s.at, s.buf, false);
     e.slots[i].len = s.at;
     if (e.dflash) |df| {
-        // Empty window [s.at, s.at): glm_df2_attend reads rings only in [ctx_begin, ctx_end), never stale slots.
+        // Rings were zeroed during the restore blit above; start fresh post-snapshot window at [s.at, s.at).
         df.slots[i].ctx_begin = s.at;
         df.slots[i].ctx_end = s.at;
     }

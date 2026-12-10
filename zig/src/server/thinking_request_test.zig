@@ -16,14 +16,14 @@ const Script = struct {
     count: usize = 0,
     emit: []const u32 = &.{2},
     name: []const u8 = "stub",
-    lower_off_effort: bool = false,
+    off_effort: ?[]const u8 = null,
 
     fn engine(s: *Script) api.Engine {
         return .{ .ctx = s, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
     }
     fn info(ctx: *anyopaque) api.Info {
         const s: *Script = @ptrCast(@alignCast(ctx));
-        return .{ .name = s.name, .context_window = 262144, .lower_off_effort = s.lower_off_effort };
+        return .{ .name = s.name, .context_window = 262144, .off_effort = s.off_effort };
     }
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const s: *Script = @ptrCast(@alignCast(ctx));
@@ -393,7 +393,7 @@ test "thinking request: GLM 5.3 glm-dsa off lowers Reasoning Effort to low unles
     const high_raw = try text.render(a, messages, .{ .enable_thinking = false, .reasoning_effort = "high" }, &problem);
     try t.expect(std.mem.indexOf(u8, high_raw.text, "Reasoning Effort: High") != null);
     const high_ids = try std.mem.concat(a, u32, &.{ try high_raw.encode(text, a, &problem), &.{301} });
-    var script: Script = .{ .name = "glm-dsa-exl3-zig", .lower_off_effort = true };
+    var script: Script = .{ .name = "glm-dsa-exl3-zig", .off_effort = "minimal" };
     const srv = try Server.init(t.allocator, t.io, script.engine(), text, .{
         .served_name = "m",
         .model_ids = &.{"m"},
