@@ -41,17 +41,13 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
     });
     host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract.runner })).step);
     host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract.embeddings })).step);
+    host_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_contract.checkpoint })).step);
     const runner = b.addExecutable(.{ .name = "tf-hexagon-contract", .root_module = contractModules(b, target, .ReleaseSafe).runner });
     b.step("hexagon-kernel-contract", "Build the Hexagon contract runner without a board or SDK").dependOn(&b.addInstallArtifact(runner, .{}).step);
 }
 
-fn contractModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) struct { runner: *std.Build.Module, embeddings: *std.Build.Module } {
+fn contractModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) struct { runner: *std.Build.Module, embeddings: *std.Build.Module, checkpoint: *std.Build.Module } {
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize });
-    const inspector = b.createModule(.{
-        .root_source_file = b.path("zig/src/cli/info_hexagon.zig"),
-        .target = target,
-        .imports = &.{.{ .name = "core", .module = core }},
-    });
     const embeddings = b.createModule(.{
         .root_source_file = b.path("zig/src/families/gemma4/gguf_embeddings.zig"),
         .target = target,
@@ -64,9 +60,20 @@ fn contractModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = core },
-            .{ .name = "hexagon_inspector", .module = inspector },
             .{ .name = "gemma_embeddings", .module = embeddings },
         },
     });
-    return .{ .runner = runner, .embeddings = embeddings };
+    const checkpoint = addCheckpoint(b, runner, target, optimize, core);
+    return .{ .runner = runner, .embeddings = embeddings, .checkpoint = checkpoint };
+}
+
+pub fn addCheckpoint(b: *std.Build, dest: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
+    const checkpoint = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/gemma4/gguf_checkpoint.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "core", .module = core }},
+    });
+    dest.addImport("gemma_gguf", checkpoint);
+    return checkpoint;
 }
