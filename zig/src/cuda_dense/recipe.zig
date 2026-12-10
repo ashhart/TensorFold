@@ -18,6 +18,8 @@ pub const Geometry = struct {
     mid: usize, // the MLP's inner width
     theta: ?f64 = null, // 1-D RoPE base (rope.zig's inverse frequencies on the device); null: no rotary positions
     inv_freq: ?[]const f32 = null, // the reference's own inverse frequencies, when its pow is not correctly rounded
+    /// Use the same segmented FP32 attention in prefill and verified windows.
+    prompt_attention: enum { tiled, segmented } = .tiled,
 
     pub fn qWidth(g: Geometry) usize {
         return g.heads * g.head_dim;

@@ -144,11 +144,41 @@ pub fn Pass(comptime R: type) type {
                 const qa = q + row0 * qw * 2;
                 const oa = out + row0 * qw * 2;
                 if (p.prompt) {
-                    try p.k.prompt(p.s, qa, kc, vc, oa, group[0].p0, rows, m.tableOf(group[0].slot), m.pageElems());
+                    switch (p.g.prompt_attention) {
+                        .tiled => try p.k.prompt(p.s, qa, kc, vc, oa, group[0].p0, rows, m.tableOf(group[0].slot), m.pageElems()),
+                        .segmented => try p.attendPrompt(sg, qa, oa, rows),
+                    }
                 } else {
                     try p.k.attend(p.s, sg, qa, x.po, x.pm, x.pl, oa, x.xs + row0 * (qw / 64) * 4, rows, m.chunks(), m.chunkBlocks());
                 }
                 row0 += rows;
+            }
+        }
+
+        /// Tile only the scratch, keeping the query row's causal position and its FP32 reductions.
+        fn attendPrompt(p: *const P, sg: kern.AttnSegs, q: u64, out: u64, rows: usize) !void {
+            const m = p.m;
+            const x = m.s;
+            var seg = sg; // a prompt always contains exactly one chain
+            const stride = p.g.qWidth() * 2;
+            var at: usize = 0;
+            while (at < rows) {
+                const n = @min(rows - at, mdl.round_rows);
+                seg.meta[0] = x.pos + at * @sizeOf(i32);
+                try p.k.attend(
+                    p.s,
+                    seg,
+                    q + at * stride,
+                    x.po,
+                    x.pm,
+                    x.pl,
+                    out + at * stride,
+                    x.xs,
+                    n,
+                    m.chunks(),
+                    m.chunkBlocks(),
+                );
+                at += n;
             }
         }
     };
