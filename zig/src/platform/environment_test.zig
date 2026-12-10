@@ -504,3 +504,14 @@ test "environment: the CPU engine's settings are refused only by a build that se
         try t.expect(std.mem.startsWith(u8, why, name));
     }
 }
+
+test "environment: EXL3 split count accepts the default boundaries and refuses 33" {
+    const name = "TF_EXL3_ROW_SPLIT_K";
+    try t.expectEqual(@as(?u64, null), try e.parse(name, null));
+    for ([_]u64{ 0, 1, 2, 3, 16, 32 }) |n| {
+        var buf: [8]u8 = undefined;
+        const raw = try std.fmt.bufPrint(&buf, "{d}", .{n});
+        try t.expectEqual(@as(?u64, n), try e.parse(name, raw));
+    }
+    try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
+}
