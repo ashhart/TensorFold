@@ -231,7 +231,6 @@ pub const Lane = struct {
             .reduce = undefined,
             .half = undefined,
             .clusters = capability_major >= 9,
-            .pdl = capability_major >= 9,
         };
         inline for (modes, 0..) |mode, mi| {
             l.fns[mi] = try loadTiles(mod, mode, false);
@@ -436,7 +435,7 @@ pub const Lane = struct {
         // fuse_split_n: a cluster call this wide on the fused form (row tile 64: the fused instance), one block a tile
         const fs = fp4_wide == null and l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and (hm != null or w.mode == .fp4);
         const base_blocks = rows_t * ((w.n + bn - 1) / bn);
-        const unfuse = fp4_wide == null and l.clusters and l.half_below != 0 and p.fused and !prompt and p.sk <= 8 and base_blocks <= 128;
+        const unfuse = fp4_wide == null and l.clusters and l.half_below != 0 and l.quarter_below != 0 and p.fused and !prompt and p.sk <= 8 and base_blocks <= 128;
         const use_fused = (p.fused or fs) and !unfuse;
         const use_cluster = (p.cluster and !fs) or unfuse;
         const hn = if (l.half_n != null) @import("qmmf_half.zig").index(w.mode) else null;
