@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: build and dispatch fused BF16 read-out tiles for the Qwen4-35B-A3B 256-wide low-rank shape via `flashnext_hcn_qwen4` (up to 1.53x faster on GB10, bit-equal) (#7411, carries #7381). Thanks to @philip-pentatonic.
+
 - GLM-5.3-Flash on CUDA can keep request-start snapshots with shared KV pages (`TF_GLM_REQUEST_STARTS=1` with `TF_KV_SHARE`): the snapshot owns only its tail, shared prefix pages stay untouched, and a resumed request matches a cold run (#5377). Thanks to @laidick for the request. Thanks @laidick for the report.
 
 - DeepSeek-V4.1: allow external packed Engram tables when a quantized checkpoint omits the source Engram embed tensors, preserving header, row-count, and optional full-shard SHA-256 verification (#7408, carries #7405). Thanks to @EugeneClaw.
