@@ -1,6 +1,7 @@
 //! One stream owns its KV prefix and recurrent frames; queue-ordered copies commit exactly the accepted row.
 const std = @import("std");
 const cfg = @import("config.zig");
+const tree_meta = @import("tree_meta.zig");
 const layout_ = @import("state_layout.zig");
 pub fn State(comptime B: type) type {
     return struct {
@@ -155,6 +156,27 @@ pub fn State(comptime B: type) type {
             s.poison();
             try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
             s.pos = s.base_pos + count;
+            s.rows = 0;
+            s.base_valid = false;
+            s.last_only_run = false;
+            s.phase = .ready;
+        }
+        /// Commit an accepted tree path after KV/index compaction; a prefix path equals keep(path.len).
+        pub fn checkKeepPath(s: *Self, path: []const u32) !void {
+            if (s.phase != .verified or path.len > s.rows or path.len > tree_meta.max_nodes or s.last_only_run) return error.Qwen4StatePhase;
+            for (path, 0..) |row_idx, i| {
+                if (row_idx >= s.rows or (i > 0 and row_idx <= path[i - 1])) return error.Qwen4KeepPath;
+            }
+        }
+        pub fn keepPath(s: *Self, path: []const u32) !void {
+            try s.checkKeepPath(path);
+            var compacted: [tree_meta.max_nodes]u32 = undefined;
+            for (path, 0..) |row_idx, i| compacted[i] = s.tokens[s.base_pos + row_idx];
+            const source = if (path.len == 0) @as(usize, 1) else @as(usize, path[path.len - 1]) + 2;
+            s.poison();
+            try s.backend.copy(s.buffer, s.layout.kv_bytes, s.buffer, s.layout.kv_bytes + source * s.layout.state_bytes, s.layout.state_bytes);
+            @memcpy(s.tokens[s.base_pos..][0..path.len], compacted[0..path.len]);
+            s.pos = s.base_pos + path.len;
             s.rows = 0;
             s.base_valid = false;
             s.last_only_run = false;

@@ -288,13 +288,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 if (n > l.e.o.window or n > tokens.len - count or w.positions.len != n or result.sampled.len != n or result.drafts.len != w.tokens.len or result.rows.len != 0) return error.Qwen4VerifyShape;
                 if (w.parents) |parents| {
                     if (parents.len != n) return error.Qwen4VerifyShape;
-                    for (parents, 0..) |parent, r| if (parent != @as(i32, @intCast(r)) - 1) return error.Qwen4TreeUnsupported;
+                    const info = @import("tree_meta.zig").TreeInfo.fromParents(parents) catch return error.Qwen4TreeUnsupported;
+                    if (!@import("tree_meta.zig").TreeInfo.isChain(parents)) try @import("tree_window.zig").admit(l.e, state, @import("tree_window.zig").maxDepth(&info));
+                    for (w.positions, 0..) |pos, r| if (pos != lane.slot.?.state.pos + @as(usize, @intCast(info.depths[r])) + 1) return error.Qwen4DrawPosition;
+                } else {
+                    for (w.positions, 0..) |pos, r| if (pos != lane.slot.?.state.pos + r + 1) return error.Qwen4DrawPosition;
                 }
-                for (w.positions, 0..) |pos, r| if (pos != lane.slot.?.state.pos + r + 1) return error.Qwen4DrawPosition;
                 try @import("draw_inputs.zig").check(l.e.c.vocab, w.positions, w.stream.sampling, w.masks);
                 tokens[count] = w.pending;
                 @memcpy(tokens[count + 1 ..][0..w.tokens.len], w.tokens);
-                segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n] };
+                segments[i] = .{ .state = &lane.slot.?.state, .tokens = tokens[count..][0..n], .parents = w.parents };
                 count += n;
             }
             if (comptime @hasDecl(D, "penalize")) {
@@ -325,7 +328,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 var all_greedy = @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, segments[0..windows.len]) and l.pens.len() == 0;
                 if (all_greedy) {
                     for (windows) |w| {
-                        if (!isGreedy(w.stream.sampling) or w.masks.len != 0) {
+                        if (!isGreedy(w.stream.sampling) or w.masks.len != 0 or @import("tree_window.zig").branching(w) != null) {
                             all_greedy = false;
                             break;
                         }
@@ -353,17 +356,16 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const l = self(p);
             if (windows.len != paths.len) return error.Qwen4VerifyShape;
             for (windows, paths) |w, path| {
-                if (path.len > w.rows()) return error.Qwen4KeepPath;
-                for (path, 0..) |row, i| if (row != i) return error.Qwen4KeepPath;
+                try @import("tree_window.zig").checkPath(w.parents, w.rows(), path);
                 _ = try l.find(w.stream);
             }
             if (windows.len > 1) {
                 try l.e.gpu.begin();
                 errdefer l.e.gpu.discard();
-                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+                for (windows, paths) |w, path| try l.e.keepPath((try l.find(w.stream)).slot.?, path);
                 try l.e.gpu.submit();
             } else {
-                for (windows, paths) |w, path| try l.e.keep((try l.find(w.stream)).slot.?, path.len);
+                for (windows, paths) |w, path| try l.e.keepPath((try l.find(w.stream)).slot.?, path);
             }
         }
         fn draft(_: *anyopaque, requests: []const be.DraftRequest) !void {

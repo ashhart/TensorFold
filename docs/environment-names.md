@@ -941,6 +941,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_QWEN4_EXPERT_BLOCKS_CHECK` | release, tool, test | logs |
 | `TF_QWEN4_FAST_PROJ` | release, tool, test | other |
 | `TF_QWEN4_FUSED_ARGMAX` | release, tool, test | other |
+| `TF_QWEN4_Q8_BACKBONE` | release, tool, test | other |
+| `TF_QWEN4_TREE` | release, tool, test | other |
 | `TF_QWEN4_LAZY_MAPS` | release, tool, test | other |
 | `TF_QWEN4_METAL_PROJECTION` | release, tool, test | other |
 | `TF_QWEN4_PROFILE` | release, tool, test | logs |

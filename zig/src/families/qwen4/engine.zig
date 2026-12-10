@@ -575,6 +575,7 @@ pub fn Engine(comptime G: type) type {
             if (!all) slot.has_logits = false;
             slot.phase.commit(count);
         }
+        pub const keepPath = @import("engine_tree.zig").keepPath;
         /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);

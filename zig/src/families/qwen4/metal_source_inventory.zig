@@ -65,15 +65,18 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
         }
         const hc = try @import("metal_hc.zig").source(a, .{ .hidden = c.hidden, .streams = c.streams });
         const ple = try @import("metal_ple.zig").source(a, &c);
+        try add(a, &list, try std.fmt.allocPrint(a, "ple-tree-{d}", .{geometry}), try @import("metal_ple.zig").treeSource(a, &c));
         for (std.enums.values(@import("hc_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "hc-{d}-{t}", .{ geometry, control }), try @import("hc_control_source.zig").source(a, hc, control));
         for (std.enums.values(@import("ple_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "ple-{d}-{t}", .{ geometry, control }), try @import("ple_control_source.zig").metal(a, ple, control));
         for ([_]@import("cuda_gdn.zig").Gate{ .silu, .sigmoid }) |gate| {
             const gdn = try @import("metal_gdn.zig").source(a, c.key_heads, c.value_heads, gate);
+            try add(a, &list, try std.fmt.allocPrint(a, "gdn-tree-{d}-{t}", .{ geometry, gate }), try @import("metal_gdn.zig").treeSource(a, c.key_heads, c.value_heads, gate));
             for (std.enums.values(@import("gdn_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "gdn-{d}-{t}-{t}", .{ geometry, gate, control }), try @import("gdn_control_source.zig").metal(a, gdn, control));
         }
         const qsa_g: @import("cuda_attention.zig").Geometry = .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget };
         const qsa = try @import("metal_attention_source.zig").source(a, qsa_g);
         try add(a, &list, try std.fmt.allocPrint(a, "qsa-mrope-{d}", .{geometry}), try @import("metal_attention_source.zig").mropeSource(a, qsa_g));
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-tree-{d}", .{geometry}), try @import("metal_attention_tree_source.zig").treeSource(a, qsa_g));
         const control = @import("qsa_control_source.zig");
         for (std.enums.values(control.Control)) |fault| {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-front-{d}-{t}", .{ geometry, fault }), try control.frontend(a, qsa, fault));

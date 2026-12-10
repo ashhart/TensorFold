@@ -549,13 +549,25 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             for (streams, 0..) |s, i| slots[i] = try b.slot(s);
             return b.ops.tapViewStacked(slots[0..streams.len], starts, counts);
         }
+        fn tapsRows(p: *anyopaque, s: *L.Stream, start: u64, rows: []const u32) !op.View {
+            const b = of(p);
+            return b.ops.tapViewRows(try b.slot(s), start, @intCast(rows.len), rows);
+        }
         fn cache(p: *anyopaque, s: *L.Stream) !u64 {
             const b = of(p);
             const at = try b.slot(s);
             const slots = b.ops.e.slots;
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
+        fn treeOk(p: *anyopaque, s: *L.Stream, max_depth: u32) bool {
+            const b = of(p);
+            const at = b.slot(s) catch return false;
+            @import("tree_window.zig").admit(b.ops.e, &at.state, max_depth) catch return false;
+            return true;
+        }
+        /// Tree drafting is wired only when the engine is tree-ready; otherwise the drafter stays on main's chain path.
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
+            if (@import("tree_window.zig").ready(b.ops.e)) return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .tree_ok = treeOk, .cache = cache, .taps_stacked = tapsStacked };
             return .{ .ptr = b, .taps = taps, .cache = cache, .taps_stacked = tapsStacked };
         }
     };

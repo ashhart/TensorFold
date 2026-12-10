@@ -65,6 +65,8 @@ const P = struct {
             if (profileEvery()) |every| g.profile = .{ .every = every };
             g.ple_readahead = pleReadahead();
             if (want_q8) g.enableQ8(a);
+            // TF_QWEN4_TREE=1 compiles tree verify; DFlash2 drafts a tree only where tree_window.admit allows it.
+            if (try @import("sys").environment.read(bool, "TF_QWEN4_TREE", false)) F.metal_gpu_tree.enableTree(&g, a);
             if (try @import("sys").environment.read(?u32, "TF_QWEN4_METAL_PROJECTION", null) != null) g.projection_body = .scalar;
             return g;
         }

@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn Batch(comptime S: type) type {
     return struct {
         const Self = @This();
-        pub const Segment = struct { state: *S, tokens: []const u32 };
+        pub const Segment = struct { state: *S, tokens: []const u32, parents: ?[]const i32 = null };
         items: []const Segment,
         last_only: bool = false,
         pub fn segments(b: *const Self) []const Segment {
@@ -24,6 +24,7 @@ pub fn Batch(comptime S: type) type {
         }
         pub fn begin(b: *Self) !void {
             _ = try b.count();
+            for (b.items) |item| if (item.parents) |par| try @import("tree_window.zig").checkSegment(item.state, item.tokens.len, par, b.last_only);
             if (comptime @hasDecl(S, "canBeginMode")) {
                 if (b.last_only and b.items.len == 1) {
                     try b.items[0].state.canBeginMode(b.items[0].tokens.len, true);
