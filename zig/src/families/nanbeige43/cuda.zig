@@ -32,9 +32,10 @@ pub const native = struct {
 
     const States = dense.backend.Dense(R).Snapshots;
     pub const snap_bytes = States.bytes;
-    pub const snap_save = States.save;
-    pub const snap_restore = States.restore;
-    pub const snap_drop = States.drop;
+    pub const snap_save = States.saveOpaque;
+    pub const snap_restore = States.restoreOpaque;
+    pub const snap_drop = States.dropOpaque;
+    pub const kept_view = States.View;
 };
 pub const keeps_copied_prefixes = true;
 pub const name = "Nanbeige4.3-3B";
