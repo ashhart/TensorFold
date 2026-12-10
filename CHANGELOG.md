@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next XPU: add opt-in pipelined DFlash2 commit and propose submission (`XPU_DF2_ASYNC=1`, default off) behind one host synchronization using device-reset ping-pong events, composing with shortlist widening and TP top-16 merge (#7352). Thanks to @tolewis.
+
 - GLM-5.3-Flash on CUDA, TP=2: opt-in `TF_GLM_PREFILL_TRACE=PATH` writes a per-rank cold-prefill stage ledger (attention, experts, MTP, exchanges, host gaps); tokens are unchanged, and unset keeps the untraced launches.
 
 - Flash Next CUDA: build and dispatch fused BF16 read-out tiles for the Qwen4-35B-A3B 256-wide low-rank shape via `flashnext_hcn_qwen4` (up to 1.53x faster on GB10, bit-equal) (#7411, carries #7381). Thanks to @philip-pentatonic.
