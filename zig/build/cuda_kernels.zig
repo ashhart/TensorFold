@@ -61,6 +61,20 @@ pub fn anyImage(ks: []const Kernel, sms: []const u8) bool {
     return false;
 }
 
+/// Comma-separated SASS profiles `k` emits for `sms` (e.g. `"80,86,110a,120a,121a"` or `"110a"`), or null if none.
+pub fn requiredProfiles(a: std.mem.Allocator, k: Kernel, sms: []const u8) !?[]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var it = std.mem.tokenizeScalar(u8, sms, ',');
+    while (it.next()) |sm| {
+        const p = profile(k, Target.parse(sm)) orelse continue;
+        if (out.items.len > 0) try out.append(a, ',');
+        try out.print(a, "{d}{s}", .{ p.number, if (p.arch_specific) "a" else "" });
+    }
+    if (out.items.len == 0) return null;
+    return try out.toOwnedSlice(a);
+}
+
 /// The torch-op replacements' qualification flags (runs/006): no contraction, no flush to zero.
 const torch_ops = &[_][]const u8{ "-O3", "--fmad=false", "--ftz=false" };
 
@@ -402,4 +416,27 @@ test "profile: arch_specific_min_sm opts Thor kernels into sm_110a without chang
         } else return error.MissingKernel;
         try std.testing.expectEqual(Profile{ .number = 110, .arch_specific = false }, profile(k, Target.parse("110")).?);
     }
+}
+
+test "requiredProfiles: formats per-kernel SM range and sm_<n>a profiles for release fatbins" {
+    const a = std.testing.allocator;
+    const release = "80,86,110,120,121";
+    const plain: Kernel = .{ .name = "p", .flags = &.{}, .min_sm = 80 };
+    const bw: Kernel = .{ .name = "bw", .flags = &.{}, .arch_specific = true, .min_sm = 80 };
+    const thor_opt: Kernel = .{ .name = "ta", .flags = &.{}, .arch_specific = true, .arch_specific_min_sm = 110, .min_sm = 80 };
+    const thor_only: Kernel = .{ .name = "to", .flags = &.{}, .arch_specific = true, .arch_specific_min_sm = 110, .min_sm = 110, .max_sm = 110 };
+    const volta: Kernel = .{ .name = "v", .flags = &.{}, .min_sm = 70, .max_sm = 70 };
+    const p_got = (try requiredProfiles(a, plain, release)).?;
+    defer a.free(p_got);
+    try std.testing.expectEqualStrings("80,86,110,120,121", p_got);
+    const bw_got = (try requiredProfiles(a, bw, release)).?;
+    defer a.free(bw_got);
+    try std.testing.expectEqualStrings("80,86,110,120a,121a", bw_got);
+    const ta_got = (try requiredProfiles(a, thor_opt, release)).?;
+    defer a.free(ta_got);
+    try std.testing.expectEqualStrings("80,86,110a,120a,121a", ta_got);
+    const to_got = (try requiredProfiles(a, thor_only, release)).?;
+    defer a.free(to_got);
+    try std.testing.expectEqualStrings("110a", to_got);
+    try std.testing.expectEqual(@as(?[]u8, null), try requiredProfiles(a, volta, release));
 }
