@@ -47,6 +47,8 @@ pub const Options = struct {
     hc_cascade: ?[]const u8 = null,
     hc_cascade_phase_gated: ?bool = null,
     ane_columns: u32 = 0,
+    unmapped: bool = false,
+    expert_cache_bytes: u64 = 0,
 };
 pub fn prefillWindow(o: Options) usize {
     return if (o.prefill_window > 0) @min(o.prefill_window, o.capacity) else o.window;

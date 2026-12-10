@@ -253,19 +253,16 @@ pub fn Ops(comptime G: type) type {
             o.trace_layer = if (b == .readout) null else layer;
             o.trace_scope = hcScope(b);
             const mark = o.scratch.used;
-            const low = try o.take(h.rows, o.model.c.lowrank);
-            const mixed = try o.take(h.rows, o.model.c.hidden);
-            const inj: ?Tensor = if (inject) try o.take(h.rows, o.model.c.streams) else null;
+            const low, const mixed = .{ try o.take(h.rows, o.model.c.lowrank), try o.take(h.rows, o.model.c.hidden) };
+            const inj: ?Tensor, const hc_w = .{ if (inject) try o.take(h.rows, o.model.c.streams) else null, o.hc(layer, b) };
+            const up_t: ?Tensor = if (h.rows >= 32 and hc_w.up.params.format == .mlx4 and o.model.c.quant.mode == .exl3) try o.take(@min(h.rows, 128), o.model.c.wide()) else null;
             if (o.pre_normed) {
                 o.pre_normed = false;
-                if (comptime @hasDecl(G, "hcFusedPreNormed")) {
-                    if (try o.gpu.hcFusedPreNormed(o.hc(layer, b), h.rows, low, mixed, inj)) {
-                        return .{ .mixed = try o.finishMix(mixed), .injection = inj };
-                    }
-                }
+                if (comptime @hasDecl(G, "hcFusedPreNormed")) if (try o.gpu.hcFusedPreNormed(hc_w, h.rows, low, mixed, inj, up_t))
+                    return .{ .mixed = try o.finishMix(mixed), .injection = inj };
             }
             const normed = try o.take(h.rows, h.width);
-            if (!try o.gpu.hcFused(o.hc(layer, b), h, normed, low, mixed, inj, o.model.c.eps)) {
+            if (!try o.gpu.hcFused(hc_w, h, normed, low, mixed, inj, up_t, o.model.c.eps)) {
                 try o.scratch.rewind(mark);
                 return null;
             }
@@ -280,15 +277,13 @@ pub fn Ops(comptime G: type) type {
             return h;
         }
         pub fn writebackNext(o: *Self, h: Tensor, branch: Tensor, injection: Tensor, next_layer: usize, next_b: graph.Boundary) !Tensor {
-            if (comptime @hasDecl(G, "hcWritebackNorm")) {
-                if (o.trace == null) {
-                    try o.at(o.part);
-                    if (try o.gpu.hcWritebackNorm(h, branch, injection, o.hc(next_layer, next_b).norm, o.model.c.eps)) {
-                        o.pre_normed = true;
-                        return h;
-                    }
+            if (comptime @hasDecl(G, "hcWritebackNorm")) if (o.trace == null) {
+                try o.at(o.part);
+                if (try o.gpu.hcWritebackNorm(h, branch, injection, o.hc(next_layer, next_b).norm, o.model.c.eps)) {
+                    o.pre_normed = true;
+                    return h;
                 }
-            }
+            };
             return o.writeback(h, branch, injection);
         }
         pub fn denseProject(o: *Self, layer: usize, p: graph.Projection, x: Tensor) !Tensor {
@@ -508,50 +503,66 @@ pub fn Ops(comptime G: type) type {
             try o.note(null, "", "head", y);
             return y;
         }
+        fn projectTwo(o: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor) ![2]Tensor {
+            if (comptime @hasDecl(G, "projectPair")) {
+                const mark = o.scratch.used;
+                const y0, const y1 = .{ try o.take(x.rows, @intCast(w0.params.n)), try o.take(x.rows, @intCast(w1.params.n)) };
+                if (try o.gpu.projectPair(w0, w1, x, y0, y1)) return .{ y0, y1 };
+                try o.scratch.rewind(mark);
+            }
+            return .{ try o.project(w0, x), try o.project(w1, x) };
+        }
         pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
-            if (comptime @hasDecl(G, "routedFused")) {
-                if (l.dense) |dense| if (l.router) |rw| if (l.shared_router) |srw| {
-                    const mark = o.scratch.used;
-                    const logits = try o.take(x.rows, o.model.c.experts);
-                    const shared_gate = try o.take(x.rows, 1);
-                    const shared_act = try o.take(x.rows, o.model.c.intermediate);
-                    const shared = try o.take(x.rows, x.width);
-                    const y = try o.take(x.rows, x.width);
-                    const top = o.model.c.top_k;
-                    const picks = try o.scratch.take(x.rows, top, .i32);
-                    const weights = try o.take(x.rows, top);
-                    try o.at(.experts);
-                    if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_act, shared, picks, weights, y)) return y;
-                    try o.scratch.rewind(mark);
-                };
-            }
+            if (comptime @hasDecl(G, "routedFused")) if (l.dense) |dense| if (l.router) |rw| if (l.shared_router) |srw| {
+                const mark, const top = .{ o.scratch.used, o.model.c.top_k };
+                const logits, const shared_gate = .{ try o.take(x.rows, o.model.c.experts), try o.take(x.rows, 1) };
+                const streaming = (comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3();
+                const shared_g: ?Tensor, const shared_u: ?Tensor = if (streaming) .{ try o.take(x.rows, o.model.c.intermediate), try o.take(x.rows, o.model.c.intermediate) } else .{ null, null };
+                const shared_act, const shared, const y = .{ try o.take(x.rows, o.model.c.intermediate), try o.take(x.rows, x.width), try o.take(x.rows, x.width) };
+                const picks, const weights = .{ try o.scratch.take(x.rows, top, .i32), try o.take(x.rows, top) };
+                try o.at(.experts);
+                if (try o.gpu.routedFused(layer, rw, srw, dense, x, logits, shared_gate, shared_g, shared_u, shared_act, shared, picks, weights, y)) return y;
+                try o.scratch.rewind(mark);
+            };
             try o.at(.router);
-            const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
-            return o.routedWithLogits(layer, x, logits);
+            const rw = l.router orelse return error.Qwen4RoutedLayer;
+            if (comptime @hasDecl(G, "projectPair")) {
+                const logits, const shared_gate = try o.projectTwo(rw, l.shared_router orelse return error.Qwen4RoutedLayer, x);
+                return o.routedWithGates(layer, x, logits, shared_gate);
+            }
+            return o.routedWithLogits(layer, x, try o.project(rw, x));
         }
         pub fn routedWithLogits(o: *Self, layer: usize, x: Tensor, logits: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
-            const shared_gate = try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x);
+            return o.routedWithGates(layer, x, logits, try o.project(l.shared_router orelse return error.Qwen4RoutedLayer, x));
+        }
+        fn routedWithGates(o: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor) !Tensor {
+            const l = o.model.layers[layer];
             try o.at(.shared_expert);
             const shared = if (l.dense) |dense| blk: {
-                const gu = try o.swiglu(try o.project(dense.gate, x), try o.project(dense.up, x));
+                const gu = act_blk: {
+                    if (comptime @hasDecl(G, "sharedGuSwiglu")) {
+                        const mark = o.scratch.used;
+                        const act_t = try o.take(x.rows, @intCast(dense.gate.params.n));
+                        if (try o.gpu.sharedGuSwiglu(dense.gate, dense.up, x, act_t)) break :act_blk act_t;
+                        try o.scratch.rewind(mark);
+                    }
+                    const g_t, const u_t = try o.projectTwo(dense.gate, dense.up, x);
+                    break :act_blk try o.swiglu(g_t, u_t);
+                };
                 break :blk try o.project(dense.down, gu);
             } else blk: {
                 if (!@hasDecl(G, "sharedExpertForward")) return error.Qwen4RoutedLayer;
                 const out = try o.take(x.rows, x.width);
-                const act = try o.take(x.rows, o.model.c.intermediate);
-                try o.gpu.sharedExpertForward(layer, x, act, out);
+                try o.gpu.sharedExpertForward(layer, x, try o.take(x.rows, o.model.c.intermediate), out);
                 break :blk out;
             };
-            const y = try o.take(x.rows, x.width);
-            const top = o.model.c.top_k;
-            const picks = try o.scratch.take(x.rows, top, .i32);
-            const weights = try o.take(x.rows, top);
-            const expert_out = try o.take(x.rows, top * x.width);
-            const acts = try o.take(x.rows, top * o.model.c.intermediate);
+            const y, const top = .{ try o.take(x.rows, x.width), o.model.c.top_k };
+            const picks, const weights = .{ try o.scratch.take(x.rows, top, .i32), try o.take(x.rows, top) };
+            const expert_out, const acts = .{ try o.take(x.rows, top * x.width), try o.take(x.rows, top * o.model.c.intermediate) };
             const moe = @import("moe_quant.zig");
             try moe.geometry(o.model.c);
             try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
@@ -564,10 +575,8 @@ pub fn Ops(comptime G: type) type {
         }
         pub fn routedOnly(o: *Self, layer: usize, x: Tensor, picks: Tensor, weights: Tensor) !Tensor {
             if (!@hasDecl(G, "expertsRoutedOnly")) return error.Qwen4RoutedLayer;
-            const y = try o.take(x.rows, x.width);
-            const top = o.model.c.top_k;
-            const expert_out = try o.take(x.rows, top * x.width);
-            const acts = try o.take(x.rows, top * o.model.c.intermediate);
+            const y, const top = .{ try o.take(x.rows, x.width), o.model.c.top_k };
+            const expert_out, const acts = .{ try o.take(x.rows, top * x.width), try o.take(x.rows, top * o.model.c.intermediate) };
             const moe = @import("moe_quant.zig");
             try moe.geometry(o.model.c);
             try moe.shape(x, x.rows, o.model.c.hidden, .bf16);
@@ -584,8 +593,8 @@ pub fn Ops(comptime G: type) type {
             o.ane = null;
             try o.scratch.rewind(o.layer_mark);
             o.finished += 1;
-            // A commit every few layers starts the device while later layers encode; the profile makes its own splits.
-            if (comptime @hasDecl(G, "flush_every")) if (o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
+            // A commit every few layers starts the device while later layers encode; streaming EXL3 flushes per layer.
+            if (comptime @hasDecl(G, "flush_every")) if (!((comptime @hasDecl(G, "isStreamingExl3")) and o.gpu.isStreamingExl3()) and o.profile == null and o.finished % G.flush_every == 0) try o.gpu.flush();
         }
     };
 }

@@ -62,7 +62,11 @@ pub fn Kernels(comptime metal: type) type {
                 const recur = metal.Pipeline.initOptional(device, lib, "qwen4_gdn_chunk_recur_nax", false) catch return null;
                 errdefer recur.deinit();
                 if (qkv.maxThreads() < 128 or wy.maxThreads() < 128 or recur.maxThreads() < 128) return null;
-                for ([_]usize{ 8192, 4096, 2048 }) |max_r| {
+                const max_rows_candidates = if (comptime @import("builtin").os.tag == .ios)
+                    [_]usize{ 256, 128 }
+                else
+                    [_]usize{ 8192, 4096, 2048 };
+                for (max_rows_candidates) |max_r| {
                     const max_nc: usize = max_r / 64;
                     const mat_b = values * max_r * 128 * 2;
                     const m_b = values * max_nc * 64 * 64 * 2;

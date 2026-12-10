@@ -75,7 +75,7 @@ const exl3_base = [_]M{
 };
 
 const exl3_nax = blk: {
-    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw", "mul1_2p5bpw" };
     const specs = [_]struct { op: []const u8, shape: []const u8, threads: u32, tg: u32 }{
         .{ .op = "gu", .shape = "m1", .threads = 256, .tg = 1024 },
         .{ .op = "gu", .shape = "m8", .threads = 256, .tg = 8192 },
@@ -104,7 +104,7 @@ const exl3_nax = blk: {
 };
 
 const exl3_nax_fused = blk: {
-    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw" };
+    const cbs = [_][]const u8{ "mcg", "mul1", "mul1_8bpw", "mul1_2p5bpw" };
     const specs = [_]struct { shape: []const u8, tg: u32 }{
         .{ .shape = "p32", .tg = 8576 },
         .{ .shape = "p64", .tg = 17152 },

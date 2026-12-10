@@ -135,6 +135,12 @@ pub fn Session(comptime M: type) type {
             return s.submit();
         }
 
+        /// Wait for a specific previously-submitted command buffer without waiting for later queued buffers.
+        pub fn waitOnly(s: *Self, target: M.CommandBuffer) !void {
+            try s.ensureHealthy();
+            try target.waitWithin(@import("command.zig").wait_ms);
+        }
+
         /// Diagnostic split: commit the open buffer, wait for every pending one, reopen, and return its GPU seconds.
         pub fn cut(s: *Self) !f64 {
             const cb = (s.active orelse return error.MetalCommandMissing).retain();

@@ -132,7 +132,7 @@ pub fn Engine(comptime G: type) type {
                 if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.tfp6Bytes(b, a, io, dir, &e.c, try admission.maxBatchRows(o), p);
             } else null;
-            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
+            e.reader = try @import("reader.zig").Reader.openMaps(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, o.unmapped or try @import("reader.zig").Reader.lazyMaps(), p);
             e.stage = .reader;
             if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
@@ -148,9 +148,11 @@ pub fn Engine(comptime G: type) type {
             if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
             const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
             const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const effective_cache_bytes: u64 = if (use_exl3) try @import("metal_exl3_lru.zig").resolveCacheBytes(&e.c, G.kind, bytes, o, placement.embedding, p) else 0;
             const expert_bytes = if (use_exl3) blk: {
-                if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
-                break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
+                const max_rows = try admission.maxBatchRows(o);
+                if (effective_cache_bytes > 0 and @hasDecl(G, "exl3BytesBudgeted")) break :blk try G.exl3BytesBudgeted(&e.reader, &e.c, max_rows, effective_cache_bytes);
+                break :blk if (@hasDecl(G, "exl3Bytes")) try G.exl3Bytes(&e.reader, &e.c, max_rows) else return error.Qwen4RoutedLayer;
             } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_safetensors_moe) blk: {
                 if (!@hasDecl(G, "safetensorsMoeBytes")) return error.Qwen4RoutedLayer;
                 break :blk try G.safetensorsMoeBytes(&e.reader, &e.c, try admission.maxBatchRows(o), p);
@@ -201,8 +203,7 @@ pub fn Engine(comptime G: type) type {
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
             if (use_exl3) {
-                if (!@hasDecl(G, "loadExl3")) return error.Qwen4RoutedLayer;
-                try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p);
+                if (effective_cache_bytes > 0 and @hasDecl(G, "loadExl3Budgeted")) try e.gpu.loadExl3Budgeted(a, &e.reader, &e.weights.matrices, e.plan.rows, effective_cache_bytes, p) else if (@hasDecl(G, "loadExl3")) try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p) else return error.Qwen4RoutedLayer;
                 @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
             } else if (e.c.experts > 0) {
                 if (use_tfp6) {
