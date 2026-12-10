@@ -146,7 +146,7 @@ pub fn Pass(comptime R: type) type {
                 if (p.prompt) {
                     switch (p.g.prompt_attention) {
                         .tiled => try p.k.prompt(p.s, qa, kc, vc, oa, group[0].p0, rows, m.tableOf(group[0].slot), m.pageElems()),
-                        .segmented => try p.attendPrompt(sg, qa, oa, rows),
+                        .segmented, .segmented_pair => try p.attendPrompt(sg, qa, oa, rows),
                     }
                 } else {
                     try p.k.attend(p.s, sg, qa, x.po, x.pm, x.pl, oa, x.xs + row0 * (qw / 64) * 4, rows, m.chunks(), m.chunkBlocks());
@@ -165,7 +165,7 @@ pub fn Pass(comptime R: type) type {
             while (at < rows) {
                 const n = @min(rows - at, mdl.round_rows);
                 seg.meta[0] = x.pos + at * @sizeOf(i32);
-                try p.k.attend(
+                try p.k.attendPrompt(
                     p.s,
                     seg,
                     q + at * stride,
@@ -177,6 +177,7 @@ pub fn Pass(comptime R: type) type {
                     n,
                     m.chunks(),
                     m.chunkBlocks(),
+                    p.g.prompt_attention == .segmented_pair,
                 );
                 at += n;
             }
