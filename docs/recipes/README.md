@@ -45,6 +45,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Ripple-65B-Preview | [Native CUDA, the publisher's NVFP4 release](ripple-65b-cuda.md), [native CUDA, the 5.0 bpw EXL3 pack](ripple-65b-cuda.md#exl3-pack), [native Metal, the publisher's NVFP4 and bf16 releases](ripple-65b-metal.md) |
 | Ling-3.0-tiny | [Native CPU on aarch64 Linux, the Q4_K_M GGUF, exact greedy decode from token IDs](ling-3.0-tiny-cpu.md) |
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
+| Magenta RealTime 3 (`mrt3_base`) | [Native Metal, BF16 Depthformer + FP32 SpectroStream + MusicCoCa, 48 kHz live jam server](magenta-rt3-metal.md) |
 
 [Persisted serving-state identities](persisted-serving-keys.md) lists the disk owners, their compatibility keys and stale-state host checks.
 

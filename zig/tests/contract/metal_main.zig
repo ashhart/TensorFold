@@ -210,6 +210,18 @@ pub fn main(init: std.process.Init) !u8 {
         mrt3norm = try mrt3_k.Norm.init(a, device, queue);
         try kernels.append(a, mrt3norm.?.kernel());
     }
+    var mrt3gemv: ?mrt3_k.Gemv = null;
+    defer if (mrt3gemv) |*m| m.deinit();
+    if (wanted(o, mrt3_k.gemvSpec(false).name)) {
+        mrt3gemv = try mrt3_k.Gemv.init(a, device, queue, false);
+        try kernels.append(a, mrt3gemv.?.kernel());
+    }
+    var mrt3gemv_ctrl: ?mrt3_k.Gemv = null;
+    defer if (mrt3gemv_ctrl) |*m| m.deinit();
+    if (wanted(o, mrt3_k.gemvSpec(true).name)) {
+        mrt3gemv_ctrl = try mrt3_k.Gemv.init(a, device, queue, true);
+        try kernels.append(a, mrt3gemv_ctrl.?.kernel());
+    }
     var d3projections: [std.enums.values(drama_nvfp4.Variant).len]drama_nvfp4.Proj = undefined;
     var d3projection_count: usize = 0;
     defer for (d3projections[0..d3projection_count]) |*p| p.deinit();
