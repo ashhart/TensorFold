@@ -185,6 +185,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return store.exl3_ops.?.retain();
         }
 
+        /// `init` on the heap with a retained store Ops; if opsOf fails, the shell is freed and the Store unchanged.
+        pub fn shell(comptime T: type, gpa: std.mem.Allocator, store: *Store, d: *const cuda.Driver, init: T) !*T {
+            const x = try gpa.create(T);
+            errdefer gpa.destroy(x);
+            x.* = init;
+            x.ops = try opsOf(store, d);
+            return x;
+        }
+
         /// One EXL3 matrix read from the store: words as stored, its width and shape.
         pub const Mat = struct {
             trellis: []const u8,
@@ -267,8 +276,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A Projection whose rows come from `parts` (EXL3 matrices or dense BF16 rows), `n` columns of `k` inputs.
         fn wrap(gpa: std.mem.Allocator, d: *cuda.Driver, store: *Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !projection.Projection {
-            const p = try gpa.create(Proj);
-            p.* = .{ .gpa = gpa, .ops = try opsOf(store, d), .k = k, .n = n, .parts = &.{} };
+            const p = try shell(Proj, gpa, store, d, .{ .gpa = gpa, .ops = undefined, .k = k, .n = n, .parts = &.{} });
             errdefer p.destroy();
             var parts: std.ArrayList(Part) = .empty;
             errdefer parts.deinit(gpa);
@@ -353,8 +361,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (store.exl3_ops == null) return; // not an EXL3 pack: the n-gram rows are bf16
             for ([_]*projection.Projection{ key, value }) |q| {
                 const native = q.native orelse return error.UnexpectedTensor;
-                const p = try gpa.create(Proj);
-                p.* = .{ .gpa = gpa, .ops = try opsOf(store, d), .k = q.k, .n = q.n, .parts = &.{}, .x = .f16 };
+                const p = try shell(Proj, gpa, store, d, .{ .gpa = gpa, .ops = undefined, .k = q.k, .n = q.n, .parts = &.{}, .x = .f16 });
                 errdefer p.destroy();
                 p.ops.max_f16_k = @max(p.ops.max_f16_k, q.k);
                 p.ops.max_f16_n = @max(p.ops.max_f16_n, q.n);
@@ -471,8 +478,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const memory = @import("cuda_exl3_memory.zig").NS(S);
             const placed = try memory.options();
             const offload = (if (std.mem.indexOf(u8, mlp, "mtp.") != null) try memory.headOptions(placed) else placed).routed_on_host;
-            const x = try gpa.create(Experts);
-            x.* = .{ .gpa = gpa, .ops = try opsOf(store, d), .layer = undefined };
+            const x = try shell(Experts, gpa, store, d, .{ .gpa = gpa, .ops = undefined, .layer = undefined });
             errdefer x.destroy();
             for (&x.trellis, &x.halves) |*t, *h| {
                 t.* = try gpa.alloc(u64, count);
@@ -550,6 +556,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         test "exl3: the mul1 marker value is format.py's" {
             try std.testing.expectEqual(@as(u32, 0x83DCD12D), mul1_magic);
+        }
+
+        test {
+            _ = @import("cuda_exl3_load_test.zig").NS(S);
         }
     };
 }
