@@ -24,7 +24,7 @@ const usage =
     \\usage: tensorfold models [--all] [--json]
     \\       tensorfold start [--yes] [--check] [--startup-timeout SECONDS]
     \\       tensorfold info MODEL [--context N] [--parallel N|auto]
-    \\       tensorfold info --hexagon FILE.gguf
+    \\       tensorfold info --hexagon FILE.gguf|DIR
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
     \\       tensorfold pull REPO[@REVISION]
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR

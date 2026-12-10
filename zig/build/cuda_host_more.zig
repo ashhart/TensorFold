@@ -93,7 +93,7 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     hub_revisions.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server_tests, .filters = &.{"hub.test."} })).step);
     step.dependOn(hub_revisions);
     b.step("test-mapped-reports-host", "Shared mapped byte count preserves checkpoint report sizes").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "resident bytes:", "info names a Qwen4 pack" } })).step);
-    b.step("test-cli-memory-host", "Actual checkpoint info memory tests without device or shader producers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "info prints family", "issue 934:", "plan" } })).step);
+    b.step("test-cli-memory-host", "Actual checkpoint info memory tests without device or shader producers").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{ "Hexagon info", "issue 934:", "plan" } })).step);
     const tfq3_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"tfq3"} }));
     const conversion_run = b.addRunArtifact(b.addTest(.{ .root_module = memory_cli, .filters = &.{"conversion pull:"} }));
     b.step("test-pull-conversion-host", "Conversion config admission and symbolic revision publication without HTTP").dependOn(&conversion_run.step);

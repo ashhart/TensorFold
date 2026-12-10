@@ -40,6 +40,7 @@ text GGUF, pass decimal token IDs in dispatch order. For example:
 ./tf-hexagon-contract ./libtf-scale-transport.so --embedding-rows model.gguf 236770
 ```
 
+You can also pass a directory containing `gemma-4-E4B_q4_0-it.gguf`.
 The host checks the same layout as `tensorfold info --hexagon` and decodes
 only the selected Q6_K rows. Each line reports SHA-256 of the decoded and
 scaled little-endian FP32 words in token order. The two DSP variants must

@@ -15,7 +15,9 @@ This table covers one invocation of the test program. FastRPC owns the device se
 
 The runner calls close after a test failure as well as after success. It never dispatches before open, starts a second call while one is running, or uses a closed handle. A new invocation opens a new session. [Runner and gate checks](../zig/tests/hexagon/contract_main.zig)
 
-With `--embedding-rows`, the runner maps the checkpoint and validates its layout and token IDs before opening FastRPC. The mapping stays live while the runner borrows rows from both embedding tables.
+The Gemma GGUF loader maps one explicit file or the original export file in a checkpoint directory.
+The inspector closes it after checking the layout. With `--embedding-rows`, the runner validates the layout and token IDs before opening FastRPC.
+The mapping stays live while the runner borrows rows from both embedding tables.
 
 | From | Event | Guard | To | Effect |
 |---|---|---|---|---|
@@ -26,7 +28,8 @@ With `--embedding-rows`, the runner maps the checkpoint and validates its layout
 | Open | Finish | Both tables pass their FP32 products with BF16-rounded scales | Closed | Emit both digests, close the device and release the mapping |
 | Open | Read, call or comparison fails | Either table fails | Closed | Close the device and release the mapping |
 
-A failed table cannot produce a successful two-table result. Each invocation starts with a new mapping and session. [Checkpoint row checks](../zig/tests/hexagon/checkpoint_rows.zig)
+A failed table cannot produce a successful two-table result. Each invocation starts with a new mapping and session.
+[Checkpoint loader](../zig/src/families/gemma4/gguf_checkpoint.zig) · [Checkpoint row checks](../zig/tests/hexagon/checkpoint_rows.zig)
 
 ## Hexagon layer 0 operator fixtures
 

@@ -333,6 +333,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         .imports = &.{ .{ .name = "native_engines", .module = engines }, exlr8_build.cliImport(b, target, optimize, mods.engine), .{ .name = "core", .module = mods.engine } },
     }) });
     cli_tests.root_module.addImport("glm_tfq3_check", mods.engine);
+    _ = @import("hexagon.zig").addCheckpoint(b, cli_tests.root_module, target, .ReleaseSafe, mods.engine);
     const run_cli_tests = b.addRunArtifact(cli_tests);
     test_step.dependOn(&run_cli_tests.step);
     b.step("test-cli", "The checkpoint CLI's host tests").dependOn(&run_cli_tests.step);
