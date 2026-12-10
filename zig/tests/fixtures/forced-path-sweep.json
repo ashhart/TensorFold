@@ -1884,14 +1884,10 @@
       "backends": [
         "metal"
       ],
-      "default": null,
-      "host": "host nullable flag with explicit tensorUnits default; real verify queue on Metal",
+      "default": "0",
+      "host": "host flag; real verify queue on Metal when set",
       "selector": "zig/src/families/qwen27/model.zig:288",
       "alternatives": [
-        {
-          "value": "0",
-          "expect": "equal"
-        },
         {
           "value": "1",
           "expect": "equal"
