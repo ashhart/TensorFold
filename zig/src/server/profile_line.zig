@@ -70,6 +70,10 @@ const TestEnv = struct {
     glm_ep_trace: ?[]const u8 = null,
     glm_windows: ?[]const u8 = null,
     glm_no_warmup: ?[]const u8 = null,
+    glm_round_prof: ?[]const u8 = null,
+    gemma_draft_trace: ?[]const u8 = null,
+    flashnext_no_lone: ?[]const u8 = null,
+    flashnext_no_residency: ?[]const u8 = null,
     pub fn get(e: @This(), name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES")) return e.qwen;
         if (std.mem.eql(u8, name, "TF_QWEN_KV_PAGES_ALL")) return e.all;
@@ -95,6 +99,10 @@ const TestEnv = struct {
         if (std.mem.eql(u8, name, "GLM_EP_TRACE")) return e.glm_ep_trace;
         if (std.mem.eql(u8, name, "GLM_WINDOWS")) return e.glm_windows;
         if (std.mem.eql(u8, name, "GLM_NO_WARMUP")) return e.glm_no_warmup;
+        if (std.mem.eql(u8, name, "GLM_ROUND_PROF")) return e.glm_round_prof;
+        if (std.mem.eql(u8, name, "GEMMA_DRAFT_TRACE")) return e.gemma_draft_trace;
+        if (std.mem.eql(u8, name, "FLASHNEXT_NO_LONE")) return e.flashnext_no_lone;
+        if (std.mem.eql(u8, name, "FLASHNEXT_NO_RESIDENCY")) return e.flashnext_no_residency;
         if (p.registered(name) != null) return null;
         return "fixture-secret-must-not-be-read";
     }
@@ -375,4 +383,19 @@ test "profile line: GLM's Metal host switches show only for their family and bac
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_mtp = "1", .glm_prompt = "1", .glm_residency = "1", .glm_sparse_nax = "1", .glm_ranks = "0" }));
     for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "glm_moe_dsa", "metal" }, .{ "qwen3_5", "metal" }, .{ "unknown", "metal" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_mtp = "0", .glm_prompt = "0", .glm_residency = "0", .glm_sparse_nax = "0", .glm_ranks = "1", .glm_ep_trace = "1", .glm_windows = "1", .glm_no_warmup = "1" }));
+}
+
+test "profile line: the Metal debug switches show only in their scopes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GLM_ROUND_PROF=1 (debug, env)", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_round_prof = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "glm5_next", "metal", TestEnv{ .glm_round_prof = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GEMMA_DRAFT_TRACE=yes (debug, env)", try format(a, .stable, "gemma4", "metal", TestEnv{ .gemma_draft_trace = "yes" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: GEMMA_DRAFT_TRACE=1 (debug, env)", try format(a, .stable, "gemma4_unified", "metal", TestEnv{ .gemma_draft_trace = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: FLASHNEXT_NO_LONE=1 (debug, env)", try format(a, .stable, "qwen4_exp", "metal", TestEnv{ .flashnext_no_lone = "1" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: FLASHNEXT_NO_RESIDENCY=on (debug, env)", try format(a, .stable, "qwen4_exp", "metal", TestEnv{ .flashnext_no_residency = "on" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: FLASHNEXT_NO_LONE=1 (debug, env); FLASHNEXT_NO_RESIDENCY=1 (debug, env)", try format(a, .stable, "qwen4_exp", "metal", TestEnv{ .flashnext_no_lone = "1", .flashnext_no_residency = "1" }));
+    for ([_][2][]const u8{ .{ "glm5_next", "cuda" }, .{ "gemma4", "cuda" }, .{ "qwen4_exp", "cuda" }, .{ "qwen4_exp", "xpu" }, .{ "unknown", "metal" } }) |scope|
+        try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .glm_round_prof = "1", .gemma_draft_trace = "1", .flashnext_no_lone = "1", .flashnext_no_residency = "1" }));
 }

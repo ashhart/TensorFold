@@ -91,7 +91,11 @@ Coverage includes:
   experimental first-N-layers subset.
 - GLM-5.3-Flash on Metal: `GLM_MTP` and `GLM_PROMPT`, on by default where `0` drops the draft head or the chunked
   prompt; `GLM_RESIDENCY`, a strict 0/1 buffer-residency policy; `GLM_SPARSE_NAX`, where `0` takes the prompt's row
-  kernel (`arithmetic`); and the debug switches `GLM_RANKS`, `GLM_EP_TRACE`, `GLM_WINDOWS` and `GLM_NO_WARMUP`.
+  kernel (`arithmetic`); and the debug switches `GLM_RANKS`, `GLM_EP_TRACE`, `GLM_WINDOWS`, `GLM_NO_WARMUP` and
+  `GLM_ROUND_PROF` (a verify-window summary at stream end).
+- Gemma 4 on Metal: `GEMMA_DRAFT_TRACE`, a per-hold draft trace on stderr.
+- Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
+  and the residency hold off.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the
