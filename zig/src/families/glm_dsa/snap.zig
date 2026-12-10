@@ -7,14 +7,20 @@ const Engine = @import("engine.zig").Engine;
 
 pub const Snap = struct { id: u32, at: u32, buf: mtl.Buffer };
 
-const LATENT = 576 * 2;
-const INDEX = 128 * 2;
+fn latentRow(e: *const Engine) usize {
+    return if (e.m.kv_fp8) ly.Layer.kv_row_fp8 else ly.Layer.kv_row_bf16;
+}
+fn indexRow(e: *const Engine) usize {
+    return if (e.m.kv_fp8) ly.Layer.idx_row_fp8 else ly.Layer.idx_row_bf16;
+}
 
 /// The cache bytes a token takes over every layer this Mac holds (the MTP layer's too).
 fn rowBytes(e: *const Engine) u64 {
+    const lat: u64 = latentRow(e);
+    const idx: u64 = indexRow(e);
     var n: u64 = 0;
-    for (e.m.layers) |*l| n += LATENT + if (l.index_cache != null) @as(u64, INDEX) else 0;
-    if (e.m.mtp) |*l| n += LATENT + if (l.index_cache != null) @as(u64, INDEX) else 0;
+    for (e.m.layers) |*l| n += lat + if (l.index_cache != null) idx else 0;
+    if (e.m.mtp) |*l| n += lat + if (l.index_cache != null) idx else 0;
     return n;
 }
 
@@ -37,13 +43,15 @@ fn copy(e: *Engine, i: u32, at: u32, buf: mtl.Buffer, out: bool) !void {
             at_.* += n * row;
         }
     }.f;
+    const lat = latentRow(e);
+    const idx = indexRow(e);
     for (e.m.layers) |*l| {
-        one(b, l.cache, LATENT, i, at, ctx, buf, &off, out);
-        if (l.index_cache) |c| one(b, c, INDEX, i, at, ctx, buf, &off, out);
+        one(b, l.cache, lat, i, at, ctx, buf, &off, out);
+        if (l.index_cache) |c| one(b, c, idx, i, at, ctx, buf, &off, out);
     }
     if (e.m.mtp) |*l| {
-        one(b, l.cache, LATENT, i, at, ctx, buf, &off, out);
-        if (l.index_cache) |c| one(b, c, INDEX, i, at, ctx, buf, &off, out);
+        one(b, l.cache, lat, i, at, ctx, buf, &off, out);
+        if (l.index_cache) |c| one(b, c, idx, i, at, ctx, buf, &off, out);
     }
     const hid: usize = e.m.c.hidden * 4;
     const tail = (2 * R + @as(usize, i)) * hid;
@@ -76,6 +84,10 @@ pub fn restore(e: *Engine, i: u32, id: u32) !void {
     if (i >= e.slots.len or !e.slots[i].used or e.slots[i].len != 0 or s.at >= e.slots[i].prompt.items.len) return error.SnapshotOutOfStep;
     try copy(e, i, s.at, s.buf, false);
     e.slots[i].len = s.at;
+    if (e.dflash) |df| {
+        df.slots[i].ctx_begin = s.at;
+        df.slots[i].ctx_end = s.at;
+    }
 }
 
 pub fn drop(e: *Engine, id: u32) void {
