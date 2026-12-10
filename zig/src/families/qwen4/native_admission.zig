@@ -44,6 +44,8 @@ pub const Options = struct {
     shared_pool: bool = false,
     mapped: ?@import("mapped_admission.zig").Request = null,
     loops: ?u32 = null,
+    hc_cascade: ?[]const u8 = null,
+    hc_cascade_phase_gated: ?bool = null,
     ane_columns: u32 = 0,
 };
 pub fn prefillWindow(o: Options) usize {

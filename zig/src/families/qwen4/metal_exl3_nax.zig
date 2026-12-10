@@ -561,11 +561,15 @@ pub fn Experts(comptime M: type) type {
         }
 
         pub fn encodeCombine(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, rows: usize, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype) void {
+            s.encodeCombineMode(enc, g, layer, rows, shared_gate, shared, picks, weights, y, true);
+        }
+
+        pub fn encodeCombineMode(s: *const Self, enc: M.ComputeEncoder, g: anytype, layer: usize, rows: usize, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, y: anytype, with_shared: bool) void {
             const hidden, const inter, const pairs = .{ g.c.hidden, g.c.intermediate, rows * g.c.top_k };
             const off = scratchOffsets(pairs, hidden, inter);
             const l = s.layers.items[layer];
             const sorted = s.usesSorted(layer, rows);
-            const args: Args = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .has_shared = if (sorted) 3 else 1 };
+            const args: Args = .{ .rows = @intCast(rows), .hidden = @intCast(hidden), .num_experts = @intCast(g.c.experts), .top_k = @intCast(g.c.top_k), .moe_inter = @intCast(inter), .has_shared = (if (sorted) @as(u32, 2) else 0) | @intFromBool(with_shared) };
             enc.setPipeline(s.rot_out_combine);
             inline for (.{ .{ s.scratch, off.sd }, .{ l.down, 0 }, .{ picks.buffer, picks.offset }, .{ weights.buffer, weights.offset }, .{ shared.buffer, shared.offset }, .{ shared_gate.buffer, shared_gate.offset }, .{ y.buffer, y.offset } }, 0..) |b, i| enc.setBuffer(b[0], b[1], i);
             enc.setBytes(std.mem.asBytes(&args), 7);

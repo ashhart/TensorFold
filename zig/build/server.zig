@@ -222,6 +222,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const embedding_residency = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "--embedding-residency accepts only", "embedding residency is forwarded only", "EXLR8 variant reaches" } }));
     b.step("test-embedding-residency-cli-host", "Embedding residency choices reach native CUDA requests and reject unknown values").dependOn(&embedding_residency.step);
     all.dependOn(&embedding_residency.step);
+    const hc_cascade_cli = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"HC-Cascade CLI:"} }));
+    b.step("test-hc-cascade-cli-host", "HC-Cascade CLI flags, mode overrides and request forwarding without devices").dependOn(&hc_cascade_cli.step);
+    all.dependOn(&hc_cascade_cli.step);
     const models = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"model discovery"} }));
     b.step("test-model-discovery-host", "Loaded context and reasoning offers for each model discovery entry").dependOn(&models.step);
     b.step("test-decision-context-host", "Decision context classification through actual HTTP errors").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: decision context", "prompt past the context", "System One" } })).step);

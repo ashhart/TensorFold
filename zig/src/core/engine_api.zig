@@ -500,6 +500,7 @@ pub const originals = @import("originals.zig");
 pub const save_guard = @import("save_guard");
 test {
     _ = @import("engine_api_test.zig");
+    _ = @import("engine_hc_cascade.zig");
     _ = vision_types;
     _ = @import("engine_capabilities.zig");
     _ = cache_room;

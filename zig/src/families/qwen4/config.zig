@@ -105,6 +105,7 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         "bos_token_id",         "pad_token_id",        "tie_word_embeddings",
         "image_token_id",       "video_token_id",      "vision_start_token_id",
         "vision_end_token_id",  "language_model_only", "loop4hc",
+        "hc_cascade",
     }, p);
     try f.known(text, &.{
         "model_type",                      "architectures",                "torch_dtype",           "dtype",                              "transformers_version",    "_name_or_path",         "_commit_hash",
@@ -117,10 +118,12 @@ pub fn parse(a: std.mem.Allocator, bytes: []const u8, p: *Problem) !Config {
         "bos_token_id",                    "pad_token_id",                 "tie_word_embeddings",   "initializer_range",                  "num_experts",             "num_experts_per_tok",   "moe_intermediate_size",
         "shared_expert_intermediate_size", "decoder_sparse_step",          "mlp_only_layers",       "mlp_layer_types",                    "mtp_num_hidden_layers",   "mtp",                   "quantization",
         "norm_topk_prob",                  "mtp_use_dedicated_embeddings", "partial_rotary_factor", "router_aux_loss_coef",               "output_router_logits",    "quantization_config",   "vision_config",
-        "norm_weight_mode",                "loop4hc",                      "mtp_layer_types",       "num_mtp_layers",                     "number_of_conv_states",
+        "norm_weight_mode",                "loop4hc",                      "hc_cascade",            "mtp_layer_types",                    "num_mtp_layers",          "number_of_conv_states",
     }, p);
     if (root.get("loop4hc")) |v| if (v != .null and v != .object) return p.reject("loop4hc");
     if (wrapped) if (text.get("loop4hc")) |v| if (v != .null) return p.reject("loop4hc");
+    if (root.get("hc_cascade")) |v| if (v != .null and v != .object) return p.reject("hc_cascade");
+    if (wrapped) if (text.get("hc_cascade")) |v| if (v != .null) return p.reject("hc_cascade");
 
     const router_fields = [_][]const u8{ "num_experts", "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size" };
     const intermediate = try f.int(text, if (moe) "moe_intermediate_size" else "intermediate_size", p);

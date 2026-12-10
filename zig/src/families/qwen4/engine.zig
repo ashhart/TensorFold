@@ -6,6 +6,8 @@ const graph = @import("graph.zig");
 const loop_cfg = @import("loop4hc_config.zig");
 const loop_w = @import("loop4hc_weights.zig");
 const metal_loop = @import("metal_loop4hc.zig");
+const cascade_cfg = @import("hc_cascade_config.zig");
+const cascade_fwd = @import("hc_cascade_forward.zig");
 const state_layout_mod = @import("state_layout.zig");
 pub fn Engine(comptime G: type) type {
     const B = G.Storage;
@@ -27,7 +29,7 @@ pub fn Engine(comptime G: type) type {
             schedule: loop_cfg.Schedule,
             weights: LoopWeights,
         };
-        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0 };
+        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0, phase: cascade_cfg.PhaseTracker = .{} };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
         backend: *B,
@@ -40,6 +42,7 @@ pub fn Engine(comptime G: type) type {
         model: Model = undefined,
         gpu: G = undefined,
         loop4hc: ?LoopRuntime = null,
+        hc_cascade: ?cascade_fwd.Runtime(B) = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         scratch: Scratch = undefined,
         plan: admission.Plan = undefined,
@@ -119,6 +122,8 @@ pub fn Engine(comptime G: type) type {
                 const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
                 break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
             } else null;
+            var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
+            defer if (hc_plan) |*hp| hp.deinit(a);
 
             const use_exl3 = e.c.quant.mode == .exl3;
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
@@ -160,7 +165,7 @@ pub fn Engine(comptime G: type) type {
                 try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
             else
                 0;
-            if (G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
+            if (loop_plan == null and hc_plan == null and G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
                 const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
                 const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);
                 e.o = selection.options;
@@ -168,6 +173,8 @@ pub fn Engine(comptime G: type) type {
                 e.mapped_selection = selection;
             } else e.plan = if (loop_plan) |lp|
                 try admission.Plan.makeWithLayout(&e.c, G.kind, try std.math.add(u64, total, lp.weight_bytes), lp.layout, lp.scratch_bytes, placed_options, p)
+            else if (hc_plan) |hp|
+                try cascade_fwd.makePlan(&e.c, G.kind, total, hp, placed_options, p)
             else if (@hasDecl(G, "planFor"))
                 try G.planFor(b, &e.c, total, placed_options, p)
             else blk: {
@@ -221,6 +228,7 @@ pub fn Engine(comptime G: type) type {
                 const lw = try LoopWeights.load(a, io, b, discovered.?.safetensors_path, lp.adapter, lp.num_passes);
                 e.loop4hc = .{ .adapter = lp.adapter, .schedule = lp.schedule, .weights = lw };
             }
+            if (hc_plan) |hp| e.hc_cascade = try cascade_fwd.loadRuntime(G, a, io, &e.gpu, b, hp);
             if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
                 if (e.o.ane_columns != 0) {
                     e.gpu.loadShare(e.a, &e.reader, e.o.ane_columns) catch |err|
@@ -260,10 +268,8 @@ pub fn Engine(comptime G: type) type {
                 e.a.free(e.slots);
             }
             if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
-            if (e.loop4hc) |*rt| {
-                rt.weights.deinitDrained(e.backend);
-                e.loop4hc = null;
-            }
+            if (e.hc_cascade) |*rt| rt.deinitDrained(e.backend);
+            if (e.loop4hc) |*rt| rt.weights.deinitDrained(e.backend);
             if (e.atLeast(.gpu)) e.gpu.deinitDrained();
             if (e.atLeast(.model)) e.model.deinit();
             if (e.atLeast(.weights)) e.weights.deinitDrained();
@@ -289,6 +295,7 @@ pub fn Engine(comptime G: type) type {
                 slot.leased = true;
                 slot.has_logits = false;
                 slot.rows_end = 0;
+                slot.phase.reset();
                 slot.state.reset() catch |err| {
                     e.fail();
                     return err;
@@ -328,9 +335,15 @@ pub fn Engine(comptime G: type) type {
             return e.forwardRowsMode(items, selection, true, after, p);
         }
         pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, false, after, p);
+        }
+        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, true, after, p);
+        }
+        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
             const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
-            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and can_last_only;
+            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
             var batch: Batch = .{ .items = items, .last_only = last_only };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
@@ -394,7 +407,10 @@ pub fn Engine(comptime G: type) type {
             const logits = if (e.loop4hc) |*rt| blk: {
                 if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
                 break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
-            } else try graph.forward(&ops, geometry, &batch, tokens);
+            } else if (e.hc_cascade) |*rt|
+                try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
+            else
+                try graph.forward(&ops, geometry, &batch, tokens);
             if (e.features) {
                 if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
@@ -524,6 +540,7 @@ pub fn Engine(comptime G: type) type {
                 @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
                 off += item.tokens.len;
             }
+            if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
             var ls: [cfg.max_layers]graph.Layer = undefined;
             const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
             e.gpu.begin() catch |err| {
@@ -564,6 +581,7 @@ pub fn Engine(comptime G: type) type {
                 return err;
             };
             if (!all) slot.has_logits = false;
+            slot.phase.commit(count);
         }
         /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
         pub fn release(e: *Self, slot: *Slot) !void {
@@ -572,6 +590,7 @@ pub fn Engine(comptime G: type) type {
             slot.state.vision = null;
             slot.leased = false;
             slot.has_logits = false;
+            slot.phase.reset();
         }
         pub const NoDraw = struct {
             pub fn encode(_: @This(), _: *G, _: Tensor, _: []const Segment) !void {}

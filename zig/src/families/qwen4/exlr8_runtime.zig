@@ -88,6 +88,30 @@ pub fn Experts(comptime B: type, comptime K: type) type {
                 try s.k.mix(g, experts, w, residual, gate, out, rows);
             }
         }
+
+        pub fn forwardRoutedOnly(s: *Self, g: anytype, layer: usize, x: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (layer >= s.layers.items.len or x.rows == 0 or x.rows > 128) return error.Qwen4RouterShape;
+            const l = s.layers.items[layer];
+            var start: usize = 0;
+            while (start < x.rows) : (start += @min(W, x.rows - start)) {
+                const rows: usize = @min(W, x.rows - start);
+                const slots = rows * T;
+                const input = try x.subRows(start, rows);
+                const ids = try picks.subRows(start, rows);
+                const w = try weights.subRows(start, rows);
+                const out = try y.subRows(start, rows);
+                const act = try acts.subRows(start, rows);
+                const experts = try expert_out.subRows(start, rows);
+                try s.k.jobs(g, l, s.scratch, ids, slots);
+                try s.k.rotate(g, input, l, s.tensor(0, 0, rows, H, .f32), .{ .rows = @intCast(rows), .x_stride = H, .r_stride = H, .sign = l.sign }, 16, 1, null);
+                try s.k.project(g, l, s.scratch, s.tensor(0, 0, rows, H, .f32), s.tensor(1, 0, slots, I, .bf16), false, false, slots * 8, H, I);
+                try g.swiglu(s.tensor(1, 0, slots, I, .bf16), s.tensor(1, slots * I * 2, slots, I, .bf16), try flat(act, slots, I));
+                try s.k.rotate(g, act, l, s.tensor(2, 0, rows, T * I, .f32), .{ .rows = @intCast(rows), .x_stride = T * I, .r_stride = T * I, .slot_cols = I, .scales = 1, .row_slots = T }, 4, T, s.scratch[7]);
+                try s.k.project(g, l, s.scratch, s.tensor(2, 0, slots, I, .f32), s.tensor(3, 0, slots, H, .f32), true, true, slots * 16, I, H);
+                try s.k.combine(g, l, s.scratch, try flat(experts, slots, H), .{ .rows = @intCast(slots), .slots = 1, .z_stride = H, .y_stride = H, .z_slot = H, .sign = l.sign + H, .per_row = 1 });
+                try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, H, T, experts, w, out, false);
+            }
+        }
     };
 }
 

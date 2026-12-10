@@ -83,6 +83,12 @@ pub const loop4hc_reference = @import("loop4hc_reference.zig");
 pub const loop4hc_weights = @import("loop4hc_weights.zig");
 pub const loop4hc_forward = @import("loop4hc_forward.zig");
 pub const metal_loop4hc = @import("metal_loop4hc.zig");
+pub const hc_cascade_config = @import("hc_cascade_config.zig");
+pub const hc_cascade_adapter = @import("hc_cascade_adapter.zig");
+pub const hc_cascade_reference = @import("hc_cascade_reference.zig");
+pub const hc_cascade_weights = @import("hc_cascade_weights.zig");
+pub const hc_cascade_forward = @import("hc_cascade_forward.zig");
+pub const metal_hc_cascade = @import("metal_hc_cascade.zig");
 pub const Config = config.Config;
 pub const Problem = config.Problem;
 test {
@@ -172,6 +178,8 @@ test {
     _ = @import("../../../tests/qwen4/ple_native_contract_test.zig");
     _ = @import("../../../tests/qwen4/projection_contract_test.zig");
     _ = @import("loop4hc_runtime_test.zig");
+    _ = @import("hc_cascade_test.zig");
+    _ = @import("hc_cascade_runtime_test.zig");
     _ = @import("exl3_checkpoint_test.zig");
     _ = @import("metal_hc_slice_test.zig");
     _ = @import("safetensors_moe_test.zig");
