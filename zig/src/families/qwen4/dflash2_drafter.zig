@@ -14,6 +14,8 @@ pub fn Source(comptime L: type) type {
         taps: *const fn (ptr: *anyopaque, s: *L.Stream, start: u64, count: u32) anyerror!op.View,
         /// The stream's draft key/value caches (a nonzero handle), empty for a new stream.
         cache: *const fn (ptr: *anyopaque, s: *L.Stream) anyerror!u64,
+        /// Optional single-stream fused draft append; batched streams retain their existing owner.
+        append_block_fast: ?*const fn (ptr: *anyopaque, g: *const dw.Graph, context: op.Context, taps: op.View, positions: []const u64, next: op.Context, anchor: u32, block: u32) anyerror!?op.Lattice = null,
         /// Optional multi-stream stacked tap copy into one contiguous view for batched absorb+block frames.
         taps_stacked: ?*const fn (ptr: *anyopaque, streams: []const *L.Stream, starts: []const u64, counts: []const u32) anyerror!op.View = null,
     };
@@ -147,7 +149,12 @@ pub fn Drafter(comptime L: type) type {
                     const view = try d.source.taps(d.source.ptr, a_item.stream, e.context.end, n);
                     const span: u64 = d.graph.config.span();
                     const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (span - 1)), .end = end };
-                    var lattice = try execution.appendBlock(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block);
+                    var lattice = blk: {
+                        if (d.source.append_block_fast) |fast_fn| {
+                            if (try fast_fn(d.source.ptr, d.graph, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block)) |lat| break :blk lat;
+                        }
+                        break :blk try execution.appendBlock(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block);
+                    };
                     defer lattice.deinit();
                     e.context = next;
                     return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth), h_item.sampling);
