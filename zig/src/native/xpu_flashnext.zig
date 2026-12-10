@@ -152,6 +152,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const mtp_depth: u32 = try settings.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try settings.read(f64, "XPU_MTP_CONF", -0.4);
     const host_cache: bool = try settings.read(bool, "XPU_HOST_CACHE", false);
+    const host_cache_fast: bool = try settings.read(bool, "XPU_HOST_CACHE_FAST", false);
     const df2_shortlist: bool = try settings.read(bool, "XPU_DF2_SHORTLIST", false);
     const df2_tp_topk: bool = try settings.read(bool, "XPU_DF2_TP_TOPK", false);
     const df2_async: bool = try settings.read(bool, "XPU_DF2_ASYNC", false);
@@ -171,6 +172,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
         .host_cache = host_cache,
+        .host_cache_fast = host_cache_fast,
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
         .df2_shortlist = df2_shortlist,
