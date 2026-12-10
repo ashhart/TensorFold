@@ -14,6 +14,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "TF_QWEN35_CPU_TRACE", .raw = "0", .n = 0 },
             .{ .name = "TF_LING_AVX2", .raw = "0", .n = 0 },
             .{ .name = "TF_LING_AVX2", .raw = "1", .n = 1 },
+            .{ .name = "TF_LING_SME2", .raw = "0", .n = 0 },
+            .{ .name = "TF_LING_SME2", .raw = "1", .n = 1 },
         };
     };
 }
