@@ -3,10 +3,11 @@ const std = @import("std");
 const mrt = @import("magenta_rt3");
 
 const usage =
-    "usage: magenta-rt3-generate [--checkpoint FILE] [--input-audio IN.wav] [--output OUT.wav] " ++
-    "[--role bass|drums|other|...] [--cfg-style F] [--cfg-audio F] [--cfg-role F] " ++
-    "[--temperature F] [--top-k N] [--dad-alpha F] [--seed N] [--frames N] [--style-tokens c0,...,c11] " ++
-    "[--synthetic-bench] [--no-codec]";
+    "usage: magenta-rt3-generate [--checkpoint FILE] [--musiccoca-dir DIR] [--prompt TEXT] " ++
+    "[--input-audio IN.wav] [--output OUT.wav] [--role bass|drums|other|...] " ++
+    "[--cfg-style F] [--cfg-audio F] [--cfg-role F] [--temperature F] [--top-k N] " ++
+    "[--dad-alpha F] [--seed N] [--frames N] [--style-tokens c0,...,c11] " ++
+    "[--synthetic-bench] [--no-codec] [--codec-roundtrip]";
 
 fn parseStyleTokens(text: []const u8) ![12]i32 {
     var out: [12]i32 = @splat(-1);
@@ -25,6 +26,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
 
     var checkpoint: ?[]const u8 = null;
+    var musiccoca_dir: ?[]const u8 = null;
+    var prompt_text: ?[]const u8 = null;
     var input_wav: ?[]const u8 = null;
     var output_wav: []const u8 = "mrt3_out.wav";
     var role: mrt.config.Role = .masked;
@@ -35,6 +38,7 @@ pub fn main(init: std.process.Init) !void {
     var style_rvq: usize = 6;
     var synth_bench = false;
     var with_codec = true;
+    var codec_roundtrip = false;
 
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -46,10 +50,12 @@ pub fn main(init: std.process.Init) !void {
             synth_bench = true;
         } else if (std.mem.eql(u8, a, "--no-codec")) {
             with_codec = false;
+        } else if (std.mem.eql(u8, a, "--codec-roundtrip")) {
+            codec_roundtrip = true;
         } else if (i + 1 < args.len) {
             i += 1;
             const v = args[i];
-            if (std.mem.eql(u8, a, "--checkpoint")) checkpoint = v else if (std.mem.eql(u8, a, "--input-audio")) input_wav = v else if (std.mem.eql(u8, a, "--output")) output_wav = v else if (std.mem.eql(u8, a, "--role")) role = try mrt.config.Role.parse(v) else if (std.mem.eql(u8, a, "--cfg-style")) scales.musiccoca = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--cfg-audio")) scales.audio = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--cfg-role")) scales.role = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--temperature")) sampling.temperature = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--top-k")) sampling.top_k = try std.fmt.parseInt(u32, v, 10) else if (std.mem.eql(u8, a, "--dad-alpha")) sampling.dropout_alpha = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--seed")) sampling.seed = try std.fmt.parseInt(u64, v, 0) else if (std.mem.eql(u8, a, "--frames")) frames = try std.fmt.parseInt(usize, v, 10) else if (std.mem.eql(u8, a, "--style-rvq")) style_rvq = try std.fmt.parseInt(usize, v, 10) else if (std.mem.eql(u8, a, "--style-tokens")) style_tokens = try parseStyleTokens(v) else {
+            if (std.mem.eql(u8, a, "--checkpoint")) checkpoint = v else if (std.mem.eql(u8, a, "--musiccoca-dir")) musiccoca_dir = v else if (std.mem.eql(u8, a, "--prompt")) prompt_text = v else if (std.mem.eql(u8, a, "--input-audio")) input_wav = v else if (std.mem.eql(u8, a, "--output")) output_wav = v else if (std.mem.eql(u8, a, "--role")) role = try mrt.config.Role.parse(v) else if (std.mem.eql(u8, a, "--cfg-style")) scales.musiccoca = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--cfg-audio")) scales.audio = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--cfg-role")) scales.role = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--temperature")) sampling.temperature = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--top-k")) sampling.top_k = try std.fmt.parseInt(u32, v, 10) else if (std.mem.eql(u8, a, "--dad-alpha")) sampling.dropout_alpha = try std.fmt.parseFloat(f32, v) else if (std.mem.eql(u8, a, "--seed")) sampling.seed = try std.fmt.parseInt(u64, v, 0) else if (std.mem.eql(u8, a, "--frames")) frames = try std.fmt.parseInt(usize, v, 10) else if (std.mem.eql(u8, a, "--style-rvq")) style_rvq = try std.fmt.parseInt(usize, v, 10) else if (std.mem.eql(u8, a, "--style-tokens")) style_tokens = try parseStyleTokens(v) else {
                 std.debug.print("unknown flag: {s}\n{s}\n", .{ a, usage });
                 return error.InvalidArgument;
             }
@@ -62,6 +68,24 @@ pub fn main(init: std.process.Init) !void {
     if (!synth_bench and checkpoint == null) {
         std.debug.print("specify --checkpoint <mrt3_base.safetensors> or --synthetic-bench\n{s}\n", .{usage});
         return error.InvalidArgument;
+    }
+
+    if (prompt_text) |pt| {
+        if (style_tokens == null) {
+            var dir_buf: [512]u8 = undefined;
+            const mc_dir = musiccoca_dir orelse blk: {
+                const ck = checkpoint orelse return error.MissingMusicCoCaDir;
+                const parent = std.fs.path.dirname(ck) orelse ".";
+                break :blk try std.fmt.bufPrint(&dir_buf, "{s}/musiccoca", .{parent});
+            };
+            const t_mc = std.Io.Clock.awake.now(io);
+            var mc = try mrt.musiccoca.MusicCoCa.load(gpa, io, mc_dir);
+            defer mc.deinit();
+            const toks = try mc.encodePrompt(pt);
+            style_tokens = toks;
+            const mc_ms: f64 = @as(f64, @floatFromInt(t_mc.durationTo(std.Io.Clock.awake.now(io)).nanoseconds)) / 1e6;
+            std.debug.print("musiccoca \"{s}\" ({d:.1} ms) -> tokens {any}\n", .{ pt, mc_ms, toks });
+        }
     }
 
     const eng = if (synth_bench)
@@ -113,6 +137,7 @@ pub fn main(init: std.process.Init) !void {
     const out_pcm = try gpa.alloc([2]f32, frames * mrt.config.samples_per_frame);
     defer gpa.free(out_pcm);
     const t0 = std.Io.Clock.awake.now(io);
+    var t1 = t0;
     for (0..frames) |f| {
         var chunk: [mrt.config.samples_per_frame][2]f32 = @splat(.{ 0, 0 });
         var chunk_ptr: ?*const [mrt.config.samples_per_frame][2]f32 = null;
@@ -125,13 +150,28 @@ pub fn main(init: std.process.Init) !void {
             chunk_ptr = &chunk;
         }
         const dst: *[mrt.config.samples_per_frame][2]f32 = @ptrCast(out_pcm[f * mrt.config.samples_per_frame ..][0..mrt.config.samples_per_frame]);
-        _ = try eng.stepAudio(chunk_ptr, style_tokens, role, scales, style_rvq, sampling, null, dst);
+        if (codec_roundtrip) {
+            const c = &(eng.codec orelse return error.CodecNotLoaded);
+            const enc8 = try c.encodeFrame(&chunk);
+            var dec12: [12]u32 = @splat(0);
+            for (0..8) |r| dec12[r] = enc8[r];
+            for (8..12) |r| dec12[r] = @intCast(mrt.config.silent_spectrostream_tokens[r]);
+            try c.decodeFrame(&dec12, dst);
+        } else {
+            _ = try eng.stepAudio(chunk_ptr, style_tokens, role, scales, style_rvq, sampling, null, dst);
+        }
+        if (f == 0) t1 = std.Io.Clock.awake.now(io);
     }
-    const dt_ns: f64 = @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds);
+    const t_end = std.Io.Clock.awake.now(io);
+    const first_ms: f64 = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
+    const steady_ms: f64 = if (frames > 1)
+        (@as(f64, @floatFromInt(t1.durationTo(t_end).nanoseconds)) / 1e6) / @as(f64, @floatFromInt(frames - 1))
+    else
+        first_ms;
     const wav = try mrt.stft.encodeStereoWav16(gpa, out_pcm, mrt.config.sample_rate);
     defer gpa.free(wav);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = output_wav, .data = wav });
-    std.debug.print("wrote {s} ({d} frames, {d:.2} ms/frame)\n", .{
-        output_wav, frames, (dt_ns / 1e6) / @as(f64, @floatFromInt(frames)),
+    std.debug.print("wrote {s} ({d} frames, first={d:.1} ms, steady={d:.2} ms/frame, {d:.2}x realtime)\n", .{
+        output_wav, frames, first_ms, steady_ms, 40.0 / steady_ms,
     });
 }

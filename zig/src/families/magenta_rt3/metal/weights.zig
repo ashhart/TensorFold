@@ -220,16 +220,27 @@ fn specElems(shape: []const usize) usize {
     return n;
 }
 
-/// Upload an FP32 4D conv kernel [kt, kf, C_in, C_out] transposed to coalesced [C_out, kt, kf, C_in].
-fn uploadConvF32Coalesced(g: *Gpu, f: *const st.File, name: []const u8, shape: []const usize, bytes_acc: *usize) !u64 {
+/// Upload an FP32 conv kernel [kt, kf, C_in, C_out] as coalesced [C_out, kt, kf, C_in] (optional spatial flip).
+fn uploadConvF32Coalesced(g: *Gpu, f: *const st.File, name: []const u8, shape: []const usize, flip_hw: bool, bytes_acc: *usize) !u64 {
     const t = f.get(name) orelse return error.MissingTensor;
-    const spatial_cin = shape[0] * shape[1] * shape[2];
+    const kt = shape[0];
+    const kf = shape[1];
+    const c_in = shape[2];
     const c_out = shape[3];
+    const spatial_cin = kt * kf * c_in;
     const elems = spatial_cin * c_out;
     const addr = try g.alloc(elems * 4);
     const dst = g.hostTyped(f32, addr, elems);
-    for (0..spatial_cin) |sc| {
-        for (0..c_out) |co| dst[co * spatial_cin + sc] = readF32Elem(t, sc * c_out + co);
+    for (0..kt) |dt| {
+        const sdt = if (flip_hw) (kt - 1 - dt) else dt;
+        for (0..kf) |df| {
+            const sdf = if (flip_hw) (kf - 1 - df) else df;
+            for (0..c_in) |ci| {
+                const src_sc = (sdt * kf + sdf) * c_in + ci;
+                const dst_sc = (dt * kf + df) * c_in + ci;
+                for (0..c_out) |co| dst[co * spatial_cin + dst_sc] = readF32Elem(t, src_sc * c_out + co);
+            }
+        }
     }
     bytes_acc.* += elems * 4;
     return addr;
@@ -243,7 +254,7 @@ fn loadSpectroStream(g: *Gpu, f: *const st.File) !SpectroStreamWeights {
         const kw = names.ss_encoder_specs[2 * i];
         const kb = names.ss_encoder_specs[2 * i + 1];
         const wname = std.fmt.bufPrint(&b, "params/soundstream/encoder/{s}", .{kw.name}) catch unreachable;
-        const w = try uploadConvF32Coalesced(g, f, wname, kw.shape, &out.total_bytes);
+        const w = try uploadConvF32Coalesced(g, f, wname, kw.shape, false, &out.total_bytes);
         const bname = std.fmt.bufPrint(&b, "params/soundstream/encoder/{s}", .{kb.name}) catch unreachable;
         const bias = try uploadF32Direct(g, f, bname, specElems(kb.shape), &out.total_bytes);
         out.enc[i] = .{ .w = w, .b = bias };
@@ -251,8 +262,9 @@ fn loadSpectroStream(g: *Gpu, f: *const st.File) !SpectroStreamWeights {
     for (0..24) |i| {
         const kw = names.ss_decoder_specs[2 * i];
         const kb = names.ss_decoder_specs[2 * i + 1];
+        const flip = std.mem.indexOf(u8, kw.name, "conv2dtranspose") != null;
         const wname = std.fmt.bufPrint(&b, "params/soundstream/decoder/{s}", .{kw.name}) catch unreachable;
-        const w = try uploadConvF32Coalesced(g, f, wname, kw.shape, &out.total_bytes);
+        const w = try uploadConvF32Coalesced(g, f, wname, kw.shape, flip, &out.total_bytes);
         const bname = std.fmt.bufPrint(&b, "params/soundstream/decoder/{s}", .{kb.name}) catch unreachable;
         const bias = try uploadF32Direct(g, f, bname, specElems(kb.shape), &out.total_bytes);
         out.dec[i] = .{ .w = w, .b = bias };

@@ -3,6 +3,8 @@ const std = @import("std");
 pub const config = @import("config.zig");
 pub const names = @import("names.zig");
 pub const stft = @import("stft.zig");
+pub const spm = @import("spm.zig");
+pub const musiccoca = @import("musiccoca.zig");
 pub const reference = @import("reference.zig");
 pub const gpu = @import("metal/gpu.zig");
 pub const kernels = @import("metal/kernels.zig");
@@ -17,6 +19,8 @@ test {
     _ = config;
     _ = names;
     _ = stft;
+    _ = spm;
+    _ = musiccoca;
     _ = reference;
 }
 

@@ -114,7 +114,7 @@ pub const SpectroStream = struct {
             .enc_h3 = undefined,
             .enc_hr = undefined,
             .enc6_h3 = try g.alloc(2 * 5 * 512 * 4),
-            .enc6_hr = try g.alloc(3 * 5 * 512 * 4),
+            .enc6_hr = try g.alloc(2 * 5 * 512 * 4),
             .btn_h1 = try g.alloc(2 * 5 * 256 * 4),
             .btn_h2 = try g.alloc(2 * 5 * 256 * 4),
             .dec_in_h1 = try g.alloc(2 * 5 * 512 * 4),
@@ -131,7 +131,7 @@ pub const SpectroStream = struct {
             for (0..6) |i| {
                 const eb = enc_blocks[i];
                 s.enc_h3[grp][i] = try g.alloc(2 * eb.f_in * eb.c_in * 4);
-                s.enc_hr[grp][i] = try g.alloc((eb.kt - 1) * eb.f_in * eb.c_in * 4);
+                s.enc_hr[grp][i] = try g.alloc((eb.kt - eb.st) * eb.f_in * eb.c_in * 4);
                 const db = dec_blocks[i + 1];
                 s.dec_ht[grp][i] = try g.alloc((db.kt - 1) * db.f_in * db.c_in * 4);
                 s.dec_h3[grp][i] = try g.alloc(2 * db.f_out * db.c_out * 4);
@@ -184,7 +184,7 @@ pub const SpectroStream = struct {
                 });
                 self.runConv(self.buf_c, self.enc_hr[grp][i], self.w.enc[b.w_idx + 1], out_dst, .{
                     .t_in = b.t_in, .t_out = b.t_out, .f_in = b.f_in, .f_out = b.f_out, .c_in = b.c_in, .c_out = b.c_out,
-                    .kt = b.kt, .kf = b.kf, .st = b.st, .sf = b.sf, .pad_f = padF(b.kf, b.sf), .hist_len = b.kt - 1, .pre_elu = true,
+                    .kt = b.kt, .kf = b.kf, .st = b.st, .sf = b.sf, .pad_f = padF(b.kf, b.sf), .hist_len = b.kt - b.st, .pre_elu = true,
                 });
                 const sc_w: ?u64 = if (b.has_sc) self.w.enc[b.w_idx + 2].w else null;
                 const sc_b: ?u64 = if (b.has_sc) self.w.enc[b.w_idx + 2].b else null;
@@ -203,7 +203,7 @@ pub const SpectroStream = struct {
         });
         self.runConv(self.buf_c, self.enc6_hr, self.w.enc[b6.w_idx + 1], self.buf_b, .{
             .t_in = 2, .t_out = 1, .f_in = 5, .f_out = 5, .c_in = 512, .c_out = 256,
-            .kt = 4, .kf = 3, .st = 2, .sf = 1, .pad_f = 1, .hist_len = 3, .pre_elu = true,
+            .kt = 4, .kf = 3, .st = 2, .sf = 1, .pad_f = 1, .hist_len = 2, .pre_elu = true,
         });
         k.shortcutDown(self.g, self.buf_a, self.w.enc[b6.w_idx + 2].w, self.w.enc[b6.w_idx + 2].b, self.buf_b, 2, 1, 5, 5, 512, 256, 2, 1);
         // bottleneck (indices 19, 20).
