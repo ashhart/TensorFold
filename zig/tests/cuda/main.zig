@@ -427,6 +427,7 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "tfq5-rows-contract")) return @import("contract_tfq5.zig").run(gpu);
     if (std.mem.eql(u8, cmd, "nanbeige43-window-parity")) return @import("nanbeige43.zig").parity(gpu, rest);
     if (std.mem.eql(u8, cmd, "nanbeige43-ttft")) return @import("nanbeige43.zig").ttft(gpu, rest);
+    if (std.mem.eql(u8, cmd, "nanbeige43-greedy")) return @import("nanbeige43.zig").greedy(gpu, rest);
     if (std.mem.eql(u8, cmd, "nanbeige43-cache")) return @import("nanbeige43.zig").cache(gpu, rest);
     if (std.mem.eql(u8, cmd, "nanbeige43-oracle")) return @import("nanbeige43.zig").run(gpu, rest);
     if (std.mem.eql(u8, cmd, "gqa6-prompt-serial")) return @import("contract_paged_attn.zig").comparePromptSerial(gpu);

@@ -113,6 +113,12 @@ def main():
         "stages": inspect_stages(args.cuda_dump, reference)
         + [stage_stats("head.logits", logits[tapped], oracle_head)],
     }
+    if "prompt_tokens" in case:
+        prefix = case["prompt_tokens"]
+        if not 0 < prefix < len(case["ids"]):
+            raise ValueError(f"{args.case}: invalid prompt token count {prefix}")
+        report["cuda_assistant_nll"] = float(nll[prefix - 1:].mean())
+        report["cpu_assistant_nll"] = float(np.mean(case["next_id_nll"][prefix - 1:]))
     print(json.dumps(report, indent=2, allow_nan=False))
     return int(report["clear_misses"] > 0)
 
