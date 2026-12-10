@@ -11,7 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const be = lanes.backend;
         const t = std.testing;
 
-        /// Each call a pass made: 0 a lone verify (50 into the lanes' buffer), n a shared pass of n windows (100 + n on ranks).
+        /// Each call a pass made: 0 a lone verify (50 into the lanes' buffer), n a shared pass (100 + n on ranks).
         const Log = struct {
             calls: [16]usize = undefined,
             n: usize = 0,
@@ -53,7 +53,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     o.log.add(0);
                 }
                 pub fn verifyIn(o: Ops, _: *prompt.Seq, d: *mtp.Draft, ids: []const u32, out: u64) !void {
-                    try t.expect(out >= 0x1000 and out < 0x1000 + 4 * prompt.vocabulary * 2); // inside the lanes' buffer
+                    // inside the lanes' buffer
+                    try t.expect(out >= 0x1000 and out < 0x1000 + 4 * prompt.vocabulary * 2);
                     o.log.add(50);
                     d.window_scores = out; // as cuda_mtp_ops.verifyIn: its draws read the rows written here
                     const i = std.mem.indexOfScalar(u64, &o.log.at, out) orelse std.mem.indexOfScalar(u64, &o.log.at, 0).?;
@@ -69,7 +70,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 pub fn draws(o: Ops, d: *mtp.Draft, _: anytype, _: []const u32, _: []u32) !void {
                     o.log.mark('d');
-                    if (!d.logit_paged or d.window_scores == 0) return; // the ranks' verify scores elsewhere: not recorded here
+                    // the ranks' verify scores elsewhere: not recorded here
+                    if (!d.logit_paged or d.window_scores == 0) return;
                     const i = std.mem.indexOfScalar(u64, &o.log.at, d.window_scores) orelse return error.TestUnexpectedResult;
                     o.log.drawn[o.log.draws] = o.log.score[i];
                     o.log.draws += 1;
@@ -127,7 +129,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 drafted[i] = i;
                 o.lanes_[i].draft.?.logit_paged = paged;
                 o.lanes_[i].draft.?.window_scores = 0; // a reused draft's last verify is not this run's
-                row_ids[i] = @splat(@as(u32, @intCast(10 + i))); // distinct scores a stream's draw must read back as its own
+                // distinct scores a stream's draw must read back as its own
+                row_ids[i] = @splat(@as(u32, @intCast(10 + i)));
             }
             o.log = .{};
             try verify.windows(o, wins[0..rows.len], out[0..rows.len], drafted[0..rows.len], row_ids[0..rows.len], cap);
@@ -199,6 +202,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             try runPaged(&o, &.{ 1, 1, 1 }, 1, true); // three: the third's scores never reach the first two's draws
             try t.expectEqualSlices(u32, &.{ 10, 11, 12 }, o.log.drawn[0..o.log.draws]);
+            // penalized: each window's rows lowered after its own pass, before its draw and the next pass
+            try runWith(&o, &.{ 1, 1 }, 1, &.{ 0, 1 }, true);
+            try t.expectEqualStrings("vpdvpd", o.log.order[0..o.log.order_n]);
+            try t.expectEqualSlices(usize, &.{ 1, 1 }, o.log.pens[0..o.log.pens_n]);
+            try t.expectEqualSlices(u32, &.{ 10, 11 }, o.log.drawn[0..o.log.draws]);
         }
     };
 }

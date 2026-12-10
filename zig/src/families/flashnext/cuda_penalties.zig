@@ -113,6 +113,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 if (!w.stream.penalties.active()) continue;
                 try p.stageWindow(gpa, w, if (shared != null) row0 else 0);
                 if (shared) |base| {
+                    if (logits == base + row0 * vocab * 2) continue; // a paged draft's scores are these rows: no copy
                     copies[n] = .{ .dst = logits, .src = base + row0 * vocab * 2, .bytes = w.rows() * vocab * 2 };
                     n += 1;
                 } else try p.segment(gpa, logits);
@@ -127,13 +128,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return lowerFirstRow(gpa, s, position, row);
         }
 
+        /// Where a draft's draws read its window's scores: its own buffer, or on pieces the rows its verify wrote.
+        pub fn ownScores(d: anytype) u64 {
+            return if (d.logit_paged) d.window_scores else d.logits.ptr;
+        }
+
         /// Verify group penalized windows lowered on `self` engine stream (Cuda.penalize), shared copied back.
         pub fn round(self: anytype, wins: []const be.Window, which: []const usize, ds: anytype, shared: bool) !void {
             const most = 32;
             var own: [most]u64 = undefined;
             var copies: [most]Copy = undefined;
             if (ds.len > most) return error.WindowTooWide;
-            for (ds, own[0..ds.len]) |d, *o| o.* = d.logits.ptr;
+            for (ds, own[0..ds.len]) |d, *o| o.* = ownScores(d);
             const vocab = @import("cuda_prompt_wt.zig").NS(S).vocab;
             const n = try stageRound(&self.pens, self.gpa, wins, which, own[0..ds.len], if (shared) self.logits.ptr else null, vocab, &copies);
             try self.pens.apply(self.engine.driver, self.stream, vocab);
