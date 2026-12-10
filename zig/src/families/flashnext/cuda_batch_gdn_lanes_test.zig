@@ -64,6 +64,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d: cuda.Driver = undefined;
             d.api.cuLaunchKernel = Mock.launch;
             var lw: Layer = undefined;
+            lw.exl3 = null;
             @memset(std.mem.asBytes(&lw), 0);
             lw.heads = .full;
             var conv: [lanes.gdn_lanes_max + 1]cuda.DeviceBuffer = undefined;

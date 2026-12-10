@@ -2,6 +2,7 @@
 # One TP=2 rank of the EXL3 Flash Next server: MODEL_DIR RANK PORT MASTER_PORT [serve args]; start rank 1 first.
 # Environment: LINES (default 38), RESERVE_MB, MEMORY_RESERVE_GIB, CONTEXT, PARALLEL (default 2), TENSORFOLD_BIN.
 set -euo pipefail
+export TF_FLASHNEXT_EXL3_FULL_PACK=${TF_FLASHNEXT_EXL3_FULL_PACK:-1}
 model=$1 rank=$2 port=$3 master=$4
 shift 4
 bin=${TENSORFOLD_BIN:-./zig-out/native/bin/tensorfold-native}
