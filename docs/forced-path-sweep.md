@@ -181,8 +181,10 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TF_INKLING2_EXL3_ALT_DIR` | Alternative EXL3 source/shard-layout fixture path used only by small_forward_test.zig for equality tests |
 | inkling2 | `TF_INKLING2_EXL3_DIR` | Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch |
 | inkling2 | `TF_INKLING2_METAL_DIR` | Metal checkpoint/test fixture directory; it locates model data rather than forcing kernel arithmetic |
+| inkling2 | `TF_INKLING2_RANK` | Identifies the process within the fixed two-rank CUDA deployment. |
 | inkling2 | `TF_INKLING2_REAL` | Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector |
 | inkling2 | `TF_INKLING2_TINY` | Tiny model/header fixture directory used by names_test.zig, not an execution-path switch |
+| inkling2 | `TF_INKLING2_WORLD` | Validates the fixed two-rank CUDA deployment before model load. |
 | inkling2 | `TF_INK_DF2_CHANCES` | Records DFlash2 draft token probabilities for diagnostics. |
 | inkling2 | `TF_INK_DF2_CONF_LOG` | Logs DFlash2 confidence metrics; execution path unchanged. |
 | inkling2 | `TF_INK_DF2_VOCAB` | Path to a DFlash2 shortlist vocab table, not an execution switch. |
@@ -191,6 +193,7 @@ These are test/checkpoint paths, logging, resource or admission settings, not ex
 | inkling2 | `TF_INK_STAGE_MS` | Splits pass stages into separate command buffers for stagems logging. |
 | inkling2 | `TF_INK_STAGE_MS_PREFILL` | Extends TF_INK_STAGE_MS timing to prefill chunks past 16 rows. |
 | inkling2 | `TF_INK_TAIL_HASH` | Logs prefill tail hidden hash for diagnostics. |
+| inkling2 | `TF_RANK_SECRET_FILE` | Locates the rank authentication key required before opening NCCL. |
 | qwen35 | `TENSORFOLD_CUDA_KERNELS` | External captured-kernel asset source; native family kernel dispatch is covered separately and equivalent captured packs require a lead-supplied fixture. |
 | qwen35 | `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | CUDA memory budget cap, not a kernel arithmetic or dispatch selector. |
 | qwen35 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | Generic HIP device-memory admission limit; resource setting only. |

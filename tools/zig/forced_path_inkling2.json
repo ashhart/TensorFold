@@ -854,6 +854,21 @@
   ],
   "non_selectors": [
     {
+      "name": "TF_INKLING2_RANK",
+      "reason": "Identifies the process within the fixed two-rank CUDA deployment.",
+      "kind": "environment"
+    },
+    {
+      "name": "TF_INKLING2_WORLD",
+      "reason": "Validates the fixed two-rank CUDA deployment before model load.",
+      "kind": "environment"
+    },
+    {
+      "name": "TF_RANK_SECRET_FILE",
+      "reason": "Locates the rank authentication key required before opening NCCL.",
+      "kind": "environment"
+    },
+    {
       "name": "TF_INKLING2_EXL3_DIR",
       "reason": "Test-only checkpoint path consumed by small_oracle_test.zig; it selects fixture weights and never selects production kernel arithmetic or dispatch",
       "kind": "environment"
