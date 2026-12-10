@@ -4,6 +4,7 @@ const hip = @import("hip");
 const config = @import("config.zig");
 const weights = @import("weights.zig");
 const context = @import("context.zig");
+const shortlist = @import("shortlist.zig");
 
 const Ops = hip.ops.Ops;
 const Tensor = hip.ops.Tensor;
@@ -116,8 +117,61 @@ pub fn absorb(o: Ops, net: Net, k: Chunk) !void {
 /// The device addresses a frame leaves its drafts' candidates at.
 pub const Out = struct { top_ids: u64, top_vals: u64, hp: u64 };
 
+/// Graph cache key for one captured drafter frame shape.
+pub const Key = struct { streams: u16, block: u16, narrow: bool };
+pub const Graphs = hip.graph_cache.Cache(Key, Out);
+
+/// Inputs needed to run `forward` on a stream inside or outside HIP graph capture.
+pub const Dispatch = struct {
+    stream: hip.Stream,
+    arena: *hip.Arena,
+    ops: Ops,
+    net: Net,
+    layout: Layout,
+    dev: u64,
+    streams: usize,
+    block: usize,
+    narrow: bool,
+
+    pub fn run(r: Dispatch) anyerror!Out {
+        r.arena.reset();
+        return forward(r.ops, r.net, r.layout, r.dev, r.streams, r.block, r.narrow);
+    }
+};
+
+/// Replays a cached HIP graph for `r`'s shape, captures on first sight, or falls back eagerly.
+pub fn dispatch(graphs: *Graphs, enabled: bool, queued: *bool, r: Dispatch) !Out {
+    if (enabled) {
+        const key: Key = .{ .streams = @intCast(r.streams), .block = @intCast(r.block), .narrow = r.narrow };
+        graphs.rounds += 1;
+        const e = try graphs.find(key);
+        switch (e.state) {
+            .ready => {
+                try e.exec.?.launchOn(r.stream);
+                graphs.replayed += 1;
+                return e.out;
+            },
+            .seen => {
+                if (queued.*) {
+                    try r.stream.synchronize();
+                    queued.* = false;
+                }
+                if (try Graphs.record(r.stream, r, Dispatch.run)) |rec| {
+                    if (graphs.keep(e, rec.graph, r.stream, rec.out)) {
+                        try e.exec.?.launchOn(r.stream);
+                        return rec.out;
+                    } else |_| {}
+                }
+                e.state = .failed;
+            },
+            .failed => {},
+        }
+    }
+    return r.run();
+}
+
 /// One frame of `streams` streams, `block` rows each (2 to the config's), over the scalars at `dev`: candidates.
-pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usize) !Out {
+pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usize, narrow: bool) !Out {
     const c = net.c;
     if (block < 2 or block > c.block) return error.BadDraftFrame;
     const B = streams * block;
@@ -181,12 +235,33 @@ pub fn forward(o: Ops, net: Net, l: Layout, dev: u64, streams: usize, block: usi
     const masked = try take(o, net.act, rows * hd);
     try dops.maskRows(o, h, masked, streams, hd, block);
     try o.rms(masked, net.w.final_norm, x, rows, hd, c.eps);
-    const logits = try o.project(x, net.m.head, rows, false);
     const top_ids = try o.arena.of(i32, rows * c.topk);
     const top_vals = try o.arena.of(u16, rows * c.topk);
-    try o.topkRows(logits, rows, net.m.head.n, dev + l.ks, c.topk, top_ids, top_vals);
+    if (narrow) {
+        if (shortlist.headSlices(net.m.head)) |sl| {
+            const head_logits = try o.project(x, sl.head, rows, false);
+            try o.topkRows(head_logits, rows, sl.head.n, dev + l.ks, c.topk, top_ids, top_vals);
+            const tail_logits = try o.project(x, sl.tail, rows, false);
+            try o.topkMergeTail(tail_logits, rows, sl.tail.n, shortlist.tail_lo, dev + l.ks, c.topk, top_ids, top_vals);
+        } else {
+            const logits = try o.project(x, net.m.head, rows, false);
+            try o.topkRows(logits, rows, net.m.head.n, dev + l.ks, c.topk, top_ids, top_vals);
+        }
+    } else {
+        const logits = try o.project(x, net.m.head, rows, false);
+        try o.topkRows(logits, rows, net.m.head.n, dev + l.ks, c.topk, top_ids, top_vals);
+    }
     const hp = try o.project(x, net.w.selector, rows, false);
     return .{ .top_ids = top_ids, .top_vals = top_vals, .hp = hp.ptr };
+}
+
+/// Whether `src`'s engine options and policy permit HIP graph capture for drafter frames.
+pub fn graphsEnabled(src: anytype) bool {
+    if (!@hasField(@TypeOf(src.*), "o")) return true;
+    const O = @TypeOf(src.o);
+    const pol = if (@hasField(O, "policy")) src.o.policy.graphsOn() else true;
+    const opt = if (@hasField(O, "graphs")) src.o.graphs else true;
+    return pol and opt;
 }
 
 test "the scalars' layout keeps every region apart and aligned" {
@@ -218,7 +293,7 @@ test "a frame refuses a block under two rows or past the config's, before it tak
     var l: Layout = undefined;
     l.ids = 0;
     for ([_]usize{ 0, 1, 9, 16 }) |block| {
-        try std.testing.expectError(error.BadDraftFrame, forward(o, net, l, 1 << 40, 2, block));
+        try std.testing.expectError(error.BadDraftFrame, forward(o, net, l, 1 << 40, 2, block, false));
         try std.testing.expectEqual(@as(usize, 0), arena.peak);
     }
 }
