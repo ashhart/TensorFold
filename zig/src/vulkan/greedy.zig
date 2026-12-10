@@ -105,8 +105,7 @@ pub const Greedy = struct {
             .partials = partials,
             .results = results,
         };
-        const arithmetic = dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT != 0;
-        const scan = if (arithmetic and shaders.finite_logits_sg != null) shaders.finite_logits_sg.? else shaders.finite_logits;
+        const scan = if (scanFolds(dev.v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
         g.finite_logits = try dispatch.Pipeline.init(dev, scan, .{ .bindings = 2, .push_bytes = @sizeOf(FiniteParams), .writes = 1 << 1 });
         errdefer g.finite_logits.deinit();
         g.chunk = try dispatch.Pipeline.init(dev, shaders.argreduce_chunk, .{ .bindings = 2, .push_bytes = greedy_push_bytes, .writes = 1 << 1 });
@@ -181,7 +180,29 @@ fn widen(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
 
+/// finite_logits -DSUBGROUP_FOLD needs compute-stage basic and arithmetic subgroup ops; any subgroup width.
+pub fn scanFolds(v11: c.VkPhysicalDeviceVulkan11Properties) bool {
+    const want = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    if (v11.subgroupSupportedStages & c.VK_SHADER_STAGE_COMPUTE_BIT == 0) return false;
+    return v11.subgroupSupportedOperations & want == want;
+}
+
 const testing = std.testing;
+
+test "scanFolds needs compute-stage basic and arithmetic subgroup ops" {
+    var v11 = std.mem.zeroes(c.VkPhysicalDeviceVulkan11Properties);
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    try testing.expect(scanFolds(v11));
+    // Arithmetic reported for fragment shaders only keeps the tree.
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_FRAGMENT_BIT;
+    try testing.expect(!scanFolds(v11));
+    v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    try testing.expect(!scanFolds(v11));
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT;
+    try testing.expect(!scanFolds(v11));
+}
 
 test "greedyPlan derives 4096-wide chunks and refuses empty, oversized and over-partitioned rows" {
     const plan = try greedyPlan(248320);
