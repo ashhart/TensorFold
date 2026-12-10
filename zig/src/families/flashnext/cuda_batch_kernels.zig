@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next CUDA module ownership and optional expert staging are kept together.
+        // Flash Next CUDA module ownership and optional expert staging are kept together.
         const std = @import("std");
         const cuda = @import("cuda");
         const tk = @import("cuda_tile_kernels.zig");
@@ -136,6 +136,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             late_roll: cuda.Function,
             sum: cuda.Function,
             moe_sum: cuda.Function,
+            leaf_tree: cuda.Function,
+            leaf_partial: cuda.Function,
+            leaf_finish: cuda.Function,
             copy_cols: cuda.Function,
             ep_picks: cuda.Function,
             shift: cuda.Function,
@@ -197,6 +200,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
+                if (@import("exl3/pack/cuda_exl3_config.zig").NS(S).fullPack()) {
+                    k.leaf_tree = try k.batch.function("fn_exl3_leaf_tree");
+                    k.leaf_partial = try k.batch.function("fn_exl3_leaf_partial");
+                    k.leaf_finish = try k.batch.function("fn_exl3_leaf_finish");
+                }
                 k.copy_cols = try k.batch.function("fn_copy_cols");
                 k.ep_picks = try k.batch.function("fn_ep_picks");
                 k.shift = try k.batch.function("fn_shift_window");

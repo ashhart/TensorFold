@@ -42,6 +42,7 @@ fn check(value: ?[:0]const u8, comptime rows: u32) !void {
     var engine: flash.prompt.Engine = undefined;
     engine.chunk = try flash.prompt.chunkRows();
     var loaded: flash.native.Loaded = undefined;
+    loaded.snap_grid = 0;
     loaded.prompt_rows = @intCast(engine.chunk);
     loaded.rows = 2;
     const text = try line(flash.native, loaded);
@@ -68,6 +69,7 @@ test "CUDA startup: the loaded value survives a later environment change" {
     var engine: flash.prompt.Engine = undefined;
     engine.chunk = try flash.prompt.chunkRows();
     var loaded: flash.native.Loaded = undefined;
+    loaded.snap_grid = 0;
     loaded.prompt_rows = @intCast(engine.chunk);
     loaded.rows = 2;
     try set("16384");
@@ -98,9 +100,10 @@ test "CUDA startup: every other registered family retains its declared pass size
 
 test "CUDA startup: Flash Next cache cuts use the loaded cold pass size, and its replies' warm passes wait for quiet" {
     var loaded: flash.native.Loaded = undefined;
+    loaded.snap_grid = 0;
     loaded.prompt_rows = 4096;
     loaded.snap_grid = 0;
-    const rules = @import("cuda_snaps.zig").passRules(flash.native, startup.rows(flash.native, loaded), @import("cuda_snaps.zig").loadedGrid(loaded));
+    const rules = @import("cuda_snaps.zig").loadedRules(flash.native, startup.rows(flash.native, loaded), @import("cuda_snaps.zig").loadedGrid(loaded));
     try std.testing.expectEqual(@as(u32, 4096), rules.chunk);
     try std.testing.expect(!rules.chunk_starts and rules.lookahead == 1);
     try std.testing.expect(rules.warm == .waits and !rules.planned); // a mark one token short of the pass's end

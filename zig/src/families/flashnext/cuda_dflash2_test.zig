@@ -62,6 +62,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "Flash Next DFlash2 absorbKept is idempotent and guards against gaps" {
             var df: dflash2.Drafter = undefined;
             var e: @import("cuda_prompt.zig").NS(S).Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             var driver = fixtures.fakeDriver();
             const stream: cuda.Stream = .{ .d = &driver, .handle = null };
             var d: mtp.Draft = undefined;
@@ -81,7 +82,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "Flash Next DFlash2 takes_drafter matches shape and refuses slide/bad drafter_bits before driver access" {
-            const Tri = @import("cuda_launch.zig").Tri;
+            const Tri = @import("cuda_launch.zig").NS(S).Tri;
             const F = @import("cuda_lanes.zig").Namespace(S, Tri);
             try std.testing.expectEqual(flashnext_geom.isQwen4Moe(S), F.takes_drafter);
             var driver: cuda.Driver = undefined;

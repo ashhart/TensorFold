@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Drafted windows' passes (one GPU), the draft head's pieces and rollback replays (any rank) as CUDA graphs.
+        // Drafted windows' passes (one GPU), the draft head's pieces and rollback replays (any rank) as CUDA graphs.
         const std = @import("std");
         const cuda = @import("cuda");
         const parts = @import("cuda_batch_state.zig").NS(S);
@@ -31,7 +31,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return @import("sys").environment.read(bool, "TF_FLASHNEXT_WINDOW_GRAPH_PARITY", false) catch false;
         }
 
-        /// attnRows' host values for rows ending at `ends` in a `cap`-token cache.
+        /// Enable graphs only when no pooled EXL3 layer needs uncapturable host picks.
+        pub fn admits(layers: []const @import("cuda_prompt_load.zig").NS(S).Layer) bool {
+            return enabled() and !@import("exl3/model/cuda_exl3_pass.zig").NS(S).waitsHost(layers);
+        }
+
+        /// attnRows' host values for rows ending at `ends` in a `cap`-token cache: dense chunks, score grid (0: none).
         pub const Geometry = struct {
             chunks: u32,
             score_grid: u32,

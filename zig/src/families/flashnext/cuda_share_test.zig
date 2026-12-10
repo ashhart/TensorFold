@@ -456,7 +456,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .{ .share = null, .pages = "256", .tp = 1, .drafter = "df2", .refused = null }, // DFlash2 on pages
             }) |c| {
                 for (names, [_]?[*:0]const u8{ c.share, c.pages, c.in_pass }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
-                const F = @import("cuda_launch.zig").native;
+                const F = @import("cuda_launch.zig").NS(S).native;
                 if (c.drafter != null and !F.takes_drafter) continue; // --drafter: a -Dflashnext-qwen4-moe build's cases
                 const got = F.open(t.allocator, t.io, &ctx, "no-such-checkpoint", null, .{ .context = 4096, .drafts = c.drafter != null, .drafter = c.drafter, .tp = c.tp, .prompt_cache_gib = c.cache });
                 const named = [_]anyerror{ error.FlashNextShareOnRanks, error.FlashNextShareNeedsPages, error.FlashNextShareInPass };

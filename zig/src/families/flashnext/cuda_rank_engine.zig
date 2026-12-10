@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Leader-owned operations replayed on the other CUDA rank.
+        // Leader-owned operations replayed on the other CUDA rank.
         const std = @import("std");
         const cuda = @import("cuda");
         const prompt = @import("cuda_prompt.zig").NS(S);
@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const verify_rows = @import("cuda_rank_verify.zig").NS(S);
+        const telemetry = @import("cuda_prompt_telemetry.zig").NS(S);
 
         pub const Identity = extern struct {
             config: [32]u8,
@@ -27,7 +28,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             max_images: u64 = 0,
             dense_split: u64 = 0,
         };
-
         fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
             return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
         }
@@ -49,7 +49,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             defer a.free(program);
             return .{ .config = try fileHash(io, config), .index = try fileHash(io, index), .program = try fileHash(io, program), .checkpoint = checkpoint, .context = context, .chunk = chunk, .decode_graph = @intFromBool(@import("cuda_round_graph.zig").NS(S).enabled()), .head_sharded = @intFromBool(try @import("cuda_head.zig").enabled()), .dense_split = @intFromBool(try @import("cuda_dense_split.zig").NS(S).appliesDir(a, io, dir, 2)) };
         }
-
         /// How long a rank waits for its peer: a minute, or 30 while hashing.
         pub fn linkWait() u64 {
             const env = @import("sys").environment;
@@ -57,6 +56,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub const Session = struct {
+            full_pack: bool = false,
             gpa: std.mem.Allocator,
             rank: usize,
             benchmark_group: ?[]const u8 = null,
@@ -216,7 +216,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn forward(s: *Session, comptime Tri: type, tri: Tri, q: *prompt.Seq, ids: []const u32, hooks: prompt.batch.Hooks) !void {
                 if (ids.len == 0 or ids.len > wire.max_payload / 4 or q.fed + ids.len > q.cap or hooks.keep != null or hooks.logits == .all) return error.UnsupportedRankOperation;
                 try tokenIds(ids);
-                const h = try s.command(.{ .kind = .forward, .object = q.rank_id, .bytes = @intCast(ids.len * 4), .flags = @backingInt(hooks.logits) }, std.mem.sliceAsBytes(ids));
+                const h = try s.command(.{ .kind = .forward, .object = q.rank_id, .arg = if (s.full_pack) telemetry.forwardArg(s.engine.telemetry, q.fed) else 0, .bytes = @intCast(ids.len * 4), .flags = @backingInt(hooks.logits) }, std.mem.sliceAsBytes(ids));
                 errdefer s.poison();
                 try s.engine.forward(Tri, tri, q, ids, hooks);
                 try s.ack(h);
@@ -278,6 +278,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 kept.rank_id = s.next_object;
                 s.next_object = std.math.add(u64, s.next_object, 1) catch return error.BadRankFrame;
                 const h = try s.command(.{ .kind = .save, .object = q.rank_id, .arg = kept.rank_id }, &.{});
+                errdefer if (s.full_pack) s.poison();
                 try s.ack(h);
                 return kept;
             }
@@ -328,7 +329,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             fn apply(s: *Session, comptime Tri: type, tri: Tri, logits: u64, h: wire.Header, payload: []const u8) !bool {
-                try shape(h);
+                try shapeWithTelemetry(h, s.full_pack);
                 switch (h.kind) {
                     .create => {
                         if (s.seqs.contains(h.object)) return error.BadRankFrame;
@@ -349,6 +350,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         defer s.gpa.free(ids);
                         for (ids, 0..) |*v, i| v.* = std.mem.readInt(u32, payload[i * 4 ..][0..4], .little);
                         try tokenIds(ids);
+                        const telemetry_scope = if (s.full_pack) s.engine.telemetry.enter(try telemetry.phaseFromArg(h.arg)) else null;
+                        defer if (telemetry_scope) |scope| scope.restore();
                         try s.engine.forward(Tri, tri, q, ids, .{ .logits = @fromBackingInt(@intCast(h.flags)) });
                     },
                     .round => {
@@ -383,7 +386,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         try s.collective.finish(s.engine.stream.*);
                     },
                     .drop_seq => {
-                        s.engine.round_graph.clear();
+                        if (s.full_pack) s.engine.round_graph.clear();
                         if (s.windows.fetchRemove(h.object)) |entry| {
                             var d = entry.value;
                             d.deinit();
@@ -406,6 +409,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .restore => {
                         const q = s.seqs.get(h.object) orelse return error.UnknownRankSequence;
                         const kept = s.saved.get(h.arg) orelse return error.UnknownRankSnapshot;
+                        if (s.full_pack) s.engine.round_graph.clear();
                         try snaps.restore(s.engine.stream.*, q, null, kept);
                         if (s.windows.getPtr(h.object)) |w| w.reset(); // its pending rows were the old state's
                     },
@@ -420,22 +424,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        fn tokenIds(ids: []const u32) !void {
-            for (ids) |id| if (id >= wt.vocab) return error.InvalidToken;
-        }
-
-        fn roundPayload(payload: []const u8) !void {
-            if (payload.len == 0 or payload.len % 12 != 0 or payload.len / 12 > 32) return error.BadRankFrame;
-            var seen: [32]u64 = undefined;
-            for (0..payload.len / 12) |i| {
-                const id = std.mem.readInt(u64, payload[i * 12 ..][0..8], .little);
-                const token = std.mem.readInt(u32, payload[i * 12 + 8 ..][0..4], .little);
-                if (id == 0) return error.BadRankFrame;
-                for (seen[0..i]) |prior| if (prior == id) return error.DuplicateRankSequence;
-                try tokenIds(&.{token});
-                seen[i] = id;
-            }
-        }
+        pub const fullPackProgram = @import("cuda_rank_payload.zig").NS(S).fullPackProgram;
+        const tokenIds = @import("cuda_rank_payload.zig").NS(S).tokenIds;
+        const roundPayload = @import("cuda_rank_payload.zig").NS(S).roundPayload;
 
         fn sameIdentity(a: Identity, b: Identity) bool {
             return std.mem.eql(u8, std.mem.asBytes(&a), std.mem.asBytes(&b));
@@ -443,10 +434,18 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Refuse malformed operations before looking up an owner or touching the GPU.
         pub fn shape(h: wire.Header) !void {
+            return shapeWithTelemetry(h, false);
+        }
+
+        pub fn shapeWithTelemetry(h: wire.Header, full_pack: bool) !void {
             switch (h.kind) {
                 .create => if (h.object == 0 or h.arg == 0 or h.arg > prompt.max_tokens or h.bytes != 0 or h.flags != 0) return error.BadRankFrame,
                 .media => if (h.object == 0 or h.arg == 0 or h.arg > prompt.max_tokens or h.flags != 0 or h.bytes == 0 or h.bytes % 12 != 0 or h.bytes / 12 > 64) return error.BadRankFrame,
-                .forward => if (h.object == 0 or h.arg != 0 or h.bytes == 0 or h.bytes % 4 != 0 or (h.flags != @backingInt(prompt.batch.Logits.last) and h.flags != @backingInt(prompt.batch.Logits.none))) return error.BadRankFrame,
+                .forward => {
+                    if (!full_pack and h.arg != 0) return error.BadRankFrame;
+                    _ = try telemetry.phaseFromArg(h.arg);
+                    if (h.object == 0 or h.bytes == 0 or h.bytes % 4 != 0 or (h.flags != @backingInt(prompt.batch.Logits.last) and h.flags != @backingInt(prompt.batch.Logits.none))) return error.BadRankFrame;
+                },
                 .verify => if (h.object == 0 or h.arg != 0 or h.flags != 0 or h.bytes == 0 or h.bytes % 4 != 0 or h.bytes / 4 > mtp.max_rows) return error.BadRankFrame,
                 .keep => if (h.object == 0 or h.arg == 0 or h.arg > mtp.max_rows or h.bytes != 0 or h.flags != 0) return error.BadRankFrame,
                 .verify_many => if (h.object != 0 or h.flags != 0 or h.arg == 0 or h.arg > verify_rows.max_windows or h.bytes < 16 * h.arg or h.bytes > verify_rows.max_bytes) return error.BadRankFrame,
@@ -461,6 +460,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "rank identity binds checkpoint, config, index, program and execution settings" {
             const base: Identity = .{ .config = @splat(1), .index = @splat(2), .program = @splat(3), .checkpoint = @splat(4), .context = 4096, .chunk = 64 };
             try std.testing.expect(sameIdentity(base, base));
+            var other_mode = base;
+            other_mode.program = fullPackProgram(other_mode.program);
+            try std.testing.expect(!sameIdentity(base, other_mode));
             inline for (.{ "config", "index", "program", "checkpoint" }) |name| {
                 var other = base;
                 @field(other, name)[0] ^= 1;

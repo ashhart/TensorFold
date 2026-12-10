@@ -5,7 +5,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         //! --loop-adapter with window, shared, rollback graphs and pending rows: switches and key digest.
         const std = @import("std");
         const parts = @import("cuda_batch_state.zig").NS(S);
-        const st = @import("cuda_loop_state.zig");
+        const st = @import("cuda_loop_state.zig").NS(S);
 
         /// TF_FLASHNEXT_LOOP_GRAPHS=0: the adapter's verify windows, shared windows and rollback replays run eagerly.
         pub fn graphsOn() bool {

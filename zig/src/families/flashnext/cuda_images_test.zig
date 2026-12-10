@@ -40,6 +40,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var stream: cuda.Stream = .{ .d = &driver, .handle = null };
             const f: cuda.Function = .{ .d = &driver, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &driver;
             engine.stream = &stream;
@@ -145,6 +146,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             driver.api.cuCtxSynchronize = Wait.context;
             var stream: cuda.Stream = .{ .d = &driver, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &driver;
             engine.stream = &stream;

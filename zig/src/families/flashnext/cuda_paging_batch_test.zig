@@ -126,8 +126,10 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             s.gxs_attn = 0x1200000000;
             s.part = 0x1300000000;
             var lw: Layer = undefined;
+            lw.exl3 = null;
             lw.heads = .full;
             lw.proj.native = null;
+            lw.proj.exl3 = null;
             lw.proj.affine8 = null;
             lw.proj.w.ptr = 0x1000;
             lw.proj.s.ptr = 0x2000;
@@ -135,6 +137,7 @@ pub fn NS(comptime _: flashnext_geom.Shape) type {
             lw.proj.k = 7680;
             lw.proj.n = 13952;
             lw.out.native = null;
+            lw.out.exl3 = null;
             lw.out.affine8 = null;
             lw.out.w.ptr = 0x4000;
             lw.out.s.ptr = 0x5000;
