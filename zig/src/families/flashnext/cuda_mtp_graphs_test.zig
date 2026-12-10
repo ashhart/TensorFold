@@ -372,5 +372,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             x.keep.layers[0].hist = hist;
             return x;
         }
+
+        test "a grouped head's lane carries its draft's page table" {
+            var d: @import("cuda_mtp.zig").NS(S).Draft = undefined;
+            d.pg = .{ .pt = 0x7000, .ps = 4096, .ptok = 256 };
+            d.len = 300;
+            d.cap = 1024;
+            const l = @import("cuda_mtp_ops.zig").NS(S).headLane(&d, 3, 0);
+            try t.expectEqual(d.pg, l.seq.pg);
+            try t.expectEqual(@as(usize, 300), l.pos);
+            try t.expectEqual(@as(usize, 3), l.rows);
+        }
     };
 }

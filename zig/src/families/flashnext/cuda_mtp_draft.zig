@@ -353,7 +353,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try streamRows(rows).sizes(gpa, out);
             }
 
-            /// Rows [at, at + m) of a paged draft's streams into the pass's s.h, which the head piece reads before it writes.
+            /// Rows [at, at + m) of a paged draft's streams into the pass's s.h, which the head piece reads first.
             pub fn gatherStreams(d: *const Draft, p: anytype, at: usize, m: usize) !void {
                 const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = streamRows(d.rows_cap), .from = @intCast(at) };
                 var i: u32 = 0;
@@ -375,7 +375,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return streamRows(d.rows_cap).at(d.stream_blocks, @intCast(i));
             }
 
-            /// Where a lone window's scores go: its own buffer; on pieces it has none, so only verifyIn/verifyMany score it.
+            /// A lone window's scores: its own buffer; on pieces none, so only verifyIn/verifyMany score it.
             pub fn windowScores(d: *const Draft) error{FlashNextPagedDraftVerify}!u64 {
                 return if (d.logit_paged) error.FlashNextPagedDraftVerify else d.logits.ptr;
             }

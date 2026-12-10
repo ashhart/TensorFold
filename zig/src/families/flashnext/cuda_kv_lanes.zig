@@ -87,7 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return out;
         }
 
-        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages, the head's streams and logits by row.
+        /// `layout` with the run as pieces (TF_FLASHNEXT_STATE_PAGES): their pages, the head's streams by row.
         pub fn layoutPieces(capacity: usize, tokens: usize, head: ?Head, extra: usize) !kv.Layout {
             var l = layout(capacity, tokens, head, extra);
             var buf: [64 << 10]u8 = undefined;

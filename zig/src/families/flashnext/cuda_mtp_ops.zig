@@ -51,7 +51,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const max_lanes: usize = 16;
         const Head = mtp.Head;
         const Draft = mtp.Draft;
-        const kv_pieces = @import("core").kv_pool.pieces;
         const Chain = mtp.Chain;
         const Pick = mtp.Pick;
         const Sampling = mtp.Sampling;
@@ -62,7 +61,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         /// A lane of the head's grouped pass: its draft's cache and pages.
-        fn headLane(d: *Draft, rows: usize, score_rows: u64) batch.Lane {
+        pub fn headLane(d: *Draft, rows: usize, score_rows: u64) batch.Lane {
             return .{ .seq = .{ .media = null, .conv = &.{}, .state = &.{}, .kc = (&d.kc)[0..1], .vc = (&d.vc)[0..1], .ikc = (&d.ikc)[0..1], .pooled = (&d.pooled)[0..1], .pg = d.pg, .tail = d.kc, .history = &d.unused_history, .cap = d.cap, .scores = score_rows }, .pos = d.len, .rows = rows };
         }
 
@@ -101,7 +100,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 if (ahead) {
                     tail.head = o.h;
-                    tail.scores = if (hooks.logits_out != 0) hooks.logits_out else d.logits.ptr; // paged: scored elsewhere
+                    tail.scores = if (hooks.logits_out != 0) hooks.logits_out else d.logits.ptr; // on pieces: out
                     tail.vocab = vocab;
                     tail.rows = n;
                     tail.best = d.best.ptr;
@@ -141,8 +140,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     if (seq.fed != at or d.len != at or d.drafted != 0 or d.pending != 0) return error.PositionMismatch;
                     d.media = if (seq.media) |*m| m.view() else null;
                     const last = stop == ids.len;
-                    const placed: kv_pieces.Placed = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap) };
-                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .stream_rows = placed, .prompt = true, .marks = marks });
+                    try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .stream_rows = .{ .bases = d.stream_blocks, .rows = Draft.streamRows(d.rows_cap) }, .prompt = true, .marks = marks });
                     const head_to = @min(stop, ids.len - 1);
                     if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
                     if (last) d.prompt_last = d.streamAt(stop - 1 - at);
@@ -210,7 +208,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     }
                 }
 
-                /// Python draft.absorb: the chain's entries trimmed, then the kept rows (main streams `rows`, next tokens).
+                /// Python draft.absorb: the chain's entries trimmed, then the kept rows.
                 pub fn absorb(o: Self, d: *Draft, next: []const u32, rows: u64, scores: bool) !void {
                     if (d.drafted > 0) {
                         d.len -= d.drafted;
@@ -472,17 +470,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     d.open = false;
                 }
             };
-        }
-
-        test "a grouped head's lane carries its draft's page table" {
-            var d: Draft = undefined;
-            d.pg = .{ .pt = 0x7000, .ps = 4096, .ptok = 256 };
-            d.len = 300;
-            d.cap = 1024;
-            const l = headLane(&d, 3, 0);
-            try std.testing.expectEqual(d.pg, l.seq.pg);
-            try std.testing.expectEqual(@as(usize, 300), l.pos);
-            try std.testing.expectEqual(@as(usize, 3), l.rows);
         }
 
         test "graph tail: a rank keeps eager copies and its draw's row best with the switch on" {
