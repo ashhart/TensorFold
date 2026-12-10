@@ -448,8 +448,19 @@ test "adaptiveScale relaxes high-confidence streams toward 1.0 and preserves low
     try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, null));
     try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.50));
     try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.64));
-    try std.testing.expectApproxEqAbs(@as(f64, 0.85), adaptiveScale(0.7, true, 0.71), 1e-9);
+    // Round each subtraction, division and multiplication to binary64 in the helper's order.
+    try std.testing.expectEqual(@as(u64, 0x3feb333333333332), @as(u64, @bitCast(adaptiveScale(0.7, true, 0.71))));
     try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.78));
     try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.95));
     try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(1.0, true, 0.40));
+}
+
+test "confidence EMA initializes, preserves empty input and follows the exact recurrence" {
+    try std.testing.expectEqual(@as(?f64, null), updateConfEma(null, &.{}));
+    const initial = updateConfEma(null, &.{ 0.25, 0.75 });
+    try std.testing.expectEqual(@as(?f64, 0.5), initial);
+    try std.testing.expectEqual(initial, updateConfEma(initial, &.{}));
+    const next = updateConfEma(initial, &.{ 0.5, 1.0 }).?;
+    // Binary64 products 0.5 * 0.70 and 0.75 * 0.30, then their binary64 sum.
+    try std.testing.expectEqual(@as(u64, 0x3fe2666666666666), @as(u64, @bitCast(next)));
 }
