@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Profile: report Metal debug and trace switches (`GLM_ROUND_PROF`, `GEMMA_DRAFT_TRACE`, `FLASHNEXT_NO_LONE`, `FLASHNEXT_NO_RESIDENCY`) on the startup profile line (#7400). Thanks to @joshuaswarren.
+
 - **Inkling 2 Small Metal DSpark**: Added Inkling 2 Small BF16 DSpark Metal kernels, speculative drafter integration, and 7-kernel/7-control Metal contract coverage (#5114). Thanks to @trozzelle.
 
 - ERNIE 5.5 on CUDA: split `tf_ernie55_mhc_pre` into `tf_ernie55_mhc_mix` (one block per mix) and `tf_ernie55_mhc_pre_mixed` for verify-window row counts, bit-identical to pre (+11.67% TP=2 GB10 decode, #7386, refs #4926). Thanks to @Bizuayeu.
