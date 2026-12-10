@@ -16,6 +16,7 @@ const loopFlags = @import("cuda_loop_refusal.zig").check;
 /// Flags refused whatever the family; null when `o` may open.
 pub fn backend(o: api.Open) ?[]const u8 {
     if (loopFlags(o)) |why| return why;
+    if (o.hcCascadeRefusal()) |why| return why;
     if (std.mem.eql(u8, o.model_type, "sensenova_loop")) {
         if (o.loops) |count| if (count < 1 or count > 4) return "--loops: SenseNova Loop accepts a count from 1 to 4";
         if (o.vision != null) return "SenseNova Loop supports text only; image input and --vision are not supported";
@@ -66,6 +67,11 @@ test "Nemotron 3.5 Transcribe takes --mtp-drafts and --mtp-confidence as the oth
     const fixed = "--mtp-drafts: this CUDA family's drafts are not tunable; serve it without --mtp-drafts or --mtp-confidence";
     try std.testing.expectEqualStrings(fixed, backend(.{ .dir = "d", .model_type = "lfm2", .mtp_drafts = 2 }).?);
     try std.testing.expectEqualStrings(fixed, backend(.{ .dir = "d", .model_type = "lfm2", .mtp_confidence = 0.5 }).?);
+    for ([_][]const u8{ "qwen4_moe", "qwen4_exp", "nemotron_h", "lfm2" }) |t| {
+        try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = t, .hc_cascade = "  adapter.safetensors " }).?, "--hc-cascade:");
+        try std.testing.expectStringStartsWith(backend(.{ .dir = "d", .model_type = t, .hc_cascade_phase_gated = false }).?, "--hc-cascade-mode:");
+        try std.testing.expect(backend(.{ .dir = "d", .model_type = t, .hc_cascade = " off " }) == null);
+    }
 }
 
 /// LFM2 opens outside `family()`: its ranks are refused here, and --vision goes on to core's gate in its open.

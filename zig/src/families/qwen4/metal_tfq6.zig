@@ -449,5 +449,30 @@ pub fn Experts(comptime M: type) type {
             enc.dispatchThreads(.{ .width = mix_grid.width, .height = mix_grid.height, .depth = mix_grid.depth }, .{ .width = mix_threads.width, .height = mix_threads.height, .depth = mix_threads.depth });
             enc.barrier();
         }
+
+        pub fn forwardRoutedOnly(self: *Self, g: anytype, layer: usize, x: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            const rows = x.rows;
+            const hidden = g.c.hidden;
+            const inter = g.c.intermediate;
+            if (rows == 0 or rows > self.rows or layer >= self.layers.len) return error.Qwen4RouterShape;
+            _ = try checked(x, rows, hidden, .bf16);
+            _ = try checked(picks, rows, moe.top, .i32);
+            _ = try checked(w, rows, moe.top, .bf16);
+            _ = try checked(acts, rows, moe.top * inter, .bf16);
+            _ = try checked(expert_out, rows, moe.top * hidden, .bf16);
+            _ = try checked(y, rows, hidden, .bf16);
+            self.waiting = null;
+            const enc = try g.backend.commands.?.encoder();
+            enc.setPipeline(self.pipes[0]);
+            const bucket: Bucket = .{ .rows = @intCast(rows), .top_k = moe.top, .experts = moe.experts };
+            bind(enc, picks, 0);
+            enc.setBuffer(self.tiles, 0, 1);
+            enc.setBuffer(self.slots, 0, 2);
+            enc.setBytes(std.mem.asBytes(&bucket), 3);
+            enc.dispatchGroups(.{ .width = 1 }, .{ .width = 256 });
+            enc.barrier();
+            self.projects(enc, self.layers[layer], routedTiles(rows), rows, moe.top, hidden, inter, x, acts, expert_out);
+            try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, hidden, moe.top, expert_out, w, y, false);
+        }
     };
 }

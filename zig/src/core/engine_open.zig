@@ -26,6 +26,7 @@ pub const Given = struct { tp: bool = false, rank: bool = false };
 pub const Open = struct {
     pub const slideRefusal = @import("engine_slide.zig").refusal;
     pub const fsrRefusal = @import("engine_fsr.zig").refusal;
+    pub const hcCascadeRefusal = @import("engine_hc_cascade.zig").refusal;
     dir: []const u8,
     model_type: []const u8,
     context: ?i64 = null,
@@ -124,4 +125,7 @@ pub const Open = struct {
     loop_cd_omega: ?f32 = null,
     /// --loop-cd-ref: true "first" (m_0), false "prev" (m_{T-2}); null: the sidecar's loop_cd_ref.
     loop_cd_ref_first: ?bool = null,
+    /// --hc-cascade: standalone HC-Cascade v4.0 adapter file/dir, "off"/"none", or null for auto-detection.
+    hc_cascade: ?[]const u8 = null,
+    hc_cascade_phase_gated: ?bool = null,
 };

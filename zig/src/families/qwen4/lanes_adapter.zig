@@ -29,6 +29,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             const identity = if (@hasField(E, "expert_identity")) e.expert_identity else null;
             var h = modelKeyHash(e.config_text, identity);
             if (@hasDecl(E, "loopModeKey")) e.loopModeKey(&h);
+            if (@hasField(E, "hc_cascade")) if (e.hc_cascade) |*rt| @import("hc_cascade_forward.zig").modeKey(rt, &h);
             return .{ .a = a, .e = e, .d = d, .lanes = lanes, .key = h.finalResult() };
         }
         pub fn deinitDrained(l: *Self) void {
@@ -103,6 +104,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                     };
                 };
                 lane.filled = slot.state.pos;
+                if (@hasField(E, "hc_cascade")) if (l.e.hc_cascade) |*rt| {
+                    slot.phase.initFromPrefix(s.prompt()[0..lane.filled], rt.think, l.e.c.eos[0..l.e.c.eos_count]);
+                };
                 s.cached = @intCast(lane.filled);
                 // Target snapshots carry no MTP rows; this reply uses the same target's plain decoder.
                 if (l.mtp_attached and s.drafts and s.cached > 0) {
@@ -158,7 +162,9 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             const head_rows: @import("arena.zig").HeadRows = if ((E.Gpu.kind == .cuda or E.Gpu.kind == .metal) and l.e.trace == null) (if (end < s.prompt_len) .none else .last) else .all;
             const apply_bridges = if (@hasDecl(E, "loopPromptSplit")) !l.e.loopPromptSplit() else true;
-            try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
+            if (@hasDecl(E, "forwardRowsPrefill")) {
+                try l.e.forwardRowsPrefill(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
+            } else try l.e.forwardRowsMode(&.{.{ .state = &lane.slot.?.state, .tokens = s.prompt()[lane.filled..end] }}, head_rows, apply_bridges, E.NoDraw{}, &problem);
             try l.e.keep(lane.slot.?, end - lane.filled);
             l.e.backend.drain() catch |err| {
                 l.e.fail();
@@ -230,9 +236,10 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
                 try l.pens.stageOne(l.a, s, lane.slot.?.state.pos, value, 0);
             }
             if (comptime @hasField(D, "output")) {
-                if (isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and l.e.canFusedArgmax()) {
+                const segs = [_]E.Segment{.{ .state = &lane.slot.?.state, .tokens = &tokens }};
+                if (isGreedy(lane.stream.?.sampling) and l.pens.len() == 0 and @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, &segs)) {
                     try @import("draw_inputs.zig").check(l.e.c.vocab, &.{pos}, lane.stream.?.sampling, &.{});
-                    try l.e.forwardGreedy(&.{.{ .state = &lane.slot.?.state, .tokens = &tokens }}, l.d.output, l.outputOffset(lane), &problem);
+                    try l.e.forwardGreedy(&segs, l.d.output, l.outputOffset(lane), &problem);
                     try l.e.keep(lane.slot.?, 1);
                     return handle;
                 }
@@ -318,7 +325,7 @@ pub fn Adapter(comptime E: type, comptime D: type, comptime L: type) type {
             var problem: cfg.Problem = .{};
             var used_fused = false;
             if (comptime @hasField(D, "output")) {
-                var all_greedy = l.e.canFusedArgmax() and l.pens.len() == 0;
+                var all_greedy = @import("hc_cascade_forward.zig").allowFusedArgmax(l.e, segments[0..windows.len]) and l.pens.len() == 0;
                 if (all_greedy) {
                     for (windows) |w| {
                         if (!isGreedy(w.stream.sampling) or w.masks.len != 0) {

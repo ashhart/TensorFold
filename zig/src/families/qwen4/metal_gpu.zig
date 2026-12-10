@@ -26,10 +26,12 @@ pub fn Gpu(comptime M: type) type {
     const Ple = @import("metal_ple.zig").Kernels(M);
     const Loop4Hc = @import("metal_loop4hc.zig").Kernels(M);
     const LoopWeights = @import("loop4hc_weights.zig").DeviceWeights(B);
+    const HcCascade = @import("metal_hc_cascade.zig").Kernels(M);
     return struct {
         const Self = @This();
         pub const Metal = M;
         pub const Storage = B;
+        pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows
         /// Only the real Metal module answers `ane.available`; recording stubs keep the GPU-only path.
@@ -59,6 +61,7 @@ pub fn Gpu(comptime M: type) type {
         attention: ?Attention = null,
         lexical: ?Ple = null,
         loop4hc: ?Loop4Hc = null,
+        hc_cascade: ?HcCascade = null,
         /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
         ple_readahead: bool = true,
         rope: ?M.Buffer = null,
@@ -163,6 +166,10 @@ pub fn Gpu(comptime M: type) type {
             if (g.loop4hc != null) return;
             g.loop4hc = try Loop4Hc.load(g.backend.device);
         }
+        pub fn loadHcCascade(g: *Self, _: std.mem.Allocator) !void {
+            if (g.hc_cascade != null) return;
+            g.hc_cascade = try HcCascade.load(g.backend.device);
+        }
         pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
             if (Tfp6 == void) return error.Qwen4RoutedLayer;
             const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
@@ -180,6 +187,9 @@ pub fn Gpu(comptime M: type) type {
             if (Routed == void) return error.Qwen4RoutedLayer;
             try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
         }
+        pub fn expertsRoutedOnly(g: *Self, layer: usize, x: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            return hc_cascade_ops.expertsRoutedOnly(g, layer, x, picks, weights, acts, expert_out, y);
+        }
         fn drop(g: *Self) void {
             if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
             if (Routed != void) if (g.experts) |*e| e.deinit();
@@ -188,7 +198,7 @@ pub fn Gpu(comptime M: type) type {
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             if (Q8 != void) if (g.q8) |*k| k.deinit();
             if (Bf16 != void) if (g.bf16) |*k| k.deinit();
-            inline for (.{ "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
+            inline for (.{ "hc_cascade", "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (comptime has_ane) {
                 if (g.share) |s| s.deinit();
                 if (g.ane_pipes) |*p| {
