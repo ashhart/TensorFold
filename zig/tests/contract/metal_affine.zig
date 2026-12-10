@@ -18,7 +18,41 @@ const identity = @import("affine_identity.zig");
 pub const Kind = enum { row, affine_mm, simd, simd_half, simd_sums, simd_pairs_half, simd_draft_twins, simd_bits, lane, lane_reg, qk };
 
 /// One variant: kernel, code width and group, output, lane K slices; control: simd_half's or simd_sums' planted fault.
-pub const Variant = struct { kind: Kind, bits: u8 = 4, group: usize = 64, f32_out: bool = false, sk: usize = 1, coop: bool = false, glm_m3_fast: bool = false, identity: bool = false, control: bool = false, served: ?[]const c.Shape = null, inline_sums: bool = false, sentinel: ?u16 = null, parts: u8 = 1 };
+pub const Variant = struct {
+    kind: Kind,
+    bits: u8 = 4,
+    group: usize = 64,
+    f32_out: bool = false,
+    sk: usize = 1,
+    coop: bool = false,
+    glm_m3_fast: bool = false,
+    identity: bool = false,
+    control: bool = false,
+    served: ?[]const c.Shape = null,
+    inline_sums: bool = false,
+    sentinel: ?u16 = null,
+    parts: u8 = 1,
+    shift6: bool = false,
+    pub fn resolve(v: Variant, raw: ?[]const u8) !Variant {
+        var resolved = v;
+        resolved.shift6 = v.kind == .affine_mm and v.bits == 6 and try mm.shift6Setting(raw);
+        return resolved;
+    }
+
+    pub fn format(v: Variant) mm.Format {
+        return .{ .bits = v.bits, .group = @intCast(v.group), .out_f32 = v.f32_out, .glm_m3_fast = v.glm_m3_fast, .shift6 = v.bits == 6 and v.shift6, .exact_nonfinite = v.glm_m3_fast and v.offset() != 0 };
+    }
+
+    fn offset(v: Variant) f64 {
+        return if (v.kind == .affine_mm and (v.bits == 4 or (v.bits == 6 and v.shift6))) 128 else 0;
+    }
+
+    pub fn fixture(v: Variant, a: std.mem.Allocator, shape: c.Shape) !Affine {
+        var f = try Affine.init(a, shape, v.bits, v.group);
+        f.off = v.offset();
+        return f;
+    }
+};
 /// GLM-5.3-Flash's M3 fast tiles (#3921): row tile 32 a block where the plain path takes 64.
 pub const glm_m3 = [_]Reg{
     .{ .v = .{ .kind = .affine_mm, .bits = 4, .group = 64, .glm_m3_fast = true }, .name = "metal affine_mm glm m3 q4 g64" },
@@ -78,7 +112,7 @@ fn laneDepth(s: c.Shape) usize {
     return 128 + 2 * (s.k / 32) + 32;
 }
 
-/// affine_mm's 4-bit codes enter as q + 128 and its bias as b - 128 s, so an infinite input meets opposite signs.
+/// Shifted affine_mm codes enter as q + 128 and bias as b - 128 s, so infinity meets opposite signs.
 const offset_inf = c.Known{ .gate = .nonfinite, .finding = "an infinite input gives NaN where MLX's s*sum(q x) + b*sum(x) keeps the infinity (the +128 code offset moves the bias to b - 128 s)" };
 
 /// Ornith-1.5-122B's 8-bit router: 256 experts and the shared gate's row padded to 320, a prompt chunk's rows.
@@ -96,7 +130,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
     const step: usize = @max(16, v.group);
     return switch (v.kind) {
         .row => .{ .name = name, .accum = .f32, .depth = rowDepth, .out = out, .tiles = .{ .{ .size = 2 }, .{ .size = 8, .step = 8, .min = 8 }, .{ .size = 512, .step = step, .min = step } }, .served = v.served orelse &.{ .{ .rows = 16, .n = 2688, .k = 4096 }, .{ .rows = 3, .n = 4608, .k = 2688 } } },
-        .affine_mm => .{ .name = name, .accum = .f32, .depth = groupDepth64, .out = out, .known = if (v.bits == 4 and !v.glm_m3_fast) offset_inf else null, .replaces = if (v.identity) "the frozen affine_mm before exact-nonfinite groups" else null, .tiles = .{ .{ .size = 64 }, .{ .size = 64, .step = 64, .min = 64 }, .{ .size = 128, .step = @max(64, v.group), .min = @max(64, v.group) } }, .served = v.served orelse if (v.bits == 8 and v.group == 64) &router_rows else &.{ .{ .rows = 128, .n = 2048, .k = 4096 }, .{ .rows = 65, .n = 1024, .k = 1024 } } },
+        .affine_mm => .{ .name = name, .accum = .f32, .depth = groupDepth64, .out = out, .known = if (v.offset() != 0 and !v.glm_m3_fast) offset_inf else null, .replaces = if (v.identity) "the frozen affine_mm before exact-nonfinite groups" else null, .tiles = .{ .{ .size = 64 }, .{ .size = 64, .step = 64, .min = 64 }, .{ .size = 128, .step = @max(64, v.group), .min = @max(64, v.group) } }, .served = v.served orelse if (v.bits == 8 and v.group == 64) &router_rows else &.{ .{ .rows = 128, .n = 2048, .k = 4096 }, .{ .rows = 65, .n = 1024, .k = 1024 } } },
         .simd, .simd_bits => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .tiles = .{ .{ .size = 8 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &.{ .{ .rows = 16, .n = 2688, .k = 4096 }, .{ .rows = 9, .n = 6400, .k = 256 } } },
         // the 27B's norm-fed widths past 6,144 (8 chunks), as the prompt chunk's tiles and its 9-row tail take them
         .simd_draft_twins => .{ .name = name, .accum = .f32, .depth = simdDepth, .out = out, .replaces = "simd_qmm's fp32 tiles", .tiles = .{ .{ .size = 2 }, .{ .size = 32, .step = 8, .min = 8 }, .{ .size = 512, .step = 64, .min = 64 } }, .served = &draftShapes },
@@ -155,14 +189,15 @@ pub const Proj = struct {
     flags: rig_.Ref = undefined,
     flags_discard: rig_.Ref = undefined,
 
-    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
+    pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, requested: Variant, name: []const u8) !Proj {
+        const v = try requested.resolve((@import("sys").environment.Process{}).get(mm.shift6_name));
         var p = Proj{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name };
         switch (v.kind) {
             .row => p.row_p = try row.Pipelines.load(device),
             .simd, .simd_half, .simd_sums, .simd_pairs_half, .simd_draft_twins => p.sq_p = try sq.Pipelines.load(device),
             .simd_bits => p.sqb_p = try sqb.Pipelines.load(device),
             .affine_mm => {
-                const format: mm.Format = .{ .bits = v.bits, .group = @intCast(v.group), .out_f32 = v.f32_out, .glm_m3_fast = v.glm_m3_fast, .exact_nonfinite = v.bits == 4 and v.glm_m3_fast };
+                const format = v.format();
                 if (v.identity) {
                     const src = try identity.source(device, a, format, if (v.control) .rounding_control else .current);
                     defer a.free(src);
@@ -241,8 +276,7 @@ pub const Proj = struct {
     pub fn prepare(p: *Proj, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         p.drop();
         if (!try p.takes(shape)) return false;
-        var f = try Affine.init(p.a, shape, p.v.bits, p.v.group);
-        if (p.v.kind == .affine_mm and p.v.bits == 4) f.off = 128;
+        const f = try p.v.fixture(p.a, shape);
         p.f = f;
         try f.fill(fill, seed);
         if ((p.v.kind == .simd_half or p.v.kind == .simd_pairs_half) and fill == .random) plant(f);
