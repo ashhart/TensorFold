@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- ERNIE 5.5 Flash Preview on CUDA: build HCA key lists (`tf_ernie55_hca_lists`) and MoE owner/weight picks (`tf_ernie55_moe_own`) directly on the GPU stream, removing two host waits per model call for +5–6% TP=2 decode speed with identical bits (#7428). Thanks to @Bizuayeu.
+
 - Tests: fix concurrent `Rows.step`/`drain` race in `rows_prefetch_test` that caused intermittent `rows_image.zig` integer-overflow panics under CI contention (#7426).
 
 - GLM on CUDA: a finished stream's kept prompt state stays in its slot until the slot is reused, so long multi-turn sessions keep their cache (`TF_GLM_KEPT_SLOT=0` restores copy-on-finish).
