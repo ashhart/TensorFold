@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: fix concurrent `Rows.step`/`drain` race in `rows_prefetch_test` that caused intermittent `rows_image.zig` integer-overflow panics under CI contention (#7426).
+
 - GLM on CUDA: a finished stream's kept prompt state stays in its slot until the slot is reused, so long multi-turn sessions keep their cache (`TF_GLM_KEPT_SLOT=0` restores copy-on-finish).
 
 - Qwen3.8-27B on Metal: the split Metal 4 verify queue from 1.3.8 is opt-in again (`TF_Q27_METAL4=1`, default `0`); its two-queue waits slowed drafted decode on M5 Ultra under overlap (#7420, refs #6537). Thanks to @joshuaswarren.
