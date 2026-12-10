@@ -207,6 +207,21 @@ pub fn parts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize) ops.Error!Pa
     return .{ .y = p.y, .wts = wts, .slots = slots };
 }
 
+/// Byte size reserved for TFQ6 MoE intermediate activations (BF16 below wmma_min_rows, fused A8+scales from it).
+fn tfq6ActAllocBytes(rows: usize, slots: usize, width: usize, fused: bool) ops.Error!usize {
+    const pairs = std.math.mul(usize, rows, slots) catch return error.BadShape;
+    if (!fused) {
+        const elems = std.math.mul(usize, pairs, width) catch return error.BadShape;
+        return std.math.mul(usize, elems, 2) catch return error.BadShape;
+    }
+    const dn_bytes = tfq6.fusedDownScratchBytes(pairs, width) orelse return error.BadShape;
+    // Keep scratch arena usage monotonic for all rows >= 1 by flooring against rows = wmma_min_rows - 1.
+    const floor_pairs = std.math.mul(usize, tfq6.wmma_min_rows - 1, slots) catch return error.BadShape;
+    const floor_elems = std.math.mul(usize, floor_pairs, width) catch return error.BadShape;
+    const bf16_act_floor = std.math.mul(usize, floor_elems, 2) catch return error.BadShape;
+    return @max(dn_bytes, bf16_act_floor);
+}
+
 /// Select, plan, gate and up, the activation and down: the rows' slots before the combine.
 fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u64, pick: u64, wts: u64, items: u64, members: u64, cap: usize) ops.Error!struct { y: u64 } {
     const ex = r.experts;
@@ -240,12 +255,10 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
     if (ex.tfq6) |layer| {
         if (kind != .bf16 or x.kind != .bf16 or ex.shared != null) return error.BadShape;
         if (layer.dims != ex.dims or layer.inter != ex.width) return error.BadShape;
-        if (tfq6.useWmmaFused(o.l.tfq6, layer, rows)) {
-            const dn_bytes = tfq6.fusedDownScratchBytes(pairs, ex.width) orelse return error.BadShape;
-            // Keep scratch arena usage monotonic across the rows=15..16 fused transition.
-            const bf16_act = std.math.mul(usize, pairs * ex.width, 2) catch return error.BadShape;
-            const dn_alloc = if (rows < 2 * tfq6.wmma_min_rows) @max(dn_bytes, bf16_act) else dn_bytes;
-            const dn_base = try o.arena.take(dn_alloc);
+        const fused = tfq6.useWmmaFused(o.l.tfq6, layer, rows);
+        const act_alloc = try tfq6ActAllocBytes(rows, slots, ex.width, fused);
+        if (fused) {
+            const dn_base = try o.arena.take(act_alloc);
             const y_elems = std.math.mul(usize, pairs, ex.dims) catch return error.BadShape;
             const y_bytes = std.math.mul(usize, y_elems, @sizeOf(f32)) catch return error.BadShape;
             const y = try o.arena.of(f32, y_elems);
@@ -256,7 +269,7 @@ fn expertParts(o: Ops, kind: Kind, r: Routed, x: Tensor, rows: usize, logits: u6
             try tfq6.moeDownA8WmmaFused(o.l.r, o.l.tfq6, layer, dn_sc, items, members, y, n, .{ .out_f32 = true }, o.stream);
             return .{ .y = y };
         }
-        const act_buf = try o.arena.take(pairs * ex.width * 2);
+        const act_buf = try o.arena.take(act_alloc);
         const y = try o.arena.of(f32, pairs * ex.dims);
         try tfq6.moeGuWith(o.l.r, tfq6.selectGuFor(o.l.tfq6, layer, rows), layer, x.ptr, items, members, act_buf, n, @intCast(slots), @intCast(ex.dims), .swiglu_plain, 0, 0, .{ .in_f32 = false, .out_f32 = false }, o.stream);
         try tfq6.moeDownWith(o.l.r, tfq6.selectDownFor(o.l.tfq6, layer, rows), layer, act_buf, items, members, y, n, .{ .in_f32 = false, .out_f32 = true }, o.stream);
@@ -373,5 +386,32 @@ test "live covers every item a route of any expert counts can fill" {
         const cap = filled + r.uintLessThan(usize, 8);
         try std.testing.expect(filled <= live(pairs, experts, tile, cap));
         try std.testing.expect(live(pairs, experts, tile, cap) <= cap);
+    }
+}
+
+test "tfq6ActAllocBytes stays monotonically non-decreasing across rows 1..64" {
+    const Case = struct { slots: usize, dims: usize, width: usize };
+    for ([_]Case{
+        .{ .slots = 9, .dims = 2048, .width = 512 },
+        .{ .slots = 9, .dims = 4096, .width = 1024 },
+        .{ .slots = 5, .dims = 128, .width = 128 },
+        .{ .slots = 17, .dims = 2048, .width = 2048 },
+    }) |c| {
+        var prev_act: usize = 0;
+        var prev_total: usize = 0;
+        for (1..65) |rows| {
+            const fused = rows >= tfq6.wmma_min_rows;
+            const act = try tfq6ActAllocBytes(rows, c.slots, c.width, fused);
+            const y_bytes = rows * c.slots * c.dims * @sizeOf(f32);
+            const total = act + y_bytes;
+            try std.testing.expect(act >= prev_act);
+            try std.testing.expect(total >= prev_total);
+            if (fused) {
+                const need = tfq6.fusedDownScratchBytes(rows * c.slots, c.width).?;
+                try std.testing.expect(act >= need);
+            }
+            prev_act = act;
+            prev_total = total;
+        }
     }
 }
