@@ -15,6 +15,11 @@ const max_segs = 8; // streams a decode launch takes (paged_attn.cuh's MAXSEG)
 const chunk_blocks = 64; // key chunks a decode launch walks in parallel at most (the families' chunk_blocks)
 const pad = 64; // elements between a page's values and the next page: a stride that ignores PS reads them
 
+fn stressColumn(rng: std.Random, col: []f32) void {
+    // At 8K, even the sum of absolute values stays below 2^24 (8192 * 255 * 8).
+    attn.mirroredScaled(rng, col, if (col.len > 4096) 8 else 64);
+}
+
 /// Decode: the chunk and merge kernels' symbols; prompt: pattn_kernel's symbol, rows a block, dynamic shared bytes.
 pub const Form = union(enum) {
     decode: struct { chunk: [:0]const u8, merge: [:0]const u8 },
@@ -112,10 +117,15 @@ fn keyChain(s: c.Shape) usize {
 }
 
 pub fn spec(f: Cfg) c.Spec {
-    return switch (f.form) {
+    var s: c.Spec = switch (f.form) {
         .decode => .{ .name = f.name, .accum = .f32, .depth = keyChain, .ops = 1, .out = .bf16, .tiles = .{ .{}, .{}, .{ .size = 64 } }, .served = f.served, .sums = .{ .why = decode_why } },
         .prompt => |p| .{ .name = f.name, .accum = .f32, .depth = keyChain, .ops = 1, .out = .bf16, .tiles = .{ .{ .size = p.rows }, .{}, .{ .size = 64, .min = 0 } }, .served = f.served, .sums = .{ .why = attn.why } },
     };
+    if (f.form == .prompt and f.h == 48 and !f.control) s.known = .{
+        .gate = .nonfinite,
+        .finding = "the tiled diagnostic skips a last tile whose only visible score is NaN (position 1984)",
+    };
+    return s;
 }
 
 /// nemotron_attention.cu's AttnSegs (paged_attn.cuh): each stream's caches, position, page table and first row.
@@ -277,7 +287,7 @@ pub const Paged = struct {
         const col = try a.alloc(f32, s.pos0 + 1);
         defer a.free(col);
         for (0..f.hk) |kh| for (0..f.d) |e| {
-            attn.mirrored(rng, col);
+            stressColumn(rng, col);
             for (col, 0..) |y, k| self.arena.items[self.value(s, k, kh) + e] = c.toBf16(y);
         };
     }
@@ -435,14 +445,11 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
     };
     defer test_case.deinit();
     const row_elements = test_case.f.h * test_case.f.d;
-    for (dense.prompt48) |shape| {
-        if (!try test_case.prepare(shape, .random, 0x4e423433)) return error.BadShape;
-        try test_case.run();
-        const n = test_case.count();
-        const first = try gpu.gpa.dupe(u8, try test_case.rig.bytes(test_case.dev.out, n * 2));
-        defer gpu.gpa.free(first);
-
-        const out = try test_case.rig.output(n * 2);
+    // The nonfinite serving probe puts a finite score beside the planted NaN in the 64-key tile.
+    const nonfinite: c.Shape = .{ .rows = 8, .n = 48, .k = 1985 };
+    for (dense.prompt48 ++ [_]c.Shape{nonfinite}) |shape| {
+        const probe = shape.k == nonfinite.k;
+        if (!try test_case.prepare(shape, if (probe) .nonfinite else .random, 0x4e423433)) return error.BadShape;
         test_case.dev.xs = try test_case.rig.scratch(shape.rows * row_elements / 64 * 4);
         const parts = shape.rows * test_case.nch * test_case.f.h;
         test_case.dev.po = try test_case.rig.scratch(parts * test_case.f.d * 4);
@@ -454,6 +461,23 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
         sg.pt[0] = test_case.dev.ids;
         sg.ps = @intCast(test_case.ps());
         sg.n = 1;
+        if (probe) {
+            sg.meta[0] = test_case.dev.meta;
+            try test_case.decode(decode_fns, sg, shape.rows, test_case.dev.q, test_case.dev.out);
+            if (try test_case.check(.nonfinite)) |finding| {
+                std.log.err("GQA-6 segmented prompt nonfinite: {s}", .{finding});
+                return error.NonFiniteAttention;
+            }
+            if (!try test_case.rig.intact()) return error.AttentionGuardCorrupted;
+            std.log.info("GQA-6 segmented prompt nonfinite classes match float64", .{});
+            continue;
+        }
+
+        try test_case.run();
+        const n = test_case.count();
+        const first = try gpu.gpa.dupe(u8, try test_case.rig.bytes(test_case.dev.out, n * 2));
+        defer gpu.gpa.free(first);
+        const out = try test_case.rig.output(n * 2);
         for (0..shape.rows) |r| {
             const pos: i32 = @intCast(shape.k + r);
             sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&pos));
@@ -498,6 +522,52 @@ test "the paged forms' geometry: whole groups a block, groups the decode kernels
                 try std.testing.expectEqual(@as(u32, @intCast(8 * 32 * ((f.d / 8 + 7) / 8 * 8) * 16)), p.smem);
             },
             .decode => try std.testing.expect(group <= 16), // paged_attn.cuh's GMAX
+        }
+    }
+}
+
+test "8K paged attention stress stays exact in FP32 and rejects reduced sums" {
+    const orders = [_]g.Order{ .sequential, .pairwise, .strided };
+    const accums = [_]c.Accum{ .f16, .bf16 };
+    var prng = std.Random.DefaultPrng.init(0x4e423433);
+    var col: [8192]f32 = undefined;
+    var terms: [8192]f64 = undefined;
+    const ones: [8192]f64 = @splat(1);
+    for (dense.cfgs) |f| {
+        if (f.control or f.h != 48) continue;
+        const n = switch (f.form) {
+            .prompt => dense.prompt48[1].k + 1,
+            .decode => dense.decode48[1].k,
+        };
+        const s = spec(f);
+        const len: f64 = @floatFromInt(n);
+        var worst: [orders.len][accums.len]f64 = @splat(@splat(0));
+        for (0..12) |_| {
+            stressColumn(prng.random(), col[0..n]);
+            var total: f64 = 0;
+            var magnitude: f64 = 0;
+            for (terms[0..n], col[0..n]) |*term, value| {
+                term.* = c.fromBf16(c.toBf16(value));
+                total += term.*;
+                magnitude += @abs(term.*);
+            }
+            try std.testing.expect(magnitude <= 0x1p24);
+            const want = total / len;
+            const allow = c.boundExact(s, want);
+            for (orders, &worst) |order, *errors| {
+                try std.testing.expectEqual(total, contract.rows.sumIn(.f32, order, terms[0..n]));
+                for (accums, errors) |acc, *err| {
+                    const sum = contract.rows.sumIn(acc, order, terms[0..n]);
+                    const count = contract.rows.sumIn(acc, order, ones[0..n]);
+                    const got = sum / count;
+                    const ratio = if (std.math.isFinite(got)) @abs(got - want) / allow else std.math.inf(f64);
+                    err.* = @max(err.*, ratio);
+                }
+            }
+        }
+        for (worst) |errors| {
+            try std.testing.expect(errors[0] >= s.sums.f16);
+            try std.testing.expect(errors[1] >= s.sums.bf16);
         }
     }
 }

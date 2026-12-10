@@ -7,7 +7,7 @@ const family = @import("nanbeige43_cuda");
 const check = @import("check.zig");
 const writeNpy = @import("dots_tests.zig").writeNpy;
 
-const Case = struct { ids: []const u32, tap_rows: []const usize };
+const Case = struct { ids: []const u32, tap_rows: []const usize, prompt_tokens: ?usize = null };
 
 fn readCase(gpu: check.Gpu, path: []const u8) !std.json.Parsed(Case) {
     const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, gpu.gpa, .limited(1 << 20));
@@ -73,6 +73,50 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
     const path = try std.fmt.allocPrint(a, "{s}/logits.npy", .{args[2]});
     defer a.free(path);
     try writeNpy(gpu.io, path, "<u2", logits, ids.len, d.m.g.vocab);
+}
+
+/// Generate from the fixture prefix through the serving backend and compare the emitted IDs.
+pub fn greedy(gpu: check.Gpu, args: []const [:0]const u8) !void {
+    if (args.len != 2) {
+        std.debug.print("usage: tf-cuda-test nanbeige43-greedy MODEL_DIR CASE.json\n", .{});
+        return error.MissingArgument;
+    }
+    const parsed = try readCase(gpu, args[1]);
+    defer parsed.deinit();
+    const ids = parsed.value.ids;
+    const prefix = parsed.value.prompt_tokens orelse return error.BadOracleInput;
+    if (prefix == 0 or prefix >= ids.len or ids.len > 8192) return error.BadOracleInput;
+    const expected = ids[prefix..];
+    const opened = try family.native.open(gpu.gpa, gpu.io, gpu.ctx, args[0], null, .{
+        .context = 8192,
+        .drafts = false,
+        .lanes = 1,
+    });
+    defer opened.deinit(opened.ctx);
+    try family.native.attach(opened.ctx, 0, opened.target.m.perSlot());
+    var s = try lanes.Stream.init(gpu.gpa, .{
+        .id = "nanbeige43-greedy",
+        .prompt = ids[0..prefix],
+        .max_new = @intCast(expected.len),
+        .eos = &.{166101},
+        .drafts = false,
+    });
+    defer s.deinit(gpu.gpa);
+    const b = opened.backend;
+    defer b.release(&s);
+    try b.prefill(&s);
+    var handle = try b.first(&s, prefix);
+    for (expected, 0..) |want, i| {
+        const got = try b.read(handle);
+        if (got != want) {
+            std.log.err("Nanbeige greedy token {d}: GPU id {d}, CPU id {d}", .{ i, got, want });
+            return error.GreedyTokenMismatch;
+        }
+        if (i + 1 == expected.len) break;
+        if (got == 166101) return error.EarlyOracleEos;
+        handle = try b.queue(&s, .{ .value = got }, prefix + i + 1);
+    }
+    std.log.info("Nanbeige served greedy matched all {d} CPU oracle tokens", .{expected.len});
 }
 
 const Saved = struct {
