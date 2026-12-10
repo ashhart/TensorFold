@@ -134,6 +134,7 @@ KERNEL(256) void fn_moe_compact(global const int *PICK, global int *ACTIVE, glob
       EXP_GRP[g0 + g] = (le << 22) | (m << 16) | (p0 + g * 32);
     }
   }
+  barrier(CLK_LOCAL_MEM_FENCE);
 
   for (int r = tid; r < R; r += 256) {
     global const int *pr = PICK + (long)r * FN_EXPERT_SLOTS;
