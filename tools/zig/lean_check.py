@@ -28,6 +28,10 @@ HIDDEN_GETENV = re.compile(r'(?<!fn )\bgetenv\(\s*[^"\s)]')
 # The parser, the registry's resolver and the platform shims read the names they are given.
 NAME_READERS = ("zig/src/platform/environment.zig", "zig/src/core/profile.zig", "zig/src/platform/sys.zig",
                 "zig/src/platform/win_c.zig")
+# A registry table whose length is a written number: two changes that each add a row then merge into a build break.
+TABLE_LENGTH = re.compile(r"^pub fn \w+\(comptime (\w+): type\) \[\d+\]\1\b"
+                          r"|^(?:pub )?const \w+(?: = |: )\[\d+\](?:Record|Rule|Case|Override)\b")
+TABLE_TREES = ("zig/src/", "zig/build/")
 # A `test` block's opening line; its closing brace sits alone at the same indent, as zig fmt writes it.
 TEST_BLOCK = re.compile(r"^(\s*)test\b.*\{\s*$")
 SWITCH_NAME = re.compile(r"`((?:TF|TENSORFOLD)_[A-Za-z0-9_]+)")
@@ -83,6 +87,8 @@ def problems(path: Path) -> list[str]:
             found.append(f"{rel}:{i + 1}: multi-line comment")
         if comment.match(line) and len(line) > MAX_COLUMNS:
             found.append(f"{rel}:{i + 1}: comment past {MAX_COLUMNS} columns")
+        if path.suffix == ".zig" and rel.as_posix().startswith(TABLE_TREES) and TABLE_LENGTH.match(line):
+            found.append(f"{rel}:{i + 1}: table length written as a number (derive it from the rows: [_]T or .len)")
         if path.suffix != ".py" and BLOCK.search(line):
             found.append(f"{rel}:{i + 1}: block comment")
         if settings and test_indent is None and (block := TEST_BLOCK.match(line)):

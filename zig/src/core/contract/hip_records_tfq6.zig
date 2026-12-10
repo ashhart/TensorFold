@@ -2,7 +2,7 @@
 const limits = @import("limits.zig");
 const Record = @import("hip_records.zig").Record;
 
-pub const records = [4]Record{
+pub const records = [_]Record{
     .{
         .launch = .{ .name = "tfq6 moe tf_tfq6_moe_gu_a16", .symbol = "tf_tfq6_moe_gu_a16", .image = "tfq6", .threads = 256 },
         .usage = .{

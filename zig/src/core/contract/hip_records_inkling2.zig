@@ -8,7 +8,7 @@ fn launch(comptime symbol: []const u8, threads: u32) limits.HipLaunch {
     return .{ .name = "inkling2 " ++ symbol, .symbol = symbol, .image = "inkling2", .threads = threads };
 }
 
-pub const records = [8]Record{
+pub const records = [_]Record{
     .{ .launch = launch("tf_ink2_prep", 32), .usage = .{ .{ .vgprs = 20, .sgprs = 46, .lds = 0, .private = 0, .bound = 32, .wave = 32 }, .{ .vgprs = 20, .sgprs = 46, .lds = 0, .private = 0, .bound = 32, .wave = 32 }, .{ .vgprs = 20, .sgprs = 46, .lds = 0, .private = 0, .bound = 32, .wave = 32 }, .{ .vgprs = 19, .sgprs = 46, .lds = 0, .private = 0, .bound = 32, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_rel_table", 256), .usage = .{ .{ .vgprs = 49, .sgprs = 14, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 54, .sgprs = 18, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 54, .sgprs = 14, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 54, .sgprs = 14, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
     .{ .launch = launch("tf_ink2_rel_table_e256", 256), .usage = .{ .{ .vgprs = 53, .sgprs = 44, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 56, .sgprs = 37, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 50, .sgprs = 36, .lds = 0, .private = 0, .bound = 256, .wave = 32 }, .{ .vgprs = 50, .sgprs = 19, .lds = 0, .private = 0, .bound = 256, .wave = 32 } } },
@@ -20,6 +20,5 @@ pub const records = [8]Record{
 };
 
 test "Inkling 2 HIP launch records cover prep, each extent's table, each attention path and the merge on all served chips" {
-    try std.testing.expectEqual(@as(usize, 8), records.len);
     try std.testing.expectEqual(@as(usize, 0), try hip_records.check(std.testing.allocator, &records, false));
 }

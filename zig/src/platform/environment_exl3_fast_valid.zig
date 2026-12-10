@@ -1,13 +1,19 @@
 //! Valid-value rows for TF_EXL3_FAST and TF_EXL3_FAST_MOE128, kept outside environment_valid_cases.zig.
-pub fn cases(comptime Case: type) [8]Case {
-    return .{
-        .{ .name = "TF_EXL3_FAST", .raw = "0", .n = 0 },
-        .{ .name = "TF_EXL3_FAST", .raw = "1", .n = 1 },
-        .{ .name = "TF_EXL3_FAST_MOE128", .raw = "0", .n = 0 },
-        .{ .name = "TF_EXL3_FAST_MOE128", .raw = "1", .n = 1 },
-        .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "0", .n = 0 },
-        .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "1", .n = 1 },
-        .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "16", .n = 16 },
-        .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "32", .n = 32 },
+pub fn cases(comptime Case: type) @TypeOf(Cases(Case).all) {
+    return Cases(Case).all;
+}
+
+fn Cases(comptime Case: type) type {
+    return struct {
+        const all = [_]Case{
+            .{ .name = "TF_EXL3_FAST", .raw = "0", .n = 0 },
+            .{ .name = "TF_EXL3_FAST", .raw = "1", .n = 1 },
+            .{ .name = "TF_EXL3_FAST_MOE128", .raw = "0", .n = 0 },
+            .{ .name = "TF_EXL3_FAST_MOE128", .raw = "1", .n = 1 },
+            .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "0", .n = 0 },
+            .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "1", .n = 1 },
+            .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "16", .n = 16 },
+            .{ .name = "TF_EXL3_ROW_SPLIT_K", .raw = "32", .n = 32 },
+        };
     };
 }

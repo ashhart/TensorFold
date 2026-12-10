@@ -1,7 +1,7 @@
 //! Measured resources of the ModelOpt products on gfx1030, gfx1100, gfx1151 and gfx1201, in limits.rdna order.
 const Record = @import("hip_records.zig").Record;
 
-pub const records = [8]Record{
+pub const records = [_]Record{
     .{
         .launch = .{ .name = "ModelOpt NVFP4 product", .symbol = "tf_nvfp4_gemm", .image = "affine_tiles", .threads = 256 },
         .usage = .{

@@ -13,7 +13,7 @@ fn itemTile(comptime rm: u32) limits.HipLaunch {
     };
 }
 
-pub const records = [1]Record{
+pub const records = [_]Record{
     .{
         .launch = itemTile(4),
         .usage = .{
