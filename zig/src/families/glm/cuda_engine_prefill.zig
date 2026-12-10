@@ -27,7 +27,10 @@ pub fn prefill(e: *Engine, ids: []const u32, from: ?Resume, cancel: ?Cancel, mar
 /// Where a prompt pass of `len` ids starts: 0, or `from`'s position with its kept state restored.
 pub fn prefillStart(e: *Engine, len: usize, from: ?Resume) !usize {
     if (len == 0 or len + fw.window_rows >= e.cur.st.capacity) return error.PromptTooLong;
-    const r = from orelse return 0;
+    const r = from orelse {
+        snapshots.copyOut(e, e.slot, null);
+        return 0;
+    };
     if (r.at == 0 or r.at >= len or !prompt_cuts.coldCut(len, e.cur.cuts.items, r.at)) return error.BadResume;
     const ring = if (e.snaps.get(r.id)) |s| s.drafter_from != null else false; // DFlash2's context kept with it
     try e.restoreState(r.id);

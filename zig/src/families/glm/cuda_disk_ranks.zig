@@ -63,7 +63,13 @@ fn through(e: *Engine, id: u64, off: u64, len: u64, how: anytype) !void {
     if (s.len == 0 and off + len > image.Words.bytes + image.front(sh, at)) return error.DiskOrder;
     var segs: std.ArrayList(image.Seg) = .empty;
     defer segs.deinit(e.gpa);
-    try image.segments(sh, at, s.mtp_len, &segs, e.gpa);
+    if (s.home) |home| {
+        if (s.len == 0) return error.UnsealedState;
+        if (home >= e.seqs.items.len or e.seqs.items[home] == null) return error.NoKeptState;
+        try image.segmentsResident(sh, &e.seqs.items[home].?.st, at, s.mtp_len, &segs, e.gpa);
+    } else {
+        try image.segments(sh, at, s.mtp_len, &segs, e.gpa);
+    }
     var w = (try wordsOf(e, id)).encode();
     const pool = if (e.snap_pages) |*p| p else return error.NoSnapshotCache;
     try how.run(image.Copy{ .d = e.d, .pool = pool, .lease = &s.lease, .segs = segs.items, .words = &w }, off);

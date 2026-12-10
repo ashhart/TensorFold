@@ -313,6 +313,7 @@ test "GLM prefill ledger: Engine.verifyShared polls several complete windows wit
     e.pair = null;
     e.graphs = null;
     e.pages = null;
+    e.snaps = .empty;
     e.prompt_logprobs = null;
     e.prompt_bufs = null;
     e.waiter = .{};

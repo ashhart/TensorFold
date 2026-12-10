@@ -363,6 +363,7 @@ pub const Engine = struct {
     fn free(e: *Engine, slot: usize) void {
         if (e.seqs.items[slot] == null) return;
         snapshots.copyOut(e, @intCast(slot), null);
+        cuda.completion.drain(e.d, e.stream, "GLM sequence release did not drain");
         e.freeSeq(slot);
     }
 
@@ -391,9 +392,8 @@ pub const Engine = struct {
         return e.begin(sampling);
     }
 
-    /// A fresh sequence with `sampling` (null or temperature 0: greedy).
+    /// A fresh sequence with `sampling` (null or temperature 0: greedy); resident latent rows stay until overwritten.
     pub fn begin(e: *Engine, sampling: ?sampler.Sampling) !void {
-        snapshots.copyOut(e, e.slot, null);
         e.cur.sampling = sampler.check(sampling);
         e.cur.in_head = 0;
         e.cur.cuts.clearRetainingCapacity(); // a request without starts cuts on the grid alone
@@ -424,6 +424,7 @@ pub const Engine = struct {
         var one: [1]fw.Rank = undefined;
         var f = e.view(&e.bd, &one);
         const at = e.cur.st.pos;
+        if (at == 0) snapshots.copyOut(e, e.slot, null);
         f.prof = e.profs[ids.len - 1];
         if (f.prof) |p| try p.begin(e.stream, verifyLabel(ids.len));
         try window_graph.window(e, &f, @ptrCast(ids));
