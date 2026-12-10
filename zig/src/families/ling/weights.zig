@@ -367,3 +367,21 @@ pub fn mtpLayers(ck: *core.Checkpoint, layers: u32) u32 {
     const name = std.fmt.bufPrint(&b, "model.layers.{d}.enorm.weight", .{layers}) catch return 0;
     return @intFromBool(ck.has(name));
 }
+
+test "the MTP layer a config leaves out is found by its enorm at index num_hidden_layers" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const head = "{\"model.layers.2.enorm.weight\":{\"dtype\":\"BF16\",\"shape\":[2],\"data_offsets\":[0,4]}}";
+    var len: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len, head.len, .little);
+    const file = try std.mem.concat(std.testing.allocator, u8, &.{ &len, head, "\x00\x00\x00\x00" });
+    defer std.testing.allocator.free(file);
+    try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors", .data = file });
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(dir);
+    var ck = try core.Checkpoint.openModel(std.testing.allocator, io, dir);
+    defer ck.close();
+    try std.testing.expectEqual(@as(u32, 1), mtpLayers(&ck, 2));
+    try std.testing.expectEqual(@as(u32, 0), mtpLayers(&ck, 3));
+}
