@@ -150,6 +150,7 @@ pub const rules = [_]Rule{
     .{ .name = "TF_DFLASH2_PRUNED_VOCAB", .scope = .metal, .kind = .u32, .blank_default = false, .zero_ok = true, .forms = "0 or a positive vocabulary cap (default 0 preserves the legacy draft head)" },
     .{ .name = "TF_X_DECODE_FEEDBACK", .scope = .cuda, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0; 1 is refused until a CUDA family decodes through the token feedback ring)" },
     .{ .name = "TF_METAL4_SPIN_US", .scope = .metal, .kind = .u32, .min = 1, .max = 50_000, .zero_ok = true, .blank_default = false, .forms = "0 (default, off) or a Metal 4 event spin-wait ceiling in microseconds from 1 to 50000" },
+    .{ .name = "TF_LING_SME2", .scope = .cpu, .kind = .flag, .forms = "0 or 1 (1: Ling CPU dense-row dots use four-way accumulators on aarch64 SME2 hosts; reduction order differs; needs FEAT_SME2)" },
     .{ .name = "TF_LOOP_GUARD_STRICT", .scope = .common, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case; default 0 enables standard loop-guard thresholds)" },
 } ++ @import("environment_metal_idle_hold_rules.zig").rules;
 
