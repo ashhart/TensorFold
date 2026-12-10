@@ -11,6 +11,7 @@ pub const dflash2 = @import("xpu_dflash2.zig");
 const q4fast = @import("xpu_q4fast.zig");
 const prefill = @import("xpu_prefill.zig");
 const tp_hc = @import("xpu_tp_hc_fuse.zig");
+const sp_hc_mod = @import("xpu_tp_sphc.zig");
 
 pub const has_qwen4_fp8 = kbin.flashnext_fp8.len != 0;
 pub const has_qwen4_tfq = @hasDecl(kbin, "tfq6") and kbin.tfq6.len != 0;
@@ -51,6 +52,7 @@ pub const Runner = struct {
     has_mtp: bool = false,
     host_cache: bool = false,
     tp_hc_fuse: bool = false,
+    tp_sp_hc: bool = false,
     df: ?*dflash2.Drafter = null, // --drafter: DFlash2 drafter on rank 0 (TP 1, 2 or 4)
     // Shared USM host staging for zero-sync DMA uploads & fast small readbacks
     host_ids: []i32 = &.{},
@@ -208,6 +210,7 @@ pub const Runner = struct {
     pub const loadTpSpin = tp_hc.loadTpSpin;
     pub const loadTpHcFuse = tp_hc.loadTpHcFuse;
     pub const loadGdnChunk = @import("xpu_gdn_chunk.zig").loadRunner;
+    pub const loadTpSpHc = sp_hc_mod.loadRunner;
     pub const gdnRank = ops.gdnRank;
     const qsa = @import("xpu_qsa.zig");
     pub const attnRank = qsa.attnRank;
@@ -280,9 +283,10 @@ pub const Runner = struct {
         }
 
         // Queue Layers 1..47!
+        const sp_hc = sp_hc_mod.eligible(r, rows, save_prompt_streams != null, logits_mode == .all);
         var pending_br: i32 = 0; // Layer 0's MoE was already written back prior to Layer 1 PLE
         for (1..r.shp.model.layers) |l| {
-            for (0..r.tp) |rk| {
+            if (sp_hc) try sp_hc_mod.layerStart(r, rows, l, pending_br) else for (0..r.tp) |rk| {
                 const d = &r.devs[rk];
                 const a = &r.acts[rk];
                 const lw = &r.weights[rk].layers[l];
@@ -292,7 +296,9 @@ pub const Runner = struct {
                     try ops.hcReadout(d, a, lw.attn_hc, a.h, a.branch, a.inj, pending_br, rows);
                 }
             }
-            if (df_pass) |dp| if (r.df.?.tapSlotForNextLayer(l)) |ti| try r.df.?.captureTap(&r.devs[0], r.acts[0].h, r.acts[0].mixed, dp.taps, rows, ti, dp.row0);
+            if (df_pass) |dp| if (r.df.?.tapSlotForNextLayer(l)) |ti| {
+                if (sp_hc) try sp_hc_mod.captureDFlashTap(r, dp.taps, rows, ti, dp.row0) else try r.df.?.captureTap(&r.devs[0], r.acts[0].h, r.acts[0].mixed, dp.taps, rows, ti, dp.row0);
+            };
             if (inplace and !ld.linearLayer(l) and qsa.useShards(r, pos0, rows)) {
                 try qsa.prefill(r, l, pos0, rows);
             } else for (0..r.tp) |rk| {
@@ -307,16 +313,16 @@ pub const Runner = struct {
                     try r.attnRank(rk, lw, rs.kc[ai], rs.vc[ai], rs.ikc[ai], rs.pooled[ai], pos0, rows, out_dst);
                 }
             }
-            try tp_hc.finishLayerAttn(r, l, rows, br_dst[0..r.tp], fuse_hc);
+            if (sp_hc) try sp_hc_mod.layerAttnFinish(r, rows, l) else try tp_hc.finishLayerAttn(r, l, rows, br_dst[0..r.tp], fuse_hc);
             for (0..r.tp) |rk| {
                 const moe_dst = if (r.tp > 1) r.comm.currentSendBuf(rk) else r.acts[rk].branch;
                 try r.moeRank(rk, &r.weights[rk].layers[l], rows, moe_dst);
             }
-            try tp_hc.finishLayerMoe(r, l, rows, br_dst[0..r.tp], fuse_hc, &pending_br);
+            if (sp_hc) pending_br = 1 else try tp_hc.finishLayerMoe(r, l, rows, br_dst[0..r.tp], fuse_hc, &pending_br);
         }
 
         // Finalize Layer 47 MoE writeback into `a.h` ([rows, 10240] bf16)
-        for (0..r.tp) |rk| {
+        if (sp_hc) try sp_hc_mod.finish(r, s, rows) else for (0..r.tp) |rk| {
             const d = &r.devs[rk];
             const a = &r.acts[rk];
             try d.launch(d.k.hc_writeback_only, .{ .x = @intCast(rows), .y = r.shp.model.hidden / 256 }, .{ a.h, a.branch, a.inj, @as(i32, 1) });

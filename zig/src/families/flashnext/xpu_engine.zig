@@ -49,6 +49,8 @@ pub const Options = struct {
     tp_hc_fuse: bool = false,
     /// XPU_GDN_CHUNK=1: chunked-WY DPAS3 GDN prefill + 128-GRF fast front/norm for rows >= 64; off by default.
     gdn_chunk: bool = false,
+    /// XPU_TP_SP_HC=1: TP=2 sequence-parallel HC sublayers with bit-exact FP32 ReduceScatter; default off.
+    tp_sp_hc: bool = false,
 };
 
 pub const Engine = struct {
@@ -87,6 +89,11 @@ pub const Engine = struct {
         if (o.tp_hc_fuse) runner.loadTpHcFuse();
         if (o.gdn_chunk) runner.loadGdnChunk() catch |err| {
             std.log.err("XPU_GDN_CHUNK failed to initialize: {s}", .{@errorName(err)});
+            runner.deinit();
+            return err;
+        };
+        if (o.tp_sp_hc) runner.loadTpSpHc() catch |err| {
+            std.log.err("XPU_TP_SP_HC failed to initialize: {s}", .{@errorName(err)});
             runner.deinit();
             return err;
         };
@@ -568,6 +575,7 @@ test {
     _ = @import("xpu_arena.zig");
     _ = @import("xpu_ple.zig");
     _ = @import("xpu_tp_hc_fuse_test.zig");
+    _ = @import("xpu_tp_sphc_test.zig");
 }
 
 test "Qwen4 Ultra partitions whole experts and vocabulary while preserving the dense reduction order" {
