@@ -13,7 +13,7 @@ const serve = @import("cuda_export_serve.zig");
 
 const gpa = std.testing.allocator;
 const io = std.testing.io;
-const model = "dsv41-test";
+pub const model = "dsv41-test";
 
 /// A source whose state is a synthetic world's; counts what it hands out and gets back.
 pub const Fake = struct {
@@ -31,7 +31,7 @@ pub const Fake = struct {
     }
 
     /// Shard `shard` of `shards` KV_SPLIT producers of one synthetic world.
-    fn initShard(upto: u64, shard: u32, shards: u32) !*Fake {
+    pub fn initShard(upto: u64, shard: u32, shards: u32) !*Fake {
         const f = try gpa.create(Fake);
         f.* = .{ .arena = .init(gpa), .snap = undefined, .pos = upto, .shard = shard, .shards = shards };
         errdefer f.arena.deinit();
@@ -75,7 +75,7 @@ pub fn tokensOf(arena: std.mem.Allocator, n: u64) ![]u32 {
     return t;
 }
 
-fn target(arena: std.mem.Allocator) !metal.Packed {
+pub fn target(arena: std.mem.Allocator) !metal.Packed {
     const probe: metal.Packed = .{ .live = &.{}, .storage = &.{}, .layers = 43, .capacity = 1024 };
     return .{ .live = try arena.alloc(u8, probe.liveBytes()), .storage = try arena.alloc(u8, probe.storageBytesOf()), .layers = 43, .capacity = 1024 };
 }

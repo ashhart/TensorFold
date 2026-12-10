@@ -1,6 +1,7 @@
 //! Hand-off landing: exact bf16 CUDA landing in both layouts, legacy .fp4 refusal, carry check, split swa/ring.
 const std = @import("std");
 const g = @import("geometry.zig");
+const c = @import("codec.zig");
 const plan = @import("plan.zig");
 const ex = @import("export.zig");
 const metal = @import("metal.zig");

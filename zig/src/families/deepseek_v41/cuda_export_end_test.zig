@@ -104,7 +104,7 @@ test "handoff: a request cancelled in its prefill fails the stream it announced,
     defer core.deinit();
     var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 1 });
     rig.host = &host;
-    host.exporter = rig.exporter();
+    host.handoff.exporter = rig.exporter();
     try host.start();
     defer host.stop();
     try host.engine().submit(1, &.{ .prompt = &prompt, .max_tokens = 8, .handoff = .{ .id = id } }, .{ .ctx = &rig, .event = Rig.event });

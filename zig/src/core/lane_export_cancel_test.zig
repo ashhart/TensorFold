@@ -44,7 +44,7 @@ fn handoff(late: ?*Late, e: *rt.Exp) !void {
     defer core.deinit();
     var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 1 });
     e.fake = &fake;
-    host.exporter = e.exporter();
+    host.handoff.exporter = e.exporter();
     try host.start();
     defer host.stop();
     try host.engine().submit(1, &.{ .prompt = &rt.six, .max_tokens = 8, .handoff = rt.id }, .{ .ctx = &seen, .event = Late.event });
@@ -118,7 +118,7 @@ fn cancelDuringPrefill(chunked: bool) !void {
     defer core.deinit();
     var exp: rt.Exp = .{ .fake = &fake };
     var host = api.LaneHost.init(t.allocator, t.io, &core, .{ .lanes = 1 });
-    host.exporter = exp.exporter();
+    host.handoff.exporter = exp.exporter();
     try host.start();
     defer host.stop();
     try host.engine().submit(1, &.{ .prompt = &rt.six, .max_tokens = 8, .handoff = rt.id }, .{ .ctx = &state, .event = CancelBeforeCut.onEvent });
