@@ -416,3 +416,40 @@ test "the context ring and the block's ids" {
 pub fn draftTempScale() !f64 {
     return @import("sys").environment.read(f64, "TF_DSV41_DRAFT_TEMP_SCALE", 1.0);
 }
+
+/// Read TF_DSV41_DRAFT_TEMP_ADAPT (default false = static scale; true = EMA confidence ramp).
+pub fn draftTempAdapt() !bool {
+    return @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TEMP_ADAPT", false);
+}
+
+/// Update running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT.
+pub fn updateConfEma(prev: ?f64, conf: []const f32) ?f64 {
+    if (conf.len == 0) return prev;
+    var sum: f64 = 0.0;
+    for (conf) |f| sum += f;
+    const mean = sum / @as(f64, @floatFromInt(conf.len));
+    return if (prev) |p| p * 0.70 + mean * 0.30 else mean;
+}
+
+/// Per-slot adaptive draft temperature scale gated by EMA draft confidence (0.64..0.78 -> base..1.0).
+pub fn adaptiveScale(base_scale: f64, adapt: bool, conf_ema: ?f64) f64 {
+    if (!adapt or base_scale == 1.0) return base_scale;
+    const c = conf_ema orelse return base_scale;
+    const lo: f64 = 0.64;
+    const hi: f64 = 0.78;
+    if (c <= lo) return base_scale;
+    if (c >= hi) return 1.0;
+    const w = (hi - c) / (hi - lo);
+    return 1.0 - w * (1.0 - base_scale);
+}
+
+test "adaptiveScale relaxes high-confidence streams toward 1.0 and preserves low-confidence base_scale" {
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, false, 0.90));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, null));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.50));
+    try std.testing.expectEqual(@as(f64, 0.7), adaptiveScale(0.7, true, 0.64));
+    try std.testing.expectApproxEqAbs(@as(f64, 0.85), adaptiveScale(0.7, true, 0.71), 1e-9);
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.78));
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(0.7, true, 0.95));
+    try std.testing.expectEqual(@as(f64, 1.0), adaptiveScale(1.0, true, 0.40));
+}

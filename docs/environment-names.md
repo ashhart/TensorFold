@@ -394,6 +394,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_DRAFT_OVERLAP` | tool, test | other |
 | `TF_DSV41_DRAFT_PLAIN_STREAMS` | tool, test | other |
 | `TF_DSV41_DRAFT_SKIP` | tool, test | other |
+| `TF_DSV41_DRAFT_TEMP_ADAPT` | tool, test | other |
 | `TF_DSV41_DRAFT_TEMP_SCALE` | tool, test | other |
 | `TF_DSV41_DRAFT_TIMED` | tool, test | other |
 | `TF_DSV41_DSPARK_BLOCK` | tool, test | other |
