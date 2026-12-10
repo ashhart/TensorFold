@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Profile: report XPU MTP draft switches (`XPU_MTP`, `TENSORFOLD_XPU_MTP`) on the startup profile line (#7378). Thanks to @joshuaswarren.
+
 - Tools: `perf_receipt_multi.py record-group` skips a refused logprobs prompt identically to `perf_receipt.py run`, and `assemble` preserves matching skips while refusing one-arm-only skips (#7385). Thanks to @Bizuayeu.
 
 - Profile: report Metal debug and trace switches (`GLM_ROUND_PROF`, `GEMMA_DRAFT_TRACE`, `FLASHNEXT_NO_LONE`, `FLASHNEXT_NO_RESIDENCY`) on the startup profile line (#7400). Thanks to @joshuaswarren.
