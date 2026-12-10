@@ -92,7 +92,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_TIMING` | Exactly `0` or `1`; default off (each call's wall time on stderr while set) |
 | `TF_LORA_CACHE_MIB` | Positive whole MiB count whose byte size fits the platform, or empty for 4096 MiB: what MOSS-Image's cached runtime LoRAs may hold on the device ([recipe](recipes/moss-image-runtime-lora.md)); other values are refused at server startup |
 | `TF_LORA_DIR` | A folder path without control characters, used as given: where MOSS-Image reads the runtime LoRAs a request's `loras` names ([recipe](recipes/moss-image-runtime-lora.md)). Unset or blank reads the checkpoint's `loras` folder; other values are refused at server startup |
-| `TF_NO_TREES` | Exactly `0` or `1`; default off. `1` keeps the CUDA drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
+| `TF_NO_TREES` | Exactly `0` or `1`; default off. `1` keeps the CUDA or HIP drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
 | `TF_DFLASH_QL_SPAN` | Exactly `0` or `1`; default off. `1` drafts a ModelOpt NVFP4 or FP8 head over the DFlash2 vocabulary spans; other head formats stay whole |
 | `TF_DFLASH_GRAPH` | Exactly `0` or `1`; default off. `1` replays DFlash2 holds and live absorbs from CUDA graphs, with the same kernels and arguments in the same order |
 | `TF_X_PROBE_CACHE` | Qwen CUDA startup: `0` (default/off), `1` (cache), `verify` (fresh probe and comparison). Cache identity binds the existing resolved kept-state key as well as code, checkpoint, device and process settings. |

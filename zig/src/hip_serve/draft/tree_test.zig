@@ -78,3 +78,30 @@ test "context.stage honors max_depth above block - 1 for wider tree budgets" {
     try context.stage(.{ .block = 8, .vocab = 100, .mask = 99, .max_depth = 15 }, &items, &.{&ctx}, &ids, &pos, &segs);
     try std.testing.expectEqual(@as(u32, 5), ids[0]);
 }
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "Draft.treeNodesFor propagates InvalidEnvironment for malformed TF_NO_TREES and honors 0/1" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    defer _ = unsetenv("TF_NO_TREES");
+    defer _ = unsetenv("TF_DRAFT_NODES");
+    _ = unsetenv("TF_NO_TREES");
+    _ = unsetenv("TF_DRAFT_NODES");
+
+    try std.testing.expectEqual(@as(usize, 0), try draft.Draft.treeNodesFor(0));
+    try std.testing.expectEqual(@as(usize, 7), try draft.Draft.treeNodesFor(7));
+
+    _ = setenv("TF_NO_TREES", "1", 1);
+    try std.testing.expectEqual(@as(usize, 0), try draft.Draft.treeNodesFor(7));
+
+    _ = setenv("TF_NO_TREES", "0", 1);
+    try std.testing.expectEqual(@as(usize, 7), try draft.Draft.treeNodesFor(7));
+
+    _ = setenv("TF_NO_TREES", "true", 1);
+    try std.testing.expectError(error.InvalidEnvironment, draft.Draft.treeNodesFor(7));
+
+    _ = unsetenv("TF_NO_TREES");
+    _ = setenv("TF_DRAFT_NODES", "bad-nodes", 1);
+    try std.testing.expectError(error.InvalidEnvironment, draft.Draft.treeNodesFor(7));
+}
