@@ -173,7 +173,7 @@ fn allocZeroPeer(d: *Dev, bytes: usize) !*anyopaque {
     return p;
 }
 
-pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max: usize, draft_total: usize, has_mtp: bool) !RankActs {
+pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max: usize, draft_total: usize, has_mtp: bool, peer_mixed: bool) !RankActs {
     const model = shp.model;
     const max_pw = @max(shp.gdn_pw, shp.attn_pw);
     const mtp_fc_rows = streams * chunk_cap;
@@ -188,7 +188,7 @@ pub fn allocRankActs(d: *Dev, shp: TpShape, rk: usize, chunk_cap: usize, nb_max:
         .norm = try d.allocZero(chunk_cap * model.wide() * 2),
         .act = try d.allocZero(chunk_cap * model.low * 2),
         .inj = try d.allocZero(chunk_cap * streams * 2),
-        .mixed = if (shp.tp > 1) try allocZeroPeer(d, chunk_cap * model.hidden * 2) else try d.allocZero(chunk_cap * model.hidden * 2),
+        .mixed = if (peer_mixed) try allocZeroPeer(d, chunk_cap * model.hidden * 2) else try d.allocZero(chunk_cap * model.hidden * 2),
         .branch = try d.allocZero(chunk_cap * model.hidden * 4),
         .mtp_branch = try d.allocZero(chunk_cap * model.hidden * 2),
         .proj = try d.allocZero(chunk_cap * max_pw * 2),

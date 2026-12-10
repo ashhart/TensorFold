@@ -68,6 +68,7 @@ pub const TpComm = struct {
     max_bytes: usize,
     rs_cap: usize = 0,
     paired_f32: bool = false,
+    peer_uncompressed: bool = false,
     send_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
     rs_buf: [MAX_TP][RING_SLOTS]*anyopaque = undefined,
     k: [MAX_TP]Kernels = undefined,
@@ -85,28 +86,39 @@ pub const TpComm = struct {
     flag_buf: [MAX_TP]*anyopaque = undefined,
     spin_err: []u32 = &.{},
 
+    pub const InitOpts = struct {
+        paired_f32: bool = false,
+        peer_uncompressed: bool = false,
+    };
+
     pub fn init(gpus: []ze.Gpu, tp_bin: []const u8, max_bytes: usize) !TpComm {
-        return initPartitions(gpus, tp_bin, max_bytes, false);
+        return initWith(gpus, tp_bin, max_bytes, .{});
     }
 
     /// Two physical ranks may each publish two contiguous FP32 partials for the four-rank summation order.
     pub fn initPartitions(gpus: []ze.Gpu, tp_bin: []const u8, max_bytes: usize, paired_f32: bool) !TpComm {
+        return initWith(gpus, tp_bin, max_bytes, .{ .paired_f32 = paired_f32 });
+    }
+
+    /// Initializes collectives with optional paired FP32 partitions and opt-in uncompressed peer ring buffers.
+    pub fn initWith(gpus: []ze.Gpu, tp_bin: []const u8, max_bytes: usize, opts: InitOpts) !TpComm {
         if (gpus.len != 1 and gpus.len != 2 and gpus.len != 4) return error.InvalidTpDegree;
-        if (paired_f32 and gpus.len != 2) return error.InvalidTpDegree;
+        if (opts.paired_f32 and gpus.len != 2) return error.InvalidTpDegree;
         var c: TpComm = .{
             .tp = gpus.len,
             .max_bytes = (max_bytes + 4095) / 4096 * 4096,
-            .paired_f32 = paired_f32,
+            .paired_f32 = opts.paired_f32,
+            .peer_uncompressed = opts.peer_uncompressed,
         };
         if (c.tp == 1) return c;
 
-        const send_bytes = c.max_bytes * @as(usize, if (paired_f32) 2 else 1);
+        const send_bytes = c.max_bytes * @as(usize, if (opts.paired_f32) 2 else 1);
         const rs_cap = (c.max_bytes / c.tp + 4095) / 4096 * 4096;
         c.rs_cap = rs_cap;
         for (gpus, 0..) |*g, r| {
             for (0..RING_SLOTS) |s| {
-                c.send_buf[r][s] = try g.deviceAllocUncompressed(send_bytes);
-                c.rs_buf[r][s] = try g.deviceAllocUncompressed(rs_cap);
+                c.send_buf[r][s] = if (opts.peer_uncompressed) try g.deviceAllocUncompressed(send_bytes) else try g.deviceAlloc(send_bytes);
+                c.rs_buf[r][s] = if (opts.peer_uncompressed) try g.deviceAllocUncompressed(rs_cap) else try g.deviceAlloc(rs_cap);
             }
             const m = try g.module(tp_bin);
             c.mods[r] = m;

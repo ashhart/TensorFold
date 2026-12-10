@@ -1,6 +1,7 @@
 //! Host unit tests for TP=2 sequence-parallel HC sublayers (`XPU_TP_SP_HC=1`).
 const std = @import("std");
 const tp_mod = @import("xpu_tp");
+const ld = @import("xpu_load.zig");
 const sphc = @import("xpu_tp_sphc.zig");
 const core = @import("core");
 
@@ -90,7 +91,38 @@ test "xpu tp sp_hc: eligibleArgs guard matrix refuses every disqualifying condit
     try t.expect(!sphc.eligibleArgs(c));
 }
 
-test "xpu tp sp_hc: fn_hc_rs_wbn_f32 and rs_writeback_only_f32 are bit-exact vs stock AllReduce + writeback" {
+test "xpu tp sp_hc: uncompressed peer allocations stay off on default path and non-eligible shapes" {
+    const t = std.testing;
+    const s35_tp1 = try ld.TpShape.forModel(ld.geometry.qwen4_q4g32, 1);
+    const s35_tp2 = try ld.TpShape.forModel(ld.geometry.qwen4_q4g32, 2);
+    const s35_tp4 = try ld.TpShape.forModel(ld.geometry.qwen4_q4g32, 4);
+    const sfp8_tp2 = try ld.TpShape.forModel(ld.geometry.qwen4_fp8, 2);
+    var tfq_m = ld.geometry.qwen4_fp8;
+    tfq_m.format = .tfq;
+    const stfq_tp2 = try ld.TpShape.forModel(tfq_m, 2);
+
+    // Default XPU_TP_SP_HC=0 never allocates uncompressed peer ring or mixed buffers.
+    try t.expect(!sphc.needsPeerUncompressed(false, 1, s35_tp1));
+    try t.expect(!sphc.needsPeerUncompressed(false, 2, s35_tp2));
+    try t.expect(!sphc.needsPeerUncompressed(false, 4, s35_tp4));
+    try t.expect(!sphc.needsPeerUncompressed(false, 2, sfp8_tp2));
+
+    // Only eligible TP=2 unpaired non-TFQ runs enable uncompressed peer buffers under XPU_TP_SP_HC=1.
+    try t.expect(!sphc.needsPeerUncompressed(true, 1, s35_tp1));
+    try t.expect(sphc.needsPeerUncompressed(true, 2, s35_tp2));
+    try t.expect(!sphc.needsPeerUncompressed(true, 4, s35_tp4));
+    try t.expect(!sphc.needsPeerUncompressed(true, 2, sfp8_tp2)); // pairedPartials
+    try t.expect(!sphc.needsPeerUncompressed(true, 2, stfq_tp2));
+
+    // spFits also refuses ring buffers that were not allocated uncompressed.
+    var comm_default: tp_mod.TpComm = .{ .tp = 2, .max_bytes = 64 * 2560 * 4, .rs_cap = 32 * 2560 * 4, .peer_uncompressed = false };
+    try t.expect(!comm_default.spFits(64, 2560));
+    comm_default.peer_uncompressed = true;
+    try t.expect(comm_default.spFits(64, 2560));
+}
+
+// Host-side reference check only (does not execute GPU kernels; kernel bit-exactness requires TP=2 device parity).
+test "xpu tp sp_hc: host-side reference check for rank0 + rank1 RS writeback and RMSNorm order" {
     const t = std.testing;
     const D: usize = 256;
     const eps: f32 = 1e-6;
@@ -153,7 +185,8 @@ test "xpu tp sp_hc: fn_hc_rs_wbn_f32 and rs_writeback_only_f32 are bit-exact vs 
     }
 }
 
-test "xpu tp sp_hc: fn_hc_stream_mean matches DFlash2 tap_hc_mean bit-for-bit" {
+// Host-side reference check only (does not execute GPU kernels; kernel bit-exactness requires TP=2 device parity).
+test "xpu tp sp_hc: host-side reference check for stream mean formula" {
     const t = std.testing;
     var prng = std.Random.DefaultPrng.init(0x1f0b_7729_d3a4_6e11);
     const rng = prng.random();

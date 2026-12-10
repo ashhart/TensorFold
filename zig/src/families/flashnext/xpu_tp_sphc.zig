@@ -52,10 +52,15 @@ fn loadOne(d: anytype, m: ze.H, name: [*:0]const u8) !ze.H {
     return k;
 }
 
+/// Whether `send_buf`, `rs_buf`, and `mixed` need uncompressed allocations for TP=2 posted P2P copies.
+pub fn needsPeerUncompressed(tp_sp_hc: bool, tp: usize, shp: ld.TpShape) bool {
+    return tp_sp_hc and tp == 2 and !shp.pairedPartials() and shp.reducesAttention() and shp.model.format != .tfq;
+}
+
 /// Loads SP HC kernels on TP=2 MLX Q4/FP8 (unpaired) ranks and makes peer `mixed` buffers P2P-resident.
 pub fn loadRunner(r: anytype) !void {
     r.tp_sp_hc = true;
-    if (r.tp != 2 or r.shp.pairedPartials() or !r.shp.reducesAttention() or r.shp.model.format == .tfq) return;
+    if (!needsPeerUncompressed(true, r.tp, r.shp) or !r.comm.peer_uncompressed) return;
     const mixed_bytes = r.chunk_cap * r.shp.model.hidden * 2;
     for (0..2) |rk| {
         const d = &r.devs[rk];

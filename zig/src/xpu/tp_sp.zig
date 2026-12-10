@@ -31,7 +31,7 @@ fn offPtr(p: *anyopaque, bytes: usize) *anyopaque {
 }
 
 pub fn spFits(c: anytype, rows: usize, dims: usize) bool {
-    if (c.tp != 2 or rows < 2) return false;
+    if (c.tp != 2 or !c.peer_uncompressed or rows < 2) return false;
     const big = spSlice(rows, 0).n;
     return big * dims * 4 <= c.rs_cap and rows * dims * 4 <= c.max_bytes and dims % 4 == 0;
 }

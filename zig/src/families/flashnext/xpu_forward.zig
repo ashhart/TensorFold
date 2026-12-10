@@ -66,7 +66,7 @@ pub const Runner = struct {
     cur: *Seq = undefined,
     last_rows: u32 = 0,
 
-    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool) !*Runner {
+    pub fn initTp(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, max_len: usize, tp: usize, want_mtp: bool, chunk_cap_in: usize, host_cache: bool, ctrl_fast: bool, tp_sp_hc: bool) !*Runner {
         const model = try ld.geometry.read(gpa, io, dir);
         const chunk_cap = @min(@max(chunk_cap_in, ld.chunk_rows), st.maxChunkRows(model));
         const shp = try TpShape.forModel(model, tp);
@@ -122,7 +122,8 @@ pub const Runner = struct {
             r.lists[rk] = r.devs[rk].list;
         }
 
-        r.comm = try tp_mod.TpComm.initPartitions(r.gpus[0..tp], &kbin.tp, chunk_cap * model.hidden * 4, shp.pairedPartials());
+        const sp_peer = sp_hc_mod.needsPeerUncompressed(tp_sp_hc, tp, shp);
+        r.comm = try tp_mod.TpComm.initWith(r.gpus[0..tp], &kbin.tp, chunk_cap * model.hidden * 4, .{ .paired_f32 = shp.pairedPartials(), .peer_uncompressed = sp_peer });
         for (0..tp) |rk| r.devs[rk].g = r.gpus[rk];
         using_dev_handles = true;
 
@@ -146,7 +147,7 @@ pub const Runner = struct {
         // Allocate per-rank scratch buffers
         const nb_max = @max((max_len + index_ratio - 1) / index_ratio, 64);
         for (0..tp) |rk| {
-            r.acts[rk] = try st.allocRankActs(&r.devs[rk], shp, rk, chunk_cap, nb_max, r.draft_ids.len, r.has_mtp);
+            r.acts[rk] = try st.allocRankActs(&r.devs[rk], shp, rk, chunk_cap, nb_max, r.draft_ids.len, r.has_mtp, sp_peer);
         }
         if (model.format == .tfq and tp > 1) {
             for (r.devs[0..tp], 0..) |*d, rank| {
