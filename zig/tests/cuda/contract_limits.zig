@@ -392,6 +392,8 @@ pub fn fatbins(gpu: check.Gpu, dir: []const u8) !void {
         check.pass("kernel-contract-limits: every registered launch fits sm_110 from compiled cubins, every control red", .{});
     } else if (volta) {
         check.pass("kernel-contract-limits: every registered launch fits sm_70 and the compiled release cubins, every control red", .{});
+    } else if (thor) {
+        check.pass("kernel-contract-limits: every registered launch fits sm_80, sm_86, sm_89, sm_110, sm_120 and sm_121, every control red", .{});
     } else {
         check.pass("kernel-contract-limits: every registered launch fits sm_80, sm_86, sm_89, sm_120 and sm_121, every control red", .{});
     }
