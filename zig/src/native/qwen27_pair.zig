@@ -296,7 +296,7 @@ pub fn wire(gpa: std.mem.Allocator, h: anytype, p: *Pair, device: mtl.Device) !v
     h.picks = picks;
     const l = try gpa.create(lb.Link);
     l.* = .{ .pair = p, .gpa = gpa };
-    h.link = l;
+    h.pair_link = l;
     h.runner.reduce = lb.pairReduce(p);
     h.runner.picks = .{ .buffer = picks, .offset = 0 };
 }
@@ -341,7 +341,7 @@ pub fn ready(p: *Pair, fp: tf.pair_rows.Fingerprint, a: std.mem.Allocator, why: 
 
 /// A host's pair fields named before any errdefer reads them: `create` leaves unnamed fields undefined.
 pub fn clearFields(h: anytype) void {
-    h.link = null;
+    h.pair_link = null;
     h.hw = null;
     h.picks = null;
     h.workers = .{};
@@ -349,7 +349,7 @@ pub fn clearFields(h: anytype) void {
 
 /// What `wire` made, released on a failed start-up in the reverse of its order: the link, then the picks buffer.
 pub fn releaseWired(gpa: std.mem.Allocator, h: anytype) void {
-    destroyLink(gpa, h.link);
+    destroyLink(gpa, h.pair_link);
     if (h.picks) |b| b.deinit();
 }
 

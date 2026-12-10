@@ -88,9 +88,9 @@ pub const Host = struct {
     spares: q.snapshot.Spares = .{}, // dropped kept states' buffers, for the next saves
     folded_mem: ?*mem_ctrl.Holder = null, // Folded Memory Weights v3 controller
     myelin: ?*@import("qwen27_myelin.zig").Bridge = null, // --myelin: live self-evolving Metal 4 runtime
-    remote_link: ?*remote.Link = null, // --prefill-from's link to the GB10
+    link: ?*remote.Link = null, // --prefill-from's link to the GB10
     pair: ?*lb.Pair = null, // --speed-up: the seam this rank owns; rank 1 follows through it
-    link: ?*lb.Link = null, // rank 0's round sender and rank 1's follower target; `Metal.link` points here
+    pair_link: ?*lb.Link = null, // rank 0's round sender and rank 1's follower target; `Metal.link` points here
     hw: ?mtl.Device = null, // the pair's device, opened before the model's so the seam exists for the load
     picks: ?mtl.Buffer = null, // a round's head-seam picks (one u32 a row), read by the lane backend
     workers: link.Workers = .{}, // the link watchdog and rank 1's follower, joined by `close` before the pair frees
@@ -238,12 +238,13 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     try pair_flags.refuseOptions(o.pair != null, o, false, why); // before the seam, the shard or the vision tower loads
     try @import("qwen27_prompt_floor.zig").environment(a, platform.environment.rawText("TF_PROMPT_ROWS"), why);
     const exlr8 = try q.exlr8_weights.Reader.probe(gpa, io, dir);
-    if (@import("qwen27_mtp_flags.zig").exlr8Precheck(o.exlr8_variant, exlr8, o.myelin.on, o.mtp_drafts, try q.decode_round.pagesOn())) |r| {
+    if (@import("qwen27_mtp_flags.zig").exlr8Precheck(o.exlr8_variant, exlr8, o.myelin.on, o.mtp_drafts, if (exlr8) try q.decode_round.pagesOn() else false)) |r| {
         why.* = r.why;
         return r.err;
     }
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
+    if (o.pair == null) try helpers.drafterProbe(gpa, io, dir, o.drafter, a, why);
     const seam = try pair_mod.openSeam(gpa, io, o.pair, a, why); // glm_dsa's order: the seam exists before the weights load and ready()
     const hw: ?mtl.Device = if (seam) |x| x.hw else null;
     const pair: ?*lb.Pair = if (seam) |x| x.pair else null;
@@ -253,15 +254,16 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, o: Options, a: Allocato
     defer if (bound) |*b| b.deinit();
     const model = if (pair) |p|
         try q.model.Model.loadShardDeferred(gpa, io, dir, reserve.loaded_rows, p.rank, 2, .mlp)
-    else q.model.Model.loadDeferredBound(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant }, if (bound) |*b| b else null) catch |err| {
-        if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) {
-            why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)});
-        }
-        return err;
-    };
+    else
+        q.model.Model.loadDeferredBound(gpa, io, dir, reserve.loaded_rows, .{ .rope_yarn = o.rope_yarn, .exlr8_variant = o.exlr8_variant }, if (bound) |*b| b else null) catch |err| {
+            if (err == error.UnsupportedRopeScaling or err == error.RopeYarnFactor or err == error.RopeYarnConflict) {
+                why.* = try std.fmt.allocPrint(a, "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings", .{@errorName(err)});
+            }
+            return err;
+        };
     errdefer model.deinit();
     if (o.glp) |g| try steer_served.apply(gpa, model, dir, g, a, why);
-    try helpers.drafterProbe(gpa, io, dir, o.drafter, a, why);
+    if (pair != null) try helpers.drafterProbe(gpa, io, dir, o.drafter, a, why);
     try @import("qwen27_mtp_flags.zig").openHead(model, io, dir, o.mtp_drafts, try q.decode_round.pagesOn(), q.gpu_weights.mtp_file, a, why);
     var with = o; // the tower before the slots: their room and the cache's budget count it as taken
     with.mtp_dir = dir;
@@ -372,7 +374,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     h.sn_mtp = null;
     h.wrap = null;
     h.cache = null;
-    h.remote_link = null; // gpa.create leaves fields undefined: a default never applies here
+    h.link = null; // gpa.create leaves fields undefined: a default never applies here
     h.resident = null;
     h.disk_stage = null;
     pair_mod.clearFields(h); // create() leaves unnamed Host fields undefined: name the pair's before any errdefer reads them
@@ -405,7 +407,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     h.back = try lb.Metal.init(gpa, &h.runner, h.draft);
     errdefer h.back.deinit();
     h.back.serial_copy_match = policy.serialCopyMatch(units, window, lanes_value);
-    h.back.link = h.link;
+    h.back.link = h.pair_link;
     // one Mac keeps `Metal.init`'s switch; a pair turns resume off (rank 1 resets the slot at each round's `begin`)
     h.back.slot_resume = lb.slotResume(h.back.slot_resume, pair);
     h.back.chunk = h.runner.promptRows(@min(rows, reserve.requestedFor(model.device.generation(), model.config)));
@@ -487,7 +489,7 @@ pub fn attach(parent: Allocator, io: std.Io, model: *q.model.Model, drafter: ?q.
     errdefer if (h.folded_mem) |fm| fm.deinit();
     if (model.idle_release) |owner| @import("qwen27_idle.zig").attach(h, owner);
     try remote.attach(h, io, a, o.remote, o.remote_bound, .{ .ctx = h.back, .at = standing.resumeAt }, why); // --prefill-from
-    errdefer if (h.remote_link) |l| l.stop(h.gpa);
+    errdefer if (h.link) |l| l.stop(h.gpa);
     if (h.trace) |*t| t.enabled = true; // serving rounds count from here: measure() timed whole, unsplit buffers
     if (o.myelin.on) h.myelin = try @import("qwen27_myelin.zig").Bridge.attach(gpa, io, h, o.myelin);
     errdefer if (h.myelin) |m| m.deinit(h.model.kernels.residency);
@@ -554,10 +556,10 @@ pub fn close(ptr: *anyopaque) void {
     h.host.stop();
     if (h.folded_mem) |fm| fm.deinit();
     if (h.myelin) |m| m.deinit(h.model.kernels.residency);
-    if (h.remote_link) |l| l.stop(h.gpa);
+    if (h.link) |l| l.stop(h.gpa);
     // the pair's threads go after the host stops (no round is mid-flight) and before the model frees the device
     if (h.pair) |p| h.workers.stop(p);
-    pair_mod.teardown(h.gpa, h.pair, h.link, h.hw);
+    pair_mod.teardown(h.gpa, h.pair, h.pair_link, h.hw);
     const rows = if (h.cache) |*store| store.disk else null;
     if (h.cache) |*store| store.deinit(); // its states leave the set as they go
     h.spares.deinit();
