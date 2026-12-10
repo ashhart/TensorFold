@@ -585,6 +585,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_EXL3_DISP` | release, tool, test | logs |
 | `TF_EXL3_FAST` | tool, test | other |
 | `TF_EXL3_FAST_MOE128` | tool, test | other |
+| `TF_EXL3_ROW_SPLIT_K` | tool, test | other |
 | `TF_EXL3_PDL` | release, tool, test | other |
 | `TF_EXPERIMENTAL` | tool, test | other |
 | `TF_EXPLAIN` | release, tool, test | logs |

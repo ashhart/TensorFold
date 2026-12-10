@@ -137,21 +137,62 @@ pub fn rotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, x: View, su
     e.dispatchGroups(.{ .width = a.k / 128, .height = a.rows }, .{ .width = 32 });
 }
 
+/// The opt-in Split-K arm: the pipeline to run and whether to dispatch split + reduce.
+fn splitArm(p: *const Pipelines, a: Args, one: bool) struct { split: bool, pipe: ?mtl.Pipeline } {
+    const split = one and p.split_k > 1 and p.row_split != null and p.row_reduce != null and
+        p.split_partials != null and a.n <= p.split_n;
+    const pipe: ?mtl.Pipeline = if (split)
+        (if (a.codebook == 2 and p.row_split_mul1 != null) p.row_split_mul1.? else p.row_split.?)
+    else
+        null;
+    return .{ .split = split, .pipe = pipe };
+}
+
+/// Dispatch the split arm's two passes, or the one-row default, on an already-bound encoder.
+fn splitDispatch(p: *const Pipelines, e: anytype, a: Args, split: bool, sums_view: View) void {
+    if (!split) {
+        e.dispatchGroups(.{ .width = a.n / 32 }, .{ .width = 32 });
+        return;
+    }
+    e.dispatchGroups(.{ .width = a.n / 32, .height = p.split_k }, .{ .width = 32 });
+    e.barrier();
+    e.setPipeline(p.row_reduce.?);
+    bind(e, .{ .buffer = p.split_partials.?, .offset = 0 }, 0);
+    bind(e, sums_view, 1);
+    var ra = a;
+    ra.expert_id = p.split_k;
+    e.setValue(ra, 2);
+    e.dispatchGroups(.{ .width = a.n / 32 }, .{ .width = 32 });
+}
+
+/// Bind the split arm's partials buffer and slice count, or the default sums view and args.
+fn splitBind(p: *const Pipelines, e: anytype, a: Args, split: bool, sums_view: View) void {
+    if (!split) {
+        bind(e, sums_view, 2);
+        e.setValue(a, 3);
+        return;
+    }
+    bind(e, .{ .buffer = p.split_partials.?, .offset = 0 }, 2);
+    var sa = a;
+    sa.expert_id = p.split_k;
+    e.setValue(sa, 3);
+}
+
 /// The fp32 sums of a call's rotated rows times its trellis: one row, `rows`, the prefill kernel or `matmul`.
 pub fn sums(p: *const Pipelines, e: mtl.ComputeEncoder, a: Args, trellis: View, scratch: View, routes: View, descriptors: View) void {
     const shared = p.prefill != null and a.rows >= 32 and a.indexed == 0 and a.routed == 0;
     const one = p.row != null and a.rows == 1 and a.indexed == 0 and a.routed == 0;
     const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
-    e.setPipeline(if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else p.matmul);
+    const arm = splitArm(p, a, one);
+    e.setPipeline(if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else p.matmul);
     bind(e, scratch, 0);
     bind(e, trellis, 1);
-    bind(e, sumsView(scratch, a), 2);
-    e.setValue(a, 3);
+    splitBind(p, e, a, arm.split, sumsView(scratch, a));
     bind(e, routes, 4);
     bind(e, descriptors, 5);
     const group_rows: usize = if (shared) 32 else 8;
-    if (one) {
-        e.dispatchGroups(.{ .width = a.n / 32 }, .{ .width = 32 });
+    if (arm.split or one) {
+        splitDispatch(p, e, a, arm.split, sumsView(scratch, a));
     } else if (many) {
         e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
     } else e.dispatchGroups(.{ .width = a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });
@@ -198,17 +239,17 @@ fn stagesImpl(p: *const Pipelines, e: anytype, a: Args, trellis: View, su: View,
             const one = p.row != null and a.rows == 1 and a.indexed == 0 and a.routed == 0;
             const many = a.indexed == 0 and a.routed == 0 and p.takesRows(a.n, a.rows);
             const wide = !shared and !one and !many and a.indexed == 1 and p.route32 != null and aligned4;
-            e.setPipeline(if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
+            const arm = splitArm(p, a, one);
+            e.setPipeline(if (arm.split) arm.pipe.? else if (one) p.row.? else if (many) p.rows.?[rowsGroup(a.rows)] else if (shared) p.prefill.? else if (wide) p.route32.? else p.matmul);
             bind(e, scratch, 0);
             bind(e, trellis, 1);
-            bind(e, sums_view, 2);
-            e.setValue(a, 3);
+            splitBind(p, e, a, arm.split, sums_view);
             bind(e, routes, 4);
             bind(e, descriptors, 5);
             if (wide) bind(e, View{ .buffer = p.lut }, 6);
             const group_rows: usize = if (shared) 32 else 8;
-            if (one) {
-                e.dispatchGroups(.{ .width = a.n / 32 }, .{ .width = 32 });
+            if (arm.split or one) {
+                splitDispatch(p, e, a, arm.split, sums_view);
             } else if (many) {
                 e.dispatchGroups(row_groups[rowsGroup(a.rows)].groups(a.n, a.rows), .{ .width = 32 });
             } else e.dispatchGroups(.{ .width = if (wide) a.n / 32 else a.n / 16, .height = if (a.indexed == 1) a.rows else (@as(usize, a.rows) + group_rows - 1) / group_rows }, .{ .width = if (shared) @as(usize, 128) else 32 });

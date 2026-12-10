@@ -301,3 +301,126 @@ test "dsv41 exl3 suite: a failed allocation at each step of create, both lists' 
         break;
     }
 }
+
+// The opt-in Split-K arm against the exact default over every served shape and codebook.
+test "dsv41 exl3 suite: opt-in split-K compensated TwoSum vs the default and vs FP64, every served shape" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    const a = std.testing.allocator;
+
+    var w_abs_def: f64 = 0;
+    var w_abs_fp64: f64 = 0;
+    var w_ulp: u64 = 0;
+    var w_abs_def_fp64: f64 = 0;
+    var ran: usize = 0;
+    var wa_shape: c.Shape = undefined;
+    var wa_book: fmt.Codebook = undefined;
+    var wa_def: f32 = 0;
+    var wa_spl: f32 = 0;
+    var wa_f64: f64 = 0;
+    var wu_shape: c.Shape = undefined;
+    var wu_book: fmt.Codebook = undefined;
+    var wu_def: f32 = 0;
+    var wu_spl: f32 = 0;
+    var wu_f64: f64 = 0;
+
+    for ([_]fmt.Codebook{ .mcg, .mul1 }) |book| {
+        const v = Variant{ .halves = 6, .book = book, .out = .f32 };
+        var p = try Proj.init(a, device, queue, v, base ++ "acc");
+        defer p.deinit();
+        for (served) |shape| {
+            if (!try p.prepare(shape, .random, 0x5eed)) continue;
+            const len = shape.rows * shape.n;
+
+            // FP64 reference over the same rotated rows.
+            const want = try a.alloc(f64, len);
+            defer a.free(want);
+            const mag = try a.alloc(f64, len);
+            defer a.free(mag);
+            try p.reference(want, mag);
+
+            // Default arm: split_k 0, so tf_exl3_matmul_row runs and is untouched.
+            p.pipes.split_k = 0;
+            try p.run();
+            const def_bytes = p.rig.bytes(p.y, len * p.es());
+            const def_vals = try a.alloc(f32, len);
+            defer a.free(def_vals);
+            for (def_vals, 0..) |*d, i| d.* = @bitCast(std.mem.readInt(u32, def_bytes[4 * i ..][0..4], .little));
+
+            // Opt-in arm: 16 slices; the mul1 decode is chosen from the matrix codebook.
+            const part = try device.buffer(@as(usize, 16) * 32768 * @sizeOf(f32) * 2, mtl.ResourceOptions.shared);
+            defer part.deinit();
+            p.pipes.split_k = 16;
+            p.pipes.split_partials = part;
+            p.pipes.split_n = 32768;
+            try p.run();
+            const spl_bytes = p.rig.bytes(p.y, len * p.es());
+
+            for (0..len) |i| {
+                const got: f32 = @bitCast(std.mem.readInt(u32, spl_bytes[4 * i ..][0..4], .little));
+                const ref = def_vals[i];
+                // A NaN/Inf must fail here: `NaN > x` is false, so the max trackers below would ignore it.
+                try std.testing.expect(std.math.isFinite(got));
+                try std.testing.expect(std.math.isFinite(ref));
+                if (std.math.isNan(ref) and std.math.isNan(got)) continue;
+                const d_def = @abs(@as(f64, got) - @as(f64, ref));
+                const d_f64 = @abs(@as(f64, got) - want[i]);
+                const d_def_f64 = @abs(@as(f64, ref) - want[i]);
+                if (d_def > w_abs_def) {
+                    w_abs_def = d_def;
+                    wa_shape = shape;
+                    wa_book = book;
+                    wa_def = ref;
+                    wa_spl = got;
+                    wa_f64 = want[i];
+                }
+                if (d_f64 > w_abs_fp64) w_abs_fp64 = d_f64;
+                if (d_def_f64 > w_abs_def_fp64) w_abs_def_fp64 = d_def_f64;
+                const ua: i32 = @bitCast(ref);
+                const ub: i32 = @bitCast(got);
+                const diff: i64 = @as(i64, ua) - @as(i64, ub);
+                const ulp: u64 = @intCast(if (diff < 0) -diff else diff);
+                if (ulp > w_ulp) {
+                    w_ulp = ulp;
+                    wu_shape = shape;
+                    wu_book = book;
+                    wu_def = ref;
+                    wu_spl = got;
+                    wu_f64 = want[i];
+                }
+            }
+            ran += 1;
+            p.pipes.split_k = 0;
+            p.pipes.split_partials = null;
+            p.pipes.split_n = 0;
+        }
+    }
+    std.debug.print("ACC runs={d}\n", .{ran});
+    std.debug.print("ACC worst_abs_vs_default={e} worst_abs_vs_fp64={e} worst_abs_default_vs_fp64={e} worst_ulp={d}\n", .{ w_abs_def, w_abs_fp64, w_abs_def_fp64, w_ulp });
+    std.debug.print("ACC WORST-ABS elem: n={d} k={d} book={s} default={e} split={e} fp64={e}\n", .{ wa_shape.n, wa_shape.k, @tagName(wa_book), wa_def, wa_spl, wa_f64 });
+    std.debug.print("ACC WORST-ULP elem: n={d} k={d} book={s} default={e} split={e} fp64={e}\n", .{ wu_shape.n, wu_shape.k, @tagName(wu_book), wu_def, wu_spl, wu_f64 });
+    try std.testing.expect(ran > 0);
+    // A NaN/Inf would otherwise hide in the absolute and ULP comparisons above.
+    try std.testing.expect(!std.math.isNan(w_abs_def) and std.math.isFinite(w_abs_def));
+    try std.testing.expect(!std.math.isNan(w_abs_fp64) and std.math.isFinite(w_abs_fp64));
+    // Bounds are set from the measured post-fix error; the pre-fix 69059-ULP bug fails all three.
+    try std.testing.expect(w_abs_def <= 4.0e-5);
+    try std.testing.expect(w_abs_fp64 <= 4.0e-5);
+    try std.testing.expect(w_ulp <= 4);
+}
+
+test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path is untouched" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const a = std.testing.allocator;
+    const q = try device.queue();
+    defer q.deinit();
+    var p = try Proj.init(a, device, q, .{ .halves = 6, .book = .mul1 }, base ++ "dflt");
+    defer p.deinit();
+    // Pipelines.load never reads the environment; the switch is applied by the caller.
+    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
+    try std.testing.expect(p.pipes.split_partials == null);
+    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
+}
