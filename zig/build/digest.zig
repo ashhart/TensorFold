@@ -22,6 +22,10 @@ pub fn steps(b: *std.Build, host_tests: *std.Build.Step, draft_ids: *std.Build.M
     const server = @import("cuda.zig").distServerAt(b, target, .debug, draft_ids, build_options, null);
     _ = server.getEmittedBin();
     b.step("compile-checkpoint-consumers", "Compile actual Linux server and family checkpoint consumers without GPU images").dependOn(&server.step);
+    const remount_test = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/digest_remount_test.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true }) });
+    const remount = b.addRunArtifact(remount_test);
+    remount.has_side_effects = true; // it mounts disk images, so it runs every time and only when asked
+    b.step("test-digest-remount", "Opt in, macOS: remount real apfs and fat32 disk images without sudo and keep volume records").dependOn(&remount.step);
     inline for (.{ false, true }) |cross| {
         const test_target = if (cross) b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu }) else b.graph.host;
         const root = b.createModule(.{ .root_source_file = b.path("zig/src/core/digest_cache_test.zig"), .target = test_target, .optimize = .Debug, .link_libc = true });

@@ -184,7 +184,13 @@ test "a corrupt shared digest cache refuses the real content consumer" {
     const cache = try fixturePaths(a, &tmp, "cache");
     defer a.free(cache);
     _ = try (try Content.startWithCache(a, io, path, false, cache)).finish();
-    try tmp.dir.writeFile(io, .{ .sub_path = "cache/index.bin", .data = "broken" });
+    const near = try std.fs.path.join(a, &.{ path, "model.safetensors" });
+    defer a.free(near);
+    const index = try @import("digest_fixture.zig").indexRoot(a, io, cache, near);
+    defer a.free(index);
+    const broken = try std.fs.path.join(a, &.{ index, "index.bin" });
+    defer a.free(broken);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = broken, .data = "broken" });
     try std.testing.expectError(error.CorruptDigestCache, (try Content.startWithCache(a, io, path, false, cache)).finish());
 }
 
