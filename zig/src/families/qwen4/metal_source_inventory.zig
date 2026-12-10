@@ -40,6 +40,8 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     try addStd(a, &list, "tfq6-blocks-metal31", tfq6.block_source, "metal3.1");
     try add(a, &list, "moe-route", @import("limits_sources.zig").moe_source);
     try add(a, &list, "moe-route-group", tfq6.group_source);
+    try add(a, &list, "tfq6-mr", tfq6.mr_source);
+    try add(a, &list, "moe-route-mr", tfq6.route_mr_source);
     const blocks = @import("metal_tfq6_block_controls.zig");
     for (std.enums.values(blocks.Control)) |control| try addStd(a, &list, try std.fmt.allocPrint(a, "tfq6-blocks-{t}-metal31", .{control}), try blocks.text(a, control), "metal3.1");
     const limits = @import("limits_sources.zig");

@@ -218,6 +218,41 @@ pub fn routedFused(
     return true;
 }
 
+pub fn project(g: anytype, comptime Exl3: type, comptime Bf16: type, comptime Q8: type, comptime Projection: type, w: anytype, x: anytype, y: anytype) !void {
+    var p = w.params;
+    p.rows = @intCast(x.rows);
+    if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+    if (comptime Exl3 != void) if (w.exl3_halves != 0) {
+        const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
+        return exl3.project(try g.encoder(), w, x, y);
+    };
+    if (g.nax_q8.encodeSingle(try g.encoder(), w, x, y, true)) return;
+    if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
+        fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
+        return;
+    };
+    if (comptime Q8 != void) if (g.q8) |*q8| if (p.format == .bf16) {
+        if (q8.tryEncodeAct(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, 0, 1, true)) return;
+    };
+    var from: usize = 0;
+    while (from < x.rows) : (from += core.weight_only.max_rows) {
+        const n = @min(core.weight_only.max_rows, x.rows - from);
+        var sp = p;
+        sp.rows = @intCast(n);
+        const xs = try x.subRows(from, n);
+        const ys = try y.subRows(from, n);
+        try g.projection.?.encode(
+            try g.encoder(),
+            sp,
+            @as(Projection.View, .{ .buffer = xs.buffer, .offset = xs.offset, .len = try xs.bytes() }),
+            @as(Projection.View, .{ .buffer = w.weight, .len = w.weight.length() }),
+            @as(Projection.View, .{ .buffer = w.scales, .len = w.scales.length() }),
+            @as(Projection.View, .{ .buffer = w.biases, .len = w.biases.length() }),
+            @as(Projection.View, .{ .buffer = ys.buffer, .offset = ys.offset, .len = try ys.bytes() }),
+        );
+    }
+}
+
 pub fn enableQ8(g: anytype, comptime Bf16: type, comptime Q8: type, a: std.mem.Allocator) void {
     if (comptime Bf16 != void) if (g.bf16) |*b| {
         b.enableQ8(a, g.backend.device);
@@ -226,4 +261,25 @@ pub fn enableQ8(g: anytype, comptime Bf16: type, comptime Q8: type, a: std.mem.A
     if (comptime Q8 != void) if (g.q8 == null) {
         g.q8 = Q8.load(a, g.backend.device);
     };
+}
+
+pub fn canFuseRouter(g: anytype, comptime Tfp6: type, rm: anytype, srm: anytype, rows: usize) bool {
+    if (comptime Tfp6 == void) return false;
+    const t = if (g.tfp6) |*v| v else return false;
+    if (rm.params.format != .bf16 or srm.params.format != .bf16) return false;
+    if (rm.params.n != 256 or srm.params.n != 1 or rm.params.k != srm.params.k or (rm.params.k & 7) != 0) return false;
+    return t.canFuseRouter(rows);
+}
+
+pub fn expertsForwardWithRouter(g: anytype, comptime Tfp6: type, layer: usize, rm: anytype, srm: anytype, x: anytype, logits: anytype, shared_gate: anytype, shared: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+    if (comptime Tfp6 != void) if (g.tfp6) |*v| {
+        const rw: Tfp6.FusedRouterWeights = .{
+            .w_router = rm.weight,
+            .w_router_off = 0,
+            .w_shared = srm.weight,
+            .w_shared_off = 0,
+        };
+        return v.forwardWithRouter(g, layer, rw, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+    };
+    return error.Qwen4RoutedLayer;
 }

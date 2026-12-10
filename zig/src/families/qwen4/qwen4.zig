@@ -31,6 +31,7 @@ pub const metal_bf16 = @import("metal_bf16.zig");
 pub const metal_q8 = @import("metal_q8.zig");
 pub const metal_nax_q8 = @import("metal_nax_q8.zig");
 pub const metal_nax_q8_cache = @import("metal_nax_q8_cache.zig");
+pub const metal_tfq6_mr = @import("metal_tfq6_mr.zig");
 pub const metal_bf16_moe = @import("metal_bf16_moe.zig");
 pub const moe_metal = @import("moe_metal.zig");
 pub const metal_experts = @import("metal_experts.zig");

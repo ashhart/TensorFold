@@ -527,6 +527,9 @@ pub fn Ops(comptime G: type) type {
                     try o.scratch.rewind(mark);
                 };
             }
+            if (comptime @hasDecl(G, "canFuseRouter") and @hasDecl(G, "expertsForwardWithRouter")) {
+                if (try @import("gpu_ops_fast.zig").routedFusedRouter(o, layer, x)) |y| return y;
+            }
             try o.at(.router);
             const logits = try o.project(l.router orelse return error.Qwen4RoutedLayer, x);
             return o.routedWithLogits(layer, x, logits);

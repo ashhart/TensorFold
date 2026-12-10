@@ -11,6 +11,7 @@ const source = runtime.source;
 const block_source = runtime.block_source;
 const group_source = runtime.group_source;
 const checks = @import("metal_tfq6_check.zig");
+const mr_mod = @import("metal_tfq6_mr.zig");
 const block_names = [_][]const u8{ "tfq6_block_quant", "tfq6_block_dot", "tfq6_block_gate_up", "tfq6_block_down" };
 const block_threads = [block_names.len]usize{ 32, 128, 32, 32 };
 const Blocks = extern struct { rows: u32, top: u32, experts: u32, shared: u32, hidden: u32, inter: u32, stage: u32 = 0, tiles: u32 = 0 };
@@ -78,8 +79,10 @@ pub fn matches(a: std.mem.Allocator, io: std.Io, dir: []const u8, tag: []const u
 
 pub fn Experts(comptime M: type) type {
     const Layer = binding.Layer(M);
+    const Mr = mr_mod.Engine(M);
     return struct {
         const Self = @This();
+        pub const FusedRouterWeights = Mr.FusedRouterWeights;
         const names = [_][]const u8{
             "tfq6_moe_bucket_tokens", "q4_tfq6_shared_tiles", "tfq6_moe_gu_swiglu_batched_a8", "tfq6_moe_down_batched_a8_bf16", "q4_route", "q4_mix",
         };
@@ -94,6 +97,8 @@ pub fn Experts(comptime M: type) type {
         blocks: ?[block_names.len]M.Pipeline = null,
         work: ?[3]M.Buffer = null,
         block_rows: usize = 0,
+        /// Multi-row pre-quantized TFP6 fast path (M=1..16) and fused BF16 router.
+        mr: ?Mr = null,
         /// q4_route's result from a whole threadgroup (moe_route_group.metal); null when off or past the chip's limits.
         route_group: ?M.Pipeline = null,
         /// TF_QWEN4_EXPERT_BLOCKS_CHECK: both paths run and their 16-bit words are compared on the device.
@@ -163,7 +168,8 @@ pub fn Experts(comptime M: type) type {
                 errdefer xsc.deinit();
                 work = .{ xq, xsc, try g.backend.allocate(sizes[2]) };
             }
-            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = rows, .blocks = blocks, .work = work, .block_rows = few, .route_group = route_group, .check = check };
+            const mr: ?Mr = if (blocks == null) Mr.load(g, rows, g.c.hidden, g.c.intermediate, remaining) else null;
+            return .{ .a = a, .io = io, .tiles = tiles, .slots = slots, .layers = layers, .pipes = pipes, .rows = rows, .blocks = blocks, .work = work, .block_rows = few, .mr = mr, .route_group = route_group, .check = check };
         }
 
         /// The block plan's pipelines from the Metal 3.1 library; a chip below a kernel's threadgroup is refused.
@@ -204,6 +210,7 @@ pub fn Experts(comptime M: type) type {
             self.a.free(self.layers);
             for (self.pipes) |pipe| pipe.deinit();
             if (self.blocks) |made| for (made) |pipe| pipe.deinit();
+            if (self.mr) |*m| m.deinit();
             if (self.route_group) |pipe| pipe.deinit();
             if (self.check) |*v| v.deinit();
             if (self.work) |w| for (w) |b| b.deinit();
@@ -340,7 +347,8 @@ pub fn Experts(comptime M: type) type {
             _ = try checked(acts, rows, inter, .bf16);
             _ = try checked(out, rows, hidden, .bf16);
             self.waiting = null;
-            if (self.blocks != null and rows <= self.block_rows) {
+            const mr_defer = if (self.mr) |*m| m.handles(rows, hidden, inter) else false;
+            if ((self.blocks != null and rows <= self.block_rows) or mr_defer) {
                 // The routed pass of this layer runs the shared expert beside its picks (forward follows at once).
                 self.waiting = .{ .layer = layer, .acts = acts.buffer, .acts_offset = acts.offset, .out = out.buffer, .out_offset = out.offset };
                 if (self.check == null) return;
@@ -356,7 +364,21 @@ pub fn Experts(comptime M: type) type {
             self.projects(enc, self.layers[layer], roundedTiles(rows), rows, 1, hidden, inter, x, acts, out);
         }
 
+        pub fn canFuseRouter(self: *const Self, rows: usize) bool {
+            if (self.check != null) return false;
+            const m = if (self.mr) |*v| v else return false;
+            return m.canFuseRouter(rows);
+        }
+
         pub fn forward(self: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            return self.forwardInner(g, layer, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, null);
+        }
+
+        pub fn forwardWithRouter(self: *Self, g: anytype, layer: usize, rw: FusedRouterWeights, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            return self.forwardInner(g, layer, x, logits, shared_gate, shared_out, picks, w, acts, expert_out, y, rw);
+        }
+
+        fn forwardInner(self: *Self, g: anytype, layer: usize, x: anytype, logits: anytype, shared_gate: anytype, shared_out: anytype, picks: anytype, w: anytype, acts: anytype, expert_out: anytype, y: anytype, fused_rw: ?FusedRouterWeights) !void {
             const rows = x.rows;
             const hidden = g.c.hidden;
             const inter = g.c.intermediate;
@@ -383,6 +405,14 @@ pub fn Experts(comptime M: type) type {
             const enc = try g.backend.commands.?.encoder();
             var route_kept = false;
             if (self.check) |*v| if (layer == 0) v.report();
+            const mr_active = if (self.mr) |*m| m.handles(rows, hidden, inter) else false;
+            const late_ok = if (self.waiting) |v| (if (v.layer == layer and (rows <= self.block_rows or mr_active) and v.out_offset == shared_out.offset) v else return error.Qwen4RouterShape) else null;
+            if (mr_active and late_ok != null and self.check == null) {
+                self.waiting = null;
+                self.mr.?.run(enc, self.layers[layer], layer, rows, x, logits, shared_gate, shared_out, picks, w, expert_out, self.tiles, self.slots, route, fused_rw);
+                self.mixed(enc, mix, hidden, rows, expert_out, w, shared_out, shared_gate, y);
+                return;
+            }
             if (self.route_group == null or self.check != null) {
                 enc.setPipeline(self.pipes[4]);
                 inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
@@ -391,23 +421,25 @@ pub fn Experts(comptime M: type) type {
                 const route_threads = dispatch.routeThreads();
                 enc.dispatchThreads(.{ .width = route_grid.width, .height = route_grid.height, .depth = route_grid.depth }, .{ .width = route_threads.width, .height = route_threads.height, .depth = route_threads.depth });
                 enc.barrier();
-                if (self.route_group != null) route_kept = self.check.?.keep(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks) and
+                if (self.check != null and (self.route_group != null or mr_active)) route_kept = self.check.?.keep(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks) and
                     self.check.?.keep(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
             }
             if (self.route_group) |pipe| {
-                enc.setPipeline(pipe);
-                inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
-                enc.setBytes(std.mem.asBytes(&route), 3);
-                enc.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
-                enc.barrier();
-                if (route_kept) {
-                    self.check.?.compare(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks);
-                    self.check.?.compare(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
+                if (!mr_active) {
+                    enc.setPipeline(pipe);
+                    inline for (.{ logits, picks, w }, 0..) |t, i| bind(enc, t, i);
+                    enc.setBytes(std.mem.asBytes(&route), 3);
+                    enc.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
+                    enc.barrier();
+                    if (route_kept) {
+                        self.check.?.compare(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks);
+                        self.check.?.compare(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
+                    }
                 }
             }
 
             // A pass the shared expert was put off for must be this layer's, with the tensor it would have written.
-            const late: ?Waiting = if (self.waiting) |v| (if (v.layer == layer and rows <= self.block_rows and v.out_offset == shared_out.offset) v else return error.Qwen4RouterShape) else null;
+            const late = late_ok;
             self.waiting = null;
             const check = late != null and self.check != null;
             if (late == null or check or rows > 1) {
@@ -429,7 +461,17 @@ pub fn Experts(comptime M: type) type {
                     f.keep(enc, expert_out.buffer, expert_out.offset, rows * moe.top * hidden * 2, .routed) and
                     f.keep(enc, y.buffer, y.offset, rows * hidden * 2, .mix);
             }
-            if (late) |v| try self.blockPass(g, self.layers[layer], rows, hidden, inter, x, picks, acts, expert_out, v);
+            if (late) |v| {
+                if (mr_active) {
+                    self.mr.?.run(enc, self.layers[layer], layer, rows, x, logits, shared_gate, shared_out, picks, w, expert_out, self.tiles, self.slots, route, null);
+                    if (route_kept) {
+                        self.check.?.compare(enc, picks.buffer, picks.offset, rows * moe.top * 4, .picks);
+                        self.check.?.compare(enc, w.buffer, w.offset, rows * moe.top * 2, .weights);
+                    }
+                } else {
+                    try self.blockPass(g, self.layers[layer], rows, hidden, inter, x, picks, acts, expert_out, v);
+                }
+            }
             self.mixed(try g.backend.commands.?.encoder(), mix, hidden, rows, expert_out, w, shared_out, shared_gate, y);
             if (kept) {
                 const f = &self.check.?;
