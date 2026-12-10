@@ -471,6 +471,9 @@ using tf_glue::tf_exp;
 #define SEG_CHUNK tf_ctl_paged_attn_chunk_segs_64
 #define SEG_MERGE tf_ctl_paged_attn_merge_segs_64
 #include "paged_attn_segs.cuh"
+#define PAIR_CHUNK tf_ctl_paged_attn_prompt_pair_128_g6
+#define PAIR_VLANE 1
+#include "paged_attn_prompt_pair.cuh"
 }  // namespace tf_ctl_paged
 
 #define PATTN_VLANE 1
