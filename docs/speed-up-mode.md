@@ -13,7 +13,7 @@ On our two M5 Ultras, set up as below, `"draft": false` replies equalled drafted
 idle and with 36 busy threads on the first Mac.
 
 Qwen3.8-27B runs on two Macs too, with the same build, MCDMA setup and settings files:
-[Qwen3.8-27B on two Macs](recipes/qwen3.8-27b.md#two-macs-over-thunderbolt) covers what its pair serves, what it
+[Qwen3.8-27B on two Macs](recipes/qwen3.8-27b-pair.md) covers what its pair serves, what it
 refuses and how it compares with one Mac.
 
 ## What you need
