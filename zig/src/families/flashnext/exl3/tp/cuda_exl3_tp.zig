@@ -65,8 +65,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn experts(gpa: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, mlp: []const u8, world: usize, rank: usize) !*load.Experts {
             const r = try Rank.init(world, rank);
             const offload = try load.offloaded();
-            const x = try gpa.create(load.Experts);
-            x.* = .{ .gpa = gpa, .ops = try load.opsOf(store, d), .layer = undefined, .tp = r };
+            const x = try load.shell(load.Experts, gpa, store, d, .{ .gpa = gpa, .ops = undefined, .layer = undefined, .tp = r });
             errdefer x.destroy();
             for (&x.trellis, &x.halves) |*t, *h| {
                 t.* = try gpa.alloc(u64, table_n);
@@ -426,8 +425,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const n = cut[1] - cut[0];
             const trellis = try shardTrellis(gpa, m, cut[0], cut[1]);
             defer gpa.free(trellis);
-            const p = try gpa.create(load.Proj);
-            p.* = .{ .gpa = gpa, .ops = try load.opsOf(store, d), .k = m.k, .n = n, .parts = &.{} };
+            const p = try load.shell(load.Proj, gpa, store, d, .{ .gpa = gpa, .ops = undefined, .k = m.k, .n = n, .parts = &.{} });
             errdefer p.destroy();
             var bufs: [3]u64 = undefined;
             for (&bufs, [3][]const u8{ trellis, m.suh, m.svh[cut[0] * 2 .. cut[1] * 2] }) |*b, bytes| {
