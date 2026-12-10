@@ -11,6 +11,8 @@ pub const register = @import("contract/register.zig").register;
 pub const textPair = @import("contract/text_pair.zig").textPair;
 pub const attention_pv = @import("contract/attention_pv.zig");
 pub const rows = @import("contract/rows.zig");
+/// A cell whose fp32 sum depends on its order, and a planted reversal: see contract/order_witness.zig.
+pub const order_witness = @import("contract/order_witness.zig");
 pub const reference_threads = @import("contract/reference_threads.zig");
 pub const affine = @import("contract/affine.zig");
 pub const steer = @import("contract/steer.zig");
@@ -91,6 +93,7 @@ test {
     _ = spec;
     _ = gates;
     _ = rows;
+    _ = order_witness;
     _ = attention_pv;
     _ = affine;
     _ = reference_threads;
