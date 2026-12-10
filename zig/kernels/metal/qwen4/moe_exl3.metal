@@ -132,31 +132,32 @@ inline float q4_exl3_loop_4bpw(
     return acc;
 }
 
-// Fast 2.5 bpw (halves == 5) tile dot: 4 direct-L1 32-bit loads/col, zero ulong shifts, low-reg FP32 float2 FMA.
+// Fast 2.5 bpw (halves == 5) tile dot: 4 direct-L1 32-bit loads/col, zero ulong shifts, exact k-order FP32 FMA.
+template <uint CB>
+inline float q4_exl3_fma2(float acc, half2 xh, uint sa, uint sb) {
+    const float2 xf = float2(xh), wf = float2(q4_exl3_val_h2<CB>(sa, sb));
+    return fma(xf.y, wf.y, fma(xf.x, wf.x, acc));
+}
+
 template <uint CB>
 inline float q4_exl3_loop_2p5bpw(
     const device uchar* col_base, ulong ks, const device half* xr, uint kt0, uint kt1,
     uint wi0, uint wi1, uint wi2, uint wi3, uint off, uint rsh
 ) {
-    float2 acc = float2(0.0f);
+    float acc = 0.0f;
     for (uint kt = kt0; kt < kt1; ++kt) {
         const device uint* tile = reinterpret_cast<const device uint*>(col_base + ulong(kt) * ks);
         const device half2* xp2 = reinterpret_cast<const device half2*>(xr + (kt << 4));
         const uint w0 = tile[wi0], w1 = tile[wi1], w2 = tile[wi2], w3 = tile[wi3];
         const uint v0 = (w0 << off) | (w1 >> rsh), v1 = (w1 << off) | (w2 >> rsh), v2 = (w2 << off) | (w3 >> rsh);
-        acc = fma(float2(xp2[0]), float2(q4_exl3_val_h2<CB>(v0 >> 16, v0 >> 13)), acc);
-        acc = fma(float2(xp2[4]), float2(q4_exl3_val_h2<CB>(v0 >> 11, v0 >> 8)), acc);
         const uint u1 = (v0 << 20) | (v1 >> 12);
-        acc = fma(float2(xp2[1]), float2(q4_exl3_val_h2<CB>(u1 >> 16, u1 >> 13)), acc);
-        acc = fma(float2(xp2[5]), float2(q4_exl3_val_h2<CB>(u1 >> 11, u1 >> 8)), acc);
-        const uint u2 = v1 << 8;
-        acc = fma(float2(xp2[2]), float2(q4_exl3_val_h2<CB>(u2 >> 16, u2 >> 13)), acc);
-        acc = fma(float2(xp2[6]), float2(q4_exl3_val_h2<CB>(u2 >> 11, u2 >> 8)), acc);
-        const uint u3 = (v1 << 28) | (v2 >> 4);
-        acc = fma(float2(xp2[3]), float2(q4_exl3_val_h2<CB>(u3 >> 16, u3 >> 13)), acc);
-        acc = fma(float2(xp2[7]), float2(q4_exl3_val_h2<CB>(u3 >> 11, u3 >> 8)), acc);
+        const uint u2 = v1 << 8, u3 = (v1 << 28) | (v2 >> 4);
+        acc = q4_exl3_fma2<CB>(q4_exl3_fma2<CB>(acc, xp2[0], v0 >> 16, v0 >> 13), xp2[1], u1 >> 16, u1 >> 13);
+        acc = q4_exl3_fma2<CB>(q4_exl3_fma2<CB>(acc, xp2[2], u2 >> 16, u2 >> 13), xp2[3], u3 >> 16, u3 >> 13);
+        acc = q4_exl3_fma2<CB>(q4_exl3_fma2<CB>(acc, xp2[4], v0 >> 11, v0 >> 8), xp2[5], u1 >> 11, u1 >> 8);
+        acc = q4_exl3_fma2<CB>(q4_exl3_fma2<CB>(acc, xp2[6], u2 >> 11, u2 >> 8), xp2[7], u3 >> 11, u3 >> 8);
     }
-    return acc.x + acc.y;
+    return acc;
 }
 
 template <uint SG_COUNT>
