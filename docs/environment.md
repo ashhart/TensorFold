@@ -92,7 +92,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TF_TIMING` | Exactly `0` or `1`; default off (each call's wall time on stderr while set) |
 | `TF_LORA_CACHE_MIB` | Positive whole MiB count whose byte size fits the platform, or empty for 4096 MiB: what MOSS-Image's cached runtime LoRAs may hold on the device ([recipe](recipes/moss-image-runtime-lora.md)); other values are refused at server startup |
 | `TF_LORA_DIR` | A folder path without control characters, used as given: where MOSS-Image reads the runtime LoRAs a request's `loras` names ([recipe](recipes/moss-image-runtime-lora.md)). Unset or blank reads the checkpoint's `loras` folder; other values are refused at server startup |
-| `TF_NO_TREES` | Exactly `0` or `1`; default off. `1` keeps the CUDA or HIP drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
+| `TF_NO_TREES` | CUDA and HIP: exactly `0` or `1`; default off. `1` keeps the drafter's chains only, and retains precedence over `TF_DRAFT_NODES` |
 | `TF_DFLASH_QL_SPAN` | Exactly `0` or `1`; default off. `1` drafts a ModelOpt NVFP4 or FP8 head over the DFlash2 vocabulary spans; other head formats stay whole |
 | `TF_DFLASH_GRAPH` | Exactly `0` or `1`; default off. `1` replays DFlash2 holds and live absorbs from CUDA graphs, with the same kernels and arguments in the same order |
 | `TF_X_PROBE_CACHE` | Qwen CUDA startup: `0` (default/off), `1` (cache), `verify` (fresh probe and comparison). Cache identity binds the existing resolved kept-state key as well as code, checkpoint, device and process settings. |
@@ -119,7 +119,7 @@ Diagnostics quote and escape the supplied text so it cannot create another termi
 | `TENSORFOLD_HIP_MEMORY_LIMIT_GB` | A positive finite GiB amount whose byte count fits a 64-bit size |
 | `TF_HIP_GFX12_WMMA` | Exactly `0` or `1`; default off. `1` runs the prompt products of MLX affine weights on gfx12's (gfx1200, gfx1201) matrix-core tiles, which are faster. These tiles add up each group's products in another order than the default dot2 tiles, so some prompt values change by 1 fp32 ULP and **output tokens can differ** from the default, also at temperature 0. `--policy matrix=off` still keeps the dot2 tiles. Other GPUs ignore it; blank keeps the default; other values are refused at server startup |
 | `TF_DSPINE_WINDOW` | Qwen3.8-27B on CUDA with a DSpine `--drafter`: whole row count 16 through 8192 that narrows the drafter's sliding window; it must be at least the block (16) and at most the checkpoint's own `sliding_window`, else the drafter is refused when it opens; unset or blank keeps the checkpoint's (8192 for tencent/Qwen3.8-27B-DSpine-b16) |
-| `TF_DRAFT_NODES` | Whole native-size nonnegative count, capped by the drafter's window; zero disables trees |
+| `TF_DRAFT_NODES` | CUDA and HIP: whole native-size nonnegative count, capped by the drafter's window; zero disables trees |
 | `TF_DRAFT_STATS` | Exactly `0` or `1`; default off. `1` logs the external drafter's offer/keep counters a round |
 | `TF_DRAFT_DEBUG` | Exactly `0` or `1`; default off. `1` logs the external drafter's per-round decisions |
 | `TF_ROUND_PROFILE` | Exactly `0` or `1`; default off. `1` prints the drafted round's phase timings a round |
