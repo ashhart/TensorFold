@@ -315,6 +315,11 @@ const GateDown = struct {
         @memset(m[0..shape.n], -1);
         @memset(d[0..shape.k], 0);
         d[shape.k - 1] = c.toBf16(1);
+        // rank 1: an order witness in thread 0's chain (i = 0, 256, 512), all in h's half: 0 upward, 1 downward
+        if (fill == .random and shape.n > 512) {
+            @memset(d[shape.k..][0..shape.k], 0);
+            core.contract.order_witness.cell(u16, d[shape.k..][0..shape.k], 256, c.toBf16);
+        }
         const n = try a.alloc(f32, shape.k);
         defer a.free(n);
         const w = try a.alloc(f32, shape.k);
