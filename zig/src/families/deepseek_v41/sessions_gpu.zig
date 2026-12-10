@@ -28,6 +28,8 @@ pub const Options = struct {
     disk: ?[]const u8 = null,
     disk_budget: u64 = 64 << 30,
     disk_min_tokens: u64 = 1024,
+    /// TF_SESSIONS_DISK_URING (default 1): batched ids reads on one io_uring
+    uring: bool = true,
     /// TF_DSV41_SESSION_RESIDENT / _RESIDENT_GIB: idle chats and bytes kept in RAM (null: unlimited; 0: none idle)
     resident: ?u32 = null,
     resident_bytes: ?u64 = null,
@@ -185,7 +187,7 @@ pub const Sessions = struct {
             var full: [32]u8 = undefined;
             h.final(&full);
             // the staging set (TF_DSV41_SESSION_STAGING_MIB) in 8 MiB chunks: a park's or restore's host transient
-            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .fresh_start = false, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20 });
+            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .fresh_start = false, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20, .uring = o.uring });
         }
         errdefer if (s.disk) |dd| dd.close();
         s.store = try Store.init(gpa, io, &kx.pool, kx.dev.store(), s.disk, policy(o));
