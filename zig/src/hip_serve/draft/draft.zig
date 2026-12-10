@@ -104,6 +104,12 @@ pub const Draft = struct {
     n_costs: usize = 0,
     times: Times = .{},
 
+    /// Effective tree node budget for `target_nodes`, strictly validating TF_NO_TREES and TF_DRAFT_NODES.
+    pub fn treeNodesFor(target_nodes: usize) !usize {
+        const no_trees = try platform.environment.read(bool, "TF_NO_TREES", false);
+        return if (target_nodes > 0) @min(target_nodes, try select.nodes(context.most_held + 1, no_trees)) else 0;
+    }
+
     /// The drafter of `dir` on target `src`, whose taps must already be the drafter's; frames of `streams` at most.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, src: anytype, dir: []const u8, streams: usize) !*Draft {
         const t = Target.from(src);
@@ -114,8 +120,7 @@ pub const Draft = struct {
         if (t.head.n != c.vocab or c.block - 1 > context.most_held) return error.UnsupportedDraftConfig;
         const d = try gpa.create(Draft);
         errdefer gpa.destroy(d);
-        const no_trees = platform.environment.read(bool, "TF_NO_TREES", false) catch false;
-        const tree_nodes = if (t.tree_nodes > 0) @min(t.tree_nodes, try select.nodes(context.most_held + 1, no_trees)) else 0;
+        const tree_nodes = try treeNodesFor(t.tree_nodes);
         d.* = .{
             .gpa = gpa,
             .io = io,
