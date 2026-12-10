@@ -127,6 +127,7 @@ test "DeepSeek runtime: every new declaration has a valid value and a named star
         .{ "TF_DSV41_DRAFT_SKIP", "1" },
         .{ "TF_DSV41_SAMPLED_CAL", "1" },
         .{ "TF_DSV41_DRAFT_TEMP_SCALE", "0.7" },
+        .{ "TF_DSV41_DRAFT_TEMP_ADAPT", "1" },
         .{ "TF_DSV41_HYBRID_SPARK", "1" },
         .{ "TF_DSV41_HYBRID_MAX_ROWS", "32" },
         .{ "TF_DSV41_C1_CONCAVE_COPY", "1" },
