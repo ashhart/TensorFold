@@ -10,6 +10,10 @@ pub fn cliImport(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 /// EXLR8's host tests: the reader and decoder against the reference loader's fixtures (TF_EXLR8_DIR adds the layers).
 pub fn hostTests(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.Build.Step) void {
     @import("qwen_exlr8.zig").hostTests(b, host_tests);
+    const glm_config = b.createModule(.{ .root_source_file = b.path("zig/src/families/glm_dsa/config.zig"), .target = target });
+    const glm_config_run = b.addRunArtifact(b.addTest(.{ .root_module = glm_config }));
+    b.step("test-glm-dsa-metal-config-host", "GLM-5.3 Metal checkpoint admission and rank config without weights or a GPU").dependOn(&glm_config_run.step);
+    host_tests.dependOn(&glm_config_run.step);
     if (target.result.os.tag != .macos) {
         const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .link_libc = true });
         metal.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
