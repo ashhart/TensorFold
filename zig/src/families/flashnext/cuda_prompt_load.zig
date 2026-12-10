@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! One resident copy of every decoder layer. The prompt forward reads these, it does not reload them.
+        // One resident copy of every decoder layer. The prompt forward reads these, it does not reload them.
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -16,6 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
         const scale_idx = @import("cuda_scale_index.zig");
         const heads_cut = @import("heads_cut.zig").NS(S);
+        const exl3_load = @import("exl3/pack/cuda_exl3_load.zig").NS(S);
 
         const layers_n = wt.layers_n;
         const dims = wt.dims;
@@ -95,9 +96,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             dense_cut: ?Cut = null,
             /// The heads this rank computes of the layer: the whole layer unless the head split cuts it.
             heads: Heads = .full,
+            /// EXL3 routed experts with the shared one as id 512 (cuda_exl3_load.zig).
+            exl3: ?*exl3_load.Experts = null,
 
             pub fn free(self: *Layer, gpa: std.mem.Allocator) void {
                 _ = gpa;
+                if (self.exl3) |x| x.destroy();
                 self.attn_hc.free();
                 self.mlp_hc.free();
                 self.proj.free();
@@ -368,7 +372,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const out_name = try std.fmt.bufPrint(&buf, "{s}.out_proj", .{lp});
                 out_q = if (cut) |c| try projections.loadCut(gpa, driver, store, out_name, dims, gdn.value_dim, c, .rows) else try projections.load(gpa, driver, store, out_name, dims, gdn.value_dim);
                 const conv = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{lp}));
-                if (conv.bytes.len != gdn.conv_dim * gdn.taps * 2) return error.UnexpectedTensor;
+                if ((store.full_pack and conv.dtype != .bf16) or conv.bytes.len != gdn.conv_dim * gdn.taps * 2) return error.UnexpectedTensor;
                 if (cut != null) {
                     const kept = try heads_cut.convRows(gpa, conv, heads, at);
                     defer gpa.free(kept);
@@ -416,6 +420,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const pp = pre_buf[0..pre.len];
                 key_q = try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.key_proj", .{pp}), wide, dims);
                 val_q = try projections.load(gpa, driver, store, try std.fmt.bufPrint(&buf, "{s}.value_proj", .{pp}), dims, dims);
+                if (store.full_pack) try exl3_load.pleRows(gpa, driver, store, &key_q, &val_q);
                 const nk = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.norm_key.weight", .{pp})));
                 defer gpa.free(nk);
                 const nq = try store.normScale(gpa, try store.tensor(try std.fmt.bufPrint(&buf, "{s}.norm_query.weight", .{pp})));
@@ -427,7 +432,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 nq_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nq));
                 nc_b = try cuda.DeviceBuffer.fromHost(driver, std.mem.sliceAsBytes(nc));
                 const conv = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.conv1d.weight", .{pp}));
-                if (conv.bytes.len != wide * 4 * 2) return error.UnexpectedTensor;
+                if ((store.full_pack and conv.dtype != .bf16) or conv.bytes.len != wide * 4 * 2) return error.UnexpectedTensor;
                 pcw_b = try cuda.DeviceBuffer.fromHost(driver, conv.bytes);
             }
 
@@ -442,7 +447,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var experts_down_table = deadBuf(driver);
             errdefer experts_down_table.free();
             const fused_bf16 = flashnext_geom.isQwen4Moe(S) and store.has(try std.fmt.bufPrint(&buf, "{s}.experts.gate_up_proj", .{mlp_root}));
-            if (@import("cuda_tfq3.zig").NS(S).layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
+            var exl3_experts: ?*exl3_load.Experts = null;
+            errdefer if (exl3_experts) |x| x.destroy();
+            if (store.full_pack and exl3_load.hasExperts(store, mlp_root)) {
+                exl3_experts = try exl3_load.experts(gpa, driver, store, mlp_root, world, rank);
+            } else if (@import("cuda_tfq3.zig").NS(S).layerFile(gpa, store.io, store.dir, root)) |tffpw_path| {
                 defer gpa.free(tffpw_path);
                 native_experts = try @import("cuda_tfq3.zig").NS(S).loadMixedRank(gpa, driver, store, mlp_root, tffpw_path, try @import("cuda_tfq3.zig").NS(S).expectedLayer(root), world, rank, cut != null);
             } else if (store.has(try std.fmt.bufPrint(&buf, "{s}.experts.0.gate_proj.trellis", .{mlp_root}))) {
@@ -542,6 +551,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 .native_experts = native_experts,
                 .dense_cut = cut,
                 .heads = heads,
+                .exl3 = exl3_experts,
             };
         }
     };

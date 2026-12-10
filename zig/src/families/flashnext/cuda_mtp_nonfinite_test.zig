@@ -29,6 +29,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var x = draft(&d, &host);
             const st: cuda.Stream = .{ .d = &d, .handle = null };
             var e: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&e);
             e.stream = @constCast(&st);
             e.gpa = gpa;
             const o: ops.Ops(struct {}) = .{ .e = &e, .h = &h, .tri = .{} };

@@ -16,7 +16,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const verify_mod = @import("cuda_dflash2_verify.zig").NS(S);
         const state_mod = @import("cuda_dflash2_state.zig").NS(S);
         const cfg = @import("cuda_dflash2_config.zig");
-        const weights_mod = @import("cuda_dflash2_weights.zig");
+        const weights_mod = @import("cuda_dflash2_weights.zig").NS(S);
         const ops = @import("cuda_dflash2_ops.zig");
 
         pub const config_mod = cfg;

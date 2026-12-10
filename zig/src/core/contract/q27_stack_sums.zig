@@ -16,7 +16,7 @@ fn rounded(x: f64, acc: c.Accum) f64 {
         .f32 => @as(f32, @floatCast(x)),
         .f16 => @as(f16, @floatCast(x)),
         .bf16 => c.fromBf16(c.toBf16(@floatCast(x))),
-        .none => x,
+        .f64, .none => x,
     };
 }
 pub fn sum(kind: Kind, acc: c.Accum, order: g.Order) f64 {

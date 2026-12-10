@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The head's work over a sequence: prompt passes, forward, chains, verify windows.
+        // The head's work over a sequence: prompt passes, forward, chains, verify windows.
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -65,17 +65,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return .{ .seq = .{ .media = null, .conv = &.{}, .state = &.{}, .kc = (&d.kc)[0..1], .vc = (&d.vc)[0..1], .ikc = (&d.ikc)[0..1], .pooled = (&d.pooled)[0..1], .pg = d.pg, .tail = d.kc, .history = &d.unused_history, .cap = d.cap, .scores = score_rows }, .pos = d.len, .rows = rows };
         }
 
-        fn copyAsync(stream: cuda.Stream, dst: u64, src: u64, n: usize) !void {
-            if (n == 0) return;
-            const d = stream.d;
-            try d.check(d.api.cuMemcpyDtoDAsync_v2(dst, src, n, stream.handle), "cuMemcpyDtoDAsync");
-        }
-
-        fn download(stream: cuda.Stream, dst: []u8, src: u64) !void {
-            const d = stream.d;
-            try stream.synchronize();
-            try cuda.memory.download(d, src, std.mem.sliceAsBytes(dst)[0..dst.len]);
-        }
+        const copyAsync = @import("cuda_mtp_copies.zig").copyAsync;
+        const download = @import("cuda_mtp_copies.zig").download;
 
         /// An owner can mirror main-model mutations to a peer without exposing device pointers on the control wire.
         pub const Main = struct {
@@ -142,7 +133,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const last = stop == ids.len;
                     try o.forwardMain(seq, ids[at..stop], .{ .logits = if (last) .last else .none, .streams = d.streams.ptr, .prompt = true, .marks = marks });
                     const head_to = @min(stop, ids.len - 1);
-                    if (head_to > at) try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
+                    if (head_to > at) {
+                        if (o.h.layer.exl3 != null) try o.forwardHead(d, ids[at + 1 .. head_to + 1], d.streams.ptr, false) else try o.forwardPrefill(d, ids[at + 1 .. head_to + 1], d.streams.ptr);
+                    }
                     if (last) d.prompt_last = d.streams.ptr + (stop - 1 - at) * wide * 2;
                 }
 
@@ -262,7 +255,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     // the head's plan: the admitted capacity bounds the pass's rows
                     const pl = plan.plan(e.admittedRows(), total);
                     const s = try e.reserve(pl.pass_rows);
-                    // the engine's block scores, priced to the piece (the single-stream head's rule)
                     const score_rows = try e.reserveScores(cap, pl.score_rows);
                     // the lanes in groups whose rows fit the piece
                     var lane_rows: [max_lanes]usize = undefined;
@@ -322,6 +314,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
                 /// One forward over the window `ids` from seq.fed: scores and streams.
                 pub fn verify(o: Self, seq: *prompt.Seq, d: *Draft, ids: []const u32) !void {
+                    const telemetry_scope = o.e.telemetry.enter(.verify);
+                    defer telemetry_scope.restore();
                     if (o.main) |m| return m.verify(m.ptr, seq, d, ids);
                     o.e.round_graph.clear();
                     const n = ids.len;

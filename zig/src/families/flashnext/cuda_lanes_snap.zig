@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The prompt cache's copies of a Flash Next lane's state (cuda_snap.zig).
+        // The prompt cache's copies of a Flash Next lane's state (cuda_snap.zig).
         const std = @import("std");
         const lanes = @import("lanes");
         const snap = @import("cuda_snap.zig").NS(S);
@@ -36,7 +36,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     const forms = self.engine.batch_k.forms; // TF_FLASHNEXT_KEEP_INPASS and _GDN_FUSED as the load read them
                     // --loop-adapter and --drafter: in-pass marks hold model slots only; passes cut at marks instead
                     const shared = self.kv.share; // TF_KV_SHARE: states keep in pool pages, never a pass's buffer
-                    const inpass = forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null and self.dflash == null and !shared;
+                    const inpass = self.engine.store.exl3_ops == null and forms.in_pass and self.ranks == null and l.seq.media == null and forms.gdn_fused and self.engine.loop == null and self.dflash == null and !shared;
                     for (if (shared) l.shared.marks else s.reuse.marks) |m| if (m > at and m < stop0) {
                         if (inpass and n < parts.max_marks) {
                             if (snap.prepare(self.gpa, self.engine.driver, m, historyAt(l.seq.history, ids, at, m), self.head != null and l.draft != null, l.seq.heads)) |p| {
@@ -80,7 +80,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 pub fn bytes(ptr: *anyopaque, at: u32) u64 {
                     const self = of(ptr);
                     if (self.kv.share) return share.bytes(self);
-                    const base = snap.bytesOf(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").slotsOf(self.engine.loop));
+                    const base = snap.bytesOf(at, self.head != null, self.engine.heads, @import("cuda_loop_state.zig").NS(S).slotsOf(self.engine.loop));
                     return base + if (self.dflash != null) dflash2.ringBytes() else 0;
                 }
 

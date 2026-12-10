@@ -6,7 +6,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const std = @import("std");
         const cuda = @import("cuda");
         const parts = @import("cuda_batch_state.zig").NS(S);
-        const st = @import("cuda_loop_state.zig");
+        const st = @import("cuda_loop_state.zig").NS(S);
         const la = @import("loop_adapter.zig");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const window_graph = @import("cuda_window_graph.zig").NS(S);
@@ -211,6 +211,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "loop graphs: one pass rejects invalid omega before touching an engine or adapter" {
             const attach = @import("cuda_loop.zig").NS(S).attach;
             var engine: @import("cuda_prompt.zig").NS(S).Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             const serving: @import("cuda_loop.zig").NS(S).Serving = .{ .drafts = false, .tp = 1, .slide = false, .paging = false, .decode_graph = false, .pockets = false };
             for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |w| {
                 try std.testing.expectError(error.BadLoopCdOmega, attach(&engine, "unused", 1, serving, w, null));
