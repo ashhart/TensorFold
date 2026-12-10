@@ -437,9 +437,9 @@ test "stable profile: the Qwen4 dual-backend switches report only their scopes" 
 
 test "stable profile: the MTP draft switches report their off or on direction in their served scopes" {
     const cases = .{
-        .{ .name = "TF_MTP_TREES", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "1" },
-        .{ .name = "TF_NO_TREES", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "1" },
-        .{ .name = "TF_MTP_BATCH", .families = &.{"qwen3_5"}, .backend = "cuda", .reports = "0" },
+        .{ .name = "TF_MTP_TREES", .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .reports = "1" },
+        .{ .name = "TF_NO_TREES", .families = &.{ "qwen3_5", "qwen3_5_moe" }, .backend = "cuda", .reports = "1" },
+        .{ .name = "TF_MTP_BATCH", .families = &.{ "qwen3_5", "qwen3_5_moe", "sensenova_loop" }, .backend = "cuda", .reports = "0" },
         .{ .name = "TF_MTP_PLAIN_GUARD", .families = &.{"sensenova_loop"}, .backend = "metal", .reports = "0" },
     };
     inline for (cases) |c| {
