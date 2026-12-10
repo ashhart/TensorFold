@@ -200,7 +200,7 @@ pub const Gdn = struct {
         errdefer g.prefill_bf16.deinit();
         g.decode_bf16 = try dispatch.Pipeline.init(dev, shaders.gated_delta_decode_bf16, .{ .bindings = 10, .push_bytes = full_push_bytes, .writes = (1 << 6) | (1 << 7) });
         errdefer g.decode_bf16.deinit();
-        const sg = dev.v11.subgroupSupportedOperations & c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT != 0 and dev.v11.subgroupSize >= 32;
+        const sg = subgroup.shuffle32(dev.features, dev.v11, dev.v13);
         g.norm_bf16 = try dispatch.Pipeline.init(dev, if (sg) shaders.fast_norm_gated_bf16_sg orelse shaders.fast_norm_gated_bf16 else shaders.fast_norm_gated_bf16, .{ .bindings = 4, .push_bytes = norm_push_bytes, .writes = 1 << 3 });
         errdefer g.norm_bf16.deinit();
         g.split_f32 = try dispatch.Pipeline.init(dev, shaders.gdn_split_f32, .{ .bindings = 8, .push_bytes = full_push_bytes, .writes = 0b1110_0000 });
