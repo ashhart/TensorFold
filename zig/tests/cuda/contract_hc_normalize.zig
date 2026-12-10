@@ -106,6 +106,11 @@ pub const Normalize = struct {
             self.pss[self.pss.len - 1] = std.math.nan(f32);
             if (shape.rows > 1) @memset(self.pss[0 .. nc * shape.k], 0);
         }
+        // row 0, stream 0: an order witness in its partials (0 summed upward, 1 downward), so a reordered sum shows
+        if (fill == .random and nc >= 3) {
+            for (0..nc) |cc| self.pss[cc * shape.k] = 0;
+            contract.order_witness.cell(f32, self.pss[0 .. 2 * shape.k + 1], shape.k, same);
+        }
         self.dh = try self.rig.input(std.mem.sliceAsBytes(self.h));
         self.dpss = try self.rig.input(std.mem.sliceAsBytes(self.pss));
         if (self.kind == .reversed) self.rpss = try self.rig.input(std.mem.sliceAsBytes(try reversed(a, self.pss, nc, shape.k)));

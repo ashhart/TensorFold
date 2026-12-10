@@ -290,6 +290,12 @@ pub const Rowdot = struct {
         }
         if (fill == .nonfinite or (self.staged and self.pattern == .nonfinite and fill == .random)) ref.plant(u16, self.x, shape.rows, K, ref.asBf);
         if (self.staged and self.pattern == .nonfinite and fill == .random) ref.plant(u16, self.w, shape.n, K, ref.asBf);
+        // bf16 replacements: x row 0 and W row 0 hold an order witness in lane 0's chain (columns 0, 32 and 64)
+        if (fill == .random and self.tiles and bf16Out(self.dot) and !self.staged and !self.offset and K > 64) {
+            @memset(self.x[0..K], 0);
+            core.contract.order_witness.cell(u16, self.x[0..K], 32, c.toBf16);
+            for (0..3) |i| self.w[32 * i] = c.toBf16(1);
+        }
         self.dev = .{ try self.upload(a, rig, self.x), try self.upload(a, rig, self.w) };
         if (self.reversed) {
             const rx = try a.dupe(u16, self.x);
