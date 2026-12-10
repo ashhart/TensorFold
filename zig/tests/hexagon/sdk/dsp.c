@@ -5,6 +5,7 @@
 #include "HAP_perf.h"
 #include "contract_call.h"
 #include "guarded_buffer.h"
+#include "qk_rope_kernel.h"
 #include "qproj_request.h"
 #include "rms_kernel.h"
 #include "rms_request.h"
@@ -135,6 +136,59 @@ int tf_scale_contract_rpc_run_qproj(remote_handle64 handle, const float *input, 
         guards_intact(coeff, weight_bytes) && memcmp(src, input, input_bytes) == 0 &&
         memcmp(coeff, weight, weight_bytes) == 0) {
         memcpy(output, dst, output_bytes);
+        *cycles = elapsed;
+        status = 0;
+    }
+    free(memory);
+    return status;
+}
+
+int tf_scale_contract_rpc_run_qk_rope(remote_handle64 handle, const float *input, int inputLen,
+                                      const float *weight, int weightLen, const float *trig, int trigLen,
+                                      float *output, int outputLen, int rows, int heads, int variant,
+                                      int repetitions, uint64 *cycles) {
+    if (handle != 1 || !input || !weight || !trig || !output || !cycles ||
+        !valid_qk_rope_request(rows, heads, variant, repetitions) || weightLen != TF_QK_ROPE_WIDTH ||
+        trigLen != rows * TF_QK_ROPE_WIDTH || inputLen != rows * heads * TF_QK_ROPE_WIDTH || outputLen != inputLen) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    if (!valid_fp_mode()) {
+        return TF_SCALE_FP_MODE_FAILURE;
+    }
+
+    size_t bytes = (size_t)inputLen * sizeof(float);
+    size_t weight_bytes = (size_t)weightLen * sizeof(float);
+    size_t trig_bytes = (size_t)trigLen * sizeof(float);
+    size_t row_allocation = bytes + 2 * GUARD_BYTES;
+    unsigned char *memory = malloc(2 * row_allocation + weight_bytes + trig_bytes + 4 * GUARD_BYTES);
+    if (!memory) {
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    float *src = guarded_buffer(memory, bytes);
+    float *dst = guarded_buffer(memory + row_allocation, bytes);
+    float *gain = guarded_buffer(memory + 2 * row_allocation, weight_bytes);
+    float *angles = guarded_buffer(memory + 2 * row_allocation + weight_bytes + 2 * GUARD_BYTES, trig_bytes);
+    memcpy(src, input, bytes);
+    memcpy(gain, weight, weight_bytes);
+    memcpy(angles, trig, trig_bytes);
+    memset(dst, 0x4d, bytes);
+
+    void (*run)(float *, const float *, const float *, const float *, int, int) =
+        variant ? tf_qk_rope_grouped : tf_qk_rope_serial;
+    run(dst, src, gain, angles, rows, heads);
+    uint64 start = HAP_perf_get_pcycles();
+    __asm__ volatile("" ::: "memory");
+    for (int pass = 0; pass < repetitions; ++pass) {
+        run(dst, src, gain, angles, rows, heads);
+    }
+    __asm__ volatile("" ::: "memory");
+    uint64 elapsed = HAP_perf_get_pcycles() - start;
+    int status = TF_SCALE_INTEGRITY_FAILURE;
+    if (guards_intact(src, bytes) && guards_intact(dst, bytes) &&
+        guards_intact(gain, weight_bytes) && guards_intact(angles, trig_bytes) &&
+        memcmp(src, input, bytes) == 0 && memcmp(gain, weight, weight_bytes) == 0 &&
+        memcmp(angles, trig, trig_bytes) == 0) {
+        memcpy(output, dst, bytes);
         *cycles = elapsed;
         status = 0;
     }
