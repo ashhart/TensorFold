@@ -165,6 +165,7 @@ test {
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_progress_test.zig"); // the same
     if (comptime @import("builtin").os.tag != .windows) _ = @import("images_sequence_progress_test.zig"); // the same
     _ = @import("drama_cfg.zig");
+    _ = @import("hc_cascade_cli.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_cfg_test.zig");
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_stream_test.zig"); // over a Unix socket pair
     if (comptime @import("builtin").os.tag != .windows) _ = @import("speech_tempo_http_test.zig");

@@ -22,6 +22,12 @@ pub fn refusalFor(o: anytype, backend: @import("native_admission.zig").Backend) 
     if (o.keep) |n| if (n < 0) return "Qwen4: --checkpoint-slots must be nonnegative";
     if (o.lanes == 0 or o.lanes > 128) return "Qwen4: --parallel must be 1 through 128";
     if (o.loops) |n| if (n < 1 or n > 4) return "Qwen4: --loops must be 1 through 4";
+    if (@hasField(@TypeOf(o), "hc_cascade")) {
+        const active = @import("hc_cascade_config.zig").isActiveOverride(o.hc_cascade);
+        const mode_set = @hasField(@TypeOf(o), "hc_cascade_phase_gated") and o.hc_cascade_phase_gated != null;
+        if ((active or mode_set) and backend != .metal) return "Qwen4: --hc-cascade and --hc-cascade-mode require the Metal backend";
+        if ((active or mode_set) and (o.loops orelse 1) > 1) return "Qwen4: --hc-cascade cannot be combined with --loops > 1";
+    }
     if (o.prompt_cache_gib) |g| if (!std.math.isFinite(g) or g < 0 or g >= 0x1p34) return "Qwen4: --prompt-cache-gib must be a finite nonnegative budget";
     return null;
 }
@@ -169,7 +175,7 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
                 const prefill_candidates: []const usize = if (wide_prefill) metal_pw[pw_start..] else &.{0};
                 var opened = false;
                 for (prefill_candidates) |pw| {
-                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
+                    const options: @import("native_admission.zig").Options = .{ .capacity = cap, .window = @import("native_admission.zig").serving_window, .prefill_window = pw, .streams = streams, .budget = room - cache - draw, .config_digest = digest, .embedding_residency = mode, .pinned_budget = pinned, .shared_pool = shared_pool, .loops = o.loops, .hc_cascade = if (@hasField(Api.Open, "hc_cascade")) o.hc_cascade else null, .hc_cascade_phase_gated = if (@hasField(Api.Open, "hc_cascade_phase_gated")) o.hc_cascade_phase_gated else null, .variant = if (@hasField(Api.Open, "variant")) o.variant else null, .mapped = mapped };
                     h.e = E.open(a, io, o.dir, &platform.storage, options, p, platform.loader()) catch |err| {
                         if (err == error.Qwen4PathDoesNotFit) continue;
                         return err;

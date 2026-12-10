@@ -40,6 +40,7 @@ pub fn refused(o: api.Open) ?[]const u8 {
     if (o.slide) return "--slide learns into the served weights on Metal; the Vulkan engine has no learner: serve without --slide";
     if (o.vision != null) return "--vision: the Vulkan engine reads no images; serve it without --vision";
     if (o.loops != null) return "--loops sets a looped model's recurrent passes (Dory's): the Vulkan engine has none; serve without it";
+    if (o.hcCascadeRefusal()) |why| return why;
     if (o.mtp_drafts != null) return "--mtp-drafts: the Vulkan engine drafts with no head; serve without --mtp-drafts";
     if (o.mtp_confidence != null) return "--mtp-confidence tunes a draft head, and the Vulkan engine has none: serve without --mtp-confidence";
     if ((o.prompt_cache_gib orelse 0) > 0) return "--prompt-cache-gib keeps prompt states between requests; the Vulkan engine resets its state for every prompt: serve without it";
@@ -247,6 +248,9 @@ test "flags nothing on this engine serves are refused, not ignored" {
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .keep = 2 }) orelse "", "--checkpoint-slots");
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .device = 1 }) orelse "", "--device");
     try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .cfg_enabled = true }) orelse "", "--cfg-*");
+    try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade = "  adapter.safetensors " }) orelse "", "--hc-cascade:");
+    try std.testing.expectStringStartsWith(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade_phase_gated = false }) orelse "", "--hc-cascade-mode:");
+    try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .hc_cascade = " off " }) == null);
     try std.testing.expect(refused(.{ .dir = "d", .model_type = "qwen3_5", .prompt_cache_gib = 0 }) == null);
 }
 

@@ -105,5 +105,22 @@ pub fn Experts(comptime M: type, comptime T: type, comptime Store: type) type {
             enc.dispatchThreads(.{ .width = mix_grid.width, .height = mix_grid.height, .depth = mix_grid.depth }, .{ .width = mix_threads.width, .height = mix_threads.height, .depth = mix_threads.depth });
             enc.barrier();
         }
+
+        pub fn forwardRoutedOnly(s: *Self, g: anytype, layer: usize, x: anytype, picks: anytype, weights: anytype, acts: anytype, expert_out: anytype, y: anytype) !void {
+            const rows = x.rows;
+            const hidden = g.c.hidden;
+            const top = g.c.top_k;
+            if (layer >= s.layers.items.len or rows == 0) return error.Qwen4RouterShape;
+            _ = try checked(x, rows, hidden, .bf16);
+            _ = try checked(picks, rows, top, .i32);
+            _ = try checked(weights, rows, top, .bf16);
+            _ = try checked(acts, rows, try std.math.mul(usize, top, g.c.intermediate), .bf16);
+            _ = try checked(expert_out, rows, try std.math.mul(usize, top, hidden), .bf16);
+            _ = try checked(y, rows, hidden, .bf16);
+            const enc = try g.backend.commands.?.encoder();
+            try T.encodeMoe(&s.moe, enc, s.layers.items[layer].layer, ref(x), @intCast(x.width), ref(picks), @intCast(top), ref(acts), ref(expert_out), @intCast(top), @intCast(rows), @intCast(top), .swiglu_plain, 0, 0, false, false, false);
+            enc.barrier();
+            try @import("metal_gpu_hc_cascade.zig").encodeRoutedMix(g, rows, hidden, top, expert_out, weights, y, false);
+        }
     };
 }
