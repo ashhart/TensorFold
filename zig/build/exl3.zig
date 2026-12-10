@@ -45,6 +45,33 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const oracle_tests = b.addRunArtifact(b.addTest(.{ .root_module = bench.root_module }));
     oracle_tests.setCwd(b.path("."));
     const host_step = b.step("test-exl3", "EXL3 extraction, codebook, shape, storage and oracle host contracts");
+    const split_checks = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/exl3_split_checks.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) }));
+    host_step.dependOn(&split_checks.step);
+    const facade = b.createModule(.{
+        .root_source_file = files.add("exl3_contract_tf.zig", "pub const exl3_projection = @import(\"exl3_projection\");\n"),
+        .target = target,
+        .imports = &.{.{ .name = "exl3_projection", .module = projection }},
+    });
+    const row_contract = b.addTest(.{ .emit_object = true, .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_dsv41_exl3_row.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal },
+            .{ .name = "kernel_sources", .module = sources },
+            .{ .name = "tensorfold", .module = facade },
+            .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, target, optimize) },
+        },
+    }) });
+    _ = row_contract.getEmittedBin();
+    b.step("compile-dsv41-exl3-contract-host", "Compile EXL3 row contract tests without shaders or device execution")
+        .dependOn(&row_contract.step);
+    host_step.dependOn(&row_contract.step);
     const load_check = b.addObject(.{ .name = "exl3_metal_loader", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/exl3_metal_compile.zig"),
         .target = target,

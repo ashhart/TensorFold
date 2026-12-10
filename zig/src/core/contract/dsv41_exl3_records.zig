@@ -2,7 +2,16 @@
 const std = @import("std");
 const M = @import("limits.zig").MetalLaunch;
 
-pub const records = [_]M{.{ .name = "dsv41 exl3 row tf_exl3_matmul_row", .threads = 32, .tg_memory = 0, .reserved = 32 }};
+fn launch(comptime function: []const u8) M {
+    return .{ .name = "dsv41 exl3 row " ++ function, .threads = 32, .tg_memory = 0, .reserved = 32 };
+}
+
+pub const records = [_]M{
+    launch("tf_exl3_matmul_row"),
+    launch("tf_exl3_matmul_row_split"),
+    launch("tf_exl3_matmul_row_split_mul1"),
+    launch("tf_exl3_matmul_row_reduce"),
+};
 
 test "the DeepSeek V4.1 one-row EXL3 launch fits every Apple family" {
     try std.testing.expectEqual(@as(usize, 0), try @import("registry.zig").checkMetal(std.testing.allocator, &records, true));

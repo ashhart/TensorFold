@@ -5,6 +5,7 @@ const tf = @import("tensorfold");
 const sources = @import("kernel_sources");
 const contract = @import("contract");
 const rig_ = @import("rig.zig");
+const split_checks = @import("exl3_split_checks.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -13,7 +14,7 @@ const fmt = ex.format;
 const base = "dsv41 exl3 row tf_exl3_matmul_row ";
 
 /// A registration: the matrix's width and codebook, the output, and whether it is the planted control.
-pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false };
+pub const Variant = struct { halves: u16, book: fmt.Codebook, out: ex.Output = .bf16, ctl: bool = false, split: u32 = 0, cancel: bool = false };
 
 const why = "the K sums of decoded fp16 weights: no input makes them exact in fp32, so gate 4 proves fp16's miss (an overflow) alone";
 const rule = "tf_exl3_matmul_hoisted's bytes on the same inputs: a NaN and both infinities in x reach the outputs as its do";
@@ -38,7 +39,7 @@ pub fn spec(v: Variant, name: []const u8) c.Spec {
         .depth = depth,
         .ops = 4,
         .out = if (v.out == .f32) .f32 else .bf16,
-        .replaces = "tf_exl3_matmul_hoisted (the same rows in one launch)",
+        .replaces = if (v.split > 1) "tf_exl3_matmul_row (split disabled on identical inputs)" else "tf_exl3_matmul_hoisted (the same rows in one launch)",
         .nan = .{ .stated = rule },
         .tiles = .{ .{}, .{ .size = 256, .step = 128, .min = 128 }, .{ .size = 256, .step = 128, .min = 128 } },
         .served = &served,
@@ -67,7 +68,17 @@ pub const Proj = struct {
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, v: Variant, name: []const u8) !Proj {
         var p: Proj = .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .v = v, .name = name, .pipes = try ex.Pipelines.load(device) };
         errdefer p.pipes.deinit();
-        if (v.ctl) {
+        if (v.split > 1) try p.requireSplit();
+        if (v.ctl and v.split > 1) {
+            const start = std.mem.indexOf(u8, sources.core_exl3_projection, "void tf_exl3_matmul_row_reduce(") orelse return error.ControlNotPlanted;
+            const assignment = "sums[nb + col] = high + low;";
+            const at = std.mem.indexOfPos(u8, sources.core_exl3_projection, start, assignment) orelse return error.ControlNotPlanted;
+            const text = try std.mem.concat(a, u8, &.{ sources.core_exl3_projection[0..at], "sums[nb + col] = 0.0f;", sources.core_exl3_projection[at + assignment.len ..] });
+            defer a.free(text);
+            const planted = try rig_.pipeline(device, text, "tf_exl3_matmul_row_reduce");
+            p.pipes.row_reduce.?.deinit();
+            p.pipes.row_reduce = planted;
+        } else if (v.ctl) {
             const at = std.mem.indexOf(u8, sources.core_exl3_projection, kept) orelse return error.ControlNotPlanted;
             const text = try std.mem.concat(a, u8, &.{ sources.core_exl3_projection[0..at], sources.core_exl3_projection[at + kept.len ..] });
             defer a.free(text);
@@ -78,6 +89,11 @@ pub const Proj = struct {
         return p;
     }
 
+    fn requireSplit(p: *const Proj) !void {
+        if (p.pipes.row == null or p.pipes.row_split == null or p.pipes.row_reduce == null or
+            (p.v.book == .mul1 and p.pipes.row_split_mul1 == null)) return error.SplitPipelinesUnavailable;
+    }
+
     pub fn deinit(p: *Proj) void {
         p.drop();
         p.pipes.deinit();
@@ -85,6 +101,12 @@ pub const Proj = struct {
     }
 
     fn drop(p: *Proj) void {
+        if (p.v.split > 1) {
+            if (p.pipes.split_partials) |part| part.deinit();
+            p.pipes.split_partials = null;
+            p.pipes.split_k = 0;
+            p.pipes.split_n = 0;
+        }
         p.a.free(p.words);
         p.a.free(p.svh);
         p.a.free(p.wq);
@@ -142,6 +164,15 @@ pub const Proj = struct {
                 x[2 * shape.k + 9] = 0xff80;
             }
         }
+        if (p.v.cancel and fill == .random) {
+            @memset(p.words, -1);
+            @memset(suh, 0x3c00);
+            @memset(p.svh, 0x3c00);
+            @memset(x, 0);
+            for (0..shape.rows) |r| for (0..shape.k / 128) |b| {
+                x[r * shape.k + b * 128] = c.toBf16(if (b % 2 == 0) 46336 else -46336);
+            };
+        }
         p.x = try p.rig.input(std.mem.sliceAsBytes(x));
         const t = try p.rig.input(std.mem.sliceAsBytes(p.words));
         const su = try p.rig.input(std.mem.sliceAsBytes(suh));
@@ -152,6 +183,12 @@ pub const Proj = struct {
         p.scratch = try p.rig.scratch(shape.rows * try ex.scratchBytes(shape.k, shape.n, 1));
         p.yb = try p.rig.scratch(out);
         p.scratch_b = try p.rig.scratch(try ex.scratchBytes(shape.k, shape.n, shape.rows));
+        if (p.v.split > 1) {
+            const bytes = try std.math.mul(usize, try std.math.mul(usize, p.v.split, shape.n), 8);
+            p.pipes.split_partials = try p.rig.device.buffer(bytes, mtl.ResourceOptions.shared);
+            p.pipes.split_n = @intCast(shape.n);
+            p.pipes.split_k = p.v.split;
+        }
         return true;
     }
 
@@ -168,10 +205,15 @@ pub const Proj = struct {
     pub fn replaced(p: *Proj) ![]const u8 {
         const s = p.shape;
         var main = p.pipes;
-        main.row = null;
-        main.rows = null;
+        main.split_k = 0;
         const pass = p.rig.begin();
-        try ex.encode(&main, pass.e, p.m, view(p.x, 0), view(p.yb, 0), view(p.scratch_b, 0), .{ .count = s.rows, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
+        if (p.v.split > 1) {
+            for (0..s.rows) |r| try ex.encode(&main, pass.e, p.m, view(p.x, r * s.k * 2), view(p.yb, r * s.n * p.es()), view(p.scratch_b, r * s.k * 2), .{ .count = 1, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
+        } else {
+            main.row = null;
+            main.rows = null;
+            try ex.encode(&main, pass.e, p.m, view(p.x, 0), view(p.yb, 0), view(p.scratch_b, 0), .{ .count = s.rows, .x_stride = s.k, .y_stride = s.n, .output = p.v.out });
+        }
         try p.rig.finish(pass);
         return p.rig.bytes(p.yb, s.rows * s.n * p.es());
     }
@@ -182,7 +224,7 @@ pub const Proj = struct {
         defer p.a.free(got);
         const want = try p.replaced();
         const out = spec(p.v, p.name).out;
-        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&p.msg, "byte {d} of {d} differs from tf_exl3_matmul_hoisted's", .{ at, got.len });
+        if (std.mem.indexOfDiff(u8, got, want)) |at| return try std.fmt.bufPrint(&p.msg, "byte {d} of {d} differs from the default projection", .{ at, got.len });
         for (0..p.count()) |i| if (c.classOf(c.read(out, got, i)) != .finite) return null;
         return try std.fmt.bufPrint(&p.msg, "no output is non-finite: the planted values prove nothing", .{});
     }
@@ -251,6 +293,21 @@ pub const Suite = struct {
         .{ .v = .{ .halves = 12, .book = .inst3 }, .name = base ++ "3inst 6-bit" },
         .{ .v = .{ .halves = 16, .book = .mcg }, .name = base ++ "mcg 8-bit" },
         .{ .v = .{ .halves = 6, .book = .mul1, .ctl = true }, .name = "dsv41 exl3 row control: the TwoSum error term dropped, posing as tf_exl3_matmul_hoisted" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 2 }, .name = base ++ "split 2 mcg fp32" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 3 }, .name = base ++ "split 3 mcg fp32" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 16 }, .name = base ++ "split 16 mcg fp32" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 32 }, .name = base ++ "split 32 mcg fp32" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 2 }, .name = base ++ "split 2 mul1 fp32" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3 }, .name = base ++ "split 3 mul1 fp32" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 16 }, .name = base ++ "split 16 mul1 fp32" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 32 }, .name = base ++ "split 32 mul1 fp32" },
+        .{ .v = .{ .halves = 4, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h4 bf16" },
+        .{ .v = .{ .halves = 5, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h5 bf16" },
+        .{ .v = .{ .halves = 8, .book = .mul1, .split = 3 }, .name = base ++ "split 3 mul1 h8 bf16" },
+        .{ .v = .{ .halves = 12, .book = .inst3, .split = 3 }, .name = base ++ "split 3 inst3 h12 bf16" },
+        .{ .v = .{ .halves = 16, .book = .mcg, .split = 3 }, .name = base ++ "split 3 mcg h16 bf16" },
+        .{ .v = .{ .halves = 6, .book = .mul1, .out = .f32, .split = 3, .cancel = true }, .name = base ++ "split 3 cancellation" },
+        .{ .v = .{ .halves = 6, .book = .mcg, .out = .f32, .split = 3, .ctl = true }, .name = base ++ "split control: reducer writes zero" },
     };
 
     pub fn create(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, kernels: *std.ArrayList(g.Kernel), only: ?[]const u8) !*Suite {
@@ -302,113 +359,79 @@ test "dsv41 exl3 suite: a failed allocation at each step of create, both lists' 
     }
 }
 
-// The opt-in Split-K arm against the exact default over every served shape and codebook.
-test "dsv41 exl3 suite: opt-in split-K compensated TwoSum vs the default and vs FP64, every served shape" {
+// Split counts include empty slices and uneven K-block partitions at the served shapes.
+test "dsv41 exl3 suite: split-K output bits equal the default at every served shape and boundary" {
     const device = try mtl.Device.init();
     defer device.deinit();
     const queue = try device.queue();
     defer queue.deinit();
     const a = std.testing.allocator;
-
-    var w_abs_def: f64 = 0;
-    var w_abs_fp64: f64 = 0;
-    var w_ulp: u64 = 0;
-    var w_abs_def_fp64: f64 = 0;
+    var worst_split: f64 = 0;
+    var worst_default: f64 = 0;
     var ran: usize = 0;
-    var wa_shape: c.Shape = undefined;
-    var wa_book: fmt.Codebook = undefined;
-    var wa_def: f32 = 0;
-    var wa_spl: f32 = 0;
-    var wa_f64: f64 = 0;
-    var wu_shape: c.Shape = undefined;
-    var wu_book: fmt.Codebook = undefined;
-    var wu_def: f32 = 0;
-    var wu_spl: f32 = 0;
-    var wu_f64: f64 = 0;
-
+    const counts = [_]u32{ 0, 1, 2, 3, 16, 32 };
     for ([_]fmt.Codebook{ .mcg, .mul1 }) |book| {
-        const v = Variant{ .halves = 6, .book = book, .out = .f32 };
-        var p = try Proj.init(a, device, queue, v, base ++ "acc");
+        var p = try Proj.init(a, device, queue, .{ .halves = 6, .book = book, .out = .f32 }, base ++ "exact split");
         defer p.deinit();
+        try p.requireSplit();
         for (served) |shape| {
-            if (!try p.prepare(shape, .random, 0x5eed)) continue;
+            try std.testing.expect(try p.prepare(shape, .random, 0x5eed));
             const len = shape.rows * shape.n;
-
-            // FP64 reference over the same rotated rows.
             const want = try a.alloc(f64, len);
             defer a.free(want);
             const mag = try a.alloc(f64, len);
             defer a.free(mag);
             try p.reference(want, mag);
-
-            // Default arm: split_k 0, so tf_exl3_matmul_row runs and is untouched.
-            p.pipes.split_k = 0;
             try p.run();
-            const def_bytes = p.rig.bytes(p.y, len * p.es());
-            const def_vals = try a.alloc(f32, len);
-            defer a.free(def_vals);
-            for (def_vals, 0..) |*d, i| d.* = @bitCast(std.mem.readInt(u32, def_bytes[4 * i ..][0..4], .little));
-
-            // Opt-in arm: 16 slices; the mul1 decode is chosen from the matrix codebook.
-            const part = try device.buffer(@as(usize, 16) * 32768 * @sizeOf(f32) * 2, mtl.ResourceOptions.shared);
-            defer part.deinit();
-            p.pipes.split_k = 16;
-            p.pipes.split_partials = part;
-            p.pipes.split_n = 32768;
-            try p.run();
-            const spl_bytes = p.rig.bytes(p.y, len * p.es());
-
-            for (0..len) |i| {
-                const got: f32 = @bitCast(std.mem.readInt(u32, spl_bytes[4 * i ..][0..4], .little));
-                const ref = def_vals[i];
-                // A NaN/Inf must fail here: `NaN > x` is false, so the max trackers below would ignore it.
-                try std.testing.expect(std.math.isFinite(got));
-                try std.testing.expect(std.math.isFinite(ref));
-                if (std.math.isNan(ref) and std.math.isNan(got)) continue;
-                const d_def = @abs(@as(f64, got) - @as(f64, ref));
-                const d_f64 = @abs(@as(f64, got) - want[i]);
-                const d_def_f64 = @abs(@as(f64, ref) - want[i]);
-                if (d_def > w_abs_def) {
-                    w_abs_def = d_def;
-                    wa_shape = shape;
-                    wa_book = book;
-                    wa_def = ref;
-                    wa_spl = got;
-                    wa_f64 = want[i];
+            const default = try a.dupe(u8, p.rig.bytes(p.y, len * p.es()));
+            defer a.free(default);
+            for (counts) |count| {
+                const part = try device.buffer(@as(usize, count) * shape.n * 8 + 8, mtl.ResourceOptions.shared);
+                defer part.deinit();
+                const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(shape.n), count);
+                defer attached.deinit();
+                try p.run();
+                const got = p.rig.bytes(p.y, len * p.es());
+                try split_checks.requireExact(default, got);
+                for (0..len) |i| {
+                    const actual: f32 = @bitCast(std.mem.readInt(u32, got[4 * i ..][0..4], .little));
+                    const ref: f32 = @bitCast(std.mem.readInt(u32, default[4 * i ..][0..4], .little));
+                    try std.testing.expect(std.math.isFinite(actual));
+                    try std.testing.expect(std.math.isFinite(ref));
+                    worst_split = @max(worst_split, @abs(@as(f64, actual) - want[i]));
+                    worst_default = @max(worst_default, @abs(@as(f64, ref) - want[i]));
                 }
-                if (d_f64 > w_abs_fp64) w_abs_fp64 = d_f64;
-                if (d_def_f64 > w_abs_def_fp64) w_abs_def_fp64 = d_def_f64;
-                const ua: i32 = @bitCast(ref);
-                const ub: i32 = @bitCast(got);
-                const diff: i64 = @as(i64, ua) - @as(i64, ub);
-                const ulp: u64 = @intCast(if (diff < 0) -diff else diff);
-                if (ulp > w_ulp) {
-                    w_ulp = ulp;
-                    wu_shape = shape;
-                    wu_book = book;
-                    wu_def = ref;
-                    wu_spl = got;
-                    wu_f64 = want[i];
-                }
+                ran += 1;
             }
-            ran += 1;
-            p.pipes.split_k = 0;
-            p.pipes.split_partials = null;
-            p.pipes.split_n = 0;
         }
     }
-    std.debug.print("ACC runs={d}\n", .{ran});
-    std.debug.print("ACC worst_abs_vs_default={e} worst_abs_vs_fp64={e} worst_abs_default_vs_fp64={e} worst_ulp={d}\n", .{ w_abs_def, w_abs_fp64, w_abs_def_fp64, w_ulp });
-    std.debug.print("ACC WORST-ABS elem: n={d} k={d} book={s} default={e} split={e} fp64={e}\n", .{ wa_shape.n, wa_shape.k, @tagName(wa_book), wa_def, wa_spl, wa_f64 });
-    std.debug.print("ACC WORST-ULP elem: n={d} k={d} book={s} default={e} split={e} fp64={e}\n", .{ wu_shape.n, wu_shape.k, @tagName(wu_book), wu_def, wu_spl, wu_f64 });
-    try std.testing.expect(ran > 0);
-    // A NaN/Inf would otherwise hide in the absolute and ULP comparisons above.
-    try std.testing.expect(!std.math.isNan(w_abs_def) and std.math.isFinite(w_abs_def));
-    try std.testing.expect(!std.math.isNan(w_abs_fp64) and std.math.isFinite(w_abs_fp64));
-    // Bounds are set from the measured post-fix error; the pre-fix 69059-ULP bug fails all three.
-    try std.testing.expect(w_abs_def <= 4.0e-5);
-    try std.testing.expect(w_abs_fp64 <= 4.0e-5);
-    try std.testing.expect(w_ulp <= 4);
+    try std.testing.expectEqual(served.len * 2 * counts.len, ran);
+    std.debug.print("EXL3 split: {d} runs, zero differing output bits; FP64 worst split={e}, default={e}\n", .{ ran, worst_split, worst_default });
+}
+
+fn forceEarlyError(p: *Proj) !void {
+    const part = try p.rig.device.buffer(3 * p.shape.n * 8, mtl.ResourceOptions.shared);
+    defer part.deinit();
+    const attached = split_checks.Attachment(ex.Pipelines).init(&p.pipes, part, @intCast(p.shape.n), 3);
+    defer attached.deinit();
+    try p.run();
+    return error.ForcedEarlyError;
+}
+
+test "dsv41 exl3 suite: an early error restores borrowed split scratch before projection cleanup" {
+    const device = try mtl.Device.init();
+    defer device.deinit();
+    const queue = try device.queue();
+    defer queue.deinit();
+    var p = try Proj.init(std.testing.allocator, device, queue, .{ .halves = 6, .book = .mul1 }, base ++ "early error");
+    defer p.deinit();
+    try p.requireSplit();
+    try std.testing.expect(try p.prepare(sh(128, 384), .random, 7));
+    try std.testing.expectError(error.ForcedEarlyError, forceEarlyError(&p));
+    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_k);
+    try std.testing.expect(p.pipes.split_partials == null);
+    try std.testing.expectEqual(@as(u32, 0), p.pipes.split_n);
+    try p.run();
 }
 
 test "dsv41 exl3 suite: TF_EXL3_ROW_SPLIT_K defaults to 0, so the default path is untouched" {
