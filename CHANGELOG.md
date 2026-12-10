@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
+
 - Release builds: fatbin checks validate each CUDA kernel against its plain or architecture-specific `sm_<n>a` profile, and the mixed Thor/release audit reports success correctly (#7494). Thanks to @mcclanahanaman.
 
 - DeepSeek-V4.1 on CUDA: the server advertises the prompt cache when the native session store is open (#7493). Thanks to @mcclanahanaman.
