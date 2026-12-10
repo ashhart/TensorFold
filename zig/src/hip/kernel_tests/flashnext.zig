@@ -59,14 +59,14 @@ fn rmsInv(xs: []const f32, eps: f32) f32 {
     return 1.0 / @sqrt(sum / @as(f32, @floatFromInt(xs.len)) + eps);
 }
 
-/// The norm, gates and mix over `rows` rows against the reference; from 64 rows the norm takes a block a row.
-fn hcRows(rows: usize) !void {
+/// The norm, gates and mix over `rows` rows of width `d` against the reference.
+fn hcRows(rows: usize, d: usize) !void {
     const t = try Rig.open(1 << 20);
     defer t.close();
     var rng: rig.Rng = .{ .state = 0x4C };
     const ri: c_int = @intCast(rows);
+    const di: c_int = @intCast(d);
     const s = 4;
-    const d = 2560;
     const w = s * d;
     const low = 320;
     const eps: f32 = 1e-6;
@@ -95,34 +95,8 @@ fn hcRows(rows: usize) !void {
     defer x_one.free();
     const k = t.kind();
     const st = t.stream.handle;
-    try t.on.fn_hc_norm(
-        ptr(?*const anyopaque, h),
-        ptr(?*const anyopaque, branch),
-        ptr(?*const anyopaque, inject),
-        ptr(?*anyopaque, h_out),
-        ptr(?*anyopaque, x_out),
-        ptr(?[*]const f32, sc),
-        k,
-        ri,
-        s,
-        d,
-        eps,
-        st,
-    );
-    try t.on.fn_hc_norm(
-        ptr(?*const anyopaque, h),
-        ptr(?*const anyopaque, branch),
-        ptr(?*const anyopaque, inject),
-        null,
-        ptr(?*anyopaque, x_one),
-        ptr(?[*]const f32, sc),
-        k,
-        1,
-        s,
-        d,
-        eps,
-        st,
-    );
+    try t.on.fn_hc_norm(ptr(?*const anyopaque, h), ptr(?*const anyopaque, branch), ptr(?*const anyopaque, inject), ptr(?*anyopaque, h_out), ptr(?*anyopaque, x_out), ptr(?[*]const f32, sc), k, ri, s, di, eps, st);
+    try t.on.fn_hc_norm(ptr(?*const anyopaque, h), ptr(?*const anyopaque, branch), ptr(?*const anyopaque, inject), null, ptr(?*anyopaque, x_one), ptr(?[*]const f32, sc), k, 1, s, di, eps, st);
     // the gates and the mix over random fp32 sums
     const zh = try gpa.alloc(f32, rows * (low + s));
     defer gpa.free(zh);
@@ -141,16 +115,7 @@ fn hcRows(rows: usize) !void {
     var mixed = try t.alloc(rows * d * 2);
     defer mixed.free();
     try t.on.fn_hc_gates(ptr(?[*]const f32, z), ptr(?*anyopaque, act), ptr(?*anyopaque, inj), k, ri, low, s, st);
-    try t.on.fn_hc_mix(
-        ptr(?[*]const f32, g),
-        ptr(?*const anyopaque, x_out),
-        ptr(?*anyopaque, mixed),
-        k,
-        ri,
-        s,
-        d,
-        st,
-    );
+    try t.on.fn_hc_mix(ptr(?[*]const f32, g), ptr(?*const anyopaque, x_out), ptr(?*anyopaque, mixed), k, ri, s, di, st);
     try t.stream.synchronize();
     const gho = try rig.download(u16, h_out);
     defer gpa.free(gho);
@@ -158,7 +123,43 @@ fn hcRows(rows: usize) !void {
     defer gpa.free(gx);
     const gx1 = try rig.download(u16, x_one);
     defer gpa.free(gx1);
+    const gm = try rig.download(u16, mixed);
+    defer gpa.free(gm);
     try std.testing.expectEqualSlices(u16, gx[0..w], gx1);
+    // bit-exact parity against scalar kernels (fuse=false), in-place h_out==h, and branch==null
+    var scalar = t.on;
+    scalar.fuse = false;
+    try scalar.fn_hc_norm(ptr(?*const anyopaque, h), ptr(?*const anyopaque, branch), ptr(?*const anyopaque, inject), ptr(?*anyopaque, h_out), ptr(?*anyopaque, x_out), ptr(?[*]const f32, sc), k, ri, s, di, eps, st);
+    try scalar.fn_hc_mix(ptr(?[*]const f32, g), ptr(?*const anyopaque, x_out), ptr(?*anyopaque, mixed), k, ri, s, di, st);
+    try t.stream.synchronize();
+    const sho = try rig.download(u16, h_out);
+    defer gpa.free(sho);
+    const sx = try rig.download(u16, x_out);
+    defer gpa.free(sx);
+    const sm = try rig.download(u16, mixed);
+    defer gpa.free(sm);
+    try std.testing.expectEqualSlices(u16, sho, gho);
+    try std.testing.expectEqualSlices(u16, sx, gx);
+    try std.testing.expectEqualSlices(u16, sm, gm);
+    var h_ip = try t.upload(hh);
+    defer h_ip.free();
+    try t.on.fn_hc_norm(ptr(?*const anyopaque, h_ip), ptr(?*const anyopaque, branch), ptr(?*const anyopaque, inject), ptr(?*anyopaque, h_ip), ptr(?*anyopaque, x_out), ptr(?[*]const f32, sc), k, ri, s, di, eps, st);
+    try t.stream.synchronize();
+    const ip_h = try rig.download(u16, h_ip);
+    defer gpa.free(ip_h);
+    const ip_x = try rig.download(u16, x_out);
+    defer gpa.free(ip_x);
+    try std.testing.expectEqualSlices(u16, sho, ip_h);
+    try std.testing.expectEqualSlices(u16, sx, ip_x);
+    try t.on.fn_hc_norm(ptr(?*const anyopaque, h), null, null, null, ptr(?*anyopaque, x_out), ptr(?[*]const f32, sc), k, ri, s, di, eps, st);
+    try t.stream.synchronize();
+    const nb_fast = try rig.download(u16, x_out);
+    defer gpa.free(nb_fast);
+    try scalar.fn_hc_norm(ptr(?*const anyopaque, h), null, null, null, ptr(?*anyopaque, x_out), ptr(?[*]const f32, sc), k, ri, s, di, eps, st);
+    try t.stream.synchronize();
+    const nb_ref = try rig.download(u16, x_out);
+    defer gpa.free(nb_ref);
+    try std.testing.expectEqualSlices(u16, nb_ref, nb_fast);
     // the branch as two fp32 shares (a tp rank's gather): summed in order, then as the whole branch
     const shares = try gpa.alloc(f32, 2 * rows * d);
     defer gpa.free(shares);
@@ -179,7 +180,7 @@ fn hcRows(rows: usize) !void {
         k,
         ri,
         s,
-        d,
+        di,
         eps,
         2,
         @intCast(rows * d),
@@ -225,8 +226,6 @@ fn hcRows(rows: usize) !void {
             .{ r, c },
         );
     };
-    const gm = try rig.download(u16, mixed);
-    defer gpa.free(gm);
     for (0..rows) |r| for (0..d) |j| {
         var total: f32 = 0;
         for (0..s) |si| {
@@ -238,8 +237,12 @@ fn hcRows(rows: usize) !void {
 }
 
 test "hyper-connection norm, gates and mix: the reference's roundings, each row alone" {
-    try hcRows(3);
-    try hcRows(64); // the shares norm's block a row
+    try hcRows(3, 2560);
+    try hcRows(64, 2560); // > 2048 vectorized path and multi-share single-block path
+    try hcRows(64, 2048); // <= 2048 vectorized path
+    try hcRows(3, 260); // < 1024 dims and partial bx=64 mix tile
+    try hcRows(3, 4096); // full 4-chunk vectorized path
+    try hcRows(3, 1027); // non-multiple-of-4 fallback path
 }
 
 test "the wide norm over a row of every stream, and the gates without inject gates" {

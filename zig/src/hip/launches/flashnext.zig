@@ -21,11 +21,13 @@ const cdiv = util.cdiv;
 
 pub const Fns = struct {
     hc_norm: Function,
+    hc_norm_bf16: [2]Function, // single-rank aligned bf16: <= 2048 and <= 4096 dims
     hc_gates: Function,
     rms_wide: Function,
     rms_wide_waves: Function,
     rms_wide_apply: Function,
     hc_mix: Function,
+    hc_mix_bf16: Function,
     ple_gate: Function,
     ple_conv: Function,
     ngram_ids: Function,
@@ -39,11 +41,13 @@ pub const Fns = struct {
     pub fn load(m: Module) Error!Fns {
         return .{
             .hc_norm = try m.function("tf_fn_hc_norm"),
+            .hc_norm_bf16 = .{ try m.function("tf_fn_hc_norm_bf16_2k"), try m.function("tf_fn_hc_norm_bf16_4k") },
             .hc_gates = try m.function("tf_fn_hc_gates"),
             .rms_wide = try m.function("tf_fn_rms_wide"),
             .rms_wide_waves = try m.function("tf_fn_rms_wide_waves"),
             .rms_wide_apply = try m.function("tf_fn_rms_wide_apply"),
             .hc_mix = try m.function("tf_fn_hc_mix"),
+            .hc_mix_bf16 = try m.function("tf_fn_hc_mix_bf16"),
             .ple_gate = try m.function("tf_fn_ple_gate"),
             .ple_conv = try m.function("tf_fn_ple_conv"),
             .ngram_ids = try m.function("tf_fn_ngram_ids"),
@@ -102,22 +106,18 @@ pub fn hcNormShares(
     stride: i64,
     s: S,
 ) Error!void {
-    if (dims > most_dims) return util.invalid("hcNorm");
+    if (rows == 0) return;
+    if (rows < 0 or streams <= 0 or dims <= 0 or dims > most_dims) return util.invalid("hcNorm");
+    if (l.fuse and kind == 2 and world == 0 and rows <= 65535 and (@rem(dims, 4) == 0) and
+        ((ad(h) | ad(x_out) | ad(h_out) | ad(branch)) & 7) == 0 and (ad(scale) & 15) == 0)
+    {
+        var a: Args = .{};
+        inline for (.{ ad(h), ad(branch), ad(inject), ad(h_out), ad(x_out), ad(scale), streams, dims, eps }) |v| try a.add(v);
+        const f = l.fnx.hc_norm_bf16[if (dims <= 2048) 0 else 1];
+        return l.go(f, dim(streams, rows, 1), dim(threads, 1, 1), 0, s, &a);
+    }
     var a: Args = .{};
-    inline for (.{
-        ad(h),
-        ad(branch),
-        ad(inject),
-        ad(h_out),
-        ad(x_out),
-        ad(scale),
-        kind,
-        streams,
-        dims,
-        eps,
-        world,
-        stride,
-    }) |v| try a.add(v);
+    inline for (.{ ad(h), ad(branch), ad(inject), ad(h_out), ad(x_out), ad(scale), kind, streams, dims, eps, world, stride }) |v| try a.add(v);
     // a prompt's rows: a block a row over its streams (the branch read once); a few rows: a block a stream, for width
     const across: c_int = if (rows >= 64) 1 else streams;
     try l.go(l.fnx.hc_norm, dim(across, rows, 1), dim(1024, 1, 1), 0, s, &a);
@@ -191,6 +191,16 @@ pub fn hcMix(
     dims: c_int,
     s: S,
 ) Error!void {
+    if (rows == 0) return;
+    if (rows < 0 or streams <= 0 or dims <= 0) return util.invalid("hcMix");
+    if (l.fuse and kind == 2 and rows <= 65535 and (@rem(dims, 4) == 0) and (ad(g) & 15) == 0 and
+        ((ad(x) | ad(mixed)) & 7) == 0)
+    {
+        var a: Args = .{};
+        inline for (.{ ad(g), ad(x), ad(mixed), rows, streams, dims }) |v| try a.add(v);
+        const bx: usize = if (rows < 64) 64 else threads;
+        return l.go(l.fnx.hc_mix_bf16, dim(cdiv(@divExact(@as(usize, @intCast(dims)), 4), bx), rows, 1), dim(bx, 1, 1), 0, s, &a);
+    }
     var a: Args = .{};
     inline for (.{ ad(g), ad(x), ad(mixed), kind, rows, streams, dims }) |v| try a.add(v);
     try l.flat(l.fnx.hc_mix, @as(i64, rows) * dims, s, &a);
@@ -215,19 +225,7 @@ pub fn pleGate(
 ) Error!void {
     if (dims > most_dims) return util.invalid("pleGate");
     var a: Args = .{};
-    inline for (.{
-        ad(kv),
-        ad(h),
-        ad(key_scale),
-        ad(query_scale),
-        ad(conv_scale),
-        ad(gated),
-        ad(normed),
-        kind,
-        streams,
-        dims,
-        eps,
-    }) |v| try a.add(v);
+    inline for (.{ ad(kv), ad(h), ad(key_scale), ad(query_scale), ad(conv_scale), ad(gated), ad(normed), kind, streams, dims, eps }) |v| try a.add(v);
     try l.go(l.fnx.ple_gate, dim(streams, rows, 1), dim(threads, 1, 1), 0, s, &a);
 }
 
