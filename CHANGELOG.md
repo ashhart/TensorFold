@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: TFQ6 MoE prefill fuses pre-quantized A8 activations with 2x8 WMMA wave tiling, with a monotonic scratch floor (#7454)
+
 - Profile: the startup line reports the four MTP draft switches (#7384)
 
 - HIP: add bit-exact vectorized BF16 Flash Next `hc_norm` (256-thread, 2k/4k) and 2D-grid `hc_mix` fast paths with guarded scalar fallback (#7460)
