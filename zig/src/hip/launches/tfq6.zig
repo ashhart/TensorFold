@@ -19,6 +19,9 @@ const dim = util.dim;
 pub const block: u32 = 256;
 pub const tile_rows: u32 = 128;
 
+/// Minimum batch rows that route A8 TFQ6 MoE to the INT8 WMMA kernel on gfx11/gfx12.
+pub const wmma_min_rows: usize = 16;
+
 pub const Fns = struct {
     moe_gu_a16: Function,
     moe_down_a16: Function,
@@ -26,6 +29,9 @@ pub const Fns = struct {
     moe_down_a8: Function,
     moe_gu_a8_bm8: Function,
     moe_down_a8_bm8: Function,
+    moe_gu_a8_wmma: Function,
+    moe_down_a8_wmma: Function,
+    has_wmma: bool = false,
 
     pub fn load(m: Module) Error!Fns {
         return .{
@@ -35,6 +41,8 @@ pub const Fns = struct {
             .moe_down_a8 = try m.function("tf_tfq6_moe_down_a8"),
             .moe_gu_a8_bm8 = try m.function("tf_tfq6_moe_gu_a8_bm8"),
             .moe_down_a8_bm8 = try m.function("tf_tfq6_moe_down_a8_bm8"),
+            .moe_gu_a8_wmma = try m.function("tf_tfq6_moe_gu_a8_wmma"),
+            .moe_down_a8_wmma = try m.function("tf_tfq6_moe_down_a8_wmma"),
         };
     }
 };
@@ -84,9 +92,10 @@ pub fn selectGu(fns: Fns, layer: Layer) Function {
     return selectGuFor(fns, layer, 1);
 }
 
-/// Selects the gate+up kernel for `max_rows`: BM8 for A8 launches with 5+ rows, BM4 for <=4 rows.
+/// Selects the gate+up kernel for `max_rows`: WMMA for A8 >=16 rows (gfx11/12), BM8 for >=5, BM4 for <=4.
 pub fn selectGuFor(fns: Fns, layer: Layer, max_rows: usize) Function {
     if (!layer.prefers_a8) return fns.moe_gu_a16;
+    if (fns.has_wmma and max_rows >= wmma_min_rows) return fns.moe_gu_a8_wmma;
     return if (max_rows >= 5) fns.moe_gu_a8_bm8 else fns.moe_gu_a8;
 }
 
@@ -95,9 +104,10 @@ pub fn selectDown(fns: Fns, layer: Layer) Function {
     return selectDownFor(fns, layer, 1);
 }
 
-/// Selects the down-projection kernel for `max_rows`: BM8 for A8 launches with 5+ rows, BM4 for <=4 rows.
+/// Selects the down-projection kernel for `max_rows`: WMMA for A8 >=16 rows (gfx11/12), BM8 for >=5, BM4 for <=4.
 pub fn selectDownFor(fns: Fns, layer: Layer, max_rows: usize) Function {
     if (!layer.prefers_a8) return fns.moe_down_a16;
+    if (fns.has_wmma and max_rows >= wmma_min_rows) return fns.moe_down_a8_wmma;
     return if (max_rows >= 5) fns.moe_down_a8_bm8 else fns.moe_down_a8;
 }
 
@@ -260,21 +270,30 @@ test "tfq6 launches: geometry bounds, flags, uniformMoe validation and A16/A8 di
         .moe_down_a8 = .{ .r = &r, .handle = @ptrFromInt(96) },
         .moe_gu_a8_bm8 = .{ .r = &r, .handle = @ptrFromInt(128) },
         .moe_down_a8_bm8 = .{ .r = &r, .handle = @ptrFromInt(160) },
+        .moe_gu_a8_wmma = .{ .r = &r, .handle = @ptrFromInt(192) },
+        .moe_down_a8_wmma = .{ .r = &r, .handle = @ptrFromInt(224) },
+        .has_wmma = false,
     };
+    var fns_wmma = fns;
+    fns_wmma.has_wmma = true;
     const layer_a16: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = false };
     const layer_a8: Layer = .{ .words = 64, .scales = 64, .su_sv = 64, .metas = 64, .dims = 128, .inter = 128, .experts = 2, .prefers_a8 = true };
     try std.testing.expectEqual(fns.moe_gu_a16.handle, selectGu(fns, layer_a16).handle);
     try std.testing.expectEqual(fns.moe_down_a16.handle, selectDown(fns, layer_a16).handle);
     try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGu(fns, layer_a8).handle);
     try std.testing.expectEqual(fns.moe_down_a8.handle, selectDown(fns, layer_a8).handle);
-    try std.testing.expectEqual(fns.moe_gu_a16.handle, selectGuFor(fns, layer_a16, 8).handle);
-    try std.testing.expectEqual(fns.moe_down_a16.handle, selectDownFor(fns, layer_a16, 8).handle);
-    try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGuFor(fns, layer_a8, 4).handle);
-    try std.testing.expectEqual(fns.moe_down_a8.handle, selectDownFor(fns, layer_a8, 4).handle);
-    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns, layer_a8, 5).handle);
-    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns, layer_a8, 5).handle);
-    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns, layer_a8, 8).handle);
-    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns, layer_a8, 8).handle);
+    try std.testing.expectEqual(fns.moe_gu_a16.handle, selectGuFor(fns_wmma, layer_a16, 64).handle);
+    try std.testing.expectEqual(fns.moe_down_a16.handle, selectDownFor(fns_wmma, layer_a16, 64).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8.handle, selectGuFor(fns_wmma, layer_a8, 4).handle);
+    try std.testing.expectEqual(fns.moe_down_a8.handle, selectDownFor(fns_wmma, layer_a8, 4).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns_wmma, layer_a8, 5).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns_wmma, layer_a8, 5).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns_wmma, layer_a8, 15).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns_wmma, layer_a8, 15).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_wmma.handle, selectGuFor(fns_wmma, layer_a8, 16).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_wmma.handle, selectDownFor(fns_wmma, layer_a8, 16).handle);
+    try std.testing.expectEqual(fns.moe_gu_a8_bm8.handle, selectGuFor(fns, layer_a8, 64).handle);
+    try std.testing.expectEqual(fns.moe_down_a8_bm8.handle, selectDownFor(fns, layer_a8, 64).handle);
 
     try moeGu(&r, fns, layer_a16, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
     try moeGu(&r, fns, layer_a8, 64, 64, 64, 64, 1, 1, 128, .swiglu_plain, 0, 0, .{ .in_f32 = true, .out_f32 = true }, util.counting);
