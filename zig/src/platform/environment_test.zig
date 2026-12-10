@@ -519,3 +519,10 @@ test "environment: EXL3 split count accepts the default boundaries and refuses 3
     }
     try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
 }
+
+test "environment: Qwen4 CUDA EXL3 item batching defaults off and accepts only 16 as the opt-in" {
+    const name = "TF_QWEN4_CUDA_EXL3_ITEMS";
+    try std.testing.expectEqual(@as(u64, 0), try e.value(u64, name, null, 0));
+    try std.testing.expectEqual(@as(u64, 16), try e.value(u64, name, "16", 0));
+    try std.testing.expectError(error.InvalidEnvironment, e.value(u64, name, "32", 0));
+}
