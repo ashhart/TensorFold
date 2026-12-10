@@ -39,8 +39,10 @@ pub const St = struct {
     first: u32 = 0, // the prompt's choice (for `first`)
     first_bits: std.ArrayList(u32) = .empty, // the grammar bits the pass drew `first` under (lanes_first.zig)
     first_row: lanes.logprob.Row = undefined,
-    held: [max_block]u32 = undefined, // the last pass's drafts (the main chain)
-    conf: [max_block]f64 = undefined,
+    held: [@import("hybrid_spark.zig").max_linear]u32 = undefined, // the last pass's drafts + optional copy tail
+    conf: [@import("hybrid_spark.zig").max_linear]f64 = undefined,
+    mtp_n: u32 = 0,
+    hybrid: @import("hybrid_spark.zig").State = .{},
     n: u32 = 0, // drafts held (0: none this round)
     start: u64 = 0, // the pending token's position when they were drafted
     sib: [tree.max_siblings]tree.Sibling = undefined,
@@ -133,17 +135,13 @@ pub const Lanes = struct {
     pub fn model(x: *Lanes, arena: Allocator, batch_rows: u32) !lanes.Model {
         x.policy.depth.forward_rows = batch_rows;
         const v = x.policy.depth.costs.verify;
-        const window = try arena.alloc(lanes.config.Cost, @min(v.len, costs_mod.slot_rows));
+        const max_r: usize = if (x.policy.depth.set.hybrid.enabled) x.policy.depth.set.hybrid.max_rows else costs_mod.slot_rows;
+        const window = try arena.alloc(lanes.config.Cost, @min(v.len, max_r));
         for (window, 0..) |*w, i| w.* = .{ .width = @intCast(i + 1), .ms = v[i] };
         const shared = try arena.alloc(lanes.config.Cost, @min(v.len, batch_rows));
         for (shared, 0..) |*w, i| w.* = .{ .width = @intCast(i + 1), .ms = v[i] };
         const alloc = x.opts.lane_alloc;
-        return .{ .fixed_draft_block = alloc, .learn_row_costs = alloc, .allocate_shared_drafts = alloc, .root_copies = alloc, .own_copy_rates = alloc, .lone_cost_tile = if (alloc) 4 else 0, .plain_guard = alloc, .exact_width = costs_mod.slot_rows, .mtp = true, .speculate = true, .speculate_early = false, .drafts = x.opts.shape.block, .window_costs = window, .mtp_step_ms = 0.0, .hidden_rows = true, .batch_rows = batch_rows, .max_streams = x.opts.slots, .shared_costs = shared, .draft_probabilities = true, .draft_streams = true, .plain_streams = @intCast(x.opts.depth.plain_streams), .join_tail = x.target.vtable.tail != null and try joinTail(), .piece_runs = try envOn("TF_DSV41_PIECE_RUNS"), .join_drafts = try envOn("TF_DSV41_JOIN_DRAFTS"), .replay_runs = try envOn("TF_DSV41_REPLAY_RUNS") };
-    }
-
-    /// TF_DSV41_TAIL_JOIN=1: a prompt in pieces leaves its last token to its first round's shared window (default off).
-    fn joinTail() !bool {
-        return try envOn("TF_DSV41_TAIL_JOIN");
+        return .{ .fixed_draft_block = alloc, .learn_row_costs = alloc, .allocate_shared_drafts = alloc, .root_copies = alloc, .own_copy_rates = alloc, .lone_cost_tile = if (alloc) 4 else 0, .plain_guard = alloc, .exact_width = @intCast(max_r), .mtp = true, .speculate = true, .speculate_early = false, .drafts = if (x.policy.depth.set.hybrid.enabled) @intCast(max_r - 1) else x.opts.shape.block, .window_costs = window, .mtp_step_ms = 0.0, .hidden_rows = true, .batch_rows = batch_rows, .max_streams = x.opts.slots, .shared_costs = shared, .draft_probabilities = true, .draft_streams = true, .plain_streams = @intCast(x.opts.depth.plain_streams), .join_tail = x.target.vtable.tail != null and try envOn("TF_DSV41_TAIL_JOIN"), .piece_runs = try envOn("TF_DSV41_PIECE_RUNS"), .join_drafts = try envOn("TF_DSV41_JOIN_DRAFTS"), .replay_runs = try envOn("TF_DSV41_REPLAY_RUNS") };
     }
 
     /// TF_DSV41_PIECE_RUNS=1: a round's prompt pieces of several slots in one forward (default off).
@@ -362,6 +360,7 @@ pub const Lanes = struct {
             g.* = .{ .slot = st.slot, .start = st.len, .tokens = tokens, .parents = parents, .draws = w.positions, .sampling = w.stream.sampling, .masks = w.masks, .logprobs = w.stream.logprobs, .logrows = o.rows };
             c.* = o.sampled;
             @memcpy(o.drafts, tokens[1..]);
+            if (x.policy.depth.set.hybrid.enabled) st.hybrid.recordWindow(tokens.len, parents, st.mtp_n);
         }
         if (x.spec != null) x.armSpec(windows, segs);
         try x.target.window(segs, choices);
@@ -451,6 +450,7 @@ pub const Lanes = struct {
         const x = self(ptr);
         for (windows, paths) |w, path| {
             const st = try x.get(w.stream);
+            if (x.policy.depth.set.hybrid.enabled) st.hybrid.consumeLast(path.len);
             try x.target.keep(st.slot, path);
             st.len = st.base + path.len;
         }
@@ -475,6 +475,7 @@ pub const Lanes = struct {
         const wide = x.wideRound();
         const asks = try a.alloc(iface.Ask, requests.len);
         const whose = try a.alloc(*St, requests.len);
+        const req_s = try a.alloc(*Stream, requests.len);
         const depths = try a.alloc(u32, requests.len);
         const row0 = try a.alloc(iface.Warm, requests.len);
         const row0_ids = try a.alloc(u32, requests.len);
@@ -486,6 +487,7 @@ pub const Lanes = struct {
             var at = st.len;
             if (r.rows) |path| {
                 if (r.start != st.base) return error.PositionMismatch;
+                if (x.policy.depth.set.hybrid.enabled) st.hybrid.consumeLast(path.len);
                 const done = if (x.spec) |*sp| sp.ingested(st.slot, r.start, path) else false;
                 // the speculation ingested another path of this window than the commit kept: the kept one lands now
                 const redo = !done and if (x.spec) |*sp| sp.differs(st.slot, r.start) else false;
@@ -508,6 +510,7 @@ pub const Lanes = struct {
             if (n == x.opts.slots) return error.TooManySlots;
             asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema)) };
             whose[n] = st;
+            req_s[n] = r.stream;
             depths[n] = r.depth;
             n += 1;
         }
@@ -536,12 +539,14 @@ pub const Lanes = struct {
             }
             x.target.warm(ws);
         }
-        for (props, whose[0..n], depths[0..n], asks[0..n]) |p, st, d, ask| {
+        for (props, whose[0..n], req_s[0..n], depths[0..n], asks[0..n]) |p, st, stream, d, ask| {
             st.n = @min(d, b);
+            st.mtp_n = st.n;
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
             st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
-            if (markov) |m| try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
+            st.hybrid.extend(x.policy.depth.set.hybrid, stream.context.items, ask.anchor, &st.held, &st.conf, &st.n, d, x.policy.depth.calForConst(if (stream.sampling) |sm| sm.temperature > 0.0 else false));
+            if (markov) |m| if (!st.hybrid.last_from_ctx) try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
     }
 
