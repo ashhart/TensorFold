@@ -18,6 +18,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Profile: the startup line reports the four MTP draft switches (#7384)
 - Gemma 4: unify `gemma4/cuda_config.zig` into parameterized `gemma4/config.zig` (`WidthPolicy` / `WithWidths`) with identical validation and width rules (#6895).
+- Nemotron Metal: reserve prompt-cache and margin headroom when sizing `--parallel auto` streams (`cache_fit.automaticStreamRoom`), preventing 64-stream automatic admission from zeroing the default prompt cache on 48–64 GB Macs and breaking exact-repeat cache hits (#7470)
 
 - HIP: add bit-exact vectorized BF16 Flash Next `hc_norm` (256-thread, 2k/4k) and 2D-grid `hc_mix` fast paths with guarded scalar fallback (#7460)
 

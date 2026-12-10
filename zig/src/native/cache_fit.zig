@@ -31,6 +31,20 @@ pub fn defaultBudget(room: u64) u64 {
     return @min(room, @max(DEFAULT_MINIMUM, room / 2));
 }
 
+/// Automatic --parallel leaves MARGIN and cache room past one stream, so default/asked caching is not starved.
+pub fn automaticStreamRoom(left: u64, unit: u64, fixed: u64, o: api.Open) u64 {
+    if (o.lanes_fixed or o.lanes <= 1) return left;
+    const after = left -| fixed;
+    if (o.prompt_cache_gib) |g| {
+        if (g <= 0) return left;
+        const need = std.math.lossyCast(u64, g * @as(f64, @floatFromInt(GiB))) +| MARGIN;
+        return @max(@min(left, unit), after -| need);
+    }
+    const avail = after -| unit -| MARGIN;
+    const reserve = MARGIN + @min(DEFAULT_MINIMUM, avail / 2);
+    return @max(@min(left, unit), after -| reserve);
+}
+
 /// Whether `bytes` held at once and the margin stay inside the 70% share of `total` bytes of RAM (0: unknown, never).
 pub fn fitsLoadLimit(bytes: u64, total: u64) bool {
     return residentFits(0, bytes, total);
@@ -317,4 +331,40 @@ test "cache maximum: missing footprint readings retain the automatic allowance" 
     try std.testing.expectEqual(@as(u64, 8 * GiB), explicit.budget_bytes);
     const off = try budgetUnderMaximum(24 * GiB, 0, false, 20 * GiB, 0, std.testing.allocator, &why, "");
     try std.testing.expectEqual(@as(u64, 0), off.budget_bytes);
+}
+
+test "Nemotron Metal automatic --parallel leaves prompt cache room at 48 and 64 GiB" {
+    const weights: u64 = 18 * GiB + 3 * GiB / 4; // Nemotron 3.5 Lightning 30B-A3B 4-bit + MTP
+    const per_stream: u64 = 470_227_968; // 7 attention+MTP caches * 2 * 2 * 65601 * 128 * 2
+    const mamba_per_stream: u64 = 134_742_016; // 23 Mamba layers * (2 slots + 1 replay)
+    const mamba_fixed: u64 = 223_000_000; // Pool(3, 2) spare slots and replay ids
+    const scratch_fixed: u64 = @as(u64, 8192) << 18; // Metal.init wide prefill + scratch
+    const unit = per_stream + mamba_per_stream;
+    const auto: api.Open = .{ .dir = "", .model_type = "nemotron_h", .lanes = 64 };
+    for ([_]u64{ 48 * GiB, 64 * GiB, 128 * GiB }) |total| {
+        const cap = total / 100 * SHARE_PERCENT;
+        const left = cap -| weights -| mamba_fixed;
+        const stream_left = automaticStreamRoom(left, unit, scratch_fixed, auto);
+        const served: u64 = @min(auto.lanes, @max(1, stream_left / unit));
+        const loaded = weights + mamba_fixed + scratch_fixed + served * mamba_per_stream;
+        const f = try fitUnder(cap, loaded + served * per_stream, null, false);
+        try std.testing.expect(f.budget >= 4 * GiB);
+    }
+    // An explicit --prompt-cache-gib with --parallel auto reserves cache room instead of failing CacheOverCap.
+    const cap64 = 64 * GiB / 100 * SHARE_PERCENT;
+    const left64 = cap64 -| weights -| mamba_fixed;
+    var asked = auto;
+    asked.prompt_cache_gib = 16;
+    const asked_left = automaticStreamRoom(left64, unit, scratch_fixed, asked);
+    const asked_served: u64 = @min(asked.lanes, @max(1, asked_left / unit));
+    const asked_loaded = weights + mamba_fixed + scratch_fixed + asked_served * mamba_per_stream;
+    const f_asked = try fitUnder(cap64, asked_loaded + asked_served * per_stream, 16, false);
+    try std.testing.expectEqual(@as(u64, 16 * GiB), f_asked.budget);
+    // Explicit --parallel N and --prompt-cache-gib 0 retain full left room.
+    var fixed = auto;
+    fixed.lanes_fixed = true;
+    try std.testing.expectEqual(left64, automaticStreamRoom(left64, unit, scratch_fixed, fixed));
+    var off = auto;
+    off.prompt_cache_gib = 0;
+    try std.testing.expectEqual(left64, automaticStreamRoom(left64, unit, scratch_fixed, off));
 }
