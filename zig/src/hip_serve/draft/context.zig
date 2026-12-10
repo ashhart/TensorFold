@@ -2,6 +2,7 @@
 const std = @import("std");
 const hip = @import("hip");
 const dr = @import("lanes").drafter;
+const shortlist = @import("shortlist.zig");
 
 pub const Segment = hip.draft_ops.Segment;
 
@@ -18,6 +19,7 @@ pub const Ctx = struct {
     parents: [most_held]i32 = undefined,
     own: [most_held]f64 = undefined,
     grown: usize = 0,
+    widen: shortlist.WidenTracker = .{},
 
     /// The context emptied, its ring kept.
     pub fn clear(ctx: *Ctx) void {

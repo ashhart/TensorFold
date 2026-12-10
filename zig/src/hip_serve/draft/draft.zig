@@ -8,6 +8,7 @@ pub const weights = @import("weights.zig");
 pub const context = @import("context.zig");
 pub const select = @import("select.zig");
 pub const frame = @import("frame.zig");
+pub const shortlist = @import("shortlist.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
@@ -28,6 +29,7 @@ pub const Target = struct {
     head: hip.quant.Projection,
     taps: *const config.Taps,
     tp: bool = false,
+    graphs: bool = true,
     prior: []const f64 = &default_prior,
     /// Maximum tree draft nodes the target verifies in one window (0: chains only).
     tree_nodes: usize = 0,
@@ -58,6 +60,7 @@ pub const Target = struct {
             .head = m.head,
             .taps = &m.taps,
             .tp = m.tp != null,
+            .graphs = frame.graphsEnabled(src),
         };
     }
 };
@@ -103,6 +106,8 @@ pub const Draft = struct {
     costs: [16]lanes.config.Cost = undefined,
     n_costs: usize = 0,
     times: Times = .{},
+    shortlist_on: bool = false,
+    graphs: frame.Graphs = undefined,
 
     /// Effective tree node budget for `target_nodes`, strictly validating TF_NO_TREES and TF_DRAFT_NODES.
     pub fn treeNodesFor(target_nodes: usize) !usize {
@@ -136,6 +141,8 @@ pub const Draft = struct {
             .logits = &.{},
             .projected = &.{},
             .tree_nodes = tree_nodes,
+            .shortlist_on = shortlist.headSlices(t.head) != null and c.topk <= 64,
+            .graphs = frame.Graphs.init(gpa),
         };
         d.w = try weights.load(gpa, io, t.driver, dir, weights.Shape.of(c));
         errdefer d.w.deinit();
@@ -153,13 +160,20 @@ pub const Draft = struct {
         try d.blank.fill8(0);
         d.arena = try hip.Arena.init(t.driver, try d.scratchBytes());
         errdefer d.arena.deinit();
+        errdefer {
+            d.t.stream.synchronize() catch {};
+            d.graphs.deinit();
+        }
         // every draft row's top-k, uploaded once
         const ks = std.mem.bytesAsSlice(i32, d.scalars.bytes[d.layout.ks..][0 .. 4 * drafts]);
         @memset(@as([]align(1) i32, ks), @intCast(c.topk));
         try d.scalars_dev.upload(d.layout.ks, d.scalars.bytes[d.layout.ks..][0 .. 4 * drafts]);
         // the first context, and holds timed on it (the quickest of several: the first ones pay the driver's stalls)
         const owned = try d.create();
-        errdefer d.drop(owned);
+        errdefer {
+            d.t.stream.synchronize() catch {};
+            d.drop(owned);
+        }
         var quickest = [2]f64{ std.math.inf(f64), std.math.inf(f64) };
         for (0..8) |_| for (&quickest, [2]usize{ 1, c.block - 1 }) |*q, depth| {
             const t0 = std.Io.Clock.awake.now(io);
@@ -175,6 +189,7 @@ pub const Draft = struct {
 
     pub fn deinit(d: *Draft) void {
         d.t.stream.synchronize() catch {};
+        d.graphs.deinit();
         var it = d.streams.valueIterator();
         while (it.next()) |o| d.drop(o.*);
         d.streams.deinit(d.gpa);
@@ -212,8 +227,14 @@ pub const Draft = struct {
         });
         const most = arena.peak;
         arena.reset();
-        _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block);
-        return @max(most, arena.peak);
+        _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, false);
+        var peak = @max(most, arena.peak);
+        if (d.shortlist_on) {
+            arena.reset();
+            _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, true);
+            peak = @max(peak, arena.peak);
+        }
+        return peak;
     }
 
     /// Device bytes a context holds.
@@ -226,7 +247,10 @@ pub const Draft = struct {
         const o = try d.gpa.create(Owned);
         errdefer d.gpa.destroy(o);
         o.buf = try hip.DeviceBuffer.alloc(d.t.driver, d.c.ringBytes());
-        errdefer o.buf.free();
+        errdefer {
+            d.t.stream.synchronize() catch {};
+            o.buf.free();
+        }
         try o.buf.fill8(0);
         o.ctx = .{ .ring = o.buf.base() };
         try d.warm(&o.ctx, d.c.block - 1);
@@ -311,6 +335,12 @@ pub const Draft = struct {
         }
     }
 
+    pub fn isNarrow(d: *const Draft, contexts: []const *Ctx) bool {
+        if (!d.shortlist_on) return false;
+        for (contexts) |ctx| if (ctx.widen.widened) return false;
+        return true;
+    }
+
     fn frameOf(d: *Draft, items: []const dr.Hold, contexts: []const *Ctx) !void {
         const c = d.c;
         const l = d.layout;
@@ -337,8 +367,18 @@ pub const Draft = struct {
             try hip.raw.upload(d.scalars_dev, l.mask, st[l.mask..][0 .. 4 * B], s);
         }
         try hip.raw.upload(d.scalars_dev, l.segs, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len], s);
-        d.arena.reset();
-        const out = try frame.forward(d.t.ops(&d.arena), d.net(), l, d.scalars_dev.base(), items.len, block);
+        d.queued = true;
+        const out = try frame.dispatch(&d.graphs, d.t.graphs, &d.queued, .{
+            .stream = d.t.stream,
+            .arena = &d.arena,
+            .ops = d.t.ops(&d.arena),
+            .net = d.net(),
+            .layout = l,
+            .dev = d.scalars_dev.base(),
+            .streams = items.len,
+            .block = block,
+            .narrow = d.isNarrow(contexts),
+        });
         const rows = items.len * (block - 1);
         try d.fetch(l.top_ids, out.top_ids, 4 * rows * c.topk);
         try d.fetch(l.top_vals, out.top_vals, 2 * rows * c.topk);
@@ -449,6 +489,7 @@ pub const Draft = struct {
             const start = try absorbStart(it, d.c.n_taps * d.c.hidden * 2, dtype);
             const n = if (it.rows) |rs| rs.len else it.features.rows;
             try d.absorbRows(&o.ctx, it.features.buffer, d.t.taps.rows, start, n, it.rows);
+            o.ctx.widen.observeSlice(it.follow);
         }
     }
 
@@ -549,44 +590,7 @@ test {
     _ = select;
     _ = context;
     _ = frame;
+    _ = shortlist;
+    _ = @import("draft_test.zig");
     _ = @import("tree_test.zig");
-}
-
-test "an absorb starts at its own start, and refuses features whose first row is another position" {
-    const f: lanes.backend.Features = .{ .buffer = 0x1000, .offset = 40, .rows = 3, .row_bytes = 64, .space = .device, .dtype = .bf16 };
-    var it: dr.Absorb = .{ .stream = undefined, .features = f, .start = 40, .follow = &.{} };
-    try std.testing.expectEqual(@as(u64, 40), try absorbStart(it, 64, .bf16));
-    it.start = 41;
-    try std.testing.expectError(error.FeaturesNotAtStart, absorbStart(it, 64, .bf16));
-    it.start = 40;
-    try std.testing.expectError(error.UnsupportedFeatures, absorbStart(it, 64, .f16));
-    try std.testing.expectError(error.UnsupportedFeatures, absorbStart(it, 128, .bf16));
-}
-
-test "an absorb's kept rows pick from its features' rows; a row past them is refused" {
-    const f: lanes.backend.Features = .{ .buffer = 0x1000, .offset = 40, .rows = 16, .row_bytes = 64, .space = .device, .dtype = .bf16 };
-    var it: dr.Absorb = .{ .stream = undefined, .features = f, .start = 40, .follow = &.{}, .rows = &.{ 0, 5, 10, 15 } };
-    try std.testing.expectEqual(@as(u64, 40), try absorbStart(it, 64, .bf16));
-    it.rows = &.{ 0, 16 };
-    try std.testing.expectError(error.BadDraftRows, absorbStart(it, 64, .bf16));
-    it.features.rows = 17;
-    try std.testing.expectEqual(@as(u64, 40), try absorbStart(it, 64, .bf16));
-}
-
-test "a draft step costs the block's hold past a one-draft hold; a margin at or under nothing falls back" {
-    try std.testing.expectApproxEqAbs(@as(f64, 0.5), stepMs(10.0, 13.0, 8), 1e-12);
-    // noise can time the block's hold under the one-draft hold: a draft is then the block's hold a draft
-    try std.testing.expectApproxEqAbs(@as(f64, 9.0 / 7.0), stepMs(10.0, 9.0, 8), 1e-12);
-    try std.testing.expectApproxEqAbs(@as(f64, 10.0 / 7.0), stepMs(10.0, 10.0, 8), 1e-12);
-    try std.testing.expectEqual(min_step_ms, stepMs(std.math.inf(f64), std.math.inf(f64), 8));
-    try std.testing.expectEqual(min_step_ms, stepMs(0.0, std.math.nan(f64), 8));
-    try std.testing.expectEqual(min_step_ms, stepMs(0.0, 0.0, 2));
-}
-
-test "16-bit logits widen by their kind" {
-    var out: [2]f32 = undefined;
-    widen(.bf16, &.{ 0x3f80, 0xc000 }, &out);
-    try std.testing.expectEqualSlices(f32, &.{ 1.0, -2.0 }, &out);
-    widen(.f16, &.{ 0x3c00, 0xc000 }, &out);
-    try std.testing.expectEqualSlices(f32, &.{ 1.0, -2.0 }, &out);
 }
