@@ -5,6 +5,7 @@
 #include "HAP_perf.h"
 #include "contract_call.h"
 #include "guarded_buffer.h"
+#include "kv_cache.h"
 #include "qk_rope_kernel.h"
 #include "qproj_request.h"
 #include "rms_kernel.h"
@@ -188,6 +189,37 @@ int tf_scale_contract_rpc_run_qk_rope(remote_handle64 handle, const float *input
         guards_intact(gain, weight_bytes) && guards_intact(angles, trig_bytes) &&
         memcmp(src, input, bytes) == 0 && memcmp(gain, weight, weight_bytes) == 0 &&
         memcmp(angles, trig, trig_bytes) == 0) {
+        memcpy(output, dst, bytes);
+        *cycles = elapsed;
+        status = 0;
+    }
+    free(memory);
+    return status;
+}
+
+int tf_scale_contract_rpc_run_kv_cache(remote_handle64 handle, const float *keys, int keysLen,
+                                       const float *values, int valuesLen, float *output, int outputLen,
+                                       int variant, uint64 *cycles) {
+    if (handle != 1 || !keys || !values || !output || !cycles || variant < 0 || variant > 1 ||
+        keysLen != TF_KV_INPUT || valuesLen != TF_KV_INPUT || outputLen != TF_KV_OUTPUT) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    if (!valid_fp_mode()) {
+        return TF_SCALE_FP_MODE_FAILURE;
+    }
+
+    size_t bytes = TF_KV_OUTPUT * sizeof(float);
+    unsigned char *memory = malloc(bytes + 2 * GUARD_BYTES);
+    if (!memory) {
+        return TF_SCALE_ALLOCATION_FAILURE;
+    }
+    float *dst = guarded_buffer(memory, bytes);
+    memset(dst, 0x4d, bytes);
+    uint64 start = HAP_perf_get_pcycles();
+    tf_kv_cache_fixture(keys, values, dst, variant);
+    uint64 elapsed = HAP_perf_get_pcycles() - start;
+    int status = TF_SCALE_INTEGRITY_FAILURE;
+    if (guards_intact(dst, bytes)) {
         memcpy(output, dst, bytes);
         *cycles = elapsed;
         status = 0;

@@ -6,6 +6,7 @@ const spec = contract.spec;
 const rows = @import("checkpoint_rows.zig");
 const rms = @import("rms_fixture.zig");
 const qproj = @import("qproj_fixture.zig");
+const kv_cache = @import("kv_cache_fixture.zig");
 const qk_rope = @import("qk_rope_fixture.zig");
 const Checkpoint = @import("gemma_gguf").Checkpoint;
 const embeddings = @import("gemma_embeddings");
@@ -133,13 +134,15 @@ pub fn main(init: std.process.Init) !u8 {
     const norm = args.len == 9 and std.mem.eql(u8, args[2], "--rms");
     const project = if (args.len == 9) qproj.Mode.parse(args[2]) else null;
     const prepare_qk = args.len == 11 and std.mem.eql(u8, args[2], "--qk-rope");
-    if (args.len != 2 and !model and !norm and project == null and !prepare_qk) {
+    const check_cache = args.len == 7 and std.mem.eql(u8, args[2], "--kv-cache");
+    if (args.len != 2 and !model and !norm and project == null and !prepare_qk and !check_cache) {
         std.debug.print(
             \\usage: tf-hexagon-contract PROVIDER [--embedding-rows CHECKPOINT TOKEN_ID ...
             \\    | --rms INPUT WEIGHTS ROWS VARIANT REPEATS OUTPUT
             \\    | --qproj INPUT WEIGHTS ROWS VARIANT REPEATS OUTPUT
             \\    | --kvproj INPUT WEIGHTS ROWS VARIANT REPEATS OUTPUT
-            \\    | --qk-rope INPUT WEIGHTS HEADS FIRST_POSITION ROWS VARIANT REPEATS OUTPUT]
+            \\    | --qk-rope INPUT WEIGHTS HEADS FIRST_POSITION ROWS VARIANT REPEATS OUTPUT
+            \\    | --kv-cache ROTATED_KEYS PROJECTED_VALUES VARIANT OUTPUT]
             \\
         , .{});
         return 2;
@@ -157,13 +160,15 @@ pub fn main(init: std.process.Init) !u8 {
     var fixture = if (norm) try rms.Fixture.load(init.arena.allocator(), init.io, args[3..]) else null;
     var projection = if (project) |mode| try qproj.Fixture.load(init.arena.allocator(), init.io, mode, args[3..]) else null;
     var query_key = if (prepare_qk) try qk_rope.Fixture.load(init.arena.allocator(), init.io, args[3..]) else null;
+    var cache = if (check_cache) try kv_cache.Fixture.load(init.arena.allocator(), init.io, args[3..]) else null;
     var lib = try std.DynLib.open(args[1]);
     defer lib.close();
     const open = lib.lookup(*const fn (*u64) callconv(.c) c_int, "tf_scale_open") orelse return error.MissingOpen;
-    const apply = if (!norm and project == null and !prepare_qk) lib.lookup(Apply, "tf_scale_contract_run") orelse return error.MissingRun else null;
+    const apply = if (!norm and project == null and !prepare_qk and !check_cache) lib.lookup(Apply, "tf_scale_contract_run") orelse return error.MissingRun else null;
     const apply_rms = if (norm) lib.lookup(rms.Apply, "tf_rms_contract_run") orelse return error.MissingRmsRun else null;
     const apply_qproj = if (project) |mode| try mode.lookup(&lib) else null;
     const apply_qk = if (prepare_qk) lib.lookup(qk_rope.Apply, "tf_qk_rope_contract_run") orelse return error.MissingQkRopeRun else null;
+    const apply_cache = if (check_cache) lib.lookup(kv_cache.Apply, "tf_kv_cache_contract_run") orelse return error.MissingKvCacheRun else null;
     const close = lib.lookup(*const fn (u64) callconv(.c) c_int, "tf_scale_close") orelse return error.MissingClose;
     var handle: u64 = undefined;
     const status = open(&handle);
@@ -177,6 +182,8 @@ pub fn main(init: std.process.Init) !u8 {
         f.run(handle, apply_qproj.?)
     else if (query_key) |*f|
         f.run(handle, apply_qk.?)
+    else if (cache) |*f|
+        f.run(handle, apply_cache.?)
     else if (model)
         rows.run(init.gpa, init.io, tables, ids, handle, apply.?)
     else
@@ -187,6 +194,7 @@ pub fn main(init: std.process.Init) !u8 {
     if (fixture) |*f| try f.save(init.io);
     if (projection) |*f| try f.save(init.io);
     if (query_key) |*f| try f.save(init.io);
+    if (cache) |*f| try f.save(init.io);
     return verdict;
 }
 
