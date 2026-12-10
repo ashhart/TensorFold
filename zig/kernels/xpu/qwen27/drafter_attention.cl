@@ -1,4 +1,4 @@
-// Split-grid qualification candidate; dattn remains the served implementation and byte oracle.
+// Split-grid qualification candidate; dattn is the byte oracle, the engine launches dscore4 + dchain_s.
 #include "drafter.cl"
 
 #define SCORE_STRIDE 2063
