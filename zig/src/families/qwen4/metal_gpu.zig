@@ -16,6 +16,7 @@ pub fn Gpu(comptime M: type) type {
     const Bf16Moe = if (@hasDecl(M, "Pipeline")) bf16_moe.Experts(M) else void;
     const Bf16 = if (@hasDecl(M, "Pipeline")) @import("metal_bf16.zig").Kernels(M) else void;
     const Q8 = if (@hasDecl(M, "Pipeline")) @import("metal_q8.zig").Cache(M) else void;
+    const NaxQ8Cache = @import("metal_nax_q8_cache.zig").Cache(M, Model);
     const fast_ops = @import("metal_gpu_fast.zig");
     const Projection = core.weight_only_metal_adapter(core.weight_only, M);
     const Activation = core.hc_activation_metal_adapter(core.hc_activation, M);
@@ -51,6 +52,7 @@ pub fn Gpu(comptime M: type) type {
         projection: ?Projection.Kernels = null,
         bf16: ?Bf16 = null,
         q8: ?Q8 = null,
+        nax_q8: NaxQ8Cache = .{},
         pre_normed: ?M.Buffer = null,
         pre_normed_rows: usize = 0,
         last_state_only: bool = false,
@@ -197,6 +199,7 @@ pub fn Gpu(comptime M: type) type {
             if (Exl3 != void) if (g.exl3) |*e| e.deinit(g.backend);
             if (Bf16Moe != void) if (g.bf16_moe) |*e| e.deinit(g.backend);
             if (Q8 != void) if (g.q8) |*k| k.deinit();
+            g.nax_q8.deinit();
             if (Bf16 != void) if (g.bf16) |*k| k.deinit();
             inline for (.{ "hc_cascade", "loop4hc", "lexical", "attention", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.deinit();
             if (comptime has_ane) {
@@ -219,13 +222,7 @@ pub fn Gpu(comptime M: type) type {
             g.drop();
         }
         pub fn enableQ8(g: *Self, a: std.mem.Allocator) void {
-            if (comptime Bf16 != void) if (g.bf16) |*b| {
-                b.enableQ8(a, g.backend.device);
-                return;
-            };
-            if (comptime Q8 != void) if (g.q8 == null) {
-                g.q8 = Q8.load(a, g.backend.device);
-            };
+            fast_ops.enableQ8(g, Bf16, Q8, a);
         }
         pub fn begin(g: *Self) !void {
             try g.backend.commands.?.begin();
@@ -268,6 +265,7 @@ pub fn Gpu(comptime M: type) type {
                 const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
                 return exl3.project(try g.encoder(), w, x, y);
             }
+            if (g.nax_q8.encodeSingle(try g.encoder(), w, x, y, true)) return;
             if (comptime Bf16 != void) if (g.bf16) |*fast| if (Bf16.canHandle(p, x.offset)) {
                 fast.encode(try g.encoder(), p, x.buffer, x.offset, w.weight, y.buffer, y.offset, y.width, 0, true);
                 return;
@@ -282,6 +280,9 @@ pub fn Gpu(comptime M: type) type {
                 sp.rows = @intCast(n);
                 try g.projection.?.encode(try g.encoder(), sp, try view(Projection.View, try x.subRows(from, n)), raw(Projection.View, w.weight), raw(Projection.View, w.scales), raw(Projection.View, w.biases), try view(Projection.View, try y.subRows(from, n)));
             }
+        }
+        pub fn prepareNaxQ8(g: *Self, alloc: std.mem.Allocator, model: *const Model) void {
+            g.nax_q8.prepare(alloc, g.backend.device, model);
         }
         pub fn projectPair(g: *Self, w0: Model.Matrix, w1: Model.Matrix, x: Tensor, y0: Tensor, y1: Tensor) !bool {
             return if (comptime Bf16 != void) fast_ops.projectPair(g, w0, w1, x, y0, y1) else false;

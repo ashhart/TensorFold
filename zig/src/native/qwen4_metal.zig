@@ -32,7 +32,7 @@ const P = struct {
         p.a = a;
         const device = try M.Device.init();
         errdefer device.deinit();
-        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", false);
+        const want_m4 = try @import("sys").environment.read(bool, "TF_METAL4", device.tensorUnits());
         const queue = if (want_m4) blk: {
             if (device.queue4()) |q| {
                 std.log.info("qwen4 metal: Metal 4 command queue", .{});
