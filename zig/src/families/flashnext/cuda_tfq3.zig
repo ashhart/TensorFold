@@ -9,7 +9,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const core = @import("core");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const embed = @import("cuda_embed.zig");
-        const projection = @import("cuda_projection.zig");
+        const projection = @import("cuda_projection.zig").NS(S);
         const mixed = @import("cuda_mixed_experts.zig").NS(S);
 
         const bf16Of = core.bf16_round.bits;

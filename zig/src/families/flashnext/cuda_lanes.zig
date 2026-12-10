@@ -29,7 +29,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const pens = @import("cuda_penalties.zig").NS(S);
 
         pub const model_type = "qwen4_exp";
-        pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3", "exl3" };
+        pub const formats: []const []const u8 = &.{ "mlx-q4g32", "modelopt-mixed", "tfq3", "exl3", "exl3-mul1" };
         // the model's window: past 2,048 keys the block indexer picks each row's 512 best blocks of 4 (cuda_batch.zig)
         pub const default_context: i64 = @intCast(prompt.max_tokens);
         // a prompt runs on the batched pass in chunks of this many rows, one a prefill_step: no staggered segments
@@ -72,7 +72,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         };
         pub const warm_quiet: u64 = 150 * std.time.ns_per_ms; // warm turns: a reply's background pass waits for quiet
         pub const takes_drafter = flashnext_geom.isQwen4Moe(S);
-        pub const Options = struct { vision: ?@import("cuda_images.zig").NS(S).Limits = null, context: usize, drafts: bool, drafter: ?[]const u8 = null, drafter_bits: u8 = 4, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false, loop_adapter: ?[]const u8 = null, loop_passes: usize = 2, loop_cd_omega: ?f32 = null, loop_cd_ref_first: ?bool = null, prompt_cache_gib: ?f64 = null };
+        pub const preallocates_lanes = false;
+        pub const Options = struct { vision: ?@import("cuda_images.zig").NS(S).Limits = null, context: usize, lanes: u32 = 1, drafts: bool, drafter: ?[]const u8 = null, drafter_bits: u8 = 4, segments: usize = 1, slide: bool = false, tp: usize = 1, rank: usize = 0, master: ?[]const u8 = null, master_port: u16 = 29551, one_stream: bool = false, loop_adapter: ?[]const u8 = null, loop_passes: usize = 2, loop_cd_omega: ?f32 = null, loop_cd_ref_first: ?bool = null, prompt_cache_gib: ?f64 = null };
         /// Living Weights' learner (--slide): lessons put neurons in each layer's pocket beside its shared expert.
         pub const slide = slide_mod.Slide(Tri);
         /// The first file a lesson would rewrite through a link, or null: a teaching copy may hard-link the others.
@@ -82,35 +83,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             const own: *Cuda = @ptrCast(@alignCast(p));
             return .{ .e = own.engine, .tri = own.tri(), .dir = dir, .lay = own.lay };
         }
-        /// One stream's prompt-and-reply driver, as native/cuda.zig types it; this family has none.
-        pub const LoneRun = *const fn (ctx: *anyopaque, s: *lanes.Stream, hooks: *anyopaque, committed: *const fn (*anyopaque) void, yield: *const fn (*anyopaque) bool, resumed: bool) anyerror!bool;
-        pub const Loaded = struct {
-            vision: ?*@import("cuda_images.zig").NS(S).Vision = null,
-            backend: be.Backend,
-            facts: lanes.Model,
-            rows: u32,
-            prompt_rows: u32,
-            /// Device bytes a stream allocates: its caches (and the head's cache, window); TF_KV_SHARE: a lane's fixed.
-            stream_bytes: usize,
-            /// Every stream allocates its own sequence; none rides on the engine's.
-            free_streams: u32 = 0,
-            ctx: *anyopaque,
-            deinit: *const fn (*anyopaque) void,
-            lone: ?LoneRun = null,
-            learns: ?*anyopaque = null,
-            learn_bytes: usize = 0,
-            /// What the prompt cache's copies are taken from: the backend itself (snap_* look up the owner stream).
-            target: *anyopaque,
-            /// Whether our own glue runs (no captured set given, or one without this family's entry points).
-            own_glue: bool = true,
-            follow: ?*const fn (*anyopaque) anyerror!void = null,
-            /// TF_FLASHNEXT_KV_PAGES: the streams beside the first take pages of one pool (null: their own caches).
-            layout: ?@import("core").kv_pool.Layout = null,
-            carved_bytes: u64 = 0, // TF_CUDA_CARVEOUT: the first window's bytes the carveout's planes hold
-            draft_kind: ?[]const u8 = null, // published drafter kind ("DFlash2" when loaded with --drafter)
-            engine_paged: bool = false, // TF_KV_SHARE: the engine's own stream a pool lane, its window as pages
-            kv_share: @import("cuda_lanes_share.zig").NS(S).Decision = .cannot, // on: the host keeps prompts here
-        };
+        pub const LoneRun = @import("cuda_lanes_loaded.zig").NS(S).LoneRun;
+        pub const Loaded = @import("cuda_lanes_loaded.zig").NS(S).Loaded;
         /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
         pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !u64 {
             return bytes.deviceWeightBytes(gpa, io, dir);
@@ -134,7 +108,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             return .{ .ranks = if (r != null) 2 else 1, .group = if (r) |s| s.benchmark_group else null };
         }
         pub fn rankRoom(ptr: *anyopaque, local: u64) !u64 {
-            if (of(ptr).ranks) |r| return r.room(local);
+            const own = of(ptr);
+            if (own.ranks) |r| return if (own.exl3) @import("exl3/kv/cuda_exl3_kv.zig").NS(S).rankRoom(r, local, own.stream_bytes) else r.room(local);
             return local;
         }
         /// A request this engine refuses, in words; with no engine (cuda.zig's open), a load it refuses.
@@ -177,6 +152,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             dflash: ?*dflash2.Drafter = null,
             /// A load's timed lane prices (cuda_lane_costs.zig): windows, shared passes and a chained draft step.
             prices: ?lane_costs.Costs = null,
+            profile: ?@import("exl3/offload/cuda_exl3_frequency_state.zig").State = null,
+            profile_counts: ?@import("exl3/offload/cuda_exl3_frequency.zig").Counts = null,
             depth: usize = mtp.default_depth,
             depth_greedy: usize = mtp.default_depth_greedy,
             confidence: f64 = mtp.default_confidence,
@@ -190,6 +167,10 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             logits: cuda.DeviceBuffer,
             drawn: [ring]u32 = undefined,
             next: u64 = 0,
+            /// An EXL3 pack: its ranks agree their room in streams of stream_bytes and keep drafting states.
+            exl3: bool = false,
+            exl3_pool_lines: usize = 0,
+            stream_bytes: usize = 0,
             /// --slide: the pocket's layout, from config.json at load.
             lay: living.Layout = undefined,
             kv: kvl.State = .{},
@@ -349,6 +330,9 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 defer snaps.dropPrepared(self, l);
                 const cut = snaps.cut(self, s, l, ids, at, @min(ids.len, at + rows), &marks);
                 const last = cut.stop == ids.len;
+                const previous_telemetry_phase = self.engine.telemetry.forward_phase;
+                self.engine.telemetry.forward_phase = .prefill;
+                defer self.engine.telemetry.forward_phase = previous_telemetry_phase;
                 // Borrows immutable ids and post-init ngram readers until defer ahead.join() runs before return.
                 var ahead = self.engine.ngram.warmAsync(ids, cut.stop, @min(ids.len, cut.stop + rows));
                 defer ahead.join();
@@ -380,6 +364,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         pub fn release(p: *anyopaque) void {
             const own: *Cuda = @ptrCast(@alignCast(p));
             cuda.completion.drain(own.engine.driver, own.stream, "flashnext: release did not drain");
+            if (own.profile) |*profile| profile.save(own);
             var it = own.lanes.valueIterator();
             while (it.next()) |l| dropLane(own, l);
             own.lanes.deinit(own.gpa);
@@ -396,6 +381,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
             if (own.set) |*x| x.deinit();
             own.glue.deinit();
             own.stream.deinit();
+            if (own.profile) |*profile| profile.deinit();
             own.gpa.destroy(own);
         }
 
@@ -541,7 +527,7 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
                 }
                 if (r.position != l.seq.fed + 1) return error.PositionMismatch;
                 // the window's rows past the cache's room cannot run: fewer drafts there
-                const count = @min(@min(r.depth, mtp.depthFor(r.stream.sampling, self.depth, rule.greedy)), l.seq.cap - l.seq.fed - 1);
+                const count = @min(@min(r.depth, lanes_draft.depthFor(self, rule, r.stream.sampling)), l.seq.cap - l.seq.fed - 1);
                 if (r.rows) |path| {
                     for (path, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
                     if (r.follow.len < path.len) return error.PositionMismatch;

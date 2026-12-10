@@ -77,7 +77,9 @@ pub const nvcc_133_after = @import("flashnext_tile_records.zig").cuda_133 ++
     @import("experts_bf16_records.zig").cuda_133 ++
     @import("int4_records.zig").cuda_133;
 pub const cuda_sets_after = [_]registry.CudaSet{
-    .{ .release = .{ .major = 13, .minor = 4 }, .usage = &@import("mhc_cuda_records.zig").cuda_134 },
+    .{ .release = .{ .major = 13, .minor = 4 }, .usage = &(@import("mhc_cuda_records.zig").cuda_134 ++ [_]@import("registry.zig").Override{
+        .{ .name = "exl3_candidate tf_exl3_prompt_2", .usage = .{ .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 80, .static = 32768, .bound = 256 }, .{ .regs = 77, .static = 32768, .bound = 256 }, .{ .regs = 77, .static = 32768, .bound = 256 } } },
+    } ++ @import("flashnext_pages_pending.zig").cuda_134) },
     .{ .release = .{ .major = 13, .minor = 5 }, .usage = &(@import("dense_rows_cuda_pending.zig").cuda_135 ++ @import("dsv41_release_records.zig").cuda_135) },
 };
 pub const cuda_pending = @import("qmmf_sk1_pending.zig").records ++

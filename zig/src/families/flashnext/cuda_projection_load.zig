@@ -2,13 +2,14 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Projection loading preserves dense BF16 bits and MXFP8 codes/scales.
+        // Projection loading preserves dense BF16 bits and MXFP8 codes/scales.
         const std = @import("std");
         const cuda = @import("cuda");
         const core = @import("core");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
-        const projection = @import("cuda_projection.zig");
+        const projection = @import("cuda_projection.zig").NS(S);
         const Cut = @import("cuda_modelopt_experts.zig").NS(S).Cut;
+        const exl3 = @import("exl3/pack/cuda_exl3_load.zig").NS(S);
 
         pub const Micro = struct {
             n: usize,
@@ -196,6 +197,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn load(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, n: usize, k: usize) !wt.Q4 {
+            if (store.full_pack and exl3.has(store, prefix)) return exl3.load(a, d, store, prefix, n, k);
             var buf: [512]u8 = undefined;
             const t = try store.tensor(try std.fmt.bufPrint(&buf, "{s}.weight", .{prefix}));
             try projection.recodable(prefix, t.dtype);
@@ -231,6 +233,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         pub fn loadStitched(a: std.mem.Allocator, d: *cuda.Driver, store: *wt.Store, prefix: []const u8, names: []const []const u8, n: usize, k: usize) !wt.Q4 {
             if (names.len == 0) return error.UnexpectedTensor;
+            if (store.full_pack and exl3.hasAny(store, prefix, names)) return exl3.stitched(a, d, store, prefix, names, n, k);
             var buf: [512]u8 = undefined;
             const first = try store.tensor(try std.fmt.bufPrint(&buf, "{s}{s}.weight", .{ prefix, names[0] }));
             try projection.recodable(prefix, first.dtype);

@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next prompt states for the shared prompt cache.
+        // Flash Next prompt states for the shared prompt cache.
 
         const std = @import("std");
         const cuda = @import("cuda");
@@ -53,6 +53,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Snap = struct {
             rank_id: u64 = 0,
             buf: cuda.DeviceBuffer,
+            /// The pinned host memory `buf` borrows (states parked on the host: `on_host`), or null (device memory).
+            host: ?cuda.HostBuffer = null,
             at: usize,
             history: [2]i64,
             head: bool,
@@ -196,11 +198,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn save(gpa: std.mem.Allocator, driver: *const cuda.Driver, stream: cuda.Stream, seq: *prompt.Seq, d: ?*Draft) !*Snap {
             const at = seq.fed;
             if (d) |h| if (h.len != at or h.drafted != 0) return error.NotAtMark;
-            const snap = try gpa.create(Snap);
-            errdefer gpa.destroy(snap);
             const x = extraOf(seq);
-            snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytesOf(at, d != null, seq.heads, x)), .at = at, .history = seq.history, .head = d != null, .heads = seq.heads, .extra = x };
-            errdefer snap.buf.free();
+            const snap = try allocate(gpa, driver, bytesOf(at, d != null, seq.heads, x), at, seq.history, d != null, seq.heads);
+            snap.extra = x;
+            errdefer gpa.destroy(snap);
+            errdefer if (snap.host) |*h| h.free() else snap.buf.free();
             errdefer cuda.completion.drain(driver, stream, "a failed snapshot save did not drain");
             try move(stream, seq, d, snap.buf.ptr, at, .save);
             try stream.synchronize();
@@ -209,10 +211,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// A kept state for position `at` that a pass running past it fills.
         pub fn prepare(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, history: [2]i64, head: bool, heads: Heads) !*Snap {
-            const snap = try gpa.create(Snap);
-            errdefer gpa.destroy(snap);
-            snap.* = .{ .buf = try cuda.DeviceBuffer.alloc(driver, bytes(at, head, heads)), .at = at, .history = history, .head = head, .heads = heads };
-            return snap;
+            return allocate(gpa, driver, bytes(at, head, heads), at, history, head, heads);
+        }
+
+        /// An empty whole-layer state for `at` tokens, placed as `on_host` says.
+        pub fn blank(gpa: std.mem.Allocator, driver: *const cuda.Driver, at: usize, head: bool) !*Snap {
+            return allocate(gpa, driver, bytes(at, head, .full), at, .{ 0, 0 }, head, .full);
         }
 
         /// After the pass ran past `snap.at`: the attention caches' first rows (and the head's) into `snap`, queued.
@@ -237,6 +241,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (d) |h| {
                 h.reset();
                 h.len = snap.at;
+                h.open = false;
+                h.fed0 = snap.at;
             }
         }
 
@@ -262,7 +268,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn drop(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
             cuda.completion.drain(stream.d, stream, "a snapshot drop did not drain");
             if (snap.dflash_buf) |*b| b.free();
-            snap.buf.free();
+            if (snap.host) |*h| h.free() else snap.buf.free();
             gpa.destroy(snap);
         }
 
@@ -309,6 +315,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = @import("cuda_lanes_verify.zig").NS(S);
             _ = @import("cuda_loop_snap_test.zig").NS(S);
             _ = @import("cuda_loop_graphs.zig").NS(S); // the adapter's graph keys and pending-row logs
+        }
+
+        fn discard(gpa: std.mem.Allocator, stream: cuda.Stream, snap: *Snap) void {
+            cuda.completion.drain(stream.d, stream, "snapshot copies did not drain");
+            if (snap.host) |*h| h.free() else snap.buf.free();
+            gpa.destroy(snap);
+        }
+
+        /// Kept states go to mapped pinned host memory, set once at load (TF_FLASHNEXT_SNAP_HOST); host budgets cache.
+        pub var on_host: bool = false;
+
+        fn allocate(gpa: std.mem.Allocator, driver: *const cuda.Driver, n: usize, at: usize, history: [2]i64, head: bool, heads: Heads) !*Snap {
+            const snap = try gpa.create(Snap);
+            errdefer gpa.destroy(snap);
+            snap.* = .{ .buf = undefined, .at = at, .history = history, .head = head, .heads = heads };
+            if (on_host) {
+                var host = try cuda.HostBuffer.allocMapped(driver, @max(n, 256));
+                errdefer host.free();
+                snap.buf = .{ .d = driver, .ptr = try host.device(), .len = n, .borrowed = true };
+                snap.host = host;
+            } else snap.buf = try cuda.DeviceBuffer.alloc(driver, n);
+            return snap;
         }
     };
 }

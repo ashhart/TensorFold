@@ -149,6 +149,8 @@ its path.
 
 ## EXL3 checkpoints
 
+Set `TF_FLASHNEXT_EXL3_FULL_PACK=1` to select the full-pack loader; the default uses the existing routed-expert loader.
+
 An EXL3 pack (see [EXL3 weights](exl3.md)) serves on one sm_120 rank, or on two with expert parallel (`--tp 2`), with
 its routed experts in pinned host memory and a pool of expert lines a layer on the device. `tools/exl3_serve_tp2.sh`
 starts a rank. These switches tune it:
@@ -384,3 +386,11 @@ per-stream launches. The bytes equal the per-stream launches': `tf-cuda-test fla
   `TF_FLASHNEXT_BATCH_DRAWS=0` restores per-stream reductions for an A/B.
 - Our glue's sums are not the captured kernels' bit for bit, so replies part from the Python engine's teacher path
   after a while, as that engine's own served path does (10 to 36 tokens, from its routed-experts kernel's rounding).
+
+### Full-pack EXL3 selection
+
+`TF_FLASHNEXT_EXL3_FULL_PACK=1` selects the full-pack EXL3 loader, expert offload, TP and MTP paths.
+It defaults to 0; the existing routed-expert EXL3 loader, TFQ3 and ModelOpt selection remain the default.
+The full-pack path serves the published Flash Next geometry; Qwen4 geometry does not select it.
+Existing architecture refusals remain: `TF_FLASHNEXT_EXL3_ARCH=unqualified` permits a device outside the qualified
+architecture without claiming qualification. Host tests and compile checks do not establish device exactness or speed.

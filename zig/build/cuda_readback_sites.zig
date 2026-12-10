@@ -34,8 +34,8 @@ pub const sites = [_]Site{
         .out = "std.mem.sliceAsBytes(dst)[0..dst.len]",
     },
     .{
-        .path = "zig/src/families/flashnext/cuda_mtp_ops.zig",
-        .source = @embedFile("../src/families/flashnext/cuda_mtp_ops.zig"),
+        .path = "zig/src/families/flashnext/cuda_mtp_copies.zig",
+        .source = @embedFile("../src/families/flashnext/cuda_mtp_copies.zig"),
         .ordinal = 1,
         .setup = "const d = &rig.d; const dst = rig.dest(u8, 83); const src = rig.src;",
         .at = "src",

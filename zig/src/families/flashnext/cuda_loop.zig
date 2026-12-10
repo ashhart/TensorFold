@@ -6,7 +6,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const std = @import("std");
         const cuda = @import("cuda");
         const la = @import("loop_adapter.zig");
-        const st = @import("cuda_loop_state.zig");
+        const st = @import("cuda_loop_state.zig").NS(S);
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const projection_load = @import("cuda_projection_load.zig").NS(S);
 
