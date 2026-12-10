@@ -28,6 +28,7 @@ pub fn projectPair(g: anytype, w0: anytype, w1: anytype, x: anytype, y0: anytype
 
 pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !bool {
     if (!enabled(g)) return false;
+    if (try g.nax_q8.encodePacked(g, matrices, x, out)) return true;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -52,6 +53,7 @@ pub fn projectPacked(g: anytype, matrices: anytype, x: anytype, out: anytype) !b
 
 pub fn hcFused(g: anytype, hc: anytype, h: anytype, normed: anytype, low: anytype, mixed: anytype, inject_out: anytype, eps: f32) !bool {
     if (!enabled(g)) return false;
+    if (try g.nax_q8.hcFused(g, hc, h, normed, low, mixed, inject_out, eps)) return true;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
@@ -117,6 +119,7 @@ pub fn hcWritebackNorm(g: anytype, h: anytype, branch: anytype, injection: anyty
 
 pub fn hcFusedPreNormed(g: anytype, hc: anytype, rows: usize, low: anytype, mixed: anytype, inject_out: anytype) !bool {
     if (!enabled(g)) return false;
+    if (try g.nax_q8.hcFusedPreNormed(g, hc, rows, low, mixed, inject_out)) return true;
     const G = @TypeOf(g.*);
     const fast = if (g.bf16) |*f| f else return false;
     const Bf16 = Bf16Mod.Kernels(G.Metal);
