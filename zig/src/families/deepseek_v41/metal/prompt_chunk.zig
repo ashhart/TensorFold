@@ -5,18 +5,27 @@ const host = @import("dsv41");
 
 /// An encoder chunk's command buffers, committed in order on one queue; its open encoder is `e`.
 pub const Chunk = struct {
-    cbs: [2 + host.engram_host.max_layers]mtl.CommandBuffer = undefined,
+    /// at most metal4.ring (64) buffers may be open at once; cap stays well under it.
+    pub const cap = 32;
+    cbs: [cap]mtl.CommandBuffer = undefined,
     /// each buffer's commit on the host clock Metal's GPU times use
-    at: [2 + host.engram_host.max_layers]f64 = undefined,
+    at: [cap]f64 = undefined,
     n: usize = 0,
     e: mtl.ComputeEncoder = undefined,
     live: bool = false,
+    /// GPU seconds of the buffers already waited out and dropped from `cbs`
+    gpu_s: f64 = 0,
+    /// seconds those dropped buffers waited to start
+    late_s: f64 = 0,
+    /// constants the last encoded group added, the next split's size estimate
+    last: usize = 0,
 
     pub fn open(ch: *Chunk, q: mtl.Queue) void {
         ch.cbs[ch.n] = q.commandBuffer();
         ch.e = ch.cbs[ch.n].compute(.serial);
         ch.n += 1;
         ch.live = true;
+        ch.last = 0;
     }
 
     pub fn close(ch: *Chunk) void {
@@ -24,6 +33,42 @@ pub const Chunk = struct {
         ch.at[ch.n - 1] = mtl.clock.seconds();
         ch.cbs[ch.n - 1].commit();
         ch.live = false;
+    }
+
+    /// Waits out every committed buffer, banks its seconds, and frees the set for reuse.
+    pub fn flush(ch: *Chunk) !void {
+        if (ch.n == 0) return;
+        try ch.wait();
+        ch.gpu_s += ch.liveGpu();
+        ch.late_s += ch.liveLate();
+        ch.n = 0;
+        ch.last = 0;
+    }
+
+    /// The open buffer's constants bytes; 0 off Metal 4.
+    pub fn used(ch: *const Chunk) usize {
+        return if (ch.n == 0) 0 else ch.cbs[ch.n - 1].constantsBytes();
+    }
+
+    /// Closes the open buffer and opens the next one, waiting the set out when it is full.
+    pub fn reopen(ch: *Chunk, q: mtl.Queue) !void {
+        ch.close();
+        if (ch.n == cap) try ch.flush();
+        ch.open(q);
+    }
+
+    /// Splits the open buffer when its constants reach the watermark.
+    pub fn room(ch: *Chunk, q: mtl.Queue) !void {
+        if (!ch.live or ch.n == 0) return;
+        if (!crowded(ch.used(), ch.last, ch.cbs[ch.n - 1].constantsBudget())) return;
+        try ch.reopen(q);
+    }
+
+    /// Records what the group that began at `mark` added, for the next split's estimate.
+    pub fn spent(ch: *Chunk, mark: usize) void {
+        const u = ch.used();
+        // a group that began on a fresh buffer records nothing rather than underflowing
+        if (u >= mark) ch.last = @max(ch.last, u - mark);
     }
 
     /// An encode error: the open buffer is dropped, the committed ones run out before the caller's buffers go.
@@ -43,13 +88,21 @@ pub const Chunk = struct {
     }
 
     pub fn gpuSeconds(ch: *const Chunk) f64 {
+        return ch.gpu_s + ch.liveGpu();
+    }
+
+    /// Seconds the buffers waited to start after both their commit and the previous buffer's end.
+    pub fn lateSeconds(ch: *const Chunk) f64 {
+        return ch.late_s + ch.liveLate();
+    }
+
+    fn liveGpu(ch: *const Chunk) f64 {
         var t: f64 = 0;
         for (ch.cbs[0..ch.n]) |cb| t += cb.gpuSeconds();
         return t;
     }
 
-    /// Seconds the buffers waited to start after both their commit and the previous buffer's end.
-    pub fn lateSeconds(ch: *const Chunk) f64 {
+    fn liveLate(ch: *const Chunk) f64 {
         var t: f64 = 0;
         for (ch.cbs[0..ch.n], ch.at[0..ch.n], 0..) |cb, at, k| {
             const ready = if (k == 0) at else @max(at, ch.cbs[k - 1].gpuEnd());
@@ -59,9 +112,91 @@ pub const Chunk = struct {
     }
 };
 
-pub fn submit(cb: mtl.CommandBuffer) !void {
-    cb.commit();
-    return submitted(cb);
+comptime {
+    std.debug.assert(Chunk.cap >= 2 + host.engram_host.max_layers);
+}
+
+/// Whether a buffer holding `used` constants must split before a group binding `next` more.
+pub fn crowded(used: usize, next: usize, budget: usize) bool {
+    if (budget == 0 or used == 0) return false;
+    return used >= budget / 2 or used +| next >= budget * 7 / 8;
+}
+
+test "dsv41 metal prompt chunk: a layer's constants never reach the page cap" {
+    // metal4.max_pages (32) * metal4.page_bytes (256 KiB): the cap pageAt panics at
+    const budget: usize = 8192 << 10;
+    const layer: usize = 1536 << 10; // one layer's constants at the default chunk
+
+    // an empty buffer, or a build without Metal 4, never splits
+    try std.testing.expect(!crowded(0, 1 << 30, budget));
+    try std.testing.expect(!crowded(1 << 30, 1 << 30, 0));
+
+    // the half-budget backstop: below it a group starts, so it may bind up to half the budget
+    try std.testing.expect(!crowded(budget / 2 - 1, 0, budget));
+    try std.testing.expect(crowded(budget / 2, 0, budget));
+    try std.testing.expect(crowded(budget - 1, 0, budget));
+
+    // the seven-eighths predictor: under half the budget, a group that would cross it splits
+    try std.testing.expect(!crowded(budget / 2 - 1, budget * 3 / 8, budget));
+    try std.testing.expect(crowded(budget / 2 - 1, budget * 3 / 8 + 1, budget));
+
+    // the add saturates: an absurd `next` cannot wrap back under the budget and skip the split
+    try std.testing.expect(crowded(budget / 2 - 1, std.math.maxInt(usize), budget));
+
+    // 40 layers at the widest served chunk: the buffer splits, and no group starts near the cap
+    var used: usize = 0;
+    var last: usize = 0;
+    var splits: usize = 0;
+    for (0..40) |_| {
+        if (crowded(used, last, budget)) {
+            used = 0;
+            last = 0;
+            splits += 1;
+        }
+        try std.testing.expect(used + layer < budget);
+        used += layer;
+        last = layer;
+    }
+    try std.testing.expect(splits > 0);
+}
+
+test "dsv41 metal prompt chunk: a flushed set keeps its seconds once" {
+    var ch: Chunk = .{};
+    // no buffer is open and none is committed, so the banked totals stand alone
+    try std.testing.expectEqual(@as(usize, 0), ch.n);
+    try std.testing.expectEqual(@as(f64, 0), ch.gpuSeconds());
+    try std.testing.expectEqual(@as(f64, 0), ch.lateSeconds());
+    try std.testing.expectEqual(@as(usize, 0), ch.used());
+    // a group that began on an empty buffer records nothing rather than underflowing
+    ch.spent(4096);
+    try std.testing.expectEqual(@as(usize, 0), ch.last);
+}
+
+test "dsv41 metal prompt chunk: the decoder's saturated cone splits its buffer" {
+    // the decoder's 20 layers at the widest cone any prompt reaches, layer k binding 255 + (19 - k) * 127 rows
+    const budget: usize = 8192 << 10;
+    var used: usize = 0;
+    var last: usize = 0;
+    var splits: usize = 0;
+    var total: usize = 0;
+    for (0..20) |k| {
+        const rows = 255 + (19 - k) * 127;
+        const group = 18 * 1024 + rows * 460; // a modelled 18 KiB a layer plus 460 bytes a row
+        // no group may reach the half-budget backstop, or one could start past it
+        try std.testing.expect(group < budget / 2);
+        if (crowded(used, last, budget)) {
+            used = 0;
+            last = 0;
+            splits += 1;
+        }
+        try std.testing.expect(used + group < budget);
+        used += group;
+        last = group;
+        total += group;
+    }
+    // the cone binds more than one buffer's worth, so the split has to fire
+    try std.testing.expect(total > budget);
+    try std.testing.expect(splits > 0);
 }
 
 /// Waits for a committed command buffer and reports its failure.
