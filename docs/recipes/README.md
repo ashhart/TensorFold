@@ -53,6 +53,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | SenseNova-Loop-9B | [Native Metal with BF16/AWQ and images; CUDA BF16 text with opt-in MTP](sensenova-loop-9b.md) |
 | Qwen4-35B-A3B | [Which CUDA build serves `qwen4_moe`, measured on one GB10](qwen4-35b-a3b-cuda.md) |
 | Mistral 5 NemoChonk 95B-A7B | [Native Radeon Vulkan (`engines/vulkan_tf`, exact BF16 + MXFP4) and Apple Silicon Metal (`engines/mlx_tf`)](nemochonk-95b.md) |
+| Magenta RealTime 3 (`mrt3_base`) | [Native Metal, BF16 Depthformer + FP32 SpectroStream + MusicCoCa, 48 kHz live jam server](magenta-rt3-metal.md) |
 
 [SoloSpec self-drafting quickstart](solospec-quickstart.md) covers the SoloSpec adapter contract, host gates, and `tensorfold verify` SHA-256 exactness seals and greedy parity checks.
 
