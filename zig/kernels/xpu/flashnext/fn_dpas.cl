@@ -561,7 +561,8 @@ KERNEL(256) void fn_hc_upmix_pre128(global const ushort *ACT, global const ushor
   const float8 g3 = as_float8(intel_sub_group_block_read8((const local uint *)&sig_slm[3][n_loc][s][0]));
   ushort ob[8];
   __attribute__((opencl_unroll_hint)) for (int j = 0; j < 8; j++) {
-    float total = rbf(g0[j] * bf(h0[j]));
+    float total = 0.0f;
+    total += rbf(g0[j] * bf(h0[j]));
     total += rbf(g1[j] * bf(h1[j]));
     total += rbf(g2[j] * bf(h2[j]));
     total += rbf(g3[j] * bf(h3[j]));

@@ -1,15 +1,19 @@
 //! Host tests for opt-in 256-GRF BF16 Q4-G32 prefill GEMMs (`TF_XPU_FAST_PREFILL=1`) and default-off isolation.
 const std = @import("std");
+const core = @import("core");
 const ld = @import("xpu_load.zig");
 const pf = @import("xpu_prefill.zig");
 
 fn toBf16(f: f32) u16 {
-    const bits: u32 = @bitCast(f);
-    return @truncate((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16);
+    return core.bf16_round.bits(f);
 }
 
 fn fromBf16(h: u16) f32 {
     return @bitCast(@as(u32, h) << 16);
+}
+
+fn rbf(f: f32) f32 {
+    return fromBf16(toBf16(f));
 }
 
 /// PF_KPERM: pairs nibble i with nibble i + 4 in each 32-bit word (same permutation in A and B).
@@ -157,4 +161,56 @@ test "flashnext xpu prefill: the kernel sources turn contraction off and compile
     var lines = std.mem.splitScalar(u8, build, '\n');
     while (lines.next()) |line| if (std.mem.indexOf(u8, line, "_fast.cl\", \"") != null) try t.expect(std.mem.indexOf(u8, line, "-cl-mad-enable") == null);
     try t.expect(std.mem.indexOf(u8, @embedFile("fn_prefill_fast_cl"), "void fn_router_dpas_v2(") != null);
+}
+
+test "flashnext xpu prefill: fn_hc_upmix_pre128 matches stock stream sum including all-negative-zero" {
+    const t = std.testing;
+    const stockSum = struct {
+        fn eval(g: [4]f32, h: [4]u16) u16 {
+            var tot: f32 = 0.0;
+            for (0..4) |s| tot += rbf(g[s] * fromBf16(h[s]));
+            return toBf16(tot * 0.25);
+        }
+    }.eval;
+    const pre128Sum = struct {
+        fn eval(g: [4]f32, h: [4]u16) u16 {
+            var total: f32 = 0.0;
+            total += rbf(g[0] * fromBf16(h[0]));
+            total += rbf(g[1] * fromBf16(h[1]));
+            total += rbf(g[2] * fromBf16(h[2]));
+            total += rbf(g[3] * fromBf16(h[3]));
+            return toBf16(total * 0.25);
+        }
+    }.eval;
+
+    // IEEE signed-zero corner: gate=0.5, NORM=-0.0 (0x8000) x4 -> +0.0f seed gives 0x0000 (matching stock).
+    const half_gates = [4]f32{ 0.5, 0.5, 0.5, 0.5 };
+    const neg_zeros = [4]u16{ 0x8000, 0x8000, 0x8000, 0x8000 };
+    const stock_nz = stockSum(half_gates, neg_zeros);
+    const new_nz = pre128Sum(half_gates, neg_zeros);
+    try t.expectEqual(@as(u16, 0x0000), stock_nz);
+    try t.expectEqual(stock_nz, new_nz);
+
+    // Confirm the unseeded order differs on this exact case.
+    const unseeded = toBf16((((rbf(0.5 * fromBf16(0x8000)) + rbf(0.5 * fromBf16(0x8000))) + rbf(0.5 * fromBf16(0x8000))) + rbf(0.5 * fromBf16(0x8000))) * 0.25);
+    try t.expectEqual(@as(u16, 0x8000), unseeded);
+
+    // Exact bit-for-bit equality across signed zeros, subnormals, and randomized finite BF16 streams.
+    const edges = [_]u16{ 0x0000, 0x8000, 0x0001, 0x8001, 0x3f80, 0xbf80, 0x7f7f, 0xff7f };
+    for (edges) |e0| for (edges) |e1| {
+        const h = [4]u16{ e0, e1, e0 ^ 0x8000, e1 ^ 0x8000 };
+        try t.expectEqual(stockSum(half_gates, h), pre128Sum(half_gates, h));
+    };
+    var prng = std.Random.DefaultPrng.init(0x7484_0564);
+    const rng = prng.random();
+    for (0..256) |_| {
+        var g: [4]f32 = undefined;
+        var h: [4]u16 = undefined;
+        for (0..4) |s| {
+            const acc = rbf((rng.float(f32) * 2.0 - 1.0) * 6.0);
+            g[s] = rbf(1.0 / (1.0 + @exp(-acc)));
+            h[s] = toBf16((rng.float(f32) * 2.0 - 1.0) * 4.0);
+        }
+        try t.expectEqual(stockSum(g, h), pre128Sum(g, h));
+    }
 }
