@@ -59,6 +59,8 @@ fn expectBool(o: std.json.ObjectMap, key: []const u8, want: bool) !void {
 }
 
 /// Accepts `MiniMaxH3ImageVAE` at the released decoder and tiling, else an error naming what differs.
+/// The accepted geometry is the published `vae/config.json` of
+/// MiniMaxAI/MiniMax-H3-Image at revision 492fd8c4eca666f1085f57e30738c1e0d86b3439.
 pub fn config(a: std.mem.Allocator, json: []const u8) !Config {
     const doc = std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}) catch return error.H3BadVaeConfig;
     if (doc != .object) return error.H3BadVaeConfig;
