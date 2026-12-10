@@ -4,7 +4,10 @@ pub const config = @import("config.zig");
 pub const names = @import("names.zig");
 pub const stft = @import("stft.zig");
 pub const spm = @import("spm.zig");
+pub const musiccoca_mapper = @import("musiccoca_mapper.zig");
 pub const musiccoca = @import("musiccoca.zig");
+pub const ws = @import("ws.zig");
+pub const studio_ui = @import("studio_ui.zig");
 pub const reference = @import("reference.zig");
 pub const gpu = @import("metal/gpu.zig");
 pub const kernels = @import("metal/kernels.zig");
@@ -20,7 +23,9 @@ test {
     _ = names;
     _ = stft;
     _ = spm;
+    _ = musiccoca_mapper;
     _ = musiccoca;
+    _ = ws;
     _ = reference;
 }
 
