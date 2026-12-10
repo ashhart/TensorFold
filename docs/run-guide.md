@@ -10,6 +10,7 @@ asks before downloading, enters managed `start --check`, serves the model and ch
 
 - [Mac with Apple Silicon](../README.md#mac-with-apple-silicon)
 - [Linux with an NVIDIA GPU](../README.md#linux-with-an-nvidia-gpu)
+- [Linux with an AMD GPU (ROCm / HIP)](../README.md#linux-with-an-amd-gpu-rocm--hip)
 - [Windows with an NVIDIA GPU](../README.md#windows-with-an-nvidia-gpu)
 
 Model weights have their own licenses. Reviewing or benchmarking TensorFold? [Evaluating TensorFold](evaluating.md)
