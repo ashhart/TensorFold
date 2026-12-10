@@ -313,33 +313,7 @@ pub fn Dense(comptime R: type) type {
             return 0;
         }
 
-        pub const Snapshots = struct {
-            pub fn bytes(ptr: *anyopaque, at: u32) u64 {
-                return snapshot.bytes(self(ptr).m, at);
-            }
-
-            pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
-                const x = self(ptr);
-                const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-                const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
-                if ((l.fill orelse l.len) != at) return error.NotAtMark;
-                return @ptrCast(try snapshot.save(x.m, x.e.s, l.slot, at));
-            }
-
-            pub fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anyerror!void {
-                const x = self(ptr);
-                const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
-                const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
-                const state: *const snapshot.Saved = @ptrCast(@alignCast(saved));
-                try snapshot.restore(x.m, x.e.s, l.slot, state);
-                l.len = state.at;
-            }
-
-            pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
-                const x = self(ptr);
-                snapshot.drop(x.m, x.e.s, @ptrCast(@alignCast(saved)));
-            }
-        };
+        pub const Snapshots = snapshot.Hooks(D);
 
         /// Images for a recipe with a tower served with --vision, their spans inside the prompt and the budget.
         fn admitImages(x: *const D, images: []const recipe.Image, p: []const u32) !void {
