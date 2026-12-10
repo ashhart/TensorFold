@@ -35,7 +35,7 @@ pub const Model = struct {
     lr: xlm.Lm,
     arena_bytes: usize, // the tower's and the language model's pass scratch, one allocation
 
-    /// The checkpoint at `dir` on the device (every tensor used), with scratch for `o`'s clips and passes.
+    /// The checkpoint at `dir` on the device (every tensor used, unmapped once put), scratch for `o`'s clips, passes.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, r: *xpu.rt.Runtime, dir: []const u8, c: cfg.Config, o: Options) !*Model {
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
@@ -44,12 +44,13 @@ pub const Model = struct {
         m.st = .{ .gpa = gpa, .r = r };
         errdefer m.st.deinit();
         {
-            var ck = try core.Checkpoint.openModel(gpa, io, dir);
+            var ck = try core.Checkpoint.openModelLazy(gpa, io, dir);
             defer ck.close();
             const src: store.Source = .{ .ck = &ck };
-            m.tw = try tower.Weights.load(gpa, c.audio, src, &m.st, o.group);
+            var up: store.Unmapping(store.Store) = .{ .st = &m.st, .ck = &ck };
+            m.tw = try tower.Weights.load(gpa, c.audio, src, &up, o.group);
             errdefer m.tw.deinit(gpa);
-            m.lw = try lm.Weights.load(gpa, c.text, src, &m.st);
+            m.lw = try lm.Weights.load(gpa, c.text, src, &up);
             errdefer m.lw.deinit(gpa);
             if (ck.unused() != 0) return error.UnexpectedTensors;
         }
