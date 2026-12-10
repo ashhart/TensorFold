@@ -9,7 +9,7 @@ const Engine = engine.Engine;
 /// First tokens a handle names.
 const ring = 1024;
 
-/// The widest verify window: the pending token and 15 drafts (copies from the prompt's own text).
+/// The widest verify window: the pending token and 15 drafts (the MTP layer's, or copies from the context).
 pub const max_rows = engine.window_rows;
 
 /// A stream's place: its sequence's slot, the rows its last verify left uncommitted, where its prompt pass stands.
@@ -17,11 +17,23 @@ const Lane = struct {
     slot: u32,
     pending_rows: ?usize = null,
     fill: ?usize = null, // a prompt pass going a chunk at a time: where its next chunk starts
+    held: [engine.max_drafts]u32 = undefined, // the MTP layer's drafts for the next window
+    held_n: usize = 0,
+    used: usize = 0, // held drafts the last window verified
+    kept: [engine.max_drafts + 1][engine.max_drafts + 1]u32 = @splat(@splat(0)), // windows by drafts, then by kept
+    ms: [2][max_rows + 1]Ms = @splat(@splat(.{})), // TIMING: solo verifies by rows, draft calls by depth
 };
+
+const Ms = struct { n: u32 = 0, ns: u64 = 0 };
+
+fn now() u64 {
+    return @intCast(std.Io.Clock.awake.now(std.Options.debug_io).nanoseconds);
+}
 
 pub const Lanes = struct {
     e: *Engine,
     whole: bool = false, // prompt passes run whole: no other stream's round between chunks (checks compare)
+    drafts: u32 = 0, // the MTP layer's chain a round at most (TF_LING_MTP_DRAFTS); 0: no draft head
     shared: u64 = 0, // forwards that held several streams' windows (checks read it)
     lanes: std.AutoHashMapUnmanaged(*const lanes.Stream, Lane) = .empty,
     drawn: [ring]u32 = undefined,
@@ -51,12 +63,15 @@ pub const Lanes = struct {
         break :vt v;
     };
 
-    /// Round loop facts: exact windows of max_rows (copies), several streams' windows in one forward; no draft head.
+    /// Round loop facts: exact windows of max_rows, several streams' windows in one forward; the MTP layer's chain.
     pub fn facts(self: *const Lanes) lanes.Model {
-        _ = self;
+        const mtp = self.drafts > 0;
         return .{
             .exact_width = max_rows,
             .gpu_tokens = false,
+            .mtp = mtp,
+            .speculate = mtp,
+            .drafts = @max(1, self.drafts),
             .speculate_early = false,
             .hidden_rows = true,
             .batch_rows = engine.shared_rows,
@@ -155,6 +170,7 @@ pub const Lanes = struct {
         const l = try self.seat(s);
         l.pending_rows = null;
         l.fill = null;
+        l.held_n = 0;
         try self.e.begin(s.sampling);
         s.cached = 0;
         return self.resumeFrom(s, ids.len);
@@ -207,10 +223,12 @@ pub const Lanes = struct {
         if (w.parents != null) return error.TreesNotBuilt;
         const rows = w.rows();
         if (rows > max_rows) return error.WindowTooWide;
-        if (w.held > 0) return error.NoHeldDrafts;
+        const l = self.lanes.getPtr(w.stream) orelse return error.UnknownStream;
+        if (w.held > l.held_n or (w.held > 0 and w.tokens.len > 0)) return error.NoHeldDrafts;
         const pos = self.e.pos();
         for (w.positions, 0..) |p, r| if (p != pos + 1 + r) return error.PositionMismatch;
-        const drafts = w.tokens;
+        const drafts = if (w.held > 0) l.held[0..w.held] else w.tokens;
+        l.used = w.held;
         ids[0] = w.pending;
         @memcpy(ids[1..][0..drafts.len], drafts);
         return ids[0..rows];
@@ -224,7 +242,10 @@ pub const Lanes = struct {
             const l = try self.bind(w.stream, null);
             var ids: [max_rows]u32 = undefined;
             const got = try self.windowIds(w, &ids);
+            const t0 = now();
             try self.e.verify(got, o.sampled[0..got.len]);
+            l.ms[0][got.len].n += 1;
+            l.ms[0][got.len].ns += now() - t0;
             @memcpy(o.drafts[0 .. got.len - 1], got[1..]);
             l.pending_rows = got.len;
         }
@@ -254,21 +275,50 @@ pub const Lanes = struct {
         for (windows, paths) |w, path| {
             if (path.len == 0) return error.EmptyPath;
             for (path, 0..) |r, i| if (r != i) return error.TreesNotBuilt;
-            _ = try self.bind(w.stream, path.len);
+            const l = try self.bind(w.stream, path.len);
+            if (l.used > 0) l.kept[l.used][@min(path.len - 1, l.used)] += 1;
+            l.used = 0;
         }
     }
 
-    /// No draft head is loaded (facts' mtp is false): the round loop never asks; refused by name if it does.
+    /// The MTP layer reads each stream's kept rows (the prompt's last row the first time) and chains its drafts.
     fn draftFn(ptr: *anyopaque, requests: []const be.DraftRequest) anyerror!void {
-        _ = ptr;
-        _ = requests;
-        return error.NoDraftHead;
+        const self = of(ptr);
+        if (self.drafts == 0) return error.NoDraftHead;
+        for (requests) |r| {
+            if (r.lanes != null) return error.TreesNotBuilt;
+            const l = try self.bind(r.stream, if (r.rows) |rows| rows.len else null);
+            if (r.position != self.e.pos() + 1) return error.PositionMismatch;
+            var first: [1]u32 = undefined;
+            const follow = if (r.rows) |rows| f: {
+                for (rows, 0..) |row, i| if (row != i) return error.TreesNotBuilt;
+                break :f r.follow[0..rows.len];
+            } else f: {
+                first[0] = switch (r.first orelse return error.NoFirstToken) {
+                    .handle => |h| self.drawn[h % ring],
+                    .value => |v| v,
+                };
+                break :f &first;
+            };
+            const depth = @min(r.depth, self.drafts);
+            const t0 = now();
+            try self.e.draft(follow, depth, &l.held);
+            l.ms[1][depth].n += 1;
+            l.ms[1][depth].ns += now() - t0;
+            l.held_n = depth;
+        }
     }
 
     /// The stream left the rounds: its sequence freed (slot 0 stays for the next stream).
     fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
         const self = of(ptr);
         const kv = self.lanes.fetchRemove(s) orelse return;
+        if (self.drafts > 0) for (kv.value.kept, 0..) |k, d| if (d > 0 and std.mem.max(u32, k[0 .. d + 1]) > 0) {
+            std.log.info("ling mtp: {d} drafts: windows by drafts kept 0..{d}: {any}", .{ d, d, k[0 .. d + 1] });
+        };
+        for (kv.value.ms, 0..) |row, kind| for (row, 0..) |m, n| if (m.n > 0) {
+            std.log.info("ling mtp timing: {s} {d}: {d} calls, {d:.3} ms", .{ if (kind == 0) "verify rows" else "draft depth", n, m.n, @as(f64, @floatFromInt(m.ns)) / @as(f64, @floatFromInt(m.n)) / 1e6 });
+        };
         self.e.release(kv.value.slot);
         if (self.lanes.count() == 0) self.e.idle() catch |err| std.log.err("the other ranks' idle step: {s}", .{@errorName(err)});
     }

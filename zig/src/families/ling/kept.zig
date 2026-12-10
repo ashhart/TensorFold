@@ -11,9 +11,21 @@ const cache_row = @import("state.zig").cache_width * 2;
 /// A kept state: its KDA part and cache rows in `buf`, and the host fields beside it.
 pub const Snap = struct { buf: cuda.DeviceBuffer, pos: usize, cur: []u1 };
 
-/// Bytes a State kept at `at` holds: conv windows, each KDA layer's committed state, the rows below `at`.
-pub fn bytes(st: *const fw.State, at: usize) usize {
-    return st.keptHead() + st.mla_layers * at * cache_row;
+/// Bytes a sequence kept at `at` holds: its KDA part, its cache rows below `at`, and the MTP layer's rows and held row.
+pub fn bytes(q: *const engine.Seq, at: usize) usize {
+    const st = &q.st;
+    const mtp = if (q.hd != null) at * cache_row + (q.hold.?.len) else 0;
+    return st.keptHead() + st.mla_layers * at * cache_row + mtp;
+}
+
+/// The MTP layer's rows below `at` and its held row between the sequence and a kept buffer, after the backbone's.
+fn mtpCopy(e: *const Engine, q: *const engine.Seq, kept: u64, at: usize, out: bool) !void {
+    const h = q.hd orelse return;
+    const base = kept + q.st.keptHead() + q.st.mla_layers * at * cache_row;
+    const rows = at * cache_row;
+    const hold = q.hold.?;
+    if (rows > 0) try (if (out) e.copy(base, h.cacheAt(0), rows) else e.copy(h.cacheAt(0), base, rows));
+    try (if (out) e.copy(base + rows, hold.ptr, hold.len) else e.copy(hold.ptr, base + rows, hold.len));
 }
 
 /// The State's KDA part into `kept` (out) or back from it: conv windows, the KDA copies `cur` names.
@@ -45,10 +57,11 @@ pub fn keep(e: *Engine) !u64 {
     if (e.lead) try e.dropped.ensureTotalCapacity(e.gpa, e.dropped.items.len + e.snaps.count() + 1); // dropState's room
     const cur = try e.gpa.dupe(u1, q.st.cur);
     errdefer e.gpa.free(cur);
-    var buf = try cuda.DeviceBuffer.alloc(e.d, bytes(&q.st, q.st.pos));
+    var buf = try cuda.DeviceBuffer.alloc(e.d, bytes(q, q.st.pos));
     errdefer if (weights.drains(e.stream)) buf.free(); // else leaked: the copy into it may be queued
     try headCopy(e, &q.st, buf.ptr, q.st.cur, true);
     try rowsCopy(e, &q.st, buf.ptr, q.st.pos, true);
+    try mtpCopy(e, q, buf.ptr, q.st.pos, true);
     try e.stream.synchronize();
     try e.sendOn(e.slot, .{ .kind = @backingInt(@import("tp.zig").Kind.keep_state), .a = e.next_snap }, &.{});
     const id = e.next_snap;
@@ -63,6 +76,11 @@ pub fn restore(e: *Engine, id: u64) !void {
     const q = e.cur;
     try headCopy(e, &q.st, s.buf.ptr, s.cur, false);
     try rowsCopy(e, &q.st, s.buf.ptr, s.pos, false);
+    try mtpCopy(e, q, s.buf.ptr, s.pos, false);
+    if (q.hd) |*h| {
+        try h.setPos(e.stream, s.pos - 1); // the held row's position: the next chunk reads it with its first token
+        q.rows = q.hold.?.ptr;
+    }
     @memcpy(q.st.cur, s.cur);
     q.st.pending = 0;
     q.st.prompt = false;

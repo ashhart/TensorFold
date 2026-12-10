@@ -16,7 +16,16 @@ pub const default_context: i64 = 8192;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = engine.prompt_rows;
 
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, room: ?Room = null };
+pub const Options = struct {
+    context: usize,
+    drafts: bool,
+    segments: usize = 1,
+    slide: bool = false,
+    room: ?Room = null,
+    mtp_drafts: ?u32 = null, // --mtp-drafts: the MTP layer's drafts a round (null: mtp_default)
+};
+
+const mtp_default = @import("mtp.zig").default_drafts;
 
 /// The server's reading of this rank's room after its load (the budget streams are admitted by); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
@@ -52,7 +61,7 @@ pub const explains_open = true;
 
 /// Bytes this rank's weights take on its GPU, for the server's admission: weights.load's buffers, from the headers.
 pub fn weightShare(a: std.mem.Allocator, io: std.Io, dir: []const u8, total: u64, drafts: bool, rank: u32, world: u32) u64 {
-    _ = drafts; // drafts come from the prompt's text: the MTP layer is never loaded
+    _ = drafts; // a TFQ6 rank's half of every file counts the MTP layer either way
     _ = rank; // the established TF_LING_RANK / TF_LING_WORLD placement also drives open
     _ = world;
     const p = tp.place(tp.env) catch return total;
@@ -66,7 +75,10 @@ pub fn admit(o: Options) !void {
     if (o.context > engine.native_window) return error.LingContext;
 }
 
-pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
+pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, opts: Options) !Loaded {
+    var o = opts;
+    o.mtp_drafts = o.mtp_drafts orelse mtp_default;
+    if (o.mtp_drafts.? > engine.max_drafts) return error.BadMtpDrafts;
     _ = kernels; // our own kernels: a captured set is not used
     try admit(o);
     const p = try tp.place(tp.env);
@@ -91,7 +103,11 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
     own.* = .{ .gpa = gpa, .e = undefined };
     if (p.world > 1) own.group = try tp.group(io, p);
     errdefer if (own.group) |*g| g.close();
-    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{ .capacity = capacity(o.context), .group = if (own.group) |*g| g else null });
+    own.e = try engine.Engine.init(gpa, io, ctx.d, ctx, dir, .{
+        .capacity = capacity(o.context),
+        .group = if (own.group) |*g| g else null,
+        .mtp = o.drafts and o.mtp_drafts.? > 0,
+    });
     errdefer own.e.deinit();
     var peer: ?Peer = null;
     if (own.group) |*g| {
@@ -117,7 +133,7 @@ fn openRank(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         }
         own.e.asleep = cuda.tp_watch.open(); // the other ranks begin asleep: the first step wakes them
     }
-    own.lanes = .{ .e = own.e };
+    own.lanes = .{ .e = own.e, .drafts = if (own.e.mtp != null) o.mtp_drafts.? else 0 };
     return .{
         .backend = own.lanes.backend(),
         .facts = own.lanes.facts(),
@@ -139,6 +155,8 @@ fn digest(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options, bytes
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     h.update(text);
     h.update(std.mem.asBytes(&[_]u64{o.context}));
+    const mtp = o.drafts and (o.mtp_drafts orelse 1) > 0; // the MTP layer loaded
+    h.update(&[_]u8{@intFromBool(mtp)});
     h.update(&try core.checkpoint_identity.identity(gpa, io, dir)); // the index, each shard's name, size and header
     h.update(&bytes);
     return h.finalResult();
@@ -222,7 +240,8 @@ pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.Quant => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): the log names what config.json has",
         error.LingFormat => "Ling-3.1 on CUDA reads EXL3 packs (and bf16 for checks): FP8 and NVFP4 checkpoints are not loaded yet",
         error.LingContext => "Ling-3.1 on CUDA serves up to its native 262,144 positions: lower --context (YaRN past it is not built here)",
-        error.NoDraftHead => "Ling-3.1 on CUDA drafts from the prompt's own text only: its MTP layer is not loaded yet",
+        error.NoDraftHead => "this Ling checkpoint has no MTP layer, or it is not loaded: drafts come from the context",
+        error.BadMtpDrafts => "--mtp-drafts: the MTP layer's drafts a round, 0 to 6",
         error.InfiniteBiasPair => "a MoE layer's expert_bias puts +inf and -inf in one routing group (it scores NaN): the log names it",
         error.QuantizedRouter => "Ling-3.1's routing kernels read a bf16 router (mlp.gate): this checkpoint quantized it",
         error.PromptTooLong => "the prompt and its reply exceed the window: raise --context",

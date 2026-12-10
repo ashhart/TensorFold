@@ -21,7 +21,7 @@ pub const Graphs = struct {
     pub fn create(gpa: std.mem.Allocator, d: *const cuda.Driver) !?*Graphs {
         const g = try gpa.create(Graphs);
         g.* = .{ .gpa = gpa, .eng = .{ .d = d }, .cache = undefined };
-        g.cache = cuda.graph_cache.Cache(Key).init(gpa, g.eng.engine(), .{ .max = 24 });
+        g.cache = cuda.graph_cache.Cache(Key).init(gpa, g.eng.engine(), .{ .max = 48 }); // windows and MTP steps
         g.cache.name = "ling windows";
         return g;
     }
@@ -83,7 +83,7 @@ pub fn run(graphs: ?*Graphs, f: fw.Forward, segs: []const fw.Seg, ids: []const i
 }
 
 /// The chunk count a graph of `rows` rows at `st`'s position runs (0 without MLA layers): a multiple of `bucket`.
-fn chunks(f: fw.Forward, st: *const fw.State, rows: usize) usize {
+pub fn chunks(f: fw.Forward, st: *const fw.State, rows: usize) usize {
     if (f.g.mla_layers == 0) return 0;
     return @min(f.b.nch, std.mem.alignForward(usize, latent.chunksFor(st.pos + rows), bucket));
 }

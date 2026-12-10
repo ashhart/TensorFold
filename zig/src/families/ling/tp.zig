@@ -8,7 +8,20 @@ pub const Link = glm.follow.Link;
 pub const Header = glm.follow.Header;
 
 /// The steps rank 1 replays, in rank 0's order (Header.kind).
-pub const Kind = enum(u32) { begin = 1, restore, chunk, verify, shared, keep, keep_state, drop, release, idle, end };
+pub const Kind = enum(u32) {
+    begin = 1,
+    restore,
+    chunk,
+    verify,
+    shared,
+    keep,
+    keep_state,
+    drop,
+    release,
+    idle,
+    end,
+    draft,
+};
 
 /// This rank's place: TF_LING_RANK of TF_LING_WORLD (both unset: one GPU).
 pub const Place = struct { rank: u32, world: u32 };
@@ -62,7 +75,7 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
     while (true) {
         const step = try l.receive();
         const h = step.h;
-        if (h.kind < 1 or h.kind > @backingInt(Kind.end)) return error.BadStep;
+        if (h.kind < 1 or h.kind > @backingInt(Kind.draft)) return error.BadStep;
         const kind: Kind = @fromBackingInt(@intCast(h.kind));
         switch (kind) {
             .drop, .idle, .end, .shared, .release => {},
@@ -92,6 +105,10 @@ pub fn follow(e: *engine.Engine, io: std.Io) !void {
                 try e.verifyShared(parts[0..k]);
             },
             .keep => try e.keep(@intCast(h.a)),
+            .draft => {
+                if (h.a > engine.max_drafts) return error.BadStep;
+                try e.draft(step.ids, @intCast(h.a), out[0..@intCast(h.a)]);
+            },
             .keep_state => if (try e.keepState() != h.a) return error.RanksOutOfStep,
             .drop => for (step.ids) |id| e.dropState(id),
             .release => e.release(h.slot),
