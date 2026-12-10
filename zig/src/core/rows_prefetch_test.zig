@@ -202,14 +202,9 @@ test "prefetch: an unfinished asynchronous seed has no state or reader after reo
         defer gate.release.store(true, .release);
         x.r.file_io = gate.io();
         _ = try request(a, &x.s, &x.f, turn1, 1400);
-        // `step` streams on its caller, so the stage runs beside the held writer; the drain abandons it mid-stream.
-        const stager = try std.Thread.spawn(.{}, struct {
-            fn run(r: *rows.Rows) void {
-                _ = rows.write.step(r);
-            }
-        }.run, .{x.r});
-        defer stager.join();
-        defer gate.release.store(true, .release); // frees the worker before the join above unwinds
+        // One zero-budget slice hands file 0 to the held writer; drain then abandons the unfinished seed at deadline.
+        try t.expect(rows.write.stepBudget(x.r, 0));
+        try t.expect(x.r.sliced.active != null);
         try fixture.Gate.wait(&gate.entered);
         try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
         const left = rows.write.drain(x.r, rows.write.nowNs() + 20 * std.time.ns_per_ms);
