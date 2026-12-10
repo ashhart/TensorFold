@@ -1,4 +1,4 @@
-//! dots.mocr's tf_dots_qkv_rope (q|k|v bias, Torch-order RoPE, 12/2 heads of 128) and its control, against float64.
+//! BF16 q|k|v rotary at head dim 128 with and without a projection bias, against float64.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -13,26 +13,49 @@ const bfr = core.bf16_round;
 
 const hd = 128;
 const half = hd / 2;
-const h = 12; // dots.mocr's query heads
-const hk = 2; // and its KV heads
-const heads = h + 2 * hk;
-const theta: f32 = 1e6;
-const top = 131071; // the last position of max_position_embeddings 131,072
+const dots_h = 12; // dots.mocr's query heads
+const dots_hk = 2; // and its KV heads
+const dots_heads = dots_h + 2 * dots_hk;
+const dots_theta: f32 = 1e6;
+const dots_top = 131071; // the last position of max_position_embeddings 131,072
 /// Rows 0 to 3's positions: the largest angle first, then HF's first rows and a page boundary.
-const special = [_]i32{ top, 0, 1, 4096 };
+const special = [_]i32{ dots_top, 0, 1, 4096 };
 /// CUDA's cosf and sinf (no fast math) are within 2 fp32 ulps: the reference allows 4 either side.
 const trig_ulps = 4;
 
 /// A registration: its name, symbol, and whether it is the planted control (from the contract_controls image).
-pub const Form = struct { name: []const u8, sym: [:0]const u8, control: bool = false };
+pub const Form = struct {
+    name: []const u8,
+    sym: [:0]const u8,
+    control: bool = false,
+    h: usize = dots_h,
+    hk: usize = dots_hk,
+    bias: bool = true,
+    theta: f32 = dots_theta,
+    top: u32 = dots_top,
+    served: []const c.Shape = &dots_served,
+
+    fn heads(f: Form) usize {
+        return f.h + 2 * f.hk;
+    }
+};
 
 pub const forms = [_]Form{
     .{ .name = "cuda dots_mocr tf_dots_qkv_rope (q|k|v bias, Torch-order RoPE, 12/2 heads of 128)", .sym = "tf_dots_qkv_rope" },
     .{ .name = "control: dots.mocr's q|k|v RoPE with the rotation's two fp32 products rounded once", .sym = "tf_ctl_dots_qkv_rope", .control = true },
+    .{ .name = "cuda Nanbeige 48/8 biasless qkv rotary", .sym = "tf_dense_qkv_rope_128", .h = 48, .hk = 8, .bias = false, .theta = 120000000, .top = 8191, .served = &nanbeige_served },
+    .{ .name = "control: Nanbeige 48/8 rotary products round together", .sym = "tf_ctl_dense_qkv_rope_128", .control = true, .h = 48, .hk = 8, .bias = false, .theta = 120000000, .top = 8191, .served = &nanbeige_served },
 };
 
 /// Shape: rows x query heads (n) x the terms each sum adds (k: acc and bias).
-const served = [_]c.Shape{ .{ .rows = 1, .n = h, .k = 2 }, .{ .rows = 16, .n = h, .k = 2 }, .{ .rows = 128, .n = h, .k = 2 }, .{ .rows = 1024, .n = h, .k = 2 } };
+const dots_served = [_]c.Shape{ .{ .rows = 1, .n = dots_h, .k = 2 }, .{ .rows = 16, .n = dots_h, .k = 2 }, .{ .rows = 128, .n = dots_h, .k = 2 }, .{ .rows = 1024, .n = dots_h, .k = 2 } };
+
+const nanbeige_served = [_]c.Shape{
+    .{ .rows = 1, .n = 48, .k = 1 },
+    .{ .rows = 16, .n = 48, .k = 1 },
+    .{ .rows = 128, .n = 48, .k = 1 },
+    .{ .rows = 1024, .n = 48, .k = 1 },
+};
 
 fn depth(_: c.Shape) usize {
     return 1; // acc + bias: one fp32 add
@@ -40,7 +63,14 @@ fn depth(_: c.Shape) usize {
 
 /// Gates 1 and 3 check every output exactly at Torch's rounding points; gate 4 at position 0 sees t, one rounding.
 pub fn spec(f: Form) c.Spec {
-    return .{ .name = f.name, .accum = .f32, .depth = depth, .out = .bf16, .served = &served };
+    return .{
+        .name = f.name,
+        .accum = .f32,
+        .depth = depth,
+        .out = .bf16,
+        .served = f.served,
+        .sums = if (f.bias) .{} else .{ .why = "position zero stores one accumulator rounded to BF16" },
+    };
 }
 
 /// x rounded to fp32 (float64 then fp32 equals one fp32 rounding of + and x) and then to bf16, as the kernel stores.
@@ -92,25 +122,25 @@ pub const Rope = struct {
     pub fn prepare(self: *Rope, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
-        if (shape.rows == 0 or shape.n != h or shape.k != 2) return false;
+        if (shape.rows == 0 or shape.n != self.f.h or shape.k != (if (self.f.bias) @as(usize, 2) else 1)) return false;
         const a = self.arena.allocator();
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         const r = shape.rows;
         self.rows = r;
-        const w = heads * hd;
+        const w = self.f.heads() * hd;
         const inv = try a.alloc(f32, half);
-        for (inv, 0..) |*v, i| v.* = 1 / std.math.pow(f32, theta, @as(f32, @floatFromInt(2 * i)) / hd); // HF's f32 inv_freq
+        for (inv, 0..) |*v, i| v.* = 1 / std.math.pow(f32, self.f.theta, @as(f32, @floatFromInt(2 * i)) / hd); // HF's f32 inv_freq
         self.pos = try a.alloc(i32, r);
-        for (self.pos, 0..) |*p, i| p.* = if (fill == .stress) 0 else if (i < special.len) special[i] else @intCast(rng.uintAtMost(u32, top));
+        for (self.pos, 0..) |*p, i| p.* = if (fill == .stress) 0 else if (i < special.len) (if (i == 0) @intCast(self.f.top) else special[i]) else @intCast(rng.uintAtMost(u32, self.f.top));
         self.acc = try a.alloc(f32, r * w);
-        self.bias = try a.alloc(u16, w);
+        self.bias = try a.alloc(u16, if (self.f.bias) w else 0);
         for (self.acc, 0..) |*v, i| v.* = rng.floatNorm(f32) * (if (i % 37 == 0) @as(f32, 64) else 2);
         for (self.bias) |*v| v.* = bfr.bits(rng.floatNorm(f32) * 0.5);
         switch (fill) {
             .random => {},
             .nonfinite => self.plant(),
-            .stress => stress(self.acc, self.bias, rng),
+            .stress => if (self.f.bias) stress(self.acc, self.bias, rng),
         }
         self.cs = try a.alloc([2]f64, r * half);
         self.sn = try a.alloc([2]f64, r * half);
@@ -120,17 +150,19 @@ pub const Rope = struct {
             self.sn[row * half + j] = trig(@sin(@as(f64, angle)));
         };
         self.dev.acc = try self.rig.input(std.mem.sliceAsBytes(self.acc));
-        self.dev.bias = try self.rig.input(std.mem.sliceAsBytes(self.bias));
+        if (self.f.bias) self.dev.bias = try self.rig.input(std.mem.sliceAsBytes(self.bias));
         self.dev.inv = try self.rig.input(std.mem.sliceAsBytes(inv));
         self.dev.pos = try self.rig.input(std.mem.sliceAsBytes(self.pos));
-        self.dev.q = try self.rig.output(r * h * hd * 2);
-        self.dev.kv = try self.rig.output(r * 2 * hk * hd * 2);
+        self.dev.q = try self.rig.output(r * self.f.h * hd * 2);
+        self.dev.kv = try self.rig.output(r * 2 * self.f.hk * hd * 2);
         return true;
     }
 
     /// NaN in a q head's first half (row 0) and a v head (row 3); both infinities in row 3's k head; -Inf in a v bias.
     fn plant(self: *Rope) void {
-        const w = heads * hd;
+        const w = self.f.heads() * hd;
+        const h = self.f.h;
+        const hk = self.f.hk;
         const put = [_]struct { usize, f32 }{
             .{ 3, std.math.nan(f32) },
             .{ w + hd + 70, std.math.inf(f32) },
@@ -142,25 +174,29 @@ pub const Rope = struct {
         for (put) |p| if (p[0] < self.acc.len) {
             self.acc[p[0]] = p[1];
         };
-        self.bias[(h + hk + 1) * hd + 9] = bfr.bits(-std.math.inf(f32));
+        if (self.f.bias) self.bias[(h + hk + 1) * hd + 9] = bfr.bits(-std.math.inf(f32));
     }
 
     pub fn run(self: *Rope) !void {
         var a: cuda.Args = .{};
-        inline for (.{ "acc", "bias", "inv", "pos", "q", "kv" }) |name| a.add(@field(self.dev, name));
-        a.add(@as(c_int, h));
-        a.add(@as(c_int, hk));
-        const grid: cuda.launch.Dim3 = .{ .x = @intCast(self.rows), .y = heads, .z = 1 };
+        a.add(self.dev.acc);
+        if (self.f.bias) a.add(self.dev.bias);
+        inline for (.{ "inv", "pos", "q", "kv" }) |name| a.add(@field(self.dev, name));
+        a.add(@as(c_int, @intCast(self.f.h)));
+        a.add(@as(c_int, @intCast(self.f.hk)));
+        const grid: cuda.launch.Dim3 = .{ .x = @intCast(self.rows), .y = @intCast(self.f.heads()), .z = 1 };
         try cuda.launch.launch(self.fn_, .{ .grid = grid, .block = .{ .x = half } }, self.rig.s, &a);
         try self.rig.s.synchronize();
     }
 
     pub fn count(self: *Rope) usize {
-        return self.rows * heads * hd;
+        return self.rows * self.f.heads() * hd;
     }
 
     /// Output i's row, head (q, then k, then v) and dim: Q's rows [rows][h], then KV's [rows][k hk | v hk].
     fn at(self: *const Rope, i: usize) struct { row: usize, head: usize, d: usize } {
+        const h = self.f.h;
+        const hk = self.f.hk;
         const nq = self.rows * h * hd;
         if (i < nq) return .{ .row = i / (h * hd), .head = i / hd % h, .d = i % hd };
         const k = i - nq;
@@ -169,7 +205,9 @@ pub const Rope = struct {
 
     /// t = bf16(acc + bias) at a row's column, its sum in `sim`'s accumulator or fp32.
     fn t(self: *const Rope, sim: Sim, row: usize, col: usize) f64 {
-        const terms = [2]f64{ self.acc[row * heads * hd + col], bfr.value(self.bias[col]) };
+        const acc = self.acc[row * self.f.heads() * hd + col];
+        if (!self.f.bias) return b16(acc);
+        const terms = [2]f64{ acc, bfr.value(self.bias[col]) };
         return b16(if (sim) |s| rows_.sumIn(s.acc, s.order, &terms) else terms[0] + terms[1]);
     }
 
@@ -177,7 +215,7 @@ pub const Rope = struct {
     fn want(self: *const Rope, sim: Sim, i: usize, ci: usize, si: usize, torch: bool) f64 {
         const o = self.at(i);
         const base = o.head * hd;
-        if (o.head >= h + hk) return self.t(sim, o.row, base + o.d);
+        if (o.head >= self.f.h + self.f.hk) return self.t(sim, o.row, base + o.d);
         const j = o.d % half;
         const x = o.row * half + j;
         return rotate(self.t(sim, o.row, base + j), self.t(sim, o.row, base + j + half), o.d >= half, self.cs[x][ci], self.sn[x][si], torch);
@@ -187,8 +225,8 @@ pub const Rope = struct {
         for (out, 0..) |*v, i| v.* = self.want(sim, i, 0, 0, true);
         if (mag) |m| for (m, 0..) |*v, i| {
             const o = self.at(i);
-            const col = o.row * heads * hd + o.head * hd + o.d;
-            v.* = @abs(self.acc[col]) + @abs(bfr.value(self.bias[o.head * hd + o.d]));
+            const col = o.row * self.f.heads() * hd + o.head * hd + o.d;
+            v.* = @abs(self.acc[col]) + (if (self.f.bias) @abs(bfr.value(self.bias[o.head * hd + o.d])) else 0);
         };
     }
 
@@ -227,7 +265,7 @@ pub const Rope = struct {
 fn stress(acc: []f32, bias: []u16, rng: std.Random) void {
     const sign = [2]f32{ 1, -1 };
     for (bias, 0..) |*v, col| v.* = bfr.bits(-sign[col % 2] * 0x1p20);
-    for (acc, 0..) |*v, i| v.* = sign[i % (heads * hd) % 2] * (0x1p20 + @as(f32, @floatFromInt(1 + rng.uintLessThan(u32, 127))));
+    for (acc, 0..) |*v, i| v.* = sign[i % (dots_heads * hd) % 2] * (0x1p20 + @as(f32, @floatFromInt(1 + rng.uintLessThan(u32, 127))));
 }
 
 /// The kernel and its control, registered onto `kernels`; the control from the contract_controls image `ctl`.
@@ -258,7 +296,7 @@ test "Torch's order differs from one rounding of the rotation's fp32 sum, so the
     for (0..4096) |_| {
         const a = b16(rng.floatNorm(f64) * 2);
         const b = b16(rng.floatNorm(f64) * 2);
-        const angle: f32 = @as(f32, @floatFromInt(rng.uintAtMost(u32, top))) * 1e-3;
+        const angle: f32 = @as(f32, @floatFromInt(rng.uintAtMost(u32, dots_top))) * 1e-3;
         const cs = b16(@cos(@as(f64, angle)));
         const sn = b16(@sin(@as(f64, angle)));
         for ([_]bool{ false, true }) |upper| differ += @intFromBool(rotate(a, b, upper, cs, sn, true) != rotate(a, b, upper, cs, sn, false));
@@ -281,7 +319,7 @@ test "gate 4's stress sums: exact in fp32, an fp16 overflow, and bf16 losing d" 
 }
 
 test "served shapes are dots.mocr's layout, and the special positions fit its context" {
-    for (served) |s| try std.testing.expect(s.n == h and s.k == 2);
-    for (special) |p| try std.testing.expect(p >= 0 and p <= top);
-    try std.testing.expectEqual(@as(usize, 2048), heads * hd);
+    for (dots_served) |s| try std.testing.expect(s.n == dots_h and s.k == 2);
+    for (special) |p| try std.testing.expect(p >= 0 and p <= dots_top);
+    try std.testing.expectEqual(@as(usize, 2048), dots_heads * hd);
 }
