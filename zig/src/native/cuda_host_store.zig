@@ -19,6 +19,7 @@ pub fn open(h: anytype, comptime F: type, gpa: Allocator, loaded: anytype, o: ap
         store.* = pc.Store.init(gpa, copies, rules, if (@hasDecl(F, "snap_slots")) cache else try snaps.cacheBudget(F, loaded.target, cache));
         if (@hasDecl(F, "snap_link")) F.snap_link(loaded.target, store);
         errdefer {
+            if (@hasDecl(F, "snap_link")) F.snap_link(loaded.target, null);
             const disk = store.disk;
             store.deinit();
             if (disk) |rows| rows.deinit();

@@ -258,10 +258,7 @@ pub const Engine = struct {
         e.gpa.free(e.packs.ptrs);
         e.gpa.free(e.packs.bits);
         if (e.drafter) |dr| dr.deinit();
-        var it = e.snaps.valueIterator();
-        while (it.next()) |s| e.freeSnap(s);
-        e.snaps.deinit(e.gpa);
-        if (e.snap_pages) |*p| p.deinit();
+        e.closeSnaps();
         e.dropped.deinit(e.gpa);
         e.shared_buf.free();
         e.freeProfs();
@@ -277,7 +274,7 @@ pub const Engine = struct {
         if (e.pair) |*p| p.deinit();
         e.bp.deinit();
         if (e.pages) |p| p.deinit();
-        for (0..e.seqs.items.len) |i| e.free(i);
+        for (0..e.seqs.items.len) |i| e.freeSeq(i);
         e.seqs.deinit(e.gpa);
         if (e.l2pf) |*p| p.deinit();
         e.w.deinit();
@@ -351,9 +348,26 @@ pub const Engine = struct {
         return slot == 0 or e.keep_seqs or snapshots.residentAt(e, slot);
     }
 
+    fn closeSnaps(e: *Engine) void {
+        var it = e.snaps.valueIterator();
+        while (it.next()) |s| e.freeSnap(s);
+        e.snaps.deinit(e.gpa);
+        e.snaps = .empty;
+        if (e.snap_pages) |*p| {
+            p.deinit();
+            e.snap_pages = null;
+        }
+        e.snap_store = null;
+    }
+
     fn free(e: *Engine, slot: usize) void {
-        const q = e.seqs.items[slot] orelse return;
+        if (e.seqs.items[slot] == null) return;
         snapshots.copyOut(e, @intCast(slot), null);
+        e.freeSeq(slot);
+    }
+
+    fn freeSeq(e: *Engine, slot: usize) void {
+        const q = e.seqs.items[slot] orelse return;
         q.st.deinit();
         held_shares.freeStates(e.gpa, q.more);
         q.cuts.deinit(e.gpa);
@@ -512,4 +526,49 @@ pub const Engine = struct {
 
 test {
     _ = @import("cuda_checkpoint_identity.zig");
+}
+
+test "resident slots: teardown after snaps deinit frees slots without touching freed snaps" {
+    const t = std.testing;
+    const Hooks = struct {
+        var syncs: usize = 0;
+        fn syncStream(_: cuda.abi.Stream) callconv(.c) c_int {
+            syncs += 1;
+            return 0;
+        }
+    };
+    Hooks.syncs = 0;
+    var d: cuda.Driver = undefined;
+    d.api.cuStreamSynchronize = Hooks.syncStream;
+    var e: Engine = undefined;
+    e.gpa = t.allocator;
+    e.d = &d;
+    e.stream = .{ .d = &d, .handle = null };
+    e.snaps = .empty;
+    e.snap_pages = null;
+    e.snap_store = null;
+    e.seqs = .empty;
+    defer e.seqs.deinit(t.allocator);
+    try e.snaps.ensureTotalCapacity(t.allocator, 4);
+    for (0..2) |_| {
+        var st: fw.State = undefined;
+        st.arena.buf = .{ .d = &d, .ptr = 0, .len = 0 };
+        st.gpa = t.allocator;
+        st.cur = &.{};
+        st.caches = &.{};
+        st.rings = &.{};
+        const q = try t.allocator.create(Seq);
+        q.* = .{ .st = st };
+        try e.seqs.append(t.allocator, q);
+    }
+    e.closeSnaps();
+    try t.expectEqual(@as(usize, 0), e.snaps.count());
+    try t.expectEqual(@as(?snapshots.pages.Pool, null), e.snap_pages);
+    try t.expectEqual(@as(?*@import("engine_api").prompt_cache.Store, null), e.snap_store);
+    e.freeSeq(0);
+    try t.expect(e.seqs.items[0] == null);
+    try t.expectEqual(@as(usize, 0), Hooks.syncs);
+    e.free(1);
+    try t.expect(e.seqs.items[1] == null);
+    try t.expectEqual(@as(usize, 1), Hooks.syncs);
 }
