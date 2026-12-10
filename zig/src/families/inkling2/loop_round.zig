@@ -164,6 +164,14 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..rows]));
     try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..n_pieces]));
     try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. groups.len * 2 * max_tiles]));
+    if (chains.len > 1) {
+        var conv: [max_slots * 6]i32 = @splat(0); // convAll's one launch: each stream's rows and slot, its history
+        for (parts[0..chains.len], 0..) |p, i| {
+            conv[i * 4 ..][0..4].* = .{ @intCast(p.row0), @intCast(p.n), @intCast(p.slot), 0 };
+            std.mem.writeInt(u64, std.mem.asBytes(conv[max_slots * 4 + i * 2 ..][0..2]), m.slots[p.slot].hist.ptr, .little);
+        }
+        try m.upload(s, m.s.conv_segs, std.mem.sliceAsBytes(&conv));
+    }
     const split = n_pieces > chains.len; // a split pass's row dots run a call a piece; else one call
     return .{ .parts = parts, .groups = group_buf, .streams = chains.len, .n_groups = groups.len, .rows = rows, .spans = pieces, .n_spans = if (split) n_pieces else 0 };
 }
@@ -385,8 +393,20 @@ fn rowdots(k: *const Kernels, s: cuda.Stream, spans: []const Part, x: u64, w: u6
     for (spans) |p| try ops.rowdot(&k.glue, s, x + p.row0 * c * 2, w, out + p.row0 * out_row, p.n, j, c, out_bf16, sigmoid);
 }
 
-/// A conv site, one launch a stream's rows on its slot; with `record` its history too.
+/// A conv site: one launch over every stream's rows, each on its slot (and with `record`, its history).
 fn convAll(m: *Model, k: *const Kernels, s: cuda.Stream, ps: []const Part, record: bool, visit: u32, site: usize, a: ops.ConvArgs, rb: RowBytes) !void {
+    if (ps.len > 1) {
+        var all = a;
+        m.slot = 0;
+        all.state = m.convOf(visit, site);
+        all.state_stride = @intCast(m.stride() / 4);
+        all.segs = m.s.conv_segs;
+        all.hists = if (record) m.s.conv_segs + max_slots * 16 else 0;
+        all.hist = if (record) m.histOf(visit, site) - m.slots[0].hist.ptr else 0;
+        for (ps) |p| all.rows = @max(all.rows, @as(i32, @intCast(p.n)));
+        m.slot = ps[ps.len - 1].slot;
+        return ops.conv(&k.glue, s, all, ps.len);
+    }
     for (ps) |p| {
         var one = a;
         m.slot = p.slot;

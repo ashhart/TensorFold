@@ -150,7 +150,7 @@ fn replay(exec: abi.GraphExec, _: abi.Stream) callconv(.c) i32 {
 var host: [8][32768]u8 align(16) = undefined;
 var host_live: [8]bool = @splat(false);
 pub var uploads: usize = 0;
-pub var upload_words: [5][32]u8 = undefined;
+pub var upload_words: [6][32]u8 = undefined;
 var tile_counts: [16]usize = @splat(0);
 var tile_groups: usize = 0;
 fn allocateHost(out: *?*anyopaque, bytes: usize, _: c_uint) callconv(.c) i32 {
@@ -171,11 +171,11 @@ fn freeHost(ptr: ?*anyopaque) callconv(.c) i32 {
     unreachable;
 }
 fn uploadHost(dst: u64, ptr: ?*const anyopaque, bytes: usize, _: abi.Stream) callconv(.c) i32 {
-    std.debug.assert(!recording and uploads < 5);
+    std.debug.assert(!recording and uploads < 6);
     var h = std.crypto.hash.sha2.Sha256.init(.{});
     hashValue(&h, [2]u64{ dst, bytes });
     const raw: [*]const u8 = @ptrCast(ptr.?);
-    if (uploads < 4) h.update(raw[0..bytes]);
+    if (uploads < 4 or uploads == 5) h.update(raw[0..bytes]); // 5: several streams' conv table
     if (uploads == 3) {
         const Seg = @import("kernels.zig").Seg;
         const segs: [*]align(1) const Seg = @ptrCast(ptr.?);

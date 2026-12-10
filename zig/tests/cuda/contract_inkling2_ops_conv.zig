@@ -17,8 +17,8 @@ pub const Form = enum { kv_static, kv_dynamic, attn, attn_boundary, mlp };
 /// What a registration reads: the site's output, or the states and the inputs it keeps (hist).
 pub const View = enum { out, state };
 
-/// The served kernel, or the control: every stream reading and writing slot 0's state.
-pub const Fault = enum { none, one_slot };
+/// The served kernel, or a control: all streams on slot 0's state, or all inputs kept in stream 0's history.
+pub const Fault = enum { none, one_slot, one_hist };
 
 fn width(f: Form) usize {
     return if (f == .kv_static or f == .kv_dynamic) ref.kv_width else ref.hidden;
@@ -54,10 +54,10 @@ fn servedAt(comptime C: usize) []const c.Shape {
 }
 
 /// Rows of the call x the site's width x streams (each its rows, its state slot): decode, windows, prompt chunks.
-pub fn convSpec(f: Form, v: View, fault: Fault) c.Spec {
+pub fn convSpec(f: Form, v: View, fault: Fault, own_hist: bool) c.Spec {
     const served = if (width(f) == ref.kv_width) servedAt(ref.kv_width) else servedAt(ref.hidden);
     var s: c.Spec = .{
-        .name = names[@backingInt(f)][@backingInt(v)],
+        .name = if (own_hist) "inkling2 ops tf_ink2_conv k/v static taps, states and inputs kept in each stream's history" else names[@backingInt(f)][@backingInt(v)],
         .accum = if (v == .state and parts(f) == 1) .none else .f32, // a plain site keeps its inputs: no sums
         .depth = depth,
         .out = if (v == .out and mode(f) != 1) .bf16 else .f32,
@@ -67,6 +67,11 @@ pub fn convSpec(f: Form, v: View, fault: Fault) c.Spec {
     };
     if (fault == .one_slot) {
         s.name = "control: inkling2 ops tf_ink2_conv k/v static taps, every stream on slot 0's state";
+        s.served = served[2..4];
+        s.tiles = .{ .{}, .{}, .{} };
+    }
+    if (fault == .one_hist) {
+        s.name = "control: inkling2 ops tf_ink2_conv k/v static taps, every stream's inputs kept in stream 0's history";
         s.served = served[2..4];
         s.tiles = .{ .{}, .{}, .{} };
     }
@@ -87,13 +92,14 @@ pub const Conv = struct {
     resid: []f32 = &.{}, // [rows][C]: the MLP site's input
     state: []f32 = &.{}, // [slots][3][C]
     segs: [][4]i32 = &.{},
+    own_hist: bool = false, // each stream's inputs in its own history (ConvArgs.hists), streams' last first
     args: ops.ConvArgs = undefined,
     streams: usize = 0,
 
     pub const sums = {};
 
     pub fn spec(self: *const Conv) c.Spec {
-        return convSpec(self.form, self.view, self.fault);
+        return convSpec(self.form, self.view, self.fault, self.own_hist);
     }
 
     pub fn control(self: *const Conv) ?g.Gate {
@@ -183,6 +189,16 @@ pub const Conv = struct {
         };
         self.args.state = if (mine) try rig.scratch(self.state.len * 4) else try rig.output(self.state.len * 4);
         self.args.hist = if (mine) try rig.scratch(rows * C * 4) else try rig.output(rows * C * 4);
+        if (self.own_hist) {
+            // stream i's history starts at histRow(i), 64 bytes before the site's offset (`hist`, 64)
+            var hists: [8]u64 = undefined;
+            for (self.segs, 0..) |sg, i| {
+                const at = if (self.fault == .one_hist) 0 else self.histRow(sg);
+                hists[i] = self.args.hist + at * C * 4 - 64;
+            }
+            self.args.hists = try ref.input(rig, hists[0..ns]);
+            self.args.hist = 64;
+        }
         return true;
     }
 
@@ -194,6 +210,11 @@ pub const Conv = struct {
     pub fn count(self: *const Conv) usize {
         const C = width(self.form);
         return if (self.view == .out) self.shape.rows * C else self.state.len + self.shape.rows * C;
+    }
+
+    /// A stream's first row in its own history: the streams' histories laid out last stream first.
+    fn histRow(self: *const Conv, sg: [4]i32) usize {
+        return self.shape.rows - @as(usize, @intCast(sg[0])) - @as(usize, @intCast(sg[1]));
     }
 
     /// Row t's input at column col: the ranks' partials added in order, rounded to bf16 at the residual sites.
@@ -218,7 +239,8 @@ pub const Conv = struct {
             var h = [3]Iv{ Iv.of(st[col]), Iv.of(st[C + col]), Iv.of(st[2 * C + col]) };
             for (r0..r0 + @as(usize, @intCast(sg[1]))) |t| {
                 const x = self.input(s, t, col);
-                if (self.view == .state) hist[t * C + col] = x else out[t * C + col] = self.y(s, t, col, h, x);
+                const ht = if (self.own_hist) self.histRow(sg) + t - r0 else t;
+                if (self.view == .state) hist[ht * C + col] = x else out[t * C + col] = self.y(s, t, col, h, x);
                 h = .{ h[1], h[2], x };
             }
             if (self.view == .state) for (h, 0..) |v, k| {
