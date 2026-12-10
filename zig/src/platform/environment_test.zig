@@ -515,3 +515,12 @@ test "environment: EXL3 split count accepts the default boundaries and refuses 3
     }
     try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
 }
+
+test "MLP activation: unset and blank stay off, only registered flag values are accepted" {
+    const name = "TF_Q35_MLP_ACT_FUSED";
+    for ([_]?[]const u8{ null, "", " \t\n", "0" }) |raw|
+        try t.expectEqual(false, try e.value(bool, name, raw, false));
+    try t.expectEqual(true, try e.value(bool, name, "1", false));
+    for ([_][]const u8{ "2", "true", "false", "-1", "on" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.value(bool, name, raw, false));
+}

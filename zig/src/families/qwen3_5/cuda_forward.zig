@@ -213,7 +213,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 } else if (try @import("cuda_group_proj.zig").run(e, &.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt)) {} else {
                     try e.projAgain(m.gate, x0, e.gate, rows, prompt);
                     // TF_Q35_MLP_ACT_FUSED: up writes the act from the gate's rows, its launch and mlp_act's in one
-                    acted = try modelopt.upAct(e, m.gate, m.up, m.down, x0, e.gate, e.act, rows, prompt, rp);
+                    acted = e.lp == null and sums == 0 and try @import("cuda_mlp_act.zig").run(e, m.gate, m.up, m.down, x0, e.gate, e.act, rows, prompt, rp);
                     if (!acted) try e.projAgain(m.up, x0, e.up, rows, prompt);
                 }
                 if (e.lp) |*lp| try looped.add(e, lp.steps[si], .up, x0, g.hidden, e.up, g.intermediate, g.intermediate, total, t_params);

@@ -21,9 +21,41 @@ pub fn load(mod: module.Module, enabled: bool) !?Function {
     return f;
 }
 
+test "MLP activation: default-off loader performs no symbol lookup or attribute change" {
+    const abi = @import("abi.zig");
+    const Mock = struct {
+        var lookups: usize = 0;
+        var attributes: usize = 0;
+        fn lookup(out: *abi.Function, _: abi.Module, name: [*:0]const u8) callconv(.c) abi.Result {
+            std.debug.assert(std.mem.eql(u8, std.mem.span(name), symbol));
+            lookups += 1;
+            out.* = @ptrFromInt(1);
+            return abi.success;
+        }
+        fn attribute(_: abi.Function, _: abi.FunctionAttribute, bytes: c_int) callconv(.c) abi.Result {
+            std.debug.assert(bytes == 17408);
+            attributes += 1;
+            return abi.success;
+        }
+    };
+    var driver: @import("driver.zig").Driver = undefined;
+    driver.api.cuModuleGetFunction = Mock.lookup;
+    driver.api.cuFuncSetAttribute = Mock.attribute;
+    const mod: module.Module = .{ .d = &driver, .handle = null };
+    Mock.lookups = 0;
+    Mock.attributes = 0;
+    try std.testing.expect((try load(mod, false)) == null);
+    try std.testing.expectEqual(@as(usize, 0), Mock.lookups);
+    try std.testing.expectEqual(@as(usize, 0), Mock.attributes);
+    try std.testing.expect((try load(mod, true)) != null);
+    try std.testing.expectEqual(@as(usize, 1), Mock.lookups);
+    try std.testing.expectEqual(@as(usize, 1), Mock.attributes);
+}
+
 /// Whether today's up launch for `m` rows is the instance the kernel copies: FP4, row tile 16, one K slice, no reduce.
 pub fn eligible(l: qmmf.Lane, m: usize, w: Weight) bool {
     if (w.mode != .fp4 or m == 0 or m > 16 or l.usesPrompt(m, w)) return false;
+    if (l.half_n != null or l.fp4_wide != null) return false;
     const p = qmmf.planFor(m, w, l.clusters);
     return p.bm == 16 and p.sk == 1 and !p.fused and !p.cluster and !p.reduce and (w.n & 1) == 0;
 }
@@ -61,9 +93,17 @@ test "the fused up launch copies today's plan only: FP4, row tile 16, one K slic
     lane.clusters = true;
     lane.prompt = null;
     lane.prompt_k32 = null;
+    lane.half_n = null;
+    lane.fp4_wide = null;
     const up: Weight = .{ .mode = .fp4, .codes = 0, .scales = 0, .n = 17408, .k = 5120, .npad = 17408 };
     try std.testing.expectEqual(@as(u32, 1), qmmf.planFor(1, up, true).sk); // the 27B's up: one slice, as the map says
     for (1..17) |m| try std.testing.expect(eligible(lane, m, up));
+    lane.half_n = @as(@import("qmmf_half.zig").Set, undefined);
+    try std.testing.expect(!eligible(lane, 1, up));
+    lane.half_n = null;
+    lane.fp4_wide = @as(@import("qmmf_wide.zig").Set, undefined);
+    try std.testing.expect(!eligible(lane, 1, up));
+    lane.fp4_wide = null;
     try std.testing.expect(!eligible(lane, 0, up));
     try std.testing.expect(!eligible(lane, 17, up));
     var fp8 = up;

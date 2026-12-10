@@ -175,6 +175,7 @@ test {
     _ = aot;
     _ = @import("aot_pdl_test.zig");
     _ = segments;
+    _ = qmmf_act;
     _ = @import("qmmf.zig");
     _ = @import("qmmf_shared.zig");
     _ = @import("qmmf_group.zig");
