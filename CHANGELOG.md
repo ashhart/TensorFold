@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Tests: remove 8 racing `Stager` threads in `rows_stage_test.zig` (`12/200` -> `0/300` contended stress failures, fixing `test-host-b` null deref & overflow flakes) (#7452)
+
 - Metal: deduplicate the identical Inkling 2 / Inkling 2 EXL3 DSpark tensor-unit Metal shader and add a source-equality host test (#7356)
 
 - Tests: avoid comparing two live-clock `strftime_now('%S')` renders in `prompt_memo_test.zig` to prevent second-boundary flakes (#7449)
