@@ -344,6 +344,7 @@ test "failed pinned allocation leaves no host embedding owner behind" {
 }
 
 test "automatic pinned allocation failure falls back without claiming host rows" {
+    // The refusal is injected: its fallback warning does not depend on a driver or OS allocation granularity.
     const Fake = struct { d: u8 = 0, host_embed: ?u8 = null };
     const Alloc = struct {
         fn fail(_: u8, _: usize) error{OutOfMemory}!u8 {
