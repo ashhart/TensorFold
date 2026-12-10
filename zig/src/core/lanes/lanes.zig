@@ -85,6 +85,7 @@ test {
     _ = @import("copy_cap_test.zig");
     std.testing.refAllDecls(@This());
     _ = @import("engine_test.zig");
+    _ = @import("stage_rounds_test.zig");
     _ = @import("round_receipt.zig");
     _ = @import("plain_streams_test.zig");
     _ = @import("deep_chain_test.zig");

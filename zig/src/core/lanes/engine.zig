@@ -17,6 +17,7 @@ const lone_costs = @import("lone_costs.zig");
 const open = @import("open.zig");
 const handover = @import("handover.zig");
 const trim = @import("trim.zig");
+const stage_rounds = @import("stage_rounds.zig");
 const Stream = sm.Stream;
 const Feed = be.Feed;
 const LogRow = @import("logprob.zig").Row;
@@ -60,6 +61,7 @@ pub const Engine = struct {
     unread: std.ArrayList(Unread) = .empty, // queued draws the log reads at the step's end
     price_log: ?bool = null, // TF_SHARED_PRICE_LOG, read at the first priced shared round (lanes/price_log.zig)
     preempt: @import("preempt.zig").State = .{},
+    stage: stage_rounds.State = .{}, // pipelined shared rounds in flight (stage_rounds.zig)
     pub fn init(gpa: Allocator, cfg: *const Config, backend: be.Backend, clock: be.Clock) Engine {
         return .{
             .gpa = gpa,
@@ -97,6 +99,7 @@ pub const Engine = struct {
         e.unread.deinit(e.gpa);
         e.rule.deinit();
         for (&e.lone_kept) |*mode| for (mode) |*k| if (k.*) |*x| x.deinit(e.gpa);
+        e.stage.deinit(e.gpa);
         e.arena.deinit();
     }
 
@@ -131,6 +134,7 @@ pub const Engine = struct {
         const a = e.arena.allocator();
         try trail.event(e, &.{ f("ev", str("step")), f("index", int(e.steps)) });
         e.steps += 1;
+        try e.stage.take(); // a settle between steps that failed fails this round
         try @import("preempt.zig").readmit(e);
         var live: std.ArrayList(*Stream) = .empty;
         for (e.live.items) |s| {
@@ -152,11 +156,10 @@ pub const Engine = struct {
             s.shared_round = true;
         };
         if (live.items.len > 1 and e.cfg.family_streams) {
-            const chosen = try e.takeTurns(live.items);
-            e.shared_rounds += 1;
-            for (chosen) |s| s.served = e.shared_rounds;
-            try e.roundStreams(chosen);
+            const k = try e.backend.stageRounds();
+            if (k > 0) try stage_rounds.shared(e, live.items, k, Engine.askDrafts) else try e.roundStreams(try e.turns(live.items, e.cfg.batch_streams));
         } else {
+            if (e.stage.count > 0) try e.settle(); // a lone round runs with no shared round in flight
             for (live.items) |s| {
                 if (s.finished or s.paused) continue;
                 // logprobs and grammars take verify windows: rows' logits are read, or bits made, before a forward
@@ -170,8 +173,16 @@ pub const Engine = struct {
         try trail.state(e);
     }
 
-    /// Least recently served streams within the stream and row limits, never cutting pending or forced rows.
-    fn takeTurns(e: *Engine, live: []*Stream) ![]*Stream {
+    /// The next shared round's streams, each marked served by it.
+    pub fn turns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
+        const chosen = try e.takeTurns(live, most);
+        e.shared_rounds += 1;
+        for (chosen) |s| s.served = e.shared_rounds;
+        return chosen;
+    }
+
+    /// Least recently served streams within the stream (`most`) and row limits, never cutting pending or forced rows.
+    fn takeTurns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
         const a = e.arena.allocator();
         const order = try a.alloc(usize, live.len);
         for (order, 0..) |*o, i| o.* = i;
@@ -192,7 +203,7 @@ pub const Engine = struct {
         for (order) |i| {
             const s = live[i];
             const need: u64 = if (s.drafts) @min(@min(e.cfg.base_width, e.cfg.batch_rows), 1 + s.force.items.len) else 1;
-            if (chosen.items.len == e.cfg.batch_streams) break;
+            if (chosen.items.len == most) break;
             if (chosen.items.len > 0 and rows + need > e.cfg.batch_rows) continue;
             try chosen.append(a, i);
             rows += need;
@@ -559,7 +570,20 @@ pub const Engine = struct {
         };
     }
 
+    /// Every pipelined round in flight concluded, oldest first: before prompt work, cancels and releases.
+    pub fn settle(e: *Engine) !void {
+        return stage_rounds.drain(e, Engine.askDrafts);
+    }
+
+    /// `settle` where no error can return: a failure is kept, and the next step returns it.
+    pub fn settleOrKeep(e: *Engine) void {
+        e.settle() catch |err| {
+            e.stage.failed = e.stage.failed orelse err;
+        };
+    }
+
     pub fn release(e: *Engine, s: *Stream) void {
+        e.settleOrKeep();
         @import("window_price.zig").release(e, s);
         e.preempt.dropStream(e.backend, s);
         e.late.cancel(s);
