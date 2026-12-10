@@ -456,8 +456,11 @@ test "profile line: the MTP draft switches show only their reported direction an
     try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_BATCH=0 (identical, env)", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .mtp_batch = "0" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_PLAIN_GUARD=0 (identical, env)", try format(a, .stable, "sensenova_loop", "metal", TestEnv{ .mtp_guard = "0" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen3_5", "cuda", TestEnv{ .mtp_trees = "0", .mtp_batch = "1", .no_trees = "0" }));
-    for ([_][2][]const u8{ .{ "qwen3_5", "metal" }, .{ "qwen3_5", "cpu" }, .{ "sensenova_loop", "cuda" }, .{ "unknown", "cuda" } }) |scope|
+    for ([_][2][]const u8{ .{ "qwen3_5", "metal" }, .{ "qwen3_5", "cpu" }, .{ "unknown", "cuda" } }) |scope|
         try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, scope[0], scope[1], TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0", .mtp_guard = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_TREES=1 (identical, env); TF_MTP_BATCH=0 (identical, env); TF_NO_TREES=1 (identical, env)", try format(a, .stable, "qwen3_5_moe", "cuda", TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: TF_MTP_BATCH=0 (identical, env)", try format(a, .stable, "sensenova_loop", "cuda", TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0" }));
+    try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "sensenova_loop", "cuda", TestEnv{ .mtp_trees = "1", .no_trees = "1" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "sensenova_loop", "metal", TestEnv{ .mtp_trees = "1", .no_trees = "1", .mtp_batch = "0" }));
     try std.testing.expectEqualStrings("profile: stable; registered overrides: none", try format(a, .stable, "qwen3_5", "metal", TestEnv{ .mtp_guard = "0" }));
 }
