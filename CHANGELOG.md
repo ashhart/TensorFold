@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Docs: ERNIE 5.5 Flash Preview gets Pick a model rows (the FP8/MXFP4 release and TFQ v6 4-bit A8 routed experts) and a two-GB10 native CUDA recipe (#7417, refs #4926). Thanks to @Bizuayeu.
+
 - Flash Next XPU: add opt-in pipelined DFlash2 commit and propose submission (`XPU_DF2_ASYNC=1`, default off) behind one host synchronization using device-reset ping-pong events, composing with shortlist widening and TP top-16 merge (#7352). Thanks to @tolewis.
 
 - GLM-5.3-Flash on CUDA, TP=2: opt-in `TF_GLM_PREFILL_TRACE=PATH` writes a per-rank cold-prefill stage ledger (attention, experts, MTP, exchanges, host gaps); tokens are unchanged, and unset keeps the untraced launches.
