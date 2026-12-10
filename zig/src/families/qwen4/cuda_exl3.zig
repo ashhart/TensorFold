@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const Reader = @import("reader.zig").Reader;
 const shape = @import("exl3_checkpoint.zig");
 const routing = @import("cuda_experts.zig");
+const serving_rows = @import("native_admission.zig").serving_window;
 
 pub fn Weights(comptime C: type) type {
     const E = C.exl3_experts;
@@ -20,6 +21,44 @@ pub fn Weights(comptime C: type) type {
         scratch: E.Scratch,
         route: C.Function,
         mix: C.Function,
+        /// TF_QWEN4_CUDA_EXL3_ITEMS: prompt passes over a serving window take the shared item plan.
+        items: ?Items = null,
+
+        /// Workspace for grouping already-selected token/expert pairs.
+        const Items = struct {
+            module: C.Module,
+            router: C.grouped.Router,
+            buffer: C.DeviceBuffer,
+            plan: C.grouped.Plan,
+            tile: usize,
+            fn layout(l: E.Layer, rows: usize, slots: usize, tile: usize) struct { offsets: [5]u64, bytes: usize } {
+                const pairs = rows * slots;
+                const count = l.experts + 1; // runWith also routes the id past the last expert
+                const items = C.grouped.maxItems(pairs, count, tile);
+                const sizes = [_]usize{ pairs * 4 + 16, items * 12 + 16, 16, pairs * 4 + 16, (count + 1) * 4 * ((pairs + 1023) / 1024 + 1) };
+                var at: [sizes.len]u64 = undefined;
+                var total: usize = 0;
+                for (sizes, 0..) |n, i| {
+                    at[i] = total;
+                    total += (n + 255) / 256 * 256;
+                }
+                return .{ .offsets = at, .bytes = total };
+            }
+            fn load(d: anytype, l: E.Layer, rows: usize, slots: usize, tile: usize) !Items {
+                const workspace = layout(l, rows, slots, tile);
+                const at = workspace.offsets;
+                var module = try C.Module.load(d, C.kernels.experts);
+                errdefer module.unload();
+                const router = try C.grouped.Router.resolve(module);
+                const buffer = try C.DeviceBuffer.alloc(d, workspace.bytes);
+                const base: u64 = buffer.ptr;
+                return .{ .module = module, .router = router, .buffer = buffer, .plan = .{ .members = base + at[0], .items = base + at[1], .counts = base + at[2], .rank = base + at[3], .hist = base + at[4] }, .tile = tile };
+            }
+            fn unload(it: *Items) void {
+                it.buffer.free();
+                it.module.unload();
+            }
+        };
 
         const SlabSim = struct {
             total: usize = 0,
@@ -40,6 +79,14 @@ pub fn Weights(comptime C: type) type {
                 s.total = try std.math.add(usize, s.total, len);
             }
         };
+
+        fn itemTile(rows: usize, experts: usize) !usize {
+            const tile = try @import("sys").environment.read(u64, "TF_QWEN4_CUDA_EXL3_ITEMS", 0);
+
+            if (rows < serving_rows or tile == 0) return 0;
+            if (experts >= C.grouped.max_experts) return error.BadExperts;
+            return @intCast(tile);
+        }
 
         pub fn bytes(r: *Reader, c: *const cfg.Config, rows: usize) !usize {
             const prefix = r.namespace.prefix();
@@ -66,7 +113,9 @@ pub fn Weights(comptime C: type) type {
                 try sim.add(dim_bytes);
             }
             const extra = try std.math.add(usize, try E.scratchBytes(geometry(c), rows, c.top_k), denseRoom(c));
-            return std.math.add(usize, sim.total, extra);
+            const tile = try itemTile(rows, c.experts);
+            const workspace = if (tile == 0) 0 else Items.layout(geometry(c), rows, c.top_k, tile).bytes;
+            return std.math.add(usize, try std.math.add(usize, sim.total, extra), workspace);
         }
 
         fn cudaCodebook(cb: shape.Codebook) C.exl3.Codebook {
@@ -121,10 +170,18 @@ pub fn Weights(comptime C: type) type {
                 if (matrix.exl3_halves != 0) try dense.reserve(g.backend.stream, weight(matrix.*));
             }
             try g.backend.drain();
-            return .{ .a = a, .upload = u, .dense = dense, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
+            const tile = try itemTile(rows, c.experts);
+            if (tile != 0) try experts.loadItemKernels();
+            const items: ?Items = if (tile != 0) try Items.load(driver, m, rows, c.top_k, tile) else null;
+            errdefer if (items) |it| {
+                var copy = it;
+                copy.unload();
+            };
+            return .{ .items = items, .a = a, .upload = u, .dense = dense, .experts = experts, .layers = layers, .storage = storage, .scratch = try E.scratch(storage.ptr, m, rows, c.top_k), .route = try g.activation.?.module.function("q4_route"), .mix = try g.activation.?.module.function("q4_mix_exl3") };
         }
 
         pub fn deinit(s: *Self) void {
+            if (s.items) |*it| it.unload();
             s.storage.free();
             s.a.free(s.layers);
             s.experts.unload();
@@ -150,7 +207,8 @@ pub fn Weights(comptime C: type) type {
             const ids = try routing.bind(picks, rows, s.scratch.slots, .i32);
             const w = try routing.bind(weights, rows, s.scratch.slots, .bf16);
             try routing.dispatchRoute(C, s.route, stream, try routing.bind(logits, rows, l.experts, .bf16), ids, w, rows);
-            try s.experts.runSlots(stream, l, in.addr, l.dims, .bf16, ids.addr, rows, s.scratch);
+            const plan: ?E.Items = if (s.items) |*it| (if (rows >= serving_rows) .{ .router = &it.router, .plan = it.plan, .tile = it.tile } else null) else null;
+            try s.experts.runWith(stream, l, in.addr, l.dims, .bf16, ids.addr, 0, rows, 0, s.scratch, 0, plan);
             try routing.dispatchMix(C, s.mix, stream, .{ .addr = s.scratch.y, .elements = 0 }, w, try routing.bind(shared, rows, l.dims, .bf16), try routing.bind(shared_gate, rows, 1, .bf16), try routing.bind(y, rows, l.dims, .bf16), rows, l.dims);
         }
     };
