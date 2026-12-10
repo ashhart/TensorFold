@@ -362,7 +362,11 @@ test "prompt memo: a clock-reading tool_use template beside a static default is 
     var p = try Pair.initNamed(alloc, named_default, "{{- strftime_now('%S') -}}" ++ named_default);
     defer p.deinit();
     try t.expectEqual(@as(?[]const u8, null), p.memo.prompt_memo.template);
-    for (0..2) |_| for ([_]Spec{ .{ .tools = true }, .{} }) |spec| try t.expect(try same(&p, alloc, spec));
+    for (0..2) |_| {
+        // The clock value can change between requests, so check the cache counters below.
+        try t.expect((try attempt(p.memo, alloc, .{ .tools = true })) != null);
+        try t.expect(try same(&p, alloc, .{}));
+    }
     try t.expectEqual(@as(usize, 0), p.memo.prompt_memo.stores);
     try t.expectEqual(@as(usize, 0), p.memo.prompt_memo.hits);
 }
