@@ -135,6 +135,35 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try t.expectEqualSlices(u96, w, got);
         }
 
+        test "flashnext cuda penalties: a paged draft's rows are edited where its verify wrote them, never copied" {
+            const gpa = t.allocator;
+            var a = fake(&.{ 4, 6, 6 }, 1, .{ .presence = 0.5 });
+            var c = fake(&.{ 4, 3, 2 }, 2, .{ .frequency = 2 });
+            const wins = [_]be.Window{
+                .{ .stream = &a, .pending = 6, .held = 0, .tokens = &.{ 7, 7 }, .parents = null, .positions = &.{ 3, 4, 5 } },
+                .{ .stream = &c, .pending = 2, .held = 0, .tokens = &.{5}, .parents = null, .positions = &.{ 3, 4 } },
+            };
+            const base: u64 = 0x10_0000;
+            const Fake = struct { logit_paged: bool, window_scores: u64, logits: struct { ptr: u64 } };
+            const paged: Fake = .{ .logit_paged = true, .window_scores = base, .logits = .{ .ptr = 0 } };
+            const own: Fake = .{ .logit_paged = false, .window_scores = 0, .logits = .{ .ptr = 0x3000 } };
+            try t.expectEqual(base, pens.ownScores(paged)); // never its empty buffer at 0
+            try t.expectEqual(@as(u64, 0x3000), pens.ownScores(own));
+            var r: pens.Rows = .{};
+            defer r.deinit(gpa);
+            var copies: [4]pens.Copy = undefined;
+            // shared: window 0 on pieces reads the shared rows themselves, window 1 has its own buffer
+            const n = try pens.stageRound(&r, gpa, &wins, &.{ 0, 1 }, &.{ pens.ownScores(paged), pens.ownScores(own) }, base, V, &copies);
+            try t.expectEqual(@as(usize, 1), r.segments.items.len);
+            try t.expectEqual(@as(usize, 1), n);
+            try t.expectEqual(pens.Copy{ .dst = 0x3000, .src = base + 3 * V * 2, .bytes = 2 * V * 2 }, copies[0]);
+            // lone: the paged window's segment edits the lanes' buffer its verify scored into
+            r.entries.clear();
+            r.segments.clearRetainingCapacity();
+            try t.expectEqual(@as(usize, 0), try pens.stageRound(&r, gpa, wins[0..1], &.{0}, &.{pens.ownScores(paged)}, null, V, &copies));
+            try t.expectEqual(base, r.segments.items[0].logits);
+        }
+
         /// Row `r` of a drafted window lowered as the device lowers it (entries applied to a copy of `logits`).
         fn draftedRow(gpa: std.mem.Allocator, w: be.Window, r: u32, logits: []const u16) ![V]u16 {
             var e: Entries = .{};
