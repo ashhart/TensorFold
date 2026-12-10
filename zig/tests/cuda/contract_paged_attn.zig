@@ -443,8 +443,8 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
         defer gpu.gpa.free(first);
 
         const out = try test_case.rig.output(n * 2);
-        test_case.dev.xs = try test_case.rig.scratch(row_elements / 64 * 4);
-        const parts = test_case.nch * test_case.f.h;
+        test_case.dev.xs = try test_case.rig.scratch(shape.rows * row_elements / 64 * 4);
+        const parts = shape.rows * test_case.nch * test_case.f.h;
         test_case.dev.po = try test_case.rig.scratch(parts * test_case.f.d * 4);
         test_case.dev.pm = try test_case.rig.scratch(parts * 4);
         test_case.dev.pl = try test_case.rig.scratch(parts * 4);
@@ -460,7 +460,13 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
             const offset = r * row_elements * 2;
             try test_case.decode(decode_fns, sg, 1, test_case.dev.q + offset, out + offset);
         }
-        const serial = try test_case.rig.bytes(out, n * 2);
+        const serial = try gpu.gpa.dupe(u8, try test_case.rig.bytes(out, n * 2));
+        defer gpu.gpa.free(serial);
+        const multi = try test_case.rig.output(n * 2);
+        const p0: i32 = @intCast(shape.k);
+        sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&p0));
+        try test_case.decode(decode_fns, sg, shape.rows, test_case.dev.q, multi);
+        try check.sameBytes("GQA-6 segmented multi-row vs serial attention", try test_case.rig.bytes(multi, n * 2), serial);
         var differed: usize = 0;
         var max_abs: f64 = 0;
         for (0..n) |i| {
@@ -471,7 +477,7 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
             max_abs = @max(max_abs, @abs(a - b));
         }
         if (!try test_case.rig.intact()) return error.AttentionGuardCorrupted;
-        std.log.info("GQA-6 prompt versus serial: start {d}, rows {d}, {d}/{d} lanes differ, max abs {e}", .{
+        std.log.info("GQA-6 start {d}, rows {d}: segmented matches serial; tiled differs in {d}/{d}, max abs {e}", .{
             shape.k, shape.rows, differed, n, max_abs,
         });
     }

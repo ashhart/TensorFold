@@ -69,7 +69,11 @@ pub fn spec(f: Form) c.Spec {
         .depth = depth,
         .out = .bf16,
         .served = f.served,
-        .sums = if (f.bias) .{} else .{ .why = "position zero stores one accumulator rounded to BF16" },
+        .sums = if (f.bias) .{} else .{
+            .f16 = 0,
+            .bf16 = 0,
+            .why = "a biasless projection stores one accumulator at position zero; rotated products are checked by shapes",
+        },
     };
 }
 
