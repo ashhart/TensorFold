@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- macOS: digest-cache records for files on local APFS volumes are kept per volume, so a remount that changes the device number keeps verified files warm (#7476)
+
 - HIP: tree-speculative DFlash2 verification for Flash Next, with strict `TF_NO_TREES` and `TF_DRAFT_NODES` validation at startup (#7434)
 
 - HIP: unify the TFQ6 MoE gate+up decode loop and trim VGPR pressure (gfx1151 `gu_a16` 164→121, `down_a8` 174→115 VGPRs, 0 spills/scratch, bit-identical) (#7456)
