@@ -41,14 +41,15 @@ fn round(a: *const q.Acts, T: u32, p0: u32, multi: bool, tree: bool) attn_round.
     };
 }
 
-/// Main's decode attention, as forward.zig launched it before XPU_ATTN_PREF: attn_decode, then attn_merge.
+/// Main's decode attention before XPU_ATTN_PREF: attn_decode (attn_decode1 for one bf16 stream at TP 1), attn_merge.
 fn expectMain(d: *q.Dev, a: *const q.Acts, r: attn_round.Round) !void {
     const sh = q.tpShape();
     const kc = ptr(40);
     const vc = ptr(41);
     const tree = if (r.multi_max_pos != null) r.tree else @as(?*anyopaque, r.table);
     try std.testing.expectEqual(@as(usize, 2), fake.count);
-    try fake.expectLaunch(0, d.k.attn_decode, .{ .x = r.T, .y = sh.akv, .z = r.ns }, .{ a.q, kc, vc, a.pm, a.pl, a.po, @as(i32, @intCast(r.p0)), @as(i32, @intCast(r.ns)), @as(f32, 1.0 / 16.0), tree, r.mt, r.mpos, fwd.kvCap() });
+    const one = r.multi_max_pos == null and fwd.kvCap() == 0 and q.TP == 1;
+    try fake.expectLaunch(0, if (one) d.k.attn_decode1 else d.k.attn_decode, .{ .x = r.T, .y = sh.akv, .z = r.ns }, .{ a.q, kc, vc, a.pm, a.pl, a.po, @as(i32, @intCast(r.p0)), @as(i32, @intCast(r.ns)), @as(f32, 1.0 / 16.0), tree, r.mt, r.mpos, fwd.kvCap() });
     try fake.expectLaunch(1, d.k.attn_merge, .{ .x = sh.aq * 16, .y = r.T }, .{ a.pm, a.pl, a.po, a.y, @as(i32, @intCast(r.p0)), @as(i32, @intCast(r.ns)), r.table, r.mpos });
 }
 
