@@ -72,7 +72,7 @@ const Mlx = struct { w: *anyopaque, s: *anyopaque, b: *anyopaque, n: u32 };
 pub const Drafter = struct {
     r: *q.Runner,
     ckpt: q.Checkpoint = .{}, // the codebooks (pred, succ) are read from its mapping
-    k: struct { dconv: ze.H, dprep: ze.H, dattn: ze.H, rowsums_rows: ze.H, taps_in: ze.H, to_res: ze.H, topk_part: ze.H, quantize4: ze.H, swiglu: ze.H },
+    k: struct { dconv: ze.H, dprep: ze.H, dscore4: ze.H, dchain_s: ze.H, rowsums_rows: ze.H, taps_in: ze.H, to_res: ze.H, topk_part: ze.H, quantize4: ze.H, swiglu: ze.H },
     layers: [LAYERS]Layer,
     fc: q.Proj,
     hidden_norm: *anyopaque,
@@ -108,6 +108,7 @@ pub const Drafter = struct {
     r16: *anyopaque, // fp16 [rows, D]
     dyn: *anyopaque, // fp16 [MAXL, 1 280]
     qb: *anyopaque, // bf16 [MAXL, 32, 128]
+    dsc: *anyopaque, // dscore4 -> dchain_s: fp32 [MAXB, 32, 2080] scores (drafter.cl's SCMAX)
     o: *anyopaque, // fp16 [MAXL, 4 096]
     logits: *anyopaque, // fp16 [MAXL, head.n]
     selp: *anyopaque, // fp16 [MAXL, 256]
@@ -171,12 +172,8 @@ pub const Drafter = struct {
         const dr = try alloc.create(Drafter);
         errdefer alloc.destroy(dr);
         const m = try d.g.module(&kb.drafter);
+        const m128 = try d.g.module(&kb.drafter128); // dscore4 and dchain_s at 128 registers a thread
         const mg_tp1 = try d.g.module(&kb.glue);
-        const kern = struct {
-            fn f(dd: *q.Dev, mm: ze.H, name: [*:0]const u8, local: u32) !ze.H {
-                return dd.kernel(mm, name, local);
-            }
-        }.f;
         const rows = @max(q.CHUNK, MAXB);
         const pv_host = try alloc.alloc(f32, MAXB * 256 * 16);
         errdefer alloc.free(pv_host);
@@ -184,7 +181,7 @@ pub const Drafter = struct {
         errdefer alloc.free(pi_host);
         dr.* = .{
             .r = r,
-            .k = .{ .dconv = try kern(d, m, "dconv", 512), .dprep = try kern(d, m, "dprep", 16), .dattn = try kern(d, m, "dattn", 16), .rowsums_rows = try kern(d, m, "rowsums_rows", 256), .taps_in = try kern(d, m, "taps_in", 256), .to_res = try kern(d, m, "to_res", 256), .topk_part = try kern(d, m, "topk_part", 16), .quantize4 = try kern(d, m, "quantize4", 16), .swiglu = try kern(d, mg_tp1, "swiglu", 256) },
+            .k = .{ .dconv = try d.kernel(m, "dconv", 512), .dprep = try d.kernel(m, "dprep", 16), .dscore4 = try d.kernel(m128, "dscore4", 16), .dchain_s = try d.kernel(m128, "dchain_s", 64), .rowsums_rows = try d.kernel(m, "rowsums_rows", 256), .taps_in = try d.kernel(m, "taps_in", 256), .to_res = try d.kernel(m, "to_res", 256), .topk_part = try d.kernel(m, "topk_part", 16), .quantize4 = try d.kernel(m, "quantize4", 16), .swiglu = try d.kernel(mg_tp1, "swiglu", 256) },
             .layers = undefined,
             .fc = undefined,
             .hidden_norm = undefined,
@@ -204,6 +201,7 @@ pub const Drafter = struct {
             .dyn = try d.alloc_(MAXB * 1280 * 2),
             .qb = try d.alloc_(MAXB * NH * HD * 2),
             .o = try d.alloc_(MAXB * NH * HD * 2),
+            .dsc = try d.alloc_(MAXB * NH * 2080 * 4),
             .logits = undefined,
             .selp = try d.alloc_(MAXB * RANK * 2),
             .pv = try d.alloc_(MAXB * 256 * 16 * 4),
@@ -527,7 +525,9 @@ pub const Drafter = struct {
             try d.launch(dr.k.dconv, .{ .x = R, .y = D / 512 }, .{ dr.h, dr.dyn, @as(i32, @intCast(l.kp_attn.n)), l.base_attn, @as(i32, 0), dr.x, @as(i32, 0), dr.h2, dr.ahi, dr.alo, l32 });
             try q.gemm(d, dr.pscr, dr.h2, dr.ahi, dr.alo, l.qkv, dr.p, R);
             try d.launch(dr.k.dprep, .{ .x = R, .y = 48 }, .{ dr.p, @as(i32, @intCast(l.qkv.n)), @as(i32, 0), l.qn, l.kn, dr.invf, dr.qb, kc, vc, @as(i32, CAP), end_, HIDDEN_NORM_EPS, rows_t, ptrs_t });
-            try d.launch(dr.k.dattn, .{ .x = R, .y = NKV }, .{ dr.qb, kc, vc, @as(i32, CAP), c0, end_, l32, @as(i32, WIN), @as(f32, 1.0 / @sqrt(@as(f32, HD))), dr.o, rows_t, ptrs_t });
+            const keys: u32 = WIN + @as(u32, @intCast(L)) + 1; // dattn's bytes: scores for 4 heads, then its chain
+            try d.launch(dr.k.dscore4, .{ .x = R, .y = NKV, .z = (keys + 15) / 16 }, .{ dr.qb, kc, @as(i32, CAP), c0, end_, l32, @as(i32, WIN), @as(f32, 1.0 / @sqrt(@as(f32, HD))), rows_t, ptrs_t, dr.dsc });
+            try d.launch(dr.k.dchain_s, .{ .x = R, .y = NKV }, .{ vc, @as(i32, CAP), c0, end_, l32, @as(i32, WIN), dr.o, rows_t, ptrs_t, dr.dsc });
             try d.launch(dr.k.rowsums_rows, .{ .x = R }, .{ dr.o, @as(i32, NH * HD), dr.ahi, dr.alo });
             try q.gemm(d, dr.pscr, dr.o, dr.ahi, dr.alo, l.o, dr.r16, R);
             try d.launch(dr.k.dconv, .{ .x = R, .y = D / 512 }, .{ dr.r16, dr.dyn, @as(i32, @intCast(l.kp_attn.n)), l.base_attn, @as(i32, 1), dr.x, @as(i32, 1), dr.h2, dr.ahi, dr.alo, l32 });
