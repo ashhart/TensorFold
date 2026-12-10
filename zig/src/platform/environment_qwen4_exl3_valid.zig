@@ -8,6 +8,8 @@ fn Cases(comptime Case: type) type {
         const all = [_]Case{
             .{ .name = "TF_QWEN4_CUDA_EXL3", .raw = "0", .n = 0 },
             .{ .name = "TF_QWEN4_CUDA_EXL3", .raw = "1", .n = 1 },
+            .{ .name = "TF_QWEN4_CUDA_EXL3_ITEMS", .raw = "0", .n = 0 },
+            .{ .name = "TF_QWEN4_CUDA_EXL3_ITEMS", .raw = "16", .n = 16 },
         };
     };
 }
