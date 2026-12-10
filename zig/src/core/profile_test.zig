@@ -423,3 +423,14 @@ test "stable profile: the XPU MTP switches register scoped and report only exact
     try t.expect(nemo.differs("0"));
     for ([_][]const u8{ "1", "", "00", "true", " 0 ", "off" }) |raw| try t.expect(!nemo.differs(raw));
 }
+
+test "stable profile: the Qwen4 dual-backend switches report only their scopes" {
+    for ([_]p.Switch{ .TF_QWEN4_FAST_PROJ, .TF_QWEN4_FUSED_ARGMAX, .TF_QWEN4_LAZY_MAPS }) |id| {
+        const e = p.entry(id);
+        try t.expectEqual(p.Class.identical, e.class);
+        try t.expect(e.differs("1") and !e.differs("0") and !e.differs("true"));
+        try t.expect(e.applies("qwen4", "metal") and e.applies("qwen4_text", "metal") and e.applies("qwen4_moe", "metal") and e.applies("qwen4_moe_text", "metal"));
+        try t.expect(e.applies("qwen4", "cuda") and e.applies("qwen4_text", "cuda"));
+        try t.expect(!e.applies("qwen4_moe", "cuda") and !e.applies("qwen4_moe_text", "cuda") and !e.applies("qwen4_exp", "metal") and !e.applies("qwen4_exp", "cuda") and !e.applies("unknown", "metal"));
+    }
+}
