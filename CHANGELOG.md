@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- HIP: unify the TFQ6 MoE gate+up decode loop and trim VGPR pressure (gfx1151 `gu_a16` 164→121, `down_a8` 174→115 VGPRs, 0 spills/scratch, bit-identical) (#7456)
+
 - Flash Next CUDA: keep DFlash2 draft rings alive under `TF_KV_SHARE` with LIFO pool drain/release (#7455)
 
 - Tests: remove 8 racing `Stager` threads in `rows_stage_test.zig` (`12/200` -> `0/300` contended stress failures, fixing `test-host-b` null deref & overflow flakes) (#7452)
