@@ -499,9 +499,18 @@ pub const Gpu = struct {
 
     /// Host-visible timestamped events (GPU time of each kernel).
     pub fn events(g: *Gpu, comptime n: usize) Error![n]H {
+        return g.eventsWithFlags(n, pool_host_visible | pool_kernel_timestamp);
+    }
+
+    /// Host-visible events without kernel timestamps (lower signal overhead for DMA pipelines).
+    pub fn eventsHost(g: *Gpu, comptime n: usize) Error![n]H {
+        return g.eventsWithFlags(n, pool_host_visible);
+    }
+
+    fn eventsWithFlags(g: *Gpu, comptime n: usize, flags: u32) Error![n]H {
         @setEvalBranchQuota(100000);
         var pool: H = null;
-        try check(g.api.zeEventPoolCreate(g.context, &.{ .flags = pool_host_visible | pool_kernel_timestamp, .count = n }, 1, @ptrCast(&g.device), &pool));
+        try check(g.api.zeEventPoolCreate(g.context, &.{ .flags = flags, .count = n }, 1, @ptrCast(&g.device), &pool));
         _ = try keep(&g.owned.pools, pool, g.api.zeEventPoolDestroy);
         var out: [n]H = @splat(null);
         for (&out, 0..) |*e, i| {

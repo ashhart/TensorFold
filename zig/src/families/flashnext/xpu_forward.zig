@@ -52,6 +52,7 @@ pub const Runner = struct {
     draft_ids: []u32 = &.{},
     has_mtp: bool = false,
     host_cache: bool = false,
+    host_cache_fast: bool = false,
     tp_hc_fuse: bool = false,
     tp_sp_hc: bool = false,
     df: ?*dflash2.Drafter = null, // --drafter: DFlash2 drafter on rank 0 (TP 1, 2 or 4)
@@ -561,7 +562,6 @@ pub const Runner = struct {
     }
 
     // Sampling & Logits Readout Helpers (Rank 0)
-
     pub fn rowCandidates(r: *Runner, row: u32, k: usize, v_out: *[64]f32, id_out: *[64]u32) !void {
         return @import("xpu_forward_logits.zig").rowCandidates(r, row, k, v_out, id_out);
     }

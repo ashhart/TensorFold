@@ -32,6 +32,8 @@ pub const Options = struct {
     mtp_drafts: u32 = 6,
     mtp_conf: f64 = -0.4,
     host_cache: bool = false,
+    /// XPU_HOST_CACHE_FAST=1: parallel double-buffered async DMA host-cache save/restore; off by default.
+    host_cache_fast: bool = false,
     /// --drafter / XPU_DRAFTER: a DFlash2 drafter folder; it drafts instead of the MTP head (TP 1, 2 or 4).
     drafter: ?[]const u8 = null,
     /// XPU_DFLASH2_TAP_MODE: true (mixed, default) taps the next layer's attention input; false (mean) the streams.
@@ -79,6 +81,7 @@ pub const Engine = struct {
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
         const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.tp_sp_hc);
+        runner.host_cache_fast = o.host_cache_fast;
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk, o.df2_async) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();
@@ -124,7 +127,8 @@ pub const Engine = struct {
     }
 
     pub fn cacheName(e: *const Engine) []const u8 {
-        return if (e.r.host_cache) "host" else "vram";
+        if (!e.r.host_cache) return "vram";
+        return if (e.r.host_cache_fast) "host-fast" else "host";
     }
 
     pub fn maxDrafts(e: *const Engine) u32 {
@@ -536,6 +540,7 @@ test {
     _ = @import("xpu_shape_test.zig");
     _ = @import("xpu_checkpoint_test.zig");
     _ = @import("xpu_host_cache_test.zig");
+    _ = @import("xpu_host_cache_dma_test.zig");
     _ = @import("xpu_gdn_exact_test.zig");
     _ = @import("xpu_gdn_chunk_test.zig");
     _ = @import("xpu_ctrl_fast_test.zig");

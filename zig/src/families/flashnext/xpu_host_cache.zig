@@ -3,6 +3,7 @@ const std = @import("std");
 const ze = @import("ze");
 const ld = @import("xpu_load.zig");
 const store = @import("xpu_store.zig");
+pub const dma = @import("xpu_host_cache_dma.zig");
 
 const Dev = store.Dev;
 const TpShape = ld.TpShape;
@@ -116,6 +117,25 @@ pub fn snapStaging(d: *Dev) ![]u8 {
     return d.snap_staging;
 }
 
+/// Lazily allocate both pinned staging buffers and two non-timestamped host-visible events for `XPU_HOST_CACHE_FAST=1`.
+pub fn snapPipeline(d: *Dev) !void {
+    const first = try snapStaging(d);
+    if (d.snap_staging_b.len == 0) d.snap_staging_b = @as([*]u8, @ptrCast(try d.g.hostAlloc(first.len)))[0..first.len];
+    if (d.snap_evs[0] == null) d.snap_evs = try d.g.eventsHost(2);
+}
+
+/// Release pinned host staging buffers on `d` after draining its command list.
+pub fn deinitStaging(d: *Dev) void {
+    for ([_]*[]u8{ &d.snap_staging_b, &d.snap_staging }) |buf| {
+        if (buf.*.len > 0) {
+            d.sync() catch {};
+            d.g.free(buf.*.ptr);
+            buf.* = &.{};
+        }
+    }
+    d.snap_staging_used = 0;
+}
+
 /// Queue a host -> device copy of `src_host_bytes` into `dst_dev` through `d`'s pinned staging buffer.
 pub fn copyFromHost(d: *Dev, dst_dev: *anyopaque, src_host_bytes: []const u8) !void {
     if (src_host_bytes.len == 0) return;
@@ -184,6 +204,7 @@ pub const SaveBatch = struct {
 
 /// Save the bound sequence's GDN, KV and PLE state at `at` into one page-aligned host slab.
 pub fn saveHost(r: anytype, sn: anytype, s: anytype, at: u32) !void {
+    if (r.host_cache_fast) return dma.saveFast(r, sn, s, at);
     const total = slabLayout(r.shp, r.tp, r.has_mtp, at);
     const slab = try std.heap.page_allocator.alignedAlloc(u8, std.mem.Alignment.fromByteUnits(4096), total);
     errdefer std.heap.page_allocator.free(slab);
@@ -228,6 +249,7 @@ pub fn saveHost(r: anytype, sn: anytype, s: anytype, at: u32) !void {
 
 /// Restore the bound sequence's GDN, KV and PLE state bit-for-bit from `sn.host_slab`.
 pub fn restoreHost(r: anytype, sn: anytype, s: anytype) !void {
+    if (r.host_cache_fast) return dma.restoreFast(r, sn, s);
     const slab = sn.host_slab.?;
     const conv_b = (gdn_taps - 1) * r.shp.gdn_conv * 2;
     const st_b = r.shp.nv * 128 * 128 * 4;
