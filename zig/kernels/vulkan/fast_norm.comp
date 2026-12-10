@@ -76,18 +76,18 @@ void main() {
         red[lid] = acc;
         barrier();
 #ifdef SUBGROUP_FOLD
-        if (lid < 32u) {
-            // The tree's own pair order on the first three levels; the xor-fold
-            // covers strides 16..1. Bit-identical to red[0] on every lane.
-            precise float p = ((red[lid] + red[lid + 128u]) + (red[lid + 64u] + red[lid + 192u]))
-                            + ((red[lid + 32u] + red[lid + 160u]) + (red[lid + 96u] + red[lid + 224u]));
-            p = p + subgroupShuffleXor(p, 16u);
-            p = p + subgroupShuffleXor(p, 8u);
-            p = p + subgroupShuffleXor(p, 4u);
-            p = p + subgroupShuffleXor(p, 2u);
-            p = p + subgroupShuffleXor(p, 1u);
-            if (subgroupElect()) reduced = p;
-        }
+        // The tree's own pair order on the first three levels; the xor-fold covers strides 16..1.
+        // Every invocation runs the shuffles (uniform flow); lanes 32+ fold zeros lane 0 never reads.
+        precise float p = lid < 32u
+            ? ((red[lid] + red[lid + 128u]) + (red[lid + 64u] + red[lid + 192u]))
+                + ((red[lid + 32u] + red[lid + 160u]) + (red[lid + 96u] + red[lid + 224u]))
+            : 0.0;
+        p = p + subgroupShuffleXor(p, 16u);
+        p = p + subgroupShuffleXor(p, 8u);
+        p = p + subgroupShuffleXor(p, 4u);
+        p = p + subgroupShuffleXor(p, 2u);
+        p = p + subgroupShuffleXor(p, 1u);
+        if (lid == 0u) reduced = p;
         barrier();
         float inv = inversesqrt(reduced / float(W) + params.alpha);
 #else
