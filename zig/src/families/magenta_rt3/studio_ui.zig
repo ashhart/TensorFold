@@ -14,6 +14,7 @@ pub const html =
     \\.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}
     \\.brand{display:flex;align-items:center;gap:10px}
     \\.dot{width:11px;height:11px;border-radius:50%;background:#475569;box-shadow:0 0 0 3px #1e293b}
+    \\.dot.ready{background:#f59e0b;box-shadow:0 0 10px #f59e0b}
     \\.dot.live{background:#22c55e;box-shadow:0 0 12px #22c55e}
     \\h1{margin:0;font-size:19px;font-weight:700;letter-spacing:-0.01em}
     \\.sub{color:var(--mut);font-size:12px}
@@ -21,13 +22,13 @@ pub const html =
     \\.grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}
     \\@media(max-width:820px){.grid2{grid-template-columns:1fr}}
     \\.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-    \\button{background:#1e2436;color:var(--fg);border:1px solid var(--bdr);border-radius:8px;padding:8px 13px;
-    \\ cursor:pointer;font-size:13px;font-weight:600;transition:0.12s}
-    \\button:hover{border-color:var(--acc)}
+    \\button,.btn{background:#1e2436;color:var(--fg);border:1px solid var(--bdr);border-radius:8px;padding:8px 13px;
+    \\ cursor:pointer;font-size:13px;font-weight:600;transition:0.12s;display:inline-flex;align-items:center}
+    \\button:hover,.btn:hover{border-color:var(--acc)}
     \\button.pri{background:linear-gradient(135deg,var(--acc),#5b3df5);border-color:transparent}
     \\button.rec{background:#dc2626;border-color:transparent}
     \\button.on{background:#0e7490;border-color:var(--acc2)}
-    \\button.sm{padding:5px 9px;font-size:12px}
+    \\button.sm,.btn.sm{padding:5px 9px;font-size:12px}
     \\input[type=text],select{background:#0d1018;color:var(--fg);border:1px solid var(--bdr);border-radius:8px;
     \\ padding:7px 10px;font-size:13px;outline:none}
     \\input[type=text]:focus,select:focus{border-color:var(--acc)}
@@ -82,7 +83,7 @@ pub const html =
     \\ <div class="grid2">
     \\  <div class="card">
     \\   <div class="row" style="justify-content:space-between;margin-bottom:8px">
-    \\    <div class="lbl" style="margin:0">Style Prompt Mixer (MusicCoCa 768-D Blend)</div>
+    \\    <div class="lbl" style="margin:0">Style Prompt Mixer</div>
     \\    <button id="btnAdd" class="sm">+ Add Prompt</button>
     \\   </div>
     \\   <div id="prompts"></div>
@@ -125,10 +126,10 @@ pub const html =
     \\   </div>
     \\   <div class="row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--bdr)">
     \\    <button id="btnMic" class="sm">Mic / Line-In: Off</button>
-    \\    <label class="sm" style="font-size:12px;color:var(--mut);cursor:pointer">
-    \\     Loop WAV: <input id="fileIn" type="file" accept=".wav,.mp3,.flac,.ogg,.m4a" style="width:155px;font-size:11px">
-    \\    </label>
+    \\    <label class="btn sm">Load Loop WAV<input id="fileIn" type="file"
+    \\     accept=".wav,.mp3,.flac,.ogg,.m4a" style="display:none"></label>
     \\    <button id="btnClearLoop" class="sm">Clear Loop</button>
+    \\    <span id="loopInfo" style="font-size:11px;color:var(--acc2)"></span>
     \\   </div>
     \\  </div>
     \\ </div>
@@ -160,6 +161,7 @@ pub const html =
     \\   `<span style="font-size:12px;text-align:right">${p.weight.toFixed(2)}</span>`+
     \\   `<button class="sm">x</button>`;
     \\  const [ti,ri,sp,bt]=d.children;
+    \\  ti.oninput=()=>{prompts[i].text=ti.value;};
     \\  ti.onchange=()=>{prompts[i].text=ti.value;sendCfg();};
     \\  ri.oninput=()=>{prompts[i].weight=+ri.value;sp.textContent=prompts[i].weight.toFixed(2);};
     \\  ri.onchange=()=>sendCfg();
@@ -209,13 +211,16 @@ pub const html =
     \\ src.start(nextTime);nextTime+=SPF/SR;
     \\ $('stBuf').textContent=Math.max(0,Math.round((nextTime-now)*1000))+' ms';
     \\}
+    \\function setDot(){
+    \\ const d=$('dot');d.className='dot'+(playing?' live':(ws&&ws.readyState===1?' ready':''));
+    \\}
     \\function connectWs(){
     \\ const proto=location.protocol==='https:'?'wss:':'ws:';
     \\ ws=new WebSocket(`${proto}//${location.host}/v1/stream`);
     \\ ws.binaryType='arraybuffer';
-    \\ ws.onopen=()=>{$('dot').classList.add('live');ws.send(cfgMsg(true));};
+    \\ ws.onopen=()=>{setDot();ws.send(cfgMsg(true));};
     \\ ws.onclose=()=>{
-    \\  $('dot').classList.remove('live');playing=false;$('btnPlay').textContent='Start Live Jam';
+    \\  playing=false;setDot();$('btnPlay').textContent='Start Live Jam';
     \\ };
     \\ ws.onmessage=ev=>{
     \\  if(typeof ev.data==='string'){
@@ -229,16 +234,16 @@ pub const html =
     \\  }else playFrame(ev.data);
     \\ };
     \\}
-    \\$('btnPlay').onclick=()=>{
-    \\ ensureAudio();
-    \\ if(!playing){
-    \\  playing=true;nextTime=0;$('btnPlay').textContent='Stop Live Jam';
-    \\  if(!ws||ws.readyState>1)connectWs();else ws.send(cfgMsg(true));
-    \\ }else{
-    \\  playing=false;$('btnPlay').textContent='Start Live Jam';
-    \\  if(ws&&ws.readyState===1)ws.send(cfgMsg(false));
-    \\ }
-    \\};
+    \\ $('btnPlay').onclick=()=>{
+    \\  ensureAudio();
+    \\  if(!playing){
+    \\   playing=true;nextTime=0;$('btnPlay').textContent='Stop Live Jam';setDot();
+    \\   if(!ws||ws.readyState>1)connectWs();else ws.send(cfgMsg(true));
+    \\  }else{
+    \\   playing=false;$('btnPlay').textContent='Start Live Jam';setDot();
+    \\   if(ws&&ws.readyState===1)ws.send(cfgMsg(false));
+    \\  }
+    \\ };
     \\$('btnReset').onclick=()=>{nextTime=0;if(ws&&ws.readyState===1)ws.send('{"type":"reset"}');};
     \\$('btnRec').onclick=()=>{
     \\ if(!rec){rec=true;recChunks=[];$('btnRec').classList.add('rec');$('btnRec').textContent='Stop & Save';}
@@ -301,8 +306,12 @@ pub const html =
     \\  }
     \\  loopPos=(loopPos+SPF)%len;ws.send(pkt.buffer);
     \\ },40);
+    \\ $('loopInfo').textContent=`${f.name} (${(len/SR).toFixed(1)}s)`;
     \\};
-    \\$('btnClearLoop').onclick=()=>{loopPcm=null;if(loopTimer){clearInterval(loopTimer);loopTimer=null;}$('fileIn').value='';};
+    \\$('btnClearLoop').onclick=()=>{
+    \\ loopPcm=null;if(loopTimer){clearInterval(loopTimer);loopTimer=null;}
+    \\ $('fileIn').value='';$('loopInfo').textContent='';
+    \\};
     \\fetch('/v1/info').then(r=>r.json()).then(j=>{
     \\ $('sub').textContent=`${j.model} · Metal ${j.depthformer_mb.toFixed(0)} MB · mapper=${j.mapper?'on':'off'} · 48 kHz stereo`;
     \\}).catch(()=>{});
