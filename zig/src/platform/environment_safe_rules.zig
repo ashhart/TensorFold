@@ -105,4 +105,6 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_PREFILL_OVERLAP", .scope = .glm, .kind = .flag, .forms = "0 or 1" },
     .{ .name = "TF_GLM_DSA_COLUMNS", .scope = .glm, .kind = .flag, .forms = "0 or 1 (1 shards Flash BF16 DSA q_a|kv_a and indexer.qb output columns over exactly two tiled ranks; unset or blank keeps replicated weights)" },
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
+    .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
+    .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
 };
