@@ -101,36 +101,11 @@ pub const GpuTarget = struct {
         return if (slot < t.last_miss.len) t.last_miss[slot] else null;
     }
 
-    /// The slot's first token's bits, once (empty: none).
-    fn takeFirst(t: *GpuTarget, slot: u32) []const u32 {
-        if (slot >= t.first_bits.len) return &.{};
-        defer t.first_bits[slot] = &.{};
-        return t.first_bits[slot];
-    }
-
-    /// Rank 0, before a forward's picks: its masked rows; none clears what an earlier forward staged.
-    fn stage(t: *GpuTarget, rows: []const gg.Row) !void {
-        const g = t.grammar orelse return if (rows.len > 0) error.StructuresUnsupported else {};
-        try g.stage(rows);
-    }
-
-    /// Before a prompt's pick: its last row `row` drawn among `bits` (empty: unmasked).
-    fn stageLast(t: *GpuTarget, row: u32, bits: []const u32) !void {
-        return t.stage(if (bits.len > 0) &.{.{ .row = row, .bits = bits }} else &.{});
-    }
-
-    fn arm(p: *anyopaque, slot: u32, cut: ?iface.Target.Cut) void {
-        const t = self_(p);
-        if (slot < t.cut.len) t.cut[slot] = cut;
-    }
-
-    /// The slot's armed export point, once: it stands after the prompt's tokens but the last (a hand-off's cut).
-    fn runCut(t: *GpuTarget, slot: u32) void {
-        if (slot >= t.cut.len) return;
-        const c = t.cut[slot] orelse return;
-        t.cut[slot] = null;
-        c.run(c.ptr);
-    }
+    const takeFirst = @import("target_slot.zig").takeFirst;
+    const stage = @import("target_slot.zig").stage;
+    const stageLast = @import("target_slot.zig").stageLast;
+    const arm = @import("target_slot.zig").arm;
+    const runCut = @import("target_slot.zig").runCut;
 
     fn self_(p: *anyopaque) *GpuTarget {
         return @ptrCast(@alignCast(p));
@@ -176,10 +151,7 @@ pub const GpuTarget = struct {
         if (t.own_prefill and t.prompt_tail == .verify) {
             // the rows before the last token prefill; the last token is the pending row of the first verify window
             const sp = pk.promptSplit(rest.len, .verify);
-            // a hand-off's armed cut hears of each segment, so its export streams while the rest prefills
-            if (slot < t.cut.len) if (t.cut[slot]) |c| if (c.progress) |progress| {
-                t.f.segment_done = .{ .ptr = c.ptr, .run = progress };
-            };
+            @import("target_slot.zig").listenCut(t, slot); // a hand-off's cut hears of each segment, so its export streams
             defer t.f.segment_done = null;
             pf.state(t.f).taps_rows = 0; // a one-token prompt prefills nothing: no stale taps handed over
             // sessions: the prompt's snapshot at its replay point: its rows prefilled, an entry, then the rest

@@ -222,7 +222,7 @@ pub const Served = struct {
         s.exporting = null;
         if (try s.exportOpen(err_alloc, if (exporting) binds else null, produce, problem)) |x| {
             s.exporting = x;
-            s.host.exporter = x.exporter();
+            s.host.handoff.exporter = x.exporter();
         }
         errdefer if (s.exporting) |x| x.stop();
         try s.host.start();
