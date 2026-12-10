@@ -83,7 +83,7 @@ pub fn ropeKvWrite(
         .head_dim = u(head_dim),
         .window = u(window),
         .pos = u(pos),
-        .mode = @intFromEnum(mode),
+        .mode = @backingInt(mode),
         .theta = theta,
     });
 }
@@ -164,18 +164,40 @@ pub const Conv2dSpec = struct {
 pub fn conv2dCausal(g: *Gpu, x: u64, hist: u64, w: u64, b: u64, y: u64, s: Conv2dSpec) void {
     const A = extern struct { T_in: u32, T_out: u32, F_in: u32, F_out: u32, C_in: u32, C_out: u32, kt: u32, kf: u32, st: u32, sf: u32, pad_f: u32, hist_len: u32, pre_elu: u32, add_res: u32 };
     g.go(.mrt3_conv2d_causal_f32, .{ (s.c_out + 3) / 4, s.f_out, s.t_out }, 128, &.{ x, hist, w, b, y }, A{
-        .T_in = u(s.t_in), .T_out = u(s.t_out), .F_in = u(s.f_in), .F_out = u(s.f_out), .C_in = u(s.c_in), .C_out = u(s.c_out),
-        .kt = u(s.kt), .kf = u(s.kf), .st = u(s.st), .sf = u(s.sf), .pad_f = u(s.pad_f), .hist_len = u(s.hist_len),
-        .pre_elu = @intFromBool(s.pre_elu), .add_res = @intFromBool(s.add_res),
+        .T_in = u(s.t_in),
+        .T_out = u(s.t_out),
+        .F_in = u(s.f_in),
+        .F_out = u(s.f_out),
+        .C_in = u(s.c_in),
+        .C_out = u(s.c_out),
+        .kt = u(s.kt),
+        .kf = u(s.kf),
+        .st = u(s.st),
+        .sf = u(s.sf),
+        .pad_f = u(s.pad_f),
+        .hist_len = u(s.hist_len),
+        .pre_elu = @intFromBool(s.pre_elu),
+        .add_res = @intFromBool(s.add_res),
     });
 }
 
 pub fn conv2dTranspose(g: *Gpu, x: u64, hist: u64, w: u64, b: u64, y: u64, s: Conv2dSpec) void {
     const A = extern struct { T_in: u32, T_out: u32, F_in: u32, F_out: u32, C_in: u32, C_out: u32, kt: u32, kf: u32, st: u32, sf: u32, pad_f: u32, hist_len: u32, pre_elu: u32, add_res: u32 };
     g.go(.mrt3_conv2d_transpose_f32, .{ (s.c_out + 3) / 4, s.f_out, s.t_out }, 128, &.{ x, hist, w, b, y }, A{
-        .T_in = u(s.t_in), .T_out = u(s.t_out), .F_in = u(s.f_in), .F_out = u(s.f_out), .C_in = u(s.c_in), .C_out = u(s.c_out),
-        .kt = u(s.kt), .kf = u(s.kf), .st = u(s.st), .sf = u(s.sf), .pad_f = u(s.pad_f), .hist_len = u(s.hist_len),
-        .pre_elu = @intFromBool(s.pre_elu), .add_res = @intFromBool(s.add_res),
+        .T_in = u(s.t_in),
+        .T_out = u(s.t_out),
+        .F_in = u(s.f_in),
+        .F_out = u(s.f_out),
+        .C_in = u(s.c_in),
+        .C_out = u(s.c_out),
+        .kt = u(s.kt),
+        .kf = u(s.kf),
+        .st = u(s.st),
+        .sf = u(s.sf),
+        .pad_f = u(s.pad_f),
+        .hist_len = u(s.hist_len),
+        .pre_elu = @intFromBool(s.pre_elu),
+        .add_res = @intFromBool(s.add_res),
     });
 }
 
@@ -183,7 +205,9 @@ pub fn shiftHist(g: *Gpu, hist: u64, x: u64, hist_len: usize, t_in: usize, strid
     if (hist_len == 0) return;
     const A = extern struct { hist_len: u32, T_in: u32, stride_elems: u32 };
     g.goThreads(.mrt3_shift_hist_f32, .{ stride_elems, 1, 1 }, .{ @min(stride_elems, 256), 1, 1 }, &.{ hist, x }, A{
-        .hist_len = u(hist_len), .T_in = u(t_in), .stride_elems = u(stride_elems),
+        .hist_len = u(hist_len),
+        .T_in = u(t_in),
+        .stride_elems = u(stride_elems),
     });
 }
 
@@ -192,8 +216,15 @@ pub fn shortcutDown(g: *Gpu, x: u64, w: ?u64, b: ?u64, y: u64, t_in: usize, t_ou
     const tg_x: usize = @min(c_out, 32);
     const tg_y: usize = @min(f_out, @max(@as(usize, 1), 256 / tg_x));
     g.goThreads(.mrt3_shortcut_down_f32, .{ c_out, f_out, t_out }, .{ tg_x, tg_y, 1 }, &.{ x, w orelse x, b orelse x, y }, A{
-        .T_in = u(t_in), .T_out = u(t_out), .F_in = u(f_in), .F_out = u(f_out), .C_in = u(c_in), .C_out = u(c_out),
-        .st = u(st), .sf = u(sf), .has_proj = @intFromBool(w != null),
+        .T_in = u(t_in),
+        .T_out = u(t_out),
+        .F_in = u(f_in),
+        .F_out = u(f_out),
+        .C_in = u(c_in),
+        .C_out = u(c_out),
+        .st = u(st),
+        .sf = u(sf),
+        .has_proj = @intFromBool(w != null),
     });
 }
 
@@ -202,8 +233,15 @@ pub fn shortcutUp(g: *Gpu, x: u64, w: ?u64, b: ?u64, y: u64, t_in: usize, t_out:
     const tg_x: usize = @min(c_out, 32);
     const tg_y: usize = @min(f_out, @max(@as(usize, 1), 256 / tg_x));
     g.goThreads(.mrt3_shortcut_up_f32, .{ c_out, f_out, t_out }, .{ tg_x, tg_y, 1 }, &.{ x, w orelse x, b orelse x, y }, A{
-        .T_in = u(t_in), .T_out = u(t_out), .F_in = u(f_in), .F_out = u(f_out), .C_in = u(c_in), .C_out = u(c_out),
-        .st = u(st), .sf = u(sf), .has_proj = @intFromBool(w != null),
+        .T_in = u(t_in),
+        .T_out = u(t_out),
+        .F_in = u(f_in),
+        .F_out = u(f_out),
+        .C_in = u(c_in),
+        .C_out = u(c_out),
+        .st = u(st),
+        .sf = u(sf),
+        .has_proj = @intFromBool(w != null),
     });
 }
 
@@ -224,13 +262,17 @@ pub fn stereoSplit(g: *Gpu, src: u64, g0: u64, g1: u64, rows: usize, half_c: usi
 pub fn rvqDecode(g: *Gpu, codes: u64, table: u64, out: u64, num_levels: usize, codebook_size: usize, dim: usize) void {
     const A = extern struct { num_levels: u32, codebook_size: u32, dim: u32 };
     g.goThreads(.mrt3_rvq_decode_f32, .{ dim, 1, 1 }, .{ @min(dim, 256), 1, 1 }, &.{ codes, table, out }, A{
-        .num_levels = u(num_levels), .codebook_size = u(codebook_size), .dim = u(dim),
+        .num_levels = u(num_levels),
+        .codebook_size = u(codebook_size),
+        .dim = u(dim),
     });
 }
 
 pub fn rvqEncode(g: *Gpu, latent: u64, table: u64, out_codes: u64, num_levels: usize, codebook_size: usize, dim: usize) void {
     const A = extern struct { num_levels: u32, codebook_size: u32, dim: u32 };
     g.go(.mrt3_rvq_encode_f32, .{ 1, 1, 1 }, 256, &.{ latent, table, out_codes }, A{
-        .num_levels = u(num_levels), .codebook_size = u(codebook_size), .dim = u(dim),
+        .num_levels = u(num_levels),
+        .codebook_size = u(codebook_size),
+        .dim = u(dim),
     });
 }
