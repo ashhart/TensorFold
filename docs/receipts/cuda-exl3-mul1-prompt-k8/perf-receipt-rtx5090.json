@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "pack_id": "tf-receipt-v1",
+  "pack_sha256": "5647c3607229fbb83869ab2b88e0bdf48527425d4d2c887144e54bdcbddfed5d",
+  "generated_at_utc": "2026-12-10T13:05:48Z",
+  "claim": "EXL3 mul1 FIXED_K2=8 narrow grouped decode (sm>=96), fused gate+up Hadamard rotation, and bit-exact 32-row 4-bit mul1 prompt GEMMs accelerate Qwen4-35B-A3B EXL3 4bpw on RTX 5090 with bit-identical greedy and seeded sampled tokens.",
+  "git": {
+    "base_sha": "834564159b8fd3c16b51ed79c9c4c7d6b1027c34",
+    "head_sha": "459d14d2a49e86dc09fc4ce4366c98e78fb5f72a"
+  },
+  "environment": {
+    "chip": "rtx-5090",
+    "os": "linux",
+    "arch": "x86_64",
+    "checkpoint_id": "BobClawblaw/Qwen4-35B-A3B-EXL3-4bpw@d9a86ee1ee4b5b68e387cb55048933f4c28cf7e7",
+    "draft": false,
+    "base_binary_sha256": "98fc339876451dc827796ee67d715ae25a35d406b98aaa23dccd4ee7e91da241",
+    "head_binary_sha256": "3b00e4b9b3f2b4a38c03e883dac11ed787bc77c6fb6fbb7235b7b8b7621f2f9a"
+  },
+  "control": {
+    "prompt_id": "prose_seeded",
+    "seed_a": 424242,
+    "seed_b": 989898,
+    "base_token_sha256": "e3e78b0c14430a8994becc5dfca899c43ab41c79cd6dbf8fef9d83762873ced6",
+    "alt_token_sha256": "08a17e9650fcd45a2dfe2464a5c3dcae892f02b530bdca3c57a8a1e5646280b4",
+    "diverged": true
+  },
+  "draft_check": null,
+  "order": [
+    "base",
+    "head",
+    "head",
+    "base"
+  ],
+  "rounds": [
+    {
+      "index": 0,
+      "arm": "base",
+      "agg_tok_s": 162.172
+    },
+    {
+      "index": 1,
+      "arm": "head",
+      "agg_tok_s": 167.47
+    },
+    {
+      "index": 2,
+      "arm": "head",
+      "agg_tok_s": 167.558
+    },
+    {
+      "index": 3,
+      "arm": "base",
+      "agg_tok_s": 162.284
+    }
+  ],
+  "summary": {
+    "mean_base_tok_s": 162.228,
+    "mean_head_tok_s": 167.514,
+    "gain_pct": 3.258,
+    "base_noise_pct": 0.069
+  },
+  "prompts": {
+    "prose_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b0b641bc574a133dd8b5457fe0e6bf5eafe5a179bcccec7160910d5488557c75",
+        "output_sha256": "26e7c351fd4774756d92f17d2fd28568a4184f190fb80710a9e715aa133d6913",
+        "tok_s": 162.222,
+        "ttft_s": 0.0158
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 41,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "b0b641bc574a133dd8b5457fe0e6bf5eafe5a179bcccec7160910d5488557c75",
+        "output_sha256": "26e7c351fd4774756d92f17d2fd28568a4184f190fb80710a9e715aa133d6913",
+        "tok_s": 167.565,
+        "ttft_s": 0.0158
+      },
+      "token_equal": true
+    },
+    "code_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "8cb244173a79b0dc224097eeec07fd912bae6da6508f742b3fcd367939a8a3b5",
+        "output_sha256": "8f1a8fa1a0f8488fb8f7c0614e238589fa2481db10b610d7140bd661014ba5a3",
+        "tok_s": 162.023,
+        "ttft_s": 0.0164
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 48,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "8cb244173a79b0dc224097eeec07fd912bae6da6508f742b3fcd367939a8a3b5",
+        "output_sha256": "8f1a8fa1a0f8488fb8f7c0614e238589fa2481db10b610d7140bd661014ba5a3",
+        "tok_s": 167.346,
+        "ttft_s": 0.0166
+      },
+      "token_equal": true
+    },
+    "reasoning_greedy": {
+      "base": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "5887cb9fa0141458841c1eb5aab1683154fb410905ebfbee1cf45fa7c8ec7937",
+        "output_sha256": "644d0bb01c521504e5e329513c0aedc5522f49c14bf19008b3406858aef0b45a",
+        "tok_s": 162.174,
+        "ttft_s": 0.0171
+      },
+      "head": {
+        "tokens": 128,
+        "prompt_tokens": 59,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "5887cb9fa0141458841c1eb5aab1683154fb410905ebfbee1cf45fa7c8ec7937",
+        "output_sha256": "644d0bb01c521504e5e329513c0aedc5522f49c14bf19008b3406858aef0b45a",
+        "tok_s": 167.347,
+        "ttft_s": 0.0174
+      },
+      "token_equal": true
+    },
+    "prose_seeded": {
+      "base": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e3e78b0c14430a8994becc5dfca899c43ab41c79cd6dbf8fef9d83762873ced6",
+        "output_sha256": "abd6da00fa8fd65d927530693fea70978ed2963f7ae45a11fe8e61243e35cc06",
+        "tok_s": 163.17,
+        "ttft_s": 0.0152
+      },
+      "head": {
+        "tokens": 64,
+        "prompt_tokens": 35,
+        "cached_tokens": 0,
+        "complete": true,
+        "token_sha256": "e3e78b0c14430a8994becc5dfca899c43ab41c79cd6dbf8fef9d83762873ced6",
+        "output_sha256": "abd6da00fa8fd65d927530693fea70978ed2963f7ae45a11fe8e61243e35cc06",
+        "tok_s": 168.407,
+        "ttft_s": 0.0152
+      },
+      "token_equal": true
+    },
+    "logprobs_long": {
+      "base": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      },
+      "head": {
+        "skipped": "skipped: logprobs are not supported by this model or backend"
+      }
+    }
+  },
+  "exactness_sha256": "1eb0e2439ecb9b3008b430fa1cf3a51546c109066bf10d4591d89ce746f23ed0",
+  "receipt_sha256": "e29f5e453462dbaa95b7e846350a4f94283b0b9ba93960fc0d2f0383dc6bce1a"
+}
