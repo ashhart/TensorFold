@@ -158,6 +158,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const ctrl_fast: bool = try settings.read(bool, "XPU_CTRL_FAST", false);
     const tp_spin: bool = try settings.read(bool, "XPU_TP_SPIN", false);
     const tp_hc_fuse: bool = try settings.read(bool, "XPU_TP_HC_FUSE", false);
+    const gdn_chunk: bool = try settings.read(bool, "XPU_GDN_CHUNK", false);
 
     const engine = fn_xpu.Engine.init(gpa, io, o.dir, .{
         .context = @intCast(window),
@@ -176,6 +177,7 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         .ctrl_fast = ctrl_fast,
         .tp_spin = tp_spin,
         .tp_hc_fuse = tp_hc_fuse,
+        .gdn_chunk = gdn_chunk,
     }) catch |err| {
         problem.* = try std.fmt.allocPrint(a, "the XPU engine could not load the Flash Next checkpoint from {s} at tp={d}: {s}", .{ o.dir, tp, @errorName(err) });
         return null;

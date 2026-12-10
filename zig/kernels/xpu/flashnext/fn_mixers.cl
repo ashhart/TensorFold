@@ -336,3 +336,107 @@ KERNEL(128) void fn_gdn_norm(global const float *ys_in, global const ushort *P, 
   const float o = rbf(yn * tf_sigmoid(z));
   out[((long)r * NV + hv) * 128 + t] = to_bf(o);
 }
+
+#ifndef FN_QWEN4_TFQ_ULTRA
+static inline ushort8 gdn_conv_row8(global const ushort *P, global const ushort *cs, int ai, int c0, int C, int PW) {
+  const long off = ai < 3 ? (long)ai * C : (long)(ai - 3) * PW;
+  return intel_sub_group_block_read_us8((ai < 3 ? cs : P) + off + c0);
+}
+
+// Opt-in 128-GRF zero-SLM GDN prefill front (rolling 4-tap register conv window): Grid ((R+15)/16, (2*NK+NV+7)/8).
+KERNEL(128) void fn_gdn_front_fast(global const ushort *P, global const ushort *cs, global const ushort *cw,
+                                   global const float *a_log, global const float *dt_bias,
+                                   global float *qn, global float *kn, global float *v, global float *gb,
+                                   int R, int NK, int NV) {
+  const int C = 2 * NK * 128 + NV * 128;
+  const int PW = C + NV * 128 + 2 * NV;
+  const int NS = 2 * NK + NV;
+  const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int strip = (int)get_group_id(1) * 8 + sg;
+  if (strip >= NS) return;
+  const int c0 = strip * 128;
+  const int r0 = (int)get_group_id(0) * 16;
+  const int r_end = min(R, r0 + 16);
+  float w[8][4], act[8];
+  for (int j = 0; j < 8; j++) {
+    const int c = c0 + j * 16 + lane;
+    w[j][0] = bf(cw[(long)c * 4 + 0]);
+    w[j][1] = bf(cw[(long)c * 4 + 1]);
+    w[j][2] = bf(cw[(long)c * 4 + 2]);
+    w[j][3] = bf(cw[(long)c * 4 + 3]);
+  }
+  float x0[8], x1[8], x2[8], xn[8];
+  for (int t = 0; t < 3; t++) {
+    float *xv = t == 0 ? x0 : (t == 1 ? x1 : x2);
+    const ushort8 rv = gdn_conv_row8(P, cs, r0 + t, c0, C, PW);
+    for (int j = 0; j < 8; j++) xv[j] = bf(rv[j]);
+  }
+  if (strip < 2 * NK) {
+    const int hk = strip - (strip < NK ? 0 : NK);
+    const float extra = strip < NK ? rsqrt(128.0f) : 1.0f;
+    global float *dst = strip < NK ? qn : kn;
+    for (int r = r0; r < r_end; r++) {
+      const ushort8 v3 = gdn_conv_row8(P, cs, r + 3, c0, C, PW);
+      float ss = 0.0f;
+      for (int j = 0; j < 8; j++) {
+        const float x3 = bf(v3[j]);
+        const float acc = ((w[j][0] * x0[j] + w[j][1] * x1[j]) + w[j][2] * x2[j]) + w[j][3] * x3;
+        act[j] = rbf(acc * tf_sigmoid(acc));
+        ss += act[j] * act[j];
+        xn[j] = x3;
+      }
+      const float inv = rsqrt(sub_group_reduce_add(ss) + 1e-6f) * extra;
+      global float *row = dst + ((long)r * NK + hk) * 128;
+      for (int j = 0; j < 8; j++) row[j * 16 + lane] = act[j] * inv;
+      for (int j = 0; j < 8; j++) { x0[j] = x1[j]; x1[j] = x2[j]; x2[j] = xn[j]; }
+    }
+  } else {
+    const int hv = strip - 2 * NK;
+    const float alog = a_log[hv], dtb = dt_bias[hv];
+    for (int r = r0; r < r_end; r++) {
+      const ushort8 v3 = gdn_conv_row8(P, cs, r + 3, c0, C, PW);
+      for (int j = 0; j < 8; j++) {
+        const float x3 = bf(v3[j]);
+        const float acc = ((w[j][0] * x0[j] + w[j][1] * x1[j]) + w[j][2] * x2[j]) + w[j][3] * x3;
+        v[((long)r * NV + hv) * 128 + j * 16 + lane] = rbf(acc * tf_sigmoid(acc));
+        xn[j] = x3;
+      }
+      if (lane == 0) {
+        const float a = bf(P[(long)r * PW + C + NV * 128 + NV + hv]);
+        const float b = bf(P[(long)r * PW + C + NV * 128 + hv]);
+        gb[((long)r * NV + hv) * 2 + 0] = exp(-exp(alog) * softplus_f(a + dtb));
+        gb[((long)r * NV + hv) * 2 + 1] = rbf(tf_sigmoid(b));
+      }
+      for (int j = 0; j < 8; j++) { x0[j] = x1[j]; x1[j] = x2[j]; x2[j] = xn[j]; }
+    }
+  }
+}
+
+// Opt-in 128-GRF zero-SLM GDN output RMSNorm + sigmoid(z) gate: Grid ((R+31)/32, NV), WG = 128 (4 rows/SG).
+KERNEL(128) void fn_gdn_norm_fast(global const float *ys_in, global const ushort *P, global const ushort *norm_w,
+                                  float eps, global ushort *out, int R, int NK, int NV) {
+  const int C = 2 * NK * 128 + NV * 128;
+  const int PW = C + NV * 128 + 2 * NV;
+  const int hv = (int)get_group_id(1);
+  const int sg = get_sub_group_id(), lane = get_sub_group_local_id();
+  const int r_base = (int)get_group_id(0) * 32 + sg * 4;
+  float nw[8];
+  for (int j = 0; j < 8; j++) nw[j] = bf(norm_w[j * 16 + lane]);
+  for (int dr = 0; dr < 4; dr++) {
+    const int r = r_base + dr;
+    if (r >= R) break;
+    const long rowoff = ((long)r * NV + hv) * 128;
+    const float8 y8 = as_float8(intel_sub_group_block_read8((const global uint *)(ys_in + rowoff)));
+    float ss = 0.0f;
+    for (int j = 0; j < 8; j++) ss += y8[j] * y8[j];
+    const float rinv = rsqrt(sub_group_reduce_add(ss) / 128.0f + eps);
+    const ushort8 gv = intel_sub_group_block_read_us8(P + (long)r * PW + C + hv * 128);
+    ushort8 ob;
+    for (int j = 0; j < 8; j++) {
+      const float yn = rbf(rbf(y8[j] * rinv) * nw[j]);
+      ob[j] = to_bf(rbf(yn * tf_sigmoid(bf(gv[j]))));
+    }
+    intel_sub_group_block_write_us8(out + rowoff, ob);
+  }
+}
+#endif
