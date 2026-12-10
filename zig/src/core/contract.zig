@@ -77,6 +77,7 @@ test {
     _ = @import("contract/simd_half_records.zig");
     _ = @import("contract/glm_rows_records.zig");
     _ = @import("contract/glm_tap_records.zig");
+    _ = @import("contract/glm_dsa_records.zig");
     _ = @import("contract/core_blocks_records.zig");
     _ = @import("contract/glm_dflash_records.zig");
     _ = @import("contract/row_wide_records.zig");

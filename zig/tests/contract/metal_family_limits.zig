@@ -132,6 +132,16 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const t = try @import("metal_gemma4_attention.zig").limitsText(a, device, d.name);
         return .{ .decl = d, .function = fun, .here = t.here, .pre_m5 = t.pre_m5 };
     }
+    if (std.mem.startsWith(u8, d.name, "glm dsa df2 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = sources.glm_dsa_dflash2_m5, .pre_m5 = sources.glm_dsa_dflash2_m5 };
+    }
+    if (std.mem.startsWith(u8, d.name, "glm dsa m5 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        // kernels.zig's M5 libraries as it builds them on a Mac with tensor units; none before the M5
+        const raw = if (std.mem.startsWith(u8, fun, "glm_dense_m5")) sources.glm_dsa_dense_m5 else if (std.mem.startsWith(u8, fun, "glm_exl3_")) sources.glm_dsa_exl3_m5 else if (std.mem.startsWith(u8, fun, "glm_mla_")) sources.glm_dsa_mla_m5 else return error.UnknownLaunch;
+        return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "drama3 ")) {
         if (!assemble) return @as(Launch, undefined);
         const text_d3 = try @import("metal_drama3.zig").source(a, d.name);

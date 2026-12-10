@@ -5,6 +5,7 @@ const sources = @import("kernel_sources");
 const frags = @import("../../core/frags.zig");
 const route = @import("../../core/moe_route.zig");
 const m5k = @import("kernels_m5.zig");
+const precision = @import("precision.zig");
 
 pub const Ref = m5k.Ref;
 pub const Exl3GroupArgs = m5k.Exl3GroupArgs;
@@ -138,6 +139,7 @@ pub const Pipelines = struct {
     exl3_legacy: bool = false,
     dense_sk8: bool = false,
     exl3_sk: u32 = 8,
+    index_coverage: bool = false,
 
     pub fn load(gpa: std.mem.Allocator, device: mtl.Device, experts: u32, hidden: u32, topk: u32) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -205,7 +207,8 @@ pub const Pipelines = struct {
         p.mla_absorb_m5_bf16 = null;
         p.index_scores_m5 = null;
         const sys_c = @import("sys").c;
-        const m5_on = try @import("precision.zig").readM5(); // default off: main's kernels
+        const m5_on = try precision.readM5(); // default off: main's kernels
+        p.index_coverage = try precision.readIndexCoverage(); // default off: main's index scan grid
         p.mla_legacy = !m5_on or sys_c.getenv("GLM_MLA_LEGACY") != null;
         p.dense_legacy = !m5_on or sys_c.getenv("GLM_DENSE_LEGACY") != null;
         p.exl3_legacy = !m5_on or sys_c.getenv("GLM_EXL3_LEGACY") != null;
@@ -373,8 +376,8 @@ pub fn indexScoresBlock(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj
     e.setValue(a, 4);
     bind(e, 5, score);
     bind(e, 6, inv);
-    // glm_index_scores_block uses THREADS=128, BLOCK=2 => 256 keys per threadgroup.
-    e.dispatchGroups(.{ .width = last_pos / 256 + 1, .height = a.rows }, .{ .width = 128 });
+    // 256 keys a threadgroup (THREADS=128, BLOCK=2); main's grid unless TF_GLM_DSA_INDEX_COVERAGE=1.
+    e.dispatchGroups(.{ .width = precision.legacyIndexGroups(last_pos, p.index_coverage), .height = a.rows }, .{ .width = 128 });
 }
 
 /// The rows' top-k lists from the scores.
@@ -390,7 +393,7 @@ pub fn indexTopkOnly(p: *const Pipelines, e: mtl.ComputeEncoder, rows: Ref, a: I
 /// Every row's top-k list in position order; scores are needed only past the all-visible prefix.
 pub fn indexTopk(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, proj: Ref, cache: Ref, rows: Ref, a: IndexArgs, score: Ref, inv: Ref, keys: Ref, last_pos: u32) void {
     // last_pos is the maximum zero-based position; top-k keeps every visible key through position 2047.
-    if (last_pos >= 2048) indexScoresBlock(p, e, q, proj, cache, rows, a, score, inv, last_pos);
+    if (precision.indexScans(last_pos)) indexScoresBlock(p, e, q, proj, cache, rows, a, score, inv, last_pos);
     e.barrier();
     indexTopkOnly(p, e, rows, a, score, keys);
 }

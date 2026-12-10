@@ -136,6 +136,7 @@ pub const all_metal = @import("gemma_exlr8_records.zig").metal ++ @import("exlr8
     @import("glm_rows_records.zig").records ++
     @import("glm_launch_records.zig").records ++
     @import("glm_tap_records.zig").records ++
+    @import("glm_dsa_records.zig").records ++
     @import("core_blocks_records.zig").records ++
     @import("glm_dflash_records.zig").records ++
     @import("glm_mtp_records.zig").records ++

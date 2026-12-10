@@ -63,6 +63,27 @@ fn median(d: *const Data, K: *const g.layer.Kernels, queue: mtl.Queue, blocked: 
     return ms[n / 2];
 }
 
+/// The blocked scan alone over a score buffer set to a sentinel: the visible keys left unscored match the loaded grid.
+fn tail(d: *const Data, K: *const g.layer.Kernels, queue: mtl.Queue) !void {
+    const sentinel: u32 = 0x7fc0dead;
+    @memset(d.score.slice(u32, rows * context), sentinel);
+    _ = try scan(d, K, queue, true, false);
+    const got = d.score.slice(u32, rows * context);
+    const m5 = K.k.index_scores_m5 != null and !K.k.mla_legacy;
+    const covered: usize = if (m5) context else @as(usize, g.precision.legacyIndexGroups(d.last, K.k.index_coverage)) * 256;
+    var left: usize = 0;
+    var want: usize = 0;
+    for (0..rows) |r| {
+        const pos = context - 1 - r;
+        for (0..pos + 1) |k| {
+            if (got[r * context + k] == sentinel) left += 1;
+            if (k >= covered) want += 1;
+        }
+    }
+    std.debug.print("the blocked scan left {d} visible keys unscored, the grid {d} (coverage {}, M5 {})\n", .{ left, want, K.k.index_coverage, m5 });
+    if (left != want) return error.GridDiffers;
+}
+
 pub fn main(init: std.process.Init) !void {
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     if (argv.len > 1) rows = try std.fmt.parseInt(u32, argv[1], 10);
@@ -145,6 +166,8 @@ pub fn main(init: std.process.Init) !void {
             return error.BadKeyCount;
         }
     }
+
+    try tail(&d, &K, queue);
 
     const row_ms = try median(&d, &K, queue, false, false);
     const block_ms = try median(&d, &K, queue, true, false);
