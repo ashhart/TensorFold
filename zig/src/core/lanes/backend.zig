@@ -108,6 +108,8 @@ pub const Backend = struct {
     chunk_invariant: bool = false,
     /// Whether image requests may run a background warm prefill; wrappers preserve the target policy.
     warm_images: bool = true,
+    /// Shared rounds in flight at once (k) with `verify_issue` and `verify_complete`; 1 runs one round at a time.
+    rounds_in_flight: u32 = 1,
     ptr: *anyopaque,
     vtable: *const VTable,
 
@@ -134,6 +136,10 @@ pub const Backend = struct {
         read: *const fn (ptr: *anyopaque, handle: u64) anyerror!u32,
         /// One forward over every window, each row drawn with its stream's sampling at its position.
         verify: *const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void,
+        /// `verify` in two halves, both or neither (stage_rounds.zig): issue starts one, `rounds_in_flight` at most.
+        verify_issue: ?*const fn (ptr: *anyopaque, windows: []const Window) anyerror!void = null,
+        /// The oldest issued verify (these windows) finished into `out`; other rounds' calls may come in between.
+        verify_complete: ?*const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void = null,
         /// Before a verify: false when the stream's caches find no memory for `w`'s rows; it ends with `length`.
         grow: ?*const fn (ptr: *anyopaque, w: Window) bool = null,
         /// Roll each stream's caches back to its kept rows (a prefix count, or a tree's path).
@@ -206,6 +212,17 @@ pub const Backend = struct {
     pub fn canPreempt(b: Backend) bool {
         return b.vtable.pool_stats != null and b.vtable.stream_pages != null and
             b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
+    }
+
+    /// k with the verify pair, else 0; refused by name: half a pair, k = 0, a grow or preemption hook (moves a flier).
+    pub fn stageRounds(b: Backend) !u32 {
+        const issue = b.vtable.verify_issue != null;
+        if (issue != (b.vtable.verify_complete != null)) return error.StageVerifyHalf;
+        if (!issue) return 0;
+        if (b.rounds_in_flight == 0) return error.StageVerifyDepth;
+        if (b.vtable.grow != null or b.canPreempt()) return error.StageVerifyGrow;
+        if (comptime @import("profile").round_attribution.enabled) if (b.rounds_in_flight > 1) return error.StageVerifyAttribution;
+        return b.rounds_in_flight;
     }
 
     pub fn pieces(b: Backend) bool {

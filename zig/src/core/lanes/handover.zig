@@ -11,6 +11,7 @@ pub fn adopt(e: *Engine, s: *Stream) !void {
 
 /// Give a live stream to another driver between rounds, its round state dropped (adopt takes it back); not preempted.
 pub fn detach(e: *Engine, s: *Stream) bool {
+    e.settleOrKeep(); // its round concluded first, if one is in flight
     if (s.inflight != null or s.finished or (s.paused and e.preempt.holds(s))) return false;
     for (e.live.items, 0..) |x, i| {
         if (x != s) continue;
@@ -24,6 +25,7 @@ pub fn detach(e: *Engine, s: *Stream) bool {
 
 /// Release a cancelled stream between rounds: no pending draws or drafts.
 pub fn discard(e: *Engine, s: *Stream) void {
+    e.settleOrKeep(); // a pipelined round in flight concludes before the cancel
     s.finished = true;
     s.reason = .cancelled;
     for (e.live.items, 0..) |x, i| {
