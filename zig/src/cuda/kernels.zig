@@ -13,6 +13,8 @@ fn Blob(comptime import_name: []const u8) type {
 pub const available = options.with_kernels;
 /// Whether Flash Next's lane backend serves the qwen4_moe shape set (-Dflashnext-qwen4-moe).
 pub const flashnext_qwen4_moe = options.flashnext_qwen4_moe;
+/// Enable the Qwen4-35B FP8 indexer recipe. Full-attention KV is independent.
+pub const flashnext_qwen4_qsa_fp8 = options.flashnext_qwen4_qsa_fp8;
 /// The one SM (10 * major + minor) every image is built for (-Dgpu), or null for a build that holds several.
 pub const built_sm: ?u32 = options.built_sm;
 /// The embedded images' declared SASS capabilities; empty means unknown for a custom prebuilt bundle.

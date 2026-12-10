@@ -5,8 +5,33 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, core: *std.Build.Module, la
     const draws = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "Flash Next nonfinite:", "Flash Next batch draws:" } }));
     b.step("test-flashnext-draw-host", "Production row draws and launch grids on the recording CUDA device").dependOn(&draws.step);
     parent.dependOn(&draws.step);
-    const scoring = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "decision capability:", "the logsumexp" } }));
-    b.step("test-flashnext-score-host", "Actual one-rank scoring capability and label reference without devices").dependOn(&scoring.step);
+    const qwen4_rollback = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"host rollback bookkeeping and launch geometry"} }));
+    const qwen4_restore = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{"rank cache restore:"} }));
+    qwen4_restore.setEnvironmentVariable("TF_FLASHNEXT_KV_PAGE_TEST", "128");
+    const qwen4_lifecycle = b.step("test-qwen4-qsa-lifecycle-host", "Production MTP rollback and QSA snapshot restore on reversed pages without a GPU");
+    qwen4_lifecycle.dependOn(&qwen4_rollback.step);
+    qwen4_lifecycle.dependOn(&qwen4_restore.step);
+
+    const scoring = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{
+        "decision capability:",
+        "the logsumexp",
+        "QSA cache descriptors",
+        "kept-state facts distinguish BF16 and FP8 Qwen4 representations",
+        "fp8 is admitted only with the qwen4_moe set",
+        "loop snapshot: each extra slot",
+        "captured dispatch keeps FP8 QSA",
+        "paged launches:",
+        "FP8 QSA paged launches",
+        "a sequence's device bytes",
+        "Qwen4 target and MTP QSA cache accounting derives bytes from the selected descriptor",
+        "a stream at 65,536 tokens",
+        "a draft at 65,536 tokens",
+        "a state's bytes",
+        "a page's parts tile it in order",
+        "the image covers a state's device bytes",
+        "the image's parts are cuda_snap.move's pieces",
+    } }));
+    b.step("test-flashnext-score-host", "Flash Next scoring and QSA cache layout contracts without devices").dependOn(&scoring.step);
     parent.dependOn(&scoring.step);
     const screen = b.addRunArtifact(b.addTest(.{ .root_module = family, .filters = &.{ "head screen:", "shared verify dispatch:" } }));
     b.step("test-flashnext-head-screen-host", "Head screen operator, consumer, cleanup, FP32 enclosure and negative controls without devices").dependOn(&screen.step);

@@ -173,6 +173,8 @@ pub fn Namespace(comptime S: flashnext_geom.Shape, comptime Tri: type) type {
         const logprobs = @import("cuda_lanes_logprobs.zig");
         const LogRow = logprobs.LogRow; // a token's log probability row
         pub const Cuda = struct {
+            pub const qsa_raw_index_row_bytes = weights.index_dim * 2;
+            pub const qsa_pooled_row_bytes = weights.qsa_pooled_row_bytes;
             gpa: std.mem.Allocator,
             context: usize,
             engine: *prompt.Engine,

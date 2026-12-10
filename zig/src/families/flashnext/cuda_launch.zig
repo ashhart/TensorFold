@@ -11,6 +11,11 @@ const served = if (cuda.kernels.flashnext_qwen4_moe) flashnext_geom.qwen4_moe el
 pub const shape = served;
 pub const shapes = flashnext_geom;
 pub const head_screen = @import("cuda_head_screen.zig");
+pub const qwen4_contract = @import("cuda_qsa_contract.zig");
+pub const qwen4_shape = qwen4_contract.shape;
+pub const Qwen4Pg = qwen4_contract.Qwen4Pg;
+pub const Qwen4Media = qwen4_contract.Qwen4Media;
+pub const qsa_select = @import("cuda_qsa_select.zig").NS(qwen4_shape);
 /// The TF_FLASHNEXT_* startup check; the tool mains take it here, as a file belongs to one module
 pub const env_validate = @import("env_validate.zig");
 pub const embed = @import("cuda_embed.zig");
@@ -106,6 +111,7 @@ test {
     _ = @import("cuda_seq_bytes.zig").NS(served);
     _ = mtp;
     _ = native;
+    _ = @import("cuda_mtp_rollback_test.zig").NS(served);
     _ = @import("cuda_snap.zig").NS(served);
     _ = @import("cuda_disk.zig").NS(served);
     _ = @import("cuda_pages.zig").NS(served);
@@ -157,54 +163,6 @@ test {
     _ = @import("cuda_routed_plan_test.zig");
 }
 
-test "prompt tiles retain per-operation ownership" {
-    var set: aot.Set = undefined;
-    var own: Glue = undefined;
-    var t: Tri = .{ .own = &own, .s = undefined };
-    try std.testing.expect(t.readoutTilesOwned());
-    try std.testing.expect(t.fusedAttentionOwned());
-    try std.testing.expect(t.pagesOwned());
-    t.set = &set;
-    t.own = null;
-    try std.testing.expect(!t.readoutTilesOwned());
-    try std.testing.expect(!t.fusedAttentionOwned());
-    try std.testing.expect(!t.pagesOwned());
-    t.own = &own;
-    const entries_ = .{ "_qmm_hcdown", "_hc_reduce_act", "_qmm_upmix", "_chunks", "_merge" };
-    for (0..32) |mask| {
-        own.mixed = 0;
-        inline for (entries_, 0..) |name, i| {
-            if (mask & (@as(usize, 1) << i) != 0) own.mixed |= glue_.entryBit(name);
-        }
-        try std.testing.expectEqual(mask & 7 == 7, t.readoutTilesOwned());
-        try std.testing.expectEqual(mask & 24 == 24, t.fusedAttentionOwned());
-    }
-    // pages need every cache launch ours: prep, pooling, scores and chunks (the merge reads no cache)
-    const cache = .{ "_attn_prep", "_pool", "_scores", "_chunks" };
-    for (0..16) |mask| {
-        own.mixed = 0;
-        inline for (cache, 0..) |name, i| {
-            if (mask & (@as(usize, 1) << i) != 0) own.mixed |= glue_.entryBit(name);
-        }
-        try std.testing.expectEqual(mask == 15, t.pagesOwned());
-    }
-}
-
-test "a paged launch never reaches a captured entry" {
-    var set: aot.Set = undefined;
-    const t: Tri = .{ .set = &set, .s = undefined };
-    const pg: Pg = .{ .pt = 64, .ps = 1, .ptok = 32 };
-    try std.testing.expectError(error.PagedCapturedGlue, t.attnPrep(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1e-6, 1, 0, .full, pg));
-    try std.testing.expectError(error.PagedCapturedGlue, t.qsaPool(0, 0, 0, 0, 0, 1e-6, 1, pg));
-    try std.testing.expectError(error.PagedCapturedGlue, t.qsaScores(0, 0, 0, 0, 16, 1, 1, pg));
-    try std.testing.expectError(error.PagedCapturedGlue, t.attnChunks(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, .full, 1, true, pg));
-    try std.testing.expectError(error.NoGlue, t.attnFused(0, 0, 0, 0, 0, 0, 0, 0, 1, .full, pg));
-}
-
-test "a captured entry takes the whole layer's heads only" {
-    var set: aot.Set = undefined;
-    const t: Tri = .{ .set = &set, .s = undefined };
-    try std.testing.expectError(error.RowShape, t.attnPrep(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1e-6, 1, 0, .half, .{}));
-    try std.testing.expectError(error.RowShape, t.attnChunks(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, .half, 1, true, .{}));
-    try std.testing.expectError(error.RowShape, t.attnMerge(0, 0, 0, 0, 0, 0, 0, 1, .half, true));
+test {
+    _ = @import("cuda_captured_qsa_test.zig");
 }

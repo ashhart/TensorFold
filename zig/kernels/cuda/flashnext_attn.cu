@@ -4,8 +4,10 @@
 
 #include <cuda_bf16.h>
 #include "flashnext_pdl.cuh"
+#include <cuda_fp8.h>
 #include <math.h>
 #include <stdint.h>
+#include <type_traits>
 
 #include "common/glue_math.cuh"
 #include "common/qmm_frag.cuh"
@@ -22,6 +24,8 @@ constexpr int QR = 16;   // query heads a KV head's tile holds (G <= 16, the res
 using tf_common::block_sum_serial;
 
 __device__ __forceinline__ float inv_rms(float ss, int n, float eps) { return tf_common::rms_scale(ss, n, eps); }
+
+#include "flashnext_qsa_cast.cuh"
 
 // Rotate-half RoPE over the first 2 * half features at `pos`: cos and sin of the fp32 angle (full range reduction).
 __device__ __forceinline__ float rope(float xn, float xpn, int d, int half, int pos, const float* inv) {
@@ -51,13 +55,13 @@ __device__ __forceinline__ int media_pos(int pos, int d, int half, const int* ro
 }
 
 // glue._attn_prep (text positions, bf16 cache), program (row, head): heads normed, rounded, roped, rounded, stored.
-template <bool PAGED>
-__device__ __forceinline__ void fn_attn_prep_body(const __nv_bfloat16* P, const int* POS0,
-                                                               const float* QW, const float* KW,
-                                                               const float* IW, const float* INV,
-                                                               __nv_bfloat16* Q, __nv_bfloat16* KC,
-                                                               __nv_bfloat16* VC, __nv_bfloat16* IQ,
-                                                               __nv_bfloat16* IKC, float eps, int PW, int NQ, int NKV,
+template <bool PAGED, typename IQT>
+__device__ __forceinline__ void fn_attn_prep_body(const __nv_bfloat16* __restrict__ P, const int* __restrict__ POS0,
+                                                               const float* __restrict__ QW, const float* __restrict__ KW,
+                                                               const float* __restrict__ IW, const float* __restrict__ INV,
+                                                               __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KC,
+                                                               __nv_bfloat16* __restrict__ VC, IQT* __restrict__ IQ,
+                                                               __nv_bfloat16* __restrict__ IKC, float eps, int PW, int NQ, int NKV,
                                                                int NI, int IHD, int HALF, const int* rope3, int n,
                                                                int delta, const Pg& pg) {
     __shared__ float scratch[32];
@@ -89,7 +93,9 @@ __device__ __forceinline__ void fn_attn_prep_body(const __nv_bfloat16* P, const 
         KC[at + d] = out;
         VC[at + d] = P[row + NQ * 2 * HD + NKV * HD + (head - NQ) * HD + d];
     } else {
-        IQ[(static_cast<long long>(r) * NI + head - NQ - NKV) * IHD + d] = out;
+        const long long at = (static_cast<long long>(r) * NI + head - NQ - NKV) * IHD + d;
+        if constexpr (std::is_same_v<IQT, __nv_fp8_storage_t>) IQ[at] = qsa_fp8_from_bf16(out);
+        else IQ[at] = out;
     }
 }
 
@@ -150,10 +156,10 @@ extern "C" __global__ void __launch_bounds__(256) fn_attn_gate(const __nv_bfloat
 }
 
 // attention._pool, a block a completed block of RATIO indexer keys: their mean, rounded, normed and roped at its start.
-template <bool PAGED>
-__device__ __forceinline__ void fn_qsa_pool_body(const __nv_bfloat16* IKC, __nv_bfloat16* POOLED,
-                                                              const int* POS0, const float* W,
-                                                              const float* INV, float eps, int R, int DI, int HALF,
+template <bool PAGED, typename POOLEDT>
+__device__ __forceinline__ void fn_qsa_pool_body(const __nv_bfloat16* __restrict__ IKC, POOLEDT* __restrict__ POOLED,
+                                                              const int* __restrict__ POS0, const float* __restrict__ W,
+                                                              const float* __restrict__ INV, float eps, int R, int DI, int HALF,
                                                               int RATIO, const int* rope3, int n, int delta,
                                                               const Pg& pg) {
     __shared__ float scratch[32];
@@ -172,8 +178,10 @@ __device__ __forceinline__ void fn_qsa_pool_body(const __nv_bfloat16* IKC, __nv_
     const int p = partner(d, HALF);
     const float xn = rbf(__fmul_rn(__fmul_rn(x, rinv), W[d]));
     const float xpn = rbf(__fmul_rn(__fmul_rn(xs[p], rinv), W[p]));
-    const long long at = PAGED ? page_row(pg, b, pg.ptok / RATIO, DI) : static_cast<long long>(b) * DI;
-    POOLED[at + d] = __float2bfloat16_rn(rope(xn, xpn, d, HALF, media_pos(RATIO * b, d, HALF, rope3, n, delta), INV));
+    const long long at = PAGED ? (std::is_same_v<POOLEDT, __nv_fp8_storage_t> ? page_fp8_row(pg, b, pg.ptok / RATIO, DI) : page_row(pg, b, pg.ptok / RATIO, DI)) : static_cast<long long>(b) * DI;
+    const __nv_bfloat16 out = __float2bfloat16_rn(rope(xn, xpn, d, HALF, media_pos(RATIO * b, d, HALF, rope3, n, delta), INV));
+    if constexpr (std::is_same_v<POOLEDT, __nv_fp8_storage_t>) POOLED[at + d] = qsa_fp8_from_bf16(out);
+    else POOLED[at + d] = out;
 }
 
 extern "C" __global__ void __launch_bounds__(128) fn_qsa_pool(const __nv_bfloat16* IKC, __nv_bfloat16* POOLED,
@@ -583,3 +591,4 @@ extern "C" __global__ void __launch_bounds__(256)
 }
 
 #include "flashnext_attn_lanes.cuh"
+#include "flashnext_qsa_fp8.cuh"

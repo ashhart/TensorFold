@@ -122,7 +122,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.ple_part = try cuda.DeviceBuffer.alloc(driver, 4 * dims * 4);
                 s.pa = try cuda.DeviceBuffer.alloc(driver, proj_n * 2);
                 s.q = try cuda.DeviceBuffer.alloc(driver, q_heads * head_dim * 2);
-                s.iq = try cuda.DeviceBuffer.alloc(driver, index_heads * index_dim * 2);
+                s.iq = try cuda.DeviceBuffer.alloc(driver, index_heads * index_dim * wt.qsa_query_bytes);
                 s.po = try cuda.DeviceBuffer.alloc(driver, nch * q_heads * head_dim * 4);
                 s.pm = try cuda.DeviceBuffer.alloc(driver, nch * q_heads * 4);
                 s.pl = try cuda.DeviceBuffer.alloc(driver, nch * q_heads * 4);

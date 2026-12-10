@@ -88,6 +88,22 @@ test "every registered family and d1's decision engine are listed for capabiliti
     try std.testing.expectEqualStrings("ministral3", families[metadata_count + 7].model_type);
 }
 
+test "official Qwen4 model type canonicalizes to the registered Flash Next backend" {
+    const checkpoint_config = @import("checkpoint_config");
+    const canonical = checkpoint_config.canonicalModelType("qwen4_moe");
+    try std.testing.expectEqualStrings("qwen4_exp", canonical);
+    try std.testing.expectEqualStrings(canonical, flashnext.native.model_type);
+
+    var matches: usize = 0;
+    inline for (registry) |F| if (std.mem.eql(u8, F.model_type, canonical)) {
+        matches += 1;
+        var supports_modelopt = false;
+        for (F.formats) |format| supports_modelopt = supports_modelopt or std.mem.eql(u8, format, "modelopt-mixed");
+        try std.testing.expect(supports_modelopt);
+    };
+    try std.testing.expectEqual(@as(usize, 1), matches);
+}
+
 test "CUDA aliases: each is listed for capabilities, model info and benchmarks, with its family's formats" {
     var seen: usize = 0;
     inline for (registry) |F| if (@hasDecl(F, "cuda_also_model_types")) for (F.cuda_also_model_types) |alias| {

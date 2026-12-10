@@ -11,6 +11,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         const kv_row = wt.kv_heads * wt.head_dim * 2;
         const index_row = wt.index_dim * 2;
+        const pooled_row = wt.qsa_pooled_row_bytes;
         const ratio = wt.index_ratio;
 
         pub const Part = enum { key, value, index, pooled };
@@ -19,7 +20,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn rowBytes(part: Part) usize {
             return switch (part) {
                 .key, .value => kv_row,
-                .index, .pooled => index_row,
+                .index => index_row,
+                .pooled => pooled_row,
             };
         }
 
@@ -30,7 +32,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Bytes one attention layer's share of a page takes.
         pub fn layerBytes(tokens: usize) usize {
-            return tokens * (2 * kv_row + index_row) + tokens / ratio * index_row;
+            return tokens * (2 * kv_row + index_row) + tokens / ratio * pooled_row;
         }
 
         /// Bytes a page takes: every attention layer's share.
@@ -73,7 +75,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             if (cap == 0 or cap > wt.window or !valid(tokens)) return error.BadFlashNextPageTest;
             const n = cap / tokens + @intFromBool(cap % tokens != 0);
             if (n > std.math.maxInt(c_int)) return error.BadFlashNextPageTest;
-            const stride = std.math.mul(usize, tokens, wt.attn_n * (2 * kv_row + index_row + index_row / ratio)) catch return error.BadFlashNextPageTest;
+            const stride = std.math.mul(usize, tokens, wt.attn_n * (2 * kv_row + index_row + pooled_row / ratio)) catch return error.BadFlashNextPageTest;
             const arena = std.math.mul(usize, n, stride) catch return error.BadFlashNextPageTest;
             const table = std.math.mul(usize, n, @sizeOf(u32)) catch return error.BadFlashNextPageTest;
             if (arena / 2 > std.math.maxInt(i64)) return error.BadFlashNextPageTest;
@@ -150,14 +152,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const t = 16;
             try std.testing.expectEqual(@as(usize, 0), offset(t, 0, .key));
             try std.testing.expectEqual(t * kv_row, offset(t, 0, .value));
-            try std.testing.expectEqual(offset(t, 0, .pooled) + t / ratio * index_row, offset(t, 1, .key));
-            try std.testing.expectEqual(pageBytes(t), offset(t, wt.attn_n - 1, .pooled) + t / ratio * index_row);
+            try std.testing.expectEqual(offset(t, 0, .pooled) + t / ratio * pooled_row, offset(t, 1, .key));
+            try std.testing.expectEqual(pageBytes(t), offset(t, wt.attn_n - 1, .pooled) + t / ratio * pooled_row);
             try std.testing.expect(!valid(6) and valid(8) and !valid(0));
             var ids = [_]u32{ 2, 0, 1 };
             const p: Paged = .{ .base = 1 << 20, .table = .{ .d = undefined, .ptr = 0, .len = 0, .borrowed = true }, .ids = &ids, .tokens = t };
             // position 17 is page 1 (id 0) row 1; block 5 (positions 20..23) is page 1 row 1 of the pooled rows
             try std.testing.expectEqual(p.base + offset(t, 3, .value) + kv_row, p.rowAt(3, .value, 17));
-            try std.testing.expectEqual(p.base + offset(t, 3, .pooled) + index_row, p.rowAt(3, .pooled, 5));
+            try std.testing.expectEqual(p.base + offset(t, 3, .pooled) + pooled_row, p.rowAt(3, .pooled, 5));
             try std.testing.expectEqual(p.base + 2 * pageBytes(t) + offset(t, 0, .index), p.rowAt(0, .index, 0));
         }
 

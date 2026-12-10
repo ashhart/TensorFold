@@ -99,7 +99,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         test "Flash Next DFlash2 takes_drafter matches shape and refuses slide/bad drafter_bits before driver access" {
-            const Tri = @import("cuda_launch.zig").Tri;
+            const launch = @import("cuda_launch.zig");
+            // Each build's real launch interface can instantiate the lane backend for its own geometry only.
+            if (comptime !std.meta.eql(S, launch.shape)) return error.SkipZigTest;
+            const Tri = launch.Tri;
             const F = @import("cuda_lanes.zig").Namespace(S, Tri);
             try std.testing.expectEqual(flashnext_geom.isQwen4Moe(S), F.takes_drafter);
             var driver: cuda.Driver = undefined;

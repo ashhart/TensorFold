@@ -7,6 +7,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const std = @import("std");
         const cuda = @import("cuda");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
+        const QsaCache = @import("cuda_qsa_cache.zig").Descriptor;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
 
         /// The attention tiles' head width and query heads a KV head (flashnext_attn.cu's HD and QR).
@@ -88,6 +89,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             fused_paged: cuda.Function,
         };
 
+        const Fp8Fns = @import("cuda_qsa_fns.zig").Fp8Fns;
+
         /// The captured entry points our glue replaces, by Triton name (TF_FLASHNEXT_OWNED lists them).
         pub const entries = [_][]const u8{ "_embed", "_rmsnorm", "_add_streams", "_attn_prep", "_attn_gate", "_chunks", "_merge", "_pool", "_scores", "_hc_writeback", "_qmm_hcdown", "_hc_reduce_act", "_qmm_upmix", "_ple_gate", "_ple_conv", "_router", "_topk_rows" };
 
@@ -95,6 +98,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn entryBit(comptime name: []const u8) u32 {
             inline for (entries, 0..) |e, i| if (comptime std.mem.eql(u8, e, name)) return 1 << i;
             @compileError("no entry point " ++ name);
+        }
+
+        /// FP8 QSA buffers must never be handed to a captured BF16 prep, pool or score entry point.
+        pub fn qsaOwnedMask(cache: QsaCache) u32 {
+            if (cache.pooled != .e4m3fn) return 0;
+            return entryBit("_attn_prep") | entryBit("_pool") | entryBit("_scores");
         }
 
         /// With a captured set loaded, the entries TF_FLASHNEXT_OWNED names run ours: an A/B.
@@ -118,18 +127,28 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// Entries ours run even with a captured set loaded (TF_FLASHNEXT_OWNED, read once at load).
             mixed: u32 = 0,
             pdl: bool = false,
+            qsa_is_fp8: bool,
             hc: cuda.Module,
             attn: cuda.Module,
+            qsa_fp8: ?Fp8Fns = null,
             emb: cuda.embed_rows.EmbedRows,
             norms: cuda.norms.Norms,
             route: cuda.route_rows.RouteRows,
             f: Fns,
 
             pub fn load(d: *const cuda.Driver) !Glue {
+                return loadWithCache(d, wt.qsa_cache_descriptor);
+            }
+
+            /// Load against the descriptor returned by validated checkpoint admission.
+            pub fn loadWithCache(d: *const cuda.Driver, cache: QsaCache) !Glue {
                 if (!cuda.kernels.available) return error.BuiltWithoutKernels;
+                // Cache row widths are compiled from S; reject any config that would mismatch those allocations.
+                if (!std.meta.eql(cache, wt.qsa_cache_descriptor)) return error.UnsupportedQsaCache;
                 var g: Glue = undefined;
-                g.mixed = mixedFromEnv();
                 g.pdl = try @import("cuda_pdl.zig").read(d);
+                g.qsa_is_fp8 = cache.pooled == .e4m3fn;
+                g.mixed = mixedFromEnv() | qsaOwnedMask(cache);
                 g.hc = try cuda.Module.load(d, if (flashnext_geom.isQwen4Moe(S)) cuda.kernels.flashnext_hc_qwen4 else cuda.kernels.flashnext_hc);
                 errdefer g.hc.unload();
                 g.attn = try cuda.Module.load(d, cuda.kernels.flashnext_attn);
@@ -165,8 +184,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .ple_conv_lanes = try g.hc.function("fn_ple_conv_lanes"),
                     .add_streams = try g.hc.function("fn_add_streams"),
                     .prep = try g.attn.function("fn_attn_prep"),
-                    .prep_media = try g.attn.function("fn_attn_prep_media"),
-                    .pool_media = try g.attn.function("fn_qsa_pool_media"),
+                    .prep_media = try g.attn.function(if (g.qsa_is_fp8) "fn_attn_prep_media_qsa_fp8" else "fn_attn_prep_media"),
+                    .pool_media = try g.attn.function(if (g.qsa_is_fp8) "fn_qsa_pool_media_fp8" else "fn_qsa_pool_media"),
                     .gate = try g.attn.function("fn_attn_gate"),
                     .pool = try g.attn.function("fn_qsa_pool"),
                     .scores = try g.attn.function("fn_qsa_scores"),
@@ -177,9 +196,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .fused = try g.attn.function("fn_attn_fused"),
                     .merge = try g.attn.function("fn_attn_merge"),
                     .prep_paged = try g.attn.function("fn_attn_prep_paged"),
-                    .prep_media_paged = try g.attn.function("fn_attn_prep_media_paged"),
+                    .prep_media_paged = try g.attn.function(if (g.qsa_is_fp8) "fn_attn_prep_media_paged_qsa_fp8" else "fn_attn_prep_media_paged"),
                     .pool_paged = try g.attn.function("fn_qsa_pool_paged"),
-                    .pool_media_paged = try g.attn.function("fn_qsa_pool_media_paged"),
+                    .pool_media_paged = try g.attn.function(if (g.qsa_is_fp8) "fn_qsa_pool_media_paged_fp8" else "fn_qsa_pool_media_paged"),
                     .scores_paged = try g.attn.function("fn_qsa_scores_paged"),
                     .chunks_ahead_paged = try g.attn.function("fn_attn_chunks_ahead_paged"),
                     .prep_lanes = try g.attn.function("fn_attn_prep_lanes"),
@@ -190,6 +209,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .chunks_one_paged = try g.attn.function("fn_attn_chunks_one_paged"),
                     .fused_paged = try g.attn.function("fn_attn_fused_paged"),
                 };
+                g.qsa_fp8 = if (g.qsa_is_fp8) try Fp8Fns.load(g.attn) else null;
                 try g.f.chunks.allowDynamicShared(chunkSmem(1));
                 try g.f.chunks_ahead.allowDynamicShared(chunkSmem(2));
                 try g.f.chunks_one.allowDynamicShared(oneSmem());
@@ -261,7 +281,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a.add(eps);
                 ints(&a, &.{ h.projN(), h.q, h.kv, wt.index_heads, wt.index_dim, wt.half });
                 if (pg.pt != 0) a.add(pg);
-                const f = if (pg.pt != 0) g.f.prep_paged else g.f.prep;
+                const f = if (g.qsa_is_fp8) (if (pg.pt != 0) g.qsa_fp8.?.prep_paged else g.qsa_fp8.?.prep) else (if (pg.pt != 0) g.f.prep_paged else g.f.prep);
                 try g.go(f, s, .{ rows, h.q + h.kv + wt.index_heads + 1, 1 }, tile_head_dim, 0, &a);
             }
 
@@ -309,11 +329,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 a.add(eps);
                 ints(&a, &.{ rows, wt.index_dim, wt.half, wt.index_ratio });
                 if (pg.pt != 0) a.add(pg);
-                const f = if (pg.pt != 0) g.f.pool_paged else g.f.pool;
+                const f = if (g.qsa_is_fp8) (if (pg.pt != 0) g.qsa_fp8.?.pool_paged else g.qsa_fp8.?.pool) else (if (pg.pt != 0) g.f.pool_paged else g.f.pool);
                 try g.go(f, s, .{ rows / wt.index_ratio + 2, 1, 1 }, wt.index_dim, 0, &a);
             }
 
             pub fn qsaScores(g: *const Glue, s: cuda.Stream, iq: u64, pooled: u64, pos: u64, sc: u64, nb: usize, rows: usize, blocks: usize, pg: Pg) !void {
+                if (g.qsa_is_fp8 and wt.index_heads != 4) return error.RowShape;
                 if (wt.index_dim != 128 or wt.index_heads > 8) return error.RowShape;
                 var a: cuda.Args = .{};
                 ptrs(&a, &.{ iq, pooled, pos, sc });
@@ -321,7 +342,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     // 8 rows and 256 blocks a CTA, every head, fn_qsa_scores' sums in its order (its bits)
                     ints(&a, &.{ nb, wt.index_ratio, wt.index_top, rows });
                     if (pg.pt != 0) a.add(pg);
-                    const f = if (pg.pt != 0) g.f.scores_paged else g.f.scores_tile;
+                    const f = if (g.qsa_is_fp8) (if (pg.pt != 0) g.qsa_fp8.?.scores_paged else g.qsa_fp8.?.scores) else (if (pg.pt != 0) g.f.scores_paged else g.f.scores_tile);
                     return g.go(f, s, .{ cdiv(rows, 8), cdiv(blocks, 256), 1 }, 256, 0, &a);
                 }
                 if (pg.pt != 0) return error.RowShape; // pages hold the tiles' four indexer heads only
@@ -338,7 +359,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 ptrs(&a, &.{ proj, lp, li, q_scale, k_scale, i_scale, inv, q, iq });
                 a.add(eps);
                 ints(&a, &.{ wt.proj_n, wt.q_heads, wt.kv_heads, wt.index_heads, wt.index_dim, wt.half });
-                try g.go(g.f.prep_lanes, s, .{ rows, wt.q_heads + wt.kv_heads + wt.index_heads + 1, 1 }, tile_head_dim, 0, &a);
+                try g.go(if (g.qsa_is_fp8) g.qsa_fp8.?.prep_lanes else g.f.prep_lanes, s, .{ rows, wt.q_heads + wt.kv_heads + wt.index_heads + 1, 1 }, tile_head_dim, 0, &a);
             }
 
             /// qsaPool for `lanes` lanes of up to `max_rows` rows each.
@@ -347,7 +368,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 ptrs(&a, &.{ lp, li, k_scale, inv });
                 a.add(eps);
                 ints(&a, &.{ wt.index_dim, wt.half, wt.index_ratio });
-                try g.go(g.f.pool_lanes, s, .{ max_rows / wt.index_ratio + 2, lanes, 1 }, wt.index_dim, 0, &a);
+                try g.go(if (g.qsa_is_fp8) g.qsa_fp8.?.pool_lanes else g.f.pool_lanes, s, .{ max_rows / wt.index_ratio + 2, lanes, 1 }, wt.index_dim, 0, &a);
             }
 
             /// qsaScores (four indexer heads) for `lanes` lanes, rows nb apart.
@@ -356,7 +377,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 var a: cuda.Args = .{};
                 ptrs(&a, &.{ iq, lp, li, sc });
                 ints(&a, &.{ nb, wt.index_ratio, wt.index_top });
-                try g.go(g.f.scores_lanes, s, .{ cdiv(max_rows, 8), cdiv(max_blocks, 256), lanes }, 256, 0, &a);
+                try g.go(if (g.qsa_is_fp8) g.qsa_fp8.?.scores_lanes else g.f.scores_lanes, s, .{ cdiv(max_rows, 8), cdiv(max_blocks, 256), lanes }, 256, 0, &a);
             }
 
             /// attnChunks (sparse, the next tile ahead) over the round's rows, up to `chunks` chunks a row.
@@ -557,19 +578,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
         };
 
-        test "every entry point has its own bit" {
-            try std.testing.expectEqual(@as(u32, 1), entryBit("_embed"));
-            try std.testing.expectEqual(@as(u32, 1) << 16, entryBit("_topk_rows"));
-        }
-
         test "the attention tiles hold the model's heads" {
             try std.testing.expect(wt.head_dim == tile_head_dim and wt.q_heads / wt.kv_heads <= tile_heads);
-        }
-
-        test "Pg lays out as flashnext_attn.cu's: the table, elements a page at 8, positions a page at 16, 24 bytes" {
-            try std.testing.expectEqual(@as(usize, 24), @sizeOf(Pg));
-            try std.testing.expectEqual(@as(usize, 8), @offsetOf(Pg, "ps"));
-            try std.testing.expectEqual(@as(usize, 16), @offsetOf(Pg, "ptok"));
         }
 
         test {

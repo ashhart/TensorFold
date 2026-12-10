@@ -54,6 +54,9 @@ pub fn NS(comptime S: geom.Shape) type {
             fn upload(_: u64, _: ?*const anyopaque, _: usize) callconv(.c) c_int {
                 return 0;
             }
+            fn uploadAsync(dst: u64, src: ?*const anyopaque, n: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+                return upload(dst, src, n);
+            }
             fn copy(_: u64, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
                 if (mode == .local_restore and rank == 0) return cuda.abi.error_not_ready;
                 _ = records[rank].copies.fetchAdd(1, .release);
@@ -97,6 +100,7 @@ pub fn NS(comptime S: geom.Shape) type {
                 d.api.cuMemFree_v2 = free;
                 d.api.cuMemsetD8Async = fill;
                 d.api.cuMemcpyHtoD_v2 = upload;
+                d.api.cuMemcpyHtoDAsync_v2 = uploadAsync;
                 d.api.cuMemcpyDtoDAsync_v2 = copy;
                 d.api.cuStreamSynchronize = sync;
                 d.api.cuStreamQuery = sync;
@@ -128,7 +132,7 @@ pub fn NS(comptime S: geom.Shape) type {
             v.pool = f;
             v.prep_paged = f;
             v.pool_paged = f;
-            v.encoder = .{ .ctx = undefined, .driver = d, .stream = stream, .splice = f, .encode = Device.encode, .config = .{ .hidden = 1024, .heads = 16, .depth = 24, .intermediate = 4096, .out_hidden = 2560, .image_token = 50, .vision_start = 52, .vision_end = 53 } };
+            v.encoder = .{ .ctx = undefined, .driver = d, .stream = stream, .splice = f, .encode = Device.encode, .config = .{ .hidden = 1024, .heads = 16, .depth = 24, .intermediate = 4096, .out_hidden = S.dims, .image_token = 50, .vision_start = 52, .vision_end = 53 } };
             return v;
         }
 
@@ -290,12 +294,12 @@ pub fn NS(comptime S: geom.Shape) type {
                     try t.expectEqual(@as(u64, if (kept_at == null) 4 else 5), sessions[0].next);
                     const expected: usize = @intFromBool((kept_at orelse 0) < 6) + @as(usize, @intFromBool(count == 2 and (kept_at orelse 0) < 11));
                     try t.expectEqual(expected, Device.encoded);
-                    if (count == 2 and kept_at != null and kept_at.? >= 6) try t.expectEqual(l.seq.media.?.image.features.ptr + 4 * 2560 * 2, Device.offsets[0]);
+                    if (count == 2 and kept_at != null and kept_at.? >= 6) try t.expectEqual(l.seq.media.?.image.features.ptr + 4 * S.dims * 2, Device.offsets[0]);
                     try t.expectEqual(l.seq.media.?.image.plan.rows, q.media.?.image.plan.rows);
                     try t.expectEqualSlices(i32, l.seq.media.?.image.plan.src, q.media.?.image.plan.src);
                     for (&Device.records) |*r| {
                         try t.expectEqual(@as(usize, 1), r.broadcasts.load(.acquire));
-                        try t.expectEqual(@as(usize, if (count == 1) 4 else 5) * 2560 * 2, r.bytes);
+                        try t.expectEqual(@as(usize, if (count == 1) 4 else 5) * S.dims * 2, r.bytes);
                     }
                 }
 

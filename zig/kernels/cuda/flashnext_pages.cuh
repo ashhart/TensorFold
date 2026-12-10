@@ -9,3 +9,8 @@ struct Pg {
 __device__ __forceinline__ long long page_row(const Pg& pg, int p, int per, int row) {
     return static_cast<long long>(pg.pt[p / per]) * pg.ps + static_cast<long long>(p % per) * row;
 }
+
+// FP8 pooled rows use byte addresses; Pg.ps remains the shared page stride in BF16 elements.
+__device__ __forceinline__ long long page_fp8_row(const Pg& pg, int p, int per, int row) {
+    return static_cast<long long>(pg.pt[p / per]) * pg.ps * 2 + static_cast<long long>(p % per) * row;
+}

@@ -5,6 +5,7 @@ const core = @import("core");
 const hc = @import("cuda_hc.zig");
 const qmm = @import("cuda_qmm.zig");
 const flashnext_geom = @import("cuda_shape.zig");
+const qsa_cache = @import("cuda_qsa_cache.zig");
 
 /// One shape set's prompt geometry and checkpoint reader.
 pub fn NS(comptime S: flashnext_geom.Shape) type {
@@ -28,6 +29,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const head_dim: usize = S.head_dim;
         pub const index_heads: usize = S.index_heads;
         pub const index_dim: usize = S.index_dim;
+        pub const qsa_cache_descriptor = qsa_cache.NS(S).descriptor;
+        pub const qsa_fp8 = qsa_cache.NS(S).fp8;
+        pub const qsa_query_bytes = qsa_cache.NS(S).query_bytes;
+        pub const qsa_pooled_bytes = qsa_cache.NS(S).pooled_bytes;
+        pub const qsa_pooled_row_bytes = index_dim * qsa_pooled_bytes;
         pub const half: usize = S.half;
         pub const proj_n: usize = S.proj_n;
         pub const out_k: usize = S.out_k;

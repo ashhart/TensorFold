@@ -8,9 +8,20 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const api = @import("engine_api");
         const lanes = @import("lanes");
         const snap = @import("cuda_snap.zig").NS(S);
+        const wt = @import("cuda_prompt_wt.zig").NS(S);
+        const qsa_cache = @import("cuda_qsa_cache.zig");
         const rows = api.prompt_cache.rows;
         const sh = snap.shape;
         const Allocator = std.mem.Allocator;
+
+        /// Preserve the original BF16 identity; append a format tag only for a new QSA representation.
+        pub fn factsFor(head: bool, comptime descriptor: qsa_cache.Descriptor) if (qsa_cache.keepsLegacyFacts(descriptor)) [1]u64 else [2]u64 {
+            if (comptime qsa_cache.keepsLegacyFacts(descriptor)) {
+                return .{@intFromBool(head)};
+            } else {
+                return .{ @intFromBool(head), qsa_cache.formatIdentity(descriptor) };
+            }
+        }
 
         const words = 32; // the n-gram history, the position, whether the MTP head's rows follow
 
@@ -33,7 +44,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         fn attention(at: u32, layers: usize, out: *std.ArrayList(rows.image.Part), a: Allocator) !void {
             for (0..2 * layers) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.kv_row, .row = sh.kv_row });
             for (0..layers) |_| try out.append(a, .{ .bytes = @as(u64, at) * sh.index_row, .row = sh.index_row });
-            for (0..layers) |_| try out.append(a, .{ .bytes = @as(u64, at / sh.ratio) * sh.index_row, .row = sh.index_row, .per = sh.ratio });
+            for (0..layers) |_| try out.append(a, .{ .bytes = @as(u64, at / sh.ratio) * sh.pooled_row, .row = sh.pooled_row, .per = sh.ratio });
         }
 
         /// The disk tier's view of a Flash Next namespace `F` (native/cuda_kept.zig).
@@ -103,9 +114,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return st.head == (c.head != null) and st.rank_id == 0 and st.heads.eql(.full) and std.meta.eql(st.extra, snap.no_extra);
                 }
 
-                /// What else the states depend on: whether the MTP head's rows are part of them.
-                pub fn facts(c: *const Target) [1]u64 {
-                    return .{@intFromBool(c.head != null)};
+                /// Whether the MTP head's rows are present and the QSA dtype/scaling/packing recipe.
+                pub fn facts(c: *const Target) @TypeOf(factsFor(false, wt.qsa_cache_descriptor)) {
+                    return factsFor(c.head != null, wt.qsa_cache_descriptor);
                 }
 
                 /// The native key extends with policyOf under this domain (native/cuda_disk.zig keptKey).
@@ -114,6 +125,21 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     return policyOf(@as(*const Target, @ptrCast(@alignCast(target))));
                 }
             };
+        }
+
+        test "kept-state facts distinguish BF16 and FP8 Qwen4 representations" {
+            const formats = qsa_cache.NS(flashnext_geom.qwen4_moe);
+            const fp8 = factsFor(false, formats.fp8_for_tests);
+            const bf16 = factsFor(false, formats.bf16_control_for_tests);
+            try std.testing.expectEqual(@as(u64, 0), fp8[0]);
+            try std.testing.expectEqual(@as(u64, 0), bf16[0]);
+            try std.testing.expectEqual(qsa_cache.formatIdentity(formats.fp8_for_tests), fp8[1]);
+            try std.testing.expectEqual(@as(usize, 2), fp8.len);
+            try std.testing.expectEqual(@as(usize, 1), bf16.len);
+            const legacy = factsFor(true, qsa_cache.NS(flashnext_geom.flashnext).descriptor);
+            try std.testing.expectEqualSlices(u64, &.{1}, &legacy);
+            const legacy_without_head = factsFor(false, qsa_cache.NS(flashnext_geom.flashnext).descriptor);
+            try std.testing.expectEqualSlices(u64, &.{0}, &legacy_without_head);
         }
 
         /// What a prompt pass that writes a kept state was resolved with at load.

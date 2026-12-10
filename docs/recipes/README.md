@@ -25,6 +25,7 @@ For agent-assisted contributions, read the [TensorFold contributor skill](SKILL.
 | Qwen3.5-2B | [Native Metal preview and CUDA, tied affine 4-bit](qwen3.5-2b-native.md) |
 | Inkling 2 Mini Derisked | [Native Metal, NVFP4](inkling-2-mini-metal.md) |
 | Qwen3.8 Flash Next | [MLX prefill and CUDA](qwen3.8-flash-next.md), [native CUDA](flash-next-cuda.md), [native HIP](flash-next-hip.md), [CUDA images](flash-next-vision.md), [exact SSD residency on Metal](fluid-subgraph-residency.md) |
+| Qwen4-35B-A3B | [CUDA Flash Next, FP8 QSA indexer cache](qwen4-35b-fp8-qsa.md) |
 | Qwen4 dense | [Native preparation, device qualification pending](qwen4-dense.md) |
 | Qwen4 DSpark-16 | [Optional CUDA proposal backend on Linux GB10](qwen4-dspark16-cuda.md) |
 | Ternary Bonsai 2 27B | [MLX](ternary-bonsai-2.md) |

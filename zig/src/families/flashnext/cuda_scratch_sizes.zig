@@ -149,7 +149,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             n += cap * wt.low * 2 + cap * (wt.low / 32) * 4 + cap * streams * 2 + cap * wt.dims * 2 + cap * (wt.dims / 32) * 4;
             n += cap * state.proj_row * 2 + partRows(cap) * wt.dims * 4 + cap * gdn.value_dim * (2 + 4 + 4) + cap * (gdn.value_dim / 32) * 4;
             n += cap * (2 * gdn.nk * gdn.dk + 2 * gdn.nv) * 4;
-            n += cap * wt.q_heads * wt.head_dim * 2 + cap * wt.index_heads * wt.index_dim * 2;
+            n += cap * wt.q_heads * wt.head_dim * 2 + cap * wt.index_heads * wt.index_dim * wt.qsa_query_bytes;
             n += att_rows * wt.nch * wt.q_heads * (wt.head_dim + 2) * 4 + cap * wt.out_k * 2 * 2 + cap * (wt.out_k / 32) * 4;
             n += state.fused_rows * (wt.index_idw + 2) * 4 + lanes_bytes + gdn_lanes_bytes + ple_lanes_bytes + tap_lanes_bytes;
             n += cap * (wt.experts_n + 1) * 4 + pairs * 4 * 2 + pairs * 4 + items * 3 * 4 + 8 + pairs * 4 + nblk * (wt.experts_n + 1) * 4 + pairs * 4;

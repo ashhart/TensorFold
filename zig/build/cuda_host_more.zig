@@ -230,7 +230,8 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
 }
 
 /// Explicit model diagnostics; these tools do not qualify a checkpoint merely by compiling.
-pub fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, qwen_vision: *std.Build.Module, api: *std.Build.Module, opts: @import("options.zig").Cuda) void {
+pub fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, runner_exe: *std.Build.Step.Compile, core: *std.Build.Module, lanes: *std.Build.Module, qwen_vision: *std.Build.Module, api: *std.Build.Module, opts: @import("options.zig").Cuda) void {
+    @import("flashnext_qsa_device.zig").steps(b, runner_exe);
     const flashnext = flashnextModule(b, target, optimize, cuda, core, lanes, qwen_vision, api);
     // not installed: one embedding row through the captured _embed cubin
     const embed_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_embed_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
@@ -262,9 +263,14 @@ pub fn flashnextChecks(b: *std.Build, target: std.Build.ResolvedTarget, optimize
     // not installed: the native block selection against Triton's lists (capture_sparse.sh's fixtures)
     const select_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_select_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     select_check.addImport("cuda", cuda);
-    const select_run = b.addRunArtifact(b.addExecutable(.{ .name = "flashnext-select", .root_module = select_check }));
+    select_check.addImport("flashnext", flashnext);
+    const select_exe = b.addExecutable(.{ .name = "flashnext-select", .root_module = select_check });
+    const select_run = b.addRunArtifact(select_exe);
     if (opts.flashnext_fixtures) |dir| select_run.addArgs(&.{dir});
     b.step("flashnext-select", "fn_qsa_select against Triton's _select / _select_tiles lists on captured score rows").dependOn(&select_run.step);
+    const select_replay = b.addRunArtifact(select_exe);
+    if (opts.flashnext_fixtures) |dir| select_replay.addArgs(&.{ dir, "--replay-vllm-selector" });
+    b.step("flashnext-select-replay", "Replay TensorFold production attention for the vLLM selector on TensorFold scores").dependOn(&select_replay.step);
     const learn_check = b.createModule(.{ .root_source_file = b.path("zig/src/families/flashnext/cuda_learn_main.zig"), .target = target, .optimize = optimize, .link_libc = true });
     learn_check.addImport("cuda", cuda);
     learn_check.addImport("flashnext", flashnext);

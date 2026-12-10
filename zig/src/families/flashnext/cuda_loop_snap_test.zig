@@ -95,7 +95,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     0, 1 => len,
                     2, 3 => at * heads.kvRow(),
                     4 => at * wt.index_dim * 2,
-                    else => at / wt.index_ratio * wt.index_dim * 2,
+                    else => at / wt.index_ratio * wt.qsa_pooled_row_bytes,
                 };
             }
 
@@ -120,7 +120,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test "loop snapshot: each extra slot adds a layer's conv window and state, or its attention rows" {
             for ([_]usize{ 0, 1, 4, 37, 8192 }) |n| for ([_]bool{ false, true }) |head| {
                 const h: Heads = .full;
-                const attn = n * (2 * h.kvRow() + wt.index_dim * 2) + n / wt.index_ratio * wt.index_dim * 2;
+                const attn = n * (2 * h.kvRow() + wt.index_dim * 2) + n / wt.index_ratio * wt.qsa_pooled_row_bytes;
                 const more = two_pass[0] * (sizes.convBytes(h) + sizes.stateBytes(h)) + two_pass[1] * attn;
                 try std.testing.expectEqual(snap.bytes(n, head, h) + more, snap.bytesOf(n, head, h, two_pass));
                 const o = snap.orderOf(n, head, h, two_pass);

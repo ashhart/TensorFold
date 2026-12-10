@@ -10,6 +10,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const widths = @import("cuda_widths.zig").NS(S);
 
         fn served(a: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
+            if (flashnext_geom.isQwen4Moe(S)) try text.put(a, "model_type", .{ .string = "qwen4_moe_text" });
             const shapes = [_]struct { []const u8, i64 }{
                 .{ "hidden_size", wt.dims },
                 .{ "num_hidden_layers", wt.layers_n },
@@ -121,11 +122,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try quant.put(a, "quantized_layers", .{ .object = entries });
             try std.testing.expect(config.modeloptMismatch(text, quant) == null);
             const cases = [_]struct { name: []const u8, field: []const u8, value: std.json.Value, refused: []const u8 }{
-                .{ .name = "model.language_model.layers.47.mlp.experts", .field = "group_size", .value = .{ .integer = 32 }, .refused = "quantization_config.routed_experts" },
+                .{ .name = "model.language_model.layers.39.mlp.experts", .field = "group_size", .value = .{ .integer = 32 }, .refused = "quantization_config.routed_experts" },
                 .{ .name = "model.language_model.layers.0.mlp.experts", .field = "weight_scale_encoding", .value = .{ .string = "other" }, .refused = "quantization_config.weight_scale_encoding" },
                 .{ .name = "model.language_model.layers.17.mlp.shared_expert.down_proj", .field = "quant_algo", .value = .{ .string = "NVFP4" }, .refused = "quantization_config.shared_expert" },
                 .{ .name = "model.language_model.layers.0.linear_attn.in_proj_b", .field = "group_size", .value = .{ .integer = 16 }, .refused = "quantization_config.attention_projection" },
-                .{ .name = "model.language_model.layers.47.self_attn.indexer.index_qk_proj", .field = "quant_algo", .value = .{ .string = "FP8" }, .refused = "quantization_config.attention_projection" },
+                .{ .name = "model.language_model.layers.39.self_attn.indexer.index_qk_proj", .field = "quant_algo", .value = .{ .string = "FP8" }, .refused = "quantization_config.attention_projection" },
             };
             for (cases) |c| {
                 const entry = entries.getPtr(c.name).?;
@@ -139,14 +140,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try quant.put(a, "kv_cache_quant_algo", .null);
             try std.testing.expect(config.modeloptMismatch(text, quant) == null);
             // a projection loaded alone may be BF16 (unlisted); a stitched group may not mix MXFP8 and BF16 parts
-            _ = entries.swapRemove("model.language_model.layers.47.self_attn.o_proj");
+            _ = entries.swapRemove("model.language_model.layers.39.self_attn.o_proj");
             _ = entries.swapRemove("model.language_model.layers.3.mlp.shared_expert.up_proj");
             try quant.put(a, "quantized_layers", .{ .object = entries });
             try std.testing.expect(config.modeloptMismatch(text, quant) == null);
-            _ = entries.swapRemove("model.language_model.layers.47.self_attn.k_proj");
+            _ = entries.swapRemove("model.language_model.layers.39.self_attn.k_proj");
             try quant.put(a, "quantized_layers", .{ .object = entries });
             try std.testing.expectEqualStrings("quantization_config.attention_projection", config.modeloptMismatch(text, quant).?);
-            try addMxfp8(a, &entries, 47, "self_attn", "k_proj");
+            try addMxfp8(a, &entries, 39, "self_attn", "k_proj");
             _ = entries.swapRemove("model.language_model.layers.0.linear_attn.in_proj_a");
             try quant.put(a, "quantized_layers", .{ .object = entries });
             try std.testing.expectEqualStrings("quantization_config.attention_projection", config.modeloptMismatch(text, quant).?);
@@ -268,8 +269,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             try quant.put(a, "quantized_layers", .{ .object = entries });
             try std.testing.expect(config.modeloptMismatch(text, quant) == null);
 
-            // A 2048-wide checkpoint shape (Qwen4-35B-A3B) is still refused on this fixed 2560-wide path.
-            try text.put(a, "hidden_size", .{ .integer = 2048 });
+            try text.put(a, "hidden_size", .{ .integer = if (wt.dims == 2048) 2560 else 2048 });
             try std.testing.expectEqualStrings("hidden_size", config.modeloptMismatch(text, quant).?);
         }
     };

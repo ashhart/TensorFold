@@ -120,6 +120,7 @@ fn envCount(name: [:0]const u8, default: usize) usize {
 
 pub fn main(init: std.process.Init) !u8 {
     try flash.env_validate.startup();
+    if (cuda.kernels.flashnext_qwen4_qsa_fp8) return error.NativeGlueRequired;
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());

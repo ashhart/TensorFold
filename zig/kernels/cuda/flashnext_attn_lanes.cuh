@@ -8,8 +8,12 @@ __device__ __forceinline__ const int* pos(const int* LI, int l) { return LI + MA
 __device__ __forceinline__ int rows(const int* LI, int l) { return LI[2 * MAX + l]; }
 __device__ __forceinline__ int row0(const int* LI, int l) { return LI[3 * MAX + l]; }
 __device__ __forceinline__ int lane(const int* LI, int r) { return LI[4 * MAX + r]; }
+template <typename T>
+__device__ __forceinline__ T* at_as(const unsigned long long* LP, int l, int k) {
+    return reinterpret_cast<T*>(LP[4 * l + k]);
+}
 __device__ __forceinline__ __nv_bfloat16* at(const unsigned long long* LP, int l, int k) {
-    return reinterpret_cast<__nv_bfloat16*>(LP[4 * l + k]);
+    return at_as<__nv_bfloat16>(LP, l, k);
 }
 }  // namespace fn_lanes
 

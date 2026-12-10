@@ -14,6 +14,7 @@ const parts = flash.batch_state;
 const tk = flash.tile_kernels;
 
 pub const Set = struct {
+    cast: ?@import("contract_qsa_fp8_cast.zig").Cast = null,
     glue: ?flash.Glue = null,
     fns: glue_k.Fns = undefined,
     glues: [std.enums.values(glue_k.Kind).len]glue_k.Glue = undefined,
@@ -27,6 +28,8 @@ pub const Set = struct {
 
     /// Every registration onto `kernels`, from the flashnext_batch, flashnext_attn and flashnext_hcf images.
     pub fn add(self: *Set, gpu: check.Gpu, s: cuda.Stream, batch: cuda.Module, attn: cuda.Module, hcf: cuda.Module, kernels: *std.ArrayList(g.Kernel)) !void {
+        self.cast = try @import("contract_qsa_fp8_cast.zig").Cast.init(gpu, s, attn);
+        try kernels.append(gpu.gpa, self.cast.?.kernel());
         const a = gpu.gpa;
         self.glue = try flash.Glue.load(gpu.d);
         self.fns = .{
@@ -64,6 +67,7 @@ pub const Set = struct {
     }
 
     pub fn deinit(self: *Set) void {
+        if (self.cast) |*cast| cast.rig.deinit();
         self.reduced.deinit();
         for (self.columns[0..self.n_columns]) |*m| m.deinit();
         for (self.ranks[0..self.n_ranks]) |*m| m.deinit();

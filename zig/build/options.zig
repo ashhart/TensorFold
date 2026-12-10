@@ -73,3 +73,14 @@ pub fn flashnextQwen4Moe(b: *std.Build) bool {
     flashnext_qwen4_moe = b.option(bool, "flashnext-qwen4-moe", "Serve the qwen4_moe shape on Flash Next's CUDA path") orelse false;
     return flashnext_qwen4_moe.?;
 }
+
+var flashnext_qwen4_qsa_fp8: ?bool = null;
+
+/// Opt in to the published Qwen4-35B indexer recipe independently of full-attention KV.
+pub fn flashnextQwen4QsaFp8(b: *std.Build) bool {
+    if (flashnext_qwen4_qsa_fp8) |on| return on;
+    const on = b.option(bool, "flashnext-qwen4-qsa-fp8", "Enable the Qwen4-35B FP8 QSA indexer recipe") orelse false;
+    if (on and !flashnextQwen4Moe(b)) @panic("-Dflashnext-qwen4-qsa-fp8 requires -Dflashnext-qwen4-moe=true");
+    flashnext_qwen4_qsa_fp8 = on;
+    return on;
+}

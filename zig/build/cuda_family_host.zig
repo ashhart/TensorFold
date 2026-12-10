@@ -397,6 +397,9 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, mods: anytype, step: *std.B
 }
 
 pub fn registerCopyFamilies(b: *std.Build, native: *std.Build.Module, step: *std.Build.Step) void {
+    const qwen4_route = b.addRunArtifact(b.addTest(.{ .root_module = native, .filters = &.{"official Qwen4 model type canonicalizes"} }));
+    b.step("test-qwen4-canonical-routing-host", "Canonical Qwen4 checkpoint name reaches the registered CUDA family").dependOn(&qwen4_route.step);
+
     const refusal_mod = b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_refusal.zig"), .target = b.graph.host, .link_libc = true });
     var imports = native.import_table.iterator();
     while (imports.next()) |item| refusal_mod.addImport(item.key_ptr.*, item.value_ptr.*);

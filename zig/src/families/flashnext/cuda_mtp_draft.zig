@@ -69,7 +69,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             kc: cuda.DeviceBuffer,
             vc: cuda.DeviceBuffer,
             ikc: cuda.DeviceBuffer,
-            /// Its pooled indexer keys [cap / 4, 128] bf16, for sparse attention.
+            /// Pooled keys use the target model’s QSA format.
             pooled: cuda.DeviceBuffer,
             /// The cache's pages (a pool lane's: its stream's, the layer after the model's), or contiguous.
             pg: @import("cuda_glue.zig").NS(S).Pg = .{},
@@ -528,6 +528,15 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }) |s| {
                 mtp.sizeWindow(s.on);
                 try std.testing.expectEqual(s.w, Draft.Layout.of(.full).rows);
+                if (flashnext_geom.isQwen4Moe(S)) {
+                    const head_bytes = cap * (2048 + 256) + cap / 4 * (if (wt.qsa_fp8) @as(usize, 128) else 256);
+                    const common = head_bytes + (rows + 1 + 9 + s.w) * 8192 * 2 +
+                        s.w * (248320 * 2 + 16 + 64 * 6) + draft_n * 2;
+                    const saved = 30 * (3 * 8192 * 2 + s.w * 12352 * 2 + 32 * 128 * 128 * 4);
+                    try std.testing.expectEqual(common + saved, Draft.bytes(cap, draft_n, rows, .full));
+                    try std.testing.expectEqual(common + saved / 2, Draft.bytes(cap, draft_n, rows, .half));
+                    continue;
+                }
                 // the head's cache: two KV heads of 256, 128 indexer keys a position, a pooled row a block of 4
                 const head: usize = cap * (2 * 2 * 256 * 2 + 128 * 2) + cap / 4 * 128 * 2;
                 // streams rows, the head's output row, scores, best values and candidates

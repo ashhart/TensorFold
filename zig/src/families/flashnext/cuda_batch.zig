@@ -363,7 +363,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         for (self.lanes, 0..) |l, i| {
                             self.seq = l.seq;
                             self.pos0 = l.pos;
-                            try self.attnRows(lw, ai, pa + row0 * pn * 2, l.rows, .{ .pos = s.pos + i * 16, .q = s.q + row0 * h.q * head_dim * 2, .iq = s.iq + row0 * index_heads * index_dim * 2, .ao = s.ao + row0 * h.q * head_dim * 2 });
+                            try self.attnRows(lw, ai, pa + row0 * pn * 2, l.rows, .{ .pos = s.pos + i * 16, .q = s.q + row0 * h.q * head_dim * 2, .iq = s.iq + row0 * index_heads * index_dim * wt.qsa_query_bytes, .ao = s.ao + row0 * h.q * head_dim * 2 });
                             row0 += l.rows;
                         }
                     } else try self.attnRows(lw, ai, pa, n, .{ .pos = s.pos, .q = s.q, .iq = s.iq, .ao = s.ao });
@@ -403,7 +403,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             const ends = self.pos0 + r0 + m;
                             if (ends > self.seq.cap) return error.UnexpectedTensor;
                             const pos = at.pos + (r0 / att_rows) * 16;
-                            const iq = at.iq + r0 * index_heads * index_dim * 2;
+                            const iq = at.iq + r0 * index_heads * index_dim * wt.qsa_query_bytes;
                             const sel = r0 - g0; // this block's rows in the selection buffers
                             // rows past `top` complete blocks score theirs; _scores leaves the rest
                             if (ends / ratio > top) try self.tri.qsaScores(iq, pooled, pos, self.seq.scores, nb, m, @min(nb, cdiv(ends, ratio)), pg);

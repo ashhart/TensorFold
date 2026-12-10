@@ -88,6 +88,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         }
 
         pub fn geometry(text: std.json.ObjectMap) ?[]const u8 {
+            if (qwen4ModelTypeMismatch(text)) |field| return field;
             // a folder Living Weights taught widens the shared expert by its pocket
             const learned = int(text, learned_key) orelse 0;
             if (!widths.learnedOk(learned)) return learned_key;
@@ -129,6 +130,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return null;
         }
 
+        fn qwen4ModelTypeMismatch(text: std.json.ObjectMap) ?[]const u8 {
+            if (!flashnext_geom.isQwen4Moe(S)) return null;
+            if (!holds(given(text, "model_type") orelse return "model_type", .{ .word = "qwen4_moe_text" })) return "model_type";
+            return null;
+        }
+
         pub fn modeloptMismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
             if (!holds(quant.get("quant_method") orelse return "quantization_config.quant_method", .{ .word = "modelopt" })) return "quantization_config.quant_method";
             if (!holds(quant.get("quant_algo") orelse return "quantization_config.quant_algo", .{ .word = "MIXED_PRECISION" })) return "quantization_config.quant_algo";
@@ -166,6 +173,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         /// The shape half of the FP8 gate (read also needs isFp8): only Qwen4-35B-A3B ships an FP8 export.
         pub fn fp8Admitted() bool {
             return flashnext_geom.hasFp8Export(S);
+        }
+
+        /// QSA storage follows the admitted model shape; the mode's weight metadata is validated separately.
+        pub fn qsaCacheForShape() @import("cuda_qsa_cache.zig").Descriptor {
+            return wt.qsa_cache_descriptor;
         }
 
         pub fn isFp8(qc: ?std.json.ObjectMap) bool {
@@ -264,8 +276,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return (try read(gpa, io, dir)).mode;
         }
 
-        /// What a checked config.json selects: the quantization's mode and the routing and shared widths.
-        pub const Checked = struct { mode: Mode, widths: widths.Widths };
+        /// What a checked config.json selects: weight mode, routing widths and the model-qualified QSA cache contract.
+        pub const Checked = struct {
+            mode: Mode,
+            widths: widths.Widths,
+            qsa_cache: @import("cuda_qsa_cache.zig").Descriptor,
+        };
 
         pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !Checked {
             const parsed = try parse(gpa, io, dir);
@@ -285,7 +301,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 }
                 return error.UnsupportedCheckpoint;
             }
-            return .{ .mode = v.mode, .widths = widthsOf(textOf(root)).widths };
+            return .{ .mode = v.mode, .widths = widthsOf(textOf(root)).widths, .qsa_cache = qsaCacheForShape() };
         }
 
         pub const Verdict = family.Verdict;
@@ -324,6 +340,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// The served config's text fields, as the checked-in checkpoint has them.
         pub fn served(gpa: std.mem.Allocator, text: *std.json.ObjectMap, rope_params: *std.json.ObjectMap, mtp: *std.json.ObjectMap, kinds: *std.json.Array, ple: *std.json.Array) !void {
+            try text.put(gpa, "model_type", .{ .string = if (flashnext_geom.isQwen4Moe(S)) "qwen4_moe_text" else "qwen4_exp_text" });
             for (shapes) |w| try text.put(gpa, w.name, .{ .integer = w.value });
             try text.put(gpa, "num_experts_per_tok", .{ .integer = @intCast(widths.default.top_k) });
             try text.put(gpa, "shared_expert_intermediate_size", .{ .integer = @intCast(widths.default.shared) });
@@ -531,7 +548,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
             defer arena.deinit();
             const gpa = arena.allocator();
-            try std.testing.expect(!fp8Admitted()); // flashnext: no fp8 export
+            try std.testing.expectEqual(flashnext_geom.hasFp8Export(S), fp8Admitted());
             try std.testing.expect(flashnext_geom.hasFp8Export(flashnext_geom.qwen4_moe));
             try std.testing.expect(!isFp8(null));
             var qc: std.json.ObjectMap = .empty;

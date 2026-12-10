@@ -12,8 +12,9 @@ const Sha = std.crypto.hash.sha2.Sha256;
 
 /// The served window, as the Nemotron half's: a prompt of 3,000 tokens or more and its first token within it.
 const context = 16384;
-/// cuda_snap.zig's indexer-key row (128 bf16) and the rows a pooled block holds; snap_bytes checks both below.
-const index_row = 128 * 2;
+/// Raw indexer keys stay BF16; pooled rows follow the admitted QSA cache representation.
+const raw_index_row = F.Cuda.qsa_raw_index_row_bytes;
+const pooled_index_row = F.Cuda.qsa_pooled_row_bytes;
 const ratio = 4;
 
 /// What native/cuda.zig gives Flash Next's prompt cache: the lanes' snap_* copies and their disk image (cuda_kept.zig).
@@ -141,12 +142,12 @@ fn ownBytes(q: *const flash.prompt.Seq, at: usize) usize {
     var n: usize = q.tail.len;
     for (q.conv) |b| n += b.len;
     for (q.state) |b| n += b.len;
-    return n + q.kc.len * at * (2 * q.heads.kvRow() + index_row) + q.kc.len * (at / ratio) * index_row;
+    return n + q.kc.len * at * (2 * q.heads.kvRow() + raw_index_row) + q.kc.len * (at / ratio) * pooled_index_row;
 }
 
 /// The MTP head's cache over `at` rows: its own layer, whole on every rank.
 fn headBytes(at: usize) usize {
-    return at * (2 * flash.Heads.full.kvRow() + index_row) + at / ratio * index_row;
+    return at * (2 * flash.Heads.full.kvRow() + raw_index_row) + at / ratio * pooled_index_row;
 }
 
 /// A `len`-token prompt's lane: a kept state's pieces (head a row short), n-gram history, hidden row, logits, token.
@@ -163,13 +164,13 @@ pub fn digest(gpa: std.mem.Allocator, c: *F.Cuda, s: *lanes.Stream, len: usize, 
     for ([_][]cuda.DeviceBuffer{ q.conv, q.state }) |bufs| for (bufs) |b| try add(&sha, gpa, c, b.ptr, b.len);
     const kv = q.heads.kvRow();
     for ([_][]cuda.DeviceBuffer{ q.kc, q.vc }) |bufs| for (bufs) |b| try add(&sha, gpa, c, b.ptr, len * kv);
-    for (q.ikc) |b| try add(&sha, gpa, c, b.ptr, len * index_row);
-    for (q.pooled) |b| try add(&sha, gpa, c, b.ptr, len / ratio * index_row); // complete blocks, as a state keeps
+    for (q.ikc) |b| try add(&sha, gpa, c, b.ptr, len * raw_index_row);
+    for (q.pooled) |b| try add(&sha, gpa, c, b.ptr, len / ratio * pooled_index_row); // complete blocks, as a state keeps
     try add(&sha, gpa, c, q.tail.ptr, q.tail.len);
     const hk = flash.Heads.full.kvRow();
     for ([_]cuda.DeviceBuffer{ d.kc, d.vc }) |b| try add(&sha, gpa, c, b.ptr, d.len * hk);
-    try add(&sha, gpa, c, d.ikc.ptr, d.len * index_row);
-    try add(&sha, gpa, c, d.pooled.ptr, d.len / ratio * index_row);
+    try add(&sha, gpa, c, d.ikc.ptr, d.len * raw_index_row);
+    try add(&sha, gpa, c, d.pooled.ptr, d.len / ratio * pooled_index_row);
     try add(&sha, gpa, c, d.prompt_last, d.streams.len / d.rows_cap);
     sha.update(std.mem.asBytes(&q.history));
     sha.update(q.logits);

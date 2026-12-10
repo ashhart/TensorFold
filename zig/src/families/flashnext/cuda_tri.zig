@@ -39,6 +39,10 @@ pub fn TriFor(comptime S: flashnext_geom.Shape) type {
         s: cuda.Stream,
 
         fn run(t: Self, name: []const u8, grid: [3]u32, args: []const aot.Arg, consts: []const aot.Const) !void {
+            if (comptime @import("cuda_qsa_cache.zig").NS(S).fp8) {
+                if (std.mem.eql(u8, name, "_attn_prep") or std.mem.eql(u8, name, "_pool") or std.mem.eql(u8, name, "_scores"))
+                    return error.NativeGlueRequired;
+            }
             try t.set.?.run(t.s, name, grid, args, consts);
         }
 

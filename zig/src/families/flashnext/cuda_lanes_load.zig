@@ -82,7 +82,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             own.parts.on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_LANE_PARTS", true);
             own.stream = try cuda.Stream.init(driver, true);
             errdefer own.stream.deinit();
-            own.glue = try Glue.load(driver);
+            own.glue = try Glue.loadWithCache(driver, checked.qsa_cache);
             errdefer own.glue.deinit();
             // a captured set replaces our glue, for comparison, when it holds every entry point this engine launches
             if (captured) |kernels| own.set = try F.comparison(gpa, io, driver, ctx, kernels, o.drafts);

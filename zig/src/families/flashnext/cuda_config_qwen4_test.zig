@@ -12,6 +12,14 @@ test {
 /// Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c's config.json, unedited (Apache-2.0).
 const published = @embedFile("qwen4_fp8_config");
 const published_sha256 = "fd8c8182b75563f52bec557fabaa54b451dbb2a34ae80e2d641cf1c3ea51e70f";
+/// RadixArk/Qwen4-35B-A3B-NVFP4, pinned by the SHA-256 below.
+const modelopt = @embedFile("qwen4_nvfp4_config");
+const modelopt_sha256 = "a8ef46632c62dbc4a69372d806da844df0a7add1da899a8c9d4b973666f684e7";
+
+fn configDir(tmp: std.testing.TmpDir, bytes: []const u8) ![:0]u8 {
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "config.json", .data = bytes });
+    return tmp.dir.realPathFileAlloc(std.testing.io, ".", std.testing.allocator);
+}
 
 test "qwen4 fp8 config: the fixture is the published file, byte for byte" {
     var digest: [32]u8 = undefined;
@@ -39,10 +47,35 @@ test "qwen4 fp8 config: the published config selects qwen4_moe and reads as FP8,
     const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(dir);
     const checked = try config.read(gpa, io, dir);
+    try std.testing.expectEqual(config.qsaCacheForShape(), checked.qsa_cache);
     try std.testing.expectEqual(config.Mode.fp8, checked.mode);
     try std.testing.expectEqual(widths.default, checked.widths);
     try std.testing.expectEqual(widths.Widths{ .top_k = 8, .shared = 512 }, checked.widths);
     try std.testing.expectEqual(config.Mode.fp8, try config.mode(gpa, io, dir));
+}
+
+test "qwen4 modelopt config: production reader admits NVFP4 weights with the selected QSA descriptor" {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(modelopt, &digest, .{});
+    try std.testing.expectEqualStrings(modelopt_sha256, &std.fmt.bytesToHex(digest, .lower));
+    try std.testing.expectEqual(@as(usize, 26083), modelopt.len);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try configDir(tmp, modelopt);
+    defer std.testing.allocator.free(dir);
+
+    const checked = try config.read(std.testing.allocator, std.testing.io, dir);
+    try std.testing.expectEqual(config.Mode.modelopt, checked.mode);
+    const expected = @import("cuda_qsa_cache.zig").NS(flashnext_geom.qwen4_moe).descriptor;
+    try std.testing.expectEqual(expected, checked.qsa_cache);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = (try std.json.parseFromSliceLeaky(std.json.Value, a, modelopt, .{})).object;
+    var text = h.object(root, "text_config").?;
+    try text.put(a, "model_type", .{ .string = "qwen4_exp_text" });
+    try std.testing.expectEqualStrings("model_type", config.modeloptMismatch(text, h.object(root, "quantization_config").?).?);
 }
 
 /// Where a mutated field sits: quantization_config, text_config, its rope_parameters, or its mtp block.
@@ -57,6 +90,7 @@ const cases = [_]Case{
     .{ .at = .quant, .field = "weight_block_size", .json = null, .refused = "quantization_config.weight_block_size" },
     .{ .at = .quant, .field = "quant_method", .json = "\"int8\"", .refused = "quantization_config.quant_method" },
     .{ .at = .quant, .field = "kv_cache_quant_algo", .json = "\"FP8\"", .refused = "quantization_config.kv_cache_quant_algo" },
+    .{ .at = .text, .field = "model_type", .json = "\"qwen4_exp_text\"", .refused = "model_type" },
     .{ .at = .text, .field = "hidden_size", .json = "2560", .refused = "hidden_size" },
     .{ .at = .text, .field = "num_hidden_layers", .json = "48", .refused = "num_hidden_layers" },
     .{ .at = .text, .field = "num_experts", .json = "512", .refused = "num_experts" },
@@ -80,6 +114,26 @@ fn set(a: std.mem.Allocator, o: *std.json.ObjectMap, field: []const u8, json: ?[
         return;
     };
     try o.put(a, field, try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{}));
+}
+
+test "qwen4 modelopt config: reader refuses the supported 125B geometry" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var root = (try std.json.parseFromSliceLeaky(std.json.Value, a, modelopt, .{})).object;
+    var text = h.object(root, "text_config").?;
+    try set(a, &text, "hidden_size", "2560");
+    try set(a, &text, "num_hidden_layers", "48");
+    try set(a, &text, "num_experts", "512");
+    try root.put(a, "text_config", .{ .object = text });
+
+    try std.testing.expectEqual(flashnext_geom.flashnext, flashnext_geom.select(2560, 48, 512).?);
+    const json = try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = root }, .{});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try configDir(tmp, json);
+    defer std.testing.allocator.free(dir);
+    try std.testing.expectError(error.UnsupportedCheckpoint, config.read(a, std.testing.io, dir));
 }
 
 test "qwen4 fp8 config: each one-field mutation of the published config is refused by its name" {

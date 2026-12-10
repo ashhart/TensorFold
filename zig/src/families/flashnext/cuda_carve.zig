@@ -161,6 +161,16 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             // daemon 2,044 MiB: three K/V pairs (1,536 MiB), seven indexer keys, three pooled; 12 MiB left
             const h: Heads = .full;
             const lent = fit(2044 << 20, wt.window, h);
+            if (flashnext_geom.isQwen4Moe(S)) {
+                const pooled: usize = if (wt.qsa_fp8) 7 else 3;
+                try std.testing.expectEqual(Counts{ 0, 0, 7, pooled }, lent);
+                try std.testing.expectEqual(if (wt.qsa_fp8) @as(usize, 2016 << 20) else 1984 << 20, kept(lent, wt.window, h));
+                try std.testing.expectEqual(Counts{ 0, 0, 7, 0 }, fit(1792 << 20, wt.window, h));
+                try std.testing.expectEqual(Counts{ 10, 10, 10, 10 }, fit(2044 << 20, 8192, h));
+                try std.testing.expectEqual(Counts{ 0, 0, 0, 0 }, fit(0, wt.window, h));
+                try std.testing.expectEqual(Counts{ 0, 0, 1, pooled }, fit(511 << 20, wt.window, h));
+                return;
+            }
             try std.testing.expectEqual(Counts{ 3, 3, 7, 3 }, lent);
             try std.testing.expectEqual(@as(usize, 2032 << 20), kept(lent, wt.window, h));
             // the card's default 1,792 MiB: three pairs and four indexer keys, nothing left for a pooled plane

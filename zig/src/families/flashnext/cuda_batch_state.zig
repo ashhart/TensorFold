@@ -406,7 +406,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 s.gv = try s.add(gpa, d, cap * gdn.value_dim * 4);
                 s.ggb = try s.add(gpa, d, cap * gdn.nv * 2 * 4);
                 s.q = try s.add(gpa, d, cap * q_heads * head_dim * 2);
-                s.iq = try s.add(gpa, d, cap * index_heads * index_dim * 2);
+                s.iq = try s.add(gpa, d, cap * index_heads * index_dim * wt.qsa_query_bytes);
                 s.po = try s.add(gpa, d, att_rows * nch * q_heads * head_dim * 4);
                 s.pm = try s.add(gpa, d, att_rows * nch * q_heads * 4);
                 s.pl = try s.add(gpa, d, att_rows * nch * q_heads * 4);

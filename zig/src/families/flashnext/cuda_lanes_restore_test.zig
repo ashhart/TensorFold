@@ -8,6 +8,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const prompt = @import("cuda_prompt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const snap = @import("cuda_snap.zig").NS(S);
+        const pages = @import("cuda_pages.zig").NS(S);
         const ranks = @import("cuda_rank_engine.zig").NS(S);
         const wire = @import("cuda_rank_wire.zig");
 
@@ -15,6 +16,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const Device = struct {
             var next: u64 = 0x100000;
             var copies: usize = 0;
+            var copy_src: [8192]u64 = undefined;
+            var copy_dst: [8192]u64 = undefined;
+            var copy_len: [8192]usize = undefined;
 
             fn alloc(out: *u64, n: usize) callconv(.c) c_int {
                 out.* = next;
@@ -27,7 +31,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             fn fill(_: u64, _: u8, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
                 return 0;
             }
-            fn copy(_: u64, _: u64, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+            fn upload(_: u64, _: ?*const anyopaque, _: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+                return 0;
+            }
+            fn copy(dst: u64, src: u64, n: usize, _: cuda.abi.Stream) callconv(.c) c_int {
+                std.debug.assert(copies < copy_src.len);
+                copy_dst[copies] = dst;
+                copy_src[copies] = src;
+                copy_len[copies] = n;
                 copies += 1;
                 return 0;
             }
@@ -39,6 +50,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 d.api.cuMemAlloc_v2 = alloc;
                 d.api.cuMemFree_v2 = free;
                 d.api.cuMemsetD8Async = fill;
+                d.api.cuMemcpyHtoDAsync_v2 = upload;
                 d.api.cuMemcpyDtoDAsync_v2 = copy;
                 d.api.cuStreamSynchronize = sync;
                 return d;
@@ -49,6 +61,24 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             Device.next = 0x100000;
             Device.copies = 0;
             return Device.driver();
+        }
+
+        fn copyExists(dst: u64, src: u64, n: usize) bool {
+            for (0..Device.copies) |i| if (Device.copy_dst[i] == dst and Device.copy_src[i] == src and Device.copy_len[i] == n) return true;
+            return false;
+        }
+
+        /// Confirm that a logical cache part was restored page by page through its current page table.
+        fn expectPagedRows(paged: pages.Paged, part: pages.Part, layer: usize, snap_base: u64, snap_offset: u64, row_count: usize, row_bytes: usize) !void {
+            const rows_per_page = pages.rows(part, paged.tokens);
+            var first: usize = 0;
+            while (first < row_count) {
+                const count = @min(rows_per_page - first % rows_per_page, row_count - first);
+                const dst = paged.rowAt(layer, part, first);
+                const src = snap_base + snap_offset + @as(u64, @intCast(first * row_bytes));
+                try std.testing.expect(copyExists(dst, src, count * row_bytes));
+                first += count;
+            }
         }
 
         /// Exercise the actual lane open and explicit snapshot entry points with a CPU control peer.
@@ -94,7 +124,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             head.ids = &ids;
             var self: Cuda = undefined;
             self.gpa = a;
-            self.context = 1024;
+            self.context = 4096;
             self.engine = &engine;
             self.stream = stream;
             self.ranks = &rank;
@@ -104,9 +134,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             self.parts = .{};
             self.kv = .{};
             defer self.lanes.deinit(a);
-            var kept: snap.Snap = .{ .rank_id = 99, .buf = undefined, .at = 2, .history = .{ 8, 9 }, .head = with_head };
+            const prompt_ids = try a.alloc(u32, 2052);
+            defer a.free(prompt_ids);
+            @memset(prompt_ids, 1);
+            var kept: snap.Snap = .{ .rank_id = 99, .buf = undefined, .at = 2051, .history = .{ 8, 9 }, .head = with_head };
             kept.buf.ptr = 0x100;
-            var s = try lanes.Stream.init(a, .{ .id = "restore", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 1, .drafts = drafting, .reuse = if (explicit) .{} else .{ .saved = &kept, .at = 2 } });
+            var s = try lanes.Stream.init(a, .{ .id = "restore", .prompt = prompt_ids, .max_new = 1, .drafts = drafting, .reuse = if (explicit) .{} else .{ .saved = &kept, .at = 2051 } });
             defer s.deinit(a);
             const lane = try open(&self, &s);
             defer {
@@ -136,15 +169,46 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try std.testing.expectEqual(wire.Kind.restore, resumed.kind);
                 try std.testing.expectEqual(@as(u64, 1), resumed.object);
                 try std.testing.expectEqual(kept.rank_id, resumed.arg);
-                try std.testing.expectEqual(@as(usize, 2), lane.seq.fed);
+                try std.testing.expectEqual(@as(usize, 2051), lane.seq.fed);
                 if (drafting) {
-                    try std.testing.expectEqual(@as(usize, 2), lane.draft.?.len);
+                    try std.testing.expectEqual(@as(usize, 2051), lane.draft.?.len);
                     try std.testing.expectEqual(@as(usize, 0), lane.draft.?.drafted);
                 } else try std.testing.expect(lane.draft == null);
                 try std.testing.expect(!s.reuse_failed);
                 try std.testing.expectEqual(@as(u64, 3), rank.next);
                 try std.testing.expect(Device.copies > 0);
                 try std.testing.expectEqual([2]i64{ 8, 9 }, lane.seq.history);
+
+                // Restore 512 blocks plus three tail rows through reversed 128-token pages.
+                const layout = snap.order(kept.at, with_head, lane.seq.heads);
+                try std.testing.expectEqual(@as(usize, 3), kept.at % layout.p[5].per);
+                try std.testing.expectEqual(@as(usize, 512), layout.p[5].n / layout.p[5].row);
+                var offsets: [11]u64 = @splat(0);
+                for (0..layout.len) |i| offsets[i] = if (i == 0) 0 else offsets[i - 1] + @as(u64, @intCast(layout.p[i - 1].layers * layout.p[i - 1].n));
+                if (lane.seq.paged) |paged| {
+                    try std.testing.expectEqual(try pages.pageTest(), paged.tokens);
+                    try std.testing.expect(paged.ids.len > 1);
+                    try std.testing.expectEqual(@as(u32, @intCast(paged.ids.len - 1)), paged.ids[0]);
+                    try std.testing.expectEqual(@as(u32, 0), paged.ids[paged.ids.len - 1]);
+                    for (0..layout.p[4].layers) |layer| {
+                        const raw_offset = offsets[4] + @as(u64, @intCast(layer * layout.p[4].n));
+                        try expectPagedRows(paged, .index, layer, kept.buf.ptr, raw_offset, layout.p[4].n / layout.p[4].row, layout.p[4].row);
+                        const pooled_offset = offsets[5] + @as(u64, @intCast(layer * layout.p[5].n));
+                        try expectPagedRows(paged, .pooled, layer, kept.buf.ptr, pooled_offset, layout.p[5].n / layout.p[5].row, layout.p[5].row);
+                    }
+                } else {
+                    for (0..layout.p[4].layers) |layer| {
+                        const raw = kept.buf.ptr + offsets[4] + layer * layout.p[4].n;
+                        const pooled = kept.buf.ptr + offsets[5] + layer * layout.p[5].n;
+                        try std.testing.expect(copyExists(lane.seq.ikc[layer].ptr, raw, layout.p[4].n));
+                        try std.testing.expect(copyExists(lane.seq.pooled[layer].ptr, pooled, layout.p[5].n));
+                    }
+                }
+                if (drafting and with_head) {
+                    try std.testing.expect(copyExists(lane.draft.?.ikc.ptr, kept.buf.ptr + offsets[9], layout.p[9].n));
+                    try std.testing.expect(copyExists(lane.draft.?.pooled.ptr, kept.buf.ptr + offsets[10], layout.p[10].n));
+                    try std.testing.expectEqual(@as(usize, 0), lane.draft.?.drafted);
+                }
             }
         }
 

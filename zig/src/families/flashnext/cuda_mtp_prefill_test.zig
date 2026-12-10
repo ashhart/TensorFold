@@ -68,6 +68,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var k: B.Kernels = undefined;
             k.select = .{ .d = &driver, .handle = @ptrFromInt(1) };
             k.select_cl = null;
+            k.pdl = false;
             var s: B.Scratch = undefined;
             s.inv = 0;
             s.dummy = 0;
