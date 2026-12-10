@@ -260,7 +260,7 @@ Archives whose names contain `host-only` are CPU verification artifacts and cann
 
 ```sh
 zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc            # zig-out/native/bin/tensorfold-native
-zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/core/bin/hipcc          # zig-out/native-hip/bin/tensorfold-native
+zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc              # zig-out/native-hip/bin/tensorfold-native
 ```
 
 - `-Dgpu`: `sm_70`, `sm_80`, `sm_86`, `sm_89`, `sm_110`, `sm_120`, `sm_121`, `spark` (GB10, sm_121), or an exact HIP architecture from `zig/src/hip/caps.zig`. It replaces `-Dsm`, `-Dhip` and `-Dhip-arch`.
@@ -329,6 +329,89 @@ twice without it and with it again: the cap made drafted decode about 1% slower,
 slower and a cold prompt of 9,600 to 38,400 tokens 2 to 5% slower, with the same token ids; each GPU peaked at about
 60 W instead of 89 to 92 W, and the hottest thermal zone at 88.6 to 90.7 C instead of 96.8 to 98.1 C. These are the
 contributor's measurements.
+
+## Linux and AMD (ROCm / HIP)
+
+TensorFold's HIP backend supports AMD RDNA 2 (`gfx1030`-`gfx1036`), RDNA 3 (`gfx1100`-`gfx1103`), RDNA 3.5
+(`gfx1150`-`gfx1153`), and RDNA 4 (`gfx1200`, `gfx1201`) GPUs (see `zig/src/hip/caps.zig`). There is no prebuilt Linux
+HIP release archive yet; build `tensorfold-native` from source for your exact GPU architecture.
+
+### Ubuntu 24.04 / 26.04 prerequisites
+
+1. **Base tools and GPU device permissions:**
+
+```sh
+sudo apt update && sudo apt install -y git curl jq xz-utils
+sudo usermod -aG render,video "$USER"
+```
+
+Log out and back in (or run `newgrp render` in the current shell) so `/dev/kfd` and `/dev/dri/renderD*` are readable
+and writable by your user.
+
+2. **ROCm / HIP runtime and compiler (`hipcc`):**
+
+Install AMD's ROCm runtime and HIP development packages for your Ubuntu release and GPU generation (via AMD's
+`amdgpu-install` repository). Then register `/opt/rocm/lib` with `ldconfig` so `libamdhip64.so` is found at runtime:
+
+```sh
+echo '/opt/rocm/lib' | sudo tee /etc/ld.so.conf.d/rocm.conf
+sudo ldconfig
+ldconfig -p | grep libamdhip64.so
+```
+
+3. **Zig 0.17.0** (matching `.zig-version`; Ubuntu `apt` does not ship it):
+
+```sh
+mkdir -p ~/opt
+curl -fL https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz | tar -xJ -C ~/opt
+mv ~/opt/zig-x86_64-linux-0.17.0 ~/opt/zig-0.17.0
+export PATH="$HOME/opt/zig-0.17.0:$PATH"
+```
+
+4. **Verify GPU visibility and find your exact `gfx` target:**
+
+```sh
+amd-smi static --asic | grep -E 'MARKET_NAME|TARGET_GRAPHICS_VERSION'   # ROCm 10+ (replaces deprecated rocm-smi)
+rocminfo | grep -E 'Name:|Marketing Name:|Device Type:'
+/opt/rocm/bin/hipcc --version
+zig version
+```
+
+### Build and serve on HIP
+
+Pass `-Dhipcc=/opt/rocm/bin/hipcc` explicitly (or `/opt/rocm/core/bin/hipcc` if your ROCm layout keeps it there). On
+Ubuntu, relying on `/usr/bin/hipcc` via `PATH` resolves `../include` to `/usr/include`, which lacks `hip/hip_runtime_api.h`
+unless `-Dhip-include=/opt/rocm/include` is also passed.
+
+```sh
+zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc
+```
+
+Optional: build `libtfgrammar.so` for structured output (`response_format` JSON schema) and required tool calls, and
+place it beside the HIP binary in `zig-out/native-hip/lib/`:
+
+```sh
+git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar .deps/xgrammar
+zig build grammar -Dxgrammar=.deps/xgrammar
+install -D zig-out/native/lib/libtfgrammar.so zig-out/native-hip/lib/libtfgrammar.so
+```
+
+Start the server:
+
+```sh
+./zig-out/native-hip/bin/tensorfold-native serve /path/to/model \
+  --name local-model --host 127.0.0.1 --port 8080 --no-update-check
+```
+
+### Ubuntu + AMD/HIP troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Permission denied` on `/dev/kfd` or `HipFailed` / 0 devices | User is not in `render` and `video` groups | Run `sudo usermod -aG render,video "$USER"`, then log out and back in. Verify with `ls -l /dev/kfd /dev/dri/renderD*`. |
+| `DriverUnavailable` at startup | `libamdhip64.so` (unversioned soname) is not in `ldconfig` cache | Add `/opt/rocm/lib` to `/etc/ld.so.conf.d/rocm.conf` and run `sudo ldconfig`, or export `TENSORFOLD_HIP=/opt/rocm/lib/libamdhip64.so` (or `LD_LIBRARY_PATH=/opt/rocm/lib`). |
+| `this GPU is gfx1036; this build's kernels are for gfx1201` | Integrated Ryzen GPU is enumerated as ordinal 0 | Check ordinals with `rocminfo` and set `HIP_VISIBLE_DEVICES=<ordinal>` to select the discrete GPU. |
+| Arch mismatch or unexpected HIP failure on native RDNA 4 | Stale `HSA_OVERRIDE_GFX_VERSION` set in environment | Run `unset HSA_OVERRIDE_GFX_VERSION`. Native RDNA 4 (`gfx1201`) does not need an override. |
+| `hip/hip_runtime_api.h: No such file` during `zig build` | `/usr/bin/hipcc` symlink picked from `PATH` instead of `/opt/rocm/bin/hipcc` | Pass `-Dhipcc=/opt/rocm/bin/hipcc` (or add `-Dhip-include=/opt/rocm/include`). |
 
 ## Flash Next and paired Metal serving
 
