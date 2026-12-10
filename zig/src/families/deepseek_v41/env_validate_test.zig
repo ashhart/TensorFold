@@ -47,10 +47,10 @@ fn check(name: []const u8, raw: []const u8, valid: bool) !void {
 test "DeepSeek strict env: the shared table holds every runtime setting in its family scope" {
     var counts: [4]usize = @splat(0);
     for (e.rules) |r| if (r.scope == .dsv41) {
-        try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE"));
+        try t.expect(std.mem.startsWith(u8, r.name, "TF_DSV41_") or std.mem.eql(u8, r.name, "TF_EXPERIMENTAL") or std.mem.eql(u8, r.name, "TF_TP_KERNEL_IMAGE") or std.mem.eql(u8, r.name, "TF_SESSIONS_DISK_URING"));
         counts[@backingInt(group(r))] += 1;
     };
-    try t.expectEqual([4]usize{ 90, 51, 34, 51 }, counts);
+    try t.expectEqual([4]usize{ 91, 51, 34, 51 }, counts);
     try t.expectEqual(e.Kind.path, e.rule("TF_DSV41_LAYER_HASH").kind);
 }
 

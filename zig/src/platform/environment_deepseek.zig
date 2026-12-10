@@ -1,5 +1,5 @@
 //! DeepSeek runtime settings, validated in the family scope before resources are opened.
-pub fn rules(comptime Rule: type) [127]Rule {
+pub fn rules(comptime Rule: type) [128]Rule {
     return .{
         .{ .name = "TF_DSV41_AOT_TRACE", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
         .{ .name = "TF_DSV41_GRAMMAR_TOKENIZER", .scope = .dsv41, .kind = .path, .forms = "a path without control characters" },
@@ -61,6 +61,7 @@ pub fn rules(comptime Rule: type) [127]Rule {
         .{ .name = "TF_DSV41_SESSION_STAGING_MIB", .scope = .dsv41, .kind = .u32, .blank_default = false, .forms = "a whole session staging MiB count from 0 to 4294967295 (unset: 128)" },
         .{ .name = "TF_DSV41_SESSION_DISK_GIB", .scope = .dsv41, .kind = .real, .max = 17179869183, .empty_default_only = true, .forms = "a finite number from 0 to 17179869183 (default existing budget)" },
         .{ .name = "TF_DSV41_SESSION_RESIDENT_GIB", .scope = .dsv41, .kind = .real, .max = 17179869183, .blank_default = false, .forms = "a finite nonnegative idle-resident byte budget in GiB (unset: unlimited; 0: none idle)" },
+        .{ .name = "TF_SESSIONS_DISK_URING", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1 (0 keeps the sequential chunk preads; unset or blank: batched reads on one io_uring)" },
         .{ .name = "TF_DSV41_ENGRAM_WARM", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },
         .{ .name = "TF_DSV41_STALL_EXIT_S", .scope = .dsv41, .kind = .u64, .max = 18446744073, .blank_default = false, .forms = "whole watchdog seconds from 0 to 18446744073 (unset: no stall watchdog)" },
         .{ .name = "TF_DSV41_GM_GU2", .scope = .dsv41, .kind = .flag, .trim = " ", .forms = "0 or 1" },

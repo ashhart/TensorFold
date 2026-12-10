@@ -16,8 +16,9 @@ pub const Span = struct { buf: []align(block) u8, off: u64 };
 pub fn readSpans(gpa: std.mem.Allocator, fd: linux.fd_t, spans: []Span) !void {
     if (spans.len == 0) return;
     if (@import("builtin").os.tag != .linux) return error.RingDisabled;
-    // Init failure (seccomp, ENOSYS) is RingDisabled: readIds falls back to the sequential preads.
-    var ring = linux.IoUring.init(@min(DEPTH, spans.len), 0) catch return error.RingDisabled;
+    // Init failure is RingDisabled (readIds falls back); a non-pow2 batch is a valid ring, not a disabled one.
+    const entries = std.math.ceilPowerOfTwo(u16, @intCast(@min(DEPTH, spans.len))) catch DEPTH;
+    var ring = linux.IoUring.init(entries, 0) catch return error.RingDisabled;
     defer ring.deinit();
 
     // Fixed buffers: the kernel pins pages once for every later read; a refusal falls back to plain ring reads.
@@ -210,6 +211,16 @@ test "readSpans matches preadAll on a temp file" {
     try readSpans(gpa, fd, spans[0..]);
     try std.testing.expectEqualSlices(u8, pattern[0 .. 2 * block], b0);
     try std.testing.expectEqualSlices(u8, pattern[4 * block .. 5 * block], b1);
+
+    // Three spans round the ring's entries up to a power of two instead of falling back.
+    var spans3 = [_]Span{
+        .{ .buf = b0[0..block], .off = block },
+        .{ .buf = b0[block .. 2 * block], .off = 2 * block },
+        .{ .buf = b1, .off = 3 * block },
+    };
+    try readSpans(gpa, fd, spans3[0..]);
+    try std.testing.expectEqualSlices(u8, pattern[1 * block .. 3 * block], b0);
+    try std.testing.expectEqualSlices(u8, pattern[3 * block .. 4 * block], b1);
 
     // end of file: the span asks past the end
     var spans2 = [_]Span{.{ .buf = b0, .off = 4 * block }};
