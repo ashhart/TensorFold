@@ -425,6 +425,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_DSV41_FLOOR_PF_OTHER_GIB` | tool, test | other |
 | `TF_DSV41_FLOOR_PRICE` | tool, test | other |
 | `TF_DSV41_FLOOR_REFUSE_S` | tool, test | other |
+| `TF_DSV41_FORESPARK` | tool, test | other |
 | `TF_DSV41_FORMS_INPLACE` | tool, test | other |
 | `TF_DSV41_FRONT_ONCE` | tool, test | other |
 | `TF_DSV41_FRONT_STAGE` | tool, test | other |

@@ -677,6 +677,7 @@ Tool controls for decode-TP gates, KV checks and the session-slots CLI stay loca
 | `TF_DSV41_CALIB_DEEP_REPS` | a whole count 1..50 (default 5 raw / 3 fit) |
 | `TF_DSV41_CODE_ACCEPT` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_DRAFT_SKIP` | 0, 1, on, off, true or false (any case) |
+| `TF_DSV41_FORESPARK` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_SAMPLED_CAL` | 0, 1, on, off, true or false (any case) |
 | `TF_DSV41_DRAFT_TEMP_SCALE` | a finite draft temperature scale of at least 0 (1 = unchanged, 0 = greedy draft) |
 | `TF_DSV41_DRAFT_TEMP_ADAPT` | 0, 1, on, off, true or false (any case) |
