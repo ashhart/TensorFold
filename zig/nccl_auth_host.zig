@@ -62,8 +62,10 @@ const allowed = [_]Site{
     .{ .path = "zig/src/hip/comm/rccl.zig", .func = "init", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "openComm", .why = .helper },
     .{ .path = "zig/tests/cuda/glm_mtp_shared_tests.zig", .func = "openComm", .why = .helper },
-    // one device in one process
+    // one device in one process (and fake-callback openComm setup unit test)
     .{ .path = "zig/tests/cuda/libs_tests.zig", .func = "nccl", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_shared_starts_tests.zig", .func = "sharedCheck", .why = .single_process },
+    .{ .path = "zig/tests/cuda/glm_lanes_tests.zig", .func = "init", .why = .single_process },
     // main's multi-rank tools and runner checks with no key proof (an id file, a TCP id or NCCL_COMM_ID alone)
     .{ .path = "zig/src/families/minimax_m3/cuda_dump_main.zig", .func = "everyRow", .why = .unauthenticated },
     .{ .path = "zig/tests/cuda/exl3_tp2_tests.zig", .func = "run", .why = .unauthenticated },
