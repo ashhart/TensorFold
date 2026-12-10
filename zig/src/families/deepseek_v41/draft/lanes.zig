@@ -25,6 +25,7 @@ pub const Options = struct {
     slots: u32 = 4, // streams at once
     spec: spec_mod.Settings = .{}, // the speculative pass (TF_DSV41_SPEC_DRAFT / _SPEC_NUCLEUS)
     draft_temp_scale: f64 = 1.0, // TF_DSV41_DRAFT_TEMP_SCALE: scale for draft proposal temperature
+    draft_temp_adapt: bool = false, // TF_DSV41_DRAFT_TEMP_ADAPT: relax scale on high-confidence slots
     plain_streams_default: usize = 0, // depth.plain_streams when TF_DSV41_DRAFT_PLAIN_STREAMS is unset
     lane_alloc: bool = false, // measured width and priced copy windows (TF_DSV41_LANE_ALLOC, CUDA serving)
     steps: bool = false, // prompts a step at a time between rounds (lane_steps.zig), for a target with pieces
@@ -49,6 +50,7 @@ pub const St = struct {
     shown: std.ArrayList(u32) = .empty, // the drafts this round's window verifies (node indices, window order)
     shown_set: bool = false,
     ring_end: ?u64 = null, // the drafter holds the committed rows before this position (null: none yet)
+    conf_ema: ?f64 = null, // running EMA of mean draft confidence for TF_DSV41_DRAFT_TEMP_ADAPT
 
     /// Node i of the held tree: the main chain's drafts, then each sibling's rows.
     pub fn nodes(st: *const St) u32 {
@@ -74,6 +76,7 @@ pub const Lanes = struct {
     cand: []i32,
     base: []f32,
     draft_temp_scale: f64 = 1.0,
+    draft_temp_adapt: bool = false,
     /// the speculative pass (null: off)
     spec: ?spec_mod.Spec = null,
     /// each slot's stream state (null: free)
@@ -428,7 +431,7 @@ pub const Lanes = struct {
             if (!dsparkRound(st, w)) continue;
             var acc: u32 = 0;
             while (acc + 1 < g.tokens.len and g.tokens[acc + 1] == c[acc]) acc += 1;
-            cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = acc, .bonus = c[acc], .sampling = g.sampling };
+            cands[n] = .{ .slot = st.slot, .start = g.start, .accepted = acc, .bonus = c[acc], .sampling = g.sampling, .temp_scale = dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema) };
             n += 1;
         }
         const asks = sp.launch(cands[0..n]);
@@ -503,7 +506,7 @@ pub const Lanes = struct {
             st.start = at;
             if (!asks_now) continue; // no drafts asked, or the plain switch: a round this wide drafts none
             if (n == x.opts.slots) return error.TooManySlots;
-            asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, x.draft_temp_scale) };
+            asks[n] = .{ .slot = st.slot, .anchor = anchor, .start = at, .params = dspark.Params.ofScaled(r.stream.sampling, at, dspark.adaptiveScale(x.draft_temp_scale, x.draft_temp_adapt, st.conf_ema)) };
             whose[n] = st;
             depths[n] = r.depth;
             n += 1;
@@ -537,6 +540,7 @@ pub const Lanes = struct {
             st.n = @min(d, b);
             @memcpy(st.held[0..st.n], p.drafts[0..st.n]);
             for (st.conf[0..st.n], p.conf[0..st.n]) |*q, f| q.* = f;
+            st.conf_ema = dspark.updateConfEma(st.conf_ema, p.conf[0..st.n]);
             if (markov) |m| try @import("lanes_siblings.zig").siblings(x.opts, a, st, m, p, ask);
         }
     }

@@ -77,6 +77,7 @@ pub const Candidate = struct {
     accepted: u32, // drafts the window's choices accept
     bonus: u32, // the choice after them: the next pending token
     sampling: ?lanes.Sampling,
+    temp_scale: ?f64 = null,
 };
 
 const Win = struct { start: u64, accepted: u32, ask: iface.Ask, gen: u64, matched: ?bool = null };
@@ -196,7 +197,7 @@ pub const Spec = struct {
             if (!s.wanted(c.slot)) continue;
             if (s.wins[c.slot] != null) continue; // one window a slot
             const next = c.start + c.accepted + 1;
-            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.ofScaled(c.sampling, next, s.settings.draft_temp_scale) };
+            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.ofScaled(c.sampling, next, c.temp_scale orelse s.settings.draft_temp_scale) };
             s.asks[s.n] = ask;
             s.wins[c.slot] = .{ .start = c.start, .accepted = c.accepted, .ask = ask, .gen = s.gen[c.slot] };
             s.n += 1;
