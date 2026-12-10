@@ -131,20 +131,7 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
     const half* suh = (mat ? a.suh1 : a.suh0) + (size_t)e * a.k + blk * 128 + 4 * lane;
     const uint16_t* xr = reinterpret_cast<const uint16_t*>(a.x) + (size_t)row * a.x_stride + blk * 128 + 4 * lane;
     float v[4];
-    if ((a.x_stride & 3) == 0 && (a.k & 3) == 0) {
-        const uint2 su2 = *reinterpret_cast<const uint2*>(suh);
-        const uint2 x2 = *reinterpret_cast<const uint2*>(xr);
-        const half* sh = reinterpret_cast<const half*>(&su2);
-        if (a.x_dtype == 1) {
-            const __nv_bfloat16* xv = reinterpret_cast<const __nv_bfloat16*>(&x2);
-#pragma unroll
-            for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xv[j]) * __half2float(sh[j]);
-        } else {
-            const half* xv = reinterpret_cast<const half*>(&x2);
-#pragma unroll
-            for (int j = 0; j < 4; ++j) v[j] = __half2float(xv[j]) * __half2float(sh[j]);
-        }
-    } else if (a.x_dtype == 1) {
+    if (a.x_dtype == 1) {
         const __nv_bfloat16* xv = reinterpret_cast<const __nv_bfloat16*>(xr);
 #pragma unroll
         for (int j = 0; j < 4; ++j) v[j] = __bfloat162float(xv[j]) * __half2float(suh[j]);
@@ -155,15 +142,8 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
     }
     fwht128(v, lane);
     half* o = (mat ? a.out1 : a.out0) + (size_t)p * a.k + blk * 128 + 4 * lane;
-    if ((a.k & 3) == 0) {
-        half h4[4];
 #pragma unroll
-        for (int j = 0; j < 4; ++j) h4[j] = __float2half_rn(v[j] * HAD_SCALE);
-        *reinterpret_cast<uint2*>(o) = *reinterpret_cast<const uint2*>(h4);
-    } else {
-#pragma unroll
-        for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
-    }
+    for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
 }
 
 // Multi-warp fused gate+up rot_in: 8 warps/block (1024 dims), reads x once for both gate and up, 16x fewer CTAs.

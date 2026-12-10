@@ -13,12 +13,12 @@ const Capture = struct {
     fn launch(f: cuda.abi.Function, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, _: c_uint, _: c_uint, _: c_uint, _: cuda.abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) cuda.abi.Result {
         calls[count] = .{ .id = @intFromPtr(f), .grid = .{ gx, gy, gz }, .block = bx };
         const sizes: []const u8 = switch (@intFromPtr(f)) {
-            2 => &.{ 8, 4, 4, 8, 8, 8, 8, 8, 4, 4, 4 },
-            3 => &.{ 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 },
+            2, 29 => &.{ 8, 4, 4, 8, 8, 8, 8, 8, 4, 4, 4 },
+            3, 32, 33 => &.{ 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4 },
             5 => &.{ 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4 },
             11 => &.{ 8, 4, 8, 8, 4 },
-            12, 14 => &.{ 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4 },
-            13, 15 => &.{ 8, 8, 8, 8, 8, 8, 8, 4, 4, 4 },
+            12, 14, 30 => &.{ 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4 },
+            13, 15, 31 => &.{ 8, 8, 8, 8, 8, 8, 8, 4, 4, 4 },
             16, 17, 18 => &.{ 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 4, 4, 4, 8 }, // the mixed: then the widths
             19, 27, 28 => &.{ 8, 8, 8, 8, 8, 8, 8, 4, 4, 4, 8 },
             else => &.{},
@@ -191,10 +191,13 @@ test "exl3 prompt: the common dispatch requires verified mcg3 or mcg4 geometry a
     l.uniform_k2_gu = 0;
     l.uniform_k2_d = 0;
     l.uniform_k2 = 8;
-    for ([_]ex.Codebook{ .inst3, .mul1 }) |cb| {
-        l.codebook = cb;
-        try std.testing.expect(!P.eligible(l));
-    }
+    l.codebook = .inst3;
+    try std.testing.expect(!P.eligible(l));
+    l.codebook = .mul1;
+    try std.testing.expect(P.eligible(l));
+    l.uniform_k2 = 6;
+    try std.testing.expect(!P.eligible(l));
+    l.uniform_k2 = 8;
     l.codebook = .mcg;
     l.gu_stride = 16;
     try std.testing.expect(!P.eligible(l));
@@ -333,4 +336,85 @@ test "exl3 prompt: mixed widths launch each width's kernel the layer has, the 4-
         try std.testing.expectEqualSlices(u64, want[x].args[0..n], got[0].args[0..n]);
         try std.testing.expectEqual(table, got[0].args[n]);
     }
+}
+
+test "exl3 prompt: mul1 4-bit dispatches mul1 prompt kernels and rot_in_fused when dims and stride align" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Capture.launch;
+    d.api.cuLaunchKernelEx = glm.pdl.forwardEx(Capture.launch);
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var k: ex.Experts = .{ .mod = undefined, .group = function(&d, 1), .rot_in = function(&d, 2), .grouped = @splat(function(&d, 3)), .gateup = function(&d, 4), .down_combine = function(&d, 5) };
+    k.prompt = .{ .rotate = function(&d, 11), .rot_in_fused = function(&d, 29), .gateup = function(&d, 12), .down = function(&d, 13), .gateup_mul1 = function(&d, 30), .down_mul1 = function(&d, 31), .gateup_k6 = function(&d, 14), .down_k6 = function(&d, 15), .gateup_m = .{ function(&d, 16), function(&d, 17), function(&d, 18) }, .down_m = .{ function(&d, 19), function(&d, 27), function(&d, 28) } };
+    const router: cuda.grouped.Router = .{ .plan_small = function(&d, 20), .plan_rank = function(&d, 21), .plan_offsets = function(&d, 22), .plan_scatter = function(&d, 23), .plan_rows = function(&d, 24), .plan_rank_rows = function(&d, 25), .plan_scatter_rows = function(&d, 26) };
+    const plan: cuda.grouped.Plan = .{ .items = 10000, .members = 20000, .counts = 30000, .rank = 40000, .hist = 50000 };
+    var l: ex.Layer = .{ .gate = 100, .up = 200, .down = 300, .gate_k2 = 400, .up_k2 = 400, .down_k2 = 450, .suh_g = 500, .suh_u = 600, .svh_g = 700, .svh_u = 800, .suh_d = 900, .svh_d = 1000, .dims = 1024, .width = 256, .experts = 9, .codebook = .mul1, .act_mode = 1, .uniform_k2 = 8 };
+    const sc = try ex.prompt.scratch(0x1000, l, 40, 8);
+    Capture.reset();
+    try k.prompt.run(&k, router, s, l, 0x200000000, 1024, 0x300000000, 40, sc, plan, 0x400000000, 9);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(29).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(2).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(11).len);
+    try std.testing.expectEqual([3]u32{ 320, 1, 1 }, Capture.by(29)[0].grid);
+    try std.testing.expectEqual(@as(u32, 256), Capture.by(29)[0].block);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(30).len);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(31).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(12).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(13).len);
+    try std.testing.expectEqual(@as(u32, 2), Capture.by(30)[0].grid[0]);
+    try std.testing.expectEqual(@as(u32, 4), Capture.by(31)[0].grid[0]);
+    try std.testing.expectEqual(@as(u64, 1), Capture.by(30)[0].args[13]);
+    // Unaligned stride falls back to rot_in while keeping mul1 prompt GEMMs.
+    Capture.reset();
+    try k.prompt.run(&k, router, s, l, 0x200000000, 1026, 0x300000000, 40, sc, plan, 0x400000000, 9);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(29).len);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(2).len);
+    try std.testing.expectEqual([3]u32{ 320, 8, 2 }, Capture.by(2)[0].grid);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(30).len);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(31).len);
+    // Shared input takes tf_exl3_prompt_rotate once per row with xdiv == slots.
+    l.shared_input = true;
+    const sc_sh = try ex.prompt.scratch(0x1000, l, 40, 8);
+    Capture.reset();
+    try k.prompt.run(&k, router, s, l, 0x200000000, 1024, 0x300000000, 40, sc_sh, plan, 0x400000000, 9);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(11).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(29).len);
+    try std.testing.expectEqual(@as(u64, 8), Capture.by(30)[0].args[13]);
+}
+
+test "exl3 experts: narrow k8 decode tiles require >= 96 SMs and stay off on 48-SM GPUs" {
+    var d: cuda.Driver = undefined;
+    d.api.cuLaunchKernel = Capture.launch;
+    d.api.cuLaunchKernelEx = glm.pdl.forwardEx(Capture.launch);
+    const s: cuda.Stream = .{ .d = &d, .handle = null };
+    var k: ex.Experts = .{ .mod = undefined, .group = function(&d, 1), .rot_in = function(&d, 2), .grouped = @splat(function(&d, 3)), .gateup = function(&d, 4), .down_combine = function(&d, 5), .k8_nt4 = function(&d, 32), .k8_nt2 = function(&d, 33), .sm_count = 48 };
+    const router: cuda.grouped.Router = .{ .plan_small = function(&d, 20), .plan_rank = function(&d, 21), .plan_offsets = function(&d, 22), .plan_scatter = function(&d, 23), .plan_rows = function(&d, 24), .plan_rank_rows = function(&d, 25), .plan_scatter_rows = function(&d, 26) };
+    const plan: cuda.grouped.Plan = .{ .items = 10000, .members = 20000, .counts = 30000, .rank = 40000, .hist = 50000 };
+    var l: ex.Layer = .{ .gate = 100, .up = 200, .down = 300, .gate_k2 = 400, .up_k2 = 400, .down_k2 = 450, .suh_g = 500, .suh_u = 600, .svh_g = 700, .svh_u = 800, .suh_d = 900, .svh_d = 1000, .dims = 2048, .width = 512, .experts = 256, .codebook = .mul1, .act_mode = 1, .uniform_k2 = 8 };
+    const sc = try ex.fusedScratch(0x10000, l, 4, 8);
+    // 48-SM GPU (e.g. GB10) stays on 128-col grouped_2.
+    Capture.reset();
+    try k.runWith(s, l, 0x200000000, 2048, .bf16, 0x300000000, 0, 1, 0, sc, 0x400000000, .{ .router = &router, .plan = plan, .tile = 16 });
+    try std.testing.expectEqual(@as(usize, 2), Capture.by(3).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(32).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(33).len);
+    // >= 96-SM GPU dispatches nt4 for gate/up and nt2 for down at rows <= 2, nt4 for down at rows > 2.
+    k.sm_count = 170;
+    Capture.reset();
+    try k.runWith(s, l, 0x200000000, 2048, .bf16, 0x300000000, 0, 1, 0, sc, 0x400000000, .{ .router = &router, .plan = plan, .tile = 16 });
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(3).len);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(32).len);
+    try std.testing.expectEqual(@as(usize, 1), Capture.by(33).len);
+    try std.testing.expectEqual(@as(u32, 512 / 64), Capture.by(32)[0].grid[1]);
+    try std.testing.expectEqual(@as(u32, 2048 / 32), Capture.by(33)[0].grid[1]);
+    Capture.reset();
+    try k.runWith(s, l, 0x200000000, 2048, .bf16, 0x300000000, 0, 4, 0, sc, 0x400000000, .{ .router = &router, .plan = plan, .tile = 16 });
+    try std.testing.expectEqual(@as(usize, 2), Capture.by(32).len);
+    try std.testing.expectEqual(@as(usize, 0), Capture.by(33).len);
+    // Shared input skips z=1 rotation and passes sc.xg to both gate and up inputs.
+    l.shared_input = true;
+    Capture.reset();
+    try k.runWith(s, l, 0x200000000, 2048, .bf16, 0x300000000, 0, 1, 0, sc, 0x400000000, .{ .router = &router, .plan = plan, .tile = 16 });
+    try std.testing.expectEqual(@as(u32, 1), Capture.by(2)[0].grid[2]);
+    try std.testing.expectEqual(sc.xg, Capture.by(32)[0].args[0]);
+    try std.testing.expectEqual(sc.xg, Capture.by(32)[0].args[1]);
 }
