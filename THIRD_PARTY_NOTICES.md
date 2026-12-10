@@ -568,6 +568,13 @@ those files. `tiny_config.json` and the tensor tables
 `0a57c72e4e5b68aafe1d983dbb62980344a5fcd7`, a randomly initialised model whose model card names that release as its base
 model and states no licence; no weights are included. `tools/zig/inkling2_fixtures.py` rebuilds all of these files.
 
+`pack_mul1_config.json` with `pack_mul1_census.txt`, and `pack_mcg_config.json` with `pack_mcg_census.txt`, describe the
+two published EXL3 packs of that release: `ajensenwaud/inkspark-2dgx` at `a68deb5512ea5df6773564b1bcc8e1ccfbb0a6b1`
+and `Mia-AiLab/Inkling-2-Small-EXL3-2.55bpw` at `d67aa2509538c010f19961d9caffa2a25d532ac5`, both under the Apache
+License 2.0 stated on their model cards. Each config is a byte-identical copy. Each census holds only tensor names,
+dtypes and counts from the safetensors headers, no tensor data or weights. `tools/zig/inkling2_pack_facts.py` rebuilds
+all four.
+
 ## Inkling 2 Mini fixtures and loop references
 
 `mini_config.json`, `mini_model_header.txt` and `mini_mtp_header.txt` in
@@ -689,3 +696,18 @@ change those terms. The 37B tests read only user-supplied local config and heade
 [inferencerlabs/GLM-5.3-MTP-MLX](https://huggingface.co/inferencerlabs/GLM-5.3-MTP-MLX) at revision
 `f1187efee8cf60319a7d782c3488cfd96017c5ce`. TensorFold ships no file of either checkpoint; both keep their own
 GLM-5.3 License, which users accept when they obtain them.
+
+## Inkling 2 EXL3 packs
+
+`zig/src/families/inkling2/exl3.zig` and `zig/src/families/inkling2/pack_weights.zig` read packs in the EXL3 format of
+[turboderp-org/exllamav3](https://github.com/turboderp-org/exllamav3) 1.x (MIT): the trellis layout, the `mul1` codebook
+and the per-tensor records. Packs carry the tensor names of an `inkling2` architecture added to exllamav3 for this
+model. The loader and its two-rank cuts are TensorFold's own.
+
+## Inkling 2 serving
+
+`zig/src/families/inkling2/forward.zig`, `engine.zig` and the files they call run the decoder in the layer order of
+Hugging Face transformers' `src/transformers/models/inkling2/modeling_inkling2.py` at commit `109a7d19bf66`
+([huggingface/transformers](https://github.com/huggingface/transformers), Apache-2.0): `Inkling2SlidingDecoderLayer`,
+`Inkling2FullDecoderLayer` and `Inkling2TextModel`. The two-rank engine, the lanes and the prompt path are TensorFold's
+own.

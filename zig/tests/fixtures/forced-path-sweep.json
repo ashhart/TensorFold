@@ -56,10 +56,12 @@
     "TF_INKLING2_METAL_DIR",
     "TF_INKLING2_METAL_SERIAL",
     "TF_INKLING2_PREFILL_CHUNKS",
+    "TF_INKLING2_RANK",
     "TF_INKLING2_REAL",
     "TF_INKLING2_RELBIAS",
     "TF_INKLING2_TINY",
     "TF_INKLING2_UNIT_SUMS",
+    "TF_INKLING2_WORLD",
     "TF_INK_AUTO_DRAFTER",
     "TF_INK_DF2_CHANCES",
     "TF_INK_DF2_CONF_LOG",
@@ -170,6 +172,7 @@
     "TF_QWEN_PROMPT_SPLITK_VERIFY",
     "TF_QWEN_REQUEST_STARTS",
     "TF_QWEN_STARTS_MERGE",
+    "TF_RANK_SECRET_FILE",
     "TF_SLIDE_FIT_GIB",
     "TF_SLIDE_FIT_REDUCE",
     "TF_SLIDE_POCKET_KEY",
@@ -2939,6 +2942,12 @@
       "family": "inkling2"
     },
     {
+      "name": "TF_INKLING2_RANK",
+      "reason": "Identifies the process within the fixed two-rank CUDA deployment.",
+      "kind": "environment",
+      "family": "inkling2"
+    },
+    {
       "name": "TF_INKLING2_REAL",
       "kind": "lenient",
       "reason": "Real Mini checkpoint directory consumed by names_test.zig header comparisons, not an execution selector",
@@ -2948,6 +2957,12 @@
       "name": "TF_INKLING2_TINY",
       "kind": "lenient",
       "reason": "Tiny model/header fixture directory used by names_test.zig, not an execution-path switch",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_INKLING2_WORLD",
+      "reason": "Validates the fixed two-rank CUDA deployment before model load.",
+      "kind": "environment",
       "family": "inkling2"
     },
     {
@@ -2996,6 +3011,12 @@
       "name": "TF_INK_TAIL_HASH",
       "kind": "environment",
       "reason": "Logs prefill tail hidden hash for diagnostics.",
+      "family": "inkling2"
+    },
+    {
+      "name": "TF_RANK_SECRET_FILE",
+      "reason": "Locates the rank authentication key required before opening NCCL.",
+      "kind": "environment",
       "family": "inkling2"
     },
     {

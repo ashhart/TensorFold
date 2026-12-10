@@ -25,6 +25,7 @@ pub const Flags = struct {
     carveout: bool = false,
     /// --parallel named: TENSORFOLD_PARALLEL then stays out of the way, as a flag-named device does.
     parallel_named: bool = false,
+    inkling2: bool = false,
 
     pub fn includes(f: Flags, scope: Scope) bool {
         return switch (scope) {
@@ -46,6 +47,7 @@ pub const Flags = struct {
             .hub => f.hub,
             .model_switch => f.model_switch,
             .stage => f.stage,
+            .inkling2 => f.inkling2,
         };
     }
 
