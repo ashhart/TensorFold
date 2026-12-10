@@ -3,6 +3,19 @@ const std = @import("std");
 const op = @import("qwen27_dflash").operators;
 const dw = @import("qwen27_dflash").weights;
 
+/// In-frame Layer-39 MTP Step-1 callback sharing DFlash2's command buffer and Q4 draft head.
+pub fn PendingMtp(comptime Buffer: type) type {
+    return struct {
+        ctx: *anyopaque,
+        encode: *const fn (ctx: *anyopaque, dst_buf: Buffer, dst_off: usize) anyerror!void,
+        commit: *const fn (ctx: *anyopaque) anyerror!void,
+        abort: *const fn (ctx: *anyopaque) void,
+        out_ids: []u32,
+        out_vals: []f32,
+        succeeded: *bool,
+    };
+}
+
 pub fn hasMega(comptime E: type, comptime K: type) bool {
     return @hasDecl(E.Gpu, "NaxEngine") and (E.Gpu.NaxEngine != void) and @hasDecl(K, "hasMegaFused");
 }
@@ -120,6 +133,8 @@ pub fn Mega(comptime E: type, comptime K: type) type {
             for (positions, 0..) |pos, idx| if (pos != context.end + idx or pos >= next.end) return error.BadCommittedTaps;
             try taps.check(@intCast(positions.len), c.tapWidth(), .bf16);
 
+            const pm_opt = o.pending_mtp;
+            o.pending_mtp = null;
             const frame = try o.openFrame();
             defer o.closeFrame(frame);
             const transaction = try o.openContext(context);
@@ -206,20 +221,89 @@ pub fn Mega(comptime E: type, comptime K: type) type {
                     hidden = hid_m;
                     xn = xn_next;
                 } else {
-                    final_normed = try o.takeBuf(block - 1, c.hidden);
-                    try o.k.conv1ResNorm(dn_out, dyn_m, try o.baseWeight(lyr.mlp_conv.base), hidden, try o.vecWeight(g.norm), hid_m, final_normed, c.group, block, 1, 1, c.eps);
+                    const use_pm = (pm_opt != null and block <= 16 and c.topk <= 16 and comptime (@hasDecl(K, "encodeTopkInFrame") and @hasDecl(K, "readTopkResult")));
+                    final_normed = try o.takeBuf(if (use_pm) block else block - 1, c.hidden);
+                    const df_norm = try final_normed.subRows(0, block - 1);
+                    try o.k.conv1ResNorm(dn_out, dyn_m, try o.baseWeight(lyr.mlp_conv.base), hidden, try o.vecWeight(g.norm), hid_m, df_norm, c.group, block, 1, 1, c.eps);
                 }
             }
 
-            // Concurrent selector hidden_projection (NAX Q8) and draft_head (Q4) before top-k.
+            // Optional in-frame Layer-39 MTP Step 1 sharing the open command buffer and Q4 draft head.
+            const df_final = try final_normed.subRows(0, block - 1);
+            var mtp_encoded = false;
+            errdefer if (mtp_encoded) if (pm_opt) |pm| pm.abort(pm.ctx);
+            if (pm_opt) |pm| {
+                if (block <= 16 and c.topk <= 16 and comptime (@hasDecl(K, "encodeTopkInFrame") and @hasDecl(K, "readTopkResult"))) {
+                    const dst_off = final_normed.offset + @as(usize, block - 1) * @as(usize, c.hidden) * 2;
+                    if (pm.encode(pm.ctx, final_normed.buffer, dst_off)) |_| {
+                        mtp_encoded = true;
+                    } else |_| {
+                        pm.abort(pm.ctx);
+                    }
+                }
+            }
+
+            // Concurrent selector hidden_projection (NAX Q8) and shared draft_head (Q4) before top-k.
             const projected = try o.takeBuf(block - 1, c.rank);
-            eng.encodeDense(try cmds.encoder(), mw.hidden_proj, final_normed.buffer, final_normed.offset, projected.buffer, projected.offset, block - 1, c.rank, false);
+            eng.encodeDense(try cmds.encoder(), mw.hidden_proj, df_final.buffer, df_final.offset, projected.buffer, projected.offset, block - 1, c.rank, false);
+            const head_in = if (mtp_encoded) final_normed else df_final;
             const head_mat = o.draft_head orelse o.e.model.head;
             const logits = if (comptime @hasDecl(K, "projectNoBarrier"))
-                (try o.k.projectNoBarrier(head_mat, final_normed, &o.scratch)) orelse try o.projectMatrix(head_mat, final_normed)
+                (try o.k.projectNoBarrier(head_mat, head_in, &o.scratch)) orelse try o.projectMatrix(head_mat, head_in)
             else
-                try o.projectMatrix(head_mat, final_normed);
+                try o.projectMatrix(head_mat, head_in);
             (try cmds.encoder()).barrier();
+
+            if (mtp_encoded) {
+                if (comptime @hasDecl(K, "encodeTopkInFrame") and @hasDecl(K, "readTopkResult")) {
+                    const pm = pm_opt.?;
+                    const df_rows: usize = block - 1;
+                    const tot_rows: usize = block;
+                    var lat: op.Lattice = .{
+                        .gpa = o.a,
+                        .depth = @intCast(df_rows),
+                        .topk = c.topk,
+                        .rank = c.rank,
+                        .candidates = try o.a.alloc(u32, df_rows * c.topk),
+                        .unary = undefined,
+                        .projected = undefined,
+                    };
+                    errdefer o.a.free(lat.candidates);
+                    lat.unary = try o.a.alloc(f32, lat.candidates.len);
+                    errdefer o.a.free(lat.unary);
+                    lat.projected = try o.a.alloc(f32, df_rows * c.rank);
+                    errdefer o.a.free(lat.projected);
+
+                    try o.k.encodeTopkInFrame(logits, c.topk);
+                    try o.submitFrame();
+                    try pm.commit(pm.ctx);
+                    mtp_encoded = false;
+                    try o.e.backend.drain();
+
+                    var all_ids: [16 * 16]u32 = undefined;
+                    var all_vals: [16 * 16]f32 = undefined;
+                    const total_k = tot_rows * @as(usize, c.topk);
+                    try o.k.readTopkResult(tot_rows, logits.width, c.topk, all_ids[0..total_k], all_vals[0..total_k]);
+                    const df_k = df_rows * @as(usize, c.topk);
+                    @memcpy(lat.candidates, all_ids[0..df_k]);
+                    @memcpy(lat.unary, all_vals[0..df_k]);
+                    const kk_copy = @min(@as(usize, c.topk), @min(pm.out_ids.len, pm.out_vals.len));
+                    @memcpy(pm.out_ids[0..kk_copy], all_ids[df_k..][0..kk_copy]);
+                    @memcpy(pm.out_vals[0..kk_copy], all_vals[df_k..][0..kk_copy]);
+                    pm.succeeded.* = true;
+
+                    const raw = try o.a.alloc(u16, lat.projected.len);
+                    defer o.a.free(raw);
+                    try o.e.backend.read(projected.buffer, projected.offset, std.mem.sliceAsBytes(raw));
+                    for (lat.projected, raw) |*f, r| f.* = @bitCast(@as(u32, r) << 16);
+                    var hash: std.hash.Wyhash = .init(o.digest);
+                    for ([_][]const u8{ std.mem.sliceAsBytes(lat.candidates), std.mem.sliceAsBytes(lat.unary), std.mem.sliceAsBytes(raw) }) |bytes| hash.update(bytes);
+                    o.digest = hash.final();
+                    try lat.check(c);
+                    o.abortContext(transaction);
+                    return lat;
+                }
+            }
 
             const head_v: op.Head = .{ .logits = try o.makeView(logits) };
             const proj_v = try o.makeView(projected);

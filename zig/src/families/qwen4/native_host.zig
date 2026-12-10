@@ -207,12 +207,29 @@ pub fn Host(comptime P: type, comptime Api: type, comptime L: type) type {
             var facts = h.adapter.facts();
             facts.copy_drafts = o.drafts;
             var backend = h.adapter.backend();
-            // DFlash2 drafts lone rounds at the block's full depth; shared Qwen4 MoE rounds stay plain, as default MTP
+            // DFlash2 drafts lone rounds at the block's full depth; attach Layer-39 MTP on Metal when present.
             if (has_draft and o.drafts) if (h.bound) |*b| {
-                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 2);
+                h.dflash = try Dflash.open(a, platform, e, &h.adapter, &b.graph, b.config.block - 1, 0.25);
                 h.dflash.?.drafter.lone_only = true;
+                if (comptime E.Gpu.kind == .metal) if (c.mtp_layers > 0) hybrid: {
+                    var why_m: cfg.Problem = .{};
+                    const room_now = platform.room(a, io) catch 0;
+                    h.mtp = Mtp.load(a, e, &h.adapter, 1, Mtp.prompt_rows, room_now -| cache, &why_m) catch |err| {
+                        std.log.warn("Qwen4 hybrid MTP off ({s}); pure DFlash2 stays active", .{if (why_m.name().len > 0) why_m.name() else @errorName(err)});
+                        break :hybrid;
+                    };
+                    h.adapter.mtp_attached = false;
+                    h.dflash.?.attachMtp(Mtp, h.mtp.?) catch |err| {
+                        std.log.warn("Qwen4 hybrid MTP attach failed ({}); pure DFlash2 stays active", .{err});
+                        h.mtp.?.deinitDrained();
+                        h.mtp = null;
+                        break :hybrid;
+                    };
+                    std.log.info("qwen4 hybrid: Layer-39 MTP + DFlash2 active (shared Q4 head + rate-optimal pruning)", .{});
+                };
                 h.wrap = try L.drafted.Drafted.init(a, backend, h.dflash.?.drafter.drafter());
                 h.wrap_ready = true;
+                if (h.mtp != null) try @import("engine_tree.zig").keepFinalFeatures(e);
                 facts = h.wrap.facts(facts);
                 backend = h.wrap.backend();
             };

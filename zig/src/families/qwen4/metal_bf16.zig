@@ -403,5 +403,66 @@ pub fn Kernels(comptime M: type) type {
             enc.dispatchGroups(M.Size.of(streams, rows, 1), M.Size.of(256, 1, 1));
             enc.barrier();
         }
+
+        pub fn encodeMtpMoe(
+            k: *const Self,
+            enc: M.ComputeEncoder,
+            x_buf: M.Buffer,
+            x_off: usize,
+            logits_buf: M.Buffer,
+            logits_off: usize,
+            shared_buf: M.Buffer,
+            shared_off: usize,
+            shared_gate_buf: M.Buffer,
+            shared_gate_off: usize,
+            experts_buf: M.Buffer,
+            picks_buf: M.Buffer,
+            picks_off: usize,
+            weights_buf: M.Buffer,
+            weights_off: usize,
+            acts_buf: M.Buffer,
+            acts_off: usize,
+            out_buf: M.Buffer,
+            out_off: usize,
+            hidden: usize,
+            inter: usize,
+            num_experts: usize,
+            top_k: usize,
+        ) void {
+            const args: MtpMoeArgs = .{
+                .hidden = @intCast(hidden),
+                .inter = @intCast(inter),
+                .num_experts = @intCast(num_experts),
+                .top_k = @intCast(top_k),
+            };
+            enc.setPipeline(k.pipes[14]);
+            enc.setBuffer(logits_buf, logits_off, 0);
+            enc.setBuffer(picks_buf, picks_off, 1);
+            enc.setBuffer(weights_buf, weights_off, 2);
+            enc.setBytes(std.mem.asBytes(&args), 3);
+            enc.dispatchGroups(M.Size.of(1, 1, 1), M.Size.of(32, 1, 1));
+            enc.barrier();
+
+            enc.setPipeline(k.pipes[15]);
+            enc.setBuffer(x_buf, x_off, 0);
+            enc.setBuffer(experts_buf, 0, 1);
+            enc.setBuffer(picks_buf, picks_off, 2);
+            enc.setBuffer(acts_buf, acts_off, 3);
+            enc.setBytes(std.mem.asBytes(&args), 4);
+            enc.dispatchGroups(M.Size.of((inter + 7) / 8, top_k, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
+
+            enc.setPipeline(k.pipes[16]);
+            enc.setBuffer(acts_buf, acts_off, 0);
+            enc.setBuffer(experts_buf, 0, 1);
+            enc.setBuffer(picks_buf, picks_off, 2);
+            enc.setBuffer(weights_buf, weights_off, 3);
+            enc.setBuffer(shared_buf, shared_off, 4);
+            enc.setBuffer(shared_gate_buf, shared_gate_off, 5);
+            enc.setBuffer(out_buf, out_off, 6);
+            enc.setBytes(std.mem.asBytes(&args), 7);
+            enc.dispatchGroups(M.Size.of((hidden + 7) / 8, 1, 1), M.Size.of(256, 1, 1));
+            enc.barrier();
+        }
     };
 }
