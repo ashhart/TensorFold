@@ -305,7 +305,7 @@ pub fn Engine(comptime G: type) type {
             return error.Qwen4NoStreamSlot;
         }
         pub const slotOf = own;
-        fn own(e: *Self, state: *State) !*Slot {
+        pub fn own(e: *Self, state: *State) !*Slot {
             for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
             return error.Qwen4ForeignStream;
         }
@@ -573,15 +573,10 @@ pub fn Engine(comptime G: type) type {
             for (items) |item| (try e.own(item.state)).has_logits = false;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
-            if (!e.healthy()) return error.Qwen4EngineFailed;
-            _ = try e.own(&slot.state);
-            const all = count == slot.state.rows;
-            slot.state.keep(count) catch |err| {
-                e.fail();
-                return err;
-            };
-            if (!all) slot.has_logits = false;
-            slot.phase.commit(count);
+            return @import("engine_tree.zig").keep(e, slot, count);
+        }
+        pub fn keepPath(e: *Self, slot: *Slot, path: []const u32) !void {
+            return @import("engine_tree.zig").keepPath(e, slot, path);
         }
         /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
         pub fn release(e: *Self, slot: *Slot) !void {

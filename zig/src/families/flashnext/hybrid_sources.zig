@@ -33,6 +33,18 @@ pub const Gdn = struct {
         text = try once(mem, text, "SO4[((size_t(r) * NV + hv) * DV + sg * RPS + j) * DK / 4 + lane]", "SO4[size_t(r) * (STATE_STRIDE ? STATE_STRIDE / 16 : NV * DV * DK / 4) + ((size_t(hv) * DV + sg * RPS + j) * DK / 4 + lane)]");
         return std.mem.concat(a, u8, &.{ "#include <metal_stdlib>\nusing namespace metal;\n#define FZ_GDN_REPLAY 0\n#define FZ_GDN_TREE 0\n", math, "\n", text });
     }
+    /// Tree-verify GDN kernel (FZ_GDN_TREE=1) reading each row's parent state from the packed ancestor table.
+    pub fn metalTree(a: std.mem.Allocator, source: []const u8, recorded: []const u8, keys: usize, values: usize, sigmoid: bool) ![]u8 {
+        const base = try metal(a, source, recorded, keys, values, sigmoid);
+        defer a.free(base);
+        var arena: std.heap.ArenaAllocator = .init(a);
+        defer arena.deinit();
+        const mem = arena.allocator();
+        var t = try once(mem, base, "#define FZ_GDN_REPLAY 0\n#define FZ_GDN_TREE 0\n", "#define FZ_GDN_REPLAY 0\n#define FZ_GDN_TREE 1\n");
+        t = try once(mem, t, "void qwen4_gdn_chain(", "void qwen4_gdn_tree(");
+        t = try once(mem, t, "const float4 v = SO4[((size_t(pr) * NV + hv) * DV + sg * RPS + j) * DK / 4 + lane];", "const float4 v = (pr < 0) ? S4[((size_t(hv) * DV + sg * RPS + j) * DK) / 4 + lane] : SO4[size_t(pr) * (STATE_STRIDE ? STATE_STRIDE / 16 : NV * DV * DK / 4) + ((size_t(hv) * DV + sg * RPS + j) * DK / 4 + lane)];");
+        return a.dupe(u8, t);
+    }
     /// Native state and norm arithmetic retain 128-wide heads; head counts are runtime geometry.
     pub fn cuda(a: std.mem.Allocator, source: []const u8) ![]u8 {
         var arena: std.heap.ArenaAllocator = .init(a);

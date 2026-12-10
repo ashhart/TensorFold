@@ -527,6 +527,10 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             const b = of(p);
             return b.ops.tapView(try b.slot(s), start, count);
         }
+        fn tapsRows(p: *anyopaque, s: *L.Stream, start: u64, rows: []const u32) !op.View {
+            const b = of(p);
+            return b.ops.tapViewRows(try b.slot(s), start, @intCast(rows.len), rows);
+        }
         fn cache(p: *anyopaque, s: *L.Stream) !u64 {
             const b = of(p);
             const at = try b.slot(s);
@@ -534,7 +538,7 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .cache = cache };
+            return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .cache = cache };
         }
     };
 }

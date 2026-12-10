@@ -422,7 +422,9 @@ pub fn Ops(comptime G: type) type {
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
-                    try o.lexicalRows(w, seg.state.history(), seg.tokens, embedding, off);
+                    if (@import("ple_tree.zig").branching(seg)) |ps| {
+                        try @import("ple_tree.zig").lexicalRows(o, w, seg.state.history(), seg.tokens, ps, embedding, off);
+                    } else try o.lexicalRows(w, seg.state.history(), seg.tokens, embedding, off);
                     off += seg.tokens.len;
                 }
             } else try o.lexicalRows(w, state.history(), tokens, embedding, 0);
