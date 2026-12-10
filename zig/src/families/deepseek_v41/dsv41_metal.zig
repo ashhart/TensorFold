@@ -68,4 +68,5 @@ test {
     _ = attn_shape;
     _ = csa2_attn;
     _ = csa2_sgmm;
+    _ = @import("metal/prompt_chunk.zig");
 }
