@@ -12,6 +12,13 @@ const ring = 1024;
 /// The widest verify window: the pending token and 15 drafts (the MTP layer's, or copies from the context).
 pub const max_rows = engine.window_rows;
 
+/// A window's ms by rows until the round loop times its own: a fixed cost, plus one for each row past the first.
+const window_costs = costs: {
+    var c: [max_rows]lanes.config.Cost = undefined;
+    for (&c, 1..) |*x, w| x.* = .{ .width = w, .ms = 41.5 + 18.0 * @as(f64, @floatFromInt(w - 1)) };
+    break :costs c;
+};
+
 /// A stream's place: its sequence's slot, the rows its last verify left uncommitted, where its prompt pass stands.
 const Lane = struct {
     slot: u32,
@@ -72,6 +79,9 @@ pub const Lanes = struct {
             .mtp = mtp,
             .speculate = mtp,
             .drafts = @max(1, self.drafts),
+            .window_costs = if (mtp) &window_costs else &.{},
+            .mtp_step_ms = if (mtp) 2.2 else 0, // a chained step: the layer, its norm and the head's half, then a draw
+            .shared_heads = false, // chains run a stream at a time: two streams' shared rounds were slower drafted
             .speculate_early = false,
             .hidden_rows = true,
             .batch_rows = engine.shared_rows,
@@ -125,8 +135,13 @@ pub const Lanes = struct {
     fn bind(self: *Lanes, s: *const lanes.Stream, kept: ?usize) !*Lane {
         const l = self.lanes.getPtr(s) orelse return error.UnknownStream;
         try self.e.bind(l.slot);
-        if (l.pending_rows) |rows| try self.e.keep(kept orelse rows);
+        if (l.pending_rows) |rows| {
+            const k = kept orelse rows;
+            if (l.used > 0) l.kept[l.used][@min(k - 1, l.used)] += 1;
+            try self.e.keep(k);
+        }
         l.pending_rows = null;
+        l.used = 0;
         return l;
     }
 
@@ -275,9 +290,7 @@ pub const Lanes = struct {
         for (windows, paths) |w, path| {
             if (path.len == 0) return error.EmptyPath;
             for (path, 0..) |r, i| if (r != i) return error.TreesNotBuilt;
-            const l = try self.bind(w.stream, path.len);
-            if (l.used > 0) l.kept[l.used][@min(path.len - 1, l.used)] += 1;
-            l.used = 0;
+            _ = try self.bind(w.stream, path.len);
         }
     }
 
