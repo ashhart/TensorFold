@@ -11,15 +11,16 @@ constexpr int HD = 128, HALF = HD / 2;
 __device__ __forceinline__ float bfr(float v) { return __bfloat162float(__float2bfloat16_rn(v)); }
 
 // Block (row, head), thread j: dims j and j + 64 of rows [q | k | v heads of 128]; Q [rows][H], KV [rows][k HK | v HK].
-template <bool TORCH>  // true: each product and the sum round to bf16 (HF's ops); false: the fp32 sum rounds once
+template <bool TORCH, bool HAS_BIAS = true>  // true: each product and the sum round to bf16 (HF's ops); false: the fp32 sum rounds once
 __device__ __forceinline__ void qkv_rope(const float* __restrict__ ACC, const __nv_bfloat16* __restrict__ BIAS,
                                          const float* __restrict__ INV, const int* __restrict__ POS,
                                          __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KV, int H, int HK) {
     const int r = blockIdx.x, h = blockIdx.y, j = threadIdx.x;
     const int64_t at = static_cast<int64_t>(r) * (H + 2 * HK) * HD + h * HD;
     // t = bf16(acc + bias): the projection's fp32 sum and its bias, rounded once
-    const float a = bfr(__fadd_rn(ACC[at + j], __bfloat162float(BIAS[h * HD + j])));
-    const float b = bfr(__fadd_rn(ACC[at + j + HALF], __bfloat162float(BIAS[h * HD + j + HALF])));
+    const float a = bfr(HAS_BIAS ? __fadd_rn(ACC[at + j], __bfloat162float(BIAS[h * HD + j])) : ACC[at + j]);
+    const float b = bfr(HAS_BIAS ? __fadd_rn(ACC[at + j + HALF], __bfloat162float(BIAS[h * HD + j + HALF]))
+                                 : ACC[at + j + HALF]);
     const int64_t q = (static_cast<int64_t>(r) * H + h) * HD, kv = (static_cast<int64_t>(r) * 2 * HK + h - H) * HD;
     __nv_bfloat16* out = h < H ? Q + q : KV + kv;
     if (h >= H + HK) {
