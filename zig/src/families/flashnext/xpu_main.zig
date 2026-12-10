@@ -26,6 +26,7 @@ pub fn main(init: std.process.Init) !void {
     const mtp_depth: u32 = try env.read(u32, "XPU_MTP_DEPTH", 6);
     const mtp_conf: f64 = try env.read(f64, "XPU_MTP_CONF", -0.4);
     const host_cache: bool = try env.read(bool, "XPU_HOST_CACHE", false);
+    const host_cache_fast: bool = try env.read(bool, "XPU_HOST_CACHE_FAST", false);
     const drafter: ?[]const u8 = try env.path("XPU_DRAFTER", @import("sys").getenv("XPU_DRAFTER"));
     const tap_mixed = (try env.read(u32, "XPU_DFLASH2_TAP_MODE", 1)) == 1;
     const df2_shortlist: bool = try env.read(bool, "XPU_DF2_SHORTLIST", false);
@@ -66,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
         .mtp_drafts = mtp_depth,
         .mtp_conf = mtp_conf,
         .host_cache = host_cache,
+        .host_cache_fast = host_cache_fast,
         .drafter = drafter,
         .dflash2_tap_mixed = tap_mixed,
         .df2_shortlist = df2_shortlist,

@@ -1087,6 +1087,7 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `XPU_GDN_CHUNK` | tool, test | other |
 | `XPU_GEMM_ZEBIN` | tool | loads |
 | `XPU_HOST_CACHE` | tool, test | other |
+| `XPU_HOST_CACHE_FAST` | tool, test | other |
 | `XPU_KV8` | tool, test | other |
 | `XPU_KV_INT8` | tool, test | other |
 | `XPU_MTP` | tool, test | other |

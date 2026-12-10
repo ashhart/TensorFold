@@ -60,6 +60,7 @@ pub const rules = [_]Rule{
     .{ .name = "XPU_FLASHNEXT_WARM", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (0 skips host PLE warmup; 1 forces it)" },
     .{ .name = "XPU_PLE_ASYNC", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 overlaps host PLE staging with GPU execution via double-buffered slabs; default 0)" },
     .{ .name = "XPU_HOST_CACHE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 keeps prompt-cache snapshots in host RAM, not VRAM; default 0)" },
+    .{ .name = "XPU_HOST_CACHE_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 uses parallel double-buffered async DMA for host-RAM prompt-cache snapshots; default 0)" },
     .{ .name = "XPU_CTRL_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next's radix QSA select and fast router/MoE control kernels; default 0)" },
     .{ .name = "XPU_TP_SPIN", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next TP=2 AllReduces of up to 48 rows on the event-free peer-store spin kernel; default 0)" },
     .{ .name = "XPU_TP_HC_FUSE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 fuses Flash Next TP=2 spin AllReduce with 4-stream HC writeback and RMSNorm; requires XPU_TP_SPIN=1 and tp 2; default 0)" },
