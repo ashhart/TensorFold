@@ -94,6 +94,7 @@ pub const Geometry = struct {
     tfq3: bool = false,
     /// A TFQ5 checkpoint (pw_v5_tables.bin + .tffp5 shards): 1.5..5.0 bpw Gaussian Trellis projections.
     tfq5: bool = false,
+    fitq: bool = false, // a FITQ 1.0 model (model.fitq): packed/plain8 projections, exact residuals
     /// A plain BF16 checkpoint (no quantization at all, HF tensor names): every projection bf16, decisions only.
     bf16: bool = false,
     exlr8: bool = false,
@@ -117,15 +118,14 @@ pub const Geometry = struct {
         };
         g.exlr8 = try @import("cuda_exlr8.zig").Reader.probe(gpa, io, dir);
         if (g.kinds.ct) g.kinds = try @import("cuda_modelopt.zig").ctKinds(gpa, io, dir, g);
-        if (!g.exlr8 and !g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq5.hasDense(gpa, io, dir)) {
-            g.tfq5 = true;
-            g.bf16 = false;
-            g.kinds = .{};
-        } else if (!g.exlr8 and !g.moe() and !g.exl3 and (!g.kinds.modelopt or g.bf16) and cuda.tfq3_format.hasDense(gpa, io, dir)) {
-            g.tfq3 = true;
-            g.bf16 = false;
-            g.kinds = .{};
-        }
+        if (g.exlr8 or g.moe()) return g;
+        const dense = !g.exl3 and (!g.kinds.modelopt or g.bf16);
+        g.fitq = core.fitq.folder.hasModelFile(io, dir);
+        g.tfq5 = !g.fitq and dense and cuda.tfq5.hasDense(gpa, io, dir);
+        g.tfq3 = !g.fitq and !g.tfq5 and dense and cuda.tfq3_format.hasDense(gpa, io, dir);
+        if (!g.fitq and !g.tfq5 and !g.tfq3) return g;
+        g.exl3, g.bf16 = .{ false, false };
+        g.kinds = .{};
         return g;
     }
     /// The dense 27B geometry and weight recipes qualified for the Thor product.
@@ -136,7 +136,7 @@ pub const Geometry = struct {
             return false;
         for (g.linear[0..g.layers], 0..) |linear, i|
             if (linear != !layer_pattern.every(layer_pattern.default_interval, i)) return false;
-        if (g.exl3 or g.tfq3 or g.tfq5 or g.bf16 or g.kinds.ct) return false;
+        if (g.exl3 or g.tfq3 or g.tfq5 or g.fitq or g.bf16 or g.kinds.ct) return false;
         if (!g.kinds.modelopt) return !g.bits.mixed(g.layers);
         if (g.kinds.head != .nvfp4) return false;
         for (0..g.layers) |i| {
