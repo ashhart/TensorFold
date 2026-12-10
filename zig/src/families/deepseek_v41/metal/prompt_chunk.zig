@@ -160,7 +160,7 @@ test "dsv41 metal prompt chunk: a layer's constants never reach the page cap" {
     try std.testing.expect(splits > 0);
 }
 
-test "dsv41 metal prompt chunk: a flushed set keeps its seconds once" {
+test "dsv41 metal prompt chunk: empty-chunk totals and spent underflow guard" {
     var ch: Chunk = .{};
     // no buffer is open and none is committed, so the banked totals stand alone
     try std.testing.expectEqual(@as(usize, 0), ch.n);
