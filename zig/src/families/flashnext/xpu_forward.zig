@@ -179,6 +179,7 @@ pub const Runner = struct {
 
     pub fn deinit(r: *Runner) void {
         r.syncAll() catch {};
+        @import("xpu_gdn_chunk.zig").deinitRunner(r);
         for (0..r.tp) |rk| r.devs[rk].deinit();
         r.ngram.deinit();
         if (r.draft_ids.len > 0) r.gpa.free(r.draft_ids);

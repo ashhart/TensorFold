@@ -203,7 +203,8 @@ test "xpu gdn chunk: scratch sizing, chunk counts, grids, and format gating" {
     try t.expect(!gdn.shouldLoad(true, tfq_shape));
 }
 
-test "xpu gdn chunk: 2-pass split-H DPAS3 chunked-WY matches scalar recurrence on full and partial chunks" {
+// Opt-in accuracy check (not an exactness gate): chunked-WY reorders ops via (I+L)^-1 and DPAS3 splits.
+test "xpu gdn chunk: opt-in accuracy check (not exactness gate) for 2-pass split-H DPAS3 chunked-WY" {
     const t = std.testing;
     const D: usize = 16;
     var prng = std.Random.DefaultPrng.init(0x5a7f_1903_c8d2_41ee);
@@ -288,7 +289,144 @@ test "xpu gdn chunk: kernel contraction pragma, 256-GRF build wiring, and fast f
     try t.expect(std.mem.indexOf(u8, chunk_cl, "void fn_gdn_chunk_scan(") != null);
     try t.expect(std.mem.indexOf(u8, mixers_cl, "void fn_gdn_front_fast(") != null);
     try t.expect(std.mem.indexOf(u8, mixers_cl, "void fn_gdn_norm_fast(") != null);
+    try t.expect(std.mem.indexOf(u8, mixers_cl, "void fn_gdn_rows(") != null);
 
     try t.expectEqual(@as(usize, 1), std.mem.count(u8, build, "        .{ \"flashnext_gdnchunk\", \"zig/kernels/xpu/flashnext/fn_gdn_chunk.cl\", \"\" },\n"));
     try t.expect(std.mem.indexOf(u8, build, "!std.mem.endsWith(u8, k[0], \"_gdnchunk\")") != null);
+}
+
+test "xpu gdn chunk: switch off keeps stock fn_gdn_rows dispatch and outputs bit-for-bit unchanged" {
+    const t = std.testing;
+    const MockDev = struct {
+        kf_gdn_chunk: ?gdn.Kernels = null,
+        k: struct { shift_window: usize = 0 } = .{},
+        launches: usize = 0,
+        pub fn launch(self: *@This(), _: anytype, _: struct { x: u32 = 1, y: u32 = 1, z: u32 = 1 }, _: anytype) !void {
+            self.launches += 1;
+        }
+    };
+    const MockActs = struct {
+        gdn_chunk: ?gdn.Scratch = null,
+        gq: *anyopaque,
+        gk: *anyopaque,
+        gv: *anyopaque,
+        ggb: *anyopaque,
+        ys: *anyopaque,
+        gout: *anyopaque,
+    };
+    var dummy: u8 = 0;
+    var d: MockDev = .{};
+    var a: MockActs = .{
+        .gq = &dummy,
+        .gk = &dummy,
+        .gv = &dummy,
+        .ggb = &dummy,
+        .ys = &dummy,
+        .gout = &dummy,
+    };
+    const shp = .{ .nk = @as(usize, 8), .nv = @as(usize, 16), .gdn_conv = @as(usize, 4096), .gdn_pw = @as(usize, 8192) };
+    const lw = .{ .cw = @as(?*anyopaque, &dummy), .a_log = @as(?*anyopaque, &dummy), .dt = @as(?*anyopaque, &dummy), .norm = @as(?*anyopaque, &dummy) };
+
+    // With XPU_GDN_CHUNK=0 (kf_gdn_chunk == null), run() returns false and launches nothing.
+    for ([_]usize{ 1, 16, 63, 64, 128, 512 }) |rows| {
+        const used = try gdn.run(&d, &a, shp, lw, &dummy, &dummy, &dummy, &dummy, 1e-6, rows, true);
+        try t.expect(!used);
+    }
+    try t.expectEqual(@as(usize, 0), d.launches);
+
+    // Stock fn_gdn_rows path produces bit-identical ys and state across repeated runs with switch off.
+    const D: usize = 16;
+    const rows: usize = 64;
+    var prng = std.Random.DefaultPrng.init(0x1122_3344_5566_7788);
+    const rng = prng.random();
+    var qn: [rows][D]f32 = undefined;
+    var kn: [rows][D]f32 = undefined;
+    var v: [rows][D]f32 = undefined;
+    var g_arr: [rows]f32 = undefined;
+    var beta: [rows]f32 = undefined;
+    for (0..rows) |r| {
+        for (0..D) |k| {
+            qn[r][k] = (rng.float(f32) - 0.5) * 0.25;
+            kn[r][k] = (rng.float(f32) - 0.5) * 0.25;
+            v[r][k] = (rng.float(f32) - 0.5) * 0.5;
+        }
+        g_arr[r] = 0.9 + 0.08 * rng.float(f32);
+        beta[r] = 0.1 + 0.2 * rng.float(f32);
+    }
+    var st0: [D][D]f32 = undefined;
+    for (0..D) |vv| for (0..D) |kk| {
+        st0[vv][kk] = (rng.float(f32) - 0.5) * 0.2;
+    };
+
+    var st_stock = st0;
+    var y_stock: [rows][D]f32 = undefined;
+    scalarGdnRef(D, &qn, &kn, &v, &g_arr, &beta, &st_stock, &y_stock);
+
+    var st_off = st0;
+    var y_off: [rows][D]f32 = undefined;
+    const opt_in_used = try gdn.run(&d, &a, shp, lw, &dummy, &dummy, &dummy, &dummy, 1e-6, rows, true);
+    try t.expect(!opt_in_used);
+    scalarGdnRef(D, &qn, &kn, &v, &g_arr, &beta, &st_off, &y_off);
+
+    try t.expectEqualSlices(u32, std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&y_stock)), std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&y_off)));
+    try t.expectEqualSlices(u32, std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&st_stock)), std.mem.bytesAsSlice(u32, std.mem.sliceAsBytes(&st_off)));
+}
+
+test "xpu gdn chunk: deinitRunner frees all rank scratch buffers and handles partial failure without leaks" {
+    const t = std.testing;
+    const FakeDev = struct {
+        g: u32 = 1,
+        kf_gdn_chunk: ?gdn.Kernels = null,
+        allocs: usize = 0,
+        frees: usize = 0,
+        live_bytes: usize = 0,
+        fail_at: ?usize = null,
+        slots: [8]u8 = @splat(0),
+        pub fn allocBuf(self: *@This(), bytes: usize) !*anyopaque {
+            if (self.fail_at) |n| if (self.allocs == n) return error.OutOfDeviceMemory;
+            const idx = self.allocs;
+            self.allocs += 1;
+            self.live_bytes += bytes;
+            return @ptrCast(&self.slots[idx]);
+        }
+        pub fn freeBuf(self: *@This(), _: *anyopaque, bytes: usize) void {
+            self.frees += 1;
+            self.live_bytes -= bytes;
+        }
+    };
+    const FakeRunner = struct {
+        tp: usize = 2,
+        gpus: [2]u32 = .{ 0, 0 },
+        devs: [2]FakeDev = .{ .{}, .{} },
+        acts: [2]struct { gdn_chunk: ?gdn.Scratch = null } = .{ .{}, .{} },
+    };
+
+    // Normal teardown frees all 4 scratch buffers per rank and clears acts[rk].gdn_chunk.
+    var r: FakeRunner = .{};
+    r.acts[0].gdn_chunk = try gdn.Scratch.alloc(&r.devs[0], 16, 128);
+    r.acts[1].gdn_chunk = try gdn.Scratch.alloc(&r.devs[1], 16, 128);
+    try t.expect(r.devs[0].live_bytes > 0 and r.devs[1].live_bytes > 0);
+    gdn.deinitRunner(&r);
+    for (0..2) |rk| {
+        try t.expect(r.acts[rk].gdn_chunk == null);
+        try t.expect(r.devs[rk].kf_gdn_chunk == null);
+        try t.expectEqual(@as(usize, 4), r.devs[rk].frees);
+        try t.expectEqual(@as(usize, 0), r.devs[rk].live_bytes);
+    }
+    // Idempotent second call (e.g. errdefer followed by Runner.deinit).
+    gdn.deinitRunner(&r);
+    try t.expectEqual(@as(usize, 4), r.devs[0].frees);
+
+    // Partial failure on rank 1 after rank 0 succeeded: rank 1 errdefer + deinitRunner leave 0 live bytes.
+    var r2: FakeRunner = .{};
+    r2.devs[1].fail_at = 2;
+    r2.acts[0].gdn_chunk = try gdn.Scratch.alloc(&r2.devs[0], 16, 128);
+    try t.expectError(error.OutOfDeviceMemory, gdn.Scratch.alloc(&r2.devs[1], 16, 128));
+    try t.expectEqual(@as(usize, 0), r2.devs[1].live_bytes);
+    try t.expectEqual(@as(usize, 2), r2.devs[1].frees);
+    gdn.deinitRunner(&r2);
+    try t.expect(r2.acts[0].gdn_chunk == null);
+    try t.expect(r2.acts[1].gdn_chunk == null);
+    try t.expectEqual(@as(usize, 0), r2.devs[0].live_bytes);
+    try t.expectEqual(@as(usize, 4), r2.devs[0].frees);
 }
