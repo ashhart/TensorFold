@@ -13,7 +13,7 @@ const round_costs = @import("cuda_round_costs.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
-const draft_prior = [_]f64{ 0.85, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55 };
+const draft_prior = [_]f64{ 0.60, 0.65, 0.62, 0.60, 0.57, 0.54, 0.50 }; // served Inkling 2 Mini rates by depth (c2/c3 logs)
 fn nowMs() f64 {
     var ts: sys.c.timespec = undefined;
     _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &ts);
