@@ -72,6 +72,9 @@ pub fn main(init: std.process.Init) !u8 {
     var attn = try attn_k.Attn.init(a, &dev, .none);
     defer attn.deinit();
     try kernels.append(a, attn.kernel());
+    var attn_one = try attn_k.Attn.init(a, &dev, .decode1);
+    defer attn_one.deinit();
+    try kernels.append(a, attn_one.kernel());
     var attn_control = try attn_k.Attn.init(a, &dev, .drop_slice);
     defer attn_control.deinit();
     try kernels.append(a, attn_control.kernel());

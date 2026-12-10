@@ -168,6 +168,58 @@ KERNEL(16) void attn_decode(global const ushort *Q, global const ushort *KC, glo
   attn_slices(Q, KC, VC, PM, PL, PO, p0, NS, scale, TREE, MT, POS, cap, 0);
 }
 
+// attn_decode for one bf16 stream: attn_slices in order, MT null, cap 0 and PRE 0 fixed at compile time
+#if Q27_QPARTS != 1
+#error attn_decode1 assumes Q27_QPARTS == 1
+#endif
+KERNEL(16) void attn_decode1(global const ushort *Q, global const ushort *KC, global const ushort *VC, global float *PM,
+                             global float *PL, global float *PO, int p0, int NS, float scale, global const int *TREE,
+                             global const ulong *MT, global const int *POS, int cap) {
+  const int sp = get_group_id(2), hk = get_group_id(1), t = get_group_id(0), lane = get_sub_group_local_id();
+  const int base = p0, last = p0 + DEPTH(t), j0 = sp * SPLIT, j1 = min(j0 + SPLIT, last + 1);
+  float q[Q27_QPG][16], o[Q27_QPG][16], l[Q27_QPG], mv = -INFINITY;
+  for (int a = 0; a < Q27_QPG; a++) {
+    for (int i = 0; i < 16; i++) {
+      q[a][i] = bf2f(Q[((long)t * Q27_AQ + hk * Q27_GQA + a) * 256 + i * 16 + lane]);
+      o[a][i] = 0.0f;
+    }
+    l[a] = 0.0f;
+  }
+#define ROW(j) ((j) < base ? (j) : base + ANC(t, (j) - base))
+  for (int j = j0; j < j1; j++) {
+    float kv[16];
+    const long kr = ROW(j);
+    for (int i = 0; i < 16; i++) kv[i] = bf2f(KC[(kr * Q27_AKV + hk) * 256 + i * 16 + lane]);
+    float sc[Q27_QPG];
+    for (int a = 0; a < Q27_QPG; a++) {
+      float d = 0.0f;
+      for (int i = 0; i < 16; i++) d += q[a][i] * kv[i];
+      sc[a] = sub_group_reduce_add(d) * scale;
+    }
+    for (int i = 0; i < 16; i++) kv[i] = bf2f(VC[(kr * Q27_AKV + hk) * 256 + i * 16 + lane]);
+    float sv = -INFINITY;
+    for (int a = 0; a < Q27_QPG; a++) sv = select(sv, sc[a], (int)((lane & 7) == a));
+    const float mn = fmax(mv, sv);
+    const float e = exp((lane < 8 ? mv : sv) - mn);
+    mv = mn;
+    for (int a = 0; a < Q27_QPG; a++) {
+      const float al = sub_group_broadcast(e, a), p = sub_group_broadcast(e, a + 8);
+      l[a] = l[a] * al + p;
+      for (int i = 0; i < 16; i++) o[a][i] = o[a][i] * al + p * kv[i];
+    }
+  }
+  for (int a = 0; a < Q27_QPG; a++) {
+    const long b = ((long)t * Q27_AQ + hk * Q27_GQA + a) * NS + sp;
+    const float ma = sub_group_broadcast(mv, a);
+    if (lane == 0) {
+      PM[b] = ma;
+      PL[b] = l[a];
+    }
+    for (int i = 0; i < 16; i++) PO[b * 256 + i * 16 + lane] = o[a][i];
+  }
+}
+#undef ROW
+
 // Merge of the slices in order: O bf16 [T, Q27_AQ, 256], 16 subgroups per (head, row), 16 of the 256 dims each.
 KERNEL(16) void attn_merge(global const float *PM, global const float *PL, global const float *PO, global ushort *O,
                            int p0, int NS, global const int *TREE, global const int *POS) {
