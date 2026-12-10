@@ -299,17 +299,7 @@ pub const Paged = struct {
                 }
                 sg.ps = @intCast(self.ps());
                 sg.n = @intCast(self.segs.items.len);
-                var a: cuda.Args = .{};
-                a.add(sg);
-                inline for (.{ "q", "po", "pm", "pl" }) |name| a.add(@field(self.dev, name));
-                for ([_]usize{ f.h * f.d, f.h, f.hk, g_, page, self.nch }) |v| a.add(@as(c_int, @intCast(v)));
-                a.add(@as(f32, @floatCast(self.scale())));
-                try cuda.launch.launch(self.fns[0], .{ .grid = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = @intCast(@min(self.nch, chunk_blocks)) }, .block = .{ .x = 256 } }, s, &a);
-                var b: cuda.Args = .{};
-                b.add(sg);
-                inline for (.{ "po", "pm", "pl", "out", "xs" }) |name| b.add(@field(self.dev, name));
-                for ([_]usize{ f.h, f.hk, g_, page, self.nch }) |v| b.add(@as(c_int, @intCast(v)));
-                try cuda.launch.launch(self.fns[1], .{ .grid = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = 1 }, .block = .{ .x = 256 } }, s, &b);
+                try self.decode(self.fns, sg, n, self.dev.q, self.dev.out);
             },
             .prompt => |p| {
                 const x = self.segs.items[0];
@@ -327,6 +317,29 @@ pub const Paged = struct {
             },
         }
         try s.synchronize();
+    }
+
+    fn decode(self: *Paged, fns: [2]cuda.Function, sg: AttnSegs, n: usize, q: u64, out: u64) !void {
+        const f = self.f;
+        const group = f.h / f.hk;
+        var a: cuda.Args = .{};
+        a.add(sg);
+        a.add(q);
+        inline for (.{ "po", "pm", "pl" }) |name| a.add(@field(self.dev, name));
+        for ([_]usize{ f.h * f.d, f.h, f.hk, group, page, self.nch }) |v| a.add(@as(c_int, @intCast(v)));
+        a.add(@as(f32, @floatCast(self.scale())));
+        const grid: cuda.launch.Dim3 = .{ .x = @intCast(n), .y = @intCast(f.hk), .z = 1 };
+        try cuda.launch.launch(fns[0], .{
+            .grid = .{ .x = grid.x, .y = grid.y, .z = @intCast(@min(self.nch, chunk_blocks)) },
+            .block = .{ .x = 256 },
+        }, self.rig.s, &a);
+        var b: cuda.Args = .{};
+        b.add(sg);
+        inline for (.{ "po", "pm", "pl" }) |name| b.add(@field(self.dev, name));
+        b.add(out);
+        b.add(self.dev.xs);
+        for ([_]usize{ f.h, f.hk, group, page, self.nch }) |v| b.add(@as(c_int, @intCast(v)));
+        try cuda.launch.launch(fns[1], .{ .grid = grid, .block = .{ .x = 256 } }, self.rig.s, &b);
     }
 
     pub fn count(self: *Paged) usize {
@@ -401,6 +414,68 @@ pub const Set = struct {
         for (&self.mods) |*m| if (m.*) |*x| x.unload();
     }
 };
+
+/// Compare the prompt and serial decode launches with identical Q rows and shuffled KV pages.
+pub fn comparePromptSerial(gpu: check.Gpu) !void {
+    var stream = try cuda.Stream.init(gpu.d, false);
+    defer stream.deinit();
+    var prompt = try cuda.Module.load(gpu.d, cuda.kernels.prefill_attention);
+    defer prompt.unload();
+    var segs = try cuda.Module.load(gpu.d, cuda.kernels.nemotron_attention);
+    defer segs.unload();
+    const p = dense.p128.prompt;
+    const fn_ = try prompt.function(p.sym);
+    try fn_.allowDynamicShared(p.smem);
+    const d = dense.d128.decode;
+    const decode_fns = [2]cuda.Function{ try segs.function(d.chunk), try segs.function(d.merge) };
+    var test_case: Paged = .{
+        .rig = .{ .gpu = gpu, .s = stream },
+        .f = .{ .name = "48/8 prompt versus serial", .h = 48, .hk = 8, .d = 128, .form = dense.p128, .served = &dense.prompt48 },
+        .fns = .{ fn_, fn_ },
+    };
+    defer test_case.deinit();
+    const row_elements = test_case.f.h * test_case.f.d;
+    for (dense.prompt48) |shape| {
+        if (!try test_case.prepare(shape, .random, 0x4e423433)) return error.BadShape;
+        try test_case.run();
+        const n = test_case.count();
+        const first = try gpu.gpa.dupe(u8, try test_case.rig.bytes(test_case.dev.out, n * 2));
+        defer gpu.gpa.free(first);
+
+        const out = try test_case.rig.output(n * 2);
+        test_case.dev.xs = try test_case.rig.scratch(row_elements / 64 * 4);
+        const parts = test_case.nch * test_case.f.h;
+        test_case.dev.po = try test_case.rig.scratch(parts * test_case.f.d * 4);
+        test_case.dev.pm = try test_case.rig.scratch(parts * 4);
+        test_case.dev.pl = try test_case.rig.scratch(parts * 4);
+        var sg = std.mem.zeroes(AttnSegs);
+        sg.kc[0] = test_case.dev.arena;
+        sg.vc[0] = sg.kc[0] + page * test_case.kvd() * 2;
+        sg.pt[0] = test_case.dev.ids;
+        sg.ps = @intCast(test_case.ps());
+        sg.n = 1;
+        for (0..shape.rows) |r| {
+            const pos: i32 = @intCast(shape.k + r);
+            sg.meta[0] = try test_case.rig.input(std.mem.asBytes(&pos));
+            const offset = r * row_elements * 2;
+            try test_case.decode(decode_fns, sg, 1, test_case.dev.q + offset, out + offset);
+        }
+        const serial = try test_case.rig.bytes(out, n * 2);
+        var differed: usize = 0;
+        var max_abs: f64 = 0;
+        for (0..n) |i| {
+            const a = c.read(.bf16, first, i);
+            const b = c.read(.bf16, serial, i);
+            if (!std.math.isFinite(a) or !std.math.isFinite(b)) return error.NonFiniteAttention;
+            differed += @intFromBool(!std.mem.eql(u8, first[i * 2 ..][0..2], serial[i * 2 ..][0..2]));
+            max_abs = @max(max_abs, @abs(a - b));
+        }
+        if (!try test_case.rig.intact()) return error.AttentionGuardCorrupted;
+        std.log.info("GQA-6 prompt versus serial: start {d}, rows {d}, {d}/{d} lanes differ, max abs {e}", .{
+            shape.k, shape.rows, differed, n, max_abs,
+        });
+    }
+}
 
 test "the paged forms' geometry: whole groups a block, groups the decode kernels take, AttnSegs as nemotron_attention.cu pads it" {
     try std.testing.expectEqual(@as(usize, 304), @sizeOf(AttnSegs));
