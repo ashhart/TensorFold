@@ -198,8 +198,12 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     const per_stream = nemotron.state.Cache.bytes(m.config, positions, o.drafts and m.weights.mtp != null);
     const left = metal_admit.room(m.device) -| mamba.bytes(m.config, 3, 2); // the pool's spare slots and two replay ids
     const on = nemotron.kv_pages.on(); // TF_NEMOTRON_METAL_KV_PAGES: the page plan sets the streams, else whole caches
-    const paged = if (on) try metal_admit.pages(a, "TF_NEMOTRON_METAL_KV_PAGES", nemotron.state.pagedLayout(m.config, o.drafts and m.weights.mtp != null), m.device, o, positions, left, problem) else null;
-    const served = (if (on) if (paged) |p| @min(p.lanes, o.lanes) else null else try metal_admit.streams(a, "nemotron", per_stream + mamba.bytes(m.config, 2, 1), left, o, positions, problem)) orelse {
+    const paged_layout = if (on) nemotron.state.pagedLayout(m.config, o.drafts and m.weights.mtp != null) else null;
+    const unit = if (paged_layout) |l| l.fixed_bytes + l.pages(positions) * l.pageBytes() else per_stream + mamba.bytes(m.config, 2, 1);
+    const scratch_fixed: u64 = if (step > nemotron.backend.fused_rows) @as(u64, step) << 18 else 0;
+    const stream_left = cache_fit.automaticStreamRoom(left, unit, scratch_fixed, o);
+    const paged = if (paged_layout) |l| try metal_admit.pages(a, "TF_NEMOTRON_METAL_KV_PAGES", l, m.device, o, positions, stream_left, problem) else null;
+    const served = (if (on) if (paged) |p| @min(p.lanes, o.lanes) else null else try metal_admit.streams(a, "nemotron", unit, stream_left, o, positions, problem)) orelse {
         m.deinit();
         gpa.destroy(h);
         return null;
