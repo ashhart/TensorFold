@@ -114,12 +114,12 @@ test "Inkling decode graph native entry stages current tokens and metadata outsi
         try round.forward(&f.model, &f.kernels, s, &chains, 0, 4, true);
         const want = rec.executed;
         const metadata = rec.upload_words;
-        try t.expectEqual(@as(usize, 5), rec.uploads);
+        try t.expectEqual(@as(usize, 6), rec.uploads);
         rec.uploads = 0;
         rec.executed = .{};
         try f.model.forwardChains(&f.kernels, s, &chains, 0, 4, true);
         try compare(&want);
-        try t.expectEqual(@as(usize, 5), rec.uploads);
+        try t.expectEqual(@as(usize, 6), rec.uploads);
         try t.expectEqualDeep(metadata, rec.upload_words);
         try t.expectEqual(step + 1, rec.began);
         try t.expectEqual(@as(usize, 1), rec.live);
