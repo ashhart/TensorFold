@@ -32,6 +32,7 @@ pub fn Gpu(comptime M: type) type {
         const Self = @This();
         pub const Metal = M;
         pub const Storage = B;
+        pub const NaxEngine = if (@hasDecl(NaxQ8Cache, "Engine")) NaxQ8Cache.Engine else void;
         pub const hc_cascade_ops = @import("metal_gpu_hc_cascade.zig");
         pub const kind: @import("native_admission.zig").Backend = .metal;
         pub const projection_rows = 8192; // Bf16 handles arbitrary rows; weight_only slices at core.weight_only.max_rows

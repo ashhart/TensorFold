@@ -27,3 +27,6 @@ pub const tfq6_moe_layout = owner.tfq6_moe_layout;
 
 pub const exlr8 = owner.exlr8;
 pub const bf16_topk = owner.bf16_topk;
+pub const lane_projection = owner.lane_projection;
+pub const affine4 = owner.affine4;
+pub const dflash_projection = owner.dflash_projection;
