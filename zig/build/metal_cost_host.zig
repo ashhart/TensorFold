@@ -21,6 +21,7 @@ pub fn compile(b: *std.Build, draft_ids: *std.Build.Module) void {
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     engine.addImport("engine_api", api);
     _ = @import("qwen27.zig").engineModules(b, target, metal, sources, engine);
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = target, .optimize = .debug }));
     engine.addImport("engram_hash_core", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig"), .target = target }));
     const empty = b.addWriteFiles().add("cost-compile-only.metallib", "");
     sources.addImport("nemotron_packed_metallib", @import("metal_targets.zig").embedded(b, empty, "nemotron_packed.metallib"));

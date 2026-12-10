@@ -331,6 +331,7 @@ fn dspineRecording(b: *std.Build) *std.Build.Module {
     engine.addImport("core", engine);
     engine.addImport("exl3_proj", engine);
     engine.addImport("exl3_quant", @import("exl3_quant.zig").engineModule(b, target, .Debug, metal, sources, engine));
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = target, .optimize = .Debug }));
     _ = @import("qwen27.zig").engineModules(b, target, metal, sources, engine);
     return engine;
 }
