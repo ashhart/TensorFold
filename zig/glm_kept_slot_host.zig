@@ -167,3 +167,27 @@ test "GLM snapshots: TF_GLM_KEPT_SLOT=0 keeps the proven full-copy path" {
     try t.expectEqual(@as(?u32, null), snap.home);
     try t.expectEqual(snap.full_len, snap.len);
 }
+
+test "GLM snapshots: teardown after snaps.deinit leaves copyOut safe on emptied snaps" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.init(&d, 0, 1, false);
+    defer f.deinit();
+    f.e.resident_snaps = true;
+    try f.e.prepareSnapshots(2 * f.e.stateBytes(2048));
+    const slot = try f.addSequence();
+    try f.e.bind(slot);
+    try f.mark(2048, 0, 73);
+    _ = try f.e.keepState();
+    var it = f.e.snaps.valueIterator();
+    while (it.next()) |s| glm.snapshots.free(&f.e, s);
+    f.e.snaps.deinit(t.allocator);
+    f.e.snaps = .empty;
+    if (f.e.snap_pages) |*p| {
+        p.deinit();
+        f.e.snap_pages = null;
+    }
+    f.e.snap_store = null;
+    glm.snapshots.copyOut(&f.e, slot, null);
+    try t.expect(!glm.snapshots.residentAt(&f.e, slot));
+}
