@@ -1,15 +1,11 @@
-//! Round-robin dispatch of one model across every ABI-2 engine; a dual-ANE board
-//! shows two minors and each run lands on the next free one. Single-engine calls
-//! stay on ane.zig's Device/Program.
+//! Round-robin dispatch of one model across every ABI-2 engine; single-engine calls stay on ane.zig's Device/Program.
 const std = @import("std");
 const ane = @import("ane.zig");
 const ane_format = @import("ane_format.zig");
 
 pub const Error = ane.Error;
 
-/// One loaded Program and io Buffer set per enumerated engine. BOs are
-/// per-device, so each engine gets its own io surfaces; `run` stages inputs
-/// into the claimed engine's BOs and reads outputs back.
+/// One loaded Program and io Buffer set per enumerated engine (BOs are per-device).
 pub const Pool = struct {
     devices: []ane.Device,
     programs: []ane.Program,
@@ -70,10 +66,7 @@ pub const Pool = struct {
         gpa.free(p.devices);
     }
 
-    /// Claims the next free engine, stages `inputs` (the i-th slice feeds the
-    /// i-th .input io entry, exact size), runs, and copies the .output entries
-    /// back into `outputs`. Safe to call from multiple threads: two callers
-    /// claim different engines and their EXECs overlap.
+    /// Claims the next free engine, stages inputs into .input entries, copies .output back; thread-safe.
     pub fn run(p: *Pool, inputs: []const []const u8, outputs: []const []u8) Error!void {
         const model = p.model;
         const e = p.claim();
@@ -106,8 +99,7 @@ pub const Pool = struct {
         }
     }
 
-    /// The round-robin cursor's engine when free, else the first free one after
-    /// it; waits on the cursor's slot only when every engine is busy.
+    /// The round-robin cursor's engine when free, else the first free one after it; blocks only at full saturation.
     fn claim(p: *Pool) usize {
         const n = p.locks.len;
         const start = p.next.fetchAdd(1, .acq_rel) % n;
