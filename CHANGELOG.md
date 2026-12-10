@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Flash Next CUDA: keep DFlash2 draft rings alive under `TF_KV_SHARE` with LIFO pool drain/release (#7455)
+
 - Tests: remove 8 racing `Stager` threads in `rows_stage_test.zig` (`12/200` -> `0/300` contended stress failures, fixing `test-host-b` null deref & overflow flakes) (#7452)
 
 - Metal: deduplicate the identical Inkling 2 / Inkling 2 EXL3 DSpark tensor-unit Metal shader and add a source-equality host test (#7356)
