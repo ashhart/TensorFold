@@ -185,3 +185,18 @@ test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16-only 
     defer a.free(wrong_loops);
     try std.testing.expectError(error.UnsupportedNanbeigeConfig, c.admit(a, wrong_loops));
 }
+
+test "Nanbeige4.3-3B: all published BF16 visits match the old physical/pass indexing and the first reuse is checked" {
+    const t = std.testing;
+    const Ref = struct {
+        fn compare(step: loop.Visit, slot: usize) error{VisitMismatch}!void {
+            const physical = slot % c.physical_layers;
+            if (step.layer != physical or step.pass != slot / c.physical_layers or
+                step.repeat_start != (slot == c.physical_layers)) return error.VisitMismatch;
+        }
+    };
+    try t.expectEqual(@as(usize, 44), order.len);
+    for (0..order.len) |slot| try Ref.compare(order.at(slot), slot);
+    const boundary = c.physical_layers;
+    try t.expectError(error.VisitMismatch, Ref.compare(order.at(boundary + 1), boundary));
+}
