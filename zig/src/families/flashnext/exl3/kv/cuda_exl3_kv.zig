@@ -114,9 +114,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             });
         }
 
-        /// If kept prompt states go to pinned host memory; TF_FLASHNEXT_SNAP_HOST decides.
+        /// If kept prompt states go to pinned host memory: TF_FLASHNEXT_SNAP_HOST decides, full-pack path only.
         pub fn snapHost(context: usize, exl3: bool) !bool {
-            const on = try environment.read(bool, "TF_FLASHNEXT_SNAP_HOST", exl3 and context > 32768);
+            const on = exl3 and try environment.read(bool, "TF_FLASHNEXT_SNAP_HOST", context > 32768);
             @import("../../cuda_snap.zig").NS(S).on_host = on;
             return on;
         }
@@ -128,6 +128,82 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const q = (local / sb) << 16 | ((local % sb) << 16) / sb;
             const m = try r.room(q);
             return (m >> 16) * sb + ((m & 0xffff) * sb >> 16);
+        }
+
+        test "exl3: TF_FLASHNEXT_SNAP_HOST moves kept states to the host only on the selected full-pack path" {
+            if (comptime @import("builtin").os.tag == .windows) return error.SkipZigTest;
+            const t = std.testing;
+            const cuda = @import("cuda");
+            const env = @import("sys").env;
+            const snap = @import("../../cuda_snap.zig").NS(S);
+            const Fake = struct {
+                var device: usize = 0;
+                var host: usize = 0;
+                var mem: [256]u8 align(16) = undefined;
+                fn alloc(p: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
+                    device += 1;
+                    p.* = 0x1000;
+                    return 0;
+                }
+                fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
+                    return 0;
+                }
+                fn hostAlloc(p: *?*anyopaque, _: usize, _: c_uint) callconv(.c) cuda.abi.Result {
+                    host += 1;
+                    p.* = &mem;
+                    return 0;
+                }
+                fn mapped(p: *cuda.abi.DevicePtr, _: ?*anyopaque, _: c_uint) callconv(.c) cuda.abi.Result {
+                    p.* = 0x2000;
+                    return 0;
+                }
+                fn freeHost(_: ?*anyopaque) callconv(.c) cuda.abi.Result {
+                    return 0;
+                }
+            };
+            var d: cuda.Driver = undefined;
+            d.api.cuMemAlloc_v2 = Fake.alloc;
+            d.api.cuMemFree_v2 = Fake.free;
+            d.api.cuMemHostAlloc = Fake.hostAlloc;
+            d.api.cuMemHostGetDevicePointer_v2 = Fake.mapped;
+            d.api.cuMemFreeHost = Fake.freeHost;
+            const names = [_][:0]const u8{ "TF_FLASHNEXT_EXL3_FULL_PACK", "TF_FLASHNEXT_SNAP_HOST" };
+            var saved: [2]?[:0]u8 = .{ null, null };
+            for (names, &saved) |n, *s| s.* = if (std.c.getenv(n)) |v| try t.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+            const was = snap.on_host;
+            defer {
+                for (names, saved) |n, s| if (s) |v| {
+                    _ = env.setenv(n, v, 1);
+                    t.allocator.free(v);
+                } else {
+                    _ = env.unsetenv(n);
+                };
+                snap.on_host = was;
+            }
+            const full_pack = !@import("../../cuda_shape.zig").isQwen4Moe(S);
+            for ([_]?[:0]const u8{ null, "0", "1" }) |selector| for ([_]?[:0]const u8{ null, "0", "1" }) |setting| {
+                for (names, [_]?[:0]const u8{ selector, setting }) |n, v| _ = if (v) |x| env.setenv(n, x, 1) else env.unsetenv(n);
+                const selected = @import("../pack/cuda_exl3_config.zig").NS(S).fullPack();
+                try t.expectEqual(full_pack and selector != null and selector.?[0] == '1', selected);
+                // a later setting must reset a host placement an earlier open left behind
+                snap.on_host = true;
+                const on = try snapHost(40000, selected);
+                const want = selected and (setting == null or setting.?[0] == '1');
+                try t.expectEqual(want, on);
+                try t.expectEqual(want, snap.on_host);
+                Fake.device = 0;
+                Fake.host = 0;
+                const st = try snap.blank(t.allocator, &d, 300, false);
+                defer {
+                    if (st.host) |*h| h.free() else st.buf.free();
+                    t.allocator.destroy(st);
+                }
+                try t.expectEqual(@as(usize, @intFromBool(!want)), Fake.device);
+                try t.expectEqual(@as(usize, @intFromBool(want)), Fake.host);
+                try t.expectEqual(want, st.host != null);
+                try t.expectEqual(want, st.buf.borrowed);
+                try t.expectEqual(@as(u64, if (want) 0x2000 else 0x1000), st.buf.ptr);
+            };
         }
     };
 }
