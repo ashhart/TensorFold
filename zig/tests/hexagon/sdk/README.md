@@ -173,8 +173,9 @@ KV cache write or attention.
 
 ### Gemma 4 E4B layer 0 value normalization and cache
 
-`zig build test-hexagon-kv-cache-host` checks per-head value RMS,
-BF16 rounding and cache readback without the SDK. On V75, supply rotated
+`zig build test-hexagon-kv-cache-host` checks per-head value RMS byte for
+byte against an independent binary32 reference. It also checks BF16 rounding
+and cache readback without the SDK. On V75, supply rotated
 keys and projected values from matching positions 0, 1 and 2. Each input
 holds three token-major rows of two 256-wide heads in little-endian FP32.
 
