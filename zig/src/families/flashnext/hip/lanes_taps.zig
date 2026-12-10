@@ -49,6 +49,7 @@ pub fn draftTarget(e: *const Engine) serve.draft.Target {
         .taps = &m.taps,
         .tp = m.tp != null,
         .tree_nodes = cache.max_window - 1,
+        .graphs = e.o.policy.graphsOn(),
     };
 }
 
