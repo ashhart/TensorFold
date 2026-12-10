@@ -170,3 +170,26 @@ the serial and grouped files byte for byte. Compare each serial output with
 an independent calculation that rounds each arithmetic step to binary32 and
 uses the same input, gain and trig coefficients. This fixture ends before any
 KV cache write or attention.
+
+### Gemma 4 E4B layer 0 value normalization and cache
+
+`zig build test-hexagon-kv-cache-host` checks per-head value RMS,
+BF16 rounding and cache readback without the SDK. On V75, supply rotated
+keys and projected values from matching positions 0, 1 and 2. Each input
+holds three token-major rows of two 256-wide heads in little-endian FP32.
+
+```sh
+./tf-hexagon-contract ./libtf-scale-transport.so --kv-cache keys.f32le values.f32le 0 cache-serial.f32le
+./tf-hexagon-contract ./libtf-scale-transport.so --kv-cache keys.f32le values.f32le 1 cache-grouped.f32le
+```
+
+Each call prefills two positions and appends one forced decode position
+in a temporary BF16 cache. The output contains the following arrays in
+order, stored as little-endian FP32:
+
+1. Prefill keys and values, each `[2 heads, 2 slots, 256]`.
+2. Keys and values after decode, each `[2 heads, 3 slots, 256]`.
+3. Normalized values before rounding, `[3 tokens, 2 heads, 256]`.
+
+The first four arrays expand the BF16 words read from the cache without
+loss. The diagnostic covers consecutive slots within one device call.

@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "contract_call.h"
+#include "kv_cache.h"
 #include "qk_rope_kernel.h"
 #include "qproj_request.h"
 #include "rms_request.h"
@@ -88,6 +89,20 @@ int tf_qk_rope_contract_run(uint64_t handle, const float *src, const float *weig
     int status = tf_scale_contract_rpc_run_qk_rope(handle, src, count, weight, TF_QK_ROPE_WIDTH,
                                                    trig, rows * TF_QK_ROPE_WIDTH, dst, count,
                                                    rows, heads, variant, repetitions, &device_cycles);
+    if (!status) {
+        *cycles = device_cycles;
+    }
+    return status;
+}
+
+int tf_kv_cache_contract_run(uint64_t handle, const float *keys, const float *values, float *output,
+                             int variant, uint64_t *cycles) {
+    if (!keys || !values || !output || !cycles || variant < 0 || variant > 1) {
+        return TF_SCALE_BAD_ARGUMENT;
+    }
+    uint64 device_cycles;
+    int status = tf_scale_contract_rpc_run_kv_cache(handle, keys, TF_KV_INPUT, values, TF_KV_INPUT,
+                                                    output, TF_KV_OUTPUT, variant, &device_cycles);
     if (!status) {
         *cycles = device_cycles;
     }
