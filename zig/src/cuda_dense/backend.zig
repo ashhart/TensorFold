@@ -7,6 +7,7 @@ const pass = @import("pass.zig");
 const mdl = @import("model.zig");
 const kern = @import("kernels.zig");
 const pages = @import("pages.zig");
+const snapshot = @import("snapshot.zig");
 const draws_ = @import("draws.zig");
 const recipe = @import("recipe.zig");
 const Held = @import("images.zig").Held;
@@ -266,7 +267,7 @@ pub fn Dense(comptime R: type) type {
             return slot;
         }
 
-        /// A prompt pass begins: a slot, its pages, the stream's rule; no prompt cache, so its first chunk starts at 0.
+        /// A prompt pass begins: a slot, its pages, the stream's rule and any saved prefix.
         fn opening(x: *D, s: *Stream) !*Lane {
             const p = s.prompt();
             if (p.len == 0) return error.EmptyPrompt;
@@ -283,11 +284,9 @@ pub fn Dense(comptime R: type) type {
                 got.value_ptr.* = .{ .slot = slot, .last = x.slot_bufs[2 * slot].ptr, .rule = x.slot_bufs[2 * slot + 1].ptr, .lease = lease };
             }
             const l = got.value_ptr;
+            errdefer x.dropLane(s);
             try x.reach(l, p.len);
-            if (s.images.len > 0) {
-                errdefer x.dropLane(s);
-                try x.encodeImages(s, l);
-            }
+            if (s.images.len > 0) try x.encodeImages(s, l);
             l.sampled = false;
             if (s.sampling) |sp| if (sp.temperature > 0) {
                 const r = cuda.sample.Rule.from(lanes.gpu_rule.rule(sp));
@@ -295,11 +294,52 @@ pub fn Dense(comptime R: type) type {
                 l.sampled = true;
             };
             s.cached = 0;
-            if (s.reuse.saved != null) s.reuse_failed = true; // no prompt cache: every pass starts at 0
-            l.fill = 0;
-            s.fill_at.store(0, .monotonic);
+            l.fill = try x.resumeAt(s, l.slot, p.len);
+            s.fill_at.store(@intCast(l.fill.?), .monotonic);
             return l;
         }
+
+        fn resumeAt(x: *D, s: *Stream, slot: usize, prompt_len: usize) !usize {
+            const raw = s.reuse.saved orelse return 0;
+            if (@hasDecl(R, "keeps_copied_prefixes") and R.keeps_copied_prefixes) {
+                const state: *const snapshot.Saved = @ptrCast(@alignCast(raw));
+                if (state.at == s.reuse.at and state.at > 0 and state.at < prompt_len) {
+                    try snapshot.restore(x.m, x.e.s, slot, state);
+                    s.cached = state.at;
+                    return state.at;
+                }
+            }
+            s.reuse_failed = true;
+            return 0;
+        }
+
+        pub const Snapshots = struct {
+            pub fn bytes(ptr: *anyopaque, at: u32) u64 {
+                return snapshot.bytes(self(ptr).m, at);
+            }
+
+            pub fn save(ptr: *anyopaque, owner: ?*anyopaque, at: u32) anyerror!*anyopaque {
+                const x = self(ptr);
+                const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+                const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+                if ((l.fill orelse l.len) != at) return error.NotAtMark;
+                return @ptrCast(try snapshot.save(x.m, x.e.s, l.slot, at));
+            }
+
+            pub fn restore(ptr: *anyopaque, owner: ?*anyopaque, saved: *anyopaque) anyerror!void {
+                const x = self(ptr);
+                const s: *const Stream = @ptrCast(@alignCast(owner orelse return error.NoOwner));
+                const l = x.lanes.getPtr(s) orelse return error.UnknownStream;
+                const state: *const snapshot.Saved = @ptrCast(@alignCast(saved));
+                try snapshot.restore(x.m, x.e.s, l.slot, state);
+                l.len = state.at;
+            }
+
+            pub fn drop(ptr: *anyopaque, saved: *anyopaque) void {
+                const x = self(ptr);
+                snapshot.drop(x.m, x.e.s, @ptrCast(@alignCast(saved)));
+            }
+        };
 
         /// Images for a recipe with a tower served with --vision, their spans inside the prompt and the budget.
         fn admitImages(x: *const D, images: []const recipe.Image, p: []const u32) !void {
