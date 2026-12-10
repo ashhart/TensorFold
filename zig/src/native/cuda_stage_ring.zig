@@ -13,7 +13,7 @@ pub fn ask(o: api.Open) ?ring.Ask {
     return .{
         .lanes = o.lanes,
         .prompt_cache = (o.prompt_cache_gib orelse 1) > 0,
-        .kv_pages = ring.kvPages() or environment.rawText("TF_KV_SHARE") != null,
+        .kv_pages = ring.kvPages() or ring.kvShare(),
         .drafter = o.drafter != null,
         .vision = o.vision != null,
         .learning = o.slide or o.learn != null or o.learn_conversations or o.spill != .off or o.recall,
@@ -21,6 +21,11 @@ pub fn ask(o: api.Open) ?ring.Ask {
         .rope_yarn = o.rope_yarn != null,
         .loop_adapter = o.loop_adapter != null,
     };
+}
+
+/// TF_STAGE_* on a family the ring does not serve: its words for rank 0; null: no ring, or the family serves.
+pub fn other(comptime Family: type) ?[]const u8 {
+    return ring.other(Family, ring.wanted());
 }
 
 /// A follower (TF_STAGE_RANK above 0): its layers, then rank 0's rounds until rank 0 stops; null: not a follower.

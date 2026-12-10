@@ -63,6 +63,27 @@ pub fn start(ask: Ask, steps: anytype) !void {
     try steps.join();
 }
 
+/// A rank's ring: open, boot, then a follower serves until rank 0 stops (null) or rank 0 leads; freed once a path.
+pub fn join(comptime R: type, gpa: std.mem.Allocator, steps: anytype) !?*R {
+    const r = try gpa.create(R);
+    errdefer gpa.destroy(r);
+    r.link = try steps.open();
+    errdefer {
+        r.link.stop();
+        r.link.close();
+    }
+    const next = try steps.boot(&r.link);
+    if (!steps.leads()) {
+        try steps.serve(&r.link, next);
+        r.link.stop();
+        r.link.close();
+        gpa.destroy(r);
+        return null;
+    }
+    try steps.lead(r, next);
+    return r;
+}
+
 /// Rank 0's `Lead` for the lane thread and the keep-alive thread; every call holds the lock.
 pub fn Served(comptime B: type) type {
     const D = driver.Driver(B);

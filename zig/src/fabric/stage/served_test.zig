@@ -162,3 +162,58 @@ test "stage served: the keep-alive thread beats an idle ring until stopped" {
     defer t.allocator.free(got.out);
     try t.expectEqual(@as(?anyerror, null), got.err);
 }
+
+/// `served.join`'s steps over a counted fake link: what a follower's serve or rank 0's lead returns.
+const Joins = struct {
+    stops: u32 = 0,
+    closes: u32 = 0,
+    leader: bool = false,
+    fail: ?anyerror = null,
+    const Link = struct {
+        n: *Joins,
+        pub fn stop(l: *Link) void {
+            l.n.stops += 1;
+        }
+        pub fn close(l: *Link) void {
+            l.n.closes += 1;
+        }
+    };
+    const R = struct { link: Link };
+    pub fn open(j: *Joins) !Link {
+        return .{ .n = j };
+    }
+    pub fn boot(_: *Joins, _: *Link) !u64 {
+        return 7;
+    }
+    pub fn leads(j: *Joins) bool {
+        return j.leader;
+    }
+    pub fn serve(j: *Joins, _: *Link, next: u64) !void {
+        try t.expectEqual(@as(u64, 7), next);
+        if (j.fail) |err| return err;
+    }
+    pub fn lead(j: *Joins, _: *R, _: u64) !void {
+        if (j.fail) |err| return err;
+    }
+};
+
+test "stage served: a follower's or rank 0's ring is stopped, closed and freed once, ended or failed" {
+    for ([_]bool{ false, true }) |leader| {
+        for ([_]?anyerror{ null, error.StageLost }) |fail| {
+            var j: Joins = .{ .leader = leader, .fail = fail };
+            const got = served.join(Joins.R, t.allocator, &j);
+            if (fail) |err| {
+                try t.expectError(err, got);
+            } else if (leader) {
+                const r = (try got).?;
+                r.link.stop();
+                r.link.close();
+                t.allocator.destroy(r);
+            } else {
+                try t.expectEqual(@as(?*Joins.R, null), try got);
+            }
+            try t.expectEqual(@as(u32, 1), j.stops);
+            try t.expectEqual(@as(u32, 1), j.closes);
+        }
+    }
+}
