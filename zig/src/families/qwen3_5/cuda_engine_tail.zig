@@ -42,7 +42,7 @@ pub fn finishBound(e: anytype, io: std.Io, started: i96, bound: ?*const @import(
 
 pub fn loadWeights(e: anytype, io: std.Io, dir: []const u8, ck: anytype, sm: u32) !void {
     const g = e.g;
-    if (g.exl3 or g.tfq3 or g.tfq5) {
+    if (g.exl3 or g.tfq3 or g.tfq5 or g.fitq) {
         try @import("cuda_tfq5_weights.zig").loadQuantized(e, e.gpa, io, e.d, dir, g, ck, sm, @import("cuda_solo.zig").passRows(e));
     } else {
         const weights = @import("cuda_weights.zig");

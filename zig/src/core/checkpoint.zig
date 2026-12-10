@@ -5,9 +5,11 @@ const Io = std.Io;
 const st = @import("safetensors.zig");
 const index_format = @import("checkpoint_index.zig");
 const prefetching = @import("checkpoint_prefetch.zig");
+const fitq = @import("fitq.zig");
 
 pub const cache = @import("checkpoint_cache.zig");
 pub const coded = @import("checkpoint_coded.zig");
+pub const fitq_model = @import("checkpoint_fitq.zig");
 pub const direct = @import("checkpoint_direct.zig");
 pub const Tensor = st.Tensor;
 pub const DType = st.DType;
@@ -75,6 +77,8 @@ pub const Checkpoint = struct {
     copies: ?*const std.StringHashMapUnmanaged([]const u8) = null,
     /// DFloat11 groups answered under their members' weight names (`coded.attach`); null: every name is a header's.
     coded: ?*coded.Coded = null,
+    /// A FITQ model's records (`checkpoint_fitq.open`), coded ones included; `get` answers the `exact` ones.
+    fitq: ?fitq.Index = null,
 
     fn scoped(self: *const Checkpoint, buf: *[320]u8, name: []const u8) ![]const u8 {
         if (self.scope.len == 0) return name;
