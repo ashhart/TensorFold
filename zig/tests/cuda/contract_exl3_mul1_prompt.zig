@@ -148,7 +148,7 @@ const PromptDown = struct {
         const wide = pairs > cuda.grouped.small;
         self.plan = .{
             .members = try self.rig.scratch(pairs * 4),
-            .items = try self.rig.scratch(cuda.grouped.maxItems(pairs, experts, cuda.exl3_experts.prompt.tile) * 12),
+            .items = try self.rig.scratch(cuda.grouped.maxItems(pairs, experts, cuda.exl3_experts.prompt.mul1_tile) * 12),
             .counts = try self.rig.scratch(8),
             .rank = try self.rig.scratch((if (wide) pairs else 1) * 4),
             .hist = try self.rig.scratch((if (wide) (pairs + 1023) / 1024 * experts else 1) * 4),
@@ -159,7 +159,7 @@ const PromptDown = struct {
 
     pub fn run(self: *PromptDown) !void {
         const pairs = self.shape.rows * slots;
-        const tile = cuda.exl3_experts.prompt.tile;
+        const tile = cuda.exl3_experts.prompt.mul1_tile;
         try self.router.route(self.rig.s, self.d_pick, pairs, experts, tile, self.plan);
         const items = cuda.grouped.maxItems(pairs, experts, tile);
         var args: cuda.Args = .{};
@@ -364,7 +364,7 @@ const PromptGu = struct {
         const wide = pairs > cuda.grouped.small;
         self.plan = .{
             .members = try self.rig.scratch(pairs * 4),
-            .items = try self.rig.scratch(cuda.grouped.maxItems(pairs, experts, cuda.exl3_experts.prompt.tile) * 12),
+            .items = try self.rig.scratch(cuda.grouped.maxItems(pairs, experts, cuda.exl3_experts.prompt.mul1_tile) * 12),
             .counts = try self.rig.scratch(8),
             .rank = try self.rig.scratch((if (wide) pairs else 1) * 4),
             .hist = try self.rig.scratch((if (wide) (pairs + 1023) / 1024 * experts else 1) * 4),
@@ -375,7 +375,7 @@ const PromptGu = struct {
 
     pub fn run(self: *PromptGu) !void {
         const pairs = self.shape.rows * slots;
-        const tile = cuda.exl3_experts.prompt.tile;
+        const tile = cuda.exl3_experts.prompt.mul1_tile;
         try self.router.route(self.rig.s, self.d_pick, pairs, experts, tile, self.plan);
         const items = cuda.grouped.maxItems(pairs, experts, tile);
         const sg = if (self.control) self.d_svh_u else self.d_svh_g;

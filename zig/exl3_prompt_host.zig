@@ -361,6 +361,8 @@ test "exl3 prompt: mul1 4-bit dispatches mul1 prompt kernels and rot_in_fused wh
     try std.testing.expectEqual(@as(usize, 0), Capture.by(12).len);
     try std.testing.expectEqual(@as(usize, 0), Capture.by(13).len);
     try std.testing.expectEqual(@as(u32, 2), Capture.by(30)[0].grid[0]);
+    try std.testing.expectEqual(@as(u32, @intCast(cuda.grouped.maxItems(320, 10, ex.prompt.mul1_tile))), Capture.by(30)[0].grid[1]);
+    try std.testing.expectEqual(@as(u32, @intCast(cuda.grouped.maxItems(320, 10, ex.prompt.mul1_tile))), Capture.by(31)[0].grid[1]);
     try std.testing.expectEqual(@as(u32, 4), Capture.by(31)[0].grid[0]);
     try std.testing.expectEqual(@as(u64, 1), Capture.by(30)[0].args[13]);
     // Unaligned stride falls back to rot_in while keeping mul1 prompt GEMMs.
