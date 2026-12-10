@@ -10,6 +10,13 @@ extern "C" __global__ void __launch_bounds__(64) tf_dots_qkv_rope(const float* _
     tf_dots::qkv_rope<true>(ACC, BIAS, INV, POS, Q, KV, H, HK);
 }
 
+// The same rounded rotary for a biasless BF16 projection (Nanbeige4.3-3B).
+extern "C" __global__ void __launch_bounds__(64)
+    tf_dense_qkv_rope_128(const float* __restrict__ ACC, const float* __restrict__ INV, const int* __restrict__ POS,
+                         __nv_bfloat16* __restrict__ Q, __nv_bfloat16* __restrict__ KV, int H, int HK) {
+    tf_dots::qkv_rope<true, false>(ACC, nullptr, INV, POS, Q, KV, H, HK);
+}
+
 // Grid (n, 24), 64 threads: QKV [n][3][12][128]'s q and k heads rotated in place at (h, w) = HW[row], INV [32].
 extern "C" __global__ void __launch_bounds__(64)
     tf_dots_vision_rope(__nv_bfloat16* __restrict__ QKV, const int* __restrict__ HW, const float* __restrict__ INV,
