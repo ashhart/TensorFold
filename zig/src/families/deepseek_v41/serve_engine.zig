@@ -159,7 +159,7 @@ pub const Served = struct {
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .name = "dsv41-cuda", .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null });
+        s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: the model's CUDA context must be current there
         s.host.on_thread = .{ .ctx = m, .run = bindContext };
@@ -402,8 +402,46 @@ pub const Recorder = struct {
     }
 };
 
+const HostInfo = struct {
+    benchmark_ranks: u32 = 1,
+    benchmark_group: ?[]const u8 = null,
+    draft_kv: ?api.DraftKv = null,
+    lanes: u32 = 1,
+    context_window: u32 = 0,
+    prefill_step: u32 = 0,
+    structures: bool = false,
+    sessions: bool = false,
+};
+
+fn hostInfo(o: HostInfo) api.Info {
+    return .{
+        .benchmark_ranks = o.benchmark_ranks,
+        .benchmark_group = o.benchmark_group,
+        .name = "dsv41-cuda",
+        .draft_kv = o.draft_kv,
+        .lanes = o.lanes,
+        .context_window = o.context_window,
+        .prefill_step = o.prefill_step,
+        .structures = o.structures,
+        .prompt_cache = o.sessions,
+    };
+}
+
 fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
+}
+
+test "host info: DeepSeek CUDA advertises prompt_cache iff sessions are open without enabling warm_turns" {
+    const t = std.testing;
+    const open_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .prefill_step = 4096, .structures = true, .sessions = true }).ofLanes();
+    try t.expect(open_info.prompt_cache and open_info.capability(.prompt_cache));
+    try t.expect(!open_info.warm_turns and !open_info.capability(.warm_turns));
+    try t.expect(!open_info.cache_salt and !open_info.capability(.cache_salt));
+    try t.expect(open_info.structures and open_info.lanes == 4 and open_info.context_window == 65536);
+
+    const closed_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = false }).ofLanes();
+    try t.expect(!closed_info.prompt_cache and !closed_info.capability(.prompt_cache));
+    try t.expect(!closed_info.warm_turns and !closed_info.capability(.warm_turns));
 }
 
 test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDraft an MTP head" {
