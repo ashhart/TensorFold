@@ -11,3 +11,12 @@ pub const source = @embedFile(sources ++ "tfq6.metal") ++
 pub const block_source = source ++ @embedFile("metal_tfq6_blocks.metal");
 /// q4_route and q4_mix with the one-threadgroup router and the check kernels, under MLX's language.
 pub const group_source = @import("limits_sources.zig").moe_source ++ @embedFile("moe_route_group.metal");
+/// Multi-row pre-quantized TFP6 MoE kernels built on the common tfq6.metal header.
+pub const mr_source = @embedFile(sources ++ "tfq6.metal") ++ "\n" ++
+    @embedFile("../../../kernels/metal/qwen4/tfq6_mr_common.metal") ++ "\n" ++
+    @embedFile("../../../kernels/metal/qwen4/tfq6_mr_gu.metal") ++ "\n" ++
+    @embedFile("../../../kernels/metal/qwen4/tfq6_mr_down.metal");
+/// Multi-row warp router, split bucketer, and Metal 3.2+ fused BF16 router kernels.
+pub const route_mr_source = @import("limits_sources.zig").moe_source ++ "\n" ++
+    @embedFile("../../../kernels/metal/qwen4/moe_route_mr.metal") ++ "\n" ++
+    @embedFile("../../../kernels/metal/qwen4/moe_route_mr_fused.metal");
