@@ -282,62 +282,61 @@ test "allocateForeSpark drops low-confidence slots and maximizes bucket-aware fr
     try std.testing.expectEqual(@as(usize, 0), ks[1]);
 }
 
-test "all-DSpark fractional objective equals brute force across floors, row caps and bucket blends" {
+test "all-DSpark allocation equals an exact rational oracle across floors, caps and bucket blends" {
     const gpa = std.testing.allocator;
-    var verify = [_]f64{ 22, 26, 29, 33, 37, 42, 43, 47, 57, 58, 61, 66, 68, 74, 74, 75 };
-    const costs: Costs = .{ .verify = &verify, .draft = 4.0 };
-    const reference = struct {
-        fn objective(slots: []const Slot, ks: []const usize, c: Costs, blend: f64) f64 {
-            var tokens: f64 = 0;
-            var rows: u64 = 0;
-            for (slots, ks) |s, k| {
-                rows += 1 + k;
-                tokens += 1;
-                var survival: f64 = 1;
-                for (s.qs[0..k]) |q| {
-                    survival *= q;
-                    tokens += survival;
-                }
-            }
-            var bucket = rows;
-            for ([_]u64{ 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64 }) |b| {
-                if (b >= rows) {
-                    bucket = b;
-                    break;
-                }
-            }
-            const ms = (1 - blend) * c.rowsMs(@intCast(rows)) + blend * c.rowsMs(@intCast(bucket));
-            return tokens / (ms + c.draft);
-        }
-    }.objective;
-    var prng = std.Random.DefaultPrng.init(17);
-    const rnd = prng.random();
-    for (0..200) |_| {
-        var qs: [3][5]f64 = undefined;
+    const prices = [_]u64{ 16, 18, 20, 22, 24, 26, 28, 30, 31, 32, 34, 48, 50, 52, 54, 56 };
+    var verify: [prices.len]f64 = undefined;
+    for (prices, &verify) |p, *v| v.* = @floatFromInt(p);
+    const costs: Costs = .{ .verify = &verify, .draft = 4 };
+    const Fixture = struct { numerators: [3]u64, least: [3]usize };
+    const fixtures = [_]Fixture{
+        .{ .numerators = .{ 7, 6, 5 }, .least = .{ 0, 0, 0 } },
+        .{ .numerators = .{ 5, 7, 6 }, .least = .{ 1, 0, 1 } },
+        .{ .numerators = .{ 6, 5, 7 }, .least = .{ 1, 1, 1 } },
+    };
+    for (fixtures) |f| {
+        var qs: [3][3]f64 = undefined;
         var slots: [3]Slot = undefined;
-        var base: u64 = slots.len;
-        for (&slots, &qs) |*s, *q| {
-            for (q) |*x| x.* = rnd.float(f64);
-            s.* = .{ .qs = q, .least = rnd.uintLessThan(usize, 2), .top = 1 + rnd.uintLessThan(usize, 5) };
-            base += s.least;
+        var tokens: [3][4]u64 = undefined;
+        var base: usize = slots.len;
+        for (&slots, &qs, &tokens, f.numerators, f.least) |*s, *q, *e, n, least| {
+            @memset(q, @as(f64, @floatFromInt(n)) / 8);
+            s.* = .{ .qs = q, .least = least, .top = 3 };
+            // E(k) in units of 1/512 for q = n/8, evaluated entirely with integers.
+            e.* = .{ 512, 512 + n * 64, 512 + n * 64 + n * n * 8, 512 + n * 64 + n * n * 8 + n * n * n };
+            base += least;
         }
-        const cap = base + rnd.uintLessThan(u64, 19 - base);
-        for ([_]f64{ 0, 0.35, 1 }) |blend| {
+        for (base..13) |cap| for (0..3) |blend_twice| {
+            var want: [3]usize = undefined;
+            var best_tokens: u64 = 0;
+            var best_ms: u64 = 1;
+            var optima: usize = 0;
+            for (f.least[0]..4) |a| for (f.least[1]..4) |b| for (f.least[2]..4) |c| {
+                const rows = 3 + a + b + c;
+                if (rows > cap) continue;
+                // Rows <= 8 have their own bucket; 9..12 share 12, independent of bucketRows().
+                const bucket = if (rows <= 8) rows else 12;
+                const total = tokens[0][a] + tokens[1][b] + tokens[2][c];
+                const ms = (2 - blend_twice) * prices[rows - 1] + blend_twice * prices[bucket - 1] + 8;
+                if (total * best_ms > best_tokens * ms) {
+                    best_tokens = total;
+                    best_ms = ms;
+                    want = .{ a, b, c };
+                    optima = 1;
+                } else if (total * best_ms == best_tokens * ms) optima += 1;
+            };
+            try std.testing.expectEqual(@as(usize, 1), optima);
+            const blend = @as(f64, @floatFromInt(blend_twice)) / 2;
             var ks: [3]usize = undefined;
             const got = try allocateForeSpark(gpa, &slots, 0, costs, costs.draft, cap, blend, &ks);
-            var best = -std.math.inf(f64);
-            for (slots[0].least..slots[0].top + 1) |a| for (slots[1].least..slots[1].top + 1) |b| for (slots[2].least..slots[2].top + 1) |c| {
-                if (3 + a + b + c > cap) continue;
-                best = @max(best, reference(&slots, &.{ a, b, c }, costs, blend));
-            };
-            var rows: u64 = slots.len;
-            for (slots, ks) |s, k| {
-                try std.testing.expect(k >= s.least and k <= s.top);
-                rows += k;
-            }
-            try std.testing.expect(rows <= cap);
-            try std.testing.expectApproxEqAbs(best, reference(&slots, &ks, costs, blend), 1e-12);
-            try std.testing.expectApproxEqAbs(best, got, 1e-12);
-        }
+            try std.testing.expectEqualSlices(usize, &want, &ks);
+            // Token sums are exact multiples of 1/512, costs of 1/2; only the final division rounds.
+            const expected = (@as(f64, @floatFromInt(best_tokens)) / 512) / (@as(f64, @floatFromInt(best_ms)) / 2);
+            try std.testing.expectEqual(@as(u64, @bitCast(expected)), @as(u64, @bitCast(got)));
+            var replay: [3]usize = undefined;
+            const again = try allocateForeSpark(gpa, &slots, 0, costs, costs.draft, cap, blend, &replay);
+            try std.testing.expectEqualSlices(usize, &want, &replay);
+            try std.testing.expectEqual(@as(u64, @bitCast(got)), @as(u64, @bitCast(again)));
+        };
     }
 }
