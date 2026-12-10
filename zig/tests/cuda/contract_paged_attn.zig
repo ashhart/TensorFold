@@ -66,7 +66,27 @@ const dense = struct {
     const decode12 = decode(12);
     const decode16 = decode(16);
 
+    // 48/8 GQA-6 with exact 2K/8K endpoints and offset chunks spanning a page boundary.
+    const prompt48 = [_]c.Shape{
+        .{ .rows = 64, .n = 48, .k = 1984 },
+        .{ .rows = 64, .n = 48, .k = 8128 },
+        .{ .rows = 4, .n = 48, .k = 2046 },
+        .{ .rows = 4, .n = 48, .k = 7678 },
+    };
+    // Decode k is the endpoint of stream zero, whereas prompt k is the first position.
+    const decode48 = [_]c.Shape{
+        .{ .rows = 1, .n = 48, .k = 2048 },
+        .{ .rows = 1, .n = 48, .k = 8192 },
+        .{ .rows = 4, .n = 48, .k = 2050 },
+        .{ .rows = 4, .n = 48, .k = 7682 },
+    };
+
     const cfgs = [_]Cfg{
+        // Nanbeige4.3-3B: 48 query heads over 8 KV heads of 128.
+        .{ .name = "cuda paged prompt 48/8 heads of 128", .h = 48, .hk = 8, .d = 128, .form = p128, .served = &prompt48 },
+        .{ .name = "control: cuda paged prompt 48/8, shifted V dims", .h = 48, .hk = 8, .d = 128, .form = c128, .control = true, .served = &prompt48 },
+        .{ .name = "cuda paged decode 48/8 heads of 128", .h = 48, .hk = 8, .d = 128, .form = d128, .served = &decode48 },
+        .{ .name = "control: cuda paged decode 48/8, shifted V dims", .h = 48, .hk = 8, .d = 128, .form = dctl, .control = true, .served = &decode48 },
         // dots.mocr: 12 query heads over 2 KV heads of 128
         .{ .name = "cuda paged prompt pattn_kernel<128, 8, 2, 8>, 12/2 heads of 128, 512-key pages", .h = 12, .hk = 2, .d = 128, .form = p128, .served = &prompt12 },
         .{ .name = "control: paged prompt rows at head 128, two heads a block, 12/2, values from the neighbouring 8 dims", .h = 12, .hk = 2, .d = 128, .form = c128, .control = true, .served = &prompt12 },
