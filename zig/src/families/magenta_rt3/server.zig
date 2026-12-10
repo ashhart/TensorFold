@@ -60,6 +60,8 @@ const ServerState = struct {
     eng: *mrt.Engine,
     mc: ?mrt.musiccoca.MusicCoCa,
     synthetic: bool,
+    eng_mu: std.Io.Mutex = .init,
+    mc_mu: std.Io.Mutex = .init,
 
     fn resolveStyle(
         self: *ServerState,
@@ -68,6 +70,8 @@ const ServerState = struct {
         use_mapper: bool,
         mapper_seed: u64,
     ) !?[12]i32 {
+        self.mc_mu.lockUncancelable(self.io);
+        defer self.mc_mu.unlock(self.io);
         const mc = &(self.mc orelse return null);
         const eff_mapper = use_mapper and mc.hasMapper();
         if (prompts) |items| {
@@ -150,6 +154,8 @@ const ServerState = struct {
         }
         frames = std.math.clamp(frames, 1, 1500);
 
+        self.eng_mu.lockUncancelable(self.io);
+        defer self.eng_mu.unlock(self.io);
         try self.eng.reset();
         const out_pcm = try self.gpa.alloc([2]f32, frames * mrt.config.samples_per_frame);
         defer self.gpa.free(out_pcm);
@@ -185,6 +191,8 @@ const ServerState = struct {
     }
 
     fn handleWsStream(self: *ServerState, fd: posix.socket_t) !void {
+        self.eng_mu.lockUncancelable(self.io);
+        defer self.eng_mu.unlock(self.io);
         try self.eng.reset();
         var playing = false;
         var role: mrt.config.Role = .masked;
@@ -205,7 +213,8 @@ const ServerState = struct {
 
         while (true) {
             const timeout: i32 = if (playing) 0 else 50;
-            while (ws.pollReadable(fd, timeout)) {
+            var drained: usize = 0;
+            while (drained < 16 and ws.pollReadable(fd, if (drained == 0) timeout else 0)) : (drained += 1) {
                 const frm = ws.readWsFrame(self.gpa, fd, 256 * 1024) catch return;
                 defer self.gpa.free(frm.payload);
                 switch (frm.opcode) {
@@ -268,7 +277,6 @@ const ServerState = struct {
                     },
                     else => {},
                 }
-                if (playing) break;
             }
             if (!playing) continue;
 
@@ -342,7 +350,7 @@ const ServerState = struct {
         }
         const body = buf.items[req.header_end .. req.header_end + req.content_length];
 
-        if (std.mem.eql(u8, req.method, "OPTIONS")) {
+        if (std.mem.eql(u8, req.method, "OPTIONS") or std.mem.eql(u8, req.path, "/favicon.ico")) {
             ws.writeHttpResponse(self.gpa, fd, 204, "No Content", "text/plain", "", "") catch {};
             return;
         }
@@ -486,6 +494,11 @@ pub fn main(init: std.process.Init) !void {
         var clen: posix.socklen_t = @sizeOf(posix.sockaddr);
         const rc = posix.system.accept(listen_fd, &caddr, &clen);
         if (rc < 0) continue;
-        state.handleClient(@intCast(rc));
+        const cfd: posix.socket_t = @intCast(rc);
+        const th = std.Thread.spawn(.{}, ServerState.handleClient, .{ &state, cfd }) catch {
+            state.handleClient(cfd);
+            continue;
+        };
+        th.detach();
     }
 }
