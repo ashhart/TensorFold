@@ -67,6 +67,9 @@ test "GLM snapshots: release retains a resident slot, reassignment grows its Sto
     try t.expect(f.e.seqs.items[slot] != null);
     try f.e.bind(slot);
     try f.e.begin(null);
+    // begin() alone leaves the resident cut intact until a cold pass actually overwrites the slot
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(kept.id).?.home);
+    try t.expectEqual(@as(usize, 0), try f.e.prefillStart(16, null));
     const full = f.e.snaps.get(kept.id).?;
     try t.expectEqual(@as(?u32, null), full.home);
     try t.expectEqual(full.lease.ids.items.len * glm.snapshots.pages.page, entry.bytes);
@@ -112,6 +115,8 @@ test "GLM snapshots: when the newest resident cut cannot be copied, the largest 
     f.e.release(slot);
     try f.e.bind(slot);
     try f.e.begin(null);
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(newest).?.home);
+    try t.expectEqual(@as(usize, 0), try f.e.prefillStart(16, null));
     try t.expect(f.e.holds(earlier));
     try t.expect(!f.e.holds(newest));
     try t.expectEqual(@as(?u32, null), f.e.snaps.get(earlier).?.home);
@@ -144,9 +149,10 @@ test "GLM snapshots: a failed reassignment copy expires a borrowed cut and retur
     entry.borrowers = 1;
     f.e.release(slot);
     try f.e.bind(slot);
+    try f.e.begin(null);
     rec.fail_copy = rec.copies + 1;
     defer rec.fail_copy = null;
-    try f.e.begin(null);
+    try t.expectEqual(@as(usize, 0), try f.e.prefillStart(16, null));
     try t.expect(entry.expired);
     try t.expect(!f.e.holds(kept.id));
     try t.expectError(error.UnsealedState, f.e.restoreState(kept.id));
@@ -190,4 +196,132 @@ test "GLM snapshots: teardown after snaps.deinit leaves copyOut safe on emptied 
     f.e.snap_store = null;
     glm.snapshots.copyOut(&f.e, slot, null);
     try t.expect(!glm.snapshots.residentAt(&f.e, slot));
+}
+
+test "GLM snapshots: disk_ranks.copy reads resident snapshots byte-for-byte with materialized images and round-trips" {
+    for ([_]bool{ false, true }) |kv8| {
+        var d = rec.init();
+        var f: Fixture = undefined;
+        try f.initFormat(&d, 0, 1, true, kv8);
+        defer f.deinit();
+        f.e.resident_snaps = true;
+        try f.e.prepareSnapshots(4 * f.e.stateBytes(2048));
+        const slot = try f.addSequence();
+        try f.e.bind(slot);
+        try f.mark(2048, 2048, 61);
+        const expected = try t.allocator.dupe(u8, rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len));
+        defer t.allocator.free(expected);
+        const id = try f.e.keepState();
+        f.e.release(slot); // cur is slot 0 while resident cut lives in slot 1 (mirrors probe/spill)
+        try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id).?.home);
+        const spare_before = f.e.snap_pages.?.spare();
+        const sh = try glm.disk_ranks.shape(&f.e);
+        const total: usize = @intCast(glm.disk_image.imageBytes(sh, 2048));
+        const res_img = try t.allocator.alloc(u8, total);
+        defer t.allocator.free(res_img);
+        try glm.disk_ranks.copy(&f.e, id, 0, res_img, true);
+        try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id).?.home);
+        try t.expectEqual(spare_before, f.e.snap_pages.?.spare());
+        // Materialize and verify byte-for-byte parity with the resident disk image.
+        glm.snapshots.copyOut(&f.e, slot, null);
+        try t.expectEqual(@as(?u32, null), f.e.snaps.get(id).?.home);
+        const full_img = try t.allocator.alloc(u8, total);
+        defer t.allocator.free(full_img);
+        try glm.disk_ranks.copy(&f.e, id, 0, full_img, true);
+        try t.expectEqualSlices(u8, full_img, res_img);
+        // Round-trip the resident-gathered image back into a blank snapshot and restore it.
+        const back_id = try glm.disk_ranks.blank(&f.e, 2048);
+        var x: [glm.disk_image.Words.count]u64 = undefined;
+        @memcpy(std.mem.sliceAsBytes(&x), res_img[0..glm.disk_image.Words.bytes]);
+        try glm.disk_ranks.seal(&f.e, back_id, try glm.disk_ranks.decode(&f.e, x, 2048));
+        try glm.disk_ranks.copy(&f.e, back_id, glm.disk_image.Words.bytes, res_img[glm.disk_image.Words.bytes..], false);
+        try f.e.bind(0);
+        @memset(rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len), 0x5A);
+        try f.e.restoreState(back_id);
+        try f.expectPrefix(expected, 2048, 2048);
+    }
+}
+
+test "GLM snapshots: begin then same-slot restore keeps resident cut in place under tight budget and preserves ancestors" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.initFormat(&d, 0, 1, false, true);
+    defer f.deinit();
+    f.e.resident_snaps = true;
+    const small_a = try glm.snapshots.layout.Plan.resident(&f.seq.st, &f.e.c, 2048, null, 0);
+    const small_b = try glm.snapshots.layout.Plan.resident(&f.seq.st, &f.e.c, 8192, null, 0);
+    const full_b = try glm.snapshots.layout.Plan.init(&f.seq.st, &f.e.c, 8192, null, 0);
+    const pages = glm.snapshots.pages;
+    // Budget fits both resident cuts with zero spare pages left for materializing a full copy.
+    const budget = try pages.rounded(small_a.small.len) + try pages.rounded(small_b.small.len);
+    try t.expect(full_b.len > small_b.small.len);
+    try f.e.prepareSnapshots(budget);
+    const slot = try f.addSequence();
+    try f.e.bind(slot);
+    try f.mark(2048, 0, 17);
+    const exp_a = try t.allocator.dupe(u8, rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len));
+    defer t.allocator.free(exp_a);
+    const id_a = try f.e.keepState();
+    try f.mark(8192, 0, 42);
+    for (f.e.cur.st.caches) |c| {
+        const base = f.e.cur.st.arena.buf.ptr;
+        const lc_len = 2048 * f.e.c.kv_lora * @as(usize, if (c.ls == 0) 2 else 1);
+        @memcpy(rec.bytes(c.lc, lc_len), exp_a[@intCast(c.lc - base)..][0..lc_len]);
+        if (c.ls != 0) @memcpy(rec.bytes(c.ls, 2048 * @sizeOf(f32)), exp_a[@intCast(c.ls - base)..][0 .. 2048 * @sizeOf(f32)]);
+    }
+    const exp_b = try t.allocator.dupe(u8, rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len));
+    defer t.allocator.free(exp_b);
+    const id_b = try f.e.keepState();
+    try t.expectEqual(@as(u64, 0), f.e.snap_pages.?.spare());
+    // Simulate serve turn 2: release -> bind -> begin(null) -> prefillStart(len, resume id_b).
+    f.e.release(slot);
+    try f.e.bind(slot);
+    try f.e.begin(null);
+    try t.expect(f.e.holds(id_b));
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id_b).?.home);
+    try t.expectEqual(@as(usize, 8192), try f.e.prefillStart(10000, .{ .id = id_b, .at = 8192 }));
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id_b).?.home);
+    try t.expectEqual(small_b.small.len, f.e.snaps.get(id_b).?.len);
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id_a).?.home);
+    try f.expectPrefix(exp_b, 8192, 0);
+    // Resuming shallower id_a copies out deeper id_b (expiring it under the tight budget) and keeps id_a resident.
+    try f.e.begin(null);
+    try t.expectEqual(@as(usize, 2048), try f.e.prefillStart(4096, .{ .id = id_a, .at = 2048 }));
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id_a).?.home);
+    try t.expect(!f.e.holds(id_b));
+    try f.expectPrefix(exp_a, 2048, 0);
+}
+
+test "GLM snapshots: restoring a non-resident cut onto a slot with a resident cut copies out the resident cut first" {
+    var d = rec.init();
+    var f: Fixture = undefined;
+    try f.init(&d, 0, 1, false);
+    defer f.deinit();
+    try f.e.prepareSnapshots(4 * f.e.stateBytes(2048));
+    // Create a non-resident cut B in slot 0.
+    f.e.resident_snaps = false;
+    try f.e.bind(0);
+    try f.mark(2048, 0, 29);
+    const exp_b = try t.allocator.dupe(u8, rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len));
+    defer t.allocator.free(exp_b);
+    const id_b = try f.e.keepState();
+    try t.expectEqual(@as(?u32, null), f.e.snaps.get(id_b).?.home);
+    // Create a resident cut A in slot 1.
+    f.e.resident_snaps = true;
+    const slot = try f.addSequence();
+    try f.e.bind(slot);
+    try f.mark(2048, 0, 83);
+    const exp_a = try t.allocator.dupe(u8, rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len));
+    defer t.allocator.free(exp_a);
+    const id_a = try f.e.keepState();
+    try t.expectEqual(@as(?u32, slot), f.e.snaps.get(id_a).?.home);
+    // Reuse slot 1 to restore non-resident B: must copy out A first so A is not corrupted.
+    try f.e.begin(null);
+    try f.e.restoreState(id_b);
+    try t.expectEqual(@as(?u32, null), f.e.snaps.get(id_a).?.home);
+    try f.expectPrefix(exp_b, 2048, 0);
+    try f.e.bind(0);
+    @memset(rec.bytes(f.e.cur.st.arena.buf.ptr, f.e.cur.st.arena.buf.len), 0xEE);
+    try f.e.restoreState(id_a);
+    try f.expectPrefix(exp_a, 2048, 0);
 }

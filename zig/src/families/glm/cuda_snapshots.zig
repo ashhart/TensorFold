@@ -133,7 +133,7 @@ pub fn restore(e: anytype, id: u64) !void {
     try refs.mapped(e, s);
     // the kept state's own parity picks the half a live-half keep carries; the slot's dead half stays as it is
     if (s.home == e.slot) {
-        copyOut(e, e.slot, id);
+        copyOut(e, e.slot, s.pos);
         const kept = e.snaps.getPtr(id) orelse return error.NoKeptState;
         if (kept.home == null) return restore(e, id);
         var split = try layout.Plan.residentFor(&e.cur.st, &e.c, kept.pos, if (e.mtp) kept.mtp_len else null, kept.shared, kept.cur);
@@ -151,13 +151,16 @@ pub fn restore(e: anytype, id: u64) !void {
         copyOut(e, s.home.?, null);
         return restore(e, id);
     }
-    var plan = try layout.Plan.initFor(&e.cur.st, &e.c, s.pos, if (e.mtp) s.mtp_len else null, s.shared, s.cur);
-    if (s.drafter_from != null) _ = try drafter_snap.span(e, &plan);
-    if (plan.len != s.len) return error.SnapshotSize;
+    copyOut(e, e.slot, null);
+    const kept = e.snaps.getPtr(id) orelse return error.NoKeptState;
+    if (kept.len == 0) return error.UnsealedState;
+    var plan = try layout.Plan.initFor(&e.cur.st, &e.c, kept.pos, if (e.mtp) kept.mtp_len else null, kept.shared, kept.cur);
+    if (kept.drafter_from != null) _ = try drafter_snap.span(e, &plan);
+    if (plan.len != kept.len) return error.SnapshotSize;
     errdefer cuda.completion.drain(e.d, e.stream, "a failed GLM snapshot restore did not drain");
-    try pool.move(e.stream, &s.lease, &plan, false);
-    try e.cur.st.restoreHost(e.stream, s.pos, s.mtp_len, s.cur, s.bases);
-    if (s.drafter_from) |from| try drafter_snap.restore(e, from);
+    try pool.move(e.stream, &kept.lease, &plan, false);
+    try e.cur.st.restoreHost(e.stream, kept.pos, kept.mtp_len, kept.cur, kept.bases);
+    if (kept.drafter_from) |from| try drafter_snap.restore(e, from);
     e.cur.in_head = 0;
     try e.stream.synchronize();
 }
@@ -181,12 +184,13 @@ pub fn residentAt(e: anytype, slot: u32) bool {
     return false;
 }
 
-fn newest(e: anytype, slot: u32, except: ?u64) ?u64 {
+fn newestAbove(e: anytype, slot: u32, keep_up_to: ?usize) ?u64 {
     var best: ?u64 = null;
     var at: usize = 0;
     var it = e.snaps.iterator();
     while (it.next()) |kv| {
-        if (kv.value_ptr.home != slot or kv.value_ptr.len == 0 or kv.key_ptr.* == except) continue;
+        if (kv.value_ptr.home != slot or kv.value_ptr.len == 0) continue;
+        if (keep_up_to) |lim| if (kv.value_ptr.pos <= lim) continue;
         if (best == null or kv.value_ptr.pos > at or (kv.value_ptr.pos == at and kv.key_ptr.* > best.?)) {
             best = kv.key_ptr.*;
             at = kv.value_ptr.pos;
@@ -312,13 +316,15 @@ fn materialize(e: anytype, id: u64) bool {
     return true;
 }
 
-/// Before a slot is reset, copy its newest cut; failure forgets that cut and retries the largest earlier one left.
-pub fn copyOut(e: anytype, slot: u32, except: ?u64) void {
+/// Copy resident cuts past `keep_up_to` (or row 0 when null) newest-first before overwrite; failure forgets.
+pub fn copyOut(e: anytype, slot: u32, keep_up_to: ?usize) void {
+    var id = newestAbove(e, slot, keep_up_to) orelse return;
     cuda.completion.drain(e.d, e.stream, "GLM slot reuse did not drain");
-    while (newest(e, slot, except)) |id| {
+    while (true) {
         var failed: f64 = @floatFromInt(@intFromBool(!materialize(e, id)));
         if (e.share.world > 1) failed = e.shared(failed) catch 1;
         if (failed > 0) forget(e, id); // all ranks lose this cut when any rank cannot copy it
+        id = newestAbove(e, slot, keep_up_to) orelse return;
     }
 }
 

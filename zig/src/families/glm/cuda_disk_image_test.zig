@@ -451,3 +451,52 @@ test "GLM disk image: the probe's hash leaves out what a prompt pass does not wr
         try expect(!std.mem.eql(u8, before, changed));
     }
 }
+
+test "GLM disk image: resident snapshot segments equal materialized image bytes and refuse writes to live memory" {
+    var m: Model = undefined;
+    try m.init();
+    var d = H.driver();
+    const a = std.testing.allocator;
+    const c = &m.w.config;
+    var pool = try pages.Pool.init(a, &d, 128 << 20, false);
+    defer pool.deinit();
+    for ([_]bool{ false, true }) |kv8| {
+        for ([_]bool{ false, true }) |head| {
+            var st = try State.initFormat(a, &d, &m.w, capacity, kv8);
+            defer st.deinit();
+            for (H.bytes(st.arena.buf.ptr, st.arena.buf.len), 0..) |*b, i| b.* = @truncate(i *% 53 +% 11);
+            const at: u32 = 2048;
+            const mtp: u64 = if (head) at - 1 else 0;
+            const sh = try image.Shape.of(&st, c, capacity, head);
+            const full_plan = try Plan.init(&st, c, at, if (head) mtp else null, 0);
+            const split = try Plan.resident(&st, c, at, if (head) mtp else null, 0);
+            var full_lease = try pool.take(full_plan.len);
+            defer pool.give(&full_lease);
+            var small_lease = try pool.take(split.small.len);
+            defer pool.give(&small_lease);
+            try pool.move(.{ .d = &d, .handle = null }, &full_lease, &full_plan, true);
+            try pool.move(.{ .d = &d, .handle = null }, &small_lease, &split.small, true);
+            var full_segs: std.ArrayList(image.Seg) = .empty;
+            defer full_segs.deinit(a);
+            try image.segments(sh, at, mtp, &full_segs, a);
+            var res_segs: std.ArrayList(image.Seg) = .empty;
+            defer res_segs.deinit(a);
+            try image.segmentsResident(sh, &st, at, mtp, &res_segs, a);
+            const total: usize = @intCast(image.imageBytes(sh, at));
+            const full_img = try a.alloc(u8, total);
+            defer a.free(full_img);
+            const res_img = try a.alloc(u8, total);
+            defer a.free(res_img);
+            var w1 = (image.Words{ .form = image.formNow(), .at = at, .mtp_len = mtp, .base = 0, .mtp_base = 0, .cur = 0, .world = 2 }).encode();
+            var w2 = w1;
+            const full_copy: image.Copy = .{ .d = &d, .pool = &pool, .lease = &full_lease, .segs = full_segs.items, .words = &w1 };
+            const res_copy: image.Copy = .{ .d = &d, .pool = &pool, .lease = &small_lease, .segs = res_segs.items, .words = &w2 };
+            try full_copy.run(0, full_img, true);
+            try res_copy.run(0, res_img, true);
+            try std.testing.expectEqualSlices(u8, full_img, res_img);
+            // Writing back into a resident image must refuse to mutate live sequence caches.
+            try expectError(error.SnapshotShape, res_copy.run(image.Words.bytes + sh.prefix, res_img[0..64], false));
+            try expectError(error.SnapshotShape, res_copy.fromDevice(image.Words.bytes + sh.prefix, st.arena.buf.ptr, 64, null));
+        }
+    }
+}

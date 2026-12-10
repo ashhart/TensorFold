@@ -503,3 +503,44 @@ test "shared head costs: cohort validation precedes every keep and device operat
     try std.testing.expectError(error.WindowTooWide, e.draftShared(&parts));
     try std.testing.expectEqual(@as(usize, 10), seqs[0].st.mtp_len);
 }
+
+test "resident slots: preferredSlot claims a free resident home and falls back when taken or ineligible" {
+    const a = std.testing.allocator;
+    const m = fw.prefill_rows;
+    var e: engine.Engine = undefined;
+    e.gpa = a;
+    e.snaps = .empty;
+    defer e.snaps.deinit(a);
+    try e.snaps.put(a, 7, .{
+        .lease = .{},
+        .len = 1,
+        .pos = m,
+        .mtp_len = 0,
+        .cur = &.{},
+        .bases = .{ 0, 0 },
+        .home = 1,
+    });
+    var self: Lanes = .{ .x = .{ .e = &e, .link = undefined } };
+    defer self.lanes.deinit(a);
+    var kept: engine.Kept = .{ .id = 7, .at = m };
+    var tokens: [m + 8]u32 = @splat(1);
+    var s1 = try lanes.Stream.init(a, .{ .id = "s1", .prompt = &tokens, .max_new = 1, .reuse = .{ .at = m, .saved = &kept } });
+    defer s1.deinit(a);
+    // Slot 0 is free, yet preferredSlot picks resident home slot 1.
+    try std.testing.expectEqual(@as(?u32, 1), self.preferredSlot(&s1));
+    const l1 = try self.claimAt(&s1, self.preferredSlot(&s1));
+    try std.testing.expectEqual(@as(u32, 1), l1.slot);
+    // While slot 1 is taken, another stream matching snapshot 7 falls back to free slot 0.
+    var s2 = try lanes.Stream.init(a, .{ .id = "s2", .prompt = &tokens, .max_new = 1, .reuse = .{ .at = m, .saved = &kept } });
+    defer s2.deinit(a);
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
+    try std.testing.expectEqual(@as(u32, 0), (try self.claimAt(&s2, self.preferredSlot(&s2))).slot);
+    // Expired snapshot or prompt_logprobs disables preference.
+    _ = self.lanes.remove(&s1);
+    try std.testing.expectEqual(@as(?u32, 1), self.preferredSlot(&s2));
+    s2.prompt_logprobs = 1;
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
+    s2.prompt_logprobs = null;
+    e.snaps.getPtr(7).?.len = 0;
+    try std.testing.expectEqual(@as(?u32, null), self.preferredSlot(&s2));
+}

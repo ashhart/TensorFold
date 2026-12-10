@@ -65,8 +65,8 @@ pub fn formNow() Words.Form {
 /// A part as the rows store takes it: `row` bytes for each `per` tokens from position 0, or the state's own (row 0).
 pub const Part = struct { bytes: u64, row: u32 = 0, per: u32 = 1 };
 
-/// `len` image bytes from `img`: the words, `lease` bytes into the state's lease, or zeros the lease does not hold.
-pub const Seg = struct { img: u64, len: u64, from: union(enum) { words, lease: u64, zeros } };
+/// `len` image bytes from `img`: the words, `lease` bytes into the state's lease, `live` device bytes, or zeros.
+pub const Seg = struct { img: u64, len: u64, from: union(enum) { words, lease: u64, live: u64, zeros } };
 
 /// What a rank's kept state holds, read from a sequence of the engine (its addresses are not used past here).
 pub const Shape = struct {
@@ -180,6 +180,45 @@ pub fn segments(sh: Shape, at: u32, mtp_len: u64, out: *std.ArrayList(Seg), a: s
     try out.append(a, .{ .img = img, .len = f, .from = .{ .lease = 0 } });
     img += f;
     lease += f;
+    if (sh.head) for (cache(sh, sh.headRows(at), true), cache(sh, mtp_len, true)) |full, held| {
+        if (held > 0) try out.append(a, .{ .img = img, .len = held, .from = .{ .lease = lease } });
+        if (full > held) try out.append(a, .{ .img = img + held, .len = full - held, .from = .zeros });
+        img += full;
+        lease += held;
+    };
+    if (sh.tail > 0) try out.append(a, .{ .img = img, .len = sh.tail, .from = .{ .lease = lease } });
+}
+
+/// The image's segments for a resident snapshot: small parts from its lease, latent rows/scales from `st`.
+pub fn segmentsResident(sh: Shape, st: *const State, at: u32, mtp_len: u64, out: *std.ArrayList(Seg), a: std.mem.Allocator) !void {
+    if (sh.head and mtp_len > sh.headRows(at)) return error.SnapshotShape;
+    if (st.table != 0 or st.caches.len != sh.layers) return error.SnapshotShape;
+    var img: u64 = Words.bytes;
+    var lease: u64 = 0;
+    try out.append(a, .{ .img = 0, .len = Words.bytes, .from = .words });
+    if (sh.prefix > 0) {
+        try out.append(a, .{ .img = img, .len = sh.prefix, .from = .{ .lease = lease } });
+        img += sh.prefix;
+        lease += sh.prefix;
+    }
+    for (0..sh.layers) |j| {
+        const c = cache(sh, at, keeps(sh, j));
+        if (c[0] > 0) {
+            try out.append(a, .{ .img = img, .len = c[0], .from = .{ .live = st.caches[j].lc } });
+            img += c[0];
+        }
+        if (c[1] > 0) {
+            if (st.caches[j].ls == 0) return error.SnapshotShape;
+            try out.append(a, .{ .img = img, .len = c[1], .from = .{ .live = st.caches[j].ls } });
+            img += c[1];
+        }
+        const rest = c[2] + c[3] + c[4];
+        if (rest > 0) {
+            try out.append(a, .{ .img = img, .len = rest, .from = .{ .lease = lease } });
+            img += rest;
+            lease += rest;
+        }
+    }
     if (sh.head) for (cache(sh, sh.headRows(at), true), cache(sh, mtp_len, true)) |full, held| {
         if (held > 0) try out.append(a, .{ .img = img, .len = held, .from = .{ .lease = lease } });
         if (full > held) try out.append(a, .{ .img = img + held, .len = full - held, .from = .zeros });
@@ -312,6 +351,10 @@ pub const Copy = struct {
                 },
                 .zeros => if (out) @memset(h, 0),
                 .lease => |at| try c.leased(at + (lo - s.img), h, out),
+                .live => |dev| {
+                    if (!out) return error.SnapshotShape;
+                    try cuda.memory.download(c.d, dev + (lo - s.img), h);
+                },
             }
         }
     }
@@ -325,7 +368,7 @@ pub const Copy = struct {
             const hi = @min(end, s.img + s.len);
             if (lo >= hi) continue;
             const at = switch (s.from) {
-                .words => return error.SnapshotShape, // the words go with the seal, from the host
+                .words, .live => return error.SnapshotShape, // words go with seal; live resident slots are read-only
                 .zeros => continue,
                 .lease => |x| x + (lo - s.img),
             };
