@@ -58,6 +58,7 @@ pub const rules = [_]Rule{
     .{ .name = "XPU_CHUNK_SOLO", .scope = .xpu, .kind = .u32, .min = 1, .max = 8192, .forms = "a whole solo prompt row count from busy to 8192 (default 2048)" },
     .{ .name = "XPU_VERIFY_TEST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs stand-in verify checks)" },
     .{ .name = "XPU_FLASHNEXT_WARM", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (0 skips host PLE warmup; 1 forces it)" },
+    .{ .name = "XPU_PLE_ASYNC", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 overlaps host PLE staging with GPU execution via double-buffered slabs; default 0)" },
     .{ .name = "XPU_HOST_CACHE", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 keeps prompt-cache snapshots in host RAM, not VRAM; default 0)" },
     .{ .name = "XPU_CTRL_FAST", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next's radix QSA select and fast router/MoE control kernels; default 0)" },
     .{ .name = "XPU_TP_SPIN", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (1 runs Flash Next TP=2 AllReduces of up to 48 rows on the event-free peer-store spin kernel; default 0)" },

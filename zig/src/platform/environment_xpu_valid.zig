@@ -13,6 +13,8 @@ fn Cases(comptime Case: type) type {
             .{ .name = "XPU_GDN_CHUNK", .raw = "1", .n = 1 },
             .{ .name = "XPU_TP_SP_HC", .raw = "0", .n = 0 },
             .{ .name = "XPU_TP_SP_HC", .raw = "1", .n = 1 },
+            .{ .name = "XPU_PLE_ASYNC", .raw = "0", .n = 0 },
+            .{ .name = "XPU_PLE_ASYNC", .raw = "1", .n = 1 },
         };
     };
 }
