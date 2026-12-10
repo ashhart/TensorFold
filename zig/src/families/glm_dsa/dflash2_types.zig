@@ -110,6 +110,7 @@ pub const Layer = struct {
     }
 };
 
+/// Per-stream DFlash2 KV rings: 48 MiB/slot (6x2x2048x8x128x2 B), capped by streams <= 16, tracked in Drafter.bytes.
 pub const SlotState = struct {
     k_rings: [num_layers]mtl.Buffer,
     v_rings: [num_layers]mtl.Buffer,

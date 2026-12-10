@@ -85,6 +85,7 @@ pub fn restore(e: *Engine, i: u32, id: u32) !void {
     try copy(e, i, s.at, s.buf, false);
     e.slots[i].len = s.at;
     if (e.dflash) |df| {
+        // Empty window [s.at, s.at): glm_df2_attend reads rings only in [ctx_begin, ctx_end), never stale slots.
         df.slots[i].ctx_begin = s.at;
         df.slots[i].ctx_end = s.at;
     }
