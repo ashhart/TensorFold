@@ -3,7 +3,7 @@ const std = @import("std");
 pub fn Batch(comptime S: type) type {
     return struct {
         const Self = @This();
-        pub const Segment = struct { state: *S, tokens: []const u32 };
+        pub const Segment = struct { state: *S, tokens: []const u32, parents: ?[]const i32 = null };
         items: []const Segment,
         last_only: bool = false,
         pub fn segments(b: *const Self) []const Segment {
@@ -34,7 +34,15 @@ pub fn Batch(comptime S: type) type {
             }
             for (b.items) |item| try item.state.canBegin(item.tokens.len);
             errdefer b.poison();
-            for (b.items) |item| try item.state.begin(item.tokens.len);
+            for (b.items) |item| {
+                if (comptime @hasDecl(S, "beginTree")) {
+                    if (item.parents) |par| {
+                        try item.state.beginTree(item.tokens.len, par);
+                        continue;
+                    }
+                }
+                try item.state.begin(item.tokens.len);
+            }
         }
         pub fn layers(b: *const Self) usize {
             return if (b.items.len == 0) 0 else b.items[0].state.layers();

@@ -8,6 +8,55 @@ pub const names = [_][]const u8{ "qwen4_ple_gate", "qwen4_ple_conv" };
 pub fn source(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
     return from(a, c, @embedFile("../../../kernels/metal/flashnext/q4_ple_gate_6b4b48a5b2338042.metal"), @embedFile("../../../kernels/metal/flashnext/q4_ple_conv_f30f7bbf4be76b4e.metal"));
 }
+pub fn treeSource(a: std.mem.Allocator, c: *const cfg.Config) ![]u8 {
+    try (hc.Geometry{ .hidden = c.hidden, .streams = c.streams }).validate();
+    if (c.ple_conv < 1 or c.ngram < 2) return error.Qwen4PleGeometry;
+    return std.fmt.allocPrint(a,
+        \\#include <metal_stdlib>
+        \\using namespace metal;
+        \\typedef bfloat bfloat16_t;
+        \\[[max_total_threads_per_threadgroup(256)]] [[kernel]] void qwen4_ple_conv_tree(
+        \\  const device bfloat16_t* TAIL [[buffer(0)]],
+        \\  const device bfloat16_t* NORMED [[buffer(1)]],
+        \\  const device float* CW [[buffer(2)]],
+        \\  const device bfloat16_t* GATED [[buffer(3)]],
+        \\  const device bfloat16_t* H [[buffer(4)]],
+        \\  device bfloat16_t* HOUT [[buffer(5)]],
+        \\  device bfloat16_t* OUT_TAIL [[buffer(6)]],
+        \\  const constant int* TREE [[buffer(7)]],
+        \\  constant ulong& TAIL_STRIDE [[buffer(8)]],
+        \\  uint3 gid [[thread_position_in_grid]]) {{
+        \\  constexpr int W = {d} * {d};
+        \\  constexpr int TAPS = {d};
+        \\  constexpr int DIL = {d};
+        \\  constexpr int TROWS = (TAPS - 1) * DIL;
+        \\  const int c = int(gid.x), r = int(gid.y);
+        \\  if (c >= W) return;
+        \\  const int depth = TREE[r * 18 + 1];
+        \\  float y = 0.0f;
+        \\  for (int j = 0; j < TAPS; j++) {{
+        \\    const int at = depth + DIL * j;
+        \\    const float xv = (at < TROWS)
+        \\      ? float(TAIL[size_t(at) * W + c])
+        \\      : float(NORMED[size_t(TREE[r * 18 + 2 + (at - TROWS)]) * W + c]);
+        \\    y = fma(CW[c * TAPS + j], xv, y);
+        \\  }}
+        \\  const float yb = float(bfloat(y));
+        \\  const float silu = float(bfloat(yb >= 0.0f ? yb / (1.0f + metal::precise::exp(-yb)) : (yb * metal::precise::exp(yb)) / (1.0f + metal::precise::exp(yb))));
+        \\  const size_t at_out = size_t(r) * W + c;
+        \\  HOUT[at_out] = bfloat(float(H[at_out]) + float(bfloat(float(GATED[at_out]) + silu)));
+        \\  const size_t dst_stride = TAIL_STRIDE ? (TAIL_STRIDE / 2) : size_t(TROWS) * W;
+        \\  device bfloat16_t* ot = OUT_TAIL + size_t(r) * dst_stride;
+        \\  for (int q = 0; q < TROWS; q++) {{
+        \\    const int at = depth + 1 + q;
+        \\    ot[size_t(q) * W + c] = (at < TROWS)
+        \\      ? TAIL[size_t(at) * W + c]
+        \\      : NORMED[size_t(TREE[r * 18 + 2 + (at - TROWS)]) * W + c];
+        \\  }}
+        \\}}
+        \\
+    , .{ c.streams, c.hidden, c.ple_conv, c.ngram });
+}
 pub fn from(a: std.mem.Allocator, c: *const cfg.Config, original: []const u8, conv: []const u8) ![]u8 {
     try (hc.Geometry{ .hidden = c.hidden, .streams = c.streams }).validate();
     if (c.ple_conv < 1 or c.ngram < 2) return error.Qwen4PleGeometry;
@@ -37,6 +86,7 @@ pub fn Kernels(comptime metal: type) type {
         device: metal.Device,
         c: *const cfg.Config,
         pipes: [2]metal.Pipeline = undefined,
+        conv_tree: ?metal.Pipeline = null,
         count: usize = 0,
         control: @import("ple_control_source.zig").Control = .production,
         pub fn load(a: std.mem.Allocator, d: metal.Device, c: *const cfg.Config) !Self {
@@ -56,10 +106,22 @@ pub fn Kernels(comptime metal: type) type {
                 out.count += 1;
                 if (out.pipes[i].maxThreads() < 256 or out.pipes[i].simdWidth() != 32) return error.Qwen4PleThreads;
             }
+            if (control == .production) {
+                if (treeSource(a, c)) |tsrc| {
+                    defer a.free(tsrc);
+                    if (metal.Library.fromSource(d, tsrc, metal.CompileOptions.mlx())) |tlib| {
+                        defer tlib.deinit();
+                        if (metal.Pipeline.init(d, tlib, "qwen4_ple_conv_tree", false)) |pt| {
+                            if (pt.maxThreads() >= 256 and pt.simdWidth() == 32) out.conv_tree = pt else pt.deinit();
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
             return out;
         }
         /// The owner drains every inference command before releasing the pipelines.
         pub fn deinit(k: *Self) void {
+            if (k.conv_tree) |pt| pt.deinit();
             for (k.pipes[0..k.count]) |pipe| pipe.deinit();
             k.* = undefined;
         }
@@ -68,6 +130,32 @@ pub fn Kernels(comptime metal: type) type {
         }
         pub fn encodeLastOnly(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, last_only: bool) !void {
             return k.encodeMode(session, rows, v, tail_stride, 0, last_only);
+        }
+        pub fn encodeTree(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, tree_table: []const i32) !void {
+            const c = k.c;
+            const wide = c.wide();
+            const conv_tree = k.conv_tree orelse return error.Qwen4TreeUnsupported;
+            const e = try session.encoder();
+            e.setPipeline(k.pipes[0]);
+            for (v[0..5], 0..) |view, i| e.setBuffer(view.buffer, view.offset, i);
+            e.setBytes(std.mem.asBytes(&c.eps), 5);
+            e.setBuffer(v[5].buffer, v[5].offset, 6);
+            e.setBuffer(v[6].buffer, v[6].offset, 7);
+            e.dispatchGroups(metal.Size.of(c.streams, rows, 1), metal.Size.of(256, 1, 1));
+            e.barrier();
+            e.setPipeline(conv_tree);
+            e.setBuffer(v[9].buffer, v[9].offset, 0);
+            e.setBuffer(v[6].buffer, v[6].offset, 1);
+            e.setBuffer(v[8].buffer, v[8].offset, 2);
+            e.setBuffer(v[5].buffer, v[5].offset, 3);
+            e.setBuffer(v[1].buffer, v[1].offset, 4);
+            e.setBuffer(v[1].buffer, v[1].offset, 5);
+            e.setBuffer(v[10].buffer, v[10].offset, 6);
+            e.setBytes(std.mem.sliceAsBytes(tree_table), 7);
+            const stride_u64: u64 = @intCast(tail_stride);
+            e.setBytes(std.mem.asBytes(&stride_u64), 8);
+            e.dispatchThreads(metal.Size.of(wide, rows, 1), metal.Size.of(256, 1, 1));
+            e.barrier();
         }
         pub fn testEncode(k: *const Self, session: anytype, rows: usize, v: [11]View, tail_stride: usize, repeat: u32) !void {
             return k.encodeMode(session, rows, v, tail_stride, repeat, false);

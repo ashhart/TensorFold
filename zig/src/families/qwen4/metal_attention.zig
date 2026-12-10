@@ -2,6 +2,8 @@
 const std = @import("std");
 const qsa = @import("cuda_attention.zig");
 const generation = @import("metal_attention_source.zig");
+const tree_mod = @import("metal_attention_tree.zig");
+const tree_meta = @import("tree_meta.zig");
 const Plan = @import("attention_plan.zig").Plan;
 const wo = @import("core").weight_only;
 pub const source = generation.source;
@@ -33,6 +35,7 @@ pub fn Kernels(comptime metal: type) type {
         flash_nax: ?metal.Pipeline = null,
         sparse_nax: ?metal.Pipeline = null,
         idx_scores_nax: ?metal.Pipeline = null,
+        tree: tree_mod.TreePipes(metal) = .{},
         count: usize = 0,
         mrope_count: usize = 0,
         pub fn load(a: std.mem.Allocator, device: metal.Device, g: qsa.Geometry) !Self {
@@ -76,10 +79,12 @@ pub fn Kernels(comptime metal: type) type {
                     } else |_| {}
                 }
             };
+            out.tree = tree_mod.TreePipes(metal).load(a, device, g);
             return out;
         }
         /// The owner drains its inference session before releasing pipelines referenced by earlier encoders.
         pub fn deinit(k: *Self) void {
+            k.tree.deinit();
             if (k.idx_scores_nax) |ip| ip.deinit();
             if (k.sparse_nax) |sp| sp.deinit();
             if (k.flash_nax) |fp| fp.deinit();
@@ -125,6 +130,22 @@ pub fn Kernels(comptime metal: type) type {
             need_scores: bool,
         ) !void {
             return k.encodeFastMrope(session, p, v, cache_pipe, merge_pipe, gated_out, round_mid, need_scores, null);
+        }
+        pub fn encodeTree(
+            k: *const Self,
+            session: anytype,
+            p: qsa.Call,
+            v: [18]View,
+            cache_pipe: ?metal.Pipeline,
+            merge_pipe: ?metal.Pipeline,
+            gated_out: ?View,
+            round_mid: u32,
+            tree: tree_meta.TreeInfo,
+        ) !void {
+            return tree_mod.encodeTree(metal, k, session, p, v, cache_pipe, merge_pipe, gated_out, round_mid, tree);
+        }
+        pub fn encodePoolRange(k: *const Self, session: anytype, ik_raw: View, ik_norm: View, rope: View, pooled: View, first_pool: usize, pool_count: usize, eps: f32) !void {
+            return tree_mod.encodePoolRange(metal, k, session, ik_raw, ik_norm, rope, pooled, first_pool, pool_count, eps);
         }
         pub fn encodeFastMrope(
             k: *const Self,

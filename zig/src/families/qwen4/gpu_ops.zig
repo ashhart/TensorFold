@@ -422,10 +422,10 @@ pub fn Ops(comptime G: type) type {
             if (@hasDecl(@TypeOf(state.*), "segments")) {
                 var off: usize = 0;
                 for (state.segments()) |seg| {
-                    try o.lexicalRows(w, seg.state.history(), seg.tokens, embedding, off);
+                    try @import("gpu_ops_fast.zig").lexicalRows(o, w, seg.state.history(), seg.tokens, seg.parents, embedding, off);
                     off += seg.tokens.len;
                 }
-            } else try o.lexicalRows(w, state.history(), tokens, embedding, 0);
+            } else try @import("gpu_ops_fast.zig").lexicalRows(o, w, state.history(), tokens, null, embedding, 0);
             try o.note(phys_layer, "ple", "embedding", embedding);
             const projections = try o.pack(embedding, &.{ w.key, w.value });
             try o.note(phys_layer, "ple", "projections", projections);
@@ -449,48 +449,6 @@ pub fn Ops(comptime G: type) type {
             try o.note(phys_layer, "ple", "residual", h);
             return h;
         }
-        /// One window's rows into `embedding`, written once; TF_PLE_READAHEAD advises their pages first.
-        fn lexicalRows(o: *Self, w: Model.Ple, history: []const u32, tokens: []const u32, embedding: Tensor, offset: usize) !void {
-            const c = o.model.c;
-            const heads = (c.ngram - 1) * c.ngram_heads;
-            const width = c.ple_dim / heads;
-            const ahead = @hasField(G, "ple_readahead") and o.gpu.ple_readahead;
-            if (comptime @hasDecl(B, "beginStage")) {
-                if (ahead) {
-                    const ple_rows = @import("ple_rows.zig");
-                    ple_rows.adviseWindow(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, .{}) catch {};
-                }
-                const ids_all = try o.host.alloc(usize, try std.math.mul(usize, tokens.len, heads));
-                defer o.host.free(ids_all);
-                const tail = try o.host.alloc(u32, c.ngram - 1);
-                defer o.host.free(tail);
-                @memset(tail, @intCast(c.ple_eos));
-                const kept = @min(tail.len, history.len);
-                @memcpy(tail[tail.len - kept ..], history[history.len - kept ..]);
-                for (tokens, 0..) |token, r| try w.policy.step(tail, token, ids_all[r * heads ..][0..heads]);
-                const count = try std.math.mul(usize, tokens.len, c.ple_dim);
-                const stage = try o.scratch.backend.beginStage(count * 2);
-                errdefer o.scratch.backend.release(stage);
-                const dst: [*]u16 = @ptrCast(@alignCast(stage.contents()));
-                try o.model.weights.lookupPleBatch(w.table, ids_all, tokens.len, heads, width, dst[0..count], o.problem);
-                try o.scratch.backend.commitStage(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, stage, count * 2);
-                return;
-            }
-            const segment = try o.host.alloc(u16, try std.math.mul(usize, tokens.len, c.ple_dim));
-            defer o.host.free(segment);
-            const sink: Staged = .{ .segment = segment, .dim = c.ple_dim, .width = width };
-            try @import("ple_rows.zig").stage(o.host, o.model.weights, w.table, w.policy, @intCast(c.ple_eos), history, tokens, width, o.problem, sink, if (ahead) .{} else null);
-            try o.scratch.backend.write(embedding.buffer, embedding.offset + offset * c.ple_dim * 2, std.mem.sliceAsBytes(segment));
-        }
-        /// Copies each (token, head) row into the window's host segment; lexicalRows writes the segment once.
-        const Staged = struct {
-            segment: []u16,
-            dim: usize,
-            width: usize,
-            pub fn put(s: Staged, r: usize, j: usize, row: []const u16) !void {
-                @memcpy(s.segment[r * s.dim + j * s.width ..][0..s.width], row);
-            }
-        };
         pub fn head(o: *Self, x: Tensor) !Tensor {
             try o.at(.head);
             const rows = try o.head_rows.range(x.rows);

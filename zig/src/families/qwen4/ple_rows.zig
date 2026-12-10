@@ -52,3 +52,35 @@ fn ahead(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngra
     }
     pages.send(to);
 }
+
+/// Tree variant of `stage`: each row hashes along its ancestor path in `parents`.
+pub fn stageTree(a: std.mem.Allocator, weights: anytype, table: []const u8, policy: ngram.View, eos: u32, history: []const u32, tokens: []const u32, parents: []const i32, width: usize, problem: anytype, sink: anytype) !void {
+    const heads = (policy.ngram - 1) * policy.heads_per_ngram;
+    const ids = try a.alloc(usize, heads);
+    defer a.free(ids);
+    const tail = try a.alloc(u32, policy.ngram - 1);
+    defer a.free(tail);
+    const row = try a.alloc(u16, width);
+    defer a.free(row);
+    const nm1 = policy.ngram - 1;
+    for (tokens, 0..) |token, r| {
+        seed(tail, eos, history);
+        var anc: [16]u32 = undefined;
+        var n_anc: usize = 0;
+        var cur: i32 = parents[r];
+        while (cur >= 0 and n_anc < nm1) {
+            anc[n_anc] = tokens[@intCast(cur)];
+            n_anc += 1;
+            cur = parents[@intCast(cur)];
+        }
+        if (n_anc > 0) {
+            for (0..nm1 - n_anc) |k| tail[k] = tail[k + n_anc];
+            for (0..n_anc) |k| tail[nm1 - n_anc + k] = anc[n_anc - 1 - k];
+        }
+        try policy.step(tail, token, ids);
+        for (ids, 0..) |id, j| {
+            try weights.lookup(table, id, row, problem);
+            try sink.put(r, j, row);
+        }
+    }
+}

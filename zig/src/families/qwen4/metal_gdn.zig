@@ -6,6 +6,9 @@ pub const Control = @import("gdn_control_source.zig").Control;
 pub fn source(a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
     return @import("../flashnext/hybrid_sources.zig").Gdn.metal(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
 }
+pub fn treeSource(a: std.mem.Allocator, keys: usize, values: usize, gate: gdn.Gate) ![]u8 {
+    return @import("../flashnext/hybrid_sources.zig").Gdn.metalTree(a, @embedFile("../../../kernels/metal/decode/fn_gdn.metal"), @embedFile("../../../kernels/metal/flashnext/q4_gdn_step_af87f500308a9afb.metal"), keys, values, gate == .sigmoid);
+}
 pub const fast_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_fast.metal");
 pub const chunk_nax_source: []const u8 = @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax.metal") ++
     @embedFile("../../../kernels/metal/qwen4/gdn_chunk_nax_recur.metal");
@@ -84,6 +87,7 @@ pub fn Kernels(comptime metal: type) type {
         };
         device: metal.Device,
         pipe: metal.Pipeline,
+        pipe_tree: ?metal.Pipeline = null,
         fast_r1: ?metal.Pipeline = null,
         fast_step: ?metal.Pipeline = null,
         fast_norm: ?metal.Pipeline = null,
@@ -157,13 +161,26 @@ pub fn Kernels(comptime metal: type) type {
                 } else |_| {}
             };
             const chunk_nax = if (control == .production) ChunkNax.load(device, values, metal4) else null;
-            return .{ .device = device, .pipe = pipe, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
+            var pipe_tree: ?metal.Pipeline = null;
+            if (control == .production) {
+                if (treeSource(a, keys, values, gate)) |tsrc| {
+                    defer a.free(tsrc);
+                    if (metal.Library.fromSource(device, tsrc, metal.CompileOptions.mlx())) |tlib| {
+                        defer tlib.deinit();
+                        if (metal.Pipeline.init(device, tlib, "qwen4_gdn_tree", false)) |pt| {
+                            if (pt.maxThreads() >= 1024 and pt.simdWidth() == 32) pipe_tree = pt else pt.deinit();
+                        } else |_| {}
+                    } else |_| {}
+                } else |_| {}
+            }
+            return .{ .device = device, .pipe = pipe, .pipe_tree = pipe_tree, .fast_r1 = fast_r1, .fast_step = fast_step, .fast_norm = fast_norm, .fast_norm_b4 = fast_norm_b4, .chunk_nax = chunk_nax, .keys = keys, .values = values, .gate = gate, .control = control };
         }
         pub fn supportsLastOnly(self: *const Self) bool {
             return self.fast_step != null and self.fast_norm != null;
         }
         /// The owner drains its queue before releasing a recurrence used by queued work.
         pub fn deinit(self: *Self) void {
+            if (self.pipe_tree) |pt| pt.deinit();
             if (self.chunk_nax) |*cn| cn.deinit();
             if (self.fast_norm_b4) |p| p.deinit();
             if (self.fast_norm) |p| p.deinit();
@@ -173,15 +190,18 @@ pub fn Kernels(comptime metal: type) type {
             self.* = undefined;
         }
         pub fn encode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View) !void {
-            return self.encodeMode(encoder, p, views, 0, false);
+            return self.encodeMode(encoder, p, views, 0, false, null);
         }
         pub fn encodeLastOnly(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, last_only: bool) !void {
-            return self.encodeMode(encoder, p, views, 0, last_only);
+            return self.encodeMode(encoder, p, views, 0, last_only, null);
+        }
+        pub fn encodeTree(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, tree_table: []const i32) !void {
+            return self.encodeMode(encoder, p, views, 0, false, tree_table);
         }
         pub fn testEncode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, repeat: u32) !void {
-            return self.encodeMode(encoder, p, views, repeat, false);
+            return self.encodeMode(encoder, p, views, repeat, false, null);
         }
-        fn encodeMode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, repeat: u32, last_only: bool) !void {
+        fn encodeMode(self: *Self, encoder: metal.ComputeEncoder, p: gdn.Params, views: [10]View, repeat: u32, last_only: bool, tree_table: ?[]const i32) !void {
             const max_rows: usize = if (last_only and self.control == .production) 8192 else 16;
             if (p.rows > max_rows or p.weight_flags & 3 != 3 or p.keys != self.keys or p.values != self.values or p.gate != self.gate) return error.Qwen4GdnShape;
             const sizes = try gdn.sizes(p);
@@ -214,7 +234,7 @@ pub fn Kernels(comptime metal: type) type {
                 const overlap = if (x.address <= y.address) y.address - x.address < x.len else x.address - y.address < y.len;
                 if (overlap) return error.Qwen4GdnAlias;
             };
-            if (self.control == .production and p.rows == 1) if (self.fast_r1) |fr1| if (self.fast_norm) |fn_p| {
+            if (tree_table == null and self.control == .production and p.rows == 1) if (self.fast_r1) |fr1| if (self.fast_norm) |fn_p| {
                 const args: FastArgs = .{
                     .nk = @intCast(self.keys),
                     .nv = @intCast(self.values),
@@ -319,7 +339,7 @@ pub fn Kernels(comptime metal: type) type {
                 encoder.barrier();
                 return;
             };
-            if (self.control == .production and p.rows > 1 and p.rows <= max_rows) if (self.fast_step) |fs| if (self.fast_norm) |fn_p| {
+            if (tree_table == null and self.control == .production and p.rows > 1 and p.rows <= max_rows) if (self.fast_step) |fs| if (self.fast_norm) |fn_p| {
                 const args: FastArgs = .{
                     .nk = @intCast(self.keys),
                     .nv = @intCast(self.values),
@@ -357,7 +377,11 @@ pub fn Kernels(comptime metal: type) type {
                 return;
             };
             if (last_only and p.rows > 1) return error.Qwen4GdnShape;
-            encoder.setPipeline(self.pipe);
+            if (tree_table != null) {
+                encoder.setPipeline(self.pipe_tree orelse return error.Qwen4TreeUnsupported);
+            } else {
+                encoder.setPipeline(self.pipe);
+            }
             if (self.control == .repeat) @import("metal_control.zig").bind(encoder, repeat);
             for (views[0..7], 0..) |view, i| encoder.setBuffer(view.buffer, view.offset, i);
             encoder.setBytes(std.mem.asBytes(&p.eps), 7);
@@ -366,6 +390,9 @@ pub fn Kernels(comptime metal: type) type {
             for (views[7..], 9..) |view, i| encoder.setBuffer(view.buffer, view.offset, i);
             const head_offset: c_int = 0;
             encoder.setBytes(std.mem.asBytes(&head_offset), 12);
+            if (tree_table) |tt| {
+                encoder.setBytes(std.mem.sliceAsBytes(tt), 13);
+            }
             const stride: u64 = @intCast(p.row_stride);
             encoder.setBytes(std.mem.asBytes(&stride), 14);
             const norm_round: u32 = if (p.weight_flags & 4 == 0) 1 else 0;

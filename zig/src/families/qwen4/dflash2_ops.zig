@@ -229,8 +229,20 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         }
         /// `count` tapped rows from `start` out of the engine's ring, as the absorb pass's input view.
         pub fn tapView(o: *Self, slot: *const E.Slot, start: u64, count: u32) !op.View {
+            return o.tapViewRows(slot, start, count, null);
+        }
+        /// Scattered tree-kept tap rows `start + rows[i]` (or contiguous `[start, start+count)` when `rows == null`).
+        pub fn tapViewRows(o: *Self, slot: *const E.Slot, start: u64, count: u32, rows: ?[]const u32) !op.View {
             if (count == 0 or count > absorb_rows) return error.DFlash2AbsorbRows;
             if (o.e.featureRowBytes() != @as(usize, o.c.tapWidth()) * 2) return error.DFlash2TapWidth;
+            if (rows) |rs| {
+                if (rs.len != count or rs.len > 16) return error.DFlash2AbsorbRows;
+                const row_bytes = o.e.featureRowBytes();
+                for (rs, 0..) |r, i| {
+                    try o.e.copyTaps(slot, start + r, 1, o.taps.buffer, i * row_bytes);
+                }
+                return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
+            }
             try o.e.copyTaps(slot, start, count, o.taps.buffer, 0);
             return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
         }
@@ -494,6 +506,10 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             const b = of(p);
             return b.ops.tapView(try b.slot(s), start, count);
         }
+        fn tapsRows(p: *anyopaque, s: *L.Stream, start: u64, rows: []const u32) !op.View {
+            const b = of(p);
+            return b.ops.tapViewRows(try b.slot(s), start, @intCast(rows.len), rows);
+        }
         fn cache(p: *anyopaque, s: *L.Stream) !u64 {
             const b = of(p);
             const at = try b.slot(s);
@@ -501,7 +517,7 @@ pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
             return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
         }
         pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .cache = cache };
+            return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .cache = cache };
         }
     };
 }
