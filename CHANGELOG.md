@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- CUDA QMMF: add 16-column BF16 quarter tiles (`qmmf_kernel`, `tf_qmmf_group_bf16_quarter{_c}`), high-SM (`>= 96` SMs) half/quarter thresholds, and high-SM prompt cluster-K unfuse (`+1.01%` RTX 5090 decode, bit-equal, opt-out via `TF_QMMF_HALF_BELOW=0`) (#7367). Thanks to @BobClawblaw.
+
 - Profile: report Qwen4 dual-backend switches (`TF_QWEN4_FAST_PROJ`, `TF_QWEN4_FUSED_ARGMAX`, `TF_QWEN4_LAZY_MAPS`) on the startup profile line (#7403). Thanks to @joshuaswarren.
 
 - **Qwen4 Metal SIMD-parallel MoE router** (#6663, @kckylechen1): upgrade `q4_route` from a 1-thread serial insertion sort to a deterministic 32-lane SIMD-parallel Batcher sort with exact raw-logit reload across all Metal Qwen4 MoE backends, delivering 2.9%–5.5% faster end-to-end decode and prefill on Apple M5 Ultra with bit-identical outputs.
