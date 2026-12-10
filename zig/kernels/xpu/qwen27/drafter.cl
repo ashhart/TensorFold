@@ -225,3 +225,87 @@ kernel void quantize4(global const ushort *W, int N, int K, global uint *MW, glo
     MW[(long)n * (K / 8) + g * (GS / 8) + w] = word;
   }
 }
+
+// dattn in two kernels: dscore4 writes each row, head and key score as dattn sums it; dchain_s runs dattn's chain
+#define SCMAX 2080
+
+// dattn's chain and order, V staged once in local memory for a KV head's 4 query heads (one sub-group each, 64 items)
+__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(64, 1, 1))) kernel
+void dchain_s(global const ushort *VC, int CAP, int c0, int pos0, int L, int WIN, global half *O,
+              global const int4 *ROWS, global const ulong *PTRS, global const float *SC) {
+  const int r = get_group_id(0), h = get_group_id(1), a = get_sub_group_id();
+  const int lane = get_sub_group_local_id(), tid = get_local_id(0);
+  local __attribute__((aligned(16))) ushort vt[16 * HD];
+  int p = pos0 + r, bs = pos0;
+  if (ROWS) {
+    const int4 ri = ROWS[r];
+    p = ri.x;
+    c0 = ri.y;
+    bs = ri.z;
+    VC = (global const ushort *)PTRS[ri.w * 2 + 1];
+  }
+  const int first = max(c0, p - WIN), end = bs + L, n = end - first;
+  global const float *sc = SC + ((long)r * NH + h * 4 + a) * SCMAX;
+  float o[8], m = -INFINITY, l = 0.0f;
+  for (int i = 0; i < 8; i++) o[i] = 0.0f;
+  for (int t0 = 0; t0 < n; t0 += 16) {
+    const int cnt = min(16, n - t0);
+    const int j0 = (first + t0) % CAP;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int u = tid >> 4; u < cnt; u += 4) { // 16 items a key row, 8 halves each
+      int jj = j0 + u;
+      if (jj >= CAP) jj -= CAP;
+      vstore8(vload8(0, VC + ((long)h * CAP + jj) * HD + (tid & 15) * 8), 0, vt + u * HD + (tid & 15) * 8);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    const float s = lane < cnt ? sc[t0 + lane] : -INFINITY;
+    const float mn = fmax(m, sub_group_scan_inclusive_max(s));
+    const float up = sub_group_shuffle_up(mn, 1u);
+    const float mb = lane == 0 ? m : up;
+    const float al = exp(mb - mn), pp = exp(s - mn);
+    #pragma unroll
+    for (int u = 0; u < 16; u++) {
+      if (u < cnt) {
+        float v[8];
+        for (int i = 0; i < 8; i++) v[i] = bf2f(vt[u * HD + i * 16 + lane]);
+        const float alu = sub_group_broadcast(al, u), pu = sub_group_broadcast(pp, u);
+        l = l * alu + pu;
+        for (int i = 0; i < 8; i++) o[i] = o[i] * alu + pu * v[i];
+      }
+    }
+    m = sub_group_broadcast(mn, cnt - 1);
+  }
+  for (int i = 0; i < 8; i++)
+    O[(long)r * NH * HD + (h * 4 + a) * HD + i * 16 + lane] = convert_half_rte(rbf(o[i] / l));
+}
+// dscore with the 4 query heads of a KV head in one sub-group: K read once, 4 dots (each dattn's exact dot).
+KERNEL(16) void dscore4(global const ushort *Q, global const ushort *KC, int CAP, int c0, int pos0, int L, int WIN,
+                        float scale, global const int4 *ROWS, global const ulong *PTRS, global float *SC) {
+  const int r = get_group_id(0), h = get_group_id(1), g = get_group_id(2);
+  const int lane = get_sub_group_local_id();
+  int p = pos0 + r, bs = pos0;
+  if (ROWS) {
+    const int4 ri = ROWS[r];
+    p = ri.x;
+    c0 = ri.y;
+    bs = ri.z;
+    KC = (global const ushort *)PTRS[ri.w * 2];
+  }
+  const int first = max(c0, p - WIN), end = bs + L;
+  float q[4][8];
+  for (int a = 0; a < 4; a++)
+    for (int i = 0; i < 8; i++) q[a][i] = bf2f(Q[((long)r * NH + h * 4 + a) * HD + i * 16 + lane]);
+  for (int u = 0; u < 16; u++) {
+    const int j = first + g * 16 + u;
+    if (j >= end) break;
+    const long jr = (long)h * CAP + j % CAP;
+    float kv[8];
+    for (int i = 0; i < 8; i++) kv[i] = bf2f(KC[jr * HD + i * 16 + lane]);
+    for (int a = 0; a < 4; a++) {
+      float d = 0.0f;
+      for (int i = 0; i < 8; i++) d += q[a][i] * kv[i];
+      const float sc = sub_group_reduce_add(d) * scale;
+      if (lane == 0) SC[((long)r * NH + h * 4 + a) * SCMAX + (j - first)] = sc;
+    }
+  }
+}
