@@ -264,7 +264,14 @@ fn attentionCase(t: *Rig, f: Frame, block: usize, masked: bool) !void {
     const mask = try gpa.alloc(u32, rows);
     defer gpa.free(mask);
     // a chain's causal block: row m sees block rows 0..m; unmasked, every block row
-    for (mask, 0..) |*w, m| w.* = if (masked) (@as(u32, 2) << @intCast(m % block)) - 1 else 0;
+    for (mask, 0..) |*w, m| {
+        if (masked) {
+            const local: u5 = @intCast(m % block);
+            w.* = (@as(u32, 1) << local) | ((@as(u32, 1) << local) - 1);
+        } else {
+            w.* = 0;
+        }
+    }
     var segs: [4]draft.Segment = undefined;
     for (f.segs, 0..) |sg, s| segs[s] = .{ .ring = at(rings[s]), .begin = @intCast(sg.begin), .position = @intCast(sg.position) };
     var dq = try t.upload(q);
@@ -345,9 +352,87 @@ test "the block attention sees each stream's ring window and its block rows, in 
     };
     try attentionCase(t, f, 8, false);
     try attentionCase(t, f, 8, true);
+    // Partial query tiles (block * gqa not a multiple of 16, including multi-tile tail) and max 32-bit mask
+    try attentionCase(t, f, 2, true);
+    try attentionCase(t, f, 3, false);
+    try attentionCase(t, f, 5, true);
+    try attentionCase(t, .{ .ring_rows = 64, .window = 48, .layer = 0, .layers = 1, .segs = &.{.{ .begin = 0, .position = 60 }} }, 32, true);
     // the stock window: keys past one 256-key chunk on every row, up to the ninth partial
     const stock: Frame = .{ .ring_rows = 2048 + 16, .window = 2048, .layer = 0, .layers = 1, .segs = &.{.{ .begin = 0, .position = 5000 }} };
     try attentionCase(t, stock, 8, false);
+    try attentionCase(t, stock, 8, true);
+}
+
+test "the block attention ignores non-finite masked or skipped values and handles odd partial waves and fp16" {
+    const t = try Rig.open(1 << 22);
+    defer t.close();
+    // Odd rows * heads (9), partial wave (1/4 valid), non-finite masked VB and skipped RV rows, fp16 + bf16.
+    for ([_]Kind{ .f16, .bf16 }) |k| {
+        if (k == .bf16 and !t.bf16) continue;
+        const h_n: usize = 3;
+        const kv_n: usize = 1;
+        const block: usize = 3;
+        const ring_rows: usize = 8;
+        const window: usize = 2;
+        const kw = kv_n * hd;
+        const one_bits: u16 = if (k == .bf16) 0x3f80 else 0x3c00;
+        const two_bits: u16 = if (k == .bf16) 0x4000 else 0x4000;
+        const nan_bits: u16 = if (k == .bf16) 0x7fc0 else 0x7e00;
+        const inf_bits: u16 = if (k == .bf16) 0x7f80 else 0x7c00;
+
+        const ring_bits = try gpa.alloc(u16, 2 * ring_rows * kw);
+        defer gpa.free(ring_bits);
+        @memset(ring_bits, one_bits);
+        // Ring slot 5 (pos 5, first_min for pos=6, window=2) has NaN in RV: local=0 sees it, local=1..2 skip it.
+        const vr_base = ring_rows * kw;
+        @memset(ring_bits[vr_base + 5 * kw ..][0..kw], nan_bits);
+
+        const q = try gpa.alloc(f32, block * h_n * hd);
+        defer gpa.free(q);
+        @memset(q, 0.25);
+        const kb = try gpa.alloc(f32, block * kw);
+        defer gpa.free(kb);
+        @memset(kb, 0.25);
+        const vb = try gpa.alloc(u16, block * kw);
+        defer gpa.free(vb);
+        // Block row 0 is finite (1.0), row 1 is finite (2.0), row 2 is +Inf (masked out for local=0 and local=1).
+        @memset(vb[0..kw], one_bits);
+        @memset(vb[kw .. 2 * kw], two_bits);
+        @memset(vb[2 * kw .. 3 * kw], inf_bits);
+
+        // local=0 sees only block row 0 (and ring row 5); local=1 sees block rows 0..1 only; local=2 sees 0..2.
+        const mask = [_]u32{ 0x1, 0x3, 0x7 };
+        var dring = try t.upload(ring_bits);
+        defer dring.free();
+        const segs = [_]draft.Segment{.{ .ring = at(dring), .begin = 0, .position = 6 }};
+        var dq = try t.upload(q);
+        defer dq.free();
+        var dkb = try t.upload(kb);
+        defer dkb.free();
+        var dvb = try t.upload(vb);
+        defer dvb.free();
+        var dm = try t.upload(&mask);
+        defer dm.free();
+        var ds = try t.upload(&segs);
+        defer ds.free();
+        var parts = try t.alloc(draft.Partials.bytes(block, h_n));
+        defer parts.free();
+        var out = try t.alloc(block * h_n * hd * 2);
+        defer out.free();
+
+        const shape: draft.Attention = .{ .rows = block, .block_rows = block, .heads = h_n, .kv_heads = kv_n, .ring_rows = ring_rows, .window = window, .layer = 0 };
+        const p = draft.Partials.at(at(parts), block, h_n);
+        try draft.attention(t.ops(&t.on), at(dq), at(dkb), .{ .ptr = at(dvb), .kind = k }, at(dm), at(ds), shape, p, .{ .ptr = at(out), .kind = k });
+        try t.stream.synchronize();
+        const got = try rig.download(u16, out);
+        defer gpa.free(got);
+        // Row local=1 skips RV[5] (NaN) and masks VB[2] (+Inf), seeing equal-score VB[0]=1.0 and VB[1]=2.0 -> 1.5.
+        const want_bits: u16 = if (k == .bf16) 0x3fc0 else 0x3e00;
+        for (0..h_n) |h| for (0..hd) |j| {
+            const g = got[(1 * h_n + h) * hd + j];
+            try rig.expect(g == want_bits, "poison/odd-PO kind={s} head={d} dim={d}: 0x{x:0>4}, want 0x{x:0>4}", .{ @tagName(k), h, j, g, want_bits });
+        };
+    }
 }
 
 test "the block attention refuses a window its partials cannot hold and a mask past 32 block rows" {
@@ -357,6 +442,8 @@ test "the block attention refuses a window its partials cannot hold and a mask p
     const vb: Tensor = .{ .ptr = 0, .kind = kind(t) };
     const p = draft.Partials.at(0, 8, heads);
     var at_: draft.Attention = .{ .rows = 8, .block_rows = 8, .heads = heads, .kv_heads = kv_heads, .ring_rows = 4096, .window = 2304, .layer = 0 };
+    try std.testing.expectError(error.BadShape, draft.attention(o, 0, 0, vb, null, 0, at_, p, vb));
+    at_ = .{ .rows = 8, .block_rows = 8, .heads = 0, .kv_heads = kv_heads, .ring_rows = 2064, .window = 2048, .layer = 0 };
     try std.testing.expectError(error.BadShape, draft.attention(o, 0, 0, vb, null, 0, at_, p, vb));
     at_ = .{ .rows = 64, .block_rows = 64, .heads = heads, .kv_heads = kv_heads, .ring_rows = 2064, .window = 2048, .layer = 0 };
     try std.testing.expectError(error.BadShape, draft.attention(o, 0, 0, vb, 1, 0, at_, p, vb));
