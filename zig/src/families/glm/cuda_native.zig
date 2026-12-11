@@ -16,7 +16,6 @@ const pages_mod = @import("cuda_pages.zig");
 const share_mod = @import("cuda_share.zig");
 const kp = @import("core").kv_prompts;
 const kv = @import("core").kv_pool;
-
 pub const model_type = "glm5_next";
 pub const formats: []const []const u8 = &.{ "modelopt-nvfp4", "modelopt-mixed", "exl3", "tfq3", "tfq5" };
 // cc-defer: a fixed window; the Python family sizes it from free memory (capacity.admit), port that when serving needs
@@ -38,7 +37,6 @@ pub const request_starts_warm_quiet: u64 = 150 * std.time.ns_per_ms; // opted in
 pub const snap_tail = "TF_GLM_PROMPT_TAIL";
 /// `explain` words this family's open refusals too (where to set the rank and the id).
 pub const explains_open = true;
-
 /// The server's reading of this rank's room after its load (the budget streams are admitted by); null if unreadable.
 pub const Room = struct { ctx: *anyopaque, read: *const fn (*anyopaque) ?u64 };
 /// `slide` stays false: the server refuses --slide for a family without a learner (no `slide` here).
@@ -64,7 +62,6 @@ pub const Options = struct {
 pub const takes_drafter = true;
 /// The smallest room among the other ranks and whose it is.
 pub const Peer = struct { bytes: u64, rank: usize };
-
 pub const LoneRun = *const fn (ctx: *anyopaque, s: *lanes.Stream, hooks: *anyopaque, committed: *const fn (*anyopaque) void, yield: *const fn (*anyopaque) bool, resumed: bool) anyerror!bool;
 
 pub const Loaded = struct {
@@ -344,7 +341,7 @@ fn finishRank(a: OpenArgs) !Loaded {
     try @import("cuda_roce_multi.zig").open(gpa, io, ctx.d, &own.group, set.roce_multi); // three ranks or more, likewise
     errdefer if (own.group.multi) |m| m.deinit(m.ctx);
     own.e.installGroup(&own.group, o.launch_from);
-    own.link = try follow.Link.init(gpa, ctx.d, &own.group.lib, own.group.comm, own.e.stream, try follow.linkCapacity(cap, o.vision));
+    own.link = try follow.Link.initHost(gpa, ctx.d, &own.group.lib, own.group.comm, own.e.stream, try follow.linkCapacity(cap, o.vision), &own.control);
     errdefer own.link.deinit();
     try @import("cuda_prompt_logprobs.zig").prepare(own.e);
     own.e.snap_setup = .{ .ptr = own, .run = readySnapshots };

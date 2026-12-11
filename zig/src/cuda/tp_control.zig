@@ -2,6 +2,7 @@
 const std = @import("std");
 const platform = @import("sys");
 const posix = platform.posix;
+const auth = platform.rank_auth;
 
 pub const Prefix = extern struct {
     magic: u32,
@@ -53,7 +54,7 @@ pub const Channel = struct {
         if (c.next == 0) return error.GlmControlOrder;
     }
 
-    /// Nothing reaches `out` until one complete, bounded, next-sequence frame arrives.
+    /// Returns a frame only after its bounded, next-sequence payload arrives completely.
     pub fn receive(c: *Channel, out: []u8) !usize {
         errdefer c.deinit();
         var p: Prefix = undefined;
@@ -96,6 +97,7 @@ fn configure(fd: posix.socket_t) !void {
 
 fn connect(io: std.Io, rank: usize) !posix.socket_t {
     var addr = try address();
+    const secret = try auth.Secret.fromEnv();
     if (rank == 0) {
         const server = try socket();
         defer _ = posix.system.close(server);
@@ -103,22 +105,54 @@ fn connect(io: std.Io, rank: usize) !posix.socket_t {
         posix.setsockopt(server, posix.SOL.SOCKET, posix.SO.REUSEADDR, std.mem.asBytes(&one)) catch return error.GlmControlSocket;
         if (posix.errno(posix.system.bind(server, @ptrCast(&addr), @sizeOf(posix.sockaddr.in))) != .SUCCESS) return error.GlmControlBind;
         if (posix.errno(posix.system.listen(server, 1)) != .SUCCESS) return error.GlmControlBind;
-        var fds = [_]posix.pollfd{.{ .fd = server, .events = posix.POLL.IN, .revents = 0 }};
-        if ((posix.poll(&fds, 300_000) catch 0) == 0) return error.GlmControlPeerLate;
-        const rc = posix.system.accept(server, null, null);
-        if (posix.errno(rc) != .SUCCESS) return error.GlmControlAccept;
-        const fd: posix.socket_t = @intCast(rc);
-        errdefer _ = posix.system.close(fd);
-        try configure(fd);
-        return fd;
+        return acceptWith(NativeAccept, server, &secret, 300_000);
     }
     var tries: usize = 0;
     while (true) : (tries += 1) {
         const fd = try socket();
-        if (posix.errno(posix.system.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in))) == .SUCCESS) return fd;
+        if (posix.errno(posix.system.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.in))) == .SUCCESS) {
+            errdefer _ = posix.system.close(fd);
+            _ = try auth.connect(fd, &secret, .glm_control, @intCast(rank), 2, auth.budget_ms);
+            return fd;
+        }
         _ = posix.system.close(fd);
         if (tries >= 3000) return error.GlmControlPeerLate;
         std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
+    }
+}
+
+const NativeAccept = struct {
+    const nowMs = auth.nowMs;
+    const poll = posix.poll;
+    const accept = posix.system.accept;
+    const errno = posix.errno;
+    const prove = auth.accept;
+    const close = posix.system.close;
+    const setup = configure;
+};
+
+// A rejected connection consumes only its proof budget; it never becomes the follower or receives a frame.
+fn acceptWith(comptime Ops: type, server: posix.socket_t, secret: *const auth.Secret, ms: u64) !posix.socket_t {
+    const until = Ops.nowMs() +| ms;
+    while (true) {
+        const left = until -| Ops.nowMs();
+        if (left == 0) return error.GlmControlPeerLate;
+        var fds = [_]posix.pollfd{.{ .fd = server, .events = posix.POLL.IN, .revents = 0 }};
+        if ((Ops.poll(&fds, @intCast(@min(left, 1000))) catch 0) == 0) continue;
+        const rc = Ops.accept(server, null, null);
+        if (Ops.errno(rc) != .SUCCESS) return error.GlmControlAccept;
+        const fd: posix.socket_t = @intCast(rc);
+        const who = Ops.prove(fd, secret, &.{.glm_control}, @min(left, auth.budget_ms)) catch {
+            _ = Ops.close(fd);
+            continue;
+        };
+        if (who.world != 2 or who.rank != 1) {
+            _ = Ops.close(fd);
+            continue;
+        }
+        errdefer _ = Ops.close(fd);
+        try Ops.setup(fd);
+        return fd;
     }
 }
 
@@ -127,7 +161,7 @@ const nosignal: u32 = if (@hasDecl(posix.MSG, "NOSIGNAL")) posix.MSG.NOSIGNAL el
 fn writeAll(fd: posix.socket_t, bytes: []const u8) !void {
     var at: usize = 0;
     while (at < bytes.len) {
-        const rc = std.c.send(fd, bytes[at..].ptr, bytes.len - at, nosignal);
+        const rc = if (platform.windows) posix.system.write(fd, bytes[at..].ptr, bytes.len - at) else platform.c.send(fd, bytes[at..].ptr, bytes.len - at, nosignal);
         if (rc < 0 and posix.errno(rc) == .INTR) continue;
         if (rc <= 0) return error.GlmControlSend;
         at += @intCast(rc);
@@ -147,4 +181,45 @@ fn readAll(fd: posix.socket_t, bytes: []u8) !void {
             else => return error.GlmControlReceive,
         }
     }
+}
+
+test "GLM host control auth: only a proven TP2 follower becomes the control channel" {
+    const Ops = struct {
+        var calls: usize = 0;
+        var closed: usize = 0;
+        var configured: usize = 0;
+        fn nowMs() u64 {
+            return calls;
+        }
+        fn poll(_: []posix.pollfd, _: i32) !usize {
+            return 1;
+        }
+        fn accept(_: posix.socket_t, _: ?*posix.sockaddr, _: ?*posix.socklen_t) isize {
+            return 7;
+        }
+        fn errno(_: isize) posix.E {
+            return .SUCCESS;
+        }
+        fn prove(_: posix.socket_t, _: *const auth.Secret, allowed: []const auth.Purpose, ms: u64) !auth.Proven {
+            try std.testing.expectEqualSlices(auth.Purpose, &.{.glm_control}, allowed);
+            try std.testing.expect(ms <= auth.budget_ms);
+            calls += 1;
+            if (calls == 1) return error.RankAuthWrongKey;
+            return .{ .purpose = .glm_control, .rank = 1, .world = if (calls == 2) 3 else 2, .session = @splat(0) };
+        }
+        fn close(_: posix.socket_t) c_int {
+            closed += 1;
+            return 0;
+        }
+        fn setup(_: posix.socket_t) !void {
+            configured += 1;
+        }
+    };
+    Ops.calls = 0;
+    Ops.closed = 0;
+    Ops.configured = 0;
+    try std.testing.expectEqual(@as(posix.socket_t, 7), try acceptWith(Ops, 1, &auth.Secret.none, 100));
+    try std.testing.expectEqual(@as(usize, 3), Ops.calls);
+    try std.testing.expectEqual(@as(usize, 2), Ops.closed);
+    try std.testing.expectEqual(@as(usize, 1), Ops.configured);
 }
