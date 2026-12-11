@@ -74,6 +74,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = driver();
             var stream: cuda.Stream = .{ .d = &d, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &d;
             engine.stream = &stream;
@@ -127,6 +128,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = driver();
             var stream: cuda.Stream = .{ .d = &d, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &d;
             engine.stream = &stream;
@@ -175,6 +177,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             var d = driver();
             var stream: cuda.Stream = .{ .d = &d, .handle = null };
             var engine: prompt.Engine = undefined;
+            @import("cuda_engine_test_defaults.zig").NS(S).classic(&engine);
             engine.gpa = a;
             engine.driver = &d;
             engine.stream = &stream;

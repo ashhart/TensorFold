@@ -255,6 +255,7 @@ pub const kernels = [_]Kernel{
     .{ .name = "exl3_linear", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/linear.cu's device code, tensorfold_exl3_linear_v5
     .{ .name = "exl3_experts", .flags = &.{ "-O3", "--expt-relaxed-constexpr" }, .min_sm = 80 }, // exl3/experts.cu's device code, tensorfold_exl3_experts
     .{ .name = "exl3_candidate", .flags = &.{ "-O3", "--fmad=false", "--ftz=false" }, .min_sm = 80 }, // #806's EXL3 tiles: Dense's candidate
+    .{ .name = "exl3_promptd", .flags = &.{ "-O3", "--fmad=false", "--ftz=false" }, .min_sm = 80 }, // full-pack deep prefill only: exl3_candidate's flags
     // TFQ3 dense 3/4/5-bit 2D-AffineCoset + FWHT-128.
     .{ .name = "tfq3", .flags = &.{ "-O3", "--use_fast_math" }, .min_sm = 80 },
     // TFQ3 routed MoE 3/4/5-bit HeatAlloc kernels.
@@ -288,6 +289,12 @@ pub const kernels = [_]Kernel{
     .{ .name = "drama3", .flags = &.{"-O3"} },
     .{ .name = "drama3_fp8", .flags = &.{"-O3"}, .min_sm = 80 },
     .{ .name = "drama3_codec", .flags = &.{"-O3"} },
+    // ours: Flash Next's EXL3 glue (an fp16 row split exactly into two bf16)
+    .{ .name = "flashnext_exl3", .src = "flashnext_exl3/flashnext_exl3", .flags = glue },
+    .{ .name = "flashnext_exl3_tp", .src = "flashnext_exl3/flashnext_exl3_tp", .flags = glue },
+    .{ .name = "flashnext_exl3_leaf", .src = "flashnext_exl3/flashnext_exl3_leaf", .flags = &.{ "-O3", "--fmad=false" }, .min_sm = 80 }, // full-pack only: the batch image's flags
+    // ours: Flash Next EXL3 prefill experts, 64-member tiles any width
+    .{ .name = "flashnext_exl3_prefill", .src = "flashnext_exl3/flashnext_exl3_prefill", .flags = &.{ "-O3", "--expt-relaxed-constexpr" } },
     .{ .name = "zonos3", .flags = glue }, // ours: ZONOS3 Mini's fp32 row kernels over bf16 weights
     .{ .name = "zonos3_codec", .flags = glue }, // ours: ZONOS3's codec decoder in fp32
     .{ .name = "zonos3_encoder", .flags = glue }, // ours: ZONOS3's codec encoder front end in fp32

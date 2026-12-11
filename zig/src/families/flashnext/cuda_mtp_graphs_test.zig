@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The head's pieces and groups and the rollback replay as graphs.
+        // The head's pieces and groups and the rollback replay as graphs.
         const std = @import("std");
         const t = std.testing;
         const cuda = @import("cuda");
@@ -99,8 +99,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             saved: Buf = .{ .ptr = 0x2200_0000 },
             keep: parts.Keep = .{},
         };
-
-        const Scratch = struct { s: *const parts.Scratch };
+        /// The pass's scratch and model as the pieces read them: no layers, so no pooled EXL3 experts block the graph.
+        const Scratch = struct { s: *const parts.Scratch, m: struct { layers: []const @import("cuda_prompt_load.zig").NS(S).Layer = &.{} } = .{} };
 
         const Piece = struct {
             o: struct { e: *Engine },

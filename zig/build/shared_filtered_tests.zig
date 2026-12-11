@@ -21,7 +21,7 @@ const Group = struct {
     has_sharded: bool = false,
 };
 
-fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
+pub fn runnerSource(b: *std.Build, zero_frame: bool) std.Build.LazyPath {
     const generator = b.addExecutable(.{
         .name = if (zero_frame) "test-runner-source-macos" else "test-runner-source-filter",
         .root_module = b.createModule(.{

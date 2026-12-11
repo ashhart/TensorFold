@@ -2,15 +2,17 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The Flash Next CUDA engine's device bytes: the checkpoint's weights, a placement's, the vision tower's.
+        // The Flash Next CUDA engine's device bytes: the checkpoint's weights, a placement's, the vision tower's.
         const std = @import("std");
         const core = @import("core");
         const weights = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
         const config = @import("cuda_config.zig").NS(S);
+        const exl3_memory = @import("exl3/pack/cuda_exl3_memory.zig").NS(S);
 
         /// Device bytes of the checkpoint: the n-gram tables stay mapped, the MTP head counts; 0 if unread.
         pub fn deviceWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) u64 {
+            if (exl3_memory.fullPack() and exl3_memory.isExl3(gpa, io, dir)) return exl3_memory.weightBytes(gpa, io, dir) catch 0;
             if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, dir)) return @import("cuda_tfq3.zig").NS(S).deviceWeightBytes(gpa, io, dir, true) catch 0;
             if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, dir)) return @import("cuda_exl3.zig").NS(S).deviceWeightBytes(gpa, io, dir, true) catch 0;
             const main = weights.deviceBytes(gpa, io, dir) catch return 0;
@@ -20,6 +22,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn placementWeightBytes(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, world: usize, rank: usize, drafts: bool) !u64 {
             if ((world != 1 and world != 2) or rank >= world) return error.BadRank;
             const mode = try config.mode(gpa, io, dir);
+            if (mode == .exl3_full) return exl3_memory.placement(gpa, io, dir, world, rank, drafts);
             if (mode == .tfq3) {
                 return @import("cuda_tfq3.zig").NS(S).deviceWeightBytesRank(gpa, io, dir, world, rank, drafts);
             }

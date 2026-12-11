@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The loaded engine and one stream's caches: prompts, windows, decode rounds.
+        // The loaded engine and one stream's caches: prompts, windows, decode rounds.
         const std = @import("std");
         const cuda = @import("cuda");
         const embed = @import("cuda_embed.zig");
@@ -60,13 +60,14 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const max_tokens: usize = weights.window;
         /// A stream's device bytes at a rank's heads (cuda_seq_bytes.zig).
         const sizes = @import("cuda_seq_bytes.zig").NS(S);
-        const loop_state = @import("cuda_loop_state.zig");
+        const loop_state = @import("cuda_loop_state.zig").NS(S);
         pub const seqBytes = sizes.seqBytes;
         pub const seqBytesPaged = sizes.seqBytesPaged;
         pub const pooledBytes = sizes.pooledBytes;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
         const round_graph = @import("cuda_round_graph.zig").NS(S);
         const round_prof = @import("cuda_round_prof.zig").NS(S);
+        const cache_telemetry = @import("cuda_prompt_telemetry.zig").NS(S);
         const pages = @import("cuda_pages.zig").NS(S);
         const carveout = @import("cuda_carve.zig").NS(S);
         /// One loaded checkpoint: the embedding table, every layer, the mixer and head, and the batched pass's scratch.
@@ -90,6 +91,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             batch_s: ?batch.Scratch = null,
             /// A trainer's pass rows (0: none): hc_part holds hc_sk slices of each.
             keep_rows: usize = 0,
+            scratch_format: @import("cuda_batch_state.zig").NS(S).ScratchFormat = .classic,
+            /// The decoder's projections are EXL3's whatever the scratch format (cuda_exl3_kv.setup).
+            exl3_lanes: bool = false,
+            /// Local head staging bound for this engine, fixed before its first scratch allocation.
+            head_local_rows: usize = std.math.maxInt(usize),
             /// Block scores for the sparse rows of an attention block, grown to the longest sequence's need.
             scores: ?cuda.DeviceBuffer = null,
             /// Rows a batched chunk takes at most: CHUNK_SOLO if set, else CHUNK.
@@ -102,6 +108,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             graphs: @import("cuda_window_graph.zig").NS(S).Graphs = .{}, // drafted windows, draft-head pieces, rollbacks on one GPU
             image_factory: ?*@import("cuda_images.zig").NS(S).Vision = null,
             collective: ?*@import("cuda_collective.zig").NS(S).Collective = null,
+            telemetry: cache_telemetry.State = .{},
             /// Each layer's Living Weights pocket, from a taught folder's shards or the learner: every pass adds it.
             pockets: pocket.Pockets = .{},
             /// During a round of taught and untaught streams: its rows' pocket scales (0 on an untaught row); 0: none.
@@ -114,6 +121,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             prof: ?round_prof.Prof = null,
             /// --loop-adapter overlay, with extra sequence slots; null keeps the stock model.
             loop: ?*loop_state.Loop = null,
+
+            const measured = cache_telemetry.Operations(Engine, Seq, batch.Hooks, .{ .forward = forwardUnmeasured, .round = roundUnmeasured });
+
             pub fn init(gpa: std.mem.Allocator, io: std.Io, driver: *cuda.Driver, stream: *cuda.Stream, model_dir: []const u8) !*Engine {
                 return initRank(gpa, io, driver, stream, model_dir, 1, 0, true);
             }
@@ -133,9 +143,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.driver = driver;
                 e.stream = stream;
                 e.n_layers = 0;
+                e.scratch_format = .classic;
+                e.exl3_lanes = false;
+                e.head_local_rows = std.math.maxInt(usize);
                 e.collective = null;
                 e.image_factory = null;
                 e.carve = null;
+                e.telemetry = .{};
                 e.round_graph = .{};
                 e.graphs = .{};
                 e.loop = null;
@@ -148,7 +162,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 try e.store.detectNorms();
                 const weight = try e.store.tensor(embed.weight_name);
                 if (weight.dtype == .bf16) {
-                    e.table = try embed.Table.uploadDense(driver, weight);
+                    e.table = if (e.store.full_pack) try embed.Table.uploadDenseIn(driver, weight, @import("exl3/pack/cuda_exl3_load.zig").NS(S).has(&e.store, "language_model.lm_head")) else try embed.Table.uploadDense(driver, weight);
                 } else if (weight.dtype == .u32 and weight.rank == 2 and weight.dim(1) == dims / 4) {
                     e.table = try @import("cuda_tfq3.zig").NS(S).uploadEmbedMlx8(gpa, driver, &e.store);
                 } else {
@@ -161,10 +175,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.eos = try ple.eosOf(gpa, io, e.model_dir);
                 e.mixer = try loadHc(gpa, driver, &e.store, "language_model.model.hyper_connection_mixer", false);
                 errdefer e.mixer.free();
-                const head_tensor = try e.store.tensor("language_model.lm_head.weight");
-                if (head_tensor.dtype == .bf16) {
+                const exl3_head = if (e.store.full_pack) try @import("exl3/pack/cuda_exl3_load.zig").NS(S).head(gpa, driver, &e.store, world, rank) else null;
+                const head_tensor = if (exl3_head == null) try e.store.tensor("language_model.lm_head.weight") else undefined;
+                if (exl3_head) |q| e.head_q = q else if (head_tensor.dtype == .bf16) {
                     if (!head_tensor.is(.bf16, &.{ vocab, dims })) return error.UnexpectedTensor;
-                    e.head_q = try @import("cuda_projection.zig").dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
+                    e.head_q = try @import("cuda_projection.zig").NS(S).dense(gpa, driver, if (try @import("cuda_head.zig").enabled()) try @import("cuda_head.zig").shard(head_tensor, world, rank) else head_tensor);
                 } else if (head_tensor.dtype == .f8_e4m3 or head_tensor.dtype == .u8) {
                     e.head_q = try @import("cuda_projection_load.zig").NS(S).loadHead(gpa, driver, &e.store, vocab, dims, world, rank);
                 } else if (head_tensor.dtype == .u32 and head_tensor.rank == 2 and head_tensor.dim(1) == dims / 4) {
@@ -213,10 +228,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 e.store.loaded(); // every layer is on the device: no pinned staging, borrowed plane or open shard while serving
                 e.ngram = try ple.Ngram.init(gpa, io, e.model_dir);
                 errdefer e.ngram.deinit();
+                if (e.store.full_pack) e.telemetry = try cache_telemetry.State.fromEnv(rank, world);
                 e.batch_k = try batch.Kernels.load(driver);
                 errdefer e.batch_k.deinit();
                 if (@import("cuda_tfq3.zig").NS(S).isTfq3(gpa, io, e.model_dir)) try e.batch_k.loadTfq3(driver);
-                if (@import("cuda_exl3.zig").NS(S).isExl3(gpa, io, e.model_dir)) try e.batch_k.loadExl3(driver);
+                if (!e.store.full_pack and @import("cuda_exl3.zig").NS(S).isExl3(gpa, io, e.model_dir)) try e.batch_k.loadExl3(driver);
                 e.batch_k.native_lane.fuse_split_n = fuse_split_n;
                 e.batch_s = null;
                 e.keep_rows = 0; // gpa.create skips the declared default: reserve sizes hc_part from it
@@ -230,6 +246,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
             pub fn deinit(e: *Engine) void {
                 if (e.prof) |*p| p.deinit();
+                if (e.exl3_lanes) @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).releaseFor(e);
                 e.round_graph.clear();
                 e.graphs.clear(e.gpa);
                 e.pockets.deinit();
@@ -348,10 +365,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 return e.forward(Tri, tri, seq, ids, .{});
             }
 
-            pub fn complete(e: *Engine) !void {
-                if (e.collective) |c| return c.finish(e.stream.*);
-                try e.stream.synchronize();
-            }
+            pub const complete = measured.complete;
 
             /// Block scores for a `cap`-token sequence's chunks of up to `rows` rows, reallocated only to grow.
             pub fn reserveScores(e: *Engine, cap: usize, rows: usize) !u64 {
@@ -377,6 +391,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn reserve(e: *Engine, rows: usize) !*batch.Scratch {
                 var cap = rows;
                 if (e.batch_s) |*bs| {
+                    if (bs.format != e.scratch_format) return error.ScratchFormatChanged;
                     if (@import("cuda_scratch_sizes.zig").NS(S).fits(bs.cap, bs.hc_part_bytes, rows, e.keep_rows)) return bs;
                     cap = @max(rows, bs.cap); // a trainer's kept rows grow hc_part, never the rows
                     try e.complete();
@@ -385,16 +400,23 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     bs.free(e.gpa);
                     e.batch_s = null;
                 }
-                // head_local: the draft head's lanes on one GPU, a pass's rows split
-                const parts = @import("cuda_batch_state.zig").NS(S);
-                const z: parts.Sizes = .{ .head_rows = if (e.collective != null) @max(cap, parts.head_rows_one) else parts.head_rows_one, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null };
-                e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, z);
+                e.batch_s = try batch.Scratch.alloc(e.gpa, e.driver, e.stream.*, cap, e.scratchSizes(cap));
                 return &e.batch_s.?;
+            }
+            /// The scratch's sizes for `rows`: format, head_local's rows (main's unless EXL3) and if lane reduces.
+            pub fn scratchSizes(e: *const Engine, rows: usize) @import("cuda_batch_state.zig").NS(S).Sizes {
+                const one = @import("cuda_batch_state.zig").NS(S).head_rows_one;
+                const classic = if (e.collective != null) @max(rows, one) else one;
+                const head_rows = if (e.scratch_format == .classic and !e.exl3_lanes) classic else @min(rows, @min(classic, e.head_local_rows));
+                return .{ .exl3_lanes = e.exl3_lanes, .format = e.scratch_format, .head_rows = head_rows, .lane_reduce = !e.batch_k.native_lane.clusters, .slots = e.widths.slots(), .shared = e.widths.shared, .keep_rows = e.keep_rows, .exl3 = e.batch_k.exl3 != null };
             }
 
             /// The batched pass over `ids` from `seq.fed` in chunks.
-            pub fn forward(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
+            pub const forward = measured.forward;
+
+            fn forwardUnmeasured(e: *Engine, comptime Tri: type, tri: Tri, seq: *Seq, ids: []const u32, hooks: batch.Hooks) !void {
                 if (ids.len == 0 or seq.fed + ids.len > seq.cap) return error.UnexpectedTensor;
+                if (e.exl3_lanes and try @import("exl3/prefill/cuda_exl3_prefill.zig").NS(S).forward(e, Tri, tri, seq, ids, hooks)) return;
                 if ((hooks.keep != null or hooks.logits == .all) and ids.len > e.chunk) return error.UnexpectedTensor;
                 const s = try e.reserve(@min(ids.len, e.chunk));
                 const scores = try e.reserveScores(seq.cap, s.cap);
@@ -435,7 +457,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub const windowsWithTaps = @import("cuda_prompt_windows.zig").NS(S).windowsWithTaps;
 
             /// One decode round: each of `seqs` takes its token of `ids` in one batched pass; scores as if alone.
-            pub fn round(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {
+            pub const round = measured.round;
+
+            fn roundUnmeasured(e: *Engine, comptime Tri: type, tri: Tri, seqs: []const *Seq, ids: []const u32, out: u64) !void {
                 if (seqs.len == 0 or seqs.len != ids.len) return error.UnexpectedTensor;
                 var cap: usize = 0;
                 for (seqs) |q| {
@@ -473,7 +497,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 const has_media = for (seqs) |q| {
                     if (q.media != null) break true;
                 } else false;
-                if (e.prof == null and e.collective != null and round_graph.enabled() and !has_media and e.layers[0].dense_cut == null) {
+                if (e.prof == null and e.collective != null and round_graph.enabled() and !has_media and e.layers[0].dense_cut == null and !@import("exl3/model/cuda_exl3_pass.zig").NS(S).waitsHost(p.m.layers)) {
                     const key = try round_graph.Key.init(seqs, s.ids, scores, out);
                     e.collective.?.round_graph = &e.round_graph;
                     try e.round_graph.run(key, &p, ids);
@@ -563,6 +587,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             _ = @import("cuda_prompt_test.zig").NS(S);
             _ = chunks;
             _ = sizes;
+        }
+
+        fn freeOwned(gpa: std.mem.Allocator, bs: []cuda.DeviceBuffer) void {
+            freeBufs(bs);
+            gpa.free(bs);
         }
     };
 }

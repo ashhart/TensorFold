@@ -82,6 +82,8 @@ pub fn image(name: []const u8) error{UnknownContractImage}![]const u8 {
     if (std.mem.eql(u8, name, "flashnext_loop")) return kk.flashnext_loop;
     if (std.mem.eql(u8, name, "flashnext_dflash2")) return kk.flashnext_dflash2;
     inline for (.{"uocr"}) |n| if (std.mem.eql(u8, name, n)) return @field(kk, n);
+    inline for (.{ "flashnext_exl3", "flashnext_exl3_tp", "flashnext_exl3_leaf", "flashnext_exl3_prefill", "exl3_promptd" }) |n|
+        if (std.mem.eql(u8, name, n)) return @field(kk, n);
     if (std.mem.eql(u8, name, "contract_controls")) return if (options.controls) &controls.bytes else &.{};
     if (std.mem.eql(u8, name, "contract_volta_controls")) return if (@hasDecl(options, "volta_controls") and options.volta_controls) &volta_controls.bytes else &.{};
     return error.UnknownContractImage;

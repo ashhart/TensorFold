@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The checkpoint's config.json against what the CUDA path is built for.
+        // The checkpoint's config.json against what the CUDA path is built for.
 
         const std = @import("std");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
@@ -10,6 +10,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const widths = @import("cuda_widths.zig").NS(S);
         const h = @import("cuda_config_helpers.zig");
         const rope_mod = @import("cuda_config_rope.zig").NS(S);
+        const exl3 = @import("exl3/pack/cuda_exl3_config.zig").NS(S);
 
         /// One config field and the value the kernels and buffers assume.
         const Want = struct { name: []const u8, value: i64 };
@@ -86,7 +87,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return widths.select(int(text, "num_experts_per_tok"), int(text, "shared_expert_intermediate_size"), int(text, learned_key) orelse 0);
         }
 
-        fn geometry(text: std.json.ObjectMap) ?[]const u8 {
+        pub fn geometry(text: std.json.ObjectMap) ?[]const u8 {
             // a folder Living Weights taught widens the shared expert by its pocket
             const learned = int(text, learned_key) orelse 0;
             if (!widths.learnedOk(learned)) return learned_key;
@@ -98,7 +99,11 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return semantics(text);
         }
 
-        pub const Mode = enum { affine, modelopt, tfq3, fp8, exl3 };
+        pub fn fullPackGeometry(text: std.json.ObjectMap) ?[]const u8 {
+            return geometry(text) orelse if (widthsOf(text).widths.isDefault()) null else "num_experts_per_tok";
+        }
+
+        pub const Mode = enum { affine, modelopt, tfq3, fp8, exl3, exl3_full };
 
         fn exl3Mismatch(text: std.json.ObjectMap, quant: std.json.ObjectMap) ?[]const u8 {
             return @import("cuda_exl3.zig").NS(S).mismatch(quant) orelse geometry(text);
@@ -276,9 +281,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const qc = object(root, "quantization_config");
             const qcfg = qc orelse object(text, "quantization_config");
             const is_exl3 = if (qcfg) |q| holds(q.get("quant_method") orelse .null, .{ .word = "exl3" }) else false;
-            const selected: Mode = if (is_tfq3) .tfq3 else if (is_exl3) .exl3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
+            const selected: Mode = if (exl3.fullPack() and exl3.named(root)) .exl3_full else if (is_tfq3) .tfq3 else if (is_exl3) .exl3 else if (quant != null) .affine else if (fp8Admitted() and isFp8(qc)) .fp8 else .modelopt;
             var field = switch (selected) {
                 .tfq3 => tfq3Mismatch(text, quant),
+                .exl3_full => exl3.mismatch(root, text, fullPackGeometry),
                 .exl3 => exl3Mismatch(text, qcfg.?),
                 .affine => mismatch(text, quant),
                 .modelopt => if (qc) |q| modeloptMismatch(text, q) else "quantization",
@@ -304,7 +310,6 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 },
             }
         }
-
         fn parse(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !std.json.Parsed(std.json.Value) {
             const path = try std.fs.path.join(gpa, &.{ dir, "config.json" });
             defer gpa.free(path);

@@ -204,6 +204,24 @@ test "environment: explicit flags and disabled features retain their old precede
     try t.expect((try e.refusal(a, Env{ .name = "TF_SLIDE_FORGET_FAIL", .raw = "bad" }, .{})) == null);
 }
 
+test "environment: video token budgets retain the full unsigned count and refuse malformed input" {
+    const name = "TENSORFOLD_VIDEO_TOKENS";
+    try t.expectEqual(std.math.maxInt(u64), try e.value(u64, name, "18446744073709551615", 0));
+    try t.expectEqual(@as(u64, 0), try e.value(u64, name, "0", 7));
+    for ([_][]const u8{ "-1", "18446744073709551616", "32k" }) |raw|
+        try t.expectError(error.InvalidEnvironment, e.value(u64, name, raw, 7));
+}
+
+test "environment: video refusal describes the token budget without advertising a storage maximum" {
+    const why = try e.describe(a, "TENSORFOLD_VIDEO_TOKENS", "bad-value");
+    defer a.free(why);
+    try t.expectEqualStrings(
+        "TENSORFOLD_VIDEO_TOKENS=\"bad-value\": expected a nonnegative whole video-token budget (default 16384; unsigned 64-bit count)",
+        why,
+    );
+    try t.expect(std.mem.indexOf(u8, why, "18446744073709551615") == null);
+}
+
 const Inactive = struct {
     pub fn get(_: Inactive, name: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "TF_CUDA_CARVEOUT")) return "0";
@@ -221,16 +239,6 @@ test "environment: inactive carveout size and disabled trees are still ignored" 
     const why = (try e.refusal(a, Inactive{}, enabled)).?;
     defer a.free(why);
     try t.expect(std.mem.indexOf(u8, why, "TF_CUDA_CARVEOUT_MIB=\"bad-size\"") != null);
-}
-
-test "environment: video refusal describes the token budget without advertising a storage maximum" {
-    const why = try e.describe(a, "TENSORFOLD_VIDEO_TOKENS", "bad-value");
-    defer a.free(why);
-    try t.expectEqualStrings(
-        "TENSORFOLD_VIDEO_TOKENS=\"bad-value\": expected a nonnegative whole video-token budget (default 16384; unsigned 64-bit count)",
-        why,
-    );
-    try t.expect(std.mem.indexOf(u8, why, "18446744073709551615") == null);
 }
 
 test "environment: word switches take 0 and 1 and the word forms in any case; exact switches refuse words" {

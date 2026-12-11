@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Flash Next CUDA module ownership and optional expert staging are kept together.
+        // Flash Next CUDA module ownership and optional expert staging are kept together.
         const std = @import("std");
         const cuda = @import("cuda");
         const tk = @import("cuda_tile_kernels.zig");
@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const chain_tpr_smem = state.chain_tpr_smem;
         const gdn_fused_smem = state.gdn_fused_smem;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
+        const Leaf = @import("exl3/pack/cuda_exl3_leaf.zig").Leaf;
 
         /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins'.
         pub const Gdn = struct {
@@ -136,6 +137,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             late_roll: cuda.Function,
             sum: cuda.Function,
             moe_sum: cuda.Function,
+            /// The canonical EXL3 leaf reducer's own image: full-pack mode only, else null.
+            leaf: ?Leaf = null,
             copy_cols: cuda.Function,
             ep_picks: cuda.Function,
             shift: cuda.Function,
@@ -197,6 +200,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
+                k.leaf = try Leaf.load(d, cuda.kernels.flashnext_exl3_leaf, @import("exl3/pack/cuda_exl3_config.zig").NS(S).fullPack());
+                errdefer if (k.leaf) |*l| l.unload();
                 k.copy_cols = try k.batch.function("fn_copy_cols");
                 k.ep_picks = try k.batch.function("fn_ep_picks");
                 k.shift = try k.batch.function("fn_shift_window");
@@ -228,9 +233,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             /// TF_FLASHNEXT_PROFILE=1: each chunk's wall time (synchronized) and its host n-gram gather on stderr.
-            pub fn profile() bool {
-                // the startup check refused every malformed value already, so a plain default stands here
-                return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false) catch false;
+            pub fn profile() @import("sys").environment.Error!bool {
+                return @import("sys").environment.read(bool, "TF_FLASHNEXT_PROFILE", false);
             }
 
             /// TF_FLASHNEXT_ROUND_PROFILE=1: each pass time by part on the stream clock (cuda_round_prof.zig).
@@ -275,6 +279,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn deinit(k: *Kernels) void {
+                if (k.leaf) |*l| l.unload();
                 if (k.exl3) |*e| e.unload();
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();

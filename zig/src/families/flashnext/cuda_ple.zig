@@ -2,13 +2,14 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! Layer 2's n-gram table: the hash of each token's row ids, and the mapped table a pass gathers its rows from.
+        // Layer 2's n-gram table: the hash of each token's row ids, and the mapped table a pass gathers its rows from.
 
         const std = @import("std");
         const cuda = @import("cuda");
         const core = @import("core");
         const embed = @import("cuda_embed.zig");
         const hc = @import("cuda_hc.zig");
+        const exl3_ple = @import("exl3/model/cuda_exl3_ple.zig").NS(S);
         const ple_pool = @import("cuda_ple_pool.zig");
         const ple_reader = @import("cuda_ple_reader.zig").NS(S);
         const ple_fp8 = @import("cuda_ple_fp8.zig").NS(S);
@@ -335,8 +336,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             return cfg.eos;
         }
 
-        /// A table's row format: MLX affine, NVFP4 codes with scales, or FP8 rows.
-        pub const Format = enum { mlx, nvfp4, fp8 };
+        /// Row formats: MLX affine, NVFP4 with E4M3 group scales, FP8 with a table scale, or EXL3.
+        pub const Format = enum { mlx, nvfp4, fp8, exl3 };
 
         /// The n-gram table held open for an engine's life: hash, scale, shards.
         pub const Ngram = struct {
@@ -355,6 +356,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             read_mode: ple_reader.Mode = .mmap,
             warm_ahead: bool = false,
             warm_async: bool = false,
+            x3: ?*exl3_ple.Table = null,
             pool: ?*ple_pool.Pool = null, // the gather's parked workers (null: every row on the caller's thread)
             warmer: ?std.Thread = null, // warm's read-ahead thread until joined (waitWarm, deinit)
             ahead: ?std.Thread = null, // warmAsync's scoped read-ahead thread until joined (Ahead.join, deinit)
@@ -374,6 +376,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .ple_index = cfg.ple_index,
                 }), .scale = 1 };
                 errdefer g.deinit();
+                if (@import("exl3/pack/cuda_exl3_config.zig").NS(S).fullPack()) if (try exl3_ple.Table.open(gpa, io, model_dir, g.hash, try exl3_ple.optionsFromEnv())) |t| return .{ .gpa = gpa, .hash = g.hash, .scale = 1, .format = .exl3, .x3 = t };
                 const index_path = try std.fs.path.join(gpa, &.{ model_dir, "model.safetensors.index.json" });
                 defer gpa.free(index_path);
                 const text = try std.Io.Dir.cwd().readFileAlloc(io, index_path, gpa, .limited(1 << 26));
@@ -398,6 +401,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     .mlx => try tableScale(gpa, io, model_dir, wm),
                     .nvfp4 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale_2", true),
                     .fp8 => try readScale(gpa, io, model_dir, wm, "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale", true),
+                    .exl3 => unreachable, // an EXL3 table returns above
                 };
                 const dh = g.hash.dh;
                 var key: [180]u8 = undefined;
@@ -422,6 +426,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                         .mlx => .u32,
                         .nvfp4 => .u8,
                         .fp8 => .f8_e4m3,
+                        .exl3 => unreachable, // an EXL3 table returns above
                     };
                     const w = try file.tensor(try partNameFor(&key, shard, nested, "weight", modelopt), dtype);
                     const expected_rows: usize = @intCast(g.hash.starts[shard + 1] - g.hash.starts[shard]);
@@ -446,6 +451,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             pub fn deinit(g: *Ngram) void {
                 g.waitWarm();
                 @import("cuda_ple_ahead.zig").NS(S).wait(g);
+                if (g.x3) |t| t.destroy();
                 if (g.pool) |p| p.destroy();
                 for (g.files.items) |*o| o.close(g.gpa);
                 g.files.deinit(g.gpa);
@@ -472,10 +478,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
             fn warmMain(g: Ngram) void {
                 var bytes: usize = 0;
-                for (0..g.hash.shards) |shard| switch (g.format) {
+                const shards = if (g.format == .exl3) 1 else g.hash.shards;
+                for (0..shards) |shard| switch (g.format) {
                     .nvfp4 => bytes += advise(g.tables[shard].codes) + advise(g.tables[shard].scales),
                     .mlx => bytes += advise(g.w[shard]) + advise(g.s[shard]) + advise(g.b[shard]),
                     .fp8 => bytes += advise(g.tables8[shard].codes),
+                    .exl3 => bytes += if (g.x3.?.file) |f| if (f.map.section != null) advise(f.map.memory) else 0 else 0,
                 };
                 std.debug.print("n-gram table: {d:.1} GiB read ahead into the page cache\n", .{@as(f64, @floatFromInt(bytes)) / (1 << 30)});
             }
@@ -506,6 +514,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             try g.tables8[loc.shard].gather(&.{loc.local}, row)
                         else
                             try g.tables[loc.shard].gather(&.{loc.local}, row),
+                        .exl3 => try g.x3.?.row(loc.shard, loc.local, i % g.hash.heads, row),
                     }
                 }
             }
@@ -545,8 +554,9 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                     for (0..history.len - 1) |i| hist[i] = hist[i + 1];
                     hist[history.len - 1] = token;
                 }
-                const n_threads = @min(ple_pool.max_parts, items / 4);
-                if (g.format != .mlx and items > 1) {
+                // EXL3 rows decode in about a microsecond: a decode step's few rows cost less than one thread spawn
+                const n_threads = if (g.format == .exl3 and items <= 1024) 1 else @min(ple_pool.max_parts, items / 4);
+                if ((g.format == .nvfp4 or g.format == .fp8) and items > 1) {
                     try @import("cuda_ple_gather.zig").run(g, ids, out);
                 } else if (n_threads <= 1 or g.pool == null) {
                     try g.fill(ids, out, 0, items);
@@ -562,7 +572,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                             v.* = toBf16(f * g.scale);
                         }
                     }
-                    sumGroups(row, xs[t * (w / 32) ..][0 .. w / 32]);
+                    if (g.x3) |x3| x3.sums(row, xs[t * (w / 32) ..][0 .. w / 32]) else sumGroups(row, xs[t * (w / 32) ..][0 .. w / 32]);
                 }
                 @memcpy(history, hist[0..history.len]);
             }
@@ -571,6 +581,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         test {
             _ = @import("cuda_ple_gather_lanes.zig").NS(S);
             _ = @import("cuda_ple_nvfp4_test.zig").NS(S);
+            _ = @import("exl3/model/cuda_exl3_ple.zig").NS(S);
             _ = @import("cuda_ple_pool.zig");
             _ = @import("cuda_ple_pool_gather_test.zig").NS(S);
             _ = @import("cuda_ple_test.zig").NS(S);

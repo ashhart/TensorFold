@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The batched pass's kernels, scratch, a sequence's view, and the pass hooks.
+        // The batched pass's kernels, scratch, a sequence's view, and the pass hooks.
         const std = @import("std");
         const cuda = @import("cuda");
         const gdn = @import("cuda_gdn.zig").NS(S);
@@ -240,14 +240,17 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub const Sizes = sizes.Sizes;
         const hcPartBytes = sizes.hcPartBytes;
         const partRows = sizes.partRows;
+        pub const ScratchFormat = sizes.ScratchFormat;
 
         /// Device scratch for chunks of up to `cap` rows.
         pub const Scratch = struct {
+            part_zero: bool = false,
             cap: usize,
             /// A row's expert slots: the checkpoint's top-k and the shared one.
             slots: usize = slots,
             /// The shared expert's stream (cuda_batch_side.zig); null: after the routed experts.
             side: ?shared.Side = null,
+            format: ScratchFormat = .classic,
             bufs: std.ArrayList(cuda.DeviceBuffer) = .empty,
             ids: u64 = 0,
             pos: u64 = 0,
@@ -332,7 +335,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The uploads from `host` and the event after the last one.
             staging: ?Staging(Uploads) = null,
 
-            fn add(s: *Scratch, gpa: std.mem.Allocator, d: *const cuda.Driver, len: usize) !u64 {
+            pub fn add(s: *Scratch, gpa: std.mem.Allocator, d: *const cuda.Driver, len: usize) !u64 {
                 var b = try cuda.DeviceBuffer.alloc(d, @max(len, 256));
                 errdefer b.free();
                 try s.bufs.append(gpa, b);
@@ -340,7 +343,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             /// Byte offsets of the staged ids, positions, n-gram rows and their sums in `host`, and its length.
-            fn hostAt(cap: usize) [6]usize {
+            pub fn hostAt(cap: usize) [6]usize {
                 const pos = std.mem.alignForward(usize, cap * 4, 16);
                 const emb = pos + (cap + 1) * 16;
                 const xs = emb + cap * dims * 2;
@@ -382,7 +385,10 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             /// Bytes `alloc(cap)` takes on the device.
+            pub const allocationSizes = @import("cuda_exl3_scratch.zig").NS(S).allocationSizes;
+
             pub fn bytes(cap: usize, z: Sizes) usize {
+                if (z.format == .exl3 or z.exl3_lanes) return @import("cuda_exl3_scratch.zig").NS(S).bytes(cap, z);
                 const head_rows = z.head_rows;
                 const pairs = cap * z.slots;
                 const nblk = cdiv(pairs, plan_small);
@@ -408,6 +414,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn alloc(gpa: std.mem.Allocator, d: *const cuda.Driver, stream: cuda.Stream, cap: usize, z: Sizes) !Scratch {
+                if (z.format == .exl3 or z.exl3_lanes) return @import("cuda_exl3_scratch.zig").NS(S).alloc(gpa, d, stream, cap, z);
                 const head_rows = z.head_rows;
                 var s: Scratch = .{ .cap = cap, .head_rows = head_rows, .slots = z.slots };
                 errdefer {
@@ -557,42 +564,13 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             /// The engine's own adds to the MoE outputs: a taught folder's pockets (null: none).
             pocket: ?MoeAdd = null,
             /// --loop-adapter's overlay, folded for its passes (null: the stock layer order).
-            loop: ?*@import("cuda_loop_state.zig").Loop = null,
+            loop: ?*@import("cuda_loop_state.zig").NS(S).Loop = null,
         };
 
-        /// The rows' n-gram embeddings, gathered on a host thread while the GPU embeds and runs layer 0.
-        pub const Gather = struct {
-            ngram: *const ple.Ngram,
-            history: []i64,
-            ids: []const u32,
-            emb: []u16,
-            xs: []f32,
-            failed: ?anyerror = null,
-            ns: i96 = 0,
-            io: std.Io,
-            /// A round's rows, each gathered after its own stream's history (empty: every row after `history`).
-            lanes: []const Lane = &.{},
-
-            pub fn main(g: *Gather) void {
-                const t0 = std.Io.Clock.awake.now(g.io).toNanoseconds();
-                defer g.ns = std.Io.Clock.awake.now(g.io).toNanoseconds() - t0;
-                if (g.lanes.len == 0) {
-                    g.ngram.rows(g.history, g.ids, g.emb, g.xs) catch |err| {
-                        g.failed = err;
-                    };
-                    return;
-                }
-                if (gather_lanes.early(g)) return;
-                var row0: usize = 0;
-                for (g.lanes) |l| {
-                    g.ngram.rows(l.seq.history[0..], g.ids[row0..][0..l.rows], g.emb[row0 * dims ..][0 .. l.rows * dims], g.xs[row0 * (dims / 32) ..][0 .. l.rows * (dims / 32)]) catch |err| {
-                        g.failed = err;
-                        return;
-                    };
-                    row0 += l.rows;
-                }
-            }
-        };
+        pub const Gather = @import("cuda_prompt_gather.zig").NS(S).Gather;
+        test "exl3: scratch omits fourteen classic buffers but preserves common and head-local staging" {
+            try @import("cuda_scratch_layout_test.zig").check(Scratch, @import("cuda_exl3_scratch.zig").NS(S).order);
+        }
 
         pub const Pg = @import("cuda_glue.zig").NS(S).Pg;
     };

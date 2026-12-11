@@ -53,6 +53,12 @@ const allowed = [_]Site{
     .{ .path = "zig/tests/cuda/flashnext_rank_tests.zig", .func = "run", .why = .authenticated },
     // the CUDA runner's ERNIE 5.5 pair: tp_watch.start (TF_RANK_SECRET_FILE), then rank 0's id over the proven line
     .{ .path = "zig/tests/cuda/ernie5_5_tp.zig", .func = "communicator", .why = .authenticated },
+    // the CUDA runner's Flash Next EXL3 TP pair: a wire.Link with TF_RANK_SECRET_FILE's key, the id sent over it
+    .{ .path = "zig/tests/cuda/flashnext_exl3/tp/flashnext_exl3_tp_tests.zig", .func = "open", .why = .authenticated },
+    .{ .path = "zig/tests/cuda/flashnext_exl3/tp/flashnext_exl3_tpe_engine.zig", .func = "open", .why = .authenticated },
+    .{ .path = "zig/tests/cuda/flashnext_exl3/tp/exl3_tpprefill_tests.zig", .func = "open", .why = .authenticated },
+    // its NCCL latency probe: tp_watch.start (TF_RANK_SECRET_FILE), then rank 0's id over the proven line
+    .{ .path = "zig/tests/cuda/flashnext_exl3/pack/exl3_pack_tests.zig", .func = "ncclLatency", .why = .authenticated },
     // wrappers: each caller is listed above or below
     .{ .path = "zig/src/cuda/startup_log.zig", .func = "initWith", .why = .helper },
     .{ .path = "zig/src/cuda/tp_group.zig", .func = "open", .why = .helper },

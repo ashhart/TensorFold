@@ -2,7 +2,7 @@ const flashnext_geom = @import("cuda_shape.zig");
 
 pub fn NS(comptime S: flashnext_geom.Shape) type {
     return struct {
-        //! The draft head's passes as kernels alone (their ids staged first), so a graph can hold them on any rank.
+        // The draft head's passes as kernels alone (their ids staged first), so a graph can hold them on any rank.
         const std = @import("std");
         const wt = @import("cuda_prompt_wt.zig").NS(S);
         const mtp = @import("cuda_mtp.zig").NS(S);
@@ -85,7 +85,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             const e = one.o.e;
             const d = one.d;
             const s = one.p.s;
-            if (one.kv_only or !window_graph.enabled() or d.media != null) return one.run();
+            if (one.kv_only or !window_graph.admits(one.p.m.layers) or d.media != null) return one.run();
             const key: window_graph.HeadKey = .init(d, one.m, one.last, one.score, one.input, s, score_rows);
             try e.graphs.head.run(e.gpa, e.stream.*, key, one);
         }
@@ -157,7 +157,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         pub fn runGroup(run: anytype, score_rows: u64) !void {
             const e = run.o.e;
             const s = run.p.s;
-            if (!window_graph.enabled()) return run.run();
+            if (!window_graph.admits(run.p.m.layers)) return run.run();
             const key: window_graph.HeadManyKey = .init(run.group.ds, run.group.nexts, run.group.rows, run.total, run.group.scores, s, score_rows);
             try e.graphs.head_many.run(e.gpa, e.stream.*, key, run);
         }

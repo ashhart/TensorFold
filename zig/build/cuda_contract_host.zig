@@ -2,7 +2,7 @@
 const std = @import("std");
 
 /// Each contract reference joins test-cuda-host and its own step; none needs a GPU.
-pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) *std.Build.Step {
     @import("qmmf_exact_host.zig").steps(b, cuda, mods.core, step);
     const mhc = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/mhc_ref.zig"),
@@ -146,4 +146,5 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         step.dependOn(&projection.step);
         projection_step.dependOn(&projection.step);
     }
+    return flash_contract;
 }
