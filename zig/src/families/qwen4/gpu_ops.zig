@@ -40,9 +40,11 @@ pub fn Ops(comptime G: type) type {
         finished: usize = 0,
         pre_normed: bool = false,
         fused_argmax: ?FusedArgmax = null,
+        /// A forward of up to this many rows reads the next layer's predicted experts ahead, as a decode token does.
+        ahead_rows: usize = 1,
         /// A drafter's tapped layers: tap L is layer L's output, the mix entering layer L + 1, kept as it is made.
         pub const Taps = struct { ptr: *anyopaque, layers: []const u32, keep: *const fn (*anyopaque, usize, Tensor) anyerror!void };
-        fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
+        pub fn note(o: *Self, layer: ?usize, scope: []const u8, node: []const u8, x: Tensor) !void {
             const sink = o.trace orelse return;
             var buffer: [192]u8 = undefined;
             try sink.tensor(try @import("node_trace.zig").label(&buffer, layer, scope, node), x);
@@ -59,7 +61,7 @@ pub fn Ops(comptime G: type) type {
             if (comptime !@hasDecl(G, "profileCut")) return;
             if (o.profile) |p| try p.enter(o.gpu, group);
         }
-        fn take(o: *Self, rows: usize, width: usize) !Tensor {
+        pub fn take(o: *Self, rows: usize, width: usize) !Tensor {
             return o.scratch.take(rows, width, .bf16);
         }
         /// The layer's share handoff: the event pair and the columns the GPU tail skips.
@@ -509,6 +511,7 @@ pub fn Ops(comptime G: type) type {
             return y;
         }
         pub fn routed(o: *Self, layer: usize, x: Tensor) !Tensor {
+            if (comptime @hasDecl(G, "moeExperts")) if (o.model.layers[layer].routed != null) return @import("pooled_ops.zig").Pooled(G).routed(o, layer, x);
             if (!@hasDecl(G, "expertsForward")) return error.Qwen4RoutedLayer;
             const l = o.model.layers[layer];
             if (comptime @hasDecl(G, "routedFused")) {

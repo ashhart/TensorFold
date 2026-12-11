@@ -147,6 +147,21 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_metal_bodies.zig").steps(b);
     @import("qwen4_device.zig").metal(b);
     if (b.graph.host.result.os.tag == .macos) {
+        const moe_test = b.createModule(.{
+            .root_source_file = b.path("zig/qwen4_metal_moe_test.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "metal", .module = actual_metal },
+                .{ .name = "core", .module = core },
+            },
+        });
+        moe_test.linkFramework("Foundation", .{});
+        moe_test.linkFramework("Metal", .{});
+        const moe_exe = b.addTest(.{ .root_module = moe_test });
+        b.step("test-qwen4-metal-moe", "Live Metal GPU bit-exact parity gate for Qwen4 indexed NVFP4 pool-mapped experts, route, and combine")
+            .dependOn(&b.addRunArtifact(moe_exe).step);
         const bf16_test = b.createModule(.{
             .root_source_file = b.path("zig/qwen4_metal_bf16_gemv_test.zig"),
             .target = b.graph.host,

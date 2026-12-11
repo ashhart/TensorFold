@@ -62,6 +62,7 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
             c.value_heads = 48;
         }
         const hc = try @import("metal_hc.zig").source(a, .{ .hidden = c.hidden, .streams = c.streams });
+        try add(a, &list, try std.fmt.allocPrint(a, "fused-{d}", .{geometry}), try @import("metal_fused.zig").source(a, c.hidden, c.streams));
         const ple = try @import("metal_ple.zig").source(a, &c);
         for (std.enums.values(@import("hc_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "hc-{d}-{t}", .{ geometry, control }), try @import("hc_control_source.zig").source(a, hc, control));
         for (std.enums.values(@import("ple_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "ple-{d}-{t}", .{ geometry, control }), try @import("ple_control_source.zig").metal(a, ple, control));

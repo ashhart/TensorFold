@@ -19,7 +19,7 @@ pub const Config = struct {
         } else c.block;
         for (block.keys()) |name| {
             if (c.mode == .mlx and isMetadata(name)) continue;
-            if (!hasCanonical(projections, name)) return p.reject(name);
+            if (!hasCanonical(projections, name, c.mode == .modelopt)) return p.reject(name);
         }
     }
 
@@ -36,7 +36,7 @@ pub const Config = struct {
         var it = block.iterator();
         var found: ?Recipe = null;
         while (it.next()) |e| {
-            if (!std.mem.eql(u8, keys.canonical(e.key_ptr.*), wanted)) continue;
+            if (!covers(keys.canonical(e.key_ptr.*), wanted, c.mode == .modelopt)) continue;
             const recipe = if (c.mode == .mlx) blk: {
                 const v = e.value_ptr.*;
                 if (v == .bool) break :blk if (v.bool) c.default else Recipe{};
@@ -204,8 +204,13 @@ fn isMetadata(name: []const u8) bool {
         if (std.mem.eql(u8, name, metadata)) return true;
     return false;
 }
-fn hasCanonical(projections: std.StringHashMapUnmanaged(void), name: []const u8) bool {
+fn hasCanonical(projections: std.StringHashMapUnmanaged(void), name: []const u8, prefix: bool) bool {
     var it = projections.keyIterator();
-    while (it.next()) |known| if (std.mem.eql(u8, keys.canonical(name), keys.canonical(known.*))) return true;
+    while (it.next()) |known| if (covers(keys.canonical(name), keys.canonical(known.*), prefix)) return true;
     return false;
+}
+/// A ModelOpt module covers names under it, matched only at a dot; MLX keys name exact modules.
+fn covers(key: []const u8, wanted: []const u8, prefix: bool) bool {
+    if (std.mem.eql(u8, key, wanted)) return true;
+    return prefix and key.len > 0 and wanted.len > key.len and std.mem.startsWith(u8, wanted, key) and wanted[key.len] == '.';
 }

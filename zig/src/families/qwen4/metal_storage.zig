@@ -55,6 +55,16 @@ pub fn Backend(comptime metal: type) type {
             @memcpy(buffer.contents()[0..bytes.len], bytes);
             return buffer;
         }
+        /// A buffer over caller memory (whole pages of a mapped file) with no copy; the memory outlives the buffer.
+        pub fn wrap(self: *Self, bytes: []u8) !Buffer {
+            try self.check();
+            return self.device.bufferNoCopy(bytes.ptr, bytes.len, metal.ResourceOptions.shared);
+        }
+        /// Load-time placement straight into a shared buffer that no queued work reads yet.
+        pub fn fill(self: *Self, to: Buffer, offset: usize, bytes: []const u8) !void {
+            try self.span(to, offset, bytes.len);
+            @memcpy(to.contents()[offset..][0..bytes.len], bytes);
+        }
         /// A retained command buffer owns the immutable staging buffer after its blit has been encoded.
         pub fn write(self: *Self, to: Buffer, offset: usize, bytes: []const u8) !void {
             try self.span(to, offset, bytes.len);
@@ -86,7 +96,11 @@ pub fn Backend(comptime metal: type) type {
         }
         pub fn drain(self: *Self) !void {
             try self.check();
-            if (self.commands) |commands| return commands.drain();
+            if (self.commands) |commands| {
+                try commands.drain();
+                // The GPU has nothing to do until the host commits again (TF_QWEN4_GPU_WARM fills that gap).
+                return @import("gpu_warm.zig").begin(.idle, 0);
+            }
             const pool = metal.objc.Pool.push();
             defer pool.pop();
             const cb = self.queue.commandBuffer();
