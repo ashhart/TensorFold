@@ -16,6 +16,7 @@ pub fn metalNative(b: *std.Build, target: std.Build.ResolvedTarget, native: *std
     native.addImport("qwen4", family);
 }
 pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
+    @import("qwen4_ngram_fixture.zig").steps(b);
     @import("qwen4_projection_order.zig").steps(b);
     // ReleaseSafe keeps every runtime check and runs this host gate in minutes less than Debug (#2242).
     const core = b.createModule(.{ .root_source_file = b.path("zig/qwen4_core_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -48,7 +49,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     @import("qwen4_cuda_attention_host.zig").wire(b, m);
     m.addCSourceFile(.{ .file = b.path("zig/tests/qwen4/exlr8_host.cpp"), .flags = flags });
     @import("qwen4_exlr8_host.zig").wire(b, m);
+    const ngram_fixture = @import("qwen4_ngram_fixture.zig").host(b, core, family);
+    parent.dependOn(ngram_fixture);
     const exl3_step = b.step("test-qwen4-exl3-host", "Qwen4 EXL3 Mia-AiLab MCG, MUL1 and inline BF16 PLE admission");
+    exl3_step.dependOn(ngram_fixture);
     exl3_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 EXL3"} })).step);
     const preflight_step = b.step("test-qwen4-exlr8-preflight-host", "Selected EXLR8 ownership and named corruption refusals");
     preflight_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 EXLR8 experts: selected", "Qwen4 EXLR8 experts: variant" } })).step);
