@@ -293,3 +293,78 @@ test "stage rounds: a round the target fails fails the step, and the rounds stil
     try std.testing.expectEqual(@as(usize, 0), r.t.flying.items.len);
     try std.testing.expectEqual(@as(usize, 0), r.t.misorders);
 }
+
+/// `gpa` with every block it hands out kept, to tell whether a slice lies in memory this allocator owns.
+const Recorder = struct {
+    blocks: std.ArrayList([]u8) = .empty,
+
+    fn allocator(r: *Recorder) std.mem.Allocator {
+        return .{ .ptr = r, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn owns(r: *const Recorder, bytes: []const u8) bool {
+        if (bytes.len == 0) return false;
+        for (r.blocks.items) |b| if (@intFromPtr(bytes.ptr) >= @intFromPtr(b.ptr) and
+            @intFromPtr(bytes.ptr) < @intFromPtr(b.ptr) + b.len) return true;
+        return false;
+    }
+
+    fn find(r: *Recorder, ptr: [*]u8) *[]u8 {
+        for (r.blocks.items) |*b| if (b.ptr == ptr) return b;
+        unreachable;
+    }
+
+    fn alloc(ptr: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const r: *Recorder = @ptrCast(@alignCast(ptr));
+        r.blocks.ensureUnusedCapacity(gpa, 1) catch return null;
+        const p = gpa.rawAlloc(len, a, ra) orelse return null;
+        r.blocks.appendAssumeCapacity(p[0..len]);
+        return p;
+    }
+
+    fn resize(ptr: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) bool {
+        const r: *Recorder = @ptrCast(@alignCast(ptr));
+        if (!gpa.rawResize(m, a, len, ra)) return false;
+        r.find(m.ptr).* = m.ptr[0..len];
+        return true;
+    }
+
+    fn remap(ptr: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) ?[*]u8 {
+        const r: *Recorder = @ptrCast(@alignCast(ptr));
+        const p = gpa.rawRemap(m, a, len, ra) orelse return null;
+        r.find(m.ptr).* = p[0..len];
+        return p;
+    }
+
+    fn free(ptr: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+        const r: *Recorder = @ptrCast(@alignCast(ptr));
+        const b = r.find(m.ptr);
+        b.* = r.blocks.items[r.blocks.items.len - 1];
+        r.blocks.items.len -= 1;
+        gpa.rawFree(m, a, ra);
+    }
+};
+
+test "stage rounds: a round in flight keeps nothing from the step's arena, which the next step reuses" {
+    var steps: Recorder = .{};
+    defer steps.blocks.deinit(gpa);
+    var r: Rig = undefined;
+    try r.init(true, 2, .whole);
+    defer r.deinit();
+    r.e.arena.deinit();
+    r.e.arena = .init(steps.allocator());
+    for (four) |c| try r.e.addStream(try r.stream(c));
+    for (0..4) |_| {
+        try r.e.step();
+        try std.testing.expectEqual(@as(usize, 1), r.e.stage.count);
+        const o = &r.e.stage.flights[r.e.stage.first].round;
+        const B = std.mem.sliceAsBytes;
+        for ([_][]const u8{ B(o.entries), B(o.plans), B(o.windows), B(o.out) }) |x| try std.testing.expect(!steps.owns(x));
+        for (o.windows, o.out) |w, v| {
+            for ([_][]const u8{ B(w.tokens), B(w.positions), B(w.masks), B(v.sampled), B(v.drafts), B(v.rows) }) |x|
+                try std.testing.expect(!steps.owns(x));
+        }
+    }
+    try r.finish();
+    try std.testing.expectEqual(@as(usize, 0), r.t.misorders);
+}
