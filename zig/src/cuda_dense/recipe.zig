@@ -3,6 +3,8 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 
+pub const PromptAttention = enum { tiled, segmented, segmented_pair, segmented_pair_reuse };
+
 /// A dense GQA decoder's sizes, read from its checkpoint's config before the weights load.
 pub const Geometry = struct {
     hidden: usize,
@@ -19,7 +21,7 @@ pub const Geometry = struct {
     theta: ?f64 = null, // 1-D RoPE base (rope.zig's inverse frequencies on the device); null: no rotary positions
     inv_freq: ?[]const f32 = null, // the reference's own inverse frequencies, when its pow is not correctly rounded
     /// Use the same segmented FP32 attention in prefill and verified windows.
-    prompt_attention: enum { tiled, segmented, segmented_pair } = .tiled,
+    prompt_attention: PromptAttention = .tiled,
 
     pub fn qWidth(g: Geometry) usize {
         return g.heads * g.head_dim;
@@ -76,7 +78,8 @@ pub fn attentionShape(g: Geometry) error{ UnsupportedDenseHeadDim, UnsupportedDe
     if (g.head_dim != 64 and g.head_dim != 128) return error.UnsupportedDenseHeadDim;
     if (g.kv_heads == 0 or g.heads % g.kv_heads != 0 or g.group() > max_group) return error.UnsupportedDenseGroup;
     const group_n = g.group();
-    if (g.prompt_attention == .segmented_pair and (g.head_dim != 128 or group_n != 6))
+    if ((g.prompt_attention == .segmented_pair or g.prompt_attention == .segmented_pair_reuse) and
+        (g.head_dim != 128 or group_n != 6))
         return error.UnsupportedDenseGroup;
     for (instances) |in| if (in.d == g.head_dim and group_n % in.hpc == 0) return .{
         .pattn = in.symbol,

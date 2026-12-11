@@ -2,14 +2,21 @@
 #ifndef PAIR_VLANE
 #define PAIR_VLANE 0
 #endif
+#ifndef PAIR_TILE
+#define PAIR_TILE pair_tile
+#endif
 
 namespace {
 
 // Only a block-uniform branch may select this body. Both arms execute the same barriers and shuffles.
 template <bool Full>
-__device__ __forceinline__ void pair_tile(
+__device__ __forceinline__ void PAIR_TILE(
     const __nv_bfloat16* kc, const __nv_bfloat16* vc,
+#ifdef PAIR_REUSE_KV
+    const float (&qs)[12][128], uint32_t (&kv)[TILE * 66], float (&ps)[12][TILE],
+#else
     const float (&qs)[12][128], uint32_t (&kw)[TILE][66], uint32_t (&vw)[TILE][64], float (&ps)[12][TILE],
+#endif
     int64_t page, int tile, int key0, int hk, int HK, float scale, bool paired, int limit0, int limit1,
     float& m, float& den, float (&o)[8]) {
     constexpr int D = 128, G = 6, T = 192;
@@ -22,8 +29,12 @@ __device__ __forceinline__ void pair_tile(
         const int j = i / (D / 2), w = i % (D / 2);
         if (Full || key0 + j < limit1) {
             const int64_t at = page + (static_cast<int64_t>(tile + j) * HK + hk) * D;
+#ifdef PAIR_REUSE_KV
+            kv[j * 66 + w] = reinterpret_cast<const uint32_t*>(kc + at)[w];
+#else
             kw[j][w] = reinterpret_cast<const uint32_t*>(kc + at)[w];
             vw[j][w] = reinterpret_cast<const uint32_t*>(vc + at)[w];
+#endif
         }
     }
     __syncthreads();
@@ -32,7 +43,11 @@ __device__ __forceinline__ void pair_tile(
 #pragma unroll 4
     for (int w = 0; w < D / 2; w += 2) {
         if (!Full && key0 + key >= limit1) break;
+#ifdef PAIR_REUSE_KV
+        const uint2 kk = *reinterpret_cast<const uint2*>(&kv[key * 66 + w]);
+#else
         const uint2 kk = *reinterpret_cast<const uint2*>(&kw[key][w]);
+#endif
         const float k0 = lo(kk.x), k1 = hi(kk.x), k2 = lo(kk.y), k3 = hi(kk.y);
 #pragma unroll
         for (int h = 0; h < 4; ++h) {
@@ -53,6 +68,16 @@ __device__ __forceinline__ void pair_tile(
     }
     __syncthreads();
 
+#ifdef PAIR_REUSE_KV
+    // Scores have finished reading K. Stage V before the softmax's existing closing barrier.
+    for (int i = t; i < TILE * (D / 2); i += T) {
+        const int j = i / (D / 2), w = i % (D / 2);
+        if (Full || key0 + j < limit1) {
+            const int64_t at = page + (static_cast<int64_t>(tile + j) * HK + hk) * D;
+            kv[i] = reinterpret_cast<const uint32_t*>(vc + at)[w];
+        }
+    }
+#endif
     float sc[4];
 #pragma unroll
     for (int u = 0; u < 4; ++u) sc[u] = ps[group][lane + 16 * u];
@@ -78,7 +103,11 @@ __device__ __forceinline__ void pair_tile(
     const int visible = Full ? TILE : min(TILE, limit - key0);
     for (int j = 0; j < visible; ++j) {
         const float p = ps[group][j];
+#ifdef PAIR_REUSE_KV
+        const uint4 v = *reinterpret_cast<const uint4*>(&kv[j * 64 + 4 * (lane ^ PAIR_VLANE)]);
+#else
         const uint4 v = *reinterpret_cast<const uint4*>(&vw[j][4 * (lane ^ PAIR_VLANE)]);
+#endif
         const uint32_t vv[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
         for (int e = 0; e < 4; ++e) {
@@ -102,7 +131,13 @@ extern "C" __global__ void __launch_bounds__(192) PAIR_CHUNK(
     int NQ, int H, int HK, int NCH, float scale, int rows) {
     constexpr int D = 128, G = 6, NG = 2 * G, T = NG * 16;
     __shared__ __align__(16) float qs[NG][D];
+#ifdef PAIR_REUSE_KV
+    __shared__ __align__(16) uint32_t kv[TILE * (D / 2 + 2)];
+#define PAIR_STORAGE kv
+#else
     __shared__ __align__(16) uint32_t kw[TILE][D / 2 + 2], vw[TILE][D / 2];
+#define PAIR_STORAGE kw, vw
+#endif
     __shared__ float ps[NG][TILE];
     const int row0 = 2 * blockIdx.x, hk = blockIdx.y, t = threadIdx.x;
     const bool paired = row0 + 1 < rows;
@@ -123,10 +158,10 @@ extern "C" __global__ void __launch_bounds__(192) PAIR_CHUNK(
         for (int tile = 0; tile < PAGE && c * PAGE + tile < limit1; tile += TILE) {
             const int key0 = c * PAGE + tile;
             if (paired && key0 + TILE <= limit0)
-                pair_tile<true>(sg.KC[0], sg.VC[0], qs, kw, vw, ps, page, tile, key0, hk, HK, scale,
+                PAIR_TILE<true>(sg.KC[0], sg.VC[0], qs, PAIR_STORAGE, ps, page, tile, key0, hk, HK, scale,
                                 paired, limit0, limit1, m, den, o);
             else
-                pair_tile<false>(sg.KC[0], sg.VC[0], qs, kw, vw, ps, page, tile, key0, hk, HK, scale,
+                PAIR_TILE<false>(sg.KC[0], sg.VC[0], qs, PAIR_STORAGE, ps, page, tile, key0, hk, HK, scale,
                                  paired, limit0, limit1, m, den, o);
         }
         if (!real || c * PAGE >= limit) continue;
@@ -144,3 +179,6 @@ extern "C" __global__ void __launch_bounds__(192) PAIR_CHUNK(
 
 #undef PAIR_CHUNK
 #undef PAIR_VLANE
+#undef PAIR_TILE
+#undef PAIR_STORAGE
+#undef PAIR_REUSE_KV
