@@ -68,13 +68,16 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     step.dependOn(owned_step);
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
+    b.step("test-qwen4-frames-default-host", "Default frame constructor and host allocation identity").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 frames: default"} })).step);
     const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
     mapped_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 mapped admission:", "Qwen4 mapped engine:" } })).step);
     const inventory = b.createModule(.{ .root_source_file = b.path("zig/qwen4_metal_inventory_host.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = inventory })).step);
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
-    b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
+    b.step("test-qwen4-frames-record-host", "Main backend frame call and byte oracle").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames: unset replay"} })).step);
+    const state_step = b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation");
+    state_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
     const kv_pages_step = b.step("test-qwen4-kv-pages-host", "Opt-in Qwen4 KV page layout, TF_QWEN4_KV_PAGES refusals, paged plan and page runs; unset keeps Plan.make");
     kv_pages_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 KV pages:"} })).step);
     kv_pages_step.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/kv_pages.zig"), b.path("zig/src/families/qwen4/kv_pages_test.zig"), b.path("zig/src/families/qwen4/kv_runs.zig"), b.path("zig/src/families/qwen4/kv_runs_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/qwen4_core_host.zig") }, .check = true }).step);

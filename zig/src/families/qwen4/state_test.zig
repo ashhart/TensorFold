@@ -130,3 +130,7 @@ test "Qwen4 frames: missing rows, cancellation, phase, capacity and failed drain
     try s.close();
     try std.testing.expectEqual(@as(usize, 0), b.live);
 }
+
+test {
+    _ = @import("frames_default_test.zig");
+}
