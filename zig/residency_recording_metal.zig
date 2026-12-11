@@ -8,6 +8,7 @@ pub const ResourceUsage = real.ResourceUsage;
 pub const Size = real.Size;
 pub const DispatchType = real.DispatchType;
 pub const phase_trace = real.phase_trace;
+pub const pass_metrics = real.pass_metrics;
 pub const Pipeline = struct {
     id: real.objc.Id,
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
