@@ -54,6 +54,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - EXL3 on Metal: add default-off `TF_EXL3_ROW_SPLIT_K=2..32` for compensated split-K decode. Counts 0 and 1 keep the default path (#7461). Thanks to @EugeneClaw.
 
+- DeepSeek-V4.1 EXL3 on Metal: use larger dense/shared prefill batches while keeping the vocabulary head and exact routed expert calls capped at 16 rows (#7561). Thanks to @EugeneClaw.
+
 - Tests: Windows host tests build and pass again (portable environment setters in the GLM and Q4 PDL tests, an XPU preflight test that no longer pulls in POSIX startup, a race-free image cancellation test) (#7491)
 
 - Inkling 2 on CUDA: DFlash2 prices shared drafting rounds from timed verify forwards and served acceptance rates, and a drafter no longer keeps shared heads the target refused (#7462)

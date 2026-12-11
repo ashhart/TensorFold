@@ -360,20 +360,61 @@ fn moeExl3(x: *const Px, e: mtl.ComputeEncoder, m: *const weights.X3, o: u32) !v
             return;
         }
     }
-    var t = o;
-    while (t < x.b) : (t += pipelines.exl3.max_rows) {
-        const rows = @min(pipelines.exl3.max_rows, x.b - t);
-        const call: ex.Call = .{ .rows = rows, .k = H, .n = W, .experts = c.experts, .topk = K };
-        const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, t, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, t, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
-        ex.plan(&x.p.experts, e, route, call);
-        try pipelines.exl3.experts(p, e, x.at(s.hq2, t, 2 * H), m.experts, route, s.act, s.eout, s.x3, call, c.swiglu_limit);
-        ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, t, 4 * H)), true, call);
-    }
+    try exactExpertCalls(ExactExpert{ .x = x, .e = e, .m = m }, o, x.b, .{ .rows = 0, .k = H, .n = W, .experts = c.experts, .topk = K });
     try cut(x, .experts);
     try pipelines.exl3.gateUp(p, e, sh[0], sh[2], x.at(s.hq2, o, 2 * H), x.at(s.sact, o, 2 * W), x.at(s.sactq, o, 2 * W), R, c.swiglu_limit, s.x3);
     try x.x3Proj(e, sh[1], x.at(s.sactq, o, 2 * W), x.at(s.sout, o, 2 * H), R, false);
     cl.join(x.p, e, x.at(s.yr, o, 4 * H), x.at(s.sout, o, 2 * H), x.at(s.mout, o, 2 * H), R * H);
     try cut(x, .shared);
+}
+
+/// The production fallback's expert Calls; a recorder can consume the same calls without a device.
+pub fn exactExpertCalls(consumer: anytype, start: u32, end: u32, shape: ex.Call) !void {
+    var t = start;
+    while (t < end) : (t += pipelines.exl3.xe_max_rows) {
+        var call = shape;
+        call.rows = @min(pipelines.exl3.xe_max_rows, end - t);
+        try consumer.emit(t, call);
+    }
+}
+
+const ExactExpert = struct {
+    x: *const Px,
+    e: mtl.ComputeEncoder,
+    m: *const weights.X3,
+
+    pub fn emit(z: @This(), t: u32, call: ex.Call) !void {
+        const x = z.x;
+        const e = z.e;
+        const s = x.s;
+        const H = call.k;
+        const K = call.topk;
+        const p = if (x.p.x3) |*q| q else return error.Exl3PipelinesMissing;
+        const route: ex.Route = .{ .ids = cv(ex.Ref, x.at(s.picks, t, 4 * K)), .weights = cv(ex.Ref, x.at(s.wts, t, 4 * K)), .slots = cv(ex.Ref, s.plan[0]), .nslots = cv(ex.Ref, s.plan[1]), .pairs = cv(ex.Ref, s.plan[2]), .where = cv(ex.Ref, s.plan[3]) };
+        ex.plan(&x.p.experts, e, route, call);
+        try pipelines.exl3.experts(p, e, x.at(s.hq2, t, 2 * H), z.m.experts, route, s.act, s.eout, s.x3, call, x.c.swiglu_limit);
+        ex.combine(&x.p.experts, e, cv(ex.Ref, s.eout), route, cv(ex.Ref, s.ones), cv(ex.Ref, x.at(s.yr, t, 4 * H)), true, call);
+    }
+};
+
+test "EXL3 exact prompt caller: fast-disabled and rejected-layout segments use expert-sized Calls" {
+    const Recorder = struct {
+        next: u32,
+        calls: usize = 0,
+        pub fn emit(r: *@This(), at: u32, call: ex.Call) !void {
+            try std.testing.expectEqual(r.next, at);
+            try ex.check(call);
+            try std.testing.expect(call.rows >= 1 and call.rows <= 16);
+            r.next += call.rows;
+            r.calls += 1;
+        }
+    };
+    for ([_]u32{ 17, 33, 256, 257 }) |rows| for ([_]u32{ 0, 19 }) |offset| {
+        var r: Recorder = .{ .next = offset };
+        try exactExpertCalls(&r, offset, offset + rows, .{ .rows = 0 });
+        try std.testing.expectEqual(offset + rows, r.next);
+        try std.testing.expectEqual(@as(usize, (rows + 15) / 16), r.calls);
+    };
 }
 
 /// Routed experts of rows [o, b) on the decode row kernels, ps.expert_rows a launch.
