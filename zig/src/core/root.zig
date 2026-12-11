@@ -157,6 +157,7 @@ test {
     _ = diffusion;
     _ = runtime_lora;
     _ = quant.gptq;
+    _ = quant.pack_quantized;
     _ = nvfp4_rows;
     _ = route_ref;
     _ = nvfp4_csf;
