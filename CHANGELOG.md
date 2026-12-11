@@ -32,7 +32,7 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Intel XPU Flash Next: opt-in `XPU_PLE_ASYNC=1` overlaps host PLE staging with GPU work through two double-buffered slabs (off by default) (#7482). Thanks to @tolewis.
 
-- Flash Next on CUDA, EXL3: experimental opt-in `TF_FLASHNEXT_EXL3_FULL_PACK=1` serves a full EXL3 pack with pooled expert lines in pinned host memory, MTP drafting and expert-parallel TP=2. Experts reduce in one fixed F64 tree rounded once to F32, so TP=1 and TP=2 are built to give the same tokens; current-source TP=2, MTP and cache device receipts are still pending. The pack is qualified on sm_120 only; another device, sm_121 included, needs `TF_FLASHNEXT_EXL3_ARCH=unqualified` and carries no claim. Unset or `0`, every existing loader, kernel image and launch is unchanged (#1442). Thanks to @BlivionIaG.
+- Flash Next on CUDA, EXL3: experimental opt-in `TF_FLASHNEXT_EXL3_FULL_PACK=1` serves a full EXL3 pack with pooled expert lines in pinned host memory, MTP drafting and expert-parallel TP=2. Experts reduce in one fixed F64 tree rounded once to F32, so TP=1 and TP=2 are built to give the same tokens; current-source TP=2, MTP and cache device receipts are still pending. It serves only on sm_120 unless `TF_FLASHNEXT_EXL3_ARCH=unqualified` is set, which another device (sm_121 included) needs; no device, sm_120 included, is qualified by a current-source run yet. Unset or `0`, every existing loader, kernel image and launch is unchanged (#1442). Thanks to @BlivionIaG.
 
 - Hexagon Gemma 4 E4B: layer 0 query and key RoPE are checked byte for byte against an ordered binary32 reference (#7474). Thanks to @tgerighty.
 
