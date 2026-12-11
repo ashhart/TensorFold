@@ -154,3 +154,18 @@ test "GLM gather post: TF_GLM_ROCE_FUSE=1 on only one TP2 rank is refused by nam
     };
     try std.testing.expectEqual(Mismatch{ .field = .roce_fuse, .rank = 1 }, mismatch(&all).?);
 }
+
+test "GLM gather post: opt-in keeps the main rank wire layout and default word" {
+    try std.testing.expectEqual(@as(usize, 360), @sizeOf(Fingerprint));
+    try std.testing.expectEqual(@as(usize, 104), @offsetOf(Fingerprint, "roce_wide"));
+    try std.testing.expectEqual(@as(usize, 160), @offsetOf(Fingerprint, "gather_post"));
+    try std.testing.expectEqual(@as(usize, 164), @offsetOf(Fingerprint, "bits"));
+    try std.testing.expectEqual(@as(usize, 168), @offsetOf(Fingerprint, "capacity"));
+    try std.testing.expectEqual(@as(usize, 200), @offsetOf(Fingerprint, "config"));
+    try std.testing.expectEqual(@as(usize, 328), @offsetOf(Fingerprint, "prefill_trace"));
+    const off = Fingerprint.of(2, 0, .{}, 8192, true, @splat(0), @splat(0), hashBytes("/same"));
+    try std.testing.expectEqual(@as(u32, 33), off.layout);
+    try std.testing.expectEqual(@as(u32, 1), off.gather_post);
+    const on = Fingerprint.of(2, 0, .{ .roce_fuse = true }, 8192, true, @splat(0), @splat(0), hashBytes("/same"));
+    try std.testing.expectEqual(@as(u32, 3), on.gather_post);
+}

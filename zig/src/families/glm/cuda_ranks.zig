@@ -314,7 +314,6 @@ pub const Fingerprint = extern struct {
     max_videos: u32 = 0,
     max_frames: u32 = 0,
     roce_multi: u32 = 0, // TF_GLM_ROCE_MULTI: every rank opens the borrowed wire or none does (a lone rank would wait on it)
-    roce_fuse: u32 = 0, // TF_GLM_ROCE_FUSE: the whole-window posts fuse only where every rank enabled TP2 RoCE fusion
     roce_wide: u32 = 0, // TF_ROCE=1: three ranks or more split the drafter MLP and gather by RoCE, or none does
     draft_split: u32 = 0, // TF_GLM_DRAFT_SPLIT=1: three ranks or more split the drafter MLP, or none does
     index_share: u32 = 0, // TF_GLM_INDEX_SHARE: every rank puts a shared window's streams in one order, or none does
@@ -371,7 +370,6 @@ pub const Fingerprint = extern struct {
             .mtp = @intFromBool(mtp),
             .mtp_chain = @intFromBool(s.mtp_chain),
             .roce_multi = @intFromBool(s.roce_multi),
-            .roce_fuse = @intFromBool(s.roce_fuse),
             .roce_wide = @intFromBool(s.roce_wide and world >= 3), // two ranks ask by default, so a lone TF_ROCE=1 there is no difference
             .draft_split = @intFromBool(s.draft_split and world >= 3), // two ranks split whatever it says
             .index_share = @intFromBool(s.index_share),
@@ -384,7 +382,7 @@ pub const Fingerprint = extern struct {
             .kept_slot = @intFromBool(s.kept_slot),
             .l2pf = s.l2pf.words(),
             .shared_expert = @intFromBool(s.shared_expert),
-            .gather_post = @intFromBool(s.gather_post),
+            .gather_post = @as(u32, @intFromBool(s.gather_post)) | (@as(u32, @intFromBool(s.roce_fuse)) << 1),
             .bits = @as(u32, s.dense_bits) << 8 | s.head_bits,
             .capacity = capacity,
             .heat_high = if (s.heat) |b| b.high_c else 0,
@@ -405,6 +403,7 @@ pub fn mismatch(all: []const Fingerprint) ?Mismatch {
     for (all, 0..) |f, r| {
         if (f.layout != all[0].layout) return .{ .field = .layout, .rank = r };
         if (f.rank != r) return .{ .field = .rank, .rank = r };
+        if ((f.gather_post ^ all[0].gather_post) & 2 != 0) return .{ .field = .roce_fuse, .rank = r };
         const fields = .{ "kv8", "pages", "kv_split", "prompt_fixed_k", "world", "tiled", "dsa_columns", "split", "kda_wide", "kda_pad", "kv_live_half", "pieces", "pair", "pair_experts", "prefill_overlap", "layers", "mtp", "mtp_chain", "vision", "video_tokens", "max_images", "max_videos", "max_frames", "roce_multi", "roce_wide", "draft_split", "index_share", "dflash2_one_sync", "kv_host", "solo", "index_nan", "keep_seqs", "kept_slot", "l2pf", "shared_expert", "gather_post", "bits", "capacity", "heat_high", "heat_low", "kv_host_gib", "config", "program", "checkpoint", "prefill_trace" };
         inline for (fields) |name| {
             if (!std.mem.eql(u8, std.mem.asBytes(&@field(f, name)), std.mem.asBytes(&@field(all[0], name))))
