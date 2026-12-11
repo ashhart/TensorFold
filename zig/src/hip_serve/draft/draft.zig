@@ -73,8 +73,8 @@ pub const max_streams = 16;
 /// A stream's context and the ring it owns.
 pub const Owned = struct { buf: hip.DeviceBuffer, ctx: Ctx };
 
-/// Wall time the drafter's calls took (each ends on the host; a hold waits for its drafts).
-pub const Times = struct { absorbs: usize = 0, absorb_ns: u64 = 0, holds: usize = 0, hold_ns: u64 = 0 };
+/// Wall time and shortlist/widening counters for the drafter's calls (each hold waits for its drafts).
+pub const Times = struct { absorbs: usize = 0, absorb_ns: u64 = 0, holds: usize = 0, hold_ns: u64 = 0, narrow_frames: u64 = 0, wide_frames: u64 = 0, widened_streams: u64 = 0 };
 
 pub const Draft = struct {
     gpa: std.mem.Allocator,
@@ -189,6 +189,10 @@ pub const Draft = struct {
 
     pub fn deinit(d: *Draft) void {
         d.t.stream.synchronize() catch {};
+        if (d.times.holds > 0) std.log.info(
+            "dflash2 hip: holds={d} narrow={d} wide={d} widened={d} graphs captured={d} replayed={d} rounds={d}",
+            .{ d.times.holds, d.times.narrow_frames, d.times.wide_frames, d.times.widened_streams, d.graphs.captured, d.graphs.replayed, d.graphs.rounds },
+        );
         d.graphs.deinit();
         var it = d.streams.valueIterator();
         while (it.next()) |o| d.drop(o.*);
@@ -205,6 +209,13 @@ pub const Draft = struct {
         d.gpa.destroy(d);
     }
 
+    /// Overrides whether frame graph capture/replay runs, returning the prior setting.
+    pub fn setGraphs(d: *Draft, enabled: bool) bool {
+        const prev = d.t.graphs;
+        d.t.graphs = enabled;
+        return prev;
+    }
+
     fn net(d: *const Draft) frame.Net {
         return .{ .c = d.c, .w = &d.w, .m = .{ .embed = d.t.embed, .head = d.t.head }, .act = d.t.act };
     }
@@ -215,16 +226,7 @@ pub const Draft = struct {
         var o = d.t.ops(&arena);
         o.stream = hip.counting;
         const fake = arena.base;
-        try frame.absorb(o, d.net(), .{
-            .taps = fake,
-            .tap_rows = 1,
-            .start = 0,
-            .rows = null,
-            .n = absorb_rows,
-            .put = 0,
-            .pos = fake,
-            .ring = fake,
-        });
+        try frame.absorb(o, d.net(), .{ .taps = fake, .tap_rows = 1, .start = 0, .rows = null, .n = absorb_rows, .put = 0, .pos = fake, .ring = fake });
         const most = arena.peak;
         arena.reset();
         _ = try frame.forward(o, d.net(), d.layout, fake, d.frame_streams, d.c.block, false);
@@ -286,15 +288,7 @@ pub const Draft = struct {
     }
 
     /// Target rows from position `start` of a tap ring of `tap_rows` rows into the context (`rows`: start + rows[i]).
-    pub fn absorbRows(
-        d: *Draft,
-        ctx: *Ctx,
-        taps: u64,
-        tap_rows: usize,
-        start: u64,
-        n: usize,
-        rows: ?[]const u32,
-    ) !void {
+    pub fn absorbRows(d: *Draft, ctx: *Ctx, taps: u64, tap_rows: usize, start: u64, n: usize, rows: ?[]const u32) !void {
         if (rows) |rs| if (rs.len != n or n > d.c.window) return error.BadDraftRows;
         if (n == 0) return;
         const span = context.open(ctx, start, n, d.c.window);
@@ -368,6 +362,8 @@ pub const Draft = struct {
         }
         try hip.raw.upload(d.scalars_dev, l.segs, st[l.segs..][0 .. @sizeOf(context.Segment) * items.len], s);
         d.queued = true;
+        const narrow = d.isNarrow(contexts);
+        if (narrow) d.times.narrow_frames += 1 else d.times.wide_frames += 1;
         const out = try frame.dispatch(&d.graphs, d.t.graphs, &d.queued, .{
             .stream = d.t.stream,
             .arena = &d.arena,
@@ -377,7 +373,7 @@ pub const Draft = struct {
             .dev = d.scalars_dev.base(),
             .streams = items.len,
             .block = block,
-            .narrow = d.isNarrow(contexts),
+            .narrow = narrow,
         });
         const rows = items.len * (block - 1);
         try d.fetch(l.top_ids, out.top_ids, 4 * rows * c.topk);
@@ -425,17 +421,7 @@ pub const Draft = struct {
     // the Drafter contract
 
     pub fn drafter(d: *Draft) dr.Drafter {
-        return .{ .ptr = d, .vtable = &.{
-            .taps = tapsFn,
-            .facts = factsFn,
-            .open = openFn,
-            .absorb = absorbFn,
-            .hold = holdFn,
-            .held = heldFn,
-            .release = releaseFn,
-            .tree = treeFn,
-            .chances = chancesFn,
-        } };
+        return .{ .ptr = d, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .tree = treeFn, .chances = chancesFn } };
     }
 
     fn cast(p: *anyopaque) *Draft {
@@ -489,7 +475,9 @@ pub const Draft = struct {
             const start = try absorbStart(it, d.c.n_taps * d.c.hidden * 2, dtype);
             const n = if (it.rows) |rs| rs.len else it.features.rows;
             try d.absorbRows(&o.ctx, it.features.buffer, d.t.taps.rows, start, n, it.rows);
+            const was_widened = o.ctx.widen.widened;
             o.ctx.widen.observeSlice(it.follow);
+            if (!was_widened and o.ctx.widen.widened) d.times.widened_streams += 1;
         }
     }
 

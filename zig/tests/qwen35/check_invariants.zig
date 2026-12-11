@@ -138,16 +138,27 @@ fn lanesSet(c: *Ctx, set: []const u8, prompts: []const ids_file.Prompt) void {
     }
 }
 
-/// `graph` ran with the engine's graphs; the same job again with every round eager.
+/// `graph` ran with the engine's graphs; the same job again with every target and drafter round eager.
 fn graphs(c: *Ctx, name: []const u8, job: Session.Job, graph: Session.Done) void {
     if (!c.e.o.graphs) return c.report.skip(name, "graphs are off");
     if (graph.replayed == 0) return c.report.skip(name, "no round of the run replayed a graph");
     c.e.o.graphs = false;
     defer c.e.o.graphs = true;
+    const had_draft_graphs = if (c.session.draft) |d| d.setGraphs(false) else false;
+    defer if (c.session.draft) |d| {
+        _ = d.setGraphs(had_draft_graphs);
+    };
     const eager = c.session.run(c.arena, job) catch |err| return c.report.broke(name, err);
+    if (eager.draft_rounds != 0 or eager.draft_captured != 0 or eager.draft_replayed != 0) {
+        return c.report.fail(name, "eager run used drafter graphs (rounds={d} captured={d} replayed={d})", .{ eager.draft_rounds, eager.draft_captured, eager.draft_replayed });
+    }
     var buf: [160]u8 = undefined;
     if (differ(graph, eager, &buf)) |why| return c.report.fail(name, "{s}", .{why});
-    c.report.pass(name, "{d} rounds replayed, {d} tokens", .{ graph.replayed, graph.tokens() });
+    if (c.session.draft != null) {
+        c.report.pass(name, "{d} rounds replayed, drafter {d} captured ({d} total) / {d} replayed of {d} frames (eager 0/0), {d} tokens", .{ graph.replayed, graph.draft_captured, graph.draft_total_captured, graph.draft_replayed, graph.draft_rounds, graph.tokens() });
+    } else {
+        c.report.pass(name, "{d} rounds replayed, {d} tokens", .{ graph.replayed, graph.tokens() });
+    }
 }
 
 /// Each long prompt again, extended by its reply, on the caches the first run kept, against a run with none kept.
