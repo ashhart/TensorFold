@@ -35,11 +35,9 @@ pub const Pipes = struct {
     }
 
     pub fn loadWith(device: mtl.Device, opts: LoadOptions) !Pipes {
-        var rows = try x3.Pipelines.load(device);
+        var rows = try x3.Pipelines.loadWith(device, .{ .split_k = opts.split_k });
         errdefer rows.deinit();
-        const want = if (rows.row_split != null and rows.row_reduce != null) opts.split_k else 0;
-        if (want > x3.max_split_k) return error.InvalidExl3SplitK;
-        rows.split_k = want;
+        if (rows.split_k > x3.max_split_k) return error.InvalidExl3SplitK;
         // One partials buffer for the widest served shape: 32768 columns x at most max_split_k slices x 2 floats.
         if (rows.split_k > 1) {
             const widest: u32 = 32768;
