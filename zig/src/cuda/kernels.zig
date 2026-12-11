@@ -253,3 +253,32 @@ pub const train_attn: []const u8 = if (available) &Blob("fatbin_train_attn").byt
 pub const flashnext_train: []const u8 = if (available) &Blob("fatbin_flashnext_train").bytes else &.{};
 pub const attn_train: []const u8 = if (available) &Blob("fatbin_attn_train").bytes else &.{};
 pub const qwen27_train: []const u8 = if (available) &Blob("fatbin_qwen27_train").bytes else &.{};
+
+/// Return the canonical fatbin basename for any hot Thor/FlashNext embedded image (used by
+/// `TF_THOR_FATBIN_DIR` runtime hot-swap so `.cu` edits rebuild in seconds without relinking Zig).
+pub fn nameOf(image: []const u8) ?[]const u8 {
+    if (!available or image.len == 0) return null;
+    const entries = [_]struct { name: []const u8, blob: []const u8 }{
+        .{ .name = "thor_experts", .blob = thor_experts },
+        .{ .name = "thor_lane", .blob = thor_lane },
+        .{ .name = "thor_gdn", .blob = thor_gdn },
+        .{ .name = "thor_hc", .blob = thor_hc },
+        .{ .name = "thor_select", .blob = thor_select },
+        .{ .name = "thor_attn", .blob = thor_attn },
+        .{ .name = "thor_union", .blob = thor_union },
+        .{ .name = "thor_scores", .blob = thor_scores },
+        .{ .name = "flashnext_batch", .blob = flashnext_batch },
+        .{ .name = "flashnext_hc", .blob = flashnext_hc },
+        .{ .name = "flashnext_mtp", .blob = flashnext_mtp },
+        .{ .name = "flashnext_attn", .blob = flashnext_attn },
+        .{ .name = "flashnext_gdn", .blob = flashnext_gdn },
+        .{ .name = "qwen4_hc", .blob = qwen4_hc },
+        .{ .name = "qwen4_ple", .blob = qwen4_ple },
+        .{ .name = "qwen4_gdn", .blob = qwen4_gdn },
+        .{ .name = "qmmf", .blob = qmmf },
+    };
+    for (entries) |e| {
+        if (e.blob.len == image.len and e.blob.ptr == image.ptr) return e.name;
+    }
+    return null;
+}
