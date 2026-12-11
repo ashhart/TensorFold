@@ -175,6 +175,7 @@ pub const glm_kda: []const u8 = if (available) &Blob("fatbin_glm_kda").bytes els
 pub const exl3_linear: []const u8 = if (available) &Blob("fatbin_exl3_linear").bytes else &.{};
 pub const exl3_experts: []const u8 = if (available) &Blob("fatbin_exl3_experts").bytes else &.{};
 pub const exl3_candidate: []const u8 = if (available) &Blob("fatbin_exl3_candidate").bytes else &.{};
+pub const exl3_promptd: []const u8 = if (available) &Blob("fatbin_exl3_promptd").bytes else &.{};
 pub const tfq3: []const u8 = if (available) &Blob("fatbin_tfq3").bytes else &.{};
 pub const tfq3_moe: []const u8 = if (available) &Blob("fatbin_tfq3_moe").bytes else &.{};
 pub const tfq4: []const u8 = if (available) &Blob("fatbin_tfq4").bytes else &.{};

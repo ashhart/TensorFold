@@ -28,7 +28,7 @@ CUDA also checks Flash Next's EXL3 deep prefill: its rotate and gate-up pass (`t
 its down pass (`tf_exl3pf_down`), on rows of ten routed picks and the shared expert at 1 to 1,408 rows, each bit-equal
 to the grouped decode form of `exl3_experts` it replaces (the planted control runs the gate-up pass against a decode
 form with the other SwiGLU roundings); gate 4 runs zero trellis words, whose one dyadic weight makes every dot an exact
-FP32 integer. Its dense prompt tile (`exl3_candidate.cu`'s `tf_exl3_promptd_0`, `_1` and `_2`, one a codebook) is
+FP32 integer. Its dense prompt tile (`exl3_promptd.cu`'s `tf_exl3_promptd_0`, `_1` and `_2`, one a codebook) is
 bit-equal to `linear_body` at 1 to 2,048 rows (the 64-row block's and the 256-row chunk's edges included) at every
 width of 1 to 8 bits, on each form `plan()` gives (a K split or none, 4 or 8 warps) and on a family's fixed plans (one
 split of 4 warps, two of 8); gate 4 runs all-ones states, one weight at every width, where an fp16 sum overflows. Four

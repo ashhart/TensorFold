@@ -348,6 +348,7 @@ pub const Dense = struct {
     z: ?memory.DeviceBuffer = null, // the split partials, 128 rows at most
     candidate_mod: ?Module = null,
     candidate_k: ?candidate.Kernels = null,
+    promptd: ?@import("exl3_promptd.zig").Promptd = null, // loaded by the first promptExact only
     implementation: enum { reference, tiles } = .reference,
     counters: ?memory.DeviceBuffer = null, // per pass and block: zeroed on the calls' stream, reset by the kernel
 
@@ -356,6 +357,7 @@ pub const Dense = struct {
     }
 
     pub fn unload(de: *Dense) void {
+        if (de.promptd) |*p| p.unload();
         if (de.candidate_k) |*k| k.deinit();
         if (de.candidate_mod) |*m| m.unload();
         de.lin.unload();
@@ -430,15 +432,8 @@ pub const Dense = struct {
         return m;
     }
 
-    /// Prompt rows on the tensor units with `matmul`'s bytes: the decode kernel's rotation, chains and epilogue.
-    pub fn promptExact(de: *Dense, s: Stream, w: Weight, x: u64, rows: usize, y: u64, yd: DType) !void {
-        const m = try candidateWeight(w);
-        if (yd == .f16) return error.CandidateFormat;
-        const p = planOf(w);
-        if (variantIndex(w.halves, w.codebook, p.wk) == null) return error.UnsupportedExl3Width;
-        try de.candidates(w.k);
-        return de.candidate_k.?.promptExact(s, de.lin.rot_in, x, m, y, rows, yd == .f32, p.sk, p.wk);
-    }
+    /// Prompt rows on the tensor units with `matmul`'s bytes, from exl3_promptd's own image (deep prefill only).
+    pub const promptExact = @import("exl3_promptd.zig").promptExact;
 
     /// Loads the candidate module's kernels (fp16 rotated rows for inputs up to `k_in`) if not loaded wide enough.
     pub fn candidates(de: *Dense, k_in: usize) !void {
