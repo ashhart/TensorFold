@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Intel XPU Flash Next: opt-in `XPU_GDN_CHUNK=1` runs GDN prefill as chunked WY with DPAS3 kernels for prompts of 64 rows or more (off by default; changes some tokens when on) (#7483). Thanks to @tolewis.
+
 - Intel XPU Flash Next: the MoE head kernel waits for every work-item to finish reading an expert group count before any increments it (#7480). Thanks to @tolewis.
 
 - Tables whose length had to match their rows (environment settings, kernel-contract records) now take it from their rows, so two pull requests that each add a row no longer break the build together.
