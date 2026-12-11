@@ -241,6 +241,7 @@ inline void tf_exl3_fast_moe128_general_r1(const device half* x, const device uc
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h6_r4, 6, 1)
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h5_r4, 5, 2)
 TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h8_r4, 8, 3)
+TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h4_r4, 4, 4)
 
 [[kernel, max_total_threads_per_threadgroup(512)]] void tf_exl3_fast_moe128_other(
     const device half* x [[buffer(0)]],
@@ -254,7 +255,7 @@ TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h8_r4, 8, 3)
     uint3 tg [[threadgroup_position_in_grid]]) {
   constexpr uint KW = 2u;
   threadgroup float red_buf[KW * 128u];
-  const TfMoeJob job = plan->jobs[plan->off[4] + tg.y];
+  const TfMoeJob job = plan->jobs[plan->off[5] + tg.y];
   const TfExl3FastExpert desc = descriptors[job.expert];
   const uint nb = tg.x * 128u;
   const uint width = desc.reserved != 0u ? desc.reserved : a.n;

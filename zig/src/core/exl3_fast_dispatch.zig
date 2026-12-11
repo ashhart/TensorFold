@@ -1,8 +1,8 @@
 //! Host-only chip-aware dispatch helpers for pure Metal 3.2 EXL3 fast kernels (`moe128` vs 16-col `W=8`).
 const std = @import("std");
 
-/// Maximum ungrouped decode/verify row count on the fast EXL3 MoE path (18 rows = 108 slots at topk=6).
-pub const ungrouped_fast_max_rows: u32 = 18;
+/// Maximum ungrouped decode/verify row count on the fast EXL3 MoE path (64 rows = 384 slots at topk=6).
+pub const ungrouped_fast_max_rows: u32 = 64;
 /// Default ungrouped row cap when the fast indirect-bucketed EXL3 MoE path is inactive.
 pub const ungrouped_default_max_rows: u32 = 7;
 /// Narrow-N threshold (columns) below which 16-col narrow dense kernels saturate GPU cores better than 128-col fused.
@@ -48,7 +48,7 @@ pub fn preferMoe128(device_name: []const u8, generation: u32, override: ?bool) b
     return isApple10OrNewer(device_name, generation);
 }
 
-/// Ungrouped routed-MoE row cap: 18 rows when fast indirect-bucketed EXL3 MoE is active, else 7 (unless overridden).
+/// Ungrouped routed-MoE row cap: 64 rows when fast indirect-bucketed EXL3 MoE is active, else 7 (unless overridden).
 pub fn ungroupedMaxRows(fast_active: bool, override: ?u32) u32 {
     if (override) |v| return v;
     return if (fast_active) ungrouped_fast_max_rows else ungrouped_default_max_rows;
@@ -139,7 +139,7 @@ test "chip-aware moe128 auto-dispatch across M5 Max, M5 Ultra, M4 Max, M3 Ultra,
 }
 
 test "ungrouped row threshold and split helpers" {
-    try std.testing.expectEqual(@as(u32, 18), ungroupedMaxRows(true, null));
+    try std.testing.expectEqual(@as(u32, 64), ungroupedMaxRows(true, null));
     try std.testing.expectEqual(@as(u32, 7), ungroupedMaxRows(false, null));
     try std.testing.expectEqual(@as(u32, 12), ungroupedMaxRows(true, 12));
     try std.testing.expectEqual(@as(?usize, 0), fastHalvesIdx(6));
