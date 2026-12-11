@@ -13,6 +13,8 @@ const Entry = struct {
     ctx: dspark.Context,
     held: [model.window_rows]u32 = undefined,
     count: usize = 0,
+    reach: [model.window_rows]f64 = undefined, // each held draft's chance of landing, the drafts before it included
+    greedy: bool = false, // the held block's stream draws greedy (a sampled one gives no chances)
 };
 
 pub const Drafter = struct {
@@ -20,6 +22,7 @@ pub const Drafter = struct {
     x: dspark.Draft,
     entries: std.AutoHashMapUnmanaged(*Stream, *Entry) = .empty,
     step_ms: f64 = 0, // a hold's ms over the block's drafts (time): the depth rule prices a block as all of them
+    chances: bool = false, // the confidence head prices greedy verify rows (TF_ERNIE55_CONFIDENCE)
 
     /// A hold on a window of random taps, in ms: the median of 5 after a first (as ernie5_5-dspark times it).
     pub fn time(out: *Drafter, io: std.Io) !f64 {
@@ -68,7 +71,7 @@ pub const Drafter = struct {
     }
 
     pub fn drafter(out: *Drafter) dr.Drafter {
-        return .{ .kind = "DSpark", .ptr = out, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+        return .{ .kind = "DSpark", .ptr = out, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn, .chances = chancesFn } };
     }
 
     fn cast(ptr: *anyopaque) *Drafter {
@@ -95,6 +98,7 @@ pub const Drafter = struct {
             .fixed_block = true, // every depth runs the same block
             .stream_bytes = out.streamBytes(),
             .prefill_warm_last_row = true, // the context reads the prompt's last row's taps alone, not its follow
+            .chances = out.chances,
         };
     }
 
@@ -136,9 +140,27 @@ pub const Drafter = struct {
             const e = out.entries.get(item.stream) orelse return error.DraftStreamUnknown;
             if (item.lanes != null or item.depth == 0 or item.depth > out.x.rows or item.position != e.ctx.end + 1)
                 return error.DSparkHoldGeometry;
+            e.greedy = out.chances and item.stream.sampling == null;
+            out.x.score = e.greedy; // a sampled stream's block scores nothing
             try out.x.block(&e.ctx, item.pending, e.held[0..out.x.rows]);
             e.count = item.depth;
+            if (e.greedy) {
+                var reach: f64 = 1;
+                for (e.reach[0..out.x.rows], out.x.chance) |*r, p| {
+                    reach *= p;
+                    r.* = reach;
+                }
+            }
         }
+    }
+
+    /// Each held draft's chance of landing, the drafts before it included: a greedy stream's (sampled: none).
+    fn chancesFn(ptr: *anyopaque, s: *Stream, dest: []f64) anyerror!bool {
+        const out = cast(ptr);
+        const e = out.entries.get(s) orelse return false;
+        if (!e.greedy or e.count == 0 or dest.len > e.count) return false;
+        @memcpy(dest, e.reach[0..dest.len]);
+        return true;
     }
 
     fn heldFn(ptr: *anyopaque, streams: []const *Stream, dest: []const []u32) anyerror!void {
