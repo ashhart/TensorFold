@@ -192,8 +192,7 @@ pub fn scanImage(v11: c.VkPhysicalDeviceVulkan11Properties, shaders: Shaders) []
     return if (scanFolds(v11)) shaders.finite_logits_sg orelse shaders.finite_logits else shaders.finite_logits;
 }
 
-/// TF_VULKAN_FINITE_LOGITS_SG: unset or 0 keeps the tree on every device; 1 publishes the
-/// subgroup image so a device with compute-stage basic and arithmetic ops takes the fold.
+/// Unset or 0 keeps the tree; TF_VULKAN_FINITE_LOGITS_SG=1 admits the compute basic/arithmetic subgroup image.
 pub fn scanOptIn(raw: ?[]const u8) error{InvalidEnvironment}!bool {
     return environment.value(bool, "TF_VULKAN_FINITE_LOGITS_SG", raw, false);
 }
@@ -203,8 +202,7 @@ pub fn scanOptInProcess() bool {
     return scanOptIn(environment.rawText("TF_VULKAN_FINITE_LOGITS_SG")) catch @panic("TF_VULKAN_FINITE_LOGITS_SG must be 0 or 1");
 }
 
-/// The subgroup image a production bundle publishes: present only under the opt-in, so an
-/// unset or zero flag keeps the tree and `scanImage` still falls back when the caps are absent.
+/// Only the opt-in publishes a subgroup image; scanImage retains capability and null-image fallback.
 pub fn bundleScan(sg: ?[]align(4) const u8, opt_in: bool) ?[]align(4) const u8 {
     return if (opt_in) sg else null;
 }
