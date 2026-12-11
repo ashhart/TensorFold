@@ -65,6 +65,9 @@ test "shuffle32 needs compute-stage basic and shuffle ops and a 32-lane span" {
     v11.subgroupSupportedStages = c.VK_SHADER_STAGE_COMPUTE_BIT;
     v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
     try std.testing.expect(!shuffle32(.{}, v11, v13));
+    // BASIC without SHUFFLE must retain the original image as well.
+    v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT;
+    try std.testing.expect(!shuffle32(.{}, v11, v13));
     // A 64-lane default that can run at 8 lanes and cannot be pinned keeps the tree.
     v11.subgroupSupportedOperations = c.VK_SUBGROUP_FEATURE_BASIC_BIT | c.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
     v11.subgroupSize = 64;
@@ -96,4 +99,8 @@ test "qwen4 HC mix shuffles inside each 32-lane subgroup span" {
     const mix = src[start..end];
     try std.testing.expect(std.mem.indexOf(u8, mix, "const uint group_base = gl_SubgroupInvocationID & ~31u;") != null);
     try std.testing.expect(std.mem.indexOf(u8, mix, "subgroupShuffle(widened, group_base + lane)") != null);
+}
+
+test {
+    _ = @import("norm_order_test.zig");
 }
