@@ -75,9 +75,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     b.step("test-qwen4-ane-host", "Qwen4 ANE default-off logits and explicit sharing policy without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "ANE policy:", "ANE share default-off:" } })).step);
     const state = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/state_test.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "core", .module = core }} });
     b.step("test-qwen4-state-host", "Qwen4 frame rollback, reset and KV-capacity preservation").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = state, .filters = &.{"Qwen4 frames:"} })).step);
-    const kv_pages_step = b.step("test-qwen4-kv-pages-host", "Opt-in Qwen4 KV page layout, TF_QWEN4_KV_PAGES refusals and paged plan; unset keeps Plan.make");
+    const kv_pages_step = b.step("test-qwen4-kv-pages-host", "Opt-in Qwen4 KV page layout, TF_QWEN4_KV_PAGES refusals, paged plan and page runs; unset keeps Plan.make");
     kv_pages_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 KV pages:"} })).step);
-    kv_pages_step.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/kv_pages.zig"), b.path("zig/src/families/qwen4/kv_pages_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig") }, .check = true }).step);
+    kv_pages_step.dependOn(&b.addFmt(.{ .paths = &.{ b.path("zig/build/qwen4.zig"), b.path("zig/src/families/qwen4/kv_pages.zig"), b.path("zig/src/families/qwen4/kv_pages_test.zig"), b.path("zig/src/families/qwen4/kv_runs.zig"), b.path("zig/src/families/qwen4/kv_runs_test.zig"), b.path("zig/src/families/qwen4/qwen4.zig"), b.path("zig/qwen4_core_host.zig") }, .check = true }).step);
     const widths_root = b.createModule(.{ .root_source_file = b.path("zig/qwen4_prefill_widths_host.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true, .imports = &.{.{ .name = "qwen4", .module = m }} });
     const widths = b.step("test-qwen4-prefill-widths-host", "Existing adapter fixture counts Metal prompt passes and excludes CUDA and verify");
     for ([_]*std.Build.Module{ m, widths_root }) |root| widths.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"Qwen4 lanes:"} })).step);

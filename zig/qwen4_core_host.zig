@@ -43,3 +43,4 @@ pub const draft_ops = @import("draft_ops");
 pub const bf16_topk_gpu = @import("bf16_topk_gpu");
 pub const dflash_checkpoint = @import("src/core/dflash_checkpoint.zig");
 pub const bf16_round = @import("bf16_round");
+pub const kv_pool = @import("src/core/kv_pool.zig"); // the opt-in paged KV runs claim from the real pool
