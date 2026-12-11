@@ -392,5 +392,5 @@ per-stream launches. The bytes equal the per-stream launches': `tf-cuda-test fla
 `TF_FLASHNEXT_EXL3_FULL_PACK=1` selects the full-pack EXL3 loader, expert offload, TP and MTP paths.
 It defaults to 0; the existing routed-expert EXL3 loader, TFQ3 and ModelOpt selection remain the default.
 The full-pack path serves the published Flash Next geometry; Qwen4 geometry does not select it.
-Existing architecture refusals remain: `TF_FLASHNEXT_EXL3_ARCH=unqualified` permits a device outside the qualified
-architecture without claiming qualification. Host tests and compile checks do not establish device exactness or speed.
+Existing architecture refusals remain: a full pack serves on sm_120 only, and `TF_FLASHNEXT_EXL3_ARCH=unqualified`
+permits another device without a claim; no device, sm_120 included, is qualified by a current-source run yet. Host tests and compile checks do not establish device exactness or speed.

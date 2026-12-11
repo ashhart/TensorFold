@@ -1,11 +1,11 @@
-//! EXL3 Flash Next runs on sm_120 only; other compute capabilities are refused until their gates have been run on them.
+//! EXL3 Flash Next serves on sm_120 only unless overridden; no device has passed its gates on this source yet.
 const std = @import("std");
 const cuda = @import("cuda");
 
-/// The one compute capability (10 * major + minor) this family's EXL3 path is qualified on: Blackwell sm_120.
+/// The one compute capability (10 * major + minor) this family's EXL3 path serves on without the override: sm_120.
 pub const qualified: u32 = 120;
 
-pub const message = "Flash Next EXL3 (expert offload, TP=2) is qualified on sm_120 only; this device is sm_{d}: " ++
+pub const message = "Flash Next EXL3 (expert offload, TP=2) serves on sm_120 only; this device is sm_{d}: " ++
     "serve an NVFP4 or BF16 Flash Next checkpoint, or set TF_FLASHNEXT_EXL3_ARCH=unqualified to try it without a claim";
 
 /// Whether a device of `capability` may serve an EXL3 pack; `override` is TF_FLASHNEXT_EXL3_ARCH=unqualified.
