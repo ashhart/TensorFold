@@ -19,6 +19,8 @@ pub const fp8 = @import("fp8.zig");
 pub const nvfp4 = @import("nvfp4.zig");
 /// AutoGPTQ v1 weights (4-bit symmetric groups of 128) and their fp64 reference; host only, as `fp8`.
 pub const gptq = @import("gptq.zig");
+/// compressed-tensors' pack-quantized int4/int8 weights and their exact BF16 values; host only, as `gptq`.
+pub const pack_quantized = @import("pack_quantized.zig");
 pub const widen = @import("widen.zig");
 /// EXL3 trellis matrices on a device (no Format: the backend reads them as stored).
 pub const exl3 = @import("exl3.zig");

@@ -1,0 +1,72 @@
+//! Nanbeige4.3-3B INT4: every packed projection expanded by the shared reader against a BF16 reference checkpoint.
+const std = @import("std");
+const core = @import("core");
+const check = @import("check.zig");
+
+const pq = core.quant.pack_quantized;
+
+const projections = [_][]const u8{
+    "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+    "mlp.gate_proj",    "mlp.up_proj",      "mlp.down_proj",
+};
+const shapes = [_][2]usize{
+    .{ 6144, 3072 },  .{ 1024, 3072 },  .{ 1024, 3072 },  .{ 3072, 6144 },
+    .{ 10752, 3072 }, .{ 10752, 3072 }, .{ 3072, 10752 },
+};
+
+/// Modules whose expansion differs from the reference's bytes, by each plant; `none` must stay 0.
+const Count = struct { none: usize = 0, field_order: usize = 0, zeros_transposed: usize = 0, twos_complement: usize = 0 };
+
+/// tf-cuda-test nanbeige43-decode INT4_DIR REF_DIR: REF_DIR holds `{module}.weight` BF16 decoded outside TensorFold.
+pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
+    if (args.len != 2) {
+        std.debug.print("usage: tf-cuda-test nanbeige43-decode INT4_DIR REF_DIR\n", .{});
+        return error.MissingArgument;
+    }
+    const a = gpu.gpa;
+    const path = try std.fs.path.join(a, &.{ args[0], "config.json" });
+    defer a.free(path);
+    const json = try std.Io.Dir.cwd().readFileAlloc(gpu.io, path, a, .limited(1 << 20));
+    defer a.free(json);
+    const root = try std.json.parseFromSlice(std.json.Value, a, json, .{});
+    defer root.deinit();
+    var why: pq.Why = .{};
+    var config = (try pq.config(a, root.value.object, &why)) orelse return error.NotPackQuantized;
+    defer config.deinit();
+    var q = try core.Checkpoint.openModel(a, gpu.io, args[0]);
+    defer q.close();
+    var ref = try core.Checkpoint.openModel(a, gpu.io, args[1]);
+    defer ref.close();
+    const out = try a.alloc(u16, 10752 * 3072);
+    defer a.free(out);
+    var n = Count{};
+    var by_bits = [2]usize{ 0, 0 };
+    var modules: usize = 0;
+    for (0..22) |layer| for (projections, shapes) |part, shape| {
+        var name: [96]u8 = undefined;
+        const module = try std.fmt.bufPrint(&name, "model.layers.{d}.{s}", .{ layer, part });
+        const scheme = config.schemeOf(module) orelse return error.ModuleNotQuantized;
+        const h = pq.read(&q, module, scheme, shape[0], shape[1], &why) catch |err| {
+            std.log.err("{s}", .{why.text()});
+            return err;
+        };
+        var wname: [112]u8 = undefined;
+        const want = try ref.expect(try std.fmt.bufPrint(&wname, "{s}.weight", .{module}), .bf16, &shape);
+        const got = out[0 .. shape[0] * shape[1]];
+        inline for (@typeInfo(Count).@"struct".fields) |f| {
+            try pq.expandPlanted(h, @field(pq.Plant, f.name), got);
+            if (!std.mem.eql(u8, std.mem.sliceAsBytes(got), want.bytes)) @field(n, f.name) += 1;
+        }
+        by_bits[@intFromBool(scheme.bits == 8)] += 1;
+        modules += 1;
+    };
+    const asym = by_bits[0];
+    std.debug.print("decode: {d} modules ({d} int4 g32 asymmetric, {d} int8 g128 symmetric)\n", .{ modules, asym, by_bits[1] });
+    std.debug.print("SUMMARY decode: {d}/{d} bit-identical to the reference; plants differ: field_order {d}/{d}, " ++
+        "zeros_transposed {d}/{d} (int4), twos_complement {d}/{d}\n", .{
+        modules - n.none,  modules, n.field_order, modules, n.zeros_transposed, asym,
+        n.twos_complement, modules,
+    });
+    if (n.none != 0 or n.field_order != modules or n.zeros_transposed != asym or n.twos_complement != modules)
+        return error.DecodeMismatch;
+}

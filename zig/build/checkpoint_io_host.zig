@@ -25,6 +25,8 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget) void {
             .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{ "sparse index:", "nvfp4 store:", "sparse topology:", "index rows:" } })).step);
         if (mode == .debug) b.step("test-gptq-reader-host", "The shared GPTQ reader on a synthetic checkpoint, against binary64 (core/quant/gptq.zig)")
             .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{"gptq:"} })).step);
+        if (mode == .debug) b.step("test-pack-quantized-host", "The shared compressed-tensors pack-quantized reader (core/quant/pack_quantized.zig)")
+            .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{"pack-quantized:"} })).step);
         if (mode == .debug) b.step("test-artifact-resolution-host", "Pinned target/proposal tuple resolution before model replacement")
             .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = core, .filters = &.{"artifact resolution"} })).step);
         if (mode == .debug) b.step("test-expert-stripes-host", "Multi-disk expert stripes, exact fallback and restart accounting without a GPU")
