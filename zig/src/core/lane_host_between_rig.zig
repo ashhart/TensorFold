@@ -15,7 +15,7 @@ pub const Op = enum(u8) { prefill_step = 1, prefill, first, queue, verify, relea
 const op_count = 16;
 
 /// Oracle controls: each alters one observation, and the digest must then differ from main's.
-pub const Control = enum { none, omit_queue, feed_value, split_verify, omit_release, verify_position };
+pub const Control = enum { none, omit_queue, feed_value, split_verify, omit_release, verify_position, step_error };
 
 /// One prompt call as the backend got it: the prompt's lead token, rows before and after, max_rows as passed.
 pub const Call = struct { lead: u32, from: u32, to: u32, cap: u32, failed: bool = false };
@@ -137,7 +137,11 @@ pub const Rig = struct {
     /// An error return: the operation and the error's name (its value is not stable across builds).
     fn failed(r: *Rig, op: Op, e: anyerror) void {
         r.trace.update(&[_]u8{@backingInt(op) + 64});
-        r.trace.update(@errorName(e));
+        const observed = if (op == .prefill_step and r.control == .step_error) changed: {
+            r.controlled = true;
+            break :changed error.OracleObservedError;
+        } else e;
+        r.trace.update(@errorName(observed));
         r.note(&.{});
     }
 
@@ -198,7 +202,10 @@ pub const Rig = struct {
     fn prefillStep(ptr: *anyopaque, s: *Stream, max_rows: u32) anyerror!bool {
         const r = self(ptr);
         _ = r.noteCall(.prefill_step, &.{ r.ord(s), leadOf(s), s.prompt_len, s.fill_at.load(.monotonic), s.cached, max_rows });
-        const done_ = try r.prefillStepIn(ptr, s, max_rows);
+        const done_ = r.prefillStepIn(ptr, s, max_rows) catch |e| {
+            r.failed(.prefill_step, e);
+            return e;
+        };
         r.more(u64, &.{@intFromBool(done_)});
         return done_;
     }

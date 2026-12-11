@@ -16,11 +16,11 @@ const failing_lead = 101;
 /// The script's backend path: stepped chunks, whole prompts (no prefill_step), or a pass that finds 300 rows restored.
 const Variant = struct { name: []const u8, stepped: bool = true, restore: u32 = 0, events: u64, digest: u64 };
 
-/// Each variant's trace on main b56cacea87, unset and 0 alike, as tools/zig/prefill_between_oracle.py printed it.
+/// Each variant's trace on main a2543e1c2b, unset and 0 alike, as tools/zig/prefill_between_oracle.py printed it.
 const variants = [_]Variant{
-    .{ .name = "stepped", .events = 1822, .digest = 0xcba06c2e902571cb },
-    .{ .name = "whole", .stepped = false, .events = 1520, .digest = 0x5ff35c46e3b6e589 },
-    .{ .name = "restored", .restore = 300, .events = 1784, .digest = 0xf7051f148b2d317b },
+    .{ .name = "stepped", .events = 1823, .digest = 0xbc73cd8edd0a452c },
+    .{ .name = "whole", .stepped = false, .events = 1520, .digest = 0x6c339c2219ab999e },
+    .{ .name = "restored", .restore = 300, .events = 1785, .digest = 0xbf855ed3e64b6710 },
 };
 
 const Script = struct {
@@ -54,7 +54,9 @@ const Script = struct {
                 r.more(u8, f.message);
                 r.more(u32, f.stats.prefill_widths);
                 r.more(bool, f.stats.prefill_raised);
-                r.more(u64, &.{ f.stats.loop_period orelse 0, @intFromBool(f.stats.loop_period != null), f.stats.memory_version orelse 0, @intFromBool(f.stats.prompt_cache != null) });
+                r.more(u8, f.stats.telemetry_json);
+                r.more(u64, &.{ f.stats.remote_prefix, f.stats.pulled_prefix, f.stats.loop_period orelse 0, @intFromBool(f.stats.loop_period != null), f.stats.memory_version orelse 0, @intFromBool(f.stats.memory_version != null), @intFromBool(f.stats.prompt_cache != null) });
+                if (f.stats.prompt_cache) |why| r.more(u64, &.{ @backingInt(why.reason), why.shared, why.resumed });
             },
         }
     }
@@ -173,6 +175,74 @@ fn runControlled(c: rig_file.Control, script: *Script, rig: *Rig, got: []u32) !u
     rig.control_at = 3;
     script.* = .{ .rig = rig };
     return scripted(null, variants[0], script, got);
+}
+
+test "prefill between: oracle: stepped error identity changes only the observation" {
+    var plain_rig: Rig = undefined;
+    var plain: Script = undefined;
+    var plain_ends: [256]u32 = undefined;
+    const n = try run(null, variants[0], &plain, &plain_rig, &plain_ends);
+    defer plain_rig.target.deinit();
+    defer plain.deinit();
+    var rig: Rig = undefined;
+    var changed: Script = undefined;
+    var got: [256]u32 = undefined;
+    const m = try runControlled(.step_error, &changed, &rig, &got);
+    defer rig.target.deinit();
+    defer changed.deinit();
+    try std.testing.expect(rig.controlled);
+    try std.testing.expect(rig.trace.final() != plain_rig.trace.final());
+    try std.testing.expectEqual(plain_rig.events, rig.events);
+    try std.testing.expectEqualSlices(u64, &plain_rig.ops, &rig.ops);
+    try std.testing.expectEqualSlices(u32, plain_ends[0..n], got[0..m]);
+    for (1..ids) |id| {
+        try std.testing.expectEqual(plain.reasons[id], changed.reasons[id]);
+        try std.testing.expectEqualSlices(u32, plain.tokens[id].items, changed.tokens[id].items);
+    }
+}
+
+fn finishDigest(stats: api.Stats) u64 {
+    var rig: Rig = .init(std.testing.allocator);
+    defer rig.target.deinit();
+    var script: Script = .{ .rig = &rig };
+    defer script.deinit();
+    const event: api.Event = .{ .finished = .{ .reason = .length, .stats = stats } };
+    Script.event(&script, 1, &event);
+    return rig.trace.final();
+}
+
+test "prefill between: oracle: finish telemetry bytes are observed" {
+    try std.testing.expect(finishDigest(.{ .telemetry_json = "{}" }) != finishDigest(.{ .telemetry_json = "[]" }));
+}
+
+test "prefill between: oracle: finish remote prefix is observed" {
+    try std.testing.expect(finishDigest(.{}) != finishDigest(.{ .remote_prefix = 1 }));
+}
+
+test "prefill between: oracle: finish pulled prefix is observed" {
+    try std.testing.expect(finishDigest(.{}) != finishDigest(.{ .pulled_prefix = 1 }));
+}
+
+test "prefill between: oracle: finish memory version distinguishes null and present zero" {
+    try std.testing.expect(finishDigest(.{}) != finishDigest(.{ .memory_version = 0 }));
+}
+
+test "prefill between: oracle: finish prompt cache reason is observed" {
+    const a: api.Stats = .{ .prompt_cache = .{ .reason = .cold, .shared = 1, .resumed = 0 } };
+    const b: api.Stats = .{ .prompt_cache = .{ .reason = .none, .shared = 1, .resumed = 0 } };
+    try std.testing.expect(finishDigest(a) != finishDigest(b));
+}
+
+test "prefill between: oracle: finish prompt cache shared rows are observed" {
+    const a: api.Stats = .{ .prompt_cache = .{ .reason = .cold, .shared = 1, .resumed = 0 } };
+    const b: api.Stats = .{ .prompt_cache = .{ .reason = .cold, .shared = 2, .resumed = 0 } };
+    try std.testing.expect(finishDigest(a) != finishDigest(b));
+}
+
+test "prefill between: oracle: finish prompt cache resumed rows are observed" {
+    const a: api.Stats = .{ .prompt_cache = .{ .reason = .none, .shared = 1, .resumed = 0 } };
+    const b: api.Stats = .{ .prompt_cache = .{ .reason = .none, .shared = 1, .resumed = 1 } };
+    try std.testing.expect(finishDigest(a) != finishDigest(b));
 }
 
 test "prefill between: on, the script's replies, reasons and the long prompt's fill ends equal off's" {
