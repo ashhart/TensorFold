@@ -1,0 +1,42 @@
+# Qwen4 Metal small-row decode kernels
+
+Two opt-in switches on Metal, both set on both arms: `TF_WO_SPLIT=1` and `TF_QWEN4_EXPERT_BLOCKS=1`.
+Main ignores `TF_QWEN4_EXPERT_BLOCKS` on M5 and does not read `TF_WO_SPLIT`, so its arm runs the default kernels.
+
+- Machine: Apple M5 Max, 40-core GPU, 128 GB, macOS 27, Xcode 27.2 Metal toolchain, Zig 0.17.0, `-Dcpu=native`.
+- Checkpoint: `TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@ecc9af014a43f7fe9d2774f008dae816544dfce4`.
+- Server: `tensorfold-native serve MODEL --prompt-cache-gib 0 --parallel 4`, one server at a time, temperature 0.
+- Base: main `77bd229122cdb13f4c0b0372fe4611f147197b2f`.
+
+## Performance receipts
+
+`perf-receipt.json` (plain) and `perf-receipt-draft.json` (MTP drafts, with the drafted-equals-plain check) are
+`tools/perf_receipt.py run --pairs 2` on this branch's code head; both pass `verify`. Each prompt's tokens are equal on
+both arms. The logprobs prompt is skipped on both arms because Qwen4 refuses logprobs.
+
+## Benches in `raw/`
+
+Measured against an earlier head of this branch, `783ffec67a0d52a722aff55622851976520308cf`, whose kernels and
+dispatch are the same as the final head's; later commits change only the switch's registry scope and description,
+tests and documentation. Runs alternate base, head, head, base.
+
+- `decode-*.json`: `tools/bench_openai.py --tokens 256 --reps 3 --temperatures 0`.
+- `concurrent-*.json`: `tools/bench_concurrent.py --tokens 256 --reps 3 --temperatures 0 --levels 1,4 --alone --serial`.
+  Every reply equals its run alone and `"draft": false`; token hashes are the same on base and head.
+- `prefill-*.json`: `tools/bench_xpu_context.py` cold 2,048, 8,192, 32,768 and 65,504-token prompts with
+  `--context 65536`, one run an arm.
+
+| Cell | Base | Head |
+| --- | --- | --- |
+| Decode, code, 1 stream (tok/s) | 24.4, 24.3 | 71.4, 57.5 |
+| Decode, code, 4 streams (aggregate tok/s) | 43.0, 42.7 | 131.8, 108.1 |
+| Decode, chat, 1 stream (tok/s) | 20.6, 20.4 | 65.2, 62.6 |
+| Decode, chat, 4 streams (aggregate tok/s) | 41.4, 41.1 | 113.4, 111.2 |
+| Cold TTFT, 2,048 tokens (s) | 17.8 | 15.1 |
+| Cold TTFT, 8,192 tokens (s) | 70.6 | 64.4 |
+| Cold TTFT, 32,768 tokens (s) | 275.6 | 263.9 |
+| Cold TTFT, 65,504 tokens (s) | 545.5 | 542.6 |
+
+The second head decode run was slower than the first; both base runs agree within 1 %.
+
+Only the M5 Max ran this. M1 to M4 are not run.
