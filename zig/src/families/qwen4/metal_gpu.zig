@@ -223,13 +223,7 @@ pub fn Gpu(comptime M: type) type {
             g.drop();
         }
         pub fn enableQ8(g: *Self, a: std.mem.Allocator) void {
-            if (comptime Bf16 != void) if (g.bf16) |*b| {
-                b.enableQ8(a, g.backend.device);
-                return;
-            };
-            if (comptime Q8 != void) if (g.q8 == null) {
-                g.q8 = Q8.load(a, g.backend.device);
-            };
+            fast_ops.enableQ8(Bf16, Q8, g, a);
         }
         pub fn begin(g: *Self) !void {
             try g.backend.commands.?.begin();
