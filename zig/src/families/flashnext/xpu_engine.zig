@@ -81,7 +81,7 @@ pub const Engine = struct {
         errdefer gpa.destroy(e);
         const cap_in = @max(@as(usize, o.busy_rows), @as(usize, o.solo_rows));
         const runner = try fwd.Runner.initTp(gpa, io, dir, o.context, o.tp, o.mtp and o.drafter == null, cap_in, o.host_cache, o.ctrl_fast, o.tp_sp_hc);
-        runner.host_cache_fast = o.host_cache_fast;
+        try host_cache.configureFast(runner, o.host_cache_fast);
         if (o.drafter) |dd| runner.loadDrafter(dd, o.dflash2_tap_mixed, o.df2_shortlist, o.df2_tp_topk, o.df2_async) catch |err| {
             std.log.err("the DFlash2 drafter in {s} did not load: {s}", .{ dd, @errorName(err) });
             runner.deinit();
@@ -128,7 +128,7 @@ pub const Engine = struct {
 
     pub fn cacheName(e: *const Engine) []const u8 {
         if (!e.r.host_cache) return "vram";
-        return if (e.r.host_cache_fast) "host-fast" else "host";
+        return if (host_cache.fast.enabled(e.r)) "host-fast" else "host";
     }
 
     pub fn maxDrafts(e: *const Engine) u32 {

@@ -52,7 +52,6 @@ pub const Runner = struct {
     draft_ids: []u32 = &.{},
     has_mtp: bool = false,
     host_cache: bool = false,
-    host_cache_fast: bool = false,
     tp_hc_fuse: bool = false,
     tp_sp_hc: bool = false,
     df: ?*dflash2.Drafter = null, // --drafter: DFlash2 drafter on rank 0 (TP 1, 2 or 4)
@@ -185,6 +184,7 @@ pub const Runner = struct {
     }
 
     pub fn deinit(r: *Runner) void {
+        @import("xpu_host_cache_fast.zig").deinit(r);
         r.syncAll() catch {};
         @import("xpu_gdn_chunk.zig").deinitRunner(r);
         ple_async.deinitRunner(r);
