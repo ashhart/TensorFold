@@ -513,7 +513,11 @@ test "flashnext: default indexer dispatch stays bit-exact with fp32 on gfx11/gfx
 test "flashnext: opt-in bf16 wmma tree, plain, and prefill scores match bit-for-bit" {
     const t = try Rig.open(1 << 22);
     defer t.close();
-    if (t.kind() != 2 or !t.on.fnx_tree.has_wmma) return error.SkipZigTest;
+    const caps = @import("../caps.zig");
+    const kernels = @import("../kernels.zig");
+    const chip = caps.Caps.of(kernels.arch).?;
+    if (t.kind() != 2 or chip.matrix == .none) return error.SkipZigTest;
+    try std.testing.expect(t.on.fnx_tree.has_wmma);
     var rng: rig.Rng = .{ .state = 0x909 };
     const heads = 4;
     const dims = 128;
