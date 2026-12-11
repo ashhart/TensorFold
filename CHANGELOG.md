@@ -24,6 +24,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - DeepSeek-V4.1 Metal: split prompt command buffers before the Metal 4 constants limit, so long prompts no longer fail on that cap (#7486). Thanks to @EugeneClaw.
 
+- DeepSeek-V4.1 EXL3 on Metal: expand planner capacity while preserving default prompt chunking and generic H=4 arithmetic, retain full-width expert IDs, and check exact routed outputs (#7558). Thanks to @EugeneClaw.
+
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
 
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).

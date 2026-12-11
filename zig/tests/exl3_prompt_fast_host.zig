@@ -1,0 +1,114 @@
+//! Default selectors and arithmetic are checked against the supplied main, not approximate serial error.
+const std = @import("std");
+const t = std.testing;
+const lane = @import("family").exl3_lane;
+const fast = @import("exl3_proj").exl3_fast;
+const baseline = @import("baseline");
+fn read(name: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(t.io, name, t.allocator, .limited(1 << 20));
+}
+test "EXL3 fast default: caller chunks preserve frozen-main topk 6 and 8 boundaries" {
+    try t.expectEqual(@as(u32, 18), fast.dispatch.ungroupedMaxRows(true, null));
+    for ([_]u32{ 6, 8 }) |topk| {
+        const cap: u32 = if (topk == 6) 18 else 14;
+        try t.expectEqual(cap, lane.fastMaxRows(topk));
+        for ([_]u32{ 13, 14, 15, 17, 18, 19, 47, 48, 49, 63, 64, 65, 257 }) |total| {
+            var at: u32 = 19;
+            while (at < 19 + total) {
+                const rows = @min(lane.fastMaxRows(topk), 19 + total - at);
+                try t.expectEqual(@min(cap, 19 + total - at), rows);
+                try t.expect(rows * topk * 2 <= 224);
+                at += rows;
+            }
+            try t.expectEqual(19 + total, at);
+        }
+    }
+}
+test "EXL3 fast default: full-width planner IDs and exact H4 bucket bodies" {
+    const s = try read("zig/kernels/metal/core/exl3_fast_moe.metal");
+    defer t.allocator.free(s);
+    try t.expect(std.mem.indexOf(u8, s, "threadgroup uint ex_arr[768];") != null);
+    try t.expect(std.mem.indexOf(u8, s, "ex_arr[nj] = ex;") != null);
+    try t.expect(std.mem.indexOf(u8, s, "else if (fast_ok && d.halves == 4u) b = 4u;") != null);
+    try exactBody(s, "tf_exl3_fast_moe");
+    const wide = try read("zig/kernels/metal/core/exl3_fast_moe128.metal");
+    defer t.allocator.free(wide);
+    try exactBody(wide, "tf_exl3_fast_moe128");
+    const record = try read("zig/src/core/contract/dsv41_exl3_fast_records.zig");
+    defer t.allocator.free(record);
+    try t.expect(std.mem.indexOf(u8, record, "moe_plan\", .threads = 32, .tg_memory = 13056") != null);
+}
+fn frozen(name: []const u8, expected: []const u8, planner: bool) !void {
+    const path = try std.mem.concat(t.allocator, u8, &.{ "zig/kernels/metal/core/", name });
+    defer t.allocator.free(path);
+    const text = try read(path);
+    defer t.allocator.free(text);
+    var kept: std.Io.Writer.Allocating = .init(t.allocator);
+    defer kept.deinit();
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var in_plan = false;
+    var in_h4 = false;
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "// H4 exact begin:")) in_h4 = true;
+        if (std.mem.eql(u8, line, "// H4 exact end.")) {
+            in_h4 = false;
+            _ = lines.next();
+            continue;
+        }
+        if (in_h4) continue;
+        if (planner and std.mem.startsWith(u8, line, "struct TfMoePlan {")) in_plan = true;
+        if (planner and std.mem.startsWith(u8, line, "template <uint H, uint W>")) in_plan = false;
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "//") or in_plan or std.mem.startsWith(u8, line, "TF_FAST_MOE_BUCKET_KERNEL(tf_exl3_fast_moe_h4_r4") or std.mem.startsWith(u8, line, "TF_FAST_MOE128_BUCKET_KERNEL(tf_exl3_fast_moe128_h4_r4")) continue;
+        const normalized = try std.mem.replaceOwned(u8, t.allocator, line, "plan->off[5]", "plan->off[4]");
+        defer t.allocator.free(normalized);
+        try kept.writer.writeAll(normalized);
+        if (lines.index != null) try kept.writer.writeByte('\n');
+    }
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(kept.written(), &hash, .{});
+    try t.expectEqualStrings(expected, &std.fmt.bytesToHex(hash, .lower));
+}
+test "EXL3 fast default: every retained compute body equals literal main" {
+    try frozen("exl3_fast_moe.metal", "d346b621842676c530842f704b14ec98c969bdbeab4a18e03bf6765a671246a0", true);
+    try frozen("exl3_fast_moe128.metal", "2a3e49c69efc6a4537d63b14853f98f91b2d3b670cd87bc2392c44b64e1b2352", false);
+}
+test "EXL3 fast default: every single result bit and unequal lengths are rejected" {
+    const original = [_]u8{ 0, 0, 0x80, 0x3f, 0x80, 0x3f };
+    try baseline.requireExact(&original, &original);
+    for (0..original.len * 8) |bit| {
+        var changed = original;
+        changed[bit / 8] ^= @as(u8, 1) << @intCast(bit % 8);
+        try t.expectError(error.DefaultOutputChanged, baseline.requireExact(&original, &changed));
+    }
+    try t.expectError(error.DefaultOutputChanged, baseline.requireExact(&original, original[0..5]));
+}
+
+fn exactBody(text: []const u8, name: []const u8) !void {
+    const a = std.mem.indexOf(u8, text, "// H4 exact begin:").?;
+    const begin = std.mem.indexOfPos(u8, text, a, "[[kernel").?;
+    const end = std.mem.indexOfPos(u8, text, begin, "// H4 exact end.").?;
+    const h4 = try std.mem.concat(t.allocator, u8, &.{ name, "_h4_r4" });
+    defer t.allocator.free(h4);
+    const other = try std.mem.concat(t.allocator, u8, &.{ name, "_other" });
+    defer t.allocator.free(other);
+    const renamed = try std.mem.replaceOwned(u8, t.allocator, text[begin..end], h4, other);
+    defer t.allocator.free(renamed);
+    const normalized = try std.mem.replaceOwned(u8, t.allocator, renamed, "plan->off[4]", "plan->off[5]");
+    defer t.allocator.free(normalized);
+    try t.expect(std.mem.indexOfPos(u8, text, end, normalized) != null);
+}
+
+test "EXL3 fast default: baseline assembles frozen main planner with only the new header ABI" {
+    const fixture = try read("zig/src/core/exl3_fast_main_plan.metal");
+    defer t.allocator.free(fixture);
+    var hash: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(fixture, &hash, .{});
+    try t.expectEqualStrings("66475f584f9d51775cf28a32288f6f1ed6275f8e6a69fc522a9177fadef682bc", &std.fmt.bytesToHex(hash, .lower));
+    const assembled = try baseline.source(t.allocator);
+    defer t.allocator.free(assembled);
+    try t.expectEqual(@as(usize, 1), std.mem.count(u8, assembled, "struct TfMoePlan {"));
+    try t.expect(std.mem.indexOf(u8, assembled, "ind[6][4]") != null);
+    try t.expect(std.mem.indexOf(u8, assembled, "threadgroup uint ex_arr[224];") != null);
+    try t.expect(std.mem.indexOf(u8, assembled, "uint b = 5u;") != null);
+    try t.expect(std.mem.indexOf(u8, assembled, "else if (fast_ok && d.halves == 4u) b = 4u;") == null);
+}
