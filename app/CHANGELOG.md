@@ -3,6 +3,14 @@
 Desktop installers ship under `app-v*` tags. Engine updates follow a separate release schedule.
 See the [engine changelog](../CHANGELOG.md) for engine releases.
 
+## 1.0.2
+
+TensorFold for Mac 1.0.2 bundles TensorFold engine 1.4.2.
+
+- Connect remote MCP servers over Streamable HTTP. Tool images can be included in the next model request when the model supports images.
+- In **Settings → Engine → Advanced**, choose a control vector file, turn it on, and adjust its strength for supported models.
+- MCP discovery and cancellation handle interrupted and oversized responses more reliably.
+
 ## 1.0.1
 
 Mac Desktop bundles TensorFold engine 1.2.8. Windows and Linux builds remain previews.

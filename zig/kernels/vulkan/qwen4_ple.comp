@@ -1,0 +1,131 @@
+#version 460
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+layout(push_constant, std430) uniform Params {
+    uint hidden;
+    uint streams;
+    uint taps;
+    uint dilation;
+    float eps;
+    uint at[7];
+} p;
+
+float widen(uint16_t bits) {
+    return uintBitsToFloat(uint(bits) << 16u);
+}
+
+uint16_t narrow(float value) {
+    if (isnan(value)) return uint16_t(0x7fc0);
+    uint bits = floatBitsToUint(value);
+    return uint16_t((bits + 0x7fffu + ((bits >> 16u) & 1u)) >> 16u);
+}
+
+float rounded(float value) {
+    return widen(narrow(value));
+}
+
+float reciprocalRms(float sum) {
+    precise float mean = sum / float(p.hidden) + p.eps;
+    return 1.0 / sqrt(mean);
+}
+
+#if defined(Q4_PLE_GATE)
+layout(local_size_x = 512) in;
+layout(set = 0, binding = 0, std430) readonly buffer Projections { uint16_t v[]; } proj;
+layout(set = 0, binding = 1, std430) readonly buffer Hidden { uint16_t v[]; } hidden;
+layout(set = 0, binding = 2, std430) readonly buffer KeyGain { float v[]; } key_gain;
+layout(set = 0, binding = 3, std430) readonly buffer QueryGain { float v[]; } query_gain;
+layout(set = 0, binding = 4, std430) readonly buffer ConvGain { float v[]; } conv_gain;
+layout(set = 0, binding = 5, std430) writeonly buffer Gated { uint16_t v[]; } gated;
+layout(set = 0, binding = 6, std430) writeonly buffer Normalized { uint16_t v[]; } normalized;
+
+shared float partial[512];
+
+float orderedSum(float v) {
+    uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint span = 16u; span > 0u; span >>= 1u) {
+        if ((t & 31u) < span) {
+            precise float pair = partial[t] + partial[t + span];
+            partial[t] = pair;
+        }
+        barrier();
+    }
+    precise float total = 0.0;
+    for (uint warp = 0u; warp < 16u; ++warp) total += partial[warp * 32u];
+    barrier();
+    return total;
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint r = gl_WorkGroupID.y;
+    uint stream = gl_WorkGroupID.x;
+    uint wide = p.hidden * p.streams;
+    uint channel = stream * p.hidden;
+    uint packed_row = r * (wide + p.hidden);
+    uint key_row = packed_row + channel;
+    uint value_row = packed_row + wide;
+    uint hidden_row = r * wide + channel;
+
+    float sk = 0.0;
+    float sq = 0.0;
+    for (uint col = t; col < p.hidden; col += 512u) {
+        float k = widen(proj.v[p.at[0] + key_row + col]);
+        float q = widen(hidden.v[p.at[1] + hidden_row + col]);
+        sk = fma(k, k, sk);
+        sq = fma(q, q, sq);
+    }
+    float rk = reciprocalRms(orderedSum(sk));
+    float rq = reciprocalRms(orderedSum(sq));
+    precise float dot = 0.0;
+    for (uint col = t; col < p.hidden; col += 512u) {
+        precise float key = (widen(proj.v[p.at[0] + key_row + col]) * rk) * key_gain.v[p.at[2] + channel + col];
+        precise float query = (widen(hidden.v[p.at[1] + hidden_row + col]) * rq) * query_gain.v[p.at[3] + channel + col];
+        dot += rounded(rounded(key) * rounded(query));
+    }
+    float divided = rounded(rounded(orderedSum(dot)) / sqrt(float(p.hidden)));
+    float gate = rounded(sign(divided) * sqrt(max(abs(divided), 1e-6)));
+    float e = exp(-abs(gate));
+    float sigmoid = rounded((gate < 0.0 ? e : 1.0) / (1.0 + e));
+    float gss = 0.0;
+    for (uint col = t; col < p.hidden; col += 512u) {
+        float g = rounded(sigmoid * widen(proj.v[p.at[0] + value_row + col]));
+        gss = fma(g, g, gss);
+    }
+    float rg = reciprocalRms(orderedSum(gss));
+    for (uint col = t; col < p.hidden; col += 512u) {
+        uint16_t g = narrow(sigmoid * widen(proj.v[p.at[0] + value_row + col]));
+        gated.v[p.at[5] + hidden_row + col] = g;
+        precise float value = (widen(g) * rg) * conv_gain.v[p.at[4] + channel + col];
+        normalized.v[p.at[6] + hidden_row + col] = narrow(value);
+    }
+}
+#elif defined(Q4_PLE_CONV)
+layout(local_size_x = 256) in;
+layout(set = 0, binding = 0, std430) readonly buffer ConvInput { uint16_t v[]; } cin;
+layout(set = 0, binding = 1, std430) readonly buffer ConvWeight { float v[]; } cw;
+layout(set = 0, binding = 2, std430) readonly buffer Gated { uint16_t v[]; } gated;
+layout(set = 0, binding = 3, std430) buffer Hidden { uint16_t v[]; } hidden;
+
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    uint r = gl_WorkGroupID.y;
+    uint wide = p.hidden * p.streams;
+    if (c >= wide) return;
+    float y = 0.0;
+    for (uint tap = 0u; tap < p.taps; ++tap) {
+        uint index = (r + tap * p.dilation) * wide + c;
+        y = fma(cw.v[p.at[1] + c * p.taps + tap], widen(cin.v[p.at[0] + index]), y);
+    }
+    float yb = rounded(y);
+    float e = exp(-abs(yb));
+    float act = rounded((yb < 0.0 ? yb * e : yb) / (1.0 + e));
+    uint i = r * wide + c;
+    hidden.v[p.at[3] + i] = narrow(widen(hidden.v[p.at[3] + i]) + rounded(widen(gated.v[p.at[2] + i]) + act));
+}
+#else
+#error A Qwen4 PLE kernel must be selected
+#endif

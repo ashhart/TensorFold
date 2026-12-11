@@ -55,6 +55,10 @@ pub fn expertStrides(source: anytype, layers: usize, count: usize, mtp: ?[]const
 }
 
 pub fn ple(a: std.mem.Allocator, source: anytype, spelling: []const u8, shards: usize, width: usize, bits: usize, group: usize) ![]rows.Shard {
+    return pleFor(a, source, "language_model.", 1, spelling, shards, width, bits, group);
+}
+
+pub fn pleFor(a: std.mem.Allocator, source: anytype, text_root: []const u8, layer: usize, spelling: []const u8, shards: usize, width: usize, bits: usize, group: usize) ![]rows.Shard {
     if (shards == 0 or width == 0 or group == 0 or width % group != 0) return error.InvalidPleRecipe;
     if (bits < 2 or bits > 8 or bits == 7 or width * bits % 32 != 0) return error.InvalidPleRecipe;
     const sizes = [3]usize{ width * bits / 8, width / group * 2, width / group * 2 };
@@ -64,7 +68,7 @@ pub fn ple(a: std.mem.Allocator, source: anytype, spelling: []const u8, shards: 
     for (out, 0..) |*shard, i| {
         shard.rows = 0;
         for (suffixes, sizes, 0..) |suffix, size, j| {
-            const path = try std.fmt.bufPrint(&name, "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.{s}{d}.{s}", .{ spelling, i, suffix });
+            const path = try std.fmt.bufPrint(&name, "{s}model.layers.{d}.ple.ple_embedding.ngram_embedding.{s}{d}.{s}", .{ text_root, layer, spelling, i, suffix });
             const span = try source.span(path);
             if (span.length == 0 or span.length % size != 0) return error.InvalidRowTable;
             const n = span.length / size;

@@ -14,10 +14,21 @@ pub const Options = struct {
     test_step: *std.Build.Step,
     lighton_gpu: *std.Build.Module,
     lighton_host: *std.Build.Module,
+    prefill_negative: bool = false,
 };
+
+fn prefillHost(b: *std.Build, all: *std.Build.Step, old: bool) void {
+    const root = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/prefill_nonfinite_host.zig"), .target = b.graph.host, .link_libc = true, .link_libcpp = true });
+    root.addIncludePath(b.path("zig/kernels/hip"));
+    root.addCSourceFile(.{ .file = b.path("zig/tests/hip/prefill_nonfinite_host.cpp"), .flags = if (old) &.{ "-std=c++17", "-ffp-contract=off", "-DTF_PREFILL_OLD" } else &.{ "-std=c++17", "-ffp-contract=off" } });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    b.step("test-hip-prefill-nonfinite-host", "HIP prompt underflow and FP64 exceptional classes without a device").dependOn(&run.step);
+    all.dependOn(&run.step);
+}
 
 /// hip-kernel-contract (gates 1-5 on this GPU), hip-kernel-contract-objects and hip-kernel-contract-limits (no GPU).
 pub fn steps(b: *std.Build, o: Options) void {
+    prefillHost(b, o.test_step, o.prefill_negative);
     const pair_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_relu2_pair.zig"),
         .target = b.graph.host,
@@ -38,6 +49,15 @@ pub fn steps(b: *std.Build, o: Options) void {
     o.test_step.dependOn(&select_host.step);
     const select_what = "Which entry and records `image <group>` runs, and its exit status, on fixtures without a GPU";
     b.step("test-hip-contract-select-host", select_what).dependOn(&select_host.step);
+    const index_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_flashnext_index.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "hip", .module = o.host }, .{ .name = "core", .module = o.host.import_table.get("core").? } },
+    }), .filters = &.{"index select oracle:"} }));
+    o.test_step.dependOn(&index_host.step);
+    b.step("test-flashnext-index-contract-hip-host", "The index select contract's oracle on tie and order fixtures without a GPU").dependOn(&index_host.step);
     const lighton_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/hip/contract_lighton_ref_test.zig"),
         .target = b.graph.host,
@@ -138,6 +158,21 @@ pub fn steps(b: *std.Build, o: Options) void {
         conv_step.dependOn(st);
         o.test_step.dependOn(st);
     }
+    const norms_plan = b.addRunArtifact(b.addTest(.{ .root_module = inkling2Norms(b, b.graph.host, .Debug, o.host, fam) }));
+    const norms_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/hip/contract_inkling2_norms_ref.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{
+            .{ .name = "core", .module = o.host.import_table.get("core").? },
+            .{ .name = "inkling2_norms_hip", .module = inkling2Norms(b, b.graph.host, .Debug, o.host, fam) },
+        },
+    }) }));
+    const norms_step = b.step("test-inkling2-norms-hip-host", "Inkling 2's HIP norm and residual launches and their W32 host models without a device");
+    for ([_]*std.Build.Step{ &norms_plan.step, &norms_ref.step }) |st| {
+        norms_step.dependOn(st);
+        o.test_step.dependOn(st);
+    }
     // the device check compiles in `test`; only its own step runs it, on the GPU
     const ink_device = b.addTest(.{ .root_module = state(b, o.target, .ReleaseSafe, o.host, family(b, o.target, .ReleaseSafe, o.host), "zig/src/families/inkling2/hip_snapshot_test.zig"), .filters = &.{"inkling2 hip snapshots on gfx1151:"} });
     o.test_step.dependOn(&ink_device.step);
@@ -211,6 +246,13 @@ fn inkling2Logits(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
 /// Inkling 2's HIP convs, rewind and router over the HIP backend `hip_mod` and the family module `fam`.
 fn inkling2Conv(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
     const root = b.path("zig/src/families/inkling2/hip_conv.zig");
+    const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
+    return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
+}
+
+/// Inkling 2's HIP norms and residual mixes over the HIP backend `hip_mod` and the family module `fam`.
+fn inkling2Norms(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, hip_mod: *std.Build.Module, fam: *std.Build.Module) *std.Build.Module {
+    const root = b.path("zig/src/families/inkling2/hip_norms.zig");
     const imports: []const std.Build.Module.Import = &.{ .{ .name = "hip", .module = hip_mod }, .{ .name = "inkling2_family", .module = fam } };
     return b.createModule(.{ .root_source_file = root, .target = target, .optimize = optimize, .imports = imports });
 }
@@ -316,6 +358,7 @@ fn runner(
             .{ .name = "inkling2_dense_hip", .module = dense_mod },
             .{ .name = "inkling2_logits_hip", .module = inkling2Logits(b, target, optimize, hip_mod, dense_mod) },
             .{ .name = "inkling2_conv_hip", .module = inkling2Conv(b, target, optimize, hip_mod, fam) },
+            .{ .name = "inkling2_norms_hip", .module = inkling2Norms(b, target, optimize, hip_mod, fam) },
             .{ .name = "qwen_hip_vision", .module = @import("lighton_hip.zig").vision(b, target, optimize, hip_mod, core_mod, lighton_mod.import_table.get("lanes").?, lighton_mod.import_table.get("hip_serve").?) },
         },
     }) });

@@ -171,6 +171,30 @@ pub fn silu(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue) !*ref.Si
     return t;
 }
 
+/// Quantizes each 32-value block of a bf16 activation row in place via the E4M3 whole-block rule.
+pub fn quantAct(row: []u16) void {
+    var in: [32]f32 = undefined;
+    var q: [32]f32 = undefined;
+    for (0..row.len / 32) |b| {
+        const blk = row[b * 32 ..][0..32];
+        for (&in, blk) |*dst, h| dst.* = ref.fromBf16(h);
+        eref.quantBlock(&in, &q);
+        for (blk, q) |*dst, v| dst.* = ref.bf16(v);
+    }
+}
+
+/// Quantizes each 32-value block of a float64 activation row in place via the same E4M3 whole-block rule.
+pub fn quantActF64(row: []f64) void {
+    var in: [32]f32 = undefined;
+    var q: [32]f32 = undefined;
+    for (0..row.len / 32) |b| {
+        const blk = row[b * 32 ..][0..32];
+        for (&in, blk) |*dst, v| dst.* = eref.bf(@floatCast(v));
+        eref.quantBlock(&in, &q);
+        for (blk, q) |*dst, v| dst.* = v;
+    }
+}
+
 /// The serial up of every pair (by pair index): the slots' sums [2][pairs][width] and act [pairs][width].
 pub fn upAll(a: std.mem.Allocator, b: *const Bank, plan: eref.Plan, x: []const u16, t: *const ref.Silu, sums: []f32, act: []u16) !void {
     var w = try ref.Work.init(a, b.hidden, b.width);
@@ -179,7 +203,9 @@ pub fn upAll(a: std.mem.Allocator, b: *const Bank, plan: eref.Plan, x: []const u
     for (0..np) |p| {
         const s: [2][]f32 = .{ sums[p * b.width ..][0..b.width], sums[(np + p) * b.width ..][0..b.width] };
         const e = plan.ids[p];
-        ref.upPair(b.matrix(.gate, e), b.matrix(.up, e), x[p / topk * b.hidden ..][0..b.hidden], plan.weights[p], limit, t, s, act[p * b.width ..][0..b.width], &w);
+        const act_row = act[p * b.width ..][0..b.width];
+        ref.upPair(b.matrix(.gate, e), b.matrix(.up, e), x[p / topk * b.hidden ..][0..b.hidden], plan.weights[p], limit, t, s, act_row, &w);
+        quantAct(act_row);
     }
 }
 

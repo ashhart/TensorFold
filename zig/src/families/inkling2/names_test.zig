@@ -459,3 +459,27 @@ test "precisionsWithDir detects TFPW v3 shards alongside residual safetensors an
     try t.expectEqual(@as(usize, 0), cnt.experts);
     try t.expectEqual(@as(usize, 24), cnt.routers);
 }
+
+test "fp8/ue8m0 config with all-MXFP8 w13_weight headers resolves every layer to .mxfp8" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mxfp8_cfg = try std.mem.replaceOwned(
+        u8,
+        a,
+        @embedFile("fixtures/tiny_config.json"),
+        "\"model_type\": \"inkling2\",",
+        "\"model_type\": \"inkling2\",\n  \"quantization_config\": {\"quant_method\": \"fp8\", \"scale_fmt\": \"ue8m0\"},",
+    );
+    var why: config.Why = .{};
+    const c = try config.parse(a, mxfp8_cfg, &why);
+    try t.expectEqual(config.Quant.modelopt_nvfp4, c.quant);
+    var entries: st.Header = .empty;
+    for (0..c.text.layers) |i| {
+        const key = try std.fmt.allocPrint(a, "model.llm.layers.{d}.mlp.experts.w13_weight", .{i});
+        try entries.put(a, key, .{ .dtype = .f8_e4m3, .rank = 3, .shape = .{ c.text.experts, 2 * c.text.expert_inter, c.text.hidden, 1, 1 }, .begin = 0, .end = 0 });
+    }
+    var prec: [12]plan.Precision = undefined;
+    try names.precisions(entries, c.text.layers, &prec);
+    for (prec) |p_i| try t.expectEqual(plan.Precision.mxfp8, p_i);
+}

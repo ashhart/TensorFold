@@ -159,3 +159,53 @@ test "image collision lookup checks rewind, reservation and interior cuts with t
     s.release(frame_hit.entry.?);
     try t.expect(s.image_query == null and s.image_frame == 0);
 }
+
+test "image joins a conversation that already kept states: lookups resume and answer as usual" {
+    // #6133's trigger on main: text turns keep states, then a tool result carries an image.
+    const t = std.testing;
+    const Fake = struct {
+        var saved: u8 = 0;
+        fn bytes(_: *anyopaque, at: u32) u64 {
+            return 64 + @as(u64, at);
+        }
+        fn save(_: *anyopaque, _: ?*anyopaque, _: u32) anyerror!pc.Saved {
+            return &saved;
+        }
+        fn restore(_: *anyopaque, _: ?*anyopaque, _: pc.Saved) anyerror!void {}
+        fn drop(_: *anyopaque, _: pc.Saved) void {}
+    };
+    var s = pc.Store.init(t.allocator, .{ .ptr = &Fake.saved, .vtable = &.{ .bytes = Fake.bytes, .save = Fake.save, .restore = Fake.restore, .drop = Fake.drop } }, .{ .chunk = 128, .min_gap = 256 }, 1 << 20);
+    defer s.deinit();
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const words = try a.alloc(u32, 12000);
+    @memset(words, 11);
+    try t.expect(s.keepBorn(words, 12000, 1024, null, &.{}, &.{}));
+    try t.expect(s.keepBorn(words, 12000, 8960, null, &.{}, &.{}));
+    const img: Image = .{ .pixels = &.{}, .gh = 2, .gw = 2, .at = 11000, .tokens = 1, .hash = 9 };
+    // an image past every kept state does not touch the pre-image marks
+    const l = try s.lookupUserImages(a, words, 12000, 11008, 1024, 11008, &.{}, &.{}, &.{}, &.{img});
+    try t.expectEqual(@as(u32, 8960), l.entry.?.at);
+    s.release(l.entry.?);
+    try t.expect(s.keepBornImages(words, 12000, 11008, null, &.{}, &.{}, &.{img}));
+    // the same conversation keeps resuming: the state past the image serves every later request
+    for (0..3) |_| {
+        const again = try s.lookupUserImages(a, words, 12000, 11008, 1024, 11008, &.{}, &.{}, &.{}, &.{img});
+        try t.expectEqual(@as(u32, 11008), again.entry.?.at);
+        s.release(again.entry.?);
+    }
+    // a second copy appended later is beyond the kept cut: it hides nothing kept before it
+    var img2 = img;
+    img2.at = 11500;
+    const more = try s.lookupUserImages(a, words, 12000, 11600, 1024, 11600, &.{}, &.{}, &.{}, &.{ img, img2 });
+    try t.expectEqual(@as(u32, 11008), more.entry.?.at);
+    s.release(more.entry.?);
+    // a different image at the same position is a miss against image states, a resume at text ones
+    var other = img;
+    other.hash = 8;
+    const alt = try s.lookupUserImages(a, words, 12000, 11008, 1024, 11008, &.{}, &.{}, &.{}, &.{other});
+    try t.expectEqual(@as(u32, 8960), alt.entry.?.at);
+    s.release(alt.entry.?);
+    try t.expect(s.image_query == null and s.image_frame == 0);
+}

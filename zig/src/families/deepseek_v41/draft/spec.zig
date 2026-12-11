@@ -12,6 +12,7 @@ pub const probe = 8;
 pub const Settings = struct {
     on: bool = false, // TF_DSV41_SPEC_DRAFT
     nucleus: bool = false, // TF_DSV41_SPEC_NUCLEUS: rounds with top-p-without-top-k rows speculate too
+    draft_temp_scale: f64 = 1.0, // TF_DSV41_DRAFT_TEMP_SCALE: scale for draft proposal temperature
 
     pub fn fromEnv() !Settings {
         return parse(env("TF_DSV41_SPEC_DRAFT"), env("TF_DSV41_SPEC_NUCLEUS"));
@@ -19,29 +20,27 @@ pub const Settings = struct {
 
     /// `fromEnv`, the pass `on` while TF_DSV41_SPEC_DRAFT is unset.
     pub fn fromEnvOr(on: bool) !Settings {
+        return fromEnvOr2(on, false);
+    }
+
+    /// `fromEnv`, with defaults for unset TF_DSV41_SPEC_DRAFT and TF_DSV41_SPEC_NUCLEUS.
+    pub fn fromEnvOr2(on: bool, nucleus: bool) !Settings {
         var s = try fromEnv();
         if (env("TF_DSV41_SPEC_DRAFT") == null) s.on = on;
+        if (env("TF_DSV41_SPEC_NUCLEUS") == null) s.nucleus = nucleus;
         return s;
     }
 
     /// The knob values: 0 | 1 | on | off | true | false (case-insensitive), empty is 0.
     pub fn parse(spec: ?[]const u8, nucleus: ?[]const u8) !Settings {
-        return .{ .on = try flag(spec), .nucleus = try flag(nucleus) };
-    }
-
-    fn flag(v: ?[]const u8) !bool {
-        const t = std.mem.trim(u8, v orelse return false, " \t\r\n");
-        if (t.len == 0) return false;
-        var low: [8]u8 = undefined;
-        if (t.len > low.len) return error.BadSpecKnob;
-        const l = std.ascii.lowerString(&low, t);
-        for ([_][]const u8{ "1", "on", "true" }) |y| if (std.mem.eql(u8, l, y)) return true;
-        for ([_][]const u8{ "0", "off", "false" }) |n| if (std.mem.eql(u8, l, n)) return false;
-        return error.BadSpecKnob;
+        return .{
+            .on = try @import("sys").environment.value(bool, "TF_DSV41_SPEC_DRAFT", spec, false),
+            .nucleus = try @import("sys").environment.value(bool, "TF_DSV41_SPEC_NUCLEUS", nucleus, false),
+        };
     }
 
     fn env(name: [*:0]const u8) ?[]const u8 {
-        return if (std.c.getenv(name)) |v| std.mem.span(v) else null;
+        return @import("sys").environment.Process.get(.{}, std.mem.span(name));
     }
 };
 
@@ -78,6 +77,7 @@ pub const Candidate = struct {
     accepted: u32, // drafts the window's choices accept
     bonus: u32, // the choice after them: the next pending token
     sampling: ?lanes.Sampling,
+    temp_scale: ?f64 = null,
 };
 
 const Win = struct { start: u64, accepted: u32, ask: iface.Ask, gen: u64, matched: ?bool = null };
@@ -197,7 +197,7 @@ pub const Spec = struct {
             if (!s.wanted(c.slot)) continue;
             if (s.wins[c.slot] != null) continue; // one window a slot
             const next = c.start + c.accepted + 1;
-            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.of(c.sampling, next) };
+            const ask: iface.Ask = .{ .slot = c.slot, .anchor = c.bonus, .start = next, .params = dspark.Params.ofScaled(c.sampling, next, c.temp_scale orelse s.settings.draft_temp_scale) };
             s.asks[s.n] = ask;
             s.wins[c.slot] = .{ .start = c.start, .accepted = c.accepted, .ask = ask, .gen = s.gen[c.slot] };
             s.n += 1;

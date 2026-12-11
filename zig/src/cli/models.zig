@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const catalog = @import("catalog.zig");
+const registry = @import("core").pipeline_registry;
 const sys = @import("sys");
 const machine = sys.machine;
 const Machine = machine.Machine;
@@ -17,7 +18,7 @@ const mac_reserve: u64 = 8 * gib;
 pub const Options = struct { json: bool = false, all: bool = false };
 
 /// One listed checkpoint: the facts a line prints, and the fields of a `--json` entry.
-const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8 };
+const Listed = struct { repo: []const u8, family: []const u8, model_type: []const u8, kind: ?registry.Kind = null, backend: ?[]const u8 = null };
 
 pub const Fit = enum { fits, tight, raise_limit, untested, too_big, pair, other_backend, unknown };
 
@@ -158,6 +159,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
     try out.writeAll("Speed is one stream with drafts as shipped: measured on that chip, or estimated from another by memory bandwidth.\n");
     try out.writeAll("Quality is the share of TensorFold Web's 228-item quality suite the checkpoint gets right (greedy, thinking off);\n" ++
         "each score's receipt is in docs/receipts/quality-suite, and - is not rated yet.\n");
+    try catalog.qualityNotice(out, catalog.quality_digest);
     if (!opts.all and shown < rows.len) try out.print("{d} more need more memory, two machines or the other backend: tensorfold models --all\n", .{rows.len - shown});
     try printCached(out, root, listed);
     return 0;
@@ -240,7 +242,11 @@ pub fn installLine(a: Allocator, e: *const Entry) ![]const u8 {
 fn printCached(out: *std.Io.Writer, root: []const u8, listed: []const Listed) !void {
     if (listed.len == 0) return out.print("\nNo checkpoints a native family serves are in the Hugging Face cache at {s} yet.\n", .{root});
     try out.writeAll("\nIn the Hugging Face cache:\n");
-    for (listed) |m| try out.print("{s}: {s} ({s})\n", .{ m.repo, m.family, m.model_type });
+    for (listed) |m| {
+        if (m.kind) |kind| {
+            try out.print("{s}: {s} ({s} pipeline, {s})\n", .{ m.repo, m.family, @tagName(kind), m.backend.? });
+        } else try out.print("{s}: {s} ({s})\n", .{ m.repo, m.family, m.model_type });
+    }
 }
 
 const Found = struct { listed: Listed, snapshot: []const u8 };
@@ -255,6 +261,15 @@ fn find(a: Allocator, io: std.Io, root: []const u8) !?[]const Found {
         if (entry.kind != .directory) continue;
         const repo = (repoFromDirName(a, entry.name) catch continue) orelse continue;
         const snapshot = (try hub.cachedSnapshot(a, io, root, repo)) orelse continue;
+        var problem: []const u8 = "";
+        const admitted = registry.admitDir(a, io, snapshot, &problem) catch |e| {
+            if (e == error.OutOfMemory) return e;
+            continue;
+        };
+        if (admitted) |adm| {
+            try found.append(a, .{ .listed = .{ .repo = repo, .family = adm.class_name, .model_type = adm.class_name, .kind = adm.spec.kind, .backend = adm.spec.backend_note }, .snapshot = snapshot });
+            continue;
+        }
         const model_type = hub.modelType(a, io, snapshot);
         const family = hub.family(model_type) orelse continue;
         try found.append(a, .{ .listed = .{ .repo = repo, .family = family.title, .model_type = family.model_type }, .snapshot = snapshot });
@@ -262,13 +277,17 @@ fn find(a: Allocator, io: std.Io, root: []const u8) !?[]const Found {
     return found.items;
 }
 
-/// A checkpoint `models` lists, with its snapshot's size, for `tensorfold device`'s fit against this machine.
-pub const OnDisk = struct { repo: []const u8, family: []const u8, model_type: []const u8, bytes: u64 };
+/// A listed checkpoint, its snapshot's size and the part its engine holds in GPU memory, for `tensorfold device`.
+pub const OnDisk = struct { repo: []const u8, family: []const u8, model_type: []const u8, bytes: u64, resident: u64 };
 
 pub fn onDisk(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map, override: ?[]const u8) ![]const OnDisk {
     const found = (try find(a, io, try hub.cacheDir(a, env, override))) orelse return &.{};
     const out = try a.alloc(OnDisk, found.len);
-    for (out, found) |*o, f| o.* = .{ .repo = f.listed.repo, .family = f.listed.family, .model_type = f.listed.model_type, .bytes = try hub.sizeOf(a, io, f.snapshot) };
+    for (out, found) |*o, f| {
+        const bytes = try hub.sizeOf(a, io, f.snapshot);
+        const resident = try @import("resident.zig").residentBytes(a, io, f.snapshot, f.listed.model_type, bytes);
+        o.* = .{ .repo = f.listed.repo, .family = f.listed.family, .model_type = f.listed.model_type, .bytes = bytes, .resident = resident };
+    }
     return out;
 }
 
@@ -292,7 +311,7 @@ fn diskOf(a: Allocator, io: std.Io, root: []const u8, env: ?*const std.process.E
 }
 
 const JsonMachine = struct { chip: []const u8, backend: []const u8, gpu_cores: u32, gpus: u32, memory_bytes: u64, gpu_limit_bytes: u64, unified: bool, bandwidth_bytes_per_second: u64 };
-const JsonQuality = struct { passed: u16, items: u16, share: f64, digest: []const u8, receipt: []const u8 };
+const JsonQuality = struct { passed: u16, items: u16, share: f64, digest: []const u8, current_digest: []const u8, legacy: bool, receipt: []const u8 };
 const JsonEntry = struct { title: []const u8, format: []const u8, repo: []const u8, revision: ?[]const u8, drafter: ?[]const u8, need_bytes: u64, download_bytes: u64, fit: []const u8, tok_s: ?f64, tok_s_measured: ?bool, tok_s_from: ?[]const u8, quality: ?JsonQuality, on_disk: bool, install: []const u8, recipe: []const u8 };
 
 /// The share of graded quality items passed, 0 to 1.
@@ -315,7 +334,7 @@ fn printJson(a: Allocator, out: *std.Io.Writer, listed: []const Listed, mc: *con
         .tok_s = if (r.speed) |s| @round(s.tok_s * 10) / 10 else null,
         .tok_s_measured = if (r.speed) |s| s.measured else null,
         .tok_s_from = if (r.speed) |s| s.from else null,
-        .quality = if (r.e.quality) |q| .{ .passed = q.passed, .items = q.items, .share = @round(share(q) * 1000) / 1000, .digest = catalog.quality_digest, .receipt = q.receipt } else null,
+        .quality = if (r.e.quality) |q| .{ .passed = q.passed, .items = q.items, .share = @round(share(q) * 1000) / 1000, .digest = catalog.quality_digest, .current_digest = catalog.current_quality_digest, .legacy = catalog.qualityIsLegacy(catalog.quality_digest), .receipt = q.receipt } else null,
         .on_disk = r.disk == .yes,
         .install = try installLine(a, r.e),
         .recipe = r.e.recipe,
@@ -415,6 +434,9 @@ test "an M5 Max lists what fits largest first, measured and estimated speeds, an
     try std.testing.expect(has(text, "19.3 GiB      84%  263 tok/s, measured on M5 Max")); // Lightning's receipt: 192 of 228
     try std.testing.expect(has(text, "GiB        -  speed not measured yet")); // an unrated, unmeasured checkpoint
     try std.testing.expect(has(text, "Quality is the share of TensorFold Web's 228-item quality suite"));
+    try std.testing.expectEqual(catalog.qualityIsLegacy(catalog.quality_digest), contains(text, "Quality scores use legacy suite"));
+    if (std.mem.eql(u8, catalog.quality_digest, "d21a62442423"))
+        try std.testing.expect(has(text, "legacy suite d21a62442423 (MMLU: 32 tokens; long context: 48 tokens)"));
     try std.testing.expect(has(text, "tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit && tensorfold pull z-lab/Qwen3.8-27B-DFlash2"));
     try std.testing.expect(has(text, "est. from M5 Ultra"));
     try std.testing.expect(std.mem.indexOf(u8, text, "MLX 6-bit + MTP") == null); // 147 GiB of Flash Next does not fit
@@ -497,6 +519,9 @@ test "models --json keeps schema 1's cached checkpoints and adds the machine and
         .object => |q| {
             rated += 1;
             try std.testing.expectEqualStrings(catalog.quality_digest, q.get("digest").?.string);
+            try std.testing.expect(q.contains("current_digest") and q.contains("legacy"));
+            try std.testing.expectEqualStrings(catalog.current_quality_digest, q.get("current_digest").?.string);
+            try std.testing.expectEqual(catalog.qualityIsLegacy(catalog.quality_digest), q.get("legacy").?.bool);
             if (std.mem.eql(u8, item.object.get("repo").?.string, "TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit"))
                 try std.testing.expectEqual(@as(i64, 192), q.get("passed").?.integer);
         },
@@ -525,6 +550,7 @@ test "onDisk sizes the checkpoints models lists, and an absent cache has none" {
     try std.testing.expectEqualStrings("Org/Flash", found[0].repo);
     try std.testing.expectEqualStrings("qwen4_exp", found[0].model_type);
     try std.testing.expect(found[0].bytes > 0); // its config.json
+    try std.testing.expectEqual(found[0].bytes, found[0].resident); // no mapped tables: the whole size
     try std.testing.expectEqual(@as(usize, 0), (try onDisk(a, io, null, try std.fs.path.join(a, &.{ root, "missing" }))).len);
 }
 

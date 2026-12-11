@@ -4,11 +4,13 @@ const cuda = @import("cuda");
 const core = @import("core");
 const check = @import("check.zig");
 const probes = @import("contract_weight_only.zig");
+const fast = @import("contract_weight_only_fast.zig");
 const hc = @import("contract_hc_activation.zig");
 const pointwise = @import("contract_hc_pointwise.zig");
 const gdn = @import("contract_qwen4_gdn.zig");
 const ple = @import("contract_qwen4_ple.zig");
 const dense = @import("contract_qwen4_dense.zig");
+const hcn_k256 = @import("contract_qwen4_hcn.zig");
 const qsa_norm = @import("contract_qwen4_qsa_norm.zig");
 const qsa_scores = @import("contract_qwen4_qsa_scores.zig");
 const qsa_select = @import("contract_qwen4_qsa_select.zig");
@@ -26,15 +28,24 @@ pub const Suite = struct {
     hc_cases: [hc.count]hc.Case = undefined,
     pointwise_kernels: pointwise.Kernels,
     pointwise_cases: [pointwise.count]pointwise.Case = undefined,
+    greedy: cuda.Module,
+    argmax_cases: [fast.argmax_count]fast.ArgmaxCase = undefined,
     stream: cuda.Stream,
+    exlr8_suite: ?*@import("contract_qwen4_exlr8.zig").Suite = null,
+    moe_suite: ?*@import("contract_qwen4_moe.zig").Suite = null,
     gdn_suite: ?*gdn.Suite = null,
     ple_suite: ?*ple.Suite = null,
     dense_suite: ?*dense.Suite = null,
+    hcn_suite: ?*hcn_k256.Suite = null,
     qsa_norm_suite: ?*qsa_norm.Suite = null,
     qsa_scores_suite: ?*qsa_scores.Suite = null,
     qsa_select_suite: ?*qsa_select.Suite = null,
     qsa_attn_suite: ?*qsa_attn.Suite = null,
     pub fn open(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
+        const exlr8 = try @import("contract_qwen4_exlr8.zig").Suite.create(a, gpu, stream, out);
+        errdefer exlr8.destroy(a);
+        const moe = try @import("contract_qwen4_moe.zig").Suite.create(a, gpu, stream, out);
+        errdefer moe.destroy(a);
         const native = try gdn.Suite.create(a, gpu, stream, out);
         errdefer native.destroy(a);
         const lexical = try ple.Suite.create(a, gpu, stream, out);
@@ -50,6 +61,8 @@ pub const Suite = struct {
         const attention = try qsa_attn.Suite.create(a, gpu, stream, out);
         errdefer attention.destroy(a);
         try self.openImages(a, gpu, stream, cuda.kernels.qwen4_projection, cuda.kernels.qwen4_hc, out);
+        self.exlr8_suite = exlr8;
+        self.moe_suite = moe;
         self.gdn_suite = native;
         self.ple_suite = lexical;
         self.dense_suite = activation;
@@ -59,20 +72,37 @@ pub const Suite = struct {
         self.qsa_attn_suite = attention;
     }
     pub fn openImages(self: *Suite, a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, projection: []const u8, activation: []const u8, out: *std.ArrayList(core.contract.gates.Kernel)) !void {
-        var weights = try probes.Kernels.load(gpu.d, projection, true);
+        var weights = try probes.Kernels.loadWithOptions(gpu.d, projection, true, .{
+            .fast = true,
+            .fused_argmax = true,
+        });
         errdefer weights.close(stream) catch {};
         var gates = try hc.Kernels.load(gpu.d, activation, true);
         errdefer gates.close(stream) catch {};
         var points = try pointwise.Kernels.load(gpu.d, activation, true);
         errdefer points.close(stream) catch {};
-        self.* = .{ .kernels = weights, .hc_kernels = gates, .pointwise_kernels = points, .stream = stream };
+        var greedy = try cuda.Module.load(gpu.d, cuda.kernels.torch_argmax);
+        errdefer greedy.unload();
+        self.* = .{
+            .kernels = weights,
+            .hc_kernels = gates,
+            .pointwise_kernels = points,
+            .stream = stream,
+            .greedy = greedy,
+        };
         try probes.collect(a, gpu, stream, &self.kernels, &self.cases, out);
+        const pick = try self.greedy.function("tf_argmax_rows_i32_kernel");
+        try fast.collect(a, gpu, stream, &self.kernels, pick, &self.argmax_cases, out);
         try hc.collect(a, gpu, stream, &self.hc_kernels, &self.hc_cases, out);
         try pointwise.collect(a, gpu, stream, &self.pointwise_kernels, &self.pointwise_cases, out);
+        self.hcn_suite = try hcn_k256.Suite.create(a, gpu, stream, &self.kernels, &self.hc_kernels, out);
     }
     /// A failed drain retains the heap owner, cases and module until device teardown.
     pub fn destroy(self: *Suite, a: std.mem.Allocator) void {
         self.stream.synchronize() catch return;
+        if (self.hcn_suite) |hcn| hcn.destroy(a);
+        if (self.exlr8_suite) |s| s.destroy(a);
+        if (self.moe_suite) |moe| moe.destroy(a);
         if (self.gdn_suite) |native| native.destroy(a);
         if (self.ple_suite) |lexical| lexical.destroy(a);
         if (self.dense_suite) |activation| activation.destroy(a);
@@ -83,9 +113,28 @@ pub const Suite = struct {
         for (&self.cases) |*case| case.deinit();
         for (&self.hc_cases) |*case| case.deinit();
         for (&self.pointwise_cases) |*case| case.deinit();
+        for (&self.argmax_cases) |*case| case.deinit();
+        self.greedy.unload();
         self.pointwise_kernels.close(self.stream) catch return;
         self.hc_kernels.close(self.stream) catch return;
         self.kernels.close(self.stream) catch return;
         a.destroy(self);
     }
 };
+
+/// Exercise the EXL3 FP16 projection and FP32 expert combine through the common gates and live launch checks.
+pub fn exl3(gpu: check.Gpu) !void {
+    var stream = try cuda.Stream.init(gpu.d, false);
+    defer stream.deinit();
+    var kernels: std.ArrayList(core.contract.gates.Kernel) = .empty;
+    defer kernels.deinit(gpu.gpa);
+    const suite = try Suite.create(gpu.gpa, gpu, stream, &kernels);
+    defer suite.destroy(gpu.gpa);
+    const opts = try @import("contract_shard.zig").parse(gpu.gpa, &.{ "weight-only f16", "mix_exl3", "qwen4_projection tf_qwen4_projection" });
+    defer opts.deinit(gpu.gpa);
+    var start: i96 = undefined;
+    var listed: usize = 0;
+    const tally = try @import("contract_after.zig").gates(gpu, &kernels, opts, &start, &listed);
+    try check.expect(listed == 10, "Qwen4 EXL3 expected two kernels and eight controls, registered {d}", .{listed});
+    try @import("contract_finish.zig").run(gpu, opts, tally, listed, start);
+}

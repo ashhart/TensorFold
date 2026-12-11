@@ -4,8 +4,9 @@
 #include <cuda_runtime.h>
 #include "common/reduce.cuh"
 #include "common/act.cuh"
+#include "flashnext_shape.cuh"
 
-constexpr int DK = 128, DV = 128, TAPS = 4;
+constexpr int DK = FLASHNEXT_DK, DV = FLASHNEXT_DV, TAPS = FLASHNEXT_TAPS;
 
 static __device__ __forceinline__ float bf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 

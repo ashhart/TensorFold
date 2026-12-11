@@ -6,6 +6,8 @@ pub const records = [_]M{
     .{ .name = "metal inkling2 attention prep tree tf_ink2_prep_tree", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2 attention prep batched tf_ink2_prep_batched", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2 attention scalar tf_ink2_attn_scalar", .threads = 32, .tg_memory = 0, .reserved = 32 },
+    .{ .name = "metal inkling2 attention decode fast tf_ink2_attn_decode_fast", .threads = 128, .tg_memory = 512, .reserved = 128 },
+    .{ .name = "metal inkling2 attention decode fast cached tf_ink2_attn_decode_fast_cached", .threads = 128, .tg_memory = 512, .reserved = 128 },
     .{ .name = "metal inkling2 attention scalar tree tf_ink2_attn_scalar_tree", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2 attention scalar gqa tf_ink2_attn_scalar_gqa", .threads = 32, .tg_memory = 0, .reserved = 32 },
     .{ .name = "metal inkling2 attention scalar gqa batched tf_ink2_attn_scalar_gqa_batched", .threads = 32, .tg_memory = 0, .reserved = 32 },

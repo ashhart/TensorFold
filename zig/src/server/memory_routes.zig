@@ -9,6 +9,33 @@ const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
 
 pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
+    // --allow-switch: between models there is no engine to read, and the closed one must not be touched
+    const model_switch = @import("model_switch.zig");
+    _ = model_switch.lockRead(srv); // reports switching, not whether the optional lock was acquired
+    const built = memoryBody(srv, a);
+    model_switch.unlockRead(srv);
+    const one = built catch return conn.sendJson(500, "{\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}");
+    routes.sendValue(conn, a, one.code, one.value);
+}
+
+const One = struct { code: u16, value: json.Value };
+
+/// The snapshot built under the switch's lock: its info, counters and the name it serves are one generation.
+fn memoryBody(srv: *Server, a: Allocator) !One {
+    const model_switch = @import("model_switch.zig");
+    if (srv.switch_state) |sw| if (model_switch.switching(sw)) {
+        const o = try json.newObject(a);
+        try o.put(a, "schema_version", try json.intValue(a, 1));
+        if (process.read()) |p| {
+            const m = try json.newObject(a);
+            try m.put(a, "source", .{ .string = "darwin_rusage_info_v4" });
+            try m.put(a, "physical_footprint_bytes", try json.intValue(a, p.physical_footprint_bytes));
+            try m.put(a, "lifetime_peak_physical_footprint_bytes", try json.intValue(a, p.lifetime_peak_physical_footprint_bytes));
+            try o.put(a, "process", .{ .object = m });
+        }
+        try o.put(a, "switch", try model_switch.object(a, sw));
+        return .{ .code = if (@import("model_switch_install.zig").healthy(sw)) 200 else 503, .value = .{ .object = o } };
+    };
     var device: ?api.Memory = null;
     var info: api.Info = srv.info;
     var status: api.Status = .{};
@@ -20,8 +47,7 @@ pub fn get(srv: *Server, conn: *Conn, a: Allocator) !void {
         device = srv.engine.memory(false);
         srv.engine.status(&status, &.{});
     }
-    const value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache);
-    routes.sendValue(conn, a, 200, value);
+    return .{ .code = 200, .value = try snapshotWithCache(a, info, process.read(), device, status.prompt_cache) };
 }
 
 fn snapshot(a: Allocator, info: api.Info, proc: ?process.Snapshot, device: ?api.Memory) !json.Value {

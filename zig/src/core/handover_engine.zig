@@ -11,7 +11,7 @@ const stores = @import("handover_stores.zig");
 const write_ns: i128 = 120 * std.time.ns_per_s;
 
 fn optionsAt(disk: *const rows.Rows, root: []const u8) rows.Options {
-    return .{ .root = root, .identity = disk.identity, .cap = std.math.maxInt(u64), .floor = 0, .daily = std.math.maxInt(u64), .lookahead = disk.keying.lookahead, .planned = disk.keying.planned, .grid = disk.grid, .sync_writes = true };
+    return .{ .root = root, .identity = disk.identity, .cap = std.math.maxInt(u64), .floor = 0, .daily = std.math.maxInt(u64), .lookahead = disk.keying.lookahead, .planned = disk.keying.planned, .grid = disk.grid, .sync_writes = true, .cadence = .{} };
 }
 
 pub fn answer(h: *LaneHost, a: *Ask) void {

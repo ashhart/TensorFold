@@ -1,0 +1,178 @@
+
+<style>
+  .qbtn {
+    width: 18px; height: 18px; margin-left: 7px; padding: 0; border-radius: 50%; vertical-align: 1px; cursor: pointer;
+    border: 1px solid var(--line2); background: var(--panel2); color: var(--muted); font: 700 11px/16px var(--sans);
+    text-transform: none; letter-spacing: 0;
+  }
+  .qbtn:hover, .qbtn:focus-visible { color: var(--accent); border-color: var(--accent); outline: none; }
+  .tip {
+    position: fixed; z-index: 90; max-width: 330px; padding: 8px 10px; border-radius: 8px; pointer-events: none;
+    background: #0b1119; border: 1px solid var(--line2); color: var(--text); font: 12px/1.45 var(--sans);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .55); opacity: 0; transition: opacity .12s;
+  }
+  .tip.on { opacity: 1; }
+  .tipped { cursor: help; }
+  button.tipped, a.tipped, label.tipped, th.tipped[onclick] { cursor: pointer; } /* a note must not make a control look dead */
+  #help { width: min(1020px, 95vw); }
+  .hbody { display: grid; grid-template-columns: 220px 1fr; height: min(760px, calc(86vh - 56px)); }
+  .hnav { display: flex; flex-direction: column; gap: 2px; padding: 10px 8px; overflow: auto; border-right: 1px solid var(--line); background: var(--bg2); }
+  .hnav button { text-align: left; padding: 6px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: 12.5px/1.3 var(--sans); cursor: pointer; }
+  .hnav button:hover { color: var(--text); background: var(--panel2); }
+  .hnav button.on { color: var(--accent); background: var(--accent-bg); }
+  .hgrp { margin: 10px 10px 3px; font: 650 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  .hgrp:first-child { margin-top: 2px; }
+  .hart { overflow: auto; padding: 16px 24px 24px; }
+  .hart section { display: none; max-width: 720px; }
+  .hart section.on { display: block; }
+  .hart h3 { margin: 0 0 10px; font-size: 17px; }
+  .hart h4 { margin: 16px 0 5px; font-size: 13px; color: var(--cyan); }
+  .hart p, .hart li, .hart dd { color: #d3dbe8; }
+  .hart p { margin: 0 0 9px; }
+  .hart ul, .hart ol { margin: 0 0 10px; padding-left: 20px; }
+  .hart li { margin-bottom: 4px; }
+  .hart code { font: 11.5px/1 var(--mono); padding: 1px 4px; border-radius: 4px; background: var(--panel2); color: #dce7f7; }
+  .hart a[data-go] { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+  .htab { width: 100%; margin: 4px 0 12px; border-collapse: collapse; }
+  .htab td { padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; color: #d3dbe8; white-space: normal; }
+  .htab td:first-child { white-space: nowrap; font: 650 11.5px/1.5 var(--mono); color: var(--text); }
+  .hgl { margin: 0; }
+  .hgl dt { margin-top: 8px; font-weight: 650; }
+  .hgl dd { margin: 2px 0 0 14px; }
+  @media (max-width: 760px) {
+    .hbody { grid-template-columns: 1fr; height: calc(86vh - 56px); grid-template-rows: auto 1fr; }
+    .hnav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); max-height: 120px; }
+    .hgrp { display: none; }
+  }
+</style>
+<script>
+"use strict";
+// Hover help and the guide; a tip matches by selector when shown, so rows and tabs the page redraws keep theirs.
+(() => {
+  const th = (table, n) => `table:has(#${table}) th:nth-child(${n})`;
+  const TIPS = [
+    ["#dot", "Grey: Myelin is off. Pulsing green: Myelin mode. Amber: Baseline mode."],
+    ["#hw", "GPU name · nominal memory bandwidth from a built-in chip table · model."],
+    ["#btnMyelin", "Serve each pathway's best exact kernel, and keep searching while idle."],
+    ["#btnBase", "Serve main's kernel everywhere at cadence 4 and pause the candidate search: the other side of an A/B comparison."],
+    ["#btnCont", "Idle-time foraging after the planned search. OFF stops once the planned search is done."],
+    ["#btnFuel", "Send four built-in chat requests (short, long, short, long) to give Myelin traffic and idle gaps. Click again to stop."],
+    ["#btnShoot", "One fixed 128-token request in Baseline, then the same in Myelin: compares speed and whether the text is identical. One run each."],
+    ["button[onclick^='triggerStep']", "Run one search step now, without waiting for idle time."],
+    ["button[onclick^='exportProof']", "Download a JSON snapshot: hardware figures, counters, every pathway and the last 60 events. Not signed."],
+    ["button[onclick^='resetMyelin']", "Return every pathway to main's kernel and restart the search. Keeps call counts, charts, events, receipts and the disk cache."],
+    ["#pulseTag", "GEN N: the highest generation any pathway has reached. A/B BASE: Baseline mode. OFF: Myelin is not running."],
+    ["#pulseMsg", "What Myelin is doing right now."],
+    [".pulse-stats span:has(#pDna)", "Genomes tried ÷ the sum of every pathway's search space."],
+    [".pulse-stats span:has(#pExact)", "Candidates whose output bytes equalled main's kernel ÷ candidates checked."],
+    [".pulse-stats span:has(#pTrans)", "Wins from another pathway's winning genome."],
+    [".pulse-stats span:has(#pBreed)", "Wins from crossbreeding two good genomes."],
+    [".pulse-stats span:has(#pForage)", "Wins from idle-time multi-gene leaps and sweeps."],
+    [".pulse-stats span:has(#pPolicy)", "Layers per GPU command buffer, as the tuner chose; 1 CB is a whole token in one. Baseline always runs 4."],
+    ["#sseState", "The live event feed from the server. The page also fetches the full status every 1.2 s."],
+    ["#hDec .lbl", "Decode speed: the median of the last 8 decode rounds in this mode, each its rows ÷ its time."],
+    ["#dDecDelta", "Decode projection kernel time saved against main's kernel at the same rows, weighted by calls. Kernels only, not whole tokens."],
+    ["#hDec .meta span:has(#dDecPeak)", "The fastest decode round recorded."],
+    ["#hDec .meta span:has(#dDecBase)", "The first decode round since the server started: often cold, not a controlled baseline."],
+    ["#dDecMode", "Which kernels are serving: Myelin's, or main's in Baseline mode."],
+    ["#hPre .lbl", "Prompt speed: the median of the last 8 prompt chunks in this mode. A prompt's short last chunk is left out."],
+    ["#dPreDelta", "Prefill projection kernel time saved against main's kernel at the same rows, weighted by calls. Kernels only."],
+    ["#hPre .meta span:has(#dPrePeak)", "The fastest prompt chunk recorded."],
+    ["#hPre .meta span:has(#dPreBase)", "The first prompt chunk since the server started."],
+    ["#hGain .lbl", "Estimated cut in projection kernel time over all timed pathways, weighted by calls."],
+    ["#dExactBadge", "A fixed label: Myelin installs only kernels whose output bytes equalled main's in its checks (split-K stays off). GEN: the highest generation."],
+    ["#dPathCnt", "Pathways improved ÷ pathways tracked."],
+    ["#hGain .meta span:has(#dPeakBw)", "The fastest weight-reading speed of any current kernel, against the chip's nominal bandwidth."],
+    ["#hGain .meta span:has(#dSwaps)", "Promotions, including cache reloads and installs."],
+    ["#hGain .meta span:has(#dCache)", "Pathways whose search is finished (every reachable genome tried, or reverted to main's kernel) ÷ pathways tracked."],
+    [".sheath", "Pathways improved ÷ pathways tracked."],
+    ["#orgMeta", "Hover a circle for its details; click it to open its kernel workbench."],
+    ["#decMeta", "One point per recorded decode round; the last 120 are kept."],
+    ["#preMeta", "One point per prompt chunk; the last 48 are kept."],
+    ["#ftabs .ftab:nth-child(1)", "Every event the page has kept, newest first (up to 140)."],
+    ["#ftabs .ftab:nth-child(2)", "Wins: HOT-SWAP, CACHED, TRANSFER, BREED and FORAGE."],
+    ["#ftabs .ftab:nth-child(3)", "Wins from transfers and crossbreeds."],
+    ["#ftabs .ftab:nth-child(4)", "Wins from idle-time foraging."],
+    ["#radarMeta", "Pathways Myelin has seen in traffic (up to 48)."],
+    [th("rows", 1), "Which projection (role), and whether it serves decode or prefill."],
+    [th("rows", 2), "Outputs × inputs (N×K), the weight format, and megabytes read per call."],
+    [th("rows", 3), "Calls so far. r= is a recent call's rows on decode, the largest call seen on prefill."],
+    [th("rows", 4), "The schedule serving now, as gene chips."],
+    [th("rows", 5), "Weight bytes ÷ kernel time, against the chip's nominal bandwidth."],
+    [th("rows", 6), "Main's µs → current µs. Before timing: the fastest possible at nominal bandwidth (roof)."],
+    [th("rows", 7), "Time saved against main's kernel: measured, or compounded when a win was timed against an installed kernel."],
+    [th("rows", 8), "Where this pathway's search stands, with generation and genomes tried ÷ search space."],
+    [th("rows", 9), "Open the kernel workbench: source, lineage, undo and revert."],
+    ["#profMeta", "Times every kernel of one decode round. It runs once on the second decode round."],
+    ["button[onclick^='armProfile']", "Time every kernel of the next decode round."],
+    [th("openRows", 1), "A non-projection kernel (norms, activations, x-sums, gates), listed on its first one-row run."],
+    [th("openRows", 2), "Its input and output sizes (K and N)."],
+    [th("openRows", 3), "One-row calls so far."],
+    [th("openRows", 4), "Threadgroup memory, and threads per threadgroup."],
+    [th("openRows", 5), "Main's µs → installed µs, once a replacement is installed."],
+    [th("openRows", 6), "PROVEN · N: an installed replacement served N calls. ZERO WITNESS: none yet. BASELINE: main's kernel runs."],
+    [th("openRows", 7), "Read or edit its Metal source."],
+    ["#rcBadge", "CHAIN VERIFIED: the server re-checked every link of the receipts it keeps (the last 64). tx: changes recorded since start."],
+    ["#rcHead", "The start of the newest receipt's hash. Keep a copy to detect later changes."],
+    ["#mWitness", "Calls the installed kernel has served."],
+    ["#btnUndo", "Put the previous kernel straight back, with no recompiling. It serves again once idle-time checks re-time it."],
+    ["#btnRevert", "Serve main's kernel on this pathway, clear its journal, mark it OPTIMAL and drop its winner from the disk cache."],
+    ["button[onclick^='copySource']", "Copy the source to the clipboard."],
+    ["#mHwBar", "Main's value → current: threadgroup memory, threads per threadgroup, latency, and journal depth."],
+    ["#mLineage", "This pathway's history: main's kernel, then each promotion. The first 7 steps and the latest are kept."],
+    ["#edLabel", "A name for your version, up to 24 characters."],
+    ["label:has(#edForce)", "Install even if not faster, provided the output bytes equal main's."],
+    ["#btnInject", "Send this source to the install route. It needs API keys and an admin key, so it is refused from this page."],
+  ];
+  const tip = document.createElement("div");
+  tip.className = "tip"; tip.setAttribute("role", "tooltip");
+  document.body.appendChild(tip);
+  let shown = null;
+  const textFor = n => { for (const [sel, text] of TIPS) if (n.matches(sel)) return text; return null; };
+  function find(start) {
+    for (let n = start; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
+      const t = textFor(n);
+      if (t) return [n, t];
+    }
+    return null;
+  }
+  function show(n, text) {
+    shown = n; n.classList.add("tipped");
+    (n.closest("dialog[open]") || document.body).appendChild(tip); // a dialog sits above the page, so the tip goes in it
+    tip.textContent = text; tip.classList.add("on");
+    place(n);
+  }
+  function place(n) {
+    const r = n.getBoundingClientRect(), t = tip.getBoundingClientRect();
+    const below = r.bottom + 8 + t.height < innerHeight;
+    tip.style.left = Math.max(8, Math.min(innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2)) + "px";
+    tip.style.top = (below ? r.bottom + 8 : Math.max(8, r.top - t.height - 8)) + "px";
+  }
+  function hide() { shown = null; tip.classList.remove("on"); }
+  function enter(e) {
+    const hit = find(e.target);
+    if (!hit) return hide();
+    if (hit[0] !== shown) show(hit[0], hit[1]);
+  }
+  document.addEventListener("mouseover", enter);
+  document.addEventListener("focusin", enter);
+  document.addEventListener("mouseout", e => { if (shown && !shown.contains(e.relatedTarget)) hide(); });
+  document.addEventListener("focusout", hide);
+  addEventListener("scroll", () => { if (shown) place(shown); }, true); // the live page shifts as rows and events arrive
+
+  function openHelp(id) {
+    const d = document.getElementById("help"), page = document.getElementById("help-" + id) ? id : "start";
+    for (const s of d.querySelectorAll(".hart section")) s.classList.toggle("on", s.id === "help-" + page);
+    for (const b of d.querySelectorAll(".hnav button")) b.classList.toggle("on", b.dataset.go === page);
+    document.getElementById("hTitle").textContent = "Myelin guide · " + document.getElementById("help-" + page).dataset.title;
+    document.getElementById("hArt").scrollTop = 0;
+    hide();
+    if (!d.open) d.showModal();
+  }
+  window.openHelp = openHelp;
+  document.addEventListener("click", e => {
+    const go = e.target.closest("[data-go]");
+    if (go) { e.preventDefault(); openHelp(go.dataset.go); }
+  });
+})();
+</script>

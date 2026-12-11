@@ -1,0 +1,30 @@
+{
+ "measured": "Qwen3.8-Flash-Next-MLX-oQ2-MTP at 0a1bf6fa, world 4, one rank per gfx1201 card, one binary of main 57805d5f2 (v1.4.1); battery run twice on that binary with TF_HIP_GFX12_WMMA=0 (w0) then =1 (w1)",
+ "decode": {
+  "bench_openai fibonacci-raw": {"w0": 128.9, "w1": 121.6},
+  "bench_openai gpu-chat-no-think": {"w0": 108.4, "w1": 113.9},
+  "concurrent code 1 stream": {"w0": 130.1, "w1": 122.0},
+  "concurrent code 4 streams": {"w0": 259.7, "w1": 271.7},
+  "concurrent chat 1 stream": {"w0": 108.7, "w1": 113.8},
+  "concurrent chat 4 streams": {"w0": 220.9, "w1": 244.6}
+ },
+ "cold_prefill_tok_s": {
+  "512": {"w0": 1214, "w1": 2038, "gain": "+67.9%"},
+  "2048": {"w0": 1593, "w1": 2299, "gain": "+44.3%"},
+  "8192": {"w0": 1530, "w1": 2156, "gain": "+40.9%"},
+  "32768": {"w0": 1428, "w1": 1981, "gain": "+38.7%"}
+ },
+ "equality": {
+  "w0": {"alone": "30/30 equal, 0 failed", "serial": "4/4 equal"},
+  "w1": {"alone": "30/30 equal, 0 failed", "serial": "4/4 equal"},
+  "repeatability": "output hashes identical across repeats within each switch state, in every cell of both batteries"
+ },
+ "greedy_divergence": {
+  "between_states": "0 of the cells share any output hash between w0 and w1; every greedy reply measured at temperature 0 diverged when the switch turned on",
+  "within_state": "all repeats hash-identical in both states"
+ },
+ "prefill_arrays": {
+  "pool_tokens": 308005,
+  "method": "README.md, RUNBOOK.md and CHANGELOG.md of commit 57805d5f2557c4e60d1a0c56d104637c0ac72e31 (main), tokenized by the receipt's own /v1/tokenize with add_special_tokens, concatenated in this order, cut at each size"
+ }
+}

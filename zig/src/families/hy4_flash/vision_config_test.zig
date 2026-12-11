@@ -43,6 +43,10 @@ test "vision_config refuses unsupported geometry, non-gelu activation, and bad p
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"patch_size\":14}}", null));
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"hidden_size\":1024}}", null));
     try testing.expectError(error.UnsupportedHy4Vision, vision.Config.parse(a, "{\"vision_config\":{\"hidden_act\":\"silu\"}}", null));
+    try testing.expectError(error.Hy4VisionRope2dPercent, vision.Config.parse(a, "{\"vision_config\":{\"rope_2d_percent\":0.5}}", null));
+    try testing.expectError(error.Hy4VisionRope2dTheta, vision.Config.parse(a, "{\"vision_config\":{\"rope_2d_theta\":50000.0}}", null));
+    try testing.expectError(error.Hy4VisionFullAttention, vision.Config.parse(a, "{\"vision_config\":{\"vision_full_attention\":true}}", null));
+    try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, "{\"vision_config\":{\"vision_full_attention\":1}}", null));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, "{\"vision_config\":{\"rms_norm_eps\":0}}", null));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, fixture, "{\"image_std\":[0.5,0.0,0.5]}"));
     try testing.expectError(error.BadVisionConfig, vision.Config.parse(a, fixture, "{\"min_pixels\":65536,\"max_pixels\":4096}"));
@@ -199,4 +203,23 @@ test "layout computes 3D M-RoPE coordinates and rope_delta for single-image, mul
     try testing.expectError(error.BadVisionLayout, vision.layout(8, &.{.{ .at = 3, .gh = 4, .gw = 4 }}, &src, &pos3));
     try testing.expectError(error.BadVisionLayout, vision.layout(9, &.{ .{ .at = 1, .gh = 4, .gw = 4 }, .{ .at = 5, .gh = 2, .gw = 2 } }, &src2, &pos2));
     try testing.expectError(error.BadVisionLayout, vision.layout(8, &.{.{ .at = 1, .gh = 3, .gw = 4 }}, &src, &pos3));
+}
+
+test "each wrong vision field on the release fixture is refused by its own named error" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fixture = @embedFile("config_fixture.json");
+    const Case = struct { needle: []const u8, replacement: []const u8, expected: anyerror };
+    const cases = [_]Case{
+        .{ .needle = "\"rope_2d_percent\": 1.0", .replacement = "\"rope_2d_percent\": 0.5", .expected = error.Hy4VisionRope2dPercent },
+        .{ .needle = "\"rope_2d_theta\": 10000.0", .replacement = "\"rope_2d_theta\": 50000.0", .expected = error.Hy4VisionRope2dTheta },
+        .{ .needle = "\"vision_full_attention\": false", .replacement = "\"vision_full_attention\": true", .expected = error.Hy4VisionFullAttention },
+    };
+    for (cases) |case| {
+        // the edit replaces the release value in place, so the JSON stays parseable
+        const text = try std.mem.replaceOwned(u8, a, fixture, case.needle, case.replacement);
+        defer a.free(text);
+        try testing.expectError(case.expected, vision.Config.parse(a, text, null));
+    }
 }

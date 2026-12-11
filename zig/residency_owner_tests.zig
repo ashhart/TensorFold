@@ -3,6 +3,12 @@ const std = @import("std");
 const mtl = @import("metal");
 const glm = @import("src/families/glm/glm.zig");
 const kept = @import("src/families/glm/kept.zig");
+pub const dflash_checkpoint = @import("src/core/dflash_checkpoint.zig");
+pub const dflash_affine = @import("src/core/dflash_affine.zig");
+pub const dflash_projection = @import("src/core/dflash_projection.zig");
+pub const quant = struct {
+    pub const keys = @import("src/core/quant/keys.zig");
+};
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const checkpoint_host = @import("src/core/checkpoint.zig");
 pub const safetensors = @import("src/core/safetensors.zig");
@@ -30,6 +36,9 @@ pub const bf16_topk = @import("bf16_topk");
 pub const kv_pool = @import("src/core/kv_pool.zig");
 pub const metal_kv_pages = @import("src/core/metal_kv_pages.zig");
 pub const sensenova_loop = @import("src/families/sensenova_loop/sensenova_loop.zig");
+pub const exlr8_projection = @import("src/core/exlr8_projection.zig");
+pub const dspine = @import("src/core/dspine.zig");
+pub const lanes = @import("lanes");
 const a = std.testing.allocator;
 
 test "residency owner GLM: actual arena slots tower and snapshots match live unique allocations" {
@@ -55,6 +64,7 @@ test "residency owner GLM: actual arena slots tower and snapshots match live uni
             _ = try e.arena.buffer(128);
             e.vision = null;
             e.residency = null;
+            e.boundary_trace = null;
             e.residency_enabled = true;
             e.limit = std.mem.zeroes(@TypeOf(e.limit));
             e.c = .{ .hidden = 4, .layers = 1, .run = 1, .kda_heads = 1, .kda_dim = 2, .conv = 3, .mtp = 0, .mla = .empty };
@@ -151,6 +161,7 @@ test "residency owner GLM: zero and a failed bound never publish a set or keepal
             e.vision = null;
             e.dflash = null;
             e.residency = null;
+            e.boundary_trace = null;
             e.residency_enabled = try glm.residency.policy.flag(if (enabled) "1" else "0");
             e.limit = std.mem.zeroes(@TypeOf(e.limit));
             e.limit.asked = true;

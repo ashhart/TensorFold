@@ -1,6 +1,9 @@
 // Ours: decode attention on tensor cores for the Qwen3.5 hybrids, over bf16 (qwen35.cu) or e4m3 (qwen35_kv8.cu) caches.
 
 #pragma once
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+#include "qwen35_attn_volta.cuh"
+#else
 #include <cuda_fp8.h>
 
 #include "common/qmm_frag.cuh"
@@ -412,3 +415,4 @@ __device__ __forceinline__ void attn_rows(TileStore store, Geo geo, const __nv_b
 }
 
 }  // namespace tf_q35_tc
+#endif

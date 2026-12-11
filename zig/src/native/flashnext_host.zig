@@ -18,7 +18,7 @@ const images = @import("flashnext_images.zig");
 const holdResident = @import("flashnext_residency.zig").hold;
 const dropResident = @import("flashnext_residency.zig").drop;
 const Allocator = std.mem.Allocator;
-const Job = struct {
+pub const Job = struct {
     id: api.Id,
     request: *const api.Request,
     sink: api.Sink,
@@ -123,6 +123,7 @@ pub const Host = struct {
 
     fn submitFn(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const h = self(ctx);
+        if (request.handoff != null) return error.InvalidRequest; // it exports no states (--mcdma-produce)
         const job = h.gpa.create(Job) catch return error.Busy;
         job.* = .{ .id = id, .request = request, .sink = sink, .queued = h.now() };
         h.lock();
@@ -358,6 +359,7 @@ pub const Host = struct {
             .cancelled = Ctx.cancelled,
             .marked = Ctx.marked,
             .sampling = sampled,
+            .retain_prompt_mtp = h.cache != null,
         };
         const depth: ?usize = if (r.drafts) null else 0;
         const budget: fx.Think = if (r.think_budget > 0) .{ .budget = r.think_budget, .close = r.think_close, .end = r.think_end } else .{};
@@ -370,6 +372,7 @@ pub const Host = struct {
         job.key = if (r.images.len > 0) images.key(arena.allocator(), r) catch r.prompt else r.prompt; // a state fits its frame alone
         if (h.cache) |*store| if (r.prompt.len + r.max_tokens + fx.MARGIN <= h.eng.r.window.capacity) {
             plan = store.beginUser(arena.allocator(), job.key, r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, &.{}, null, &.{}) catch .{};
+            if (r.isWarmContinuation()) store.request_gen |= pc.Store.continuation_bit;
         };
         var vis: ?*tf.flashnext_replay.vis_prompt.VisPrompt = null;
         defer images.release(h.eng, vis);
@@ -410,6 +413,7 @@ pub const Host = struct {
             return;
         };
         if (res.reason == .cancelled and h.eng.r.tp == null) @import("flashnext_cancel.zig").keep(h.gpa, job.prefilled == null, @intCast(h.eng.m.pos), job.cached, r.prompt.len, &c, Ctx.marked);
+        if ((res.reason == .stop or res.reason == .length) and h.eng.r.tp == null) @import("flashnext_reply_keep.zig").keep(h, r, job.key, job.emitted.items, res);
         if (!job.prefill_sent) emit(job, .{ .prefilled = 0 });
         fin.reason = switch (res.reason) {
             .stop => .stop,
@@ -425,7 +429,7 @@ fn ms(ns: i96) f64 {
 }
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
-pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, cap: u64, floor: u64 = 4 << 30, daily: u64 = 32 << 30, reclaim_others: bool = false, conversations: bool = false, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 const rows_image: api.prompt_cache.rows.Image = disk.image(Host);
 
@@ -469,7 +473,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
     const context_limit: i64 = @as(i64, @intCast(eng.r.window.capacity)) - fx.MARGIN;
-    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank }, .draft_sources = draft_sources, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
+    h.* = .{ .gpa = gpa, .io = io, .eng = eng, .follower = follower, .health_source = if (eng.r.tp) |t| t.healthSource(api.HealthSource) else null, .load_limit = limit orelse 0, .vis = vis, .info_ = .{ .benchmark_ranks = if (eng.r.tp != null) 2 else 1, .benchmark_group = if (eng.r.tp) |t| t.benchmark_group else null, .name = "flashnext-zig", .draft_kv = if (eng.m.has_mtp) .{ .bytes = eng.m.mtp.keys.b.length() + eng.m.mtp.vals.b.length(), .dtype = .bf16, .scope = .rank } else null, .draft_sources = if (eng.m.has_mtp) draft_sources else .{}, .prompt_cache_plan = cache_plan, .lanes = 1, .greedy_only = eng.r.tp != null, .context_window = @intCast(if (window > 0) @min(window, context_limit) else context_limit) } };
     h.shared_gdn_pipe = eng.r.gdn_pipe;
     h.fsr = eng.r.fsr;
     h.warm = .{ .queue = eng.r.queue };
@@ -486,7 +490,7 @@ pub fn openWarmed(gpa: Allocator, io: std.Io, dir: []const u8, eng: *fx.Engine, 
     if (learn) |l| if (l.conversations) {
         if (h.cache) |*store| _ = try disk.attach(gpa, store, try disk.identity(gpa, io, dir, eng), l, h.info_.context_window);
     } else {
-        h.learned = try cache_setup.learnedStates(gpa, io, dir, eng, l.root, l.cap);
+        h.learned = try cache_setup.learnedStates(gpa, io, dir, eng, l.root, l.cap, l.reclaim_others);
         if (h.cache) |*store| cache_setup.attachLearned(store, &h.learned);
     };
     errdefer if (h.learned) |*m| m.deinit();
@@ -525,68 +529,10 @@ pub fn close(ctx: *anyopaque) void {
     h.gpa.destroy(h);
 }
 
-test "status after a reply finishes reads no freed job" {
-    const gpa = std.testing.allocator;
-    var h: Host = .{ .gpa = gpa, .io = std.testing.io, .eng = undefined, .info_ = undefined };
-    defer h.decoded.deinit(gpa);
-    const Reader = struct { // the server's status poll, here inside the finished event and after it
-        h: *Host,
-        running: u32 = 9,
-        fn event(ctx: *anyopaque, _: api.Id, e: *const api.Event) void {
-            const r: *@This() = @ptrCast(@alignCast(ctx));
-            var st: api.Status = .{};
-            var toks: [2]u32 = .{ 0, 0 };
-            if (e.* == .finished) {
-                Host.statusFn(r.h, &st, &toks);
-                r.running = st.running;
-            }
-        }
-    };
-    var reader: Reader = .{ .h = &h };
-    const prompt = [_]u32{ 1, 2, 3 };
-    const request: api.Request = .{ .prompt = &prompt, .max_tokens = 4 };
-    const job = try gpa.create(Job);
-    job.* = .{ .id = 1, .request = &request, .sink = .{ .ctx = &reader, .event = Reader.event } };
-    try job.emitted.append(gpa, 7);
-    h.lock();
-    h.running = job; // as run() holds it while serve runs
-    h.live_prompt = prompt.len;
-    h.live_generated = 1;
-    h.unlock();
-    var st: api.Status = .{};
-    var toks: [2]u32 = .{ 0, 0 };
-    Host.statusFn(&h, &st, &toks);
-    try std.testing.expectEqual(@as(u32, 1), st.running);
-    try std.testing.expectEqual(@as(u32, 4), toks[0]);
-    h.finish(job, .stop, .{}, ""); // serve's completion: the job is freed, serve has not returned
-    try std.testing.expectEqual(@as(u32, 0), reader.running);
-    Host.statusFn(&h, &st, &toks); // a poll before run() clears its own pointer
-    try std.testing.expectEqual(@as(u32, 0), st.running);
-    try std.testing.expectEqual(@as(usize, 0), st.streams);
-}
-
-test "a drained Flash Next host is unhealthy before another submit" {
-    const gpa = std.testing.allocator;
-    var host: Host = .{ .gpa = gpa, .io = std.testing.io, .eng = undefined, .info_ = .{} };
-    defer host.decoded.deinit(gpa);
-    const engine = host.engine();
-    var status: api.Status = .{};
-    engine.status(&status, &.{});
-    try std.testing.expect(status.healthy);
-    engine.drain();
-    engine.status(&status, &.{});
-    const Sink = struct {
-        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {
-            @panic("a drained host must refuse admission");
-        }
-    };
-    var ctx: u8 = 0;
-    const request: api.Request = .{ .prompt = &.{1}, .max_tokens = 1 };
-    try std.testing.expectError(error.Closed, engine.submit(1, &request, .{ .ctx = &ctx, .event = Sink.event }));
-    try std.testing.expectEqual(@as(usize, 0), host.queued.items.len);
-    try std.testing.expect(!status.healthy);
-}
-
 test {
+    _ = images;
     _ = @import("flashnext_host_close_test.zig");
+    _ = @import("flashnext_reply_keep.zig");
+    _ = @import("flashnext_host_handoff_test.zig");
+    _ = @import("flashnext_host_status_test.zig");
 }

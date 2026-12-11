@@ -112,6 +112,7 @@ pub fn load(gpa: std.mem.Allocator, io: std.Io, tools: weights.Tools, dir: []con
     defer core.checkpoint.cache.close(&ck);
     var L: weights.Loader = .{ .gpa = gpa, .t = tools, .w = target, .ck = &ck };
     const tc = &target.config;
+    if (c.noise >= tc.vocab) return error.BadDSparkConfig; // a block embeds the noise id from the target's table
     const s = target.share;
     const h: usize = tc.hidden;
     const D: usize = tc.head_dim;

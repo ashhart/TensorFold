@@ -3,12 +3,110 @@ const std = @import("std");
 const mtl = @import("metal");
 const quant = @import("src/families/qwen27/quant_gpu.zig");
 const projection = @import("src/families/qwen27/projection.zig");
+pub const dflash_projection = @import("src/core/dflash_projection.zig");
 pub const lane_projection = @import("src/core/lane_projection.zig");
 pub const row_projection = @import("src/core/row_projection.zig");
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const gpu_profile = @import("src/core/gpu_profile.zig");
 const a = std.testing.allocator;
 const t = std.testing;
+
+test "qwen27 quant: mixed-stack default retains per-row dispatch and batching requires explicit opt-in" {
+    for ([_]?bool{ null, false, true }) |setting| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device(), .prompt = true };
+        defer k.deinit();
+        if (setting) |on| k.stack_rows = on;
+        var first = matrix(&r, 128);
+        first.bits = 5;
+        var second = matrix(&r, 128);
+        second.bits = 6;
+        const runs = [_]projection.Run{ .{ .linear = first, .first = 0 }, .{ .linear = second, .first = 128 } };
+        var stack = matrix(&r, 256);
+        stack.runs = &runs;
+        const ref: quant.Ref = .{ .buffer = r.virtual() };
+        try k.quant(r.encoder(), stack, ref, .{ .ref = ref, .stride = 3 }, ref, ref, 3);
+        if (setting orelse false) {
+            try t.expectEqual(@as(usize, 4), r.count);
+            try t.expectEqualStrings("q27_stack", r.launches[1].name);
+            try t.expectEqualStrings("q27_stack", r.launches[3].name);
+            try t.expectEqual(@as(usize, 3), r.launches[0].rows);
+            try t.expectEqual(@as(usize, 3), r.launches[2].rows);
+        } else {
+            try t.expectEqual(@as(usize, 6), r.count);
+            try t.expect(k.stage == null);
+            for (r.launches[0..r.count], 0..) |call, i| {
+                try t.expect(!std.mem.eql(u8, call.name, "q27_stack"));
+                try t.expectEqual(@as(usize, 1), call.rows);
+                try t.expectEqual((i % 3 * 256 + i / 3 * 128) * 2, call.bindings[4].?.offset);
+            }
+        }
+    }
+}
+
+test "qwen27 quant: prompt staging joins residency before use and leaves before resize or teardown" {
+    const Follow = struct {
+        bytes: usize = 0,
+        joins: usize = 0,
+        leaves: usize = 0,
+        fn join(ptr: *anyopaque, b: mtl.Buffer) void {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            f.bytes += b.length();
+            f.joins += 1;
+        }
+        fn leave(ptr: *anyopaque, b: mtl.Buffer) void {
+            const f: *@This() = @ptrCast(@alignCast(ptr));
+            f.bytes -= b.length();
+            f.leaves += 1;
+        }
+    };
+    var r: mtl.Record = .{};
+    var k = quant.Kernels{ .allocator = a, .device = r.device() };
+    var alive = true;
+    defer if (alive) k.deinit();
+    var follow: Follow = .{};
+    const hook: mtl.ResidencySet.Follow = .{ .ctx = &follow, .join = Follow.join, .leave = Follow.leave };
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 64);
+    k.setResident(hook);
+    try t.expectEqual(@as(usize, 64), follow.bytes);
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 128);
+    try t.expectEqual(@as(usize, 128), follow.bytes);
+    _ = try @import("src/families/qwen27/quant_stack.zig").staging(&k, 64);
+    try t.expectEqual(@as(usize, 2), follow.joins);
+    var p = matrix(&r, 128);
+    p.bits = 5;
+    p.bytes = true;
+    try launch(&k, &r, p, 1);
+    try t.expectEqual(@as(usize, 128 + 320), follow.bytes);
+    try launch(&k, &r, p, 3);
+    try t.expectEqual(@as(usize, 128 + 960), follow.bytes);
+    k.setResident(null);
+    try t.expectEqual(@as(usize, 0), follow.bytes);
+    try t.expectEqual(follow.joins, follow.leaves);
+    k.setResident(hook);
+    try t.expectEqual(@as(usize, 128 + 960), follow.bytes);
+    k.deinit();
+    alive = false;
+    try t.expectEqual(@as(usize, 0), follow.bytes);
+    try t.expectEqual(follow.joins, follow.leaves);
+    try t.expectEqual(@as(usize, 0), r.live_bytes);
+}
+
+test "qwen27 quant: widening five-bit rows preserves every code across word and row boundaries" {
+    const width = 64;
+    var words: [2 * width * 5 / 32]u32 = @splat(0);
+    var expected: [2 * width]u8 = undefined;
+    for (0..2) |row| for (0..width) |col| {
+        const code: u32 = @intCast((row * 13 + col * 7) % 32);
+        const at = row * width * 5 + col * 5;
+        words[at / 32] |= code << @intCast(at % 32);
+        if (at % 32 > 27) words[at / 32 + 1] |= code >> @intCast(32 - at % 32);
+        expected[row * width + col] = @intCast(code);
+    };
+    var actual: [2 * width]u8 = undefined;
+    projection.widenCodes(.{ .words = &words, .scales = &.{}, .biases = &.{}, .rows = 2 }, width, 5, &actual);
+    try t.expectEqualSlices(u8, &expected, &actual);
+}
 
 fn matrix(r: *mtl.Record, n: u32) projection.Linear {
     return .{ .words = .{ .buffer = r.virtual() }, .pairs = .{ .buffer = r.virtual() }, .n = n, .k = 5120, .tile = 32, .slices = 1 };
@@ -25,7 +123,7 @@ test "qwen27 quant: prepared head is the first launch entry after short and long
         {
             var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = long_prompt };
             defer k.deinit();
-            const head = matrix(&r, @import("src/families/qwen27/dflash/runtime_head.zig").width);
+            const head = matrix(&r, @import("dflash").runtime_head.width);
             try k.prepareDecode(head);
             try t.expectEqual(@as(u32, 1), k.lanes.count());
             var entries = k.lanes.iterator();
@@ -158,7 +256,7 @@ test "qwen27 quant: non-reg layouts admit whole prompt chunks with row-block sou
 }
 
 test "qwen27 quant: each non-reg whole prompt is one projection dispatch" {
-    for (wide_formats) |format| for ([_]u32{ 17, 1065, 2048 }) |rows| {
+    for (wide_formats[1..]) |format| for ([_]u32{ 17, 1065, 2048 }) |rows| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true, .prompt = true };
         defer k.deinit();
@@ -245,7 +343,7 @@ test "qwen27 quant: default non-reg callers retain scalar source and 16-row capa
 }
 
 test "qwen27 quant: non-reg prompt key opts in only above 16 rows" {
-    for (wide_formats) |format| for ([_]u32{ 16, 17 }) |rows| {
+    for (wide_formats[1..]) |format| for ([_]u32{ 16, 17 }) |rows| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true, .prompt = true };
         defer k.deinit();
@@ -400,8 +498,8 @@ test "qwen27 quant: production flat MLP retains classic and capacity fallbacks" 
     };
 }
 
-test "qwen27 quant: 5-bit and 6-bit g64 use reg lane keys with 128/2048 row capacity and producer sums" {
-    for ([_]u8{ 5, 6 }) |bits| {
+test "qwen27 quant: 5-, 6- and 8-bit g64 use reg lane keys with 128/2048 row capacity and producer sums" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
         var r: mtl.Record = .{};
         var k = quant.Kernels{ .allocator = a, .device = r.device(), .long_prompt = true };
         defer k.deinit();
@@ -424,10 +522,34 @@ test "qwen27 quant: 5-bit and 6-bit g64 use reg lane keys with 128/2048 row capa
     }
 }
 
-test "qwen27 quant: 5-bit and 6-bit g64 keep v1.3.4's K split on decode and prompt; 4-bit keeps the M5 tables" {
+test "qwen27 quant: 8-bit g64 keeps its skip and cut refusal on the reg key; 5- and 6-bit take both" {
+    for ([_]u8{ 5, 6, 8 }) |bits| {
+        var r: mtl.Record = .{};
+        var k = quant.Kernels{ .allocator = a, .device = r.device() };
+        defer k.deinit();
+        var p = matrix(&r, 128);
+        p.bits = bits;
+        p.group = 64;
+        const ref = quant.Ref{ .buffer = r.virtual() };
+        const sums: quant.Sums = .{ .ref = ref, .stride = 128 };
+        const skipped = k.quantSkip(r.encoder(), p, ref, sums, ref, ref, 1, 1);
+        const cut = k.quantCut(r.encoder(), p, ref, sums, ref, ref, 1, .{ 0, 40 });
+        if (bits == 8) {
+            try t.expectError(error.BadCoreProjectionRows, skipped);
+            try t.expectError(error.BadCoreProjectionRows, cut);
+            try t.expectEqual(@as(usize, 0), r.count);
+        } else {
+            try skipped;
+            try cut;
+            try t.expectEqual(@as(usize, 2), r.count);
+        }
+    }
+}
+
+test "qwen27 quant: 5-, 6- and 8-bit g64 keep v1.3.4's K split on decode and prompt; 4-bit keeps the M5 tables" {
     // the 27B's projection shapes (n, k): every row of the M5 and prompt tables
     const shapes = [_][2]u32{ .{ 5120, 17408 }, .{ 12288, 5120 }, .{ 10240, 5120 }, .{ 5120, 6144 }, .{ 34816, 5120 }, .{ 2048, 5120 }, .{ 6240, 5120 } };
-    for ([_]u8{ 4, 5, 6 }) |bits| for (shapes) |s| {
+    for ([_]u8{ 4, 5, 6, 8 }) |bits| for (shapes) |s| {
         const v134 = try projection.split(s[0], s[1]); // prepare's split before #4419 moved 5/6-bit onto the M5 table
         try t.expectEqual(if (bits == 4) @as(u32, 4) else v134, projection.laneSplit(bits, 64, .{ .slices = v134, .m5 = 4 }));
         try t.expectEqual(v134, projection.laneSplit(bits, 64, .{ .slices = v134, .m5 = null }));
@@ -445,11 +567,15 @@ test "qwen27 quant: 5-bit and 6-bit g64 keep v1.3.4's K split on decode and prom
         k.prompt = true;
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 128);
         try k.quant(r.encoder(), p, ref, sums, ref, ref, 2048);
-        // every entry built for these rows: 5/6-bit at v1.3.4's split; 4-bit at main's decode or prompt-table split
+        // every entry built for these rows: 5/6/8-bit at v1.3.4's split; 4-bit at main's decode or prompt-table split
         const prompt4 = projection.promptSplit(s[0], s[1]) orelse p.slices;
         var it = k.lanes.keyIterator();
         while (it.next()) |key| {
             if (bits == 4) try t.expect(key.slices == p.slices or key.slices == prompt4) else try t.expectEqual(v134, key.slices);
         }
     };
+}
+
+test {
+    _ = @import("qwen27_inline_sums_test.zig");
 }

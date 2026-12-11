@@ -17,7 +17,7 @@ const Fixture = struct {
 
     fn init(f: *Fixture) !void {
         const device: mtl.Device = .{ .allocations = &f.allocations };
-        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
+        f.model = .{ .gpa = a, .device = device, .queue = .{ .recorder = &f.recorder }, .ane = null, .config = undefined, .checkpoint = undefined, .kernels = undefined, .weights = undefined };
         f.model.kernels = try family.kernels.load(device);
         f.model.weights.embedding = try f.linear(c.vocab, c.hidden);
         f.model.weights.separate_head = null;
@@ -135,6 +135,8 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     for ([_][]const u8{ "qwen35_delta_qkv_zab", "qwen35_attention_qkv", "qwen35_head_norms", "qwen35_gate_up_act" }) |name|
         try std.testing.expect(count(&f, name) > 0);
     try std.testing.expectEqual(@as(usize, 2), count(&f, "qwen35_argmax"));
+    try std.testing.expectEqual(@as(usize, 0), count(&f, "qwen35_ane_pack"));
+    try std.testing.expectEqual(@as(usize, 0), count(&f, "qwen35_ane_merge"));
 
     var fast_dispatches: usize = 0;
     for (f.recorder.events[0..f.recorder.n]) |event| fast_dispatches += @intFromBool(!event.barrier);
@@ -153,6 +155,8 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     try std.testing.expectEqual(@as(usize, 0), count(&f, "barrier"));
     try std.testing.expectEqual(@as(usize, 0), count(&f, "qwen35_argmax"));
     const serial_dispatches = f.recorder.n;
+    try std.testing.expectEqual(@as(usize, 0), count(&f, "qwen35_ane_pack"));
+    try std.testing.expectEqual(@as(usize, 0), count(&f, "qwen35_ane_merge"));
     try std.testing.expectEqual(fast_dispatches + 5 * c.layers - 2, serial_dispatches);
 
     reset(&f, &caches, missing);
@@ -160,9 +164,98 @@ test "Qwen Metal schedule: fused concurrent launches, serial opt-out, piecewise 
     try std.testing.expect(f.recorder.unsafe > 0);
 }
 
+fn scalars(f: *Fixture) usize {
+    var n: usize = 0;
+    for (f.recorder.events[0..f.recorder.n]) |event| n += @intFromBool(!event.barrier and std.mem.startsWith(u8, event.name, "tf_sq_scalar_"));
+    return n;
+}
+
+test "Qwen Metal twin: one-row passes take core's scalar twin for the shapes it holds, four rows keep the tiles" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    var s = try f.scratch(4);
+    defer s.deinit();
+    var caches: [2]st.Cache = undefined;
+    for (&caches) |*cache| cache.* = try st.Cache.init(a, f.model.device, 8);
+    defer for (&caches) |*cache| cache.deinit();
+    const one = [_]fwd.Segment{.{ .cache = &caches[0], .rows = 1 }};
+    const four = [_]fwd.Segment{ .{ .cache = &caches[0], .rows = 2 }, .{ .cache = &caches[1], .rows = 2 } };
+    const ids = [_]u32{ 3, 1, 4, 1 };
+
+    // control: with no shapes held (a chip whose bits differ) every projection keeps the tiles
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &one, ids[0..1], true, .all, true, &.{true});
+    try std.testing.expectEqual(@as(usize, 0), scalars(&f));
+
+    f.model.twins = try family.twin.Twins.init(f.model.device);
+    defer f.model.twins.?.deinit();
+    for ([_][2]usize{ .{ c.hidden, c.intermediate }, .{ c.hidden, c.hidden }, .{ c.vocab, c.hidden } }) |shape|
+        try f.model.twins.?.add(shape[0], shape[1]);
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &one, ids[0..1], true, .all, true, &.{true});
+    try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    // each layer's MLP down and mixer out, then the head
+    try std.testing.expectEqual(@as(usize, 2 * c.layers + 1), scalars(&f));
+
+    reset(&f, &caches, null);
+    try fwd.run(&f.model, &s, &four, &ids, true, .all, true, &.{ true, true });
+    try std.testing.expectEqual(@as(usize, 0), f.recorder.unsafe);
+    try std.testing.expectEqual(@as(usize, 0), scalars(&f));
+}
+
 test "Qwen greedy: the switch, sampling, logprobs and grammar keep host selection" {
     const Case = struct { fast: bool, sampled: bool, logged: bool, masked: bool };
     try std.testing.expect(fwd.gpuPick(true, false, false, false));
     inline for (.{ Case{ .fast = false, .sampled = false, .logged = false, .masked = false }, Case{ .fast = true, .sampled = true, .logged = false, .masked = false }, Case{ .fast = true, .sampled = false, .logged = true, .masked = false }, Case{ .fast = true, .sampled = false, .logged = false, .masked = true } }) |case|
         try std.testing.expect(!fwd.gpuPick(case.fast, case.sampled, case.logged, case.masked));
+}
+
+test "Qwen Metal twin: inventory visits the real 24-layer projection pattern" {
+    var f: Fixture = .{};
+    try f.init();
+    defer f.deinit();
+    const inventory = family.twin.inventory(&f.model.weights);
+    try std.testing.expectEqual(@as(usize, 24), f.model.weights.blocks.len);
+    try std.testing.expectEqual(@as(usize, 187), inventory.len);
+    try std.testing.expectEqual(f.model.weights.head().weight.buffer.id, inventory.items[0].weight.buffer.id);
+    var at: usize = 1;
+    for (f.model.weights.blocks, 0..) |block, i| {
+        try std.testing.expectEqual(block.gate.weight.buffer.id, inventory.items[at].weight.buffer.id);
+        try std.testing.expectEqual(block.up.weight.buffer.id, inventory.items[at + 1].weight.buffer.id);
+        try std.testing.expectEqual(block.down.weight.buffer.id, inventory.items[at + 2].weight.buffer.id);
+        at += 3;
+        if (c.linear(i)) {
+            try std.testing.expect(block.mixer == .delta);
+            for ([_]wts.Linear{ block.mixer.delta.qkv, block.mixer.delta.z, block.mixer.delta.a, block.mixer.delta.b, block.mixer.delta.out }) |linear| {
+                try std.testing.expectEqual(linear.weight.buffer.id, inventory.items[at].weight.buffer.id);
+                at += 1;
+            }
+        } else {
+            try std.testing.expect(block.mixer == .attention);
+            for ([_]wts.Linear{ block.mixer.attention.q, block.mixer.attention.k, block.mixer.attention.v, block.mixer.attention.out }) |linear| {
+                try std.testing.expectEqual(linear.weight.buffer.id, inventory.items[at].weight.buffer.id);
+                at += 1;
+            }
+        }
+    }
+    try std.testing.expectEqual(inventory.len, at);
+}
+
+test "Qwen Metal twin: every output allocation failure releases earlier buffers" {
+    for (1..4) |fail_at| {
+        var allocations: mtl.Allocations = .{ .fail_at = fail_at };
+        const device: mtl.Device = .{ .allocations = &allocations };
+        try std.testing.expectError(error.OutOfMemory, family.twin.outputBuffers(device, 32));
+        try std.testing.expectEqual(fail_at, allocations.attempts);
+        try std.testing.expectEqual(@as(usize, 0), allocations.live);
+        try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
+    }
+    var allocations: mtl.Allocations = .{};
+    const outs = try family.twin.outputBuffers(.{ .allocations = &allocations }, 32);
+    try std.testing.expectEqual(@as(usize, 3), allocations.live);
+    try std.testing.expectEqual(@as(usize, 96), allocations.bytes);
+    for (outs) |out| out.deinit();
+    try std.testing.expectEqual(@as(usize, 0), allocations.live);
+    try std.testing.expectEqual(@as(usize, 0), allocations.bytes);
 }

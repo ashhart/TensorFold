@@ -15,7 +15,8 @@ pub const Config = struct {
     run: u32 = 45, // backbone layers loaded and run: all, or the first few for a check that must fit (GLM_LAYERS)
     vocab: u32 = 154880,
     head_unit: u32 = 64, // the vocabulary's TP cut in whole units: 128 for EXL3/TFQ, whose matrices split at 128 columns
-    exl3: bool = false, // routed experts in EXL3 (quant_method "exl3", Mia-AiLab's checkpoint), the rest bf16
+    exl3_mul1: bool = false, // all-mul1 projections, kept separate from the routed-only mcg checkpoints
+    exl3: bool = false, // EXL3 routed experts; mul1 additionally stores non-expert projections packed
     tfq_align: bool = false, // 128-aligned TP splits on dense/moe/shared/vocab for TFQ3/TFQ4/TFQ5 checkpoints
     eps: f32 = 1e-5,
     dense_layers: u32 = 3,
@@ -206,6 +207,7 @@ pub fn parse(gpa: std.mem.Allocator, json: []const u8) !Config {
     if (quantBlock(root)) |q| if (q.get("quant_method")) |m| if (m == .string and std.mem.eql(u8, m.string, "exl3")) {
         c.head_unit = 128;
         c.exl3 = true;
+        if (q.get("codebook")) |book| c.exl3_mul1 = book == .string and std.mem.eql(u8, book.string, "mul1");
     };
     c.eps = @floatCast(try float(t, "rms_norm_eps"));
     c.dense_layers = @intCast(try int(t, "first_k_dense_replace"));

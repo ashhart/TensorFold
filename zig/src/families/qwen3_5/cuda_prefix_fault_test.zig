@@ -259,7 +259,8 @@ test "Qwen share faults: device snapshots restore D2D and eviction frees their b
     try t.expectEqual(@as(usize, 0), w.x.store.tree.snaps);
     try t.expectEqual(live - 1, D.devices);
     const fresh = try w.x.open(w.next, 16, 9100, &.{}, null);
-    defer w.x.gpa.free(fresh.plan.marks);
+    const gpa = w.x.gpa;
+    defer gpa.free(fresh.plan.marks);
     try t.expectEqual(@as(u32, 0), fresh.plan.from);
     try t.expectEqual(@as(usize, 2), D.dtods);
     try t.expectEqualSlices(u8, w.initial, D.bytes(fresh.cache.state.ptr, w.e.g.stateBytes()));

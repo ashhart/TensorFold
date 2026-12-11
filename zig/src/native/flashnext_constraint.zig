@@ -110,5 +110,5 @@ fn buildImages(ptr: *anyopaque, a: std.mem.Allocator, imgs: []const api.Image, p
 }
 
 fn releaseImages(_: *anyopaque, p: *VisPrompt) void {
-    p.rows.deinit();
+    if (p.rows) |b| b.deinit();
 }

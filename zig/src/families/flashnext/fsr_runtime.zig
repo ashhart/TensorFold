@@ -45,6 +45,7 @@ pub const Runtime = struct {
     keys: []usize,
     predicted: [fz.MAXR * 10]usize = undefined,
     predicted_count: usize = 0,
+    forecast_enabled: bool = true,
     layer: usize = 0,
     forecast_lg: fz.Buf,
     forecast_pick: fz.Buf,
@@ -57,7 +58,11 @@ pub const Runtime = struct {
         const fence = try @import("../../core/fence.zig").Fence.init(r.device);
         errdefer fence.deinit();
         var b: storage.Builder = .{ .r = r };
-        const pool = if (r.window.ssd_experts) |budget| try storage.Pool.init(r, &b, mtp, budget) else null;
+        const mode = try platform.environment.read(u32, "TF_FN_SSD_FORECAST", 1);
+        var pool = if (r.window.ssd_experts) |budget| try storage.Pool.init(r, &b, mtp, budget) else null;
+        if (mode == 2) {
+            if (pool) |*p| p.arena.forecast_limit = fz.MAXR * 10;
+        }
         const ple = if (r.window.ple_on_ssd) try storage.Ple.init(r, io, &b, ple_width) else null;
         var trace: ?trace_file.Trace = null;
         if (r.window.fsr_trace) |path| {
@@ -76,6 +81,7 @@ pub const Runtime = struct {
             .fence = fence,
             .route_rows = undefined,
             .pool = pool,
+            .forecast_enabled = mode != 0,
             .ple = ple,
             .source = .{ .files = b.files.items },
             .keys = try r.arena.alloc(usize, fz.PMAX * 10),
@@ -169,10 +175,11 @@ pub const Runtime = struct {
         if (rows == 0 or rows > fz.MAXR) return error.InvalidRowCount;
         // The six-bit resident kernel encodes the upper bound, including rows ignored by a gated verdict.
         route(r, lg, s.route_rows[rows], pick, wts, r.ul, rows);
-        if (s.pool != null) if (next_router) |router| {
+        const forecast_router = if (s.pool != null and s.forecast_enabled) next_router else null;
+        if (forecast_router) |router| {
             try r.router("q4_router_float@moe", x, router, s.route_rows[rows], s.forecast_lg, rows);
             route(r, s.forecast_lg, s.route_rows[rows], s.forecast_pick, s.forecast_wts, s.forecast_union, rows);
-        };
+        }
         try s.pause(r);
         s.layer = layer;
         const encoded = @as([*]const u32, @ptrCast(@alignCast(rows_buffer.b.contents() + rows_buffer.off)))[0];
@@ -195,7 +202,7 @@ pub const Runtime = struct {
         if (s.pool == null) return;
         try s.pool.?.arena.demand(s.keys[0..ids.len]);
         s.predicted_count = 0;
-        if (next_router != null) {
+        if (forecast_router != null) {
             const predictions = s.forecast_pick.b.slice(u32, active * 10);
             for (predictions, s.predicted[0..predictions.len]) |id, *key| {
                 if (id >= 512) return error.InvalidExpert;

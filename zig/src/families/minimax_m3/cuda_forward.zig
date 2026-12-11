@@ -160,6 +160,7 @@ pub const Forward = struct {
             total += g.rows;
         }
         if (total != R) return error.BadWindow;
+        for (ids) |id| if (id < 0 or id >= f.c().vocab) return error.InvalidMiniMaxToken; // embed reads row id unchecked
         try cuda.copy_source.enqueue(f.d, b.ids, std.mem.sliceAsBytes(ids), f.stream);
     }
 

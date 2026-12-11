@@ -2,7 +2,7 @@
 
 This page describes the native engine. `kolibri1` serves Aleph Alpha's Kolibri-1, a research checkpoint, on one
 NVIDIA GPU through the lane host. It is a draft family: plain decoding and copy drafts from the prompt's own text are
-in; the EAGLE-3 drafter is the next step and is not loaded here.
+in, and `--drafter` loads the published EAGLE-3 drafter (off unless asked).
 
 ## Checkpoint
 
@@ -44,8 +44,8 @@ rounds run eager. Both give a row the same bits.
   stream: at a 32k window 1.29 GiB a stream, at 64k 1.92 GiB. Each sliding layer's ring holds a pass and its window
   (8,768 keys).
 - The prompt cache keeps a stream's state at any row: full layers' keys up to it and each sliding layer's last 512.
-- Drafts: the lane core's copy drafts verify in windows of up to 16 rows. There is no draft head yet, so a request
-  for head drafts and `--drafter` are refused by name.
+- Drafts: the lane core's copy drafts verify in windows of up to 16 rows. `--drafter DIR` adds the EAGLE-3 drafter
+  (below); a request for the model's own draft head is refused by name, as it has none.
 - Refused at load: other quantizations, `norm_topk_prob`, other layer kinds, a config with a vision tower, shapes the
   shared kernels do not take, `--vision`, `--precision` and a captured kernel set (`TENSORFOLD_CUDA_KERNELS`).
 
@@ -82,6 +82,42 @@ GB10, greedy, served by `tensorfold-native` with copy drafts on:
 Cold prompts (`bench_cache.py --require-cold --repeats 3`, `--prompt-cache-gib 0`, median of the cold requests):
 2,048 tokens 0.97 s, 8,192 tokens 3.72 s, 32,768 tokens 16.8 s, 64,000 tokens 37.8 s to the first token.
 
-## Next
+## EAGLE-3 drafter
 
-- The EAGLE-3 drafter through the lane core's drafter interface.
+`--drafter DIR` loads `josch15366/Kolibri-1-EAGLE3-drafter` at revision `6430e5dc7453dd4ea57022a4cde46178afe89094`
+(`model.safetensors` sha256 `5f1f38bf3d303faa119e7348f1a6ba4128db9d4febfc23eaaf9310e7a3c7187e`). Its model card
+releases the weights under Apache-2.0 and notes that part of its German training text (`mayflowergmbh/alpaca-gpt4_de`)
+states no licence and derives from CC BY-NC 4.0 data; TensorFold's licence does not cover the weights. It is one
+decoder layer over Kolibri's layers 45, 48 and 50, a 32,768-token draft vocabulary, bf16. It runs on the shared CUDA
+operators (no kernels of its own) through the lane core's drafter interface, two drafts a round. Every draft is
+verified by the target, so replies are the same tokens as without it, greedy and seeded, at any stream count.
+`--drafter-bits` takes 0 or 4 (the default); both serve the release as published.
+
+Refused at load, by name, before any request is queued: a release of another architecture (the block drafter
+`josch15366/Kolibri-1-block-drafter` is not served on CUDA), a release for another target, a draft vocabulary or
+tensor shape that does not match the release's config, a stream opened before the drafter, and a CUDA memory budget
+that leaves less than the drafter's weights, scratch and caches need (computed from its config before anything is
+allocated: about 0.44 GiB with one stream, plus a 23 MiB slot for each further stream a fixed `--parallel` asks, plus
+the first stream's paged window). `--parallel 1`, `2` and `3` time the rounds their slots can take.
+
+GB10, 24 prompts of 256 tokens, a distinct prompt per stream. Each stream count ran alone, every run on a freshly
+started server (page cache dropped before each start): a noise floor from a round of main against itself, then 3
+rounds of A-B-B-A with main's copy drafts as A. Every run of both arms gave the same replies.
+
+| cell | copy drafts | with `--drafter` | median gap | noise floor | rounds worse |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 stream, greedy, tok/s | 51.3 | 65.7 | +27.9 % | 0.33 % | 0 of 3 |
+| 1 stream, default sampling, tok/s | 52.7 | 65.8 | +24.4 % | 0.02 % | 0 of 3 |
+| 4 streams, tok/s | 109.3 | 114.1 | +4.1 % | 0.02 % | 0 of 3 |
+| 8 streams, tok/s | 140.5 | 138.8 | -1.1 % | 0.53 % | 3 of 3 |
+| cold 7,899-token prompt, first token, s | 3.635 | 1.976 | +45.7 % | 0.04 % | 0 of 3 |
+| same prompt, first to second token, s | 0.021 | 0.079 | -283 % | 2.38 % | 3 of 3 |
+
+Tokens a round: 1.07 with copy drafts; with the drafter 1.96, 1.54 and 1.63 at 1, 4 and 8 streams.
+
+The drafter absorbs a prompt's rows after its first token, before its first draft: the first token comes 1.66 s
+sooner, the second 58 ms later, so the second token of a cold prompt still lands 1.6 s sooner (2.05 against 3.66 s).
+At 8 streams the absorb pass of each round (it reads the drafter's weights, about 1 ms) costs more than the drafts
+gain. A prompt-cache hit keeps its restore: the drafter's state is rebuilt from the prompt's first row when the
+prompt fits its 2,048-row window and the restore lies within the target's sliding window (512 rows); other restores
+inside the drafter's window draft fillers, and their replies are a cold prompt's.

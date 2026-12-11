@@ -10,4 +10,5 @@ test {
     _ = @import("core/prompt_cache.zig");
     _ = @import("families/glm/learned_pair.zig");
     _ = @import("families/glm/snapshot_file.zig");
+    _ = @import("core/snapshot_file.zig");
 }

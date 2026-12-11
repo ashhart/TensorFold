@@ -45,6 +45,12 @@ pub const Loaded = struct {
 
 const Owned = struct { gpa: std.mem.Allocator, w: wts.Weights, k: fwd.Kernels, s: cuda.Stream, m: fwd.Model, db: be.Dory };
 
+pub fn requestedLanes(count: u32, fixed: bool) error{ParallelPastRound}!u32 {
+    const limit = pages.max_slots;
+    if (fixed and count > limit) return error.ParallelPastRound;
+    return @min(count, limit);
+}
+
 /// Streams to allocate in `room`: as asked, else (auto) the most that fit; a fixed count past them or a round refuses.
 fn fit(room: u64, asked: u32, fixed: bool, plan: anytype) !usize {
     const most = be.round_rows / be.max_window;

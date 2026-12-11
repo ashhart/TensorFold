@@ -133,6 +133,20 @@ fn drafter(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
     const host_run = b.addRunArtifact(host);
     b.step("test-glm-metal-dflash-host", "GLM DFlash2 drafter on Metal: config, schedule, taps and facts on the CPU").dependOn(&host_run.step);
     test_step.dependOn(&host_run.step);
+    const structures_t = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_metal_structures_host.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "tensorfold", .module = engine },
+            .{ .name = "lanes", .module = engine.import_table.get("lanes").? },
+            .{ .name = "engine_api", .module = engine.import_table.get("engine_api").? },
+        },
+    }) });
+    const structures_run = b.addRunArtifact(structures_t);
+    b.step("test-glm-metal-structures-host", "GLM Metal structured output: mask staging, mixed rounds, grammar rollback, and pair refusal").dependOn(&structures_run.step);
+    test_step.dependOn(&structures_run.step);
     const tfq3_t = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_tfq3_test.zig"),
         .target = target,
@@ -180,6 +194,13 @@ pub fn sampler(
         .link_libc = true,
         .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "lanes", .module = lanes } },
     });
+    const grammar_mask = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/grammar_mask.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    });
     const exe = b.addExecutable(.{ .name = "tf-glm-sample-check", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/glm_sample_check.zig"),
         .target = target,
@@ -189,9 +210,47 @@ pub fn sampler(
             .{ .name = "metal", .module = metal },
             .{ .name = "lanes", .module = lanes },
             .{ .name = "draw_dispatch", .module = glm_draw },
+            .{ .name = "grammar_mask", .module = grammar_mask },
             .{ .name = "kernel_sources", .module = sources },
         },
     }) });
     b.step("tf-glm-sample-check", "Build the checkpoint-free GLM sampler gate").dependOn(&b.addInstallArtifact(exe, .{}).step);
     b.step("test-glm-sampling", "Run the real GLM sampler against its host reference").dependOn(&b.addRunArtifact(exe).step);
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+    core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true }));
+    const living = b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = .Debug, .link_libc = true });
+    const glm_pocket = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/glm/pocket.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "living", .module = living }, .{ .name = "core", .module = core }, .{ .name = "kernel_sources", .module = sources } },
+    });
+    const pocket_tests = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_pocket_metal.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "core", .module = core }, .{ .name = "living", .module = living }, .{ .name = "glm_pocket", .module = glm_pocket } },
+    });
+    const pocket_test = b.addRunArtifact(b.addTest(.{ .root_module = pocket_tests }));
+    pocket_test.has_side_effects = true;
+    b.step("test-glm-pocket-metal", "GLM-5.3-Flash Living Weights Metal GPU SwiGLU pocket and exact shard gate").dependOn(&pocket_test.step);
+    const pocket_host = b.addTest(.{ .root_module = pocket_tests, .filters = &.{ "glm pocket family", "glm pocket shard" } });
+    b.step("test-glm-pocket-host", "GLM-5.3-Flash pocket layout and shard bounds without a GPU").dependOn(&b.addRunArtifact(pocket_host).step);
+}
+
+/// The length policy and its environment reader run without Objective-C or a Metal device.
+pub fn drafterPolicyHost(b: *std.Build, metal: *std.Build.Module, engine: *std.Build.Module, parent: *std.Build.Step) void {
+    const tests = b.addTest(.{ .filters = &.{ "the per-stream policy:", "the Metal DFlash cap" }, .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/glm_metal_dflash_host.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = engine } },
+    }) });
+    const run = b.addRunArtifact(tests);
+    b.step("test-glm-metal-dflash-policy-host", "GLM Metal DFlash length cap and source admission without a device").dependOn(&run.step);
+    parent.dependOn(&run.step);
 }

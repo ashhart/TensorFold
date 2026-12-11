@@ -2,8 +2,13 @@
 test {
     _ = @import("hub.zig");
     _ = @import("models.zig");
+    _ = @import("resident.zig");
+    _ = @import("artifact_transaction.zig");
     _ = @import("catalog.zig");
     _ = @import("info.zig");
+    _ = @import("info_qwen4.zig");
+    _ = @import("info_row_signs.zig");
+    _ = @import("fitq_info_test.zig");
     _ = @import("info_hexagon.zig");
     _ = @import("pull.zig");
     _ = @import("plan.zig");
@@ -24,5 +29,8 @@ test {
     _ = @import("tfq3_regression_test.zig");
     _ = @import("tfq3_boundary_test.zig");
     _ = @import("pull_conversion_test.zig");
+    _ = @import("exl3_quant.zig");
+    _ = @import("exl3_quant_test.zig");
+    _ = @import("setup_agents.zig");
     _ = @import("cli.zig");
 }

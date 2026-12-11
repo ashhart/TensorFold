@@ -11,6 +11,7 @@ const img = @import("images.zig");
 const drafter_snap = @import("drafter_snap.zig");
 const policy = @import("gpu_tokens_policy.zig");
 const draws = @import("draw.zig");
+const prefill = @import("prefill.zig");
 const flight = @import("flight.zig");
 const sample = @import("sample.zig");
 const be = lanes.backend;
@@ -40,6 +41,8 @@ pub const Metal = struct {
     values: []f32,
     prepared: bool = false,
     prefill_chunks: bool = false,
+    /// Rows a prompt chunk takes: main's 256 unless TF_INK2_PREFILL_1024=1.
+    prefill_rows: u32 = st.prefill_rows.default_rows,
     sink: ?be.FeatureSink = null,
     /// A forward's ms by window width, timed by `warm` / `measure`: the depth rule prices rounds with them.
     costs: [st.window_rows]lanes.config.Cost = undefined,
@@ -58,6 +61,7 @@ pub const Metal = struct {
 
     pub fn init(gpa: std.mem.Allocator, model: *Model, options: Options) !*Metal {
         const prefill_chunks = try @import("sys").environment.read(bool, "TF_INKLING2_PREFILL_CHUNKS", false);
+        const prefill_rows = st.prefill_rows.step(try @import("sys").environment.read(bool, st.prefill_rows.env, false));
         const profiling = try profilingEnabled();
         const out = try gpa.create(Metal);
         errdefer gpa.destroy(out);
@@ -68,7 +72,7 @@ pub const Metal = struct {
         var ring_state = try flight.Ring.init(gpa, model.device);
         errdefer ring_state.deinit();
         const values = try gpa.alloc(f32, model.config.text.unpadded_vocab);
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null, .prefill_chunks = prefill_chunks };
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .ring = ring_state, .values = values, .profile = if (profiling) .{ .queue = model.queue } else null, .prefill_chunks = prefill_chunks, .prefill_rows = prefill_rows };
         return out;
     }
 
@@ -118,9 +122,14 @@ pub const Metal = struct {
         try self.ring.drain();
         try validateTaps(&self.model.config, taps);
         if (!self.prepared) return error.UnpreparedInkling2Taps;
-        const tp = (try self.cacheOf(stream)).tap;
+        const cache = try self.cacheOf(stream);
+        var tp = cache.tap;
+        // A prompt's rows may sit in the fill tap; a stale one is refused by generation, and the first error is kept.
+        const off = st.featureOffset(tp, start, count, self.tap_gen) catch |err| blk: {
+            tp = cache.fill_tap;
+            break :blk st.featureOffset(tp, start, count, self.tap_gen) catch return err;
+        };
         const buf = tp.buf orelse return error.Inkling2TapsNotHeld;
-        const off = try st.featureOffset(tp, start, count, self.tap_gen);
         return .{ .buffer = @intFromPtr(buf.id), .offset = off, .rows = count, .row_bytes = @intCast(st.feature_row_bytes), .space = .device, .dtype = .bf16 };
     }
 
@@ -144,7 +153,7 @@ pub const Metal = struct {
     }
 
     pub fn backend(self: *Metal) be.Backend {
-        return .{ .keep_full_lone = true, .ptr = self, .vtable = &.{ .prefill = prefillFn, .prepare_features = prepareFn, .features = featuresFn, .prefill_features = prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
+        return .{ .keep_full_lone = true, .chunk_invariant = self.model.experts.units != null, .ptr = self, .vtable = &.{ .prefill = prefillFn, .prefill_step = prefillStepFn, .reports_fill = true, .prepare_features = prepareFn, .features = featuresFn, .prefill_features = prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .keep = keepFn, .draft = draftFn, .release = releaseFn, .first_row = firstRowFn, .held = heldFn } };
     }
 
     fn cast(ptr: *anyopaque) *Metal {
@@ -168,45 +177,16 @@ pub const Metal = struct {
         return draws.draw(self.gpa, l, self.values, sampling, position, mask);
     }
 
-    const feed = @import("prefill_feed.zig").feed;
+    pub fn feed(self: *Metal, cache: *st.Cache, ids: []const u32, stream: ?*lanes.Stream, pictures: ?*img.Rows) !void {
+        return prefill.feed(self, cache, ids, stream, pictures);
+    }
 
     fn prefillFn(ptr: *anyopaque, stream: *lanes.Stream) !void {
-        const self = cast(ptr);
-        try self.ring.drain();
-        const ids = stream.prompt();
-        if (ids.len == 0 or ids.len + stream.max_new > self.options.capacity or self.caches.contains(stream)) return error.InvalidInklingPrompt;
-        const min_cap = ids.len + stream.max_new;
-        const padded = @min(@as(usize, 1048576), min_cap + st.window_rows);
-        const cap = if (self.held + st.cacheBytes(padded) <= self.options.budget) padded else min_cap;
-        const need = st.cacheBytes(cap);
-        if (self.held + need > self.options.budget) {
-            std.log.warn("inkling2_loop: a stream needs {d:.1} GiB of state; {d:.1} of {d:.1} GiB are held", .{ gib(need), gib(self.held), gib(self.options.budget) });
-            return error.InklingStateFull;
-        }
-        self.held += need;
-        errdefer self.held -= need;
-        if (self.room) |r| r.fit(r.ctx, self.options.budget - self.held, stream.reuse.saved, ids);
-        const cache = try self.createCache(cap);
-        errdefer self.gpa.destroy(cache);
-        errdefer cache.deinit();
-        try self.caches.put(self.gpa, stream, cache);
-        errdefer _ = self.caches.remove(stream);
-        stream.cached = 0;
-        if (stream.reuse.saved) |saved| {
-            const snap: *const SavedSnap = @ptrCast(@alignCast(saved));
-            if (snap.target.at < ids.len) {
-                if (self.restoreSnap(cache, stream, snap)) {
-                    stream.cached = @intCast(snap.target.at);
-                } else |_| {
-                    cache.len = 0;
-                    if (self.drafter) |d| d.resetLane(stream);
-                    stream.reuse_failed = true;
-                }
-            } else stream.reuse_failed = true;
-        }
-        var pictures = try img.Rows.init(self.gpa, self.options.images, stream, cache.len);
-        defer pictures.deinit();
-        try self.feed(cache, ids[cache.len..], stream, &pictures);
+        return prefill.whole(cast(ptr), stream);
+    }
+
+    fn prefillStepFn(ptr: *anyopaque, stream: *lanes.Stream, max_rows: u32) !bool {
+        return prefill.step(cast(ptr), stream, max_rows);
     }
 
     pub fn restoreSnap(self: *Metal, cache: *st.Cache, stream: *lanes.Stream, snap: *const SavedSnap) !void {

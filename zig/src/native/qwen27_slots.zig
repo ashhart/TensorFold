@@ -7,9 +7,13 @@ const lanes = tf.lanes;
 const lb = @import("qwen27_lanes.zig");
 const images = @import("qwen27_images.zig");
 const resume_rules = @import("qwen27_resume.zig");
+const standing = @import("qwen27_standing.zig");
 const Metal = lb.Metal;
 const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
+const slot_context = @import("qwen27_slots_context.zig");
+pub const slotResumeEnv = @import("qwen27_slot_rules.zig").slotResumeEnv;
+
 /// A prompt pass under way in `slot`: where its next chunk starts, where its restore ended, and its encoded images.
 pub const Fill = struct { slot: u32, at: usize, from: usize, images: ?q.image_rows.Images, checkpoint: u32 = 0, rewind: u32 = 0 }; // rewind: slot 0's point
 /// A stream's prompt into `slot`, from its kept state: chunks cut as a fresh pass cuts, decoded spans as decoded.
@@ -17,7 +21,7 @@ pub fn prefill(b: *Metal, s: *lanes.Stream, slot: u32) !void {
     var f = try opening(b, s, slot);
     defer closing(b, s);
     while (!(chunk(b, s, &f, 0) catch |err| {
-        if (err == error.Cancelled and slot == 0) leave(b, s);
+        if (err == error.Cancelled and slot == 0) standing.leave(b, s);
         return err;
     })) {}
 }
@@ -29,13 +33,14 @@ pub fn opening(b: *Metal, s: *lanes.Stream, slot: u32) !Fill {
     const kept_at: u32 = if (s.reuse.saved) |saved| @as(*const q.snapshot.State, @ptrCast(@alignCast(saved))).at else 0;
     // as does one over slot 0's conversation when the cache cannot keep its end, unless a wide one and the point allow
     if (slot == 0 and s.yield_check != null and s.max_new == 0 and
-        b.standing.warmYields(keepsEnd(s), resumable(b, s, 0), resumable(b, s, kept_at))) return error.Yielded;
+        b.standing.warmYields(standing.keepsEnd(s), standing.resumable(b, s, 0), standing.resumable(b, s, kept_at))) return error.Yielded;
     if (b.vision != null and s.images.len > 0 and b.image_fill != null and b.image_fill != s) return error.LaneMemory;
+    if (b.link) |l| try l.begin(slot); // before the first chunk: rank 1 opens where rank 0 does (glm_dsa order)
     try recover(b, s);
     b.runner.rope[slot] = try images.layout(b.vision, s);
     const d = b.drafter(slot);
     const replay: resume_rules.Replay = if (slot == 0) b.standing.replayed(ids, s.decode_spans) else .{}; // before take
-    const resumed = if (slot == 0) try takeStanding(b, s, kept_at) else 0; // slot 0's own state: nothing copied
+    const resumed = if (slot == 0) try standing.takeStanding(b, s, kept_at) else 0; // slot 0's own state: nothing copied
     if (resumed == 0) {
         if (d) |x| try x.reset() else try b.runner.reset(slot);
         try clearContext(b, slot);
@@ -60,7 +65,7 @@ pub fn opening(b: *Metal, s: *lanes.Stream, slot: u32) !Fill {
     s.fill_at.store(@intCast(at), .monotonic); // what the restore kept: 0 when it failed
     const encoded = if (b.vision) |v| try images.encode(v, b.runner.model.queue, s, slot) else null;
     if (encoded != null) b.image_fill = s; // the vision rows are this pass's until it closes
-    return .{ .slot = slot, .at = at, .from = at, .images = encoded, .checkpoint = resume_rules.cachePoint(slot == 0 and slotResume(b) and plain(s) and s.max_new > 0 and s.reuse.hook != null and b.checkpoint_hook != null, at, b.chunk, ids.len, s.history_len, s.reuse.marks, s.chunks, s.decode_spans), .rewind = rewindPoint(b, s, slot, at, replay) };
+    return .{ .slot = slot, .at = at, .from = at, .images = encoded, .checkpoint = resume_rules.cachePoint(slot == 0 and standing.slotResume(b) and standing.plain(s) and !s.reuse.remote and s.max_new > 0 and s.reuse.hook != null and b.checkpoint_hook != null, at, b.chunk, ids.len, s.history_len, s.reuse.marks, s.chunks, s.decode_spans), .rewind = standing.rewindPoint(b, s, slot, at, replay) };
 }
 /// The pass is over (done, failed or cancelled): its images' rows are free for the next image prompt.
 pub fn closing(b: *Metal, s: *const lanes.Stream) void {
@@ -88,7 +93,7 @@ pub fn chunk(b: *Metal, s: *lanes.Stream, f: *Fill, _: u32) !bool {
     }
     if (s.yields()) { // real work waits: the cache keeps what this background pass prefilled
         if (f.at > f.from) if (s.reuse.hook) |k| k.at(k.ptr, s, @intCast(f.at));
-        if (slot == 0) leave(b, s); // and slot 0 stands at it for the next prompt
+        if (slot == 0) standing.leave(b, s); // and slot 0 stands at it for the next prompt
         return error.Yielded;
     }
     const at = f.at;
@@ -129,6 +134,8 @@ pub fn chunk(b: *Metal, s: *lanes.Stream, f: *Fill, _: u32) !bool {
     const part = ids[at..end];
     const last = end == ids.len;
     const before = b.runner.gpu_seconds;
+    if (b.link) |l| try l.chunk(slot, part, last, decoded); // rank 0 sends before running it here (glm_dsa order): the send carries the pass's boundary.
+    errdefer if (b.link) |l| l.abandon(slot) catch {}; // a pass that fails after the send names the round abandoned; the next begin restores both halves
     if (d) |x| {
         if (decoded) try x.decodeChunk(part, last) else try x.promptChunk(part, last);
     } else {
@@ -180,6 +187,7 @@ fn promiseRows(b: *const Metal, s: *const lanes.Stream) u32 {
 /// One chunk of `s`'s prompt pass a call (the lane host's prefill_step), the others' rounds kept first.
 pub fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
     const b: *Metal = @ptrCast(@alignCast(ptr));
+    try @import("qwen27_pair.zig").refuseRequest(b.link, s); // the chunked prefill bypasses prefillFn: the same guards
     b.settle() catch {};
     b.dropRound();
     promoteDue(b);
@@ -195,7 +203,7 @@ pub fn prefillStep(ptr: *anyopaque, s: *lanes.Stream, _: u32) anyerror!bool {
     const f = b.fills.getPtr(s).?;
     const slot = f.slot;
     const done = chunk(b, s, f, 0) catch |err| {
-        if (err == error.Cancelled and slot == 0) leave(b, s);
+        if (err == error.Cancelled and slot == 0) standing.leave(b, s);
         endFill(b, s);
         drop(b, slot);
         return err;
@@ -222,100 +230,6 @@ pub fn endFill(b: *Metal, s: *lanes.Stream) void {
     if (b.fills.remove(s)) closing(b, s);
 }
 
-/// Slot 0 resumes a later prompt from where its last stream left it unless TF_QWEN27_SLOT_RESUME=0 (read at start).
-pub fn slotResumeEnv() !bool {
-    return @import("sys").environment.read(bool, "TF_QWEN27_SLOT_RESUME", true);
-}
-
-/// Whether a lone stream's DFlash2 block adapts to its landed depth (TF_Q27_DFLASH_ADAPTIVE_BLOCK; default off).
-pub fn adaptiveBlockEnv() !bool {
-    return @import("sys").environment.read(bool, "TF_Q27_DFLASH_ADAPTIVE_BLOCK", false);
-}
-
-/// Whether slot 0 resumes in place: on, and without --vision (an image prompt's rows go by its images, not its ids).
-fn slotResume(b: *const Metal) bool {
-    return b.slot_resume and b.vision == null;
-}
-
-/// A stream the prompt cache would look up: no images, no prompt logprobs (they start at 0), taught rows.
-fn plain(s: *const lanes.Stream) bool {
-    return s.images.len == 0 and s.prompt_logprobs == null and !s.untaught and !s.memory_active and s.embedding == null and resume_rules.plain(s.cache_salt);
-}
-
-/// Whether the cache keeps the state at the end of `s`'s prompt (a background pass's: the cache planned that mark).
-fn keepsEnd(s: *const lanes.Stream) bool {
-    return std.mem.indexOfScalar(u32, s.reuse.marks, @intCast(s.prompt().len)) != null;
-}
-
-/// Slot 0 and its drafter stand at `at`, with no failure or round pending.
-fn standsAt(b: *const Metal, at: usize) bool {
-    if (b.runner.failed or b.runner.active != null or b.runner.offsets[0] != at) return false;
-    const d = b.draft orelse return true;
-    return !d.model.backend.failed and d.model.committed_end == at;
-}
-
-/// How `s` resumes from what slot 0 stands at, past the cache's restore point `kept_at` (qwen27_resume.zig).
-fn resumable(b: *const Metal, s: *const lanes.Stream, kept_at: u32) resume_rules.Resume {
-    if (!slotResume(b) or !plain(s) or !standsAt(b, b.standing.tokens.len)) return .none;
-    return b.standing.plan(s.prompt(), s.decode_spans, kept_at);
-}
-
-/// Slot 0's position for `s` when it resumes there (0: not); the record is used up, its rewind point carried on.
-fn takeStanding(b: *Metal, s: *const lanes.Stream, kept_at: u32) !u32 {
-    const plan = resumable(b, s, kept_at);
-    b.standing.take(b.gpa, plan);
-    errdefer b.standing = .{ .wide = b.standing.wide }; // tokens and spans freed by take: the point and reply go too
-    // rows [0, rewind_at) and the buffer hold only while slot 0 just extends past it: a restore, reset or move drops it
-    switch (plan) {
-        .none => return 0,
-        .here => |n| {
-            if (b.draft) |d| {
-                try d.model.reset(); // a new session over the kept taps, as after a restore
-                d.model.committed_end = n;
-            }
-            return n;
-        },
-        .back => |h| {
-            const buf = b.rewind orelse return dropRewind(b);
-            if (b.draft) |d| try d.model.reset();
-            q.snapshot.rewindSlot(b.gpa, b.runner, 0, b.ringOf(0), h, buf) catch return dropRewind(b); // starts at 0
-            return h;
-        },
-    }
-}
-
-/// A pass that could not rewind slot 0 starts it afresh, keeping no rewind point (0: resumed nowhere).
-fn dropRewind(b: *Metal) u32 {
-    b.standing.rewind_at = 0;
-    return 0;
-}
-
-/// A stream leaves slot 0: what it stands at stays for the next prompt that extends it, if a fresh pass stands there.
-fn leave(b: *Metal, s: *lanes.Stream) void {
-    var at = b.runner.offsets[0];
-    const ended = s.finished and s.reason != .cancelled and s.reason != .@"error";
-    if (!slotResume(b) or !plain(s) or !standsAt(b, at)) return b.standing.deinit(b.gpa);
-    var landed = s.fill_at.load(.monotonic);
-    if (s.reason == .cancelled or s.isCancelled()) {
-        const point = resume_rules.cancelPoint(at, landed, b.standing.rewind_at);
-        if (point > 0 and point < at) {
-            const buf = b.rewind orelse return b.standing.deinit(b.gpa);
-            if (b.draft) |d| d.model.reset() catch return b.standing.deinit(b.gpa);
-            q.snapshot.rewindSlot(b.gpa, b.runner, 0, b.ringOf(0), point, buf) catch return b.standing.deinit(b.gpa);
-            at = point;
-            landed = point;
-        }
-        s.keepInterruptedPrefill(at);
-    }
-    b.standing.leave(b.gpa, .{ .at = at, .prompt_len = @intCast(s.prompt_len), .context_len = @intCast(s.context.items.len), .fill_at = landed, .ended = ended }, s.context.items, s.decode_spans);
-}
-
-/// Where slot 0's pass from `at` keeps its rewind point: its history's end (0: none, or it resumed in a `replay`).
-fn rewindPoint(b: *const Metal, s: *const lanes.Stream, slot: u32, at: usize, replay: resume_rules.Replay) u32 {
-    if (slot != 0 or b.rewind == null or !slotResume(b) or !plain(s) or replay.holds(at)) return 0;
-    return if (s.history_len > at and s.history_len < s.prompt().len) s.history_len else 0;
-}
-
 /// Slot 0 stands at its prompt's history end: its DeltaNet states and taps go to the rewind buffer (none if it fails).
 fn saveRewind(b: *Metal, at: u32) void {
     b.standing.rewind_at = 0;
@@ -325,7 +239,7 @@ fn saveRewind(b: *Metal, at: u32) void {
 
 /// The history rewind, where `room` holds it; beside a `cache` that keeps two full-context states it is also `wide`.
 pub fn rewindInit(b: *Metal, room: u64, cache: u64) ?mtl.Buffer {
-    if (!slotResume(b) or b.runner.ready == 0) return null;
+    if (!standing.slotResume(b) or b.runner.ready == 0) return null;
     const need = q.snapshot.rewindBytes(b.runner, b.ringOf(0));
     const kind = resume_rules.makesRewind(need, room, cache, q.snapshot.Spares.size(q.snapshot.slotBytes(b.runner, b.ringOf(0), b.runner.capacity)));
     b.standing.wide = kind == .wide; // such a cache keeps a reply's end, but may evict the history's end
@@ -340,7 +254,7 @@ pub fn rewindInit(b: *Metal, room: u64, cache: u64) ?mtl.Buffer {
 
 /// After a GPU failure whose streams have all left, the runner and drafter take rounds again; `s` takes its slot now.
 fn recover(b: *Metal, s: *const lanes.Stream) !void {
-    const drafter = if (b.draft) |d| d.model.backend.failed else false;
+    const drafter = if (b.draft) |d| d.model.failed() else false;
     if (!b.runner.failed and !drafter) return;
     for (b.owners[0..b.runner.slots]) |o| if (o != null and o != s) return error.RoundGpuFailure;
     b.standing.deinit(b.gpa); // the failure may have left slot 0 anywhere
@@ -355,8 +269,8 @@ fn recover(b: *Metal, s: *const lanes.Stream) !void {
 /// Empty `slot`'s own drafter state past slot 0 (its taps ring and session), as a fresh prompt starts it.
 fn clearContext(b: *Metal, slot: u32) !void {
     if (slot == 0) return;
-    const d = b.draft orelse return;
-    if (b.contexts[slot]) |x| try x.reset(d.model.graph.config);
+    if (b.draft == null) return;
+    if (b.contexts[slot]) |x| try x.reset();
 }
 
 /// A prompt chunk's `rows` taps into a slot's ring.
@@ -402,29 +316,19 @@ pub fn ready(b: *Metal, slot: u32, s: *const lanes.Stream) !void {
     const context_missing = b.draft != null and slot > 0 and b.contexts[slot] == null;
     if (!kv and !context_missing) return;
     const drafting = slot < b.draft_slots;
-    const context_bytes: usize = if (b.draft) |d| contextBytes(d.model.graph.config, drafting) else 0;
+    const context_bytes: usize = if (b.draft) |d| slot_context.bytes(d.model, drafting) else 0;
     const need = (if (kv) b.runner.slotBytes() else 0) + (if (context_missing) context_bytes else 0);
     if (b.grow) |g| if (!g.room(g.ctx, need, s)) return error.LaneMemory;
     var added: std.ArrayList(mtl.Buffer) = .empty;
     defer added.deinit(b.gpa);
     try added.appendSlice(b.gpa, try b.runner.ensure(slot));
     if (context_missing) {
-        const x = try Context.initGrow(b.gpa, b.draft.?.model, drafting, b.runner.kv_step);
+        const x = try Metal.newContext(b.gpa, b.draft.?, drafting, b.runner.kv_step);
         x.settle = .{ .ctx = b.runner, .slot = slot, .run = q.decode_round.Runner.settleOpaque };
         b.contexts[slot] = x;
         try x.buffers(&added, b.gpa);
     }
     if (b.grow) |g| g.added(g.ctx, added.items);
-}
-
-/// A drafter context's bytes: the taps ring, and K/V caches when the slot drafts.
-fn contextBytes(c: q.dflash.config.Config, drafting: bool) usize {
-    const ring = @as(usize, c.span()) * c.ringWidth() * 2;
-    var caches: usize = 0;
-    if (drafting) for (0..c.layers) |i| {
-        caches += 2 * (@as(usize, c.layerWindow(i)) + 16) * c.kvWidth() * 2;
-    };
-    return ring + caches;
 }
 
 /// A free slot for a new stream, slot 0 (the drafter's) first.
@@ -444,9 +348,13 @@ pub fn unbind(b: *Metal, s: *lanes.Stream) void {
     if (slot == 0 and b.draft_block.enabled) {
         std.log.info("q27_dflash_block rounds_8={d} rounds_16={d}", .{ b.draft_block.narrow_rounds, b.draft_block.wide_rounds });
         b.draft_block.drop();
-        if (b.draft) |d| d.generation.draft.tree_block = @import("qwen27_draft_block.zig").wide;
+        if (b.draft) |d| {
+            if (d.generation.draft.dflash()) |m| {
+                m.tree_block = @import("qwen27_draft_block.zig").wide;
+            }
+        }
     }
-    if (slot == 0) leave(b, s);
+    if (slot == 0) standing.leave(b, s);
     b.runner.release(slot, slot == 0 and b.standing.tokens.len > 0); // a standing slot 0 keeps its rows for a resume
     b.owners[slot] = null;
     b.runner.rope[slot] = .{};
@@ -528,13 +436,9 @@ const Copies = struct {
     }
 };
 
-/// Copied rows a lone round may add past its drafted tree, at most (TF_Q27_COPY_ROWS overrides; 0: none).
-fn copyRows() !u32 {
-    return @import("sys").environment.read(u32, "TF_Q27_COPY_ROWS", 48);
-}
-
 /// A lone greedy stream on the DFlash2 serial loop in slot 0 until it ends (false) or the lane core adopts it (true).
 pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks) !bool {
+    try @import("qwen27_pair.zig").refuseFollower(b.link); // the serial draft loop bypasses prefillFn's refusals
     const d = b.draft orelse return error.DraftNotAttached;
     if (s.sampling != null) return error.GreedyDraftsOnly;
     if (b.owners[0] != null) return error.StreamBusy;
@@ -549,7 +453,7 @@ pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks)
     try prefill(b, s, 0);
     if (s.isCancelled()) return error.Cancelled;
     const g = &d.generation;
-    const cap = try copyRows();
+    const cap = b.copy_rows; // TF_Q27_COPY_ROWS as Metal.init resolved it: the value the drafted witness binds
     var extra: u32 = @min(cap, 16); // grows while copies land whole, shrinks when most miss
     var copies = Copies{ .lookup = try lanes.SuffixLookup.init(b.gpa, .{ .min_match = b.serial_copy_match }) };
     defer copies.lookup.deinit();
@@ -568,12 +472,12 @@ pub fn lone(b: *Metal, s: *lanes.Stream, hooks: @import("engine_api").LoneHooks)
         mtl.pass_metrics.begin(b.pass_profile, "serial", b.window, mtl.clock.seconds);
         defer mtl.pass_metrics.end();
         const extend: ?q.dflash.generation.Extender = if (extra > 0) .{ .ptr = &copies, .call = Copies.call } else null;
-        if (b.draft_block.enabled) try g.draft.setTreeBlock(b.draft_block.rows(@intFromPtr(s)));
+        if (b.draft_block.enabled) if (g.draft.dflash()) |m| try m.setTreeBlock(b.draft_block.rows(@intFromPtr(s)));
         if (b.phase_trace != null) {
             g.phase_stream = @intFromPtr(s);
             g.phase_turn = s.rounds;
         }
-        const result = if (b.serial_copy_match == 24 and @import("qwen27_window.zig").serialTail(b.tensor_units, b.window))
+        const result = if (g.draft.dflash() != null and b.serial_copy_match == 24 and @import("qwen27_window.zig").serialTail(b.tensor_units, b.window))
             try g.runRoundTail(room, @min(b.nodes, 15), s.eos, true, extend, extra)
         else
             try g.runRound(room, @min(b.nodes, 15), s.eos, true, extend, extra);

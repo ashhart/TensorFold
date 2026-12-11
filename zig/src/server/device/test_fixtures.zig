@@ -35,6 +35,17 @@ pub const m1_max_wired =
     \\iogpu.wired_limit_mb: 28672
 ;
 
+/// A 64 GB M5 Pro with the default GPU wired limit (built to match the recorded Macs' keys).
+pub const m5_pro_64 =
+    \\machdep.cpu.brand_string: Apple M5 Pro
+    \\kern.osproductversion: 27.0.1
+    \\hw.memsize: 68719476736
+    \\hw.ncpu: 15
+    \\hw.perflevel0.logicalcpu: 5
+    \\hw.perflevel1.logicalcpu: 10
+    \\iogpu.wired_limit_mb: 0
+;
+
 /// An Intel Mac: no perflevel keys, no iogpu key.
 pub const intel_mac =
     \\machdep.cpu.brand_string: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz

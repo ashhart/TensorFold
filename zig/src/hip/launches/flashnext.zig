@@ -21,38 +21,43 @@ const cdiv = util.cdiv;
 
 pub const Fns = struct {
     hc_norm: Function,
+    hc_norm_bf16: [2]Function, // single-rank aligned bf16: <= 2048 and <= 4096 dims
     hc_gates: Function,
     rms_wide: Function,
     rms_wide_waves: Function,
     rms_wide_apply: Function,
     hc_mix: Function,
+    hc_mix_bf16: Function,
     ple_gate: Function,
     ple_conv: Function,
     ngram_ids: Function,
     idx_pool: Function,
     idx_scores: Function,
     idx_select: Function,
-    sparse_parts: [2]Function, // groups of up to 6 and up to 12 query heads
-    sparse_lanes: [2][2]Function, // the same sums from fp16 and bf16 caches, a lane a key and several heads
+    sparse_parts: [3]Function, // groups of up to 6, up to 8, and up to 12 query heads
+    sparse_lanes: [3][2]Function, // the same sums from fp16 and bf16 caches, a lane a key and several heads
     sparse_merge: Function,
 
     pub fn load(m: Module) Error!Fns {
         return .{
             .hc_norm = try m.function("tf_fn_hc_norm"),
+            .hc_norm_bf16 = .{ try m.function("tf_fn_hc_norm_bf16_2k"), try m.function("tf_fn_hc_norm_bf16_4k") },
             .hc_gates = try m.function("tf_fn_hc_gates"),
             .rms_wide = try m.function("tf_fn_rms_wide"),
             .rms_wide_waves = try m.function("tf_fn_rms_wide_waves"),
             .rms_wide_apply = try m.function("tf_fn_rms_wide_apply"),
             .hc_mix = try m.function("tf_fn_hc_mix"),
+            .hc_mix_bf16 = try m.function("tf_fn_hc_mix_bf16"),
             .ple_gate = try m.function("tf_fn_ple_gate"),
             .ple_conv = try m.function("tf_fn_ple_conv"),
             .ngram_ids = try m.function("tf_fn_ngram_ids"),
             .idx_pool = try m.function("tf_fn_idx_pool"),
             .idx_scores = try m.function("tf_fn_idx_scores"),
             .idx_select = try m.function("tf_fn_idx_select"),
-            .sparse_parts = .{ try m.function("tf_fn_sparse_parts6"), try m.function("tf_fn_sparse_parts12") },
+            .sparse_parts = .{ try m.function("tf_fn_sparse_parts6"), try m.function("tf_fn_sparse_parts8"), try m.function("tf_fn_sparse_parts12") },
             .sparse_lanes = .{
                 .{ try m.function("tf_fn_sparse_lanes6_f16"), try m.function("tf_fn_sparse_lanes6_bf16") },
+                .{ try m.function("tf_fn_sparse_lanes8_f16"), try m.function("tf_fn_sparse_lanes8_bf16") },
                 .{ try m.function("tf_fn_sparse_lanes12_f16"), try m.function("tf_fn_sparse_lanes12_bf16") },
             },
             .sparse_merge = try m.function("tf_fn_sparse_merge"),
@@ -101,23 +106,21 @@ pub fn hcNormShares(
     stride: i64,
     s: S,
 ) Error!void {
-    if (dims > most_dims) return util.invalid("hcNorm");
+    if (rows == 0) return;
+    if (rows < 0 or streams <= 0 or dims <= 0 or dims > most_dims) return util.invalid("hcNorm");
+    if (l.fuse and kind == 2 and world == 0 and rows <= 65535 and (@rem(dims, 4) == 0) and
+        ((ad(h) | ad(x_out) | ad(h_out) | ad(branch)) & 7) == 0 and (ad(scale) & 15) == 0)
+    {
+        var a: Args = .{};
+        inline for (.{ ad(h), ad(branch), ad(inject), ad(h_out), ad(x_out), ad(scale), streams, dims, eps }) |v| try a.add(v);
+        const f = l.fnx.hc_norm_bf16[if (dims <= 2048) 0 else 1];
+        return l.go(f, dim(streams, rows, 1), dim(threads, 1, 1), 0, s, &a);
+    }
     var a: Args = .{};
-    inline for (.{
-        ad(h),
-        ad(branch),
-        ad(inject),
-        ad(h_out),
-        ad(x_out),
-        ad(scale),
-        kind,
-        streams,
-        dims,
-        eps,
-        world,
-        stride,
-    }) |v| try a.add(v);
-    try l.go(l.fnx.hc_norm, dim(streams, rows, 1), dim(1024, 1, 1), 0, s, &a);
+    inline for (.{ ad(h), ad(branch), ad(inject), ad(h_out), ad(x_out), ad(scale), kind, streams, dims, eps, world, stride }) |v| try a.add(v);
+    // a prompt's rows: a block a row over its streams (the branch read once); a few rows: a block a stream, for width
+    const across: c_int = if (rows >= 64) 1 else streams;
+    try l.go(l.fnx.hc_norm, dim(across, rows, 1), dim(1024, 1, 1), 0, s, &a);
 }
 
 /// act = silu(z / streams) and inject = 2 sigmoid(z / streams) from the down projection's fp32 sums (no inject: null).
@@ -188,6 +191,16 @@ pub fn hcMix(
     dims: c_int,
     s: S,
 ) Error!void {
+    if (rows == 0) return;
+    if (rows < 0 or streams <= 0 or dims <= 0) return util.invalid("hcMix");
+    if (l.fuse and kind == 2 and rows <= 65535 and (@rem(dims, 4) == 0) and (ad(g) & 15) == 0 and
+        ((ad(x) | ad(mixed)) & 7) == 0)
+    {
+        var a: Args = .{};
+        inline for (.{ ad(g), ad(x), ad(mixed), rows, streams, dims }) |v| try a.add(v);
+        const bx: usize = if (rows < 64) 64 else threads;
+        return l.go(l.fnx.hc_mix_bf16, dim(cdiv(@divExact(@as(usize, @intCast(dims)), 4), bx), rows, 1), dim(bx, 1, 1), 0, s, &a);
+    }
     var a: Args = .{};
     inline for (.{ ad(g), ad(x), ad(mixed), kind, rows, streams, dims }) |v| try a.add(v);
     try l.flat(l.fnx.hc_mix, @as(i64, rows) * dims, s, &a);
@@ -212,19 +225,7 @@ pub fn pleGate(
 ) Error!void {
     if (dims > most_dims) return util.invalid("pleGate");
     var a: Args = .{};
-    inline for (.{
-        ad(kv),
-        ad(h),
-        ad(key_scale),
-        ad(query_scale),
-        ad(conv_scale),
-        ad(gated),
-        ad(normed),
-        kind,
-        streams,
-        dims,
-        eps,
-    }) |v| try a.add(v);
+    inline for (.{ ad(kv), ad(h), ad(key_scale), ad(query_scale), ad(conv_scale), ad(gated), ad(normed), kind, streams, dims, eps }) |v| try a.add(v);
     try l.go(l.fnx.ple_gate, dim(streams, rows, 1), dim(threads, 1, 1), 0, s, &a);
 }
 
@@ -509,6 +510,12 @@ pub fn sparseAttentionScalar(
     );
 }
 
+/// Selects the sparse-attention specialization bucket: 0 (<=6), 1 (<=8), or 2 (<=12 query heads per kv head).
+fn sparseBucket(heads: c_int, kv_heads: c_int) usize {
+    const group = @divExact(heads, kv_heads);
+    return if (group <= 6) 0 else if (group <= 8) 1 else 2;
+}
+
 fn sparseWith(
     kernel: enum { auto, scalar },
     l: *const Launcher,
@@ -553,7 +560,7 @@ fn sparseWith(
         scale,
         parts,
     }) |x| try a.add(x);
-    const wide: usize = if (@divExact(heads, kv_heads) <= 6) 0 else 1;
+    const wide = sparseBucket(heads, kv_heads);
     if (kernel == .auto and (cache_kind == 1 or cache_kind == 2) and @rem(dims, 8) == 0) {
         var c: Args = .{};
         inline for (.{
@@ -579,4 +586,12 @@ fn sparseWith(
     var b: Args = .{};
     inline for (.{ ad(parts_o), ad(parts_ms), ad(out), heads, dims, parts }) |x| try b.add(x);
     try l.go(l.fnx.sparse_merge, dim(heads, rows, 1), dim(256, 1, 1), 0, s, &b);
+}
+
+test "sparseBucket selects group-6, group-8, and group-12 specializations" {
+    try std.testing.expectEqual(@as(usize, 0), sparseBucket(4, 1));
+    try std.testing.expectEqual(@as(usize, 0), sparseBucket(6, 1));
+    try std.testing.expectEqual(@as(usize, 1), sparseBucket(7, 1));
+    try std.testing.expectEqual(@as(usize, 1), sparseBucket(16, 2));
+    try std.testing.expectEqual(@as(usize, 2), sparseBucket(24, 2));
 }

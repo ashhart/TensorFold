@@ -14,7 +14,7 @@ pub fn tileCap(pairs: usize, experts: usize) usize {
     return pairs / 16 + experts;
 }
 
-const names = [_][:0]const u8{
+pub const names = [_][:0]const u8{
     "tf_train_softmax",    "tf_train_rms_back",      "tf_train_lora_in",    "tf_train_gate",       "tf_train_lora_out",
     "tf_train_project",    "tf_train_lora_db",       "tf_train_lora_dxa",   "tf_train_lora_dx",    "tf_train_sketch",
     "tf_train_adam",       "tf_train_gemm",          "tf_train_dequant",    "tf_train_zero",       "tf_train_widen",
@@ -23,7 +23,9 @@ const names = [_][:0]const u8{
     "tf_train_route_back", "tf_train_experts_tiles", "tf_train_experts_mm", "tf_train_conv_pre",   "tf_train_dt",
     "tf_train_ssm_fwd",    "tf_train_ssm_back",      "tf_train_ssm_bc",     "tf_train_gate_back",  "tf_train_conv_back",
     "tf_train_dt_back",    "tf_train_attn_q",        "tf_train_attn_kv",    "tf_lesson_latch",     "tf_train_pocket_rows",
+    lora.sparse,
 };
+const lora = @import("lora_zero_skip.zig");
 
 fn index(comptime name: []const u8) usize {
     inline for (names, 0..) |n, i| if (comptime std.mem.eql(u8, n, name)) return i;
@@ -33,10 +35,12 @@ fn index(comptime name: []const u8) usize {
 pub const Kernels = struct {
     module: cuda.Module,
     fns: [names.len]cuda.Function,
+    zero_skip: bool = false, // TF_LORA_ZERO_SKIP=1 at load: loraOut launches lora.sparse (off: main's dense)
 
     pub fn load(d: *const cuda.Driver) !Kernels {
+        const zero_skip = try lora.on(); // read once, as the model opens; a malformed value refuses the load
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
-        var k: Kernels = .{ .module = try cuda.Module.load(d, cuda.kernels.train), .fns = undefined };
+        var k: Kernels = .{ .module = try cuda.Module.load(d, cuda.kernels.train), .fns = undefined, .zero_skip = zero_skip };
         errdefer k.module.unload();
         for (names, &k.fns) |n, *f| f.* = try k.module.function(n);
         return k;
@@ -131,7 +135,8 @@ pub const Ops = struct {
         a.add(@as(c_int, @intFromBool(y_f32)));
         for ([_]usize{ rows, out, rank }) |v| a.add(int(v));
         a.add(scale);
-        try o.go("tf_train_lora_out", .{ up(out, 256), u(rows), 1 }, 256, &a);
+        if (o.k.zero_skip) return o.go(lora.sparse, .{ up(out, 256), u(rows), 1 }, 256, &a);
+        try o.go(lora.dense, .{ up(out, 256), u(rows), 1 }, 256, &a);
     }
 
     /// Each row of x, made unit, along the k candidate directions f [k, in], into p [rows, k].

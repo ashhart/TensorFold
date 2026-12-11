@@ -51,7 +51,7 @@ test "copied safetensors close drops cache after unmapping and preserves the sto
     const stored = try tmp.dir.readFileAlloc(io, "copy.safetensors", a, .limited(bytes.len + 1));
     defer a.free(stored);
     try std.testing.expectEqualSlices(u8, bytes, stored);
-    var layer: @import("exlr8_experts.zig").Layer = .{ .number = 0, .index = try st.File.open(a, io, path), .signs_in = &.{}, .signs_out = &.{} };
+    var layer: @import("exlr8_experts.zig").Layer = .{ .number = 0, .index = try st.File.open(a, io, path), .arena = .init(a), .view = undefined, .shape = .{}, .shared_units = 0 };
     layer.files[2] = try st.File.open(a, io, path);
     layer.files[4] = try st.File.open(a, io, path);
     const fds = [_]platform.c.fd_t{ layer.index.file.handle, layer.files[2].?.file.handle, layer.files[4].?.file.handle };

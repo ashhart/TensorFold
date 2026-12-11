@@ -34,6 +34,15 @@ extern "C" __global__ void tf_exl3_grouped_2(tf_exl3::GroupedArgs a) {  // mul1,
     tf_exl3::grouped_body<2, 8, 4, GROUPED_LOAD>(a, blockIdx.x, blockIdx.y, blockIdx.z);
 }
 
+// Compile-time 4-bit (K2=8) mul1 narrow tiles: low register pressure and 2x/4x SM parallelism, bit-identical sums.
+extern "C" __global__ void tf_exl3_grouped_mul1_k8_nt4(tf_exl3::GroupedArgs a) {
+    tf_exl3::grouped_body<2, 4, 4, GROUPED_LOAD, 1, 8>(a, blockIdx.x, blockIdx.y, blockIdx.z);
+}
+
+extern "C" __global__ void tf_exl3_grouped_mul1_k8_nt2(tf_exl3::GroupedArgs a) {
+    tf_exl3::grouped_body<2, 2, 4, GROUPED_LOAD, 1, 8>(a, blockIdx.x, blockIdx.y, blockIdx.z);
+}
+
 namespace tf_exl3 {
 
 // Grouping in one block: distinct experts (< E) in id order, members row * 32 + slot in row order, -1 after the last.
@@ -135,6 +144,49 @@ extern "C" __global__ void tf_exl3_experts_rot_in(const RotInArgs a) {
     half* o = (mat ? a.out1 : a.out0) + (size_t)p * a.k + blk * 128 + 4 * lane;
 #pragma unroll
     for (int j = 0; j < 4; ++j) o[j] = __float2half_rn(v[j] * HAD_SCALE);
+}
+
+// Multi-warp fused gate+up rot_in: 8 warps/block (1024 dims), reads x once for both gate and up, 16x fewer CTAs.
+extern "C" __global__ void __launch_bounds__(256) tf_exl3_experts_rot_in_fused(const RotInArgs a) {
+    const int p = blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int e = a.pick[p];
+    if (e < 0 || e >= a.experts) return;
+    const int blk = blockIdx.y * 8 + warp;
+    const int row = p / a.slots;
+    const int off = blk * 128 + 4 * lane;
+    const uint2 x2 = *reinterpret_cast<const uint2*>(reinterpret_cast<const uint16_t*>(a.x) + (size_t)row * a.x_stride + off);
+    float xf[4];
+    if (a.x_dtype == 1) {
+        const __nv_bfloat16* xv = reinterpret_cast<const __nv_bfloat16*>(&x2);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) xf[j] = __bfloat162float(xv[j]);
+    } else {
+        const half* xv = reinterpret_cast<const half*>(&x2);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) xf[j] = __half2float(xv[j]);
+    }
+    const size_t soff = (size_t)e * a.k + off;
+    const size_t ooff = (size_t)p * a.k + off;
+    const uint2 g2 = *reinterpret_cast<const uint2*>(a.suh0 + soff);
+    const half* sg = reinterpret_cast<const half*>(&g2);
+    float vg[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) vg[j] = xf[j] * __half2float(sg[j]);
+    fwht128(vg, lane);
+    half hg[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) hg[j] = __float2half_rn(vg[j] * HAD_SCALE);
+    *reinterpret_cast<uint2*>(a.out0 + ooff) = *reinterpret_cast<const uint2*>(hg);
+    const uint2 u2 = *reinterpret_cast<const uint2*>(a.suh1 + soff);
+    const half* su = reinterpret_cast<const half*>(&u2);
+    float vu[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) vu[j] = xf[j] * __half2float(su[j]);
+    fwht128(vu, lane);
+    half hu[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) hu[j] = __float2half_rn(vu[j] * HAD_SCALE);
+    *reinterpret_cast<uint2*>(a.out1 + ooff) = *reinterpret_cast<const uint2*>(hu);
 }
 
 // Program (slot, 128-block of the width): splits summed in order, rotated, * svh, SwiGLU (0: bf16, 1: fp32), then Xd.
@@ -265,6 +317,7 @@ extern "C" __global__ void tf_exl3_down_combine(const DownArgs a) {
             a.y[(size_t)p * a.d + n + j] = o[j];
         }
     } else {
+        if (!a.wts) return; // skip reading untouched/shared slots when combine is disabled
 #pragma unroll
         for (int j = 0; j < 4; ++j) o[j] = a.y[(size_t)p * a.d + n + j];
     }
@@ -310,6 +363,7 @@ extern "C" __global__ void tf_exl3_plan_finish_after(const PlanStage a) { tf_exl
 
 // Transposed fp32 prompt accumulators in the shared EXL3 module; decode kernels above stay unchanged.
 #include "exl3_prompt.cuh"
+#include "exl3_prompt_exact.cuh"
 using namespace tf_exl3_prompt;
 extern "C" __global__ void tf_exl3_prompt_rotate(const __nv_bfloat16* __restrict__ x, int x_stride, const half* __restrict__ suh,
         half* __restrict__ out, int K) {
@@ -349,6 +403,13 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu(const hal
         const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
         half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
     prompt_gu<8>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_gu_mul1(const half* __restrict__ Xg, const half* __restrict__ Xu,
+        const uint64_t* __restrict__ Tg, const uint64_t* __restrict__ Tu, const int* __restrict__ items, const int* __restrict__ counts,
+        const int* __restrict__ members, const half* __restrict__ svh_g, const half* __restrict__ svh_u, const half* __restrict__ suh_d,
+        half* __restrict__ xd, int K, int N, int xdiv, float limit, int act_mode, int skip) {
+    prompt_gu_exact<8, CB_MUL1>(Xg, Xu, Tg, Tu, items, counts, members, svh_g, svh_u, suh_d, xd, K, N, xdiv, limit, act_mode, skip);
 }
 
 // The same at 3 bits: gate and up both 3-bit mcg (tile_words<6>: 96-byte tiles), the arguments tf_exl3_prompt_gu's.
@@ -403,6 +464,12 @@ extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down(const h
         const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
         float* __restrict__ y, int K, int D, int skip) {
     prompt_down<8>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
+}
+
+extern "C" __global__ void __launch_bounds__(256, 2) tf_exl3_prompt_down_mul1(const half* __restrict__ Xd, const uint64_t* __restrict__ Td,
+        const int* __restrict__ items, const int* __restrict__ counts, const int* __restrict__ members, const half* __restrict__ svh_d,
+        float* __restrict__ y, int K, int D, int skip) {
+    tdown_exact<8, CB_MUL1>(Xd, Td, items, counts, members, svh_d, y, K, D, skip);
 }
 
 // The same at 3 bits (3-bit mcg down), the arguments tf_exl3_prompt_down's.

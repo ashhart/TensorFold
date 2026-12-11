@@ -6,6 +6,7 @@ const std = @import("std");
 pub fn rowWidths(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, row_mod: *std.Build.Module) void {
     const tokenizer = b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "tokenizer", .module = tokenizer }} });
+    core.addImport("core", core);
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     const exe = b.addExecutable(.{ .name = "tf-row-widths-check", .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/row_widths_check.zig"),
@@ -118,5 +119,34 @@ pub fn kvPages(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     step.dependOn(&run.step);
     step.dependOn(&qwen_run.step);
     step.dependOn(&nemotron_run.step);
+    test_step.dependOn(step);
+}
+
+/// Host tests for the exactness-gated per-device autotuner (catalog, profile, runner, and CLI).
+pub fn tuneHostTests(b: *std.Build, target: std.Build.ResolvedTarget, test_step: *std.Build.Step) void {
+    const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
+    const catalog = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/platform/tune_catalog.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    const core_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/tune_test.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+    }) }));
+    const cli_tests = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cli/tune.zig"),
+        .target = target,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "core", .module = core }},
+    }) }));
+    const step = b.step("test-tune-host", "Exactness-gated autotuner catalog, profile, A-B-B-A runner, and CLI host tests");
+    step.dependOn(&catalog.step);
+    step.dependOn(&core_tests.step);
+    step.dependOn(&cli_tests.step);
     test_step.dependOn(step);
 }

@@ -13,6 +13,7 @@ const dspark = @import("dspark.zig");
 const Model = engine.Model;
 const Kernels = engine.Kernels;
 const prompt_rows = engine.prompt_rows;
+const pass_rows = engine.pass_rows;
 const window_rows = engine.window_rows;
 const max_slots = engine.max_slots;
 
@@ -39,12 +40,12 @@ pub const Group = struct {
     n_tiles: [2]usize, // sliding, global
 };
 
-/// Streams in order, a new group where the rows would pass split_rows.
+/// Streams in order, a new group where the rows would pass split_rows or a stream's next piece starts.
 pub fn groupsOf(parts: []const Part, out: []Group) []Group {
     var g: usize = 0;
     for (parts, 0..) |p, i| {
         const last = p.p0 + p.n - 1;
-        if (g > 0 and out[g - 1].rows + p.n <= attention.split_rows) {
+        if (g > 0 and out[g - 1].rows + p.n <= attention.split_rows and parts[i - 1].slot != p.slot) {
             out[g - 1].n += 1;
             out[g - 1].rows += p.n;
             out[g - 1].last_pos = @max(out[g - 1].last_pos, last);
@@ -56,8 +57,27 @@ pub fn groupsOf(parts: []const Part, out: []Group) []Group {
     return out[0..g];
 }
 
+/// A prompt pass's (`grid`) attention calls cut on the prompt_rows grid, as passes that long made; else a stream each.
+fn piecesOf(parts: []const Part, grid: bool, out: *[max_slots]Part) error{BadLoopRows}!usize {
+    if (!grid) {
+        @memcpy(out[0..parts.len], parts);
+        return parts.len;
+    }
+    var n: usize = 0;
+    for (parts) |p| {
+        var r: usize = 0;
+        while (r < p.n) : (n += 1) {
+            const take = @min(p.n - r, prompt_rows - (p.p0 + r) % prompt_rows);
+            if (n == out.len) return error.BadLoopRows;
+            out[n] = .{ .slot = p.slot, .p0 = p.p0 + r, .row0 = p.row0 + r, .n = take };
+            r += take;
+        }
+    }
+    return n;
+}
+
 /// Every chain's rows in one pass; logits of rows [head0, head0 + heads). Each stream's bits are its solo forward's.
-pub const Frame = struct { parts: [max_slots]Part, groups: [max_slots]Group, streams: usize, n_groups: usize, rows: usize };
+pub const Frame = struct { parts: [max_slots]Part, groups: [max_slots]Group, streams: usize, n_groups: usize, rows: usize, spans: [max_slots]Part, n_spans: usize };
 
 /// Validate and stage live host metadata before stream capture starts.
 pub fn forward(m: *Model, k: *const Kernels, s: cuda.Stream, chains: []const Chain, head0: usize, heads: usize, record: bool) !void {
@@ -98,9 +118,9 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
     if (chains.len == 0 or chains.len > max_slots) return error.BadLoopRows;
     for (chains) |ch| for (ch.tokens) |token| if (token >= c.vocab) return error.InvalidToken; // every stream, before any launch
     var parts: [max_slots]Part = undefined;
-    var ids: [prompt_rows]i32 = undefined;
-    var pos: [prompt_rows]i32 = undefined;
-    var seg_of: [prompt_rows]i32 = undefined;
+    var ids: [pass_rows]i32 = undefined;
+    var pos: [pass_rows]i32 = undefined;
+    var seg_of: [pass_rows]i32 = undefined;
     var segs: [max_slots]attention.Seg = undefined;
     var tiles: [max_slots * 2 * max_tiles]attention.Tile = undefined;
     var rows: usize = 0;
@@ -108,7 +128,7 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
         const n = ch.tokens.len;
         if (n == 0 or ch.slot >= m.n_slots or ch.p0 + n > m.context or (record and n > window_rows)) return error.BadLoopRows;
         for (chains[0..i]) |o| if (o.slot == ch.slot) return error.BadLoopRows;
-        if (rows + n > prompt_rows or (chains.len > 1 and rows + n > engine.round_rows)) return error.BadLoopRows;
+        if (rows + n > pass_rows or (chains.len > 1 and rows + n > engine.round_rows)) return error.BadLoopRows;
         for (ch.tokens, 0..) |token, j| {
             ids[rows + j] = @intCast(token);
             pos[rows + j] = @intCast(ch.p0 + j);
@@ -117,11 +137,13 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
         rows += n;
     }
     // A slot's caches are `off` bf16 elements past slot 0's in Model.caches; a row's segment counts from its group.
+    var pieces: [max_slots]Part = undefined;
+    const n_pieces = try piecesOf(parts[0..chains.len], !record and chains.len == 1, &pieces);
     var group_buf: [max_slots]Group = undefined;
-    const groups = groupsOf(parts[0..chains.len], &group_buf);
+    const groups = groupsOf(pieces[0..n_pieces], &group_buf);
     for (groups, 0..) |*g, gi| {
         for (g.first..g.first + g.n) |i| {
-            const p = parts[i];
+            const p = pieces[i];
             segs[i] = .{ .row0 = @intCast(p.row0 - g.row0), .n = @intCast(p.n), .p0 = @intCast(p.p0), .off = @intCast(p.slot * m.stride() / 2) };
             @memset(seg_of[p.row0..][0..p.n], @intCast(i - g.first));
         }
@@ -140,9 +162,10 @@ fn prepare(m: *Model, s: cuda.Stream, chains: []const Chain, head0: usize, heads
     try m.upload(s, m.s.ids, std.mem.sliceAsBytes(ids[0..rows]));
     try m.upload(s, m.s.pos, std.mem.sliceAsBytes(pos[0..rows]));
     try m.upload(s, m.s.seg_of, std.mem.sliceAsBytes(seg_of[0..rows]));
-    try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..chains.len]));
+    try m.upload(s, m.s.segs, std.mem.sliceAsBytes(segs[0..n_pieces]));
     try m.upload(s, m.s.tiles, std.mem.sliceAsBytes(tiles[0 .. groups.len * 2 * max_tiles]));
-    return .{ .parts = parts, .groups = group_buf, .streams = chains.len, .n_groups = groups.len, .rows = rows };
+    const split = n_pieces > chains.len; // a split pass's row dots run a call a piece; else one call
+    return .{ .parts = parts, .groups = group_buf, .streams = chains.len, .n_groups = groups.len, .rows = rows, .spans = pieces, .n_spans = if (split) n_pieces else 0 };
 }
 
 /// Only device work over staged metadata; direct execution and graphs call this same function.
@@ -152,6 +175,8 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
     const rows = f.rows;
     const ps = f.parts[0..f.streams];
     const groups = f.groups[0..f.n_groups];
+    const all = [1]Part{.{ .slot = 0, .p0 = 0, .row0 = 0, .n = rows }};
+    const spans: []const Part = if (f.n_spans > 0) f.spans[0..f.n_spans] else &all;
     const keep = m.slot;
     defer m.slot = keep;
     for (ps) |p| {
@@ -215,16 +240,19 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
         const kv_width: usize = @as(usize, layer.heads.kv) * layer.heads.dim;
         const rel_width: usize = @as(usize, layer.heads.q) * c.d_rel;
         const taps: usize = @as(usize, layer.heads.kv) * config.conv_taps;
-        try loop_math.projectQkv(&k.loop, s, u_q, u_k, u_v, lw.attn.wq, lw.attn.wk, lw.attn.wv, m.s.q_raw, m.s.k_raw, m.s.v_raw, rows, h, q_width, kv_width);
-        try ops.rowdot(&k.glue, s, u_q, lw.attn.wr, m.s.rel_raw, rows, rel_width, h, true, false);
-        try ops.rowdot(&k.glue, s, u_q, lw.attn.gate, m.s.gate, rows, q_width, h, true, false);
-        try ops.rowdot(&k.glue, s, u_q, lw.attn.sink, m.s.sink, rows, layer.heads.q, h, true, false);
+        for (spans) |p| {
+            const x = p.row0 * h * 2;
+            try loop_math.projectQkv(&k.loop, s, u_q + x, u_k + x, u_v + x, lw.attn.wq, lw.attn.wk, lw.attn.wv, m.s.q_raw + p.row0 * q_width * 2, m.s.k_raw + p.row0 * kv_width * 2, m.s.v_raw + p.row0 * kv_width * 2, p.n, h, q_width, kv_width);
+        }
+        try rowdots(k, s, spans, u_q, lw.attn.wr, m.s.rel_raw, rel_width, h, true, false);
+        try rowdots(k, s, spans, u_q, lw.attn.gate, m.s.gate, q_width, h, true, false);
+        try rowdots(k, s, spans, u_q, lw.attn.sink, m.s.sink, layer.heads.q, h, true, false);
 
         const geometry = m.layerGeometry(visit.layer);
         const dynamic = layer.kind == .global;
         if (dynamic) for (0..2) |kind| {
             const dyn_out = if (kind == 0) m.s.k_dynamic else m.s.v_dynamic;
-            try ops.rowdot(&k.glue, s, if (kind == 0) u_k else u_v, if (kind == 0) lw.attn.k_dynamic else lw.attn.v_dynamic, dyn_out, rows, taps, h, false, false);
+            try rowdots(k, s, spans, if (kind == 0) u_k else u_v, if (kind == 0) lw.attn.k_dynamic else lw.attn.v_dynamic, dyn_out, taps, h, false, false);
             try loop_math.roundBf16(&k.loop, s, dyn_out, dyn_out, rows * taps);
         };
         const kind_i: usize = @intFromBool(dynamic);
@@ -262,10 +290,17 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
             const q_prepared = m.s.q_prepared + r0 * q_width * 2;
             const rel_prepared = m.s.rel_prepared + r0 * rel_width * 2;
             try attention.prep(&k.attn, s, r, geometry, prep, .{ m.s.q_raw + r0 * q_width * 2, m.s.k_conv + r0 * kv_width * 2, m.s.v_conv + r0 * kv_width * 2, m.s.rel_raw + r0 * rel_width * 2 }, .{ lw.attn.q_scale, lw.attn.rel_scale }, q_prepared, rel_prepared, cache);
+            const sink = m.s.sink + r0 * layer.heads.q * 2;
+            const gate = m.s.gate + r0 * q_width * 2;
+            const heads_out = m.s.attn_heads + r0 * q_width * 2;
+            if (attention.slides(r, geometry)) {
+                try attention.slide(&k.attn, s, r, geometry, q_prepared, cache, rel_prepared, lw.attn.rel_proj, sink, gate, heads_out);
+                continue;
+            }
             try attention.relTable(&k.attn, s, r, rel_prepared, lw.attn.rel_proj, m.s.rel_table);
-            try attention.attend(&k.attn, s, r, geometry, stride, part_capacity, q_prepared, cache, m.s.rel_table, m.s.part_o, m.s.part_ml, m.s.sink + r0 * layer.heads.q * 2, m.s.gate + r0 * q_width * 2, m.s.attn_heads + r0 * q_width * 2);
+            try attention.attend(&k.attn, s, r, geometry, stride, part_capacity, q_prepared, cache, m.s.rel_table, m.s.part_o, m.s.part_ml, sink, gate, heads_out);
         }
-        try ops.rowdot(&k.glue, s, m.s.attn_heads, lw.attn.wo, m.s.attn_out, rows, h, q_width, true, false);
+        try rowdots(k, s, spans, m.s.attn_heads, lw.attn.wo, m.s.attn_out, h, q_width, true, false);
 
         if (layer.boundary) {
             try m.copy(s, m.s.blocks[n_blocks], partial, rows * h * 2);
@@ -293,7 +328,7 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
         } else {
             try ops.mix(&k.glue, s, m.mixArgs(mlp_blocks, m.s.t, mlp_query, .{ lw.mlp_norm, lw.mlp_norm, lw.mlp_norm }, m.s.normalized, 1, false, rows));
         }
-        try ops.rowdot(&k.glue, s, m.s.normalized, lw.router, m.s.route_scores, rows, c.experts, h, false, true);
+        try rowdots(k, s, spans, m.s.normalized, lw.router, m.s.route_scores, c.experts, h, false, true);
         try ops.topk(&k.glue, s, m.s.route_scores, lw.router_bias, m.s.route_pick, m.s.route_weights, rows, c.experts, c.topk, c.route_scale);
         if (lw.tfq5_experts) |tl| {
             const tk = if (k.tfq5) |*t| t else return error.Tfq5NotLoaded;
@@ -344,6 +379,12 @@ pub fn launches(m: *Model, k: *const Kernels, s: cuda.Stream, f: *const Frame, h
 /// Bytes a row of each of a conv's row arrays (0: the field is unused or null).
 const RowBytes = struct { x: usize = 0, dyn: usize = 0, base: usize = 0, resid: usize = 0, out: usize = 0 };
 
+/// Row dots a call a span: their tiles re-read the input rows from L2, which holds a 2048-row piece's but not a pass's.
+fn rowdots(k: *const Kernels, s: cuda.Stream, spans: []const Part, x: u64, w: u64, out: u64, j: usize, c: usize, out_bf16: bool, sigmoid: bool) !void {
+    const out_row = j * @as(usize, if (out_bf16) 2 else 4);
+    for (spans) |p| try ops.rowdot(&k.glue, s, x + p.row0 * c * 2, w, out + p.row0 * out_row, p.n, j, c, out_bf16, sigmoid);
+}
+
 /// A conv site, one launch a stream's rows on its slot; with `record` its history too.
 fn convAll(m: *Model, k: *const Kernels, s: cuda.Stream, ps: []const Part, record: bool, visit: u32, site: usize, a: ops.ConvArgs, rb: RowBytes) !void {
     for (ps) |p| {
@@ -379,6 +420,22 @@ test "groupsOf: streams join while their rows fit split_rows, a wider stream alo
     try t.expectEqual(Group{ .first = 0, .n = 3, .row0 = 0, .rows = 64, .last_pos = 114, .n_tiles = g[0].n_tiles }, g[0]);
     try t.expectEqual(Group{ .first = 3, .n = 1, .row0 = 64, .rows = 1, .last_pos = 7, .n_tiles = g[1].n_tiles }, g[1]);
     try t.expectEqual(Group{ .first = 4, .n = 1, .row0 = 65, .rows = 65, .last_pos = 64, .n_tiles = g[2].n_tiles }, g[2]);
+}
+
+test "piecesOf: a prompt pass's attention calls are the ones passes of prompt_rows make; groups never join them" {
+    const t = std.testing;
+    var out: [max_slots]Part = undefined;
+    const pass = [_]Part{.{ .slot = 2, .p0 = 1000, .row0 = 0, .n = 7000 }};
+    try t.expectEqual(@as(usize, 4), try piecesOf(&pass, true, &out));
+    try t.expectEqual(Part{ .slot = 2, .p0 = 1000, .row0 = 0, .n = 1048 }, out[0]);
+    try t.expectEqual(Part{ .slot = 2, .p0 = 2048, .row0 = 1048, .n = 2048 }, out[1]);
+    try t.expectEqual(Part{ .slot = 2, .p0 = 6144, .row0 = 5144, .n = 1856 }, out[3]);
+    const tail = [_]Part{.{ .slot = 0, .p0 = 2040, .row0 = 0, .n = 10 }};
+    try t.expectEqual(@as(usize, 2), try piecesOf(&tail, true, &out));
+    var buf: [max_slots]Group = undefined;
+    try t.expectEqual(@as(usize, 2), groupsOf(out[0..2], &buf).len); // 8 + 2 rows: two calls, as two passes made
+    try t.expectEqual(@as(usize, 1), try piecesOf(&tail, false, &out));
+    try t.expectEqual(tail[0], out[0]);
 }
 
 test "DFlash2 target taps follow visit slots through repeated core layers" {

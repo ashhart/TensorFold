@@ -286,12 +286,25 @@ const Fake = struct {
     d: *const cuda.Driver,
     stream: cuda.Stream,
     c: @import("config.zig").Config,
-    cur: struct { st: State, in_head: usize = 0 },
+    cur: *@import("cuda_engine_types.zig").Seq,
+    share: shard.Share,
+    pages: ?*@import("cuda_pages.zig").Pages = null,
+    announce: u64 = 0,
+    dropped: std.ArrayList(u32) = .empty,
     capacity: usize = capacity,
     mtp: bool = true,
     snaps: std.AutoHashMapUnmanaged(u64, @import("cuda_engine_types.zig").Snap) = .empty,
     snap_pages: ?pages.Pool = null,
     share_pages: bool = false,
+    slot: u32 = 0,
+    seqs: std.ArrayList(?*@import("cuda_engine_types.zig").Seq) = .empty,
+    snap_store: ?*@import("engine_api").prompt_cache.Store = null,
+
+    pub const dropState = @import("cuda_snapshots.zig").drop;
+
+    pub fn shared(_: *Fake, _: f64) !f64 {
+        return error.UnexpectedRankExchange;
+    }
 };
 
 test "GLM disk image: a disk read's blank state is refused until sealed, and its seal checks the words" {
@@ -300,7 +313,10 @@ test "GLM disk image: a disk read's blank state is refused until sealed, and its
     try m.init();
     var d = H.driver();
     const a = std.testing.allocator;
-    var e: Fake = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .cur = .{ .st = try State.initFormat(a, &d, &m.w, capacity, false) } };
+    var seq: @import("cuda_engine_types.zig").Seq = .{ .st = try State.initFormat(a, &d, &m.w, capacity, false) };
+    var e: Fake = .{ .gpa = a, .d = &d, .stream = .{ .d = &d, .handle = null }, .c = m.w.config, .cur = &seq, .share = m.w.share };
+    defer e.dropped.deinit(a);
+    defer e.seqs.deinit(a);
     defer e.cur.st.deinit();
     e.snap_pages = try pages.Pool.init(a, &d, 256 << 20, false);
     defer e.snap_pages.?.deinit();
@@ -368,7 +384,7 @@ test "GLM disk image: the words record the world, the layout and the owner, and 
     y[8] = 0; // an unsplit image that names an owner
     try expectError(error.DiskLayout, image.Words.decode(y, at, 3, .unsplit));
     y = x;
-    y[0] = 2; // the format comes first: a format this server does not read is DiskWords, whatever its layout
+    y[0] = 3; // the format comes first: a format this server does not read is DiskWords, whatever its layout
     try expectError(error.DiskWords, image.Words.decode(y, at, 2, .unsplit));
 }
 
@@ -433,5 +449,54 @@ test "GLM disk image: the probe's hash leaves out what a prompt pass does not wr
         defer a.free(changed);
         image.clear(loose.items, 0, changed);
         try expect(!std.mem.eql(u8, before, changed));
+    }
+}
+
+test "GLM disk image: resident snapshot segments equal materialized image bytes and refuse writes to live memory" {
+    var m: Model = undefined;
+    try m.init();
+    var d = H.driver();
+    const a = std.testing.allocator;
+    const c = &m.w.config;
+    var pool = try pages.Pool.init(a, &d, 128 << 20, false);
+    defer pool.deinit();
+    for ([_]bool{ false, true }) |kv8| {
+        for ([_]bool{ false, true }) |head| {
+            var st = try State.initFormat(a, &d, &m.w, capacity, kv8);
+            defer st.deinit();
+            for (H.bytes(st.arena.buf.ptr, st.arena.buf.len), 0..) |*b, i| b.* = @truncate(i *% 53 +% 11);
+            const at: u32 = 2048;
+            const mtp: u64 = if (head) at - 1 else 0;
+            const sh = try image.Shape.of(&st, c, capacity, head);
+            const full_plan = try Plan.init(&st, c, at, if (head) mtp else null, 0);
+            const split = try Plan.resident(&st, c, at, if (head) mtp else null, 0);
+            var full_lease = try pool.take(full_plan.len);
+            defer pool.give(&full_lease);
+            var small_lease = try pool.take(split.small.len);
+            defer pool.give(&small_lease);
+            try pool.move(.{ .d = &d, .handle = null }, &full_lease, &full_plan, true);
+            try pool.move(.{ .d = &d, .handle = null }, &small_lease, &split.small, true);
+            var full_segs: std.ArrayList(image.Seg) = .empty;
+            defer full_segs.deinit(a);
+            try image.segments(sh, at, mtp, &full_segs, a);
+            var res_segs: std.ArrayList(image.Seg) = .empty;
+            defer res_segs.deinit(a);
+            try image.segmentsResident(sh, &st, at, mtp, &res_segs, a);
+            const total: usize = @intCast(image.imageBytes(sh, at));
+            const full_img = try a.alloc(u8, total);
+            defer a.free(full_img);
+            const res_img = try a.alloc(u8, total);
+            defer a.free(res_img);
+            var w1 = (image.Words{ .form = image.formNow(), .at = at, .mtp_len = mtp, .base = 0, .mtp_base = 0, .cur = 0, .world = 2 }).encode();
+            var w2 = w1;
+            const full_copy: image.Copy = .{ .d = &d, .pool = &pool, .lease = &full_lease, .segs = full_segs.items, .words = &w1 };
+            const res_copy: image.Copy = .{ .d = &d, .pool = &pool, .lease = &small_lease, .segs = res_segs.items, .words = &w2 };
+            try full_copy.run(0, full_img, true);
+            try res_copy.run(0, res_img, true);
+            try std.testing.expectEqualSlices(u8, full_img, res_img);
+            // Writing back into a resident image must refuse to mutate live sequence caches.
+            try expectError(error.SnapshotShape, res_copy.run(image.Words.bytes + sh.prefix, res_img[0..64], false));
+            try expectError(error.SnapshotShape, res_copy.fromDevice(image.Words.bytes + sh.prefix, st.arena.buf.ptr, 64, null));
+        }
     }
 }

@@ -106,6 +106,7 @@ pub const Writer = struct {
     io: IO = .{},
     dest: [1200]u8 = undefined,
     dest_len: usize = 0,
+    drop_cache: bool = true,
 
     pub fn open(dir: []const u8, stem: []const u8, ext: []const u8) !Writer {
         var w: Writer = .{ .fd = -1 };
@@ -163,7 +164,7 @@ pub const Writer = struct {
         trailer.meta_hash = mh.final();
         try put(w.io, w.fd, std.mem.asBytes(&trailer));
         if (sync) try w.io.sync(w.io.ctx, w.fd);
-        if (builtin.os.tag == .linux) {
+        if (builtin.os.tag == .linux and w.drop_cache) {
             _ = platform.c.fdatasync(w.fd);
             _ = posix_fadvise(w.fd, 0, 0, 4); // POSIX_FADV_DONTNEED: written pages leave the cache
         }
@@ -242,6 +243,19 @@ pub fn open(file: [:0]const u8, kind: Kind, name: ?Name) !Opened {
     return .{ .fd = fd, .trailer = t };
 }
 
+/// The first `n` payload bytes for a family format check; the full payload hash is still checked before use.
+pub fn prefix(o: *const Opened, n: usize, into: Stage) ![]const u8 {
+    if (n == 0 or n > o.trailer.payload or n > into.len) return error.RowsRead;
+    const span = std.mem.alignForward(usize, n, alignment);
+    if (span > into.len) return error.RowsRead;
+    while (true) {
+        const got = platform.c.pread(o.fd, into.ptr, span, 0);
+        if (got < 0 and platform.c.errno(got) == .INTR) continue;
+        if (got < @as(isize, @intCast(n))) return error.RowsRead;
+        return into[0..n];
+    }
+}
+
 /// The payload into `into` (aligned reads from offset 0), checked against its hash; the bytes are its first `payload`.
 pub fn payload(o: *const Opened, into: Stage) ![]u8 {
     const n = o.trailer.payload;
@@ -259,6 +273,17 @@ pub fn payload(o: *const Opened, into: Stage) ![]u8 {
     }
     if (std.hash.Wyhash.hash(0, into[0..@intCast(n)]) != o.trailer.payload_hash) return error.RowsHash;
     return into[0..@intCast(n)];
+}
+
+/// The next payload bytes into `into`, checked in file order by the caller's `hash`; empty at the payload's end.
+pub fn payloadChunk(o: *const Opened, into: Stage, offset: *u64, hash: *std.hash.Wyhash) ![]u8 {
+    if (offset.* > o.trailer.payload) return error.RowsRead;
+    const n = @min(o.trailer.payload - offset.*, into.len);
+    const out = into[0..@intCast(n)];
+    if (!readUnaligned(o.fd, out, offset.*)) return error.RowsRead;
+    hash.update(out);
+    offset.* += n;
+    return out;
 }
 
 /// The metadata (a state's tokens, spans and starts) into `a`'s memory, checked against its hash.
@@ -335,6 +360,25 @@ test "a block file reads back byte for byte, and a flipped byte, a cut tail or a
         var o = try open(file, .block, name);
         defer o.close();
         try std.testing.expectEqualSlices(u8, body, try payload(&o, s));
+    }
+    {
+        var o = try open(file, .block, name);
+        defer o.close();
+        var hash: std.hash.Wyhash = .init(0);
+        var off: u64 = 0;
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(a);
+        while (true) {
+            const cap: usize = @intCast(off % 8191 + 1);
+            const piece = try payloadChunk(&o, s[0..cap], &off, &hash);
+            if (piece.len == 0) break;
+            try joined.appendSlice(a, piece);
+        }
+        try std.testing.expectEqualSlices(u8, body, joined.items);
+        try std.testing.expectEqual(@as(u64, body.len), off);
+        try std.testing.expectEqual(o.trailer.payload_hash, hash.final());
+        off += 1;
+        try std.testing.expectError(error.RowsRead, payloadChunk(&o, s, &off, &hash));
     }
     try std.testing.expectError(error.RowsRead, open(file, .block, @splat(6)));
     try std.testing.expectError(error.RowsRead, open(file, .state, null));

@@ -163,6 +163,10 @@ On CUDA and HIP a tower loads only with `--vision`, d1-3B's pictures included; a
 text-only without it. `--vision` on a checkpoint without a tower is refused at startup as "--vision given but this
 <model> checkpoint has no vision tower" (core's gate, `zig/src/core/engine_vision.zig`), on Qwen3.5 HIP too.
 The CLI accepts explicit image budgets from 16 to 262,144 tokens; each engine still applies its own limits and memory admission.
+`--vision-image-cache-mib N` (it needs `--vision`; off by default) keeps up to N MiB of prepared images, so an image a
+later request repeats is not decoded, resized and cut into patches again. The served model's folder, the image bytes'
+SHA-256 and the image's token cap (lower for `detail: low`) key each one; every request gets its own copy, and the least
+recently used images leave first.
 
 - Images arrive as `image_url` data URLs in user messages and tool results. With `--vision-urls` (it needs
   `--vision`), a part may name a public HTTPS URL instead, fetched as 0.6.6 fetched it: port 443 without credentials
@@ -305,8 +309,8 @@ as transformers 5.19's `Glm5NextProcessor` prepares them:
 - **Frame pairs:** each pair of frames is one image to the tower.
 - **Prompt:** the template's `<|begin_of_video|><|video|><|end_of_video|>` holds one
   `<|begin_of_image|>…<|end_of_image|>T.T seconds` block a pair.
-- **Budget:** a request's videos share `--vision-video-tokens` visual tokens (default 16,384; the processor's
-  `max_image_tokens`). The frames are sized under it and resized with torch's antialiased uint8 bicubic.
+- **Budget:** a request's videos share `--vision-video-tokens` visual tokens (default 16,384, the processor's
+  `max_image_tokens`; 64 when no video library loads). The frames are sized under it and resized with torch's antialiased uint8 bicubic.
   `--max-frames N` caps the frames a video is sampled to, from 1 through 8,190; without it the engine samples at
   most 256.
 

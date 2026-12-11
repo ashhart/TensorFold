@@ -31,6 +31,8 @@ const memory_host = @import("lane_host_memory.zig");
 const lane_stream = @import("lane_stream.zig");
 const lane_halt = @import("lane_halt.zig");
 const lane_trace = @import("lane_trace.zig");
+const reply_keep = @import("lane_host_reply_keep.zig");
+const remote = @import("lane_remote.zig");
 
 pub const LaneHost = struct {
     gpa: Allocator,
@@ -58,8 +60,10 @@ pub const LaneHost = struct {
     lone_job: ?*Job = null, // the job that driver holds now
     cache_at: i64 = 0, // wall-clock ms of the last full cache and disk copy (republished at 1 Hz at most)
     page_disk: ?*@import("prompt_page_disk.zig").Tier = null,
+    share_store: ?ShareStore = null, // TF_KV_SHARE: a family's store keeps prompts as pool pages (no `cache` then)
     cache: ?*pc.Store = null, // kept prompt states (engine thread only); the backend restores and saves them
     scoped: @import("handover_stores.zig").Stores = .{}, // #2349: each handover scope's own store (engine thread only)
+    handoff: remote.Bind = .{}, // remote prefix, export, keep
     recall: ?*lanes.recall_store.Store = null, // Recall's record: drafts from earlier requests (lane_host_recall.zig)
     decoded_rows: bool = false, // the backend prefills Request.decode_spans with decoded rows' arithmetic, cache or not
     health: ?api.HealthSource = null,
@@ -84,10 +88,12 @@ pub const LaneHost = struct {
     share: fill.Share = .{}, // prompt work's share of wall time beside decoding streams (lane_host_fill.zig)
     srpt: @import("lane_host_srpt.zig").Srpt = .{}, // TENSORFOLD_PREFILL_ORDER=srpt: less work left goes first
     decode_cap: bool = false, // --decode-share given by flag (the env never opts in): a chunk-invariant family may cap
+    between_rows: u32 = 0, // TENSORFOLD_PREFILL_BETWEEN: a long prompt's rows a visit beside decoders (0: one chunk)
     prefix: @import("lane_host_prefix.zig").Wait = .{}, // a request's wait for a cut another prompt is filling
     priority_age_ns: i96 = 0, // a background request older than this may precede foreground work (0: FIFO)
     finals: std.ArrayList(usize) = .empty,
     pressure: ?@import("memory_pressure.zig").Governor = null, // OS memory pressure (lane_host_pressure.zig); null: off
+    stall: @import("lane_stall.zig").Watch = .{}, // --stall-seconds' sentinel over the work scopes below; off: no thread
     activity: ?@import("lane_activity.zig").Activity = null, // owned work scopes for a backend's watchdog; null: off
     weight_release: ?@import("lane_activity.zig").WeightRelease = null, // restore before admission, release at idle
     failure: ?@import("lane_activity.zig").Failure = null, // hears a round's or request's error; null: off
@@ -95,22 +101,25 @@ pub const LaneHost = struct {
     capacity: ?load.Source = null, // how the engine holds KV, set before start; null: no capacity group
     kv: ?@import("kv_ledger.zig").Ledger = null, // Info.ledger's budget or the paged pool's (lane_host_ledger.zig)
     trace: ?*lane_trace.Trace = null, // TF_LANE_TRACE=<file>, read once at start (unless set before); null: no trace
-
+    myelin: ?api.MyelinHook = null, // --myelin: live self-evolving Metal 4 runtime and /myelin API; null: off
+    keep_reply: bool = false, // opt-in exact reply-end snapshot before slot release (lane_host_reply_keep.zig)
+    reply_hook: reply_keep.Hook = .{},
     pub const ThreadInit = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) anyerror!void };
-
     const Lesson = struct { request: *const api.LearnRequest, sink: api.LearnSink };
-
     pub const Job = @import("lane_job.zig").Job;
     pub const Load = load;
+
+    pub const Remote = remote; // #1594 step 2b: lane_remote.zig, and the producer side in lane_export.zig
+    pub const Export = @import("lane_export.zig");
 
     pub fn init(gpa: Allocator, io: std.Io, core: *lanes.Engine, info_: Info) LaneHost {
         var shown = info_.ofLanes();
         shown.draft_kv = shown.draft_kv orelse core.cfg.draft_kv;
         shown.draft_sources = shown.draft_sources.ofLanes(core.cfg, shown.lanes);
-        return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .kv = ledger.of(info_) };
+        return .{ .gpa = gpa, .io = io, .core = core, .info_ = shown, .share = fill.decodeShare.resolved(info_.decode_share, info_.default_decode_share), .decode_cap = fill.decodeShare.capped(info_.decode_share, info_.default_decode_share), .prefix = .fromEnv(), .priority_age_ns = @import("lane_host_admit.zig").ageFromEnv(), .pressure = .fromEnv(), .srpt = .fromEnv(), .between_rows = @import("lane_host_between.zig").fromEnv(), .kv = ledger.of(info_) };
     }
     /// A paged family's pool counts in this host's ledger, the only test its promises pass (#1943); before `start`.
-    pub fn countPool(h: *LaneHost, pool: anytype) error{PoolHasHost}!void {
+    pub fn countPool(h: *LaneHost, pool: anytype) error{ PoolHasHost, NoClassHook }!void {
         return ledger.count(h, pool);
     }
     /// The pool counts on its own pages again (a host that never started).
@@ -124,12 +133,16 @@ pub const LaneHost = struct {
         lane_trace.openInto(&h.trace, h.gpa, h.io);
         errdefer lane_trace.drop(&h.trace);
         if (h.rounds != null and !h.core.backend.pieces()) return error.PiecesUnsupported; // a drafter wrapper runs whole prompts
+        reply_keep.attach(h);
+        errdefer reply_keep.detach(h);
         h.thread = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, run, .{h});
     }
 
     /// Stops admitting, cancels what is left and joins the engine thread (after `halt`: the thread is gone already).
     pub fn stop(h: *LaneHost) void {
         rows_host.drainThread(h);
+        reply_keep.detach(h);
+        h.stall.stop();
         ledger.checkIdle(h); // the engine thread has ended every job
         ledger.uncount(h); // a paged pool outlives the host: its own pages admit it again
         rows_host.close(h);
@@ -152,6 +165,7 @@ pub const LaneHost = struct {
 
     /// A drain's deadline: the round in flight completes on every rank, so the ranks stop at the same boundary.
     pub const halt = lane_halt.halt;
+    pub const wakeForMyelin = @import("lane_host_myelin.zig").wake;
 
     pub fn engine(h: *LaneHost) Engine {
         // decisions' label scores only when the backend gives them, so the route refuses as before otherwise
@@ -178,19 +192,12 @@ pub const LaneHost = struct {
         .drain = rows_host.drain,
         .load = load.attach,
         .memory_op = memory_host.call,
+        .myelin = @import("lane_host_myelin.zig").apiFn,
+        .configure_stall = @import("lane_host_stall.zig").configure,
     };
 
-    const scored_vtable: Engine.VTable = blk: {
-        var v = plain_vtable;
-        v.score = scoring.score;
-        break :blk v;
-    };
-
-    const decided_vtable: Engine.VTable = blk: {
-        var v = scored_vtable;
-        v.decide = scoring.decide;
-        break :blk v;
-    };
+    const scored_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, null);
+    const decided_vtable = @import("lane_host_vtable.zig").scoring(plain_vtable, scoring.score, scoring.decide);
 
     /// The family's queue as a keepalive target, when it set one.
     fn keepaliveFn(ctx: *anyopaque) ?api.keepalive.Target {
@@ -201,16 +208,23 @@ pub const LaneHost = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
+    /// A family's share store: it keeps prompts as the cache does, and keys them by salt when `salted`.
+    pub const ShareStore = struct { salted: bool };
+
     fn infoFn(ctx: *anyopaque) Info {
-        var i = self(ctx).info_;
+        const h = self(ctx);
+        var i = h.info_;
+        i.prompt_cache = i.prompt_cache or h.share_store != null;
         // Its store uses the cache key; Recall skips salted requests.
-        i.cache_salt = self(ctx).cache != null or self(ctx).page_disk != null;
+        i.cache_salt = h.cache != null or (if (h.share_store) |x| x.salted else false);
         return i;
     }
 
     fn submitFn(ctx: *anyopaque, id: Id, request: *const Request, sink: Sink) api.SubmitError!void {
         const h = self(ctx);
-        if (@import("lane_prompt_only.zig").refuses(h, request)) return error.InvalidRequest;
+        if (h.stall.unhealthy.load(.acquire)) return error.Closed;
+        if (@import("lane_prompt_only.zig").refuses(h, request) or !@import("lane_export.zig").exportable(h, request)) return error.InvalidRequest;
+        if (h.closing.load(.acquire)) return error.Closed; // a stopped host has freed the queues status publication walks
         const job = h.gpa.create(Job) catch return error.Busy;
         job.* = .{ .host = h, .id = id, .request = request, .sink = sink, .submitted = std.Io.Clock.awake.now(h.io).toNanoseconds() };
         // written before the lock: a trace line never holds the host's mutex (a refused request's line stays alone)
@@ -218,10 +232,10 @@ pub const LaneHost = struct {
         h.mutex.lockUncancelable(h.io);
         defer @import("lane_host_status.zig").publish(h); // a reader sees the queue at once, after the unlock below
         defer h.unlock();
-        const unavailable = h.closing.load(.acquire) or (if (h.health) |source| !source.read(source.ctx) else false);
-        if (unavailable or h.stale.load(.acquire) or pressure.refuses(h)) {
+        const unavailable = h.closing.load(.acquire) or h.stall.unhealthy.load(.acquire) or (if (h.health) |source| !source.read(source.ctx) else false);
+        if (admit.queueFull(h.queued.items.len) or unavailable or h.stale.load(.acquire) or pressure.refuses(h)) {
             h.gpa.destroy(job);
-            return if (unavailable) error.Closed else if (h.stale.load(.acquire)) error.Stale else error.MemoryPressure;
+            return if (admit.queueFull(h.queued.items.len)) error.Busy else if (unavailable) error.Closed else if (h.stale.load(.acquire)) error.Stale else error.MemoryPressure;
         }
         try @import("lane_activity.zig").restore(h, job);
         var at = h.queued.items.len; // foreground before background, each in arrival order (the Python job queue's priority)
@@ -290,7 +304,7 @@ pub const LaneHost = struct {
         if (emitted.len > job.delivered) {
             if (job.stream.logprobs != null) emit(job, .{ .logprobs = job.stream.rows.items[job.delivered..emitted.len] });
             emit(job, .{ .tokens = emitted[job.delivered..] });
-            status.noteDecoded(h, emitted.len - job.delivered, job.delivered == 0);
+            status.noteDecoded(h, job, emitted.len);
             job.delivered = emitted.len;
         }
     }
@@ -325,13 +339,13 @@ pub const LaneHost = struct {
         h.gpa.free(job.marks);
         h.gpa.free(job.key);
         const s = &job.stream;
-        const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .prompt_cache = if (h.cache != null) job.why.ended(job.stream.cached) else null } else .{};
+        const stats: Stats = if (job.started) .{ .rounds = s.rounds, .grammar = if (s.grammar_time.windows > 0) s.grammar_time else null, .drafted = s.drafted, .accepted = s.accepted, .min_rows = s.min_rows, .prefill_widths = s.prefill_widths.items, .loop_period = s.loop_period, .gpu_seconds = s.gpu_seconds, .memory_version = job.memory_version, .prefill_seconds = if (job.prefilled) |done| @as(f64, @floatFromInt(@as(i64, @intCast(@max(0, done - job.began))))) / 1e9 else null, .remote_prefix = if (s.reuse.remote) s.cached else 0, .pulled_prefix = if (s.reuse.pulled) s.cached else 0, .prompt_cache = if (h.cache != null) job.why.ended(job.stream.cached) else if (job.stream.cache_why) |w| w.ended(job.stream.cached) else null } else .{};
         var told = if (job.started) recalls.finished(h, job, reason, stats) else stats;
         told.queued_seconds = if (job.admitted_ns) |at| @as(f64, @floatFromInt(@max(0, at - job.submitted))) / 1e9 else 0;
         if (job.started and job.delivered > 0 and job.request.max_tokens > 0 and
             !job.request.background and !job.request.untaught and (reason == .stop or reason == .length))
             if (job.request.usage) |u| u.done(u.ctx, job.stream.pocket_usage);
-        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message } });
+        emit(job, .{ .finished = .{ .reason = reason, .stats = told, .message = message, .failure_code = if (reason == .failed and job.handover_refused) .handover_not_loaded else null } });
         if (job.started) {
             if (s.grammar) |g| g.deinit(h.gpa);
             s.deinit(h.gpa);
@@ -377,15 +391,25 @@ pub const LaneHost = struct {
     /// The next queued request a lane is free for, moved to the admitted list (`failed`: it was finished instead).
     pub fn takeJob(h: *LaneHost) Taken {
         h.lock();
-        const at = admit.pick(h) orelse { // no lane free, or none may go: a shared cache pool's head waits for room
+        // a request past a whole class is refused first; else pick refuses over-window/table or chooses a runnable job
+        const at = if (admit.refused(h)) |r| r else switch (admit.pick(h) orelse {
             h.unlock();
             return .none;
+        }) {
+            .admit => |a| a,
+            .refuse => |r| { // it can never fit: finished here, before any pass or rank step; its reason was computed once
+                const job = h.queued.orderedRemove(r.at);
+                h.load.failures[@backingInt(load.Failure.prompt_too_large)] += 1;
+                h.unlock();
+                h.finish(job, .failed, r.why);
+                return .failed;
+            },
         };
-        if (ledger.never(h, h.queued.items[at])) { // past the whole budget alone: no release will ever make it fit
+        if (ledger.never(h, h.queued.items[at])) |why| { // past the budget alone or a class: no release makes it fit
             const job = h.queued.orderedRemove(at);
             h.load.failures[@backingInt(load.Failure.prompt_too_large)] += 1;
             h.unlock();
-            h.finish(job, .failed, ledger.too_big);
+            h.finish(job, .failed, why);
             return .failed;
         }
         if (!ledger.promise(h, h.queued.items[at])) { // bytes before any stream: the job stays queued, nothing taken
@@ -485,7 +509,7 @@ pub const LaneHost = struct {
         rows_host.prefilled(h, filled_new, done - began);
         job.reported();
         if (job.memory_snap == null and job.request.scope == 0) if (h.cache) |store| {
-            store.report(job.request.prompt.len, job.stream.cached, store.counts.kept - job.kept0, done);
+            store.report(job.request.prompt.len, remote.cachedOwn(job), store.counts.kept - job.kept0, done);
             if (job.request.promptOnly()) {
                 // never kept, so a repeat of it is not worth noting
             } else if (job.request.images.len == 0 and (job.request.cache_key.len == 0 or job.request.salted)) {
@@ -495,7 +519,7 @@ pub const LaneHost = struct {
             }
         };
         @import("lane_host_progress.zig").filled(job); // a progress stream's last count, before its prefilled event
-        emit(job, .{ .prefilled = if (job.memory_snap != null) 0 else job.stream.cached });
+        emit(job, .{ .prefilled = if (job.memory_snap != null) 0 else remote.cachedOwn(job) });
         if (job.stream.prompt_logprobs != null) emit(job, .{ .prompt_logprobs = job.stream.prompt_rows.items });
         recalls.prompted(h, job);
     }
@@ -508,6 +532,12 @@ pub const LaneHost = struct {
     pub fn words(h: *const LaneHost, e: anyerror) []const u8 {
         const x = h.explain orelse return @errorName(e);
         return x.text(x.ctx, e) orelse @errorName(e);
+    }
+
+    /// A missing or lost handed-over state fails with its typed cause, never a fresh-prefill fallback.
+    pub fn dropHandover(h: *LaneHost, job: *Job, message: []const u8) bool {
+        job.handover_refused = true;
+        return h.drop(job, message);
     }
 
     pub fn drop(h: *LaneHost, job: *Job, message: []const u8) bool {
@@ -545,10 +575,12 @@ pub const LaneHost = struct {
 test {
     _ = @import("lane_trace.zig");
     _ = @import("lane_host_decode_share_test.zig");
+    _ = @import("lane_host_between_test.zig");
     _ = @import("lane_host_srpt.zig");
     _ = @import("lane_host_env.zig");
     _ = @import("lane_host_frame_test.zig");
     _ = @import("lane_host_tests.zig");
     _ = @import("lane_host_fetch.zig");
     _ = @import("lane_host_cache_queue_test.zig");
+    _ = @import("lane_host_reply_keep.zig");
 }

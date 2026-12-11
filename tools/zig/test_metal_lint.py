@@ -1,6 +1,9 @@
 """Negative compiler-diagnostic reproductions and legal assembled Metal syntax controls."""
 from pathlib import Path
 import unittest
+import tempfile
+import contextlib
+import io
 import metal_lint as m
 
 FIXTURES = Path(__file__).with_name("fixtures") / "metal_lint"
@@ -117,6 +120,45 @@ class MetalLint(unittest.TestCase):
         for text in ("#define STR(x) #x\nkernel void f(){const char* s=STR(missing(1));}",
                      "#define ALIAS probe\n#define CAT(a,b) a##b\n#define WRAP(a) CAT(a,_fn)\nkernel void WRAP(ALIAS)(){}\nkernel void g(){probe_fn();}"):
             self.assertEqual(m.lint(text), [])
+
+class Manifest(unittest.TestCase):
+    def test_old_five_column_manifests_keep_default_and_sidecar_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.tsv").write_text("a.metal\tcore\ta\tsafe\tfast\n")
+            self.assertEqual(400, list(m.sources(root))[0][2])
+            (root / "metal-version.txt").write_text("410\n")
+            self.assertEqual(410, list(m.sources(root))[0][2])
+
+    def test_six_column_language_wins_and_mixed_rows_keep_their_own_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.tsv").write_text(
+                "a.metal\tcore\ta\tsafe\tfast\t262145\n"
+                "b.metal\tcore\tb\tsafe\tprecise\t196610\n"
+                "old.metal\tcore\told\tsafe\tfast\n")
+            (root / "metal-version.txt").write_text("400")
+            self.assertEqual([410, 320, 400], [e[2] for e in m.sources(root)])
+
+    def test_entry_language_drives_actual_preprocessing_and_ignores_unused_sidecar(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.tsv").write_text("a.metal\tcore\ta\tsafe\tfast\t262145\n")
+            (root / "metal-version.txt").write_text("unused malformed fallback")
+            (root / "a.metal").write_text(
+                "#if __METAL_VERSION__ < 410\nkernel void f(){missing();}\n#else\nkernel void f(){}\n#endif")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(0, m.main([str(root)]))
+
+    def test_malformed_manifest_and_language_fail_closed(self):
+        for row in ("a\tb\tc\td", "a\tb\tc\td\te\tbad", "a\tb\tc\td\te\t-1",
+                    "a\tb\tc\td\te\t262154", "../a\tb\tc\td\te\t262145"):
+            with self.subTest(row=row), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "manifest.tsv").write_text(row + "\n")
+                with self.assertRaises(ValueError):
+                    list(m.sources(root))
+
 
 if __name__ == "__main__":
     unittest.main()

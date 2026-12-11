@@ -1,10 +1,10 @@
 {
-  "version": "1.2.8",
+  "version": "1.4.2",
   "platform": "macos-arm64",
-  "archive": "tensorfold-1.2.8-macos-arm64.tar.gz",
-  "root": "tensorfold-1.2.8-macos-arm64",
-  "url": "https://github.com/ashhart/TensorFold/releases/download/v1.2.8/tensorfold-1.2.8-macos-arm64.tar.gz",
-  "sha256": "7b7977d7b6a2c723e10217378cf026eac1f925c4895d3b1fe1194d695c8e0df2",
+  "archive": "tensorfold-1.4.2-macos-arm64.tar.gz",
+  "root": "tensorfold-1.4.2-macos-arm64",
+  "url": "https://github.com/ashhart/TensorFold/releases/download/v1.4.2/tensorfold-1.4.2-macos-arm64.tar.gz",
+  "sha256": "07cb4a58f1de143aa5a8e353298a2c1648630d819ab54e8f1daacf593fbed9be",
   "required": [
     "bin/tensorfold-native",
     "lib/libtfgrammar.dylib",
@@ -18,5 +18,5 @@
     "bin/tensorfold-native",
     "lib/libtfgrammar.dylib"
   ],
-  "sourceCommit": "09a9eb33176df8c3f56c86fceb9af94c3ac1618f"
+  "sourceCommit": "4781e2836f6fe6b01ac423480585fc4cad151317"
 }

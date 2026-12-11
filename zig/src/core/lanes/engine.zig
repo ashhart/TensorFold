@@ -3,6 +3,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Config = @import("config.zig").Config;
 const depth = @import("depth.zig");
+const ctx = @import("ctx_bucket.zig");
 const accept = @import("accept.zig");
 const be = @import("backend.zig");
 const sm = @import("stream.zig");
@@ -16,6 +17,7 @@ const lone_costs = @import("lone_costs.zig");
 const open = @import("open.zig");
 const handover = @import("handover.zig");
 const trim = @import("trim.zig");
+const stage_rounds = @import("stage_rounds.zig");
 const Stream = sm.Stream;
 const Feed = be.Feed;
 const LogRow = @import("logprob.zig").Row;
@@ -45,15 +47,21 @@ pub const Engine = struct {
     drafted: u64 = 0,
     accepted: u64 = 0,
     shared_rounds: u64 = 0,
+    reprobe_clock: u64 = 0, // shared rounds with a stream eligible to re-probe (shared_reprobe.zig)
+    reprobe_round: u64 = 0, // reprobe_clock at the last zero-grant re-probe
+    reprobe_spacing: u64 = 0, // eligible shared rounds between re-probes now (0: reprobe_after / 2)
     late: @import("late_draft.zig").State = .{},
     alone: bool = true, // this step has one live stream: its copies may take their ramp
     lone_kept: [2][lone_costs.bands]?lone_costs.Kept = @splat(@splat(null)), // the newest lone calibrations, greedy then sampled, a band each
+    priced_states: std.AutoHashMapUnmanaged(*Stream, @import("window_price.zig").State) = .empty,
     steps: u64 = 0,
     grammar_round: @import("grammar_time.zig").Round = .{},
     grammar_workers: @import("grammar_parallel.zig").State = .{},
     arena: std.heap.ArenaAllocator, // a round's temporaries
     unread: std.ArrayList(Unread) = .empty, // queued draws the log reads at the step's end
     price_log: ?bool = null, // TF_SHARED_PRICE_LOG, read at the first priced shared round (lanes/price_log.zig)
+    preempt: @import("preempt.zig").State = .{},
+    stage: stage_rounds.State = .{}, // pipelined shared rounds in flight (stage_rounds.zig)
     pub fn init(gpa: Allocator, cfg: *const Config, backend: be.Backend, clock: be.Clock) Engine {
         return .{
             .gpa = gpa,
@@ -84,11 +92,14 @@ pub const Engine = struct {
     }
 
     pub fn deinit(e: *Engine) void {
+        @import("window_price.zig").deinit(e);
+        e.preempt.deinit(e.gpa, e.backend);
         e.grammar_workers.deinit(e.gpa);
         e.live.deinit(e.gpa);
         e.unread.deinit(e.gpa);
         e.rule.deinit();
         for (&e.lone_kept) |*mode| for (mode) |*k| if (k.*) |*x| x.deinit(e.gpa);
+        e.stage.deinit(e.gpa);
         e.arena.deinit();
     }
 
@@ -123,6 +134,8 @@ pub const Engine = struct {
         const a = e.arena.allocator();
         try trail.event(e, &.{ f("ev", str("step")), f("index", int(e.steps)) });
         e.steps += 1;
+        try e.stage.take(); // a settle between steps that failed fails this round
+        try @import("preempt.zig").readmit(e);
         var live: std.ArrayList(*Stream) = .empty;
         for (e.live.items) |s| {
             if (!s.finished and !s.paused) try live.append(a, s);
@@ -143,14 +156,14 @@ pub const Engine = struct {
             s.shared_round = true;
         };
         if (live.items.len > 1 and e.cfg.family_streams) {
-            const chosen = try e.takeTurns(live.items);
-            e.shared_rounds += 1;
-            for (chosen) |s| s.served = e.shared_rounds;
-            try e.roundStreams(chosen);
+            const k = try e.backend.stageRounds();
+            if (k > 0) try stage_rounds.shared(e, live.items, k, Engine.askDrafts) else try e.roundStreams(try e.turns(live.items, e.cfg.batch_streams));
         } else {
+            if (e.stage.count > 0) try e.settle(); // a lone round runs with no shared round in flight
             for (live.items) |s| {
+                if (s.finished or s.paused) continue;
                 // logprobs and grammars take verify windows: rows' logits are read, or bits made, before a forward
-                const windowed = (e.cfg.family_mtp and s.drafts) or !e.cfg.pipelined or s.logprobs != null or s.grammar != null;
+                const windowed = (e.cfg.family_mtp and s.drafts) or !e.cfg.pipelined or s.logprobs != null or s.grammar != null or (s.drafts and s.draft_hint != null);
                 const r = if (windowed) try e.familyRound(s, null) else try e.pipelinedRound(s);
                 if (r.rows > 0) s.min_rows = if (s.min_rows == 0) r.rows else @min(s.min_rows, r.rows);
             }
@@ -160,8 +173,16 @@ pub const Engine = struct {
         try trail.state(e);
     }
 
-    /// Least recently served streams within the stream and row limits, never cutting pending or forced rows.
-    fn takeTurns(e: *Engine, live: []*Stream) ![]*Stream {
+    /// The next shared round's streams, each marked served by it.
+    pub fn turns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
+        const chosen = try e.takeTurns(live, most);
+        e.shared_rounds += 1;
+        for (chosen) |s| s.served = e.shared_rounds;
+        return chosen;
+    }
+
+    /// Least recently served streams within the stream (`most`) and row limits, never cutting pending or forced rows.
+    fn takeTurns(e: *Engine, live: []*Stream, most: usize) ![]*Stream {
         const a = e.arena.allocator();
         const order = try a.alloc(usize, live.len);
         for (order, 0..) |*o, i| o.* = i;
@@ -182,7 +203,7 @@ pub const Engine = struct {
         for (order) |i| {
             const s = live[i];
             const need: u64 = if (s.drafts) @min(@min(e.cfg.base_width, e.cfg.batch_rows), 1 + s.force.items.len) else 1;
-            if (chosen.items.len == e.cfg.batch_streams) break;
+            if (chosen.items.len == most) break;
             if (chosen.items.len > 0 and rows + need > e.cfg.batch_rows) continue;
             try chosen.append(a, i);
             rows += need;
@@ -200,11 +221,15 @@ pub const Engine = struct {
 
     /// One stream's round: verify pending and drafted tokens together, keep drafts to the first mismatch.
     fn familyRound(e: *Engine, s: *Stream, copied: ?win.Copy) !Result {
+        if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.begin) |begin| begin(o.ptr, &.{s});
+        errdefer if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.abort) |abort| abort(o.ptr);
+        if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.round, @import("policy_clock.zig").roundKey(&.{s}));
         e.clock.start();
         try e.late.flush(e, Engine.askDrafts);
         const priced = s.priced;
         s.priced = null;
         const a = e.arena.allocator();
+        const round_ctx = ctx.ofStream(s);
         var plans = [_]Plan{try win.plan(e, s, copied)};
         if (plans[0].kind == .head and (e.cfg.node_probabilities or e.trim != null or lone_costs.enabled(e, plans[0]))) try win.allocate(e, &plans);
         try win.constrain(e, &plans[0]);
@@ -213,10 +238,11 @@ pub const Engine = struct {
         const windows = [_]be.Window{try win.build(e, plan, early)};
         const rows = windows[0].rows();
         var out = [_]be.Verified{.{ .sampled = try a.alloc(u32, rows), .drafts = try a.alloc(u32, rows - 1), .rows = if (s.logprobs != null) try a.alloc(LogRow, rows) else &.{} }};
-        if (!try @import("outgrown.zig").one(e.backend, s, &windows, &out)) return .{ .rows = 0, .keep = 0, .got = &.{} };
+        if (!try @import("outgrown.zig").one(e, s, plan, &windows, &out)) return .{ .rows = 0, .keep = 0, .got = &.{} };
         const tokens = try win.tokens(e, windows[0], out[0]);
         const parents = try win.rowParents(e, windows[0]);
         const o = try e.conclude(s, plan, out[0].sampled, out[0].rows, tokens, parents, windows[0].positions);
+        if (e.cfg.priced_windows) @import("window_price.zig").observe(e, s, rows - 1, o.path.len -| 1, o.cut == null);
         if (o.path.len < rows or plan.parents != null or e.backend.keep_full_lone) try e.backend.keep(&windows, &.{o.path});
         const held_levels = s.held_levels;
         const timed_copy = e.cfg.family_mtp and s.drafts and @import("lone_copy.zig").records(e, s, plan.kind);
@@ -234,7 +260,9 @@ pub const Engine = struct {
                 const ms = e.clock.elapsedMs(.cost);
                 const first = s.rounds == 1; // a stream's first round carries the prefill-to-decode switch
                 try trail.event(e, &.{ f("ev", str("cost")), f("stream", str(s.id)), f("drafts", int(rows - 1)), f("init", .{ .bool = first }), f("ms", ev.bits(ms)) });
-                try e.rule.observeCost(@intCast(rows - 1), ms, first, win.who(s));
+                var observed_who = lone_costs.marked(win.who(s), lone_costs.enabled(e, plan));
+                observed_who.ctx_bucket = round_ctx;
+                try e.rule.observeCost(@intCast(rows - 1), ms, first, observed_who);
                 lone_costs.observe(s, plan.cost_probe_rows, rows, ms);
             }
         }
@@ -252,9 +280,13 @@ pub const Engine = struct {
         if (e.cfg.timed and plan.kind == .head) {
             const ms = e.clock.elapsedMs(.overhead);
             try trail.event(e, &.{ f("ev", str("overhead")), f("streams", int(1)), f("rows", int(rows)), f("ms", ev.bits(ms)) });
-            try e.rule.observeOverhead(1, rows, ms, s.sampling != null, 0.0);
+            try e.rule.observeOverheadAt(1, round_ctx, rows, ms, s.sampling != null, 0.0);
         }
         if (e.backend.round_observer != null) e.backend.observed(&.{o.path});
+        if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) {
+            e.clock.policy(.commit, @import("policy_clock.zig").roundKey(&.{s}));
+            e.clock.policy(.done, 0);
+        };
         return .{ .rows = @intCast(rows), .keep = @intCast(o.path.len), .got = o.got };
     }
 
@@ -286,13 +318,13 @@ pub const Engine = struct {
                 s.drafted += rows - 1;
                 s.accepted += kept;
                 // the proposal's own rows: the grammar's drafts after them are neither the proposer's nor the head's
-                const own_end = if (p.grammar_from > 0) p.grammar_from else rows;
+                const own_end = if (p.grammar_from > 0) p.grammar_from else if (p.hint_from > 0) p.hint_from else rows;
                 var own_kept: usize = 0;
                 for (path[1..]) |r| own_kept += @intFromBool(r < own_end);
                 const own: usize = own_end - 1;
                 if (p.kind == .copy) {
                     win.observeCopied(e, s, p.recalled, own_kept, own);
-                    if (e.alone) {
+                    if (e.alone or e.cfg.shared_copy_ramp) {
                         const width = s.copy_width orelse e.cfg.first_copy;
                         s.copy_width = if (own_kept == own) @min(e.cfg.max_copy, 2 * width + 1) else e.cfg.first_copy;
                     }
@@ -307,6 +339,11 @@ pub const Engine = struct {
                 var kept_branch: u64 = 0; // the context's graft rows kept, then Recall's
                 var kept_recall: u64 = 0;
                 var recall_rows: u64 = 0;
+                if (p.hint_from > 0 and p.hint_from < rows) if (s.draft_hint) |h| {
+                    var hint_kept: usize = 0;
+                    for (path[1..]) |r| hint_kept += @intFromBool(r >= p.hint_from);
+                    h.observe(rows - p.hint_from, hint_kept);
+                };
                 if (p.branch_from > 0 and p.branch_from < rows) {
                     s.branch_rows += rows - p.branch_from;
                     for (@as(usize, p.branch_from)..rows) |r| recall_rows += @intFromBool(p.recallRow(r));
@@ -354,6 +391,8 @@ pub const Engine = struct {
             committed.shrinkRetainingCapacity(c);
             try committed.append(a, try s.startClose(e.gpa));
         }
+        if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.publish) |mark| mark(o.ptr, true);
+        defer if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.publish) |mark| mark(o.ptr, false);
         s.rounds += 1;
         var committed_rows: []LogRow = &.{};
         if (rows_lp.len > 0) {
@@ -375,6 +414,7 @@ pub const Engine = struct {
             f("path", .{ .u32s = path }),                             f("got", .{ .u32s = got }),
             f("cut", if (cut) |c| int(c) else .null),
         });
+        if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.committed) |record| record(o.ptr, s, @tagName(p.kind), tokens.len, path, got);
         @import("round_receipt.zig").emit(s.id, @tagName(p.kind), tokens, sampled, path, got);
         return .{ .got = got, .path = path, .cut = cut, .follow = committed.items[0..keep] };
     }
@@ -485,7 +525,7 @@ pub const Engine = struct {
     }
 
     /// Land the queued token without queuing another (a shared round is synchronous).
-    fn landInflight(e: *Engine, s: *Stream) !void {
+    pub fn landInflight(e: *Engine, s: *Stream) !void {
         var current: Feed = .{ .handle = s.inflight.? };
         s.inflight = null;
         if (try e.forcedNext(s)) |t| current = .{ .value = t };
@@ -530,7 +570,22 @@ pub const Engine = struct {
         };
     }
 
+    /// Every pipelined round in flight concluded, oldest first: before prompt work, cancels and releases.
+    pub fn settle(e: *Engine) !void {
+        return stage_rounds.drain(e, Engine.askDrafts);
+    }
+
+    /// `settle` where no error can return: a failure is kept, and the next step returns it.
+    pub fn settleOrKeep(e: *Engine) void {
+        e.settle() catch |err| {
+            e.stage.failed = e.stage.failed orelse err;
+        };
+    }
+
     pub fn release(e: *Engine, s: *Stream) void {
+        e.settleOrKeep();
+        @import("window_price.zig").release(e, s);
+        e.preempt.dropStream(e.backend, s);
         e.late.cancel(s);
         if (e.cfg.lone_cost_tile > 0) lone_costs.keep(e.gpa, lone_costs.slot(&e.lone_kept, s), s) catch {};
         if (e.cfg.copy_guard) @import("lone_copy.zig").keep(e, s);

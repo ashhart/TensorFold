@@ -43,11 +43,10 @@ __device__ __forceinline__ int tile_at(int row, int u) { return row * D + ((u ^ 
 }  // namespace glm_index
 
 // tf_glm_scores bit for bit, 8 rows (a warp each) sharing each 64-pool key tile; grid (cdiv(rows, 8), cdiv(nb, loop)).
-extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
-    tf_glm_index_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+template <bool keep_nan>
+__device__ __forceinline__ void tf_glm_index_scores_body(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
                         float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
                         int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
-  glm_pdl::enter();
   using namespace glm_index;
   __shared__ __align__(16) __nv_bfloat16 tile[2][BP * D];  // two key tiles
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, g = lane >> 2, q = lane & 3;
@@ -114,10 +113,12 @@ extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
       }
       for (int nt = 0; nt < 2; ++nt)
         for (int e = 0; e < 2; ++e) {
-          const float v0 = fmaxf(__fmul_rn(acc[0][nt][e], scale), 0.0f),
-                      v1 = fmaxf(__fmul_rn(acc[0][nt][e + 2], scale), 0.0f);
-          const float v2 = fmaxf(__fmul_rn(acc[1][nt][e], scale), 0.0f),
-                      v3 = fmaxf(__fmul_rn(acc[1][nt][e + 2], scale), 0.0f);
+          float v0 = __fmul_rn(acc[0][nt][e], scale), v1 = __fmul_rn(acc[0][nt][e + 2], scale);
+          float v2 = __fmul_rn(acc[1][nt][e], scale), v3 = __fmul_rn(acc[1][nt][e + 2], scale);
+          v0 = (keep_nan && isnan(v0)) ? v0 : fmaxf(v0, 0.0f);
+          v1 = (keep_nan && isnan(v1)) ? v1 : fmaxf(v1, 0.0f);
+          v2 = (keep_nan && isnan(v2)) ? v2 : fmaxf(v2, 0.0f);
+          v3 = (keep_nan && isnan(v3)) ? v3 : fmaxf(v3, 0.0f);
           float s = __fmul_rn(wv[1], v1);
           s = __fmaf_rn(wv[0], v0, s);
           s = __fmaf_rn(wv[2], v2, s);
@@ -128,4 +129,20 @@ extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
         }
     }
   }
+}
+
+extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
+    tf_glm_index_scores(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+                        float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
+                        int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
+  tf_glm_index_scores_body<false>(qi, wts, w_stride, pk, out, pos, rows, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
+}
+
+extern "C" __global__ void __launch_bounds__(glm_index::RB * 32)
+    tf_glm_index_scores_nan(const __nv_bfloat16* qi, const __nv_bfloat16* wts, int64_t w_stride, const __nv_bfloat16* pk,
+                        float* out, const int* pos, int64_t rows, int64_t np, int64_t nb, float scale, float wscale,
+                        int64_t heads, int loop, const int* pt, int64_t ps, int pool, int rope, const float* inv) {
+  glm_pdl::enter();
+  tf_glm_index_scores_body<true>(qi, wts, w_stride, pk, out, pos, rows, np, nb, scale, wscale, heads, loop, pt, ps, pool, rope, inv);
 }

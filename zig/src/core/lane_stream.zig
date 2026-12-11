@@ -20,13 +20,13 @@ pub fn open(h: *LaneHost, job: *Job) bool {
     if (!h.core.backend.warm_images and h.info_.warm_turns and r.background and r.max_tokens == 0 and r.images.len > 0) return !h.cancel(job);
     if (r.scope != 0) { // #2349: the scope's own store or nothing, held before any lookup, keep or warm pass
         if (job.scoped) |x| { // readmitted after a requeue: it holds its reference already, but the scope may be gone
-            if (x.dropped) return !h.drop(job, "handover_not_loaded: this handover was dropped while the request waited");
+            if (x.dropped) return !h.dropHandover(job, "handover_not_loaded: this handover was dropped while the request waited");
         } else {
-            const x = h.scoped.find(r.scope) orelse return !h.drop(job, "handover_not_loaded: no state of this handover is loaded here");
+            const x = h.scoped.find(r.scope) orelse return !h.dropHandover(job, "handover_not_loaded: no state of this handover is loaded here");
             @import("handover_stores.zig").Stores.acquire(x); // once per job; finish releases it
             job.scoped = x;
         }
-        if (job.scoped.?.gone()) return !h.drop(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
+        if (job.scoped.?.gone()) return !h.dropHandover(job, "handover_not_loaded: this handover's state failed to restore or is gone; nothing prefills in its place");
     }
     var reuse: lanes.stream.Reuse = .{};
     var effective_prompt: []const u32 = r.prompt;
@@ -82,10 +82,12 @@ pub fn open(h: *LaneHost, job: *Job) bool {
             job.key[0] = 0x8000_0000 | @as(u32, @truncate(std.hash.Wyhash.hash(f, std.mem.asBytes(&job.key[0])) & 0x7fff_ffff));
         }
     };
-    if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught) reuse = kept(h, job);
+    if (!memory_active and job.promptStore() != null and !r.promptOnly() and r.prompt_logprobs == null and !r.untaught and (h.handoff.keep_remote or !@import("lane_remote.zig").wins(h, job))) reuse = kept(h, job);
+    if (!memory_active) @import("lane_remote.zig").use(h, job, &reuse);
+    const handoff = !memory_active and @import("lane_export.zig").exporting(h, job, &reuse);
     if (h.proposers) |ps| {
         job.custom = ps.make(ps.ctx, h.gpa, r.prompt, r.eos) catch return !h.drop(job, "the drafter could not start");
-    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match }) catch return !h.drop(job, "the drafter could not start");
+    } else job.proposer = lanes.SuffixLookup.init(h.gpa, .{ .min_match = h.min_match, .codec = r.copy_codec, .prompt_len = effective_prompt.len }) catch return !h.drop(job, "the drafter could not start");
     const recall = if (memory_active) null else recalls.reader(h, job);
     // Ours until Stream.init succeeds: the stream only borrows it, and a stream that never starts never frees it.
     const reply_grammar = if (r.structure) |st| h.constraint(st) catch |e| {
@@ -98,7 +100,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .prompt = effective_prompt,
         .embedding = r.embedding,
         .readout = r.readout,
-        .max_new = effective_max_new,
+        .max_new = if (handoff) @min(effective_max_new, 1) else effective_max_new,
         .eos = r.eos,
         .sampling = r.sampling,
         .penalties = r.penalties,
@@ -116,7 +118,7 @@ pub fn open(h: *LaneHost, job: *Job) bool {
         .prompt_logprobs = r.prompt_logprobs,
         .loop_guard = r.loop_guard,
         .loop_stop = r.loop_stop,
-        .chunks = if (memory_active) &.{} else r.chunks,
+        .chunks = if (memory_active) &.{} else if (handoff) &job.cut else r.chunks,
         .message_starts = if (memory_active) &.{} else r.message_starts,
         .history_len = if (memory_active) 0 else r.history_len,
         .shared_prefixes = if (memory_active) &.{} else r.shared_prefixes,
@@ -145,12 +147,18 @@ pub fn open(h: *LaneHost, job: *Job) bool {
 /// The job's kept state looked up: its entry borrowed, its marks and promise planned from what it resumes.
 fn kept(h: *LaneHost, job: *Job) lanes.stream.Reuse {
     const store = job.promptStore().?;
-    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch return .{};
+    if (store.confidential_keep and job.request.keep_s == 0) return .{}; // opt-in only: it asked no keep
+    job.kept0 = store.counts.kept; // before the lookup: a failed one reports no keep it did not make
+    const lookup_log = @import("prompt_cache_lookup_log.zig");
+    const l = (if (job.request.scope != 0) scopedLookup(h, job, store) else @import("lane_cache_queue.zig").lookup(h, job)) catch |e| {
+        lookup_log.failed(store, e); // named and counted; the request runs cold and the next one looks up again
+        return .{};
+    };
+    lookup_log.succeeded(store);
     job.entry = l.entry;
     job.why = l.why;
-    job.kept0 = store.counts.kept;
     job.marks = l.marks;
-    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted } };
+    return .{ .saved = if (l.entry) |e| e.saved else null, .at = if (l.entry) |e| e.at else 0, .marks = l.marks, .hook = .{ .ptr = job, .at = Job.kept, .interrupted = Job.interrupted }, .remote = if (l.entry) |e| e.remote else false, .generation = job.request_gen };
 }
 
 /// #2349: a scoped job's lookup in its scope's own store, keyed as the shared lookup is; never the shared store.

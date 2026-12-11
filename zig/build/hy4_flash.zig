@@ -7,7 +7,7 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
         .target = b.graph.host,
         .link_libc = true,
     });
-    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .ReleaseSafe, &.{});
+    const cuda = @import("cuda_runtime.zig").runtime(b, b.graph.host, .debug, &.{});
     const hash = b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/engram_hash.zig") });
     const module = b.createModule(.{
         .root_source_file = b.path("zig/src/families/hy4_flash/host_tests.zig"),
@@ -23,4 +23,37 @@ pub fn tests(b: *std.Build, test_step: *std.Build.Step) void {
     const run = b.addRunArtifact(b.addTest(.{ .root_module = module }));
     test_step.dependOn(&run.step);
     b.step("test-hy4-flash-host", "Hy4-flash checkpoint layout, slot selection, Engram gathers and DFly2 inputs").dependOn(&run.step);
+    const recording = b.createModule(.{ .root_source_file = b.path("zig/residency_recording_metal.zig"), .target = b.graph.host });
+    const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .link_libc = true });
+    const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
+    const draft_ids = b.createModule(.{ .root_source_file = b.addWriteFiles().add("hy4-lifecycle-draft-ids.zig", "pub const text = \"\";\n") });
+    const engine = b.createModule(.{
+        .root_source_file = b.path("zig/src/tensorfold.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = recording },
+            .{ .name = "kernel_sources", .module = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") }) },
+            .{ .name = "nemotron_draft_ids", .module = draft_ids },
+            .{ .name = "lanes", .module = lanes },
+            .{ .name = "fabric", .module = b.createModule(.{ .root_source_file = b.path("zig/src/fabric/fabric.zig"), .target = b.graph.host }) },
+            .{ .name = "living", .module = b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = b.graph.host }) },
+        },
+    });
+    engine.addImport("engine_api", api);
+    _ = @import("qwen27.zig").engineModules(b, b.graph.host, recording, engine.import_table.get("kernel_sources").?, engine);
+    engine.addImport("engram_hash_core", hash);
+    engine.addImport("config_number", b.createModule(.{ .root_source_file = b.path("zig/src/families/deepseek_v41/config_number.zig") }));
+    engine.addImport("inkling2_small_ops_plan", b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/small_ops_plan.zig"), .target = b.graph.host, .optimize = .Debug }));
+    const lifecycle = b.createModule(.{
+        .root_source_file = b.path("zig/src/native/hy4_metal.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = recording }, .{ .name = "tensorfold", .module = engine }, .{ .name = "engine_api", .module = api } },
+    });
+    const lifecycle_run = b.addRunArtifact(b.addTest(.{ .root_module = lifecycle, .filters = &.{ "hy4 lifecycle:", "hy4 startup:" } }));
+    test_step.dependOn(&lifecycle_run.step);
+    b.step("test-hy4-metal-lifecycle-host", "Hy4-flash reply snapshots and failure cleanup with recording Metal buffers").dependOn(&lifecycle_run.step);
 }

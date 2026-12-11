@@ -1,5 +1,6 @@
 //! Which queued request a lane host admits next: the head, or one behind a head that waits for pool room.
 const std = @import("std");
+const Id = @import("engine_api.zig").Id;
 const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 const lanes = @import("lanes");
@@ -9,26 +10,67 @@ const pressure = @import("lane_host_pressure.zig");
 const ledger = @import("lane_host_ledger.zig");
 const Wait = @import("wait_reason.zig").Wait;
 
-/// The queued job to admit (its index), or null to hold, each job held stores why; the caller holds the lock.
-pub fn pick(h: *LaneHost) ?usize {
+/// Strict input limits cap waiting jobs before the queue's insertion allocation.
+pub fn queueFull(count: usize) bool {
+    const raw = std.c.getenv("TENSORFOLD_HTTP_STRICT_INPUT_LIMITS") orelse return false;
+    return count >= 128 and std.mem.eql(u8, std.mem.span(raw), "1");
+}
+
+/// A queued request that can never fit: where it is and the backend's reason.
+pub const Refused = struct { at: usize, why: []const u8 };
+
+/// The picked job: one to admit, or one that can never fit and why; null from `pick` holds every queued job.
+pub const Pick = union(enum) {
+    admit: usize,
+    refuse: Refused,
+};
+
+/// The job to admit, the one that can never fit, or null to hold (each held stores why); the caller holds the lock.
+pub fn pick(h: *LaneHost) ?Pick {
     if (pressure.holds(h)) return hold(h, .memory_pressure); // under memory pressure nothing starts or is read ahead
     if (h.disk.holding()) return null; // a flush waits for the requests in flight: nothing starts or is read ahead
-    if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
     // a stale device takes no reply: `learn.refuse` ends the queued ones instead
     if (h.stale.load(.acquire)) return hold(h, .engine_unavailable);
+    if (refusedAt(h)) |r| return .{ .refuse = r }; // past the window or a table: refused before any read ahead
+    if (!h.stale.load(.acquire)) fetch.queue(h); // disk states read ahead for queued requests, a lane free or not
+    if (!h.stale.load(.acquire)) @import("lane_remote.zig").queue(h); // remote prefixes beyond the cache's, filled on their own threads
     if (h.queued.items.len == 0 or h.admitted.items.len >= @min(h.info_.lanes, h.memory_lanes orelse h.info_.lanes)) return hold(h, .engine_busy);
     prefix.release(h); // requests whose awaited cut is in (or will not come) go on first
     const now: i96 = if (h.priority_age_ns > 0) std.Io.Clock.awake.now(h.io).toNanoseconds() else 0;
     while (true) { // a request that waits for a cut another prompt is filling stays queued, passed over
         const at = chooseAt(h, now) orelse return null;
-        if (!prefix.waits(h, h.queued.items[at])) return at;
+        if (!prefix.waits(h, h.queued.items[at])) return .{ .admit = at };
         h.queued.items[at].wait_reason = .prefix_cut;
     }
 }
 
+/// Why queued `job` can never fit this engine (null: it may when a lane frees): the backend's own words.
+pub fn refusal(h: *const LaneHost, job: *const Job) ?[]const u8 {
+    const a = h.info_.admit orelse return null;
+    const refuse = a.refuse orelse return null;
+    return refuse(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+}
+
+/// The first queued request that can never fit and its reason (null: none), refused before any pass or rank collective.
+fn refusedAt(h: *const LaneHost) ?Refused {
+    for (h.queued.items, 0..) |job, at| if (refusal(h, job)) |why| return .{ .at = at, .why = why };
+    return null;
+}
+
 /// Every queued job waits for `why`; no job is picked.
-fn hold(h: *LaneHost, why: Wait) ?usize {
+fn hold(h: *LaneHost, why: Wait) ?Pick {
     for (h.queued.items) |j| j.wait_reason = why;
+    return null;
+}
+
+/// A queued request past a whole class, refused with every lane busy too: none read for or cancelled (lock held).
+pub fn refused(h: *LaneHost) ?usize {
+    const a = h.info_.admit orelse return null;
+    if (a.need == null) return null; // no owner-class hook: no queue scan or per-job read/cancel checks
+    for (h.queued.items, 0..) |j, i| {
+        if (passed(h, j) or std.mem.indexOfScalar(Id, h.cancels.items, j.id) != null) continue;
+        if (ledger.pastClass(h, j)) return i;
+    }
     return null;
 }
 
@@ -41,6 +83,7 @@ fn passed(h: *LaneHost, job: *const Job) bool {
 fn passedFor(h: *LaneHost, job: *const Job) ?Wait {
     if (prefix.waiting(job)) return .prefix_cut;
     if (fetch.held(h, job)) return .state_read;
+    if (@import("lane_remote.zig").held(job)) return .remote_fill;
     return null;
 }
 
@@ -84,7 +127,8 @@ fn chooseAt(h: *LaneHost, now: i96) ?usize {
 fn fits(h: *const LaneHost, job: *const Job) bool {
     if (ledger.priced(h)) return ledger.fits(h, job);
     const a = h.info_.admit.?;
-    return a.fits(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens);
+    if (ledger.never(h, job) != null) return true; // past a whole class: it goes on, to its refusal by name
+    return a.fits(a.ctx, @intCast(job.request.prompt.len), job.request.max_tokens) and ledger.fitsClasses(h, job);
 }
 
 /// The oldest eligible background job past the opt-in age that came before the ordinary head, else that head.

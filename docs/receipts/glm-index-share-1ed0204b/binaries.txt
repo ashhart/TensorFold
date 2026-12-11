@@ -1,0 +1,13 @@
+The code commit (runs/cd75aa06/), built from main 1c63d1eabd and from cd75aa0647 on it (main built beside it, not served):
+main 1c63d1eabd   tensorfold-native  3caed9faee0f7a00cebdf44f0101b687e6cf0f78f1db1b5df444d99e79d61a58  (built, not served)
+head cd75aa0647   tensorfold-native  6e5f1a2b838d57cfd0653f92602905961ae53fcc70f7a9d317f2d76d382b0240  (every rank)
+head cd75aa0647   tf-cuda-test       d4a84949b1dfd582e9f4b7c515645558ccb64b796454040ac3a8b734fd304caa  (the GPU checks)
+
+The step-time build (runs/, check/), built from main bedfcdf1e7 and from 1ed0204b8a on it:
+main bedfcdf1e7   tensorfold-native  6cb14de76299c587266097753281d55db301609701a57ac6ffb8ce2f58e53031  (every rank)
+head 1ed0204b8a   tensorfold-native  e40878bbbee7e20284f567e9a855a6a68f6e388f3866ef9b82b8d0f7013eb0b3  (every rank)
+head 1ed0204b8a   tf-cuda-test       ca1664ffeaac1df3a085fd5ea1b563c64d7c857b54a01e84eed92035fdcf4c9a  (the GPU checks)
+
+The earlier build (runs/a87ad936/), from main 1b6745f4b6 and from a87ad93698 on it:
+main 1b6745f4b6   tensorfold-native  76ff71ede48fa7c8d5a28d6622f96fc4884578843abeb68fcb791d32a3b04811  (every rank)
+head a87ad93698   tensorfold-native  0382109742d5d047c33e516ef83fb1ae839f557b16e16e9ace693795321a64ab  (every rank)

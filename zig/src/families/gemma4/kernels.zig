@@ -13,11 +13,11 @@ pub fn draftAvailable(device: mtl.Device) bool {
 
 /// The exact glue specialization used by the target and assistant constructors.
 pub fn glueSource(a: std.mem.Allocator, geo: cfg.Geometry, global: bool, q_only: bool, embed_bits: u8) ![]u8 {
-    if (std.mem.indexOfScalar(u8, &cfg.widths.bit_widths, embed_bits) == null) return error.UnsupportedGemmaQuantization;
+    if (std.mem.indexOfScalar(u8, &cfg.widths.bit_widths, embed_bits) == null and !(embed_bits == 16 and geo.layer_input != 0)) return error.UnsupportedGemmaQuantization;
     const dh: usize = if (global) cfg.global_dim else cfg.sliding_dim;
     const nk: usize = if (global) geo.global_kv_heads else geo.sliding_kv_heads;
     const shape: [3]usize = if (global) .{ 64, 1, 4 } else .{ 128, 4, 4 };
-    const width = geo.query_heads * dh + (if (q_only) 0 else nk * dh * @as(usize, if (global) 1 else 2));
+    const width = geo.query_heads * dh + (if (q_only) 0 else nk * dh * @as(usize, if (global and geo.keys_are_values) 1 else 2));
     return std.fmt.allocPrint(a,
         \\#define D {d}
         \\#define T 256
@@ -36,7 +36,7 @@ pub fn glueSource(a: std.mem.Allocator, geo: cfg.Geometry, global: bool, q_only:
         \\#define GELU_C1 0.044715f
         \\#define EB {d}
         \\{s}
-    , .{ geo.hidden, dh, geo.query_heads, nk, @intFromBool(global), width, nk, geo.query_heads / nk, shape[0], shape[1], shape[2], embed_bits, glue });
+    , .{ geo.hidden, dh, geo.query_heads, nk, @intFromBool(global and geo.keys_are_values), width, nk, geo.query_heads / nk, shape[0], shape[1], shape[2], embed_bits, glue });
 }
 
 /// One layer kind's pipelines; the kind-free ones (embed, norms, tails, geglu, softcap) are the same in both.
@@ -144,6 +144,6 @@ pub fn promptSource(device: mtl.Device, a: std.mem.Allocator, geo: cfg.Geometry,
     const nk: usize = if (global) geo.global_kv_heads else geo.sliding_kv_heads;
     const body = try frags.source(device, a, prompt_attention);
     defer a.free(body);
-    const src = try std.fmt.allocPrint(a, "#define DH {d}\n#define NQ {d}\n#define G {d}\n#define SL {d}\n#define WINDOW {d}\n#define RING {d}\n{s}", .{ dh, geo.query_heads, geo.query_heads / nk, dh / 128, @as(usize, if (global) 0 else cfg.window), @as(usize, if (global) 0 else @import("state.zig").ring), body });
+    const src = try std.fmt.allocPrint(a, "#define DH {d}\n#define NQ {d}\n#define G {d}\n#define SL {d}\n#define WINDOW {d}\n#define RING {d}\n{s}", .{ dh, geo.query_heads, geo.query_heads / nk, dh / 128, @as(usize, if (global) 0 else geo.sliding_window), @as(usize, if (global) 0 else @import("state.zig").ring), body });
     return src;
 }

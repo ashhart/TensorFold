@@ -2,10 +2,12 @@
 const std = @import("std");
 const wo = @import("../weight_only.zig");
 const quant = @import("../quant/quant.zig");
+/// The opt-in fused BF16 projection-argmax replacement's cases.
+pub const argmax = @import("weight_only_argmax.zig");
 pub const Control = enum(u3) { production, nan, repeat, tail, sums };
 pub const Variant = struct { format: wo.Format, group: c_int = 64, scale_kind: wo.Scale = .bf16 };
 pub const variants = blk: {
-    var out: [21]Variant = undefined;
+    var out: [22]Variant = undefined;
     out[0] = .{ .format = .bf16 };
     out[1] = .{ .format = .fp8 };
     out[2] = .{ .format = .nvfp4 };
@@ -14,6 +16,7 @@ pub const variants = blk: {
         out[i] = .{ .format = format, .group = group, .scale_kind = kind };
         i += 1;
     };
+    out[i] = .{ .format = .f16 };
     break :blk out;
 };
 fn meta(bytes: []u8, i: usize, value: f32, kind: wo.Scale) void {
@@ -49,6 +52,7 @@ pub const Fixture = struct {
         for (x) |*v| v.* = quant.convert.bf16(@as(f32, @floatFromInt(random.intRangeAtMost(i32, -8, 8))) / 8);
         switch (p.format) {
             .bf16 => for (0..weight.len / 2) |i| put(weight, i, @as(f32, @floatFromInt(random.intRangeAtMost(i32, -4, 4))) / 8),
+            .f16 => for (0..weight.len / 2) |i| meta(weight, i, @as(f32, @floatFromInt(random.intRangeAtMost(i32, -1024, 1024))) / 1024, .f16),
             .fp8 => for (weight) |*v| {
                 v.* = random.uintLessThan(u8, 0x60);
             },
@@ -74,6 +78,7 @@ pub const Fixture = struct {
             }
             switch (p.format) {
                 .bf16 => for (0..weight.len / 2) |i| put(weight, i, 1),
+                .f16 => for (0..weight.len / 2) |i| meta(weight, i, 1, .f16),
                 .fp8 => @memset(weight, 0x38),
                 .nvfp4 => {
                     @memset(weight, 0x22);
@@ -109,6 +114,7 @@ pub const Fixture = struct {
         const at = col * k + i;
         const value: f64 = switch (f.p.format) {
             .bf16 => bf(std.mem.readInt(u16, f.weight[2 * at ..][0..2], .little)),
+            .f16 => scale(f.weight, at, .f16),
             .fp8 => quant.fp8.e4m3(f.weight[at]) * @as(f64, f.p.global_scale),
             .nvfp4 => blk: {
                 const code: u4 = @truncate(f.weight[at / 2] >> @as(u3, @intCast((at % 2) * 4)));
@@ -172,7 +178,8 @@ pub fn Case(comptime contract: type, comptime B: type) type {
             if (self.arena) |*arena| arena.deinit();
         }
         pub fn kernel(self: *Self) g.Kernel {
-            const label = std.fmt.bufPrint(&self.label, "{s} weight-only {t} g{d} {t} {t}", .{ B.name, self.format, self.group, self.scale_kind, self.control }) catch unreachable;
+            const name = if (comptime @hasField(B, "fast")) (if (self.backend.fast) B.name ++ " fast" else B.name) else B.name;
+            const label = std.fmt.bufPrint(&self.label, "{s} weight-only {t} g{d} {t} {t}", .{ name, self.format, self.group, self.scale_kind, self.control }) catch unreachable;
             const step: usize = switch (self.format) {
                 .mlx4, .mlx8 => @intCast(self.group),
                 .nvfp4 => 16,

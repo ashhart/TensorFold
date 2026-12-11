@@ -437,7 +437,7 @@ fn afterEscape(text: []const u8, i: usize) usize {
     return @min(j + 1, text.len);
 }
 
-test "chat CLI: KR69 streaming suppresses disambiguated raw and nested credential prefixes" {
+test "chat CLI: streaming suppresses disambiguated raw and nested credential prefixes" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -455,7 +455,7 @@ test "chat CLI: KR69 streaming suppresses disambiguated raw and nested credentia
     }
 }
 
-test "chat CLI: KR69 transformed credential prefixes are not released by a suffix" {
+test "chat CLI: transformed credential prefixes are not released by a suffix" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -464,7 +464,7 @@ test "chat CLI: KR69 transformed credential prefixes are not released by a suffi
     try std.testing.expectEqualStrings("", checked.rest);
 }
 
-test "chat CLI: KR69 whole raw, nested and mid-escape credential prefixes are suppressed" {
+test "chat CLI: whole raw, nested and mid-escape credential prefixes are suppressed" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -477,7 +477,7 @@ test "chat CLI: KR69 whole raw, nested and mid-escape credential prefixes are su
     try std.testing.expectEqualStrings("safe continuation", try suppress(a, "safe continuation", &secrets));
 }
 
-test "chat CLI: KR71 raw and decoded prefixes fail closed at every terminal boundary" {
+test "chat CLI: raw and decoded prefixes fail closed at every terminal boundary" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -532,7 +532,7 @@ test "chat CLI: KR71 raw and decoded prefixes fail closed at every terminal boun
     try std.testing.expectEqualStrings("", below_encoded.rest);
 }
 
-test "chat CLI: KR69 short coincidental credential openers leave safe text byte-identical" {
+test "chat CLI: short coincidental credential openers leave safe text byte-identical" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

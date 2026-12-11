@@ -1,9 +1,10 @@
-"""An ELF libtfvideo.so exports exactly the four tf_video_* functions, keeps a planted table local, has no TEXTREL."""
+"""An ELF libtfvideo.so exports exactly the nine tf_video_* functions, keeps a planted table local, has no TEXTREL."""
 import struct
 import sys
 from pathlib import Path
 
-WANT = {'tf_video_open', 'tf_video_frames', 'tf_video_close', 'tf_video_version'}
+WANT = {'tf_video_open', 'tf_video_frames', 'tf_video_close', 'tf_video_version',
+        'tf_video_enc_open', 'tf_video_enc_frame', 'tf_video_enc_finish', 'tf_video_enc_free_buf', 'tf_video_enc_close'}
 SHT_SYMTAB, SHT_DYNAMIC, SHT_DYNSYM = 2, 6, 11
 DT_TEXTREL, DT_FLAGS, DF_TEXTREL = 22, 30, 0x4
 
@@ -54,7 +55,7 @@ def main() -> int:
         secs = sections(data)
         exported = {n for n, (bind, _) in symbols(data, secs, SHT_DYNSYM).items() if bind in (1, 2)}
         planted = symbols(data, secs, SHT_SYMTAB).get('tfvideo_planted_table')
-        problems = [f'exports {sorted(exported ^ WANT)} beyond or short of the four'] if exported != WANT else []
+        problems = [f'exports {sorted(exported ^ WANT)} beyond or short of the nine'] if exported != WANT else []
         if planted is None or planted[0] != 0:
             problems.append(f'the planted table is not a local symbol: {planted}')
         if textrel(data, secs):

@@ -133,7 +133,7 @@ pub const Store = struct {
                     problem.* = if (e == error.InvalidLabel)
                         "API key labels need 1-64 letters, digits, dots, underscores or hyphens"
                     else
-                        "API key scopes are [inference], [read], [inference,read] or [admin]";
+                        "API key scopes are [inference], [read], [inference,read], [switch], [inference,switch], [read,switch] or [admin]";
                     return error.Invalid;
                 };
                 label = parsed.name;

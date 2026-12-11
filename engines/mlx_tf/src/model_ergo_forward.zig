@@ -1,5 +1,6 @@
 //! model: executeErgo in their own module.
 const owner_mod = @import("model.zig");
+const tfq5_mod = @import("tfq5.zig");
 const ArgmaxParams = owner_mod.ArgmaxParams;
 const ErgoAttnParams = owner_mod.ErgoAttnParams;
 const ErgoEmbedParams = owner_mod.ErgoEmbedParams;
@@ -56,18 +57,6 @@ pub const Methods = struct {
 
         for (0..c.num_layers) |li| {
             const el = self.w.layers[li].ergo;
-
-            if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: bf16(residual) before layer l
-                if (tap_cursor < ergo_mod.dspark_target_layers.len and li == ergo_mod.dspark_target_layers[tap_cursor]) {
-                    const cnt: u32 = rows * H;
-                    enc.setPipeline(ep.f32_to_bf16);
-                    enc.setBuffer(self.ergo_res_buf, 0, 0);
-                    enc.setBuffer(tbuf, tap_cursor * self.taps_layer_stride, 1);
-                    enc.setValue(cnt, 2);
-                    enc.dispatchThreads(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
-                    tap_cursor += 1;
-                }
-            }
 
             // 2a. ErgoAttention: wqkv -> QK RMSNorm + Interleaved RoPE (local) / NoPE (global) -> Flash GQA -> wo
             self.dispatchQk(&enc, self.normed_buf.view(0), el.wqkv, self.sums_buf.view(0), self.proj_big_buf.view(0), rows, 1);
@@ -194,21 +183,6 @@ pub const Methods = struct {
                         .add_res = 0,
                         .eps = c.rms_eps,
                     };
-                    enc.setPipeline(tp5.moe_up_relu2_bf16);
-                    enc.setBuffer(ml.weights_buf, 0, 0);
-                    enc.setBuffer(ml.scales_buf, 0, 1);
-                    enc.setBuffer(ml.su_sv_buf, 0, 2);
-                    enc.setRef(ml.lut_fp16, 3);
-                    enc.setBuffer(ml.rb_rates_buf, 0, 4);
-                    enc.setBuffer(ml.rb_woffs_buf, 0, 5);
-                    enc.setBuffer(ml.up_descs_buf, 0, 6);
-                    enc.setBuffer(self.normed_buf, 0, 7);
-                    enc.setBuffer(self.moe_inds_buf, 0, 8);
-                    enc.setBuffer(self.moe_act_buf, 0, 9);
-                    enc.setValue(up_p, 10);
-                    enc.dispatchGroups(.{ .width = ml.padded_inter / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
-                    enc.barrier();
-
                     const dn_p = Tfq5MoeParams{
                         .rows = rows,
                         .top_k = @intCast(c.num_experts_per_tok),
@@ -219,20 +193,82 @@ pub const Methods = struct {
                         .add_res = 0,
                         .eps = c.rms_eps,
                     };
-                    enc.setPipeline(tp5.moe_down_f32);
-                    enc.setBuffer(ml.weights_buf, 0, 0);
-                    enc.setBuffer(ml.scales_buf, 0, 1);
-                    enc.setBuffer(ml.su_sv_buf, 0, 2);
-                    enc.setRef(ml.lut_fp16, 3);
-                    enc.setBuffer(ml.rb_rates_buf, 0, 4);
-                    enc.setBuffer(ml.rb_woffs_buf, 0, 5);
-                    enc.setBuffer(ml.down_descs_buf, 0, 6);
-                    enc.setBuffer(self.moe_act_buf, 0, 7);
-                    enc.setBuffer(self.moe_inds_buf, 0, 8);
-                    enc.setBuffer(self.ergo_expert_f32_buf, 0, 9);
-                    enc.setValue(dn_p, 10);
-                    enc.dispatchGroups(.{ .width = ml.padded_hidden / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
-                    enc.barrier();
+                    if (rows >= 16 and ml.padded_hidden % 128 == 0 and ml.padded_inter % 128 == 0 and c.n_routed_experts <= 512) {
+                        const max_tiles = tfq5_mod.moeMaxTiles(rows, @intCast(c.num_experts_per_tok), @intCast(c.n_routed_experts));
+                        enc.setPipeline(tp5.moe_bucket_tokens);
+                        enc.setBuffer(self.moe_inds_buf, 0, 0);
+                        enc.setBuffer(self.ergo_moe_tiles_buf, 0, 1);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 2);
+                        enc.setValue(tfq5_mod.MoeBucketParams{
+                            .rows = rows,
+                            .top_k = @intCast(c.num_experts_per_tok),
+                            .n_experts = @intCast(c.n_routed_experts),
+                        }, 3);
+                        enc.dispatchGroups(.{ .width = 1, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(tp5.moe_up_relu2_batched_bf16);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setRef(ml.lut_fp16, 3);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 4);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 5);
+                        enc.setBuffer(ml.up_descs_buf, 0, 6);
+                        enc.setBuffer(self.normed_buf, 0, 7);
+                        enc.setBuffer(self.ergo_moe_tiles_buf, 0, 8);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 9);
+                        enc.setBuffer(self.moe_act_buf, 0, 10);
+                        enc.setValue(up_p, 11);
+                        enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_inter / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(tp5.moe_down_batched_f32);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setRef(ml.lut_fp16, 3);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 4);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 5);
+                        enc.setBuffer(ml.down_descs_buf, 0, 6);
+                        enc.setBuffer(self.moe_act_buf, 0, 7);
+                        enc.setBuffer(self.ergo_moe_tiles_buf, 0, 8);
+                        enc.setBuffer(self.moe_buckets_buf, 0, 9);
+                        enc.setBuffer(self.ergo_expert_f32_buf, 0, 10);
+                        enc.setValue(dn_p, 11);
+                        enc.dispatchGroups(.{ .width = max_tiles, .height = ml.padded_hidden / 128, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+                    } else {
+                        enc.setPipeline(tp5.moe_up_relu2_bf16);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setRef(ml.lut_fp16, 3);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 4);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 5);
+                        enc.setBuffer(ml.up_descs_buf, 0, 6);
+                        enc.setBuffer(self.normed_buf, 0, 7);
+                        enc.setBuffer(self.moe_inds_buf, 0, 8);
+                        enc.setBuffer(self.moe_act_buf, 0, 9);
+                        enc.setValue(up_p, 10);
+                        enc.dispatchGroups(.{ .width = ml.padded_inter / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+
+                        enc.setPipeline(tp5.moe_down_f32);
+                        enc.setBuffer(ml.weights_buf, 0, 0);
+                        enc.setBuffer(ml.scales_buf, 0, 1);
+                        enc.setBuffer(ml.su_sv_buf, 0, 2);
+                        enc.setRef(ml.lut_fp16, 3);
+                        enc.setBuffer(ml.rb_rates_buf, 0, 4);
+                        enc.setBuffer(ml.rb_woffs_buf, 0, 5);
+                        enc.setBuffer(ml.down_descs_buf, 0, 6);
+                        enc.setBuffer(self.moe_act_buf, 0, 7);
+                        enc.setBuffer(self.moe_inds_buf, 0, 8);
+                        enc.setBuffer(self.ergo_expert_f32_buf, 0, 9);
+                        enc.setValue(dn_p, 10);
+                        enc.dispatchGroups(.{ .width = ml.padded_hidden / 128, .height = c.num_experts_per_tok, .depth = rows }, .{ .width = 256, .height = 1, .depth = 1 });
+                        enc.barrier();
+                    }
 
                     enc.setPipeline(ep.expert_combine_f32);
                     enc.setBuffer(self.ergo_expert_f32_buf, 0, 0);
@@ -287,6 +323,19 @@ pub const Methods = struct {
             }, 8);
             enc.dispatchGroups(.{ .width = 1, .height = rows, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
             enc.barrier();
+
+            if (self.taps_buf) |tbuf| { // optional Ergo-dspark aux capture: post-layer bf16(residual) after layer l
+                if (tap_cursor < self.ergo_tap_count and li == self.ergo_tap_layers[tap_cursor]) {
+                    const cnt: u32 = rows * H;
+                    enc.setPipeline(ep.f32_to_bf16);
+                    enc.setBuffer(self.ergo_res_buf, 0, 0);
+                    enc.setBuffer(tbuf, tap_cursor * self.taps_layer_stride, 1);
+                    enc.setValue(cnt, 2);
+                    enc.dispatchThreads(.{ .width = cnt, .height = 1, .depth = 1 }, .{ .width = 256, .height = 1, .depth = 1 });
+                    enc.barrier();
+                    tap_cursor += 1;
+                }
+            }
 
             if ((li + 1) % commit_every == 0 and li + 1 < c.num_layers) {
                 enc.updateFence(self.fence);

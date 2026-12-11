@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from . import compare
+from . import compare, report
 from .gate import Gate
 
 MAX_CONFIGS = 4
@@ -204,9 +204,10 @@ def matrix(doc: dict, run_of: Callable[[str], dict | None]) -> dict:
         o = ((r or {}).get("summary") or {}).get("overall") or {}
         q = (((r or {}).get("summary") or {}).get("quality") or {}).get("overall")
         hw = (r or {}).get("hardware") or {}
+        paired_on, paired_off = report._paired_rates(o)
         row = {"index": i, "label": label(c), "config": c, "run": (r or {}).get("id"), "status": (r or {}).get("status"),
                "error": doc["errors"][i] or (r or {}).get("error"), "served": doc["served"][i],
-               "tps": o.get("tps"), "tps_no_drafts": o.get("tps_no_drafts"), "ttft": o.get("ttft"),
+               "tps": o.get("tps"), "tps_paired": paired_on, "tps_no_drafts": paired_off, "ttft": o.get("ttft"),
                "exact": o.get("exact"), "checked": o.get("checked"), "j_per_token": hw.get("j_per_token"),
                "right": q.get("passed") if q else None, "items": q.get("items") if q else None,
                "engine_peak_bytes": ((r or {}).get("memory") or {}).get("engine_peak_bytes"), "vs_first": None}

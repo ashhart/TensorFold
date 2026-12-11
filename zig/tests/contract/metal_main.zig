@@ -24,37 +24,16 @@ const flash_pool = @import("metal_flashnext_pool.zig");
 const flash = @import("metal_flashnext.zig");
 const fsr = @import("metal_fsr.zig");
 const flash_index = @import("metal_flashnext_index.zig");
+const tfq3_dedup = @import("metal_flashnext_tfq3_dedup.zig");
 const gemma = @import("metal_gemma4.zig");
 const gemma_embed = @import("metal_gemma4_embed.zig");
 const gemma_mixed = @import("metal_gemma4_mixed.zig");
 const llama_k = @import("metal_llama_all.zig");
 const g = contract.gates;
-const usage = "usage: tf-kernel-contract [--only TEXT] [--no-gates] [--no-limits] [--offline DIR] [--seed N] [--repro] [--rotary-long] [--rotary-accuracy FILE]";
-const Opts = struct { only: ?[]const u8 = null, gates: bool = true, limits: bool = true, offline: ?[]const u8 = null, seed: u64 = 0x6b63, repro: bool = false, rotary_long: bool = false, rotary_accuracy: ?[]const u8 = null };
-fn parse(args: []const [:0]const u8) !Opts {
-    var o = Opts{};
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const a = args[i];
-        if (std.mem.eql(u8, a, "--rotary-long")) o.rotary_long = true else if (std.mem.eql(u8, a, "--repro")) o.repro = true else if (std.mem.eql(u8, a, "--no-gates")) o.gates = false else if (std.mem.eql(u8, a, "--no-limits")) o.limits = false else if (i + 1 < args.len and std.mem.eql(u8, a, "--only")) {
-            i += 1;
-            o.only = args[i];
-        } else if (i + 1 < args.len and std.mem.eql(u8, a, "--offline")) {
-            i += 1;
-            o.offline = args[i];
-        } else if (i + 1 < args.len and std.mem.eql(u8, a, "--seed")) {
-            i += 1;
-            o.seed = try std.fmt.parseInt(u64, args[i], 0);
-        } else if (i + 1 < args.len and std.mem.eql(u8, a, "--rotary-accuracy")) {
-            i += 1;
-            o.rotary_accuracy = args[i];
-        } else {
-            std.debug.print("{s}\n", .{usage});
-            return error.Usage;
-        }
-    }
-    return o;
-}
+pub const tf_metal4 = true;
+const opts = @import("metal_opts.zig");
+const Opts = opts.Opts;
+const parse = opts.parse;
 const Reg = affine_k.Reg;
 const common = [_]Reg{
     .{ .v = .{ .kind = .row, .bits = 4, .group = 64 }, .name = "metal row projection q4 g64" },
@@ -71,7 +50,7 @@ const common = [_]Reg{
     .{ .v = .{ .kind = .simd_bits, .bits = 8, .group = 64 }, .name = "metal simd_qmm_bits q8 g64" },
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32 }, .name = "metal lane projection q6 g32 sk1" },
     .{ .v = .{ .kind = .lane, .bits = 6, .group = 32, .sk = 4, .f32_out = true }, .name = "metal lane projection q6 g32 sk4 fp32 out" },
-} ++ affine_k.half ++ affine_k.glm_m3;
+} ++ affine_k.half ++ affine_k.glm_m3 ++ affine_k.draft_twins;
 /// The lane kernel takes every format on the M5's tensor units, and 6-bit groups of 32 alone before them.
 const m5_only = @import("metal_lane_variants.zig").m5;
 
@@ -87,7 +66,11 @@ pub fn main(init: std.process.Init) !u8 {
     if (o.rotary_long) std.debug.print("MODE rotary-long: FP64 references through position 1048639; pooling ends at the allocation limit\n", .{});
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    const device = try mtl.Device.init();
+    const device = mtl.Device.init() catch |err| {
+        if (err != error.NoDevice) return err;
+        std.debug.print("SKIP Metal kernel contract: no Metal device\n", .{});
+        return 0;
+    };
     defer device.deinit();
     var receipt: ?std.json.Parsed(tf.flashnext_vision_contract.rotary_accuracy.Receipt) = null;
     defer if (receipt) |*value| value.deinit();
@@ -112,6 +95,7 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
     if (o.gates) try @import("metal_delta_slots.zig").run(a, device, queue, o.only, o.seed);
+    if (o.gates) try @import("metal_qwen4_dflash2.zig").run(a, device, queue, o.only);
     try gemma.requireComplete(gemma.entries);
     var gemma_list: std.ArrayList(*gemma.Probe) = .empty;
     defer {
@@ -155,32 +139,8 @@ pub fn main(init: std.process.Init) !u8 {
         errdefer r.deinit();
         try @import("contract").register(a, &rows_list, &kernels, r, r.kernel());
     }
-    var pair_list: std.ArrayList(*pair_k.Pair) = .empty;
-    defer {
-        for (pair_list.items) |p| {
-            p.deinit();
-            a.destroy(p);
-        }
-        pair_list.deinit(a);
-    }
-    for (std.enums.values(@import("metal_pair_controls.zig").Mutation)) |m| {
-        for (pair_k.all) |w| {
-            const control_for = switch (m) {
-                .none => true,
-                .stage_peer_half => w == .stage,
-                .gather_own_halves => w == .gather,
-                .argmax_high_tie, .argmax_no_flag => w == .argmax,
-                .pick_no_flag, .pick_high_tie => w == .pick,
-            };
-            if (!control_for) continue;
-            if (!wanted(o, if (m == .none) pair_k.spec(w).name else m.name())) continue;
-            const p = try a.create(pair_k.Pair);
-            errdefer a.destroy(p);
-            p.* = try pair_k.Pair.init(a, device, queue, w, m);
-            errdefer p.deinit();
-            try @import("contract").register(a, &pair_list, &kernels, p, p.kernel());
-        }
-    }
+    var pair_suite = try pair_k.Suite.create(a, device, queue, &kernels, o.only);
+    defer pair_suite.destroy();
     const bolt_suite = try @import("metal_bolt_main.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer bolt_suite.destroy();
     var flash_list: [8]flash.Probe = undefined;
@@ -224,6 +184,18 @@ pub fn main(init: std.process.Init) !u8 {
         index_probes[index_made] = .{ .a = a, .device = device, .queue = queue, .control = control };
         index_made += 1;
         try kernels.append(a, index_probes[index_made - 1].kernel());
+    }
+    var dedup_probes: [std.enums.values(tfq3_dedup.Control).len]tfq3_dedup.Dedup = undefined;
+    var dedup_made: usize = 0;
+    defer for (dedup_probes[0..dedup_made]) |*probe| probe.deinit();
+    for (std.enums.values(tfq3_dedup.Control)) |control| {
+        if (!wanted(o, tfq3_dedup.name(control))) continue;
+        dedup_probes[dedup_made] = tfq3_dedup.Dedup.init(a, device, queue, control) catch |err| {
+            try kernels.append(a, .{ .spec = tfq3_dedup.spec(control), .ctx = undefined, .vt = undefined, .control = tfq3_dedup.gate(control), .init_error = err });
+            continue;
+        };
+        dedup_made += 1;
+        try kernels.append(a, dedup_probes[dedup_made - 1].kernel());
     }
     var d3norm: ?drama3_k.Norm = null;
     defer if (d3norm) |*n| n.deinit();
@@ -326,6 +298,15 @@ pub fn main(init: std.process.Init) !u8 {
     var qwen3_heads: @import("metal_qwen3_heads.zig").Suite = .{};
     defer qwen3_heads.deinit();
     try qwen3_heads.collect(a, device, queue, &kernels, o.only);
+    var ane35_list: std.ArrayList(*@import("metal_qwen35_ane.zig").Probe) = .empty;
+    defer {
+        for (ane35_list.items) |p| {
+            p.deinit();
+            a.destroy(p);
+        }
+        ane35_list.deinit(a);
+    }
+    try @import("metal_qwen35_ane.zig").collect(a, device, queue, o.only, &kernels, &ane35_list);
     var llama_set = llama_k.Set{};
     defer llama_set.deinit(a);
     try llama_set.collect(a, device, queue, tensor, &kernels, o.only);
@@ -374,6 +355,10 @@ pub fn main(init: std.process.Init) !u8 {
     defer core_rows.destroy();
     var core_glue = try @import("metal_core_glue.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer core_glue.destroy();
+    var core_fp4 = try @import("metal_core_fp4.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_fp4.destroy();
+    var core_sel = try @import("metal_core_sel.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer core_sel.destroy();
     var glm_dflash_opt = try @import("metal_glm_dflash_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_dflash_opt.destroy();
     var glm_dflash_head: @import("metal_glm_dflash_head.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
@@ -393,6 +378,10 @@ pub fn main(init: std.process.Init) !u8 {
     try glm_dflash_follow.collect(o.only);
     var glm_mtp_opt = try @import("metal_glm_mtp_opt.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer glm_mtp_opt.destroy();
+    var glm_ep: @import("metal_glm_ep.zig").Suite = .{ .a = a, .device = device, .queue = queue };
+    defer glm_ep.deinit();
+    try glm_ep.collect(&kernels, o.only);
+
     var flint: @import("metal_flint.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flint.deinit();
     try flint.collect(o.only);
@@ -417,6 +406,11 @@ pub fn main(init: std.process.Init) !u8 {
     var flashnext_attn: @import("metal_flashnext_attn.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer flashnext_attn.deinit();
     try flashnext_attn.collect(o.only);
+    var flashnext_35b = try @import("metal_flashnext_35b.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer flashnext_35b.destroy();
+    var flashnext_ane: @import("metal_flashnext_ane.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer flashnext_ane.deinit();
+    try flashnext_ane.collect(o.only);
     var spark25_attention: @import("metal_spark25_attention.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer spark25_attention.deinit();
     try spark25_attention.collect(o.only);
@@ -438,6 +432,9 @@ pub fn main(init: std.process.Init) !u8 {
     var attn_rows: @import("metal_q27_attn_rows.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer attn_rows.deinit();
     try attn_rows.collect(o.only);
+    var q27_bytes: @import("metal_q27_bytes.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer q27_bytes.deinit();
+    try q27_bytes.collect(o.only);
     var minimax: minimax_k.Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
     defer minimax.deinit();
     try minimax.collect(o.only);
@@ -476,11 +473,14 @@ pub fn main(init: std.process.Init) !u8 {
     const weight_only = @import("metal_weight_only.zig");
     const weight_source = try weight_only.text(a);
     defer a.free(weight_source);
-    var weight_kernels = try weight_only.Kernels.load(device, weight_source, true);
+    var weight_kernels = try weight_only.Kernels.loadWithOptions(device, weight_source, true, .{ .fast = true, .fused_argmax = true });
     defer weight_kernels.deinit();
     var weight_cases: [weight_only.count]weight_only.Case = undefined;
-    try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
-    defer for (&weight_cases) |*case| case.deinit();
+    const weight_made = try weight_only.collect(a, device, queue, &weight_kernels, &weight_cases, &kernels, o.only);
+    defer for (weight_cases[0..weight_made]) |*case| case.deinit();
+    const fused = @import("metal_weight_only_fast.zig").Suite;
+    const fused_argmax = try fused.create(a, device, queue, &weight_kernels, &kernels, o.only);
+    defer fused_argmax.destroy();
     const hc = @import("metal_hc_activation.zig");
     const hc_source = try hc.text(a);
     defer a.free(hc_source);
@@ -503,6 +503,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer moss_image.destroy();
     const moss_image_decoder = try @import("metal_moss_image_decoder.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer moss_image_decoder.destroy();
+    const dspine = try @import("metal_qwen27_dspine.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer dspine.destroy();
     var h3_image_suites = try @import("metal_h3_image_suites.zig").Suites.create(a, device, queue, &kernels, o.only);
     defer h3_image_suites.destroy();
     var dsv41_suites = try @import("metal_dsv41_main.zig").Suites.create(a, device, queue, &kernels, o.only);
@@ -527,6 +529,22 @@ pub fn main(init: std.process.Init) !u8 {
     defer idol_dino.destroy();
     const idol_birefnet = try @import("metal_idol_birefnet.zig").Suite.create(a, device, queue, &kernels, o.only);
     defer idol_birefnet.destroy();
+    const gemma_exlr8 = try @import("metal_gemma_exlr8.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer gemma_exlr8.destroy();
+    const exlr8_v4 = try @import("metal_exlr8_v4.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer exlr8_v4.destroy();
+    var mc_suite = try @import("metal_mistral_contrastive.zig").Suite.create(a, device, queue, tensor, &kernels, o.only);
+    defer mc_suite.destroy();
+    const qwen3_asr = try @import("metal_qwen3_asr.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer qwen3_asr.destroy();
+    const vision_heads = try @import("metal_vision_heads.zig").Suite.create(a, device, queue, &kernels, o.only);
+    defer vision_heads.destroy();
+    var dory_suite: @import("metal_dory.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer dory_suite.deinit();
+    try dory_suite.collect(o.only);
+    var zonos3: @import("metal_zonos3.zig").Suite = .{ .a = a, .device = device, .queue = queue, .kernels = &kernels };
+    defer zonos3.deinit();
+    try zonos3.collect(o.only);
     try @import("metal_selection.zig").validate(o.only, kernels.items);
     var t: g.Tally = .{};
     const t0 = std.Io.Clock.awake.now(init.io);
@@ -538,9 +556,11 @@ pub fn main(init: std.process.Init) !u8 {
         t.failed += try @import("metal_inkling2_wide.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_inkling2_decode_exact.zig").run(a, device, queue, o.only);
         t.failed += try @import("metal_inkling2_mma_decode_exact.zig").run(a, device, queue, o.only);
+        t.failed += try @import("metal_weight_only_fast.zig").run(a, device, queue, o.only);
         if (try sn_mhc.invariance(o.seed) != 0) return 1;
         if (wanted(o, "sensenova")) try sn_lin.rowCountInvariant();
         try inkling2_suites.slidingZeroUlp(o.seed, o.only);
+        try @import("metal_gemma4_fuse_rows.zig").gates(a, device, queue, o.only, o.seed, &t);
     }
     const t1 = std.Io.Clock.awake.now(init.io);
     var lim: usize = 0;

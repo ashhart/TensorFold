@@ -80,6 +80,9 @@ const M = struct {
             std.debug.assert(cb.state.jobs[cb.index].completed);
             return if (cb.state.jobs[cb.index].bad) "injected or overwritten input" else null;
         }
+        pub fn retain(cb: CommandBuffer) CommandBuffer {
+            return cb;
+        }
         pub fn release(cb: CommandBuffer) void {
             cb.state.jobs[cb.index].releases += 1;
             std.debug.assert(cb.state.jobs[cb.index].releases == 1);
@@ -109,7 +112,7 @@ fn enqueue(b: *B, d: M.Device, s: *const Scratch, value: usize, last: bool, bad:
     state.jobs[index] = .{ .inputs = inputs, .value = value, .bad = bad };
     state.n += 1;
     state.heads += @intFromBool(c.needsLogits(last, false, false));
-    entry.cb = .{ .state = state, .index = index };
+    try entry.pieces.append(.{ .state = state, .index = index });
     b.submitted(entry);
 }
 test "Inkling prompt chunks: sixteen queued chunks keep immutable inputs and need one head and one final wait" {

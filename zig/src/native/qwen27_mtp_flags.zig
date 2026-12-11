@@ -17,17 +17,43 @@ pub fn refusal(drafts: ?u32, confidence: ?f64, drafter: bool, target: bool) ?[]c
 
 /// Why the MTP head is refused on this Mac: an M5's tensor units, or K/V pages its chained rows do not cover.
 pub fn deviceRefusal(drafts: ?u32, tensor_units: bool, pages: bool) ?Refused {
+    return releaseDeviceRefusal(drafts, tensor_units, pages, false);
+}
+pub fn releaseDeviceRefusal(drafts: ?u32, tensor_units: bool, pages: bool, exlr8: bool) ?Refused {
     if ((drafts orelse 0) == 0) return null;
-    if (tensor_units) return .{ .err = error.MtpOnTensorUnits, .why = "--mtp-drafts: the MTP head drafts on Macs without tensor units (M1 to M4); an M5 serves Qwen3.8-27B with DFlash2 or plain rounds" };
+    if (tensor_units and !exlr8) return .{ .err = error.MtpOnTensorUnits, .why = "--mtp-drafts: the MTP head drafts on Macs without tensor units (M1 to M4); an M5 serves Qwen3.8-27B with DFlash2 or plain rounds" };
     if (pages) return .{ .err = error.MtpWithKvPages, .why = "--mtp-drafts: the MTP head's chained rows do not take K/V pages yet; unset TF_QWEN27_METAL_KV_PAGES or serve without --mtp-drafts" };
     return null;
 }
 pub const Refused = struct { err: anyerror, why: []const u8 };
 
+/// Pre-open EXLR8 refusals: --variant needs a manifest, --myelin has no slots, MTP must qualify.
+pub fn exlr8Precheck(variant: ?[]const u8, exlr8: bool, myelin_on: bool, drafts: ?u32, pages: bool) ?Refused {
+    if (variant != null and !exlr8) return .{ .err = error.QwenExlr8Variant, .why = "--variant picks a Kindling AI EXLR8 manifest, and this checkpoint has none: serve without it" };
+    if (!exlr8) return null;
+    if (myelin_on) return .{ .err = error.QwenExlr8Myelin, .why = "EXLR8: --myelin has no qualified EXLR8 projection slots" };
+    return releaseDeviceRefusal(drafts, false, pages, true);
+}
+
+/// The one wording every YaRN load refusal carries.
+pub const rope_why = "--rope-yarn / rope_parameters ({s}): YaRN requires valid factor and original_max_position_embeddings matching max_position_embeddings";
+
 /// Why --drafter is refused before the target or the drafter loads.
 pub fn drafterRefusal(a: std.mem.Allocator, dir: []const u8, drafter: []const u8, err: anyerror) ![]const u8 {
     if (err == error.DraftForAnotherTarget) return std.fmt.allocPrint(a, "--drafter {s} drafts for another target: its width, vocabulary or tapped layers do not fit {s} (DraftForAnotherTarget)", .{ drafter, dir });
-    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes z-lab/Qwen3.8-27B-DFlash2 as released, for Qwen3.8-27B", .{ drafter, dir, @errorName(err) });
+    return std.fmt.allocPrint(a, "--drafter {s} is not a drafter the native Qwen engine serves for {s} ({s}): it takes DFlash2 or DSpine for Qwen3.8-27B, or a DFlash drafter made for this target", .{ drafter, dir, @errorName(err) });
+}
+
+/// The MTP head's device check, then its weights from `file` beside the checkpoint; `why` names a refusal.
+pub fn openHead(model: anytype, io: std.Io, dir: []const u8, drafts: ?u32, pages: bool, file: []const u8, a: std.mem.Allocator, why: *[]const u8) !void {
+    if (releaseDeviceRefusal(drafts, model.device.tensorUnits(), pages, model.weights.exlr8)) |r| {
+        why.* = r.why;
+        return r.err;
+    }
+    if ((drafts orelse 0) > 0) model.loadMtp(io, dir) catch |err| {
+        if (err == error.MissingMtpFile) why.* = try std.fmt.allocPrint(a, "--mtp-drafts: Qwen3.8-27B's MTP head is read from {s} beside the checkpoint, and {s} has none", .{ file, dir });
+        return err;
+    };
 }
 
 /// Hashes the disk identity's mode words; the head's word joins only when it is on, as main keys the rest.
@@ -72,4 +98,14 @@ test "qwen27 MTP flags: the head is refused by name on an M5 and with K/V pages,
     const paged = deviceRefusal(3, false, true).?;
     try std.testing.expectEqual(error.MtpWithKvPages, paged.err);
     try std.testing.expect(std.mem.indexOf(u8, paged.why, "TF_QWEN27_METAL_KV_PAGES") != null);
+}
+
+test "qwen27 MTP flags: raw EXLR8 BF16 projections admit tensor units but keep the paged-state refusal" {
+    try std.testing.expect(releaseDeviceRefusal(3, true, false, true) == null);
+    try std.testing.expect(releaseDeviceRefusal(3, true, false, false) != null);
+    try std.testing.expectEqual(error.MtpWithKvPages, releaseDeviceRefusal(3, true, true, true).?.err);
+    try std.testing.expect(exlr8Precheck("m", true, false, null, false) == null);
+    try std.testing.expect(exlr8Precheck(null, false, false, null, false) == null);
+    try std.testing.expectEqual(error.QwenExlr8Variant, exlr8Precheck("m", false, false, null, false).?.err);
+    try std.testing.expectEqual(error.QwenExlr8Myelin, exlr8Precheck(null, true, true, null, false).?.err);
 }

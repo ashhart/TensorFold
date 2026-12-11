@@ -56,6 +56,7 @@ const usage =
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--dry-run]
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
+    \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
     \\       tensorfold lanes MODEL PROMPTS.json [--solo] [--max-tokens N] [--no-drafts] [sampling as run] [--report PATH]
     \\                (every prompt through the lane core at once, or one at a time with --solo)
     \\       tensorfold config validate FILE

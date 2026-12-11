@@ -30,7 +30,7 @@ pub fn moduleAt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     dk.addImport("cuda", cuda);
     dk.addOptions("dsv41_kernel_options", opts);
     const empty = b.addWriteFiles().add("compile-only-dsv41.fatbin", "SYNTHETIC-COMPILE-ONLY");
-    for (units.units ++ units.optional) |k| dk.addAnonymousImport(b.fmt("dsv41_fatbin_{s}", .{k.name}), .{ .root_source_file = empty });
+    for (units.units ++ units.optional ++ units.release) |k| dk.addAnonymousImport(b.fmt("dsv41_fatbin_{s}", .{k.name}), .{ .root_source_file = empty });
     return assemble(b, target, optimize, file, cuda, dk);
 }
 /// The family's root `file` over the runtime `cuda` and kernel module `dk`, every family module at `optimize`.
@@ -40,6 +40,13 @@ pub fn assemble(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
     m.addImport("dsv41_kernels", dk);
     const tp = @import("tp.zig").module(b, target, optimize, cuda);
     m.addImport("tp", tp);
+    m.addImport("fabric", b.createModule(.{
+        .root_source_file = b.path("zig/src/fabric/fabric.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "verbs", .module = tp.import_table.get("verbs").? }},
+    }));
     m.addImport("kv", @import("dsv41_state.zig").kvModuleAt(b, target, optimize, cuda, tp));
     @import("dsv41_draft.zig").addImportsAt(b, m, target, optimize);
     return m;
@@ -59,13 +66,13 @@ pub fn steps(b: *std.Build) void {
     b.step("test-dsv41-bounds-host", "DeepSeek resource bounds and real wrapper controls without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = planner, .filters = &.{"DeepSeek bounds:"} })).step);
     const binding_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("dsv41_kernels").? }));
     const common_tests = b.addRunArtifact(b.addTest(.{ .root_module = planner.import_table.get("cuda").? }));
-    const host = b.addRunArtifact(b.addTest(.{ .root_module = module(b, b.graph.host, "cuda_test.zig", false) }));
+    const host = b.addRunArtifact(b.addTest(.{ .root_module = planner }));
     const host_step = b.step("test-dsv41-cuda-host", "DeepSeek launch plans and binding contracts without device calls");
     host_step.dependOn(&host.step);
     host_step.dependOn(&binding_tests.step);
     host_step.dependOn(&common_tests.step);
     const sm_module = module(b, b.graph.host, "cuda_test.zig", true).import_table.get("dsv41_kernels").?;
-    const sm_test = b.addTest(.{ .root_module = sm_module, .filters = &.{"DeepSeek refuses pre-cluster GPUs"} });
+    const sm_test = b.addTest(.{ .root_module = sm_module, .filters = &.{ "DeepSeek refuses pre-cluster GPUs", "DeepSeek release kernels refuse" } });
     const sm_run = b.addRunArtifact(sm_test);
     b.step("test-dsv41-sm-host", "Check SM refusal before image load with a fake driver and inert images").dependOn(&sm_run.step);
     const forms = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_prepare.zig"), .target = b.graph.host, .optimize = .Debug }) }));

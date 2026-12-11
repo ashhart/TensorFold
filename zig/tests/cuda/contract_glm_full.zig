@@ -225,7 +225,7 @@ pub const Full = struct {
         var ops = try cuda.Module.load(gpu.d, cuda.kernels.glm_ops);
         errdefer ops.unload();
         const r: rig_.Rig = .{ .gpu = gpu, .s = s };
-        const fast = try idx.function("tf_glm_index_scores");
+        const fast = try idx.function(glm.index.nan.symbol("tf_glm_index_scores", try glm.index.nan.enabled()));
         const toks = try ops.function("tf_glm_dsa_tokens");
         self.* = .{
             .idx = idx,

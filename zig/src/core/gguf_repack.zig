@@ -75,6 +75,35 @@ pub fn into(kind: Kind, src: []const u8, words: []u32, scales: []f32, biases: []
     blocks.write(kind, src, l.format.bits, l.format.group, words, scales, biases);
 }
 
+/// Decode one Q4_K, Q6_K or Q5_0 block to F32 with the source's rounding and signed zero.
+pub fn decodeBlock(comptime kind: Kind, src: []const u8, output: []f32) !void {
+    const zero_point: i32 = switch (kind) {
+        .q4_k => 0,
+        .q6_k => 32,
+        .q5_0 => 16,
+        else => return error.UnsupportedRepackType,
+    };
+    const block = comptime kind.block();
+    if (src.len != block.bytes or output.len != block.values) return error.InvalidBlockLength;
+    const l = comptime layout(kind, block.bytes) catch unreachable;
+    var words: [l.words]u32 = undefined;
+    var scales: [l.groups]f32 = undefined;
+    var biases: [l.groups]f32 = undefined;
+    try into(kind, src, &words, &scales, &biases);
+    const bits = l.format.bits;
+    for (output, 0..) |*v, i| {
+        const at = i * bits;
+        const shift: u5 = @intCast(at % 32);
+        var code = words[at / 32] >> shift;
+        if (@as(usize, shift) + bits > 32) code |= words[at / 32 + 1] << @intCast(32 - @as(usize, shift));
+        code &= (@as(u32, 1) << @intCast(bits)) - 1;
+        const group = i / l.format.group;
+        const centered = @as(i32, @intCast(code)) - zero_point;
+        v.* = scales[group] * @as(f32, @floatFromInt(centered));
+        if (kind == .q4_k) v.* += biases[group];
+    }
+}
+
 test {
     _ = @import("gguf_repack_test.zig");
 }

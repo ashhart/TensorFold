@@ -405,8 +405,8 @@ pub const Metal = struct {
 
     fn prepareFeatures(ptr: *anyopaque, taps: []const u32) !void {
         const self = cast(ptr);
-        if (self.caches.count() != 0 or !std.mem.eql(u32, taps, @import("../qwen27/dflash/config.zig").flint_tap_ids[0..5])) return error.UnsupportedFlintTaps;
-        self.tap_ids = @import("../qwen27/dflash/config.zig").flint_tap_ids[0..5];
+        if (self.caches.count() != 0 or !std.mem.eql(u32, taps, @import("dflash").config.flint_tap_ids[0..5])) return error.UnsupportedFlintTaps;
+        self.tap_ids = @import("dflash").config.flint_tap_ids[0..5];
     }
 
     fn featuresFn(ptr: *anyopaque, stream: *lanes.Stream, taps: []const u32, start: u64, count: u32) !be.Features {
@@ -477,7 +477,7 @@ test "Flint DFlash2 taps reject stale stream rows and another tap order before r
     b.caches = .empty;
     defer b.caches.deinit(a);
     b.flights = .empty;
-    b.tap_ids = @import("../qwen27/dflash/config.zig").flint_tap_ids[0..5];
+    b.tap_ids = @import("dflash").config.flint_tap_ids[0..5];
     var stream: lanes.Stream = undefined;
     var cache: st.Cache = undefined;
     cache.tap_start = 100;

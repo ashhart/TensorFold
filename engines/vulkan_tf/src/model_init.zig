@@ -198,7 +198,7 @@ pub fn init(a: std.mem.Allocator, ctx: *gpu.Context, model_dir: []const u8, opts
     }
 
     const max_k_dim = @max(@max(h, max_act_dim), @max(c.q_lora_rank, c.kv_lora_rank));
-    if (m.p.f32_to_f16 != null) {
+    if (m.p.f32_to_f16 != null or m.p.f32_to_bf16 != null) {
         m.x_f16_buf = try m.allocDevScratch(mr * max_k_dim * 2);
     }
     if (m.p.splitk_reduce != null) {

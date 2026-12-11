@@ -277,9 +277,111 @@ test "a priced proposer's copy is taken as it gives it, and its none stands: no 
     const kept_none = try copyWith(&none, &shared, &p);
     defer gpa.free(kept_none.tokens);
     try std.testing.expect(!kept_none.recalled and kept_none.tokens.len == 0);
-    var one: Stub = .{ .out = &.{plain.emitted[0][0]}, .priced = true }; // one token, no match: under every gate
-    const kept_one = try copyWith(&one, &shared, &p);
+    const one: Stub = .{ .out = &.{plain.emitted[0][0]}, .priced = true }; // one token, no match: under every gate
+    const kept_one = try copyWith(@constCast(&one), &shared, &p);
     defer gpa.free(kept_one.tokens);
     try std.testing.expect(!kept_one.recalled);
     try std.testing.expectEqualSlices(u32, one.out, kept_one.tokens);
+}
+
+/// A no-MTP lane model (like Qwen3.5-2B) with exact width 64 and Recall configured with `params`.
+fn runNoMtp(cases: []const Case, shared: ?*recall.Shared, params: recall.Params) !Out {
+    var cfg = try Config.init(gpa, .{
+        .exact_width = 64,
+        .hidden_rows = true,
+        .batch_rows = 128,
+        .max_streams = 8,
+        .streams_exact = true,
+        .copy_match = 5,
+        .context_copies = true,
+    }, 64, 63);
+    defer cfg.deinit(gpa);
+    var target: fake.Fake = .{ .gpa = gpa };
+    defer target.deinit();
+    var clock: fake.FixedClock = .{};
+    var engine = Engine.init(gpa, &cfg, target.backend(), clock.clock());
+    defer engine.deinit();
+    const streams = try gpa.alloc(sm.Stream, cases.len);
+    defer gpa.free(streams);
+    const readers = try gpa.alloc(recall.Reader, cases.len);
+    defer gpa.free(readers);
+    for (cases, streams, readers) |c, *s, *r| {
+        r.* = .{
+            .gpa = gpa,
+            .shared = shared orelse undefined,
+            .params = params,
+            .short_head = if (params.shortEnabled()) 1.0 else null,
+        };
+        s.* = try sm.Stream.init(gpa, .{
+            .id = "s",
+            .prompt = c.prompt,
+            .max_new = c.max_new,
+            .eos = &.{96},
+            .sampling = c.sampling,
+            .drafts = c.drafts,
+            .recall = if (shared != null) r else null,
+        });
+    }
+    defer for (streams, readers) |*s, *r| {
+        s.deinit(gpa);
+        r.deinit();
+    };
+    for (streams) |*s| try engine.addStream(s);
+    while (engine.activeCount() > 0) try engine.step();
+    var out: Out = .{ .emitted = try gpa.alloc([]u32, cases.len) };
+    for (out.emitted, streams, readers) |*e, *s, r| {
+        e.* = try gpa.dupe(u32, s.emitted());
+        out.rounds += s.rounds;
+        out.proposals += r.proposals;
+        out.accepted += r.accepted;
+    }
+    return out;
+}
+
+test "no-MTP short Recall accelerates 10-token overlaps with identical greedy and sampled tokens" {
+    const p = prompt(40, 41);
+    for ([_]?Sampling{ null, .{ .seed = 99, .temperature = 0.8 } }) |sampling| {
+        const plain = try runNoMtp(&.{.{ .prompt = &p, .max_new = 80, .sampling = sampling, .drafts = false }}, null, .{});
+        defer plain.deinit();
+        var shared = try newShared();
+        defer shared.record.deinit();
+        // Each past segment can supply a short continuation, but none is long enough for a stock 16-ID match.
+        const history = try std.mem.concat(gpa, u32, &.{ &p, plain.emitted[0] });
+        defer gpa.free(history);
+        var at: usize = p.len;
+        while (at < history.len) : (at += 4) {
+            try shared.record.add(history[at - 10 .. @min(at + 4, history.len)]);
+        }
+        const stock = try runNoMtp(&.{.{ .prompt = &p, .max_new = 80, .sampling = sampling }}, &shared, .{});
+        defer stock.deinit();
+        try std.testing.expectEqualSlices(u32, plain.emitted[0], stock.emitted[0]);
+        try std.testing.expectEqual(@as(u64, 0), stock.accepted);
+        const short = try runNoMtp(
+            &.{.{ .prompt = &p, .max_new = 80, .sampling = sampling }},
+            &shared,
+            .{ .min_match = 8, .short_max = 8 },
+        );
+        defer short.deinit();
+        try std.testing.expectEqualSlices(u32, plain.emitted[0], short.emitted[0]);
+        try std.testing.expect(short.accepted > 0 and short.rounds < stock.rounds);
+        try std.testing.expect(shared.rates.short.accepted > 0);
+    }
+}
+
+test "no-MTP short Recall suppresses split template headers and backs off hostile short matches cleanly" {
+    const p = prompt(40, 53);
+    const plain = try runNoMtp(&.{.{ .prompt = &p, .max_new = 80, .drafts = false }}, null, .{});
+    defer plain.deinit();
+    var shared = try newShared();
+    defer shared.record.deinit();
+    // Two distinct prior replies after the same 9-token prompt suffix: consensus rejects the split header.
+    const suffix = p[p.len - 9 ..];
+    try shared.record.add(&(suffix[0..9].* ++ [_]u32{ 11, 12, 13, 14 }));
+    try shared.record.add(&(suffix[0..9].* ++ [_]u32{ 21, 22, 23, 24 }));
+    const long_before = shared.rates.probe_every;
+    const with = try runNoMtp(&.{.{ .prompt = &p, .max_new = 80 }}, &shared, .{ .min_match = 8, .short_max = 8 });
+    defer with.deinit();
+    try std.testing.expectEqualSlices(u32, plain.emitted[0], with.emitted[0]);
+    try std.testing.expectEqual(@as(u64, 0), with.proposals);
+    try std.testing.expectEqual(long_before, shared.rates.probe_every);
 }

@@ -312,3 +312,15 @@ test "fixtures/config.json is inclusionAI/Ling-3.1-flash's at a6943f4b, byte for
     std.crypto.hash.sha2.Sha256.hash(real, &h, .{});
     try t.expectEqualStrings("6f3773e52a12509e772e698aacacaa156d2402ebb8250812a1da52a03d92f084", &std.fmt.bytesToHex(h, .lower));
 }
+
+test "Ling admission refuses invalid norm arithmetic before loading weights" {
+    try refused("\"rms_norm_eps\": 1e-06", "\"rms_norm_eps\": -1e-06", error.NumericRange, "rms_norm_eps");
+    try refused("\"rms_norm_eps\": 1e-06", "\"rms_norm_eps\": 1e300", error.NumericRange, "rms_norm_eps");
+    try refused("\"rope_theta\": 6000000", "\"rope_theta\": 0", error.NumericRange, "rope_theta");
+    try refused("\"routed_scaling_factor\": 2.5", "\"routed_scaling_factor\": 1e300", error.NumericRange, "routed_scaling_factor");
+}
+
+test "Ling admission refuses overflowing layer and shared expert sizes" {
+    try refused("\"num_hidden_layers\": 72", "\"num_hidden_layers\": 4294967295", error.TooManyLayers, "layers");
+    try refused("\"num_shared_experts\": 1", "\"num_shared_experts\": 4294967295", error.Width, "shared expert");
+}

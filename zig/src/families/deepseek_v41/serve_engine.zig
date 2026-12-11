@@ -39,7 +39,7 @@ fn startupLine(text: []const u8) void {
 }
 
 pub const backends: []const []const u8 = &.{"cuda"};
-pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{"exl3"}, .raw_text = false }};
+pub const families: []const api.Family = &.{.{ .model_type = "deepseek_v41", .formats = &.{ "exl3", "fp8" }, .raw_text = false }};
 
 pub fn chip(_: Allocator) ?[]const u8 {
     return null;
@@ -66,10 +66,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = try std.fmt.allocPrint(a, "this build serves deepseek_v41 checkpoints only, not {s}", .{o.model_type});
         return null;
     }
-    const assets = std.mem.span(std.c.getenv("TF_DSV41_ASSETS") orelse {
+    const assets = startupEnv("TF_DSV41_ASSETS") orelse {
         problem.* = model.asset_names.unset;
         return null;
-    });
+    };
     const s = Served.open(gpa, io, o.dir, assets, o.drafts, o.context, o.prompt_cache_gib) catch |e| {
         problem.* = try std.fmt.allocPrint(a, "the DeepSeek-V4.1 CUDA engine cannot load {s} ({s})", .{ o.dir, @errorName(e) });
         return null;
@@ -101,7 +101,11 @@ pub const Served = struct {
 
     /// Rank 0's engine over a loaded model (`drafts`: DSpark's pass, else serial windows through the same lanes).
     pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64) !*Served {
-        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib });
+        return openBound(gpa, io, dir, assets, drafts, context, prompt_cache_gib, null);
+    }
+
+    pub fn openBound(gpa: Allocator, io: std.Io, dir: []const u8, assets: []const u8, drafts: bool, context: ?i64, prompt_cache_gib: ?f64, bound: ?*const @import("core").checkpoint_identity.Bound) !*Served {
+        const m = try model.Model.open(gpa, io, dir, assets, .{ .drafts = drafts, .own_prefill = (try model.ownPrefillEnv()), .layers = try model.layersEnv(gpa), .prompt_cache_gib = prompt_cache_gib, .bound = bound });
         errdefer m.close();
         if (m.rank() != 0) return error.NotRankZero; // the other ranks run `tf-dsv41 follow`
         const s = try gpa.create(Served);
@@ -140,12 +144,14 @@ pub const Served = struct {
         }
         // draft trees (TF_DSV41_TREE / _DUP_MS / _ROWS; off by default): first-position siblings
         const trees = if (m.pass != null) try tree.Settings.fromEnv() else tree.Settings{};
-        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettings(&calib_env.env), .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
+        // Only rank 0 allocates; its explicit row plans keep every TP follower on the same windows.
+        const lane_alloc = try @import("sys").environment.read(bool, "TF_DSV41_LANE_ALLOC", false);
+        s.x = try ln.Lanes.init(gpa, tgt, pass, s.costs, .{ .shape = gate_lanes.shapeOf(&m.f), .slots = m.slots, .siblings = trees.siblings, .sib_rows = trees.sib_rows, .dup = trees.dup, .depth = try calib_env.depthSettings(&calib_env.env), .lane_alloc = lane_alloc, .spec = if (m.pass != null) try spec.Settings.fromEnv() else .{} });
         s.arena = std.heap.ArenaAllocator.init(gpa);
         s.cfg = try lanes.Config.init(gpa, try s.x.model(s.arena.allocator(), 64), 16, 15);
         s.x.policy.depth.forward_rows = if (m.rows) |b| b.cap else 16;
-        // drafts sized from cost tables, not the wall clock, so HTTP == CLI replay (TF_DSV41_DRAFT_TIMED=1: measured)
-        s.cfg.timed = try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);
+        // Table pricing keeps HTTP == CLI replay; lane allocation and TF_DSV41_DRAFT_TIMED enable live timing.
+        s.cfg.timed = lane_alloc or try @import("sys").environment.read(bool, "TF_DSV41_DRAFT_TIMED", false);
         // the depth policy as booted (the reference's "DSpark on (depth ...)"): what a check reads from the log
         const dset = s.x.policy.depth.set;
         std.log.info("dsv41 depth: {t}, cap {d}, skip {s}, joint {d}, drafts priced {s}", .{ dset.mode, dset.cap, if (dset.skip) "on" else "off", dset.joint, if (s.cfg.timed) "by the wall clock" else "from the cost tables" });
@@ -153,7 +159,7 @@ pub const Served = struct {
         s.core = lanes.Engine.init(gpa, &s.cfg, s.x.backend(), s.clock.clock());
         s.x.attach(&s.core);
         const window: u32 = @intCast(@min(context orelse m.f.opts.limit, m.f.opts.limit));
-        s.host = api.LaneHost.init(gpa, io, &s.core, .{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .name = "dsv41-cuda", .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null });
+        s.host = api.LaneHost.init(gpa, io, &s.core, hostInfo(.{ .benchmark_ranks = m.session.nccl.size, .benchmark_group = m.benchmark_group, .draft_kv = if (m.pass != null) .{ .bytes = @as(u64, @intCast(@import("dspark_emit.zig").ringRows(m.f.cfg))) * m.f.cfg.mtp_layers * (576 + 8), .dtype = .fp8_bf16 } else null, .lanes = m.slots, .context_window = window, .prefill_step = m.gt.prefill_rows, .structures = m.grammar != null, .sessions = m.sessions != null }));
         s.host.info_.draft_sources = draftSources(m.pass != null, s.cfg.max_copy > 0);
         // the lanes run on LaneHost's thread: the model's CUDA context must be current there
         s.host.on_thread = .{ .ctx = m, .run = bindContext };
@@ -293,7 +299,7 @@ pub const Recorder = struct {
     const Structure = struct { kind: []const u8, text: []const u8 };
 
     pub fn init(gpa: Allocator, io: std.Io, inner: api.Engine) Recorder {
-        return .{ .gpa = gpa, .io = io, .inner = inner, .path = if (std.c.getenv("TF_DSV41_TRACE_TOKENS")) |p| std.mem.span(p) else null };
+        return .{ .gpa = gpa, .io = io, .inner = inner, .path = startupEnv("TF_DSV41_TRACE_TOKENS") };
     }
 
     pub fn deinit(r: *Recorder) void {
@@ -310,9 +316,12 @@ pub const Recorder = struct {
         r.gpa.destroy(x);
     }
 
+    const plain_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory };
+    const stall_vtable: api.Engine.VTable = .{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory, .configure_stall = configureStall };
+
     pub fn engine(r: *Recorder) api.Engine {
         if (r.path == null) return r.inner;
-        return .{ .ctx = r, .vtable = &.{ .info = info, .submit = submit, .cancel = cancel, .status = status, .memory = memory } };
+        return .{ .ctx = r, .vtable = if (r.inner.vtable.configure_stall == null) &plain_vtable else &stall_vtable };
     }
 
     fn self(ctx: *anyopaque) *Recorder {
@@ -329,6 +338,11 @@ pub const Recorder = struct {
     }
     fn memory(ctx: *anyopaque, reset_peak: bool) ?api.Memory {
         return self(ctx).inner.memory(reset_peak);
+    }
+
+    fn configureStall(ctx: *anyopaque, config: api.stall.Config) !void {
+        const r = self(ctx);
+        return r.inner.vtable.configure_stall.?(r.inner.ctx, config);
     }
 
     fn submit(ctx: *anyopaque, id: api.Id, request: *const api.Request, sink: api.Sink) api.SubmitError!void {
@@ -350,7 +364,12 @@ pub const Recorder = struct {
                 return error.Busy;
             };
         }
-        return r.inner.submit(id, request, .{ .ctx = x, .event = event });
+        return r.inner.submit(id, request, .{ .ctx = x, .event = event }) catch |err| {
+            r.mutex.lockUncancelable(r.io);
+            defer r.mutex.unlock(r.io);
+            if (r.live.remove(id)) r.drop(x);
+            return err;
+        };
     }
 
     fn event(ctx: *anyopaque, id: api.Id, ev: *const api.Event) void {
@@ -383,8 +402,46 @@ pub const Recorder = struct {
     }
 };
 
+const HostInfo = struct {
+    benchmark_ranks: u32 = 1,
+    benchmark_group: ?[]const u8 = null,
+    draft_kv: ?api.DraftKv = null,
+    lanes: u32 = 1,
+    context_window: u32 = 0,
+    prefill_step: u32 = 0,
+    structures: bool = false,
+    sessions: bool = false,
+};
+
+fn hostInfo(o: HostInfo) api.Info {
+    return .{
+        .benchmark_ranks = o.benchmark_ranks,
+        .benchmark_group = o.benchmark_group,
+        .name = "dsv41-cuda",
+        .draft_kv = o.draft_kv,
+        .lanes = o.lanes,
+        .context_window = o.context_window,
+        .prefill_step = o.prefill_step,
+        .structures = o.structures,
+        .prompt_cache = o.sessions,
+    };
+}
+
 fn draftSources(dspark: bool, copies: bool) api.DraftSources {
     return .{ .copies = copies, .drafter = if (dspark) .{ .kind = "DSpark" } else null };
+}
+
+test "host info: DeepSeek CUDA advertises prompt_cache iff sessions are open without enabling warm_turns" {
+    const t = std.testing;
+    const open_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .prefill_step = 4096, .structures = true, .sessions = true }).ofLanes();
+    try t.expect(open_info.prompt_cache and open_info.capability(.prompt_cache));
+    try t.expect(!open_info.warm_turns and !open_info.capability(.warm_turns));
+    try t.expect(!open_info.cache_salt and !open_info.capability(.cache_salt));
+    try t.expect(open_info.structures and open_info.lanes == 4 and open_info.context_window == 65536);
+
+    const closed_info = hostInfo(.{ .lanes = 4, .context_window = 65536, .sessions = false }).ofLanes();
+    try t.expect(!closed_info.prompt_cache and !closed_info.capability(.prompt_cache));
+    try t.expect(!closed_info.warm_turns and !closed_info.capability(.warm_turns));
 }
 
 test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDraft an MTP head" {
@@ -394,4 +451,60 @@ test "draft sources: DeepSeek names the loaded DSpark pass and never calls NoDra
     try t.expectEqualStrings("DSpark", active.drafter.?.kind);
     const plain = draftSources(false, true);
     try t.expect(plain.copies and !plain.mtp and plain.drafter == null);
+}
+
+test "token recorder: stall configuration reaches the inner engine" {
+    const Fixture = struct {
+        timeout_ns: u64 = 0,
+        fn configure(ctx: *anyopaque, config: api.stall.Config) !void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.timeout_ns = config.timeout_ns;
+        }
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = undefined,
+        .submit = undefined,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+        .configure_stall = Fixture.configure,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    try std.testing.expect(engine_.vtable.configure_stall != null);
+    try engine_.vtable.configure_stall.?(engine_.ctx, .{ .timeout_ns = 17 });
+    try std.testing.expectEqual(@as(u64, 17), f.timeout_ns);
+}
+
+test "token recorder: a refused submission releases its prompt and live entry" {
+    const Fixture = struct {
+        calls: usize = 0,
+        fn info(_: *anyopaque) api.Info {
+            return .{};
+        }
+        fn submit(ctx: *anyopaque, _: api.Id, _: *const api.Request, _: api.Sink) api.SubmitError!void {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            f.calls += 1;
+            return error.Closed;
+        }
+        fn event(_: *anyopaque, _: api.Id, _: *const api.Event) void {}
+    };
+    var f: Fixture = .{};
+    const inner: api.Engine = .{ .ctx = &f, .vtable = &.{
+        .info = Fixture.info,
+        .submit = Fixture.submit,
+        .cancel = undefined,
+        .status = undefined,
+        .memory = undefined,
+    } };
+    var r: Recorder = .{ .gpa = std.testing.allocator, .io = std.testing.io, .inner = inner, .path = "unused" };
+    defer r.deinit();
+    const engine_ = r.engine();
+    const request: api.Request = .{ .prompt = &.{ 1, 2, 3 }, .max_tokens = 1 };
+    const sink: api.Sink = .{ .ctx = &f, .event = Fixture.event };
+    for ([_]api.Id{ 41, 42 }) |id| try std.testing.expectError(error.Closed, engine_.submit(id, &request, sink));
+    try std.testing.expectEqual(@as(usize, 2), f.calls);
+    try std.testing.expectEqual(@as(usize, 0), r.live.count());
 }

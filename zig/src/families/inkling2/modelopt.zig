@@ -7,6 +7,8 @@ const core = @import("core");
 pub const Format = enum(i32) { nvfp4 = 0, mxfp8 = 1 };
 pub const max_slots = 32;
 const max_experts = 512;
+/// Rows a call takes at most: a prompt pass (loop_engine.zig pass_rows).
+pub const max_rows = 8192;
 
 pub const Projection = struct {
     codes: u64,
@@ -107,7 +109,7 @@ pub fn layout(base: u64, rows: usize, slots: usize, hidden: usize, intermediate:
 
 /// Gate, up, activation and per-expert outputs, plus the ascending-expert group plan.
 pub fn scratchBytes(rows: usize, slots: usize, hidden: usize, intermediate: usize) !usize {
-    if (rows == 0 or rows > 2048 or slots == 0 or slots > max_slots) return error.BadExperts;
+    if (rows == 0 or rows > max_rows or slots == 0 or slots > max_slots) return error.BadExperts;
     return layout(0, rows, slots, hidden, intermediate).bytes;
 }
 
@@ -158,7 +160,7 @@ fn projection(s: cuda.Stream, fn_: cuda.Function, prompt: bool, resident: usize,
 
 /// Run one MoE layer. `pick` is row-major int32 expert IDs; routing `weights` are fp32.
 pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u64, x_stride: usize, pick: u64, weights: u64, rows: usize, slots: usize, out: u64, scratch: u64) !void {
-    if (rows == 0 or rows > 2048 or slots == 0 or slots > max_slots or l.experts == 0 or l.experts > max_experts) return error.BadExperts;
+    if (rows == 0 or rows > max_rows or slots == 0 or slots > max_slots or l.experts == 0 or l.experts > max_experts) return error.BadExperts;
     if (l.w13.n % 64 != 0 or l.w13.k % 32 != 0 or l.w2.n % 32 != 0 or l.w2.k % 32 != 0) return error.BadExperts;
     if (l.w13.k != l.w2.n or l.w13.n / 2 != l.w2.k or x_stride < l.w13.k) return error.BadExperts;
     const hidden: usize = l.w2.n;
@@ -166,7 +168,7 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
     const pairs = rows * slots;
     const b = layout(scratch, rows, slots, hidden, intermediate);
     const listed = rows >= 32;
-    const tile: usize = if (listed) 64 else 16;
+    const tile: usize = if (listed) 128 else 16; // a prompt item is one pass of the prompt kernel's 128 rows
     const item_bound = (pairs + tile - 1) / tile + @min(pairs, @as(usize, l.experts));
 
     var g: cuda.Args = .{};
@@ -194,7 +196,7 @@ pub fn run(k: *const Kernels, s: cuda.Stream, l: Layer, caps: experts.Caps, x: u
 
 /// Weighted sum over per-expert BF16 outputs in ascending expert-ID order (A12), rounding once to BF16.
 pub fn combine(k: *const Kernels, s: cuda.Stream, pick: u64, weights: u64, down: u64, out: u64, rows: usize, hidden: usize, slots: usize, expert_count: usize) !void {
-    if (rows == 0 or rows > 2048 or slots == 0 or slots > max_slots or expert_count == 0 or expert_count > max_experts) return error.BadExperts;
+    if (rows == 0 or rows > max_rows or slots == 0 or slots > max_slots or expert_count == 0 or expert_count > max_experts) return error.BadExperts;
     var ca: cuda.Args = .{};
     for ([_]u64{ pick, weights, down, out }) |v| ca.add(v);
     for ([_]i32{ i32d(rows), i32d(hidden), i32d(slots), i32d(expert_count) }) |v| ca.add(v);

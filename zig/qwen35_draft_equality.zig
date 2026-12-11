@@ -50,6 +50,7 @@ const Head = struct {
         h.d.projection_role = .proposal;
         h.d.scratch_one = 0;
         h.d.target_taps = 0;
+        h.d.attn_kv = null;
         h.d.c = @import("qwen35_draft_frame_host.zig").config();
         h.d.w.predecessor = &h.book;
         h.d.w.successor = &h.book;

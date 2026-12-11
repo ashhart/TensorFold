@@ -3,20 +3,18 @@ const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const fwd = @import("cuda_forward.zig");
 const kern = @import("cuda_kernels.zig");
 const be = @import("cuda_backend.zig");
 const wts = @import("cuda_weights.zig");
 const snap = @import("cuda_snap.zig");
 const aw = @import("cuda_assistant_weights.zig");
-
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
 const Affine4 = cuda.qlinear.Affine4;
 const Pick = cuda.tree_round.Pick;
 const DeviceBuffer = cuda.DeviceBuffer;
-
 /// A block's rows (the pending token and 15 drafts), and the blocks one hold runs together.
 pub const block_rows = 16;
 const max_blocks = 8;
@@ -207,7 +205,7 @@ pub const Drafter = struct {
         const kw = c.kv_heads * dim;
         const r = @max(rows_most, absorb_most);
         var inv: [dim / 2]f32 = undefined;
-        for (&inv, 0..) |*f, i| f.* = @floatCast(1.0 / std.math.pow(f64, c.theta, 2.0 * @as(f64, @floatFromInt(i)) / dim));
+        @import("rope_freq").selected(c.theta, dim, inv.len, .reciprocal_f64, @import("sys").environment.canonicalRope(), &inv);
         x.x = .{
             .inv = try x.alloc(dim / 2 * 4),
             .ids = try x.alloc(rows_most * 4),
@@ -420,6 +418,7 @@ pub const Drafter = struct {
         var lens: [max_blocks]i32 = undefined;
         var table: [8 * max_blocks * 2]u64 = undefined;
         for (bs, 0..) |b, j| {
+            if (b.pending >= cfg.vocab) return error.InvalidGemmaToken; // embed reads the table at id unchecked
             for (0..width) |r| {
                 ids[j * width + r] = @intCast(if (r == 0) b.pending else c.mask);
                 pos[j * width + r] = @intCast(b.anchor + r);
@@ -471,6 +470,7 @@ pub const Drafter = struct {
         const tile: usize = switch (hd) {
             .a4 => x.k.affine.verifyRows(),
             .an => 16,
+            .x8, .bf => return error.DraftForAnotherTarget,
         };
         var at: usize = 0;
         while (at < rows) : (at += tile) {
@@ -481,6 +481,7 @@ pub const Drafter = struct {
             switch (hd) {
                 .a4 => |q| try x.k.affine.verify(x.s, xa, sa, q, oa, n),
                 .an => |q| try x.k.wide.decode(x.s, xa, sa, q, oa, n),
+                .x8, .bf => return error.DraftForAnotherTarget,
             }
         }
     }

@@ -1,6 +1,7 @@
 //! One stream (Python LaneStream) and the round loop's state for it (Python's dicts keyed by stream id).
 const std = @import("std");
 const grammar = @import("grammar.zig");
+const draft_hint = @import("draft_hint.zig");
 const shape = @import("shape.zig");
 const plan_lanes = @import("plan_lanes.zig");
 const Allocator = std.mem.Allocator;
@@ -17,7 +18,6 @@ pub const Reason = enum {
     length,
     @"error",
     cancelled,
-
     pub fn name(r: Reason) []const u8 {
         return if (r == .none) "" else @tagName(r);
     }
@@ -84,6 +84,9 @@ pub const Reuse = struct {
     at: u32 = 0,
     marks: []const u32 = &.{}, // ascending: the pass cuts a chunk at each and calls `hook` there
     hook: ?MarkHook = null,
+    generation: u64 = 0, // prompt-cache request generation shared by prompt and reply-end keeps
+    remote: bool = false, // built on another machine's prefix, pulled or kept (#1594 step 2b): not the engine's own
+    pulled: bool = false, // pulled for this stream just now (a fresh remote prefix), not a kept remote state restored
 };
 
 /// Called between prompt chunks, the pass standing at `at` (the GPU done with the chunk that ends there).
@@ -147,6 +150,7 @@ pub const Spec = struct {
     logprobs: ?u8 = null, // the target's log probabilities for each committed token, with this many best tokens
     prompt_logprobs: ?u8 = null, // and for each prompt token after the first, with ranks (the prompt pass starts at 0)
     grammar: ?*grammar.Constraint = null, // structured output: the reply stays in it (the creator frees it)
+    draft_hint: ?*draft_hint.Hint = null, // non-binding draft hint: proposes drafts without masking draws
     decode_spans: []const [2]u32 = &.{}, // prompt rows an earlier reply decoded (Request.decode_spans), for backends that keep their bits
     images: []const Image = &.{}, // in prompt order; the backend's tower fills their rows
     audios: []const Audio = &.{}, // in prompt order; the backend's audio encoder fills their rows
@@ -187,6 +191,7 @@ pub const Stream = struct {
     shared_prefixes: []const u32,
     logprobs: ?u8 = null,
     grammar: ?*grammar.Constraint = null, // follows each committed token; its masks keep the draws inside it
+    draft_hint: ?*draft_hint.Hint = null, // follows committed tokens; proposes drafts without masking
     problem: []const u8 = "", // why a stream finished with `error` (static text)
     rows: std.ArrayList(Row) = .empty, // with `logprobs`: one a token of emitted(), in order
     prompt_logprobs: ?u8 = null,
@@ -203,7 +208,10 @@ pub const Stream = struct {
     key: []const u32 = &.{},
     cache_salt: ?u64 = null,
     cached: u32 = 0, // prompt tokens the backend restored from `reuse` (its prompt pass started there)
+    rebuilt: ?u32 = null, // a restored stream's pass re-ran the kept rows from here: a fresh_only drafter's taps
+    cache_why: ?@import("why.zig").Why = null, // the backend's account of why it resumed no deeper (#3686)
     fill_at: std.atomic.Value(u32) = .init(0), // prompt tokens the pass has prefilled; the engine thread writes
+    fed: u32 = 0, // the pass's replay frontier: rows its forward has computed (0: none reported; a drafter reads fill_at)
     reuse_failed: bool = false, // the backend's restore of `reuse` failed: it prefilled from 0
     reuse_error: ?anyerror = null, // the rejected restore's reason, logged once when its cache borrow is reported
     context: std.ArrayList(u32) = .empty,
@@ -221,6 +229,7 @@ pub const Stream = struct {
     shared_round: bool = false, // a round beside another stream: its times are not this stream's alone
     settle_step: bool = false, // the lane host bills this prompt step's time to decoders: end it on the device
     prices_seeded: bool = false, // its own prices started from the engine's kept calibration
+    lone_cold: u32 = 0, // a lone tree's band had no kept calibration: its prior nodes, drawn until the stream ends
     copy_landed: [2]f64 = .{ -1, -1 }, // a lone context copy's rows that landed, decayed, by short and long match (-1: unprimed)
     copy_broke: [2]f64 = .{ 0, 0 }, // and its chains that broke before their end: their ratio is a copied row's landing rate
     copied_landed: [2]f64 = .{ -1, -1 }, // a copy window's rows that landed, decayed, by source: context, Recall (-1: unprimed)
@@ -292,6 +301,7 @@ pub const Stream = struct {
             .logprobs = spec.logprobs,
             .prompt_logprobs = spec.prompt_logprobs,
             .grammar = spec.grammar,
+            .draft_hint = if (spec.drafts) spec.draft_hint else null,
             .decode_spans = spec.decode_spans,
             .images = spec.images,
             .audios = spec.audios,
@@ -491,6 +501,7 @@ pub const Stream = struct {
                 }
             }
             s.context.appendAssumeCapacity(t);
+            if (s.draft_hint) |h| h.follow(t);
             if (rows.len > 0) s.rows.appendAssumeCapacity(rows[i]);
             landed += 1;
             if (@as(i64, t) == s.think_end) {

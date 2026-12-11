@@ -124,12 +124,10 @@ pub fn validateTfp5Header(bytes: []const u8) !Tfp5Header {
         return error.Tfq5Unaligned;
     }
     const meta_bytes = @as(u64, hdr.num_tensors) * @sizeOf(Tfp5TensorMeta);
-    if (hdr.off_meta + meta_bytes > hdr.off_scales) return error.Tfq5BadBounds;
+    if (hdr.off_meta > hdr.off_scales or meta_bytes > hdr.off_scales - hdr.off_meta) return error.Tfq5BadBounds;
     if (hdr.off_scales > hdr.off_su_sv or hdr.off_su_sv > hdr.off_weights) return error.Tfq5BadBounds;
-    const sc_bytes = hdr.total_scale_halfs * 2;
-    const wt_bytes = hdr.total_weight_words * 4;
-    if (hdr.off_scales + sc_bytes > hdr.off_su_sv) return error.Tfq5BadBounds;
-    if (hdr.off_weights + wt_bytes > bytes.len) return error.Tfq5BadBounds;
+    if (hdr.total_scale_halfs > (hdr.off_su_sv - hdr.off_scales) / 2) return error.Tfq5BadBounds;
+    if (hdr.off_weights > bytes.len or hdr.total_weight_words > (bytes.len - hdr.off_weights) / 4) return error.Tfq5BadBounds;
     return hdr;
 }
 

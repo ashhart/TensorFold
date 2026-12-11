@@ -45,12 +45,15 @@ async function main() {
 
     const { mergeMcpServerSecrets, SECRET_MASK } = await import('./security')
     const saved = { ...config, headers: { Authorization: 'Bearer SYNTHETIC-HTTP-SECRET' } }
-    const moved = { ...saved, url: 'https://other.example.com/mcp' }
-    assert.throws(() => mergeMcpServerSecrets(moved, saved, { id: saved.id, url: moved.url }), /Re-enter MCP headers/,
-      'a save that leaves out headers cannot carry them to a new endpoint')
-    assert.deepEqual(mergeMcpServerSecrets(saved, saved, { id: saved.id }).headers, saved.headers, 'an unchanged endpoint keeps them')
-    const named = mergeMcpServerSecrets({ ...saved, headers: { constructor: SECRET_MASK, AUTHORIZATION: SECRET_MASK } }, saved)
-    assert.deepEqual(named.headers, { constructor: '', AUTHORIZATION: 'Bearer SYNTHETIC-HTTP-SECRET' }, 'saved headers: own keys, any case')
+    const moved = { ...saved, url: 'https://other.example.com/mcp', headers: { Authorization: SECRET_MASK } }
+    assert.throws(() => mergeMcpServerSecrets(moved, saved), /Re-enter MCP headers/,
+      'a masked header cannot be carried to a new endpoint')
+    assert.deepEqual(mergeMcpServerSecrets({ ...saved, headers: { Authorization: SECRET_MASK } }, saved).headers, saved.headers,
+      'an unchanged endpoint keeps them')
+    const named = mergeMcpServerSecrets({ ...saved, headers: { AUTHORIZATION: SECRET_MASK } }, saved)
+    assert.deepEqual(named.headers, { AUTHORIZATION: 'Bearer SYNTHETIC-HTTP-SECRET' }, 'saved headers: own keys, any case')
+    assert.throws(() => mergeMcpServerSecrets({ ...saved, headers: { constructor: SECRET_MASK } }, saved), /Re-enter the MCP header value/,
+      'a masked header with no saved value is refused, never read from the object prototype')
 
     const { writeProtectedJson, SECRET_PREFIX } = await import('../store')
     const unreadable = SECRET_PREFIX + 'SYNTHETIC-not-decryptable-here'

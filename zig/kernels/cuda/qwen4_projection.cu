@@ -11,6 +11,7 @@
 #define TF_FMA __fmaf_rn
 #define TF_HALF(bits) __half2float(__ushort_as_half(bits))
 #include "../metal/core/weight_only.h"
+#include "torch_ops/argmax_order.h"
 
 template<int CONTROL>
 __device__ __forceinline__ void tf_wo_run(const unsigned short* x, const unsigned char* w,
@@ -42,3 +43,61 @@ TF_WO_KERNEL(tf_qwen4_projection_bad_nan, 1)
 TF_WO_KERNEL(tf_qwen4_projection_bad_repeat, 2)
 TF_WO_KERNEL(tf_qwen4_projection_bad_tail, 3)
 TF_WO_KERNEL(tf_qwen4_projection_bad_sums, 4)
+
+#include "common/glue_math.cuh"
+
+// Four warps mix one channel, retaining Qwen4's 64-element projection groups and XOR order.
+template<int CONTROL>
+__device__ __forceinline__ void qwen4_hcn_upmix_run(
+    const unsigned short* x, const unsigned char* weights, const unsigned short* scales,
+    const unsigned short* biases, const unsigned short* normed, unsigned short* mixed, int mlx8) {
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const int stream = warp & 3, channel = blockIdx.x * 2 + warp / 4;
+    const int col = stream * 2048 + channel, row = blockIdx.y;
+    __shared__ float terms[8];
+    float total = 0.0f;
+#pragma unroll
+    for (int group = 0; group < 4; ++group) {
+        const int k = group * 64 + lane;
+        float w0, w1;
+        if (mlx8) {
+            const float scale = tf_wo_bf(scales[col * 4 + group]);
+            const float bias = tf_wo_bf(biases[col * 4 + group]);
+            w0 = __fmaf_rn(float(weights[col * 256 + k]), scale, bias);
+            w1 = __fmaf_rn(float(weights[col * 256 + k + 32]), scale, bias);
+        } else {
+            const unsigned short* w = reinterpret_cast<const unsigned short*>(weights) + col * 256;
+            w0 = tf_wo_bf(w[k]);
+            w1 = tf_wo_bf(w[k + 32]);
+        }
+        float partial = __fmaf_rn(tf_wo_bf(x[row * 256 + k]), w0, 0.0f);
+        partial = __fmaf_rn(tf_wo_bf(x[row * 256 + k + 32]), w1, partial);
+#pragma unroll
+        for (int offset = 16; offset; offset >>= 1)
+            partial = __fadd_rn(partial, __shfl_xor_sync(0xffffffffu, partial, offset));
+        total = __fadd_rn(total, partial);
+    }
+    if (!lane) terms[warp] = tf_glue::hc_mix_term(CONTROL ? total : tf_wo_bf(tf_wo_round(total)), tf_wo_bf(normed[row * 8192 + col]));
+    __syncthreads();
+    if (threadIdx.x < 2) {
+        const int i = threadIdx.x;
+        float sum = 0.0f;
+#pragma unroll
+        for (int s = 0; s < 4; ++s) sum = __fadd_rn(sum, terms[i * 4 + s]);
+        mixed[row * 2048 + blockIdx.x * 2 + i] = __bfloat16_as_ushort(__float2bfloat16_rn(__fdiv_rn(sum, 4.0f)));
+    }
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_upmix_k256(
+    const unsigned short* x, const unsigned char* weights, const unsigned short* scales,
+    const unsigned short* biases, const unsigned short* normed, unsigned short* mixed, int mlx8) {
+    qwen4_hcn_upmix_run<0>(x, weights, scales, biases, normed, mixed, mlx8);
+}
+extern "C" __global__ void __launch_bounds__(256) tf_qwen4_hcn_upmix_k256_raw(
+    const unsigned short* x, const unsigned char* weights, const unsigned short* scales,
+    const unsigned short* biases, const unsigned short* normed, unsigned short* mixed, int mlx8) {
+    qwen4_hcn_upmix_run<1>(x, weights, scales, biases, normed, mixed, mlx8);
+}
+
+#include "qwen4_projection_fast_math.cuh"
+#include "qwen4_projection_fast.cuh"
+#include "qwen4_projection_argmax.cuh"

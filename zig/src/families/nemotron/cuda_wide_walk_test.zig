@@ -28,7 +28,7 @@ test "wide round walk: a 32-row shared round passes every row limit on the way, 
     const c = try lightning(true);
     const rows = state.sharedRows(c);
     try std.testing.expectEqual(@as(usize, 32), rows);
-    // the forward's window (cuda_forward.zig windowRows): the round's rows; D1050 served RED here
+    // the forward's window (cuda_forward.zig windowRows): the round's rows; the regression used the wrong rows here
     try std.testing.expect(wide.windowFits(c, rows));
     try std.testing.expect(!wide.windowFits(c, rows + 1));
     // each stream's Mamba conv and scan rows (glue's rmax, the per-sequence stride): its own window, 16 rows
@@ -37,6 +37,7 @@ test "wide round walk: a 32-row shared round passes every row limit on the way, 
     var a4: cuda.qlinear.Affine4Kernels = undefined;
     a4.pdl = true;
     a4.wide_verify = false;
+    a4.volta = null;
     try std.testing.expect(rows <= a4.verifyRows());
     try std.testing.expect(rows > cuda.qlinear.Affine4Kernels.max_rows); // and the swap is what those rows take
     // the routed plan stages the round's rows, the shared expert's plan holds them in 16-row items
@@ -60,7 +61,7 @@ test "wide round walk: with the switch off every limit stays at today's 16 rows 
     try std.testing.expectEqual(@as(usize, 8), wide.streams(c));
 }
 
-test "wide round walk: a stream past its own window's rows is refused, however wide the round (REV60 3)" {
+test "wide round walk: a stream past its own window's rows is refused, however wide the round" {
     const c = try lightning(true);
     const rows = state.windowRows(c);
     var e: @import("cuda_engine.zig").Engine = undefined;
@@ -82,7 +83,7 @@ test "wide round walk: a stream past its own window's rows is refused, however w
     try std.testing.expectError(error.ScanShape, g.mambaSegs(&.{past}, 0, 0, 0, 0, 0, 0, 0, shape)); // a stream alone
 }
 
-test "wide round walk: with the switch the lanes learn what a row past 16 costs, not a wider fixed overhead (REV60 4)" {
+test "wide round walk: with the switch the lanes learn what a row past 16 costs, not a wider fixed overhead" {
     for ([_]bool{ false, true }) |on| {
         var e: @import("cuda_engine.zig").Engine = undefined;
         e.c = try lightning(on);
@@ -101,7 +102,7 @@ test "wide round walk: with the switch the lanes learn what a row past 16 costs,
     }
 }
 
-test "wide round walk: a round past 8 streams with lessons attached is refused, not served without them (REV74 1)" {
+test "wide round walk: a round past 8 streams with lessons attached is refused, not served without them" {
     const weights = @import("cuda_weights.zig");
     const fwd = @import("cuda_forward.zig");
     var blk: weights.Block = .{ .kind = .attention, .norm = 0 };
@@ -114,7 +115,7 @@ test "wide round walk: a round past 8 streams with lessons attached is refused, 
     try std.testing.expectError(error.LessonsPastRoute, f.windowSegs(&segs));
 }
 
-test "wide round walk: with the switch off a direct draft call past 8 streams is refused, and conv checks its rows (REV74 4)" {
+test "wide round walk: with the switch off a direct draft call past 8 streams is refused, and conv checks its rows" {
     const c = try lightning(false);
     var e: @import("cuda_engine.zig").Engine = undefined;
     e.c = c;
@@ -129,7 +130,7 @@ test "wide round walk: with the switch off a direct draft call past 8 streams is
     try std.testing.expectError(error.ScanShape, g.conv(0, 0, 0, 0, 0, 0, 0, 17, shape));
 }
 
-test "wide round walk: with the switch off every host buffer is sized for main's 8 streams (REV83 2)" {
+test "wide round walk: with the switch off every host buffer is sized for main's 8 streams" {
     const off = try lightning(false);
     const on = try lightning(true);
     const engine = @import("cuda_engine.zig");
@@ -143,7 +144,7 @@ test "wide round walk: with the switch off every host buffer is sized for main's
     try std.testing.expect(std.mem.indexOf(u8, @embedFile("cuda_mtp.zig"), "const S: usize = @import(\"cuda_wide.zig\").streams(c);") != null);
 }
 
-test "wide round walk: with the switch off the 17-32-row kernel paths refuse as main did (REV83 2)" {
+test "wide round walk: with the switch off the 17-32-row kernel paths refuse as main did" {
     const src = @embedFile("cuda_kernels.zig");
     // the dense call routes past 16 rows only with the switch (shared qlinear.decode is main's)
     try std.testing.expect(std.mem.indexOf(u8, src, "if (o.k.wide and q == .affine4 and rows > cuda.qlinear.Affine4Kernels.max_rows) return o.k.affine.verify(") != null);

@@ -2,7 +2,7 @@
 const std = @import("std");
 const edit = @import("../src/families/flashnext/geometry_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
-    const text = generate(b.allocator) catch @panic("Qwen4 CUDA attention source boundaries changed");
+    const text = generate(b.allocator) catch @panic("Qwen4 CUDA attention source boundaries changed; a stale CRLF checkout can read as changed");
     module.addIncludePath(b.path("zig/tests/qwen4"));
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_cuda_attention_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }
@@ -21,6 +21,7 @@ pub fn generate(a: std.mem.Allocator) ![]const u8 {
     merge = try edit.once(a, merge, "__global__ ", "");
     return std.mem.concat(a, u8, &.{
         \\#include "hc_native_support.h"
+        \\namespace flashnext_pdl { inline void enter() {} }
         \\namespace ca {
         \\constexpr int HD=256,JT=1;static uint3 blockIdx,threadIdx;
         \\inline float tf_exp(float x){return expf(x); }

@@ -10,6 +10,7 @@ test "zero grant: Qwen MTP and DFlash wrappers keep their absorbed history throu
 
 test "shared head costs: Qwen CUDA MTP retains costed copy grants in chains and trees" {
     var e: E.Engine = undefined;
+    e.lp = null;
     e.g.kv_heads = 1;
     e.g.hidden = 16;
     var head: Mtp = undefined;

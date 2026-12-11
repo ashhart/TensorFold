@@ -48,6 +48,7 @@ pub const GenOptions = struct {
     max_tokens: u32 = 256,
     sampling: samp_mod.SamplingParams = .{},
     stop_on_eos: bool = true,
+    think: ?*@import("think_budget.zig").Budget = null,
 };
 
 pub const GenStats = struct {
@@ -90,6 +91,14 @@ pub fn tfq3BitIndex(bits: u8) ?usize {
         5 => 2,
         else => null,
     };
+}
+
+/// VULKAN_TF_NATIVE_BF16=1 takes the native BF16 cooperative GEMM where the device offers it; unset, blank or
+/// any other value keeps the FP16-emulated BF16 GEMM, whose output bytes the default path keeps.
+pub fn useNativeBf16(env_raw: ?[]const u8, has_caps: bool) bool {
+    if (!has_caps) return false;
+    const raw = env_raw orelse return false;
+    return std.mem.eql(u8, std.mem.trim(u8, raw, " \t\r\n"), "1");
 }
 
 pub fn useM16V4(env_raw: ?[]const u8, has_pipe: bool) bool {
@@ -174,6 +183,7 @@ pub const Pipelines = struct {
     ergo_pipes: ?ergo.ErgoPipelines = null,
     gemm_wmma_f16_nt: ?Pipeline = null,
     gemm_wmma_bf16: ?Pipeline = null,
+    gemm_wmma_bf16_native: bool = false,
     gemm_simd_f16: ?Pipeline = null,
     rms_norm: [3]?Pipeline = .{ null, null, null },
     add_rms_norm: [3]?Pipeline = .{ null, null, null },
@@ -203,6 +213,7 @@ pub const Pipelines = struct {
     splice_embs_f32: ?Pipeline = null,
     argmax_f32: Pipeline,
     f32_to_f16: ?Pipeline = null,
+    f32_to_bf16: ?Pipeline = null,
     logit_softcap: ?Pipeline = null,
 
     pub const compile = @import("model_pipelines.zig").compile;

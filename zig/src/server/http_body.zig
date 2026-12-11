@@ -35,6 +35,7 @@ fn strip(s: []const u8) []const u8 {
 
 /// Reads one body without consuming the next request on the connection.
 pub fn read(c: *Conn, a: Allocator, max: usize) Allocator.Error!Body {
+    errdefer c.close = true;
     const too_big = if (max >= 1024 * 1024)
         try std.fmt.allocPrint(a, "request body exceeds the {d} MiB limit", .{max / (1024 * 1024)})
     else

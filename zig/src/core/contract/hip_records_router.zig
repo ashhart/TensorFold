@@ -8,10 +8,10 @@ fn routeTile(comptime name: []const u8, comptime symbol: []const u8) Record {
     return .{
         .launch = .{ .name = name, .symbol = symbol, .image = "decode", .threads = 128 },
         .usage = .{
-            .{ .vgprs = 35, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 35, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 35, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 35, .sgprs = 65, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 90, .sgprs = 50, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 90, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 90, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 90, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
         },
     };
 }
@@ -28,15 +28,15 @@ const plan: Record = .{
 };
 
 /// The same launch in bf16, whose weights are the wider activation's rows; then the route plan the picks feed.
-pub const records = [3]Record{
+pub const records = [_]Record{
     routeTile("router tf_router_bf16_f16", "tf_router_bf16_f16"),
     .{
         .launch = .{ .name = "router tf_router_bf16", .symbol = "tf_router_bf16", .image = "decode", .threads = 128 },
         .usage = .{
-            .{ .vgprs = 36, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 36, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 36, .sgprs = 64, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
-            .{ .vgprs = 36, .sgprs = 65, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 92, .sgprs = 50, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 92, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 92, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
+            .{ .vgprs = 92, .sgprs = 48, .lds = 0, .private = 0, .bound = 128, .wave = 32 },
         },
     },
     plan,

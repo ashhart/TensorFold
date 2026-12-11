@@ -345,13 +345,75 @@ test "a cache hit's drafter context starts where the restored pass does, its ses
 }
 
 test "the per-stream policy: prompts past 32768 use the MTP head, inclusive bound allows 32768" {
-    const P = tf.glm.metal_dflash_rounds.Policy;
+    const rounds = tf.glm.metal_dflash_rounds;
+    const P = rounds.Policy;
+    const env = @import("sys").env;
+    const name = "TF_GLM_DFLASH_MAX_CTX";
+    _ = env.unsetenv(name);
+    defer _ = env.unsetenv(name);
+    try std.testing.expectEqual(@as(u64, 32768), try rounds.maxCtx());
+    _ = env.setenv(name, " \t", 1);
+    try std.testing.expectEqual(@as(u64, 32768), try rounds.maxCtx());
+    _ = env.setenv(name, "0", 1);
+    try std.testing.expectEqual(@as(u64, 0), try rounds.maxCtx());
+    try std.testing.expect((P{ .max_ctx = try rounds.maxCtx() }).ok(1 << 40));
+    _ = env.setenv(name, "8192", 1);
+    try std.testing.expectEqual(@as(u64, 8192), try rounds.maxCtx());
+    _ = env.setenv(name, "32k", 1);
+    try std.testing.expectError(error.InvalidEnvironment, rounds.maxCtx());
+    const why = try @import("sys").environment.describe(std.testing.allocator, name, "32k");
+    defer std.testing.allocator.free(why);
+    try std.testing.expectEqualStrings("TF_GLM_DFLASH_MAX_CTX=\"32k\": expected a whole prompt length past which Metal streams draft with the MTP head (default 32768; 0: DFlash2 at every length)", why);
     try std.testing.expectEqual(@as(u64, 32768), (P{}).max_ctx);
     try std.testing.expect((P{}).ok(32768));
     try std.testing.expect(!(P{}).ok(32769));
     try std.testing.expect((P{ .max_ctx = 0 }).ok(1 << 40));
     try std.testing.expect((P{ .max_ctx = 8192 }).ok(8192));
     try std.testing.expect(!(P{ .max_ctx = 8192 }).ok(8193));
+}
+
+test "the Metal DFlash cap changes source admission without changing verification facts" {
+    const rounds = tf.glm.metal_dflash_rounds;
+    const source = tf.glm.metal_dflash_source;
+    const sys = @import("sys");
+    const name = "TF_GLM_DFLASH_MAX_CTX";
+    const saved = if (sys.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, v, 0) else null;
+    defer if (saved) |v| {
+        _ = sys.env.setenv(name, v, 1);
+        std.testing.allocator.free(v);
+    } else {
+        _ = sys.env.unsetenv(name);
+    };
+    const macos = @import("builtin").os.tag == .macos;
+    const plain_facts = if (macos) try facts(false) else undefined;
+    const drafted_facts = if (macos) try facts(true) else undefined;
+    const confidence = try rounds.confidence();
+    try std.testing.expectEqual(@as(u64, 32768), rounds.default_max_ctx);
+    try std.testing.expectEqual(@as(u32, 4), rounds.mtp_drafts);
+    try std.testing.expectEqual(@as(u32, 7), rounds.max_held);
+    const Case = struct { raw: ?[:0]const u8, cap: u64, len: u64, selected: source.Source };
+    for ([_]Case{
+        .{ .raw = null, .cap = 32768, .len = 32768, .selected = .dflash },
+        .{ .raw = null, .cap = 32768, .len = 32769, .selected = .mtp },
+        .{ .raw = "8192", .cap = 8192, .len = 8192, .selected = .dflash },
+        .{ .raw = "8192", .cap = 8192, .len = 8193, .selected = .mtp },
+        .{ .raw = "65536", .cap = 65536, .len = 65536, .selected = .dflash },
+        .{ .raw = "65536", .cap = 65536, .len = 65537, .selected = .mtp },
+        .{ .raw = "0", .cap = 0, .len = std.math.maxInt(u64), .selected = .dflash },
+    }) |c| {
+        if (c.raw) |v| {
+            try std.testing.expectEqual(@as(c_int, 0), sys.env.setenv(name, v, 1));
+        } else try std.testing.expectEqual(@as(c_int, 0), sys.env.unsetenv(name));
+        const p = rounds.Policy{ .max_ctx = try rounds.maxCtx() };
+        try std.testing.expectEqual(c.cap, p.max_ctx);
+        var chooser: source.Chooser = .{};
+        try std.testing.expectEqual(c.selected, chooser.next(.{}, p.ok(c.len)));
+        if (macos) {
+            try std.testing.expectEqualDeep(plain_facts, try facts(false));
+            try std.testing.expectEqualDeep(drafted_facts, try facts(true));
+        }
+        try std.testing.expectEqual(confidence, try rounds.confidence());
+    }
 }
 
 test "the draft head runs on tensor units at 4 or 8 bits in groups of 64, and on the row kernels otherwise" {

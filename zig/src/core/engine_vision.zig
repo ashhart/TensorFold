@@ -82,6 +82,8 @@ pub const VideoOffer = struct {
     group_open: u32,
     group_close: u32,
     time_first: ?u32 = null, // Qwen video groups place the timestamp before the rows marked by this token
+    /// The groups take the place of the template's own group_open and group_close around the video token.
+    groups_replace_markers: bool = false,
     /// The tokens the template wraps a video in (the video token among them): text that spells one stays text.
     markers: []const u32 = &.{},
     /// Video tokens one request may hold in all, videos, and frames sampled a video.
@@ -105,6 +107,23 @@ pub const AudioOffer = struct {
     /// Audio rows one request may hold in all, and clips.
     audio_tokens: u32,
     max_audios: u32,
+};
+
+/// A video prepared for a multimodal embedding engine: normalized frames in chronological order.
+pub const PreparedEmbeddingVideo = struct {
+    pixels: []f32,
+    frames: u32,
+    gh: u32,
+    gw: u32,
+    tokens: u32,
+};
+
+/// Image and video preprocessors exposed by a multimodal embedding engine (`Info.embedding_media`).
+pub const EmbeddingMedia = struct {
+    ctx: *anyopaque,
+    prepare_image: *const fn (ctx: *anyopaque, a: Allocator, bytes: []const u8) anyerror!PreparedImage,
+    prepare_video: ?*const fn (ctx: *anyopaque, a: Allocator, src: VideoSource) anyerror!PreparedEmbeddingVideo = null,
+    explain: ?*const fn (err: anyerror) ?[]const u8 = null,
 };
 
 /// --vision's limits (``Open.vision``); image_tokens_set: the flag given; image_share: --vision-image-share's value.

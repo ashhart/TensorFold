@@ -10,6 +10,7 @@ const glm_disk = @import("glm_disk.zig");
 const cache_fit = @import("cache_fit.zig");
 const order = @import("glm_order.zig");
 const Allocator = std.mem.Allocator;
+const platform = @import("sys");
 
 /// The warm-up reply's draft depth: every rank of a pair pays a process's first-round costs at the same step.
 const DEPTH = 2;
@@ -46,6 +47,11 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     };
 }
 
+/// Startup-only warm-up policy, checked against the one registered flag on Metal too.
+fn startupWarmRequested() !bool {
+    return platform.environment.read(bool, "TF_GLM_STARTUP_WARMUP", false);
+}
+
 /// Streams fitting beside the weights under the load limit, at most `want` (`fixed`: all or none); pooled: KDA only.
 fn fit(eng: *const ge.Engine, want: u32, fixed: bool, pool_tokens: ?u32) !u32 {
     const per = glm.state.stateBytes(&eng.c, if (glm.pool.on(eng)) 0 else eng.s.cap, true) + 64 * 1024 + glm.metal_dflash_load.streamBytes(eng);
@@ -79,14 +85,15 @@ fn readMemory(ctx: ?*anyopaque, reset_peak: bool) ?api.Memory {
 }
 
 /// Learned states under `root` by checkpoint, split, chip, OS build, kernel sources and a probe's prompt-pass bits.
-fn learnedStates(gpa: Allocator, io: std.Io, dir: []const u8, eng: *const ge.Engine, sl: *glm.slots.Slots, root: []const u8, cap: u64) !api.prompt_imprint.Imprint {
-    const m = try api.prompt_imprint.Imprint.open(gpa, root, (try glm_disk.identity(gpa, io, dir, eng, sl)).id, cap);
+fn learnedStates(gpa: Allocator, io: std.Io, dir: []const u8, eng: *const ge.Engine, sl: *glm.slots.Slots, root: []const u8, cap: u64, reclaim: bool) !api.prompt_imprint.Imprint {
+    const m = try api.prompt_imprint.Imprint.openReclaiming(gpa, root, (try glm_disk.identity(gpa, io, dir, eng, sl)).id, cap, reclaim);
     std.log.info("glm: learned prompt states in {s} ({d} known, {d} of {d} MiB)", .{ m.dir, m.metas.items.len, m.total() >> 20, cap >> 20 });
     return m;
 }
 
 /// A GLM-5.3-Flash checkpoint served: `window` tokens of cache a stream, warmed first (the pair: `speed_up`).
 pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: ?[]const u8, streams: u32, fixed: bool, cache_gib: ?f64, decode_share: ?f64, learn: ?Learn, vision: ?api.VisionOpen, drafter: ?[]const u8, drafter_name: ?[]const u8, drafter_bits: u8) !*Host {
+    const startup_warm = try startupWarmRequested();
     // a prompt's tower rows and images: the images' budget, and every video's frame groups beside it
     const limits: ?glm.vision.Limits = if (vision) |v| .{ .image_tokens = v.image_tokens + v.video_tokens, .max_images = v.max_images + v.max_videos * ((v.max_frames + 1) / 2) } else null;
     const pool_tokens = try glm.pool_size.fromEnv();
@@ -142,12 +149,12 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
             offer.?.video = .{ .prepare = prepareVideo, .video_token = vm[1], .group_open = v.c.image_start, .group_close = v.c.image_end, .markers = &h.video_markers, .video_tokens = o.video_tokens, .max_videos = o.max_videos, .max_frames = o.max_frames };
         }
     }
-    // sampled draws on one Mac (the pair refuses them per request)
+    // sampled draws and structured output on one Mac (the pair refuses them per request)
     const draft_kv: ?api.DraftKv = if (eng.dflash) |d| blk: {
         const c = d.model.backend.config;
         break :blk .{ .bytes = @as(usize, c.layers) * (c.window + 16) * c.kvWidth() * 4, .dtype = .bf16 };
     } else if (eng.hasMtp()) .{ .bytes = @as(usize, eng.s.cap) * eng.c.kv_lora * 2, .dtype = .bf16, .scope = .stream_limit } else null;
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = if (eng.ep != null) 2 else 1, .benchmark_group = if (eng.ep) |p| p.benchmark_group else null, .name = "glm-zig", .draft_kv = draft_kv, .lanes = n, .context_window = serves, .prefill_step = eng.chunk_rows, .decode_share = decode_share, .greedy_only = eng.ep != null, .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = "DFlash2", .name = drafter_name orelse d } else null }, .admit = if (h.slots.pool != null) .{ .ctx = &h.back, .fits = glm.backend.Backend.fits } else null, .vision = offer });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .benchmark_ranks = if (eng.ep != null) 2 else 1, .benchmark_group = if (eng.ep) |p| p.benchmark_group else null, .name = "glm-zig", .draft_kv = draft_kv, .lanes = n, .context_window = serves, .prefill_step = eng.chunk_rows, .decode_share = decode_share, .greedy_only = eng.ep != null, .structures = glm.slot_masks.supported(eng.ep != null), .draft_sources = .{ .drafter = if (drafter) |d| .{ .kind = "DFlash2", .name = drafter_name orelse d } else null }, .admit = if (h.slots.pool != null) .{ .ctx = &h.back, .fits = glm.backend.Backend.fits } else null, .vision = offer });
     h.host.memory = .{ .ctx = h, .read = readMemory };
     // a reply that ends soon goes first beside a long prompt; the pair and a share someone set keep main's order
     if (order.srptByDefault(eng.ep != null, decode_share, h.host.share.p)) h.host.srpt = @TypeOf(h.host.srpt).withDefault(true);
@@ -167,14 +174,15 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
         if (eng.ep != null) return error.LearnConversationsOnPair;
         if (h.cache) |*store| {
             const id = try glm_disk.identity(gpa, io, dir, eng, &h.slots);
-            const r = try api.prompt_cache.rows.attach(gpa, store, .{ .root = l.root, .identity = id.id, .cap = l.cap, .floor = l.floor, .daily = l.daily, .lookahead = cache_rules.lookahead, .planned = cache_rules.planned, .spill = l.spill, .slots = l.slots, .longest = serves });
+            const r = try api.prompt_cache.rows.attach(gpa, store, @import("metal_spill.zig").rowOptions(l, id.id, cache_rules, serves));
             r.prefill_rate = id.rate;
         }
     } else {
-        h.learned = try learnedStates(gpa, io, dir, eng, &h.slots, l.root, l.cap);
+        h.learned = try learnedStates(gpa, io, dir, eng, &h.slots, l.root, l.cap, l.reclaim_others);
         h.learned.?.admission.floor = l.floor;
         h.slots.disk.admission.floor = l.floor;
         h.slots.disk.cap = l.cap;
+        h.slots.disk.reclaim_others = l.reclaim_others;
         h.slots.learned = h.learned.?.dir;
         if (h.cache) |*store| store.imprint = &h.learned.?;
     };
@@ -182,6 +190,18 @@ pub fn open(gpa: Allocator, io: std.Io, dir: []const u8, window: u32, speed_up: 
     errdefer if (h.cache) |*store| if (store.disk) |r| r.deinit();
     h.host.explain = .{ .text = words };
     h.warm = eng.keepalive_target;
+    if (startup_warm) {
+        const probe_at = std.Io.Clock.awake.now(io);
+        try h.warm.drain();
+        const probe_ms = @as(f64, @floatFromInt(probe_at.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        std.log.info("glm: startup residency probe {d:.2} ms", .{probe_ms});
+        if (eng.dflash == null and eng.hasMtp()) {
+            const mtp_at = std.Io.Clock.awake.now(io);
+            try h.slots.warmServedMtp(toks[0..2]);
+            const mtp_ms = @as(f64, @floatFromInt(mtp_at.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+            std.log.info("glm: startup served MTP warm-up {d:.2} ms", .{mtp_ms});
+        }
+    }
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     try h.host.start(); // the host thread first: once the follower runs, nothing after it can fail
     errdefer h.host.stop();
@@ -248,7 +268,7 @@ fn follow(h: *Host) void {
 }
 
 /// --learn's settings: the root, cap, free-disk floor and daily writes, and whether conversations go to disk too.
-pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null };
+pub const Learn = struct { root: []const u8, cap: u64, floor: u64, daily: u64, reclaim_others: bool = false, conversations: bool, spill: api.prompt_cache.rows.Spill = .off, slots: ?usize = null, max_age_s: u64 = 0 };
 
 pub fn close(ctx: *anyopaque) void {
     const h: *Host = @ptrCast(@alignCast(ctx));
@@ -290,4 +310,21 @@ test "a 3.5k-token prompt keeps its shared system cut, a planned chunk start" {
     // a 3,523-token system prompt: the server cuts at 3,522 and names 1,475, 3,011 and 3,523 as shared cuts
     const marks = try store.marks(arena.allocator(), prompt, 0, 3540, &.{ 1475, 3011, 3523 }, &.{3522}, &.{});
     try std.testing.expectEqualSlices(u32, &.{3522}, marks);
+}
+
+test "GLM startup warm-up: unset and blank stay off, exact one opts in, malformed values refuse" {
+    const name = "TF_GLM_STARTUP_WARMUP";
+    defer _ = platform.env.unsetenv(name);
+    _ = platform.env.unsetenv(name);
+    try std.testing.expect(!try startupWarmRequested());
+    for ([_][:0]const u8{ "", "0", " \t" }) |raw| {
+        _ = platform.env.setenv(name, raw, 1);
+        try std.testing.expect(!try startupWarmRequested());
+    }
+    _ = platform.env.setenv(name, "1", 1);
+    try std.testing.expect(try startupWarmRequested());
+    for ([_][:0]const u8{ "00", "01", "yes", "true", "2", " 0", "1 " }) |raw| {
+        _ = platform.env.setenv(name, raw, 1);
+        try std.testing.expectError(error.InvalidEnvironment, startupWarmRequested());
+    }
 }

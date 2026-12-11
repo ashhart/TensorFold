@@ -43,15 +43,31 @@ pub fn readDirectory(io: std.Io, dir: []const u8) !Encoding {
 
 /// Called only by GLM's loaders, before table or weight allocation; routed TFPW and other filenames are untouched.
 pub fn glmNonMoeDirectory(io: std.Io, dir: []const u8) !void {
+    const r = try firstUndeclared(io, dir) orelse return;
+    try checkGlmNonMoe(.unmarked, r.name(), r.rows, r.cols, r.bits);
+}
+
+pub const Record = struct {
+    name_bytes: [80]u8,
+    rows: u32,
+    cols: u32,
+    bits: u32,
+
+    pub fn name(r: *const Record) []const u8 {
+        return r.name_bytes[0 .. std.mem.indexOfScalar(u8, &r.name_bytes, 0) orelse r.name_bytes.len];
+    }
+};
+
+/// The first nonmoe.tffpw record glmNonMoeDirectory refuses, or null when it refuses none.
+pub fn firstUndeclared(io: std.Io, dir: []const u8) !?Record {
     var path: [4096]u8 = undefined;
     const p = try std.fmt.bufPrint(&path, "{s}/nonmoe.tffpw", .{dir});
-    const input = std.Io.Dir.cwd().openFile(io, p, .{}) catch |err| return if (err == error.FileNotFound) {} else err;
+    const input = std.Io.Dir.cwd().openFile(io, p, .{}) catch |err| return if (err == error.FileNotFound) null else err;
     defer input.close(io);
     var head: [64]u8 = undefined;
-    if (try input.readPositionalAll(io, &head, 0) != head.len) return; // the existing structural validator diagnoses it
-    if (std.mem.readInt(u32, head[0..4], .little) != f.magic_nonmoe or std.mem.readInt(u32, head[4..8], .little) != f.format_version) return;
-    const encoding = try readDirectory(io, dir);
-    if (encoding == .absolute) return;
+    if (try input.readPositionalAll(io, &head, 0) != head.len) return null; // the existing structural validator diagnoses it
+    if (std.mem.readInt(u32, head[0..4], .little) != f.magic_nonmoe or std.mem.readInt(u32, head[4..8], .little) != f.format_version) return null;
+    if (try readDirectory(io, dir) == .absolute) return null;
     const count = std.mem.readInt(u32, head[8..12], .little);
     const off = std.mem.readInt(u64, head[16..24], .little);
     const end = std.math.add(u64, off, @as(u64, count) * 128) catch return error.InvalidTfq3Shard;
@@ -59,7 +75,8 @@ pub fn glmNonMoeDirectory(io: std.Io, dir: []const u8) !void {
     for (0..count) |i| {
         var meta: [128]u8 = undefined;
         if (try input.readPositionalAll(io, &meta, off + i * 128) != meta.len) return error.InvalidTfq3Shard;
-        const stop = std.mem.indexOfScalar(u8, meta[0..80], 0) orelse 80;
-        try checkGlmNonMoe(encoding, meta[0..stop], std.mem.readInt(u32, meta[80..84], .little), std.mem.readInt(u32, meta[84..88], .little), std.mem.readInt(u32, meta[88..92], .little));
+        const r: Record = .{ .name_bytes = meta[0..80].*, .rows = std.mem.readInt(u32, meta[80..84], .little), .cols = std.mem.readInt(u32, meta[84..88], .little), .bits = std.mem.readInt(u32, meta[88..92], .little) };
+        if (r.rows > limit and f.validBits(r.bits)) return r;
     }
+    return null;
 }

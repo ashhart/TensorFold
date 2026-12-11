@@ -44,7 +44,7 @@ pub fn loadEx(a: std.mem.Allocator, ctx: *gpu.Context, c: ModelConfig, model_dir
 
     const allow_pack = !opts.no_pack and !pcache.isDisabled();
     var cache_opt: ?pcache.PackCache = if (allow_pack)
-        pcache.PackCache.tryLoad(a, ctx, model_dir, c, opts.force_zero_copy)
+        try pcache.PackCache.tryLoad(a, ctx, model_dir, c, opts.force_zero_copy)
     else
         null;
     errdefer if (cache_opt) |*pc| pc.deinit();

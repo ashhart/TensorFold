@@ -14,11 +14,15 @@ const mhcdec = @import("deepseek_v41/mhcdec.zig");
 const mhc_probe = @import("deepseek_v41/mhc_probe.zig");
 const mhc_alloc = @import("deepseek_v41/mhc_alloc_bench.zig");
 const x3gm3_bench = @import("deepseek_v41/x3gm3_bench.zig");
+const combine_add = @import("deepseek_v41/combine_add.zig");
 const stream_rb_bench = @import("deepseek_v41/stream_rb_bench.zig");
 const lin2_bench = @import("deepseek_v41/lin2_bench.zig");
 const scores_b_bench = @import("deepseek_v41/scores_b_bench.zig");
 const x3ld_epi_bench = @import("deepseek_v41/x3ld_epi_bench.zig");
 const topk_b_bench = @import("deepseek_v41/topk_b_bench.zig");
+const release_bench = @import("deepseek_v41/release_bench.zig");
+const router_eps = @import("deepseek_v41/router_eps.zig");
+const topk_keys = @import("deepseek_v41/topk_keys.zig");
 
 const usage =
     \\usage: tf-dsv41-test <command> [fixture dir]
@@ -32,6 +36,7 @@ const usage =
     \\  attn-heads         decode attention at 24 heads (a partial head tile) against a 32-head launch (no fixture)
     \\  mhc-probe [windows]  the 16-row mHC boundary under cache states, buffer layouts and a cross-stream dependency
     \\  x3gm3-bench [rows,..] [reps]  x3gm v3 against v2 at the served prefill shapes: bits and time (synthetic data)
+    \\  combine-add        routed combine plus shared add: eager/graph bytes, rounding, bounds and time
     \\  x3ld-epi [rows,..] [reps]  TF_DSV41_X3LD_EPI: fused x3ld + epilogues against the four launches (bits, time)
     \\  mhc-alloc [windows]  the 16-row mHC boundary's time with buffers per cuMemAlloc / arena / VMM (TF_DSV41_ARENA)
     \\  stream-rb <aot dir> [--reps N]  _stream_rb2 / _rb4 against _stream (Triton AOT set): bits and time (synthetic)
@@ -39,6 +44,9 @@ const usage =
     \\  scores-b <aot dir> [--reps N]   _scores_b against _scores (Triton AOT set): bits and time, mixed 131K / short rows
     \\  topk-b <aot dir> [--reps N]     TF_DSV41_INDEX_BOUND's top-k twins (topk_b.cu, _dtopk_b) against topk_cuda.cu /
     \\                                  _dtopk: every output byte and time, mixed 154K / short rows (fatbins + AOT set)
+    \\  release-bench [reps] [name]  release projections and experts at the world-4 shapes, 1-2048 rows: GB/s, TFLOPS
+    \\  router-eps         the router's weight denominator sum + eps: zero sums at 0 and 1e-20, ordinary bytes equal
+    \\  topk-keys          the logits top-k against a host sort: fp32, sub-bf16 near ties, bf16 ties, flat bands
     \\  all <fixtures>     every case directory under <fixtures> by its manifest's "kind"
     \\
 ;
@@ -93,7 +101,11 @@ fn run(gpu: check.Gpu, cmd: []const u8, rest: []const [:0]const u8) !void {
     if (std.mem.eql(u8, cmd, "mhc-alloc")) return mhc_alloc.run(gpu, &k, if (rest.len > 0) rest[0] else null);
     if (std.mem.eql(u8, cmd, "lin2")) return lin2_bench.run(gpu, &k, if (rest.len > 0) rest[0] else null);
     if (std.mem.eql(u8, cmd, "x3gm3-bench")) return x3gm3_bench.run(gpu, &k, if (rest.len > 0) rest[0] else null, if (rest.len > 1) rest[1] else null);
+    if (std.mem.eql(u8, cmd, "combine-add")) return combine_add.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "topk-b")) return topk_b_bench.run(gpu, &k, rest);
+    if (std.mem.eql(u8, cmd, "release-bench")) return release_bench.run(gpu, &k, rest);
+    if (std.mem.eql(u8, cmd, "router-eps")) return router_eps.run(gpu, &k);
+    if (std.mem.eql(u8, cmd, "topk-keys")) return topk_keys.run(gpu, &k);
     if (std.mem.eql(u8, cmd, "x3ld-epi")) return x3ld_epi_bench.run(gpu, &k, if (rest.len > 0) rest[0] else null, if (rest.len > 1) rest[1] else null);
     if (std.mem.eql(u8, cmd, "all")) return all(gpu, &k, try arg(rest, 0));
     std.debug.print("{s}", .{usage});

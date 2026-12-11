@@ -19,6 +19,13 @@ class Tensorfold < Formula
     bin.install_symlink libexec/"bin/tensorfold-native" => "tensorfold"
   end
 
+  def caveats
+    <<~EOS
+      To pick a model that fits this Mac, pull it, start the local server and verify the first reply:
+        tensorfold start --check
+    EOS
+  end
+
   test do
     assert_equal "tensorfold-native #{version}", shell_output("#{bin}/tensorfold-native --version").strip
     assert_match "serve MODEL", shell_output("#{bin}/tensorfold-native --help")

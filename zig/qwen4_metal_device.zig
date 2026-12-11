@@ -25,6 +25,8 @@ pub fn main(init: std.process.Init) !void {
     var commands_closed = false;
     defer if (!commands_closed) commands.deinit() catch {};
     var b: B = .{ .device = device, .queue = queue, .commands = &commands };
+    try @import("tests/qwen4/exl3_mix_device.zig").run(&b);
+    try @import("tests/qwen4/weight_only_f16_device.zig").run(init.gpa, &b);
     var d = try D.load(init.gpa, &b, 32, 32, 2);
     var drawer_closed = false;
     defer if (!drawer_closed) d.close() catch {};

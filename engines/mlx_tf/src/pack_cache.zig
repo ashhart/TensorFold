@@ -302,7 +302,7 @@ pub fn tryLoad(a: std.mem.Allocator, ctx: *mtl.Context, c: ModelConfig, model_di
         const bd = buf_descs[bi];
         const foff: usize = @intCast(bd.file_off);
         const blen: usize = @intCast(bd.byte_len);
-        if (foff % page_size != 0 or blen % page_size != 0 or foff + blen > file_size) {
+        if (foff % page_size != 0 or blen % page_size != 0 or foff > file_size or blen > file_size - foff) {
             w.deinit();
             return null;
         }

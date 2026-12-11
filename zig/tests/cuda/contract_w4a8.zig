@@ -1,4 +1,4 @@
-//! Both W4A8 kernels registered separately, with natural-order FP64 references and guarded independent inputs.
+//! The W4A8 kernels registered separately: FP64 references, guarded inputs, and the smaller tiles equal to the larger.
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
@@ -6,8 +6,18 @@ const c = core.contract.spec;
 const g = core.contract.gates;
 const ref = @import("w4a8_ref.zig");
 const Rig = @import("contract_rig.zig").Rig;
-pub const Kind = enum { quantize, prefill };
-pub const Fault = enum { none, guard, wrong_code, wrong_scale, wrong_sum, narrow_sum, narrow_epilogue, missed_flag };
+pub const Kind = enum { quantize, prefill, prefill_m64, prefill_m32, prefill_m16 };
+pub const Fault = enum { none, guard, wrong_code, wrong_scale, wrong_sum, narrow_sum, narrow_epilogue, missed_flag, short_k };
+
+/// The index in `cuda.w4a8.tile_shapes` of the tile a prompt GEMM kind launches.
+pub fn tileOf(kind: Kind) usize {
+    return switch (kind) {
+        .quantize, .prefill => 0,
+        .prefill_m64 => 1,
+        .prefill_m32 => 2,
+        .prefill_m16 => 3,
+    };
+}
 
 pub fn plantExceptional(x: []u16) void {
     const values = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) };
@@ -21,6 +31,38 @@ const served = [_]c.Shape{
     .{ .rows = 1, .n = 6144, .k = 5120 },  .{ .rows = 1, .n = 5120, .k = 6144 },
     .{ .rows = 1, .n = 17408, .k = 5120 }, .{ .rows = 1, .n = 5120, .k = 17408 },
 };
+/// Rows of the tile kernels' shapes: served counts, every tile's edges and the rows where the chooser's pick changes.
+pub const tile_rows = [_]usize{ 1, 7, 16, 17, 32, 33, 48, 49, 64, 65, 80, 81, 96, 97, 110, 112, 113, 128, 129, 160, 161, 192, 193, 224, 225, 256, 257, 410, 1510 };
+/// A projection the 27B serves through int8 prompts: rows beyond the common list, and whether thousands of rows run.
+pub const Projection = struct { n: usize, k: usize, extra: []const usize = &.{}, big: bool = false };
+const rows_1024 = [_]usize{ 288, 289, 352, 353, 432, 433, 576, 577, 608, 609, 640, 641, 928, 929, 1248, 1249, 1376, 1377 };
+/// The census of output widths and depths; the four weights over 32 M entries skip thousands of rows (host fixtures).
+pub const projections = [_]Projection{
+    .{ .n = 48, .k = 5120, .big = true },
+    .{ .n = 1024, .k = 5120, .extra = &rows_1024, .big = true },
+    .{ .n = 5120, .k = 6144, .big = true },
+    .{ .n = 6144, .k = 5120, .big = true },
+    .{ .n = 5120, .k = 17408 },
+    .{ .n = 10240, .k = 5120 },
+    .{ .n = 12288, .k = 5120 },
+    .{ .n = 17408, .k = 5120 },
+};
+pub const tile_big_rows = [_]usize{ 2048, 4096 };
+const tile_served = blk: {
+    var n: usize = 1;
+    for (projections) |p| n += tile_rows.len + p.extra.len + if (p.big) tile_big_rows.len else 0;
+    var list: [n]c.Shape = undefined;
+    list[0] = .{ .rows = 129, .n = 129, .k = 256 };
+    var i: usize = 1;
+    for (projections) |p| {
+        const lists = [_][]const usize{ &tile_rows, p.extra, if (p.big) &tile_big_rows else &.{} };
+        for (lists) |rows| for (rows) |r| {
+            list[i] = .{ .rows = r, .n = p.n, .k = p.k };
+            i += 1;
+        };
+    }
+    break :blk list;
+};
 fn sumDepth(_: c.Shape) usize {
     return 6;
 }
@@ -29,14 +71,21 @@ fn projectionDepth(s: c.Shape) usize {
 }
 pub fn spec(kind: Kind) c.Spec {
     return .{
-        .name = if (kind == .quantize) "cuda w4a8 tf_w4a8_quantize" else "cuda w4a8 tf_w4a8_prefill",
+        .name = switch (kind) {
+            .quantize => "cuda w4a8 tf_w4a8_quantize",
+            .prefill => "cuda w4a8 tf_w4a8_prefill",
+            .prefill_m64 => "cuda w4a8 tf_w4a8_prefill_m64",
+            .prefill_m32 => "cuda w4a8 tf_w4a8_prefill_m32",
+            .prefill_m16 => "cuda w4a8 tf_w4a8_prefill_m16",
+        },
         .accum = .f32,
         .depth = if (kind == .quantize) sumDepth else projectionDepth,
         .out = if (kind == .quantize) .f32 else .bf16,
         .ops = if (kind == .quantize) 0 else 8,
         .nan = .{ .stated = "any nonfinite activation or nonfinite group scale/sum raises the chunk flag; int8 outputs are discarded and the engine recomputes in bf16" },
-        .tiles = .{ .{ .size = 128 }, .{ .size = 128 }, .{ .size = 256, .step = 64, .min = 64 } },
-        .served = &served,
+        .replaces = if (tileOf(kind) == 0) null else "tf_w4a8_prefill",
+        .tiles = .{ .{ .size = cuda.w4a8.tile_shapes[tileOf(kind)].bm }, .{ .size = cuda.w4a8.tile_shapes[tileOf(kind)].bn }, .{ .size = 256, .step = 64, .min = 64 } },
+        .served = if (tileOf(kind) == 0) &served else &tile_served,
     };
 }
 pub const Case = struct {
@@ -78,6 +127,7 @@ pub const Case = struct {
             .wrong_sum => "cuda w4a8 CONTROL changed group sum",
             .narrow_sum => "cuda w4a8 CONTROL bf16 group sums",
             .narrow_epilogue => "cuda w4a8 CONTROL bf16 epilogue sums",
+            .short_k => "cuda w4a8 CONTROL tile run one input group short",
         };
         return .{ .spec = registration, .ctx = self, .vt = &vt, .control = switch (self.fault) {
             .none => null,
@@ -187,16 +237,14 @@ pub const Case = struct {
     pub fn run(self: *Case) !void {
         if (self.fill == .nonfinite) return @import("contract_w4a8_exception.zig").run(self);
         const s = self.shape;
-        var args: cuda.launch.Args = .{};
         if (self.kind == .quantize) {
             var exceptional: u32 = 0;
             try self.kernels.quantizeRows(self.rig.s, self.dx, self.dq, self.da, self.ds, s.rows, s.k, s.k + 64, self.flag, &exceptional);
             if (exceptional != 0) return error.UnexpectedExceptionalFixture;
         } else {
-            inline for (.{ self.dq, self.da, self.ds, self.weight.w, self.weight.s, self.weight.b, self.out }) |v| args.add(v);
-            const group = @max(1, @min((s.rows + 127) / 128, (12 << 20) / (128 * s.k * 2)));
-            inline for (.{ s.rows, s.n, s.k, self.weight.npad, group }) |v| args.add(@as(c_int, @intCast(v)));
-            try cuda.launch.launch(self.kernels.prefill, .{ .grid = .{ .x = @intCast((s.rows + 127) / 128 * ((s.n + 127) / 128)) }, .block = .{ .x = 256 }, .shared = cuda.w4a8.smem }, self.rig.s, &args);
+            var weight = self.weight;
+            if (self.fault == .short_k and weight.k > 64) weight.k -= 64; // the planted tile runs one group short
+            try self.kernels.launchTile(self.rig.s, tileOf(self.kind), self.dq, self.da, self.ds, weight, self.out, s.rows);
         }
         try self.rig.s.synchronize();
         if (self.fault == .guard) {
@@ -217,6 +265,17 @@ pub const Case = struct {
             const b: cuda.DeviceBuffer = .{ .d = self.rig.gpu.d, .ptr = if (self.kind == .quantize) self.ds else self.out, .len = bytes.len, .borrowed = true };
             try b.upload(0, bytes);
         }
+    }
+    /// tf_w4a8_prefill's bytes on the same inputs.
+    pub fn replaced(self: *Case) ![]const u8 {
+        const s = self.shape;
+        var tmp = try cuda.DeviceBuffer.alloc(self.rig.gpu.d, s.rows * s.n * 2);
+        defer tmp.free();
+        try self.kernels.launchTile(self.rig.s, 0, self.dq, self.da, self.ds, self.weight, tmp.ptr, s.rows);
+        try self.rig.s.synchronize();
+        const host = try self.arena.allocator().alloc(u8, s.rows * s.n * 2);
+        try tmp.download(0, host);
+        return host;
     }
     pub fn count(self: *Case) usize {
         return self.shape.rows * (if (self.kind == .quantize) self.shape.k / 64 else self.shape.n);
@@ -254,7 +313,7 @@ pub const Case = struct {
         const s = spec(self.kind);
         for (allow, want, mag, 0..) |*limit, w, m, i| {
             limit.* = if (self.fill == .stress) c.boundExact(s, w) else c.bound(s, self.shape, w, m);
-            if (self.kind == .prefill and self.fill != .stress) {
+            if (self.kind != .quantize and self.fill != .stress) {
                 const kg = self.shape.k / 64;
                 for (0..kg) |j| limit.* += 2 * @abs(@as(f64, c.fromBf16(self.scales[(i % self.shape.n) * kg + j]))) * self.xa[(i / self.shape.n) * kg + j];
             }

@@ -8,6 +8,7 @@ const LogRow = @import("logprob.zig").Row;
 const win = @import("windows.zig");
 const be = @import("backend.zig");
 const depth = @import("depth.zig");
+const ctx = @import("ctx_bucket.zig");
 const ev = @import("events.zig");
 const trail = @import("trail.zig");
 const price_log = @import("price_log.zig");
@@ -21,11 +22,41 @@ pub fn run(e: *Engine, entries: []*Stream, comptime ask: anytype) !void {
 }
 
 fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptime ask: anytype) !void {
+    var r = (try open(e, entries, independent, ask)) orelse return;
+    errdefer abort(e);
+    @import("outgrown.zig").mark(e, r.windows);
+    try e.backend.verify(r.windows, r.out);
+    try close(e, &r, independent, ask, true);
+}
+
+/// A shared round between its plan and its conclusion; its slices live in the arena that was `e.arena` at `open`.
+pub const Open = struct {
+    entries: []*Stream,
+    plans: []Plan,
+    windows: []be.Window,
+    out: []be.Verified,
+    total: u64,
+    sampled: bool,
+    calibration: bool,
+    round_ctx: u8,
+};
+
+/// A round observer's abort (attribution builds), for a round that failed after `open`.
+pub fn abort(e: *Engine) void {
+    if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.abort) |stop| stop(o.ptr);
+}
+
+/// The round's windows planned and fitted, ready to verify; null when none run (every stream paused or cut).
+pub fn open(e: *Engine, entries: []*Stream, comptime independent: bool, comptime ask: anytype) !?Open {
+    if (comptime @import("profile").round_attribution.enabled) if (e.backend.round_observer) |o| if (o.begin) |begin| begin(o.ptr, entries);
+    errdefer abort(e);
+    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) e.clock.policy(.round, @import("policy_clock.zig").roundKey(entries));
     var sampled_before = false;
     if (independent) for (entries) |s| {
         sampled_before = sampled_before or s.sampling != null;
     };
-    const measured = independent and e.rule.sharedPrice(entries.len, sampled_before) != null;
+    const ctx_before = ctx.ofStreams(entries);
+    const measured = independent and e.rule.sharedPriceAt(entries.len, ctx_before, sampled_before) != null;
     if (!measured) e.clock.start();
     try e.late.flush(e, ask);
     // An unmeasured plain price retains the original clock boundary.
@@ -47,7 +78,15 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         o.* = .{ .sampled = try a.alloc(u32, w.rows()), .drafts = try a.alloc(u32, w.rows() - 1), .rows = if (p.stream.logprobs != null) try a.alloc(LogRow, w.rows()) else &.{} };
         total += w.rows();
     }
-    if (!try @import("outgrown.zig").shared(e.backend, &plans, &windows, &out, &total)) return;
+    if (!try @import("outgrown.zig").shared(e, &plans, &windows, &out, &total)) return null;
+    return .{ .entries = entries, .plans = plans, .windows = windows, .out = out, .total = total, .sampled = sampled, .calibration = calibration, .round_ctx = ctx.ofPlans(plans) };
+}
+
+/// The verified round concluded: each window committed, heads drafted, caches kept; `timed` prices it (one in flight).
+pub fn close(e: *Engine, round: *const Open, comptime independent: bool, comptime ask: anytype, timed: bool) !void {
+    const a = e.arena.allocator();
+    const entries, const plans, const windows, const out = .{ round.entries, round.plans, round.windows, round.out };
+    const total, const sampled, const calibration, const round_ctx = .{ round.total, round.sampled, round.calibration, round.round_ctx };
     const outcomes = try a.alloc(Outcome, plans.len);
     const paths = try a.alloc([]const u32, plans.len);
     for (plans, windows, out, outcomes, paths) |p, w, o, *oc, *path| {
@@ -64,14 +103,16 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
     const whos = try a.alloc(depth.Who, heads.items.len);
     for (whos, heads.items) |*w, i| w.* = win.who(plans[i].stream);
     const budgets = try a.alloc(i64, heads.items.len);
+    const next_ctx = ctx.ofPlans(plans);
     if (calibration)
         @memset(budgets, 0)
     else if (e.cfg.allocate_shared_drafts)
         try @import("shared_drafts.zig").budgets(e, plans, heads.items, budgets)
     else if (independent)
-        try e.rule.budgetsFor(whos, win.probe(e), sampled, budgets, plans.len)
+        try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, plans.len, next_ctx)
     else
-        try e.rule.budgets(whos, win.probe(e), sampled, budgets);
+        try e.rule.budgetsForAt(whos, win.probe(e), sampled, budgets, whos.len, next_ctx);
+    if (!calibration) try @import("shared_reprobe.zig").apply(e, plans, heads.items, budgets);
     const ids = try a.alloc(ev.Value, heads.items.len);
     for (ids, heads.items) |*id, i| id.* = str(plans[i].stream.id);
     try trail.event(e, &.{ f("ev", str("budgets")), f("streams", .{ .list = ids }), f("depths", .{ .i64s = budgets }) });
@@ -92,7 +133,7 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         };
     };
     try e.backend.keep(windows, paths);
-    if (e.cfg.timed) {
+    if (timed and e.cfg.timed) {
         // the drafts budgets priced past each stream's first are no part of the round's overhead
         var steps: i64 = 0;
         for (budgets) |d| steps = if (e.cfg.draft_streams and depth.pricedBatched()) @max(steps, d - 1) else steps + @max(0, d - 1);
@@ -100,13 +141,17 @@ fn runPriced(e: *Engine, entries: []*Stream, comptime independent: bool, comptim
         try trail.event(e, &.{ f("ev", str("overhead")), f("streams", int(plans.len)), f("rows", int(total)), f("ms", ev.bits(ms)) });
         // the log covers both grant paths; only the plain guard's price observes them
         const head_ms = e.rule.pricedHeadMs(budgets);
-        if (try price_log.enabled(e)) try price_log.round(e, plans, windows, .{ .trial = calibration, .sampled = sampled, .ms = ms, .head_ms = head_ms, .heads = heads.items, .depths = budgets });
+        if (try price_log.enabled(e)) try price_log.round(e, plans, windows, .{ .trial = calibration, .sampled = sampled, .ctx_bucket = round_ctx, .ms = ms, .head_ms = head_ms, .heads = heads.items, .depths = budgets });
         if (independent) {
             var plain = total == plans.len;
             for (budgets) |d| plain = plain and d == 0;
-            try e.rule.observeSharedPrice(@intCast(plans.len), total, ms, sampled, head_ms, plain, calibration);
+            try e.rule.observeSharedPriceAt(@intCast(plans.len), round_ctx, total, ms, sampled, head_ms, plain, calibration);
         }
-        try e.rule.observeOverhead(@intCast(plans.len), total, ms, sampled, e.rule.headMs(budgets));
+        try e.rule.observeOverheadAt(@intCast(plans.len), round_ctx, total, ms, sampled, e.rule.headMs(budgets));
     }
     if (e.backend.round_observer != null) e.backend.observed(paths);
+    if (comptime @import("profile").round_attribution.enabled) if (e.clock.vtable.policy != null) {
+        e.clock.policy(.commit, @import("policy_clock.zig").roundKey(entries));
+        e.clock.policy(.done, 0);
+    };
 }

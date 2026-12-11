@@ -87,8 +87,18 @@ fn indexerHook(ctx: *anyopaque, call: cuda_layer.IndexerCall) anyerror!?cuda_lay
     const sq = sc.sqs[call.seg];
     var q_pos3: u64 = 0;
     var q_pos3_stride: usize = 0;
-    const sm_mcs: u64 = 0;
-    const sm_plen: usize = 0;
+    var sm_mcs: u64 = 0;
+    var sm_plen: usize = 0;
+    if (sq.media) |*sm| {
+        if (sc.save_last_only) {
+            sm_mcs = sm.mrope_cs.ptr;
+            sm_plen = sm.prompt_len;
+            if (call.first < sm.prompt_len) {
+                q_pos3 = sm.pos3.ptr + call.first * 4;
+                q_pos3_stride = sm.prompt_len;
+            }
+        }
+    }
     if (q_pos3 == 0 and sc.any_delta) {
         q_pos3 = m.pos3_decode_dev.ptr + sc.seg_row0[call.seg] * 4;
         q_pos3_stride = sc.total_rows;
@@ -309,11 +319,25 @@ pub fn forwardPartsInternal(m: *Model, k: *const AllKernels, s: Stream, parts: [
         try cuda.copy_source.enqueue(m.d, m.rot_pos_dev.ptr, std.mem.sliceAsBytes(m.rot_pos_host[0..rows]), s);
         try cuda.copy_source.enqueue(m.d, m.pos3_decode_dev.ptr, std.mem.sliceAsBytes(m.rot_pos_host[0 .. 3 * rows]), s);
     }
-    const prompt_pos3: u64 = 0;
-    const prompt_ld3: usize = 0;
+    var prompt_pos3: u64 = 0;
+    var prompt_ld3: usize = 0;
+    if (sqs[0].media) |*sm| {
+        if (prompt_pass and parts.len == 1 and parts[0].first < sm.prompt_len) {
+            prompt_pos3 = sm.pos3.ptr + parts[0].first * 4;
+            prompt_ld3 = sm.prompt_len;
+            var max_p: i32 = 0;
+            for (sm.pos3_host) |pv| max_p = @max(max_p, pv);
+            end = @max(end, @as(usize, @intCast(max_p + 1)));
+        }
+    }
     try m.ensureRope(k, s, end);
 
     try m.head.embed.expand(k.layer.headOps(), s, m.ids_dev.ptr, m.streams_buf.ptr, rows);
+    if (sqs[0].media) |*sm| {
+        if (prompt_pass and parts.len == 1) {
+            try sm.spliceChunk(&k.layer.mlp.rows, s, m.streams_buf.ptr, parts[0].first, rows, m.c.hidden);
+        }
+    }
     var step_ctx: StepCtx = .{
         .m = m,
         .k = k,
@@ -531,6 +555,16 @@ pub fn forwardPartsInternal(m: *Model, k: *const AllKernels, s: Stream, parts: [
         if (logits_rows == 0) p.finish(s);
     }
     for (parts, sqs[0..parts.len]) |p, sq| sq.len = p.first + p.tokens.len;
+    if (prompt_pass and parts.len == 1) {
+        if (sqs[0].media) |*sm| {
+            if (sqs[0].len >= sm.prompt_len) {
+                sqs[0].mrope_delta = sm.delta;
+                try s.synchronize();
+                sm.deinit();
+                sqs[0].media = null;
+            }
+        }
+    }
 }
 
 pub const draftDfly = @import("dfly_run.zig").draftModel;

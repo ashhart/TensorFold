@@ -19,6 +19,8 @@ const Images = struct {
 pub fn begin(b: anytype, stream: *lanes.Stream, preferred: ?usize) !fill.State {
     const prompt = stream.prompt();
     if (prompt.len == 0) return error.EmptyPrompt;
+    if (!fz.Model.inVocab(prompt) or !fz.Model.inVocab(stream.think_close)) return error.TokenOutsideVocabulary;
+    if (stream.recall) |reader| try reader.checkVocabulary(fz.VOCAB);
     if (b.by.contains(stream)) return error.PromptAlreadyStarted;
     const i = preferred orelse try b.slotFor(prompt.len, stream.max_new);
     if (b.sessions[i].used) return error.NoFreeSlot;
@@ -99,14 +101,15 @@ pub fn chunk(b: anytype, stream: *lanes.Stream, i: usize, at: u32, n: u32) !void
     if (end == prompt.len) if (sample.active(stream.sampling)) |p| {
         s.first = try sample.first(b.e, &s.m, p, @intCast(prompt.len));
     };
+    const wide = s.m.r.shape.wide();
     for (ps[0..call.parts], 0..) |p, k| {
         const span = try fill.piece(at, n, call.parts, k, prompt.len);
-        try p.mtpKeys(&s.m, span.start, prompt[span.start + 1 ..][0..span.head_rows], p.last);
-        if (span.final) Session.copy(p.last.at((span.rows - 1) * fz.WIDE * 2), s.last, fz.WIDE * 2);
+        if (s.m.has_mtp) try p.mtpKeys(&s.m, span.start, prompt[span.start + 1 ..][0..span.head_rows], p.last);
+        if (span.final) Session.copy(p.last.at((span.rows - 1) * wide * 2), s.last, wide * 2);
     }
     for (inside[0..n_in], 0..) |row, j| { // each passed mark kept from its slot (snapshot.save reads e.passed)
         const seg = marks.markSeg(ps[0..call.parts], n, row);
-        b.e.passed = .{ .at = at + row, .slot = j, .tail = .{ .b = seg.p.b.cin.b, .off = seg.p.b.cin.off + seg.row * fz.WIDE * 2 }, .hist = marks.histAt(hist0, prompt, at, row) };
+        b.e.passed = .{ .at = at + row, .slot = j, .tail = .{ .b = seg.p.b.cin.b, .off = seg.p.b.cin.off + seg.row * wide * 2 }, .hist = marks.histAt(hist0, prompt, at, row) };
         defer b.e.passed = null;
         if (stream.reuse.hook) |hook| hook.at(hook.ptr, stream, at + row);
     }
@@ -134,8 +137,10 @@ pub fn finish(b: anytype, stream: *lanes.Stream) !void {
     const s = &b.sessions[state.slot];
     if (s.m.pos != stream.prompt().len) return error.PromptIncomplete;
     if (s.m.state != 0 or s.m.state_row != 0) return error.PromptStateNotNormalized;
-    s.m.mtp.pos = stream.prompt().len - 1;
-    s.m.mtp.drafted = 0;
+    if (s.m.has_mtp) {
+        s.m.mtp.pos = stream.prompt().len - 1;
+        s.m.mtp.drafted = 0;
+    }
     const owner = state.owner;
     state.owner = null;
     dropImages(b, owner);

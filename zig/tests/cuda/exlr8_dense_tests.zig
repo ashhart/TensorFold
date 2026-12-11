@@ -109,6 +109,34 @@ fn synthetic(gpu: Gpu, k: *const K) !void {
     check.pass("{d} synthetic formats, {d} row/window pairs, {d} FP64 values; max {d:.4} of the bound", .{ cases.cases.len, pairs, bound.values, bound.max_fraction });
 }
 
+/// Partial final input chunks: decode bit-equal, rows alone equal the ordered lane reference, windows equal rows.
+fn tails(gpu: Gpu, k: *const K) !void {
+    var pairs: usize = 0;
+    for (cases.tails, 0..) |t, i| {
+        var rig: Rig = .{ .gpu = gpu };
+        defer rig.deinit();
+        const p = try cases.tail(t);
+        defer p.deinit();
+        const w = try rig.put(p.bytes);
+        const got = try a.alloc(u8, t.out * t.in * 4);
+        defer a.free(got);
+        try decode(&rig, k, w, p.job, got);
+        try cases.decodeEqual(p.m, 0, t.out, std.mem.bytesAsSlice(f32, @as([]align(4) u8, @alignCast(got))));
+        const x = try cases.inputs(t.in, 0x7A11 + i);
+        defer a.free(x);
+        const row = t.out * 4;
+        const alone = try a.alloc(u8, rows_max * row);
+        defer a.free(alone);
+        const windows = try a.alloc(u8, 136 * row);
+        defer a.free(windows);
+        try project(&rig, k, w, p.job, x, true, alone, windows);
+        try cases.laneEqual(p.m, x, alone);
+        pairs += try cases.rowsEqual(windows, alone, row);
+        check.pass("{s}: decode bit-equal, rows alone equal the ordered lane reference, windows 1-16 equal rows", .{t.name});
+    }
+    check.pass("{d} partial-chunk cases, {d} row/window pairs", .{ cases.tails.len, pairs });
+}
+
 fn rowMatrix(gpu: Gpu, k: *const K, m: dense.Matrix, want: real.Expected, bound: *cases.Check) !usize {
     var rig: Rig = .{ .gpu = gpu };
     defer rig.deinit();
@@ -199,6 +227,7 @@ pub fn run(gpu: Gpu, dir: ?[]const u8) !void {
     var k: K = .{ .dense = try cuda.exlr8.Dense.resolve(dm), .trellis = try cuda.exlr8.Kernels.resolve(tm), .s = try cuda.Stream.init(gpu.d, true) };
     defer k.s.deinit();
     try synthetic(gpu, &k);
+    try tails(gpu, &k);
     const root = dir orelse return;
     const fixture = try real.fixtureJson(a, gpu.io);
     defer fixture.deinit();

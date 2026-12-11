@@ -7,8 +7,8 @@ const slots_mod = @import("slots.zig");
 const engine_mod = @import("engine.zig");
 const taps_mod = @import("metal_dflash_taps.zig");
 const model_mod = @import("metal_dflash_model.zig");
-const selector = @import("../qwen27/dflash/selector.zig");
-const dflash_cfg = @import("../qwen27/dflash/config.zig");
+const selector = @import("dflash").selector;
+const dflash_cfg = @import("dflash").config;
 const host = @import("backend.zig");
 const source_mod = @import("metal_dflash_source.zig");
 const head_mod = @import("metal_dflash_head_depth.zig");
@@ -28,10 +28,16 @@ const draft_step_ms = 1.6;
 
 /// Where a chain's chance product stops it when TF_GLM_DRAFT_CONFIDENCE is unset on Metal.
 pub const default_confidence = 0.5;
+pub const default_max_ctx = 32768; // longer prompts draft with the MTP head
 
 /// TF_GLM_DRAFT_CONFIDENCE, read once at load: where a DFlash2 chain's chance product stops it.
 pub fn confidence() !f64 {
     return @import("sys").environment.read(f64, "TF_GLM_DRAFT_CONFIDENCE", default_confidence);
+}
+
+/// TF_GLM_DFLASH_MAX_CTX, read once at load: 0 keeps DFlash2 at every prompt length.
+pub fn maxCtx() !u64 {
+    return @import("sys").environment.read(u64, "TF_GLM_DFLASH_MAX_CTX", default_max_ctx);
 }
 
 /// Device bytes one stream's drafter context holds: its taps ring plus every layer's rolling K/V.
@@ -100,12 +106,9 @@ pub const StreamRounds = struct {
 const dflash_prior = [_]f64{ 0.85, 0.80, 0.80, 0.80, 0.80, 0.75, 0.70 };
 const sampled_rule: source_mod.Rule = .{ .first_dflash = 4 };
 
-/// Prompts past this length draft with the MTP head (the head won at 64K).
-pub const default_max_ctx = 32768;
-
 /// Which streams DFlash2 drafts for: prompts within `max_ctx`; longer prompts use the MTP head.
 pub const Policy = struct {
-    max_ctx: u64 = default_max_ctx,
+    max_ctx: u64 = default_max_ctx, // TF_GLM_DFLASH_MAX_CTX; 0 drafts with DFlash2 at every length
 
     pub fn ok(p: Policy, len: u64) bool {
         return p.max_ctx == 0 or len <= p.max_ctx;
@@ -130,11 +133,12 @@ pub const Rounds = struct {
 
     pub fn init(gpa: std.mem.Allocator, sl: *slots_mod.Slots, model: *model_mod.Model, taps: *taps_mod.Taps) !*Rounds {
         const cut = try confidence();
+        const max_ctx = try maxCtx();
         const r = try gpa.create(Rounds);
         errdefer gpa.destroy(r);
         const streams = try gpa.alloc(?*StreamRounds, sl.slots.len);
         @memset(streams, null);
-        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut };
+        r.* = .{ .gpa = gpa, .sl = sl, .model = model, .taps = taps, .streams = streams, .cut = cut, .policy = .{ .max_ctx = max_ctx } };
         return r;
     }
 
@@ -494,7 +498,7 @@ pub fn draft(b: *host.Backend, r_: *Rounds, requests: []const be.DraftRequest) a
                 head_of[head_n] = mtp_n;
                 head_n += 1;
             };
-            mtp[mtp_n] = .{ .slot = slots[k], .prompt = req.rows == null, .follow = follow, .depth = d };
+            mtp[mtp_n] = .{ .slot = slots[k], .prompt = req.rows == null, .follow = follow, .depth = d, .sampling = req.stream.sampling };
             mtp_of[k] = mtp_n;
             mtp_n += 1;
         }

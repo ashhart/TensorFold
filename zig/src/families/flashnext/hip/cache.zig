@@ -108,6 +108,9 @@ pub const Caches = struct {
     history: [2]i64,
     /// The slot these caches fill in the engine's pool (every rank's the same): a round's graph is keyed by it.
     id: u32 = 0,
+    /// A drafter's tap ring (`ringBytes` + 8-byte self-pointer descriptor at `tap_desc`); null without a drafter.
+    tap: ?hip.DeviceBuffer = null,
+    tap_desc: u64 = 0,
 
     pub fn init(
         gpa: std.mem.Allocator,
@@ -154,7 +157,43 @@ pub const Caches = struct {
         c.history = .{ eos, eos };
     }
 
+    /// Device bytes reserved for a tap ring of `ring_bytes` plus its trailing 8-byte device descriptor.
+    pub fn tapBytes(ring_bytes: usize) usize {
+        return if (ring_bytes == 0) 0 else std.mem.alignForward(usize, ring_bytes, 8) + 8;
+    }
+
+    /// Initializes stream caches and attaches a tap ring when `tap_ring_bytes` is nonzero.
+    pub fn initWithTap(
+        gpa: std.mem.Allocator,
+        d: *const hip.Runtime,
+        dims: Dims,
+        kinds: []const bool,
+        cap: usize,
+        act: hip.ops.Kind,
+        eos: i64,
+        tap_ring_bytes: usize,
+    ) !Caches {
+        var c = try init(gpa, d, dims, kinds, cap, act, eos);
+        errdefer c.deinit(gpa);
+        if (tap_ring_bytes > 0) try c.attachTap(d, tap_ring_bytes);
+        return c;
+    }
+
+    /// Allocates this stream's tap ring (`bytes`) with a trailing 8-byte device descriptor pointing to its base.
+    pub fn attachTap(c: *Caches, d: *const hip.Runtime, bytes: usize) !void {
+        if (bytes == 0 or c.tap != null) return;
+        const aligned = std.mem.alignForward(usize, bytes, 8);
+        var buf = try hip.DeviceBuffer.alloc(d, tapBytes(bytes));
+        errdefer buf.free();
+        try buf.fill8(0);
+        const base = buf.base();
+        try buf.upload(aligned, std.mem.asBytes(&base));
+        c.tap = buf;
+        c.tap_desc = base + aligned;
+    }
+
     pub fn deinit(c: *Caches, gpa: std.mem.Allocator) void {
+        if (c.tap) |*t| t.free();
         c.cin.free();
         c.window.free();
         c.mem.free();
@@ -259,8 +298,18 @@ pub const Pool = struct {
         return .{ c.mem.base(), c.window.base(), c.cin.base() };
     }
 
+    /// Drops idle pooled caches and recorded buffer addresses so later leases reallocate with current settings.
+    pub fn clear(p: *Pool, gpa: std.mem.Allocator) void {
+        for (p.slots.items) |*c| {
+            if (c.*) |*x| x.deinit(gpa);
+            c.* = null;
+        }
+        p.slots.clearRetainingCapacity();
+        p.made.clearRetainingCapacity();
+    }
+
     pub fn deinit(p: *Pool, gpa: std.mem.Allocator) void {
-        for (p.slots.items) |*c| if (c.*) |*x| x.deinit(gpa);
+        p.clear(gpa);
         p.slots.deinit(gpa);
         p.made.deinit(gpa);
     }
@@ -292,4 +341,59 @@ test "a window's snapshots hold eight rows at tp 4: the pending token and seven 
     const linear = 3 * 2560 * 4 + 12 * 128 * 128 * 4;
     try std.testing.expectEqual(@as(usize, 8 * 36 * linear), l.windowBytes());
     try std.testing.expectEqual(l.tail_bytes + 8 * (l.tail_bytes / l.tail_rows), l.cinBytes());
+}
+
+test "Pool.clear frees idle cached slots and invalidates recorded buffer identities" {
+    const State = struct {
+        var frees: usize = 0;
+        fn free(_: hip.abi.DevicePtr) callconv(.c) hip.abi.Result {
+            frees += 1;
+            return 0;
+        }
+    };
+    State.frees = 0;
+    var r: hip.Runtime = undefined;
+    r.api.hipFree = State.free;
+
+    const gpa = std.testing.allocator;
+    const Maker = struct {
+        r: *const hip.Runtime,
+        gpa: std.mem.Allocator,
+        made: usize = 0,
+        pub fn caches(m: *@This(), _: usize) !Caches {
+            m.made += 1;
+            const base = m.made * 0x10000;
+            return .{
+                .layout = undefined,
+                .slot = try m.gpa.alloc(usize, 1),
+                .linear = try m.gpa.alloc(bool, 1),
+                .mem = .{ .r = m.r, .ptr = @ptrFromInt(base + 0x1000), .len = 0 },
+                .window = .{ .r = m.r, .ptr = @ptrFromInt(base + 0x2000), .len = 0 },
+                .cin = .{ .r = m.r, .ptr = @ptrFromInt(base + 0x3000), .len = 0 },
+                .history = .{ 0, 0 },
+                .tap = if (m.made == 2) .{ .r = m.r, .ptr = @ptrFromInt(base + 0x4000), .len = 0 } else null,
+                .tap_desc = if (m.made == 2) base + 0x4008 else 0,
+            };
+        }
+    };
+
+    var pool: Pool = .{};
+    defer pool.deinit(gpa);
+    var maker: Maker = .{ .r = &r, .gpa = gpa };
+    try pool.make(gpa, 0, 64, &maker);
+    const first = pool.slots.items[0].?;
+    try std.testing.expect(pool.holds(&first));
+    try std.testing.expectEqual(@as(u64, 0), first.tap_desc);
+
+    pool.clear(gpa);
+    try std.testing.expectEqual(@as(usize, 0), pool.slots.items.len);
+    try std.testing.expectEqual(@as(usize, 0), pool.made.items.len);
+    try std.testing.expect(!pool.holds(&first));
+    try std.testing.expectEqual(@as(usize, 3), State.frees);
+
+    try pool.make(gpa, 0, 64, &maker);
+    const second = pool.slots.items[0].?;
+    try std.testing.expect(pool.holds(&second));
+    try std.testing.expect(!pool.holds(&first));
+    try std.testing.expect(second.tap_desc != 0);
 }

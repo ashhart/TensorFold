@@ -26,7 +26,7 @@ const half_served = [_]c.Shape{
     .{ .rows = parts.max_chunk, .n = Heads.half.nv * dv, .k = dk },
 };
 
-/// KR15's rank-local TPR cells mirror every full-head short-row shape at TP=2.
+/// Rank-local TPR cells mirror every full-head short-row shape at TP=2.
 const tpr_served = half_served ++ [_]c.Shape{
     .{ .rows = 1, .n = Heads.half.nv * dv, .k = dk },
     .{ .rows = 4, .n = Heads.half.nv * dv, .k = dk },

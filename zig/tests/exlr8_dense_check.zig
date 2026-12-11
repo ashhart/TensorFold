@@ -5,6 +5,7 @@ const mtl = @import("metal");
 const ex = @import("exlr8");
 const dg = @import("exlr8_metal").dense_gpu;
 const op = @import("exlr8_metal").projection;
+const pp = @import("exlr8_metal").prompt;
 const ref = @import("exlr8_ref");
 const cases = @import("exlr8_dense_cases");
 const real = @import("exlr8_dense_real");
@@ -53,7 +54,8 @@ fn project(g: *const Gpu, w: mtl.Buffer, j: ex.job.DenseJob, x: []const f32, y_f
     const row = @as(usize, j.outs) * elem;
     const groups = try ex.job.denseGroups(a, &.{j});
     defer a.free(groups);
-    const bufs = [_]mtl.Buffer{ try buffer(g.device, &[_]ex.job.DenseJob{j}), try buffer(g.device, groups), try buffer(g.device, x), try zeros(g.device, rows_max * row) };
+    // y has 32 spare outputs: encodeProject checks a 32-output view whatever the job's outs
+    const bufs = [_]mtl.Buffer{ try buffer(g.device, &[_]ex.job.DenseJob{j}), try buffer(g.device, groups), try buffer(g.device, x), try zeros(g.device, rows_max * row + 32 * elem) };
     defer for (bufs) |b| b.deinit();
     const t: dg.Tables = .{ .weights = w, .jobs = bufs[0], .groups = bufs[1], .count = groups.len };
     const alone = try a.alloc(u8, rows_max * row);
@@ -104,6 +106,54 @@ fn synthetic(g: *const Gpu, freeze: bool) !void {
         std.debug.print("PASS {s}: {d} x {d} decode bit-equal, windows 1-16 equal rows alone{s}\n", .{ c.name, c.out, c.in, if (freeze) "" else ", frozen bytes equal" });
     }
     std.debug.print("PASS {d} synthetic formats, {d} row/window pairs, {d} FP64 values; max error {e}, max {d:.4} of the bound\n", .{ cases.cases.len, pairs, check.values, check.max_error, check.max_fraction });
+}
+
+/// The prompt kernel's 16 rows of one job at once (f32 out), for the lane-order comparison.
+fn promptRows(g: *const Gpu, prompt: *const pp.Pipelines, w: mtl.Buffer, j: ex.job.DenseJob, x: []const f32) ![]u8 {
+    const groups = try ex.job.denseGroups(a, &.{j});
+    defer a.free(groups);
+    const bufs = [_]mtl.Buffer{ try buffer(g.device, &[_]ex.job.DenseJob{j}), try buffer(g.device, groups), try buffer(g.device, x), try zeros(g.device, rows_max * j.outs * 4) };
+    defer for (bufs) |b| b.deinit();
+    const cb = g.queue.commandBuffer();
+    const e = cb.compute(.serial);
+    try pp.encodeDense(prompt, e, .{ .buf = bufs[2] }, .{ .weights = w, .jobs = bufs[0], .groups = bufs[1], .count = groups.len }, .{ .buf = bufs[3] }, rows_max, j.ins, j.outs, true);
+    e.end();
+    try finish(cb);
+    return a.dupe(u8, bufs[3].contents()[0 .. rows_max * j.outs * 4]);
+}
+
+/// Partial final chunks: decode, lane rows, windows and prompt rows exact; a prompt SKIP on an M5 is a failure.
+fn tails(g: *const Gpu) !void {
+    var pairs: usize = 0;
+    var prompt: ?pp.Pipelines = pp.Pipelines.load(a, g.device) catch |err| blk: {
+        std.debug.print("SKIP the prompt kernel's partial chunks: {t}\n", .{err});
+        break :blk null;
+    };
+    defer if (prompt) |*p| p.deinit();
+    for (cases.tails, 0..) |t, i| {
+        const p = try cases.tail(t);
+        defer p.deinit();
+        const w = try buffer(g.device, p.bytes);
+        defer w.deinit();
+        const out = try zeros(g.device, t.out * t.in * 4);
+        defer out.deinit();
+        try decode(g, w, p.job, out);
+        try cases.decodeEqual(p.m, 0, t.out, out.slice(f32, t.out * t.in));
+        const x = try cases.inputs(t.in, 0x7A11 + i);
+        defer a.free(x);
+        const r = try project(g, w, p.job, x, true);
+        defer a.free(r.alone);
+        defer a.free(r.windows);
+        try cases.laneEqual(p.m, x, r.alone);
+        pairs += try cases.rowsEqual(r.windows, r.alone, t.out * 4);
+        if (prompt) |*pl| {
+            const rows = try promptRows(g, pl, w, p.job, x);
+            defer a.free(rows);
+            try cases.laneEqual(p.m, x, rows);
+        }
+        std.debug.print("PASS {s}: decode bit-equal, rows alone equal the ordered lane reference, windows 1-16 equal rows\n", .{t.name});
+    }
+    std.debug.print("PASS {d} partial-chunk cases, {d} row/window pairs, prompt kernel {s}\n", .{ cases.tails.len, pairs, if (prompt == null) "skipped" else "equal" });
 }
 
 /// A real matrix stored by row: its whole decode hashes to the reference's digest; 256 rows' projection checked.
@@ -240,6 +290,7 @@ pub fn main(init: std.process.Init) !void {
     defer g.tp.deinit();
     std.debug.print("EXLR8 dense formats on {s}\n", .{device.name()});
     try synthetic(&g, freeze);
+    try tails(&g);
     const root = init.environ_map.get("TF_EXLR8_DIR") orelse {
         std.debug.print("SKIP real matrices: set TF_EXLR8_DIR to a folder with dense/exlr8-dense-{{000,003,040,078}} and the vocab file\n", .{});
         return;

@@ -13,9 +13,12 @@ pub const causal_records = [_]M{
     .{ .name = "qwen27 prompt paged tensor q27_attn_prompt_masked_8", .threads = 256, .tg_memory = 16384, .offline = false },
 };
 
-fn build() [32]M {
+/// Both unit kinds, both layouts, every form, plain and masked.
+const built = 2 * 2 * forms.len * 2;
+
+fn build() [built]M {
     @setEvalBranchQuota(100_000);
-    var out: [32]M = undefined;
+    var out: [built]M = undefined;
     var i: usize = 0;
     for ([_]bool{ false, true }) |units| for ([_]bool{ false, true }) |paged| for (forms) |form| {
         const prefix = if (units) "q27_attn_prompt" else "q27_attn_prompt_sg";
@@ -31,6 +34,7 @@ fn build() [32]M {
             i += 1;
         }
     };
+    if (i != built) @compileError("qwen27 prompt records: the loops fill every row");
     return out;
 }
 

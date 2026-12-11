@@ -505,3 +505,7 @@ test "glm dflash: the draft's uniform is the sampler's, bit for bit, and its Gum
 fn topValue() [3]u32 {
     return .{ 7, 1, 2449117 };
 }
+
+test {
+    _ = @import("glm_dflash_one_sync_host.zig");
+}

@@ -14,6 +14,10 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
     const write = s.family.vtable.write orelse return;
     const key = imprint.Imprint.keyOf(e.tokens);
     if (im.admission.waiting(im.dir)) return;
+    // the pending mark, payload and index record are one server's at a time; another's learn in flight skips this one
+    const lock = im.tryHold();
+    if (lock == .busy) return;
+    defer if (lock == .took) im.unlock();
     finishPending(s, im) catch {
         im.admission.refuse(im.dir);
         return;
@@ -36,12 +40,12 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
         return;
     }
     const dirs = @import("lanes").learned_dirs;
-    const others = otherCandidates(s, im) catch {
+    const others: []const Other = if (im.reclaim_others) otherCandidates(s, im) catch {
         im.admission.refuse(im.dir);
         return;
-    };
+    } else &.{}; // the cap prices this identity's own directory only without --learn-reclaim-others
     defer s.gpa.free(others);
-    const used = std.math.add(u64, @max(im.total(), dirs.bytes(im.dir) catch return), dirs.totalOthers(im.root, im.dir) catch return) catch return;
+    const used = std.math.add(u64, @max(im.total(), dirs.bytes(im.dir) catch return), if (im.reclaim_others) dirs.totalOthers(im.root, im.dir) catch return else 0) catch return;
     const cap_need = (std.math.add(u64, used, payload_bytes) catch return) -| im.cap;
     const planner = @import("learned_plan.zig");
     const candidates = s.gpa.alloc(planner.Candidate, im.metas.items.len + others.len) catch return;
@@ -83,7 +87,7 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
             };
         }
     }
-    im.others = dirs.totalOthers(im.root, im.dir) catch return;
+    if (im.reclaim_others) im.others = dirs.totalOthers(im.root, im.dir) catch return;
     switch (im.admission.reserve(im.dir, disk_bytes)) {
         .quiet => return,
         .refused => return learningPaused(im),
@@ -109,6 +113,9 @@ pub fn learn(s: *Store, e: *const Entry, starts: []const u32) void {
 
 /// A planned stop: a learned write left half made is settled now, not at the next learn.
 pub fn settle(s: *Store, im: *imprint.Imprint) void {
+    const lock = im.tryHold();
+    if (lock == .busy) return; // another server's learn owns the pending mark now
+    defer if (lock == .took) im.unlock();
     finishPending(s, im) catch |err| note("learned cleanup remains pending ({s})", .{@errorName(err)});
 }
 
@@ -118,6 +125,9 @@ fn unlearnChecked(s: *Store, im: *imprint.Imprint, key: u64) !void {
     try im.remove(key);
 }
 pub fn unlearn(s: *Store, im: *imprint.Imprint, key: u64) void {
+    const lock = im.tryHold();
+    if (lock == .busy) return; // a later read that fails again forgets it
+    defer if (lock == .took) im.unlock();
     unlearnChecked(s, im, key) catch |err| note("forgetting a learned state failed ({s})", .{@errorName(err)});
 }
 fn finishPending(s: *Store, im: *imprint.Imprint) !void {

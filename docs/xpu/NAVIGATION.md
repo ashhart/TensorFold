@@ -8,7 +8,8 @@ figures, and this guide does not repeat them.
 The port serves one model, Qwen3.8-27B (`model_type` `qwen3_5`: 48 Gated DeltaNet (GDN) layers and 16 attention
 layers, the pattern being "every fourth layer is attention"), straight over **Level Zero** (loaded with `dlopen`, no
 C header, no SYCL, no PyTorch). All GPU code is OpenCL C compiled offline by `ocloc`, plus GEMMs generated as ISA by
-nGEN, and is embedded in the executables.
+nGEN, and is embedded in the executables. Inkling 2 Mini's attention kernels and contract are in the tree too (section
+1), but its open refuses until its engine lands.
 
 ## 1. Where things are
 
@@ -26,6 +27,11 @@ nGEN, and is embedded in the executables.
 | [`zig/src/xpu/qwen27_main.zig`](../../zig/src/xpu/qwen27_main.zig) | The `xpu-qwen27` test and profiling executable. |
 | [`zig/src/native/xpu.zig`](../../zig/src/native/xpu.zig) | The server's entry point for the XPU engine (`open`), the lane host's setup and the prompt cache's hooks. |
 | [`zig/src/native/xpu_lanes.zig`](../../zig/src/native/xpu_lanes.zig) | The **lane host** backend (`--parallel N`): slots, shared rounds, lone driver, structured output. |
+| [`zig/kernels/xpu/inkling2/attention.cl`](../../zig/kernels/xpu/inkling2/attention.cl), `attention_body.h`, `attention_common.h` | Inkling 2 Mini's attention (not served yet): `ink2_prep`, `ink2_rel_table`, `ink2_attn`, `ink2_attn_pq` (DPAS chunk partials) and `ink2_merge` (ordered fold, sink, gate). |
+| [`zig/src/families/inkling2/xpu_attention.zig`](../../zig/src/families/inkling2/xpu_attention.zig), `xpu_attention_test.zig` | The launch plan of those kernels (segments, tiles, chunks, partial windows) over a device, and its host tests with a stand-in launcher. |
+| [`zig/src/families/inkling2/xpu.zig`](../../zig/src/families/inkling2/xpu.zig), [`zig/src/native/xpu_inkling2.zig`](../../zig/src/native/xpu_inkling2.zig) | The Inkling 2 Mini row of the lane host's table: it names the model and refuses to open until the engine lands. |
+| [`zig/tests/xpu/contract_inkling2_{rows,prep,fill,dev}.zig`](../../zig/tests/xpu), `zig/kernels/xpu/contract_inkling2_{upstream,controls}.cl` | The attention's kernel contract on the card: float64 and frozen-baseline comparisons, the planted controls, and their inputs. |
+| [`zig/src/core/contract/xe2_dpas.zig`](../../zig/src/core/contract/xe2_dpas.zig), `xe2_dpas_cases.zig`, [`zig/tests/xpu/xe2_dpas_check.zig`](../../zig/tests/xpu/xe2_dpas_check.zig), `zig/kernels/xpu/xe2_dpas.cl` | The Xe2 DPAS arithmetic as a host model, its corpus, and the checker that runs the card's DPAS against it. |
 | [`zig/kernels/xpu/qwen27/*.cl`](../../zig/kernels/xpu/qwen27) | OpenCL C kernels (section 5); `glue.cl` includes `glue_attn.cl` and `glue_quant.cl`. |
 | [`zig/tools/xpu/w4_ngen.cpp`](../../zig/tools/xpu/w4_ngen.cpp), `w4_prompt.hpp`, `w4a8_prompt.hpp` | nGEN generator of the prompt GEMMs (section 8). |
 | [`zig/tools/xpu/rotate_w4.py`](../../zig/tools/xpu/rotate_w4.py) | Converter to Hadamard-rotated int4 weights (see the [recipe](RECIPE-qwen38-27b-b70.md)). |
@@ -33,8 +39,9 @@ nGEN, and is embedded in the executables.
 | [`tools/xpu/`](../../tools/xpu) | Quality studies: `a8_study.py` (W4A8), `head_study.py` (the requantized output head). |
 | [`tools/bench_openai.py`](../../tools/bench_openai.py), [`tools/bench_concurrent.py`](../../tools/bench_concurrent.py) | Server benches; `bench_concurrent.py --alone --serial` also checks the bit-for-bit contracts end to end. |
 
-The port modifies no core file: it plugs into the core's lane host and its lone driver (`Lone.resumes`) as they
-are; `build.zig` only adds the XPU steps.
+The serving path modifies no core file: it plugs into the core's lane host and its lone driver (`Lone.resumes`) as they
+are. The Inkling 2 kernel contract does touch the core's contract code (`core/contract.zig`, `inkling2_attn_ref.zig`,
+`xpu_records.zig`, the `xe2_dpas*` files), and `build.zig` and `zig/build/` add the XPU and contract steps.
 
 ## 2. Building
 
@@ -281,7 +288,7 @@ of the user-facing options; this table says where each is read.
 | Variable | Read in | Meaning |
 |---|---|---|
 | `XPU_CHUNK` | `Runner.init` | Prompt rows per forward (1 024; a multiple of 64). |
-| `XPU_TREE`, `XPU_BLOCK` | `native/xpu.zig`, `qwen27_main.zig` | Tree nodes per round (server 15; the test runner 0, i.e. chains) and drafter block rows (8). |
+| `XPU_TREE`, `XPU_BLOCK` | `native/xpu.zig`, `qwen27_main.zig` | Tree nodes per round (server: the most a lone stream may draft, 15; the test runner 0, i.e. chains) and drafter block rows (8). |
 | `XPU_PREFILL_INT8`, `XPU_PREFILL_INT4`, `XPU_PREFILL_INT4_SITES` | `Runner.init` | W4A8 and W4A4 prompt GEMMs (local options; W4A4 needs W4A8 and rotated weights, else `Int4NeedsRotatedWeightsAndInt8`). |
 | `XPU_KV_INT8` | `Runner.init` | int8 K/V cache. |
 | `XPU_PROFILE` | `Runner.init` | GPU time per kernel (timestamp events), printed by `profReport` after the prompt and the decode (test runner). |

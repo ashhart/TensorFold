@@ -1,14 +1,25 @@
 //! The source compiler check covers every runtime library and all generated operator controls.
 const std = @import("std");
 const cfg = @import("config.zig");
-pub const Entry = struct { name: []const u8, text: []const u8 };
+/// `std` is the language a runtime library compiles under when it is not MLX's (the build's default).
+pub const Entry = struct { name: []const u8, text: []const u8, std: ?[]const u8 = null };
 fn add(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8) !void {
+    return addStd(a, list, name, text, null);
+}
+fn addStd(a: std.mem.Allocator, list: *std.ArrayList(Entry), name: []const u8, text: []const u8, language: ?[]const u8) !void {
     try @import("metal_control.zig").audit(text);
-    for (list.items) |item| if (std.mem.eql(u8, item.text, text)) return;
-    try list.append(a, .{ .name = name, .text = text });
+    for (list.items) |item| if (std.mem.eql(u8, item.text, text) and std.mem.eql(u8, item.std orelse "", language orelse "")) return;
+    try list.append(a, .{ .name = name, .text = text, .std = language });
 }
 pub fn generate(a: std.mem.Allocator) ![]const Entry {
     var list: std.ArrayList(Entry) = .empty;
+    try add(a, &list, "exlr8-core", @import("metal_exlr8.zig").source);
+    try add(a, &list, "exlr8-jobs", @import("metal_exlr8.zig").jobs_source);
+    try add(a, &list, "dflash2-scalar", @import("metal_dflash2_source.zig").text);
+    try add(a, &list, "dflash2-q8", @import("metal_dflash2_nax.zig").q8_source);
+    try add(a, &list, "dflash2-q6-nax", @import("metal_dflash2_nax.zig").q6_nax_source);
+    try add(a, &list, "dflash2-shared-ops", @embedFile("../../../kernels/metal/core/draft_ops.metal"));
+    try add(a, &list, "dflash2-shared-topk", @embedFile("../../../kernels/metal/core/bf16_topk.metal"));
     const empty = struct {};
     const projection = @import("../../core/weight_only_metal_impl.zig").Adapter(empty, empty);
     const activation = @import("../../core/hc_activation_metal_impl.zig").Adapter(empty, empty);
@@ -16,11 +27,25 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
     const weight = @embedFile("../../../kernels/metal/core/weight_only.h");
     const act = @embedFile("../../../kernels/metal/core/hc_activation.h");
     for ([_]bool{ false, true }) |controls| {
-        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, @embedFile("../../../kernels/metal/core/weight_only.metal"), controls));
+        try add(a, &list, try std.fmt.allocPrint(a, "projection-{d}", .{@intFromBool(controls)}), try projection.source(a, weight, (@embedFile("../../../kernels/metal/core/weight_only.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast_math.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_fast.metal") ++ @embedFile("../../../kernels/metal/core/weight_only_argmax.metal")), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "activation-{d}", .{@intFromBool(controls)}), try activation.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_activation.metal"), controls));
         try add(a, &list, try std.fmt.allocPrint(a, "pointwise-{d}", .{@intFromBool(controls)}), try pointwise.source(a, weight, act, @embedFile("../../../kernels/metal/core/hc_pointwise.metal"), controls));
     }
     for (0..3) |i| try add(a, &list, try std.fmt.allocPrint(a, "draw-{d}", .{i}), try @import("metal_draw.zig").source(a, i, @import("../flashnext/replay_glue_source.zig").text));
+    try add(a, &list, "draw-penalty", @import("metal_draw.zig").penalty_source);
+    // TFP6 experts: NAX (MLX's language), the batched and block libraries under Metal 3.1, and both routers.
+    const tfq6 = @import("metal_tfq6_sources.zig");
+    try add(a, &list, "tfq6-nax", tfq6.source);
+    try addStd(a, &list, "tfq6-metal31", tfq6.source, "metal3.1");
+    try addStd(a, &list, "tfq6-blocks-metal31", tfq6.block_source, "metal3.1");
+    try add(a, &list, "moe-route", @import("limits_sources.zig").moe_source);
+    try add(a, &list, "moe-route-group", tfq6.group_source);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| try addStd(a, &list, try std.fmt.allocPrint(a, "tfq6-blocks-{t}-metal31", .{control}), try blocks.text(a, control), "metal3.1");
+    const limits = @import("limits_sources.zig");
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "moe-route-group-{t}", .{control}), try limits.moeGroup(a, @backingInt(control)));
+    try add(a, &list, "loop4hc", @import("metal_loop4hc.zig").source());
+    try add(a, &list, "hc-cascade", @import("metal_hc_cascade.zig").source());
     for (0..2) |geometry| {
         var problem: cfg.Problem = .{};
         var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &problem);
@@ -44,7 +69,9 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
             const gdn = try @import("metal_gdn.zig").source(a, c.key_heads, c.value_heads, gate);
             for (std.enums.values(@import("gdn_control_source.zig").Control)) |control| try add(a, &list, try std.fmt.allocPrint(a, "gdn-{d}-{t}-{t}", .{ geometry, gate, control }), try @import("gdn_control_source.zig").metal(a, gdn, control));
         }
-        const qsa = try @import("metal_attention_source.zig").source(a, .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget });
+        const qsa_g: @import("cuda_attention.zig").Geometry = .{ .heads = c.heads, .kv = c.kv_heads, .rotary = c.rotary, .index_heads = c.index_heads, .index_dim = c.index_dim, .ratio = c.index_ratio, .top = c.index_budget };
+        const qsa = try @import("metal_attention_source.zig").source(a, qsa_g);
+        try add(a, &list, try std.fmt.allocPrint(a, "qsa-mrope-{d}", .{geometry}), try @import("metal_attention_source.zig").mropeSource(a, qsa_g));
         const control = @import("qsa_control_source.zig");
         for (std.enums.values(control.Control)) |fault| {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-front-{d}-{t}", .{ geometry, fault }), try control.frontend(a, qsa, fault));
@@ -53,5 +80,38 @@ pub fn generate(a: std.mem.Allocator) ![]const Entry {
             try add(a, &list, try std.fmt.allocPrint(a, "qsa-attention-{d}-{t}", .{ geometry, fault }), try control.attention(a, qsa, fault));
         }
     }
+    try add(a, &list, "moe", @import("moe_metal.zig").source);
+    try add(a, &list, "bf16-proj", @import("metal_bf16.zig").source);
+    try add(a, &list, "bf16-nax", @import("metal_bf16.zig").nax_source);
+    try add(a, &list, "q8-proj", @import("metal_q8.zig").source);
+    try add(a, &list, "gdn-fast", @import("metal_gdn.zig").fast_source);
+    try add(a, &list, "gdn-chunk-nax", @import("metal_gdn.zig").chunk_nax_source);
+    try add(a, &list, "qsa-flash-nax", @import("metal_attention.zig").flash_nax_source);
+    try add(a, &list, "moe-exl3", @import("metal_exl3_nax.zig").source);
+    try add(a, &list, "moe-exl3-nax", @import("metal_exl3_nax.zig").nax_source);
     return list.toOwnedSlice(a);
+}
+
+test "Qwen4 Metal inventory: every block and grouped-router control keeps its compiler standard" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = try generate(a);
+    const blocks = @import("metal_tfq6_block_controls.zig");
+    for (std.enums.values(blocks.Control)) |control| {
+        const text = try blocks.text(a, control);
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and std.mem.eql(u8, entry.std orelse "", "metal3.1")) found = true;
+        }
+        try std.testing.expect(found);
+    }
+    for (std.enums.values(@import("moe_contract.zig").Control)) |control| {
+        const text = try @import("limits_sources.zig").moeGroup(a, @backingInt(control));
+        var found = false;
+        for (entries) |entry| {
+            if (std.mem.eql(u8, entry.text, text) and entry.std == null) found = true;
+        }
+        try std.testing.expect(found);
+    }
 }

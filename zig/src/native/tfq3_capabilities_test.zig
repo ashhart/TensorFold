@@ -25,3 +25,12 @@ test "Metal capabilities: tfq3 is offered for qwen4_exp, glm5_next, and inkling2
         try std.testing.expect(kept);
     }
 }
+
+test "Metal capabilities: Qwen4 EXLR8 joins the release owner beside the unchanged affine formats" {
+    for (native_metal.families) |f| if (std.mem.eql(u8, f.model_type, "qwen4_exp")) {
+        var found = false;
+        for (f.formats) |format| found = found or std.mem.eql(u8, format, "exlr8");
+        return std.testing.expect(found);
+    };
+    return error.MissingQwen4Family;
+}

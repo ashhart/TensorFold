@@ -26,6 +26,7 @@ pub const loadSwigluMoeLayer = weights_moe.loadSwigluMoeLayer;
 pub const packQkExperts = weights_moe.packQkExperts;
 pub const quantizeEmbedBf16 = weights_pack.quantizeEmbedBf16;
 pub const packInto = weights_pack.packInto;
+pub const qk4MoeDimsOk = weights_pack.qk4MoeDimsOk;
 pub const detectTensorSpec = weights_pack.detectTensorSpec;
 pub const measureLinear = weights_pack.measureLinear;
 pub const packAffineConcat = weights_pack.packAffineConcat;
@@ -460,7 +461,7 @@ pub fn copyInto(buf: Buffer, off: *usize, src: []const u8) BufferRef {
     return buf.view(start);
 }
 
-pub fn copyNormBf16(buf: Buffer, off: *usize, t: st.Tensor, add_one: bool) BufferRef {
+pub fn copyNormBf16(buf: Buffer, off: *usize, t: st.Tensor, add_one: bool) !BufferRef {
     if (!add_one and t.dtype == .bf16) return copyInto(buf, off, t.bytes);
     const start = off.*;
     const n = t.elemCount();
@@ -479,13 +480,13 @@ pub fn copyNormBf16(buf: Buffer, off: *usize, t: st.Tensor, add_one: bool) Buffe
         const src = t.asSlice(f32);
         for (dst, src) |*d, s| d.* = f32ToBf16(s + delta);
     } else {
-        @panic("Unsupported norm dtype");
+        return error.InvalidCheckpoint;
     }
     off.* += align64(n * 2);
     return buf.view(start);
 }
 
-pub fn copyAsF32(buf: Buffer, off: *usize, t: st.Tensor) BufferRef {
+pub fn copyAsF32(buf: Buffer, off: *usize, t: st.Tensor) !BufferRef {
     const start = off.*;
     const n = t.elemCount();
     const dst = @as([*]f32, @ptrCast(@alignCast(buf.ptr + start)))[0..n];
@@ -499,7 +500,7 @@ pub fn copyAsF32(buf: Buffer, off: *usize, t: st.Tensor) BufferRef {
             d.* = @bitCast(bits);
         }
     } else {
-        @panic("Unsupported A_log dtype");
+        return error.InvalidCheckpoint;
     }
     off.* += align64(n * 4);
     return buf.view(start);
@@ -534,14 +535,14 @@ pub fn getQuantLayer(ckpt: *const st.Checkpoint, ts_opt: ?*const tfq3_mod.Store,
     const w = try ckpt.get(std.fmt.bufPrint(buf, "{s}layers.{d}.{s}.weight", .{ prefix, layer, mod }) catch return error.NameTooLong);
     const s = ckpt.getOptional(std.fmt.bufPrint(&b1, "{s}layers.{d}.{s}.scales", .{ prefix, layer, mod }) catch return error.NameTooLong);
     const b = ckpt.getOptional(std.fmt.bufPrint(&b2, "{s}layers.{d}.{s}.biases", .{ prefix, layer, mod }) catch return error.NameTooLong);
-    std.debug.assert(w.shape[0] == expected_n);
+    if (w.rank == 0 or w.shape[0] != expected_n) return error.InvalidCheckpoint;
     return .{ .w = w, .s = s, .b = b, .n = expected_n };
 }
 
-pub fn copyTensorAsBf16Into(buf: Buffer, off: *usize, t: st.Tensor) BufferRef {
+pub fn copyTensorAsBf16Into(buf: Buffer, off: *usize, t: st.Tensor) !BufferRef {
     const start = off.*;
     const byte_len = t.elemCount() * 2;
-    copyRawAsBf16(buf.ptr + start, t);
+    try copyRawAsBf16(buf.ptr + start, t);
     off.* += align64(byte_len);
     return buf.view(start);
 }
@@ -571,3 +572,26 @@ pub inline fn readScalarAsF32(t: st.Tensor, idx: usize) f32 {
 //         * `feed_forward.shared_down_proj` [S, H] -> BF16 [H, S]
 //     - Zero-copy `moe_L{ll}.tffp5` (2-projection Ergo routed experts `e{eee}.up` + `e{eee}.down`)
 // ============================================================================
+
+test "weight loaders refuse unsupported tensor dtypes" {
+    var mem: [4096]u8 align(64) = @splat(0);
+    const buf = mtl.Buffer{ .id = undefined, .gpu_addr = 0, .ptr = &mem, .len = mem.len };
+    var raw: [8]u8 = @splat(0);
+    const bad = st.Tensor{ .bytes = &raw, .dtype = .other, .shape = .{ 2, 2, 0, 0, 0, 0 }, .rank = 2 };
+    var off: usize = 0;
+    const rq = RawQuant{ .w = bad, .n = 2 };
+    try std.testing.expectError(error.InvalidCheckpoint, weights_pack.packBf16Concat(buf, &off, &.{rq}, 2, 2));
+    off = 0;
+    try std.testing.expectError(error.InvalidCheckpoint, copyNormBf16(buf, &off, bad, false));
+    off = 0;
+    try std.testing.expectError(error.InvalidCheckpoint, copyAsF32(buf, &off, bad));
+}
+
+test "qk4 MoE dims gate accepts divisible and refuses odd dims" {
+    try std.testing.expect(qk4MoeDimsOk(4096, 4096));
+    try std.testing.expect(qk4MoeDimsOk(1856, 4096));
+    try std.testing.expect(!qk4MoeDimsOk(100, 4096));
+    try std.testing.expect(!qk4MoeDimsOk(4096, 100));
+    try std.testing.expect(!qk4MoeDimsOk(32, 64));
+    try std.testing.expect(!qk4MoeDimsOk(0, 0));
+}

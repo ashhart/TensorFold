@@ -3,6 +3,7 @@ const std = @import("std");
 
 /// Each contract reference joins test-cuda-host and its own step; none needs a GPU.
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, step: *std.Build.Step) void {
+    @import("qmmf_exact_host.zig").steps(b, cuda, mods.core, step);
     const mhc = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/cuda/mhc_ref.zig"),
         .target = host,
@@ -14,6 +15,26 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
         .target = host,
     }) }));
     step.dependOn(&mhc_sig.step);
+    const loop_ref = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/loop_ref.zig"),
+        .target = host,
+        .optimize = .debug,
+    }) }));
+    step.dependOn(&loop_ref.step);
+    const loop_sig = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/cuda/loop_sig.zig"),
+        .target = host,
+    }) }));
+    step.dependOn(&loop_sig.step);
+    const loop_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_loop.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-loop-contract-host", "Loop contract FP32 bit comparisons without a GPU").dependOn(&loop_contract.step);
+    step.dependOn(&loop_contract.step);
     const mhc_sums = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_mhc_sums.zig"),
         .target = host,
@@ -55,6 +76,16 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     step.dependOn(&utility_contract.step);
     const flash_contract = b.step("test-flashnext-contract-host", "Flash Next contract stress and rounding references without a GPU");
     flash_contract.dependOn(&writeback_contract.step);
+    const roce_sum = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_roce_sum_host.zig"),
+        .target = host,
+        .optimize = .debug,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-flashnext-roce-sum-contract-host", "Flash Next TP2 roce_sum_f32's record, cases, oracle and controls").dependOn(&roce_sum.step);
+    step.dependOn(&roce_sum.step);
+    flash_contract.dependOn(&roce_sum.step);
     flash_contract.dependOn(&utility_contract.step);
     const row_best_contract = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/cuda/contract_row_best_ref.zig"),
@@ -84,6 +115,15 @@ pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Mod
     }) }));
     b.step("test-moss-contract-host", "MOSS-Image contract references' float64 silu against fp32 expf, no GPU").dependOn(&moss_contract.step);
     step.dependOn(&moss_contract.step);
+    const tfq3_mma = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/contract_tfq3_mma_host.zig"),
+        .target = host,
+        .optimize = .safe,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = mods.core } },
+    }) }));
+    b.step("test-tfq3-mma-contract-host", "TFQ3 MMA MoE contract decode, plans, intervals and stress sums without a GPU").dependOn(&tfq3_mma.step);
+    step.dependOn(&tfq3_mma.step);
     const reference_step = b.step("test-cuda-reference", "CUDA's FP64 comparison with CPU-only readback (no GPU)");
     const projection_step = b.step("test-cuda-projection-fixture", "Projection fixture dispatch controls with CPU-only CUDA calls");
     for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {

@@ -3,10 +3,21 @@ const std = @import("std");
 const cuda = @import("cuda");
 const lanes = @import("lanes");
 const vision = @import("qwen_cuda.zig");
-pub const Limits = struct { image_tokens: u32 = 4096, max_images: u32 = 4 };
+/// A request's images, and its videos when the family reads them (0 videos: images only).
+pub const Limits = struct { image_tokens: u32 = 4096, max_images: u32 = 4, video_tokens: u32 = 0, max_videos: u32 = 0, max_frames: u32 = 0 };
 pub fn checkLimits(l: Limits) !void {
     if (l.image_tokens == 0 or l.image_tokens > 4096 or l.max_images == 0 or l.max_images > 64)
         return error.BadImageLimits;
+    if (l.video_tokens > 262144 or l.max_videos > 16 or l.max_frames > @import("core").qwen_vl.video.max_frames)
+        return error.BadImageLimits;
+}
+/// Spans a prompt may hold: its images, then a span for each pair of a video's frames.
+pub fn maxRuns(l: Limits) usize {
+    return l.max_images + @as(usize, l.max_videos) * ((l.max_frames + 1) / 2);
+}
+/// Rows a prompt may hold: its images' and its videos'.
+pub fn maxRows(l: Limits) usize {
+    return @as(usize, l.image_tokens) + l.video_tokens;
 }
 pub const Run = extern struct {
     at: u32,
@@ -28,17 +39,17 @@ pub const Plan = struct {
     rows: usize,
     pub fn init(a: std.mem.Allocator, n: usize, runs: []const Run, limits: Limits) !Plan {
         try checkLimits(limits);
-        if (n == 0 or n > std.math.maxInt(i32) / 3 or runs.len == 0 or runs.len > limits.max_images)
+        if (n == 0 or n > std.math.maxInt(i32) / 3 or runs.len == 0 or runs.len > maxRuns(limits))
             return error.BadImageCount;
         var end: usize = 0;
         var rows: usize = 0;
         for (runs) |r| {
             if (r.gh == 0 or r.gw == 0 or r.gh > 4096 or r.gw > 4096 or r.gh % 2 != 0 or r.gw % 2 != 0 or
-                r.patches() > vision.max_patches or r.tokens() > limits.image_tokens) return error.BadImageGrid;
+                r.patches() > vision.max_patches or r.tokens() > @max(limits.image_tokens, limits.video_tokens)) return error.BadImageGrid;
             if (r.at == 0 or r.at <= end or r.at >= n or r.tokens() >= n - r.at) return error.BadImagePlaceholders;
             end = r.at + r.tokens();
             rows += r.tokens();
-            if (rows > limits.image_tokens) return error.BadImageGrid;
+            if (rows > maxRows(limits)) return error.BadImageGrid;
         }
         const rr = try a.dupe(Run, runs);
         errdefer a.free(rr);
@@ -55,26 +66,39 @@ pub const Plan = struct {
     }
 };
 
+/// The plan for `images` in `ids`: each span all image tokens, or all video tokens (a pair of a video's frames).
 pub fn placeholders(a: std.mem.Allocator, c: vision.Config, ids: []const u32, images: []const lanes.stream.Image, l: Limits) !Plan {
     try checkLimits(l);
-    if (images.len == 0 or images.len > l.max_images) return error.BadImageCount;
-    var runs: [64]Run = undefined;
-    for (images, 0..) |im, i| runs[i] = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
-    var p = try Plan.init(a, ids.len, runs[0..images.len], l);
+    if (images.len == 0 or images.len > maxRuns(l)) return error.BadImageCount;
+    const runs = try a.alloc(Run, images.len);
+    defer a.free(runs);
+    for (images, runs) |im, *r| r.* = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
+    var p = try Plan.init(a, ids.len, runs, l);
     errdefer p.deinit();
+    const video = if (l.max_videos > 0) c.video_token else null;
     var j: usize = 0;
+    var pictures: usize = 0;
+    var picture_rows: usize = 0;
+    var video_rows: usize = 0;
     for (ids, 0..) |id, at| {
-        if (c.video_token) |video| if (id == video) return error.QwenVideoUnsupported;
+        if (c.video_token) |v| if (id == v and video == null) return error.QwenVideoUnsupported;
         if (j < p.runs.len and at == p.runs[j].at) {
             const r = p.runs[j];
             const im = images[j];
             if (im.tokens != r.tokens() or im.pixels.len != r.patches() * vision.patch_width) return error.BadImagePatches;
             if (ids[at - 1] != c.vision_start or ids[at + r.tokens()] != c.vision_end) return error.BadImagePlaceholders;
-            for (ids[at..][0..r.tokens()]) |x| if (x != c.image_token) return error.BadImagePlaceholders;
+            const mark = if (video != null and id == video.?) video.? else c.image_token;
+            for (ids[at..][0..r.tokens()]) |x| if (x != mark) return error.BadImagePlaceholders;
+            if (mark == c.image_token) {
+                pictures += 1;
+                picture_rows += r.tokens();
+            } else video_rows += r.tokens();
             j += 1;
         }
-        if (id == c.image_token and p.src[at] < 0) return error.BadImagePlaceholders;
+        if ((id == c.image_token or (video != null and id == video.?)) and p.src[at] < 0) return error.BadImagePlaceholders;
     }
+    if (pictures > l.max_images) return error.BadImageCount;
+    if (picture_rows > l.image_tokens or video_rows > l.video_tokens) return error.BadImageGrid;
     return p;
 }
 
@@ -202,4 +226,30 @@ test "an image plan bounds its grids, counts and limits, and lays out interleave
     try std.testing.expectError(error.BadImageCount, Plan.init(a, 20, &.{ .{ .at = 2, .gh = 2, .gw = 2 }, .{ .at = 8, .gh = 2, .gw = 2 } }, .{ .max_images = 1 }));
     try std.testing.expectError(error.BadImageLimits, checkLimits(.{ .max_images = 65 }));
     try std.testing.expectError(error.BadImageLimits, checkLimits(.{ .image_tokens = 4097 }));
+}
+
+test "placeholders take video pairs beside images within each kind's limits, and refuse videos when they are off" {
+    const a = std.testing.allocator;
+    const c: vision.Config = .{ .hidden = 1152, .heads = 16, .depth = 27, .intermediate = 4304, .out_hidden = 2048, .image_token = 50, .video_token = 51, .vision_start = 52, .vision_end = 53 };
+    const wide = try a.alloc(f32, 8 * vision.patch_width);
+    defer a.free(wide);
+    @memset(wide, 0);
+    const px = wide[0 .. 4 * vision.patch_width];
+    // one image at 1, then one video pair at 4: each span is one token between its markers
+    const ids = [_]u32{ 52, 50, 53, 52, 51, 53, 7 };
+    const both = [_]lanes.stream.Image{ .{ .pixels = px, .gh = 2, .gw = 2, .at = 1, .tokens = 1 }, .{ .pixels = px, .gh = 2, .gw = 2, .at = 4, .tokens = 1 } };
+    const on: Limits = .{ .image_tokens = 1, .max_images = 1, .video_tokens = 1, .max_videos = 1, .max_frames = 2 };
+    var p = try placeholders(a, c, &ids, &both, on);
+    defer p.deinit();
+    try std.testing.expectEqualSlices(i32, &.{ -1, 0, -1, -1, 1, -1, -1 }, p.src);
+    try std.testing.expectError(error.QwenVideoUnsupported, placeholders(a, c, &ids, &both, .{ .image_tokens = 2, .max_images = 2 }));
+    try std.testing.expectError(error.BadImageGrid, placeholders(a, c, &ids, &both, .{ .image_tokens = 1, .max_images = 1, .video_tokens = 0, .max_videos = 1, .max_frames = 2 }));
+    const two = [_]u32{ 52, 50, 53, 52, 50, 53, 7 };
+    try std.testing.expectError(error.BadImageCount, placeholders(a, c, &two, &both, on));
+    // a span mixing image and video tokens
+    const mixed = [_]lanes.stream.Image{.{ .pixels = wide, .gh = 2, .gw = 4, .at = 1, .tokens = 2 }};
+    const roomy: Limits = .{ .image_tokens = 2, .max_images = 1, .video_tokens = 2, .max_videos = 1, .max_frames = 2 };
+    try std.testing.expectError(error.BadImagePlaceholders, placeholders(a, c, &.{ 52, 50, 51, 53, 7 }, &mixed, roomy));
+    try std.testing.expectError(error.BadImageLimits, checkLimits(.{ .max_videos = 17 }));
+    try std.testing.expectEqual(@as(usize, 2), maxRuns(on));
 }

@@ -9,6 +9,7 @@ const reads = [_]struct { root: []const u8, files: []const []const u8 }{
         "zig/tests/fixtures/picture/edges.json",
         "zig/tests/fixtures/picture/trns.json",
         "zig/tests/fixtures/picture/webp.json",
+        "zig/tests/fixtures/fitq_golden/drafter.fitq",
     } },
     .{ .root = "zig/src/core/exlr8_oracle_test.zig", .files = &.{
         "zig/tests/fixtures/exl3_oracle.bin",

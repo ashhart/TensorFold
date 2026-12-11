@@ -9,10 +9,12 @@ const cfg = @import("cuda_dflash2_config.zig");
 const weights = @import("cuda_dflash2_weights.zig");
 const ops = @import("cuda_dflash2_ops.zig");
 const sys = @import("sys");
+const round_costs = @import("cuda_round_costs.zig");
 
 const dr = lanes.drafter;
 const Stream = lanes.Stream;
-const draft_prior = [_]f64{ 0.85, 0.80, 0.75, 0.70, 0.65, 0.60, 0.55 };
+/// Inkling 2 Mini's served acceptance by depth (c2/c3 price logs); a higher guess priced c3 drafts that lost.
+const draft_prior = [_]f64{ 0.60, 0.65, 0.62, 0.60, 0.57, 0.54, 0.50 };
 fn nowMs() f64 {
     var ts: sys.c.timespec = undefined;
     _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &ts);
@@ -128,7 +130,7 @@ const Lane = struct {
     held: [cfg.block_size - 1]u32 = @splat(0),
     held_len: u32 = 0,
 
-    fn init(d: *const cuda.Driver) !Lane {
+    fn init(d: *const cuda.Driver, stream: cuda.Stream) !Lane {
         var l: Lane = undefined;
         var made: usize = 0;
         errdefer for (0..made) |i| {
@@ -144,6 +146,11 @@ const Lane = struct {
             l.v[i] = try cuda.DeviceBuffer.alloc(d, cfg.ring_size * cfg.kv_width * 2);
             errdefer l.v[i].free();
             made += 1;
+        }
+        errdefer cuda.completion.drain(d, stream, "DFlash2 context initialization did not drain");
+        for (l.k, l.v) |key, value| {
+            try key.fill8(0, stream.handle);
+            try value.fill8(0, stream.handle);
         }
         return l;
     }
@@ -185,6 +192,10 @@ pub const Drafter = struct {
     used: [engine.max_slots]bool = @splat(false),
     reserved: usize = 0,
     step_ms: f64 = 0,
+    io: std.Io,
+    shared: [round_costs.widths.len]lanes.config.Cost = undefined, // the target's verify forwards by total rows
+    n_shared: usize = 0, // none timed: shared rounds decode plain
+    hold: [1]lanes.hold_price.HoldCost = undefined, // one stream's block pass, sync and download: holds run serial
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, target_kernels: *const engine.Kernels, s: cuda.Stream, dir: []const u8) !*Drafter {
         const c = try cfg.readConfig(gpa, io, dir, &target.w.c);
@@ -199,7 +210,7 @@ pub const Drafter = struct {
         errdefer scratch.deinit();
         const d = try gpa.create(Drafter);
         errdefer gpa.destroy(d);
-        d.* = .{ .gpa = gpa, .target = target, .target_kernels = target_kernels, .s = s, .config = c, .loaded = loaded, .kernels = kernels, .scratch = scratch };
+        d.* = .{ .gpa = gpa, .target = target, .target_kernels = target_kernels, .s = s, .config = c, .loaded = loaded, .kernels = kernels, .scratch = scratch, .io = io };
         errdefer d.contexts.deinit(gpa);
         try d.reserve(1);
         errdefer for (&d.lanes) |*lane| if (lane.*) |*l| l.deinit();
@@ -222,9 +233,38 @@ pub const Drafter = struct {
         if (streams > engine.max_slots) return error.DraftStreamCapacity;
         while (d.reserved < streams) {
             const i = d.reserved;
-            d.lanes[i] = try Lane.init(d.target.d);
+            d.lanes[i] = try Lane.init(d.target.d, d.s);
             d.reserved += 1;
         }
+        if (streams >= 2 and d.n_shared == 0) try d.price(streams);
+    }
+
+    /// Shared rounds' prices once the target holds `streams` slots: its verify forwards and one held block.
+    fn price(d: *Drafter, streams: u32) !void {
+        const n = try round_costs.time(@constCast(d.target), d.target_kernels, d.s, d.io, streams, cfg.block_size, &d.shared);
+        const near = try d.holdMs(1, 0);
+        const full = try d.holdMs(1, cfg.window_size - 1); // the whole sliding window behind the block
+        const two = try d.holdMs(2, cfg.window_size - 1);
+        d.hold = .{.{ .streams = 1, .depth = cfg.block_size - 1, .ms = full }};
+        d.n_shared = n;
+        std.log.info("inkling2 CUDA DFlash2: a held block {d:.2} ms at position 0, {d:.2} at a full window; two {d:.2}", .{ near, full, two });
+    }
+
+    /// `k` serial held blocks at `anchor` as `holdFn` runs them (block, sync, download each), fastest of three.
+    fn holdMs(d: *Drafter, k: usize, anchor: u64) !f64 {
+        defer for (d.lanes[0..k]) |*l| l.*.?.reset();
+        var best = std.math.inf(f64);
+        for (0..4) |run| {
+            const started = nowMs();
+            for (d.lanes[0..k]) |*l| {
+                try d.encodeBlock(&l.*.?, 2, anchor);
+                try d.s.synchronize();
+                var seq: [cfg.block_size]u32 = undefined;
+                try d.scratch.seq.download(0, std.mem.sliceAsBytes(&seq));
+            }
+            if (run > 0) best = @min(best, nowMs() - started);
+        }
+        return best;
     }
 
     pub fn opened(d: *Drafter) Opened {
@@ -257,7 +297,9 @@ pub const Drafter = struct {
 
     fn factsFn(ptr: *anyopaque) dr.Facts {
         const d = cast(ptr);
-        return .{ .fixed_block = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .stream_bytes = @intCast(streamBytes()) };
+        // shared rounds draft only where the target's timed rows and one serial block a held stream pay; untimed: plain
+        const timed = d.n_shared > 0;
+        return .{ .fixed_block = true, .limit_shared_drafts = true, .depth = cfg.block_size - 1, .step_ms = d.step_ms, .prior = &draft_prior, .plain_guard = false, .shared_heads = timed, .stream_bytes = @intCast(streamBytes()), .shared_costs = d.shared[0..d.n_shared], .hold_costs = if (timed) &d.hold else &.{} };
     }
 
     fn openFn(ptr: *anyopaque, stream: *Stream) anyerror!void {
@@ -433,6 +475,79 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, target: *const engine.Model, tar
     return d.opened();
 }
 
+test "DFlash2 CUDA reserved lane initializes every retained K and V byte on its consuming stream" {
+    const Probe = struct {
+        const abi = cuda.abi;
+        var next: u64 = 4096;
+        var calls: usize = 0;
+        var frees: usize = 0;
+        var fail_at: usize = 0;
+        var pending: bool = false;
+        var pointers: [2 * cfg.layers_n]u64 = undefined;
+        var sizes: [2 * cfg.layers_n]usize = undefined;
+        var streams: [2 * cfg.layers_n]abi.Stream = undefined;
+        var values: [2 * cfg.layers_n]u8 = undefined;
+        fn alloc(ptr: *abi.DevicePtr, n: usize) callconv(.c) abi.Result {
+            ptr.* = next;
+            next += n;
+            return 0;
+        }
+        fn free(_: abi.DevicePtr) callconv(.c) abi.Result {
+            std.debug.assert(!pending);
+            frees += 1;
+            return 0;
+        }
+        fn fill(ptr: abi.DevicePtr, value: u8, n: usize, stream: abi.Stream) callconv(.c) abi.Result {
+            pointers[calls] = ptr;
+            sizes[calls] = n;
+            streams[calls] = stream;
+            values[calls] = value;
+            calls += 1;
+            if (calls == fail_at) return abi.error_not_ready;
+            pending = true;
+            return 0;
+        }
+        fn sync(_: abi.Stream) callconv(.c) abi.Result {
+            pending = false;
+            return 0;
+        }
+    };
+    Probe.next = 4096;
+    Probe.calls = 0;
+    Probe.frees = 0;
+    Probe.fail_at = 0;
+    Probe.pending = false;
+    var driver: cuda.Driver = undefined;
+    driver.api.cuMemAlloc_v2 = Probe.alloc;
+    driver.api.cuMemFree_v2 = Probe.free;
+    driver.api.cuMemsetD8Async = Probe.fill;
+    driver.api.cuStreamSynchronize = Probe.sync;
+    var target: engine.Model = undefined;
+    target.d = &driver;
+    var d: Drafter = undefined;
+    d.target = &target;
+    d.s = .{ .d = &driver, .handle = @ptrFromInt(16) };
+    d.reserved = 0;
+    d.lanes = @splat(null);
+    try d.reserve(1);
+    defer d.lanes[0].?.deinit();
+    try std.testing.expectEqual(@as(usize, 2 * cfg.layers_n), Probe.calls);
+    for (d.lanes[0].?.k, d.lanes[0].?.v, 0..) |key, value, i| {
+        for ([_]cuda.DeviceBuffer{ key, value }, 0..) |buffer, j| {
+            const at = 2 * i + j;
+            try std.testing.expectEqual(buffer.ptr, Probe.pointers[at]);
+            try std.testing.expectEqual(buffer.len, Probe.sizes[at]);
+            try std.testing.expectEqual(d.s.handle, Probe.streams[at]);
+            try std.testing.expectEqual(@as(u8, 0), Probe.values[at]);
+        }
+    }
+    Probe.calls = 0;
+    Probe.fail_at = 2;
+    try std.testing.expectError(error.NotReady, Lane.init(&driver, d.s));
+    try std.testing.expectEqual(@as(usize, 2 * cfg.layers_n), Probe.frees);
+    try std.testing.expect(!Probe.pending);
+}
+
 test "DFlash2 CUDA stream and scratch accounting cover every fixed ring" {
     try std.testing.expectEqual(@as(usize, 2176), cfg.ring_size);
     try std.testing.expectEqual(@as(usize, 17), max_chunks);
@@ -441,4 +556,28 @@ test "DFlash2 CUDA stream and scratch accounting cover every fixed ring" {
     for (scratchSizes()) |size| expected += size;
     try std.testing.expectEqual(expected, scratchBytes());
     try std.testing.expectEqual(@as(usize, cfg.window_size + cfg.block_size), cfg.ring_size - 120);
+}
+
+test "DFlash2 CUDA shared rounds are priced by the target's timed rows and a serial block a held stream" {
+    const a = std.testing.allocator;
+    var d: Drafter = undefined;
+    d.step_ms = 0.25;
+    d.n_shared = 0;
+    var target: lanes.fake.Fake = .{ .gpa = a };
+    defer target.deinit();
+    var wrapped = try lanes.drafted.Drafted.init(a, target.backend(), d.drafter());
+    defer wrapped.deinit();
+    const target_facts: lanes.Model = .{ .exact_width = 8 };
+    const opened = wrapped.facts(target_facts); // at open: one stream reserved, nothing timed, shared rounds plain
+    try std.testing.expect(!opened.shared_heads and opened.allocate_shared_drafts and opened.drafts == 7);
+    for (&d.shared, round_costs.widths) |*c, w| c.* = .{ .width = w, .ms = 40 + @as(f64, @floatFromInt(w)) };
+    d.n_shared = round_costs.widthsFor(4, cfg.block_size);
+    d.hold = .{.{ .streams = 1, .depth = 7, .ms = 7.9 }};
+    const m = wrapped.facts(target_facts); // the host's reserve wraps the target's own facts again
+    try std.testing.expect(m.shared_heads and m.limit_shared_drafts and m.hold_costs.len == 1 and m.window_costs.len == 0);
+    try std.testing.expectEqual(@as(f64, 4 * 7.9), lanes.hold_price.holdMs(m.hold_costs, 4, 3)); // serial: a block each
+    var c = try lanes.Config.init(a, m, 8, 7);
+    defer c.deinit(a);
+    try std.testing.expectEqual(@as(?f64, 72), c.shared_costs.get(32)); // shared rounds priced
+    try std.testing.expect(c.family_costs.empty()); // a lone round prices as before
 }

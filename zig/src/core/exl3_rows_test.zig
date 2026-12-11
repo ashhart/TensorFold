@@ -212,3 +212,69 @@ test "gate/up refuses y on the up's scratch and yq on the gate's, which the epil
     try enc(&g.p, &q, e, gw.matrix, uw.matrix, xv, y, yq, sv, rows, 10);
     try complete(cb, e);
 }
+
+test "gate/up at 32, 33, 64, 255 and 256 rows matches the one-row chain bit for bit" {
+    var g = try one.Gpu.init();
+    defer g.deinit();
+    var q = try ex.gate_up.Pipelines.load(g.device);
+    defer q.deinit();
+    const lib = try mtl.Library.fromSource(g.device, sources.dsv41.fused, mtl.CompileOptions.mlx());
+    defer lib.deinit();
+    const swiglu = try mtl.Pipeline.init(g.device, lib, "tf_dsv41_f_swiglu", false);
+    defer swiglu.deinit();
+    const k = 512;
+    const n = 256;
+    const limit: f32 = 10.0;
+    var prng = std.Random.DefaultPrng.init(0x67617465);
+    const gw = try one.Weight.init(g.device, k, n, 5, .mul1, prng.random(), false);
+    defer gw.deinit();
+    const uw = try one.Weight.init(g.device, k, n, 4, .mcg, prng.random(), false);
+    defer uw.deinit();
+    const gm = gw.matrix;
+    const um = uw.matrix;
+    for ([_]u32{ 32, 33, 64, 255, 256 }) |count| {
+        const x = try g.device.buffer(count * k * 2, shared);
+        defer x.deinit();
+        fillRows(x, k, count, prng.random());
+        const half = try ex.scratchBytes(k, n, 1);
+        const scratch = try g.device.buffer(try ex.gate_up.scratchBytes(k, n, count), shared);
+        defer scratch.deinit();
+        const ref_scratch = try g.device.buffer(2 * half, shared);
+        defer ref_scratch.deinit();
+        const bytes = count * n * 2;
+        const out = try g.device.buffer(6 * bytes, shared);
+        defer out.deinit();
+        const rows: ex.Rows = .{ .count = count, .x_stride = k, .y_stride = n };
+        const xv: ex.View = .{ .buffer = x };
+        const yf: ex.View = .{ .buffer = out };
+        const yqf: ex.View = .{ .buffer = out, .offset = bytes };
+        const cb = g.queue.commandBuffer();
+        const e = cb.compute(.concurrent);
+        try ex.gate_up.encode(&g.p, &q, e, gm, um, xv, yf, yqf, .{ .buffer = scratch }, rows, limit);
+        try complete(cb, e);
+        for (0..count) |r| {
+            const one_row: ex.Rows = .{ .count = 1, .x_stride = k, .y_stride = n };
+            const rcb = g.queue.commandBuffer();
+            const re = rcb.compute(.concurrent);
+            const xr: ex.View = .{ .buffer = x, .offset = r * k * 2 };
+            const gv: ex.View = .{ .buffer = out, .offset = 2 * bytes + r * n * 2 };
+            const uv: ex.View = .{ .buffer = out, .offset = 3 * bytes + r * n * 2 };
+            try ex.encode(&g.p, re, gm, xr, gv, .{ .buffer = ref_scratch }, one_row);
+            try ex.encode(&g.p, re, um, xr, uv, .{ .buffer = ref_scratch, .offset = half }, one_row);
+            try complete(rcb, re);
+        }
+        const scb = g.queue.commandBuffer();
+        const se = scb.compute(.concurrent);
+        se.setPipeline(swiglu);
+        se.setBuffer(out, 2 * bytes, 0);
+        se.setBuffer(out, 3 * bytes, 1);
+        se.setBuffer(out, 4 * bytes, 2);
+        se.setBuffer(out, 5 * bytes, 3);
+        se.setValue(extern struct { n: u32, limit: f32 }{ .n = @intCast(count * n), .limit = limit }, 4);
+        se.dispatchThreads(mtl.Size.of(count * n, 1, 1), mtl.Size.of(256, 1, 1));
+        try complete(scb, se);
+        const v = out.slice(u16, 6 * count * n);
+        try std.testing.expectEqualSlices(u16, v[4 * count * n ..][0 .. count * n], v[0 .. count * n]);
+        try std.testing.expectEqualSlices(u16, v[5 * count * n ..][0 .. count * n], v[count * n ..][0 .. count * n]);
+    }
+}

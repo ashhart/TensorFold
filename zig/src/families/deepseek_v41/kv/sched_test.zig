@@ -135,12 +135,12 @@ const World = struct {
         return null;
     }
 
-    fn findFn(ctx: *anyopaque, key: usize) anyerror!?sched.Store.Hit {
+    fn lookFn(ctx: *anyopaque, key: usize) anyerror!sched.Store.Look {
         const w: *World = @ptrCast(@alignCast(ctx));
         const id: u32 = @intCast(key);
-        const h = (try w.store.find(w.g.tag, try w.ids(id))) orelse return null;
-        if (h.pos >= w.job(id).n) return null;
-        return .{ .id = h.id, .pos = h.pos, .ram = h.ram };
+        const h = (try w.store.find(w.g.tag, try w.ids(id))) orelse return .{ .miss = w.store.last };
+        if (h.pos >= w.job(id).n) return .{ .miss = w.store.last };
+        return .{ .hit = .{ .id = h.id, .pos = h.pos, .ram = h.ram }, .miss = w.store.last };
     }
 
     fn poolFn(ctx: *anyopaque, key: usize, hit: ?sched.Store.Hit, keep: []const u32, extra: u32, spills: *std.ArrayList(u32)) anyerror!sess.Plan {
@@ -151,7 +151,7 @@ const World = struct {
     }
 
     fn storeOf(w: *World) sched.Store {
-        return .{ .ctx = w, .vtable = &.{ .find = findFn, .pool = poolFn } };
+        return .{ .ctx = w, .vtable = &.{ .look = lookFn, .pool = poolFn } };
     }
 
     /// Every NVMe file damaged (a byte run in the middle of the file: its pages' data).
@@ -282,6 +282,9 @@ test "the round planner decides as the reference batcher: admissions, waits, pie
             const v = try p.admit(&round, .{ .key = id, .n = j.n, .max_new = j.max_tokens, .submitted = j.submitted }, w.storeOf(), rd.clock, mi);
             switch (v) {
                 .admit => |adm| {
+                    // the lookup's miss account rides the admission (#3686)
+                    try testing.expect(adm.miss.shared >= adm.miss.resumed);
+                    if (adm.hit) |h| try testing.expectEqual(h.pos, @as(u64, adm.miss.resumed));
                     const s = for (w.owner, 0..) |o, k| {
                         if (o == null) break k;
                     } else unreachable;

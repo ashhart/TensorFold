@@ -59,24 +59,31 @@ def _identical(b: dict) -> str:
 def _bars(run: dict, names: dict[str, str]) -> str:
     """Speed per suite, with drafts and without, as horizontal bars."""
 
-    rows = [(k, b) for k, b in ((run.get("summary") or {}).get("suites") or {}).items() if b.get("tps")]
+    rows = []
+    for k, b in ((run.get("summary") or {}).get("suites") or {}).items():
+        paired_on, paired_off = report._paired_rates(b)
+        on = paired_on if paired_off else b.get("tps")
+        if on:
+            rows.append((k, on, paired_off))
     if not rows:
         return ""
-    top = max(max(b["tps"], b.get("tps_no_drafts") or 0) for _, b in rows) or 1
+    top = max(max(on, off or 0) for _, on, off in rows) or 1
     w, lab, rh = 640, 150, 30
     out = [f'<svg viewBox="0 0 {w} {len(rows) * rh + 8}" role="img" aria-label="Speed per suite">']
-    for i, (k, b) in enumerate(rows):
+    for i, (k, on, off) in enumerate(rows):
         y = i * rh + 4
         span = w - lab - 70
         out.append(f'<text x="0" y="{y + 15}">{_e(names.get(k, k))}</text>')
-        out.append(f'<rect x="{lab}" y="{y + 2}" width="{span * b["tps"] / top:.1f}" height="10" rx="3" '
+        out.append(f'<rect x="{lab}" y="{y + 2}" width="{span * on / top:.1f}" height="10" rx="3" '
                    'fill="var(--accent)"/>')
-        if b.get("tps_no_drafts"):
-            out.append(f'<rect x="{lab}" y="{y + 14}" width="{span * b["tps_no_drafts"] / top:.1f}" height="7" rx="3" '
+        if off:
+            out.append(f'<rect x="{lab}" y="{y + 14}" width="{span * off / top:.1f}" height="7" rx="3" '
                        'fill="var(--ink3)" opacity=".55"/>')
-        out.append(f'<text class="v" x="{lab + span * b["tps"] / top + 6:.1f}" y="{y + 12}">{report._tps(b["tps"])}</text>')
+        out.append(f'<text class="v" x="{lab + span * on / top + 6:.1f}" y="{y + 12}">{report._tps(on)}</text>')
     out.append("</svg>")
-    return "".join(out) + ('<div class="legend">Tokens per second: with drafts (colour), without (grey).</div>')
+    legend = ("Tokens per second: with drafts (colour), without (grey)."
+              if any(off for _, _, off in rows) else "Tokens per second: with drafts.")
+    return "".join(out) + f'<div class="legend">{legend}</div>'
 
 
 def _sweep_chart(pts: list[dict]) -> str:
@@ -191,9 +198,12 @@ def html_report(run: dict) -> str:
                  ("Each, then", f"{report._tps(best.get('per_request_tps'))} tok/s", ""),
                  ("First token p95, then", report._secs(best.get("ttft_p95")), "")]
     elif o:
+        paired_on, paired_off = report._paired_rates(o)
         figs.append(("Writing", f"{report._tps(o.get('tps'))} tok/s", ""))
-        if o.get("tps_no_drafts"):
-            figs += [("Without drafts", f"{report._tps(o['tps_no_drafts'])} tok/s", ""), ("Gain", report._pct(o.get("gain")), "")]
+        if paired_on and paired_off and o.get("gain") is not None:
+            if paired_on != o.get("tps"):
+                figs.append(("With drafts (paired)", f"{report._tps(paired_on)} tok/s", ""))
+            figs += [("Without drafts", f"{report._tps(paired_off)} tok/s", ""), ("Gain", report._pct(o.get("gain")), "")]
         if o.get("checked"):
             figs.append(("Identical", f"{o['exact']} of {o['checked']}", "good" if o["exact"] == o["checked"] else "bad"))
         figs.append(("First token", report._secs(o.get("ttft")), ""))
@@ -225,12 +235,18 @@ def html_report(run: dict) -> str:
                     "<th>first token p50</th><th>p95</th><th>requests</th><th>failed</th></tr></thead><tbody>" + rows +
                     "</tbody></table></div></section>")
     if run.get("mode") in ("quick", "profile") and suites:
-        rows = "".join(
-            f"<tr><td>{_e(names.get(k, k))}</td><td>{report._tps(b.get('tps'))}</td><td>{report._tps(b.get('tps_no_drafts'))}</td>"
-            f"<td>{report._pct(b.get('gain'))}</td><td>{report._secs(b.get('ttft'))}</td>"
-            f"<td>{report._secs(b.get('gap_p50'))} / {report._secs(b.get('gap_p95'))}</td>"
-            f"<td>{_identical(b)}</td></tr>"
-            for k, b in suites.items())
+        row_html = []
+        for k, b in suites.items():
+            paired_on, paired_off = report._paired_rates(b)
+            tps_cell = (f"{report._tps(b.get('tps'))} ({report._tps(paired_on)} paired)"
+                        if paired_on and paired_off and paired_on != b.get("tps") else report._tps(b.get("tps")))
+            gain_cell = report._pct(b.get("gain") if paired_on and paired_off else None)
+            row_html.append(
+                f"<tr><td>{_e(names.get(k, k))}</td><td>{tps_cell}</td><td>{report._tps(paired_off)}</td>"
+                f"<td>{gain_cell}</td><td>{report._secs(b.get('ttft'))}</td>"
+                f"<td>{report._secs(b.get('gap_p50'))} / {report._secs(b.get('gap_p95'))}</td>"
+                f"<td>{_identical(b)}</td></tr>")
+        rows = "".join(row_html)
         body.append("<section><h2>By use</h2>" + _bars(run, names) +
                     '<div class="tw"><table><thead><tr><th>Suite</th><th>tok/s</th><th>no drafts</th><th>gain</th>'
                     "<th>first token</th><th>gaps p50 / p95</th><th>identical</th></tr></thead><tbody>" + rows +

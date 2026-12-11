@@ -1,4 +1,4 @@
-//! Persistent expert addressing with CLOCK eviction over use counts and explicit read/consumer ownership.
+//! Persistent expert addressing with CLOCK eviction over use counts, or by an owner's heat, and explicit ownership.
 const std = @import("std");
 pub const absent: i32 = -1;
 pub const Ticket = struct { key: usize, slot: usize, generation: u64 };
@@ -12,6 +12,9 @@ pub const Slot = struct {
     displaced: ?usize = null, // the expert a forecast's reservation pushed out: its bytes stay until the read starts
 };
 
+/// An owner's count of each key's demands (`of[key]`), for keys demanded in turn in `groups` groups of `per`.
+pub const Heat = struct { of: []const u32, per: usize, groups: usize, here: usize = 0 };
+
 pub const Cache = struct {
     a: std.mem.Allocator,
     map: []i32,
@@ -24,6 +27,8 @@ pub const Cache = struct {
     hits: u64 = 0, // demand hits: a resident or protected slab
     evictions: u64 = 0, // occupied slabs displaced to make room
     owns_map: bool = true,
+    /// Set by the owner: a victim is then the coldest unleased key (`coldest`), not the hand's next; null is CLOCK.
+    heat: ?Heat = null,
 
     pub fn init(a: std.mem.Allocator, keys: usize, capacity: usize) !Cache {
         if (keys == 0 or capacity == 0 or capacity > std.math.maxInt(i32)) return error.InvalidPoolCapacity;
@@ -131,6 +136,18 @@ pub const Cache = struct {
         if (key >= c.map.len) return error.InvalidExpert;
         if (!forecast and !c.demand[key]) return error.UnprotectedDemand;
         if (try c.peek(key) != null or c.pending(key) != null) return null;
+        const i = (if (c.heat) |h| c.coldest(h) else c.swept(forecast)) orelse return error.NoEvictableSlot;
+        const s = &c.slots[i];
+        const old = s.key;
+        if (old != null) c.evictions += 1;
+        if (old) |k| c.map[k] = absent;
+        s.* = .{ .key = key, .generation = s.generation +% 1, .reading = true, .leased = c.demand[key], .displaced = if (forecast) old else null };
+        c.inflight[key] = @intCast(i);
+        return .{ .key = key, .slot = i, .generation = s.generation };
+    }
+
+    /// CLOCK: the hand's next unleased slot without uses; a demand's sweep wears the counts it passes.
+    fn swept(c: *Cache, forecast: bool) ?usize {
         var visits: usize = 0;
         const sweeps: usize = if (forecast) 1 else @as(usize, std.math.maxInt(u2)) + 1;
         while (visits < c.slots.len * sweeps) : (visits += 1) {
@@ -142,14 +159,29 @@ pub const Cache = struct {
                 if (!forecast) s.uses -= 1;
                 continue;
             }
-            const old = s.key;
-            if (old != null) c.evictions += 1;
-            if (old) |k| c.map[k] = absent;
-            s.* = .{ .key = key, .generation = s.generation +% 1, .reading = true, .leased = c.demand[key], .displaced = if (forecast) old else null };
-            c.inflight[key] = @intCast(i);
-            return .{ .key = key, .slot = i, .generation = s.generation };
+            return i;
         }
-        return error.NoEvictableSlot;
+        return null;
+    }
+
+    /// A free slot, else the first unleased key with the least heat per group to pass before its group's next demand.
+    fn coldest(c: *const Cache, h: Heat) ?usize {
+        var best: ?usize = null;
+        var best_heat: u64 = 0;
+        var best_wait: u64 = 1;
+        for (c.slots, 0..) |s, i| {
+            if (s.reading or s.leased) continue;
+            const k = s.key orelse return i;
+            const heat: u64 = h.of[k];
+            // counted from a full cycle up, so heat leads and the wait only shades it
+            const wait: u64 = h.groups + (k / h.per + h.groups - h.here - 1) % h.groups + 1;
+            if (best == null or heat * best_wait < best_heat * wait) {
+                best = i;
+                best_heat = heat;
+                best_wait = wait;
+            }
+        }
+        return best;
     }
 
     fn ticket(c: *Cache, t: Ticket) !*Slot {

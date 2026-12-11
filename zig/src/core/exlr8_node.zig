@@ -3,6 +3,7 @@
 const std = @import("std");
 const Io = std.Io;
 
+pub const slices = @import("exlr8_slices.zig");
 pub const halves = 16;
 /// The file a node pull writes beside the release's own files once every half and whole file has checked out.
 pub const record_name = "exlr8-node.json";

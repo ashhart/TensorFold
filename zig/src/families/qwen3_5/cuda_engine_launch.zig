@@ -8,6 +8,22 @@ const Engine = @import("cuda_engine.zig").Engine;
 const aligned = scratch_memory.aligned;
 const argmaxSlices = scratch_memory.argmaxSlices;
 const params_at = Round.params_at;
+const caches = @import("cuda_cache.zig");
+
+/// A stream's device bytes at a `cap`-token window: recurrences, convolution tails, keys and values, taps, log.
+pub fn streamBytes(e: *const Engine, cap: usize) usize {
+    return e.streamBytesWithTaps(cap, e.n_taps);
+}
+
+/// The same allocation plan for a tap count known before `setTaps` mutates the engine.
+pub fn streamBytesWithTaps(e: *const Engine, cap: usize, taps: usize) usize {
+    return e.g.stateBytes() + caches.scratchBytes(e) + e.g.kvBytes(cap, e.kv8) + e.tapRows() * taps * e.g.hidden * 2 + caches.pendBytes(e.g);
+}
+
+/// A stream's tap ring: tapRows() rows of the tapped layers' residuals.
+pub fn tapBytes(e: *const Engine) usize {
+    return e.tapRows() * e.n_taps * e.g.hidden * 2;
+}
 
 /// The next `bytes` of the arena, 256-byte aligned.
 pub fn alloc(e: *Engine, bytes: usize) !u64 {
@@ -65,5 +81,5 @@ pub fn argmax(e: *Engine, first: usize, n: usize, toks: u64) !void {
 }
 pub fn norm(e: *Engine, residual: bool, w: u64, rows: usize) !void {
     if (@import("cuda_launch_trace.zig").active) |t| return t.note(.norm);
-    try e.runPdl(if (e.g.bf16) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, if (residual) e.r else @as(u64, 0), w, e.x, e.g.eps, @as(c_int, @intCast(e.g.hidden)), e.tables.ptr + params_at, e.xs });
+    try e.runPdl(if (e.g.bf16) e.fns.norm_shift else e.fns.norm, .{ rows, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, if (residual) e.r else @as(u64, 0), w, e.x, e.g.eps, @as(c_int, @intCast(e.g.hidden)), e.tables.ptr + params_at, @import("cuda_lever7.zig").groupSums(e, false, rows) });
 }

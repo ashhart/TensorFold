@@ -35,10 +35,10 @@ test "contract image: every registered DeepSeek image selects distinct matching 
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
         try names.put(std.testing.allocator, r.launch.image, {});
     }
-    try std.testing.expectEqual(@as(usize, 32), names.count());
+    try std.testing.expectEqual(@as(usize, 35), names.count());
 }
 
-test "contract image: all 32 Qwen4 launches select their own embedded images" {
+test "contract image: all Qwen4 launches select their own embedded images" {
     const registry = @import("core").contract.registry;
     var names: std.StringHashMapUnmanaged(void) = .empty;
     defer names.deinit(std.testing.allocator);
@@ -49,12 +49,22 @@ test "contract image: all 32 Qwen4 launches select their own embedded images" {
         try names.put(std.testing.allocator, r.launch.image, {});
         count += 1;
     }
-    try std.testing.expectEqual(@as(usize, 32), count);
+    // 52 existing launches plus 105 fast controls and six argmax entries share four images.
+    try std.testing.expectEqual(@as(usize, 163), count);
     try std.testing.expectEqual(@as(usize, 4), names.count());
 }
 
 test "contract image: every registered CUDA launch and control selects its own image" {
-    const registry = @import("core").contract.registry;
-    for (registry.all_cuda ++ registry.cuda_controls) |r|
+    const core_contract = @import("core").contract;
+    const registry = core_contract.registry;
+    for (registry.all_cuda ++ registry.cuda_controls ++ core_contract.volta_cuda_records.sm70) |r|
         try std.testing.expectEqualStrings(r.launch.image, try resolve(r.launch.image));
+    try std.testing.expectEqualStrings("contract_volta_controls", try resolve("contract_volta_controls"));
+}
+
+test "contract image: EXLR8 projection and dense launches select distinct matching bytes" {
+    for ([_][]const u8{ "exlr8", "exlr8_dense" }) |name|
+        try std.testing.expectEqualStrings(name, try resolve(name));
+    for ([_][]const u8{ "exlr8_dens", "EXLR8", "exlr8_controls" }) |name|
+        try std.testing.expectError(error.UnknownContractImage, resolve(name));
 }

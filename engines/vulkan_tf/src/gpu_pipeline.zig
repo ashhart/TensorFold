@@ -8,6 +8,37 @@ const std = owner_mod.std;
 const vk = owner_mod.vk;
 const deinit = owner_mod.Context.deinit;
 
+const intel_vendor_id: u32 = 0x8086;
+
+pub const StageSubgroupConfig = struct {
+    flags: vk.VkPipelineShaderStageCreateFlags = 0,
+    attach_required_wave32: bool = false,
+};
+
+/// Compute Vulkan shader stage subgroup flags and wave32 attachment.
+pub fn computeStageSubgroupConfig(
+    caps: owner_mod.DeviceCaps,
+    has_full_subgroups: bool,
+    require_wave32: bool,
+) StageSubgroupConfig {
+    if (!caps.has_subgroup_size_ctrl) return .{};
+    if (require_wave32) {
+        if (caps.min_subgroup_size <= 32 and caps.max_subgroup_size >= 32) {
+            return .{
+                .flags = if (has_full_subgroups) vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT else 0,
+                .attach_required_wave32 = true,
+            };
+        }
+        return .{};
+    }
+    // Intel only: ANV reports 32 but runs SIMD16 without the bit; other vendors keep main's sizes and sums.
+    if (caps.vendor_id != intel_vendor_id) return .{};
+    return .{
+        .flags = vk.VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT,
+        .attach_required_wave32 = false,
+    };
+}
+
 pub const Methods = struct {
     pub fn loadPipelineCacheFile(self: *Context, path: []const u8) void {
         if (self.pipeline_cache_path) |old| self.a.free(old);
@@ -69,16 +100,12 @@ pub const Methods = struct {
             .module = shader_mod,
             .pName = "main",
         };
-        var wave32_active = false;
-        if (require_wave32 and self.caps.has_subgroup_size_ctrl and
-            self.caps.min_subgroup_size <= 32 and self.caps.max_subgroup_size >= 32)
-        {
+        const sg_cfg = computeStageSubgroupConfig(self.caps, self.has_full_subgroups, require_wave32);
+        stage.flags = sg_cfg.flags;
+        if (sg_cfg.attach_required_wave32) {
             stage.pNext = &req_subgrp;
-            if (self.has_full_subgroups) {
-                stage.flags = vk.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
-            }
-            wave32_active = true;
         }
+        const wave32_active = sg_cfg.attach_required_wave32;
 
         const pipe_flags: vk.VkPipelineCreateFlags = if (self.caps.has_exec_props and self.capture_isa)
             vk.VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR | vk.VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR

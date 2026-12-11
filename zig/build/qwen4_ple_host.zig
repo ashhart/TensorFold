@@ -4,7 +4,7 @@ const cfg = @import("../src/families/qwen4/config.zig");
 const sources = @import("../src/families/qwen4/metal_ple.zig");
 const controls = @import("../src/families/qwen4/ple_control_source.zig");
 pub fn wire(b: *std.Build, module: *std.Build.Module) void {
-    const text = generate(b.allocator) catch @panic("Qwen4 PLE source boundaries changed");
+    const text = generate(b.allocator) catch @panic("Qwen4 PLE source boundaries changed; a stale CRLF checkout can read as changed");
     module.addIncludePath(b.path("zig/tests/qwen4"));
     module.addCSourceFile(.{ .file = b.addWriteFiles().add("qwen4_ple_native_host.cpp", text), .flags = &.{ "-std=c++20", "-fno-exceptions", "-fno-fast-math", "-ffp-contract=off", "-fno-strict-aliasing" } });
 }

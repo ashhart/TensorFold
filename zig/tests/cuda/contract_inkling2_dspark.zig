@@ -17,6 +17,7 @@ const mini = @import("contract_inkling2_dspark_mini.zig");
 /// The drafter's registrations, each control after the kernel it breaks (the caller's heap set holds them).
 pub const Set = struct {
     k: dk.Kernels = undefined,
+    ctl: cuda.Module = undefined,
     mixes: [2]ref.Gated(norm.Mix) = undefined,
     adds: [3]ref.Gated(norm.AddNorm) = undefined,
     qks: [3]ref.Gated(norm.Qk) = undefined,
@@ -37,11 +38,17 @@ pub const Set = struct {
     // the batched kernels over 3+ streams against each stream's one-stream launch, each with a table or stride fault
     twins: [8]bm.Many = undefined,
     mini_taps: [2]ref.Checked(mini.Tap) = undefined,
-    mini_hiddens: [2]ref.Gated(mini.Hidden) = undefined,
+    mini_hiddens: [2]opsref.Gated(mini.Hidden) = undefined,
+
+    const controls = struct {
+        pub const bytes align(16) = @embedFile("fatbin_contract_controls").*;
+    };
 
     pub fn init(set: *Set, gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel)) !void {
         set.k = try dk.Kernels.load(gpu.d);
         errdefer set.k.unload();
+        set.ctl = try cuda.Module.load(gpu.d, &controls.bytes);
+        errdefer set.ctl.unload();
         const k = &set.k;
         const rig: @import("contract_rig.zig").Rig = .{ .gpu = gpu, .s = s };
         for (&set.mixes, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .drop = i == 1 } };
@@ -62,7 +69,8 @@ pub const Set = struct {
         for (&set.racems, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = undefined, .late = i == 1, .many = k } };
         for (&set.twins, 0..) |*x, i| x.* = .{ .rig = rig, .k = k, .kind = @fromBackingInt(@intCast(i / 2)), .fault = i % 2 == 1, .arena = .init(gpu.gpa) };
         for (&set.mini_taps, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .fault = i == 1 } };
-        for (&set.mini_hiddens, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .fault = i == 1 } };
+        const old = try set.ctl.function("tf_ctl_ink2_mini_hidden_old");
+        for (&set.mini_hiddens, 0..) |*x, i| x.* = .{ .rig = rig, .k = .{ .kern = k, .fault = i == 1, .old = if (i == 0) old else null } };
         for (&set.mixes) |*x| try list.append(a, x.kernel());
         for (&set.adds) |*x| try list.append(a, x.kernel());
         for (&set.qks) |*x| try list.append(a, x.kernel());
@@ -92,6 +100,7 @@ pub const Set = struct {
         inline for (.{ "qkms", "attms", "ctxms", "rnnms", "top1ms", "racems", "twins" }) |f| for (&@field(set, f)) |*x| x.deinit();
         for (&set.mini_taps) |*x| x.deinit();
         for (&set.mini_hiddens) |*x| x.deinit();
+        set.ctl.unload();
         set.k.unload();
     }
 };

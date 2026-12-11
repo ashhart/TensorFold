@@ -8,6 +8,7 @@
   "Local process (stdio)": "Proceso local (stdio)",
   "MCP endpoint URL": "URL del punto de conexión MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Los puntos de conexión públicos requieren HTTPS. Activa el acceso privado para un servidor local o de la LAN.",
+  "Re-enter the saved header value before renaming the header.": "Vuelve a introducir el valor guardado del encabezado antes de cambiarle el nombre.",
   "Request headers": "Encabezados de la solicitud",
   "Saved header values stay masked. Re-enter them after changing the endpoint.": "Los valores de encabezado guardados permanecen ocultos. Vuelve a introducirlos si cambias el punto de conexión."
 }

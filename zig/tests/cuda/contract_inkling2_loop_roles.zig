@@ -46,9 +46,14 @@ pub fn Roles(comptime kind: Kind) type {
         pub const sums = {};
 
         pub fn init(kern: anytype, fault: Fault) Self {
+            return initReg(kern, fault, false);
+        }
+
+        /// `reg`: the mix's register roles kernel (tf_ink2_mix_roles_reg), still against tf_ink2_mix's bytes.
+        pub fn initReg(kern: anytype, fault: Fault, reg: bool) Self {
             const p: T = switch (kind) {
                 .gate => .{ .kern = kern },
-                .mix => .{ .kern = kern, .form = .message, .narrow = true },
+                .mix => .{ .kern = kern, .form = .message, .narrow = true, .reg = reg },
             };
             return .{ .parts = .{ p, p, p }, .fault = fault };
         }
@@ -66,7 +71,9 @@ pub fn Roles(comptime kind: Kind) type {
             };
             s.name = switch (kind) {
                 .gate => if (self.fault == .none) "inkling2 loop tf_ink2_loop_gate_down_roles + _up_roles (3 message gates)" else "control: inkling2 loop gate roles sharing one zeta scratch",
-                .mix => if (self.fault == .none) "inkling2 ops tf_ink2_mix_roles (3 message roles, FP32 state, no query)" else "control: inkling2 ops mix roles with role 2 writing role 1's output",
+                .mix => if (self.parts[0].reg)
+                    (if (self.fault == .none) "inkling2 ops tf_ink2_mix_roles_reg (3 message roles, FP32 state, no query)" else "control: inkling2 ops register mix roles with role 2 writing role 1's output")
+                else if (self.fault == .none) "inkling2 ops tf_ink2_mix_roles (3 message roles, FP32 state, no query)" else "control: inkling2 ops mix roles with role 2 writing role 1's output",
             };
             return s;
         }
@@ -112,7 +119,7 @@ pub fn Roles(comptime kind: Kind) type {
                     for (&r, p) |*x, *q| x.* = q.args;
                     if (shared) r[2].out = r[1].out;
                     // the roles kernel itself at every listed row count (ops.mixRoles sends wider calls to mix_rows)
-                    try launchMix(p[0].kern.mix_roles, rig.s, p[0].shape.rows, 3, r);
+                    try launchMix(if (p[0].reg) p[0].kern.mix_roles_reg else p[0].kern.mix_roles, rig.s, p[0].shape.rows, 3, r);
                 },
             }
         }

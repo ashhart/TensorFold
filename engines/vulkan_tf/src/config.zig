@@ -294,5 +294,7 @@ pub fn addEos(cfg: *ModelConfig, id: u32) void {
 
 test {
     _ = @import("config_test.zig");
+    _ = @import("config_sliding_pattern_test.zig");
     _ = @import("ergo_config_test.zig");
+    _ = @import("config_types_test.zig");
 }

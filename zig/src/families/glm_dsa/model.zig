@@ -71,7 +71,7 @@ pub const Model = struct {
         const w = try wt.load(m.gpa, io, dir, &m.c, manifest, n, &p, if (xl) |*x| x else null);
         const caches = @as(u64, slots) * context * (576 + if (w.full) @as(u64, 128) else 0) * 2;
         if (m.device.allocated() + p.bytes.items.len + caches > m.limit) {
-            std.log.err("glm_dsa: layer {d} would take this Mac past its load limit ({d:.1} of {d:.1} GB)", .{ n, @as(f64, @floatFromInt(m.device.allocated() + p.bytes.items.len + caches)) / 1e9, @as(f64, @floatFromInt(m.limit)) / 1e9 });
+            std.log.err("glm_dsa: layer {d} would take this Mac past its load limit ({d:.1} of {d:.1} GB){s}", .{ n, @as(f64, @floatFromInt(m.device.allocated() + p.bytes.items.len + caches)) / 1e9, @as(f64, @floatFromInt(m.limit)) / 1e9, if (m.c.ranks == 1) "; set GLM_LOAD_LIMIT_GB to raise it" else "" });
             return error.OverLoadLimit;
         }
         const l = try ly.Layer.init(m.gpa, device, w, &p, slots, context, mtl.ResourceOptions.private);
@@ -85,7 +85,7 @@ pub const Model = struct {
         var p = pack.Pack.init(gpa);
         defer p.deinit();
         const emb = try ex.dense.Matrix.get(&f, "embed_tokens");
-        if (emb.record.format != .fp8_row or emb.record.in != c.hidden) return error.UnsupportedGlmEmbedding;
+        if (emb.record.format != .fp8_row or emb.record.in != c.hidden or emb.record.out != c.vocab) return error.UnsupportedGlmEmbedding;
         const part = c.vocabPart();
         var v: Vocab = .{ .k = undefined, .embed_fp8 = try p.vector(emb.data[0].bytes), .embed_scale = try p.vector(emb.data[1].bytes), .groups = undefined, .norm = try p.vector((f.get("norm.weight") orelse return error.MissingGlmTensor).bytes), .part = part };
         const head = try p.linear(try ex.dense.Matrix.get(&f, "lm_head"), .{ part[0], part[1] }, .{ 0, c.hidden });
@@ -131,7 +131,7 @@ pub const Model = struct {
         }
     }
 
-    /// Each row's next token over the whole vocabulary from normed rows `x` (1-16; the two Macs' halves) into `picks`.
+    /// Each row's next token over the vocabulary from normed rows `x` (1-16; pair halves or one Mac) into `picks`.
     pub fn pick(m: *Model, e: mtl.ComputeEncoder, x: Ref, rows: u32, picks: Ref) !void {
         const v = &m.vocab;
         const n = v.part[1] - v.part[0];

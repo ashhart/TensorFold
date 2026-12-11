@@ -1,4 +1,4 @@
-//! The stream tile's columns a lane: the widest that fills the card, the narrowest at RDNA3.5's one and two rows.
+//! Stream tile columns per lane: widest that fills the card, or narrowest on RDNA3.5 at 1-2 rows (3-4 for 8-bit).
 
 const std = @import("std");
 const affine = @import("affine.zig");
@@ -18,9 +18,9 @@ fn perBlock(c: usize, lpc_log2: u5, halves: c_int) c_int {
     return affine.stream_waves * (@as(c_int, 32) >> lpc_log2) * @divExact(affine.stream_cbs[c], halves);
 }
 
-/// The row tile of `m` rows, an index into `stream_rows`: 1, 2, then 4 rows a block.
+/// The row tile of `m` rows, an index into `stream_rows`: 1, 2, 4, then 8 rows a block.
 pub fn rowTile(m: c_int) usize {
-    return if (m == 1) 0 else if (m == 2) 1 else 2;
+    return if (m == 1) 0 else if (m == 2) 1 else if (m <= 4) 2 else 3;
 }
 
 /// A launch's columns a lane, an index into `stream_cbs`, and its output columns a block.
@@ -29,8 +29,8 @@ pub const Tile = struct { at: usize, per_block: c_int };
 /// The tile for `m` rows of `n` outputs over `items`; a `pair` lane's columns are the gate and up halves of outputs.
 pub fn pick(generation: Generation, m: c_int, lpc_log2: u5, bits: c_int, n: c_int, items: c_int, pair: bool) Tile {
     const ri = rowTile(m);
-    // RDNA3.5's one- and two-row launches keep more loads in flight with the extra waves of the narrowest
-    const narrowest = generation == .rdna3_5 and ri < 2;
+    // RDNA3.5 keeps the narrowest tile at 1-2 rows, and at 3-4 rows for 8-bit where CB=4 drops to 8 waves/SIMD.
+    const narrowest = generation == .rdna3_5 and (ri < 2 or (bits == 8 and m <= 4));
     const halves: c_int = if (pair) 2 else 1;
     // the narrowest when no width fits the lane's registers
     var tile: Tile = .{ .at = 0, .per_block = perBlock(0, lpc_log2, halves) };
@@ -69,10 +69,18 @@ test "the widest columns that fill the card, and RDNA3.5's narrowest at one and 
     try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 2, 5, 4, 248320, 1, false).at);
 }
 
-test "three rows and more keep the widest that fills the card on every generation" {
+test "three rows and more keep the widest that fills the card for 4-bit on every generation" {
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3, 4, 5, 4, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 4, 5, 4, 248320, 1, false).at);
     try std.testing.expectEqual(@as(usize, 1), pick(.rdna3_5, 3, 5, 4, 248320, 1, false).at);
+}
+
+test "RDNA3.5 8-bit keeps the narrowest tile through four rows; five rows and more take 8x2" {
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 3, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 12288, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 4, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 0), pick(.rdna3_5, 5, 5, 8, 248320, 1, false).at);
+    try std.testing.expectEqual(@as(usize, 1), pick(.rdna3, 4, 5, 8, 248320, 1, false).at);
 }
 
 test "a routed pair counts its gate and up as one column, over every item" {
@@ -86,11 +94,13 @@ test "a width no column count fits falls back to the narrowest tile and its bloc
     try std.testing.expectEqual(Tile{ .at = 0, .per_block = 4 }, pick(.rdna3_5, 1, 5, 32, 512, 9, true));
 }
 
-test "the row tile takes 1, 2, then 4 rows a block" {
+test "the row tile takes 1, 2, 4, then 8 rows a block" {
     try std.testing.expectEqual(@as(usize, 0), rowTile(1));
     try std.testing.expectEqual(@as(usize, 1), rowTile(2));
     try std.testing.expectEqual(@as(usize, 2), rowTile(3));
-    try std.testing.expectEqual(@as(usize, 2), rowTile(16));
+    try std.testing.expectEqual(@as(usize, 2), rowTile(4));
+    try std.testing.expectEqual(@as(usize, 3), rowTile(5));
+    try std.testing.expectEqual(@as(usize, 3), rowTile(16));
 }
 
 test "only RDNA3.5's single-round plain routed 4-bit plans of 3 or 4 rows take item_rows; the rest keep it off" {

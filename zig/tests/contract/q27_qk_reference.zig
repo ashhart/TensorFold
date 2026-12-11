@@ -1,4 +1,4 @@
-//! The four T622 preprocessing launches; the reference pipelines are frozen beside this file.
+//! The four unfused preprocessing launches; the reference pipelines are frozen beside this file.
 const mtl = @import("metal");
 const q = @import("tensorfold").qwen27;
 const glue = q.glue;

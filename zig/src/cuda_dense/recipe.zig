@@ -109,6 +109,13 @@ pub fn towerOf(comptime R: type) ?type {
     return T;
 }
 
+/// The recipe's external drafter: its `Drafter` decl, null when it has none or sets it null.
+pub fn drafterOf(comptime R: type) ?type {
+    if (!@hasDecl(R, "Drafter")) return null;
+    const D: ?type = R.Drafter;
+    return D;
+}
+
 /// A tower stage's capture: called after the stage's launches with its device rows [rows, width] bf16 on the stream.
 pub const Tap = struct { ctx: *anyopaque, at: *const fn (ctx: *anyopaque, stage: []const u8, rows: u64, n: usize, width: usize) anyerror!void };
 

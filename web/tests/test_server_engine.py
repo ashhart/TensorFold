@@ -3,6 +3,7 @@ import threading
 import time
 import types
 
+import httpx
 from fastapi.testclient import TestClient
 from server_fixtures import _client, _mock
 
@@ -315,3 +316,30 @@ def test_an_app_with_the_engine_key_may_post_from_its_own_origin(tmp_path, monke
                           headers={**app, "authorization": "Bearer tf-key"}).status_code == 403
     finally:
         server.shutdown()
+
+
+def test_engine_health_tracks_the_served_models_thinking_capability():
+    state = {"model": "first", "card_id": "first", "capabilities": {"thinking_budget": True}, "denied": False}
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/load":
+            return httpx.Response(200, json={"model": state["model"], "parked": False})
+        if request.url.path == f"/v1/models/{state['model']}":
+            if state["denied"]:
+                return httpx.Response(401)
+            return httpx.Response(200, json={"id": state["card_id"], "capabilities": state["capabilities"]})
+        return httpx.Response(404)
+
+    eng = Engine(settings_mod.Settings(engine_url="http://engine.test", remote=True))
+    eng._client.close()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as eng._client:
+        assert eng.info().get("capabilities") == {"thinking_budget": True}
+        state["model"] = "second"  # stale model card after a switch
+        assert eng.info()["capabilities"] is None
+        state.update(card_id="second", capabilities={"thinking_budget": False})
+        assert eng.info().get("capabilities") == {"thinking_budget": False}
+        state["denied"] = True
+        info = eng.info()
+        assert info["status"] == "running" and info["capabilities"] is None

@@ -11,6 +11,9 @@ pub const Select = struct {
     rig: rig_.Rig,
     f: cuda.Function,
     padded: bool,
+    /// CTAs a cluster a row (fn_qsa_select_cl), 0 for a CTA a row; `short`: the control's launch one row short.
+    cluster: u32 = 0,
+    short: bool = false,
     l: ref.Layout = .{ .rows = 0, .nb = 0, .pos0 = 0 },
     scores: []f32 = &.{},
     want: []u8 = &.{},
@@ -27,7 +30,9 @@ pub const Select = struct {
     }
 
     pub fn kernel(self: *Select) g.Kernel {
-        return .{ .spec = ref.spec(self.padded), .ctx = self, .vt = &vt };
+        var spec = ref.spec(self.padded);
+        if (self.cluster != 0) spec.name = if (self.short) "control: cuda fn_qsa_select_cl launched one row short" else if (self.padded) "cuda fn_qsa_select_cl padded scores (a cluster of 8 CTAs a row)" else "cuda fn_qsa_select_cl packed scores (a cluster of 8 CTAs a row)";
+        return .{ .spec = spec, .ctx = self, .vt = &vt, .control = if (self.short) .shapes else null };
     }
 
     const vt = g.hooks(Select);
@@ -65,7 +70,10 @@ pub const Select = struct {
         args.add(@as(c_int, @intCast(self.l.idw)));
         args.add(@as(c_int, @intCast(self.l.top)));
         args.add(@as(c_int, @intCast(self.l.ratio)));
-        try cuda.launch.launch(self.f, .{ .grid = .{ .x = @intCast(self.l.rows) }, .block = .{ .x = 1024 } }, self.rig.s, &args);
+        const rows: u32 = @intCast(if (self.short) @max(1, self.l.rows - 1) else self.l.rows);
+        if (self.cluster != 0) {
+            try cuda.launch.launch(self.f, .{ .grid = .{ .x = self.cluster, .y = rows }, .block = .{ .x = 1024 }, .cluster = .{ .x = self.cluster } }, self.rig.s, &args);
+        } else try cuda.launch.launch(self.f, .{ .grid = .{ .x = rows }, .block = .{ .x = 1024 } }, self.rig.s, &args);
         try self.rig.s.synchronize();
     }
 

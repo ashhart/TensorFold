@@ -17,3 +17,6 @@ pub const all = [_]Kernel{
     .{ .key = "attn_partial", .function = "custom_kernel_qwen35_attn_partial_bfloat16_t_bfloat16_t_bfloat16_t_floatc_int32_t_float_float_float", .source = @embedFile("attn_partial.metal") },
     .{ .key = "attn_merge", .function = "custom_kernel_qwen35_attn_merge_float_float_float_int32_t_bfloat16_t", .source = @embedFile("attn_merge.metal") },
 };
+
+/// The Neural Engine prompt-row share's pack/merge copies.
+pub const ane_share = @embedFile("ane_share.metal");

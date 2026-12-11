@@ -27,6 +27,8 @@ pub const Request = struct {
     /// Tokens that end the reply as ``stop`` (the token is delivered); empty when the request ignores EOS.
     eos: []const u32 = &.{},
     stop: ?Stop = null,
+    /// Optional text codec for shadow suffix copies (null: raw token suffix lookup only).
+    copy_codec: ?lanes.proposer.TextCodec = null,
     /// false: one token a round and no drafts, the serial reference drafted replies must equal.
     drafts: bool = true,
     /// Background work yields to foreground arrivals.
@@ -75,6 +77,7 @@ pub const Request = struct {
     audios: []const Audio = &.{},
     /// The prompt as the prompt cache matches it (each image's placeholders by its content); empty: ``prompt``.
     cache_key: []const u32 = &.{},
+    handoff: ?@import("lane_export.zig").Handoff = null, // kv_transfer_params.mcdma_handoff (#1594 step 2b)
     /// A streamed reply's tokens its client has not read yet (the server's mailbox counts them); null: not watched.
     unread: ?*const std.atomic.Value(u32) = null,
     /// ``cache_key`` is salted (cache_salt): the lane host neither drafts from nor adds to Recall's shared record.
@@ -83,6 +86,8 @@ pub const Request = struct {
     return_progress: bool = false,
     /// The full salt id that produced `cache_key`, compared separately from its non-injective masked words.
     cache_salt: u64 = 0,
+    /// --confidential-keep-seconds: seconds this request's kept states live (0: it neither keeps nor resumes).
+    keep_s: u32 = 0,
     /// #2349: a handover scope's private prompt store (0: the shared cache). Never falls back to the shared one.
     scope: u64 = 0,
     /// Folded Memory Weights v3: latest user-turn token ids for the neural gate (empty: skip memory gating).
@@ -108,5 +113,10 @@ pub const Request = struct {
     /// The prompt length its kept states count as: its own, or for a warm pass the request whose reply it prefills.
     pub fn bornLen(r: *const Request) u32 {
         return if (r.born > 0) r.born else @intCast(r.prompt.len);
+    }
+
+    /// True for a post-reply background warm pass whose kept states belong to the preceding reply's turn.
+    pub fn isWarmContinuation(r: *const Request) bool {
+        return r.background and r.max_tokens == 0 and r.born > 0 and r.born < r.prompt.len;
     }
 };

@@ -97,7 +97,7 @@ fn start(srv: *Server, input: chat.Input, sent: Value, reasoning: ?[]const u8, t
     handed = true;
 }
 
-/// The tokens every next user or tool turn shares: two renderings agree up to that turn's text.
+/// The tokens every next user or tool turn shares: two renderings agree up to its text, or to its role after calls.
 fn shared(srv: *Server, cx: *errors.Cx, input: chat.Input, message: Value, thinking: bool, effort: ?[]const u8) !struct { ids: []const u32, messages: []Value } {
     var before = input.messages.array;
     var turn = message;
@@ -105,19 +105,28 @@ fn shared(srv: *Server, cx: *errors.Cx, input: chat.Input, message: Value, think
         before = before[0 .. before.len - 1];
         turn = try @import("prefill.zig").joined(cx.a, input.messages.array[before.len], message);
     }
+    const calls = turn.get("tool_calls") orelse .null;
+    const call: ?Value = if (calls == .array and calls.array.len > 0) calls.array[0] else null;
     var ids: [2][]const u32 = undefined;
     var first: []Value = undefined;
     for ([_][]const u8{ "A", "B" }, &ids, 0..) |text, *out, i| {
         const list = try cx.a.alloc(Value, before.len + 2);
         @memcpy(list[0..before.len], before);
         list[before.len] = turn;
-        const user = try json.newObject(cx.a);
-        try user.put(cx.a, "role", .{ .string = "user" });
-        try user.put(cx.a, "content", .{ .string = text });
-        list[before.len + 1] = .{ .object = user };
+        // after calls the next turn may open as a tool result, whose role a template can render apart from a user's
+        list[before.len + 1] = try probe(cx.a, text, if (i == 1) call else null);
         if (i == 0) first = list;
         out.* = try prompt_mod.renderIds(srv, cx, .{ .array = list }, input.tools, thinking, effort, true);
     }
     const n = std.mem.indexOfDiff(u32, ids[0], ids[1]) orelse return .{ .ids = &.{}, .messages = first };
     return .{ .ids = ids[0][0..n], .messages = first };
+}
+
+/// The next turn's opening message: a user's text, or the result of `call` when one is given.
+fn probe(a: std.mem.Allocator, text: []const u8, call: ?Value) !Value {
+    const m = try json.newObject(a);
+    try m.put(a, "role", .{ .string = if (call == null) "user" else "tool" });
+    if (call) |c| if (c.get("id")) |id| try m.put(a, "tool_call_id", id);
+    try m.put(a, "content", .{ .string = text });
+    return .{ .object = m };
 }

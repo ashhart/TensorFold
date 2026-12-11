@@ -93,7 +93,7 @@ __device__ __forceinline__ float tfq3_glu(float g, float u, float lim, uint32_t 
     return __bfloat162float(__float2bfloat16(sg * uv));
 }
 
-// Inkling-2 softcapped SwiGLU: matches zig/kernels/cuda/inkling2/modelopt.cu:act() bit-for-bit.
+// Inkling-2 softcapped SwiGLU, inkling2/modelopt.cu:act()'s source; bit-for-bit only without tfq3's --use_fast_math.
 __device__ __forceinline__ float tfq3_glu_softcap(float g, float u, float gate_cap, float up_cap) {
     const float raw = __bfloat162float(__float2bfloat16_rn(g));
     const float gc = gate_cap * tanhf(raw / gate_cap);

@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const ranged = @import("pull_parts.zig");
+pub const Progress = @import("pull_progress.zig").Status;
 const single = @import("pull_file.zig");
 const Entry = single.Entry;
 const blobName = single.blobName;
@@ -12,6 +13,7 @@ const linkIntoSnapshot = single.linkIntoSnapshot;
 const revisionOk = hub.revisionOk;
 const credential = @import("sys").credential;
 const route = @import("pull_route.zig");
+const registry = @import("core").pipeline_registry;
 
 pub const GiB: u64 = 1 << 30;
 const revision_json_bytes = 1 << 20;
@@ -30,12 +32,39 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Write
     return runWith(a, io, out, err_out, env, override, spec, .{});
 }
 
+/// Make a cache folder; follows symlinked parent/target directories and names any file in its way, error, and setting.
+fn cacheFolder(a: Allocator, io: std.Io, err_out: *std.Io.Writer, auth: Auth, path: []const u8, source: []const u8) !bool {
+    hub.ensureDirPath(io, path) catch |e| switch (e) {
+        error.NotDir, error.FileNotFound, error.AccessDenied, error.PermissionDenied, error.BadPathName => {
+            const shown_path = if (auth.reflects(path)) credential.withheld else path;
+            if (try hub.blockedBy(a, io, path)) |file| {
+                const shown_file = if (auth.reflects(file)) credential.withheld else file;
+                try err_out.print("tensorfold pull: the model cache folder {s} cannot be made: {s} is a file, not a folder ({t}; the cache comes from {s}); move that file or set HF_HUB_CACHE to a folder\n", .{ shown_path, shown_file, e, source });
+            } else try err_out.print("tensorfold pull: the model cache folder {s} cannot be made ({t}; the cache comes from {s})\n", .{ shown_path, e, source });
+            return false;
+        },
+        else => return e,
+    };
+    return true;
+}
+
+/// Managed start suppresses pull's paths but passes this byte-only status to the invoking terminal.
+pub fn runManaged(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, progress: *Progress) !u8 {
+    return runWithProgress(a, io, out, err_out, env, override, spec, .{}, progress);
+}
+
 /// Conversion keeps the ordinary download checks while admitting unregistered model types.
 pub fn runForConversion(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8) !u8 {
     return runWith(a, io, out, err_out, env, override, spec, .{ .admission = .conversion });
 }
 
 pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes) !u8 {
+    var progress: Progress = .{ .writer = out };
+    defer progress.finish();
+    return runWithProgress(a, io, out, err_out, env, override, spec, sizes, &progress);
+}
+
+fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes, progress: *Progress) !u8 {
     const at = std.mem.indexOfScalar(u8, spec, '@');
     const repo = if (at) |i| spec[0..i] else spec;
     const revision = if (at) |i| spec[i + 1 ..] else "main";
@@ -46,8 +75,8 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     const auth = try Auth.init(a, io, env, err_out) orelse return 1;
     if (!try routes(a, io, err_out, env)) return 2;
     const root = try hub.cacheDir(a, env, override);
-    const w = std.Io.Dir.cwd();
-    try w.createDirPath(io, root);
+    const source = hub.cacheSource(env, override);
+    if (!try cacheFolder(a, io, err_out, auth, root, source)) return 1;
     const mutation = @import("sys").folder_lock.hold(a, root, true) catch |e| {
         try err_out.print("tensorfold pull: cache {s} is busy or cannot be locked ({t}); retry after other pulls or removals finish\n", .{ root, e });
         return 1;
@@ -94,21 +123,32 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
         },
     };
 
-    // The family check runs on config.json before any weight moves.
+    // The family check runs on model_index.json for a Diffusers pipeline, else config.json, before any weight moves.
     var config: ?Entry = null;
-    for (entries) |e| if (std.mem.eql(u8, e.path, "config.json")) {
-        config = e;
-        break;
-    };
-    if (config == null) {
-        try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
-        return 1;
+    var index: ?Entry = null;
+    for (entries) |e| {
+        if (std.mem.eql(u8, e.path, "config.json")) config = e;
+        if (std.mem.eql(u8, e.path, "model_index.json")) index = e;
     }
-    const config_bytes = fetchOne(a, &client, auth, repo, sha, "config.json") catch |e| switch (e) {
-        error.HubDenied => return auth.refuse(err_out, repo),
-        else => return e,
-    };
-    if (!try admitConfig(a, out, err_out, auth, repo, config_bytes, sizes.admission)) return 1;
+    if (index != null) {
+        const bytes = fetchOne(a, &client, auth, repo, sha, "model_index.json") catch |e| switch (e) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return e,
+        };
+        const paths = try a.alloc([]const u8, entries.len);
+        for (paths, entries) |*path, e| path.* = e.path;
+        if (!try admitPipelineIndex(a, out, err_out, auth, repo, bytes, paths)) return 1;
+    } else {
+        if (config == null) {
+            try err_out.print("{s}: the hub tree has no config.json; refusing\n", .{repo});
+            return 1;
+        }
+        const config_bytes = fetchOne(a, &client, auth, repo, sha, "config.json") catch |e| switch (e) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return e,
+        };
+        if (!try admitConfig(a, out, err_out, auth, repo, config_bytes, sizes.admission)) return 1;
+    }
 
     const repo_dir = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, repo) });
     const blobs_dir = try std.fs.path.join(a, &.{ repo_dir, "blobs" });
@@ -116,7 +156,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
     const refs_dir = try std.fs.path.join(a, &.{ repo_dir, "refs" });
     // A failed same-revision repair must not create directories or leave its old completion marker behind.
     try revokeRefs(a, io, refs_dir, revision, sha);
-    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| try w.createDirPath(io, d);
+    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
 
     var big: std.ArrayList(Big) = .empty;
     for (entries) |e| {
@@ -153,7 +193,7 @@ pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.W
         };
         try linkIntoSnapshot(a, io, snapshot_dir, e.path, got);
     }
-    const fetched = fetchBig(a, io, &client, auth, out, err_out, blobs_dir, snapshot_dir, big.items, sizes.piece) catch |e| switch (e) {
+    const fetched = fetchBig(a, io, &client, auth, out, err_out, blobs_dir, snapshot_dir, big.items, sizes.piece, progress) catch |e| switch (e) {
         error.HubDenied => return auth.refuse(err_out, repo),
         else => return e,
     };
@@ -171,6 +211,10 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
         try err_out.print("{s}: config.json must be a JSON object; refusing\n", .{repo});
         return false;
     }
+    if (kind.lilicorr) {
+        try err_out.print("{s}: LiLiCorr drafter ({s}); this build has no LiLiCorr drafter backend; refusing before download\n", .{ repo, try safeModelType(a, model_type, auth) });
+        return false;
+    }
     if (admission == .conversion) {
         try out.print("{s}: conversion source ({s})\n", .{ repo, try safeModelType(a, model_type, auth) });
     } else if (kind.drafter) {
@@ -182,6 +226,20 @@ pub fn admitConfig(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, a
         return false;
     }
 
+    return true;
+}
+
+/// Admits a hub tree's model_index.json and every subcomponent it names before any weight moves.
+pub fn admitPipelineIndex(a: Allocator, out: *std.Io.Writer, err_out: *std.Io.Writer, auth: Auth, repo: []const u8, bytes: []const u8, paths: []const []const u8) !bool {
+    var problem: []const u8 = "";
+    const admitted = registry.admitRemote(a, bytes, paths, &problem) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        const redacted = try auth.redact(a, problem);
+        const shown = if (auth.reflects(redacted)) credential.withheld else redacted;
+        try err_out.print("{s}: {s}\n", .{ repo, shown });
+        return false;
+    };
+    try out.print("{s}: {s} ({s} Diffusers pipeline, {s})\n", .{ repo, try safeModelType(a, admitted.class_name, auth), @tagName(admitted.spec.kind), admitted.spec.backend_note });
     return true;
 }
 
@@ -213,11 +271,11 @@ pub fn publishRefs(a: Allocator, io: std.Io, refs: []const u8, revision: []const
 }
 
 /// The large files as pieces on one queue; each matches its sha256 before it becomes a blob, else it comes once more.
-fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64) !bool {
+fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out: *std.Io.Writer, err_out: *std.Io.Writer, blobs_dir: []const u8, snapshot_dir: []const u8, big: []const Big, piece: u64, progress: *Progress) !bool {
     if (big.len == 0) return true;
     const files = try a.alloc(ranged.File, big.len);
     for (files, big) |*f, b| f.* = b.file;
-    ranged.fetch(a, io, files, piece, auth, out) catch |err| switch (err) {
+    ranged.fetch(a, io, files, piece, auth, progress) catch |err| switch (err) {
         error.RangeUnsupported => {
             for (big) |b| {
                 ranged.discard(a, io, b.file, piece); // the hub sent whole files: one stream each
@@ -241,7 +299,7 @@ fn fetchBig(a: Allocator, io: std.Io, client: *std.http.Client, auth: Auth, out:
     for (big) |b| {
         if (!try matches(a, io, b)) {
             ranged.discard(a, io, b.file, piece);
-            ranged.fetch(a, io, &.{b.file}, piece, auth, out) catch |err| {
+            ranged.fetch(a, io, &.{b.file}, piece, auth, progress) catch |err| {
                 if (err == error.HubDenied) return err;
                 try failed(io, err_out, b.entry.path, err);
                 return false;
@@ -351,14 +409,24 @@ fn lfsDigest(oid: []const u8) ?[32]u8 {
     return parseHex(32, if (std.mem.startsWith(u8, oid, "sha256:")) oid[7..] else oid);
 }
 
-/// config.json's model_type, copied from the raw bytes' parse, and whether it is a DFlash2 drafter (`serve --drafter`).
-fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, drafter: bool, valid: bool = true } {
+/// Parsed config.json model_type and whether it is a DFlash2 or refused LiLiCorr drafter.
+fn configKind(a: Allocator, bytes: []const u8) struct { model_type: []const u8, drafter: bool, lilicorr: bool = false, valid: bool = true } {
     var parsed = std.json.parseFromSlice(std.json.Value, a, bytes, .{}) catch return .{ .model_type = "unknown", .drafter = false, .valid = false };
     defer parsed.deinit();
     if (parsed.value != .object) return .{ .model_type = "unknown", .drafter = false, .valid = false };
     const t = parsed.value.object.get("model_type");
-    const model_type = if (t != null and t.? == .string) a.dupe(u8, t.?.string) catch "unknown" else "unknown";
-    return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null };
+    const canonical = @import("checkpoint_config").canonicalModelType;
+    const name: ?[]const u8 = if (t != null and t.? == .string) canonical(t.?.string) else null;
+    const model_type = if (name) |s| a.dupe(u8, s) catch "unknown" else "unknown";
+    const lilicorr = hasArchitecture(parsed.value, "LiLiCorrDraftModel");
+    return .{ .model_type = model_type, .drafter = parsed.value.object.get("dflash_config") != null, .lilicorr = lilicorr };
+}
+
+fn hasArchitecture(config: std.json.Value, wanted: []const u8) bool {
+    const architectures = config.object.get("architectures") orelse return false;
+    if (architectures != .array) return false;
+    for (architectures.array.items) |architecture| if (architecture == .string and std.mem.eql(u8, architecture.string, wanted)) return true;
+    return false;
 }
 
 /// Server-controlled model text made safe for output, with final containment after every candidate choice.

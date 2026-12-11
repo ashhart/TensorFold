@@ -17,7 +17,14 @@ pub fn serves(comptime F: type) bool {
     return F == glm.native or F == glm.native_dsa;
 }
 
-pub const image: rows.Image = .{ .parts = parts, .gather = gather, .blank = blank, .scatter = scatter, .whole = whole };
+pub const image: rows.Image = .{ .header = .{ .bytes = 8, .check = checkHeader }, .parts = parts, .gather = gather, .blank = blank, .scatter = scatter, .whole = whole };
+
+fn checkHeader(bytes: []const u8) !void {
+    var form: u64 = undefined;
+    if (bytes.len != @sizeOf(u64)) return error.DiskWords;
+    @memcpy(std.mem.asBytes(&form), bytes);
+    _ = try img.Words.checkForm(form, img.formNow());
+}
 
 /// Every rank's prefix bytes, read at attach (the process serves one model; rank 0 alone serves).
 var prefix_buf: [8]u64 = undefined;
@@ -194,12 +201,14 @@ pub fn attach(a: Allocator, io: std.Io, ctx: *const cuda.Context, o: api.Open, r
     const sh = try ranks.shape(e);
     var facts: std.ArrayList(u64) = .empty;
     try facts.appendSlice(a, &.{ e.share.world, sh.capacity, sh.ring_rows, sh.tail, @intFromBool(sh.head), @intFromBool(sh.scales), @intFromBool(e.drafter != null) });
+    if (sh.form != .whole) try facts.append(a, @backingInt(sh.form));
     try facts.appendSlice(a, prefixes);
     const p = try probe(a, io, loaded.backend, e);
     const id = try cuda_disk.identityOf(a, io, ctx, o.dir, kernels, facts.items, p.hash, .{ .family = o.model_type, .backend = "cuda" });
     const r = try open(store, o, root, id, img.longest(sh));
     r.prefill_rate = p.rate;
-    std.log.info("glm: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB; {d} ranks' parts; a save stages up to {d} MiB)", .{ r.dir, r.states.items.len, r.held() >> 20, r.cap >> 20, prefixes.len, r.staging_bytes >> 20 });
+    var plan_buf: [rows.write.slice.plan_len]u8 = undefined;
+    std.log.info("glm: conversation states on disk in {s} ({d} states, {d} MiB of {d} MiB; {d} ranks' parts; {s})", .{ r.dir, r.states.items.len, r.held() >> 20, r.cap >> 20, prefixes.len, rows.write.formatHostPlan(r, &plan_buf) });
 }
 
 /// The store for `id` through the shared attach, whose staging floor takes a `longest`-token state whole (rows.attach).
@@ -210,7 +219,7 @@ fn open(store: *api.prompt_cache.Store, o: api.Open, root: []const u8, id: u64, 
         }
     }.bytes;
     // spill stays off: an eviction would gather on rank 0 mid-pass while the other ranks wait in the gate's all-reduce
-    return rows.attach(store.gpa, store, .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .longest = longest });
+    return rows.attach(store.gpa, store, .{ .root = root, .identity = id, .cap = gibs(o.learn_gib), .floor = gibs(o.learn_min_free_gib), .daily = gibs(o.learn_daily_gib), .max_age_s = o.learn_max_age_s, .reclaim_others = o.learn_reclaim_others, .lookahead = store.rules.lookahead, .planned = store.rules.planned, .grid = store.rules.grid, .slots = @import("disk_spill.zig").slots(o), .longest = longest });
 }
 
 test "GLM disk attach: TF_KV_SHARE and more ranks than the prefixes hold are refused by name" {
@@ -252,9 +261,9 @@ test "CUDA disk open: GLM's store takes the shared attach's staging floor, so a 
     const default = (rows.Options{ .root = "", .identity = 0, .cap = 0, .floor = 0, .daily = 0 }).staging_bytes;
     const window = 131_072;
     // a RAM store that keeps the state, and one too small for it: the floor is the state's charge within that budget
-    for ([_]u64{ 8 << 30, 1 << 29 }) |budget| {
+    for ([_]u64{ 8 << 30, 1 << 29 }, [_]?i64{ null, 2 }) |budget, keep| {
         var store = api.prompt_cache.Store.init(gpa, .{ .ptr = &family, .vtable = &vt }, .{ .lookahead = 1 }, budget);
-        const r = open(&store, .{ .dir = "d", .model_type = "glm", .learn = root, .learn_conversations = true }, root, 7, window) catch |e| {
+        const r = open(&store, .{ .dir = "d", .model_type = "glm", .keep = keep, .learn = root, .learn_conversations = true }, root, 7, window) catch |e| {
             store.deinit();
             return e;
         };
@@ -262,12 +271,13 @@ test "CUDA disk open: GLM's store takes the shared attach's staging floor, so a 
         defer store.deinit(); // the store before its disk, as the rows fixtures close them
         try std.testing.expectEqual(r, store.disk.?);
         try std.testing.expectEqual(rows.Spill.off, r.spill);
-        const long = try rows.write.coldCharge(r, 124_928); // the conversation the default skipped (StagingFull)
-        try std.testing.expect(long > default);
-        if (budget > long) {
-            try std.testing.expect(r.staging_bytes >= long); // the permit a save's stage step asks `fits` of
-            try std.testing.expectEqual(try rows.write.coldCharge(r, window), r.staging_bytes); // the longest, whole
-        } else try std.testing.expectEqual(default, r.staging_bytes);
+        try std.testing.expectEqual(if (keep) |n| @as(usize, @intCast(n)) else std.math.maxInt(usize), store.most);
+        const long = try rows.write.coldCharge(r, 124_928); // bounded two-slot handoff + metadata, never full payload
+        const win_charge = try rows.write.coldCharge(r, window);
+        try std.testing.expect(long > 0 and long < default);
+        try std.testing.expectEqual(default, r.staging_bytes); // sliced cap stays bounded
+        try std.testing.expect(rows.write.slice.evictionAllowance(r) >= long);
+        try std.testing.expectEqual(@max(default, @min(win_charge, budget)), rows.write.slice.evictionAllowance(r));
     }
 }
 

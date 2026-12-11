@@ -7,6 +7,7 @@ const lone_copy = @import("lone_copy.zig");
 const alloc = @import("allocate.zig");
 const be = @import("backend.zig");
 const depth = @import("depth.zig");
+const ctx = @import("ctx_bucket.zig");
 const trim = @import("trim.zig");
 const fill = @import("fill.zig");
 const shape = @import("shape.zig");
@@ -38,6 +39,7 @@ pub const Plan = struct {
     lanes: ?*const shape.Shape = null, // the held drafts' tree shape (each lane's depth and rank)
     masks: []const u32 = &.{}, // structured output: the rows' allowed-token bits (constrain)
     grammar_from: u32 = 0, // the first row the grammar drafted itself (0: none)
+    hint_from: u32 = 0, // the first row a non-binding draft hint proposed (0: none)
     recalled: bool = false, // the copy came from Recall's record
     graft_recalled: []const bool = &.{}, // each row from branch_from: a Recall candidate grafted it
 
@@ -78,6 +80,9 @@ pub fn plan(e: *Engine, s: *Stream, copied: ?Copy) !Plan {
     } else {
         var copy: Copy = .{};
         if (copied) |c| copy = c else if (s.drafts) copy = try copyProposal(e, s);
+        if (e.cfg.copy_cap) |cap| if (copy.tokens.len > cap) {
+            copy.tokens = copy.tokens[0..cap];
+        };
         const extend = !e.cfg.root_copies and e.alone and e.cfg.context_copies and !copy.recalled and queued != null and queued.?.count > 0;
         if (!extend and lone_copy.enabled(e, s)) {
             const keep = try lone_copy.rows(e, s, copy, true);
@@ -218,7 +223,7 @@ pub fn copyProposal(e: *Engine, s: *Stream) !Copy {
     if (s.proposer) |p| if (!e.alone or e.cfg.lone_copies) {
         // a priced proposer's drafts are as it gives them, its none too: no width, length or match gate, no Recall
         if (p.vtable.priced) return .{ .tokens = p.propose(s.context.items, @min(@as(i64, e.cfg.max_copy), s.draftRoom() - 1)) catch &.{} };
-        const copied = p.proposeAfter(s.context.items, &.{}, most) catch &.{};
+        const copied = p.proposeAfter(s.context.items, &.{}, @min(@as(i64, @import("shared_copy.zig").width(e, s, width)), s.draftRoom() - 1)) catch &.{};
         const least: usize = if (e.alone and e.cfg.context_copies) 1 else 2;
         if (copied.len >= least and p.lastMatch() >= e.cfg.enter_match) return .{ .tokens = copied };
     };
@@ -243,7 +248,8 @@ pub fn probe(e: *Engine) depth.Probe {
 }
 
 pub fn who(s: *Stream) depth.Who {
-    return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null };
+    const pos = ctx.streamPos(s);
+    return .{ .state = &s.depth, .draft_room = s.draftRoom(), .finished = s.finished, .forced = s.force.items.len > 0, .granted = s.granted, .grant_short = s.grant_short, .gain = s.grant_gain, .stream = s, .sampled = s.sampling != null, .ctx_bucket = ctx.of(pos), .ctx_pos = pos };
 }
 
 /// cfg.plain_streams: a shared round this wide drafts none, its copies included (each window its pending row).
@@ -258,6 +264,23 @@ fn plainCopies(e: *const Engine, plans: []Plan) void {
 pub fn anySampled(plans: []const Plan) bool {
     for (plans) |p| if (p.stream.sampling != null) return true;
     return false;
+}
+
+/// The drafts of a round of several streams (or of an explicit floor): the rule's verify price when it has one.
+fn sharedCounts(e: *Engine, a: std.mem.Allocator, plans: []Plan, fixed: []const u32, probs: []const []const f64, explicit: bool) ![]u32 {
+    const untimed: @import("table.zig").Table = .{};
+    const costs = if (explicit) &untimed else &e.cfg.shared_costs;
+    const bucket = ctx.ofPlans(plans);
+    const sampled = anySampled(plans);
+    const overhead = if (explicit) 0 else e.rule.overheadMsAt(plans.len, bucket, sampled);
+    const paired = if (explicit) null else e.rule.verifyPriceAt(plans.len, bucket, sampled);
+    const token_rate = if (e.cfg.priced_windows and plans.len == 1 and plans[0].kind == .head and plans[0].parents == null) @import("window_price.zig").tokenRate(e, plans[0].stream, costs) else null;
+    const counts = if (paired) |p|
+        try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .token_rate = token_rate, .least_rows = e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) })
+    else
+        try alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRowsAt(plans.len, bucket, sampled, @max(plans.len, e.cfg.batch_rows)), .{ .token_rate = token_rate, .row_ms = if (explicit) 0 else e.rule.row_cost.extraMsAt(plans.len, bucket, sampled), .least_rows = if (explicit) 0 else e.rule.row_cost.leastRowsAt(plans.len, bucket, sampled) });
+    if (token_rate != null) @import("window_price.zig").selected(e, plans[0].stream, counts[0], costs);
+    return counts;
 }
 
 /// Trim draft prefixes by landing probability to the shared width with the most expected tokens a ms.
@@ -289,6 +312,8 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         mark.* = p.stream.draft_chances_cut;
         p.stream.draft_chances_cut = prior;
     }
+    if (e.cfg.priced_windows and plans.len == 1 and plans[0].kind == .head and plans[0].parents == null)
+        probs[0] = try @import("window_price.zig").probabilities(e, plans[0].stream, probs[0]);
     if (e.cfg.allocate_shared_drafts) for (plans, probs, cuts) |p, chances, mark| {
         if (p.kind == .copy or p.context_copy) {
             p.stream.draft_chances.clearRetainingCapacity();
@@ -309,20 +334,16 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         _ = try e.rule.rates(who(s));
         try lone_costs.seed(e.gpa, lone_costs.slot(&e.lone_kept, s).*, s);
     }
-    const own = if (live) try lone_costs.prices(e, plans[0]) else untimed;
-    const costs = if (explicit) &untimed else if (live) &own else &e.cfg.shared_costs;
-    const overhead = if (explicit or live) 0 else e.rule.overheadMs(plans.len, anySampled(plans));
-    const paired = if (explicit or live) null else e.rule.verifyPrice(plans.len, anySampled(plans));
-    const counts = if (paired) |p|
-        try alloc.allocateDrafts(a, fixed, probs, costs, p.fixed, e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .plain_ms = p.plain, .row_ms = p.row, .least_rows = e.rule.row_cost.leastRows(plans.len, anySampled(plans)) })
-    else
-        try alloc.allocateDrafts(a, fixed, probs, costs, overhead, if (explicit or live) @max(plans.len, e.cfg.batch_rows) else e.rule.row_cost.capRows(plans.len, anySampled(plans), @max(plans.len, e.cfg.batch_rows)), .{ .row_ms = if (explicit or live) 0 else e.rule.row_cost.extraMs(plans.len, anySampled(plans)), .least_rows = if (explicit or live) 0 else e.rule.row_cost.leastRows(plans.len, anySampled(plans)) });
-    const trial = if (live) lone_costs.probe(e, plans[0]) else null;
-    if (trial) |count| {
-        counts[0] = count;
-        plans[0].cost_probe_rows = count + 1;
-        plans[0].stream.cost_probe_trial = lone_costs.trial(plans[0].stream, probs[0], count + 1);
-    }
+    var own = untimed;
+    var trial: ?u32 = null;
+    const counts = if (live) blk: {
+        // least_rows 0: the engine prices a lone window's head alone as well
+        const pick = try lone_costs.choose(e, a, plans[0], probs[0], 0, false);
+        own = pick.prices;
+        trial = pick.trial;
+        if (pick.trial) |rows| plans[0].cost_probe_rows = rows;
+        break :blk pick.counts;
+    } else try sharedCounts(e, a, plans, fixed, probs, explicit);
     if (live) {
         // a depth probe asks one draft past the priced width: keep it, or the acceptance it explores never moves
         keepProbe(&plans[0], counts);
@@ -330,10 +351,13 @@ pub fn allocate(e: *Engine, plans: []Plan) !void {
         for (probs[0][0..counts[0]]) |chance| expected += chance;
         const ms = own.get(1 + @as(i64, counts[0]));
         try trail.event(e, &.{ f("ev", trail.str("lone-price")), f("stream", trail.str(plans[0].stream.id)), f("rows", trail.int(counts[0] + 1)), f("expected", ev.bits(expected)), f("ms", if (ms) |value| ev.bits(value) else .null), f("probe", .{ .bool = trial != null }) });
-    }
+    } else @import("shared_reprobe.zig").keep(e, plans, counts, probs);
     for (plans, counts, probs) |*p, c, pr| {
         if (p.kind == .head) {
             p.stream.granted = c;
+            if (plans.len > 1 and e.cfg.allocate_shared_drafts and c < p.count()) {
+                @import("shared_drafts.zig").markTrimmed(who(p.stream), c, p.count());
+            }
             if (e.cfg.granted_depth) {
                 p.stream.grant_short = c < p.count();
                 var gain: f64 = 0;

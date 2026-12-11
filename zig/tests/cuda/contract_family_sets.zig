@@ -1,4 +1,4 @@
-//! The CUDA contract's family sets, Clef's joint schema head and ZONOS3's kernels.
+//! The CUDA contract's family sets, Clef's joint schema head, ZONOS3's kernels and the opt-in TFQ3 MMA MoE.
 const std = @import("std");
 const cuda = @import("cuda");
 const check = @import("check.zig");
@@ -12,6 +12,7 @@ const Grouped = @import("contract_gb10_many.zig").Registrations;
 pub const Sets = struct {
     gpa: std.mem.Allocator,
     bf16_experts: *@import("contract_experts_bf16.zig").Set,
+    nvfp4_round: *@import("contract_nvfp4_round.zig").Set,
     mxfp4_experts: *@import("contract_experts_mxfp4.zig").Set,
     ernie5_5_head: *@import("contract_ernie5_5_head.zig").Set,
     ernie5_5_index: *@import("contract_ernie5_5_index.zig").Set,
@@ -22,6 +23,12 @@ pub const Sets = struct {
     ernie5_5_inv_rope: *@import("contract_ernie5_5_inv_rope.zig").Set,
     ernie5_5_out_gate: *@import("contract_ernie5_5_out_gate.zig").Set,
     ernie5_5_moe: *@import("contract_ernie5_5_moe.zig").Set,
+    ernie5_5_dsp_tap: *@import("contract_ernie5_5_dsp_tap.zig").Set,
+    ernie5_5_dsp_pick: *@import("contract_ernie5_5_dsp_pick.zig").Set,
+    ernie5_5_hca_lists: *@import("contract_ernie5_5_hca_lists.zig").Set,
+    ernie5_5_draw: *@import("contract_ernie5_5_draw.zig").Set,
+    gigachat4_norm: *@import("contract_gigachat4_norm.zig").Set,
+    ernie5_5_moe_own: *@import("contract_ernie5_5_moe_own.zig").Set,
     pocket: *@import("contract_pocket.zig").Set,
     minimax: *@import("contract_minimax.zig").Set,
     inkling2: *@import("contract_inkling2.zig").Set,
@@ -32,13 +39,17 @@ pub const Sets = struct {
     modelopt: *@import("contract_flashnext_modelopt.zig").Set,
     grouped: *Grouped,
     flashnext: *@import("contract_flashnext_more.zig").Set,
+    flashnext_dflash2: *@import("contract_flashnext_dflash2.zig").Set,
+    flashnext_scale_idx: *@import("contract_flashnext_scale_index.zig").Set,
     exl3: *@import("contract_exl3.zig").Set,
+    tfq5: *@import("contract_tfq5.zig").Set,
     shared_down: *SharedDown,
     many: *Many,
     prompt: *Prompt,
     muse: *@import("contract_muse.zig").Group,
     a: std.mem.Allocator,
     joint_schema: *@import("contract_joint_schema.zig").Set,
+    repetition: *@import("contract_repetition_set.zig").Set,
     idol: *@import("contract_idol.zig").Set,
     idol_decoder: *@import("contract_idol_decoder.zig").Set,
     glm_moe: *@import("contract_glm_moe_direct.zig").Set,
@@ -46,16 +57,36 @@ pub const Sets = struct {
     hy4_ihc_hc: *@import("contract_hy4_hc.zig").Set,
     topk_rows: *@import("contract_topk_rows.zig").Set,
     sparse_index: *@import("contract_sparse_index.zig").Set,
+    sparse_index_r8: *@import("contract_sparse_index_r8.zig").Set,
     sparse_attn: *@import("contract_sparse_attn.zig").Set,
     hy4_route_rows: *@import("contract_hy4_route_rows.zig").Set,
     hy4_engram_fp8: *@import("contract_hy4_engram_fp8.zig").Set,
     hy4_mla_paged: *@import("contract_hy4_mla_paged.zig").Set,
     hy4_index_paged: *@import("contract_hy4_index_paged.zig").Set,
+    ripple: *@import("contract_ricursive_tp2.zig").Set,
+    ripple_draft: *@import("contract_ricursive_tp2_draft.zig").Set,
+    sparse_rows: *@import("contract_sparse_rows.zig").Set,
+    tfq3_mma: *@import("contract_tfq3_mma.zig").Set,
+    tfq5_grouped: *@import("contract_tfq5_grouped.zig").Set,
+    tfq5_mma: *@import("contract_tfq5_mma.zig").Set,
+    tfq5_shared: *@import("contract_tfq5_moe_shared.zig").Set,
+    sparse_pool: *@import("contract_sparse_pool.zig").Set,
+    release: *@import("contract_release.zig").Set,
+    release_ex: *@import("contract_release_ex_set.zig").Set,
+    qsa_cl: *@import("contract_qsa_select_cl.zig").Set,
+    fitq: *@import("contract_fitq_run.zig").Set,
+    qmmf_quarter: *@import("contract_qmmf_quarter.zig").Set,
+    exl3_mul1_k8: *@import("contract_exl3_mul1_k8.zig").Set,
+    exl3_mul1_rot: *@import("contract_exl3_mul1_rot.zig").Set,
+    exl3_mul1_prompt: *@import("contract_exl3_mul1_prompt.zig").Set,
 
-    /// Each set's kernels appended to `list`, in this order.
-    pub fn init(gpu: check.Gpu, s: cuda.Stream, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
+    pub fn init(gpu: check.Gpu, s: cuda.Stream, controls: cuda.Module, a: std.mem.Allocator, list: *std.ArrayList(g.Kernel), affine4: *cuda.qlinear.Affine4Kernels, cap: u32) !Sets {
         const bf16_experts = try @import("contract_experts_bf16.zig").Set.init(gpu, s, a, list);
         errdefer bf16_experts.deinit();
+        const flashnext_scale_idx = try @import("contract_flashnext_scale_index.zig").Set.init(gpu, s, a, list);
+        errdefer flashnext_scale_idx.deinit();
+        const nvfp4_round = try @import("contract_nvfp4_round.zig").Set.init(gpu, s, a, list);
+        errdefer nvfp4_round.deinit();
         const mxfp4_experts = try @import("contract_experts_mxfp4.zig").Set.init(gpu, s, a, list);
         errdefer mxfp4_experts.deinit();
         const ernie5_5_head = try @import("contract_ernie5_5_head.zig").Set.init(gpu, s, a, list);
@@ -76,6 +107,18 @@ pub const Sets = struct {
         errdefer ernie5_5_out_gate.deinit();
         const ernie5_5_moe = try @import("contract_ernie5_5_moe.zig").Set.init(gpu, s, a, list);
         errdefer ernie5_5_moe.deinit();
+        const ernie5_5_dsp_tap = try @import("contract_ernie5_5_dsp_tap.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_dsp_tap.deinit();
+        const ernie5_5_dsp_pick = try @import("contract_ernie5_5_dsp_pick.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_dsp_pick.deinit();
+        const ernie5_5_hca_lists = try @import("contract_ernie5_5_hca_lists.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_hca_lists.deinit();
+        const ernie5_5_draw = try @import("contract_ernie5_5_draw.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_draw.deinit();
+        const gigachat4_norm = try @import("contract_gigachat4_norm.zig").Set.init(gpu, s, a, list);
+        errdefer gigachat4_norm.deinit();
+        const ernie5_5_moe_own = try @import("contract_ernie5_5_moe_own.zig").Set.init(gpu, s, a, list);
+        errdefer ernie5_5_moe_own.deinit();
         const pocket = try @import("contract_pocket.zig").Set.init(gpu, s, a, list);
         errdefer pocket.deinit();
         const minimax = try @import("contract_minimax.zig").Set.init(gpu, s, a, list);
@@ -99,6 +142,8 @@ pub const Sets = struct {
         try grouped.append(cap, a, list);
         const flashnext = try @import("contract_flashnext_more.zig").Set.init(gpu, s, a, list);
         errdefer flashnext.deinit();
+        const flashnext_dflash2 = try @import("contract_flashnext_dflash2.zig").Set.init(gpu, s, controls, a, list);
+        errdefer flashnext_dflash2.deinit();
         const exl3 = try gpu.gpa.create(@import("contract_exl3.zig").Set);
         exl3.* = .{};
         errdefer {
@@ -106,6 +151,8 @@ pub const Sets = struct {
             gpu.gpa.destroy(exl3);
         }
         try exl3.add(gpu, s, list);
+        const tfq5 = try @import("contract_tfq5.zig").Set.init(gpu, s, a, list);
+        errdefer tfq5.deinit();
         const many = try gpu.gpa.create(Many);
         errdefer gpu.gpa.destroy(many);
         many.* = .{ .gpu = gpu, .lane = &modelopt.lane, .stream = s };
@@ -122,6 +169,8 @@ pub const Sets = struct {
         try prompt.append(cap, a, list);
         const muse = try @import("contract_muse.zig").Group.create(a, gpu, s, list);
         errdefer muse.destroy(a);
+        const repetition = try @import("contract_repetition_set.zig").Set.create(gpu, s, controls, a, list);
+        errdefer repetition.deinit();
         const joint_schema = try @import("contract_joint_schema.zig").Set.init(gpu, s, a, list);
         errdefer joint_schema.deinit();
         const idol = try @import("contract_idol.zig").Set.init(gpu, s, a, list);
@@ -143,6 +192,8 @@ pub const Sets = struct {
         const topk_rows, const sparse_index = try @import("contract_set_pair.zig").pair(@import("contract_topk_rows.zig").Set, @import("contract_sparse_index.zig").Set, .{ gpu, s, a, list });
         errdefer topk_rows.deinit();
         errdefer sparse_index.deinit();
+        const sparse_index_r8 = try @import("contract_sparse_index_r8.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_index_r8.deinit();
         const sparse_attn, const hy4_route_rows = try initPair(
             @import("contract_sparse_attn.zig").Set,
             @import("contract_hy4_route_rows.zig").Set,
@@ -157,9 +208,53 @@ pub const Sets = struct {
         errdefer hy4_mla_paged.deinit();
         const hy4_index_paged = try @import("contract_hy4_index_paged.zig").Set.init(gpu, s, a, list);
         errdefer hy4_index_paged.deinit();
+        const ripple = try @import("contract_ricursive_tp2.zig").Set.init(gpu, s, a, list);
+        errdefer ripple.deinit();
+        const ripple_draft = try @import("contract_ricursive_tp2_draft.zig").Set.init(gpu, s, a, list);
+        errdefer ripple_draft.deinit();
+        const sparse_rows = try @import("contract_sparse_rows.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_rows.deinit();
+        const tfq3_mma = try @import("contract_tfq3_mma.zig").Set.init(gpu, s, a, list);
+        errdefer tfq3_mma.deinit();
+        const tfq5_grouped = try @import("contract_tfq5_grouped.zig").Set.init(gpu, s, a, list);
+        errdefer tfq5_grouped.deinit();
+        const tfq5_mma = try @import("contract_tfq5_mma.zig").Set.init(gpu, s, a, list);
+        errdefer tfq5_mma.deinit();
+        const tfq5_shared = try @import("contract_tfq5_moe_shared.zig").Set.init(gpu, s, a, list);
+        errdefer tfq5_shared.deinit();
+        const sparse_pool = try @import("contract_sparse_pool.zig").Set.init(gpu, s, a, list);
+        errdefer sparse_pool.deinit();
+        const release = try @import("contract_release.zig").Set.init(gpu, s, a, list);
+        errdefer release.deinit();
+        const release_ex = try @import("contract_release_ex_set.zig").Set.init(gpu, s, a, list);
+        errdefer release_ex.deinit();
+        const qsa_cl = try @import("contract_qsa_select_cl.zig").Set.init(gpu, s, a, list);
+        errdefer qsa_cl.deinit();
+        const fitq, const qmmf_quarter = try initPair(
+            @import("contract_fitq_run.zig").Set,
+            @import("contract_qmmf_quarter.zig").Set,
+            gpu,
+            s,
+            a,
+            list,
+        );
+        errdefer qmmf_quarter.deinit();
+        errdefer fitq.deinit();
+        const exl3_mul1_k8, const exl3_mul1_rot = try initPair(
+            @import("contract_exl3_mul1_k8.zig").Set,
+            @import("contract_exl3_mul1_rot.zig").Set,
+            gpu,
+            s,
+            a,
+            list,
+        );
+        errdefer exl3_mul1_rot.deinit();
+        errdefer exl3_mul1_k8.deinit();
+        const exl3_mul1_prompt = try @import("contract_exl3_mul1_prompt.zig").Set.init(gpu, s, a, list);
         return .{
             .gpa = gpu.gpa,
             .bf16_experts = bf16_experts,
+            .nvfp4_round = nvfp4_round,
             .mxfp4_experts = mxfp4_experts,
             .ernie5_5_head = ernie5_5_head,
             .ernie5_5_index = ernie5_5_index,
@@ -170,6 +265,12 @@ pub const Sets = struct {
             .ernie5_5_inv_rope = ernie5_5_inv_rope,
             .ernie5_5_out_gate = ernie5_5_out_gate,
             .ernie5_5_moe = ernie5_5_moe,
+            .ernie5_5_dsp_tap = ernie5_5_dsp_tap,
+            .ernie5_5_dsp_pick = ernie5_5_dsp_pick,
+            .ernie5_5_hca_lists = ernie5_5_hca_lists,
+            .ernie5_5_draw = ernie5_5_draw,
+            .gigachat4_norm = gigachat4_norm,
+            .ernie5_5_moe_own = ernie5_5_moe_own,
             .pocket = pocket,
             .minimax = minimax,
             .inkling2 = inkling2,
@@ -180,11 +281,14 @@ pub const Sets = struct {
             .modelopt = modelopt,
             .grouped = grouped,
             .flashnext = flashnext,
+            .flashnext_dflash2 = flashnext_dflash2,
             .exl3 = exl3,
+            .tfq5 = tfq5,
             .shared_down = shared_down,
             .many = many,
             .prompt = prompt,
             .joint_schema = joint_schema,
+            .repetition = repetition,
             .idol = idol,
             .muse = muse,
             .a = a,
@@ -194,19 +298,52 @@ pub const Sets = struct {
             .hy4_ihc_hc = hy4_ihc_hc,
             .topk_rows = topk_rows,
             .sparse_index = sparse_index,
+            .sparse_index_r8 = sparse_index_r8,
             .sparse_attn = sparse_attn,
             .hy4_route_rows = hy4_route_rows,
             .hy4_engram_fp8 = hy4_engram_fp8,
             .hy4_mla_paged = hy4_mla_paged,
             .hy4_index_paged = hy4_index_paged,
+            .ripple = ripple,
+            .ripple_draft = ripple_draft,
+            .sparse_rows = sparse_rows,
+            .tfq3_mma = tfq3_mma,
+            .tfq5_grouped = tfq5_grouped,
+            .tfq5_mma = tfq5_mma,
+            .tfq5_shared = tfq5_shared,
+            .sparse_pool = sparse_pool,
+            .release = release,
+            .release_ex = release_ex,
+            .qsa_cl = qsa_cl,
+            .fitq = fitq,
+            .qmmf_quarter = qmmf_quarter,
+            .exl3_mul1_k8 = exl3_mul1_k8,
+            .exl3_mul1_rot = exl3_mul1_rot,
+            .exl3_mul1_prompt = exl3_mul1_prompt,
+            .flashnext_scale_idx = flashnext_scale_idx,
         };
     }
 
     pub fn deinit(sets: Sets) void {
+        sets.exl3_mul1_prompt.deinit();
+        sets.exl3_mul1_rot.deinit();
+        sets.exl3_mul1_k8.deinit();
+        sets.qmmf_quarter.deinit();
+        sets.fitq.deinit();
+        sets.qsa_cl.deinit();
+        sets.release_ex.deinit();
+        sets.release.deinit();
+        sets.tfq3_mma.deinit();
+        sets.tfq5_grouped.deinit();
+        sets.tfq5_mma.deinit();
+        sets.tfq5_shared.deinit();
+        sets.sparse_rows.deinit();
         sets.hy4_mla_paged.deinit();
         sets.hy4_index_paged.deinit();
         sets.hy4_route_rows.deinit();
         sets.sparse_attn.deinit();
+        sets.sparse_pool.deinit();
+        sets.sparse_index_r8.deinit();
         sets.sparse_index.deinit();
         sets.topk_rows.deinit();
         sets.hy4_engram_fp8.deinit();
@@ -215,15 +352,20 @@ pub const Sets = struct {
         sets.glm_moe.deinit();
         sets.idol_decoder.deinit();
         sets.idol.deinit();
+        sets.ripple_draft.deinit();
+        sets.ripple.deinit();
         sets.joint_schema.deinit();
+        sets.repetition.deinit();
         sets.muse.destroy(sets.a);
         sets.prompt.deinit();
         sets.gpa.destroy(sets.prompt);
         sets.shared_down.deinit();
         sets.many.deinit();
         sets.gpa.destroy(sets.many);
+        sets.tfq5.deinit();
         sets.exl3.deinit();
         sets.gpa.destroy(sets.exl3);
+        sets.flashnext_dflash2.deinit();
         sets.flashnext.deinit();
         sets.grouped.deinit();
         sets.gpa.destroy(sets.grouped);
@@ -242,9 +384,17 @@ pub const Sets = struct {
         sets.ernie5_5_inv_rope.deinit();
         sets.ernie5_5_out_gate.deinit();
         sets.ernie5_5_moe.deinit();
+        sets.ernie5_5_dsp_tap.deinit();
+        sets.ernie5_5_dsp_pick.deinit();
+        sets.ernie5_5_hca_lists.deinit();
+        sets.ernie5_5_moe_own.deinit();
+        sets.ernie5_5_draw.deinit();
         sets.ernie5_5_hca.deinit();
         sets.ernie5_5_mhc.deinit();
+        sets.nvfp4_round.deinit();
+        sets.gigachat4_norm.deinit();
         sets.bf16_experts.deinit();
+        sets.flashnext_scale_idx.deinit();
         sets.mxfp4_experts.deinit();
     }
 

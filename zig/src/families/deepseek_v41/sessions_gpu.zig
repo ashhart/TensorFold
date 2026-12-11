@@ -28,6 +28,8 @@ pub const Options = struct {
     disk: ?[]const u8 = null,
     disk_budget: u64 = 64 << 30,
     disk_min_tokens: u64 = 1024,
+    /// TF_SESSIONS_DISK_URING (default 1): batched ids reads on one io_uring
+    uring: bool = true,
     /// TF_DSV41_SESSION_RESIDENT / _RESIDENT_GIB: idle chats and bytes kept in RAM (null: unlimited; 0: none idle)
     resident: ?u32 = null,
     resident_bytes: ?u64 = null,
@@ -61,21 +63,14 @@ test "the default session options keep idle chats unlimited; an explicit 0 keeps
 pub fn optionsFromEnv() !Options {
     var o: Options = .{};
     o.enabled = try @import("sys").environment.read(bool, "TF_DSV41_SESSIONS", o.enabled);
-    if (std.c.getenv("TF_DSV41_SESSION_DISK")) |v| if (std.mem.trim(u8, std.mem.span(v), " ").len > 0) {
-        o.disk = std.mem.trim(u8, std.mem.span(v), " ");
-    };
-    if (std.c.getenv("TF_DSV41_SESSION_DISK_GIB")) |v| if (std.mem.span(v).len > 0) {
-        o.disk_budget = @intFromFloat(try std.fmt.parseFloat(f64, std.mem.span(v)) * (1 << 30));
-    };
-    if (std.c.getenv("TF_DSV41_SESSION_DISK_MIN")) |v| if (std.mem.span(v).len > 0) {
-        o.disk_min_tokens = try std.fmt.parseInt(u64, std.mem.span(v), 10);
-    };
-    o.resident = try @import("sys").environment.read(?u32, "TF_DSV41_SESSION_RESIDENT", null);
+    o.disk = try @import("sys").environment.path("TF_DSV41_SESSION_DISK", @import("sys").environment.Process.get(.{}, "TF_DSV41_SESSION_DISK"));
+    if (try @import("sys").environment.read(?f64, "TF_DSV41_SESSION_DISK_GIB", null)) |v| o.disk_budget = @intFromFloat(v * (1 << 30));
+    o.disk_min_tokens = try @import("sys").environment.read(u64, "TF_DSV41_SESSION_DISK_MIN", o.disk_min_tokens);
+    o.uring = try @import("sys").environment.read(bool, "TF_SESSIONS_DISK_URING", o.uring);
+    o.resident = try @import("sys").environment.read(?u32, "TF_DSV41_SESSION_RESIDENT", o.resident);
     if (try @import("sys").environment.read(?f64, "TF_DSV41_SESSION_RESIDENT_GIB", null)) |v| o.resident_bytes = @intFromFloat(v * (1 << 30));
-    if (std.c.getenv("TF_DSV41_SESSION_RAM_MIB")) |v| if (std.mem.span(v).len > 0) {
-        o.ram_bytes = (try std.fmt.parseInt(u64, std.mem.span(v), 10)) << 20;
-    };
-    o.staging_mib = try @import("sys").environment.read(u32, "TF_DSV41_SESSION_STAGING_MIB", 128);
+    if (try @import("sys").environment.read(?u64, "TF_DSV41_SESSION_RAM_MIB", null)) |v| o.ram_bytes = v << 20;
+    o.staging_mib = try @import("sys").environment.read(u32, "TF_DSV41_SESSION_STAGING_MIB", o.staging_mib);
     o.skip_covered = try flag("TF_DSV41_SESSION_SKIP_COVERED");
     o.delta = try flag("TF_DSV41_SESSION_DELTA");
     o.several = try flag("TF_DSV41_SESSION_SLOTS");
@@ -192,12 +187,16 @@ pub const Sessions = struct {
             var full: [32]u8 = undefined;
             h.final(&full);
             // the staging set (TF_DSV41_SESSION_STAGING_MIB) in 8 MiB chunks: a park's or restore's host transient
-            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .fresh_start = true, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20 });
+            s.disk = try sessions.Disk.open(gpa, io, .{ .root = root, .compat = full[0..16].*, .rank = kx.rank, .world = kx.world, .budget = o.disk_budget, .fresh_start = false, .min_tokens = o.disk_min_tokens, .staging = @max(2, o.staging_mib / 8), .chunk = 8 << 20, .uring = o.uring });
         }
         errdefer if (s.disk) |dd| dd.close();
         s.store = try Store.init(gpa, io, &kx.pool, kx.dev.store(), s.disk, policy(o));
         errdefer s.store.deinit();
         if (f.comm.world() > 1) s.agreement = try graphs.Agreement.init(f.runner.d, f.comm, f.runner.stream);
+        if (s.disk != null) {
+            const kept = if (s.agreement) |*a| try s.store.reconcileSplit(a.peer()) else try s.store.reconcile();
+            if (!quiet and kept > 0 and f.comm.rank() == 0) std.log.scoped(.dsv41).info("sessions: reconciled {d} saved conversations from NVMe", .{kept});
+        }
         f.sess = .{ .ptr = s, .reserve = reserveFn, .commit = commitFn, .save = saveFn, .restore = restoreFn, .reset = resetFn, .prompt = promptFn, .admit = admitFn };
         return s;
     }
@@ -439,16 +438,18 @@ pub const Sessions = struct {
         return kv.sess.admit(&s.store, hit, n, max_new, s.kx.slot.capacity, held, extra, spills);
     }
 
-    pub const Resumed = struct { at: u64 = 0, damaged: bool = false };
+    pub const Resumed = struct { at: u64 = 0, damaged: bool = false, miss: sessions.store.Miss = .{} };
 
-    /// The round planner's admission into the empty slot: `spills` evicted, `need` pages reserved, `hit` restored.
-    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32) !Resumed {
+    /// The round planner's admission into the empty slot: `spills` evicted, `hit` restored, `miss` the account (#3686).
+    pub fn resumePlanned(s: *Sessions, prompt: []const u32, need: u32, hit: ?sessions.store.Hit, spills: []const u32, miss: sessions.store.Miss) !Resumed {
         if (s.f.slot.pos != 0 or s.kx.slot.len != 0) return error.SlotNotEmpty;
         s.stats.admits += 1;
         try s.f.sendSessAdmit(need, spills);
         try s.applyAdmit(need, spills);
         s.ds_valid[s.cur()] = 0;
-        return s.resumeHit(prompt, hit);
+        var r = try s.resumeHit(prompt, hit);
+        r.miss = miss;
+        return r;
     }
 
     fn resumeHit(s: *Sessions, prompt: []const u32, hit: ?sessions.store.Hit) !Resumed {

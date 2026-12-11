@@ -1,4 +1,4 @@
-//! MOSS-Image's CUDA tools: tf-moss-image (a case), -blocks (each block alone), -decoder, -encoder, -lora (a gate).
+//! MOSS-Image's CUDA tools: tf-moss-image (a case), -generate (options alone), -blocks, -decoder, -encoder, -lora.
 const std = @import("std");
 
 /// The first four run tools/zig/moss_image_case.py's reference cases, -lora real weights alone; cuda.zig installs them.
@@ -7,6 +7,9 @@ pub fn install(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     const tokenizer = core.import_table.get("tokenizer").?;
     const moss_tool = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss } } });
     b.installArtifact(b.addExecutable(.{ .name = "tf-moss-image", .root_module = moss_tool }));
+    const seam = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_seam.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "moss_image", .module = moss }} });
+    const generate = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss }, .{ .name = "tensorfold", .module = seam } } });
+    b.installArtifact(b.addExecutable(.{ .name = "tf-moss-image-generate", .root_module = generate }));
     const moss_blocks = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_blocks_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss } } });
     b.installArtifact(b.addExecutable(.{ .name = "tf-moss-image-blocks", .root_module = moss_blocks }));
     const decoder = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_decoder_cuda.zig"), .target = target, .optimize = optimize, .link_libc = true, .strip = strip, .imports = &.{.{ .name = "moss_image", .module = moss }} });

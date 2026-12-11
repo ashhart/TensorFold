@@ -432,6 +432,7 @@ test "draft sources: XPU DFlash2 through Drafted keeps the lane target's round f
     var x = try Drafted.init(gpa, b.backend(), a.drafter());
     defer x.deinit();
     var want = b.facts();
+    want.plain_guard = true;
     want.draft_kv = .{ .bytes = xq.drafter.Drafter.ctxBytes(), .dtype = .bf16 };
     try std.testing.expectEqualDeep(want, ad.facts(&x, b.facts()));
     _ = &Drafted.backend; // and the adapter's operations compile on the real drafter
@@ -503,4 +504,42 @@ test "draft sources: XPU lane target refuses another slot's prompt tail and draf
     var one = first;
     one.depth = 1; // the least depth that asks for drafts
     try std.testing.expectError(error.DraftNotAttached, t.vtable.draft(t.ptr, &.{ none, one }));
+}
+
+test "draft sources: XPU adaptive depth prices low acceptance against each stream's plain decode" {
+    var d: Fake = .{};
+    var host: Host = .{};
+    var adapter: ad.Adapter(M, Host) = .{ .d = &d, .host = &host };
+    const facts = adapter.drafter().facts();
+    try std.testing.expect(facts.plain_guard);
+    var costs: lanes.table.Table = .{};
+    defer costs.deinit(gpa);
+    for (1..9) |width| try costs.put(gpa, @intCast(width), @floatFromInt(width));
+    var rule: lanes.depth.Rule = .{
+        .gpa = gpa,
+        .prior = &.{ 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1 },
+        .most_drafts = facts.depth,
+        .family_costs = &costs,
+        .shared_costs = &costs,
+        .mtp_step_ms = facts.step_ms,
+        .plain_guard = facts.plain_guard,
+        .node_probabilities = false,
+        .batch_rows = 16,
+    };
+    defer rule.deinit();
+    var slow: ?lanes.depth.State = null;
+    defer if (slow) |*s| s.deinit(gpa);
+    var fast: ?lanes.depth.State = null;
+    defer if (fast) |*s| s.deinit(gpa);
+    const a: lanes.depth.Who = .{ .state = &slow, .draft_room = 8, .finished = false, .forced = false };
+    const b: lanes.depth.Who = .{ .state = &fast, .draft_room = 8, .finished = false, .forced = false };
+    try rule.observeCost(0, 1, false, a);
+    try rule.observeCost(1, 3, false, a);
+    try rule.observeCost(0, 10, false, b);
+    try rule.observeCost(1, 1, false, b);
+    try std.testing.expectEqual(@as(i64, 0), try rule.depth(a));
+    try std.testing.expect(try rule.depth(b) > 0);
+    for (0..6) |_| try std.testing.expectEqual(@as(i64, 0), try rule.depth(a));
+    try std.testing.expectEqual(@as(i64, 1), try rule.depth(a));
+    try std.testing.expectEqual(@as(?u64, 16), slow.?.wait);
 }

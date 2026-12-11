@@ -12,7 +12,7 @@ const io = testing.io;
 const Entry = core.checkpoint_fixture.Entry;
 const GiB = 1 << 30;
 
-fn release() !std.json.Parsed(config.Model) {
+pub fn release() !std.json.Parsed(config.Model) {
     return config.parse(testing.allocator, @embedFile("config_fixture.json"));
 }
 
@@ -21,7 +21,7 @@ const Fixture = struct {
     list: std.ArrayList(Entry) = .empty,
 
     fn add(f: *Fixture, dtype: []const u8, shape: []const usize, comptime fmt: []const u8, args: anytype) !void {
-        var n: usize = if (std.mem.eql(u8, dtype, "BF16")) 2 else if (std.mem.eql(u8, dtype, "F8_E4M3")) 1 else 4;
+        var n: usize = if (std.mem.eql(u8, dtype, "BF16")) 2 else if (std.mem.eql(u8, dtype, "F8_E4M3") or std.mem.eql(u8, dtype, "U8")) 1 else 4;
         for (shape) |x| n *= x;
         const bytes = try f.a.alloc(u8, n);
         @memset(bytes, 0);
@@ -38,9 +38,17 @@ const Fixture = struct {
         try f.add("F8_E4M3", &.{ n, k }, fmt ++ ".weight", args);
         try f.add("BF16", &.{ core.quant.fp8.blocks(n), core.quant.fp8.blocks(k) }, fmt ++ ".weight_scale_inv", args);
     }
+
+    /// A ModelOpt NVFP4 projection [n, k]: codes, e4m3 scales a 16 inputs, weight_scale_2 and input_scale.
+    fn nv(f: *Fixture, n: usize, k: usize, comptime fmt: []const u8, args: anytype) !void {
+        try f.add("U8", &.{ n, k / 2 }, fmt ++ ".weight", args);
+        try f.add("F8_E4M3", &.{ n, k / 16 }, fmt ++ ".weight_scale", args);
+        try f.add("F32", &.{}, fmt ++ ".weight_scale_2", args);
+        try f.add("F32", &.{}, fmt ++ ".input_scale", args);
+    }
 };
 
-fn tinyText(a: std.mem.Allocator, base: config.Text) !config.Text {
+pub fn tinyText(a: std.mem.Allocator, base: config.Text) !config.Text {
     var t = base;
     t.num_hidden_layers = 4;
     t.hidden_size = 256;
@@ -64,15 +72,21 @@ fn tinyText(a: std.mem.Allocator, base: config.Text) !config.Text {
     return t;
 }
 
-const BadMode = enum { none, extra_tensor, stray_scale, bad_dtype };
+pub const BadMode = enum { none, extra_tensor, stray_scale, bad_dtype };
 
 fn writeTiny(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: BadMode) !void {
+    return writeTinyAs(a, tmp, t, bad, .fp8);
+}
+
+/// A tiny checkpoint as the FP8 release stores it, or as a ModelOpt NVFP4 build does (NVFP4 MLPs, e4m3 Engram rows).
+pub fn writeTinyAs(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: BadMode, stored: fp8_weights.Stored) !void {
+    const nv = stored == .nvfp4;
     var f: Fixture = .{ .a = a };
     const d: usize = t.hidden_size;
     const m: usize = t.hc_mult;
     try f.add("BF16", &.{ t.vocab_size, d }, "model.embed_tokens.weight", .{});
     try f.add("BF16", &.{d}, "model.norm.weight", .{});
-    try f.add("BF16", &.{ t.vocab_size, d }, "lm_head.weight", .{});
+    try f.add(if (nv) "F32" else "BF16", &.{ t.vocab_size, d }, "lm_head.weight", .{});
     try f.add("F32", &.{ m, m * d }, "model.hc_head.hc_head_fn", .{});
     try f.add("F32", &.{m}, "model.hc_head.hc_head_base", .{});
     try f.add("F32", &.{1}, "model.hc_head.hc_head_scale", .{});
@@ -81,7 +95,7 @@ fn writeTiny(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: Bad
     if (bad == .extra_tensor) try f.add("BF16", &.{2}, "model.layers.0.self_attn.q_norm.weight", .{});
     for (0..t.num_hidden_layers) |i| {
         const h = t.headShape(@intCast(i));
-        const q = i > 0;
+        const q = i > 0 and !nv;
         for ([_][]const u8{ "input_layernorm", "post_attention_layernorm" }) |n| try f.add("BF16", &.{d}, "model.layers.{d}.{s}.weight", .{ i, n });
         for ([_][]const u8{ "hc_attn_layer", "hc_mlp_layer" }) |s| {
             try f.add("F32", &.{ 2 * m, m * d }, "model.layers.{d}.{s}.hc_pre.hc_fn", .{ i, s });
@@ -117,7 +131,29 @@ fn writeTiny(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: Bad
             try f.add("F32", &.{ t.compressed_indexer_compress_ratio, n }, x ++ "intra_group_ape", .{i});
         }
         const p = "model.layers.{d}.mlp.";
-        if (t.mlp_layer_types[i] == .dense) {
+        if (nv and t.mlp_layer_types[i] == .dense) {
+            try f.nv(t.intermediate_size, d, p ++ "gate_proj", .{i});
+            try f.nv(t.intermediate_size, d, p ++ "up_proj", .{i});
+            try f.nv(d, t.intermediate_size, p ++ "down_proj", .{i});
+            try f.add("BF16", &.{d}, p ++ "post_fc2_norm.weight", .{i});
+        } else if (nv) {
+            const e: usize = t.n_routed_experts;
+            const w: usize = t.moe_intermediate_size;
+            const l: usize = t.routed_expert_hidden_size;
+            try f.add("BF16", &.{ e, d }, p ++ "gate.weight", .{i});
+            try f.add("F32", &.{e}, p ++ "gate.e_score_correction_bias", .{i});
+            try f.add("BF16", &.{ l, d }, p ++ "routed_expert_down_proj.weight", .{i});
+            try f.add("BF16", &.{ d, l }, p ++ "routed_expert_up_proj.weight", .{i});
+            for (0..e) |x| {
+                try f.nv(w, l, p ++ "experts.{d}.gate_proj", .{ i, x });
+                try f.nv(w, l, p ++ "experts.{d}.up_proj", .{ i, x });
+                try f.nv(l, w, p ++ "experts.{d}.down_proj", .{ i, x });
+            }
+            try f.nv(w, d, p ++ "shared_experts.gate_proj", .{i});
+            try f.nv(w, d, p ++ "shared_experts.up_proj", .{i});
+            try f.nv(d, w, p ++ "shared_experts.down_proj", .{i});
+            try f.add("BF16", &.{d}, p ++ "combine_output_norm.weight", .{i});
+        } else if (t.mlp_layer_types[i] == .dense) {
             try f.add("BF16", &.{ t.intermediate_size, d }, p ++ "gate_proj.weight", .{i});
             try f.add("BF16", &.{ t.intermediate_size, d }, p ++ "up_proj.weight", .{i});
             try f.add("BF16", &.{ d, t.intermediate_size }, p ++ "down_proj.weight", .{i});
@@ -143,7 +179,10 @@ fn writeTiny(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: Bad
         const head_dim: usize = t.engram_n_embed_per_ngram / t.engram_n_head_per_ngram;
         const rows = try t.engramRows(@intCast(i + 1));
         const k = engram.columns * head_dim;
-        try f.add("BF16", &.{ rows, head_dim }, g ++ "multi_head_embedding.embedding.weight", .{i});
+        if (nv) {
+            try f.add("F8_E4M3", &.{ rows, head_dim }, g ++ "multi_head_embedding.embedding.weight", .{i});
+            try f.add("BF16", &.{rows}, g ++ "multi_head_embedding.embedding.weight_scale_inv", .{i});
+        } else try f.add("BF16", &.{ rows, head_dim }, g ++ "multi_head_embedding.embedding.weight", .{i});
         try f.add("I32", &.{t.engram_lookup_table_size}, g ++ "lookup_table", .{i});
         for (0..engram.columns) |head| try f.add("BF16", &.{head_dim}, g ++ "lookup_per_head_norms.{d}.weight", .{ i, head });
         try f.add("BF16", &.{ d, k }, g ++ "value_proj.weight", .{i});
@@ -160,7 +199,7 @@ fn writeTiny(a: std.mem.Allocator, tmp: testing.TmpDir, t: config.Text, bad: Bad
     try core.checkpoint_fixture.write(a, io, tmp.dir, "model.safetensors", f.list.items);
 }
 
-fn tmpPath(a: std.mem.Allocator, tmp: testing.TmpDir) ![]u8 {
+pub fn tmpPath(a: std.mem.Allocator, tmp: testing.TmpDir) ![]u8 {
     return tmp.dir.realPathFileAlloc(io, ".", a);
 }
 

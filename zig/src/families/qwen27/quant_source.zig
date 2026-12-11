@@ -2,7 +2,7 @@
 const std = @import("std");
 const sources = @import("qwen_runtime_sources");
 
-pub const Key = struct { kind: Kind, n: u32 = 0, k: u32, slices: u32 = 0, tile: u32 = 0, tmr: u32 = 0, edge: bool = false, skip: u32 = 0, cut: [2]u32 = .{ 0, 0 }, bits: u8 = 4, group: u32 = 64, long: bool = false, xs: bool = true, xs_group: u16 = 64, shift: bool = false, cooperative: bool = false };
+pub const Key = struct { kind: Kind, n: u32 = 0, k: u32, slices: u32 = 0, tile: u32 = 0, tmr: u32 = 0, edge: bool = false, skip: u32 = 0, cut: [2]u32 = .{ 0, 0 }, bits: u8 = 4, group: u32 = 64, long: bool = false, xs: bool = true, xs_group: u16 = 64, shift: bool = false, cooperative: bool = false, inline_sums: bool = false };
 pub const Kind = enum { projection, xsum, norm, input_norm, mlp, mlp_rows, ane_input, mlp_ane, add_ane };
 
 /// The quantized helper specialization compiled by get.
@@ -46,4 +46,12 @@ test "specialized source selects zero, 64, and 128 group sums" {
             try std.testing.expect(std.mem.startsWith(u8, src, case.want));
         }
     }
+}
+
+pub fn padded(rows: u32) u32 {
+    return 16 * ((rows + 15) / 16);
+}
+
+pub fn bind(e: @import("metal").ComputeEncoder, refs: anytype) void {
+    inline for (refs, 0..) |r, i| e.setBuffer(r.buffer, r.offset, i);
 }

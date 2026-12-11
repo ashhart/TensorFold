@@ -8,8 +8,9 @@ const t = std.testing;
 const a = t.allocator;
 pub const D = struct {
     rows: usize = 128,
-    out: [256]u32 = @splat(0),
+    out: [256]u32 align(16) = @splat(0),
     draws: usize = 0,
+    output: n.B.Buffer = &.{},
     pub fn draw(d: *D, x: E.Tensor, offset: usize, positions: []const u64, sampling: ?L.Sampling, mask: []const u32) !void {
         try @import("draw_inputs.zig").check(x.width, positions, sampling, mask);
         if (sampling != null) return error.NumericInstrumentGreedyOnly;
@@ -32,10 +33,12 @@ pub const D = struct {
         @memcpy(out, d.out[offset / 4 ..][0..out.len]);
     }
 };
-test "Qwen4 native numeric: real shared core copied drafts equal plain with nonzero weights" {
+fn sharedRun(fused: bool) ![16]u32 {
     var f = try @import("numeric_engine_test.zig").Fixture.open();
     defer f.deinit();
+    f.e.gpu.fused_argmax = fused;
     var drawer: D = .{};
+    drawer.output = std.mem.sliceAsBytes(&drawer.out);
     const A = @import("lanes_adapter.zig").Adapter(E, D, L);
     var adapter = try A.init(a, f.e, &drawer);
     defer adapter.deinitDrained();
@@ -71,8 +74,34 @@ test "Qwen4 native numeric: real shared core copied drafts equal plain with nonz
     try t.expectEqualSlices(u32, plain.emitted(), drafted.emitted());
     try t.expectEqual(@as(usize, 8), plain.emitted().len);
     try t.expect(drafted.drafted > 0);
-    try t.expect(drawer.draws > plain.emitted().len + drafted.emitted().len);
+    if (fused) try t.expect(f.e.gpu.fused_calls > 0) else try t.expect(drawer.draws > plain.emitted().len + drafted.emitted().len);
     var nonzero = false;
     for (plain.emitted()) |idv| nonzero = nonzero or idv != 0;
     try t.expect(nonzero);
+    var result: [16]u32 = undefined;
+    @memcpy(result[0..8], plain.emitted());
+    @memcpy(result[8..16], drafted.emitted());
+    return result;
+}
+test "Qwen4 native numeric: real shared core copied drafts equal plain with nonzero weights" {
+    _ = try sharedRun(false);
+}
+test "Qwen4 fused greedy: native owner and concurrent copied-draft streams equal materialized logits" {
+    const baseline = try sharedRun(false);
+    const fused = try sharedRun(true);
+    try t.expectEqualSlices(u32, &baseline, &fused);
+}
+test "Qwen4 fused greedy: a kept feature ring holds the rows of a greedy forward" {
+    var f = try @import("numeric_engine_test.zig").Fixture.open();
+    defer f.deinit();
+    f.e.gpu.fused_argmax = true;
+    try f.e.keepFeatures(&.{});
+    const slot = try f.e.lease();
+    const tokens = f.doc.value.tokens;
+    const out = try a.alignedAlloc(u32, .@"16", tokens.len);
+    defer a.free(out);
+    var p: @import("config.zig").Problem = .{};
+    try f.e.forwardGreedy(&.{.{ .state = &slot.state, .tokens = tokens }}, std.mem.sliceAsBytes(out), 0, &p);
+    try t.expect(f.e.gpu.fused_calls > 0);
+    for (tokens.len - @min(tokens.len, f.e.featureRows())..tokens.len) |pos| _ = try f.e.featureRow(slot, pos);
 }

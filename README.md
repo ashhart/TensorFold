@@ -9,8 +9,8 @@
 
 # TensorFold
 
-TensorFold serves language models from a Zig binary on Apple Silicon and NVIDIA GPUs.
-The engine reads checkpoints, tokenizes requests and runs Metal or CUDA kernels directly.
+TensorFold serves language models from a Zig binary on Apple Silicon, NVIDIA and AMD GPUs.
+The engine reads checkpoints, tokenizes requests and runs Metal, CUDA or HIP kernels directly.
 Serving needs no Python or MLX installation.
 
 Building with a coding agent? Have it load the [contributor skill](docs/recipes/SKILL.md) and follow [CONTRIBUTING.md](CONTRIBUTING.md#contributing-with-agents).
@@ -35,7 +35,7 @@ lists the archive's requirements.
 
 ```sh
 sh -c 'set -e
-V=1.3.8
+V=1.4.2
 case "$(uname -m)" in
   aarch64|arm64) PLATFORM=linux-aarch64 ;;
   x86_64) PLATFORM=linux-x86_64 ;;
@@ -46,6 +46,18 @@ curl -fLO "https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfol
 sha256sum -c "tensorfold-$V-$PLATFORM.tar.gz.sha256"
 tar -xzf "tensorfold-$V-$PLATFORM.tar.gz"
 "$PWD/tensorfold-$V-$PLATFORM/bin/tensorfold-native" start --check'
+```
+
+### Linux with an AMD GPU (ROCm / HIP)
+
+Build from source on Linux x86_64 with ROCm/HIP installed (`hipcc`, `libamdhip64.so`, user in `render` and `video`
+groups) and Zig 0.17.0. Pick the exact `-Dgpu` target reported by `rocminfo` (for example `gfx1201` for Radeon AI PRO
+R9700, `gfx1151` for Strix Halo, `gfx1100` for RX 7900). See [Linux and AMD (ROCm / HIP)](RUNBOOK.md#linux-and-amd-rocm--hip)
+for Ubuntu 24.04/26.04 prerequisites, `ldconfig`/`TENSORFOLD_HIP`, and multi-GPU selection (`HIP_VISIBLE_DEVICES`):
+
+```sh
+zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc
+./zig-out/native-hip/bin/tensorfold-native serve /path/to/model --name local-model --host 127.0.0.1 --port 8080
 ```
 
 ### Windows with an NVIDIA GPU
@@ -82,6 +94,10 @@ With the server above still running, `tensorfold chat --url http://127.0.0.1:808
 `echo "Say hello." | tensorfold chat --url http://127.0.0.1:8080` prints one reply for a script.
 See [the chat command](docs/chat.md) for its flags and the serve flags it passes on.
 
+`tensorfold mcp` lets an AI coding assistant such as Claude Code, Codex or Cursor describe this machine, list and
+download models, and start and stop local servers through Model Context Protocol tools. Add it to Claude Code with
+`claude mcp add tensorfold -- tensorfold mcp`. [The MCP guide](docs/mcp.md) covers the tools and other clients.
+
 ## Docs
 
 - [Run guide](docs/run-guide.md): platform setup, requests, parallel requests, exact decoding, context compaction,
@@ -89,7 +105,7 @@ See [the chat command](docs/chat.md) for its flags and the serve flags it passes
 - [Supported models](docs/supported-models.md): which checkpoints run on which machines, models on disk and model discovery.
 - [Living Weights (experimental)](docs/living-weights.md): teach a running model new facts in its own weights.
 - [Control vectors](docs/control-vectors.md): steer Qwen3.8-27B on Metal with `--glp FILE` and `--glp-alpha ALPHA`, the vector file's format and how one is brought.
-- [Installation runbook](RUNBOOK.md): macOS and CUDA installation, paired Metal serving and troubleshooting.
+- [Installation runbook](RUNBOOK.md): macOS, CUDA and AMD ROCm/HIP installation, paired Metal serving and troubleshooting.
 - [Windows](docs/WINDOWS.md), [TensorFold Web](docs/web.md) and [the Mac app](app/README.md).
 - [API](docs/api.md), [Cortheon mode](docs/cortheon.md) and [known issues](docs/known-issues.md).
 - [Claude Code](docs/claude-code.md): point it at a local server, name its model, and keep its prompt prefix cacheable.

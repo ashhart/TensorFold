@@ -406,7 +406,7 @@ test "the routes: an engine keyed by tokens alone refuses a salt, a malformed sa
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var cx: errors.Cx = .{ .a = arena.allocator() };
-    const body = (try json.parse(cx.a, "{\"model\":\"m\",\"input\":\"x\",\"cache_salt\":\"tenant-a\"}")).ok;
+    const body = (try json.parse(cx.a, "{\"model\":\"m\",\"input\":\"x\",\"cache_salt\":\"tenant-a\",\"keep_seconds\":30}")).ok;
     const NoHistory = struct {
         pub fn conversation(_: @This(), c: *errors.Cx, _: json.Value) errors.Refused![]json.Value {
             return c.refuse("no stored responses in this test");
@@ -414,6 +414,7 @@ test "the routes: an engine keyed by tokens alone refuses a salt, a malformed sa
     };
     const t = try @import("responses_translate.zig").translate(&cx, body, NoHistory{});
     try std.testing.expectEqualStrings("tenant-a", t.chat.strField("cache_salt").?);
+    try std.testing.expectEqualStrings("30", t.chat.get("keep_seconds").?.int); // and the keep bound reaches the request
 }
 
 /// A cache-capable engine that reports real key matches and keeps every request's cache-hit count.

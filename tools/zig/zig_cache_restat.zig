@@ -173,6 +173,10 @@ pub fn main(init: std.process.Init) !void {
     }
     const cwd = Io.Dir.cwd();
     const cache = try cwd.createDirPathOpen(io, args[1], .{});
+    const global = if (init.environ_map.get("ZIG_GLOBAL_CACHE_DIR")) |gdir|
+        (if (gdir.len > 0) cwd.openDir(io, gdir, .{}) catch cache else cache)
+    else
+        cache;
     const lib = try cwd.openDir(io, args[2], .{});
     const manifests = cache.openDir(io, "h", .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => {
@@ -183,7 +187,7 @@ pub fn main(init: std.process.Init) !void {
     };
     const arena = init.arena.allocator();
     const buffer = try arena.alloc(u8, 1 << 20);
-    var r: Restat = .{ .gpa = arena, .io = io, .roots = .{ cwd, lib, cache, cache, cwd }, .buffer = buffer };
+    var r: Restat = .{ .gpa = arena, .io = io, .roots = .{ cwd, lib, cache, global, cwd }, .buffer = buffer };
     var it = manifests.iterate();
     while (try it.next(io)) |entry| {
         if (entry.kind != .file or std.mem.eql(u8, entry.name, "timestamp")) continue;

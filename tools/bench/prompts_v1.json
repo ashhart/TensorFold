@@ -1,0 +1,90 @@
+{
+  "schema": "tf-bench-pack-v1",
+  "version": 1,
+  "description": "Public cross-backend benchmark prompt pack (solo cold/warm, concurrent, and agent replay with/without earlier-turn edits).",
+  "categories": {
+    "solo_cold": [
+      {
+        "id": "cold-short-fact",
+        "prompt": "List the first eight prime numbers separated by commas.",
+        "max_tokens": 48
+      },
+      {
+        "id": "cold-code-zig",
+        "prompt": "Write a concise Zig function that computes iterative Fibonacci for u64.",
+        "max_tokens": 96
+      },
+      {
+        "id": "cold-reason-math",
+        "prompt": "A train travels 180 km in 2.5 hours. Compute its average speed in km/h and m/s.",
+        "max_tokens": 96
+      }
+    ],
+    "solo_warm": [
+      {
+        "id": "warm-shared-prefix",
+        "system": "You are a concise technical reviewer auditing deterministic numerical kernels. Answer in three bullet points.",
+        "turns": [
+          "Summarize why bit-exactness across batch sizes matters for regression gating.",
+          "List two common causes of floating-point reduction drift between serial and batched kernels."
+        ],
+        "max_tokens": 96
+      }
+    ],
+    "concurrent": [
+      {
+        "id": "conc-stream-0",
+        "prompt": "Explain prefix KV cache reuse in two short sentences.",
+        "max_tokens": 64
+      },
+      {
+        "id": "conc-stream-1",
+        "prompt": "Explain speculative decoding verification in two short sentences.",
+        "max_tokens": 64
+      },
+      {
+        "id": "conc-stream-2",
+        "prompt": "Explain tensor parallelism all-reduce synchronization in two short sentences.",
+        "max_tokens": 64
+      },
+      {
+        "id": "conc-stream-3",
+        "prompt": "Explain why greedy decoding should match across batch sizes in two short sentences.",
+        "max_tokens": 64
+      }
+    ],
+    "agent_replay": [
+      {
+        "id": "agent-clean-replay",
+        "mode": "unmodified",
+        "system": "You are an autonomous coding assistant tracking file state carefully.",
+        "turns": [
+          "File a.txt contains 'alpha=1'. Acknowledge.",
+          "Update alpha to 2 and state the resulting line.",
+          "Return the final value of alpha only."
+        ],
+        "max_tokens": 64
+      },
+      {
+        "id": "agent-edited-replay",
+        "mode": "edited_earlier_turn",
+        "system": "You are an autonomous coding assistant tracking file state carefully.",
+        "turns": [
+          "File a.txt contains 'alpha=1'. Acknowledge.",
+          "Update alpha to 2 and state the resulting line.",
+          "Return the final value of alpha only."
+        ],
+        "edited_turn_index": 0,
+        "edited_turn_content": "File a.txt contains 'alpha=10'. Acknowledge.",
+        "max_tokens": 64
+      }
+    ]
+  },
+  "category_sha256": {
+    "solo_cold": "099e7cc229b593a47f93cee962167a70b8b3cafef5db2c9b75a796ed42b66479",
+    "solo_warm": "7de4dbb390bdba0ae6a8d4ec900bdb0ea0bc8e5ce23fc728880bc3112191ac1f",
+    "concurrent": "a36feedc6278e8ca843dd55102b1019ba1ca8a5dddb7bf204858afd610cdf407",
+    "agent_replay": "13834df200f698c7bb73cb080eba89f2d81fb1c79fb1effbd1197153447d6b8c"
+  },
+  "pack_sha256": "758b605d5ec501b608b91d172df3d42ac081bcf07f1cb5f1aca35089e1d23a88"
+}

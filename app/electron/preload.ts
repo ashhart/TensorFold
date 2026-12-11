@@ -1,7 +1,6 @@
 import { gmailInboxPreload } from './preload/gmail-inbox'
 import { mailConnectionsPreload } from './preload/mail-connections'
 import { connectorsPreload } from './preload/connectors'
-import { enginePreload } from './preload/engine'
 import { clusterPreload } from './preload/cluster'
 import { inputHistoryPreload } from './preload/input-history'
 import { modelQualificationPreload } from './preload/model-qualification'
@@ -12,6 +11,8 @@ import { documentLibraryPreload } from './preload/document-library'
 import { requestLogViewPreload } from './preload/request-log-view'
 import { googleWorkspacePreload } from './preload/google-workspace'
 import { modelBenchmarkPreload } from './preload/model-benchmark'
+import { enginePreload } from './preload/engine'
+import { composerDraftsPreload } from './preload/composer-drafts'
 import type { TelegramRemoteConfigInput } from '../shared/telegram-remote'
 import type { ThreadMemoryPolicy } from './agent/types'
 import { contextBridge, ipcRenderer } from 'electron'
@@ -30,11 +31,11 @@ import type { BotVmStatus, BotVmSetupStatus } from './agent/types'
 import type { UserQuestion, UserQuestionAnswer } from './agent/types'
 import type { BotRecipePreview, BotRecipeImportInput, BotRecipeExportInput } from '../shared/bot-recipe'
 import type { TensorFoldStudioApi as StudioApiContract } from '../shared/studio-api'
-import type { ComposerDraftScope, ComposerDraftWrite } from '../shared/composer-drafts'
 import type { ThreadMessageEditInput } from '../shared/thread-message-edit'
 import type { ModelReadinessRequest } from '../shared/model-readiness'
 import type { AttachmentTextRequest } from './agent/types'
 
+const subscribe = <T>(channel: string, listener: (event: unknown, payload: T) => void) => { ipcRenderer.on(channel, listener); return () => ipcRenderer.removeListener(channel, listener) }
 const api = {
   ...connectorsPreload(ipcRenderer),
   ...enginePreload(ipcRenderer),
@@ -54,15 +55,10 @@ const api = {
   ...documentLibraryPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...requestLogViewPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
   ...modelBenchmarkPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args)),
+  ...composerDraftsPreload((channel, ...args) => ipcRenderer.invoke(channel, ...args), subscribe),
   verifyTelegram: () => ipcRenderer.invoke('bot:verifyTelegram'),
   configureTelegramRemote: (input: TelegramRemoteConfigInput) => ipcRenderer.invoke('bot:configureTelegramRemote', input),
   listTelegramRemoteTargets: () => ipcRenderer.invoke('bot:listTelegramRemoteTargets'),
-  getComposerDraft: (scope: ComposerDraftScope) => ipcRenderer.invoke('composer-drafts:get', scope),
-  saveComposerDraft: (input: ComposerDraftWrite) => ipcRenderer.invoke('composer-drafts:save', input),
-  clearComposerDraft: (input: { scope: ComposerDraftScope; expectedRevision: number }) => ipcRenderer.invoke('composer-drafts:clear', input),
-  onComposerDraftFlush: (cb: (requestId: string) => void) => { const h = (_e: unknown, requestId: string) => cb(requestId); ipcRenderer.on('composer-drafts:flush', h); return () => ipcRenderer.removeListener('composer-drafts:flush', h) },
-  onComposerDraftReset: (cb: (scope: ComposerDraftScope | null) => void) => { const h = (_e: unknown, scope: ComposerDraftScope | null) => cb(scope); ipcRenderer.on('composer-drafts:reset', h); return () => ipcRenderer.removeListener('composer-drafts:reset', h) },
-  acknowledgeComposerDraftFlush: (input: { requestId: string; error?: string }): Promise<void> => ipcRenderer.invoke('composer-drafts:flushed', input),
   setDeviceWatchSpeech: (input: { sessionId: string; enabled: boolean }): Promise<{ enabled: boolean }> => ipcRenderer.invoke('mobile:setDeviceWatchSpeech', input),
   getAttachmentTextCapability: () => ipcRenderer.invoke('attachments:textCapability'),
   extractAttachmentText: (input: AttachmentTextRequest) => ipcRenderer.invoke('attachments:extractText', input),

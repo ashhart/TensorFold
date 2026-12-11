@@ -91,3 +91,135 @@ test "Metal launch map: Inkling2 MMA launches resolve and support all Metal GPUs
     }
     try std.testing.expectEqual(@as(usize, 8), count);
 }
+
+test "Metal launch map: every expert tensor-unit launch is M5-only and resolves" {
+    var count: usize = 0;
+    for (registry.all_metal) |launch| {
+        if (!std.mem.startsWith(u8, launch.name, "metal inkling2 units ")) continue;
+        try launches.requireMapped(launch);
+        try std.testing.expect(!launches.supported(.{ .units = false }, launch));
+        try std.testing.expect(launches.supported(.{ .units = true }, launch));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 10), count);
+}
+
+test "Metal launch map: Flash Next ANE pack and merge resolve on every GPU and other functions are refused" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "flashnext ane ")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectError(error.UnknownLaunch, launches.requireMapped(.{ .name = "flashnext ane fnext_ane_other", .threads = 64, .tg_memory = 0 }));
+}
+test "Metal launch map: Qwen4 expert blocks, grouped router and check kernels follow their loader" {
+    const want = [_]struct { []const u8, u32 }{
+        .{ "qwen4-native blocks tfq6_block_quant", 32 },           .{ "qwen4-native blocks tfq6_block_dot", 128 },
+        .{ "qwen4-native blocks tfq6_block_gate_up", 32 },         .{ "qwen4-native blocks tfq6_block_down", 32 },
+        .{ "qwen4-native group q4_route_group", 1024 },            .{ "qwen4-native group bad_nan q4_route_group", 1024 },
+        .{ "qwen4-native group bad_repeat q4_route_group", 1024 }, .{ "qwen4-native group bad_tail q4_route_group", 1024 },
+        .{ "qwen4-native group bad_sums q4_route_group", 1024 },   .{ "qwen4-native group q4_check_keep", 32 },
+        .{ "qwen4-native group q4_check_count", 32 },
+    };
+    for (want) |w| {
+        var found: usize = 0;
+        for (registry.all_metal) |d| if (std.mem.eql(u8, d.name, w[0])) {
+            found += 1;
+            try std.testing.expectEqual(w[1], d.threads);
+            try std.testing.expectEqual(w[1], d.reserved);
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expectEqual(!std.mem.startsWith(u8, d.name, "qwen4-native blocks "), launches.supported(.{ .units = true }, d));
+        };
+        try std.testing.expectEqual(@as(usize, 1), found);
+    }
+}
+
+test "Metal launch map: every DSpark tensor-unit launch is M5-only and resolves" {
+    var count: usize = 0;
+    for (registry.all_metal) |launch| {
+        if (!std.mem.startsWith(u8, launch.name, "metal inkling2 dspark_units ")) continue;
+        try launches.requireMapped(launch);
+        try std.testing.expect(!launches.supported(.{ .units = false }, launch));
+        try std.testing.expect(launches.supported(.{ .units = true }, launch));
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "Metal launch map: Qwen4 Metal 4 NAX launches are M5-only and non-NAX launches support M1-M5" {
+    var nax_count: usize = 0;
+    var base_count: usize = 0;
+    var q8_count: usize = 0;
+    var df_nax_count: usize = 0;
+    var df_base_count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (std.mem.startsWith(u8, d.name, "qwen4-native nax ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            nax_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native dflash2 nax ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(!launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            df_nax_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native dflash2 q8 ") or std.mem.startsWith(u8, d.name, "qwen4-native dflash2 q6 ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            df_base_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native q8 ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            q8_count += 1;
+        } else if (std.mem.startsWith(u8, d.name, "qwen4-native bf16 ") or std.mem.startsWith(u8, d.name, "qwen4-native gdn-fast ") or std.mem.startsWith(u8, d.name, "qwen4-native exl3") or std.mem.startsWith(u8, d.name, "qwen4-native draw ")) {
+            try launches.requireMapped(d);
+            try std.testing.expect(launches.supported(.{ .units = false }, d));
+            try std.testing.expect(launches.supported(.{ .units = true }, d));
+            base_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 47), nax_count);
+    try std.testing.expectEqual(@as(usize, 41), q8_count);
+    try std.testing.expectEqual(@as(usize, 44), base_count);
+    try std.testing.expectEqual(@as(usize, 1), df_nax_count);
+    try std.testing.expectEqual(@as(usize, 11), df_base_count);
+}
+
+test "Metal launch map: all three EXL3 split stages are mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 row tf_exl3_matmul_row_")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 32), d.threads);
+        try std.testing.expectEqual(@as(u32, 32), d.reserved);
+        try std.testing.expectEqual(@as(u32, 0), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}
+
+test "Metal launch map: the 32-row EXL3 prefill is mapped on M3 and M5" {
+    var count: usize = 0;
+    for (registry.all_metal) |d| {
+        if (!std.mem.startsWith(u8, d.name, "dsv41 exl3 row tf_exl3_matmul_prefill")) continue;
+        count += 1;
+        try launches.requireMapped(d);
+        try std.testing.expectEqual(@as(u32, 128), d.threads);
+        try std.testing.expectEqual(@as(u32, 128), d.reserved);
+        try std.testing.expectEqual(@as(u32, 3072), d.tg_memory);
+        try std.testing.expect(d.offline);
+        try std.testing.expect(launches.supported(.{ .units = false }, d));
+        try std.testing.expect(launches.supported(.{ .units = true }, d));
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}

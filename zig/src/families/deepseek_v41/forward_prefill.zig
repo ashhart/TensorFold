@@ -151,17 +151,17 @@ pub fn plan(f: *Forward, p: *buffers.Plan, rows: u32) !void {
 /// The forward's prefill programs at `rows` (`plan` without the workspace).
 pub fn planPrograms(f: *Forward, p: *buffers.Plan, rows: u32, layers: []const u32) !void {
     // The second streams buffer runs at up to split_rows rows, so plan a program there too.
-    const sizes = [_]u32{ rows, @intCast(block_prefill.split_rows), 17, 16 };
-    const first: usize = if (rows > 17) 0 else 1;
-    for (sizes[first..], first..) |n, i| {
+    const sizes = [_]u32{ rows, 64, @intCast(block_prefill.split_rows), 17, 16 };
+    for (sizes, 0..) |n, i| {
         if (n > rows) continue; // no segment is that long
-        if (i > first and n == sizes[i - 1]) continue; // rows == split_rows: plan it once
+        if (i > 0 and n == sizes[i - 1]) continue;
+        if (i > 0 and n == rows) continue;
         const top = try lastStart(f, layers, n, .whole);
         for ([_]i64{ 0, top }) |start| {
             var ea = std.heap.ArenaAllocator.init(f.gpa);
             defer ea.deinit();
-            // replay's segments run the encoder (no head): its whole programs plan no head, w.logits not 2,048 rows
-            const head = state(f).mode != .replay;
+            // replay's segments run the encoder (no head); headless front_stage never loads "head"
+            const head = state(f).mode != .replay and !f.front_stage;
             try p.add(try block_prefill.emitPrefill(ea.allocator(), f.cfg, f.widths, image_opts.planOptions(f), layers, n, start, head));
         }
     }
@@ -222,10 +222,14 @@ pub fn decoderLayers(f: *Forward, layers: []const u32) ![]const u32 {
 }
 
 /// Whether an `n`-row segment (`part` of it) at `start` is on the prefill path (block_prefill's emitter takes it).
-fn emits(f: *Forward, o: block.Options, layers: []const u32, n: u32, start: i64, part: block_prefill.Part) !bool {
+pub fn emits(f: *Forward, o: block.Options, layers: []const u32, n: u32, start: i64, part: block_prefill.Part) !bool {
     var ea = std.heap.ArenaAllocator.init(f.gpa);
     defer ea.deinit();
-    _ = block_prefill.emitReplay(ea.allocator(), f.cfg, f.widths, o, layers, n, start, part) catch |e| switch (e) {
+    const emitted = if (part == .whole)
+        block_prefill.emitPrefill(ea.allocator(), f.cfg, f.widths, o, layers, n, start, !f.front_stage)
+    else
+        block_prefill.emitReplay(ea.allocator(), f.cfg, f.widths, o, layers, n, start, part);
+    _ = emitted catch |e| switch (e) {
         error.Unsupported => return false,
         else => return e,
     };
@@ -309,7 +313,7 @@ pub fn prompt(f: *Forward, ids_in: []const u32) !void {
         }
         const n = @min(seg, ids.len - at);
         if (st.ahead) ahead(f, ids, at, n, seg);
-        try segment(f, ids[at .. at + n], at + n == ids.len and st.mode == .full);
+        try segment(f, ids[at .. at + n], at + n == ids.len and st.mode == .full and !f.front_stage);
         at += n;
     }
 }

@@ -11,7 +11,10 @@ pub const hcf_up_smem: u32 = 3 * (2 * 64 * 64 + 2 * 128 * 16 + 2 * 2 * 128 * 2 +
 /// Prompt rows' experts on factored 64-pair tiles (flashnext_fexp.cu), expert_rows' bits: up with SwiGLU, down to fp32.
 pub const cubin_fexp_up: [:0]const u8 = "_ZN15tf_fact_experts11fact_kernelILi2ELi2ELi1ELi4ELi2ELi3EEEvPK13__nv_bfloat16iiPK5uint4iiPKiS8_S8_Pvif";
 pub const cubin_fexp_down: [:0]const u8 = "_ZN15tf_fact_experts11fact_kernelILi1ELi0ELi2ELi2ELi4ELi3EEEvPK13__nv_bfloat16iiPK5uint4iiPKiS8_S8_Pvif";
+pub const cubin_fexp_idx_up: [:0]const u8 = "tf_fexp_idx_up";
+pub const cubin_fexp_idx_down: [:0]const u8 = "tf_fexp_idx_down";
 pub const fexp_smem: u32 = 41472;
+pub const fexp_idx_smem: u32 = 39936;
 pub const fexp_tile: usize = 64;
 pub const cubin_fact_fold: [:0]const u8 = "_ZN4fact11fact_kernelILi64ELi128ELi2ELi4ELi3ELi2ELb0ELi2ELb1ELb1ELb1EEEvPK13__nv_bfloat16PKfPKjS3_S3_PvPfiiiiiii";
 pub const fact_smem: u32 = 3 * (2 * 64 * 64 + 2 * 128 * 16 + 2 * 2 * 128 * 2 + 2 * 64 * 4);
@@ -46,8 +49,11 @@ pub const TileKernels = struct {
     fexp_mod: cuda.Module,
     fexp_up: cuda.Function,
     fexp_down: cuda.Function,
+    fexp_idx_up: cuda.Function,
+    fexp_idx_down: cuda.Function,
 
-    pub fn load(d: *const cuda.Driver) !TileKernels {
+    /// `qwen4`: the 256-wide low-rank build of the read-out tiles (Qwen4-35B-A3B), else Flash Next's 320.
+    pub fn load(d: *const cuda.Driver, qwen4: bool) !TileKernels {
         var k: TileKernels = undefined;
         k.fact_mod = try cuda.Module.load(d, cuda.kernels.flashnext_fact);
         errdefer k.fact_mod.unload();
@@ -61,13 +67,17 @@ pub const TileKernels = struct {
         try k.fexp_up.allowDynamicShared(fexp_smem);
         k.fexp_down = try k.fexp_mod.function(cubin_fexp_down);
         try k.fexp_down.allowDynamicShared(fexp_smem);
+        k.fexp_idx_up = try k.fexp_mod.function(cubin_fexp_idx_up);
+        try k.fexp_idx_up.allowDynamicShared(fexp_idx_smem);
+        k.fexp_idx_down = try k.fexp_mod.function(cubin_fexp_idx_down);
+        try k.fexp_idx_down.allowDynamicShared(fexp_idx_smem);
         k.hcf_mod = try cuda.Module.load(d, cuda.kernels.flashnext_hcf);
         errdefer k.hcf_mod.unload();
         k.hcf_down = try k.hcf_mod.function(cubin_hcf_down);
         try k.hcf_down.allowDynamicShared(hcf_down_smem);
         k.hcf_up = try k.hcf_mod.function(cubin_hcf_up);
         try k.hcf_up.allowDynamicShared(hcf_up_smem);
-        k.hcn_mod = try cuda.Module.load(d, cuda.kernels.flashnext_hcn);
+        k.hcn_mod = try cuda.Module.load(d, if (qwen4) cuda.kernels.flashnext_hcn_qwen4 else cuda.kernels.flashnext_hcn);
         errdefer k.hcn_mod.unload();
         for (&k.hcn_down, hcn_down_names, hcn_down_mt) |*f, sym, mt| {
             f.* = try k.hcn_mod.function(sym);

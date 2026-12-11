@@ -58,12 +58,18 @@ float bf16_load(uint16_t bits) {
   return uintBitsToFloat(uint(bits) << 16u);
 }
 
+// Round an f32 accumulator to BF16, ties to even: the high half-word is kept,
+// and the low half rounds it up past the half-way point, or on a tie when the
+// kept lsb is odd. A NaN keeps its sign and class with the quiet bit raised.
 uint16_t bf16_store(float value) {
   uint bits = floatBitsToUint(value);
-  if (isnan(value)) {
-    return uint16_t((bits >> 16) | 0x40u);
+  uint high = bits >> 16u;
+  if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
+    return uint16_t(high | 0x0040u);
   }
-  return uint16_t((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+  uint low = bits & 0xffffu;
+  bool up = low > 0x8000u || (low == 0x8000u && (high & 1u) != 0u);
+  return uint16_t(high + (up ? 1u : 0u));
 }
 
 

@@ -20,6 +20,7 @@ pub const prompt_rows = B.prompt_rows;
 pub const round_rows = B.round_rows;
 pub const max_window = B.max_window;
 pub const pagesFor = B.pagesFor;
+pub const cancelledPrefix = liquid.cancelledPrefix;
 
 const Waits = struct {
     var n: usize = 0;

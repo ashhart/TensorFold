@@ -11,7 +11,10 @@ constexpr int DROP_TOKEN = 2;
 __device__ __forceinline__ float rb(float v) { return __bfloat162float(__float2bfloat16_rn(v)); }
 
 // A block of 64 a (row, part): MLX's one-row rms_norm sums (4-value chains, butterflies); p, t, out packed alike.
-__device__ __forceinline__ void rows(const __nv_bfloat16* __restrict__ p, const __nv_bfloat16* __restrict__ t,
+__device__ __forceinline__ float table_value(float v) { return v; }
+__device__ __forceinline__ float table_value(__nv_bfloat16 v) { return __bfloat162float(v); }
+template<typename Table>
+__device__ __forceinline__ void rows(const __nv_bfloat16* __restrict__ p, const Table* __restrict__ t,
                                      const __nv_bfloat16* __restrict__ w, __nv_bfloat16* __restrict__ out, int parts,
                                      float scale, float token, float mix, float eps, int drop) {
     __shared__ float sums[2];
@@ -31,7 +34,7 @@ __device__ __forceinline__ void rows(const __nv_bfloat16* __restrict__ p, const 
     for (int i = 0; i < 4; i++) {
         const int k = threadIdx.x * 4 + i;
         const float y = rb(__fmul_rn(__bfloat162float(w[k]), rb(__fmul_rn(x[i], inv))));
-        const float tt = rb(__fmul_rn(__bfloat162float(t[base + i]), (drop & DROP_TOKEN) ? 1.0f : token));
+        const float tt = rb(__fmul_rn(table_value(t[base + i]), (drop & DROP_TOKEN) ? 1.0f : token));
         out[base + i] = __float2bfloat16_rn(__fmul_rn(rb(__fadd_rn(y, tt)), mix));
     }
 }

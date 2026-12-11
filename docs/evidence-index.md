@@ -14,13 +14,13 @@ python3 tools/evidence_index.py --output out/evidence-index.json
 It prints the path it wrote and a one-line summary (the entry count, the count per grade, and the stale, failed and
 unknown-grade counts). Without `--output` it prints the JSON to standard output.
 
+The no-GPU workflow generates this index on pull requests and main, including landing-train pull requests. Invalid consumed source inputs and missing required checkout sources fail the check; stale, failed and unknown-grade entries remain visible summary data and do not by themselves fail it. The index records stated evidence and profile inputs; it does not execute a measurement or qualify a device.
+
 ## The sources
 
 The index walks the qualification-evidence sources on the checkout:
 
-- `docs/receipts/`: the device and host receipts, one directory per run, each a free-form `README.md` (and sometimes a
-  JSON sidecar). The directory names the family and backend it covers; a directory the index does not list is indexed
-  with its family and backend left unknown rather than guessed.
+- `docs/receipts/`: the index reads `README.md` in each immediate run directory and skips directories without that file. It does not parse or validate JSON sidecars or nested receipt directories. A README whose directory is absent from the coverage map gets unknown family and backend.
 - `docs/optimization-ledger.md`: the family by optimization status table. A cell states a status (done, failed, open,
   yes, no or ?), not a kind of measurement, so its grade is always unknown. The status and the PR, when the cell
   names one, go in the `measured` field.
@@ -32,6 +32,10 @@ The index walks the qualification-evidence sources on the checkout:
 - A capabilities file, if given with `--capabilities`. The capabilities come from a command,
   `tensorfold-native capabilities --json`, not a file in the checkout, so the index records the source as unavailable
   (zero records and a note) when no file is supplied. Pass a saved file to include it.
+
+Consumed conformance profiles must be readable JSON objects. Supplied `name` and `family` fields must be strings,
+and supplied `gates` must be a list of strings. Invalid profiles fail with a source-relative diagnostic before an
+index is written. Missing sources remain valid for partial `--root` inputs; CI checks the complete checkout's sources.
 
 The capabilities reader accepts native schema 1, whose `families` object maps family names to format arrays.
 Each advertised format becomes a `format:NAME` capability for that family with no inferred backend. Root

@@ -5,13 +5,21 @@ const a = t.allocator;
 const cfg = @import("config.zig");
 pub const B = struct {
     pub const Buffer = []align(16) u8;
+    pub const Mapped = struct { buffer: Buffer };
     held: usize = 0,
     allocs: usize = 0,
     fail_drain: bool = false,
+    fail_alloc: usize = 0, // tests: the allocation that would be number `fail_alloc` fails (0: none)
+    copies: usize = 0,
+    writes: usize = 0,
+    mapped_bytes: usize = 0,
+    maps: usize = 0,
+    reads: usize = 0, // host reads: each waits for queued device work on a real backend
     pub fn allocationBytes(n: usize) !u64 {
         return n;
     }
     pub fn allocate(b: *B, n: usize) !Buffer {
+        if (b.fail_alloc == b.allocs + 1) return error.PlantedAllocation;
         const out = try a.alignedAlloc(u8, .@"16", n);
         b.held += n;
         b.allocs += 1;
@@ -21,6 +29,16 @@ pub const B = struct {
         const out = try b.allocate(bytes.len);
         @memcpy(out, bytes);
         return out;
+    }
+    pub fn mapEmbedding(b: *B, bytes: []const u8) !Mapped {
+        const buffer = try b.upload(bytes);
+        b.mapped_bytes += bytes.len;
+        b.maps += 1;
+        return .{ .buffer = buffer };
+    }
+    pub fn unmapEmbedding(b: *B, mapped: Mapped) void {
+        b.mapped_bytes -= mapped.buffer.len;
+        b.release(mapped.buffer);
     }
     pub fn release(b: *B, bytes: Buffer) void {
         b.held -= bytes.len;
@@ -32,74 +50,144 @@ pub const B = struct {
     pub fn zero(_: *B, to: Buffer, off: usize, n: usize) !void {
         @memset(to[off..][0..n], 0);
     }
-    pub fn copy(_: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+    pub fn copy(b: *B, to: Buffer, to_off: usize, from: Buffer, from_off: usize, n: usize) !void {
+        b.copies += 1;
         @memcpy(to[to_off..][0..n], from[from_off..][0..n]);
     }
-    pub fn write(_: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+    pub fn read(b: *B, from: Buffer, off: usize, out: []u8) !void {
+        b.reads += 1;
+        @memcpy(out, from[off..][0..out.len]);
+    }
+    pub fn write(b: *B, to: Buffer, off: usize, bytes: []const u8) !void {
+        b.writes += 1;
         @memcpy(to[off..][0..bytes.len], bytes);
     }
 };
 const Model = @import("model.zig").Model(B);
 const Arena = @import("arena.zig").Arena(B);
 const Tensor = Arena.Tensor;
-pub const G = struct {
-    pub const Storage = B;
-    pub const kind: @import("native_admission.zig").Backend = if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda;
-    b: *B,
-    project_rows: usize = 0,
-    begins: usize = 0,
-    submits: usize = 0,
-    pub fn deinitDrained(_: *G) void {}
-    pub fn begin(g: *G) !void {
-        g.begins += 1;
-    }
-    pub fn submit(g: *G) !void {
-        g.submits += 1;
-    }
-    pub fn discard(_: *G) void {}
-    fn zero(x: Tensor) !void {
-        @memset(x.buffer[x.offset..][0..try x.bytes()], 0);
-    }
-    pub fn project(g: *G, w: Model.Matrix, x: Tensor, y: Tensor) !void {
-        try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
-        try t.expectEqual(x.rows, y.rows);
-        g.project_rows = @max(g.project_rows, x.rows);
-        try zero(y);
-    }
-    pub fn hcNorm(_: *G, _: Model.Norm, _: Tensor, _: Tensor, y: Tensor, _: f32) !void {
-        try zero(y);
-    }
-    pub fn hcActivation(_: *G, _: Tensor, y: Tensor, _: usize, _: bool) !void {
-        try zero(y);
-    }
-    pub fn hcMix(_: *G, _: Tensor, _: Tensor, y: Tensor, _: Tensor) !void {
-        try zero(y);
-    }
-    pub fn writeback(_: *G, _: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {}
-    pub fn swiglu(_: *G, _: Tensor, _: Tensor, y: Tensor) !void {
-        try zero(y);
-    }
-    pub fn delta(g: *G, _: Model.Linear, state: anytype, layer: usize, _: Tensor, y: Tensor, _: Tensor) !void {
-        try zero(y);
-        const l = state.layout.layers[layer];
-        for (0..y.rows) |r| for ([_]@import("state_layout.zig").Range{ l.conv, l.recurrent }) |range| {
-            const src = try state.current(range);
-            const dst = try state.row(r, range);
-            try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
-        };
-    }
-    pub fn indexed(_: *G, _: *Arena, _: Model.Indexed, _: anytype, _: usize, _: Tensor, y: Tensor) !void {
-        try zero(y);
-    }
-    pub fn ple(g: *G, _: *Arena, _: Model.Ple, state: anytype, layer: usize, _: Tensor, h: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
-        const range = state.layout.layers[layer].ple;
-        const src = try state.current(range);
-        for (0..h.rows) |r| {
-            const dst = try state.row(r, range);
-            try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+pub const G = RecordingGpu(if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda);
+pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) type {
+    return struct {
+        pub const Storage = B;
+        pub const kind = backend;
+        pub const projection_rows = @import("core").weight_only.max_rows;
+        b: *B,
+        project_rows: usize = 0,
+        projects: usize = 0,
+        fail_rows: usize = 0, // the first projection of at least this many rows fails (0: none)
+        begins: usize = 0,
+        submits: usize = 0,
+        ops: usize = 0,
+        order: u64 = 0,
+        profile: ?@import("profile.zig").Profile = null,
+        cuts: [64]@import("profile.zig").Group = undefined,
+        cut_count: usize = 0,
+        clock: f64 = 0,
+        flushes: usize = 0,
+        /// Each queued operation folds its kind into an order hash, so a split forward must repeat the same sequence.
+        fn op(g: *@This(), id: u64) void {
+            g.ops += 1;
+            g.order = g.order *% 1099511628211 +% id;
         }
-    }
-};
+        pub fn profileNow(g: *@This()) f64 {
+            g.clock += 1;
+            return g.clock;
+        }
+        pub fn profileCut(g: *@This()) !f64 {
+            g.cuts[g.cut_count] = g.profile.?.current.?;
+            g.cut_count += 1;
+            return 0.5;
+        }
+        pub const flush_every = 1;
+        pub fn flush(g: *@This()) !void {
+            g.flushes += 1;
+        }
+        pub fn deinitDrained(_: *@This()) void {}
+        // Routed fixtures: packed experts read nothing and add nothing; only the shared graph around them runs.
+        pub fn usesTfp6(_: std.mem.Allocator, _: std.Io, _: []const u8) bool {
+            return true;
+        }
+        pub fn tfp6Bytes(_: anytype, _: std.mem.Allocator, _: std.Io, _: []const u8, _: *const cfg.Config, _: usize, _: *cfg.Problem) !usize {
+            return 0;
+        }
+        pub fn loadTfp6(_: *@This(), _: std.mem.Allocator, _: std.Io, _: []const u8, _: usize, _: usize, _: *cfg.Problem) !void {}
+        pub fn sharedExpertForward(_: *@This(), _: usize, _: Tensor, _: Tensor, out: Tensor) !void {
+            try zero(out);
+        }
+        pub fn expertsForward(_: *@This(), _: usize, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, _: Tensor, y: Tensor) !void {
+            try zero(y);
+        }
+        pub fn begin(g: *@This()) !void {
+            g.begins += 1;
+        }
+        pub fn submit(g: *@This()) !void {
+            g.submits += 1;
+        }
+        pub fn discard(_: *@This()) void {}
+        fn zero(x: Tensor) !void {
+            @memset(x.buffer[x.offset..][0..try x.bytes()], 0);
+        }
+        pub fn project(g: *@This(), w: Model.Matrix, x: Tensor, y: Tensor) !void {
+            try t.expectEqual(@as(usize, @intCast(w.params.k)), x.width);
+            try t.expectEqual(x.rows, y.rows);
+            if (x.rows < 1 or x.rows > projection_rows) { // the kernel's own check
+                std.debug.print("WeightOnlyShape: {d} rows x {d} into {d}\n", .{ x.rows, x.width, w.params.n });
+                return error.WeightOnlyShape;
+            }
+            g.projects += 1;
+            if (g.fail_rows != 0 and x.rows >= g.fail_rows) {
+                g.fail_rows = 0;
+                return error.PlantedProjection;
+            }
+            g.project_rows = @max(g.project_rows, x.rows);
+            g.op(1);
+            try zero(y);
+        }
+        pub fn hcNorm(g: *@This(), _: Model.Norm, _: Tensor, _: Tensor, y: Tensor, _: f32) !void {
+            g.op(2);
+            try zero(y);
+        }
+        pub fn hcActivation(g: *@This(), _: Tensor, y: Tensor, _: usize, injection: bool) !void {
+            g.op(if (injection) 3 else 4);
+            try zero(y);
+        }
+        pub fn hcMix(g: *@This(), _: Tensor, _: Tensor, y: Tensor, _: Tensor) !void {
+            g.op(5);
+            try zero(y);
+        }
+        pub fn writeback(g: *@This(), _: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
+            g.op(6);
+        }
+        pub fn swiglu(g: *@This(), _: Tensor, _: Tensor, y: Tensor) !void {
+            g.op(7);
+            try zero(y);
+        }
+        pub fn delta(g: *@This(), _: Model.Linear, state: anytype, layer: usize, _: Tensor, y: Tensor, _: Tensor) !void {
+            g.op(8);
+            try zero(y);
+            const l = state.layout.layers[layer];
+            for (0..y.rows) |r| for ([_]@import("state_layout.zig").Range{ l.conv, l.recurrent }) |range| {
+                const src = try state.current(range);
+                const dst = try state.row(r, range);
+                try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+            };
+        }
+        pub fn indexed(g: *@This(), _: *Arena, _: Model.Indexed, _: anytype, _: usize, _: Tensor, y: Tensor) !void {
+            g.op(9);
+            try zero(y);
+        }
+        pub fn ple(g: *@This(), _: *Arena, _: Model.Ple, state: anytype, layer: usize, _: Tensor, h: Tensor, _: Tensor, _: Tensor, _: Tensor) !void {
+            g.op(10);
+            const range = state.layout.layers[layer].ple;
+            const src = try state.current(range);
+            for (0..h.rows) |r| {
+                const dst = try state.row(r, range);
+                try g.b.copy(dst.buffer, dst.offset, src.buffer, src.offset, src.len);
+            }
+        }
+    };
+}
 pub const Loader = struct {
     pub fn load(_: Loader, _: std.mem.Allocator, b: *B, _: *const cfg.Config, _: *cfg.Problem) !G {
         return .{ .b = b };
@@ -130,6 +218,8 @@ test "Qwen4 engine owner: whole-path budget before allocation, shared rows, exac
     try t.expectEqualStrings("config.json changed during admission", p.name());
     o.config_digest = null;
     const e = try E.open(a, std.testing.io, path, &b, o, &p, Loader{});
+    try t.expect(e.weights.input.buffer == null);
+    try t.expectEqual(@as(usize, 0), b.maps);
     const left = try e.lease();
     const right = try e.lease();
     try t.expectError(error.Qwen4NoStreamSlot, e.lease());

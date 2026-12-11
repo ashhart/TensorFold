@@ -2,6 +2,7 @@
 pub fn Backend(comptime metal: type) type {
     return struct {
         const Self = @This();
+        pub const Metal = metal;
         pub const Buffer = metal.Buffer;
         device: metal.Device,
         queue: metal.Queue,
@@ -31,7 +32,7 @@ pub fn Backend(comptime metal: type) type {
             defer pool.pop();
             const cb = self.queue.commandBuffer();
             const e = cb.blit();
-            metal.objc.msg(void, e.id, "fillBuffer:range:value:", .{ b.id, metal.types.Range{ .location = offset, .length = n }, @as(u8, 0) });
+            e.fill(b, offset, n, 0);
             e.end();
             cb.commit();
         }
@@ -62,6 +63,23 @@ pub fn Backend(comptime metal: type) type {
             const staging = try self.upload(bytes);
             defer self.release(staging);
             try commands.copy(to, offset, staging, 0, bytes.len);
+        }
+        pub fn beginStage(self: *Self, n: usize) !Buffer {
+            try self.check();
+            return self.device.buffer(@max(n, 1), metal.ResourceOptions.shared);
+        }
+        pub fn commitStage(self: *Self, to: Buffer, offset: usize, staging: Buffer, n: usize) !void {
+            defer self.release(staging);
+            try self.span(to, offset, n);
+            const commands = self.commands orelse return error.Qwen4CommandSessionMissing;
+            if (n == 0) return;
+            try commands.copy(to, offset, staging, 0, n);
+        }
+        /// Waits for every queued command, then copies device bytes to the host (shared storage).
+        pub fn read(self: *Self, from: Buffer, offset: usize, out: []u8) !void {
+            try self.span(from, offset, out.len);
+            try self.drain();
+            @memcpy(out, from.contents()[offset..][0..out.len]);
         }
         pub fn release(_: *Self, buffer: Buffer) void {
             buffer.deinit();

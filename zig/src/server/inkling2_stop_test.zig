@@ -27,11 +27,11 @@ fn partialSecond(lane: bool) !void {
     try t.expectEqual(@as(usize, 0), failures);
 }
 
-test "Inkling 2 reply: KS65 request EOS cannot cut an open second call at the route harness" {
+test "Inkling 2 reply: request EOS cannot cut an open second call at the route harness" {
     try partialSecond(false);
 }
 
-test "Inkling 2 reply: KS65 request EOS cannot cut an open second call at the production lane commit" {
+test "Inkling 2 reply: request EOS cannot cut an open second call at the production lane commit" {
     try partialSecond(true);
 }
 

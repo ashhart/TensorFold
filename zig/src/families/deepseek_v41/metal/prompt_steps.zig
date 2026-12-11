@@ -22,8 +22,9 @@ pub fn begin(ptr: *anyopaque, slot: u32, ids: []const u32) anyerror!iface.Target
         s.hit_on = true;
     };
     // the profile (TF_DSV41_PROMPT_PROF) counts every prompt's encoder chunks from here to this one's `finish`
-    t.pr.prof = .{ .t0 = prompt.now() };
-    s.began = t.pr.prof.t0;
+    const pr = &t.pr.?;
+    pr.prof = .{ .t0 = prompt.now() };
+    s.began = pr.prof.t0;
     s.mark = t.stats.launches;
     s.filling = true;
     return .{ .at = s.resumed };
@@ -34,13 +35,14 @@ pub fn piece(ptr: *anyopaque, slot: u32, ids: []const u32, start: u64, end: u64,
     const t = Target.self(ptr);
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
+    useImages(t, s);
     // a piece's end is never kept: a kept entry holds a state with the decoder's cone run (keepAt, `finish`)
     if (start == end and save and start == s.tail.end) return;
     if (start != s.tail.end or end <= start or end >= ids.len) return error.NotAChain;
     if (start > s.resumed) t.stats.most_between = @max(t.stats.most_between, t.stats.launches - s.mark);
     // the shorter states `prefill` keeps as the prompt passes them (Target.keepPoints), kept as the pieces pass them
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end and k <= end) try t.keepAt(s, k);
-    t.pr.encode(t.promptEnv(), &s.kv, &s.tail, s.hist.items, @intCast(end)) catch |e| return t.fail(e);
+    t.pr.?.encode(t.promptEnv(), &s.kv, &s.tail, s.hist.items, @intCast(end)) catch |e| return t.fail(e);
     t.stats.pieces += 1;
     s.mark = t.stats.launches;
 }
@@ -50,6 +52,7 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     const t = Target.self(ptr);
     const s = try begun(t, slot, ids);
     errdefer abandon(t, s, slot);
+    useImages(t, s);
     const n: u32 = @intCast(ids.len);
     if (s.hit_on) {
         s.filling = false;
@@ -57,13 +60,19 @@ pub fn finish(ptr: *anyopaque, slot: u32, ids: []const u32, smp: ?lanes.Sampling
     }
     for (t.keepPoints(s.hist.items, s.resumed)) |k| if (k > s.tail.end) try t.keepAt(s, k);
     const env = t.promptEnv();
-    t.pr.encode(env, &s.kv, &s.tail, s.hist.items, n) catch |e| return t.fail(e);
+    const pr = &t.pr.?;
+    pr.encode(env, &s.kv, &s.tail, s.hist.items, n) catch |e| return t.fail(e);
     const td = prompt.now();
-    t.pr.finish(env, &s.kv, &s.tail) catch |e| return t.fail(e);
-    t.pr.prof.dec_ns = prompt.now() - td;
-    t.pr.report(env.c, n - s.resumed, prompt.now() - s.began);
+    pr.finish(env, &s.kv, &s.tail) catch |e| return t.fail(e);
+    pr.prof.dec_ns = prompt.now() - td;
+    pr.report(env.c, n - s.resumed, prompt.now() - s.began);
     s.filling = false;
     return t.endPrompt(s, null, smp, draw);
+}
+
+/// The shared prompt runner on this slot's image rows (null: a text prompt); other slots' pieces run between ours.
+fn useImages(t: *Target, s: *Slot) void {
+    t.pr.?.images = if (s.image_rows) |*r| r else null;
 }
 
 /// The slot's begun prompt, refused unless `ids` are the ones it began with.
@@ -78,8 +87,10 @@ fn begun(t: *Target, slot: u32, ids: []const u32) !*Slot {
 /// A begun prompt ends unfinished (released, cancelled or failed): nothing of it is kept, the slot is free again.
 pub fn abandon(t: *Target, s: *Slot, slot: u32) void {
     pooled.giveBackAll(t, slot);
-    t.pr.forget(&s.tail);
-    t.pr.images = null;
+    if (t.pr) |*pr| {
+        pr.forget(&s.tail);
+        pr.images = null;
+    }
     if (s.image_rows) |*r| r.deinit();
     s.image_rows = null;
     s.filling = false;

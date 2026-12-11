@@ -79,9 +79,9 @@ test "linear launches bind H=2304 rows and the exact eight-byte argument ABI" {
     try t.expectEqual(@as(usize, 16), @sizeOf(p.StageConvArgs));
     try t.expectEqual(@as(usize, 12), @sizeOf(p.CommitHistoriesArgs));
     try t.expectEqual(@as(usize, 72), @sizeOf(p.InkConvSeg));
-    try t.expect(p.valid(.stage_conv, .{ .rows = 256, .n = 2304, .k = 1 }));
+    try t.expect(p.valid(.stage_conv, .{ .rows = p.max_rows, .n = 2304, .k = 1 }));
     try t.expect(p.valid(.stage_conv, .{ .rows = 1, .n = 1024, .k = 3 }));
-    try t.expect(!p.valid(.stage_conv, .{ .rows = 257, .n = 2304, .k = 1 }));
+    try t.expect(!p.valid(.stage_conv, .{ .rows = p.max_rows + 1, .n = 2304, .k = 1 }));
     try t.expect(!p.valid(.stage_conv, .{ .rows = 1, .n = 1024, .k = 4 }));
     try t.expect(p.valid(.commit_histories, .{ .rows = 48, .n = 19, .k = 16 }));
     try t.expect(!p.valid(.commit_histories, .{ .rows = 49, .n = 19, .k = 1 }));

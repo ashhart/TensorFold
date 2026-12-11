@@ -128,6 +128,31 @@ pub fn align16K(n: usize) usize {
     return (n + page_size - 1) & ~(page_size - 1);
 }
 
+fn align16KChecked(n: usize) !usize {
+    if (n > std.math.maxInt(usize) - (page_size - 1)) return error.Tfq3BadBounds;
+    return align16K(n);
+}
+
+const TfpnSpans = struct { sc_off: usize, sc_len: usize, wt_off: usize, wt_len: usize };
+
+fn tfpnShardSpans(hdr: *const TfpnHeader, file_len: usize) !TfpnSpans {
+    const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
+    const meta_off_file: usize = @intCast(hdr.off_meta);
+    const sc_off_file: usize = @intCast(hdr.off_scales);
+    const sc_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_scale_halfs)), 2) catch return error.Tfq3BadBounds;
+    const sc_map_len = try align16KChecked(@max(sc_bytes, page_size));
+    const wt_off_file: usize = @intCast(hdr.off_weights);
+    const wt_bytes = std.math.mul(usize, @as(usize, @intCast(hdr.total_weight_words)), 4) catch return error.Tfq3BadBounds;
+    const wt_map_len = try align16KChecked(@max(wt_bytes, page_size));
+    if (meta_off_file > sc_off_file or meta_bytes > sc_off_file - meta_off_file or
+        sc_off_file > wt_off_file or sc_map_len > wt_off_file - sc_off_file or
+        wt_off_file > file_len or wt_map_len > file_len - wt_off_file)
+    {
+        return error.Tfq3BadBounds;
+    }
+    return .{ .sc_off = sc_off_file, .sc_len = sc_map_len, .wt_off = wt_off_file, .wt_len = wt_map_len };
+}
+
 /// Normalize module names across `language_model.model.`, `model.language_model.`, `language_model.`, `model.`, `backbone.`.
 pub fn canonicalModule(raw: []const u8) []const u8 {
     var s = raw;
@@ -194,8 +219,8 @@ pub const Found = struct {
 pub fn canFusePair(a: Found, b: Found) bool {
     if (a.shard_idx != b.shard_idx) return false;
     if (a.tfq3.k != b.tfq3.k or a.tfq3.bits != b.tfq3.bits) return false;
-    const expected_sc: u32 = a.sc_off + (a.tfq3.n / 128) * (a.tfq3.k / 128);
-    if (b.sc_off != expected_sc) return false;
+    const expected_sc: u64 = @as(u64, a.sc_off) + @as(u64, a.tfq3.n / 128) * @as(u64, a.tfq3.k / 128);
+    if (@as(u64, b.sc_off) != expected_sc) return false;
     return b.word_off == a.word_off + a.word_count;
 }
 
@@ -304,16 +329,11 @@ pub const Store = struct {
             if (hdr.off_meta < @sizeOf(TfpnHeader)) return error.Tfq3BadBounds;
 
             const meta_bytes = @as(usize, hdr.num_tensors) * @sizeOf(TfpnTensorMeta);
-            const meta_end = @as(usize, @intCast(hdr.off_meta)) + meta_bytes;
-            const sc_off_file: usize = @intCast(hdr.off_scales);
-            const sc_bytes = @as(usize, @intCast(hdr.total_scale_halfs)) * 2;
-            const sc_map_len = align16K(@max(sc_bytes, page_size));
-            const wt_off_file: usize = @intCast(hdr.off_weights);
-            const wt_bytes = @as(usize, @intCast(hdr.total_weight_words)) * 4;
-            const wt_map_len = align16K(@max(wt_bytes, page_size));
-            if (meta_end > sc_off_file or sc_off_file + sc_map_len > wt_off_file or wt_off_file + wt_map_len > mf.bytes.len) {
-                return error.Tfq3BadBounds;
-            }
+            const spans = try tfpnShardSpans(hdr, mf.bytes.len);
+            const sc_off_file = spans.sc_off;
+            const sc_map_len = spans.sc_len;
+            const wt_off_file = spans.wt_off;
+            const wt_map_len = spans.wt_len;
 
             const metas = try a.alloc(TfpnTensorMeta, hdr.num_tensors);
             errdefer a.free(metas);
@@ -328,8 +348,8 @@ pub const Store = struct {
                 const expected_sc: u64 = @as(u64, m.R / 128) * @as(u64, m.C / 128);
                 const expected_wd: u64 = @as(u64, m.R / 16) * @as(u64, m.C / 128) * @as(u64, m.b_bits * 2) * 32;
                 if (m.word_count != expected_wd) return error.Tfq3BadTensorMeta;
-                if (@as(u64, m.sc_off) + expected_sc > hdr.total_scale_halfs) return error.Tfq3BadBounds;
-                if (m.word_off + m.word_count > hdr.total_weight_words) return error.Tfq3BadBounds;
+                if (m.sc_off > hdr.total_scale_halfs or expected_sc > hdr.total_scale_halfs - m.sc_off) return error.Tfq3BadBounds;
+                if (m.word_off > hdr.total_weight_words or m.word_count > hdr.total_weight_words - m.word_off) return error.Tfq3BadBounds;
             }
 
             const sc_buf = try ctx.allocBufferNoCopy(mf.bytes.ptr + sc_off_file, sc_map_len);
@@ -401,3 +421,44 @@ pub const Store = struct {
         self.tables_map.deinit();
     }
 };
+
+test "tfpnShardSpans refuses wrapped header counts and offsets" {
+    var storage: [65536]u8 align(@alignOf(TfpnHeader)) = @splat(0);
+    const hdr: *TfpnHeader = @ptrCast(&storage);
+    hdr.* = .{
+        .magic = magic_tfpn,
+        .version = format_version,
+        .num_tensors = 0,
+        .pad0 = 0,
+        .off_meta = @sizeOf(TfpnHeader),
+        .off_scales = 16384,
+        .off_weights = 32768,
+        .total_scale_halfs = 256,
+        .total_weight_words = 512,
+        .pad1 = 0,
+    };
+
+    // Sane header produces sane spans.
+    const spans = try tfpnShardSpans(hdr, storage.len);
+    try std.testing.expectEqual(@as(usize, 16384), spans.sc_off);
+    try std.testing.expectEqual(@as(usize, 32768), spans.wt_off);
+
+    // A scale count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = @as(u64, 1) << 63;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(hdr, storage.len));
+
+    // A byte size that survives the multiply but wraps the 16K alignment
+    // round-up must not shrink the map length.
+    hdr.total_scale_halfs = (std.math.maxInt(u64) - 32) / 2;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(hdr, storage.len));
+
+    // A weights count whose byte size wraps usize must not read as empty.
+    hdr.total_scale_halfs = 256;
+    hdr.total_weight_words = @as(u64, 1) << 62;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(hdr, storage.len));
+
+    // A scales offset ordered past the weights section is refused.
+    hdr.total_weight_words = 512;
+    hdr.off_scales = std.math.maxInt(u64) - 8192;
+    try std.testing.expectError(error.Tfq3BadBounds, tfpnShardSpans(hdr, storage.len));
+}

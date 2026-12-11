@@ -16,7 +16,10 @@ const Allocator = std.mem.Allocator;
 
 pub const backends: []const []const u8 = &.{"xpu"};
 pub const serves: []const []const u8 = &.{"--tp"};
-const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = &.{"mlx-q4g32"} } } else &.{};
+const flashnext_formats: []const []const u8 = &[_][]const u8{"mlx-q4g32"} ++
+    (if (has_qwen27 and @import("flashnext_xpu").fwd.has_qwen4_fp8) &[_][]const u8{"fp8-block128"} else &[_][]const u8{}) ++
+    (if (has_qwen27 and @import("flashnext_xpu").fwd.has_qwen4_tfq) &[_][]const u8{ "tfq-ultra-4.50", "tfq-pro-4.00", "tfq-micro-2.00", "tfq-compact-2.50", "tfq-balanced-3.00" } else &[_][]const u8{});
+const qwen27_family: []const api.Family = if (has_qwen27) &.{ .{ .model_type = "qwen3_5", .formats = &.{ "mlx-q4g64", "gptq-int4-g128" } }, .{ .model_type = "qwen4_exp", .formats = flashnext_formats } } else &.{};
 const gemma4_family: []const api.Family = if (nem.has_gemma4) &.{.{ .model_type = "gemma4", .formats = &.{"mlx-q4g64"} }} else &.{};
 pub const families: []const api.Family = qwen27_family ++ &[_]api.Family{ .{ .model_type = "nemotron_h", .formats = &.{"mlx-q4g64"} }, .{ .model_type = "lfm3", .formats = &.{"mlx-q4g64"} } } ++ gemma4_family;
 
@@ -151,6 +154,9 @@ const Snaps = struct {
     }
 };
 
+/// Kernels work in 64-row blocks from a call start: states keep and resume on that grid; a raw prompt keeps its tail.
+pub const cache_rules: api.prompt_cache.Rules = .{ .planned = true, .grid = 64, .tail = true };
+
 /// The prompt cache's budget: --prompt-cache-gib, else 2 GiB (0: no cache); set aside before the streams.
 fn cacheBudget(o: api.Open) u64 {
     const gib = o.prompt_cache_gib orelse 2.0;
@@ -194,6 +200,7 @@ fn openLanes(gpa: Allocator, io: std.Io, runner: *xq.Runner, drafter: ?*Drafter,
     errdefer h.cfg.deinit(gpa);
     h.wall = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.cfg, if (h.wrap) |*w| w.backend() else h.back.backend(), h.wall.clock());
+    h.back.core = &h.core;
     errdefer h.core.deinit();
     // the engine cuts its prompts on its own grid from position 0 (prefill_step 0): the same ids give the same bits
     h.host = api.LaneHost.init(gpa, io, &h.core, laneInfo(slots, context, if (drafter != null) .{ .kind = "DFlash2", .name = o.drafter_name orelse o.drafter orelse "" } else null));
@@ -202,8 +209,7 @@ fn openLanes(gpa: Allocator, io: std.Io, runner: *xq.Runner, drafter: ?*Drafter,
         h.host.lone = loneDriver(&h.back);
     }
     if (budget > 0) {
-        // the prompt kernels compute in blocks of 64 rows from a call's start: kept and resumed at planned marks only
-        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, .{ .planned = true, .grid = 64 }, budget);
+        h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h, .vtable = &.{ .bytes = Snaps.bytes, .save = Snaps.save, .restore = Snaps.restore, .drop = Snaps.drop } }, cache_rules, budget);
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
         std.log.info("qwen27-xpu: prompt cache of {d:.1} GiB", .{@as(f64, @floatFromInt(budget)) / (1 << 30)});
@@ -212,6 +218,11 @@ fn openLanes(gpa: Allocator, io: std.Io, runner: *xq.Runner, drafter: ?*Drafter,
     try h.host.start();
     std.log.info("qwen27-xpu: tp={d}, {d} streams of {d} tokens{s}", .{ runner.tp, slots, context, if (drafter != null) ", DFlash2 trees for a lone stream" else "" });
     return .{ .engine = h.host.engine(), .close = LaneServed.close, .ctx = h };
+}
+
+fn biasCorrEnvEnabled() bool {
+    const v = std.c.getenv("XPU_BIASCORR_FILE") orelse return false;
+    return std.mem.span(v).len != 0;
 }
 
 pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !?api.Opened {
@@ -234,6 +245,10 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
     }
     if (o.vision != null) {
         problem.* = "--vision: the native Intel GPU engine reads text only";
+        return null;
+    }
+    if (biasCorrEnvEnabled() and !std.mem.eql(u8, o.model_type, "qwen3_5")) {
+        problem.* = try std.fmt.allocPrint(a, "UnsupportedBiasCorrFamily: XPU_BIASCORR_FILE is set, but {s} does not consume fused BiasCorr", .{o.model_type});
         return null;
     }
     if (nem.serves(o.model_type)) {

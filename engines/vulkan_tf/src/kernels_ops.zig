@@ -7,6 +7,7 @@ const kernels_rope = @import("kernels_rope.zig");
 const kernels_head = @import("kernels_head.zig");
 pub const buildArgmaxF32 = kernels_head.buildArgmaxF32;
 pub const buildF32ToF16 = kernels_head.buildF32ToF16;
+pub const buildF32ToBf16 = kernels_head.buildF32ToBf16;
 pub const buildF16ToF32 = kernels_head.buildF16ToF32;
 pub const buildLogitSoftcap = kernels_head.buildLogitSoftcap;
 pub const buildEmbedLookup = kernels_rope.buildEmbedLookup;

@@ -2,11 +2,12 @@ import { resolveConnectorRequest } from './security'
 import { createPinnedFetch, discardResponseBody, type PinnedHostResolver } from './pinned-fetch'
 import { isRecord, type McpEnvelope } from './mcp-envelope'
 import { mcpHttpHeaders, mcpHttpUrl } from './mcp-http-config'
-import { readMcpHttpReply, MAX_MCP_HTTP_BYTES } from './mcp-http-reply'
+import { readMcpHttpReply, MAX_MCP_HTTP_BYTES, type McpHttpRequestState } from './mcp-http-reply'
 import type { McpServerConfig } from './types'
+import type { McpDiscoveryLimits } from './mcp-discovery'
 
 const PROTOCOLS = ['2025-06-18', '2025-03-26']
-export interface McpHttpDeps { fetchImpl?: typeof fetch; lookup?: PinnedHostResolver }
+export interface McpHttpDeps { fetchImpl?: typeof fetch; lookup?: PinnedHostResolver; discovery?: McpDiscoveryLimits }
 
 export class McpHttpTransport {
   private readonly url: string
@@ -18,6 +19,8 @@ export class McpHttpTransport {
   private closed = false
   private expired = false
   private closePromise: Promise<void> | null = null
+  private initialization: Promise<void> | null = null
+  private deletePromise: Promise<void> | null = null
 
   constructor(
     private readonly config: McpServerConfig,
@@ -40,13 +43,14 @@ export class McpHttpTransport {
     return result
   }
 
-  async request(method: string, params?: Record<string, unknown>, timeoutMs = 20_000, signal?: AbortSignal): Promise<any> {
+  async request(method: string, params?: Record<string, unknown>, timeoutMs = 20_000, signal?: AbortSignal, onBytes?: (count: number) => void): Promise<any> {
     const id = this.nextId++
     const message = { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) }
+    const state: McpHttpRequestState = { transmitted: false, pending: false }
     try {
-      return await this.operation(message, timeoutMs, signal, id, method === 'initialize')
+      return await this.operation(message, timeoutMs, signal, id, method === 'initialize', onBytes, state)
     } catch (error) {
-      if (method !== 'initialize' && !this.closed && !this.expired) {
+      if (state.transmitted && state.pending && method !== 'initialize' && !this.closed && !this.expired) {
         void this.notify('notifications/cancelled', { requestId: id, reason: 'Client stopped waiting.' }).catch(() => {})
       }
       throw error
@@ -59,6 +63,7 @@ export class McpHttpTransport {
 
   private async operation(
     message: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal, id?: number, initialize = false,
+    onBytes?: (count: number) => void, requestState?: McpHttpRequestState,
   ): Promise<any> {
     if (this.closed || this.expired) throw new Error('MCP HTTP session is closed; reconnect before another request.')
     signal?.throwIfAborted()
@@ -70,7 +75,7 @@ export class McpHttpTransport {
     this.active.add(controller)
     const timer = setTimeout(abort, timeoutMs)
     try {
-      const response = await this.fetch('POST', body, controller.signal)
+      const response = await this.fetch('POST', body, controller.signal, requestState, initialize)
       if (response.status === 404 && this.session) {
         this.expired = true
         this.session = null
@@ -87,23 +92,13 @@ export class McpHttpTransport {
         if (response.status !== 202) throw new Error('MCP notification was not accepted with HTTP 202.')
         return
       }
-      if (initialize) {
-        const session = response.headers.get('mcp-session-id')
-        if (session !== null) {
-          if (!/^[\x21-\x7e]{1,1024}$/.test(session)) {
-            await discardResponseBody(response)
-            throw new Error('MCP server returned an invalid session ID.')
-          }
-          this.session = session
-        }
-      }
       return await readMcpHttpReply(response, id, async (envelope) => {
         if (envelope.id !== undefined && envelope.method) {
           await this.operation({ jsonrpc: '2.0', id: envelope.id, ...(envelope.method === 'ping'
             ? { result: {} } : { error: { code: -32601, message: 'Client method is not supported.' } }) }, 5_000,
           controller.signal)
         } else this.receive(envelope)
-      }, controller.signal)
+      }, controller.signal, undefined, onBytes, requestState)
     } catch (error) {
       if (controller.signal.aborted) throw new Error('MCP HTTP request cancelled or timed out; it was not replayed.')
       if (error instanceof Error && error.message.startsWith('MCP ')) throw error
@@ -115,7 +110,10 @@ export class McpHttpTransport {
     }
   }
 
-  private async fetch(method: 'POST' | 'DELETE', body: string | undefined, signal: AbortSignal): Promise<Response> {
+  private async fetch(
+  method: 'POST' | 'DELETE', body: string | undefined, signal: AbortSignal, requestState?: McpHttpRequestState,
+  initialize = false,
+  ): Promise<Response> {
     const work = async () => {
     const target = await resolveConnectorRequest(this.url, 'MCP endpoint', {
       allowPrivateNetwork: this.config.allowPrivateNetwork === true, lookup: this.deps.lookup,
@@ -125,13 +123,27 @@ export class McpHttpTransport {
     if (body !== undefined) headers['content-type'] = 'application/json'
     if (this.session) headers['mcp-session-id'] = this.session
     if (this.protocol) headers['mcp-protocol-version'] = this.protocol
+    if (requestState) { requestState.transmitted = true; requestState.pending = true }
     const response = await createPinnedFetch(target, this.deps.fetchImpl ?? fetch)(this.url, {
       method, headers, body, redirect: 'error', signal,
     })
+    if (initialize && response.ok && (!signal.aborted || this.closed)) {
+      const session = response.headers.get('mcp-session-id')
+      if (session !== null) {
+        if (!/^[\x21-\x7e]{1,1024}$/.test(session)) {
+          await discardResponseBody(response)
+          throw new Error('MCP server returned an invalid session ID.')
+        }
+        this.session = session
+        if (this.closed) void this.cleanupSession()
+      }
+    }
     if (signal.aborted) { await discardResponseBody(response); signal.throwIfAborted() }
     return response
     }
-    return abortable(work(), signal)
+    const pending = work()
+    if (initialize) this.initialization = pending.then(() => {}, () => {})
+    return abortable(pending, signal)
   }
 
   close(): Promise<void> {
@@ -139,11 +151,21 @@ export class McpHttpTransport {
     this.closed = true
     for (const active of this.active) active.abort()
     this.closePromise = (async () => {
-      if (!this.session) return
-      try { await discardResponseBody(await this.fetch('DELETE', undefined, AbortSignal.timeout(5_000))) } catch {}
-      this.session = null
+      await this.initialization
+      await this.cleanupSession()
     })()
     return this.closePromise
+  }
+
+  private cleanupSession(): Promise<void> {
+    if (this.deletePromise) return this.deletePromise
+    const session = this.session
+    if (!session) return Promise.resolve()
+    this.deletePromise = (async () => {
+      try { await discardResponseBody(await this.fetch('DELETE', undefined, AbortSignal.timeout(5_000))) } catch {}
+      if (this.session === session) this.session = null
+    })()
+    return this.deletePromise
   }
 }
 

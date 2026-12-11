@@ -278,3 +278,20 @@ pub fn modulation(in: In, s: Sum, scratch: []f64, want: []f64, mag: []f64) void 
         mag[o] = absSum(t) + @abs(in.d[n]);
     };
 }
+
+/// Fused fc1 + SwiGLU: silu(bf16(x w_gate^T)) * bf16(x w_val^T) over rows [gate | val] when `gate_first`.
+pub fn productSwiglu(in: In, gate_first: bool, s: Sum, scratch: []f64, want: []f64, mag: []f64) void {
+    const N = in.n;
+    const g_off: usize = if (gate_first) 0 else N;
+    const v_off: usize = if (gate_first) N else 0;
+    const t = scratch[0..in.k];
+    for (0..in.rows) |r| for (0..N) |n| {
+        for (t, 0..) |*x, k| x.* = in.a[r * in.k + k] * in.b[(g_off + n) * in.k + k];
+        const g = bf(s.of(t));
+        for (t, 0..) |*x, k| x.* = in.a[r * in.k + k] * in.b[(v_off + n) * in.k + k];
+        const v = bf(s.of(t));
+        const silu = g / (1 + @exp(-g));
+        want[r * N + n] = silu * v;
+        mag[r * N + n] = @abs(silu * v);
+    };
+}

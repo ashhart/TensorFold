@@ -1,8 +1,15 @@
 const std = @import("std");
 test {
+    _ = @import("stage_range.zig");
+    _ = @import("stage_wire.zig");
+    _ = @import("front_rpc.zig");
+    _ = @import("front_sync.zig");
+    _ = @import("front_serve.zig");
+    _ = @import("layer_hash_test.zig");
     _ = @import("staging_owner_test.zig");
     _ = @import("cuda_model.zig");
     _ = @import("serve_cli.zig");
+    _ = @import("serve_lanes.zig");
     if (@import("builtin").os.tag == .linux) inline for (.{ @import("cuda_model.zig").Model, @import("serve_engine.zig").Served, @import("serve_cli.zig") }) |m| std.testing.refAllDecls(m);
     _ = @import("slot_transactions_test.zig");
     inline for (.{ @import("target.zig").GpuTarget, @import("batch.zig").Batch, @import("sampling_gpu.zig").GpuSampler, @import("grammar_gpu.zig").Masks, @import("sampling_dev.zig").Gpu, @import("dspark_gpu.zig").GpuPass, @import("dspark_slots.zig").SlotPass, @import("dspark_dev.zig").Dev, @import("sched_host.zig"), @import("phases_timed.zig"), @import("profile.zig"), @import("aot_needs.zig") }) |m| std.testing.refAllDecls(m);
@@ -61,4 +68,20 @@ test "slide admission: DeepSeek refuses before assets or checkpoint access" {
 
 test {
     _ = @import("env_startup_test.zig");
+    _ = @import("carveout_kv_test.zig");
+}
+
+test "EXL3 stage: CUDA stage APIs reject a wrong role before device work" {
+    const Model = @import("cuda_model.zig").Model;
+    const Forward = @import("forward.zig").Forward;
+    try std.testing.expectError(error.UnsupportedCudaStage, Model.open(std.testing.allocator, std.testing.io, "unused", "unused", .{ .stage_rank = .spark_a }));
+    try std.testing.expectError(error.UnsupportedCudaStage, Model.open(std.testing.allocator, std.testing.io, "unused", "unused", .{ .front_stage = true, .drafts = true }));
+    var f: Forward = undefined;
+    f.stage_rank = null;
+    f.front_stage = false;
+    try std.testing.expectError(error.WrongModelRange, f.windowStage(&.{}, .{ .residual_out = &.{}, .premix_out = &.{} }));
+    try std.testing.expectError(error.WrongModelRange, f.windowFront(&.{}, .{ .residual = &.{}, .premix = &.{} }));
+    try std.testing.expectError(error.WrongModelRange, f.stageCache(&.{}, &.{}));
+    try std.testing.expectError(error.WrongModelRange, f.frontCache(0, &.{}, &.{}));
+    try std.testing.expectError(error.WrongModelRange, f.frontReplayOutput(1, .{ .residual = &.{}, .premix = &.{} }));
 }

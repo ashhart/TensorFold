@@ -331,7 +331,8 @@ test "CUDA kept: core's permit takes a state at the served window whole, within 
         defer r.deinit();
         defer s.deinit(); // the store before its disk, as the rows fixtures close them
         const whole = (@as(u64, 1 << 28) * 8) + 32 + 16;
-        if (budget > whole) try t.expect(r.staging_bytes > whole) else try t.expectEqual(budget, r.staging_bytes);
+        try t.expectEqual(options.staging_bytes, r.staging_bytes); // sliced cap stays at default
+        if (budget > whole) try t.expect(rows.write.slice.evictionAllowance(r) > whole) else try t.expectEqual(budget, rows.write.slice.evictionAllowance(r));
     }
 }
 
@@ -361,8 +362,11 @@ test "CUDA kept: Flash Next's permit takes a state at its served window whole, w
         defer parts.deinit(t.allocator);
         try W.image.parts(&target, 1 << 18, &parts, t.allocator);
         const whole = rows.image.imageBytes(parts.items);
+        const charge = try rows.write.coldCharge(r, W.longest(&target));
         try t.expect(whole > 1 << 30);
-        if (budget > whole) try t.expect(r.staging_bytes > whole) else try t.expectEqual(budget, r.staging_bytes);
+        try t.expect(charge > 0 and charge < whole);
+        try t.expectEqual(options.staging_bytes, r.staging_bytes); // sliced cap stays at default
+        try t.expectEqual(@max(options.staging_bytes, @min(charge, budget)), rows.write.slice.evictionAllowance(r));
     }
 }
 
@@ -372,6 +376,8 @@ const Probed = struct {
     pub const State = View.State;
     pub const probe_seed = View.probe_seed;
     pub const buffers = View.buffers;
+    pub const parts = View.parts;
+    pub const blank = View.blank;
     pub var window: usize = 0;
     pub var passes: usize = 0;
     pub var kept_at: u32 = 0;

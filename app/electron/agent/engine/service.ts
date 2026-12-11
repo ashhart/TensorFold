@@ -1,4 +1,5 @@
 import { EngineFeatureControls } from './feature-controls'
+import { ControlVectorSetting } from './control-vector'
 import { EngineInventory } from './inventory'
 import { EngineDownloads } from './downloads'
 import { EngineProcessRecord } from './process-record'
@@ -7,7 +8,7 @@ import { promises as fs, existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import type { EngineCapabilities, EngineConnection, EngineEvent, EngineInstalledModel, EngineLearningSnapshot, EngineLibraryScanOptions, EngineModelLibrarySnapshot, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, EngineModelGenerationSettings, EngineModelPreviewResult, EngineModelComparisonInput, EngineModelComparisonSnapshot } from '../types'
+import type { EngineCapabilities, EngineConnection, EngineControlVectorSnapshot, EngineEvent, EngineInstalledModel, EngineLearningSnapshot, EngineLibraryScanOptions, EngineModelLibrarySnapshot, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress, Readiness, EngineModelGenerationSettings, EngineModelPreviewResult, EngineModelComparisonInput, EngineModelComparisonSnapshot } from '../types'
 import { SUGGESTED_MODELS, drafterFor } from './catalog'
 import { parseCapabilities, parseVersion, runEngineCli, type ModelInfo } from './cli'
 import { ModelHub } from './model-hub'
@@ -57,6 +58,7 @@ export interface EngineServiceOptions {
 export class EngineService {
   readonly supervisor: EngineSupervisor
   private readonly features: EngineFeatureControls
+  private readonly controlVector: ControlVectorSetting
   private readonly inventory: EngineInventory
   private readonly downloads: EngineDownloads
   private readonly processRecord: EngineProcessRecord
@@ -83,6 +85,7 @@ export class EngineService {
   // Whether the bundled engine lists --cortheon among its serve flags; null until asked.
   private cortheonSupported: boolean | null = null
   private learningSupported = false
+  private controlVectorSupported = false
   private readonly learningCopies: LearningCopies
   private readonly learning: EngineLearning
   private quitting = false
@@ -148,10 +151,17 @@ export class EngineService {
       onChange: () => this.emitStatus(),
       onPid: (pid) => { void this.processRecord.record(pid) },
       cortheon: () => this.cortheonSupported === true && cortheonEnabledForRelease(this.preferences.get().cortheon),
+      controlVector: () => {
+        const { enabled, file, alpha } = this.preferences.get().controlVector
+        return this.controlVectorSupported && enabled && file ? { file, alpha } : null
+      },
       learning: (repo) => {
         const prefs = this.preferences.get()
         return this.learningSupported && repo === prefs.learningModel ? { enabled: prefs.learningEnabled, graphFile: this.learningCopies.graphFile(repo) } : null
       },
+    })
+    this.controlVector = new ControlVectorSetting({
+      preferences: this.preferences, supervisor: this.supervisor, supported: () => this.controlVectorSupported,
     })
     this.comparisons = new ModelComparisons({
       assertAllowed: () => this.assertComparisonAllowed(),
@@ -252,7 +262,8 @@ export class EngineService {
     this.runtimeSwitching = true
     const invalidate = () => {
       this.runtimeEpoch++; this.version = null; this.versionChecked = false; this.capabilities = null
-      this.cortheonSupported = null; this.learningSupported = false; this.inventory.invalidate()
+      this.cortheonSupported = null; this.learningSupported = false; this.controlVectorSupported = false
+      this.inventory.invalidate()
       this.metrics.clear(); this.models.clearPreflights()
     }
     try {
@@ -276,11 +287,33 @@ export class EngineService {
         const flags = (await this.capabilitiesDoc()).flags
         if (epoch !== this.runtimeEpoch) return this.status()
         this.cortheonSupported = flags.includes('--cortheon')
+        this.controlVectorSupported = flags.includes('--glp') && flags.includes('--glp-alpha')
         this.learningSupported = flags.includes('--slide') && flags.includes('--slide-graph') && os.platform() === 'darwin' && os.arch() === 'arm64'
       } catch { this.cortheonSupported = false }
     }
     if (epoch !== this.runtimeEpoch) return this.status()
     return this.statusNow()
+  }
+
+  async controlVectorSnapshot(): Promise<EngineControlVectorSnapshot> {
+    await this.status()
+    return this.controlVector.snapshot()
+  }
+
+  chooseControlVector(file: string): Promise<EngineControlVectorSnapshot> {
+    return this.changeControlVector(() => this.controlVector.choose(file))
+  }
+
+  setControlVector(input: { enabled?: unknown; alpha?: unknown }): Promise<EngineControlVectorSnapshot> {
+    return this.changeControlVector(() => this.controlVector.set(input))
+  }
+
+  clearControlVector(): Promise<EngineControlVectorSnapshot> {
+    return this.changeControlVector(() => this.controlVector.clear())
+  }
+
+  private changeControlVector(run: () => Promise<EngineControlVectorSnapshot>): Promise<EngineControlVectorSnapshot> {
+    return this.features.change(async () => { await this.status(); this.assertNotQuitting(); return run() })
   }
 
   async learningSnapshot(): Promise<EngineLearningSnapshot> {

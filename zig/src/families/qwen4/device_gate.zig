@@ -151,7 +151,7 @@ pub fn Gate(comptime G: type, comptime D: type, comptime L: type, comptime read:
             try e.close();
             closed = true;
             if (fixture.say != .all) return;
-            std.debug.print("N/A qwen4 learned MTP: no declared head; positive MTP configs refuse admission\n", .{});
+            std.debug.print("N/A qwen4 MTP head: this gate checks the target; the head only proposes drafts the target verifies\n", .{});
             std.debug.print(
                 "PASS qwen4 device: binary64, tokens, repeats, cuts, resume, concurrency, rollback and copied drafts\n",
                 .{},

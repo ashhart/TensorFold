@@ -1,0 +1,150 @@
+[
+ {
+  "label": "flashnext-wmma-w0-decode",
+  "prompt": "fibonacci-raw",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "not applicable",
+  "thinking_off_requested": false,
+  "thinking_switch": true,
+  "thinking_applicable": true,
+  "decode_tps_median": 128.85005961330063,
+  "decode_tps_all": [
+   127.75,
+   128.85,
+   129.41
+  ],
+  "ttft_s_median": 0.042294152022805065,
+  "prompt_ttft_tps_median": 331.015,
+  "prefill_tps_median": 331.015,
+  "itl_mean_ms_median": null,
+  "itl_p50_ms_median": null,
+  "itl_p95_ms_median": null,
+  "tpot_ms_median": null,
+  "chunk_tpot_estimate_ms_median": 7.761,
+  "round_gap_p50_ms_median": 18.716,
+  "round_gap_p95_ms_median": 21.603,
+  "tokens_per_chunk_median": 2.37,
+  "headers_s_median": 0.001,
+  "first_payload_s_median": 0.042,
+  "first_content_s_median": 0.042,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.042,
+  "last_output_s_median": 2.022,
+  "evidence": [
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a803760a2c8e",
+    "output_sha256": "e7661c7953ebfa652da477cbccaec95a5bab9238684ab7208ff56867113f5704",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a803760a2c8e",
+    "output_sha256": "e7661c7953ebfa652da477cbccaec95a5bab9238684ab7208ff56867113f5704",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 14,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "a803760a2c8e",
+    "output_sha256": "e7661c7953ebfa652da477cbccaec95a5bab9238684ab7208ff56867113f5704",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "\n\nHere is a short function that returns the first *n* Fibonacci numbers as a list:\n\n```python\ndef fib(n):\n    \"\"\"Return a list containing the first n Fibonacci ",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ },
+ {
+  "label": "flashnext-wmma-w0-decode",
+  "prompt": "gpu-chat-no-think",
+  "temperature": 0.0,
+  "tokens": 256,
+  "thinking": "off",
+  "thinking_off_requested": true,
+  "thinking_switch": true,
+  "thinking_applicable": true,
+  "decode_tps_median": 108.41184714962411,
+  "decode_tps_all": [
+   108.26,
+   108.41,
+   108.54
+  ],
+  "ttft_s_median": 0.06720379600301385,
+  "prompt_ttft_tps_median": 461.283,
+  "prefill_tps_median": 461.283,
+  "itl_mean_ms_median": null,
+  "itl_p50_ms_median": null,
+  "itl_p95_ms_median": null,
+  "tpot_ms_median": null,
+  "chunk_tpot_estimate_ms_median": 9.224,
+  "round_gap_p50_ms_median": 15.864,
+  "round_gap_p95_ms_median": 18.601,
+  "tokens_per_chunk_median": 1.778,
+  "headers_s_median": 0.002,
+  "first_payload_s_median": 0.002,
+  "first_content_s_median": 0.067,
+  "first_reasoning_s_median": null,
+  "first_tool_s_median": null,
+  "first_output_s_median": 0.067,
+  "last_output_s_median": 2.419,
+  "evidence": [
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "3f82981652c0",
+    "output_sha256": "352787958ffe659f4bbf9c67e8b49a371eac6f1a8d6588b2eef47da56ffff1e9",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "3f82981652c0",
+    "output_sha256": "352787958ffe659f4bbf9c67e8b49a371eac6f1a8d6588b2eef47da56ffff1e9",
+    "completion": "truncated",
+    "tool_sha256": null
+   },
+   {
+    "prompt_tokens": 31,
+    "cached_tokens": 0,
+    "tokens": 256,
+    "cache_state": "cold",
+    "complete": true,
+    "token_sha": "3f82981652c0",
+    "output_sha256": "352787958ffe659f4bbf9c67e8b49a371eac6f1a8d6588b2eef47da56ffff1e9",
+    "completion": "truncated",
+    "tool_sha256": null
+   }
+  ],
+  "sample": "### How Matrix Multiplication Uses a GPU (In Plain English)\n\nImagine you have a giant spreadsheet with thousands of rows and columns. To calculate the total sal",
+  "deprecated_keys": {
+   "prefill_tps": "deprecated: same value as prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time",
+   "aggregate_prefill_tps": "deprecated: same value as aggregate_prompt_ttft_tps; prompt tokens over client TTFT, not the engine's prefill time"
+  }
+ }
+]

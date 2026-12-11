@@ -1,0 +1,1 @@
+- Qwen 3.8-27B on CUDA: the Looped Qwen3.8-27B execution order for 1 to 4 loops (layers 0-23, 24-39 per loop, 40-63) with a state slot per execution; the adapter fixture is pinned to the published header, the base config.json gives the widths each adapter tensor is checked against, and `T_max` has boundary tests; host only, nothing runs it yet (#6496, refs #5639).

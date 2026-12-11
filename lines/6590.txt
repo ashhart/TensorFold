@@ -1,0 +1,1 @@
+- Flash Next CUDA: Qwen4-35B-A3B reads pictures and videos on one GPU with `--vision`, and Flash Next's CUDA engine reads videos (#6590, refs #6281).

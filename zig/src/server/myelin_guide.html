@@ -1,0 +1,337 @@
+
+<dialog id="help" aria-label="Myelin guide">
+  <div class="mhead">
+    <b id="hTitle">Myelin guide</b>
+    <button class="btn" onclick="el('help').close()">Close</button>
+  </div>
+  <div class="hbody">
+  <nav class="hnav" id="hNav">
+    <span class="hgrp">The page</span>
+    <button data-go="start">Start here</button>
+    <button data-go="controls">Header buttons</button>
+    <button data-go="strip">Status strip</button>
+    <button data-go="cards">The three cards</button>
+    <button data-go="flowmap">Flow map</button>
+    <button data-go="roofline">Roofline chart</button>
+    <button data-go="charts">Throughput charts</button>
+    <button data-go="feed">Event stream</button>
+    <button data-go="radar">Pathway table</button>
+    <button data-go="profile">GPU profile &amp; open kernels</button>
+    <button data-go="ledger">Receipt ledger</button>
+    <button data-go="workbench">Kernel workbench</button>
+    <span class="hgrp">How it works</span>
+    <button data-go="how">What Myelin does</button>
+    <button data-go="genes">The DNA genes</button>
+    <button data-go="search">The search</button>
+    <button data-go="basics">GPU and model basics</button>
+    <span class="hgrp">Reference</span>
+    <button data-go="caveats">Caveats</button>
+    <button data-go="glossary">Glossary</button>
+  </nav>
+  <article class="hart" id="hArt">
+
+<section id="help-start" data-title="Start here">
+<h3>What this page is</h3>
+<p><b>Myelin</b> is an optional part of TensorFold, switched on by starting the server with <code>--myelin</code>. While the server is idle, it writes new versions of the GPU program (the <b>kernel</b>) behind the model's largest calculations, the weight <b>projections</b>. Each new version must produce exactly the same output bytes as main's kernel, and must be faster, before it is swapped in. The server keeps running throughout.</p>
+<p>This page is Myelin's live control panel. It refreshes itself from <code>/v1/myelin/status</code> and a live event feed. Nothing here changes the model's answers: every kernel Myelin installs is byte-for-byte equal to main's.</p>
+<h4>A quick tour, top to bottom</h4>
+<ul>
+<li><a data-go="controls">Header buttons</a>: switch Myelin on and off for comparison, feed it traffic, or run an A/B test.</li>
+<li><a data-go="strip">Status strip</a>: what Myelin is doing right now, and its running totals.</li>
+<li><a data-go="cards">Three cards</a>: decode speed, prompt speed, and the kernel time Myelin has saved.</li>
+<li><a data-go="flowmap">Flow map</a> and <a data-go="roofline">roofline chart</a>: every pathway at a glance, and how close each kernel runs to the chip's limits.</li>
+<li><a data-go="charts">Throughput charts</a>: speed over the last rounds and prompt chunks.</li>
+<li><a data-go="feed">Event stream</a>: every discovery, swap and rejection as it happens.</li>
+<li><a data-go="radar">Pathway table</a>, <a data-go="profile">GPU profile</a> and <a data-go="ledger">receipt ledger</a>: the details.</li>
+</ul>
+<h4>Getting started</h4>
+<p>Myelin only tunes calculations it has seen, and only searches while the server is idle. Send a few chat requests, or press <b>Fuel Evolution</b>, then leave the server idle for a minute and watch the event stream.</p>
+<p>Hover over any label, button or column heading for a short explanation. The <b>?</b> beside each panel title opens its page in this guide.</p>
+</section>
+
+<section id="help-controls" data-title="Header buttons">
+<h3>The header bar</h3>
+<p><b>The dot.</b> Grey: Myelin is off. Pulsing green: Myelin mode. Amber: Baseline mode.</p>
+<p><b>The chip label</b> reads <code>GPU name · bandwidth · model</code>. The bandwidth is a nominal figure from a built-in table of chip names (see <a data-go="caveats">Caveats</a>). "Myelin inactive" means the server was not started with <code>--myelin</code>.</p>
+<h4>Myelin Live / Baseline A/B</h4>
+<p>Baseline sends every projection back to main's kernel, returns the commit cadence to 4 and pauses the candidate search (idle-time row checks of installed kernels continue). The Decode and Prefill cards and the flow map turn amber, and new chart points are drawn amber. Myelin Live puts the best kernels back and resumes.</p>
+<h4>Continuous: ON / OFF</h4>
+<p>Switches idle-time foraging on or off (<a data-go="search">The search</a>). With it off, Myelin stops after its planned search.</p>
+<h4>Fuel Evolution</h4>
+<p>Sends four built-in chat requests in turn: short, long, short, long. The short ones are answered in up to 112 tokens. The long ones repeat one sentence 20 or 24 times and are answered in up to 80 tokens. All run at temperature 0 with thinking off. This gives Myelin both decode and prompt traffic, and the gaps between requests give it idle time. While it runs, the button reads <b>Stop Traffic Burst</b>.</p>
+<h4>Run Live A/B Shootout</h4>
+<p>Switches to Baseline, sends one fixed prompt (128 tokens, temperature 0) and times it in the browser, then switches to Myelin and repeats. The verdict shows both speeds, the difference, and whether the two answers' text was identical. It always ends in Myelin mode. Speed here is tokens ÷ the whole request time, so it includes prompt processing and network time. It is one run each: treat a few percent either way as noise.</p>
+<h4>Evolve Now</h4>
+<p>Runs one search step at once, without the idle waits. Finished pathways that still have untried genomes, such as reverted ones, go back to foraging, which needs Continuous ON.</p>
+<h4>Export Proof</h4>
+<p>Downloads <code>myelin-proof-&lt;model&gt;.json</code>: the hardware figures, the model, whether strict 0-ULP mode is on, every counter, every pathway's record and the last 60 events. It is a snapshot of what the page knows, not a signed proof.</p>
+<h4>Reset</h4>
+<p>Returns every pathway and every installed open kernel to main's kernel. It clears the search counters, Hall of Fame, generations and cadence tuner. It keeps call counts, the speed figures and charts, the event stream and the receipts. It keeps the disk cache, so cached winners are tried again.</p>
+</section>
+
+<section id="help-strip" data-title="Status strip">
+<h3>The status strip</h3>
+<p><b>Left tag.</b> <b>GEN N</b> in Myelin mode (the highest generation any pathway has reached), <b>A/B BASE</b> in Baseline mode, <b>OFF</b> when Myelin is not running.</p>
+<p><b>Activity message.</b> What Myelin is doing now, for example "Verifying 0-ULP gate &amp; A-B-B-A on mlp_down (…)", "Hot-swapped gdn_qkv (Gen 2): …" or "Converged …".</p>
+<p><b>DNA x/y (z%).</b> Genomes tried across all pathways ÷ the sum of their search spaces. Main's schedule counts as tried, so a new pathway starts at 1.</p>
+<p><b>0-ULP a/b.</b> Candidates that passed the exactness check ÷ candidates checked, including ones later found to be slower.</p>
+<p><b>Transfers, Breeds, Forage.</b> Wins (not attempts) by where the winning genome came from: another pathway's winner, a crossbreed, or a multi-gene leap or sweep.</p>
+<p><b>Policy CB=N.</b> The commit cadence the tuner chose: how many layers go into each GPU command buffer. It reads 4 until the tuner finishes; "1 CB" means a whole token in one command buffer. Baseline mode always runs 4.</p>
+<p><b>SSE state.</b> The live event feed from the server: "SSE live", "reconnecting…" or "Myelin off". The page also fetches the full status every 1.2 seconds.</p>
+</section>
+
+<section id="help-cards" data-title="The three cards">
+<h3>The three cards</h3>
+<h4>Decode Velocity</h4>
+<p><b>Big number:</b> the median speed of the last 8 decode rounds in the current mode. A round's speed is its rows ÷ its time; when a round checks guessed tokens, every row counts, accepted or not. A median of several rounds is steadier than any single round.</p>
+<p><b>Pill, "+x% kernels":</b> how much less time the decode projections take with Myelin's kernels than with main's, at the same rows, weighted by how often each is called. Green at +0.5% or more. It measures kernels, not whole tokens: see <a data-go="profile">GPU profile</a> for the share of a token's time projections take.</p>
+<p><b>Peak:</b> the fastest round recorded. <b>First round:</b> the first decode round recorded since the server started, often a cold first token. Neither is a controlled baseline, and Reset keeps both.</p>
+<h4>Prefill Velocity</h4>
+<p>The same, for prompt processing. Each point is one prompt chunk: rows in the chunk ÷ its time. A prompt's last chunk is usually short and so slower; chunks under half the median are left out of the big number.</p>
+<h4>Myelinated Silicon</h4>
+<p><b>Big %:</b> the estimated cut in projection kernel time across all timed pathways, weighted by calls. A win timed against main's kernel replaces a pathway's figure; a win timed against an installed kernel is compounded onto it. <b>x / y pathways:</b> improved ÷ tracked; the bar shows the same ratio.</p>
+<p><b>EQUAL BYTES · GEN N:</b> a fixed label (Myelin's split-K gene, the only one that could change bytes, is off) plus the top generation.</p>
+<p><b>Peak BW:</b> the fastest weight-reading speed any pathway's current kernel reaches (weight bytes ÷ kernel time), as a share of the chip's nominal bandwidth. Above 100% means the built-in figure for this chip is low.</p>
+<p><b>Hot-Swaps:</b> promotions, including cache reloads and installs. <b>Fully searched:</b> pathways whose search is finished (every reachable genome tried, or reverted to main's kernel) ÷ pathways tracked.</p>
+</section>
+
+<section id="help-flowmap" data-title="Flow map">
+<h3>Live Neural Synapse &amp; Silicon Flow Map</h3>
+<p>Each circle is one <b>pathway</b>: a projection shape Myelin tunes as a unit. The top row holds decode pathways (decode rounds of up to 16 rows); the bottom row holds wide pathways, marked prefill: prompt chunks, and any decode round of more than 16 rows. Circles run in the order the operations happen inside a layer, from <code>gdn_qkv</code> to <code>lm_head</code>. When two pathways share a role, the caption adds the output size.</p>
+<ul>
+<li><b>Size:</b> megabytes of weights read per call.</li>
+<li><b>Number inside:</b> the gain once it reaches 0.5%, otherwise the generation (G1).</li>
+<li><b>Caption:</b> the role, then generation and genomes tried ÷ search space.</li>
+<li><b>Arc round the edge:</b> the share of nominal bandwidth the kernel reaches; a full circle is 100%.</li>
+<li><b>Colour:</b> green decode, cyan prefill, gold when proven optimal, all amber in Baseline mode. A bright outline means improved; a dim one means still on main's kernel.</li>
+<li><b>Spinning dashed ring:</b> a candidate is being compiled, checked or timed (violet while foraging). The panel's top-right text names its origin and DNA.</li>
+<li><b>Bursts:</b> green for a hot-swap or cache reload, violet for a breed or forage win, cyan for a transfer, with an arc from the pathway the DNA came from.</li>
+</ul>
+<p>The moving dots along the lines are decoration; their speed loosely follows tok/s. Hover a circle for its details; click it to open the <a data-go="workbench">kernel workbench</a>.</p>
+</section>
+
+<section id="help-roofline" data-title="Roofline chart">
+<h3>The roofline chart</h3>
+<p>A <b>roofline</b> shows how close a kernel runs to the chip's two limits: how fast it can read memory, and how fast it can calculate. Both axes are logarithmic.</p>
+<ul>
+<li><b>X, arithmetic intensity:</b> calculations per byte of memory read (FLOPs per byte), from 0.5 to 1,024. Decode reads each weight for one row, so it sits far left; prompt chunks reuse each weight for many rows, so they sit further right.</li>
+<li><b>Y, achieved speed:</b> FLOPs ÷ the current kernel time, from 80 GFLOP/s to 80 TFLOP/s.</li>
+<li><b>The roof:</b> the sloped part is the memory limit (bandwidth × intensity); the flat part is the compute limit. The dashed vertical line is where they meet. Both come from the nominal chip figures named top-left.</li>
+</ul>
+<p><b>Dots:</b> one per timed pathway, green decode and cyan prefill. Improved pathways have an amber hollow ring at main's speed and a line up to the new speed; the line is vertical because a schedule changes speed, not the amount of work. Nearby dots share one label: how many of each phase, and their range of gains. lm_head's prefill dot sits among the decode dots, because a prompt runs the head once, on its last row. Hover a dot for its pathway; click it to open the workbench.</p>
+<p><b>Reading it:</b> the gap between a decode dot and the sloped roof is roughly what better scheduling could still recover. A dot above the roof means the nominal figures are low for this chip.</p>
+<p><b>Prefill caveat:</b> a dot's position uses the rows Myelin asked to time. Timing uses at most 64 rows, so a prefill pathway asked at 128 rows is drawn twice as high as it ran.</p>
+</section>
+
+<section id="help-charts" data-title="Throughput charts">
+<h3>Decode and prefill throughput charts</h3>
+<p><b>Decode:</b> each point is one decode round's speed; the first two rounds are recorded, then every other one, and the last 120 points are kept. <b>Prefill:</b> each point is one prompt chunk; the last 48 are kept.</p>
+<ul>
+<li><b>X axis:</b> the order of the points, not time. A long pause between requests looks the same as back-to-back rounds.</li>
+<li><b>Y axis:</b> tok/s. It does not start at zero, so small changes look large.</li>
+<li><b>Line colour:</b> green or cyan in Myelin mode, amber for points recorded in Baseline mode.</li>
+<li><b>Dashed amber line:</b> the first round's value.</li>
+<li><b>SWAP line:</b> the number of improved pathways rose between those two points. Swaps close together share one label, SWAP×n.</li>
+<li><b>Lone prefill dots:</b> a prompt's short last chunk, drawn as a dot rather than joined, so it does not saw the line.</li>
+</ul>
+<p>Point-to-point jitter is normal: prompts differ, the context grows, and other work competes for the machine. Compare stretches of points, not single points.</p>
+</section>
+
+<section id="help-feed" data-title="Event stream">
+<h3>The event stream</h3>
+<p>Newest first, each with a time, a tag and a message; the browser keeps the latest 140.</p>
+<table class="htab">
+<tr><td>DISCOVERED</td><td>A new pathway appeared in traffic.</td></tr>
+<tr><td>COMPILED</td><td>A candidate kernel was generated and compiled.</td></tr>
+<tr><td>HOT-SWAP</td><td>A first-sweep or follow-up candidate was promoted, or an installed kernel went live.</td></tr>
+<tr><td>CACHED</td><td>A winner saved from an earlier run was promoted, or the saved cadence restored.</td></tr>
+<tr><td>TRANSFER</td><td>Another pathway's winning genome won here too.</td></tr>
+<tr><td>BREED</td><td>A crossbreed of two good genomes won.</td></tr>
+<tr><td>FORAGE</td><td>A multi-gene leap or sweep won during idle-time foraging.</td></tr>
+<tr><td>REJECTED</td><td>A candidate failed the exactness check, or was not faster.</td></tr>
+<tr><td>POLICY</td><td>The commit cadence was tuned or confirmed, or an installed kernel was checked and timed at another row count (the row rule).</td></tr>
+<tr><td>A/B</td><td>The mode or the Continuous setting changed.</td></tr>
+<tr><td>RESET</td><td>Everything was reset, or a pathway was reverted or undone.</td></tr>
+</table>
+<p>A win reads like "Hot-swapped gdn_qkv (Gen 2): RM1·TN2·PF0·M1 (41.2 → 37.9 us, +8.0%, 0-ULP)" (illustrative numbers). Its opening words name the origin: "Cache hot-swap", "Cross-layer transfer", "Evolutionary breed", "Deep forage breakthrough", or plain "Hot-swapped". Installs read "Hot-injected custom Metal 4 …" or "Hot-injected Open Kernel …".</p>
+<p><b>Tabs:</b> All; Breakthroughs (HOT-SWAP, CACHED, TRANSFER, BREED, FORAGE); Transfer &amp; Breed; Forage. The number is how many events each holds.</p>
+</section>
+
+<section id="help-radar" data-title="Pathway table">
+<h3>Weight-Read Roofline Radar (the pathway table)</h3>
+<p>One row per pathway, heaviest first (calls × megabytes per call).</p>
+<table class="htab">
+<tr><td>Weight Pathway</td><td>The role (which projection), tagged DECODE or PREFILL.</td></tr>
+<tr><td>Shape &amp; Footprint</td><td>N×K (outputs × inputs), the weight format such as q4g64, and megabytes read per call.</td></tr>
+<tr><td>Traffic</td><td>Calls so far. <code>r=</code> is a recent call's rows on a decode pathway, and the largest call seen on a prefill pathway.</td></tr>
+<tr><td>Active Kernel DNA</td><td>The schedule now serving, as gene chips (<a data-go="genes">The DNA genes</a>).</td></tr>
+<tr><td>Silicon Roofline</td><td>Weight bytes ÷ kernel time, against the chip's nominal bandwidth. Green at 75% or more, amber 50–75%, red below.</td></tr>
+<tr><td>Latency</td><td>Main's µs → current µs. Before timing, "roof X µs": weight bytes ÷ nominal bandwidth, the fastest possible. Beneath it, threadgroup memory and threads when the kernel reserves any.</td></tr>
+<tr><td>Gain</td><td>The time saved against main's kernel: measured, or compounded when a win was timed against an installed kernel. Green at 1% or more.</td></tr>
+<tr><td>State</td><td>Where its search stands (<a data-go="search">The search</a>), with generation and genomes tried ÷ search space.</td></tr>
+<tr><td>Shader</td><td><b>Metal 4</b> opens the <a data-go="workbench">kernel workbench</a>.</td></tr>
+</table>
+</section>
+
+<section id="help-profile" data-title="GPU profile & open kernels">
+<h3>Full-model GPU profile and open kernels</h3>
+<p><b>The profile bar</b> times every kernel of one decode round with GPU timestamps and groups them: Matmuls (projections, including mixture-of-experts layers), DeltaNet, Attention, Norm+MLP, and grey glue (embedding lookup, copies, routing). It runs once on the second decode round; <b>Profile Next Token</b> times the next round again.</p>
+<p>It shows the most Myelin can help. Speeding up one part of a job helps only in proportion to that part's share (Amdahl's law): if matmuls are 70% of the time, a 10% matmul speed-up gives at most 7% overall.</p>
+<p><b>Open kernels</b> are the model's smaller, non-projection kernels: normalizations, activations, x-sum kernels and gates. Myelin's search never touches them; they change only through installs. Each is listed on its first one-row (decode) run, and <b>Calls</b> counts one-row calls only. <b>Witness Proof</b> reads PROVEN · N once an installed replacement has served N calls, ZERO WITNESS before that, and BASELINE when main's kernel runs. <b>Edit Metal 4</b> opens the workbench.</p>
+</section>
+
+<section id="help-ledger" data-title="Receipt ledger">
+<h3>The receipt ledger</h3>
+<p>Myelin records each change as a <b>receipt</b>: search promotions, installs, rejected installs, compile failures, open-kernel installs and undos. Reset and Revert Baseline are not recorded, nor are candidates the search rejects.</p>
+<p>Each receipt holds a transaction number, the time, the action and target, the kernel's origin and DNA, the SHA-256 of its source, main's and its own timed µs, gain and exactness, and the previous receipt's hash. Its own hash covers the previous hash and every field listed here except the origin. Because each receipt carries the one before it, changing an old receipt breaks every later link: a <b>hash chain</b>.</p>
+<ul>
+<li><b>CHAIN VERIFIED · N tx:</b> the server re-checked every link of the receipts it keeps (the last 64); N transactions since start.</li>
+<li><b>UNVERIFIED:</b> a link did not check out.</li>
+<li><b>head:</b> the first characters of the newest receipt's hash.</li>
+</ul>
+<p>With a disk cache, receipts are also appended to <code>receipts.jsonl</code> beside it. The chain shows the server's records agree with each other; to detect changes by the server itself, keep a copy of the head hash elsewhere.</p>
+</section>
+
+<section id="help-workbench" data-title="Kernel workbench">
+<h3>The kernel workbench</h3>
+<p>Opens from a flow-map circle, a roofline dot, or a <b>Metal 4</b> / <b>Edit Metal 4</b> button. The title row shows the pathway, its DNA and gain, and its witness pill.</p>
+<ul>
+<li><b>&lt;1ms Undo (N):</b> shown when the pathway's journal has entries. Puts the previous kernel straight back, with no recompiling; it serves again as idle-time checks re-time it, block count by block count.</li>
+<li><b>Revert Baseline:</b> drops every improved kernel for this pathway, clears its journal, marks it OPTIMAL so the planned search skips it, and removes its winner from the disk cache.</li>
+<li><b>Hardware bar:</b> main's value → the current one for threadgroup memory, threads per threadgroup, latency, and journal depth (of 8).</li>
+<li><b>Lineage:</b> main's kernel, then each promotion with its generation, origin, gain, DNA and µs. The first 7 steps and the latest are kept.</li>
+<li><b>Text area:</b> the source of the installed kernel; for a pathway still on main's schedule, Myelin's own rendering of that schedule.</li>
+</ul>
+<h4>Hot-Inject</h4>
+<p>Sends edited source to <code>POST /v1/myelin/install</code>. The server compiles it, compares it with main's kernel and times it, and swaps it in if it is exact and at least 0.5% faster (or exact, with "Install at parity" ticked). A projection gets the same checks as the search; a replacement open kernel is compared at one row and timed A-B-B-A.</p>
+<p>An installed kernel runs inside the server with access to its memory, including other users' requests. So installing needs a server started with API keys and an admin key. A server without keys refuses every install; a keyed server asks a key for this page itself, which a browser tab does not send. So Hot-Inject from this page is always refused.</p>
+</section>
+
+<section id="help-how" data-title="What Myelin does">
+<h3>What Myelin does</h3>
+<h4>Main's kernel and pathways</h4>
+<p>TensorFold ships a hand-written projection kernel, <code>tf_lane_reg</code>, which works on rows in 16-row blocks and unpacks the quantized weights straight into registers. Myelin calls it main's kernel (or the baseline) and checks every candidate against it.</p>
+<p>Myelin groups projection calls by everything that decides which kernel must run: output and input sizes (N and K), bits and group size, how K is split, slicing, output format, and phase. Each group is a <b>pathway</b>; every layer with the same shape shares one, so its call count climbs many times per token. Myelin tracks up to 48. Its <b>heat</b> is calls × megabytes per call (×1.5 for prefill). New pathways are searched first, then the hottest.</p>
+<h4>Schedule, not maths</h4>
+<p>A projection's maths is fixed: the same products, added up. Its <b>schedule</b> is how that work is laid out on the GPU: how threads divide it, how far ahead data is fetched, whether loops are unrolled, the order threadgroups launch in. Myelin describes a schedule as 11 <b>genes</b>; a full set is a <b>genome</b>, printed as <b>DNA</b> such as <code>RM1·TN2·PF0·M1</code>.</p>
+<h4>Why "0-ULP"</h4>
+<p>Computer arithmetic rounds after almost every addition, so (a + b) + c can differ from a + (b + c) in the last digit. A <b>ULP</b> is the smallest possible difference at a number's size; <b>0-ULP</b> means bit-identical. Myelin's kernels change how the work is scheduled but never which numbers are added, or in what order, for any output. The one gene that would regroup sums (SK) is off.</p>
+<h4>The exactness check</h4>
+<p>Each candidate runs on hard test inputs (random values of both signs spread from 2⁻¹² to 2¹², where a changed order almost always changes the sum) with the model's real weights, at every row count from 1 up to 16 for decode or 64 for prefill. Its output bytes must equal main's kernel's exactly. This is strong evidence, not a proof.</p>
+<h4>The row rule</h4>
+<p>Rows are counted in 16-row blocks. A promoted kernel runs a call only if it was checked at that many rows and timed no slower than main's kernel at that number of blocks; other calls keep main's kernel. At first that is only the block count it won at. While the server is idle, Myelin checks and times it at each other block count the pathway uses, up to 128 rows, and reports each result as a POLICY event. Where it is slower, main's kernel stays; if its bytes ever differ, it keeps the rows already checked. Once checked to 128 rows on a pathway whose main kernel takes 128 rows a call, it also runs larger calls. These checks continue in Baseline mode.</p>
+<h4>The speed test</h4>
+<p>The kernel that serves a call of that size today (an installed kernel where the row rule lets it, else main's) and the candidate each run once to warm the GPU, then are timed in the order A-B-B-A twice, cycling through up to 6 real weight matrices so nothing sits in cache. The candidate must win 3 of 4 pairs against main's kernel (4 of 4 against an installed one) with stable gains. The gain kept is the smaller of two estimates.</p>
+<h4>Promotion</h4>
+<p>A candidate is promoted if it is exact and at least 1.0% faster for a decode pathway's first win, 1.5% on prefill or when a kernel is already installed, or 0.5% when reloading a cached winner. It serves from its next call of the size it was timed at, with no restart; other sizes follow the row rule. Compiling happens on a background thread; checks and timings run on the GPU only when no request is waiting, and give way at their next checkpoint when one arrives.</p>
+<h4>Witness, journal and cache</h4>
+<p>The <b>witness</b> counts real calls a new kernel has served. Every swap pushes the old kernel onto an 8-entry <b>journal</b> for undo. Winners are saved to <code>~/.cache/tensorfold/myelin/</code> (or <code>--myelin-cache-dir</code>), keyed by GPU name and model folder, and re-checked in full on the next start; <code>--myelin-no-cache</code> starts cold.</p>
+</section>
+
+<section id="help-genes" data-title="The DNA genes">
+<h3>The DNA genes</h3>
+<p>Main's kernel cuts the output into tiles of 16 rows × 32 columns, one per threadgroup. Inside, SK SIMD groups share the K inputs in groups of 64, each fetching codes, scales and x-sums, unpacking them and multiplying with one hardware matrix operation, then combining their totals in a fixed order. Its DNA is <code>RM1·TN1·PF1</code>; on an Ultra chip with tensor units, prefill pathways also carry LONG.</p>
+<table class="htab">
+<tr><td>RM 1, 2, 4</td><td>Row blocks one threadgroup handles in turn, reusing weights it fetched. Prefill only.</td></tr>
+<tr><td>SGM 1, 2, 4</td><td>SIMD groups that take different row blocks at once, sharing weights through threadgroup memory. Prefill only; printed in place of RM.</td></tr>
+<tr><td>TN 1, 2, 4</td><td>Neighbouring 32-column tiles each SIMD group computes. Fewer threadgroups, more registers.</td></tr>
+<tr><td>PF 0, 1, 2</td><td>How many groups ahead data is requested. PF1 overlaps memory and maths; PF2 keeps two in flight; PF0 fetches just in time.</td></tr>
+<tr><td>U 2, 4</td><td>Unrolls the loop over groups: less loop control, more registers.</td></tr>
+<tr><td>SWZ 2, 4, 8</td><td>Remaps which tile each threadgroup takes, so neighbours share weights in cache. Prefill only.</td></tr>
+<tr><td>IXS</td><td>Computes x-sums inside the projection instead of in a separate kernel, for pathways that make their own. Decode only.</td></tr>
+<tr><td>M1</td><td>A compact kernel for exactly one row, the usual decode case. Serves one-row calls only.</td></tr>
+<tr><td>MTG</td><td>Tells the compiler the exact threadgroup size so it can budget registers.</td></tr>
+<tr><td>LONG</td><td>One dispatch covers up to 2,048 rows instead of 128. Comes from main's schedule; the search never changes it. Myelin's kernels serve such a pathway up to 128 rows; larger calls keep main's kernel.</td></tr>
+<tr><td>SK</td><td>Overrides how K is split, which regroups sums. Off.</td></tr>
+</table>
+<p><b>Main rules:</b> weights of 4 or 8 bits in groups of 64 and N a multiple of 32; RM and SGM not both above 1; no RM, SGM, SWZ or LONG on decode; M1 on decode only; TN4 only in simple layouts; at most 1,024 threads and about 30,000 bytes of threadgroup memory. A few finer rules also apply.</p>
+<p><b>Chip colours</b> on an improved pathway: green for M1, IXS, MTG, PF0, PF2 and U; cyan for TN2, RM, SGM, SWZ and LONG; grey for main's genes and TN4. They group genes; they do not mean good or bad.</p>
+</section>
+
+<section id="help-search" data-title="The search">
+<h3>The search</h3>
+<p><b>Search space:</b> every valid genome for a pathway (tile layouts × PF × U × SWZ × IXS × MTG), capped at 384. <b>DNA x/y</b> is genomes tried ÷ that space; no genome is tried twice.</p>
+<h4>Stages</h4>
+<ol start="0">
+<li><b>Cache:</b> a winner saved from an earlier run is tried first.</li>
+<li><b>Sweep:</b> a hand-picked list of up to about 20 changes from main's schedule, each changing one to four genes.</li>
+<li><b>Learn:</b> other pathways' winners (transfers); once it has won, crossbreeds of its winner and runner-up, then one-gene changes around the winner.</li>
+<li><b>Converged:</b> the planned search is done.</li>
+<li><b>Proven:</b> foraging has tried every reachable genome. Revert Baseline also parks a pathway here.</li>
+</ol>
+<p><b>Generations:</b> each pathway starts at G1 and goes up by one with each win after its sweep. GEN N is the highest anywhere.</p>
+<p><b>Hall of Fame and transfers:</b> up to 6 winning genomes per regime. A winner is tried on related pathways; while one compiles, the strip says "Transferring sibling DNA".</p>
+<p><b>Breeding:</b> genes split into structure (tiling) and timing (fetching, unrolling). Children take one parent's structure with the other's timing, or one's tiling with the other's prefetch depth and every on/off feature either used.</p>
+<p><b>Foraging:</b> after the planned search, with Continuous ON and the server idle for 0.9 s, Myelin tries at most one candidate every 0.35 s: crossbreeds of the best genomes, Hall-of-Fame genomes, then multi-gene leaps, then a sweep from a random tile layout. Leap and sweep wins count as Forage, crossbreeds as Breeds, Hall genomes as Transfers.</p>
+<p><b>Reopening:</b> a finished pathway starts over if its traffic changes: one-row decode becomes multi-row or back, or its calls grow to three times the rows it was timed at.</p>
+<h4>States</h4>
+<table class="htab">
+<tr><td>DISCOVERED</td><td>Seen in traffic and waiting, between candidates without a win yet, or after a failed compile.</td></tr>
+<tr><td>COMPILING / BENCHMARKING</td><td>A candidate is being built, or checked and timed.</td></tr>
+<tr><td>MYELIN · 0-ULP</td><td>A faster, bit-identical kernel is serving.</td></tr>
+<tr><td>OPTIMAL</td><td>The planned search found nothing faster, or the pathway was reverted or undone to main's kernel.</td></tr>
+<tr><td>FORAGING</td><td>An idle-time candidate is being tested.</td></tr>
+<tr><td>PROVEN OPTIMAL</td><td>Every reachable genome has been tried.</td></tr>
+</table>
+<h4>Commit cadence (CB)</h4>
+<p>For one-row decode, Myelin also tunes how many layers go into each GPU command buffer: 4, 8, 16, 32, or the whole token. After 8 warm-up tokens it times each setting in a mirrored order, two slots of 3 tokens each, and switches only if the best beats every-4 by 1.5% or more. This changes when work reaches the GPU, not the maths.</p>
+</section>
+
+<section id="help-basics" data-title="GPU and model basics">
+<h3>GPU and model basics</h3>
+<p><b>Tokens.</b> A language model writes one <b>token</b> (a word or part of one) at a time. <b>Prefill</b> reads the whole prompt in chunks of many rows; <b>decode</b> then produces tokens one round at a time. Speed is tokens per second (tok/s).</p>
+<p><b>Projections.</b> Most of a token's work is multiplying its activations (one row of numbers per token) by large weight matrices. For decode this is limited by how fast the weights can be read from memory, since each weight is used once per row.</p>
+<p><b>Quantization.</b> Weights are stored as 4- or 8-bit codes in groups of 64, each group with a scale and bias: <code>q4g64</code> or <code>q8g64</code>. The <b>x-sums</b> (sums of each group's inputs) let the kernel apply the bias with one multiply per group.</p>
+<p><b>Bandwidth and compute.</b> Memory bandwidth (GB/s) is how fast weights arrive; FLOP/s is how fast the GPU calculates. A kernel limited by the first is memory-bound, by the second compute-bound. The <a data-go="roofline">roofline</a> draws both limits.</p>
+<p><b>GPU terms.</b> A <b>kernel</b> is a GPU program, written in Metal on Apple chips. It runs as many <b>threads</b>, in <b>SIMD groups</b> of 32 that move in step, inside <b>threadgroups</b> that share fast <b>threadgroup memory</b>. <b>Occupancy</b> is how many threadgroups fit on the GPU at once; using more registers or threadgroup memory lowers it. Work reaches the GPU in <b>command buffers</b>.</p>
+<p><b>Units.</b> 1 ms = 1,000 µs. One projection call takes microseconds; one token takes milliseconds.</p>
+</section>
+
+<section id="help-caveats" data-title="Caveats">
+<h3>Caveats</h3>
+<ol>
+<li><b>Hardware figures are nominal.</b> Bandwidth and compute come from a table of chip names; a chip it does not list gets its tier's figure. Every "% of peak", the roof and "roof µs" inherit that.</li>
+<li><b>First round and Peak are not baselines.</b> They are single samples, often cold, and Reset keeps them. For a fair comparison, use Baseline A/B or the shootout.</li>
+<li><b>Charts do not start at zero</b>, and their x axis is not time.</li>
+<li><b>Kernel % is not tok/s.</b> It covers projections only, weighted by calls, and is partly compounded across wins. Whole-token gains are capped by the projections' share of time (see the profile).</li>
+<li><b>Prompt gains reach prompt speed only after idle-time checks.</b> A new kernel first serves only the block count it was timed at; full 128-row chunks follow once it is checked and timed no slower there. On an Ultra's long pathways, calls over 128 rows keep main's kernel.</li>
+<li><b>The shootout is one run each</b>, includes prompt and network time, and Baseline always runs first.</li>
+<li><b>"Proven" means two things:</b> a kernel witnessed in real calls, and a search that is exhausted. The strip's "Proven optimal (Gen N): x/y pathways exhausted reachable DNA" counts improved pathways in x.</li>
+<li><b>Hot-Inject is refused from this page</b> (see the workbench page).</li>
+<li><b>Exactness is tested, not proven:</b> strong evidence at every row count served.</li>
+<li><b>Baseline mode pauses the candidate search</b> (row checks continue), and Revert Baseline parks a pathway until something reopens it.</li>
+<li><b>The ledger is tamper-evident, not immutable</b>, and it records neither resets nor reverts.</li>
+<li><b>Day-0</b> (<code>--myelin-day0</code>) is a separate executor for BF16 and MLX affine 4/8-bit dense or MoE layouts it implements, in checkpoints no Metal engine serves. Its kernels can appear in the open-kernel table as <code>day0_…</code>.</li>
+</ol>
+</section>
+
+<section id="help-glossary" data-title="Glossary">
+<h3>Glossary</h3>
+<dl class="hgl">
+<dt>A-B-B-A</dt><dd>Timing order current, candidate, candidate, current, which cancels slow drift.</dd>
+<dt>Baseline</dt><dd>Main's shipped kernel, and the mode that serves it everywhere.</dd>
+<dt>Candidate</dt><dd>A newly generated kernel waiting for its checks.</dd>
+<dt>Command buffer (CB)</dt><dd>A batch of GPU work handed over at once.</dd>
+<dt>Decode / prefill</dt><dd>Writing tokens one round at a time / reading the prompt in chunks.</dd>
+<dt>DNA / genome / gene</dt><dd>A kernel schedule: its printed form, its full set of settings, and one setting.</dd>
+<dt>Elite / runner-up</dt><dd>A pathway's 4 fastest exact genomes; the best one not serving.</dd>
+<dt>Forage</dt><dd>Idle-time search after the planned stages.</dd>
+<dt>Generation (G)</dt><dd>How many wins a pathway has had after its first sweep, plus one.</dd>
+<dt>Heat</dt><dd>Calls × megabytes per call, ×1.5 for prefill.</dd>
+<dt>Hot-swap / promotion</dt><dd>Replacing the serving kernel while the server runs.</dd>
+<dt>Journal</dt><dd>A pathway's 8-entry undo stack.</dd>
+<dt>Open kernel</dt><dd>A non-projection kernel, changed only by installs.</dd>
+<dt>Pathway (shape)</dt><dd>A projection shape Myelin tunes as one unit.</dd>
+<dt>Receipt</dt><dd>A hash-chained record of one change.</dd>
+<dt>Regime</dt><dd>One-row decode, multi-row decode (2 to 16 rows), or wide (prompt chunks and rounds over 16 rows).</dd>
+<dt>Roofline</dt><dd>A chart of speed against calculations per byte, with the chip's limits as a roof.</dd>
+<dt>SSE</dt><dd>Server-Sent Events, the one-way live feed to this page.</dd>
+<dt>TGEM</dt><dd>Threadgroup memory: fast memory shared within a threadgroup.</dd>
+<dt>ULP / 0-ULP</dt><dd>The smallest difference at a number's size / bit-identical output.</dd>
+<dt>Witness</dt><dd>Real calls a newly installed kernel has served (only calls the row rule let it run).</dd>
+</dl>
+</section>
+
+  </article>
+  </div>
+</dialog>

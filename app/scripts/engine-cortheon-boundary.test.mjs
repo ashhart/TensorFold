@@ -34,7 +34,7 @@ try {
   assert.equal(guardChecks, 0)
   await assert.rejects(() => set('true'), /on or off/)
   assert.equal(reserved, released)
-  // Execute the actual main-app callback rather than a second copy of its policy.
+  // Execute the registered production callback with its existing private-execution policy.
   const ts = require('typescript')
   const main = await fs.readFile(path.join(root, 'electron/main/composition/device-services.ts'), 'utf8')
   const tree = ts.createSourceFile('main-app.ts', main, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)

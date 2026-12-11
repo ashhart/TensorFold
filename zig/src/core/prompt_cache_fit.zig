@@ -7,6 +7,7 @@ const pc = @import("prompt_cache.zig");
 pub fn fitting(s: *pc.Store, a: Allocator, marks_: []const u32) ![]const u32 {
     defer a.free(marks_);
     var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(a);
     for (marks_) |at| {
         if (s.hold) break; // memory pressure: the pass keeps nothing new, so none is planned
         const bytes = s.family.vtable.bytes(s.family.ptr, at);
@@ -22,6 +23,7 @@ pub fn fitting(s: *pc.Store, a: Allocator, marks_: []const u32) ![]const u32 {
 pub fn fittingRewind(s: *pc.Store, a: Allocator, marks_: []const u32, endpoint: u32, rewind: u32, endpoint_bytes: u64) ![]const u32 {
     defer a.free(marks_);
     var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(a);
     var used: u64 = 0;
     if (endpoint_bytes <= s.budget and endpoint_bytes > 0) {
         used = endpoint_bytes;

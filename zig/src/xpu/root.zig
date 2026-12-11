@@ -13,6 +13,7 @@ pub const Kernel = @import("module.zig").Kernel;
 pub const launch = @import("launch.zig");
 pub const rt = @import("rt.zig");
 pub const loader = @import("loader.zig");
+pub const attn_tiles = @import("attn_tiles.zig");
 pub const Pool = @import("pool.zig").Pool;
 pub const stop = @import("stop.zig");
 pub const decode = @import("decode.zig");
@@ -23,4 +24,5 @@ test {
     _ = launch;
     _ = decode;
     _ = loader;
+    _ = attn_tiles;
 }

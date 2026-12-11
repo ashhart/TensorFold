@@ -52,12 +52,8 @@ pub const Identity = extern struct {
     paged: u64 = 0,
 };
 
-fn fileHash(a: std.mem.Allocator, io: std.Io, path: []const u8) ![32]u8 {
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(1 << 28));
-    defer a.free(bytes);
-    var out: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(bytes, &out, .{});
-    return out;
+fn fileHash(io: std.Io, path: []const u8) ![32]u8 {
+    return @import("sys").file_identity.hash(io, path, std.math.maxInt(u64));
 }
 
 const profile = @import("profile");
@@ -76,11 +72,11 @@ pub fn identity(a: std.mem.Allocator, io: std.Io, dir: []const u8, context: usiz
     defer a.free(idx_path);
     const prog_path = try std.process.executablePathAlloc(io, a);
     defer a.free(prog_path);
-    const idx_hash = fileHash(a, io, idx_path) catch @as([32]u8, @splat(0));
+    const idx_hash = fileHash(io, idx_path) catch @as([32]u8, @splat(0));
     return .{
-        .config = try fileHash(a, io, cfg_path),
+        .config = try fileHash(io, cfg_path),
         .index = idx_hash,
-        .program = try fileHash(a, io, prog_path),
+        .program = try fileHash(io, prog_path),
         .checkpoint = checkpoint,
         .context = context,
         .chunk = chunk,
@@ -355,4 +351,27 @@ const LinuxSession = struct {
 test "cuda_tp declarations compile without GPU" {
     if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
     std.testing.refAllDecls(@This());
+}
+
+test "hy4 tp: fileHash streams multi-chunk and empty files matching Sha256" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const payload = try t.allocator.alloc(u8, 100_000);
+    defer t.allocator.free(payload);
+    for (payload, 0..) |*b, i| b.* = @truncate((i *% 131) ^ (i >> 7));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "large.bin", .data = payload });
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "empty.bin", .data = "" });
+    const large_path = try std.fs.path.join(t.allocator, &.{ dir, "large.bin" });
+    defer t.allocator.free(large_path);
+    const empty_path = try std.fs.path.join(t.allocator, &.{ dir, "empty.bin" });
+    defer t.allocator.free(empty_path);
+    var want_large: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(payload, &want_large, .{});
+    var want_empty: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash("", &want_empty, .{});
+    try t.expectEqual(want_large, try fileHash(t.io, large_path));
+    try t.expectEqual(want_empty, try fileHash(t.io, empty_path));
 }

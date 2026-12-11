@@ -1,0 +1,40 @@
+{
+  "checkpoint": "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c",
+  "parent": "12794a6b4b6fded8fd7a0b8e40679122d0d79d15",
+  "candidate": "e44c6a434710a900694e7c79dc25c264265d68c4",
+  "fixture": "raw integer completion prompt, token at j = (j * 7919 + length * 17 + 13) % 200000; temperature 0, seed 1234, max_tokens 64, cache budget 0, context 65536, busy chunk 64, solo chunk 2048",
+  "rows": [
+    {
+      "tp": 2,
+      "prompt_tokens": 2048,
+      "output_tokens": 64,
+      "token_sha256": "f366e0cca65fb9452ad6db9a9fcd29714055eb5999598498a641a075f16566af",
+      "parent_ttft_s": 0.9222301070112735,
+      "candidate_ttft_s": 0.8666232210234739
+    },
+    {
+      "tp": 2,
+      "prompt_tokens": 16384,
+      "output_tokens": 64,
+      "token_sha256": "43039e3ff14a528fbe6371fd43912a45819f536866b1f250e27f886266484fde",
+      "parent_ttft_s": 8.194524313032161,
+      "candidate_ttft_s": 7.784461201983504
+    },
+    {
+      "tp": 4,
+      "prompt_tokens": 2048,
+      "output_tokens": 64,
+      "token_sha256": "f366e0cca65fb9452ad6db9a9fcd29714055eb5999598498a641a075f16566af",
+      "parent_ttft_s": 0.6587902359897271,
+      "candidate_ttft_s": 0.5917385799693875
+    },
+    {
+      "tp": 4,
+      "prompt_tokens": 16384,
+      "output_tokens": 64,
+      "token_sha256": "43039e3ff14a528fbe6371fd43912a45819f536866b1f250e27f886266484fde",
+      "parent_ttft_s": 5.704981143993791,
+      "candidate_ttft_s": 5.183939019974787
+    }
+  ]
+}

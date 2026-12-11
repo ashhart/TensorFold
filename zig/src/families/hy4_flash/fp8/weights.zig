@@ -109,8 +109,8 @@ pub fn pack(gpa: std.mem.Allocator, parts: []const Part, cols: Share) !Packed {
     return .{ .mode = .fp8g, .codes = codes, .scales = scales, .n = n, .k = k };
 }
 
-/// A rank's dense FFN or shared expert: gate rows then up rows in one call, down's matching inputs.
-pub const Ffn = struct { gate_up: qmmf.Weight, down: qmmf.Weight, width: usize };
+/// A rank's dense FFN or shared expert: gate then up rows, down's inputs; NVFP4: `up` apart (own global scale).
+pub const Ffn = struct { gate_up: qmmf.Weight, up: ?qmmf.Weight = null, down: qmmf.Weight, width: usize };
 
 pub const Moe = struct {
     router: u64, // bf16 [experts, hidden] as stored
@@ -123,6 +123,9 @@ pub const Moe = struct {
     experts: cuda.experts.Layer, // fp8g, each expert's share of its intermediate width
     shared_down: qmmf.Weight, // shared.down [hidden, sw] bf16
     shared_width: usize,
+    // an NVFP4 build: the shared expert's gate and up [sw, hidden] on their own, `down_shared` latent_down alone
+    shared_gate: ?qmmf.Weight = null,
+    shared_up: ?qmmf.Weight = null,
 };
 
 /// One layer's MLP on one rank: the norm before it, its body, and the norm after the all-reduce.
@@ -287,7 +290,7 @@ pub const Weights = struct {
         return cuda.modelopt.bf16Weight(codes, n, k);
     }
 
-    fn widen(w: *Weights, t: core.checkpoint.Tensor) !u64 {
+    pub fn widen(w: *Weights, t: core.checkpoint.Tensor) !u64 {
         if (t.dtype != .bf16) return error.UnexpectedTensor;
         const v = try w.gpa.alloc(f32, t.numel());
         defer w.gpa.free(v);
@@ -319,6 +322,7 @@ pub const Weights = struct {
     pub fn mlpEx(w: *Weights, l: names.Layer, c: Config, at: Rank, shard_replicated: bool) !Mlp {
         const all: Share = .{ .lo = 0, .len = c.hidden };
         switch (l.mlp) {
+            .dense4, .moe4 => return @import("weights_nvfp4.zig").mlp(w, l, c, at),
             .dense => |m| return .{
                 .norm = try w.upload(l.post_attn_norm.bytes),
                 .post_norm = try w.widen(m.post_norm),
@@ -427,4 +431,5 @@ pub const Weights = struct {
 
 test {
     _ = @import("weights_test.zig");
+    _ = @import("weights_nvfp4.zig");
 }

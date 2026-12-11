@@ -23,7 +23,8 @@ pub const takes_drafter = true; // --drafter: the DFlash2 pack (the server refus
 pub const prompt_cache_gib: f64 = 1; // the cache budget a rank when --prompt-cache-gib is not given
 
 /// The server's settings: `lanes` (--parallel) the streams' cache slots, `drafter` (--drafter) the DFlash2 pack.
-pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 4, drafter: ?[]const u8 = null };
+pub const Room = @import("admission.zig").Room;
+pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 4, lanes_fixed: bool = false, drafter: ?[]const u8 = null, room: ?Room = null };
 
 pub const LoneRun = *const fn (ctx: *anyopaque, s: *lanes.Stream, hooks: *anyopaque, committed: *const fn (*anyopaque) void, yield: *const fn (*anyopaque) bool, resumed: bool) anyerror!bool;
 
@@ -199,7 +200,7 @@ pub const Lanes = struct {
             defer l.gpa.free(toks);
             var at: usize = from;
             while (at < ids.len) {
-                if (s.isCancelled()) return error.Cancelled;
+                try cancelledPrefix(s, at);
                 if (l.pins != null and s.yields()) return error.Yielded; // a warm pass steps aside, keeping its marks
                 const n = kept.chunkRows(at, ids.len, pr.cap, marks);
                 for (0..n) |j| toks[j] = ids[at + j];
@@ -214,7 +215,7 @@ pub const Lanes = struct {
         var rows: [fwd.DECODE_ROWS]fwd.Row = undefined;
         var at: usize = from;
         while (at < ids.len) {
-            if (s.isCancelled()) return error.Cancelled;
+            try cancelledPrefix(s, at);
             if (l.pins != null and s.yields()) return error.Yielded;
             const n = kept.chunkRows(at, ids.len, fwd.DECODE_ROWS, marks);
             for (0..n) |j| rows[j] = .{ .slot = slot, .pos = @intCast(at + j), .token = ids[at + j] };
@@ -224,6 +225,12 @@ pub const Lanes = struct {
             at += n;
             l.filledTo(s, at, marks);
         }
+    }
+
+    pub fn cancelledPrefix(s: *lanes.Stream, at: usize) !void {
+        if (!s.isCancelled()) return;
+        s.keepInterruptedPrefill(@intCast(at));
+        return error.Cancelled;
     }
 
     fn bit(slot: u32) u32 {
@@ -438,17 +445,33 @@ pub fn snap_drop(ptr: *anyopaque, saved: *anyopaque) void {
     if (l.pins) |*x| x.remove(st);
 }
 
+pub fn requestedLanes(count: u32, fixed: bool) error{Slots}!u32 {
+    const slots = if (fixed) count else @min(count, 32);
+    if (slots == 0 or slots > 32) return error.Slots;
+    return slots;
+}
+
+pub fn allocatedLanes(count: u32, fixed: bool, allocated: u32) !u32 {
+    const wanted = try requestedLanes(count, fixed);
+    if (fixed and wanted > allocated) return error.ParallelPastMemory;
+    return @min(wanted, allocated);
+}
+
+fn requestedSlots(o: Options) error{Slots}!u32 {
+    return requestedLanes(o.lanes, o.lanes_fixed);
+}
+
 /// The native entry: a GB10 (sm_121) at TF_TP_WORLD=2 (rank 1 runs `tf-muse follow`); drafts need --drafter.
 pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
     _ = kernels; // no captured Triton set: Muse runs its own CUDA kernels
-    if (o.lanes == 0 or o.lanes > 32) return error.Slots;
+    const slots = try requestedSlots(o);
     // the two ranks meet over fabric/tp, whose sockets are POSIX: Windows refuses before any of it is compiled in
     if (comptime @import("builtin").os.tag == .windows) return error.MuseSparkTpPlatform;
     const c = (try tpRead()) orelse return error.MuseSparkRequiresTwoRanks;
     try config.admit(try ctx.capability(), c.world);
     if (c.rank != 0) return error.FollowerServes; // rank 1 runs `tf-muse follow`
     const drafting = o.drafts and o.drafter != null;
-    const su: engine.Setup = .{ .context = o.context, .slots = o.lanes, .drafts = drafting };
+    const su: engine.Setup = .{ .context = o.context, .slots = slots, .drafts = drafting, .slots_fixed = o.lanes_fixed };
     const session = try gpa.create(tp.Session);
     errdefer gpa.destroy(session);
     try session.open(ctx.d, c, @import("tp_kernel").mailbox);
@@ -457,11 +480,11 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         session.close();
     }
     try session.plan.send(&engine.hello(su));
-    const e = try Engine.init(gpa, io, ctx.d, dir, su, session, o.drafter);
+    const e = try Engine.initBudget(gpa, io, ctx.d, dir, su, session, o.drafter, o.room);
     errdefer e.deinit();
     const own = try gpa.create(Owned);
     errdefer gpa.destroy(own);
-    own.* = .{ .gpa = gpa, .e = e, .l = .{ .gpa = gpa, .e = e, .free = if (su.slots == 32) ~@as(u32, 0) else (@as(u32, 1) << @intCast(su.slots)) - 1 }, .session = session };
+    own.* = .{ .gpa = gpa, .e = e, .l = .{ .gpa = gpa, .e = e, .free = if (e.model.slots == 32) ~@as(u32, 0) else (@as(u32, 1) << @intCast(e.model.slots)) - 1 }, .session = session };
     try own.l.measure(io);
     return .{
         .backend = own.l.backend(),
@@ -469,7 +492,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: [
         // shared rounds need a family width >= 2 (lanes Config): 8 rows (exact_width) also without the drafter
         .rows = @intCast(@max(own.l.block(), 8)),
         .stream_bytes = 0,
-        .free_streams = @intCast(su.slots),
+        .free_streams = @intCast(e.model.slots),
         .ctx = own,
         .deinit = release,
         .target = &own.l,
@@ -504,6 +527,9 @@ pub const explains_open = true;
 
 pub fn explain(_: ?*anyopaque, err: anyerror) ?[]const u8 {
     return switch (err) {
+        error.Slots => "--parallel: Muse Spark holds between 1 and 32 streams; serve --parallel 32 or fewer",
+        error.ParallelPastMemory => "--parallel: the complete Muse stream caches do not fit on every rank; lower --parallel or --context",
+        error.NoStreamFits => "Muse Spark: no full stream cache fits after weights and scratch on every rank; lower --context",
         error.PromptTooLong => "the prompt and its reply exceed this server's context window: shorten it or lower max_tokens",
         error.NoFreeSlot => "every stream slot is busy: retry once another request ends",
         error.BadSetting => "a TF_TP_* setting is malformed or out of range (TF_TP_WORLD, TF_TP_RANK below it, TF_TP_PORT): Muse Spark serves at TF_TP_WORLD=2",
@@ -559,4 +585,14 @@ test "a bad TF_TP_* refuses the weight share; one rank is refused by name" {
 test "Windows refuses Muse Spark's two ranks by name, before any TP session opens" {
     const why = explain(null, error.MuseSparkTpPlatform).?;
     try std.testing.expect(std.mem.indexOf(u8, why, "runs on Linux only") != null);
+}
+
+test "Muse automatic lanes clamp to 32 slots without changing explicit requests" {
+    try std.testing.expectEqual(@as(u32, 32), try requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 64 }));
+    try std.testing.expectEqual(@as(u32, 32), try requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 32, .lanes_fixed = true }));
+    try std.testing.expectError(error.Slots, requestedSlots(.{ .context = 4096, .drafts = false, .lanes = 33, .lanes_fixed = true }));
+}
+
+test {
+    _ = @import("prefill_test.zig");
 }

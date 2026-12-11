@@ -115,15 +115,16 @@ pub fn encodeRotate(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, signs: m
     e.dispatchGroups(.{ .width = blocks, .height = a.rows, .depth = slots }, .{ .width = 32 });
 }
 
-/// One threadgroup per job over 1-16 rows of rotated fp32 input into y (f32 or bf16); `members` maps jobs' rows.
+/// One threadgroup per job over 1-16 rows (or 2D 16-row tiles past 16 without `members`); `members` maps rows.
 pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tables, y: Ref, rows: usize, x_stride: usize, y_stride: usize, y_f32: bool, members: ?Ref) !void {
-    if (rows == 0 or rows > max_rows) return error.InvalidExlr8Rows;
+    if (rows == 0 or (members != null and rows > max_rows)) return error.InvalidExlr8Rows;
     if (t.count == 0 or t.jobs.length() < t.jobs_off + t.count * @sizeOf(Job)) return error.InvalidExlr8Jobs;
     try fits(x, ((rows - 1) * x_stride + 128) * 4);
     try fits(y, ((rows - 1) * y_stride + 128) * @as(usize, if (y_f32) 4 else 2));
-    const sets = if (t.sets != 0) t.sets else job.sets(t.count, t.blocks, rows);
-    const split = p.splitFor(rows, sets);
-    e.setPipeline(if (split) |i| p.split[i] else p.project[job.capacity(rows)]);
+    const batched = rows > max_rows;
+    const sets = if (batched) 1 else if (t.sets != 0) t.sets else job.sets(t.count, t.blocks, rows);
+    const split = if (batched) null else p.splitFor(rows, sets);
+    e.setPipeline(if (batched) p.project[capacities.len - 1] else if (split) |i| p.split[i] else p.project[job.capacity(rows)]);
     e.setBuffer(x.buf, x.off, 0);
     e.setBuffer(t.weights, 0, 1);
     e.setBuffer(t.bases, 0, 2);
@@ -134,7 +135,8 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
     e.setBuffer(y.buf, y.off, 7);
     const m = members orelse Ref{ .buf = t.jobs };
     e.setBuffer(m.buf, m.off, 8);
-    e.dispatchGroups(.{ .width = t.count }, .{ .width = if (split != null) 256 * sets else 256 });
+    const height = if (batched) (rows + max_rows - 1) / max_rows else 1;
+    e.dispatchGroups(.{ .width = t.count, .height = height }, .{ .width = if (split != null) 256 * sets else 256 });
 }
 
 /// encodeProject with its threadgroup count read on the GPU (three u32 at `args`): jobs a kernel wrote.

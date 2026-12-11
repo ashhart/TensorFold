@@ -12,10 +12,23 @@ const int = cli.int;
 const float = cli.float;
 const gib = cli.gib;
 
+pub const flags = [_]cli.Flag{.{ .name = "--rank-secret", .path = true, .native = cli.served("--tp") }};
+
 /// The CUDA build's --device, --segments and --precision; false for any other flag.
 pub fn cudaFlag(a: Allocator, out: *Args, name: []const u8, v: []const u8, u: *Usage) error{ Usage, OutOfMemory }!bool {
     if (std.mem.eql(u8, name, "--precision")) {
         out.precision = std.meta.stringToEnum(api.Precision, v) orelse return fail(u, a, "argument --precision: checkpoint or full: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-adapter")) {
+        out.loop_adapter = v;
+    } else if (std.mem.eql(u8, name, "--loop-passes")) {
+        out.loop_passes = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --loop-passes: a count from 1: '{s}'", .{v});
+        if (out.loop_passes.? < 1 or out.loop_passes.? > 8) return fail(u, a, "argument --loop-passes: a count from 1 to 8: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-cd-ref")) {
+        out.loop_cd_ref_first = if (std.mem.eql(u8, v, "first")) true else if (std.mem.eql(u8, v, "prev")) false else return fail(u, a, "argument --loop-cd-ref: prev or first: '{s}'", .{v});
+    } else if (std.mem.eql(u8, name, "--loop-cd-omega")) {
+        const w: f32 = @floatCast(try float(u, a, name, v));
+        if (!std.math.isFinite(w)) return fail(u, a, "argument --loop-cd-omega: a finite weight (0: off): '{s}'", .{v});
+        out.loop_cd_omega = w;
     } else if (std.mem.eql(u8, name, "--device")) {
         out.device = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --device: a GPU ordinal from 0: '{s}'", .{v});
     } else if (std.mem.eql(u8, name, "--rope-yarn")) out.rope_yarn = try float(u, a, name, v) else if (std.mem.eql(u8, name, "--loops")) out.loops = std.math.cast(u32, try int(u, a, name, v)) orelse return fail(u, a, "argument --loops: a count from 1: '{s}'", .{v}) else if (std.mem.eql(u8, name, "--segments")) {
@@ -149,4 +162,31 @@ test "--embedding-residency accepts only auto, device, or host and reaches the n
     try std.testing.expectError(error.Usage, gpuFlag(a, &args, "--embedding-residency", "pinned", &u));
     const request = try cli.request(a, "d", "qwen3_5", args);
     try std.testing.expectEqual(@as(?api.EmbeddingResidency, .host), request.embedding_residency);
+}
+
+test "EXLR8 variant reaches the native request without changing the default" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    const before = try cli.parse(a, &.{ "m", "--no-update-check" }, &u);
+    try std.testing.expect((try cli.request(a, "m", "gemma4", before)).variant == null);
+    for ([_][]const u8{ "bit217", "bit245", "bit309" }) |variant| {
+        const parsed = try cli.parse(a, &.{ "m", "--variant", variant, "--no-update-check" }, &u);
+        const opened = try cli.request(a, "m", "gemma4", parsed);
+        try std.testing.expectEqualStrings(variant, opened.variant.?);
+    }
+}
+
+test "--loop-adapter reaches the native request beside --loops" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var u: Usage = .{};
+    var args: Args = .{};
+    try std.testing.expect(try cudaFlag(a, &args, "--loops", "3", &u));
+    try std.testing.expect(try cudaFlag(a, &args, "--loop-adapter", "/m/ckpt_200.safetensors", &u));
+    const request = try cli.request(a, "d", "qwen3_5", args);
+    try std.testing.expectEqual(@as(?u32, 3), request.loops);
+    try std.testing.expectEqualStrings("/m/ckpt_200.safetensors", request.loop_adapter.?);
 }

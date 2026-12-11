@@ -2,6 +2,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const exlr8 = @import("exlr8");
+const hub = @import("hub.zig");
 const pull = @import("pull.zig");
 const Auth = @import("pull_auth.zig").Auth;
 const ranged = @import("pull_parts.zig");
@@ -113,12 +114,12 @@ pub fn fetchWhole(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.
     for (whole) |e| if (!single.snapshotPathOk(e.path)) return error.SnapshotPath;
     const w = std.Io.Dir.cwd();
     const tmp = try std.fs.path.join(a, &.{ dir, ".pull" });
-    try w.createDirPath(io, tmp);
+    try hub.ensureDirPath(io, tmp);
     var big: std.ArrayList(ranged.File) = .empty;
     var big_entries: std.ArrayList(single.Entry) = .empty;
     for (whole) |e| {
         const final = try std.fs.path.join(a, &.{ dir, e.path });
-        if (std.fs.path.dirname(final)) |parent| try w.createDirPath(io, parent);
+        if (std.fs.path.dirname(final)) |parent| try hub.ensureDirPath(io, parent);
         if (try present(a, io, final, e, auth)) continue;
         const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, e.path });
         if (e.sha256 != null) {
@@ -134,7 +135,9 @@ pub fn fetchWhole(a: Allocator, io: std.Io, client: *std.http.Client, out: *std.
     if (big.items.len > 0) {
         try out.print("  {d} whole files in {d} MiB pieces\n", .{ big.items.len, whole_piece >> 20 });
         try out.flush();
-        try ranged.fetch(a, io, big.items, whole_piece, auth, out);
+        var progress: @import("pull_progress.zig").Status = .{ .writer = out };
+        defer progress.finish();
+        try ranged.fetch(a, io, big.items, whole_piece, auth, &progress);
         for (big.items, big_entries.items) |f, e| {
             const d = try ranged.digest(a, io, f.path, f.size);
             if (!std.mem.eql(u8, &d, &e.sha256.?)) {

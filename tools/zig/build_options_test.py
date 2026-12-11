@@ -85,6 +85,10 @@ class BuildOptionTests(unittest.TestCase):
         """The options this target declares, with their kind."""
         return {m.group(1): m.group(2) for m in LISTED.finditer(build_help())}
 
+    def test_macos_configuration_registers_offline_parent_before_metal_setup(self):
+        """Cross-configuration reaches Metal source setup before the backend target switch."""
+        self.assertIn("compile-kernels-all", build_help("-Dtarget=aarch64-macos"))
+
     def test_every_declared_option_is_available_here(self):
         """Every option the build declares anywhere is in this target's option list."""
         listed = self.listed()

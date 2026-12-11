@@ -28,7 +28,7 @@ fn reach(io: Io, p: route.Proxy, deadline: Io.Clock.Timestamp) Error!net.Socket 
 
 pub fn reachWith(resolve: http.Resolver, userdata: ?*anyopaque, io: Io, p: route.Proxy, deadline: Io.Clock.Timestamp) Error!net.Socket {
     const name = net.HostName.init(p.host) catch |err| return unreachableProxy(io, p, err);
-    var buf: [16]net.HostName.LookupResult = undefined;
+    var buf: [http.lookup_queue_capacity]net.HostName.LookupResult = undefined;
     var results: Io.Queue(net.HostName.LookupResult) = .init(&buf);
     http.lookupTimed(resolve, userdata, io, name, &results, .{ .port = p.port }, deadline) catch |err| switch (err) {
         error.Timeout => {

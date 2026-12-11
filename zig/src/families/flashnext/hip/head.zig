@@ -24,7 +24,7 @@ pub fn caches(
     return cache.Caches.init(gpa, d, h.dims, &.{false}, cap, act, eos);
 }
 
-/// `segs`' tokens over `streams` (a row each) from each segment's `pos`; `prompt`: rows on prompt tiles.
+/// `segs`' tokens over `streams` from each segment's `pos`; `prompt`: a chunk's rows, caches only, outputs unread.
 pub fn run(
     ops: Ops,
     prompt: bool,
@@ -83,6 +83,12 @@ pub fn run(
     try forward.hcNorm(o, m, h, e, .{ .ptr = ones.base(), .kind = m.act }, x, l.ahc.scale, rows);
     const inject = try take(o, m.act, rows * d.streams);
     const mixed = try forward.hcPre(o, m, l.ahc, x, rows, inject);
+    if (prompt) {
+        // a prompt's rows: only the layer's caches are read later (its first draw runs the last row as a window)
+        try mixers.sparseKeys(o, m, d, l.mixer.sparse, segs, 0, mixed, rows, dev_pos);
+        for (segs) |g| g.c.pooled = (g.pos + g.tokens.len) / d.index_ratio;
+        return .{ .mixed = x, .streams = h };
+    }
     const branch = try mixers.sparse(o, m, d, l.mixer.sparse, segs, 0, mixed, rows, dev_pos, host, null);
     try forward.hcNorm(o, m, h, branch, inject, x, l.mhc.scale, rows);
     const mixed2 = try forward.hcPre(o, m, l.mhc, x, rows, inject);
@@ -105,6 +111,14 @@ pub fn draws(
     probs: []f32,
     window: bool,
 ) !void {
+    const got = try drawQueued(ops, m, host, s, mixed, rows, window);
+    return finishDraws(s, got, ids, out, probs);
+}
+
+pub const Drawn = struct { bytes: []u8, rows: usize };
+
+/// The original draw kernels and download queued together; the caller owns the staging until finishDraws.
+pub fn drawQueued(ops: Ops, m: *const model.Model, host: *forward.Host, s: hip.Stream, mixed: Tensor, rows: usize, window: bool) !Drawn {
     var o = ops;
     o.window = window;
     const w = &m.mtp.?;
@@ -115,7 +129,13 @@ pub fn draws(
     const at = std.mem.alignForward(usize, host.used, 16);
     const bytes = host.staging.bytes[at..][0 .. 2 * rows * 4];
     try hip.runtime.check(host.d.api.hipMemcpyDtoHAsync(bytes.ptr, @ptrFromInt(arg), 2 * rows * 4, s.handle));
+    return .{ .bytes = bytes, .rows = rows };
+}
+
+pub fn finishDraws(s: hip.Stream, got: Drawn, ids: []const u32, out: []u32, probs: []f32) !void {
     try s.synchronize();
+    const bytes = got.bytes;
+    const rows = got.rows;
     const words = std.mem.bytesAsSlice(u32, @as([]align(4) u8, @alignCast(bytes)));
     for (out[0..rows], probs[0..rows], words[0..rows], words[rows..]) |*t, *p, i, f| {
         t.* = ids[i];

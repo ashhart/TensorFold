@@ -1,5 +1,7 @@
 """Unit tests and planted negative controls for tools/perf_receipt.py."""
 from pathlib import Path
+import io
+import json
 import shutil
 import subprocess
 import tempfile
@@ -128,6 +130,103 @@ class PerfReceiptTests(unittest.TestCase):
         self.assertTrue(any("home-directory" in e for e in errors))
 
     @unittest.skipUnless(shutil.which("openssl"), "openssl required for Ed25519 signing test")
+    def test_skipped_logprobs_prompt_verifies(self):
+        rec = make_valid_receipt()
+        rec["prompts"]["logprobs_long"] = {
+            "base": {"skipped": pr.SKIP_REASON}, "head": {"skipped": pr.SKIP_REASON}}
+        rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+        rec["receipt_sha256"] = pr.receipt_digest(rec)
+        errors, _ = pr.verify_receipt(rec)
+        self.assertEqual(errors, [])
+
+    def test_skipped_plain_prompt_fails(self):
+        rec = make_valid_receipt()
+        rec["prompts"]["prose_greedy"] = {
+            "base": {"skipped": pr.SKIP_REASON}, "head": {"skipped": pr.SKIP_REASON}}
+        rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+        rec["receipt_sha256"] = pr.receipt_digest(rec)
+        errors, _ = pr.verify_receipt(rec)
+        self.assertTrue(any("not a logprobs prompt" in e for e in errors))
+
+    def test_skip_with_other_reason_fails(self):
+        rec = make_valid_receipt()
+        rec["prompts"]["logprobs_long"] = {
+            "base": {"skipped": "skipped: server too busy"}, "head": {"skipped": pr.SKIP_REASON}}
+        rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+        rec["receipt_sha256"] = pr.receipt_digest(rec)
+        errors, _ = pr.verify_receipt(rec)
+        self.assertTrue(any("skipped with a different reason" in e for e in errors))
+
+    def test_skip_in_one_arm_only_fails(self):
+        rec = make_valid_receipt()
+        rec["prompts"]["logprobs_long"] = {
+            "base": {"skipped": pr.SKIP_REASON}, "head": rec["prompts"]["logprobs_long"]["head"]}
+        rec["exactness_sha256"] = pr.exactness_digest(rec["prompts"])
+        rec["receipt_sha256"] = pr.receipt_digest(rec)
+        errors, _ = pr.verify_receipt(rec)
+        self.assertTrue(any("skipped on the" in e and "arm only" in e for e in errors))
+
+    def test_unchanged_full_receipt_still_verifies(self):
+        rec = make_valid_receipt()
+        errors, _ = pr.verify_receipt(rec)
+        self.assertEqual(errors, [])
+
+    def test_run_arm_round_records_logprobs_skip_and_continues(self):
+        """A logprobs prompt the server refuses is recorded as a skip; other prompts still run."""
+        import urllib.error
+        refused = urllib.error.HTTPError(
+            "http://127.0.0.1:1/v1/chat/completions", 400, "Bad Request",
+            {"Content-Type": "application/json"},
+            io.BytesIO(json.dumps({"error": {"message": pr.LOGPROBS_REFUSAL,
+                                              "type": "invalid_request_error"}}).encode()))
+        measured = {"tokens": 64, "prompt_tokens": 32, "cached_tokens": 0, "complete": True,
+                    "token_sha256": "a" * 64, "output_sha256": "b" * 64, "tok_s": 100.0,
+                    "ttft_s": 0.1, "wall_s": 1.0}
+        calls = []
+
+        def fake_stream(url, model, prompt, draft, seed_override=None, api_key="", timeout=300):
+            calls.append(prompt["id"])
+            if prompt.get("logprobs"):
+                raise refused
+            return dict(measured)
+
+        pack, _ = pr.load_pack()
+        logprobs_prompt = next(p for p in pack["prompts"] if p.get("logprobs"))
+        plain_prompt = next(p for p in pack["prompts"] if not p.get("logprobs"))
+        orig = pr._stream_chat
+        pr._stream_chat = fake_stream
+        try:
+            out = pr._run_arm_round("http://127.0.0.1:1", "m", [plain_prompt, logprobs_prompt],
+                                    False, "")
+        finally:
+            pr._stream_chat = orig
+        self.assertEqual(calls, [plain_prompt["id"], logprobs_long_id := logprobs_prompt["id"]])
+        self.assertEqual(out["prompts"][logprobs_prompt["id"]]["skipped"], pr.SKIP_REASON)
+        self.assertEqual(out["prompts"][plain_prompt["id"]]["token_sha256"], "a" * 64)
+        self.assertEqual(out["agg_tok_s"], round(64 / max(max(1.0 - 0.1, 1e-6), 1e-6), 3))
+
+    def test_run_arm_round_reraises_other_refusals(self):
+        """A non-logprobs refusal still stops the run."""
+        import urllib.error
+        refused = urllib.error.HTTPError(
+            "http://127.0.0.1:1/v1/chat/completions", 400, "Bad Request",
+            {"Content-Type": "application/json"},
+            io.BytesIO(json.dumps({"error": {"message": "this engine decodes greedily only",
+                                              "type": "invalid_request_error"}}).encode()))
+
+        def fake_stream(url, model, prompt, draft, seed_override=None, api_key="", timeout=300):
+            raise refused
+
+        pack, _ = pr.load_pack()
+        logprobs_prompt = next(p for p in pack["prompts"] if p.get("logprobs"))
+        orig = pr._stream_chat
+        pr._stream_chat = fake_stream
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                pr._run_arm_round("http://127.0.0.1:1", "m", [logprobs_prompt], False, "")
+        finally:
+            pr._stream_chat = orig
+
     def test_ed25519_sign_verify_and_tamper_control(self):
         rec = make_valid_receipt()
         with tempfile.TemporaryDirectory() as td:

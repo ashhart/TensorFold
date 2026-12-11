@@ -118,8 +118,8 @@ pub const Checkpoint = struct {
             const obj = entry.value_ptr.object;
             const offsets_val = obj.get("data_offsets") orelse return error.InvalidCheckpoint;
             if (offsets_val != .array or offsets_val.array.items.len < 2) return error.InvalidCheckpoint;
-            const start: usize = @intCast(offsets_val.array.items[0].integer);
-            const end: usize = @intCast(offsets_val.array.items[1].integer);
+            const start = uint(offsets_val.array.items[0]) orelse return error.InvalidCheckpoint;
+            const end = uint(offsets_val.array.items[1]) orelse return error.InvalidCheckpoint;
             if (start > end or end > data.len) return error.InvalidCheckpoint;
 
             const dt_val = obj.get("dtype") orelse return error.InvalidCheckpoint;
@@ -131,8 +131,14 @@ pub const Checkpoint = struct {
             if (shape_val != .array) return error.InvalidCheckpoint;
             const shape_arr = shape_val.array.items;
             if (shape_arr.len > t.shape.len) return error.InvalidCheckpoint;
-            for (shape_arr, 0..) |dim, i| t.shape[i] = @intCast(dim.integer);
+            for (shape_arr, 0..) |dim, i| t.shape[i] = uint(dim) orelse return error.InvalidCheckpoint;
             t.rank = shape_arr.len;
+            if (dt != .other) {
+                // the shape times the dtype width must be the data_offsets span exactly
+                var need: usize = dt.byteSize();
+                for (t.shape[0..t.rank]) |d| need = std.math.mul(usize, need, d) catch return error.InvalidCheckpoint;
+                if (t.bytes.len != need) return error.InvalidCheckpoint;
+            }
 
             const key_copy = try self.a.dupe(u8, entry.key_ptr.*);
             if (self.tensors.fetchPut(self.a, key_copy, t)) |old_opt| {
@@ -172,4 +178,135 @@ fn parseDType(dt_str: []const u8) DType {
     if (std.mem.eql(u8, dt_str, "U8")) return .u8;
     if (std.mem.eql(u8, dt_str, "I8")) return .i8;
     return .other;
+}
+
+fn uint(v: std.json.Value) ?usize {
+    return switch (v) {
+        .integer => |i| std.math.cast(usize, i),
+        else => null,
+    };
+}
+
+test "safetensors: malformed shards refuse instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = "shard.safetensors";
+
+    const writeShard = struct {
+        fn write(alloc: std.mem.Allocator, out_io: std.Io, dir: std.Io.Dir, sub: []const u8, hdr_len: u64, header: []const u8, data: []const u8) !void {
+            const bytes = try alloc.alloc(u8, 8 + header.len + data.len);
+            defer alloc.free(bytes);
+            std.mem.writeInt(u64, bytes[0..8], hdr_len, .little);
+            @memcpy(bytes[8..][0..header.len], header);
+            @memcpy(bytes[8 + header.len ..], data);
+            try dir.writeFile(out_io, .{ .sub_path = sub, .data = bytes });
+        }
+    }.write;
+
+    const loadShard = struct {
+        fn load(alloc: std.mem.Allocator, p: []const u8) !void {
+            var ck = Checkpoint{ .a = alloc };
+            defer ck.close();
+            try ck.addShard(p);
+        }
+    }.load;
+
+    // A well-formed shard still loads and exposes its tensor.
+    const good = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8]}}";
+    try writeShard(a, io, tmp.dir, name, good.len, good, &[8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 });
+    const path = try tmp.dir.realPathFileAlloc(io, name, a);
+    defer a.free(path);
+    var ck = Checkpoint{ .a = a };
+    defer ck.close();
+    try ck.addShard(path);
+    const t = ck.get("w") catch unreachable;
+    try std.testing.expectEqual(DType.u32, t.dtype);
+    try std.testing.expectEqual(@as(usize, 2), t.shape[0]);
+    try std.testing.expectEqual(@as(usize, 8), t.bytes.len);
+
+    // header_len so large that `8 + header_len` wraps u64 back below file.len.
+    try writeShard(a, io, tmp.dir, name, std.math.maxInt(u64) - 7, "{}", &@as([8]u8, @splat(0)));
+    try std.testing.expectError(error.InvalidCheckpoint, loadShard(a, path));
+
+    // tensor entries whose offsets or shapes escape the data section.
+    const bad_headers = [_][]const u8{
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,4096]}}", // end past the data section
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[8,0]}}", // reversed offsets
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0.5,8]}}", // non-integer offset
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[-1,8]}}", // negative offset
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2]}}", // missing data_offsets
+        "{\"w\":{\"dtype\":\"U32\",\"data_offsets\":[0,8]}}", // missing shape
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":4,\"data_offsets\":[0,8]}}", // non-array shape
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2,-1],\"data_offsets\":[0,8]}}", // negative dim
+        "{\"w\":4}", // non-object tensor entry
+    };
+    for (bad_headers) |hdr| {
+        try writeShard(a, io, tmp.dir, name, hdr.len, hdr, &@as([8]u8, @splat(0)));
+        try std.testing.expectError(error.InvalidCheckpoint, loadShard(a, path));
+    }
+
+    // A non-object top level refuses too.
+    try writeShard(a, io, tmp.dir, name, 2, "[]", &@as([8]u8, @splat(0)));
+    try std.testing.expectError(error.InvalidCheckpoint, loadShard(a, path));
+}
+
+test "safetensors: tensors whose bytes do not match their shape refuse" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = "shard.safetensors";
+
+    const writeShard = struct {
+        fn write(alloc: std.mem.Allocator, out_io: std.Io, dir: std.Io.Dir, sub: []const u8, header: []const u8, data: []const u8) !void {
+            const bytes = try alloc.alloc(u8, 8 + header.len + data.len);
+            defer alloc.free(bytes);
+            std.mem.writeInt(u64, bytes[0..8], header.len, .little);
+            @memcpy(bytes[8..][0..header.len], header);
+            @memcpy(bytes[8 + header.len ..], data);
+            try dir.writeFile(out_io, .{ .sub_path = sub, .data = bytes });
+        }
+    }.write;
+
+    const loadShard = struct {
+        fn load(alloc: std.mem.Allocator, p: []const u8) !void {
+            var ck = Checkpoint{ .a = alloc };
+            defer ck.close();
+            try ck.addShard(p);
+        }
+    }.load;
+
+    // Shapes whose element count disagrees with data_offsets' byte span refuse
+    // instead of handing consumers a tensor that overruns its own bytes.
+    const bad_headers = [_][]const u8{
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[3],\"data_offsets\":[0,8]}}", // needs 12 bytes, gets 8
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[2,3],\"data_offsets\":[0,8]}}", // needs 24
+        "{\"w\":{\"dtype\":\"BF16\",\"shape\":[4],\"data_offsets\":[0,4]}}", // needs 8
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[1],\"data_offsets\":[0,8]}}", // needs 4
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[4611686018427387904,4],\"data_offsets\":[0,0]}}", // numel wraps
+        "{\"w\":{\"dtype\":\"U32\",\"shape\":[0],\"data_offsets\":[0,4]}}", // zero elems but 4 bytes
+    };
+    for (bad_headers) |hdr| {
+        try writeShard(a, io, tmp.dir, name, hdr, &@as([8]u8, @splat(0)));
+        const path = try tmp.dir.realPathFileAlloc(io, name, a);
+        defer a.free(path);
+        try std.testing.expectError(error.InvalidCheckpoint, loadShard(a, path));
+    }
+
+    // Consistent tensors still load: matching span, a rank-0 scalar, a
+    // zero-element dim, and an unknown dtype (whose width is not checked).
+    const good_headers = [_]struct { hdr: []const u8, data: []const u8 }{
+        .{ .hdr = "{\"w\":{\"dtype\":\"U32\",\"shape\":[2],\"data_offsets\":[0,8]}}", .data = &[8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 } },
+        .{ .hdr = "{\"w\":{\"dtype\":\"U32\",\"shape\":[],\"data_offsets\":[0,4]}}", .data = &[4]u8{ 1, 2, 3, 4 } },
+        .{ .hdr = "{\"w\":{\"dtype\":\"U32\",\"shape\":[0],\"data_offsets\":[0,0]}}", .data = &[0]u8{} },
+        .{ .hdr = "{\"w\":{\"dtype\":\"X9\",\"shape\":[2],\"data_offsets\":[0,8]}}", .data = &[8]u8{ 1, 2, 3, 4, 5, 6, 7, 8 } },
+    };
+    for (good_headers) |case| {
+        try writeShard(a, io, tmp.dir, name, case.hdr, case.data);
+        const path = try tmp.dir.realPathFileAlloc(io, name, a);
+        defer a.free(path);
+        try loadShard(a, path);
+    }
 }

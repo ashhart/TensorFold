@@ -1,9 +1,9 @@
 //! TP over processes until #552: rank 0's Leader sends each step (header, ids, slot) first; other ranks `follow` it.
-
 const std = @import("std");
 const cuda = @import("cuda");
 const cuda_pdl = @import("cuda_pdl.zig");
 const engine = @import("cuda_engine.zig");
+const fw = @import("cuda_forward.zig");
 const prompt_solo = @import("cuda_prompt_solo.zig");
 const prompt_cuts = @import("cuda_prompt_cuts.zig");
 const images_mod = @import("cuda_images.zig");
@@ -15,15 +15,16 @@ const pages_mod = @import("cuda_pages.zig");
 const sparse = @import("cuda_sparse.zig");
 const prompt_pair = @import("cuda_prompt_pair.zig");
 const Engine = engine.Engine;
-
-pub const Kind = enum(u32) { begin = 1, prefill, verify, keep, draft, end, drop, release, chunk, shared, image, block, many, redraw, idle, snapshots, pool, form, cuts, disk };
-
+const repetition = @import("cuda_repetition.zig");
+const processor_wire = @import("cuda_processor_wire.zig");
+pub const Kind = enum(u32) { begin = 1, prefill, verify, keep, draft, end, drop, release, chunk, shared, image, block, many, redraw, idle, snapshots, pool, form, cuts, processor, disk, draft_shared };
+pub const draft_shared_words = @import("cuda_mtp_wire.zig").words;
 /// One step as it crosses: 64 bytes, then `n` u32 ids.
 pub const Header = extern struct {
     kind: u32,
     n: u32 = 0, // ids that follow
-    depth: u32 = 0, // draft: drafts to chain; chunk: where it starts; shared: its parts
-    flags: u32 = 0, // begin: sampled; draft: from the prompt (1), chances (2); prefill, chunk: prompt_logprobs (1); chunk: indexer rows split (2), a capped step's rows (from bit 2); verify, shared: whole rows; snapshots: pages shared
+    depth: u32 = 0, // draft: drafts to chain; chunk: where it starts; shared: its parts; begin: the stream's owner class
+    flags: u32 = 0, // pool: TF_GLM_KV_SPLIT; begin: sampled; draft: from the prompt (1), chances (2); prefill, chunk: prompt_logprobs (1); chunk: indexer rows split (2), a capped step's rows (from bit 2); verify, shared: whole rows; snapshots: pages shared (1), DFlash2 rings kept (2)
     a: u64 = 0, // begin: the prompt cache's pages first in its table; keep: rows; prefill, chunk: the kept state it resumes (0: none); redraw: the prompt's length; form: a bit a window's rows
     seed: u64 = 0, // begin: the sampling seed; prefill, chunk: the kept state's position
     temperature: f64 = 0,
@@ -31,19 +32,16 @@ pub const Header = extern struct {
     min_p: f64 = 0,
     top_k: u32 = 0, // begin: top_k; chunk: the prompt's length
     slot: u32 = 0, // the stream's sequence the step runs on (Engine.bind)
-
     comptime {
         std.debug.assert(@sizeOf(Header) == 64);
     }
 };
-
 /// tf_glm_put_words' argument: a step's header (16 words) and up to `put_ids` ids.
 pub const Words = extern struct { w: [96]u32 };
 /// Ids the first broadcast of a step carries beside its header: a window's, or a block's reqs, in one message.
 const inline_ids = 48;
 const first_bytes = 64 + inline_ids * 4;
 pub const put_ids = 96 - 16;
-
 /// The most ids one step carries (a prompt at the engine's capacity).
 pub const Link = struct {
     d: *const cuda.Driver,
@@ -54,8 +52,8 @@ pub const Link = struct {
     ids: []u32, // host copy of the last step's ids
     gpa: std.mem.Allocator,
     wait: bool, // TF_GLM_LINK_WAIT=1: every step uploaded and waited for, as before the put
+    waiter: cuda.host_wait.Waiter = .{}, // TF_CUDA_HOST_WFE: the step broadcast's parked wait
     asleep: bool = false, // rank 0: the other ranks sleep on their lines (cuda.tp_watch) until its next step
-
     pub fn init(gpa: std.mem.Allocator, d: *const cuda.Driver, lib: *const cuda.nccl.Library, comm: cuda.nccl.Comm, stream: cuda.Stream, asked_ids: usize) !Link {
         const max_ids = @max(asked_ids, prompt_wire.words);
         const buf = try cuda.DeviceBuffer.alloc(d, 64 + max_ids * 4);
@@ -66,28 +64,24 @@ pub const Link = struct {
         const wait = try @import("sys").environment.read(bool, "TF_GLM_LINK_WAIT", false);
         return .{ .d = d, .lib = lib, .comm = comm, .stream = stream, .buf = buf, .ids = try gpa.alloc(u32, max_ids), .gpa = gpa, .wait = wait };
     }
-
     /// Rank 0, before it serves: whether the other ranks begin asleep; at TP its kept states' disk steps cross here.
     pub fn lead(l: *Link, asleep: bool, world: usize) void {
         l.asleep = asleep;
         if (world > 1) @import("cuda_disk_ranks.zig").link = l;
     }
-
     pub fn deinit(l: *Link) void {
         if (@import("cuda_disk_ranks.zig").link == l) @import("cuda_disk_ranks.zig").link = null;
         l.gpa.free(l.ids);
         l.buf.free();
+        l.waiter.deinit();
     }
-
     fn bcast(l: *Link, bytes: usize) !void {
         try l.post(bytes);
-        try l.stream.synchronize();
+        try l.waiter.synchronize(l.stream);
     }
-
     fn post(l: *Link, bytes: usize) !void {
         try l.lib.check(l.lib.api.ncclBroadcast(l.buf.ptr, l.buf.ptr, bytes, .u8, 0, l.comm, l.stream.handle), "ncclBroadcast");
     }
-
     /// Rank 0: the step and ids to every rank; up to `put_ids` ids go by `put` unwaited, longer ones upload and wait.
     pub fn send(l: *Link, put: cuda.Function, h: Header, ids: []const u32) !void {
         if (ids.len > l.ids.len) return error.TooManyIds;
@@ -114,13 +108,11 @@ pub const Link = struct {
             try l.bcast(64 + ids.len * 4);
         }
     }
-
     /// `bytes` at `ptr` from rank 0 into every rank's `ptr` (image rows: the follower's buffer is the same size).
     pub fn rows(l: *Link, ptr: u64, bytes: usize) !void {
         if (bytes == 0) return;
         try l.lib.check(l.lib.api.ncclBroadcast(ptr, ptr, bytes, .u8, 0, l.comm, l.stream.handle), "ncclBroadcast");
     }
-
     /// `bytes` after the header from rank `root` into every rank's buffer (a disk step's take: cuda_disk_ranks).
     pub fn from(l: *Link, root: u32, bytes: usize) !void {
         if (bytes == 0) return;
@@ -128,7 +120,6 @@ pub const Link = struct {
         try l.lib.check(l.lib.api.ncclBroadcast(l.buf.ptr + 64, l.buf.ptr + 64, bytes, .u8, @intCast(root), l.comm, l.stream.handle), "ncclBroadcast");
         try l.stream.synchronize();
     }
-
     /// Other ranks: the next step and its ids (valid until the next receive).
     pub fn receive(l: *Link) !struct { h: Header, ids: []const u32 } {
         try l.bcast(first_bytes);
@@ -145,15 +136,33 @@ pub const Link = struct {
         return .{ .h = h, .ids = l.ids[0..h.n] };
     }
 };
-
 /// A prompt step's outcome (Leader.chunk): the first token once it ends the prompt, and the rows it took.
 pub const Chunk = struct { first: ?u32, rows: usize };
-
 /// Rank 0's engine: every step goes to the other ranks first.
 pub const Leader = struct {
     e: *Engine,
     link: *Link,
-
+    /// Versioned descriptors and readiness precede masks; an empty table clears an earlier active operation.
+    pub fn processors(x: Leader, stage: *const repetition.Stage) !void {
+        const descriptors = stage.descriptors();
+        if (descriptors.len == 0 and x.e.processor_rows.table.len == 0) return;
+        var table: repetition.Table = .{};
+        try table.set(descriptors, x.e.c.vocab, stage.words, x.e.seqs.items.len, x.e.capacity);
+        if (descriptors.len != 0 and stage.masks.items.len != descriptors.len * stage.words) return error.BadProcessorTable;
+        var words: [repetition.max_rows * 4]u32 = undefined;
+        for (descriptors, 0..) |r, i| {
+            words[4 * i] = r.slot;
+            words[4 * i + 1] = r.position;
+            words[4 * i + 2] = @bitCast(r.factor);
+            words[4 * i + 3] = 0;
+        }
+        if (descriptors.len * 4 > x.link.ids.len) return error.TooManyIds;
+        try x.e.prepareProcessors(table, stage.words);
+        if (descriptors.len != 0) try x.e.processor_rows.masks.?.uploadAsync(0, std.mem.sliceAsBytes(stage.masks.items), x.e.stream.handle);
+        try x.send(.{ .kind = @backingInt(Kind.processor), .flags = 1, .depth = @intCast(descriptors.len), .a = x.e.c.vocab, .seed = stage.words }, words[0 .. descriptors.len * 4]);
+        if (!try processor_wire.vote(x.e, false)) return error.ProcessorRefused;
+        if (descriptors.len != 0) try x.link.rows(x.e.processor_rows.masks.?.ptr, descriptors.len * stage.words * 4);
+    }
     /// The step on the bound stream's sequence (its slot) to every rank.
     fn send(x: Leader, h: Header, ids: []const u32) !void {
         var hh = h;
@@ -164,24 +173,20 @@ pub const Leader = struct {
         }
         try x.link.send(x.e.m.glue.put_words, hh, ids);
     }
-
     /// A prompt step's flags: 1 when its rows go through the head (the other ranks join each pass's broadcasts).
     fn rows(x: Leader) u32 {
         return @intFromBool(x.e.prompt_logprobs != null);
     }
-
     /// No stream is left, or rank 0's tower is about to run: the other ranks sleep on their lines until the next step.
     pub fn idle(x: Leader) !void {
         if (x.link.asleep or !cuda.tp_watch.open()) return;
         try x.send(.{ .kind = @backingInt(Kind.idle) }, &.{});
         x.link.asleep = true;
     }
-
     /// The stream's sequence for the steps that follow (each step names it, so the other ranks bind it too).
     pub fn bind(x: Leader, slot: u32) !void {
         try x.e.bind(slot);
     }
-
     /// Frees a stream's sequence on every rank.
     pub fn release(x: Leader, slot: u32) !void {
         try x.flush();
@@ -189,7 +194,6 @@ pub const Leader = struct {
         try x.send(.{ .kind = @backingInt(Kind.release) }, &.{});
         x.e.release(slot);
     }
-
     /// States rank 0 dropped since the last step, so the other ranks free theirs (ids that fit one step at a time).
     fn flush(x: Leader) !void {
         const d = &x.e.dropped;
@@ -209,6 +213,9 @@ pub const Leader = struct {
         try x.flush();
         const c = sampler.check(s);
         var h: Header = .{ .kind = @backingInt(Kind.begin), .a = kept };
+        if (pages.len > 0) if (x.e.pages) |p| { // TF_GLM_KV_SPLIT: the owner class every id is of (0 otherwise)
+            h.depth = p.leases[x.e.slot].owner;
+        };
         if (c) |v| {
             h.flags = 1;
             h.seed = v.seed;
@@ -223,13 +230,13 @@ pub const Leader = struct {
 
     /// Every rank's prompt cache at rank 0's budget (snapshots.agree), its states past the pool's pages as rank 0's.
     pub fn snapshots(x: Leader, budget: u64) !void {
-        try x.send(.{ .kind = @backingInt(Kind.snapshots), .a = budget, .flags = @intFromBool(x.e.share_pages) }, &.{});
+        try x.send(.{ .kind = @backingInt(Kind.snapshots), .a = budget, .flags = @as(u32, @intFromBool(x.e.share_pages)) | @as(u32, @intFromBool(x.e.snap_drafter)) << 1 }, &.{});
         try @import("cuda_snapshots.zig").agree(x.e, budget);
     }
 
     /// The other ranks make rank 0's pool: `streams` paged sequences and `pages` pages, each page's bytes checked.
     pub fn pool(x: Leader, streams: u32, pages: usize, page_bytes: u64) !void {
-        try x.send(.{ .kind = @backingInt(Kind.pool), .depth = streams, .a = pages, .seed = page_bytes }, &.{});
+        try x.send(.{ .kind = @backingInt(Kind.pool), .depth = streams, .a = pages, .seed = page_bytes, .flags = @intFromBool(x.e.settings.kv_split) }, &.{});
     }
 
     /// Rank 0's tower encodes the bound slot's images past `from` with the other ranks asleep (#3614), then their rows.
@@ -337,6 +344,16 @@ pub const Leader = struct {
         try x.e.draft(from_prompt, follow_ids, depth, out, chances);
     }
 
+    /// Several streams' MTP absorbs and chained drafts in one batch on every rank (Engine.draftShared).
+    pub fn draftShared(x: Leader, parts: []const engine.DraftPart) !void {
+        try @import("cuda_mtp_shared.zig").validate(x.e, parts);
+        var buf: [draft_shared_words]u32 = undefined;
+        const enc = try encodeDraftShared(parts, &buf);
+        try x.flush();
+        try x.send(enc.h, enc.ids);
+        try x.e.draftShared(parts);
+    }
+
     /// DFlash2's round on every rank (Engine.draftBlock): each stream's slot, kept rows and anchor.
     pub fn block(x: Leader, reqs: []dflash.Req) !void {
         if (reqs.len == 0 or reqs.len > dflash.MAX_S) return error.TooManyStreams;
@@ -368,19 +385,19 @@ pub const Leader = struct {
 };
 
 /// A prompt step whose rows go through the head (Leader.rows): this rank's columns join each pass's broadcasts.
-fn promptRows(h: Header) bool {
+pub fn promptRows(h: Header) bool {
     const kind: Kind = @fromBackingInt(@intCast(h.kind));
     return (kind == .prefill or kind == .chunk) and h.flags & 1 != 0;
 }
 
 /// A prompt chunk whose indexer rows split across the ranks (Leader.chunk): this rank picks for its block of rows.
-fn indexSplit(h: Header) bool {
+pub fn indexSplit(h: Header) bool {
     const kind: Kind = @fromBackingInt(@intCast(h.kind));
     return kind == .chunk and h.flags & 2 != 0;
 }
 
 /// A verify step under a grammar (Engine.structured): this rank's columns join the gather of each draw's whole rows.
-fn structuredStep(h: Header) bool {
+pub fn structuredStep(h: Header) bool {
     const kind: Kind = @fromBackingInt(@intCast(h.kind));
     return (kind == .verify or kind == .shared) and h.flags & 1 != 0;
 }
@@ -395,17 +412,22 @@ pub fn follow(e: *Engine, link: *Link) !void {
         const step = try link.receive();
         const h = step.h;
         const kind: Kind = @fromBackingInt(@intCast(h.kind));
-        if (kind != .end and kind != .drop and kind != .shared and kind != .block and kind != .many and kind != .idle and kind != .snapshots and kind != .pool and kind != .form and kind != .disk) try e.bind(h.slot);
+        if (kind == .processor) {
+            _ = try processor_wire.apply(e, link, h, step.ids);
+            continue;
+        }
+        if (kind != .end and kind != .drop and kind != .shared and kind != .block and kind != .many and kind != .idle and kind != .snapshots and kind != .pool and kind != .form and kind != .disk and kind != .draft_shared) try e.bind(h.slot);
         e.prompt_logprobs = if (promptRows(h)) .{} else null;
         e.structured = structuredStep(h); // rank 0 alone masks them
         switch (kind) {
+            .processor => unreachable,
             .begin => {
-                if (step.ids.len > 0) try (e.pages orelse return error.BadStep).map(h.slot, step.ids, std.math.cast(usize, h.a) orelse return error.BadStep);
+                if (step.ids.len > 0) try (e.pages orelse return error.BadStep).mapOwned(h.slot, step.ids, std.math.cast(usize, h.a) orelse return error.BadStep, h.depth);
                 try e.beginFollowing(if (h.flags & 1 != 0) .{ .seed = h.seed, .temperature = h.temperature, .top_p = h.top_p, .min_p = h.min_p, .top_k = h.top_k } else null);
             },
             .pool => {
                 if (e.pages != null) return error.BadStep;
-                e.pages = try pages_mod.Pages.follow(e.gpa, e, h.depth, @intCast(h.a), h.seed);
+                e.pages = try pages_mod.Pages.followFlagged(e.gpa, e, h.depth, @intCast(h.a), h.seed, h.flags & 1 != 0);
             },
             .cuts => try prompt_cuts.set(e.gpa, &e.cur.cuts, step.ids), // the bound sequence's, before its first prompt step
             .prefill => {
@@ -459,6 +481,13 @@ pub fn follow(e: *Engine, link: *Link) !void {
                 defer e.gpa.free(ids);
                 try e.draft(h.flags & 1 != 0, ids, h.depth, &drafts, if (h.flags & 2 != 0) &chances else null);
             },
+            .draft_shared => {
+                var parts: [engine.max_shared]engine.DraftPart = undefined;
+                var outs: [engine.max_shared][engine.max_drafts]u32 = undefined;
+                var part_chances: [engine.max_shared][engine.max_drafts]f64 = undefined;
+                var follow_buf: [engine.max_shared * fw.window_rows]u32 = undefined;
+                try e.draftShared(try decodeDraftShared(h, step.ids, &parts, &outs, &part_chances, &follow_buf));
+            },
             .block => {
                 const k = h.depth;
                 if (k == 0 or k > dflash.MAX_S or step.ids.len != 3 * k) return error.BadStep;
@@ -473,6 +502,7 @@ pub fn follow(e: *Engine, link: *Link) !void {
             },
             .snapshots => {
                 e.share_pages = h.flags & 1 != 0; // TF_KV_SHARE on rank 0: a kept state leaves the shared store's pages out
+                e.snap_drafter = h.flags & 2 != 0; // TF_GLM_REQUEST_STARTS on rank 0: every rank keeps DFlash2's ring alike
                 try @import("cuda_snapshots.zig").agree(e, h.a);
             },
             .disk => try @import("cuda_disk_ranks.zig").step(e, link, h, step.ids),
@@ -501,75 +531,20 @@ pub fn spanWords(a: std.mem.Allocator, spans: []const images_mod.Span, max_words
     for (spans, 0..) |sp, i| words[3 * i ..][0..3].* = .{ sp.at, sp.n, sp.row };
     return words;
 }
-test "128 video pairs cross the span serializer and a follower's receiver; one word short is refused" {
-    const a = std.testing.allocator;
-    var spans: [128]images_mod.Span = undefined;
-    for (&spans, 0..) |*sp, i| sp.* = .{ .at = @intCast(i * 2), .n = 1, .row = @intCast(i) };
-    const words = try spanWords(a, &spans, 3 * spans.len);
-    defer a.free(words);
-    var v: images_mod.Images = undefined;
-    v.gpa = a;
-    v.spans = .empty;
-    v.slot = 9;
-    defer v.spans.deinit(a);
-    v.limits = .{ .image_tokens = 64, .max_images = 8, .video_tokens = 128, .max_frames = 256 };
-    v.video_ids = .{ 1, 2, 3 };
-    try v.take(9, words);
-    try std.testing.expectEqualSlices(images_mod.Span, &spans, v.spans.items);
-    try std.testing.expectEqual(@as(u32, 9), v.slot);
-    try std.testing.expectEqual(@as(usize, 128), v.rowCount());
-    try std.testing.expectError(error.TooManyIds, spanWords(a, &spans, 3 * spans.len - 1));
+
+pub const encodeDraftShared = @import("cuda_mtp_wire.zig").encodeDraftShared;
+pub const decodeDraftShared = @import("cuda_mtp_wire.zig").decodeDraftShared;
+
+// Enough words for every offered frame pair and image, even with a small text context.
+pub fn linkCapacity(cap: usize, media: ?images_mod.Limits) !usize {
+    const lim = media orelse return cap;
+    const frames: usize = (@as(usize, lim.max_frames) + 1) / 2;
+    const pairs = std.math.mul(usize, frames, lim.max_videos) catch return error.TooManyImages;
+    const spans = std.math.add(usize, pairs, lim.max_images) catch return error.TooManyImages;
+    const words = std.math.mul(usize, spans, 3) catch return error.TooManyImages;
+    return @max(cap, words);
 }
 
-test "a link whose host allocation fails frees its device buffer" {
-    const Mock = struct {
-        var frees: usize = 0;
-        fn alloc(ptr: *cuda.abi.DevicePtr, _: usize) callconv(.c) cuda.abi.Result {
-            ptr.* = 4096;
-            return 0;
-        }
-        fn free(_: cuda.abi.DevicePtr) callconv(.c) cuda.abi.Result {
-            frees += 1;
-            return 0;
-        }
-    };
-    Mock.frees = 0;
-    var d: cuda.Driver = undefined;
-    d.api.cuMemAlloc_v2 = Mock.alloc;
-    d.api.cuMemFree_v2 = Mock.free;
-    var lib: cuda.nccl.Library = undefined;
-    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
-    const before = cuda.usage(false).device;
-    defer {
-        if (Mock.frees == 0) {
-            var leaked: cuda.DeviceBuffer = .{ .d = &d, .ptr = 4096, .len = 64 + 128 * 4 };
-            leaked.free();
-        }
-    }
-    try std.testing.expectError(error.OutOfMemory, Link.init(failing.allocator(), &d, &lib, null, .{ .d = &d, .handle = null }, 128));
-    try std.testing.expectEqual(@as(usize, 1), Mock.frees);
-    try std.testing.expectEqual(before, cuda.usage(false).device);
-}
-test "flag 1 asks for prompt rows on prefill and chunk steps only (begin's is sampling, draft's from the prompt)" {
-    try std.testing.expect(promptRows(.{ .kind = @backingInt(Kind.chunk), .flags = 1, .depth = 2048, .top_k = 4000 }));
-    try std.testing.expect(promptRows(.{ .kind = @backingInt(Kind.prefill), .flags = 1 }));
-    try std.testing.expect(!promptRows(.{ .kind = @backingInt(Kind.chunk), .depth = 2048, .top_k = 4000 }));
-    try std.testing.expect(!promptRows(.{ .kind = @backingInt(Kind.begin), .flags = 1, .seed = 7 }));
-    try std.testing.expect(!promptRows(.{ .kind = @backingInt(Kind.draft), .flags = 1, .depth = 3 }));
-}
-
-test "flag 1 on verify and shared steps draws from whole rows; a prompt step's flag 1 does not" {
-    try std.testing.expect(structuredStep(.{ .kind = @backingInt(Kind.verify), .flags = 1, .n = 4 }));
-    try std.testing.expect(structuredStep(.{ .kind = @backingInt(Kind.shared), .flags = 1, .depth = 2 }));
-    try std.testing.expect(!structuredStep(.{ .kind = @backingInt(Kind.verify), .n = 4 }));
-    try std.testing.expect(!structuredStep(.{ .kind = @backingInt(Kind.chunk), .flags = 1, .depth = 2048 }));
-    try std.testing.expect(!structuredStep(.{ .kind = @backingInt(Kind.begin), .flags = 1 }));
-}
-
-test "flag 2 on a chunk splits its indexer rows across the ranks, beside flag 1's prompt rows; elsewhere it does not" {
-    try std.testing.expect(indexSplit(.{ .kind = @backingInt(Kind.chunk), .flags = 2, .depth = 65536, .top_k = 70000 }));
-    try std.testing.expect(indexSplit(.{ .kind = @backingInt(Kind.chunk), .flags = 3, .depth = 65536, .top_k = 70000 }));
-    try std.testing.expect(promptRows(.{ .kind = @backingInt(Kind.chunk), .flags = 3, .depth = 65536, .top_k = 70000 }));
-    try std.testing.expect(!indexSplit(.{ .kind = @backingInt(Kind.chunk), .flags = 1, .depth = 65536, .top_k = 70000 }));
-    try std.testing.expect(!indexSplit(.{ .kind = @backingInt(Kind.prefill), .flags = 2 }));
+test {
+    _ = @import("cuda_follow_test.zig");
 }

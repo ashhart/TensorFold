@@ -22,7 +22,6 @@ import {
 import { fullAccessAutoAllows, riskBandForClassification } from './approval-risk'
 import { recordToolCalls } from './turn-stats'
 import { type ApiMessage, type TimelineItem, type ToolCall } from './types'
-import { withMcpImages } from './content.ts'
 import { reconcileOrphanedToolCalls, cancelledToolMutationPatch, wrapUntrustedToolOutput } from './run-loop-history'
 import {
   THRASH_LIMIT,
@@ -57,7 +56,7 @@ export async function runToolTurn(session: RunSession, step: number, toolCalls: 
     cwd, callbacksAllowed, pluginRuntime, send, recovery, failCounts, repeatCounts, toolAttemptCounts,
     refreshableActionSignatures, mutatingActionSignatures, toolNameCounts, resultHashCounts, guardPolicy,
     localActionGuardEnabled, localRepeatLimit, emitGuardWarning, deadlineAt, builtinToolSchemas,
-    modelToolSchemas, turnStats,
+    modelToolSchemas, turnStats, recordRunImages,
   } = session
   recordToolCalls(turnStats, toolCalls.length)
   send({ type: 'status', status: 'tool' })
@@ -449,7 +448,7 @@ export async function runToolTurn(session: RunSession, step: number, toolCalls: 
       emitGuardWarning(`no-progress:${progressKey}`, progressNote)
       if (progressNote) toolContent = `${toolContent}${progressNote}`
     }
-    recordToolResult(call, call.function.name, withMcpImages(wrapUntrustedToolOutput(call.function.name, toolContent), result.images), true)
+    recordToolResult(call, call.function.name, recordRunImages(wrapUntrustedToolOutput(call.function.name, toolContent), result.images), true)
     } finally {
       if (dispatchedMutation && !toolConfirmed) recovery.toolUncertain()
       recovery.end(`tool:${call.id}`)

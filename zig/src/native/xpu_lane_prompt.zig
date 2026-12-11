@@ -68,6 +68,7 @@ pub fn Prompt(comptime Self: type, comptime S: type) type {
                 var first: [1]u32 = undefined;
                 try self.drawRows(0, 1, s.sampling, &.{ids.len}, &first);
                 l.first_handle = self.take(first[0]);
+                l.first_row = try Self.Log.capture(self, s, first[0]);
             }
             return last;
         }

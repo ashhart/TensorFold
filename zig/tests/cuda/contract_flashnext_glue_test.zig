@@ -26,7 +26,7 @@ test "the flashnext prompt specs serve the admitted row range with the dispatch 
     }
 }
 
-test "KR15 TPR contracts serve every short row on full heads and both TP=2 ranks" {
+test "TPR contracts serve every short row on full heads and both TP=2 ranks" {
     for ([_]usize{ 1, 4, 8, 16, 32 }) |rows| {
         var full = false;
         for (glue.spec(.chain).served) |x| if (x.rows == rows and x.n == lay.Heads.full.valueDim()) {

@@ -21,6 +21,7 @@ pub const none: [limits.sms.len]U = @splat(.{ .regs = 0, .static = 0 });
 const group_symbol = "_ZN12tf_qmm_group12group_kernelILi64ELi16ELi64ELi1ELi4ELi8ELb0ELb0ELb0ELb0EEEvPK13__nv_bfloat16PKfNS_5PartsEiiiii";
 const gemv_symbol = "_ZN12tf_lane_gemv11gemv_kernelILi64ELi64ELi8EEEvPK13__nv_bfloat16PKfNS_4PartEiii";
 const prompt_symbol = "_ZN11tf_prompt1613prompt_kernelILi{d}ELi128ELi128ELi2ELi2ELi2ELb{d}EEEvPK13__nv_bfloat16PKhS5_fPviiiiii";
+const prompt_smallm_symbol = "_ZN11tf_prompt1613prompt_kernelILi1ELi16ELi128ELi1ELi4ELi2ELb0EEEvPK13__nv_bfloat16PKhS5_fPviiiiii";
 const lean_symbol = "_ZN11tf_prompt1611prompt_leanILi0ELi128ELi256ELi1ELi8ELi3ELi{d}EEEvPK13__nv_bfloat16PKhS5_fPviiiiiiS5_S5_fPKi";
 const qmmf_f32_symbol = "_ZN7tf_qmmf11qmmf_kernelILi0ELi{d}ELi64ELi1ELi4ELi4ELb1ELb{d}ELb{d}EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii";
 const vision80_symbol = "_ZN20tf_prefill_attention13vision_kernelILi80ELi8EEEvPK13__nv_bfloat16PS1_iif";
@@ -31,7 +32,14 @@ pub const cuda = @import("flashnext_cuda_records.zig").cuda ++ [_]CudaRecord{
     .{ .launch = .{ .name = "norms tf_rms_rows_sums", .symbol = "tf_rms_rows_sums", .image = "norms", .threads = 1024 }, .usage = .{ .{ .regs = 31, .static = 132, .bound = 1024 }, .{ .regs = 37, .static = 132, .bound = 1024 }, .{ .regs = 37, .static = 132, .bound = 1024 }, .{ .regs = 34, .static = 132, .bound = 1024 }, .{ .regs = 34, .static = 132, .bound = 1024 } } },
     .{ .launch = .{ .name = "route_rows tf_route_logits", .symbol = "tf_route_logits", .image = "route_rows", .threads = 128, .dynamic = 26112 }, .usage = .{ .{ .regs = 32, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 39, .static = 0, .bound = 128 }, .{ .regs = 35, .static = 0, .bound = 128 }, .{ .regs = 34, .static = 0, .bound = 128 } } },
     .{ .launch = .{ .name = "route_rows tf_route_logits_few", .symbol = "tf_route_logits_few", .image = "route_rows", .threads = 128, .dynamic = 76032, .opt_in = true }, .usage = .{ .{ .regs = 31, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 35, .static = 0, .bound = 128 }, .{ .regs = 37, .static = 0, .bound = 128 } } },
-    .{ .launch = .{ .name = "route_rows tf_route_topk", .symbol = "tf_route_topk", .image = "route_rows", .threads = 128 }, .usage = .{ .{ .regs = 39, .static = 64, .bound = 128 }, .{ .regs = 39, .static = 64, .bound = 128 }, .{ .regs = 39, .static = 64, .bound = 128 }, .{ .regs = 36, .static = 64, .bound = 128 }, .{ .regs = 36, .static = 64, .bound = 128 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_m32", .symbol = "tf_route_logits_m32", .image = "route_rows", .threads = 256, .dynamic = 99840, .opt_in = true }, .usage = .{ .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 64, .static = 0, .bound = 256 }, .{ .regs = 64, .static = 0, .bound = 256 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_m64", .symbol = "tf_route_logits_m64", .image = "route_rows", .threads = 256, .dynamic = 84480, .opt_in = true }, .usage = .{ .{ .regs = 39, .static = 0, .bound = 256 }, .{ .regs = 39, .static = 0, .bound = 256 }, .{ .regs = 39, .static = 0, .bound = 256 }, .{ .regs = 64, .static = 0, .bound = 256 }, .{ .regs = 64, .static = 0, .bound = 256 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_logits_slice", .symbol = "tf_route_logits_slice", .image = "route_rows", .threads = 128, .dynamic = 101376, .opt_in = true }, .usage = .{ .{ .regs = 31, .static = 0, .bound = 128 }, .{ .regs = 31, .static = 0, .bound = 128 }, .{ .regs = 31, .static = 0, .bound = 128 }, .{ .regs = 33, .static = 0, .bound = 128 }, .{ .regs = 33, .static = 0, .bound = 128 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_topk", .symbol = "tf_route_topk", .image = "route_rows", .threads = 128 }, .usage = .{ .{ .regs = 38, .static = 576, .bound = 128 }, .{ .regs = 38, .static = 576, .bound = 128 }, .{ .regs = 38, .static = 576, .bound = 128 }, .{ .regs = 34, .static = 576, .bound = 128 }, .{ .regs = 34, .static = 576, .bound = 128 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_topk_warp", .symbol = "tf_route_topk_warp", .image = "route_rows", .threads = 128 }, .usage = .{ .{ .regs = 46, .static = 0, .bound = 128 }, .{ .regs = 46, .static = 0, .bound = 128 }, .{ .regs = 46, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 }, .{ .regs = 40, .static = 0, .bound = 128 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_topk_warp_ep", .symbol = "tf_route_topk_warp_ep", .image = "route_rows", .threads = 128 }, .usage = .{ .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 72, .static = 1024, .bound = 128 }, .{ .regs = 48, .static = 1024, .bound = 128 }, .{ .regs = 48, .static = 1024, .bound = 128 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_fused_decode", .symbol = "tf_route_fused_decode", .image = "route_rows", .threads = 256, .dynamic = 101360, .opt_in = true }, .usage = .{ .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 46, .static = 16, .bound = 256 }, .{ .regs = 48, .static = 16, .bound = 256 } } },
+    .{ .launch = .{ .name = "route_rows tf_route_fused_decode_v2", .symbol = "tf_route_fused_decode_v2", .image = "route_rows", .threads = 256, .dynamic = 101360, .opt_in = true }, .usage = .{ .{ .regs = 70, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 }, .{ .regs = 64, .static = 16, .bound = 256 } } },
     .{ .launch = .{ .name = "norms tf_rms_rows_bf16", .symbol = "tf_rms_rows_bf16", .image = "norms", .threads = 256 }, .usage = .{ .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 79, .static = 32, .bound = 256 }, .{ .regs = 80, .static = 32, .bound = 256 }, .{ .regs = 80, .static = 32, .bound = 256 } } },
     .{ .launch = .{ .name = "norms tf_rms_rows", .symbol = "tf_rms_rows", .image = "norms", .threads = 1024 }, .usage = .{ .{ .regs = 32, .static = 132, .bound = 1024 }, .{ .regs = 46, .static = 132, .bound = 1024 }, .{ .regs = 46, .static = 132, .bound = 1024 }, .{ .regs = 45, .static = 132, .bound = 1024 }, .{ .regs = 45, .static = 132, .bound = 1024 } } },
     .{ .launch = .{ .name = "router tf_nemo_router", .symbol = "tf_nemo_router", .image = "nemotron_route", .threads = 256, .dynamic = 28800 }, .usage = .{ .{ .regs = 32, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 }, .{ .regs = 40, .static = 0, .bound = 256 } } },
@@ -46,6 +54,7 @@ pub const cuda = @import("flashnext_cuda_records.zig").cuda ++ [_]CudaRecord{
     .{ .launch = .{ .name = "lane_gemv segmented split-K", .symbol = "tf_lane_gemv_seg", .image = "lane_gemv", .threads = 128, .dynamic = 17664 }, .usage = .{ .{ .regs = 62, .static = 128, .bound = 128 }, .{ .regs = 56, .static = 128, .bound = 128 }, .{ .regs = 56, .static = 128, .bound = 128 }, .{ .regs = 54, .static = 128, .bound = 128 }, .{ .regs = 54, .static = 128, .bound = 128 } } },
     .{ .launch = .{ .name = "prompt16 FP4", .symbol = std.fmt.comptimePrint(prompt_symbol, .{ 0, 0 }), .image = "prompt16", .threads = 128, .dynamic = 41984 }, .usage = .{ .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 } } },
     .{ .launch = .{ .name = "prompt16 FP8", .symbol = std.fmt.comptimePrint(prompt_symbol, .{ 1, 0 }), .image = "prompt16", .threads = 128, .dynamic = 49152 }, .usage = .{ .{ .regs = 243, .static = 0, .bound = 128 }, .{ .regs = 243, .static = 0, .bound = 128 }, .{ .regs = 243, .static = 0, .bound = 128 }, .{ .regs = 218, .static = 0, .bound = 128 }, .{ .regs = 218, .static = 0, .bound = 128 } } },
+    .{ .launch = .{ .name = "prompt16 FP8 small-row", .symbol = prompt_smallm_symbol, .image = "prompt16", .threads = 128, .dynamic = 20480 }, .usage = .{ .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 80, .static = 0, .bound = 128 }, .{ .regs = 56, .static = 0, .bound = 128 }, .{ .regs = 56, .static = 0, .bound = 128 } }, .later_pending = true },
     .{ .launch = .{ .name = "prompt16 FP4 fp32 out", .symbol = std.fmt.comptimePrint(prompt_symbol, .{ 0, 1 }), .image = "prompt16", .threads = 128, .dynamic = 41984 }, .usage = .{ .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 255, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 }, .{ .regs = 212, .static = 0, .bound = 128 } } },
     .{ .launch = .{ .name = "prompt16 FP4 lean", .symbol = std.fmt.comptimePrint(lean_symbol, .{0}), .image = "prompt16", .threads = 256, .dynamic = 76848, .opt_in = true }, .usage = .{ .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 253, .static = 0, .bound = 256 }, .{ .regs = 253, .static = 0, .bound = 256 } } },
     .{ .launch = .{ .name = "prompt16 FP4 lean fp32 out", .symbol = std.fmt.comptimePrint(lean_symbol, .{1}), .image = "prompt16", .threads = 256, .dynamic = 76848, .opt_in = true }, .usage = .{ .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 255, .static = 0, .bound = 256 }, .{ .regs = 251, .static = 0, .bound = 256 }, .{ .regs = 251, .static = 0, .bound = 256 } } },
@@ -230,6 +239,7 @@ pub fn setFor(release: ?limits.Nvcc) limits.Nvcc {
 }
 /// A record's usage on every SM for images built by `release` (null: an image that names no compiler, cuda's).
 pub fn usageFor(r: CudaRecord, release: ?limits.Nvcc) [limits.sms.len]U {
+    if (@import("window_rows_records.zig").unmeasuredLater(r.launch.name, release)) return none;
     if (@import("exl3_prompt_pending.zig").owns(r.launch.name)) return none;
     if (release) |v| if (v.major == 13 and v.minor == 0) if (@import("measurements/main_130.zig").lookup(r.launch.name)) |u| return u;
     var u = r.usage;
@@ -301,12 +311,15 @@ pub const metal = joins.metal_before ++ [_]M{
     .{ .name = "simd_qmm_bits tf_sqw_mma_q8_16_4_1", .threads = 512, .tg_memory = 16384, .adapts = true, .m1 = 224, .m2 = 224 },
     .{ .name = "lane order q5 tf_lane_order_q5", .threads = 256, .tg_memory = 1280, .m1 = 1024, .m2 = 1024 },
     .{ .name = "lane order q6 tf_lane_order_q6", .threads = 256, .tg_memory = 1536, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "lane order q8 tf_lane_order_q8", .threads = 256, .tg_memory = 2048, .m1 = 1024, .m2 = 1024 },
     .{ .name = "lane projection q6 g32 sk1 tf_lane", .threads = 32, .tg_memory = 3072, .offline = false },
     .{ .name = "lane projection q6 g32 sk4 tf_lane", .threads = 128, .tg_memory = 10240, .offline = false },
     .{ .name = "lane projection q5 g64 reg sk1 tf_lane_reg", .threads = 32, .tg_memory = 0, .offline = false },
     .{ .name = "lane projection q5 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
     .{ .name = "lane projection q6 g64 reg sk1 tf_lane_reg", .threads = 32, .tg_memory = 0, .offline = false },
     .{ .name = "lane projection q6 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
+    .{ .name = "lane projection q8 g64 reg sk1 tf_lane_reg", .threads = 32, .tg_memory = 0, .offline = false },
+    .{ .name = "lane projection q8 g64 reg sk8 tf_lane_reg", .threads = 256, .tg_memory = 14336, .offline = false },
     .{ .name = "tile_qmm q4 tf_tile_qmm_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
     .{ .name = "tile_qmm grouped q4 tf_tile_qmm_grouped_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
     .{ .name = "tile_qmm grouped glu q4 tf_tile_qmm_grouped_glu_q4", .threads = 128, .tg_memory = 11008, .reserved = 128 },
@@ -362,6 +375,10 @@ pub const metal = joins.metal_before ++ [_]M{
     .{ .name = "h3 gemm ragged custom_kernel_tf_gemm_nax_bf16_n_t_n_t_n_64_128_256_2_4_bfloat16_t_bfloat16_t_int32_t_bfloat16_t", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "h3 product 32x64 h3_gemm_32x64", .threads = 128, .tg_memory = 0, .reserved = 128 },
     .{ .name = "h3 product 32x64 ragged h3_gemm_32x64_ragged", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "h3 product swiglu h3_gemm_32x32_swiglu", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "h3 product swiglu ragged h3_gemm_32x32_swiglu_ragged", .threads = 128, .tg_memory = 0, .reserved = 128 },
+    .{ .name = "metal vision heads g4v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
+    .{ .name = "metal vision heads s5v_heads", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_00", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_01", .threads = 256, .tg_memory = 0, .reserved = 256 },
     .{ .name = "qwen vision qwv_gemm_bf16_nt_10", .threads = 256, .tg_memory = 0, .reserved = 256 },
@@ -472,6 +489,7 @@ const learning = @import("registry_learning.zig");
 pub const gradient_pending = learning.gradient_pending;
 pub const qwen_learning_pending = learning.qwen_learning_pending;
 pub const glm_pending = @import("glm_sampling_pending.zig");
+pub const repetition_sampling = @import("repetition_sampling_records.zig");
 pub const landed_cuda = joins.landed_cuda;
 pub const all_cuda = joins.all_cuda;
 pub const dsv41_pending = joins.dsv41_pending;
@@ -479,6 +497,7 @@ pub const sensenova_mhc = @import("sensenova_mhc_records.zig");
 test {
     _ = sensenova_mhc;
     _ = learning;
+    _ = repetition_sampling;
     _ = @import("qwen4_cuda_receipts_test.zig");
     _ = @import("moss_image_cuda_records.zig");
     _ = @import("sparse_attention_records.zig");
@@ -489,8 +508,12 @@ test {
     _ = @import("glm_l2pf_pending.zig");
     _ = @import("exl3_prompt_pending.zig");
     _ = @import("registry_pending_test.zig");
+    _ = @import("window_rows_records.zig");
     _ = @import("flashnext_pages_pending.zig");
     _ = @import("flashnext_attn_lanes_pending.zig");
+    _ = @import("flashnext_loop_records.zig");
+    _ = @import("glm_index_nan_pending.zig");
+    _ = @import("nvfp4_fact128_pending.zig");
 }
 test "unmeasured CUDA records cannot pass a compiled resource check" {
     for (cuda_pending) |r| {
@@ -499,6 +522,7 @@ test "unmeasured CUDA records cannot pass a compiled resource check" {
         for (limits.sms, r.usage) |t, u| {
             if (targetDecision(r, t, u) == .applicable) expected += 1;
         }
+        try std.testing.expect(expected > 0);
         try std.testing.expectEqual(expected, try checkCuda(std.testing.allocator, &.{r}, true));
     }
 }

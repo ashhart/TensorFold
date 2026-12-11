@@ -274,10 +274,13 @@ pub const Model = struct {
     // Amazon-FMR/Ergo FP32 residual stream, parallel FP32 expert scratch, and fixed 512+max_rows ring KV cache
     ergo_res_buf: Buffer,
     ergo_expert_f32_buf: Buffer,
+    ergo_moe_tiles_buf: Buffer,
     ergo_local_k_buf: Buffer,
     ergo_local_v_buf: Buffer,
     ergo_local_ring_size: u32 = 0,
     ergo_local_kv_stride: usize = 0,
+    ergo_tap_layers: [5]u32 = .{ 1, 16, 31, 46, 61 },
+    ergo_tap_count: usize = 5,
     // Multimodal VLM embedding splice state (active only during prefillWithEmbeddings)
     splice_idx_buf: Buffer,
     splice_embs_ref: ?BufferRef = null,

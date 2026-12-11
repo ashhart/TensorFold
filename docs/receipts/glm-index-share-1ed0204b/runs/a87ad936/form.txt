@@ -1,0 +1,40 @@
+2026-12-07 19:31:39 t2wh serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 19:31:39 t2wh want look timed head-a87ad93698 off 2: glm: windows (timed): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 19:34:14 t2wm serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 19:34:14 t2wm want look timed main-1b6745f4b6 off 2: glm: windows (timed): 36.15 ms at 1 row, 59.90 at 4, 174.38 at 32, a draft 1.86 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 19:36:33 t2c0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 19:36:33 t2c0 want share kept head-a87ad93698 off 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 19:41:23 t2c1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 19:41:23 t2c1 want share kept head-a87ad93698 on 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 19:46:13 t2ma serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 19:46:13 t2ma want gridshare kept main-1b6745f4b6 off 2: glm: windows (kept): 36.15 ms at 1 row, 59.90 at 4, 174.38 at 32, a draft 1.86 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 20:23:47 t2h0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 20:23:47 t2h0 want gridshare kept head-a87ad93698 off 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 21:01:08 t2h1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 21:01:08 t2h1 want gridshare kept head-a87ad93698 on 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 21:38:20 t2mb serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 21:38:20 t2mb want gridshare kept main-1b6745f4b6 off 2: glm: windows (kept): 36.15 ms at 1 row, 59.90 at 4, 174.38 at 32, a draft 1.86 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:15:18 t2c2 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:15:18 t2c2 want share kept head-a87ad93698 on 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:20:06 t2c3 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:20:06 t2c3 want share kept head-a87ad93698 on 2: glm: windows (kept): 36.16 ms at 1 row, 59.73 at 4, 175.90 at 32, a draft 1.88 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:25:18 t4wh serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:25:18 t4wh want look timed head-a87ad93698 off 4: glm: windows (timed): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:28:04 t4wm serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:28:04 t4wm want look timed main-1b6745f4b6 off 4: glm: windows (timed): 24.36 ms at 1 row, 37.30 at 4, 101.74 at 32, a draft 1.32 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:30:33 t4c0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:30:33 t4c0 want share kept head-a87ad93698 off 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:35:16 t4c1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:35:16 t4c1 want share kept head-a87ad93698 on 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 22:39:59 t4ma serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 22:39:59 t4ma want gridshare kept main-1b6745f4b6 off 4: glm: windows (kept): 24.36 ms at 1 row, 37.30 at 4, 101.74 at 32, a draft 1.32 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 23:12:55 t4h0 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 23:12:55 t4h0 want gridshare kept head-a87ad93698 off 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-07 23:45:59 t4h1 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-07 23:45:59 t4h1 want gridshare kept head-a87ad93698 on 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 00:18:29 t4mb serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 00:18:29 t4mb want gridshare kept main-1b6745f4b6 off 4: glm: windows (kept): 24.36 ms at 1 row, 37.30 at 4, 101.74 at 32, a draft 1.32 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 00:51:24 t4c2 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 00:51:24 t4c2 want share kept head-a87ad93698 on 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok
+2026-12-08 00:56:08 t4c3 serving: drafts: MTP + copies, draft KV 1073807360 bytes, bf16, per stream at maximum context
+2026-12-08 00:56:08 t4c3 want share kept head-a87ad93698 on 4: glm: windows (kept): 24.33 ms at 1 row, 37.21 at 4, 101.75 at 32, a draft 1.30 ms; experts factored (TF_GLM_EXPERT_FORM) -> ok

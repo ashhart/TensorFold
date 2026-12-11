@@ -5,10 +5,11 @@ import type { McpIsolation } from './mcp-isolation'
 import type { McpHttpHostState } from './mcp-http-host'
 
 export type JsonRpcId = string | number
-interface PendingRequest {
+export interface PendingRequest {
   resolve: (value: any) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 export interface McpClientState extends McpHttpHostState {
   config: McpServerConfig

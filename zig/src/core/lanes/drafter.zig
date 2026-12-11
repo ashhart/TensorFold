@@ -16,10 +16,13 @@ pub const Facts = struct {
     prior: []const f64 = &.{}, // acceptance by depth until a stream has its own
     plain_guard: bool = true, // plain rounds compete with drafted depths (the rule may choose no drafts)
     batched: bool = false, // hold() runs a shared round's streams as one batch
+    one_stream: bool = false, // one stream at a time: the wrapper refuses a second live stream at admission
+    shared_heads: bool = true, // false: only a round of one live stream asks for drafts (shared rounds verify copies)
     stream_bytes: usize = 0, // device bytes each opened stream holds (its caches), for memory admission
     trees: bool = false, // hold() takes a tree of lanes (Hold.lanes), each lane its parent's rank-r token
     window_costs: []const Cost = &.{}, // the target's window ms by rows (timed at load), for the depth rule
     lane_costs: []const Cost = &.{}, // the same for the lane planner (Model.lane_costs)
+    shared_costs: []const Cost = &.{}, // a shared round's ms by total rows (timed at load), for shared drafts
     copy_match: i64 = 0, // matching tokens a copy needs beside this drafter's proposals (0: the target's copy_match)
     tree_nodes: u32 = 0, // hold() without lanes grows its own tree of up to `depth` nodes, at most this many (tree, chances)
     shared_cap: u32 = 0, // optional shared-round depth cap when tree_nodes exceeds a chain's depth (0: off)
@@ -28,8 +31,16 @@ pub const Facts = struct {
     slack: u32 = 0, // with chances: drafts a hold offers past the stream's last grant (0: the depth rule's own)
     copy_first: bool = false, // a hold costs a pass of its own: none is asked for a stream with a copy ahead
     hold_costs: []const @import("hold_price.zig").HoldCost = &.{}, // that pass's ms by blocks and depth (timed at load)
+    // kept rows a depth-0 stream may owe before the wrapper absorbs them (0: every round; at most owed_max)
+    lazy_rows: u32 = 0,
+    prompt_reach: u32 = 0, // prompt rows before its last that later reads reach: all a lazy drafter absorbs
+    // one absorb pass's ms (timed at load): with lazy_rows, a round pays it only when it holds drafts
+    absorb_ms: f64 = 0,
     prefill_warm_last_row: bool = false, // true: prefill take() absorbs prompt_len - 1 directly (no follow needed)
 };
+
+/// Kept rows a stream may owe the drafter at most: one target feature view covers them.
+pub const owed_max = 64;
 
 /// Target rows [start, start + features.rows) and the token after each; `rows`, when given, picks which to absorb.
 pub const Absorb = struct {
@@ -49,6 +60,8 @@ pub const Hold = struct { stream: *Stream, pending: u32, position: u64, depth: u
 pub const Drafter = struct {
     kind: []const u8 = "draft model", // descriptive only; the loader identifies the implementation it attached
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
+    lazy: bool = false, // it owes rows (Facts.lazy_rows): the wrapper hands out the first token before a draft
+    fresh_only: bool = false, // its state does not survive a prompt-cache restore: a restored stream holds nothing
     ptr: *anyopaque,
     vtable: *const VTable,
 

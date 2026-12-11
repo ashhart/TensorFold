@@ -19,15 +19,29 @@ fn value(rng: std.Random) f32 {
 }
 const roles_label = "metal inkling2 loop roles tf_inkling2_loop_roles_norm, tf_inkling2_loop_roles_zeta and tf_inkling2_loop_roles_blend";
 const split_label = "metal inkling2 loop gates split tf_inkling2_loop_norm, tf_inkling2_loop_down and tf_inkling2_loop_apply";
+const chains_label = "metal inkling2 loop gates chains2 tf_inkling2_loop_gates_chains2";
 /// Production's m rows are one token's 48 message entries apart; the cell keeps that stride, with NaN between rows.
 const m_stride = p.message_entries * p.hidden;
 
-/// Each down dot opens with +B x0 - B x0 = 0 (B = 2^18, h1 = h0): any other order loses the low terms' bits.
+/// Each down dot opens with +B x0 - B x0 = 0 (even/odd) and a .x/.y/.z cancellation across uint4 lanes (8, 10, 12).
 fn orderProbe(h: []f32, down: []f32) void {
-    for (0..h.len / p.hidden) |row| h[row * p.hidden + 1] = h[row * p.hidden];
+    for (0..h.len / p.hidden) |row| {
+        const base = row * p.hidden;
+        h[base + 1] = h[base];
+        h[base + 8] = 0.25;
+        h[base + 10] = 0.25;
+        h[base + 12] = 0.25;
+    }
     for (0..p.rank) |r| {
-        down[r * 2 * p.hidden] = 0x1p18;
-        down[r * 2 * p.hidden + 1] = -0x1p18;
+        const base = r * 2 * p.hidden;
+        down[base] = 0x1p18;
+        down[base + 1] = -0x1p18;
+        down[base + 8] = 0x1p25;
+        down[base + 9] = 0;
+        down[base + 10] = -0x1p25;
+        down[base + 11] = 0;
+        down[base + 12] = 1.0;
+        down[base + 13] = 0;
     }
 }
 
@@ -48,6 +62,8 @@ pub const Probe = struct {
     out: rig_.Ref = undefined,
     /// The split gates against main's per-row tf_inkling2_loop_gates: 1, 33 and 64 rows, two down blocks a row.
     split: bool = false,
+    /// Two exact independent rank chains a thread, compared with main at rows 1, 5 and 7.
+    chains2: bool = false,
     role_batch: bool = false,
     scratch: [2]rig_.Ref = undefined,
 
@@ -82,6 +98,11 @@ pub const Probe = struct {
         self.served = .{ .{ .rows = 1, .n = p.hidden, .k = p.rank }, .{ .rows = 33, .n = p.hidden, .k = p.rank }, .{ .rows = 64, .n = p.hidden, .k = p.rank } };
         return self;
     }
+    pub fn initChains2(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text: []const u8) !Probe {
+        var self = try initSource(a, device, queue, .gates, text);
+        self.chains2 = true;
+        return self;
+    }
     pub fn deinit(self: *Probe) void {
         self.rig.deinit();
         self.arena.deinit();
@@ -91,8 +112,8 @@ pub const Probe = struct {
     const vt = g.hooks(Probe);
     pub fn kernel(self: *Probe) g.Kernel {
         return .{ .ctx = self, .vt = &vt, .spec = .{
-            .name = if (self.role_batch) roles_label else if (self.split) split_label else self.kind.label(),
-            .replaces = if (self.split) "tf_inkling2_loop_gates" else null,
+            .name = if (self.chains2) chains_label else if (self.role_batch) roles_label else if (self.split) split_label else self.kind.label(),
+            .replaces = if (self.chains2) "tf_inkling2_loop_gates" else if (self.split) "tf_inkling2_loop_gates" else null,
             .accum = .f32,
             .depth = depth,
             .ops = if (self.kind == .messages) 32 else 64,
@@ -180,7 +201,7 @@ pub const Probe = struct {
                     };
                 }
                 if (fill == .nonfinite) self.f[0][0] = std.math.nan(f32);
-                if (self.split and fill == .random) orderProbe(self.f[0], self.f[2]);
+                if ((self.split or self.chains2) and fill == .random) orderProbe(self.f[0], self.f[2]);
                 round(self.f[2]);
                 round(self.f[3]);
                 round(self.f[4]);
@@ -209,6 +230,8 @@ pub const Probe = struct {
                 host.gatesEach(&self.pipes, e, &.{.{ .h = at(self.refs[0]), .m = at(self.refs[1]), .down = at(self.refs[2]), .forget = at(self.refs[3]), .gain = at(self.refs[4]), .out = at(self.out) }}, rows, m_stride)
             else if (self.split)
                 host.gatesSplit(&self.pipes, e, at(self.refs[0]), at(self.refs[1]), m_stride, at(self.refs[2]), at(self.refs[3]), at(self.refs[4]), at(self.out), at(self.scratch[0]), at(self.scratch[1]), rows)
+            else if (self.chains2)
+                host.encodeGates(mtl.ComputeEncoder, &self.pipes, e, at(self.refs[0]), at(self.refs[1]), at(self.refs[2]), at(self.refs[3]), at(self.refs[4]), at(self.out), rows, false)
             else
                 host.gates(&self.pipes, e, at(self.refs[0]), at(self.refs[1]), at(self.refs[2]), at(self.refs[3]), at(self.refs[4]), at(self.out), rows),
         }
@@ -228,10 +251,11 @@ pub const Probe = struct {
     pub fn replaced(self: *Probe) ![]const u8 {
         const rows = self.shape.rows;
         const out = try self.rig.scratch(rows * p.hidden * 4);
+        const m_step: usize = if (self.split) m_stride else p.hidden;
         const pass = self.rig.begin();
         for (0..rows) |i| {
             const h: host.Ref = .{ .buf = self.refs[0].buf, .off = self.refs[0].off + i * p.hidden * 4 };
-            const m: host.Ref = .{ .buf = self.refs[1].buf, .off = self.refs[1].off + i * m_stride * 4 };
+            const m: host.Ref = .{ .buf = self.refs[1].buf, .off = self.refs[1].off + i * m_step * 4 };
             const y: host.Ref = .{ .buf = out.buf, .off = out.off + i * p.hidden * 4 };
             host.gates(&self.pipes, pass.e, h, m, at(self.refs[2]), at(self.refs[3]), at(self.refs[4]), y, 1);
         }
@@ -366,6 +390,23 @@ pub const Suite = struct {
         try contract.register(s.a, &s.probes, s.kernels, probe, k);
     }
 
+    fn addChains2(s: *Suite, control: bool, only: ?[]const u8) !void {
+        const name = if (control) controls.chains_name else chains_label;
+        if (only) |text| if (std.mem.indexOf(u8, name, text) == null) return;
+        const text = if (control) try controls.chainsSource(s.a, sources.loop) else try s.a.dupe(u8, sources.loop);
+        defer s.a.free(text);
+        const probe = try s.a.create(Probe);
+        errdefer s.a.destroy(probe);
+        probe.* = try Probe.initChains2(s.a, s.device, s.queue, text);
+        errdefer probe.deinit();
+        var k = probe.kernel();
+        if (control) {
+            k.spec.name = name;
+            k.control = .shapes;
+        }
+        try contract.register(s.a, &s.probes, s.kernels, probe, k);
+    }
+
     fn addSplit(s: *Suite, control: ?split_controls.Control, only: ?[]const u8) !void {
         const name = if (control) |x| split_controls.name(x) else split_label;
         if (only) |text| if (std.mem.indexOf(u8, name, text) == null) return;
@@ -407,6 +448,8 @@ pub const Suite = struct {
             try s.add(kind, false, only);
             try s.add(kind, true, only);
         }
+        try s.addChains2(false, only);
+        try s.addChains2(true, only);
         try s.addSplit(null, only);
         try s.addSplit(.down_strided, only);
         try s.addSplit(.down_index, only);

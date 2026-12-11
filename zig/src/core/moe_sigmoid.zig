@@ -96,6 +96,14 @@ pub fn encode(e: mtl.ComputeEncoder, p: Pipes, br: rows_.Pipes, r: Route, x: Ref
     e.setBuffer(s.wts.buf, s.wts.off, 4);
     e.dispatchThreads(mtl.Size.of(rows, 1, 1), mtl.Size.of(@min(rows, 64), 1, 1));
     e.barrier();
+    try apply(e, p, br, r, x, d, rows, ex, s, out);
+}
+
+/// out [rows, d] bf16 = the experts at s.pick weighted by s.wts (a dense MLP: one expert, picks 0, weights 1).
+pub fn apply(e: mtl.ComputeEncoder, p: Pipes, br: rows_.Pipes, r: Route, x: Ref, d: usize, rows: usize, ex: Experts, s: Scratch, out: Ref) !void {
+    try r.check();
+    if (rows == 0) return error.EmptyRows;
+    const a = argsOf(r, rows, d);
     e.setPipeline(p.plan);
     e.setBuffer(s.pick.buf, s.pick.off, 0);
     e.setValue(a, 1);

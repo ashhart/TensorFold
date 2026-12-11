@@ -65,8 +65,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
 
 /// The host, or error.Refused once `problem` says why; either error path releases what was made before it.
 fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, problem: *[]const u8) !*Host {
-    const model = g.Model.load(gpa, io, o.dir) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "the native Gemma 4 engine cannot load this checkpoint ({s}): it serves Gemma 4 31B and 12B as MLX affine 2-6 or 8 bits in groups of 64, uniform or per module", .{@errorName(err)});
+    const model = g.Model.loadVariant(gpa, io, o.dir, o.variant) catch |err| {
+        problem.* = try std.fmt.allocPrint(a, "the native Gemma 4 engine cannot load this checkpoint ({s}): it serves Gemma 4 31B and 12B as MLX affine 2-6 or 8 bits in groups of 64, uniform or per module, and Gemma E4B EXLR8 bit217/bit245/bit309", .{@errorName(err)});
         return error.Refused;
     };
     errdefer model.deinit();
@@ -77,6 +77,10 @@ fn start(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, 
     }
     if (o.vision != null) model.loadVision(io, o.dir) catch |err| switch (err) {
         error.NoGemmaVision => {
+            if (model.exlr8 != null) {
+                problem.* = "--vision: the documented E4B EXLR8 vision tower has no served Gemma image graph";
+                return error.Refused;
+            }
             const names = if (model.config.geo.unified()) "vision_embedder. and embed_vision. (tools/zig/gemma4_12b_convert.py keeps them)" else "vision_tower. and embed_vision.";
             problem.* = try std.fmt.allocPrint(a, "--vision: this Gemma 4 {s} checkpoint has no image input ({s} tensors)", .{ model.config.geo.name, names });
             return error.Refused;

@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const be = @import("cuda_backend.zig");
-const cfg = @import("cuda_config.zig");
+const cfg = @import("config_base.zig").WithWidths(@import("cuda_widths.zig"));
 const fwd = @import("cuda_forward.zig");
 const snap = @import("cuda_snap.zig");
 const lanes = @import("lanes");
@@ -142,4 +142,9 @@ test "Gemma disk: images and a missing drafter context stay off disk; a drafter 
     t.keeper = null;
     m.paged = true;
     try testing.expect(!std.mem.eql(u64, &base, &facts(&t)));
+}
+
+pub const policy_domain = "gemma-exlr8-profile-v1";
+pub fn policy(t: *const Target) ?[1]u64 {
+    return if (t.m.w.exlr8) |kit| .{kit.reader.fingerprint} else null;
 }

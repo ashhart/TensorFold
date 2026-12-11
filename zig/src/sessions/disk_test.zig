@@ -44,6 +44,7 @@ fn freePages(gpa: std.mem.Allocator, x: [][]u32) void {
 fn roundTrip(world: u32, rank: u32) !void {
     const gpa = testing.allocator;
     const io = testing.io;
+    const chunk = 3 * 74_752;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -53,7 +54,7 @@ fn roundTrip(world: u32, rank: u32) !void {
     var h = try HostPool.init(gpa, &p);
     defer h.deinit();
     // small chunks so pool segments span many chunks; few staging buffers so the pump waits on the lanes
-    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(5), .rank = rank, .world = world, .chunk = 3 * 74_752, .staging = 3, .lanes = 3, .min_tokens = 1 });
+    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(5), .rank = rank, .world = world, .chunk = chunk, .staging = 3, .lanes = 3, .min_tokens = 1 });
     defer d.close();
     const a = try p.newSlot(32 * 256);
     const pos: u64 = 9 * 256 + 100;
@@ -62,7 +63,8 @@ fn roundTrip(world: u32, rank: u32) !void {
     const ids = try gpa.alloc(i32, pos);
     defer gpa.free(ids);
     for (ids, 0..) |*t, i| t.* = @intCast(i * 3 + 1);
-    var blob: [5000]u8 = undefined;
+    // The whole blob spans two disk chunks; both whole and delta restores compare exact bytes.
+    var blob: [chunk + 17]u8 = undefined;
     for (&blob, 0..) |*x, i| x.* = @truncate(9 - i % 5);
     const fp = try familyPages(gpa, &p, a.mapped(), 0, true);
     defer freePages(gpa, fp);
@@ -94,7 +96,9 @@ fn roundTrip(world: u32, rank: u32) !void {
     const tp = try familyPages(gpa, &p, b.mapped(), 0, false);
     defer freePages(gpa, tp);
     const sink: disk.ReadSink = .{ .store = h.store(), .families = &fams, .page = 256, .world = world, .rank = rank, .pages = tp };
-    try testing.expect(try d.readFile(ext.items[0], &sink, false) == null);
+    var whole = (try d.readFile(ext.items[0], &sink, true)).?;
+    defer whole.deinit(gpa);
+    try testing.expectEqualSlices(u8, &blob, whole.blobs[0].bytes);
     var got = (try d.readFile(ext.items[1], &sink, true)).?;
     defer got.deinit(gpa);
     try testing.expectEqualSlices(u8, blob[0..77], got.blobs[0].bytes);
@@ -188,24 +192,49 @@ test "a restore its sink refuses mid-stream gives every staging buffer back, and
     try testing.expectEqual(d.staging.count, d.staging.free_n);
 }
 
-test "split reconcile refuses before deleting temporary files or indexing physical bytes" {
+test "split reconcile cleans temporary files and charges logical bytes matching the park" {
     const gpa = testing.allocator;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
-    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2 });
-    defer d.close();
-    const f = try d.dir.createFile(io, "unreconciled.tmp", .{});
-    f.close(io);
+    const lay: pool_mod.Layout = .{ .page = 256, .families = &fams };
+    var p = try Pool.init(gpa, lay, 8 * 256, 2, 0);
+    defer p.deinit();
+    var h = try HostPool.init(gpa, &p);
+    defer h.deinit();
+    const s = try p.newSlot(6 * 256);
+    const pos: u32 = 3 * 256 + 17;
+    try s.ensure(pos);
+    const ids = try gpa.alloc(i32, pos);
+    defer gpa.free(ids);
+    for (ids, 0..) |*x, i| x.* = @intCast(i + 1);
+    const tp = try familyPages(gpa, &p, s.mapped(), 0, true);
+    defer freePages(gpa, tp);
+    var expected_charge: u64 = 0;
+    {
+        const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2, .rank = 0 });
+        defer d.close();
+        const src: disk.WriteSrc = .{ .key = @splat(11), .tag = 1, .page = 256, .pos = pos, .npages = @intCast(s.mapped().len), .ids = ids, .store = h.store(), .families = &fams, .pages = tp, .measure = 3000 };
+        const sz = try d.writeFile(&src);
+        _ = try d.register(&src, sz);
+        expected_charge = d.used;
+        try testing.expect(expected_charge != sz);
+        const f = try d.dir.createFile(io, "interrupted.tmp", .{});
+        f.close(io);
+    }
+    const d2 = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(9), .world = 2, .rank = 0, .fresh_start = false });
+    defer d2.close();
+    try testing.expectError(error.FileNotFound, d2.dir.openFile(io, "interrupted.tmp", .{}));
     var found: std.ArrayList(disk.Disk.Found) = .empty;
-    defer found.deinit(gpa);
-    try testing.expectError(error.SplitReconcileUnsupported, d.scan(&found));
-    try testing.expectEqual(@as(usize, 0), d.recs.items.len);
-    try testing.expectEqual(@as(u64, 0), d.used);
-    const kept = try d.dir.openFile(io, "unreconciled.tmp", .{});
-    kept.close(io);
+    defer {
+        for (found.items) |it| gpa.free(it.ids);
+        found.deinit(gpa);
+    }
+    try d2.scan(&found);
+    try testing.expectEqual(@as(usize, 1), found.items.len);
+    try testing.expectEqual(expected_charge, d2.used);
 }
 
 test "logical charge counts delta pages and bounded measure independently of blob and padded file bytes" {
@@ -341,4 +370,39 @@ fn scanBackwards() !void {
 // In a child: if found's `h.pos - first_page * page` is unchecked, a safe build panics and only this test fails
 test "a restart file whose position is below its first page is refused, not counted by a length that wraps" {
     try testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(scanBackwards, .{}));
+}
+
+test "a restart keeps an older format's file byte for byte and still deletes a damaged one" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const d = try disk.Disk.open(gpa, io, .{ .root = root, .compat = @splat(4) });
+    defer d.close();
+    const fmt = @import("format.zig");
+    const old_key: [16]u8 = @splat(7);
+    const head: fmt.Head = .{ .key = old_key, .compat = @splat(4), .tag = 1, .kind = 0, .page = 256, .world = 1, .rank = 0, .first_page = 0, .npages = 1, .nseg = 0, .ndigest = 0, .pos = 0 };
+    var l = try fmt.Layout.build(gpa, head, &.{.{ .name = fmt.segName("ids"), .kind = .ids, .family = 0, .nbytes = 0, .chunk = 4096 }});
+    defer l.deinit(gpa);
+    var old: [4096]u8 = undefined;
+    l.encode(&old);
+    // the header a version-2 build wrote: same magic, version 2
+    std.mem.writeInt(u32, old[@offsetOf(fmt.Head, "version")..][0..4], 2, .little);
+    var nb: [48]u8 = undefined;
+    const old_name = try std.fmt.bufPrint(&nb, "{x}.tfs", .{&old_key});
+    try d.dir.writeFile(io, .{ .sub_path = old_name, .data = &old });
+    var bb: [48]u8 = undefined;
+    const bad_name = try std.fmt.bufPrint(&bb, "{x}.tfs", .{&@as([16]u8, @splat(8))});
+    try d.dir.writeFile(io, .{ .sub_path = bad_name, .data = "not a session file" });
+    var found: std.ArrayList(disk.Disk.Found) = .empty;
+    defer found.deinit(gpa);
+    try d.scan(&found);
+    try testing.expectEqual(@as(usize, 0), found.items.len);
+    try testing.expectEqual(@as(u64, 1), d.stats.old_format);
+    try testing.expectEqual(@as(u64, 1), d.stats.bad);
+    var back: [4096]u8 = undefined;
+    try testing.expectEqualSlices(u8, &old, try d.dir.readFile(io, old_name, &back));
+    try testing.expectError(error.FileNotFound, d.dir.openFile(io, bad_name, .{}));
 }

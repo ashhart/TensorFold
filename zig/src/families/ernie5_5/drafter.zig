@@ -1,0 +1,153 @@
+//! ERNIE 5.5's bundled DSpark as the lane core's drafter: a context a stream, its taps absorbed, a block's drafts held.
+const std = @import("std");
+const cuda = @import("cuda");
+const core = @import("core");
+const lanes = @import("lanes");
+const model = @import("model.zig");
+const dspark = @import("dspark.zig");
+
+const dr = lanes.drafter;
+const Stream = lanes.Stream;
+
+const Entry = struct {
+    ctx: dspark.Context,
+    held: [model.window_rows]u32 = undefined,
+    count: usize = 0,
+};
+
+pub const Drafter = struct {
+    gpa: std.mem.Allocator,
+    x: dspark.Draft,
+    entries: std.AutoHashMapUnmanaged(*Stream, *Entry) = .empty,
+    step_ms: f64 = 0, // a hold's ms over the block's drafts (time): the depth rule prices a block as all of them
+
+    /// A hold on a window of random taps, in ms: the median of 5 after a first (as ernie5_5-dspark times it).
+    pub fn time(out: *Drafter, io: std.Io) !f64 {
+        const m = out.x.m;
+        const c = &m.w.config;
+        const host = try out.gpa.alloc(u16, dspark.window * @as(usize, c.dspark.taps_n) * c.hidden);
+        defer out.gpa.free(host);
+        var prng = std.Random.DefaultPrng.init(0x686f_6c64);
+        for (host) |*h| h.* = core.bf16_round.bits(prng.random().float(f32) * 2 - 1);
+        var taps = try cuda.DeviceBuffer.fromHost(m.d, std.mem.sliceAsBytes(host));
+        defer taps.free();
+        var ctx = try dspark.Context.init(m.d, out.x.w.layers.len, out.x.rows);
+        defer ctx.deinit();
+        try out.x.absorb(&ctx, taps.ptr, 0, dspark.window);
+        var held: [model.window_rows]u32 = undefined;
+        var ms: [6]f64 = undefined;
+        for (&ms) |*t| {
+            try m.s.synchronize();
+            const t0 = std.Io.Clock.awake.now(io);
+            try out.x.block(&ctx, 1, held[0..out.x.rows]);
+            try m.s.synchronize();
+            t.* = @as(f64, @floatFromInt(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds())) / 1e6;
+        }
+        std.mem.sort(f64, ms[1..], {}, std.sort.asc(f64));
+        return ms[3];
+    }
+
+    /// The draft on `m`, whose weights hold it (weights.loadDraft); the target's taps come through the lane core.
+    pub fn init(gpa: std.mem.Allocator, m: *model.Model) !*Drafter {
+        const out = try gpa.create(Drafter);
+        errdefer gpa.destroy(out);
+        out.* = .{ .gpa = gpa, .x = try dspark.Draft.init(gpa, m) };
+        return out;
+    }
+
+    pub fn deinit(out: *Drafter) void {
+        out.x.m.s.synchronize() catch {};
+        var it = out.entries.valueIterator();
+        while (it.next()) |e| {
+            e.*.ctx.deinit();
+            out.gpa.destroy(e.*);
+        }
+        out.entries.deinit(out.gpa);
+        out.x.deinit();
+        out.gpa.destroy(out);
+    }
+
+    pub fn drafter(out: *Drafter) dr.Drafter {
+        return .{ .kind = "DSpark", .ptr = out, .vtable = &.{ .taps = tapsFn, .facts = factsFn, .open = openFn, .absorb = absorbFn, .hold = holdFn, .held = heldFn, .release = releaseFn } };
+    }
+
+    fn cast(ptr: *anyopaque) *Drafter {
+        return @ptrCast(@alignCast(ptr));
+    }
+
+    fn tapsFn(ptr: *anyopaque) []const u32 {
+        const d = &cast(ptr).x.m.w.config.dspark;
+        return d.taps[0..d.taps_n];
+    }
+
+    /// A stream's device bytes: its context, and the target's copy of a window's taps (backend's lane `tap`).
+    pub fn streamBytes(out: *const Drafter) usize {
+        const c = &out.x.m.w.config;
+        const ctx = out.x.w.layers.len * (dspark.window + out.x.rows) * @as(usize, c.hca.head_dim) * 2;
+        return ctx + model.window_rows * @as(usize, c.dspark.taps_n) * c.hidden * 2;
+    }
+
+    fn factsFn(ptr: *anyopaque) dr.Facts {
+        const out = cast(ptr);
+        return .{
+            .depth = @intCast(out.x.rows), // the block's drafts: a verify window of the pending token and them
+            .step_ms = out.step_ms,
+            .fixed_block = true, // every depth runs the same block
+            .stream_bytes = out.streamBytes(),
+            .prefill_warm_last_row = true, // the context reads the prompt's last row's taps alone, not its follow
+        };
+    }
+
+    fn openFn(ptr: *anyopaque, s: *Stream) anyerror!void {
+        const out = cast(ptr);
+        if (out.entries.contains(s)) return error.DSparkStreamAlreadyOpen;
+        try out.entries.ensureUnusedCapacity(out.gpa, 1);
+        const e = try out.gpa.create(Entry);
+        errdefer out.gpa.destroy(e);
+        e.* = .{ .ctx = try dspark.Context.init(out.x.m.d, out.x.w.layers.len, out.x.rows) };
+        out.entries.putAssumeCapacity(s, e);
+    }
+
+    fn releaseFn(ptr: *anyopaque, s: *Stream) void {
+        const out = cast(ptr);
+        if (out.entries.fetchRemove(s)) |kv| {
+            out.x.m.s.synchronize() catch {};
+            kv.value.ctx.deinit();
+            out.gpa.destroy(kv.value);
+        }
+    }
+
+    fn absorbFn(ptr: *anyopaque, items: []const dr.Absorb) anyerror!void {
+        const out = cast(ptr);
+        const c = &out.x.m.w.config;
+        for (items) |item| {
+            const e = out.entries.get(item.stream) orelse return error.DraftStreamUnknown;
+            const f = item.features;
+            if (item.rows != null or f.ready != .none or f.space != .device or f.dtype != .bf16 or
+                f.row_bytes != @as(usize, c.dspark.taps_n) * c.hidden * 2) return error.DraftFeaturesUnsupported;
+            try out.x.absorb(&e.ctx, f.buffer + f.offset, item.start, f.rows);
+            e.count = 0;
+        }
+    }
+
+    fn holdFn(ptr: *anyopaque, items: []const dr.Hold) anyerror!void {
+        const out = cast(ptr);
+        for (items) |item| {
+            const e = out.entries.get(item.stream) orelse return error.DraftStreamUnknown;
+            if (item.lanes != null or item.depth == 0 or item.depth > out.x.rows or item.position != e.ctx.end + 1)
+                return error.DSparkHoldGeometry;
+            try out.x.block(&e.ctx, item.pending, e.held[0..out.x.rows]);
+            e.count = item.depth;
+        }
+    }
+
+    fn heldFn(ptr: *anyopaque, streams: []const *Stream, dest: []const []u32) anyerror!void {
+        const out = cast(ptr);
+        if (streams.len != dest.len) return error.DraftHeldCount;
+        for (streams, dest) |s, d| {
+            const e = out.entries.get(s) orelse return error.DraftStreamUnknown;
+            if (d.len > e.count) return error.DraftHeldFewer;
+            @memcpy(d, e.held[0..d.len]);
+        }
+    }
+};

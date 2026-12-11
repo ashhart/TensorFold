@@ -35,6 +35,29 @@ fn readBf16Row(buf: []const u8, row: usize, stride: usize, n: usize, out: []f64)
     }
 }
 
+/// 2-8 rows in one `matvecDecode` (the multi-row kernel) against each row's one-row launch, byte for byte (#6326).
+pub fn expectRowsEqualSolo(gpu: check.Gpu, k5: *tf5.Kernels, stream: cuda.Stream, w: tf5.DenseWeight, x_bf16: u64, what: []const u8) !void {
+    const a = gpu.gpa;
+    const n: usize = w.n;
+    var dy = try cuda.DeviceBuffer.alloc(gpu.d, 2 * 8 * n * 2);
+    defer dy.free();
+    const got = try a.alloc(u8, 2 * 8 * n * 2);
+    defer a.free(got);
+    defer k5.rows_per_block = null;
+    for ([_]?u32{ null, 2, 3, 8 }) |per_block| for (2..9) |rows| {
+        k5.rows_per_block = per_block;
+        try k5.matvecDecode(stream, w, x_bf16, w.k, dy.ptr, n, rows, 0, false, false);
+        k5.rows_per_block = null;
+        for (0..rows) |r| try k5.matvecDecode(stream, w, x_bf16 + r * w.k * 2, w.k, dy.ptr + (8 + r) * n * 2, n, 1, 0, false, false);
+        try stream.synchronize();
+        try dy.download(0, got);
+        const want = got[8 * n * 2 ..][0 .. rows * n * 2];
+        if (std.mem.indexOfDiff(u8, got[0 .. rows * n * 2], want)) |at| {
+            try check.expect(false, "TFQ5 {s}: {d} rows ({?d} a block) differ from one-row launches at byte {d}", .{ what, rows, per_block, at });
+        }
+    };
+}
+
 pub fn testMixedRowblkParity(
     gpu: check.Gpu,
     k5: *tf5.Kernels,
@@ -171,6 +194,8 @@ pub fn testMixedRowblkParity(
     }
     const req_f8: f64 = if (sm >= 89) 0.994 else 0.99999;
     try check.expect(min_f8 >= req_f8, "TFQ5 mixed prefill fp8: min_cos={d:.6}", .{min_f8});
+
+    try expectRowsEqualSolo(gpu, k5, stream, w, dx_bf16.ptr, "mixed decode");
 
     var col_out: [512]f64 = undefined;
     var row_sum: [512]f64 = @splat(0.0);

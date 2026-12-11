@@ -6,7 +6,8 @@ fn hash(bytes: []const u8) [64]u8 {
     return std.fmt.bytesToHex(h, .lower);
 }
 test "dense serving: owned CUDA images retain their reviewed lane and decode bytes" {
-    try std.testing.expectEqualStrings("adc0f015f08b49e65df25fe17ef2489dd924d8ba6cfccd1f008be5cd1edbd464", &hash(@embedFile("kernels/cuda/experts.cu")));
+    // #6277: warp-major plan_wm kernels; invalid expert IDs skipped as plan_kernel skips them
+    try std.testing.expectEqualStrings("71f363d91179ba067448f01980575686d1a0a00ae1c0ad51ba1c43a8c64b41ac", &hash(@embedFile("kernels/cuda/experts.cu")));
     try std.testing.expectEqualStrings("578e9a607f678f0547aaeb312d18252ea0608bad7fe71bb2d5241d28adf31bac", &hash(@embedFile("kernels/cuda/experts_pack.cu")));
     try std.testing.expectEqualStrings("5f325dc6d8134624b30b5e99c5764f75beb3c344b5f949d38bfaa41bc8dfe5dc", &hash(@embedFile("kernels/cuda/experts_prefill.cu")));
     try std.testing.expectEqualStrings("e5ef9dcce75c478e59e476d2fa8747baee2317bd283b0756f125ea050dad9228", &hash(@embedFile("kernels/cuda/gdn.cu")));
@@ -18,12 +19,12 @@ test "dense serving: owned CUDA images retain their reviewed lane and decode byt
     try std.testing.expectEqualStrings("8780fd710be3ce2f04e53fa1e69eb062809d3bec6391d9bd49983d0588e374d0", &hash(group));
     // #2825 hoists copy addresses before the K loop; #5763: two CTAs for the 2x4 two-stage instance only
     try std.testing.expectEqualStrings("1d2ba21f6340872568ed78ec99de6a1437b31c13a2d85cbe1f6b0421173165eb", &hash(@embedFile("kernels/cuda/qmm_prefill.cu")));
-    // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues
-    try std.testing.expectEqualStrings("7a42deb533fcb6558edb3edc765f3f6f53f7caa63759fc3c618dcdbb40382808", &hash(@embedFile("kernels/cuda/qwen35.cu")));
+    // KIA14 adds all_rows (false keeps selection/arithmetic); #4706 adds TF_QWEN_PDL prologues; #6161 wide merge
+    try std.testing.expectEqualStrings("52e80ad7b28b8824a8a9c0108b3e69fc8384ac499950a2b25a81645e2e05bf06", &hash(@embedFile("kernels/cuda/qwen35.cu")));
     // #1879's bytes: a comment names cuda_scratch.zig, where max_chunks moved; the code is unchanged
     try std.testing.expectEqualStrings("f9e4a040cf219aac8db211df25d264dba390fce4a7e8da45557652c6ff0f28ba", &hash(@embedFile("kernels/cuda/qwen35.cuh")));
-    // 67711a6aa7's bytes: the opt-in DSpine draft kernels (#2633); default serving unchanged
-    try std.testing.expectEqualStrings("df06cb0ef07d12ca2296f7d1691678d0649a148f4abcbb3cb69f0d839e45295c", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
+    // opt-in DSpine (#2633) and LiLiCorr (#5102) draft kernels; default serving unchanged (GB10 sm_121 verified)
+    try std.testing.expectEqualStrings("d86063ba629d0ee545af7e15f689ee6e622fd851e6e331d5e0a1da35e5b7ec10", &hash(@embedFile("kernels/cuda/qwen35_draft.cu")));
     try std.testing.expectEqualStrings("403cf841b89ad61da0818bdad8976ed4b286b3282c8c22df7171921b7e06eb6d", &hash(@embedFile("kernels/cuda/qwen35_keep.cu")));
     try std.testing.expectEqualStrings("d1a379a98cf7504a7ed3b3f2d24c8ab6a39fe5511bcded6449e598ce5c3c79e7", &hash(@embedFile("kernels/cuda/scan_rows.cu")));
 }
@@ -53,5 +54,5 @@ test "dense serving: owned launches and projections retain their reviewed argume
         };
     }
     // The scan, retained-row MTP tap, opt-in TF_QWEN_PDL glue, and schedule-driven norm and mHC launches are pinned.
-    try std.testing.expectEqualStrings("4055cf03c868c4920b5d53990f5a1d3f3ab8ccb846adb70cd15a8cfe83891781", &hash(out.items));
+    try std.testing.expectEqualStrings("d95684647a286ca4a9eaf63148376c2ef2b6683b34fc6728614d5448279435c8", &hash(out.items));
 }

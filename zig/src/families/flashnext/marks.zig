@@ -15,18 +15,31 @@ pub const Slots = struct {
     cs: fz.Buf,
     so: fz.Buf,
     tails: fz.Buf, // [mark][PLE_TAIL rows]: where speed-up mode's pair chunks leave each mark's n-gram tail on both Macs
+    cs_row: usize = fz.CS_ROW,
+    so_row: usize = fz.SO_ROW,
+    wide: usize = fz.WIDE,
 
     pub fn init(r: *fz.Run, linear: usize) !Slots {
-        return .{ .cs = .{ .b = try r.buffer(linear * MARKS * fz.CS_ROW) }, .so = .{ .b = try r.buffer(linear * MARKS * fz.SO_ROW) }, .tails = .{ .b = try r.buffer(MARKS * fz.PLE_TAIL * fz.WIDE * 2) } };
+        const cs_row = r.shape.csRowBytes();
+        const so_row = r.shape.soRowBytes();
+        const wide = r.shape.wide();
+        return .{
+            .cs = .{ .b = try r.buffer(linear * MARKS * cs_row) },
+            .so = .{ .b = try r.buffer(linear * MARKS * so_row) },
+            .tails = .{ .b = try r.buffer(MARKS * fz.PLE_TAIL * wide * 2) },
+            .cs_row = cs_row,
+            .so_row = so_row,
+            .wide = wide,
+        };
     }
     pub fn tail_at(k: Slots, mark: usize) fz.Buf {
-        return .{ .b = k.tails.b, .off = k.tails.off + mark * fz.PLE_TAIL * fz.WIDE * 2 };
+        return .{ .b = k.tails.b, .off = k.tails.off + mark * fz.PLE_TAIL * k.wide * 2 };
     }
     pub fn cs_at(k: Slots, li: usize, mark: usize) fz.Buf {
-        return .{ .b = k.cs.b, .off = k.cs.off + (li * MARKS + mark) * fz.CS_ROW };
+        return .{ .b = k.cs.b, .off = k.cs.off + (li * MARKS + mark) * k.cs_row };
     }
     pub fn so_at(k: Slots, li: usize, mark: usize) fz.Buf {
-        return .{ .b = k.so.b, .off = k.so.off + (li * MARKS + mark) * fz.SO_ROW };
+        return .{ .b = k.so.b, .off = k.so.off + (li * MARKS + mark) * k.so_row };
     }
 };
 

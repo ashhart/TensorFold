@@ -10,6 +10,10 @@ const P = struct {
     const Self = @This();
     pub const Engine = F.engine.Engine(G);
     pub const Drawer = F.cuda_draw.Drawer(C, L, B);
+    pub const DraftKernels = F.cuda_dflash2_kernels.Kernels(C);
+    pub fn draftKernelBytes() usize {
+        return F.cuda_dflash2_kernels.device_bytes;
+    }
     a: std.mem.Allocator,
     driver: C.Driver,
     context: C.Context,
@@ -29,6 +33,13 @@ const P = struct {
         p.storage = .{ .driver = &p.driver, .context = &p.context, .stream = stream };
         return p;
     }
+    pub fn defaultContext(a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const F.Config) usize {
+        if (c.experts > 0) {
+            if (@hasDecl(G, "usesTfp6") and G.usesTfp6(a, io, dir)) return F.serve_context.tfp6_cuda_default;
+            if (F.safetensors_moe.matches(a, io, dir, "qwen4_moe")) return F.serve_context.tfp6_cuda_default;
+        }
+        return c.context;
+    }
     pub fn room(p: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
         var arena: std.heap.ArenaAllocator = .init(a);
         defer arena.deinit();
@@ -36,9 +47,24 @@ const P = struct {
         const pool = try @import("cuda_family_memory.zig").pool(arena.allocator(), io, &p.context, &why) orelse return error.Qwen4MemoryBudget;
         return pool.room(C.usage(false).device);
     }
+    pub fn sharedPool(p: *Self) !bool {
+        return try p.context.attribute(.integrated) != 0;
+    }
+    pub fn pinnedRoom(_: *Self, a: std.mem.Allocator, io: std.Io) !u64 {
+        const memory = @import("cuda_memory.zig");
+        const text = memory.procText(a, io, "/proc/meminfo") orelse return error.Qwen4PinnedBudgetUnavailable;
+        defer a.free(text);
+        const host = try memory.counts(true, .{ .total = 0, .available = 0 }, text);
+        const reserve = try memory.reserveBytes(@import("sys").environment.rawText("TENSORFOLD_MEMORY_RESERVE_GIB"), host.total, true);
+        return host.available -| reserve;
+    }
     const Loader = struct {
         pub fn load(_: @This(), a: std.mem.Allocator, b: *B, c: *const F.Config, problem: *F.Problem) !G {
-            return G.load(a, b, c, problem, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
+            var g = try G.load(a, b, c, problem, .{ .projection = C.kernels.qwen4_projection, .hc_scalar = C.kernels.qwen4_hc, .hc = C.kernels.flashnext_hc, .gdn = C.kernels.qwen4_gdn, .attention = C.kernels.flashnext_attn, .batch = C.kernels.flashnext_batch, .ple = C.kernels.qwen4_ple }, .hf);
+            // TF_PLE_READAHEAD=0 reads PLE rows unadvised; the startup check refuses text other than 0 or 1
+            g.ple_readahead = @import("sys").environment.read(bool, "TF_PLE_READAHEAD", true) catch true;
+            if (F.profile.requested()) |every| g.profile = .{ .every = every };
+            return g;
         }
     };
     pub fn loader(_: *Self) Loader {
@@ -46,6 +72,10 @@ const P = struct {
     }
     pub fn drawer(p: *Self, _: std.mem.Allocator, vocab: usize, rows: usize, streams: usize) !Drawer {
         return Drawer.load(&p.storage, vocab, rows, streams, C.kernels.sample, C.kernels.torch_argmax);
+    }
+    /// --drafter's DFlash2 kernels on the engine's stream; Inkling's images lend top-16 and tiled multi-row bf16 dots.
+    pub fn draftKernels(p: *Self, a: std.mem.Allocator) !*DraftKernels {
+        return DraftKernels.load(a, &p.storage, .{ .draft = C.kernels.qwen4_dflash2, .topk = C.kernels.inkling2_dflash2, .rows = C.kernels.inkling2_rows });
     }
     pub fn healthy(p: *const Self) bool {
         return p.context.healthy();
@@ -74,6 +104,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
         problem.* = why;
         return null;
     }
+    if (F.exl3_checkpoint.matches(gpa, io, o.dir, o.model_type) and !try settings.read(bool, "TF_QWEN4_CUDA_EXL3", false)) {
+        problem.* = "Qwen4 EXL3 on CUDA is opt-in pending full reference logit parity: set TF_QWEN4_CUDA_EXL3=1";
+        return null;
+    }
     if (!C.kernels.available) {
         problem.* = "Qwen4 CUDA requires the embedded native kernel images";
         return null;
@@ -84,11 +118,62 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: Api.Ope
     };
     var p: F.Problem = .{};
     return Native.open(gpa, io, o, &p) catch |err| {
-        problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err) });
+        problem.* = try std.fmt.allocPrint(a, "Qwen4 CUDA refused {s}: {s}{s}", .{ if (p.name().len > 0) p.name() else "native load", @errorName(err), p.fit_hint[0..p.fit_hint_len] });
         return null;
     };
 }
 
 test "slide admission: qwen4_cuda refuses before checkpoint or device access" {
     try @import("slide_open_test.zig").check(open, "CUDA", &.{ "qwen4", "qwen4_text" });
+}
+
+test "Qwen4 EXL3 CUDA admission: default off refuses EXL3 and leaves non-EXL3 untouched" {
+    const sys = @import("sys");
+    const name = "TF_QWEN4_CUDA_EXL3";
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const before: ?[:0]u8 = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (before) |v| {
+            _ = sys.env.setenv(name, v.ptr, 1);
+            std.testing.allocator.free(v);
+        } else _ = sys.env.unsetenv(name);
+    }
+    var exl3_dir = std.testing.tmpDir(.{});
+    defer exl3_dir.cleanup();
+    try exl3_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mul1\"}}" });
+    const exl3_path = try exl3_dir.dir.realPathFileAlloc(io, ".", a);
+    var mia_dir = std.testing.tmpDir(.{});
+    defer mia_dir.cleanup();
+    try mia_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\",\"quantization_config\":{\"quant_method\":\"exl3\",\"codebook\":\"mcg\",\"out_scales\":\"always\",\"bits\":3,\"expert_bpw\":2.6667,\"head_bits\":6,\"mtp_quantized\":true}}" });
+    const mia_path = try mia_dir.dir.realPathFileAlloc(io, ".", a);
+    try std.testing.expect(F.exl3_checkpoint.matches(a, io, mia_path, "qwen4_exp"));
+
+    var bf16_dir = std.testing.tmpDir(.{});
+    defer bf16_dir.cleanup();
+    try bf16_dir.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"model_type\":\"qwen4_moe\"}" });
+    const bf16_path = try bf16_dir.dir.realPathFileAlloc(io, ".", a);
+
+    const exl3_open: Api.Open = .{ .dir = exl3_path, .model_type = "qwen4_exp" };
+    for ([_]?[:0]const u8{ null, "", "0" }) |raw| {
+        if (raw) |v| _ = sys.env.setenv(name, v.ptr, 1) else _ = sys.env.unsetenv(name);
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, a, io, exl3_open, &why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, why, "TF_QWEN4_CUDA_EXL3=1") != null);
+        var plain_why: []const u8 = "";
+        try std.testing.expect((try open(a, a, io, .{ .dir = bf16_path, .model_type = "qwen4" }, &plain_why)) == null);
+        try std.testing.expect(std.mem.indexOf(u8, plain_why, "TF_QWEN4_CUDA_EXL3=1") == null);
+    }
+    _ = sys.env.setenv(name, "2", 1);
+    var bad_why: []const u8 = "";
+    try std.testing.expect((try open(a, a, io, exl3_open, &bad_why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_why, "TF_QWEN4_CUDA_EXL3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bad_why, "opt-in") == null);
+
+    _ = sys.env.setenv(name, "1", 1);
+    var opt_why: []const u8 = "";
+    try std.testing.expect((try open(a, a, io, exl3_open, &opt_why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, opt_why, "TF_QWEN4_CUDA_EXL3=1") == null);
 }

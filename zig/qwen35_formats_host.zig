@@ -248,6 +248,7 @@ fn bf16Prompt(rows: usize) !void {
     e.kit = &kit;
     e.affine.mlp128 = false;
     e.affine.split = null;
+    e.affine.volta = null;
     e.xs = 0;
     e.tables.ptr = 0x100000;
     const x = 0x10000;
@@ -301,6 +302,7 @@ test "format coexistence: disjoint mixer and dense MLP scratch regions share one
     const c = try config(exl3, false, false);
     defer t.allocator.free(c);
     var e: Engine = undefined;
+    e.lp = null;
     e.g = try geo.parse(t.allocator, c);
     e.scratch_buf = .{ .d = undefined, .ptr = 0x200000, .len = 1 << 30 };
     e.scratch_capacity = 0;

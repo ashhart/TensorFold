@@ -48,6 +48,8 @@ fn deepseek(s: *Set) !void {
     try s.rawFrom("deepseek-v41", "experts_exl3", &.{ ks.core_exl3_projection, ks.dsv41.experts_exl3 }, @import("../src/families/deepseek_v41/metal/experts_exl3.zig").text);
     try s.rawFrom("deepseek-v41", "early", &.{ ks.dsv41.keyed, ks.dsv41.early }, ks.dsv41.keyed ++ ks.dsv41.early);
     try s.rawFrom("deepseek-v41", "markov", &.{ ks.dsv41.keyed, ks.dsv41.markov }, ks.dsv41.keyed ++ ks.dsv41.markov);
+    try s.rawFrom("deepseek-v41", "early_filtered", &.{ ks.dsv41.keyed, ks.dsv41.early_filtered }, ks.dsv41.keyed ++ ks.dsv41.early_filtered);
+    try s.raw("deepseek-v41", "dspark_attn", ks.dsv41.dspark_attn);
 }
 
 fn hy4(s: *Set, device: mtl.Device) !void {
@@ -166,12 +168,17 @@ fn inkling2(s: *Set) !void {
     const src = @import("inkling2_metal");
     try s.raw("inkling2", "attention", src.attention);
     try s.raw("inkling2", if (s.units) "prompt_attention" else "prompt_attention_pre_m5", if (s.units) src.prompt_attention else src.prompt_attention_pre_m5);
-    try s.raw("inkling2", if (s.units) "dense_tiled" else "dense_mma", if (s.units) src.dense_tiled else src.dense_mma);
+    try s.raw("inkling2", "dense_tiled", src.dense_tiled);
+    if (!s.units) try s.raw("inkling2", "dense_mma", src.dense_mma);
     inline for (.{ "experts", "experts_mma", "loop", "loop_mma", "tree", "small_ops", "runtime", "sample" }) |name|
         try s.raw("inkling2", name, @field(src, name));
     try s.rawFrom("inkling2", "glue", &.{ ks.inkling2_glue, src.glue }, src.glue);
     try s.raw("inkling2", "tfq3", ks.inkling2_tfq3);
     try s.fragments("inkling2", "vision", src.vision);
+    try s.add("inkling2", "affine4", src.affine4, precise());
     try s.add("inkling2", "inkling2_dflash2", src.inkling2_dflash2, precise());
+    if (s.units) try s.raw("inkling2", "experts_units", src.experts_units);
     try s.raw("inkling2", if (s.units) "inkling2_dspark" else "inkling2_dspark_pre_m5", if (s.units) src.inkling2_dspark else src.inkling2_dspark_pre_m5);
+    if (s.units) try s.raw("inkling2", "inkling2_dspark_units", src.inkling2_dspark_units);
+    try s.raw("inkling2", if (s.units) "inkling2_small_dspark" else "inkling2_small_dspark_pre_m5", if (s.units) src.inkling2_small_dspark else src.inkling2_small_dspark_pre_m5);
 }

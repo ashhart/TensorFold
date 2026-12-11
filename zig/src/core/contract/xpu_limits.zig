@@ -23,10 +23,24 @@ pub const Xe = struct {
     grf_modes: []const u32 = &.{ 128, 256 },
 };
 
-/// BMG-G31 (Arc Pro B70), the one card class the XPU backend serves.
+/// BMG-G31 (Arc Pro B70), the compiled card class whose ocloc usage records every launch carries.
 pub const xe = [_]Xe{
     .{ .name = "bmg-g31", .ocloc_device = "bmg", .pci = 0xe223 },
 };
+
+/// BMG-G21 (Arc Pro B60), shares the BMG Xe2 ocloc image with 20 Xe-cores.
+pub const bmg_g21: Xe = .{ .name = "bmg-g21", .ocloc_device = "bmg", .pci = 0xe211, .xe_cores = 20 };
+
+/// Every live Battlemage card class checked by gate 5, selected by PCI device id.
+pub const live_xe = [_]Xe{ xe[0], bmg_g21 };
+
+/// Select the live gate-5 card row matching a device PCI id, or null if unregistered.
+pub fn selectLiveXe(pci: u32) ?Xe {
+    for (live_xe) |row| {
+        if (row.pci == pci) return row;
+    }
+    return null;
+}
 
 /// Gen12LP (Iris Xe, 12 subslices of 8 EUs, 128 GRF only), outside `xe`: only Qwen3-ASR's SPIR-V images serve it.
 pub const gen12lp: Xe = .{
@@ -288,4 +302,31 @@ test "a launch inside the row passes; each planted excess is named" {
     try std.testing.expectEqual(@as(usize, 1), try xpu(off, usage, t, &out, a));
     const none = XpuUsage{};
     try std.testing.expect(try xpu(ok, none, t, &out, a) >= 1);
+}
+
+test "selectLiveXe matches Arc Pro B70 (0xe223) and B60 (0xe211) and checks liveRow for each" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+
+    const b70 = selectLiveXe(0xe223) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("bmg-g31", b70.name);
+    try std.testing.expectEqual(@as(u32, 32), b70.xe_cores);
+
+    const b60 = selectLiveXe(0xe211) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("bmg-g21", b60.name);
+    try std.testing.expectEqual(@as(u32, 20), b60.xe_cores);
+
+    try std.testing.expect(selectLiveXe(0xdead) == null);
+
+    const b60_dev = Device{
+        .deviceId = 0xe211,
+        .numEUsPerSubslice = 8,
+        .numThreadsPerEU = 8,
+        .physicalEUSimdWidth = 16,
+        .numSlices = 5,
+        .numSubslicesPerSlice = 4,
+    };
+    try std.testing.expectEqual(@as(usize, 0), try liveRow(b60_dev, b60, &out, a));
+    try std.testing.expectEqual(@as(usize, 2), try liveRow(b60_dev, b70, &out, a));
 }

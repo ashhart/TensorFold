@@ -6,8 +6,9 @@ const tf = @import("tensorfold");
 const fl = tf.llama;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const cache_room = api.cache_room;
 const mem_ctrl = @import("memory_controller.zig");
-
+const metal_admit = @import("metal_admit.zig");
 const Host = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -43,11 +44,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const model = fl.Model.load(gpa, io, o.dir) catch |err| {
-        problem.* = switch (err) {
-            error.LlamaNeedsTensorUnits => "the native Llama engine needs Metal 4 tensor units (an M5 or later) for its prompt GEMM and attention: this Mac's GPU (M1 to M4) has none",
-            error.UnqualifiedLlamaCheckpoint => try std.fmt.allocPrint(a, "the native Llama engine serves only the checkpoints checked against Hugging Face ({s}): this llama checkpoint's geometry is not one of them", .{qualifiedNames(.served)}),
-            else => try std.fmt.allocPrint(a, "the native Llama engine cannot load this checkpoint ({s})", .{@errorName(err)}),
-        };
+        problem.* = try loadRefusal(a, err);
         return null;
     };
     errdefer model.deinit();
@@ -68,7 +65,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         }
         // a smaller Llama on the model's tokens, its commands on the model's queue (one residency set for both)
         const dm = fl.Model.loadOn(gpa, io, dir, model.queue) catch |err| {
-            problem.* = if (err == error.UnsupportedLlamaPrecision)
+            problem.* = if (err == error.UnsupportedLlamaPrecision or quantized(gpa, io, dir))
                 try std.fmt.allocPrint(a, "--drafter: {s} is a quantized checkpoint; a Llama drafter is served from its bf16 release as published", .{dir})
             else
                 try std.fmt.allocPrint(a, "--drafter: the native Llama engine cannot load {s} ({s}); it takes a smaller Llama checkpoint on the served model's tokenizer", .{ dir, @errorName(err) });
@@ -97,12 +94,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     const budget = fl.budget.caches(ram, model.device.maxWorkingSet(), text, model.residentBytes() + scratch) catch {
         if (drafter_model) |dm| dm.deinit();
         model.deinit();
-        problem.* = "LLAMA_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0, or unset it for 75% of RAM";
+        problem.* = "LLAMA_LOAD_LIMIT_GB is not a load limit: give a number of GB above 0 and at most this Mac's RAM, or unset it for 75% of RAM";
         return null;
     };
-    const streams: u32 = @max(o.lanes, 1);
-    const drafted: ?fl.budget.Drafted = if (drafter_model) |dm| .{ .c = &dm.config, .streams = streams } else null;
-    const fits = fl.budget.longestWith(&model.config, drafted, budget, most);
+    const fits = if (drafter_model) |dm| longestWindow(&model.config, &dm.config, budget, most, o) else fl.budget.longest(&model.config, budget, most);
     const window: i64 = o.context orelse @intCast(fits);
     if (window < 1 or window > fits) {
         problem.* = try std.fmt.allocPrint(a, "--context {d}: this Mac's Llama caches fit {d} tokens under its load limit (75% of RAM, or LLAMA_LOAD_LIMIT_GB){s}", .{ window, fits, if (drafter_model != null) ", the drafter's caches and trained window counted" else "" });
@@ -110,6 +105,13 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         model.deinit(); // after the message, so a failed allocation leaves the model to the errdefer
         return null;
     }
+    var per_stream: u64 = @intCast(fl.state.cacheBytes(&model.config, @intCast(window + 1)));
+    if (drafter_model) |dm| per_stream += @intCast(fl.state.cacheBytes(&dm.config, @intCast(window + fl.state.window_rows)));
+    const streams = try admitStreams(a, per_stream, budget, o, @intCast(window), problem) orelse {
+        if (drafter_model) |dm| dm.deinit();
+        model.deinit();
+        return null;
+    };
     std.log.info("llama: {d:.1} GiB for caches, context up to {d} tokens", .{ @as(f64, @floatFromInt(budget)) / (1 << 30), window });
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
@@ -135,7 +137,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = o.lanes, .context_window = @intCast(window), .prefill_step = fl.state.prompt_rows, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = fl.state.prompt_rows, .structures = true, .logprobs = true });
     h.cache = null;
     h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
     if (h.cache_cap > 0) {
@@ -145,7 +147,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = fitCache };
+        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
     }
     errdefer if (h.cache) |*store| store.deinit();
     try fl.residency.hold(h);
@@ -175,6 +177,18 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
+/// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
+fn loadRefusal(a: std.mem.Allocator, err: anyerror) ![]const u8 {
+    return switch (err) {
+        error.LlamaNeedsTensorUnits => "the native Llama engine needs Metal 4 tensor units (an M5 or later) for its prompt GEMM and attention: this Mac's GPU (M1 to M4) has none",
+        error.UnqualifiedLlamaCheckpoint => try std.fmt.allocPrint(a, "the native Llama engine serves only the checkpoints checked against Hugging Face ({s}): this llama checkpoint's geometry is not one of them", .{qualifiedNames(.served)}),
+        error.UnsupportedLlamaSlidingWindow => "this Mistral checkpoint attends through a sliding window (config.json's sliding_window): the native Llama engine attends to every key, so it serves Mistral checkpoints whose sliding_window is null",
+        error.UnsupportedLlamaTables => "this MLX conversion stores float16 scales and biases: the native Llama engine reads MLX affine weights with bf16 tables as stored, and float16 ones do not narrow to bf16 without loss; serve the bf16 release, or an MLX conversion made in bfloat16",
+        error.LlamaHeadNotTied => "config.json ties the head to the embedding table (tie_word_embeddings), but the checkpoint also stores lm_head.weight: one of them is wrong",
+        else => try std.fmt.allocPrint(a, "the native Llama engine cannot load this checkpoint ({s})", .{@errorName(err)}),
+    };
+}
+
 /// The names of the checkpoints qualified for `role`, comma-separated.
 fn qualifiedNames(comptime role: fl.config.Role) []const u8 {
     comptime var names: []const u8 = "";
@@ -184,10 +198,28 @@ fn qualifiedNames(comptime role: fl.config.Role) []const u8 {
     return names;
 }
 
+fn admitStreams(a: std.mem.Allocator, per_stream: u64, left: u64, o: api.Open, window: u64, problem: *[]const u8) !?u32 {
+    return metal_admit.streams(a, "llama", per_stream, left, o, window, problem);
+}
+
+fn longestWindow(c: *const fl.config.Config, dc: *const fl.config.Config, budget: u64, most: usize, o: api.Open) usize {
+    const drafted: fl.budget.Drafted = .{ .c = dc, .streams = 1 };
+    if (!o.lanes_fixed or o.context != null) return fl.budget.longestWith(c, drafted, budget, most);
+    // A fixed default needs every target+drafter pair and every other lane's pool byte.
+    const pairs: u64 = @max(o.lanes, 1);
+    return fl.budget.longestWith(c, drafted, (budget -| (pairs - 1)) / pairs, most);
+}
+
 /// --drafter's refusal for a target its drafts were not measured to pay for (Nanbeige4.3-33B-INT4 on the M5 Ultra).
 fn undrafted(a: std.mem.Allocator, q: *const fl.config.Qualified) !?[]const u8 {
     if (q.drafted) return null;
     return try std.fmt.allocPrint(a, "--drafter: {s} is served without a drafter: its drafts were measured slower than decoding without them; serve it without --drafter", .{q.name});
+}
+
+/// Whether `dir`'s config.json names quantized weights (MLX's or compressed-tensors'); an unreadable one does not.
+fn quantized(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+    const c = fl.config.Config.load(gpa, io, dir) catch return false;
+    return c.weights != .bf16;
 }
 
 /// --drafter's directory when drafts are on; one width (bf16 as published), so --drafter-bits is unread, as in Gemma 4.
@@ -204,43 +236,6 @@ fn drafterRefusal(a: std.mem.Allocator, dir: []const u8, target: *const fl.confi
     if (!same) return try std.fmt.allocPrint(a, "--drafter: {s} does not share the model's tokens (vocabulary {d} against {d}, or other end tokens); a drafter is a smaller Llama on the served model's tokenizer", .{ dir, drafter.vocab, target.vocab });
     return null;
 }
-
-/// Metal.room's fit: the kept states' budget is what the streams leave, at most the cap; the least valuable go first.
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    const store = if (h.cache) |*owned| owned else return;
-    store.budget = @min(h.cache_cap, bytes);
-    const Left = struct {
-        s: *const api.prompt_cache.Store,
-        pub fn fits(l: @This()) bool {
-            return l.s.held <= l.s.budget;
-        }
-    };
-    _ = store.giveBack(restoring, prompt, Left{ .s = store });
-}
-
-const CacheFixture = struct {
-    live: usize = 0,
-    fn bytes(_: *anyopaque, at: u32) u64 {
-        return 100 + at;
-    }
-    fn save(ptr: *anyopaque, _: ?*anyopaque, at: u32) !api.prompt_cache.Saved {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        const held = try std.testing.allocator.create(u32);
-        held.* = at;
-        self.live += 1;
-        return held;
-    }
-    fn restore(_: *anyopaque, _: ?*anyopaque, _: api.prompt_cache.Saved) !void {}
-    fn drop(ptr: *anyopaque, saved: api.prompt_cache.Saved) void {
-        const self: *@This() = @ptrCast(@alignCast(ptr));
-        std.testing.allocator.destroy(@as(*u32, @ptrCast(@alignCast(saved))));
-        self.live -= 1;
-    }
-    fn snapshots(self: *@This()) api.prompt_cache.Snapshots {
-        return .{ .ptr = self, .vtable = &.{ .bytes = bytes, .save = save, .restore = restore, .drop = drop } };
-    }
-};
 
 test "llama host: the default options serve the drafter, whatever --drafter-bits holds" {
     const plain: api.Open = .{ .dir = "m", .model_type = "llama", .drafter = "d" };
@@ -267,48 +262,89 @@ test "llama host: --drafter is refused by name for Nanbeige4.3-33B-INT4 and serv
     }
 }
 
+test "llama host: a sliding window, float16 MLX tables and a stored head beside a tied one are refused by name" {
+    const a = std.testing.allocator;
+    const cases = .{
+        .{ error.UnsupportedLlamaSlidingWindow, "sliding_window is null" },
+        .{ error.UnsupportedLlamaTables, "float16 scales and biases" },
+        .{ error.LlamaHeadNotTied, "also stores lm_head.weight" },
+        .{ error.LlamaNeedsTensorUnits, "Metal 4 tensor units" },
+    };
+    inline for (cases) |c| try std.testing.expect(std.mem.indexOf(u8, try loadRefusal(a, c[0]), c[1]) != null);
+    const unqualified = try loadRefusal(a, error.UnqualifiedLlamaCheckpoint);
+    defer a.free(unqualified);
+    try std.testing.expect(std.mem.indexOf(u8, unqualified, "(Nanbeige4.3-33B, Nanbeige4.3-33B-INT4)") != null);
+    const other = try loadRefusal(a, error.UnsupportedLlamaRotary);
+    defer a.free(other);
+    try std.testing.expectEqualStrings("the native Llama engine cannot load this checkpoint (UnsupportedLlamaRotary)", other);
+}
+
 test "llama host: cache callback updates the owned store rather than a temporary value" {
-    var f: CacheFixture = .{};
-    var h: Host = undefined;
-    h.cache_cap = 500;
-    h.cache = api.prompt_cache.Store.init(std.testing.allocator, f.snapshots(), .{ .min_prompt = 0 }, 500);
-    defer h.cache.?.deinit();
-    fitCache(&h, 200, null, &.{});
-    try std.testing.expectEqual(@as(u64, 200), h.cache.?.budget);
-    fitCache(&h, 800, null, &.{});
-    try std.testing.expectEqual(@as(u64, 500), h.cache.?.budget);
+    try cache_room.expectUpdatesOwnedStore(Host);
 }
 
 test "llama host: cache callback evicts from the real store and preserves the restored entry" {
-    var f: CacheFixture = .{};
-    var h: Host = undefined;
-    h.cache_cap = 1000;
-    h.cache = api.prompt_cache.Store.init(std.testing.allocator, f.snapshots(), .{ .min_prompt = 0 }, 1000);
-    defer h.cache.?.deinit();
-    const store = &h.cache.?;
-    try std.testing.expect(store.keep(&.{ 1, 1, 1, 1, 9 }, 4, null, &.{}, &.{}));
-    try std.testing.expect(store.keep(&.{ 2, 2, 2, 2, 2, 2, 9 }, 6, null, &.{}, &.{}));
-    try std.testing.expectEqual(@as(u64, 210), store.held);
-    const kept = store.entries.items[0].saved;
-    fitCache(&h, 110, kept, &.{ 1, 1, 1, 1, 9 });
-    try std.testing.expectEqual(@as(u64, 110), store.budget);
-    try std.testing.expectEqual(@as(u64, 104), store.held);
-    try std.testing.expectEqual(@as(usize, 1), store.entries.items.len);
-    try std.testing.expect(store.entries.items[0].saved == kept);
-    try std.testing.expectEqual(@as(usize, 1), f.live);
-    try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
-    fitCache(&h, 110, kept, &.{ 1, 1, 1, 1, 9 });
-    try std.testing.expectEqual(@as(u64, 1), store.counts.evicted);
-    fitCache(&h, 0, null, &.{});
-    try std.testing.expectEqual(@as(u64, 0), store.held);
-    try std.testing.expectEqual(@as(usize, 0), store.entries.items.len);
-    try std.testing.expectEqual(@as(usize, 0), f.live);
-    try std.testing.expectEqual(@as(u64, 2), store.counts.evicted);
+    try cache_room.expectEvictsAndPreservesRestored(Host);
 }
 
 test "llama host: cache callback with no configured cache leaves no state to mutate" {
-    var h: Host = undefined;
-    h.cache = null;
-    fitCache(&h, 0, null, &.{});
-    try std.testing.expect(h.cache == null);
+    try cache_room.expectNoConfiguredCache(Host);
+}
+
+test "llama host: automatic 64 fits cache memory before advertisement" {
+    const a = std.testing.allocator;
+    const per_stream: u64 = 3 << 30;
+    const left: u64 = 10 << 30;
+    var why: []const u8 = "";
+    const auto: api.Open = .{ .dir = "", .model_type = "llama", .lanes = 64 };
+    try std.testing.expectEqual(@as(?u32, 3), try admitStreams(a, per_stream, left, auto, 8192, &why));
+    var three = auto;
+    three.lanes = 3;
+    three.lanes_fixed = true;
+    try std.testing.expectEqual(@as(?u32, 3), try admitStreams(a, per_stream, left, three, 8192, &why));
+    var fixed = auto;
+    fixed.lanes_fixed = true;
+    try std.testing.expectEqual(@as(?u32, null), try admitStreams(a, per_stream, left, fixed, 8192, &why));
+    defer a.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "--parallel 64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "; 3 fit") != null);
+}
+
+test "llama host: drafted window prices one stream before automatic lanes are fitted" {
+    const c: fl.config.Config = .{ .hidden = 256, .intermediate = 512, .layers = 2, .heads = 4, .kv_heads = 2, .vocab = 1024, .eps = 0.00001, .theta = 10000, .context = 4096 };
+    const one: fl.budget.Drafted = .{ .c = &c, .streams = 1 };
+    const sixty_four: fl.budget.Drafted = .{ .c = &c, .streams = 64 };
+    const budget = fl.budget.needed(&c, one, 4096);
+    try std.testing.expect(fl.budget.needed(&c, sixty_four, 4096) > budget);
+    const auto: api.Open = .{ .dir = "", .model_type = "llama", .lanes = 64 };
+    try std.testing.expectEqual(@as(usize, 4096), longestWindow(&c, &c, budget, 4096, auto));
+}
+
+test "llama host: explicit 13 omitted context admits every pair at the default window" {
+    const a = std.testing.allocator;
+    const c: fl.config.Config = .{ .hidden = 256, .intermediate = 512, .layers = 2, .heads = 4, .kv_heads = 2, .vocab = 1024, .eps = 0.00001, .theta = 10000, .context = 4096 };
+    const fixed: api.Open = .{ .dir = "", .model_type = "llama", .lanes = 13, .lanes_fixed = true };
+    const short: usize = 256;
+    const short_pair = fl.state.cacheBytes(&c, short + 1) + fl.state.cacheBytes(&c, short + fl.state.window_rows);
+    const exact_budget = 13 * @as(u64, @intCast(short_pair)) + 12;
+    const one: fl.budget.Drafted = .{ .c = &c, .streams = 1 };
+    const one_pair_max = fl.budget.longestWith(&c, one, exact_budget, 4096);
+    try std.testing.expect(one_pair_max > short);
+    const window = longestWindow(&c, &c, exact_budget, 4096, fixed);
+    const pair = fl.state.cacheBytes(&c, window + 1) + fl.state.cacheBytes(&c, window + fl.state.window_rows);
+    var why: []const u8 = "";
+    defer if (why.len > 0) a.free(why);
+    const admitted = try admitStreams(a, @intCast(pair), exact_budget, fixed, @intCast(window), &why);
+    try std.testing.expectEqual(@as(?u32, 13), admitted);
+    try std.testing.expectEqual(short, window);
+    const lower_budget = exact_budget - 1;
+    const lower_window = longestWindow(&c, &c, lower_budget, 4096, fixed);
+    try std.testing.expectEqual(@as(usize, 255), lower_window);
+    const lower_pair = fl.state.cacheBytes(&c, lower_window + 1) + fl.state.cacheBytes(&c, lower_window + fl.state.window_rows);
+    const lower_admitted = try admitStreams(a, @intCast(lower_pair), lower_budget, fixed, @intCast(lower_window), &why);
+    try std.testing.expectEqual(@as(?u32, 13), lower_admitted);
+    var explicit = fixed;
+    explicit.context = @intCast(short);
+    try std.testing.expect((try admitStreams(a, @intCast(short_pair), lower_budget, explicit, short, &why)) == null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "--parallel 13") != null);
 }

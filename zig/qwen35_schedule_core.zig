@@ -1,4 +1,5 @@
 //! Types checkpoint_metal needs in this test module; no file loading is part of the recording fixture.
+pub const row_projection = @import("src/core/row_projection.zig"); // the scalar twin of the 2B's 1-2 row passes
 pub const safetensors = struct {
     pub const max_rank = 5;
     pub const DType = enum {

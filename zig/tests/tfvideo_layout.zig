@@ -6,7 +6,9 @@ const video = @import("tfvideo");
 pub fn main(init: std.process.Init) !void {
     const a = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const missing = args.len == 2 and std.mem.eql(u8, args[1], "missing-symbol");
+    const scenario = if (args.len == 2) args[1] else "";
+    const missing = std.mem.eql(u8, scenario, "missing-symbol");
+    const old_library = std.mem.eql(u8, scenario, "no-encoder");
     const exe = try std.process.executableDirPathAlloc(init.io, a);
     defer a.free(exe);
     var direct: [std.fs.max_path_bytes]u8 = undefined;
@@ -34,4 +36,10 @@ pub fn main(init: std.process.Init) !void {
     var sink: Sink = .{};
     try v.frames(&.{0}, &sink);
     try std.testing.expect(sink.seen);
+    // A library from before the encoder slice still decodes; only the encoder lookup says it is missing.
+    if (old_library) {
+        try std.testing.expectError(error.EncoderUnavailable, video.Encoder.open(.{ .width = 2, .height = 2, .fps_num = 1 }));
+        return;
+    }
+    try std.testing.expectError(error.NoEncoder, video.Encoder.open(.{ .width = 2, .height = 2, .fps_num = 1 }));
 }

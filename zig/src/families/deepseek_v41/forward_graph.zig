@@ -4,6 +4,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const calls = @import("block_calls.zig");
 const block = @import("block.zig");
+const block_stage = @import("block_stage.zig");
 const run = @import("run.zig");
 const graphs = @import("graphs.zig");
 const hooks = @import("forward_hooks.zig");
@@ -54,8 +55,11 @@ pub fn graphedWindow(f: *Forward, ids: []const u32) !bool {
     const limit: u64 = @intCast(f.opts.limit);
     if (n > g.rows_max or f.slot.pos + n > limit) return false;
     const key: graphs.Key = .{ .rows = n, .ctx = graphs.bucketOf(f.slot.pos + n - 1, g.settings.bucket, g.settings.grow) };
-    const cs = try g.program(f, key);
+    const prog = try g.program(f, key);
+    const cs = prog.calls;
     if (graphs.audit(cs) != null) return false;
+    g.front_boundary = prog.boundary;
+    g.front_candidates = prog.candidates;
     const r = f.runner;
     f.ids = ids;
     f.slot.pending = .{ .start = f.slot.pos, .n = n };
@@ -127,6 +131,12 @@ pub fn fingerprint(f: *const Forward, g: *const Graphed) u64 {
 
 /// The graphed path's state: the cache, window statics, Engram stages, programs by key (emitted at the bucket's end).
 pub const Graphed = struct {
+    pub const Program = struct {
+        calls: []const calls.Call,
+        boundary: ?block_stage.StageBoundary = null,
+        candidates: ?calls.Tensor = null,
+    };
+
     gpa: std.mem.Allocator,
     settings: graphs.Settings,
     rows_max: u32,
@@ -135,8 +145,10 @@ pub const Graphed = struct {
     cache: graphs.Cache,
     statics: graphs.Statics,
     stages: std.ArrayList(graphs.EngramStage) = .empty,
-    programs: std.AutoHashMapUnmanaged(graphs.Key, []const calls.Call) = .empty,
+    programs: std.AutoHashMapUnmanaged(graphs.Key, Program) = .empty,
     current: []const calls.Call = &.{},
+    front_boundary: ?block_stage.StageBoundary = null,
+    front_candidates: ?calls.Tensor = null,
     /// the calls of `current` the graph body issues (TF_DSV41_ROUND_GRAPH's `split`: the head's, then the tail's)
     span: [2]usize = .{ 0, 0 },
     split: ?ft.RoundGraph = null,
@@ -213,12 +225,17 @@ pub const Graphed = struct {
     }
 
     /// The key's calls, emitted once (forward's arena) at the start that puts the window's end at its bucket's end.
-    fn program(g: *Graphed, f: *Forward, key: graphs.Key) ![]const calls.Call {
-        if (g.programs.get(key)) |cs| return cs;
+    fn program(g: *Graphed, f: *Forward, key: graphs.Key) !Program {
+        if (g.programs.get(key)) |p| return p;
         const a = f.arena.allocator();
         const start = graphs.emitStart(key.rows, key.ctx, g.settings, @intCast(f.opts.limit));
-        const cs = try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), key.rows, start, true);
-        try g.programs.put(g.gpa, key, cs);
-        return cs;
+        const prog: Program = if (f.front_stage) blk: {
+            const sw = try block_stage.emitFront(a, f.cfg, f.widths, f.opts, key.rows, start);
+            break :blk .{ .calls = sw.calls, .boundary = sw.output, .candidates = sw.candidates };
+        } else .{
+            .calls = try block.emit(a, f.cfg, f.widths, f.opts, try f.backbone(a), key.rows, start, true),
+        };
+        try g.programs.put(g.gpa, key, prog);
+        return prog;
     }
 };

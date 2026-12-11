@@ -1,6 +1,8 @@
 //! The CUDA Qwen3.5 family's refusals in words: its open's, then a running engine's requests'.
 const decide = @import("cuda_decide.zig");
 const sm110_modes = @import("cuda_sm110_modes.zig");
+const sm70_modes = @import("cuda_sm70_modes.zig");
+const stage = @import("stage").served;
 
 /// A request this engine refuses, in words, or with no engine (null) its open; null: none of its own.
 pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
@@ -25,9 +27,10 @@ pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.QwenKvHostParallel => "TF_QWEN_KV_HOST supports one stream: set --parallel 1",
         error.QwenKvHostNeedsPages => "TF_QWEN_KV_HOST keeps the KV pages in pinned host memory: set TF_QWEN_KV_PAGES (with TF_QWEN_KV_PAGES_ALL=1 for a single stream) so there are pages to place",
         error.UnsupportedQwenVision => "--vision: this checkpoint's image tower or text M-RoPE is not one the CUDA engine reads",
-        else => sm110_modes.explain(err),
+        else => sm110_modes.explain(err) orelse sm70_modes.explain(err) orelse stage.explain(err),
     };
     return switch (err) {
+        error.SenseNovaDrafter, error.NoLoopMtpFile, error.LoopTapInsideMhc => decide.explain(err),
         error.InvalidQwenPrompt => "the prompt and its reply exceed this server's context window: shorten it or lower max_tokens",
         error.MtpDoesNotFit => "the MTP drafter's resident weights, conversion staging, scratch, and calibration context exceed the remaining CUDA budget; free device memory or lower --context",
         error.MtpMemorySizeOverflow => "the MTP drafter's CUDA allocation estimate overflowed; this checkpoint geometry cannot be admitted safely",
@@ -42,6 +45,6 @@ pub fn explain(ctx: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ScratchCapacityExceeded => "this forward exceeds the Qwen3.5 CUDA scratch rows reserved at startup; restart with a larger --context",
         error.PromptInt8CapacityExceeded => "this prompt exceeds the Qwen3.5 INT8 workspace reserved at startup; restart with a larger --context",
         error.ScratchGrowFailed => "the GPU could not allocate the Qwen3.5 CUDA scratch workspace during startup; lower --context and restart",
-        else => null,
+        else => stage.explain(err),
     };
 }

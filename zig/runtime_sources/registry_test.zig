@@ -90,3 +90,18 @@ test "Metal runtime source registry: both TP synchronization libraries retain id
         try expectEvery(set, tp.host_source);
     }
 }
+
+test "Metal runtime source registry: Dory prompt attention has a sliding ring for every RAM tier" {
+    const dm = @import("../src/families/dory/metal_model.zig");
+    const st = @import("../src/families/dory/metal_state.zig");
+    const c = @import("models.zig").dory_config;
+    for ([_]bool{ false, true }) |units| {
+        var arena: std.heap.ArenaAllocator = .init(t.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const device = mtl.Device{ .units = units, .gen = if (units) 17 else 13 };
+        const set = try inventory.generate(a, units, device.gen);
+        try expectEvery(set, try dm.attentionSource(device, a, c, 0, false));
+        for (st.prompt_row_tiers) |rows| try expectEvery(set, try dm.attentionSource(device, a, c, st.slidingRing(c.window, rows), true));
+    }
+}

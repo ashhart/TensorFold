@@ -90,6 +90,8 @@ pub const Pair = struct {
     benchmark_allocator: ?std.mem.Allocator = null,
     rank: u32,
     peer: u32,
+    /// One Mac, no link: `part` slots fold locally and every wait is a no-op.
+    solo: bool = false,
     l: Layout,
     ep: *fabric.mcdma.Endpoint,
     rd: fabric.rdma.Rdma,
@@ -147,13 +149,47 @@ pub const Pair = struct {
         return p;
     }
 
+    /// One Mac, no link: the exchange slots stage in a private buffer and `addRms`/`argmax` fold them locally.
+    pub fn initSolo(gpa: std.mem.Allocator, device: mtl.Device, bytes: usize) !*Pair {
+        const l: Layout = .{ .slot = pages(bytes) };
+        const lib_m = try mtl.Library.fromSource(device, sources.core_pair, mtl.CompileOptions.mlx());
+        defer lib_m.deinit();
+        const p = try gpa.create(Pair);
+        p.* = .{
+            .benchmark_allocator = gpa,
+            .rank = 0,
+            .peer = 0,
+            .solo = true,
+            .l = l,
+            .ep = undefined,
+            .rd = undefined,
+            .win = &.{},
+            .wbuf = try device.buffer(l.window(), mtl.ResourceOptions.private | mtl.ResourceOptions.untracked),
+            .add_rms = try mtl.Pipeline.init(device, lib_m, "pair_solo_add_rms", false),
+            .argmax_pipe = try mtl.Pipeline.init(device, lib_m, "pair_solo_argmax", false),
+            .pick_pipe = undefined,
+            .bytes = try gpa.alloc(u32, JOBS),
+        };
+        return p;
+    }
+
+    /// The world's size: the linked pair, or this one Mac.
+    pub fn ranks(p: *const Pair) u32 {
+        return if (p.solo) 1 else 2;
+    }
+
     /// Rank 0 tells rank 1 it is done (its `next` returns null); then the sending thread and the link close.
     pub fn deinit(p: *Pair) void {
-        if (p.rank == 0 and !p.failed.load(.acquire)) p.send(0, &.{}) catch {};
-        p.rd.flush() catch {};
-        p.stop.store(true, .release);
-        if (p.thread) |t| t.join();
-        p.ep.deinit();
+        if (p.solo) {
+            p.wbuf.deinit();
+            if (p.benchmark_allocator) |a| a.free(p.bytes);
+        } else {
+            if (p.rank == 0 and !p.failed.load(.acquire)) p.send(0, &.{}) catch {};
+            p.rd.flush() catch {};
+            p.stop.store(true, .release);
+            if (p.thread) |t| t.join();
+            p.ep.deinit();
+        }
         if (p.benchmark_allocator) |a| if (p.benchmark_group) |b| a.free(b);
     }
 
@@ -166,6 +202,7 @@ pub const Pair = struct {
 
     /// GPU waits that gave up (a peer that never answered): nonzero means the run is invalid.
     pub fn gaveUp(p: *const Pair) u32 {
+        if (p.solo) return 0;
         return @atomicLoad(u32, p.word32(p.l.sync() + 16 * 4), .acquire);
     }
 
@@ -182,9 +219,19 @@ pub const Pair = struct {
         return x;
     }
 
-    /// After `part()` was written: send it, wait for the peer's, h += rank 0's + rank 1's, y = rms(h) w.
+    /// After `part()` was written: send it, wait for the peer's, h += the parts (solo folds its own), y = rms(h) w.
     pub fn addRms(p: *Pair, e: mtl.ComputeEncoder, h: Ref, w: Ref, y: Ref, rows: u32, width: u32, eps: f32) void {
         const x = p.queue(@as(usize, rows) * width * 4);
+        if (p.solo) {
+            e.setPipeline(p.add_rms);
+            e.setValue(PairRows{ .width = width, .stride = width, .rank = p.rank, .x = x, .eps = eps }, 0);
+            e.setBuffer(p.wbuf, p.l.send(x), 1);
+            e.setBuffer(h.buf, h.off, 2);
+            e.setBuffer(w.buf, w.off, 3);
+            e.setBuffer(y.buf, y.off, 4);
+            e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
+            return;
+        }
         e.setPipeline(p.add_rms);
         e.setBuffer(p.wbuf, p.l.sync(), 0);
         e.setBuffer(p.wbuf, p.l.flags() + FLAG, 1);
@@ -197,9 +244,17 @@ pub const Pair = struct {
         e.dispatchGroups(.{ .width = rows }, .{ .width = 256 });
     }
 
-    /// Each row's pick over both Macs' logits (this one's n columns from id lo, row stride `stride`) into picks.
+    /// Each row's pick over the world's logits (this one's n columns from id lo, row stride `stride`) into picks.
     pub fn argmax(p: *Pair, e: mtl.ComputeEncoder, logits: Ref, stride: u32, lo: u32, n: u32, rows: u32, picks: Ref) void {
         const x = p.queue(@as(usize, rows) * 8);
+        if (p.solo) {
+            e.setPipeline(p.argmax_pipe);
+            e.setBuffer(logits.buf, logits.off, 0);
+            e.setValue([4]u32{ stride, lo, n, 0 }, 1);
+            e.setBuffer(picks.buf, picks.off, 2);
+            e.dispatchGroups(.{ .width = rows }, .{ .width = 1024 });
+            return;
+        }
         e.setPipeline(p.argmax_pipe);
         e.setBuffer(logits.buf, logits.off, 0);
         e.setValue([4]u32{ stride, lo, n, 0 }, 1);
@@ -218,7 +273,7 @@ pub const Pair = struct {
 
     /// Rank 0: command `kind` (never 0, which ends rank 1's loop) and its words, once rank 1 took the one before.
     pub fn send(p: *Pair, kind: u32, words: []const u32) !void {
-        if (p.rank != 0) return error.FollowsPeer;
+        if (p.rank != 0 or p.solo) return error.FollowsPeer;
         if (words.len > command_words) return error.CommandTooLong;
         raise();
         try p.reach(p.l.flags() + CMD_ACK, p.cmd, .deadline);
@@ -232,6 +287,7 @@ pub const Pair = struct {
 
     /// Rank 1: rank 0's next command's words into `out` and its kind; null once rank 0 is done or this Mac stops.
     pub fn next(p: *Pair, gpa: std.mem.Allocator, out: *std.ArrayList(u32)) !?u32 {
+        if (p.solo) return error.FollowsPeer;
         raise();
         p.reach(p.l.flags() + CMD_FLAG, p.cmd + 1, .peer_alive) catch |err| return if (err == error.PairStopped) null else err;
         p.cmd += 1;
@@ -247,6 +303,7 @@ pub const Pair = struct {
 
     /// Both Macs loaded before the first command: a word each way, waited for while the peer beats.
     pub fn ready(p: *Pair) !void {
+        if (p.solo) return;
         try p.rd.signal(p.peer, p.l.flags() + READY, 1);
         try p.reach(p.l.flags() + READY, 1, .peer_alive);
     }
@@ -345,6 +402,22 @@ test "the window's regions do not overlap and its words sit on their pages" {
 /// A Pair over a plain window: its wait paths only, with no link, device or sending thread.
 fn bare(win: []u8, silent_ms: u64) Pair {
     return .{ .rank = 1, .peer = 0, .l = .{ .slot = PAGE }, .ep = undefined, .rd = undefined, .win = win, .wbuf = undefined, .add_rms = undefined, .argmax_pipe = undefined, .pick_pipe = undefined, .bytes = undefined, .silent_ms = silent_ms };
+}
+
+test "pair failure: a solo pair is a one-Mac world: rank 0, no give-ups, ready without a peer, no link calls reach the window" {
+    var win: [64]u8 = @splat(0);
+    var p = bare(&win, 200);
+    p.solo = true;
+    p.rank = 0;
+    try std.testing.expectEqual(@as(u32, 1), p.ranks());
+    try std.testing.expectEqual(@as(u32, 0), p.gaveUp());
+    if (@import("builtin").os.tag == .macos) {
+        try p.ready();
+        try std.testing.expectError(error.FollowsPeer, p.send(1, &.{}));
+        var out: std.ArrayList(u32) = .empty;
+        defer out.deinit(std.testing.allocator);
+        try std.testing.expectError(error.FollowsPeer, p.next(std.testing.allocator, &out));
+    }
 }
 
 const Beater = struct {

@@ -1,6 +1,46 @@
 //! transformers' default RoPE inverse frequencies in fp32, 1 / theta^(f32(2i) / dim), each step rounded as torch's.
 const std = @import("std");
 
+pub const Legacy = enum { reciprocal_f64, pow_f32 };
+
+/// Canonical words are explicit opt-in; the default preserves each migrated caller's original rounding sequence.
+pub fn selected(theta: f64, dim: usize, rotated: usize, legacy: Legacy, canonical: bool, out: []f32) void {
+    if (canonical) return proportional(theta, dim, rotated, out);
+    const n = @min(rotated, out.len);
+    for (out[0..n], 0..) |*f, i| f.* = switch (legacy) {
+        .reciprocal_f64 => @floatCast(1.0 / std.math.pow(f64, theta, 2.0 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(dim)))),
+        .pow_f32 => 1.0 / std.math.pow(f32, @as(f32, @floatCast(theta)), @as(f32, @floatFromInt(2 * i)) / @as(f32, @floatFromInt(dim))),
+    };
+    @memset(out[n..], 0);
+}
+
+test "RoPE selection: default-off preserves every migrated legacy word and proportional zeros" {
+    inline for (.{ Legacy.reciprocal_f64, Legacy.pow_f32 }) |form| {
+        for ([_]usize{ 36, 64, 128, 256, 512 }) |dim| for ([_]f64{ 100, 10000, 1e6 }) |theta| {
+            var got: [256]f32 = undefined;
+            selected(theta, dim, dim / 4, form, false, &got);
+            for (got, 0..) |v, i| {
+                const want: f32 = if (i >= dim / 4) 0 else switch (form) {
+                    .reciprocal_f64 => @floatCast(1.0 / std.math.pow(f64, theta, 2.0 * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(dim)))),
+                    .pow_f32 => 1.0 / std.math.pow(f32, @as(f32, @floatCast(theta)), @as(f32, @floatFromInt(2 * i)) / @as(f32, @floatFromInt(dim))),
+                };
+                try std.testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(v)));
+            }
+        };
+    }
+}
+
+test "RoPE selection: opt-in uses canonical words and the old FP32 power is a negative control" {
+    var got: [18]f32 = undefined;
+    var want: [18]f32 = undefined;
+    var old: [18]f32 = undefined;
+    selected(10000, 36, 18, .pow_f32, true, &got);
+    inverseFrequencies(10000, 36, &want);
+    selected(10000, 36, 18, .pow_f32, false, &old);
+    try std.testing.expectEqualSlices(f32, &want, &got);
+    try std.testing.expect(!std.mem.eql(u8, std.mem.sliceAsBytes(&old), std.mem.sliceAsBytes(&got)));
+}
+
 /// out[i] = 1 / theta^(2i / dim), i < out.len: an fp32 exponent, theta^e rounded once to fp32, an fp32 reciprocal.
 pub fn inverseFrequencies(theta: f64, dim: usize, out: []f32) void {
     for (out, 0..) |*f, i| {

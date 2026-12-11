@@ -86,6 +86,25 @@ function load(file: string, imports: Record<string, unknown>) {
   new Function('require', 'module', 'exports', output)((id: string) => { assert.ok(id in imports, `Reviewed integration import ${id}`); return imports[id] }, module, module.exports)
   return module.exports
 }
+function workspaceRegistration(file: string, callee: string) {
+  const ast = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ES2022, true)
+  let registration: ts.ObjectLiteralExpression | undefined
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === callee && node.arguments[0] &&
+      ts.isObjectLiteralExpression(node.arguments[0])) registration = node.arguments[0]
+    ts.forEachChild(node, visit)
+  }
+  visit(ast)
+  assert.ok(registration, `The production ${callee} registration uses an options object.`)
+  return registration
+}
+const appWorkspace = workspaceRegistration('electron/main-app.ts', 'createApplicationWorkspace')
+const runtimeWorkspace = workspaceRegistration('electron/main/composition/workspace.ts', 'buildWorkspaceRuntimeIpcConfig')
+for (const registration of [appWorkspace, runtimeWorkspace]) {
+  const handoff = registration.properties.find(property => property.name?.getText() === 'roomRouteHandoff')
+  assert.ok(handoff && ts.isShorthandPropertyAssignment(handoff), 'The actual workspace registration forwards the room route handoff')
+}
+console.log('Actual Mac workspace registrations preserve the room route handoff.')
 const { createReadableExportService } = await import('../../readable-export/service')
 let owner = true, scope = '/synthetic/profile-one', held = 0, committed = 0, atomicCalls = 0, beforeCommit: (() => void) | null = null
 let choose!: (value: any) => void

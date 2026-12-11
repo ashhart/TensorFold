@@ -19,16 +19,39 @@ fn pair() struct { first: [1100]u32, second: [1100]u32 } {
     return .{ .first = fixture.prompt(17), .second = sibling(18) };
 }
 
+/// Eviction streaming blocks on its caller once a save outgrows two handoff chunks; sliced saves do not.
+const Stager = struct {
+    x: *Fixture,
+    tokens: []const u32,
+    at: u32,
+    err: ?anyerror = null,
+    evict: bool = false,
+
+    fn run(s: *Stager) void {
+        s.x.keep(s.tokens, s.at) catch |err| {
+            s.err = err;
+            return;
+        };
+        if (s.evict) s.x.s.remove(0);
+    }
+};
+
+/// Keep and finish gathering a sliced save on the engine thread without blocking on a held writer.
+fn stageAll(x: *Fixture, tokens: []const u32, at: u32) !void {
+    try x.keep(tokens, at);
+    while (x.r.sliced.active != null) _ = rows.write.step(x.r);
+}
+
 test "rows stage: a block still being written is charged and gathered once" {
-    const x = try Fixture.open("stage-share", .finish, false, 1 << 20);
+    const x = try Fixture.open("stage-share", .finish, false, 18 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const p = pair();
-    try x.keep(&p.first, 900);
+    try stageAll(x, &p.first, 900);
     try Hold.wait(&hold.entered);
-    try x.keep(&p.second, 900);
+    try stageAll(x, &p.second, 900);
     try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
     const charged = x.r.worker.?.reserved();
     hold.release.store(true, .release);
@@ -43,17 +66,19 @@ test "rows stage: a block still being written is charged and gathered once" {
 }
 
 test "rows stage: a state whose earlier job failed to write its block is not published" {
-    const x = try Fixture.open("stage-lost", .finish, false, 1 << 20);
+    const x = try Fixture.open("stage-lost", .finish, false, 18 << 20);
     defer x.close();
-    var hold: Hold = .{ .mode = .first_fails };
-    defer hold.release.store(true, .release);
-    x.r.file_io = hold.io();
+    var failing: Hold = .{ .mode = .first_fails, .hold_ns = 10 * std.time.ns_per_s };
+    defer failing.release.store(true, .release);
+    var fast: Hold = .{ .release = .init(true) };
+    x.r.file_io = failing.io();
     const p = pair();
-    try x.keep(&p.first, 900);
-    try Hold.wait(&hold.entered);
-    try x.keep(&p.second, 900);
-    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
-    hold.release.store(true, .release);
+    try stageAll(x, &p.first, 900);
+    try Hold.wait(&failing.entered);
+    x.r.worker.?.io = fast.io(); // job 1 keeps the failing gate; the next job writes through `fast`
+    try stageAll(x, &p.second, 900);
+    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending()); // job 2 was submitted while job 1 still promised the shared block
+    failing.release.store(true, .release); // fail job 1 only after job 2 skipped that block
     try x.settle();
     try t.expectEqual(@as(usize, 0), x.r.states.items.len);
     try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".st"));
@@ -68,26 +93,34 @@ test "rows stage: a state whose earlier job failed to write its block is not pub
 }
 
 test "rows stage: a block its writer failed to write is written by the next save, though a job that skipped it is in flight" {
-    const x = try Fixture.open("stage-chain", .finish, false, 1 << 20);
+    const x = try Fixture.open("stage-chain", .finish, false, 18 << 20);
     defer x.close();
-    var failing: Hold = .{ .mode = .first_fails };
+    var failing: Hold = .{ .mode = .first_fails, .hold_ns = 10 * std.time.ns_per_s };
     defer failing.release.store(true, .release);
-    var held: Hold = .{};
+    var held: Hold = .{ .hold_ns = 10 * std.time.ns_per_s };
     defer held.release.store(true, .release);
+    var fast: Hold = .{ .release = .init(true) };
     x.r.file_io = failing.io();
     const first = fixture.prompt(17);
     const second = sibling(18);
     const third = sibling(19);
-    try x.keep(&first, 900);
+    try stageAll(x, &first, 900);
     try Hold.wait(&failing.entered);
-    try x.keep(&second, 900);
-    x.r.worker.?.io = held.io(); // what the worker writes after the first job waits on `held`
+    x.r.worker.?.io = fast.io();
+    try stageAll(x, &second, 900);
+    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
+    x.r.worker.?.io = held.io(); // the skipped job's files hold this gate in flight
     failing.release.store(true, .release);
     try Hold.wait(&held.entered);
-    rows.write.reap(x.r);
+    const end = waits.deadline();
+    while (x.r.failures.count < 1 and rows.write.nowNs() < end) {
+        rows.write.reap(x.r);
+        rows.write.io.nap();
+    }
     x.r.admission.retry_at = 0; // the back-off the first failure set has run out
     try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
-    try x.keep(&third, 900);
+    x.r.worker.?.io = fast.io(); // the next save writes while the skipped job is still in flight
+    try stageAll(x, &third, 900);
     try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
     held.release.store(true, .release);
     try x.settle();
@@ -103,16 +136,17 @@ test "rows stage: a block its writer failed to write is written by the next save
 }
 
 test "rows stage: a job a fence cancelled promises no block, so the next save writes its own" {
-    const x = try Fixture.open("stage-fence", .finish, false, 1 << 20);
+    const x = try Fixture.open("stage-fence", .finish, false, 18 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const p = pair();
-    try x.keep(&p.first, 900);
+    try stageAll(x, &p.first, 900);
     try Hold.wait(&hold.entered);
     rows.write.fence(x.r);
-    try x.keep(&p.second, 900);
+    try stageAll(x, &p.second, 900);
+    try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
     hold.release.store(true, .release);
     try x.settle();
     try t.expectEqual(@as(usize, 1), x.r.states.items.len);
@@ -124,7 +158,7 @@ test "rows stage: a job a fence cancelled promises no block, so the next save wr
     try t.expect(x.f.restored_ok);
 }
 
-test "rows stage: a save larger than the permit alone is skipped, not held" {
+test "rows stage: a normal save larger than the permit waits while full, then writes sliced under the cap" {
     const x = try Fixture.open("stage-big", .finish, false, 1 << 20);
     defer x.close();
     var hold: Hold = .{};
@@ -136,36 +170,58 @@ test "rows stage: a save larger than the permit alone is skipped, not held" {
     x.r.worker.?.limit = x.r.worker.?.bytes();
     const second = fixture.prompt(23);
     try x.keep(&second, 1000);
-    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
-    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
-    try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
     try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
     try t.expect(!rows.write.ready(x.r));
     hold.release.store(true, .release);
-    try x.settle();
-    try t.expectEqual(@as(usize, 1), x.r.states.items.len);
+    try x.idle(2);
+    try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
+    try t.expectEqual(@as(usize, 2), x.r.states.items.len);
 }
 
-test "rows stage: a permit sized to the longest state writes a cold save the fixed permit skips" {
+test "rows stage: longest sizes the eviction allowance while keeping the sliced permit bounded" {
     for ([_]u32{ 0, 1100, 1 << 28 }) |longest| {
-        const x = try Fixture.sized("stage-longest", .finish, false, 4 << 10, longest);
+        const x = try Fixture.sized("stage-longest", .evicted, false, 4 << 10, longest);
         defer x.close();
         const cold = try rows.write.coldCharge(x.r, longest);
         if (longest > 1100) try t.expect(cold > 1 << 30);
-        try t.expectEqual(@max(4 << 10, @min(cold, x.s.budget)), x.r.staging_bytes);
+        try t.expectEqual(@as(u64, 4 << 10), x.r.staging_bytes);
+        try t.expectEqual(@max(4 << 10, @min(cold, x.s.budget)), rows.write.slice.evictionAllowance(x.r));
         var hold: Hold = .{};
         defer hold.release.store(true, .release);
         x.r.file_io = hold.io();
         const p = fixture.prompt(29);
-        try x.keep(&p, 1000);
+        var stager = Stager{ .x = x, .tokens = &p, .at = 1000, .evict = true };
+        const thread = try std.Thread.spawn(.{}, Stager.run, .{&stager});
+        var joined = false;
+        defer {
+            hold.release.store(true, .release);
+            if (!joined) thread.join();
+        }
         if (longest == 0) {
+            thread.join();
+            joined = true;
+            try t.expectEqual(@as(?anyerror, null), stager.err);
             try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
             try t.expectEqual(error.StagingFull, x.r.failures.records[0].?.err);
             continue;
         }
         try Hold.wait(&hold.entered);
-        try t.expect(x.r.worker.?.bytes() <= try rows.write.coldCharge(x.r, 1000)); // the bound holds the real charge
+        const worker = x.r.worker.?;
+        try t.expect(worker.bytes() <= try rows.write.coldCharge(x.r, 1000)); // the bound holds the real charge
+        {
+            while (!worker.mutex.tryLock()) std.Thread.yield() catch {};
+            defer worker.mutex.unlock();
+            const job = worker.slots[0].?;
+            try t.expect(job.eviction and job.streamed and !job.sliced);
+            try t.expectEqual(@as(usize, 2), job.chunks.len);
+            for (job.chunks) |chunk| try t.expectEqual(@as(usize, 4 << 20), chunk.bytes.len);
+        }
         hold.release.store(true, .release);
+        thread.join();
+        joined = true;
+        try t.expectEqual(@as(?anyerror, null), stager.err);
         try x.settle();
         try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
         try t.expectEqual(@as(usize, 1), x.r.states.items.len);
@@ -179,13 +235,13 @@ test "rows stage: a permit sized to the longest state writes a cold save the fix
 }
 
 test "rows stage: an eviction cannot wait, so a full permit skips the copy" {
-    const x = try Fixture.open("stage-evict", .evicted, false, 1 << 20);
+    const x = try Fixture.open("stage-evict", .evicted, false, 9 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(24);
-    try x.keep(&first, 600);
+    try x.keep(&first, 200); // one file fits a handoff chunk, so eviction finishes staging while the writer is held
     x.s.remove(0);
     try Hold.wait(&hold.entered);
     x.r.worker.?.limit = x.r.worker.?.bytes();
@@ -201,7 +257,7 @@ test "rows stage: an eviction cannot wait, so a full permit skips the copy" {
 }
 
 test "rows stage: a newer save that fits beside the jobs in flight is staged ahead of one that waits" {
-    const x = try Fixture.open("stage-ahead", .finish, false, 1 << 20);
+    const x = try Fixture.open("stage-ahead", .finish, false, 18 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
@@ -210,13 +266,13 @@ test "rows stage: a newer save that fits beside the jobs in flight is staged ahe
     try x.keep(&first, 600);
     try Hold.wait(&hold.entered);
     const used = x.r.worker.?.bytes();
-    x.r.worker.?.limit = 2 * used - 1; // room beside the first job for less than another like it
+    x.r.worker.?.limit = used + 2500; // fits a 100-token state's own file, not a 600-token state's first block
     const second = fixture.prompt(27);
     try x.keep(&second, 600);
     try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
     try t.expect(!rows.write.ready(x.r));
     const third = fixture.prompt(28);
-    try x.keep(&third, 300);
+    try x.keep(&third, 100);
     try t.expectEqual(@as(usize, 2), x.r.worker.?.pending());
     try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
     try t.expectEqual(@as(u64, 0), x.r.counts.skipped);
@@ -228,13 +284,13 @@ test "rows stage: a newer save that fits beside the jobs in flight is staged ahe
 
 test "rows stage: a close writes the saves that waited for room" {
     for ([_]rows.Spill{ .off, .finish }) |spill| {
-        const x = try Fixture.open("stage-close", spill, false, 1 << 20);
+        const x = try Fixture.open("stage-close", spill, false, 9 << 20);
         defer x.close();
         var hold: Hold = .{};
         defer hold.release.store(true, .release);
         x.r.file_io = hold.io();
         const first = fixture.prompt(29);
-        try x.keep(&first, 600);
+        try stageAll(x, &first, 600);
         try Hold.wait(&hold.entered);
         x.r.worker.?.limit = x.r.worker.?.bytes();
         const second = fixture.prompt(30);
@@ -248,13 +304,13 @@ test "rows stage: a close writes the saves that waited for room" {
 }
 
 test "rows stage: a save that waited for room and lost its entry is counted as skipped" {
-    const x = try Fixture.open("stage-lost-entry", .off, false, 1 << 20);
+    const x = try Fixture.open("stage-lost-entry", .off, false, 9 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(31);
-    try x.keep(&first, 600);
+    try stageAll(x, &first, 600);
     try Hold.wait(&hold.entered);
     x.r.worker.?.limit = x.r.worker.?.bytes();
     const second = fixture.prompt(32);
@@ -274,7 +330,7 @@ test "rows stage: a save that waited for room and lost its entry is counted as s
 }
 
 test "rows stage: losing the older of two waiting saves counts it as skipped" {
-    const x = try Fixture.open("stage-two-waiters", .off, false, 1 << 20);
+    const x = try Fixture.open("stage-two-waiters", .off, false, 9 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
@@ -305,14 +361,41 @@ test "rows stage: losing the older of two waiting saves counts it as skipped" {
     try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
 }
 
+test "rows stage: an eviction refused by a same-name write records it and charges nothing" {
+    var hold: Hold = .{};
+    const x = try Fixture.open("stage-same-name-evict", .finish, false, 1 << 20);
+    defer x.close();
+    defer hold.release.store(true, .release);
+    x.r.file_io = hold.io();
+    const tokens = fixture.prompt(61);
+    try x.keep(&tokens, 1000); // its sliced job starts and gathers every file while the worker is held
+    try Hold.wait(&hold.entered);
+    while (x.r.sliced.active != null) _ = rows.write.step(x.r);
+    try t.expectEqual(@as(usize, 1), x.r.worker.?.pending());
+    x.s.remove(0); // the entry leaves RAM; its fully gathered job is still writing
+    x.f.prompt = &tokens;
+    x.f.at = 1000;
+    try t.expect(x.s.keep(&tokens, 1000, null, x.f.starts, x.f.spans)); // a new entry with the same state name
+    try t.expectEqual(@as(usize, 1), x.r.queue.items.len);
+    x.s.remove(0); // an eviction cannot wait: the refusal is recorded, not silent
+    try t.expectEqual(@as(u64, 1), x.r.counts.skipped);
+    try t.expectEqual(error.AlreadyWriting, x.r.failures.records[0].?.err);
+    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+    hold.release.store(true, .release);
+    try x.settle();
+    try t.expectEqual(@as(usize, 1), x.r.states.items.len); // the older job still publishes its state
+    try t.expectEqual(@as(u64, 0), x.r.admission.reserved);
+    try t.expectEqual(@as(usize, 0), fixture.files(x.r.dir, ".part"));
+}
+
 test "rows stage: a save that waited and loses its entry after a reap still counts, under an id no job holds" {
-    const x = try Fixture.open("stage-lost-after-reap", .off, false, 1 << 20);
+    const x = try Fixture.open("stage-lost-after-reap", .off, false, 9 << 20);
     defer x.close();
     var hold: Hold = .{};
     defer hold.release.store(true, .release);
     x.r.file_io = hold.io();
     const first = fixture.prompt(51);
-    try x.keep(&first, 600);
+    try stageAll(x, &first, 600);
     try Hold.wait(&hold.entered);
     const limit = x.r.worker.?.limit;
     x.r.worker.?.limit = x.r.worker.?.bytes();
@@ -338,4 +421,8 @@ test "rows stage: a save that waited and loses its entry after a reap still coun
     try t.expect(x.r.failures.records[0].?.id != staged_as);
     try x.settle();
     try t.expectEqual(@as(usize, 2), x.r.states.items.len);
+}
+
+test {
+    _ = @import("rows_stage_lifecycle_test.zig");
 }

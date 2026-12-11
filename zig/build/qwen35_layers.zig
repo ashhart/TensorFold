@@ -6,6 +6,7 @@ const std = @import("std");
 const Shared = struct { name: []const u8, path: []const u8, step: []const u8, about: []const u8 };
 
 const shared = [_]Shared{
+    .{ .name = "rope_freq", .path = "core/rope_freq.zig", .step = "test-rope-frequencies-host", .about = "Canonical rotary words and default legacy table identities" },
     .{
         .name = "qwen35_layers",
         .path = "core/qwen35_layers.zig",
@@ -41,6 +42,8 @@ const shared = [_]Shared{
 /// Each module's test step under `parent`, then the modules for every module the declared steps compile.
 pub fn wire(b: *std.Build, parent: ?*std.Build.Step) void {
     for (shared) |m| wireOne(b, parent, m);
+    wireOne(b, null, .{ .name = "qwen_exlr8", .path = "families/qwen_shared/qwen_exlr8.zig", .step = "", .about = "" });
+    wireOne(b, null, .{ .name = "resource_limits", .path = "core/resource_limits.zig", .step = "", .about = "" });
 }
 
 fn wireOne(b: *std.Build, parent: ?*std.Build.Step, m: Shared) void {

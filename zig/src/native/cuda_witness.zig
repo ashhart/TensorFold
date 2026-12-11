@@ -1,4 +1,4 @@
-//! The execution witness's first CUDA path: Qwen3.5-2B, one rank, MLX affine 4-bit, text only, every weight byte.
+//! The execution witness's CUDA paths: Qwen3.5-2B at one rank, and a family that declares its own (GLM's `witness`).
 const std = @import("std");
 const api = @import("engine_api");
 const cuda = @import("cuda");
@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 
 /// Whether `o` may take the first path before the weights load: the flag, dense Qwen, one rank, text, nothing learned.
 pub fn wanted(comptime F: type, o: api.Open) bool {
+    if (comptime @hasDecl(F, "witness")) return F.witness.wanted(o);
     if (comptime F != @import("qwen35").native) return false;
     return weights_witness.wanted(o);
 }
@@ -76,9 +77,44 @@ pub fn set(w: *Witness, path: []const u8, device: cuda_disk.Device, facts: []con
 
 /// The witness `F`'s load took onto its path, or null (any other family, geometry or format: unsupported_path).
 pub fn bound(comptime F: type, w: ?*Witness, loaded: anytype, ctx: *const cuda.Context, words: [3]u64) ?*Witness {
+    if (comptime @hasDecl(F, "witness")) return if (w) |x| (if (bindRanks(F.witness, x, loaded, ctx, words)) x else null) else null;
     if (comptime F != @import("qwen35").native) return null;
     const x = w orelse return null;
     return if (bind(x, F.kept_disk, loaded.target, ctx, words[0], words[1], words[2])) x else null;
+}
+
+/// A family's ranks on one host: its path from the loaded engine, rank 0's GPU and every rank's gathered facts.
+pub fn bindRanks(comptime K: type, w: *Witness, loaded: anytype, ctx: *const cuda.Context, words: [3]u64) bool {
+    const r = loaded.witness_ranks orelse {
+        std.log.warn("execution witness: not every rank shares rank 0's host, checkpoint folder and kernels; the witness reads unsupported_path", .{});
+        return false;
+    };
+    const e = loaded.target;
+    const a = w.arena.allocator();
+    const text = std.Io.Dir.cwd().readFileAlloc(w.io, std.fs.path.join(a, &.{ w.dir, "config.json" }) catch return false, a, .limited(1 << 24)) catch return false;
+    const bits = K.uniformBits(a, text);
+    const path = K.pathOf(e.c, bits, r.world, false) orelse {
+        std.log.warn("execution witness: no path for this load (world {d}, expert bits {?d}, exl3 {}, layers {d}/{d})", .{ r.world, bits, e.c.exl3, e.c.run, e.c.layers });
+        return false;
+    };
+    if (!K.fourBitExperts(e.w.layers)) { // config.json's width, checked against the experts the loader read
+        std.log.warn("execution witness: a loaded routed expert is not 4-bit, whatever config.json says; the witness reads unsupported_path", .{});
+        return false;
+    }
+    if (e.mtp or e.drafter != null) { // the loaded engine drafts, whatever the flags said: on the path, never hashed
+        w.path = path;
+        w.state = .{ .unknown = .feature_excluded };
+        w.begun = true;
+        std.log.warn("execution witness: this engine loaded its MTP head or a drafter; the witness reads feature_excluded (serve with --no-drafts)", .{});
+        return true;
+    }
+    const name_buf = a.alloc(u8, 256) catch return false;
+    const device = cuda_disk.deviceOf(ctx, name_buf) catch return false;
+    const sms = ctx.attribute(.multiprocessor_count) catch return false;
+    const facts = K.facts(r.peers, r.world, bits.?);
+    set(w, path, device, a.dupe(u64, &facts) catch return false, .{ @intCast(sms), words[0], words[1], words[2] });
+    w.backend.profile = .{ .family = "glm5_next", .backend = "cuda" };
+    return true;
 }
 
 /// A witness the host did not adopt (a refusal or failure after `open`), freed.
@@ -98,4 +134,5 @@ fn capturedPaths(a: Allocator, io: std.Io, dir: []const u8, out: *std.ArrayList(
 
 test {
     _ = @import("cuda_witness_test.zig");
+    _ = @import("cuda_witness_ranks_test.zig");
 }

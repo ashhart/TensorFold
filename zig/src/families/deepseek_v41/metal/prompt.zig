@@ -16,7 +16,6 @@ const prep = @import("vision_prep.zig");
 const pp = @import("prompt_prof.zig");
 const pc = @import("prompt_chunk.zig");
 const Chunk = pc.Chunk;
-const submit = pc.submit;
 
 const Config = host.config.Config;
 const ced = host.ced;
@@ -142,7 +141,7 @@ pub const Prompt = struct {
 
     /// The prompt's profile and wall time on the log when TF_DSV41_PROMPT_PROF is set.
     pub fn report(p: *const Prompt, c: *const Config, rows: usize, wall_ns: u64) void {
-        if (std.c.getenv("TF_DSV41_PROMPT_PROF") != null) p.prof.report(c, rows, wall_ns);
+        if (@import("sys").environment.Process.get(.{}, "TF_DSV41_PROMPT_PROF") != null) p.prof.report(c, rows, wall_ns);
     }
 
     /// The prepared next chunk is dropped if it was `tail`'s (that slot's prompt ended or restarts).
@@ -248,6 +247,7 @@ pub const Prompt = struct {
         try g.embed(&env.p.glue, ch.e, env.model.top.embed, bb.ids, bb.streams[0], bb.pres[0], rows, c.hidden, c.vocab);
         if (p.images) |im| im.merge(ch.e, bb.streams[0], a, b);
         var i: u32 = 0;
+        var mark: usize = 0;
         while (i < p.d) : (i += 1) {
             const w = &env.model.layers[i];
             if (w.layer != i) return error.LayerOrder;
@@ -261,9 +261,15 @@ pub const Prompt = struct {
                     // the layers before run while this layer's rows are read and written
                     try p.between(env, ch, l, li, 0, rows);
                 }
-                try p.engram(&x, ch.e, w.engram orelse return error.EngramWeightsMissing, li, bb.streams[at], 0, rows);
+                try ch.room(env.queue);
+                mark = ch.used();
+                try p.engram(&x, ch.e, w, li, bb.streams[at], 0, rows);
+                ch.spent(mark);
             }
+            try ch.room(env.queue);
+            mark = ch.used();
             try pl.encode(&x, ch.e, w, p.io(at), .{ .k = a, .o = a });
+            ch.spent(mark);
         }
         const e = ch.e;
         try pl.publish(&x, e, &env.model.layers[p.d], p.io(p.d % 2));
@@ -280,6 +286,7 @@ pub const Prompt = struct {
     fn between(p: *Prompt, env: Env, ch: *Chunk, l: Late, li: usize, r0: u32, r1: u32) !void {
         const c = env.c;
         ch.close();
+        if (ch.n == Chunk.cap) try ch.flush();
         if (p.prof.first_ns == 0) p.prof.first_ns = now() - p.prof.t0;
         if (li == firstEngram(c) and r0 == 0) {
             // the chunk's first commit is out: the rest of this layer's reads, then the other layers', queue
@@ -301,8 +308,13 @@ pub const Prompt = struct {
             try p.between(env, ch, l, li, span[0], span[1]);
             const x = p.px(env, slot, a, a + span[1]);
             const w = &env.model.layers[i];
-            try p.engram(&x, ch.e, w.engram orelse return error.EngramWeightsMissing, li, p.b.streams[i % 2], span[0], span[1] - span[0]);
-            for (i..end) |j| try pl.encode(&x, ch.e, &env.model.layers[j], p.io(j % 2), .{ .k = a + span[0], .o = a + span[0] });
+            try p.engram(&x, ch.e, w, li, p.b.streams[i % 2], span[0], span[1] - span[0]);
+            for (i..end) |j| {
+                try ch.room(env.queue);
+                const mark = ch.used();
+                try pl.encode(&x, ch.e, &env.model.layers[j], p.io(j % 2), .{ .k = a + span[0], .o = a + span[0] });
+                ch.spent(mark);
+            }
         }
         return end - 1;
     }
@@ -346,18 +358,17 @@ pub const Prompt = struct {
         p.imageFlags(a, b);
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
-        const cb = env.queue.commandBuffer();
-        const e = cb.compute(.serial);
-        const done = p.decoderPass(env, slot, tail, e, a, b);
-        e.end();
+        var ch: Chunk = .{};
+        ch.open(env.queue);
+        const done = p.decoderPass(env, slot, tail, &ch, a, b);
+        if (done) |_| ch.close() else |_| ch.abandon();
         try done;
-        const tc = mtl.clock.seconds();
-        try submit(cb);
-        p.prof.dec_gpu_s += cb.gpuSeconds();
-        p.prof.dec_late_s += cb.gpuStart() - tc;
+        try ch.wait();
+        p.prof.dec_gpu_s += ch.gpuSeconds();
+        p.prof.dec_late_s += ch.lateSeconds();
     }
 
-    fn decoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, e: mtl.ComputeEncoder, a: u32, b: u32) !void {
+    fn decoderPass(p: *Prompt, env: Env, slot: *const kv.Slot, tail: *const Tail, ch: *Chunk, a: u32, b: u32) !void {
         const c = env.c;
         const n = tail.end;
         const f = tail.done;
@@ -371,8 +382,8 @@ pub const Prompt = struct {
         for ([2][3]u32{ .{ r0, 0, first }, .{ 0, first, rows - first } }) |span| {
             if (span[2] == 0) continue;
             const dest = p.s.metaAt(p.s.rec.iota + span[1]);
-            g.scatter(&env.p.glue, e, plus(whole(tail.x), @as(usize, span[0]) * 8 * H), bb.streams[0], dest, span[2], 8 * H, 1);
-            g.scatter(&env.p.glue, e, plus(whole(tail.pre), @as(usize, span[0]) * 16), bb.pres[0], dest, span[2], 16, 1);
+            g.scatter(&env.p.glue, ch.e, plus(whole(tail.x), @as(usize, span[0]) * 8 * H), bb.streams[0], dest, span[2], 8 * H, 1);
+            g.scatter(&env.p.glue, ch.e, plus(whole(tail.pre), @as(usize, span[0]) * 16), bb.pres[0], dest, span[2], 16, 1);
         }
         const T: u32 = @intCast(c.dspark_targets.len);
         var ran: u32 = p.d;
@@ -384,13 +395,16 @@ pub const Prompt = struct {
             if (ka >= b) break;
             const oa = @min(b, @max(a, p.outStart(c, n, f, L)));
             const at = (L - p.d) % 2;
+            try ch.room(env.queue);
+            const mark = ch.used();
             if (std.mem.indexOfScalar(u32, c.dspark_targets.items(), L)) |t| {
                 // the tap of rows [n - taps, n) of this chunk, and the last row's into the slot (a one-row launch's)
                 const t0 = @max(ka, n - p.taps);
-                if (t0 < b) g.hcmean(&env.p.glue, e, x.at(bb.streams[at], t0, 8 * H), plus(bb.taps, (@as(usize, t0 - (n - p.taps)) * T + t) * H * 2), b - t0, H, T * H);
-                if (b == n) g.hcmean(&env.p.glue, e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
+                if (t0 < b) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], t0, 8 * H), plus(bb.taps, (@as(usize, t0 - (n - p.taps)) * T + t) * H * 2), b - t0, H, T * H);
+                if (b == n) g.hcmean(&env.p.glue, ch.e, x.at(bb.streams[at], n - 1, 8 * H), .{ .buf = slot.taps.?, .off = t * H * 2 }, 1, H, T * H);
             }
-            try pl.encode(&x, e, w, p.io(at), .{ .k = ka, .o = oa, .compress = false });
+            try pl.encode(&x, ch.e, w, p.io(at), .{ .k = ka, .o = oa, .compress = false });
+            ch.spent(mark);
             p.keys[li] += b - ka;
             p.outs[li] += b - oa;
             ran = L + 1;
@@ -398,13 +412,16 @@ pub const Prompt = struct {
         if (ran == c.layers) {
             const h0 = @max(a, n - p.head);
             if (h0 < b) {
+                try ch.room(env.queue);
+                const mark = ch.used();
                 const last = (c.layers - p.d) % 2;
                 const hr = plus(bb.hf, @as(usize, h0 - (n - p.head)) * H * 2);
                 const hn = plus(bb.hfn, @as(usize, h0 - (n - p.head)) * H * 2);
                 const lg = plus(bb.logits, @as(usize, h0 - (n - p.head)) * c.vocab * 4);
-                cl.hcpre(env.p, e, x.at(bb.streams[last], h0, 8 * H), x.at(bb.pres[last], h0, 16), hr, b - h0, H);
-                g.rmsnorm(&env.p.glue, e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
-                try g.mv(&env.p.glue, e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                cl.hcpre(env.p, ch.e, x.at(bb.streams[last], h0, 8 * H), x.at(bb.pres[last], h0, 16), hr, b - h0, H);
+                g.rmsnorm(&env.p.glue, ch.e, hr, env.model.top.norm, hn, b - h0, H, c.eps);
+                if (env.model.top.head_x3) |m| try x.x3Proj(ch.e, m, hn, lg, b - h0, true) else try g.mv(&env.p.glue, ch.e, hn, env.model.top.head, lg, b - h0, H, c.vocab, true);
+                ch.spent(mark);
             }
         }
     }
@@ -511,15 +528,19 @@ pub const Prompt = struct {
     }
 
     /// forward.zig's step (bf16 rows in, from act_quant), wkv on the prompt MMA, into chunk rows [r0, r0 + rows).
-    fn engram(p: *const Prompt, x: *const pl.Px, e: mtl.ComputeEncoder, w: weights.Engram, li: usize, streams: Ref, r0: u32, rows: u32) !void {
+    fn engram(p: *const Prompt, x: *const pl.Px, e: mtl.ComputeEncoder, l: *const weights.Layer, li: usize, streams: Ref, r0: u32, rows: u32) !void {
+        const w = l.engram orelse return error.EngramWeightsMissing;
         const ep = &x.p.engram;
         const b = &p.b;
         const call = forward.engramCall(x.c, rows);
-        if (w.wkv.k != call.cols * eng.head or w.wkv.n != call.n) return error.BadEngramShape;
+        // an EXL3 pack's wkv is a trellis group, the release's an FP8 projection
+        const x3: ?weights.X3Matrix = if (l.x3) |*m| m.m.engram_wkv orelse return error.EngramWeightsMissing else null;
+        const kn = if (x3) |v| [2]usize{ v.k, v.n } else [2]usize{ w.wkv.k, w.wkv.n };
+        if (kn[0] != call.cols * eng.head or kn[1] != call.n) return error.BadEngramShape;
         const st = plus(streams, @as(usize, r0) * 8 * x.c.hidden);
-        try eng.encodeAq(ep, e, cv(eng.Ref, plus(b.rows[li], @as(usize, r0) * w.wkv.k * 2)), cv(eng.Ref, b.emb), call);
+        try eng.encodeAq(ep, e, cv(eng.Ref, plus(b.rows[li], @as(usize, r0) * kn[0] * 2)), cv(eng.Ref, b.emb), call);
         const mma = pipelines.fp8_mma;
-        try mma.encode(&x.p.mma, e, cv(mma.Ref, b.emb), cv(mma.Ref, w.wkv.w), cv(mma.Ref, w.wkv.s), cv(mma.Ref, b.ekv), .{ .k = w.wkv.k, .n = w.wkv.n, .rows = rows, .out = .bf16 });
+        if (x3) |v| try x.x3Proj(e, v, b.emb, b.ekv, rows, false) else try mma.encode(&x.p.mma, e, cv(mma.Ref, b.emb), cv(mma.Ref, w.wkv.w), cv(mma.Ref, w.wkv.s), cv(mma.Ref, b.ekv), .{ .k = w.wkv.k, .n = w.wkv.n, .rows = rows, .out = .bf16 });
         try eng.encodeGate(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, w.q), cv(eng.Ref, w.k), cv(eng.Ref, plus(b.mask, r0)), cv(eng.Ref, b.gate), call);
         try eng.encodeAdd(ep, e, cv(eng.Ref, st), cv(eng.Ref, b.ekv), cv(eng.Ref, b.gate), cv(eng.Ref, st), call);
     }

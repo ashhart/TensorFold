@@ -1,49 +1,151 @@
-//! One queue's compute/blit order and retained command buffers, with nonblocking retirement and sticky device faults.
+//! Queue compute/blit order, retained command buffers, nonblocking retirement, faults and epoch recovery.
 const std = @import("std");
+const queue_epoch = @import("queue_epoch.zig");
+
 pub fn Session(comptime M: type) type {
     return struct {
         const Self = @This();
+
+        pub const Pending = struct {
+            cb: M.CommandBuffer,
+            epoch: u64,
+        };
+
+        /// Caller-held submission token bound to the command-queue epoch active when opened.
+        pub const Submission = struct {
+            epoch: u64,
+            seq: u64,
+        };
+
+        /// Callback pair detaching residency sets from a faulted queue and attaching them to its replacement.
+        pub const RebindHook = struct {
+            ctx: *anyopaque,
+            detach: *const fn (ctx: *anyopaque, old_queue: M.Queue) void,
+            attach: *const fn (ctx: *anyopaque, new_queue: M.Queue) void,
+        };
+
         a: std.mem.Allocator,
         queue: M.Queue,
         active: ?M.CommandBuffer = null,
         encoding: ?M.ComputeEncoder = null,
         pool: ?M.objc.Pool = null,
-        pending: std.ArrayList(M.CommandBuffer) = .empty,
+        pending: std.ArrayList(Pending) = .empty,
         failed: bool = false,
+        epochs: queue_epoch.EpochTracker = .{},
+        active_epoch: u64 = 0,
+        next_seq: u64 = 0,
+        label: []const u8 = "metal-queue",
+
         pub fn init(a: std.mem.Allocator, queue: M.Queue) Self {
             return .{ .a = a, .queue = queue };
         }
+
+        pub fn initWithConfig(a: std.mem.Allocator, queue: M.Queue, config: queue_epoch.Config, label: []const u8) Self {
+            return .{ .a = a, .queue = queue, .epochs = queue_epoch.EpochTracker.init(config), .label = label };
+        }
+
+        pub fn currentEpoch(s: *const Self) u64 {
+            return s.epochs.currentEpoch();
+        }
+
+        pub fn epochState(s: *const Self) queue_epoch.State {
+            return s.epochs.state;
+        }
+
+        pub fn lastFault(s: *const Self) ?queue_epoch.FaultRecord {
+            return s.epochs.lastFault();
+        }
+
+        pub fn checkEpoch(s: *const Self, epoch: u64) !void {
+            try s.epochs.requireEpoch(epoch);
+            try s.ensureHealthy();
+        }
+
+        fn ensureHealthy(s: *const Self) !void {
+            if (s.epochs.isQuarantined()) return error.MetalQueueQuarantined;
+            if (s.failed or s.epochs.state == .faulted) return error.MetalDeviceFailed;
+        }
+
         pub fn begin(s: *Self) !void {
             if (s.active != null) return error.MetalCommandActive;
             try s.poll();
-            if (s.failed) return error.MetalDeviceFailed;
+            try s.ensureHealthy();
             s.pool = M.objc.Pool.push();
             s.active = s.queue.commandBuffer().retain();
+            s.active_epoch = s.epochs.currentEpoch();
         }
+
+        /// Open a command buffer and return an epoch-tagged submission handle for stale-epoch checks.
+        pub fn beginTagged(s: *Self) !Submission {
+            try s.begin();
+            const seq = s.next_seq;
+            s.next_seq += 1;
+            return .{ .epoch = s.active_epoch, .seq = seq };
+        }
+
         fn endCompute(s: *Self) void {
             if (s.encoding) |e| {
                 e.end();
                 s.encoding = null;
             }
         }
+
         pub fn encoder(s: *Self) !M.ComputeEncoder {
-            if (s.failed) return error.MetalDeviceFailed;
+            try s.ensureHealthy();
             const cb = s.active orelse return error.MetalCommandMissing;
+            try s.checkEpoch(s.active_epoch);
             if (s.encoding == null) s.encoding = cb.compute(.serial);
             return s.encoding.?;
         }
+
+        pub fn encoderFor(s: *Self, handle: Submission) !M.ComputeEncoder {
+            try s.checkEpoch(handle.epoch);
+            if (s.active != null and s.active_epoch != handle.epoch) return error.MetalQueueEpochStale;
+            return s.encoder();
+        }
+
+        /// The pass's retained buffer; a device-share handoff commits it and adopts a fresh one.
+        pub fn commandBuffer(s: *Self) ?M.CommandBuffer {
+            return s.active;
+        }
+        /// The handoff's reopened pair replaces the handed-out one; the committed buffer's owner released it.
+        pub fn adopt(s: *Self, cb: M.CommandBuffer, enc: M.ComputeEncoder) void {
+            if (s.active) |old| old.release();
+            s.active = cb.retain();
+            s.encoding = enc;
+        }
+
         /// Transfer the retained command buffer after list admission; failures remain owned.
         pub fn submit(s: *Self) !void {
-            if (s.failed) return error.MetalDeviceFailed;
+            try s.ensureHealthy();
             const cb = s.active orelse return error.MetalCommandMissing;
+            try s.checkEpoch(s.active_epoch);
             s.endCompute();
             try s.pending.ensureUnusedCapacity(s.a, 1);
-            s.pending.appendAssumeCapacity(cb);
+            s.pending.appendAssumeCapacity(.{ .cb = cb, .epoch = s.active_epoch });
             cb.commit();
             s.active = null;
             s.pool.?.pop();
             s.pool = null;
         }
+
+        pub fn submitFor(s: *Self, handle: Submission) !void {
+            try s.checkEpoch(handle.epoch);
+            if (s.active != null and s.active_epoch != handle.epoch) return error.MetalQueueEpochStale;
+            return s.submit();
+        }
+
+        /// Diagnostic split: commit the open buffer, wait for every pending one, reopen, and return its GPU seconds.
+        pub fn cut(s: *Self) !f64 {
+            const cb = (s.active orelse return error.MetalCommandMissing).retain();
+            defer cb.release();
+            try s.submit();
+            try s.drain();
+            const seconds = cb.gpuSeconds();
+            try s.begin();
+            return seconds;
+        }
+
         pub fn discard(s: *Self) void {
             s.endCompute();
             if (s.active) |cb| cb.release();
@@ -51,8 +153,9 @@ pub fn Session(comptime M: type) type {
             if (s.pool) |pool| pool.pop();
             s.pool = null;
         }
+
         pub fn copy(s: *Self, to: M.Buffer, to_offset: usize, from: M.Buffer, from_offset: usize, n: usize) !void {
-            if (s.failed) return error.MetalDeviceFailed;
+            try s.ensureHealthy();
             if (n == 0) return;
             const own = s.active == null;
             if (own) try s.begin();
@@ -63,8 +166,14 @@ pub fn Session(comptime M: type) type {
             e.end();
             if (own) try s.submit();
         }
+
+        pub fn copyFor(s: *Self, handle: Submission, to: M.Buffer, to_offset: usize, from: M.Buffer, from_offset: usize, n: usize) !void {
+            try s.checkEpoch(handle.epoch);
+            return s.copy(to, to_offset, from, from_offset, n);
+        }
+
         pub fn zero(s: *Self, b: M.Buffer, offset: usize, n: usize) !void {
-            if (s.failed) return error.MetalDeviceFailed;
+            try s.ensureHealthy();
             if (n == 0) return;
             const own = s.active == null;
             if (own) try s.begin();
@@ -75,32 +184,90 @@ pub fn Session(comptime M: type) type {
             e.end();
             if (own) try s.submit();
         }
+
+        pub fn zeroFor(s: *Self, handle: Submission, b: M.Buffer, offset: usize, n: usize) !void {
+            try s.checkEpoch(handle.epoch);
+            return s.zero(b, offset, n);
+        }
+
         fn retire(s: *Self, wait: bool) !void {
             var bad = false;
             while (s.pending.items.len > 0) {
-                const cb = s.pending.items[0];
-                if (wait) try cb.waitWithin(@import("command.zig").wait_ms); // a GPU that never signals fails the drain by name
-                const status = cb.status();
+                const entry = s.pending.items[0];
+                if (wait) entry.cb.waitWithin(@import("command.zig").wait_ms) catch |err| {
+                    s.failed = true;
+                    s.epochs.recordFault(entry.epoch, queue_epoch.monotonicNs(), @errorName(err), s.label);
+                    return err;
+                };
+                const status = entry.cb.status();
                 if (status != .completed and status != .@"error") break;
-                bad = bad or cb.failure() != null;
-                cb.release();
+                const reason = entry.cb.failure();
+                if (status == .@"error" or reason != null) {
+                    if (!bad) {
+                        const text = if (reason) |msg| std.mem.span(msg) else "Metal command buffer failed";
+                        s.epochs.recordFault(entry.epoch, queue_epoch.monotonicNs(), text, s.label);
+                    }
+                    bad = true;
+                }
+                entry.cb.release();
                 _ = s.pending.orderedRemove(0);
             }
-            s.failed = s.failed or bad;
-            if (bad) return error.MetalDeviceFailed;
+            if (bad) {
+                s.failed = true;
+                return error.MetalDeviceFailed;
+            }
         }
+
         /// A failed completion poisons later submissions. Poll never waits.
         pub fn poll(s: *Self) !void {
             return s.retire(false);
         }
+
         pub fn drain(s: *Self) !void {
+            try s.drainRetained();
+            try s.ensureHealthy();
+        }
+
+        fn drainRetained(s: *Self) !void {
             if (s.active != null) return error.MetalCommandUnsubmitted;
             try s.retire(true);
             if (s.pending.items.len != 0) return error.MetalCommandIncomplete;
         }
+
+        /// Drain faulted-epoch buffers, rebind residency to `new_queue`, bump epoch and clear sticky poison.
+        pub fn recover(s: *Self, new_queue: M.Queue, residency_rebind_hook: ?RebindHook) !u64 {
+            return s.recoverAt(new_queue, residency_rebind_hook, queue_epoch.monotonicNs());
+        }
+
+        /// As recover, with an explicit monotonic timestamp for deterministic circuit-breaker testing.
+        pub fn recoverAt(s: *Self, new_queue: M.Queue, residency_rebind_hook: ?RebindHook, now_ns: u64) !u64 {
+            if (s.epochs.state == .active) return error.MetalQueueNotFaulted;
+            try s.epochs.checkRecoveryAllowed(now_ns);
+            s.discard();
+            s.retire(true) catch |err| switch (err) {
+                error.MetalDeviceFailed => {},
+                else => {
+                    s.epochs.recordRecoveryAttempt(now_ns);
+                    return err;
+                },
+            };
+            if (s.pending.items.len != 0) {
+                s.epochs.recordRecoveryAttempt(now_ns);
+                return error.MetalCommandIncomplete;
+            }
+            const old_queue = s.queue;
+            if (residency_rebind_hook) |hook| hook.detach(hook.ctx, old_queue);
+            s.queue = new_queue;
+            if (residency_rebind_hook) |hook| hook.attach(hook.ctx, new_queue);
+            const next_epoch = try s.epochs.completeRecovery(now_ns);
+            s.failed = false;
+            s.active_epoch = next_epoch;
+            return next_epoch;
+        }
+
         /// A reported completed fault permits teardown on retry; failed completion retains every owner.
         pub fn deinit(s: *Self) !void {
-            try s.drain();
+            try s.drainRetained();
             s.pending.deinit(s.a);
             s.* = undefined;
         }

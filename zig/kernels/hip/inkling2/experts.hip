@@ -1,8 +1,7 @@
 // Inkling 2's routed experts on HIP under HIP-DOT-Q4: w13 gate/up with the softcapped SwiGLU, w2 down, the combine.
 #include "inkling2/experts.hpp"
 #include "inkling2/zmath.hpp"
-
-#include <type_traits>
+#include "quant/e4m3_decode.hpp"
 
 namespace ink2e {
 
@@ -14,14 +13,8 @@ __device__ __forceinline__ float e2m1(uint32_t n) {
     return f32(s | ((e + 126u) << 23) | (m << 22));
 }
 
-// OCP E4M3FN, its subnormals exact; 0x7f and 0xff are NaN.
-__device__ __forceinline__ float e4m3(uint32_t n) {
-    const uint32_t s = (n & 0x80u) ? 0x80000000u : 0u;
-    const uint32_t e = (n >> 3) & 15u, m = n & 7u;
-    if (e == 15u && m == 7u) return f32(0x7fc00000u);
-    if (e == 0u) return f32(s | __float_as_uint(static_cast<float>(m) * 0x1.0p-9f));
-    return f32(s | ((e + 120u) << 23) | (m << 20));
-}
+// OCP E4M3FN via branchless FTZ-immune decode; 0x7f and 0xff map to canonical qNaN 0x7fc00000.
+__device__ __forceinline__ float e4m3(uint32_t n) { return tf::rocm::e4m3_to_f32_branchless(n); }
 
 // NVFP4's outer factor: bf16(amax) / bf16(denominator), one fp32 division.
 __device__ __forceinline__ float phiOf(const float* amax, const float* den, int expert) {
@@ -37,10 +30,17 @@ enum Plant { kServed, kSerial, kW32, kQuarters, kSeqJoin, kRightJoin, kUnfused }
 // Routes a pass serves: a control's passes serve one, so its extra accumulators stay in registers.
 template <int P> constexpr int kBatchOf = P == kServed ? kBatch : 1;
 
-// A block's LDS: the decode table (NVFP4 bf16 by scale and 4-bit code, MXFP8 each E4M3 code's value), the routes.
+// A block's LDS: NVFP4 caches its bf16 code/scale table; MXFP8 decodes E4M3 in registers without a LUT.
 template <bool Nv>
 struct Stage {
-    std::conditional_t<Nv, uint16_t[256 * 16], float[256]> tab;
+    uint16_t tab[256 * 16];
+    int list[kWide];
+    int count;
+    int seen;
+};
+
+template <>
+struct Stage<false> {
     int list[kWide];
     int count;
     int seen;
@@ -94,12 +94,13 @@ __device__ __forceinline__ void decode(const Chunk& ch, int g, const Stage<Nv>& 
             d[i] = st.tab[base | ((wd >> (8 * i)) & 15u)] |
                    static_cast<uint32_t>(st.tab[base | ((wd >> (8 * i + 4)) & 15u)]) << 16;
     } else {
+        (void)st;
         const int e = static_cast<int>(ch.sc) - 127;
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const uint32_t wd = ch.q[2 * g + i / 2] >> (16 * (i % 2));
-            d[i] = tobf(ldexpf(st.tab[wd & 255u], e)) |
-                   static_cast<uint32_t>(tobf(ldexpf(st.tab[(wd >> 8) & 255u], e))) << 16;
+            d[i] = tobf(ldexpf(e4m3(wd & 255u), e)) |
+                   static_cast<uint32_t>(tobf(ldexpf(e4m3((wd >> 8) & 255u), e))) << 16;
         }
     }
 }
@@ -251,15 +252,13 @@ __device__ __forceinline__ void project(const uint16_t* __restrict__ x, const ui
         if (ids[i] == e) __hip_atomic_store(&st.seen, 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_WORKGROUP);  // several threads may set it
     ldsBarrier();
     if (st.seen) return;  // an earlier route's block serves this expert
-    // each weight's decode is a function of its code and scale (and the expert's phi): tabulated once a block
+    // NVFP4 tabulates fused bf16 weights once per block; MXFP8 decodes E4M3 branchlessly with no LDS LUT.
     if constexpr (Nv) {
         const float phi = phiOf(amax, den, e);
         for (int i = t; i < 256 * 16; i += kWide)
             st.tab[i] = tobf(e2m1(i & 7) * e4m3(i >> 4) * phi) ^ static_cast<uint16_t>((i & 8) << 12);
-    } else {
-        st.tab[t] = e4m3(t);
+        ldsBarrier();
     }
-    ldsBarrier();
     const int rb = Nv ? k / 2 : k, rs = k / (Nv ? 16 : 32);  // code and scale bytes a row
     const int cr = col < n ? col : n - 1;                    // a column past n reads the last row and writes nothing
     const size_t row = static_cast<size_t>(e) * (Gu ? 2 * n : n) + static_cast<size_t>(Gu ? 2 * cr : cr);

@@ -65,7 +65,7 @@ pub const Probe = struct {
         k.control = if (p.bad) .shapes else null;
         k.spec.name = label(p.pages, p.bad);
         k.spec.replaces = "981c59cb2c norm/RoPE, append and packed Q";
-        k.spec.nan = .{ .stated = "T625 norm/RoPE classes and every cache/QA bit, including native BF16 V payloads" };
+        k.spec.nan = .{ .stated = "Norm/RoPE classes and every cache/QA bit, including native BF16 V payloads" };
         return k;
     }
     pub fn prepare(p: *Probe, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
@@ -82,7 +82,7 @@ pub const Probe = struct {
         for (0..rows) |row| for (0..hk * D) |col| {
             mixed[(row * 2 * hk + hk) * D + col] = rng.random().int(u16);
         };
-        try p.inner.run(); // T625's unchanged 2a kernel is the byte oracle for all norm and rotary outputs.
+        try p.inner.run(); // The unchanged two-launch kernel is the byte oracle for all norm and rotary outputs.
         p.inner.before.clearRetainingCapacity();
         try p.inner.before.appendSlice(p.a, try p.rig.outputBytes());
         const start = 255;

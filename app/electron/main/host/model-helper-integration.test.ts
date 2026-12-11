@@ -11,6 +11,7 @@ import * as credentialPrivacy from '../../agent/provider-credential-privacy'
 import * as boundedResponse from '../../agent/bounded-response'
 import * as turnStats from '../../agent/turn-stats'
 import * as mcpImages from '../../agent/mcp-images'
+import * as openaiStream from '../../agent/openai-stream'
 
 function load(file: string, overrides: Record<string, any>) {
   const source = readFileSync(file, 'utf8'), ast = ts.createSourceFile(file, source, ts.ScriptTarget.ES2022, true), imports: Record<string, any> = {}
@@ -48,7 +49,7 @@ const { streamChat } = load('electron/agent/openai.ts', {
   './secure-fetch': { createProviderFetch: () => fetchFixture, createLocalProviderFetch: () => fetchFixture }, './engine/provider': { engineRoute, recordEnginePerformance() {} },
   './planning-guard': { planningGuard: () => null, needsPlanningGuard: () => false }, './opencode-engine': { isOpenCodeProtocol: () => false },
   './provider-credential-privacy': credentialPrivacy, './bounded-response': boundedResponse, './turn-stats': turnStats, '../../shared/provider-trust': { classifyProvider },
-  './mcp-images': mcpImages,
+  './mcp-images': mcpImages, './openai-stream': openaiStream,
 })
 const { qualificationStream } = load('electron/agent/model-qualification/transport.ts', { '../openai': { streamChat }, '../engine/provider': { engineRoute } })
 

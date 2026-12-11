@@ -151,3 +151,28 @@ test "CUDA startup: Qwen's context-capped loaded rows survive a later environmen
     const tiny = try qwenRows(null, 1);
     try std.testing.expectEqual(@as(u32, 32), startup.rows(qwen.native, tiny));
 }
+
+test "CUDA startup: a malformed TF_GEMMA4_ARGMAX_GRAPH refuses a Gemma 4 open by name; valid values and other families pass" {
+    const refusals = @import("cuda_refusal.zig");
+    const gemma4 = @import("gemma4_cuda");
+    const name = "TF_GEMMA4_ARGMAX_GRAPH";
+    const previous = if (std.c.getenv(name)) |v| try std.testing.allocator.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer if (previous) |v| {
+        _ = env.setenv(name, v, 1);
+        std.testing.allocator.free(v);
+    } else {
+        _ = env.unsetenv(name);
+    };
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ gemma4.native.model_type, gemma4.native31.model_type, "nemotron_h" }) |model_type| {
+        const gemma = !std.mem.eql(u8, model_type, "nemotron_h");
+        for ([_]struct { ?[:0]const u8, bool }{ .{ null, false }, .{ "", false }, .{ "0", false }, .{ "1", false }, .{ "2", true }, .{ "on", true }, .{ "true", true }, .{ " 1", true } }) |c| {
+            try std.testing.expectEqual(@as(c_int, 0), if (c[0]) |v| env.setenv(name, v, 1) else env.unsetenv(name));
+            var problem: []const u8 = "";
+            const refused = try refusals.startup(arena.allocator(), .{ .dir = "/missing-gemma4-test-checkpoint", .model_type = model_type }, &problem);
+            try std.testing.expectEqual(gemma and c[1], refused);
+            if (refused) try std.testing.expectStringStartsWith(problem, name);
+        }
+    }
+}

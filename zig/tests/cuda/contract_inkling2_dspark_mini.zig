@@ -1,5 +1,6 @@
 //! Mini's visit-tap and hidden projection bridges under the DSpark CUDA contract.
 const std = @import("std");
+const cuda = @import("cuda");
 const core = @import("core");
 const dk = @import("inkling2").dspark_ops;
 const rig_ = @import("contract_rig.zig");
@@ -78,6 +79,8 @@ pub const Tap = struct {
 pub const Hidden = struct {
     kern: *const dk.Kernels,
     fault: bool = false,
+    old: ?cuda.Function = null, // main's kernel (contract_controls), for the served entry's bytes
+    base: u64 = 0,
     shape: c.Shape = undefined,
     stride: usize = 0,
     y: []u16 = &.{},
@@ -93,6 +96,7 @@ pub const Hidden = struct {
             .accum = .none,
             .depth = ref.noSums,
             .out = .bf16,
+            .replaces = if (self.old != null) "main's tf_ink2_mini_hidden (contract_controls tf_ctl_ink2_mini_hidden_old)" else null,
             .nan = .{ .stated = "NaN and infinities follow the BF16 projection and sum" },
             .served = &.{ .{ .rows = 1, .n = 64, .k = 256 }, .{ .rows = 4, .n = 257, .k = 256 } },
         };
@@ -128,11 +132,23 @@ pub const Hidden = struct {
         }
         self.input = .{ try ref.input(rig, self.y), try ref.input(rig, self.latent), try ref.input(rig, self.w), try ref.input(rig, self.bias) };
         self.output = try rig.output(shape.rows * shape.n * 2);
+        if (self.old != null) self.base = try rig.scratch(shape.rows * shape.n * 2);
         return true;
     }
 
     pub fn run(self: *Hidden, rig: *rig_.Rig) !void {
         try dk.miniHidden(self.kern, rig.s, self.input[0] + @as(u64, if (self.fault) 2 else 0), self.stride, self.input[1], self.input[2], self.input[3], self.output, self.shape.rows, self.shape.n, self.shape.k);
+    }
+
+    /// Main's tf_ink2_mini_hidden on the same inputs, launched as main's miniHidden did: 256 columns a block.
+    pub fn replaced(self: *Hidden, rig: *rig_.Rig) ![]const u8 {
+        var a: cuda.Args = .{};
+        a.add(self.input[0]);
+        a.add(@as(i64, @intCast(self.stride)));
+        for ([_]u64{ self.input[1], self.input[2], self.input[3], self.base }) |v| a.add(v);
+        for ([_]i32{ @intCast(self.shape.n), @intCast(self.shape.k) }) |v| a.add(v);
+        try cuda.launch.launch(self.old.?, .{ .grid = .{ .x = @intCast((self.shape.n + 255) / 256), .y = @intCast(self.shape.rows) }, .block = .{ .x = 256 } }, rig.s, &a);
+        return rig.bytes(self.base, self.count() * 2);
     }
 
     pub fn count(self: *const Hidden) usize {

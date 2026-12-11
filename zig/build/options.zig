@@ -19,12 +19,15 @@ pub const Cuda = struct {
     flashnext_fixtures: ?[]const u8,
 };
 
+var cuda_options: ?Cuda = null;
+
 /// The CUDA options for every target: a script that passes them where no CUDA step runs is not refused.
 pub fn cuda(b: *std.Build) Cuda {
-    const sm_help = "SASS targets, comma separated (default 121; 80, 86, 89, 120 and 121 build)";
+    if (cuda_options) |o| return o;
+    const sm_help = "SASS targets, comma separated (default 121; 70 with CUDA 12.x, 80, 86, 89, 120 and 121 build)";
     const native_help = "prompt16/qmmf FP4 and fp8_experts tiles decode natively (PTX ISA 9.2: nvcc 13.2+, sm_120a+)";
     const strip_help = "No debug info in the CUDA executables: no build machine paths leave with them";
-    return .{
+    cuda_options = .{
         .nvcc = b.option([]const u8, "nvcc", "nvcc (or a wrapper) that builds the CUDA kernel fatbins"),
         .fatbins = b.option([]const u8, "fatbins", "absolute directory of prebuilt <name>.fatbin files to embed"),
         .sms = b.option([]const u8, "sm", sm_help) orelse "121",
@@ -40,6 +43,7 @@ pub fn cuda(b: *std.Build) Cuda {
         .flashnext_count = b.option([]const u8, "flashnext_count", "greedy tokens to emit") orelse "8",
         .flashnext_fixtures = b.option([]const u8, "flashnext_fixtures", "capture_sparse.sh's selection fixtures folder"),
     };
+    return cuda_options.?;
 }
 
 /// The tensor-parallel options, declared for every target: only the Linux step reads them.
@@ -58,4 +62,13 @@ pub fn tp(b: *std.Build) Tp {
         .fatbin = b.option([]const u8, "tp-fatbin", "absolute path of a prebuilt tp_mailbox.fatbin to embed"),
     };
     return tp_options.?;
+}
+
+var flashnext_qwen4_moe: ?bool = null;
+
+/// Read once: Flash Next's CUDA lane backend serves the qwen4_moe shape set in place of its own.
+pub fn flashnextQwen4Moe(b: *std.Build) bool {
+    if (flashnext_qwen4_moe) |on| return on;
+    flashnext_qwen4_moe = b.option(bool, "flashnext-qwen4-moe", "Serve the qwen4_moe shape on Flash Next's CUDA path") orelse false;
+    return flashnext_qwen4_moe.?;
 }

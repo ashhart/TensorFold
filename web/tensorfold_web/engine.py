@@ -16,6 +16,7 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 import psutil
@@ -31,7 +32,9 @@ from .engine_metrics import (
     METRICS,
     Health,
     _num,
+    apply_models_body,
     kv_fill,
+    mark_unauthorized,
     parse_health,
     parse_load,
     parse_metrics,
@@ -211,6 +214,42 @@ class Engine:
         """The key that opens the engine now: an owned process keeps its own until it restarts."""
 
         return self.active_key if self.owned else self.settings.api_key
+
+    def key_has_install_scope(self, presented: str) -> bool:
+        """Constant-time check that ``presented`` matches the active engine key and carries admin/install scope."""
+        import hmac as _hmac
+
+        active = self.key_in_use()
+        if not active or not presented or not _hmac.compare_digest(presented.encode(), active.encode()):
+            return False
+        keys_file: str | None = None
+        args = list(self.settings.extra_args)
+        for idx, arg in enumerate(args):
+            if arg in ("--api-keys", "--api-keys-file") and idx + 1 < len(args):
+                keys_file = args[idx + 1]
+            elif arg.startswith(("--api-keys=", "--api-keys-file=")):
+                keys_file = arg.split("=", 1)[1]
+        if not keys_file:
+            return True
+        try:
+            text = Path(keys_file).read_text(encoding="utf-8")
+        except OSError:
+            return False
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or ":" not in line:
+                continue
+            head, secret = line.split(":", 1)
+            if not _hmac.compare_digest(presented.encode(), secret.strip().encode()):
+                continue
+            head = head.strip()
+            if "[" not in head:
+                return True
+            if not head.endswith("]"):
+                return False
+            scopes = {part.strip().lower() for part in head[head.index("[") + 1 : -1].split(",")}
+            return "admin" in scopes
+        return False
 
     def key_pending_restart(self) -> bool:
         return self.owned and self.active_key != self.settings.api_key
@@ -422,20 +461,15 @@ class Engine:
                         h.model = ld["model"]
                         h.model_ids = h.model_ids or [ld["model"]]
                 elif r.status_code == 401:
-                    h.status = "unauthorized"           # the server answers; TensorFold Web's key does not open it
-                    h.error = "the engine refuses the API key TensorFold Web holds" if key else \
-                        "the engine requires an API key TensorFold Web does not have"
-        if h.ok and not h.model and h.status != "unauthorized":
-            with contextlib.suppress(Exception):      # an engine without /v1/load: /v1/models, a miss keeps None
-                r = self._client.get(base + "/v1/models", headers=hdrs)
+                    mark_unauthorized(h, key)
+        if h.ok and h.status != "unauthorized":
+            url = f"{base}/v1/models/{quote(h.model, safe='')}" if h.load is not None and h.model else base + "/v1/models"
+            with contextlib.suppress(Exception):
+                r = self._client.get(url, headers=hdrs)
                 if r.status_code == 200:
-                    ids = [m.get("id") for m in r.json().get("data", []) if m.get("id")]
-                    h.model_ids = ids
-                    h.model = ids[0] if ids else None
-                elif r.status_code == 401:
-                    h.status = "unauthorized"           # the server answers; TensorFold Web's key does not open it
-                    h.error = "the engine refuses the API key TensorFold Web holds" if key else \
-                        "the engine requires an API key TensorFold Web does not have"
+                    apply_models_body(h, r.json())
+                elif r.status_code == 401 and not h.model:
+                    mark_unauthorized(h, key)
         if bare and h.status != "unauthorized" and key:
             with contextlib.suppress(Exception):      # a bare /health behind a key: the figures live on /metrics
                 r = self._client.get(base + "/metrics", headers=hdrs)

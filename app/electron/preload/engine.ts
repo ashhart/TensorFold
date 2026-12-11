@@ -1,11 +1,11 @@
 import type { EngineRuntimeSnapshot } from '../agent/types/engine-runtime'
 import type { Settings } from '../agent/types'
-import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineEnvOverrides, EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress } from '../agent/types'
+import type { EngineModelComparisonInput, EngineModelComparisonSnapshot, EngineModelPreviewResult, SaveEngineModelProfilesInput, EngineConnection, EngineControlVectorSnapshot, EngineEnvOverrides, EngineEvent, EngineLearningSnapshot, EngineInstalledModel, EngineSnapshot, EngineStatus, HubModelSummary, ModelPreflight, PullProgress } from '../agent/types'
 import type { EngineModelLibrarySnapshot, EngineLibraryScanOptions } from '../agent/types'
 import type { IpcRenderer } from 'electron'
 import type { TensorFoldStudioApi } from '../../shared/studio-api'
 
-export function enginePreload(ipcRenderer: Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener'>): Pick<TensorFoldStudioApi, 'engineRuntimeStatus' | 'engineRuntimeCheck' | 'engineRuntimeInstall' | 'engineRuntimeUse' | 'engineRuntimeCancel' | 'engineSnapshot' | 'engineConnection' | 'engineRefresh' | 'engineLibrary' | 'engineScanLibrary' | 'engineAddLibraryFolder' | 'engineRemoveLibraryFolder' | 'engineCancelLibraryScan' | 'engineSearch' | 'enginePreflight' | 'enginePull' | 'engineCancelPull' | 'engineCompareModels' | 'engineComparisonStatus' | 'engineCancelComparison' | 'engineTryModel' | 'engineCancelTryModel' | 'engineSaveModelProfiles' | 'engineLoad' | 'engineUnload' | 'engineSetCortheon' | 'engineLearning' | 'engineSetLearning' | 'engineEnvOverrides' | 'engineSetEnvOverrides' | 'engineTeach' | 'engineCancelTeach' | 'engineDelete' | 'onEngineEvent'> {
+export function enginePreload(ipcRenderer: Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener'>): Pick<TensorFoldStudioApi, 'engineRuntimeStatus' | 'engineRuntimeCheck' | 'engineRuntimeInstall' | 'engineRuntimeUse' | 'engineRuntimeCancel' | 'engineSnapshot' | 'engineConnection' | 'engineRefresh' | 'engineLibrary' | 'engineScanLibrary' | 'engineAddLibraryFolder' | 'engineRemoveLibraryFolder' | 'engineCancelLibraryScan' | 'engineSearch' | 'enginePreflight' | 'enginePull' | 'engineCancelPull' | 'engineCompareModels' | 'engineComparisonStatus' | 'engineCancelComparison' | 'engineTryModel' | 'engineCancelTryModel' | 'engineSaveModelProfiles' | 'engineLoad' | 'engineUnload' | 'engineSetCortheon' | 'engineControlVector' | 'engineChooseControlVector' | 'engineSetControlVector' | 'engineClearControlVector' | 'engineLearning' | 'engineSetLearning' | 'engineEnvOverrides' | 'engineSetEnvOverrides' | 'engineTeach' | 'engineCancelTeach' | 'engineDelete' | 'onEngineEvent'> {
   return {
     // Built-in TensorFold engine: status, installed models, Hugging Face search and downloads.
     engineRuntimeStatus: (): Promise<EngineRuntimeSnapshot> => ipcRenderer.invoke('engine:runtimeStatus'),
@@ -34,6 +34,10 @@ export function enginePreload(ipcRenderer: Pick<IpcRenderer, 'invoke' | 'on' | '
     engineLoad: (repo: string): Promise<EngineStatus> => ipcRenderer.invoke('engine:load', repo),
     engineUnload: (): Promise<EngineStatus> => ipcRenderer.invoke('engine:unload'),
     engineSetCortheon: (enabled: boolean): Promise<EngineStatus> => ipcRenderer.invoke('engine:setCortheon', enabled),
+    engineControlVector: (): Promise<EngineControlVectorSnapshot> => ipcRenderer.invoke('engine:controlVector'),
+    engineChooseControlVector: (): Promise<EngineControlVectorSnapshot> => ipcRenderer.invoke('engine:chooseControlVector'),
+    engineSetControlVector: (input: { enabled?: boolean; alpha?: number }): Promise<EngineControlVectorSnapshot> => ipcRenderer.invoke('engine:setControlVector', input),
+    engineClearControlVector: (): Promise<EngineControlVectorSnapshot> => ipcRenderer.invoke('engine:clearControlVector'),
     engineLearning: (): Promise<EngineLearningSnapshot> => ipcRenderer.invoke('engine:learning'),
     engineSetLearning: (enabled: boolean, model?: string): Promise<EngineLearningSnapshot> => ipcRenderer.invoke('engine:setLearning', { enabled, model }),
     engineEnvOverrides: (): Promise<EngineEnvOverrides> => ipcRenderer.invoke('engine:envOverrides'),

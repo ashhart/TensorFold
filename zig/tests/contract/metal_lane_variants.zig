@@ -12,7 +12,18 @@ pub const m5 = [_]Reg{
     .{ .v = .{ .kind = .lane_reg, .bits = 6, .group = 64 }, .name = "metal lane projection q6 g64 reg" },
     .{ .v = .{ .kind = .lane_reg, .bits = 6, .group = 64, .control = true }, .name = "control: metal lane projection q6 g64 reg, unreordered tiles" },
     .{ .v = .{ .kind = .lane, .bits = 8, .group = 128, .sk = 4 }, .name = "metal lane projection q8 g128 sk4" },
-} ++ q8 ++ hy4;
+} ++ q8 ++ q8_reg ++ hy4 ++ q27;
+
+const q27 = [_]Reg{
+    q27Inline(1, &.{ .{ .rows = 16, .n = 98592, .k = 5120 }, .{ .rows = 16, .n = 17408, .k = 5120 } }),
+    q27Inline(2, &.{ .{ .rows = 16, .n = 17408, .k = 5120 }, .{ .rows = 5, .n = 10240, .k = 5120 } }),
+    q27Inline(4, &.{ .{ .rows = 5, .n = 5120, .k = 6144 }, .{ .rows = 16, .n = 5120, .k = 17408 } }),
+    q27Inline(8, &.{ .{ .rows = 16, .n = 4096, .k = 5120 }, .{ .rows = 16, .n = 5120, .k = 4096 }, .{ .rows = 16, .n = 5120, .k = 17408 }, .{ .rows = 16, .n = 1280, .k = 5120 }, .{ .rows = 16, .n = 256, .k = 5120 }, .{ .rows = 16, .n = 1024, .k = 5120 } }),
+};
+
+fn q27Inline(comptime sk: usize, served: []const Shape) Reg {
+    return .{ .v = .{ .kind = .lane_reg, .sk = sk, .inline_sums = true, .served = served }, .name = std.fmt.comptimePrint("qwen27 inline sums sk{d}", .{sk}) };
+}
 
 const head = [_]Shape{ .{ .rows = 1, .n = 248320, .k = 5120 }, .{ .rows = 16, .n = 64, .k = 5120 } };
 const mlp = [_]Shape{.{ .rows = 16, .n = 34816, .k = 5120 }};
@@ -23,6 +34,14 @@ pub const q8 = [_]Reg{
     .{ .v = .{ .kind = .lane, .bits = 8, .group = 64, .sk = 2, .served = &mlp }, .name = "metal lane projection q8 g64 sk2" },
     .{ .v = .{ .kind = .lane, .bits = 8, .group = 64, .sk = 4, .served = &qkv }, .name = "metal lane projection q8 g64 sk4" },
     .{ .v = .{ .kind = .lane, .bits = 8, .group = 64, .sk = 8, .served = &out }, .name = "metal lane projection q8 g64 sk8" },
+};
+/// The 27B's 8-bit matrices on the reg kernel, each at its lane kernel's K split and equal to it bit for bit.
+pub const q8_reg = [_]Reg{
+    .{ .v = .{ .kind = .lane_reg, .bits = 8, .group = 64, .sk = 1, .served = &head }, .name = "metal lane projection q8 g64 reg sk1" },
+    .{ .v = .{ .kind = .lane_reg, .bits = 8, .group = 64, .sk = 2, .served = &mlp }, .name = "metal lane projection q8 g64 reg sk2" },
+    .{ .v = .{ .kind = .lane_reg, .bits = 8, .group = 64, .sk = 4, .served = &qkv }, .name = "metal lane projection q8 g64 reg sk4" },
+    .{ .v = .{ .kind = .lane_reg, .bits = 8, .group = 64, .sk = 8, .served = &out }, .name = "metal lane projection q8 g64 reg sk8" },
+    .{ .v = .{ .kind = .lane_reg, .bits = 8, .group = 64, .sk = 4, .served = &qkv, .control = true }, .name = "control: metal lane projection q8 g64 reg, unreordered tiles" },
 };
 
 // Hy4-flash's widths at its K splits: a decode row, DFly2's window of 6 and the 8-row inline-sums limit.

@@ -126,6 +126,7 @@ const MockDrafter = struct {
 /// Thin wrapper adding `prefill_features` streaming to `Fake` so `Drafted.take` runs like Metal prefill.
 const StreamedFake = struct {
     inner: Fake,
+    drop_prompt_taps: bool = false,
 
     fn backend(self: *StreamedFake) lanes.backend.Backend {
         const base = self.inner.backend();
@@ -136,9 +137,15 @@ const StreamedFake = struct {
                 if (!ready) {
                     table = src.*;
                     table.prefill_features = prefillFeatures;
+                    table.features = featuresFn;
                     ready = true;
                 }
                 return &table;
+            }
+            fn featuresFn(ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!lanes.backend.Features {
+                const sf: *StreamedFake = @ptrCast(@alignCast(ptr));
+                if (sf.drop_prompt_taps and start < s.prompt_len) return error.Inkling2TapsNotHeld;
+                return sf.inner.backend().features(s, taps, start, count);
             }
             fn prefillFeatures(ptr: *anyopaque, s: *Stream, taps: []const u32, sink: lanes.backend.FeatureSink) anyerror!void {
                 const sf: *StreamedFake = @ptrCast(@alignCast(ptr));
@@ -201,5 +208,74 @@ test "inkling2 speculative decode: prefill warm bit-exact greedy parity across n
         for (0..n) |i| {
             try std.testing.expectEqualSlices(u32, &base.tokens[i], &w_warm.tokens[i]);
         }
+    }
+}
+
+test "inkling2 speculative decode: max_new=1 skips post-prefill tap read solo and alongside drafted streams" {
+    const gpa = std.testing.allocator;
+    const p0 = [_]u32{ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    const p1 = [_]u32{ 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
+    const plain0 = lanes.fake.next(&p0, null, 0);
+    // Solo max_new=1 with warm_last=true and dropped prompt taps (matches metal_exl3 warm_df2 prefill).
+    {
+        var sf: StreamedFake = .{ .inner = .{ .gpa = gpa }, .drop_prompt_taps = true };
+        defer sf.inner.deinit();
+        var mock: MockDrafter = .{ .gpa = gpa, .warm_last = true };
+        defer mock.deinit();
+        var wrapped = try lanes.drafted.Drafted.init(gpa, sf.backend(), mock.drafter());
+        defer wrapped.deinit();
+        const facts = wrapped.facts(.{ .exact_width = 16, .gpu_tokens = true, .hidden_rows = true, .batch_rows = 64, .max_streams = 16, .streams_exact = true, .window_costs = m5_ultra_costs[0..7], .window_costs_lone = true, .copy_drafts = true });
+        var cfg = try Config.init(gpa, facts, 16, 15);
+        defer cfg.deinit(gpa);
+        var clock: FixedClock = .{};
+        var eng = Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+        defer eng.deinit();
+        var s = try Stream.init(gpa, .{ .id = "one", .prompt = &p0, .max_new = 1 });
+        defer {
+            eng.release(&s);
+            s.deinit(gpa);
+        }
+        try eng.addStream(&s);
+        while (eng.activeCount() > 0) try eng.step();
+        try std.testing.expectEqualSlices(u32, &.{plain0}, s.emitted());
+        try std.testing.expectEqual(@as(u32, 0), mock.absorbs);
+        try std.testing.expectEqual(@as(u32, 0), mock.holds);
+    }
+    // Mixed batch: max_new=1 alongside a normal max_new=16 drafted stream in the same engine.
+    {
+        var sf: StreamedFake = .{ .inner = .{ .gpa = gpa }, .drop_prompt_taps = true };
+        defer sf.inner.deinit();
+        var mock: MockDrafter = .{ .gpa = gpa, .warm_last = true };
+        defer mock.deinit();
+        var wrapped = try lanes.drafted.Drafted.init(gpa, sf.backend(), mock.drafter());
+        defer wrapped.deinit();
+        const facts = wrapped.facts(.{ .exact_width = 16, .gpu_tokens = true, .hidden_rows = true, .batch_rows = 64, .max_streams = 16, .streams_exact = true, .window_costs = m5_ultra_costs[0..7], .window_costs_lone = true, .copy_drafts = true });
+        var cfg = try Config.init(gpa, facts, 16, 15);
+        defer cfg.deinit(gpa);
+        var clock: FixedClock = .{};
+        var eng = Engine.init(gpa, &cfg, wrapped.backend(), clock.clock());
+        defer eng.deinit();
+        var s0 = try Stream.init(gpa, .{ .id = "one", .prompt = &p0, .max_new = 1 });
+        var s1 = try Stream.init(gpa, .{ .id = "many", .prompt = &p1, .max_new = 16 });
+        defer {
+            eng.release(&s0);
+            eng.release(&s1);
+            s0.deinit(gpa);
+            s1.deinit(gpa);
+        }
+        try eng.addStream(&s0);
+        try eng.addStream(&s1);
+        while (eng.activeCount() > 0) try eng.step();
+        try std.testing.expectEqualSlices(u32, &.{plain0}, s0.emitted());
+        var expected1: [16]u32 = undefined;
+        var hist1: [p1.len + 16]u32 = undefined;
+        @memcpy(hist1[0..p1.len], &p1);
+        for (0..16) |k| {
+            expected1[k] = lanes.fake.next(hist1[0 .. p1.len + k], null, 0);
+            hist1[p1.len + k] = expected1[k];
+        }
+        try std.testing.expectEqualSlices(u32, &expected1, s1.emitted());
+        try std.testing.expectEqual(@as(u32, 0), mock.post_prefill_absorbs);
+        try std.testing.expect(mock.holds > 0);
     }
 }

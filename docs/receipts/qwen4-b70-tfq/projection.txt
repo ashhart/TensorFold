@@ -1,0 +1,5 @@
+Ultra-4.50: 38 matrices, 34816 f32 outputs bit-exact, all A8 bytes and scales exact, activation/SU/SV controls detected; rate_x2 7 8 9 10 11 12
+Pro-4.00: 38 matrices, 34816 f32 outputs bit-exact, all A8 bytes and scales exact, activation/SU/SV controls detected; rate_x2 6 7 8 9 10 11
+Balanced-3.00: 43 matrices, 41984 f32 outputs bit-exact, all A8 bytes and scales exact, activation/SU/SV controls detected; rate_x2 4 5 6 7 8 9 10 11
+Compact-2.50: 39 matrices, 39936 f32 outputs bit-exact, all A8 bytes and scales exact, activation/SU/SV controls detected; rate_x2 4 5 6 7 8 9 10
+Micro-2.00: 33 matrices, 30720 f32 outputs bit-exact, all A8 bytes and scales exact, activation/SU/SV controls detected; rate_x2 3 4 5 6 7 9

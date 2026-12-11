@@ -96,6 +96,7 @@ pub fn addTo(
         .imports = &.{.{ .name = "json", .module = j }},
     }));
     m.addImport("uocr_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/uocr/chat.zig"), .target = target, .optimize = optimize }));
+    m.addImport("ernie5_5_chat", b.createModule(.{ .root_source_file = b.path("zig/src/families/ernie5_5/chat.zig"), .target = target, .optimize = optimize }));
     // the engines' own ZONOS3 family when the build has one (a file belongs to one module), else its host half alone
     if (if (m.import_table.get("native_engines")) |engines| engines.import_table.get("zonos3") else null) |zonos3| {
         const source = b.addWriteFiles().add("zonos_request.zig",
@@ -104,6 +105,15 @@ pub fn addTo(
             \\pub const prompt = r.prompt;
             \\pub const release = r.release;
             \\pub const voices = r.voices;
+            \\pub const steering = r.steering;
+            \\pub const steer_bundle = r.steer_bundle;
+            \\pub const laci = r.laci;
+            \\pub const short_text = r.short_text;
+            \\pub const edit = r.edit;
+            \\pub const edit_plan = r.edit_plan;
+            \\pub const difflib = r.difflib;
+            \\pub const align_words = r.align_words;
+            \\pub const speaker = @import("zonos3").speaker;
             \\pub const temperature = r.temperature;
             \\pub const top_p = r.top_p;
             \\pub const top_k = r.top_k;
@@ -132,10 +142,24 @@ pub fn addTo(
             .optimize = optimize,
         }));
     }
+    m.addImport("qwen4_release", qwen4Release(b, m, target, optimize));
     if (m.import_table.get("engine_api")) |api| if (api.import_table.get("lanes")) |lanes| m.addImport("lanes", lanes);
     // a build whose engines learn hands the server their own living module; the rest read only its families
     if (m.import_table.get("living") == null) m.addImport("living", b.createModule(.{ .root_source_file = b.path("zig/src/living/living.zig"), .target = target, .optimize = optimize, .link_libc = true }));
     return j;
+}
+
+/// Qwen4's release identity: the engines' qwen4 when the build has one (a file has one module), else the file alone.
+pub fn qwen4Release(b: *std.Build, m: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const alone = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/tfq_release.zig"), .target = target, .optimize = optimize });
+    const engines = m.import_table.get("native_engines") orelse return alone;
+    // Metal engines get qwen4 in the closing walk (sys.zig); wire it here as that walk would, so both share it.
+    const root = engines.root_source_file orelse return alone;
+    if (!engines.import_table.contains("qwen4") and root == .src_path and std.mem.endsWith(u8, root.src_path.sub_path, "native/metal.zig"))
+        @import("qwen4.zig").metalNative(b, engines.resolved_target orelse target, engines);
+    const family = engines.import_table.get("qwen4") orelse return alone;
+    const source = b.addWriteFiles().add("qwen4_release.zig", "pub const v2b = @import(\"qwen4\").family.tfq_release.v2b;\n");
+    return b.createModule(.{ .root_source_file = source, .target = target, .optimize = optimize, .imports = &.{.{ .name = "qwen4", .module = family }} });
 }
 
 /// Isolated server tests share the pure family limits; native servers keep the family's existing file owner.
@@ -145,30 +169,62 @@ pub fn testImports(b: *std.Build, m: *std.Build.Module, target: std.Build.Resolv
 
 /// Tool parsing and actual chat visibility checks share the aggregate's real modules.
 pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Build.Module, all: *std.Build.Step) void {
+    b.step("test-qwen4-release-assets-host", "Pinned Qwen4 release tokenizer assets and named refusals").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"Qwen4 release assets:"} })).step);
     const pool_after_warmup = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "CUDA pool after warmup:", "profile line:", "stable profile:", "capability audit: environment" } }));
     pool_after_warmup.has_side_effects = true;
     b.step("test-cuda-pool-report-host", "CUDA sizing device report and counted profile without devices").dependOn(&pool_after_warmup.step);
     const memory_pressure = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"memory pressure: /memory"} }));
     b.step("test-memory-pressure-status-host", "Prompt-cache memory-pressure fields in /memory without devices").dependOn(&memory_pressure.step);
+    const strict = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Responses strict", "Responses custom", "Responses deferred", "Responses foreground streamed failures", "Responses continuation flushes", "Responses interleaved" } }));
+    strict.has_side_effects = true;
+    b.step("test-responses-strict-host", "Responses default compatibility, explicit strict policy and per-request custom tools").dependOn(&strict.step);
+    const complete_server = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "responses_background", "responses_durable", "responses_event_log", "responses_render", "responses_reply", "responses_tools", "responses_translate", "responses_strict", "responses_namespace", "tool_parse.", "tool_specs.", "tool_custom.", "tool_json_cut.", "tool_stream.", "tool_stream_test.", "tool_stream_scale_test.", "tool_streaming.", "tool_required_test.", "kimi_stream_test.", "kimi_reply.", "workspace_test.", "workspace_read.", "workspace_manifest" } }));
+    complete_server.has_side_effects = true;
+    b.step("test-responses-server-host", "Responses, tool parsers and workspace contracts through the actual server modules").dependOn(&complete_server.step);
     const images = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "image sequence", "image progress:", "images_generations_test." } }));
     b.step("test-images-host", "Image route counts, seeds, step streams, previews and cancellation without devices").dependOn(&images.step);
+    b.step("test-serve-drafter-host", "Serve drafter selection without a device").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"serve drafter:"} })).step);
+    const video_lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = b.graph.host, .optimize = .debug, .link_libc = true });
+    const video_mod = @import("server.zig").plain(b, "zig/src/server/video_tests_root.zig", b.graph.host, .debug, video_lanes);
+    const videos_test = b.addTest(.{ .root_module = video_mod, .filters = &.{ "videos_generations_test.", "video_jobs_test.", "videos_auth_test." } });
+    const videos = b.addRunArtifact(videos_test);
+    b.step("test-videos-host", "Async video jobs: lifecycle, queue, cancellation, TTL, LRU, auth and ownership").dependOn(&videos.step);
+    b.step("check-videos-host", "Compile the async video host tests without running them").dependOn(&videos_test.step);
+    const media_jobs = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"media jobs:"} }));
+    b.step("test-media-jobs-host", "Durable media admission, ownership, cancellation, recovery and retention without devices").dependOn(&media_jobs.step);
     testImports(b, parser, b.graph.host, .debug);
     testImports(b, server, b.graph.host, .debug);
+    const delta = b.createModule(.{ .root_source_file = b.path("zig/src/server/keepalive_delta.zig"), .target = b.graph.host, .imports = &.{.{ .name = "json", .module = b.createModule(.{ .root_source_file = b.path("zig/src/server/json.zig"), .target = b.graph.host }) }} });
+    b.step("test-keepalive-delta-host", "TF_SSE_KEEPALIVE_DELTA's chunk and pass-through, without the server or sockets").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = delta })).step);
+    b.step("test-keepalive-host", "Silent-stream keepalives: comments, pings and the opt-in empty content delta").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"keepalive"} })).step);
     b.step("test-token-stream-host", "Native token streams, semantic anchors and cancellation without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"token stream:"} })).step);
     b.step("test-thinking-tail-host", "Finished calls before a think close, whole and streamed without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking tail:"} })).step);
+    b.step("test-ernie5_5-chat-host", "ERNIE 5.5's built-in chat template against the release's encoder, no devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"ERNIE 5.5 chat:"} })).step);
     const background = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"background Responses:"} }));
     b.step("test-responses-background-host", "Background response completion, cancellation and ownership without sockets").dependOn(&background.step);
+    const workspace = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "workspace completions", "workspace warm", "workspace source", "workspace CLI", "workspace tokenizer", "workspace compaction" } }));
+    b.step("test-workspace-server-host", "Exact workspace prompt IDs, cache reuse, restart and source refusals").dependOn(&workspace.step);
+    const durable = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"durable Responses"} }));
+    b.step("test-responses-durable-host", "Owner-bound durable Responses restart, retry and exact history recovery").dependOn(&durable.step);
+    const render_receipt = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"Responses render receipt:"} }));
+    b.step("test-responses-render-host", "Exact Responses prompt IDs, route parity and admitted-worker identity refusal").dependOn(&render_receipt.step);
+    const custom = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Responses custom", "Responses deferred", "Responses malformed freeform", "Responses drops only", "a call delta that names", "Server recovery: Responses grows" } }));
+    b.step("test-responses-custom-host", "Freeform/deferred tool replay, exact custom events and incomplete terminal behavior").dependOn(&custom.step);
     const environment = b.step("test-environment-report-host", "Named environment discovery, new registry rows and startup reporting");
     environment.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: environment", "stable profile:", "profile line:" } })).step);
+    b.step("test-spill-age-flags-host", "Retention flag admission and existing day-to-second parsing without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "spill age storage flags:", "--spill-max-age bounds" } })).step);
     const logprobs = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "logprobs_test", "kept_probs", "logprob combinations:", "completions echo:" } }));
     b.step("test-logprob-offers-host", "Logprob and kept-set refusals, entries across reply channels, and echo").dependOn(&logprobs.step);
     const limits = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"limit pins:"} }));
     b.step("test-limit-pins-host", "Documented request and flag limits pinned at their bounds").dependOn(&limits.step);
     const deps = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"flag deps:"} }));
     b.step("test-flag-deps-host", "Flag dependencies: needs, refusals and build gates at the CLI").dependOn(&deps.step);
-    const embedding_residency = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "--embedding-residency accepts only", "embedding residency is forwarded only" } }));
+    const embedding_residency = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "--embedding-residency accepts only", "embedding residency is forwarded only", "EXLR8 variant reaches" } }));
     b.step("test-embedding-residency-cli-host", "Embedding residency choices reach native CUDA requests and reject unknown values").dependOn(&embedding_residency.step);
     all.dependOn(&embedding_residency.step);
+    const hc_cascade_cli = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"HC-Cascade CLI:"} }));
+    b.step("test-hc-cascade-cli-host", "HC-Cascade CLI flags, mode overrides and request forwarding without devices").dependOn(&hc_cascade_cli.step);
+    all.dependOn(&hc_cascade_cli.step);
     const models = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"model discovery"} }));
     b.step("test-model-discovery-host", "Loaded context and reasoning offers for each model discovery entry").dependOn(&models.step);
     b.step("test-decision-context-host", "Decision context classification through actual HTTP errors").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "capability audit: decision context", "prompt past the context", "System One" } })).step);
@@ -183,6 +239,9 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     const tool_choice = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "tool choice admission:", "required tools:", "structure field:", "auto tools:" } }));
     b.step("test-tool-choice-admission-host", "Required and named tool choices without a grammar refused before prompt work; grammar paths unchanged").dependOn(&tool_choice.step);
     all.dependOn(&tool_choice.step);
+    const request_limits = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "request limits:", "model discovery", "capability audit" } }));
+    b.step("test-request-limits-host", "Per-request limits in /v1/models and the banner, and --check-request's live refusals").dependOn(&request_limits.step);
+    all.dependOn(&request_limits.step);
     const drafts = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"draft sources:"} }));
     b.step("test-draft-line-host", "Serving line draft provenance without devices").dependOn(&drafts.step);
     all.dependOn(&drafts.step);
@@ -214,6 +273,8 @@ pub fn toolHostTests(b: *std.Build, parser: *std.Build.Module, server: *std.Buil
     b.step("test-tool-finish-host", "A capped tool reply's finish_reason, whole and streamed, without devices").dependOn(&finish.step);
     const windows = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "Nemotron window:", "model discovery", "thinking reserve" } }));
     b.step("test-nemotron-window-host", "Nemotron advertised capacity and unchanged chat admission without devices").dependOn(&windows.step);
+    b.step("test-handover-review-host", "Handover request, error mapping and HTTP lifecycle without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "handover", "--handover:" } })).step);
+    b.step("test-handoff-request-host", "Handoff request fields and reply-limit refusals without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{ "handoff", "remote prefill", "remote prefix", "a pulled prefix" } })).step);
     b.step("test-thinking-request-host", "Client refusals and internal note and lesson requests without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking request:"} })).step);
     b.step("test-thinking-benchmark-host", "Benchmark thinking capability and request bodies without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"thinking benchmark:"} })).step);
     const deepseek = b.addRunArtifact(b.addTest(.{ .root_module = server, .filters = &.{"DeepSeek chat:"} }));

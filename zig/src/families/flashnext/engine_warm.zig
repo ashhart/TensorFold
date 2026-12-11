@@ -47,7 +47,7 @@ fn lane(r: *Run, l: replay.Lane) !void {
 
 /// Every decode kernel `m`'s widths launch; none on a 6/32 checkpoint.
 pub fn all(r: *Run, m: *const Model) !void {
-    for (&m.layers) |*L| {
+    for (m.activeLayersConst()) |*L| {
         try hc(r, L.ahc, "ahc");
         try hc(r, L.mhc, "mhc");
         if (L.tfq3 == null) try experts(r, L.xw, "qa_expert_gateup@moe.gate", "qa_expert_down_y@moe.down");
@@ -55,13 +55,16 @@ pub fn all(r: *Run, m: *const Model) !void {
         try lane(r, L.out);
     }
     try hc(r, m.mix, "mix");
-    try mtpHc(r, m.mtp.ahc, "mtp.ahc");
-    try mtpHc(r, m.mtp.mhc, "mtp.mhc");
-    try mtpHc(r, m.mtp.mix, "mtp.mix");
-    if (m.mtp.tfq3 == null) try experts(r, m.mtp.xw, "mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down");
-    for ([_]replay.Lane{ m.head, m.ple.kv, m.mtp.proj, m.mtp.out, m.mtp.fce, m.mtp.fch, m.mtp.draft }) |l| try lane(r, l);
+    for ([_]replay.Lane{ m.head, m.ple.kv }) |l| try lane(r, l);
     var c: [2]variants.Const = undefined;
     try role(r, "qa_embed_rows@embed", variants.width(&c, "BITS", "GS", m.embed_w));
-    try role(r, "mtp:qa_embed_rows@embed", variants.width(&c, "BITS", "GS", m.embed_w));
     try role(r, "qa_ple_lookup@ple", variants.width(&c, "BITS", "GS", m.ple.w));
+    if (m.has_mtp) {
+        try mtpHc(r, m.mtp.ahc, "mtp.ahc");
+        try mtpHc(r, m.mtp.mhc, "mtp.mhc");
+        try mtpHc(r, m.mtp.mix, "mtp.mix");
+        if (m.mtp.tfq3 == null) try experts(r, m.mtp.xw, "mtp:qa_expert_gateup@mtp.moe.gate", "mtp:qa_expert_down_y@mtp.moe.down");
+        for ([_]replay.Lane{ m.mtp.proj, m.mtp.out, m.mtp.fce, m.mtp.fch, m.mtp.draft }) |l| try lane(r, l);
+        try role(r, "mtp:qa_embed_rows@embed", variants.width(&c, "BITS", "GS", m.embed_w));
+    }
 }

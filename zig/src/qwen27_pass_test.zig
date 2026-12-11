@@ -1,7 +1,7 @@
 //! Real draft scratch allocation against a counted device; no model or GPU is created.
 const std = @import("std");
 const metal = @import("metal");
-const Frame = @import("families/qwen27/dflash/runtime_frame.zig").Frame;
+const Frame = @import("families/dflash/runtime_frame.zig").Frame;
 
 test "qwen27 pass: growing attention scratch reuses a bounded reservation across rounds" {
     const a = std.testing.allocator;

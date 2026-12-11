@@ -266,7 +266,7 @@ pub fn pocket(f: Forward, e: *Enc, p: wts.Pocket, x: Buffer, y: Buffer, first: u
     e.buf(p.z, first * p.used * 4, 0);
     e.bytes(@as(u32, @intCast(rows)) * n, 1);
     e.run(.{ rows * p.used, 1, 1 }, .{ 256, 1, 1 });
-    e.pipe(f.k.get("tf_train_lora_out"));
+    e.pipe(f.k.loraOut());
     e.buf(p.z, first * p.used * 4, 0);
     e.buf(p.down, 0, 1);
     e.buf(y, first * row, 2);
@@ -289,7 +289,7 @@ fn pocketIn(f: Forward, e: *Enc, p: wts.Pocket, x: Buffer, _: Buffer, first: usi
 /// pocket()'s last dispatch, y += z down from `first`, beside those since the last barrier (none touch z or y).
 fn pocketOut(f: Forward, e: *Enc, p: wts.Pocket, _: Buffer, y: Buffer, first: usize, rows: usize) void {
     e.alongside();
-    e.pipe(f.k.get("tf_train_lora_out"));
+    e.pipe(f.k.loraOut());
     e.buf(p.z, first * p.used * 4, 0);
     e.buf(p.down, 0, 1);
     e.buf(y, first * f.c.hidden * 2, 2);
@@ -301,7 +301,7 @@ fn pocketOut(f: Forward, e: *Enc, p: wts.Pocket, _: Buffer, y: Buffer, first: us
 /// y [rows, out] += scale (x a^T) b over the blocks open on each row: a layer's learned change after its projection.
 pub fn adapt(f: Forward, e: *Enc, ad: wts.Adapter, x: Buffer, y: Buffer, rows: usize) void {
     project(f.k, e, ad, x, rows, &f.route);
-    e.pipe(f.k.get("tf_train_lora_out"));
+    e.pipe(f.k.loraOut());
     e.buf(ad.xa, 0, 0);
     e.buf(ad.b, 0, 1);
     e.buf(y, 0, 2);

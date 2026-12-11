@@ -32,7 +32,7 @@ fn trials(costs: []const f64, waits: []const u64) !void {
         own.observe(&s, p[0].cost_probe_rows, rows, ms);
         try std.testing.expectEqual(s.rounds + wait, s.cost_probe_after);
         s.rounds = s.cost_probe_after - 1;
-        try std.testing.expectEqual(@as(?u32, null), own.probe(&e, p[0]));
+        try std.testing.expectEqual(@as(?u32, null), own.probe(&e, p[0], null));
     }
 }
 

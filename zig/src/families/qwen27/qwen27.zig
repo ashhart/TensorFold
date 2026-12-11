@@ -3,12 +3,14 @@ pub const dflash = @import("dflash/root.zig");
 pub const yarn = @import("yarn.zig");
 pub const loop = @import("loop.zig");
 pub const loop_affine = @import("loop_affine.zig");
+pub const dspine = @import("dspine/root.zig");
 pub const gguf = @import("gguf.zig");
 pub const config = @import("config.zig");
 pub const tied_head = @import("tied_head.zig");
 pub const affine = @import("affine.zig");
 pub const widths = @import("widths.zig");
 pub const checkpoint = @import("checkpoint.zig");
+pub const checkpoint_identity = @import("core").checkpoint_identity;
 pub const weights = @import("weights.zig");
 pub const attention = @import("attention.zig");
 pub const attention_plan = @import("attention_plan.zig");
@@ -16,6 +18,9 @@ pub const attention_join = @import("attention_join.zig");
 /// The tail attention's rewrite and check before M5, as the runner builds it (tf-qwen27-attention-precision reads it).
 pub const simd_attention = @import("simd_attention.zig");
 pub const decode_round = @import("decode_round.zig");
+pub const gpu_draw = @import("gpu_draw.zig");
+pub const async_step = @import("async_step.zig");
+pub const flight_fallback = @import("flight_fallback.zig");
 pub const slot_pages = @import("slot_pages.zig");
 pub const forward = @import("forward.zig");
 /// The MTP draft head's forward (mtp-4bit.safetensors beside the checkpoint).
@@ -44,6 +49,8 @@ pub const prompt_rows = @import("prompt_rows.zig");
 pub const prompt_marks = @import("prompt_marks.zig");
 pub const prompt_tail = @import("prompt_tail.zig");
 pub const quant_gpu = @import("quant_gpu.zig");
+pub const quant_bytes = @import("quant_bytes.zig");
+pub const quant_stack = @import("quant_stack.zig");
 pub const ane_mlp = @import("ane_mlp.zig");
 pub const round_plan = @import("round_plan.zig");
 pub const state = @import("state.zig");
@@ -58,13 +65,19 @@ pub const tap_ring = @import("tap_ring.zig");
 /// Staged references: a round's stage rows copied to their planes (tf-qwen27-run --stages).
 pub const stage_planes = @import("stage_planes.zig");
 pub const sn_mtp = @import("sn_mtp.zig");
+pub const drafter = @import("drafter.zig");
 /// The 27B's Metal sources by name (the kernel contract compiles them as the engine does).
 pub const runtime_sources = @import("qwen_runtime_sources");
+pub const deltanet_source = @import("kernel_sources").core_deltanet;
+pub const myelin_open = @import("myelin_open.zig");
 test {
+    _ = @import("gpu_weights.zig");
     _ = dflash;
     _ = yarn;
     _ = loop;
     _ = loop_affine;
+    _ = dspine;
+    _ = drafter;
     _ = disk;
     _ = @import("core").gpu_profile;
     _ = @import("core").qwen35_stages;
@@ -98,6 +111,10 @@ test {
     _ = @import("slot_pages_test.zig");
     _ = sn_mtp;
     _ = @import("sn_mtp_scratch.zig");
+    _ = gpu_draw;
 }
 
 pub const residency = @import("residency.zig");
+
+pub const exlr8_weights = @import("exlr8_weights.zig");
+pub const exlr8_gpu = @import("exlr8_gpu.zig");

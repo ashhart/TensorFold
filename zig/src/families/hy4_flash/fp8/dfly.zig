@@ -12,6 +12,7 @@ const cuda_mla_c2 = @import("../mla_c2_cuda.zig");
 const cuda_head = @import("head.zig");
 const cuda_tp = @import("tp.zig");
 const cuda_prof = @import("prof.zig");
+const draft_config = @import("dfly_config.zig");
 
 const Config = config.Config;
 const Stream = cuda.Stream;
@@ -22,11 +23,11 @@ const Rank = cuda_weights.Rank;
 const Share = partition.Share;
 const fp8 = core.quant.fp8;
 
-pub const num_layers: usize = 5;
-pub const max_drafts: usize = 5;
+pub const num_layers: usize = draft_config.layers.len;
+pub const max_drafts: usize = draft_config.drafts;
 pub const qw: usize = max_drafts + 1; // 6 rows per request: [bonus, MASK x 5]
-pub const mask_token_id: u32 = 120009;
-pub const target_kv_layers = [num_layers]usize{ 25, 29, 33, 37, 41 };
+pub const mask_token_id: u32 = draft_config.mask_token;
+pub const target_kv_layers = draft_config.layers;
 pub const hidden: usize = 3072;
 pub const q_lora: usize = 1024;
 pub const kv_lora: usize = 512;
@@ -38,7 +39,7 @@ pub const total_heads: usize = 32;
 pub const ffn_width: usize = 9216;
 pub const hc_width: usize = 3072;
 pub const topk_pad: usize = 2176; // round_up(2048 + 0 + 6, 128)
-pub const target_topk: usize = 2048;
+pub const target_topk: usize = draft_config.target_topk;
 pub const max_reqs: usize = 16; // up to 16 concurrent streams drafted in one block pass (96 rows)
 pub const rope_theta: f64 = 10_000_000.0;
 
@@ -389,9 +390,18 @@ pub const Weights = struct {
         var lm_head_fp8: ?qmmf.Weight = null;
         if (try fp8HeadEnabled()) {
             const vsh = try partition.vocab(c, at.rank, at.world);
-            const head_t = try ck.expect("lm_head.weight", .bf16, &.{ c.vocab, hidden });
-            const slice = head_t.bytes[vsh.lo * hidden * 2 ..][0 .. vsh.len * hidden * 2];
-            lm_head_fp8 = try packBf16AsFp8g(gpa, &store, slice, vsh.len, hidden);
+            // bf16 as released; an NVFP4 build stores it fp32 (widened bf16), narrowed back exactly
+            const stored = try ck.get("lm_head.weight");
+            const head_t = try ck.expect("lm_head.weight", if (stored.dtype == .f32) .f32 else .bf16, &.{ c.vocab, hidden });
+            const n = vsh.len * hidden;
+            if (head_t.dtype == .f32) {
+                const narrow = try gpa.alloc(u16, n);
+                defer gpa.free(narrow);
+                try cuda_head.narrowRows(head_t.bytes[vsh.lo * hidden * 4 ..][0 .. n * 4], narrow);
+                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, std.mem.sliceAsBytes(narrow), vsh.len, hidden);
+            } else {
+                lm_head_fp8 = try packBf16AsFp8g(gpa, &store, head_t.bytes[vsh.lo * hidden * 2 ..][0 .. n * 2], vsh.len, hidden);
+            }
         }
 
         return .{

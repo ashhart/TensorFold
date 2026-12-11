@@ -9,7 +9,7 @@ fn recordReport(args: Args, selection: startup.Report) void {
     w.reports += 1;
 }
 
-const Settings = struct { kv8: bool, pages: bool = false, marker: u32 = 37 };
+const Settings = struct { kv8: bool, pages: bool = false, marker: u32 = 37, kv_split: bool = false, kv_host: u8 = 0 };
 const Place = struct { rank: usize, world: usize = 2 };
 const World = struct {
     connected: [2]bool = @splat(false),
@@ -62,13 +62,13 @@ fn run(w: *World, rank: usize, world: usize, text: ?[]const u8, kv8: bool) !void
 }
 
 fn refusal(rank: usize) !void {
-    for ([_][]const u8{ "on", "all", "1" }) |mode| {
+    for ([_][]const u8{ "yes", "pages", "2" }) |mode| {
         var w: World = .{};
         const peer = 1 - rank;
         try run(&w, peer, 2, "auto", true);
         try std.testing.expect(w.waiting[peer]);
-        try std.testing.expectError(error.Fp8OnPages, run(&w, rank, 2, mode, true));
-        try std.testing.expectEqualStrings("Fp8OnPages", w.refused[peer] orelse "waiting for missing rank");
+        try std.testing.expectError(error.BadKvPages, run(&w, rank, 2, mode, true));
+        try std.testing.expectEqualStrings("BadKvPages", w.refused[peer] orelse "waiting for missing rank");
         try std.testing.expect(!w.waiting[peer]);
         try std.testing.expect(w.connected[rank] and w.connected[peer]);
         try std.testing.expect(!w.constructed[rank]);
@@ -78,18 +78,17 @@ fn refusal(rank: usize) !void {
     }
 }
 
-test "GLM startup: refusing rank zero promptly tells the waiting follower Fp8OnPages" {
+test "GLM startup: refusing rank zero promptly tells the waiting follower BadKvPages" {
     try refusal(0);
 }
 
-test "GLM startup: refusing follower promptly tells waiting rank zero Fp8OnPages" {
+test "GLM startup: refusing follower promptly tells waiting rank zero BadKvPages" {
     try refusal(1);
 }
 
 test "GLM startup: valid modes reach construction with every other setting intact" {
     for ([_]bool{ false, true }) |kv8| for ([_][]const u8{ "auto", "off", "0", "on", "all" }) |mode| {
-        if (kv8 and (std.mem.eql(u8, mode, "on") or std.mem.eql(u8, mode, "all"))) continue;
-        var w: World = .{};
+        var w: World = .{}; // E4M3 pages too: on and all reach construction with pages
         try run(&w, 0, 2, mode, kv8);
         try std.testing.expect(w.connected[0]);
         try std.testing.expect(w.constructed[0]);
@@ -125,35 +124,35 @@ test "GLM startup: failed liveness connection never resolves settings or constru
     try std.testing.expectEqual(@as(usize, 0), w.reports);
 }
 
-test "GLM startup: legacy paging matrix preserves settings and reports each rank before construction" {
-    const Case = struct { raw: ?[]const u8, single: bool, multi: bool, fp8_refuses: bool, mode: []const u8 };
+test "GLM startup: paging matrix preserves settings, reports each rank, and refuses unknown modes" {
+    const Case = struct { raw: ?[]const u8, bf16_single: bool, bf16_multi: bool, fp8: bool, bad: bool, mode: []const u8 };
     const cases = [_]Case{
-        .{ .raw = null, .single = false, .multi = true, .fp8_refuses = false, .mode = "auto" },
-        .{ .raw = "auto", .single = false, .multi = true, .fp8_refuses = false, .mode = "auto" },
-        .{ .raw = "off", .single = false, .multi = false, .fp8_refuses = false, .mode = "off" },
-        .{ .raw = "0", .single = false, .multi = false, .fp8_refuses = false, .mode = "off" },
-        .{ .raw = "on", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "1", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "all", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "false", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "AUTO", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "00", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = " 0 ", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
-        .{ .raw = "off\n\x1b[31m", .single = true, .multi = true, .fp8_refuses = true, .mode = "on" },
+        .{ .raw = null, .bf16_single = false, .bf16_multi = true, .fp8 = false, .bad = false, .mode = "auto" },
+        .{ .raw = "auto", .bf16_single = false, .bf16_multi = true, .fp8 = false, .bad = false, .mode = "auto" },
+        .{ .raw = "off", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = false, .mode = "off" },
+        .{ .raw = "0", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = false, .mode = "off" },
+        .{ .raw = "on", .bf16_single = true, .bf16_multi = true, .fp8 = true, .bad = false, .mode = "on" },
+        .{ .raw = "1", .bf16_single = true, .bf16_multi = true, .fp8 = true, .bad = false, .mode = "on" },
+        .{ .raw = "all", .bf16_single = true, .bf16_multi = true, .fp8 = true, .bad = false, .mode = "on" },
+        .{ .raw = "", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
+        .{ .raw = "false", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
+        .{ .raw = "AUTO", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
+        .{ .raw = "00", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
+        .{ .raw = " 0 ", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
+        .{ .raw = "off\n\x1b[31m", .bf16_single = false, .bf16_multi = false, .fp8 = false, .bad = true, .mode = "on" },
     };
     for (cases) |c| for (1..17) |world| for ([_]bool{ false, true }) |kv8| {
         const last_rank = @min(world, 2);
         for (0..last_rank) |rank| {
             var w: World = .{ .expected_world = world };
-            if (kv8 and c.fp8_refuses) {
-                try std.testing.expectError(error.Fp8OnPages, run(&w, rank, world, c.raw, kv8));
+            if (c.bad) {
+                try std.testing.expectError(error.BadKvPages, run(&w, rank, world, c.raw, kv8));
                 try std.testing.expect(!w.constructed[rank]);
                 try std.testing.expectEqual(@as(usize, 0), w.reports);
                 try std.testing.expectEqual(@as(usize, 1), w.notifications);
                 continue;
             }
-            const pages = !kv8 and (if (world == 1) c.single else c.multi);
+            const pages = if (kv8) c.fp8 else if (world == 1) c.bf16_single else c.bf16_multi;
             try run(&w, rank, world, c.raw, kv8);
             try std.testing.expectEqualDeep(Settings{ .kv8 = kv8, .pages = pages }, w.settings[rank].?);
             try std.testing.expectEqual(@as(usize, 1), w.reports);
@@ -174,4 +173,44 @@ test "GLM startup: reports use the passed selection and never echo arbitrary env
     const report: startup.Report = .{ .text = &raw, .rank = 15, .world = 16, .kv8 = false, .pages = false };
     const line = try std.fmt.bufPrint(&buffer, "{f}", .{report});
     try std.testing.expectEqualStrings("window per stream; TF_KV_PAGES=on (env); rank 15 of 16; cache bf16", line);
+}
+
+fn runSplit(w: *World, rank: usize, world: usize, text: ?[]const u8, kv8: bool, host: u8) !void {
+    return startup.open(std.testing.io, Place{ .rank = rank, .world = world }, text, Settings{ .kv8 = kv8, .kv_split = true, .kv_host = host }, Watch{ .world = w, .rank = rank }, Args{ .world = w, .rank = rank }, construct, recordReport);
+}
+
+test "GLM startup: TF_GLM_KV_SPLIT is refused by name at one rank, off pages or host pages, the peer told, before the engine" {
+    const Case = struct { world: usize, text: ?[]const u8, kv8: bool = false, host: u8 = 0, err: anyerror };
+    for ([_]Case{
+        .{ .world = 1, .text = null, .err = error.KvSplitNeedsRanks }, // auto pages are off at one rank: ranks named first
+        .{ .world = 1, .text = "on", .err = error.KvSplitNeedsRanks },
+        .{ .world = 2, .text = "off", .err = error.KvSplitNeedsPages },
+        .{ .world = 2, .text = null, .kv8 = true, .err = error.KvSplitNeedsPages }, // fp8 keeps windows under auto
+        .{ .world = 2, .text = "on", .host = 1, .err = error.KvSplitOnHost },
+    }) |c| for (0..c.world) |rank| {
+        var w: World = .{ .expected_world = c.world };
+        if (c.world > 1) try run(&w, 1 - rank, 2, c.text, c.kv8);
+        try std.testing.expectError(c.err, runSplit(&w, rank, c.world, c.text, c.kv8, c.host));
+        try std.testing.expect(!w.constructed[rank]);
+        if (c.world > 1) try std.testing.expectEqualStrings(@errorName(c.err), w.refused[1 - rank] orelse "waiting");
+    };
+    for ([_]?[]const u8{ null, "auto", "on" }) |text| {
+        var w: World = .{};
+        try runSplit(&w, 0, 2, text, false, 0);
+        try std.testing.expect(w.settings[0].?.kv_split and w.settings[0].?.pages);
+    }
+    var off: World = .{};
+    try run(&off, 0, 2, null, false);
+    try std.testing.expect(!off.settings[0].?.kv_split);
+}
+
+test "GLM startup: TF_GLM_KV_SPLIT with TF_KV_SHARE is refused by name, either alone is not" {
+    for ([_]usize{ 1, 4, 64 }) |share| try std.testing.expectError(error.KvSplitShare, startup.sharing(true, share));
+    try startup.sharing(true, 0);
+    for ([_]usize{ 0, 1, 64 }) |share| try startup.sharing(false, share);
+}
+
+test "GLM startup: every TF_GLM_KV_SPLIT refusal is explained, and another error is left to its family" {
+    for ([_]anyerror{ error.KvSplitNeedsRanks, error.KvSplitNeedsPages, error.KvSplitOnHost, error.KvSplitShare, error.ClassTooSmall, error.ResidueMismatch, error.BadClasses }) |e| try std.testing.expect(startup.explain(e) != null);
+    try std.testing.expect(startup.explain(error.Fp8OnPages) == null);
 }

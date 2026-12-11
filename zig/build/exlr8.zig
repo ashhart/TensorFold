@@ -1,4 +1,6 @@
 const std = @import("std");
+const test_names = [_][]const u8{ "exlr8_ref", "exlr8_cases", "exlr8_layer" };
+const dense_names = [_][]const u8{ "exlr8_dense_cases", "exlr8_dense_real" };
 
 /// The EXLR8 core as the checkpoint CLI imports it (node pulls read manifests and the index), from `core`'s copy.
 pub fn cliImport(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) std.Build.Module.Import {
@@ -7,30 +9,51 @@ pub fn cliImport(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 
 /// EXLR8's host tests: the reader and decoder against the reference loader's fixtures (TF_EXLR8_DIR adds the layers).
 pub fn hostTests(b: *std.Build, target: std.Build.ResolvedTarget, host_tests: *std.Build.Step) void {
+    @import("qwen_exlr8.zig").hostTests(b, host_tests);
+    if (target.result.os.tag != .macos) {
+        const metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = target, .link_libc = true });
+        metal.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
+        const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
+        metalContractHost(b, target, metal, sources);
+    }
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exlr8_oracle_test.zig"),
         .target = target,
-        .optimize = .ReleaseSafe,
+        .optimize = .debug,
     }) });
-    const run = b.addRunArtifact(tests);
-    run.setCwd(b.path("."));
-    b.step("test-exlr8", "EXLR8 reader and decoder against the reference loader's layer fixtures").dependOn(&run.step);
-    host_tests.dependOn(&run.step);
+    const dump = b.addExecutable(.{ .name = "tf-exlr8-dump", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/exlr8_dump.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    }) });
+    b.step("tf-exlr8-dump", "Dump named EXLR8 matrices and expert projections as FP32 with xxhash64 and SHA256")
+        .dependOn(&b.addInstallArtifact(dump, .{}).step);
+    tests.root_module.addCSourceFile(.{ .file = b.path("zig/tests/exlr8_codebooks_host.cpp"), .flags = &.{ "-std=c++17", "-O2", "-ffp-contract=off", "-fno-exceptions", "-fno-rtti" } });
+    const exlr8_step = b.step("test-exlr8", "EXLR8 reader and decoder against the reference loader's layer fixtures");
+    for (@import("shard_helper.zig").attach(b, exlr8_step, tests, 4)) |run| {
+        run.setCwd(b.path("."));
+        host_tests.dependOn(&run.step);
+    }
 }
 
 /// The shared test modules (FP64 references, synthetic cases, a real layer's jobs) over one `exlr8` core module.
-pub fn testModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) [3]std.Build.Module.Import {
+pub fn testModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) [test_names.len]std.Build.Module.Import {
     const ref = b.createModule(.{ .root_source_file = b.path("zig/tests/exlr8_ref.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "exlr8", .module = core }} });
     const shared: []const std.Build.Module.Import = &.{ .{ .name = "exlr8", .module = core }, .{ .name = "exlr8_ref", .module = ref } };
-    return .{
-        .{ .name = "exlr8_ref", .module = ref },
-        .{ .name = "exlr8_cases", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/exlr8_cases.zig"), .target = target, .optimize = optimize, .imports = shared }) },
-        .{ .name = "exlr8_layer", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/exlr8_layer.zig"), .target = target, .optimize = optimize, .imports = shared }) },
-    };
+    var result: [test_names.len]std.Build.Module.Import = undefined;
+    for (test_names, &result, 0..) |name, *row, i| row.* = .{ .name = name, .module = if (i == 0) ref else b.createModule(.{
+        .root_source_file = b.path(b.fmt("zig/tests/{s}.zig", .{name})),
+        .target = target,
+        .optimize = optimize,
+        .imports = shared,
+    }) };
+    return result;
 }
 
 /// The Metal projections' synthetic check, the real-layer bench, the dense-format check and their host tests.
 pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, metal: *std.Build.Module, sources: *std.Build.Module, host_tests: *std.Build.Step) void {
+    metalContractHost(b, target, metal, sources);
     const em = b.createModule(.{
         .root_source_file = b.path("zig/src/core/exlr8_metal.zig"),
         .target = target,
@@ -42,7 +65,7 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const core = alias(b, target, optimize, em, "ex");
     const shared = testModules(b, target, optimize, core);
     const dense_mods = denseModules(b, target, optimize, core, shared[0]);
-    const imports: []const std.Build.Module.Import = &.{ .{ .name = "metal", .module = metal }, .{ .name = "exlr8", .module = core }, .{ .name = "exlr8_metal", .module = em }, shared[0], shared[1], shared[2], dense_mods[0], dense_mods[1] };
+    const imports: []const std.Build.Module.Import = &([_]std.Build.Module.Import{ .{ .name = "metal", .module = metal }, .{ .name = "exlr8", .module = core }, .{ .name = "exlr8_metal", .module = em } } ++ shared ++ dense_mods);
     for ([_][3][]const u8{
         .{ "tf-exlr8-check", "zig/tests/exlr8_check.zig", "EXLR8 Metal projections: codebook, FP64 bounds, row windows, frozen bytes (no models)" },
         .{ "tf-exlr8-bench", "zig/tests/exlr8_bench.zig", "EXLR8 Metal projections on a real MoE layer: FP64, row windows, then GB/s by stage" },
@@ -67,12 +90,16 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
 }
 
 /// The dense checks' shared modules: synthetic cases and real matrices with the reference's digests.
-pub fn denseModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, ref: std.Build.Module.Import) [2]std.Build.Module.Import {
+pub fn denseModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, ref: std.Build.Module.Import) [dense_names.len]std.Build.Module.Import {
     const imports: []const std.Build.Module.Import = &.{ .{ .name = "exlr8", .module = core }, ref };
-    return .{
-        .{ .name = "exlr8_dense_cases", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/exlr8_dense_cases.zig"), .target = target, .optimize = optimize, .imports = imports }) },
-        .{ .name = "exlr8_dense_real", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/exlr8_dense_real.zig"), .target = target, .optimize = optimize, .imports = imports }) },
-    };
+    var result: [dense_names.len]std.Build.Module.Import = undefined;
+    for (dense_names, &result) |name, *row| row.* = .{ .name = name, .module = b.createModule(.{
+        .root_source_file = b.path(b.fmt("zig/tests/{s}.zig", .{name})),
+        .target = target,
+        .optimize = optimize,
+        .imports = imports,
+    }) };
+    return result;
 }
 
 /// The `exlr8` module where core/root.zig already holds the decoder (the CUDA side): its parts re-exported by name.
@@ -83,7 +110,7 @@ pub fn coreAlias(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
 /// An `exlr8` module whose parts are `field` of a module that already holds the decoder.
 fn alias(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module, field: []const u8) *std.Build.Module {
     var text: []const u8 = b.fmt("const e = @import(\"core\").{s};\n", .{field});
-    for ([_][]const u8{ "codec", "experts", "dense", "job", "manifest", "node", "pack", "release", "safetensors", "xxhash64" }) |name| text = b.fmt("{s}pub const {s} = e.{s};\n", .{ text, name, name });
+    for ([_][]const u8{ "qualification", "codec", "experts", "dense", "job", "manifest", "metadata", "node", "pack", "release", "safetensors", "xxhash64" }) |name| text = b.fmt("{s}pub const {s} = e.{s};\n", .{ text, name, name });
     const file = b.addWriteFiles().add("exlr8_alias.zig", text);
     return b.createModule(.{ .root_source_file = file, .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
 }
@@ -109,4 +136,32 @@ pub fn glmTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         }) });
         b.step(p[0], p[2]).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
+}
+
+/// Actual CUDA contract call bodies, without a CUDA compiler or runtime execution.
+pub fn cudaContractHost(b: *std.Build, target: std.Build.ResolvedTarget, cuda: *std.Build.Module, core: *std.Build.Module) void {
+    const exlr8 = coreAlias(b, target, .ReleaseSafe, core);
+    const shared = testModules(b, target, .ReleaseSafe, exlr8);
+    const object = b.addObject(.{ .name = "exlr8-cuda-contract-host", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/exlr8_cuda_compile.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &([_]std.Build.Module.Import{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "exlr8", .module = exlr8 } } ++ shared ++ [_]std.Build.Module.Import{.{ .name = "exlr8_frozen", .module = b.createModule(.{ .root_source_file = b.path("zig/tests/fixtures/exlr8/frozen.zig"), .target = target }) }}),
+    }) });
+    b.step("check-exlr8-cuda-host", "Compile actual EXLR8 CUDA contract calls without CUDA execution").dependOn(&object.step);
+}
+/// Actual Metal contract call bodies, without source compilation, linking or runtime execution.
+pub fn metalContractHost(b: *std.Build, target: std.Build.ResolvedTarget, metal: *std.Build.Module, sources: *std.Build.Module) void {
+    const facade = b.createModule(.{ .root_source_file = b.path("zig/src/core/exlr8_contract_exports.zig"), .target = target, .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } } });
+    const exlr8 = coreAlias(b, target, .ReleaseSafe, facade);
+    const shared = testModules(b, target, .ReleaseSafe, exlr8);
+    const object = b.addObject(.{ .name = "exlr8-metal-contract-host", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/exlr8_metal_compile.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+        .imports = &([_]std.Build.Module.Import{ .{ .name = "metal", .module = metal }, .{ .name = "tensorfold", .module = facade }, .{ .name = "contract", .module = @import("kernel_contract.zig").module(b, target, .ReleaseSafe) }, .{ .name = "exlr8", .module = exlr8 }, .{ .name = "exlr8_metal", .module = facade } } ++ shared),
+    }) });
+    b.step("check-exlr8-metal-host", "Compile actual EXLR8 Metal contract calls without Metal execution").dependOn(&object.step);
 }

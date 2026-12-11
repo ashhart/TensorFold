@@ -2,10 +2,11 @@
 const std = @import("std");
 const unicode = @import("unicode.zig");
 const steps = @import("steps.zig");
+const unigram = @import("unigram.zig");
 const Allocator = std.mem.Allocator;
 const Vocab = std.StringHashMap(u32);
 
-pub const Kind = enum { bpe, wordpiece, wordlevel };
+pub const Kind = enum { bpe, wordpiece, wordlevel, unigram };
 pub const Error = error{ UnsupportedModel, InvalidTokenizer, UnknownTokenMissing } || steps.Error || std.json.Scanner.NextError || std.json.Scanner.AllocError || std.json.Scanner.SkipError;
 
 pub const Merge = struct { rank: u32, id: u32 };
@@ -27,6 +28,8 @@ pub const Model = struct {
     /// Ids at or past this are added tokens unless the model's vocabulary holds them.
     size: u32 = 0,
     added_only: std.StringHashMapUnmanaged(void) = .empty,
+    /// Unigram's lattice, in the tokenizer's arena.
+    unigram: ?*unigram.Unigram = null,
 
     pub fn empty(kind: Kind) Model {
         return .{ .kind = kind, .prefix = if (kind == .wordpiece) "##" else null, .unk_token = if (kind == .wordpiece) "[UNK]" else null };
@@ -49,6 +52,7 @@ pub const Model = struct {
             .bpe => try m.bpe(ctx, vocab, word, out),
             .wordpiece => try m.wordpiece(ctx, vocab, word, out),
             .wordlevel => try out.append(ctx.a, m.id(vocab, word) orelse try m.unk(vocab)),
+            .unigram => try (m.unigram orelse return error.InvalidTokenizer).encode(ctx.a, word, out),
         }
     }
 
@@ -165,6 +169,50 @@ fn nextString(scanner: *std.json.Scanner, a: Allocator) Error!?[]const u8 {
     };
 }
 
+/// The object form of a vocabulary: token to id, and each id's token.
+fn loadVocabObject(keep: Allocator, scanner: *std.json.Scanner, vocab: *Vocab, tokens: anytype) Error!void {
+    if (try scanner.next() != .object_begin) return error.InvalidTokenizer;
+    while (true) {
+        const token = switch (try scanner.nextAlloc(keep, .alloc_always)) {
+            .object_end => break,
+            .allocated_string => |s| s,
+            else => return error.InvalidTokenizer,
+        };
+        const value = (try nextCount(scanner)) orelse return error.InvalidTokenizer;
+        const at: u32 = std.math.cast(u32, value) orelse return error.InvalidTokenizer;
+        if (at > max_id) return error.InvalidTokenizer;
+        try vocab.put(token, at);
+        try tokens.put(at, token);
+    }
+}
+
+/// The Unigram form: `[["piece", score], ...]`, where the index is the piece's id.
+fn loadUnigramVocab(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, vocab: *Vocab, tokens: anytype, pieces: *std.ArrayList([]const u8), scores: *std.ArrayList(f64)) Error!void {
+    if (try scanner.next() != .array_begin) return error.InvalidTokenizer;
+    while (true) {
+        switch (try scanner.next()) {
+            .array_end => break,
+            .array_begin => {},
+            else => return error.InvalidTokenizer,
+        }
+        const piece = switch (try scanner.nextAlloc(keep, .alloc_always)) {
+            .allocated_string => |s| s,
+            else => return error.InvalidTokenizer,
+        };
+        const score = switch (try scanner.next()) {
+            .number => |n| std.fmt.parseFloat(f64, n) catch return error.InvalidTokenizer,
+            else => return error.InvalidTokenizer,
+        };
+        if (try scanner.next() != .array_end) return error.InvalidTokenizer;
+        const at: u32 = @intCast(pieces.items.len);
+        if (at > max_id) return error.InvalidTokenizer;
+        try vocab.put(piece, at);
+        try tokens.put(at, piece);
+        try pieces.append(scratch, piece);
+        try scores.append(scratch, score);
+    }
+}
+
 fn nextBool(scanner: *std.json.Scanner) Error!bool {
     return switch (try scanner.next()) {
         .true => true,
@@ -192,6 +240,9 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
     var unk: ?[]const u8 = null;
     var have_unk = false;
     var merges: std.ArrayList([2][]const u8) = .empty;
+    var unigram_pieces: std.ArrayList([]const u8) = .empty;
+    var unigram_scores: std.ArrayList(f64) = .empty;
+    var unk_id: ?u32 = null;
     while (true) {
         const key = switch (try scanner.nextAlloc(scratch, .alloc_if_needed)) {
             .object_end => break,
@@ -202,18 +253,10 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
         if (std.mem.eql(u8, key, "type")) {
             kind = try nextString(scanner, scratch);
         } else if (std.mem.eql(u8, key, "vocab")) {
-            if (try scanner.next() != .object_begin) return error.UnsupportedModel;
-            while (true) {
-                const token = switch (try scanner.nextAlloc(keep, .alloc_always)) {
-                    .object_end => break,
-                    .allocated_string => |s| s,
-                    else => return error.InvalidTokenizer,
-                };
-                const value = (try nextCount(scanner)) orelse return error.InvalidTokenizer;
-                const at: u32 = std.math.cast(u32, value) orelse return error.InvalidTokenizer;
-                if (at > max_id) return error.InvalidTokenizer;
-                try vocab.put(token, at);
-                try tokens.put(at, token);
+            switch (try scanner.peekNextTokenType()) {
+                .object_begin => try loadVocabObject(keep, scanner, vocab, tokens),
+                .array_begin => try loadUnigramVocab(keep, scratch, scanner, vocab, tokens, &unigram_pieces, &unigram_scores),
+                else => return error.InvalidTokenizer,
             }
         } else if (std.mem.eql(u8, key, "merges")) {
             if (try scanner.next() != .array_begin) return error.InvalidTokenizer;
@@ -254,6 +297,8 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
             model.fuse_unk = try nextBool(scanner);
         } else if (std.mem.eql(u8, key, "byte_fallback")) {
             model.byte_fallback = try nextBool(scanner);
+        } else if (std.mem.eql(u8, key, "unk_id")) {
+            unk_id = if (try nextCount(scanner)) |n| std.math.cast(u32, n) orelse return error.InvalidTokenizer else null;
         } else if (std.mem.eql(u8, key, "ignore_merges")) {
             model.ignore_merges = try nextBool(scanner);
         } else if (std.mem.eql(u8, key, "max_input_chars_per_word")) {
@@ -268,18 +313,31 @@ pub fn load(keep: Allocator, scratch: Allocator, scanner: *std.json.Scanner, voc
         } else try scanner.skipValue();
     }
     const name = kind orelse return error.UnsupportedModel;
-    model.kind = if (std.mem.eql(u8, name, "BPE")) .bpe else if (std.mem.eql(u8, name, "WordPiece")) .wordpiece else if (std.mem.eql(u8, name, "WordLevel")) .wordlevel else return error.UnsupportedModel;
+    model.kind = if (std.mem.eql(u8, name, "BPE")) .bpe else if (std.mem.eql(u8, name, "WordPiece")) .wordpiece else if (std.mem.eql(u8, name, "WordLevel")) .wordlevel else if (std.mem.eql(u8, name, "Unigram")) .unigram else return error.UnsupportedModel;
     const defaults = Model.empty(model.kind);
     model.prefix = if (have_prefix) prefix else defaults.prefix;
     model.unk_token = if (have_unk) unk else if (model.kind == .wordlevel) "<unk>" else defaults.unk_token;
     model.size = @intCast(vocab.count());
+    if (model.kind == .unigram) {
+        if (unigram_pieces.items.len == 0 or unigram_pieces.items.len != unigram_scores.items.len) return error.InvalidTokenizer;
+        model.size = @intCast(unigram_pieces.items.len);
+        if (unk_id) |id| {
+            if (id >= unigram_pieces.items.len) return error.InvalidTokenizer;
+            model.unk_token = unigram_pieces.items[id];
+        }
+        if (model.byte_fallback) model.byte_ids = unigram.byteIds(vocab);
+        const match = try keep.alloc(bool, unigram_pieces.items.len);
+        for (match, unigram_pieces.items) |*slot, piece| slot.* = !(model.byte_fallback and unigram.byteOf(piece) != null);
+        if (unk_id) |id| match[id] = false;
+        const built = try keep.create(unigram.Unigram);
+        built.* = try unigram.Unigram.create(keep, unigram_pieces.items, unigram_scores.items, match, .{ .unk_id = unk_id, .byte_fallback = model.byte_fallback, .fuse_unk = model.fuse_unk, .byte_ids = model.byte_ids });
+        model.unigram = built;
+        return model;
+    }
     if (model.kind != .bpe) return model;
     if (model.prefix != null and model.prefix.?.len == 0) model.prefix = null;
     if (model.suffix != null and model.suffix.?.len == 0) model.suffix = null;
-    if (model.byte_fallback) for (&model.byte_ids, 0..) |*slot, b| {
-        var name_buf: [6]u8 = undefined;
-        slot.* = vocab.get(std.fmt.bufPrint(&name_buf, "<0x{X:0>2}>", .{b}) catch unreachable);
-    };
+    if (model.byte_fallback) model.byte_ids = unigram.byteIds(vocab);
     const skip = if (model.prefix) |p| p.len else 0;
     var joined: std.ArrayList(u8) = .empty;
     try model.merges.ensureTotalCapacity(keep, @intCast(merges.items.len));

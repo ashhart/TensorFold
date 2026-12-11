@@ -9,5 +9,6 @@
   "MCP endpoint URL": "URL do ponto de acesso MCP",
   "Public endpoints require HTTPS. Enable private access for a local or LAN server.": "Pontos de acesso públicos exigem HTTPS. Ative o acesso privado para um servidor local ou na rede local.",
   "Request headers": "Cabeçalhos da solicitação",
-  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Os valores salvos dos cabeçalhos ficam ocultos. Digite-os novamente depois de alterar o ponto de acesso."
+  "Saved header values stay masked. Re-enter them after changing the endpoint.": "Os valores salvos dos cabeçalhos ficam ocultos. Digite-os novamente depois de alterar o ponto de acesso.",
+  "Re-enter the saved header value before renaming the header.": "Digite novamente o valor salvo do cabeçalho antes de renomeá-lo."
 }

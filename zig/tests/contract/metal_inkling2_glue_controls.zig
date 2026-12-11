@@ -55,6 +55,18 @@ fn edit(kind: p.Kind) Edit {
     };
 }
 
+const chains_edit: Edit = .{
+    .from = "sums[1] = ink_pair(sums[1], cur1[i].y, xv.y);\n      sums[0] = ink_pair(sums[0], cur0[i].z, xv.z);\n      sums[1] = ink_pair(sums[1], cur1[i].z, xv.z);",
+    .to = "sums[1] = ink_pair(sums[1], cur1[i].z, xv.z);\n      sums[0] = ink_pair(sums[0], cur0[i].z, xv.z);\n      sums[1] = ink_pair(sums[1], cur1[i].y, xv.y);",
+};
+
+pub fn chainsSource(a: std.mem.Allocator, production: []const u8) ![]u8 {
+    if (std.mem.count(u8, production, chains_edit.from) != 1) return error.ControlEditMissing;
+    return std.mem.replaceOwned(u8, a, production, chains_edit.from, chains_edit.to);
+}
+
+pub const chains_name = "control: metal inkling2 glue router chains2 tf_inkling2_router_chains2";
+
 pub fn source(a: std.mem.Allocator, production: []const u8, kind: p.Kind) ![]u8 {
     const e = edit(kind);
     if (std.mem.count(u8, production, e.from) != 1) return error.ControlEditMissing;
@@ -97,8 +109,13 @@ fn nanEdit(c: NanControl) Edit {
 
 pub fn nanSource(a: std.mem.Allocator, production: []const u8, c: NanControl) ![]u8 {
     const e = nanEdit(c);
-    if (std.mem.count(u8, production, e.from) != 1) return error.ControlEditMissing;
-    return std.mem.replaceOwned(u8, a, production, e.from, e.to);
+    const start = std.mem.indexOf(u8, production, "kernel void tf_inkling2_router(") orelse return error.ControlEditMissing;
+    const end = std.mem.indexOfPos(u8, production, start, "\n}") orelse return error.ControlEditMissing;
+    const body = production[start..end];
+    if (std.mem.count(u8, body, e.from) != 1) return error.ControlEditMissing;
+    const changed = try std.mem.replaceOwned(u8, a, body, e.from, e.to);
+    defer a.free(changed);
+    return std.mem.concat(a, u8, &.{ production[0..start], changed, production[end..] });
 }
 
 pub fn nanName(c: NanControl) []const u8 {
@@ -106,6 +123,15 @@ pub fn nanName(c: NanControl) []const u8 {
         .no_fallback => "control: metal inkling2 glue router tf_inkling2_router, NaN keys without the serial fallback",
         .key0_flag => "control: metal inkling2 glue router tf_inkling2_router, the NaN flag from expert 0's key only",
     };
+}
+
+test "the paired router control swaps one adjacent pair and applies exactly once" {
+    const production = @import("inkling2_metal").glue;
+    const a = std.testing.allocator;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, production, chains_edit.from));
+    const changed = try chainsSource(a, production);
+    defer a.free(changed);
+    try std.testing.expectError(error.ControlEditMissing, chainsSource(a, changed));
 }
 
 test "every router NaN-key control applies once" {

@@ -1,8 +1,8 @@
 //! What a family hands Living Weights: where a pocket sits, how its neurons fire, how its shards hold them.
 const std = @import("std");
 
-/// What a pocket neuron does with its input x: relu(u x)^2 (Nemotron), or silu(g x) (w x) (a SwiGLU shared expert).
-pub const Activation = enum { relu2, swiglu };
+/// A pocket neuron's work on its input x: relu(u x)^2 (Nemotron), silu(g x) (w x) (SwiGLU), gelu(g x) (w x) (GeGLU).
+pub const Activation = enum { relu2, swiglu, geglu };
 
 /// A pocket neuron's kind: its activation, whether a per-row gate scales its expert's output, and its input fit.
 pub const Neuron = struct {
@@ -11,14 +11,14 @@ pub const Neuron = struct {
     gated: bool = false,
     /// The input fit's margin: rows a neuron stays silent on are fitted to u x at or below -margin.
     margin: f32 = 0.25,
-    /// SwiGLU: a neuron fitted as u is written as gate row sharp * u and up row u / sharp (a power of two keeps u).
+    /// Gated kinds: a neuron fitted as u is written as gate row sharp * u, up row u / sharp (a power of two keeps u).
     sharp: f32 = 16,
 
     /// Input projections a neuron has a row in: one (up) or two (gate, then up).
     pub fn inputs(n: Neuron) usize {
         return switch (n.act) {
             .relu2 => 1,
-            .swiglu => 2,
+            .swiglu, .geglu => 2,
         };
     }
 };
@@ -100,7 +100,7 @@ pub const Family = struct {
         if (f.names.inputs.len != f.neuron.inputs()) return error.BadFamily;
         if (f.quant.bits == 0 or f.quant.bits > 32 or 32 % f.quant.bits != 0 or f.quant.group == 0 or f.neurons == 0 or f.neurons % f.quant.group != 0) return error.BadFamily;
         if (!std.math.isFinite(f.neuron.margin) or f.neuron.margin <= 0) return error.BadFamily;
-        if (f.neuron.act == .swiglu and !wholePowerOfTwo(f.neuron.sharp)) return error.BadFamily;
+        if (f.neuron.inputs() == 2 and !wholePowerOfTwo(f.neuron.sharp)) return error.BadFamily;
     }
 };
 
@@ -172,6 +172,19 @@ test "a description with no code width, or a SwiGLU sharp that is not a whole po
     f = base;
     f.neuron.sharp = 32;
     try f.check();
+}
+
+test "a GeGLU description takes two input rows and refuses a sharp that is not a whole power of two" {
+    const base = @import("test_families.zig").geglu;
+    try base.check();
+    var f = base;
+    f.names.inputs = &.{"up_proj"};
+    try std.testing.expectError(error.BadFamily, f.check());
+    for ([_]f32{ std.math.inf(f32), std.math.nan(f32), 16.5, 0, -16, 3, 0x1p40 }) |sharp| {
+        f = base;
+        f.neuron.sharp = sharp;
+        try std.testing.expectError(error.BadFamily, f.check());
+    }
 }
 
 test "SwiGLU descriptions reject fractional, nonfinite and oversized sharpness" {

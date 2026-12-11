@@ -86,13 +86,13 @@ pub fn encodeProject(p: *const Pipelines, e: mtl.ComputeEncoder, x: Ref, t: Tabl
 
 /// The first job's weights as fp32 rows (outs x ins), as the kernels decode them, for checks against a reference.
 pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, weights: mtl.Buffer, jobs: Ref, j: DenseJob, out: Ref) !void {
-    if (j.ins % 128 != 0 or j.outs == 0) return error.InvalidExlr8Jobs;
+    if (j.ins == 0 or j.outs == 0) return error.InvalidExlr8Jobs;
     try fits(out, @as(usize, j.outs) * j.ins * 4);
     e.setPipeline(p.decode);
     e.setBuffer(weights, 0, 0);
     e.setBuffer(jobs.buf, jobs.off, 1);
     e.setBuffer(out.buf, out.off, 2);
-    e.dispatchGroups(.{ .width = j.ins / 128, .height = j.outs }, .{ .width = 32 });
+    e.dispatchGroups(.{ .width = (j.ins + 127) / 128, .height = j.outs }, .{ .width = 32 });
 }
 
 test {

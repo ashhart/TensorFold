@@ -38,11 +38,12 @@ pub const narrows = hip.policy.narrows;
 /// Bytes of the pinned staging a forward's uploads and n-gram rows go through.
 const staging_bytes = 64 << 20;
 
-/// A round's shape: each stream's cache slot and rows; one graph serves every later round of it.
+/// A round's shape: each stream's cache slot, rows, and tree mode; one graph serves every later round of it.
 pub const Key = struct {
     count: u32 = 0,
     slots: [forward.max_segs]u32 = @splat(0),
     rows: [forward.max_segs]u8 = @splat(0),
+    tree: bool = false,
 };
 
 /// What a round's launches leave: the forward's rows, the logits and where the arena stands after them.
@@ -69,6 +70,8 @@ pub const Engine = struct {
     weights: loader.Weights,
     tables: tables.Tables,
     host: forward.Host,
+    /// Where the last forward's staged span starts (its end is `host.used`): the next prompt stages past it.
+    stage_from: usize = 0,
     qk: [2]hip.DeviceBuffer,
     arena: hip.Arena,
     drawer: serve.draw.Drawer,
@@ -77,6 +80,7 @@ pub const Engine = struct {
     eos: i64,
     /// Rounds replay their shape's graph unless the policy says `graphs=off`.
     graphed: bool,
+    tail: ?@import("tail.zig").Tail = null,
     graphs: Graphs,
     chosen: ?*Graphs.Entry = null,
     /// Streams' caches at the full capacity, kept between streams so their graphs stay valid.
@@ -105,11 +109,14 @@ pub const Engine = struct {
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, o: Options) !*Engine {
         var own: hip.Startup = .{ .link = if (o.world > 1) (o.group orelse return error.NoGroup).link() else null };
         const steps = o.startup orelse &own;
+        const tail_on = try @import("sys").environment.read(bool, "TF_FLASHNEXT_HIP_TAIL_GRAPH", false);
         const e = try gpa.create(Engine);
+        e.stage_from = 0;
         errdefer gpa.destroy(e);
         e.gpa = gpa;
         e.io = io;
         e.o = o;
+        e.tail = null;
         e.stopped = false;
         e.driver = try hip.Runtime.open();
         errdefer e.driver.close();
@@ -127,20 +134,20 @@ pub const Engine = struct {
         if (o.world > 1) e.comm = try (o.group orelse return error.NoGroup).open();
         errdefer if (e.comm) |c| c.close();
         _ = try steps.done(.{ 0, 0 }, .first);
-        e.cfg = try config.Config.read(gpa, io, dir);
+        e.cfg = try config.Config.readHip(gpa, io, dir);
         errdefer e.cfg.deinit();
         e.ck = try core.checkpoint.Checkpoint.openModel(gpa, io, dir);
         errdefer e.ck.close();
         e.keep = .init(gpa);
         errdefer e.keep.deinit();
         const rank: ?core.quant.Rank = if (o.world > 1) .{ .rank = o.rank, .world = o.world } else null;
-        // the index drives both the MTP head's root (oMLX keeps it outside language_model) and the shard spelling
+        // the index drives MTP presence/root and the n-gram table spelling and layout
         const map = try weightMapOf(e.keep.allocator(), io, dir);
-        e.weights = try loader.load(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, index.mtpRoot(map));
+        const tfq6 = try @import("tfq6_pack.zig").openCheck(io, dir, o.world, e.act, e.cfg.mtp.layers, e.cfg.quant_format, map);
+        e.weights = try loader.loadWith(gpa, &e.driver, &e.ck, &e.cfg, rank, e.act, tfq6.mtp_root, if (tfq6.has_tfq6) .{ .io = io, .dir = dir } else null);
         errdefer e.weights.deinit();
         e.weights.model.tp = e.comm;
-        const spelling = index.ngramSpelling(map);
-        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, spelling);
+        e.tables = try tables.Tables.init(e.keep.allocator(), &e.ck, io, &e.cfg, e.weights.model.ple.layer, index.ngramSpelling(map), try index.ngramLayout(map, &e.cfg), e.act, tfq6.has_tfq6);
         // 1: the gather's threads must be gone before anything they read is freed (deinit runs last to first)
         errdefer e.tables.deinit(e.keep.allocator());
         const c = mixers.qkConstants(e.cfg.key_dim);
@@ -157,7 +164,7 @@ pub const Engine = struct {
         e.host = .{
             .gpa = gpa,
             .d = &e.driver,
-            .staging = try hip.HostBuffer.alloc(&e.driver, staging_bytes),
+            .staging = try hip.HostBuffer.alloc(&e.driver, try forward.hostStagingBytes(&e.weights.model, &e.tables, @max(e.o.chunk, forward.max_segs * cache.max_window), staging_bytes)),
             .tables = &e.tables,
         };
         errdefer e.host.staging.free();
@@ -180,6 +187,8 @@ pub const Engine = struct {
         errdefer if (e.votes) |*v| v.deinit();
         e.graphed = o.policy.graphs != .off;
         e.graphs = Graphs.init(gpa);
+        if (@import("tail.zig").Tail.enabled(tail_on, e.graphed, o.world, o.want, o.policy.failsCapture(o.rank))) e.tail = try @import("tail.zig").Tail.init(gpa, &e.driver);
+        errdefer if (e.tail) |*t| t.deinit();
         e.chosen = null;
         e.pool = .{};
         // a window runs from the plan where its shapes are the plan kernels': else a snapshot a row stays
@@ -212,6 +221,7 @@ pub const Engine = struct {
             },
         );
         e.graphs.deinit();
+        if (e.tail) |*t| t.deinit();
         if (e.gdn) |p| {
             p.deinit();
             e.gpa.destroy(p);
@@ -253,22 +263,21 @@ pub const Engine = struct {
     /// A stream's caches for `cap` positions.
     pub fn caches(e: *Engine, cap: usize) !cache.Caches {
         var buf: [config.max_layers]bool = undefined;
-        return cache.Caches.init(e.gpa, &e.driver, e.weights.model.dims, try e.kinds(&buf), cap, e.act, e.eos);
+        const m = &e.weights.model;
+        return cache.Caches.initWithTap(e.gpa, &e.driver, m.dims, try e.kinds(&buf), cap, e.act, e.eos, m.taps.ringBytes(m.dims.hidden));
     }
 
     /// Device bytes a stream takes at `cap` positions: its caches, window snapshots, the head's caches and its rows.
     pub fn streamBytes(e: *const Engine, cap: usize) usize {
-        // a stream's plan is made for its slot when the engine opens, before any room is measured
         var buf: [config.max_layers]bool = undefined;
         const ks = e.kinds(&buf) catch return std.math.maxInt(usize);
-        const l = cache.Layout.of(e.weights.model.dims, ks, cap, e.act);
-        var head: usize = 0;
-        if (e.weights.model.mtp) |h| {
+        const m = &e.weights.model;
+        const l = cache.Layout.of(m.dims, ks, cap, e.act);
+        const extra = if (m.taps.n > 0) cache.Caches.tapBytes(m.taps.ringBytes(m.dims.hidden)) else if (m.mtp) |h| blk: {
             const hl = cache.Layout.of(h.dims, &.{false}, cap, e.act);
-            head = hl.bytes() + hl.cinBytes() + 4;
-        }
-        return l.bytes() + l.windowBytes() + l.cinBytes() + head +
-            cache.max_window * e.weights.model.dims.wide() * e.act.size();
+            break :blk hl.bytes() + hl.cinBytes() + 4;
+        } else 0;
+        return l.bytes() + l.windowBytes() + l.cinBytes() + extra + cache.max_window * m.dims.wide() * e.act.size();
     }
 
     /// The scratch for `o.chunk` rows, or the fallback's when the larger chunk admits fewer of the streams asked for.
@@ -359,41 +368,31 @@ pub const Engine = struct {
     /// The first `kept` rows of a window from `c.len` become the stream's: DeltaNet states, n-gram tail and history.
     pub fn keepWindow(e: *Engine, c: *cache.Caches, tokens: []const u32, kept: usize) !void {
         if (kept == 0 or kept > tokens.len) return error.BadKeep;
+        try @import("tail.zig").keep(e, c, kept, tokens.len);
+        c.history = @import("ngram.zig").after(c.history, tokens[0..kept]);
+        c.len += kept;
+        c.pooled = @min(c.pooled, c.len / e.cfg.index_ratio);
+    }
+
+    /// The original keep's device work, separate from host history updates so capture fallback cannot double them.
+    pub fn keepDevice(e: *Engine, c: *cache.Caches, kept: usize, window_rows: usize) !void {
         const l = c.layout;
         const s = e.stream.handle;
         const plan = if (e.weights.model.gdn) |p| p.planFor(c.id) else null;
         // a plan leaves the state where its window began, so a keep always runs; a one-row window wrote it back
         if (plan) |p| {
             try p.keep(e.ops(&e.arena), kept);
-        } else if (kept < tokens.len) {
+        } else if (kept < window_rows) {
             for (c.linear, 0..) |linear, i| {
                 if (!linear) continue;
                 const from = c.snapshot(i, kept - 1);
                 const to = c.linearAt(i);
-                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-                    @ptrFromInt(to.conv),
-                    @ptrFromInt(from.conv),
-                    l.conv_bytes,
-                    s,
-                ));
-                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-                    @ptrFromInt(to.state),
-                    @ptrFromInt(from.state),
-                    l.state_bytes,
-                    s,
-                ));
+                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(to.conv), @ptrFromInt(from.conv), l.conv_bytes, s));
+                try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(to.state), @ptrFromInt(from.state), l.state_bytes, s));
             }
         }
         const row = l.tail_bytes / l.tail_rows;
-        try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(
-            @ptrFromInt(c.tail()),
-            @ptrFromInt(c.cin.base() + kept * row),
-            l.tail_bytes,
-            s,
-        ));
-        c.history = @import("ngram.zig").after(c.history, tokens[0..kept]);
-        c.len += kept;
-        c.pooled = @min(c.pooled, c.len / e.cfg.index_ratio);
+        try hip.runtime.check(e.driver.api.hipMemcpyDtoDAsync(@ptrFromInt(c.tail()), @ptrFromInt(c.cin.base() + kept * row), l.tail_bytes, s));
     }
 
     /// A prompt's `tokens` from `c.len` into `c`, kept: the final rows of the last of them.
@@ -403,14 +402,37 @@ pub const Engine = struct {
 
     /// `prompt`, the state before each of `marks`' rows written aside (forward.Mark, rows ascending).
     pub fn promptMarked(e: *Engine, c: *cache.Caches, tokens: []const u32, marks: []const forward.Mark) !forward.Out {
+        if (e.tail) |*t| t.host_done = false;
         if (e.stopped) return error.GroupStopped;
-        // the staging is reused: the last forward's uploads must have left it
-        try e.stream.synchronize();
-        e.host.used = 0;
-        e.arena.reset();
+        // the next chunk staged while the last forward runs, in staging that forward's uploads no longer read
         const segs = [_]forward.Seg{.{ .c = c, .tokens = tokens, .pos = c.len, .marks = marks }};
-        const staged = try forward.stage(&e.weights.model, &e.host, &segs, false);
-        const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, staged);
+        // the MTP head uploads its prompt rows after the forward: an upper stage that cannot hold them falls back
+        e.host.head_rows = if (e.weights.model.mtp != null and e.weights.model.taps.n == 0) tokens.len else 0;
+        defer e.host.head_rows = 0;
+        const len = e.host.staging.bytes.len;
+        const half = len / 2;
+        var held: forward.Held = .{ .host = &e.host };
+        errdefer held.drop(); // a stage's deferred ids are this call's until the forward takes them
+        // with the GPU idle no forward hides the gather: it waits for the layers before the n-gram layer instead
+        const idle = try e.stream.done();
+        if (e.host.used <= half) {
+            e.host.used = half; // the last forward's span is in [stage_from, used): below half
+            e.host.limit = len;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+        } else if (e.stage_from >= half) {
+            e.host.used = 0;
+            e.host.limit = e.stage_from;
+            held.stage = forward.stageWith(&e.weights.model, &e.host, &segs, false, idle) catch |err| if (err == error.StagingTooSmall) null else return err;
+        }
+        try e.stream.synchronize();
+        e.host.limit = len;
+        e.arena.reset();
+        if (held.stage == null) {
+            e.host.used = 0;
+            held.stage = try forward.stageWith(&e.weights.model, &e.host, &segs, false, true);
+        }
+        e.stage_from = held.stage.?.from;
+        const out = try forward.run(e.ops(&e.arena), &e.weights.model, &e.host, &segs, false, held.take());
         c.len += tokens.len;
         return out;
     }
@@ -434,15 +456,18 @@ pub const Engine = struct {
     /// A round of windows and its logits as `pick` says (rank 0's, after every rank's `choose`).
     pub fn round(e: *Engine, segs: []const forward.Seg, pick: Pick) !Done {
         if (e.stopped) return error.GroupStopped;
-        defer for (segs) |g| {
+        const is_tree = @import("tree.zig").anyTree(segs);
+        defer if (!is_tree) for (segs) |g| {
             g.c.pooled = (g.pos + g.tokens.len) / e.cfg.index_ratio;
         };
-        try e.stream.synchronize();
+        try @import("tail.zig").beforeRound(e);
         e.host.used = 0;
+        e.host.limit = e.host.staging.bytes.len;
+        e.stage_from = 0;
         e.arena.reset();
         const staged = try forward.stage(&e.weights.model, &e.host, segs, true);
         // a window's plan words are written here, outside the graph its round may replay, which copies them up
-        if (e.weights.model.gdn) |s| for (segs) |g| {
+        if (!is_tree) if (e.weights.model.gdn) |s| for (segs) |g| {
             const p = s.planFor(g.c.id) orelse return error.CachesNotPlanned;
             try p.fill(g.c, g.tokens.len);
         };
@@ -514,7 +539,7 @@ fn body(ctx: Body) anyerror!Done {
 
 fn keyOf(e: *const Engine, segs: []const forward.Seg) !Key {
     if (segs.len > forward.max_segs) return error.TooManyStreams;
-    var k: Key = .{ .count = @intCast(segs.len) };
+    var k: Key = .{ .count = @intCast(segs.len), .tree = @import("tree.zig").anyTree(segs) };
     for (segs, 0..) |g, i| {
         // a graph names its slot's buffers: caches made elsewhere would have it use another stream's or freed memory
         if (g.c.layout.cap != e.o.capacity or !e.pool.holds(g.c)) return error.CachesNotPooled;

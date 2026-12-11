@@ -14,9 +14,12 @@ const lane = @import("../../core/lane_projection.zig");
 const Ref = dense.Ref;
 const RouteRef = @import("draft_ops").Ref;
 const RouteOutputs = route.Outputs(RouteRef);
-/// One router window (the core select's limit); prompt chunks up to `prompt_rows` run it a window at a time.
-pub const max_rows = 16;
-pub const prompt_rows = @import("metal_tensor_qkv.zig").prompt_rows;
+const window = @import("route_window.zig");
+pub const max_rows = window.max_rows;
+pub const prompt_rows = window.prompt_rows;
+comptime {
+    if (@import("metal_tensor_qkv.zig").prompt_rows != prompt_rows) @compileError("the tensor QKV's prompt chunk is the routed one");
+}
 
 const ExpertWeights = union(enum) {
     portable: struct { up: experts.Weights, down: experts.Weights },
@@ -133,7 +136,7 @@ pub const Scratch = struct {
     }
 
     pub fn initForModel(a: std.mem.Allocator, d: mtl.Device, t: config.Text, rows: u32, use_tensors: bool) !Scratch {
-        if (rows == 0 or rows > prompt_rows or (rows > max_rows and !use_tensors)) return error.BadHy4RouteRows;
+        if (!window.fits(rows)) return error.BadHy4RouteRows;
         var b: dense.Buffers = .{ .a = a, .d = d };
         errdefer b.clear();
         const slots = t.num_experts_per_tok;

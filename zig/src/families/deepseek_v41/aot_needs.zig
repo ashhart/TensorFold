@@ -13,7 +13,6 @@ const triton_call = @import("triton_call.zig");
 const Config = @import("config.zig").Config;
 const ced = @import("ced.zig");
 const kvs = @import("cuda_kv.zig");
-
 pub const Param = struct { name: []const u8, constexpr: bool, nospec: bool, noalign: bool };
 pub const Fn = struct { function: []const u8, params: []Param };
 pub const Sigs = std.json.ArrayHashMap([]Fn);
@@ -150,8 +149,8 @@ fn paramOf(f: *const Fn, name: []const u8) ?Param {
 // -- the served config's programs ---------------------------------------------------------------------------------
 
 fn envInt(name: [:0]const u8, default: i64) !i64 {
-    const v = std.c.getenv(name) orelse return default;
-    return std.fmt.parseInt(i64, std.mem.span(v), 10);
+    const v = @import("sys").environment.Process.get(.{}, name) orelse return default;
+    return std.fmt.parseInt(i64, v, 10);
 }
 
 fn envOn(name: [:0]const u8, default: bool) !bool {
@@ -180,6 +179,7 @@ pub const Served = struct {
         try @import("env_validate.zig").startup();
         const knobs = @import("serve_knobs.zig");
         var o: block.Options = .{ .world = @intCast(try envInt("TF_TP_WORLD", 2)), .rank = @intCast(try envInt("TF_TP_RANK", 0)), .r1 = (try knobs.r1(&knobs.env)) };
+        o.trace = (try @import("layer_hash.zig").prefixPath(knobs.env("TF_DSV41_LAYER_HASH"))) != null;
         if (try @import("sys").environment.read(?f64, "TF_DSV41_EXPERT_TOPP", null)) |v| o.expert_topp = v;
         o.limit = try @import("sys").environment.read(i64, "TF_DSV41_CONTEXT", o.limit);
         o.rope_rows = o.limit + 2048;
@@ -451,12 +451,7 @@ fn prompts(gpa: std.mem.Allocator, a: std.mem.Allocator, n: *Needs, cfg: *const 
         if (!(try seen.getOrPut(a, f)).found_existing) try starts.append(a, s);
     }
     for (starts.items) |s0| {
-        var rows: i64 = 1;
-        while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
-            var pa = std.heap.ArenaAllocator.init(gpa);
-            defer pa.deinit();
-            _ = try n.program(try block_prefill.emitPrefill(pa.allocator(), cfg, w, sv.o, layers, rows, s0, true));
-        }
+        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, sv.o, layers, s0, @min(P, sv.o.limit - s0));
         try log.print("aot-needs: prefill from {d}, {d} programs, {d} variants\n", .{ s0, n.programs, n.keys.count() });
         try log.flush();
     }
@@ -525,12 +520,7 @@ fn images(gpa: std.mem.Allocator, n: *Needs, cfg: *const Config, w: *const block
     if (sv.image_bias) o.image_rows = -1;
     const P = sv.o.prefill_rows;
     for (starts) |s0| {
-        var rows: i64 = 1;
-        while (rows <= P and s0 + rows <= sv.o.limit) : (rows += 1) {
-            var pa = std.heap.ArenaAllocator.init(gpa);
-            defer pa.deinit();
-            _ = try n.program(try block_prefill.emitPrefill(pa.allocator(), cfg, w, o, layers, rows, s0, true));
-        }
+        try @import("aot_sweep.zig").sweepPrefill(n, cfg, w, o, layers, s0, @min(P, sv.o.limit - s0));
     }
     if (sv.replay) {
         const dec = layers[try ced.decoderStart(cfg)..];
@@ -596,4 +586,5 @@ pub fn main(gpa: std.mem.Allocator, io: std.Io, sigs_path: []const u8, out_path:
 
 test {
     _ = @import("aot_needs_test.zig");
+    _ = @import("aot_sweep.zig");
 }

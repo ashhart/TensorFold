@@ -97,6 +97,11 @@ pub const Settings = struct {
 
     /// config.json with its processor files in `dir`; null without config.json or a vision_config.
     pub fn read(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !?Settings {
+        return readWithVideo(gpa, io, dir, false);
+    }
+
+    /// `read`, optionally taking the video processor file for callers that select its policy.
+    pub fn readWithVideo(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, video_processor: bool) !?Settings {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -105,7 +110,15 @@ pub const Settings = struct {
         const proc = try readFile(a, io, dir, "processor_config.json");
         const parsed = vl.Config.parse(a, config, pre, proc) catch |e|
             return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
-        const processor = parsed orelse return null;
+        var processor = parsed orelse return null;
+        const video = if (video_processor) try readFile(a, io, dir, "video_preprocessor_config.json") else null;
+        if (video) |text| processor.videoProcessor(a, text) catch |e|
+            return if (e == error.OutOfMemory) e else error.UnsupportedQwenVision;
+        if (video_processor and processor.video_token != null) std.log.info("vision: video frames take {s}: {d} to {d} pixels", .{
+            if (video != null) "video_preprocessor_config.json" else "the image processor's bounds",
+            processor.video_min_pixels orelse processor.min_pixels,
+            processor.video_max_pixels orelse processor.max_pixels,
+        });
         return .{ .tower = try Config.of(gpa, processor, config), .processor = processor };
     }
 
@@ -134,12 +147,16 @@ pub const Vision = struct {
         width: usize,
         limits: Limits,
     ) !*Vision {
+        return openWithWeights(gpa, io, d, s, dir, dir, width, limits);
+    }
+
+    pub fn openWithWeights(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, s: cuda.Stream, dir: []const u8, weights_dir: []const u8, width: usize, limits: Limits) !*Vision {
         const settings = try Settings.read(gpa, io, dir) orelse return error.NoQwenVision;
         const c = settings.tower;
         if (c.out_hidden != width) return error.UnsupportedQwenVision;
         const v = try gpa.create(Vision);
         errdefer gpa.destroy(v);
-        const tower = try Tower.load(gpa, io, d, s, dir, c);
+        const tower = try Tower.load(gpa, io, d, s, weights_dir, c);
         const markers = [3]u32{ c.vision_start, c.image_token, c.vision_end };
         v.* = .{ .gpa = gpa, .io = io, .shared = settings.processor, .tower = tower, .limits = limits, .markers = markers };
         return v;
@@ -291,14 +308,34 @@ pub const Tower = struct {
         return t.encodeWith(pixels, grids, out, Gemms);
     }
 
-    /// `encode` over `Matmuls`, cuBLASLt's or a test's; a failure drains the stream before an upload's source is freed.
+    /// `encode` over images kept apart: one slice a grid, joined only in bf16 on the host (no fp32 copy).
+    pub fn encodeSlices(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64) !void {
+        return t.encodeSlicesWith(images, grids, out, Gemms);
+    }
+
+    /// `encode` over `Matmuls`, cuBLASLt's or a test's; `pixels` holds every grid's patches in grid order.
     pub fn encodeWith(t: *Tower, pixels: []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
-        var n: usize = 0;
-        for (grids) |g| {
-            if (g.h == 0 or g.w == 0 or g.h % merge != 0 or g.w % merge != 0) return error.BadImageGrid;
-            n += @as(usize, g.h) * g.w;
+        const n = try gridPatches(grids);
+        if (pixels.len != n * patch_width) return error.BadImagePatches;
+        const one = [_][]const f32{pixels};
+        return t.encodePatches(&one, grids, n, out, Matmuls);
+    }
+
+    /// `encodeWith` over images kept apart: one slice a grid, joined into bf16 patches as they are uploaded.
+    pub fn encodeSlicesWith(t: *Tower, images: []const []const f32, grids: []const Grid, out: u64, comptime Matmuls: type) !void {
+        const n = try gridPatches(grids);
+        if (images.len != grids.len) return error.BadImagePatches;
+        // each grid's own length: bounded by `n` (`gridPatches` admitted it), and checked again for defense
+        for (images, grids) |px, g| {
+            const count = std.math.mul(usize, g.h, g.w) catch return error.BadImagePatches;
+            const len = std.math.mul(usize, count, patch_width) catch return error.BadImagePatches;
+            if (px.len != len) return error.BadImagePatches;
         }
-        if (n == 0 or n > max_patches or pixels.len != n * patch_width) return error.BadImagePatches;
+        return t.encodePatches(images, grids, n, out, Matmuls);
+    }
+
+    /// An admitted call's host rows and uploads; a failure drains the stream before its sources are freed.
+    fn encodePatches(t: *Tower, images: []const []const f32, grids: []const Grid, n: usize, out: u64, comptime Matmuls: type) !void {
         const gpa = t.gpa;
         const c = t.c;
         const out_hidden = c.out_hidden;
@@ -310,7 +347,7 @@ pub const Tower = struct {
         // host side: bf16 patches, each patch's (row, column) and its 4 position-grid taps
         const px16 = try gpa.alloc(u16, n * patch_width);
         defer gpa.free(px16);
-        for (px16, pixels) |*o, v| o.* = bf16(v);
+        patchesBf16(px16, images);
         const hw = try gpa.alloc(i32, n * 2);
         defer gpa.free(hw);
         const idx = try gpa.alloc(i32, n * 4);
@@ -430,13 +467,31 @@ fn bf16(v: f32) u16 {
     return @intCast((b + 0x7fff + ((b >> 16) & 1)) >> 16);
 }
 
+/// `images`' patches (fp32, merge order) as bf16 in `px16`, each image's rows in order.
+pub fn patchesBf16(px16: []u16, images: []const []const f32) void {
+    var at: usize = 0;
+    for (images) |px| {
+        for (px16[at..][0..px.len], px) |*o, v| o.* = bf16(v);
+        at += px.len;
+    }
+}
+
+/// The patches `grids` cover, each grid whole merge blocks; a zero side, overflow or past-max_patches count is refused.
+fn gridPatches(grids: []const Grid) error{ BadImageGrid, BadImagePatches }!usize {
+    var n: usize = 0;
+    for (grids) |g| {
+        if (g.h == 0 or g.w == 0 or g.h % merge != 0 or g.w % merge != 0) return error.BadImageGrid;
+        const len = std.math.mul(usize, g.h, g.w) catch return error.BadImagePatches;
+        n = std.math.add(usize, n, len) catch return error.BadImagePatches;
+        if (n > max_patches) return error.BadImagePatches;
+    }
+    if (n == 0) return error.BadImagePatches;
+    return n;
+}
+
 /// The axial rotary's frequencies: 1 / 10000 ** (i / (head_dim / 2)) for even i, in fp32 as torch computes them.
 pub fn invFreq(out: []f32, head_dim: usize) void {
-    const dim: f32 = @floatFromInt(head_dim / 2);
-    for (out, 0..) |*f, j| {
-        const e: f32 = @as(f32, @floatFromInt(2 * j)) / dim;
-        f.* = 1.0 / std.math.pow(f32, 10000.0, e);
-    }
+    @import("rope_freq").selected(10000, head_dim / 2, out.len, .pow_f32, @import("sys").environment.canonicalRope(), out);
 }
 
 /// One image's patches in merge order: each one's (row, column) for the rotary and 4 bilinear taps into the 48x48 grid.
@@ -540,4 +595,5 @@ pub const completion = @import("qwen_completion.zig");
 test {
     _ = media;
     _ = @import("qwen_cuda_test.zig");
+    _ = @import("qwen_video_settings_test.zig");
 }

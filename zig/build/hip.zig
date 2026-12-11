@@ -33,7 +33,7 @@ fn resolveHipcc(b: *std.Build, given: ?[]const u8) []const u8 {
     return names[0];
 }
 /// HIP's options as given, declared whether or not -Dhip=true builds anything with them.
-pub const Options = struct { hipcc: ?[]const u8, hip_include: ?[]const u8, hip_arch: ?[]const u8, device_lib: ?[]const u8, relax_branches: bool };
+pub const Options = struct { hipcc: ?[]const u8, hip_include: ?[]const u8, hip_arch: ?[]const u8, device_lib: ?[]const u8, relax_branches: bool, prefill_negative: bool };
 pub fn options(b: *std.Build) Options {
     return .{
         .hipcc = b.option([]const u8, "hipcc", "HIP compiler for model-free tests"),
@@ -41,31 +41,12 @@ pub fn options(b: *std.Build) Options {
         .hip_arch = b.option([]const u8, "hip-arch", "Exact GPU architecture for the probe code object"),
         .device_lib = b.option([]const u8, "hip-device-lib", "ROCm device bitcode directory (default <rocm>/lib/llvm/amdgcn/bitcode; Arch: <rocm>/amdgcn/bitcode)"),
         .relax_branches = b.option(bool, "hip-relax-branches", "Relax gfx1100 branches earlier (-amdgpu-s-branch-bits=15), for clang 21 (#1521)") orelse false,
+        .prefill_negative = b.option(bool, "prefill-negative", "Plant the original zero-weight times infinity failure") orelse false,
     };
 }
-/// The Qwen3.5 / 3.6 checkpoint loader tests: part of `test` on every build, HIP or not.
-pub fn loaderTests(b: *std.Build, test_step: *std.Build.Step) void {
-    const loader = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/src/families/qwen3_5/loader.zig"),
-        .target = b.graph.host,
-        .link_libc = true,
-        .imports = &.{.{ .name = "core", .module = coreModule(b, b.graph.host) }},
-    }) }));
-    loader.has_side_effects = true; // TF_QWEN_DIR is not a cached input
-    test_step.dependOn(&loader.step);
-    loader.step.dependOn(@import("mesh.zig").qwenDeclTest(b, coreModule(b, b.graph.host))); // its cuts as declarations
-    b.step("test-qwen35", "Qwen3.5 / 3.6 checkpoint loader tests; TF_QWEN_DIR indexes a real checkpoint").dependOn(&loader.step);
-}
-/// The kernel dependency scan: part of `test` on every build, HIP or not, so a dropped include is caught.
-pub fn headerTests(b: *std.Build, test_step: *std.Build.Step) void {
-    const run = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/build/hip_headers.zig"),
-        .target = b.graph.host,
-        .link_libc = true,
-    }) }));
-    test_step.dependOn(&run.step);
-    b.step("test-hip-headers", "The HIP dependency scan: every .hpp and each .hip a source includes").dependOn(&run.step);
-}
+const hip_tools = @import("hip_tools.zig");
+pub const loaderTests = hip_tools.loaderTests;
+pub const headerTests = hip_tools.headerTests;
 /// hip-host-test (part of `test`), hip-gpu-build and hip-gpu-test, hip-affine-build and hip-affine-test.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, build_options: *std.Build.Step.Options, test_step: *std.Build.Step, o: Options) void {
     const hip_fixtures = b.addOptions();
@@ -89,7 +70,9 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const hip_tests = b.addTest(.{ .root_module = hip_test_module });
     const run_hip_tests = b.addRunArtifact(hip_tests);
     test_step.dependOn(&run_hip_tests.step);
-    b.step("hip-host-test", "HIP admission tests without GPU work").dependOn(&run_hip_tests.step);
+    const hip_host = b.step("hip-host-test", "HIP admission tests without GPU work");
+    hip_host.dependOn(&run_hip_tests.step);
+    if (b.top_level_steps.get("test-hip-e4m3-decode-host")) |e4m3_step| hip_host.dependOn(&e4m3_step.step);
     const hipcc_resolved = resolveHipcc(b, o.hipcc);
     const hipcc = hipcc_resolved;
     const hip_include = o.hip_include orelse
@@ -178,20 +161,15 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     native_ocr.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native.import_table.get("glm_ocr").?, .filters = &.{"GLM-OCR native admission:"} })).step);
     b.step("test-hip-family-offers-host", "HIP optional native family metadata without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"HIP optional family offers:"} })).step);
     b.step("test-hip-native-options-host", "Shared HIP native open settings without device execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{"HIP native options:"} })).step);
+    @import("flashnext_hip_tail_host.zig").steps(b, host.hip, host.flashnext, test_step);
     @import("hip_followers.zig").steps(b, &.{ host.serve, host.flashnext, host.nemotron });
-    @import("dots_mocr.zig").hipTests(b, host.hip, test_step);
+    @import("dots_mocr.zig").hipTests(b, host.hip, host.native.import_table.get("dots_mocr").?, test_step);
     b.step("test-dots-native-host", "dots.mocr registry, reasoning, and unsupported flags without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{ "dots refuses", "every registered family", "a HIP family declares replies without reasoning" } })).step);
     @import("lighton_hip.zig").host(b, host.lighton, test_step);
     const qwen_vision_host = b.addRunArtifact(b.addTest(.{ .root_module = host.family.import_table.get("qwen_hip_vision").? }));
     b.step("test-qwen-vision-hip-host", "Qwen HIP vision settings, layouts and memory admission without devices").dependOn(&qwen_vision_host.step);
     test_step.dependOn(&qwen_vision_host.step);
-    const vision_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/tests/hip/contract_qwen_vision.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{ .{ .name = "hip", .module = host.hip }, .{ .name = "core", .module = host.hip.import_table.get("core").? }, .{ .name = "qwen_hip_vision", .module = host.family.import_table.get("qwen_hip_vision").? } },
-    }) }));
+    const vision_contract_host = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("zig/tests/hip/contract_qwen_vision.zig"), .target = b.graph.host, .optimize = .Debug, .link_libc = true, .imports = &.{ .{ .name = "hip", .module = host.hip }, .{ .name = "core", .module = host.hip.import_table.get("core").? }, .{ .name = "qwen_hip_vision", .module = host.family.import_table.get("qwen_hip_vision").? } } }) }));
     b.step("test-qwen-vision-contract-host", "Qwen HIP contract references and wrappers without a device").dependOn(&vision_contract_host.step);
     test_step.dependOn(&vision_contract_host.step);
     b.step("test-draft-hip-host", "HIP draft source metadata without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.native, .filters = &.{"draft sources:"} })).step);
@@ -202,16 +180,27 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     test_step.dependOn(&family_host.step);
     b.step("test-qwen35-hip-host", "Qwen HIP family CPU tests with inert kernels").dependOn(&family_host.step);
     b.step("test-qwen35-hip-faults-host", "Qwen HIP page-reference rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.family, .filters = &.{"Qwen HIP page faults:"} })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext })).step);
+    const flashnext_host = b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext }));
+    test_step.dependOn(&flashnext_host.step);
+    b.step("test-flashnext-hip-host", "Flash Next HIP family CPU tests with inert kernels").dependOn(&flashnext_host.step);
     b.step("test-flashnext-proposal-hip-host", "Original Flash Next HIP IDs and head-row spans without device runtime").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next proposal:"} })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.nemotron })).step);
+    b.step("test-flashnext-staging-hip-host", "Flash Next prompt staging holds the MTP head's uploads after a chunk, or falls back below").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next staging:"} })).step);
+    b.step("test-flashnext-prefix-hip-host", "Flash Next HIP prompt-store offer to LaneHost without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.flashnext, .filters = &.{"Flash Next HIP offers its real prompt store"} })).step);
+    const nemotron_host = b.addRunArtifact(b.addTest(.{ .root_module = host.nemotron }));
+    test_step.dependOn(&nemotron_host.step);
+    b.step("test-nemotron-hip-host", "Nemotron HIP prompt adapters and cancelled-prefix snapshots without GPU execution").dependOn(&nemotron_host.step);
     b.step("test-nemotron-hip-faults-host", "Nemotron HIP adoption rollback without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.nemotron, .filters = &.{"Nemotron HIP page faults:"} })).step);
     b.step("test-nemotron-hip-resume-host", "Nemotron HIP prompt-cache resumes and the MTP head's shared rows without devices").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.nemotron, .filters = &.{"Nemotron HIP resume:"} })).step);
     const qwen3_host = b.addRunArtifact(b.addTest(.{ .root_module = host.qwen3 }));
     test_step.dependOn(&qwen3_host.step);
     b.step("test-qwen3-hip-host", "Qwen3 dense config, checkpoint prefix and lm_head rows on the CPU").dependOn(&qwen3_host.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.serve })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse })).step);
+    const draft_tree_host = b.addRunArtifact(b.addTest(.{ .root_module = host.serve, .filters = &.{ "treeFn and chancesFn", "fixedStepMs", "context.stage honors max_depth", "Draft.treeNodesFor" } }));
+    draft_tree_host.has_side_effects = true;
+    b.step("test-hip-draft-tree-host", "HIP DFlash2 tree callbacks, depth and strict control parsing without devices").dependOn(&draft_tree_host.step);
+    const parse_host = b.addRunArtifact(b.addTest(.{ .root_module = host.parse }));
+    test_step.dependOn(&parse_host.step);
+    b.step("test-nemotron-parse-prefill-host", "Parse cancelled-prefill prefix retention without GPU execution").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host.parse, .filters = &.{"Parse cancelled prefill"} })).step);
     const native_host_tests = b.addRunArtifact(b.addTest(.{ .root_module = host.native }));
     test_step.dependOn(&native_host_tests.step);
     b.step("test-native-hip-host", "Native HIP family offers and flags without a device").dependOn(&native_host_tests.step);
@@ -304,6 +293,7 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     }
     const native = server(b, target, gpu, build_options);
     b.step("native-hip", "tensorfold-native with the HIP engines into zig-out/native-hip/bin (-Dhip-arch)").dependOn(&b.addInstallArtifact(native, .{ .dest_dir = .{ .override = .{ .custom = "native-hip/bin" } } }).step);
+    @import("forced_paths.zig").hipDevices(b, target, optimize, gpu, native);
     @import("hip_contract.zig").steps(b, .{
         .target = target,
         .optimize = optimize,
@@ -314,28 +304,11 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .lighton_gpu = gpu.lighton,
         .lighton_host = host.lighton,
         .test_step = test_step,
+        .prefill_negative = o.prefill_negative,
     });
 }
-/// `tf-qwen35-test`: the model checks on a real checkpoint and GPU.
-fn checksExe(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, e: Engine) *std.Build.Step.Compile {
-    return b.addExecutable(.{ .name = "tf-qwen35-test", .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/tests/qwen35/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{ .{ .name = "hip", .module = e.hip }, .{ .name = "core", .module = e.hip.import_table.get("core").? }, .{ .name = "qwen3_5", .module = e.family }, .{ .name = "lanes", .module = e.lanes }, .{ .name = "npy", .module = b.createModule(.{ .root_source_file = b.path("zig/npy_from_core.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = e.hip.import_table.get("core").? }} }) } },
-    }) });
-}
-fn clefExe(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, e: Engine) *std.Build.Step.Compile {
-    const core = e.hip.import_table.get("core").?;
-    return b.addExecutable(.{ .name = "tf-clef-test", .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/tests/clef/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{ .{ .name = "hip", .module = e.hip }, .{ .name = "core", .module = core }, .{ .name = "npy", .module = b.createModule(.{ .root_source_file = b.path("zig/npy_from_core.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} }) } },
-    }) });
-}
+const checksExe = hip_tools.checksExe;
+const clefExe = hip_tools.clefExe;
 pub const Engine = struct {
     hip: *std.Build.Module,
     lanes: *std.Build.Module,
@@ -349,17 +322,12 @@ pub const Engine = struct {
     lighton: *std.Build.Module,
     native: *std.Build.Module,
 };
+const runtimeModule = @import("hip_runtime.zig").module;
+
 /// The HIP backend, the Qwen3.5 family over it and the native engines, on `kernels` (a stub on the host).
 pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, kernels: *std.Build.Module, hip_include: ?[]const u8) Engine {
     const core = coreModule(b, target);
-    const hip = b.createModule(.{ .root_source_file = b.path("zig/src/hip/root.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    hip.addImport("core", core);
-    hip.addImport("hip_kernels", kernels);
-    hip.addImport("cuda_memory", b.createModule(.{ .root_source_file = b.path("zig/src/native/cuda_memory.zig"), .target = target, .optimize = optimize }));
-    if (hip_include) |dir| {
-        hip.addIncludePath(.{ .cwd_relative = dir });
-        hip.addCSourceFile(.{ .file = b.path("zig/src/hip/device_arch.c"), .flags = &.{"-D__HIP_PLATFORM_AMD__"} });
-    }
+    const hip = runtimeModule(b, target, optimize, kernels, core, hip_include);
     const lanes = b.createModule(.{ .root_source_file = b.path("zig/src/core/lanes/lanes.zig"), .target = target, .optimize = optimize, .link_libc = true });
     const api = b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{.{ .name = "lanes", .module = lanes }} });
     const serve = b.createModule(.{
@@ -369,6 +337,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         .link_libc = true,
         .imports = &.{
             .{ .name = "hip", .module = hip },
+            .{ .name = "core", .module = core },
             .{ .name = "lanes", .module = lanes },
             .{ .name = "engine_api", .module = api },
         },
@@ -475,24 +444,7 @@ pub fn engineModules(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
         .native = native,
     };
 }
-/// The server over the HIP engines, as the CUDA build makes it: the HTTP side keeps its safety checks.
-pub fn server(b: *std.Build, target: std.Build.ResolvedTarget, e: Engine, build_options: *std.Build.Step.Options) *std.Build.Step.Compile {
-    const api = e.api;
-    const engines = e.native;
-    const tokenizer = e.hip.import_table.get("core").?.import_table.get("tokenizer").?;
-    const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = target, .optimize = .ReleaseSafe, .link_libc = true });
-    const checkpoint_cli = @import("cuda.zig").checkpointCli(b, target, .ReleaseSafe, null, engines, e.hip.import_table.get("core").?);
-    const exe = b.addExecutable(.{ .name = "tensorfold-native", .root_module = b.createModule(.{
-        .root_source_file = b.path("zig/src/server/main.zig"),
-        .target = target,
-        .optimize = .ReleaseSafe,
-        .link_libc = true,
-        .imports = &.{ .{ .name = "core", .module = e.hip.import_table.get("core").? }, .{ .name = "engine_api", .module = api }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "template", .module = template }, .{ .name = "native_engines", .module = engines }, .{ .name = "checkpoint_cli", .module = checkpoint_cli } },
-    }) });
-    exe.root_module.addOptions("build_options", build_options);
-    _ = @import("server.zig").addTo(b, exe.root_module, target, .ReleaseSafe);
-    return exe;
-}
+pub const server = hip_tools.server;
 /// A group's source and whether it compiles with IEEE arithmetic (`strict`: -O2 -fno-fast-math, IEEE denormals).
 const Source = struct { path: []const u8, strict: bool = false };
 /// The model-free kernels' source groups, in zig/src/hip/kernels.zig's Group order.
@@ -522,6 +474,9 @@ const groups = [_]Source{
     .{ .path = "inkling2/dense.hip", .strict = true },
     .{ .path = "inkling2/logits.hip", .strict = true },
     .{ .path = "inkling2/conv.hip", .strict = true },
+    .{ .path = "quant/tfq6_moe.hip", .strict = true },
+    .{ .path = "inkling2/norms.hip", .strict = true },
+    .{ .path = "deepseek_v41/route.hip", .strict = true },
 };
 /// What the group sources include, so an edit to one rebuilds them: every .hpp under the kernels root.
 const headers = @import("hip_headers.zig");
@@ -541,7 +496,6 @@ pub fn kernelObjects(b: *std.Build, hipcc: []const u8, hipcc_resolved: []const u
 }
 /// The HIP compiler as the build found it, the device bitcode it links, and whether gfx1100 relaxes branches earlier.
 pub const Hipcc = struct { name: []const u8, resolved: []const u8, device_lib: ?[]const u8, relax_branches: bool = false };
-
 /// The groups' code objects for `arch` in one directory, group0.hsaco onward.
 pub fn objectFiles(b: *std.Build, cc: Hipcc, arch: []const u8) *std.Build.Step.WriteFile {
     const files = b.addWriteFiles();
@@ -585,8 +539,14 @@ fn compileSource(b: *std.Build, cc: Hipcc, arch: []const u8, source: LazyPath, o
     return object;
 }
 
+/// GPU-free HIP runtime over the existing empty host images; selector tests never execute these images.
+pub fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core: *std.Build.Module) *std.Build.Module {
+    const kernels = b.createModule(.{ .root_source_file = b.addWriteFiles().add("kernels.zig", stub) });
+    return runtimeModule(b, target, optimize, kernels, core, null);
+}
+
 /// The backend-neutral core (checkpoint formats, the kernel registry), as the other backends import it.
-fn coreModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
+pub fn coreModule(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = target, .link_libc = true });
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, target));
     core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = target, .link_libc = true }));

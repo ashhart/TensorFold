@@ -22,6 +22,13 @@ pub const Budget = struct {
     deadline: std.Io.Timestamp,
 };
 
+/// Whether `ids[at]` is the template's group_open or group_close around a video token that the groups replace.
+pub fn replacedMarker(offer: api.VideoOffer, ids: []const u32, at: usize) bool {
+    if (!offer.groups_replace_markers) return false;
+    if (ids[at] == offer.group_open) return at + 1 < ids.len and ids[at + 1] == offer.video_token;
+    return ids[at] == offer.group_close and at > 0 and ids[at - 1] == offer.video_token;
+}
+
 /// A video part's bytes: a data URL's, or with --vision-urls (`fetch`) a public HTTPS URL's.
 fn bytesOf(cx: *Cx, fetch: ?images.Fetch, url: []const u8, b: *Budget) errors.Refused![]const u8 {
     const limit = @min(max_bytes, max_total_bytes - b.used);
@@ -70,61 +77,71 @@ const Decoder = struct {
     }
 };
 
-/// Video `i` (0-based) of the request at `url`, prepared within `max_tokens` tokens.
-pub fn prepare(
-    cx: *Cx,
-    offer: api.VideoOffer,
-    ctx: *anyopaque,
-    fetch: ?images.Fetch,
-    url: []const u8,
-    i: usize,
-    max_tokens: u32,
-    b: *Budget,
-) errors.Refused!api.PreparedVideo {
-    const bytes = try bytesOf(cx, fetch, url, b);
-    // without libtfvideo this server takes no video: the request's refusal (400), as a model without video gets (#3004)
-    var d: Decoder = .{ .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
-        error.NoLibrary => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: this server takes no video input: {s}", .{ i + 1, @import("sys").optional_libraries.spec(.video).message })),
-        error.NoStream => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: the video has no video stream", .{i + 1})),
-        error.OutOfMemory => error.OutOfMemory,
-        else => cx.refuse(try std.fmt.allocPrint(
+const Opened = struct {
+    d: Decoder,
+
+    fn open(cx: *Cx, fetch: ?images.Fetch, url: []const u8, i: usize, b: *Budget) errors.Refused!Opened {
+        const bytes = try bytesOf(cx, fetch, url, b);
+        // without libtfvideo this server takes no video: the request's refusal (400), as a model without video gets
+        var d: Decoder = .{ .v = api.tfvideo.Video.open(bytes) catch |e| return switch (e) {
+            error.NoLibrary => cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: this server takes no video input: {s}",
+                .{ i + 1, @import("sys").optional_libraries.spec(.video).message },
+            )),
+            error.NoStream => cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: the video has no video stream", .{i + 1})),
+            error.OutOfMemory => error.OutOfMemory,
+            else => cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: the video's bytes are invalid or unsupported; " ++
+                    "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
+                .{i + 1},
+            )),
+        } };
+        errdefer d.v.close();
+        const info = d.v.info;
+        if (info.width <= 0 or info.height <= 0 or info.width > max_side or info.height > max_side)
+            return cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: video dimensions are missing or exceed the pixel limit",
+                .{i + 1},
+            ));
+        if (info.frames <= 0 or info.rate_num <= 0 or info.rate_den <= 0)
+            return cx.refuse(try std.fmt.allocPrint(
+                cx.a,
+                "video {d}: the video's frame count or rate is missing",
+                .{i + 1},
+            ));
+        const length = @as(f64, @floatFromInt(info.frames)) * @as(f64, @floatFromInt(info.rate_den)) /
+            @as(f64, @floatFromInt(info.rate_num));
+        if (length > max_seconds) return cx.refuse(try std.fmt.allocPrint(
             cx.a,
-            "video {d}: the video's bytes are invalid or unsupported; " ++
-                "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
-            .{i + 1},
-        )),
-    } };
-    defer d.v.close();
-    const info = d.v.info;
-    if (info.width <= 0 or info.height <= 0 or info.width > max_side or info.height > max_side)
-        return cx.refuse(try std.fmt.allocPrint(
-            cx.a,
-            "video {d}: video dimensions are missing or exceed the pixel limit",
-            .{i + 1},
+            "video {d}: videos are limited to {d} minutes",
+            .{ i + 1, max_seconds / 60 },
         ));
-    if (info.frames <= 0 or info.rate_num <= 0 or info.rate_den <= 0)
-        return cx.refuse(try std.fmt.allocPrint(
-            cx.a,
-            "video {d}: the video's frame count or rate is missing",
-            .{i + 1},
-        ));
-    const length = @as(f64, @floatFromInt(info.frames)) * @as(f64, @floatFromInt(info.rate_den)) /
-        @as(f64, @floatFromInt(info.rate_num));
-    if (length > max_seconds) return cx.refuse(try std.fmt.allocPrint(
-        cx.a,
-        "video {d}: videos are limited to {d} minutes",
-        .{ i + 1, max_seconds / 60 },
-    ));
-    const src: api.VideoSource = .{
-        .frames = @intCast(info.frames),
-        .rate_num = @intCast(info.rate_num),
-        .rate_den = @intCast(info.rate_den),
-        .width = @intCast(info.width),
-        .height = @intCast(info.height),
-        .ctx = &d,
-        .decode = Decoder.decode,
-    };
-    return offer.prepare(ctx, cx.a, src, max_tokens, offer.max_frames) catch |e| switch (e) {
+        return .{ .d = d };
+    }
+
+    fn close(o: *Opened) void {
+        o.d.v.close();
+    }
+
+    fn source(o: *Opened) api.VideoSource {
+        const info = o.d.v.info;
+        return .{
+            .frames = @intCast(info.frames),
+            .rate_num = @intCast(info.rate_num),
+            .rate_den = @intCast(info.rate_den),
+            .width = @intCast(info.width),
+            .height = @intCast(info.height),
+            .ctx = &o.d,
+            .decode = Decoder.decode,
+        };
+    }
+};
+
+fn mapPrepareError(cx: *Cx, i: usize, e: anyerror) errors.Refused {
+    return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.VideoTooShort => cx.refuse(try std.fmt.allocPrint(
             cx.a,
@@ -142,6 +159,40 @@ pub fn prepare(
                 "use MP4 or WebM (H.264, HEVC, VP8, VP9 or MPEG-4)",
             .{i + 1},
         )),
+    };
+}
+
+/// Video `i` (0-based) of the request at `url`, prepared within `max_tokens` tokens.
+pub fn prepare(
+    cx: *Cx,
+    offer: api.VideoOffer,
+    ctx: *anyopaque,
+    fetch: ?images.Fetch,
+    url: []const u8,
+    i: usize,
+    max_tokens: u32,
+    b: *Budget,
+) errors.Refused!api.PreparedVideo {
+    var ov = try Opened.open(cx, fetch, url, i, b);
+    defer ov.close();
+    return offer.prepare(ctx, cx.a, ov.source(), max_tokens, offer.max_frames) catch |e| mapPrepareError(cx, i, e);
+}
+
+/// Video `i` (0-based) at `url`, prepared for a multimodal embedding engine.
+pub fn prepareEmbedding(
+    cx: *Cx,
+    media: api.EmbeddingMedia,
+    fetch: ?images.Fetch,
+    url: []const u8,
+    i: usize,
+    b: *Budget,
+) errors.Refused!api.PreparedEmbeddingVideo {
+    const prep = media.prepare_video orelse return cx.refuse("video embeddings are not supported by this model");
+    var ov = try Opened.open(cx, fetch, url, i, b);
+    defer ov.close();
+    return prep(media.ctx, cx.a, ov.source()) catch |e| {
+        if (media.explain) |words| if (words(e)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "video {d}: {s}", .{ i + 1, w }));
+        return mapPrepareError(cx, i, e);
     };
 }
 
@@ -218,6 +269,16 @@ fn noPrepare(_: *anyopaque, _: std.mem.Allocator, _: []const u8, _: u32) anyerro
 
 fn noVideo(_: *anyopaque, _: std.mem.Allocator, _: api.VideoSource, _: u32, _: u32) anyerror!api.PreparedVideo {
     return error.Unused;
+}
+
+test "the groups replace the template's markers around a video token only when the offer says so" {
+    var offer: api.VideoOffer = .{ .prepare = noVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 1, .max_frames = 256, .groups_replace_markers = true };
+    // the markers around the video token go; a picture's markers and markers standing alone stay
+    const ids = [_]u32{ 6, 8, 7, 6, 9, 7, 7, 6 };
+    const want = [_]bool{ true, false, true, false, false, false, false, false };
+    for (want, 0..) |w, i| try std.testing.expectEqual(w, replacedMarker(offer, &ids, i));
+    offer.groups_replace_markers = false; // the default: every other host keeps the template's markers
+    for (0..ids.len) |i| try std.testing.expect(!replacedMarker(offer, &ids, i));
 }
 
 test "a request's videos are limited by the engine's offer, not by a constant" {

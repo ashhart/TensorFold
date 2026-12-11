@@ -4,8 +4,10 @@ const Rule = @import("environment.zig").Rule;
 
 pub const Flags = struct {
     cuda: bool = false,
+    hip: bool = false,
     metal: bool = false,
     xpu: bool = false,
+    cpu: bool = false,
     slide: bool = false,
     hooks: bool = false,
     dsv41: bool = false,
@@ -17,6 +19,8 @@ pub const Flags = struct {
     minimax_m3: bool = false,
     chat: bool = false,
     hub: bool = false,
+    model_switch: bool = false,
+    stage: bool = false,
     device: ?u32 = null,
     segments: ?u32 = null,
     carveout: bool = false,
@@ -27,8 +31,10 @@ pub const Flags = struct {
         return switch (scope) {
             .common => true,
             .cuda => f.cuda,
+            .hip => f.hip,
             .metal => f.metal,
             .xpu => f.xpu,
+            .cpu => f.cpu,
             .slide => f.slide,
             .hooks => f.hooks,
             .dsv41 => f.dsv41,
@@ -40,6 +46,8 @@ pub const Flags = struct {
             .minimax_m3 => f.minimax_m3,
             .chat => f.chat,
             .hub => f.hub,
+            .model_switch => f.model_switch,
+            .stage => f.stage,
         };
     }
 

@@ -2,7 +2,26 @@
 const std = @import("std");
 const geometry = @import("cuda_geometry.zig");
 const loop_weights = @import("loop_weights.zig");
+const mtp_file = @import("cuda_mtp_dense_file.zig");
 const t = std.testing;
+
+test "SenseNova MTP refuses DFlash2, DSpine and unsupported draft bits" {
+    const route = @import("cuda_drafter_open.zig").loopRoute;
+    const config_ = @import("cuda_draft_config.zig");
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    for ([_][]const u8{ "{\"dflash_config\":{}}", "{\"dflash_config\":{\"selected_prefix_code_bridge\":{}}}" }) |data| {
+        try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = data });
+        try t.expectError(error.SenseNovaDrafter, route(config_.declared(t.allocator, t.io, dir), 4));
+    }
+    const msg = @import("cuda_decide.zig").explain(error.SenseNovaDrafter).?;
+    try t.expect(std.mem.indexOf(u8, msg, "drafts with its MTP head only") != null);
+    try route(false, 0);
+    try route(false, 4);
+    try t.expectError(error.DrafterBitsUnsupported, route(false, 8));
+}
 
 fn config(kind: []const u8, extra: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -161,10 +180,84 @@ test "SenseNova loop: checkpoint YaRN settings pass CUDA geometry" {
     try t.expectEqual(@as(f64, 2), g.rope.yarn.factor);
 }
 
-test "SenseNova loop: a direct tap request is refused" {
+test "SenseNova loop: taps require one execution of a physical layer" {
+    const bytes = try config("sensenova_loop", settings);
+    defer t.allocator.free(bytes);
+    const g = try geometry.parse(t.allocator, bytes);
+    const schedule = g.schedule();
     var e: @import("cuda_engine.zig").Engine = undefined;
-    e.g.loop = .{ .start = 1, .end = 2, .count = 2, .mhc = null };
-    try t.expectError(error.SenseNovaDrafter, e.setTaps(&.{1}));
+    e.g = g;
+    e.steps = @constCast(schedule.slice());
+    try e.setTaps(&.{31});
+    try t.expectEqual(@as(usize, 1), e.n_taps);
+    try t.expectEqual(@as(u32, 31), e.taps[0]);
+    try t.expectError(error.LoopTapRepeated, e.setTaps(&.{10}));
+    try t.expectError(error.BadTap, e.setTaps(&.{32}));
+    e.g.whole = 32;
+    try t.expectError(error.StageTaps, e.setTaps(&.{31}));
+}
+
+test "SenseNova loop: a single-pass mHC tail exposes its exit for taps" {
+    const bytes = try config("sensenova_loop",
+        \\"loop_settings":{"start":4,"end":28,"eval_count":2,"counts":[2]},"mhc":{"start":28,"end":32,"streams":2,"iterations":20,"fixed_identity":false},
+    );
+    defer t.allocator.free(bytes);
+    var e: @import("cuda_engine.zig").Engine = undefined;
+    e.g = try geometry.parse(t.allocator, bytes);
+    const schedule = e.g.schedule();
+    e.steps = @constCast(schedule.slice());
+    try e.setTaps(&.{ 0, 31 });
+    for ([_]u32{ 28, 30 }) |interior| {
+        try t.expectError(error.LoopTapInsideMhc, e.setTaps(&.{ 1, interior }));
+        try t.expectEqualSlices(u32, &.{ 0, 31 }, e.taps[0..e.n_taps]);
+    }
+    const why = @import("cuda_decide.zig").explain(error.LoopTapInsideMhc).?;
+    try t.expect(std.mem.indexOf(u8, why, "block exit or outside it") != null);
+}
+
+test "SenseNova MTP file discovery prefers the root and accepts the mtp directory" {
+    const io = t.io;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    try t.expectError(error.NoLoopMtpFile, mtp_file.discover(io, dir));
+    try tmp.dir.createDir(io, "mtp", .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "mtp/model-00001-of-00001.safetensors", .data = "" });
+    try t.expectEqual(mtp_file.Location.child, try mtp_file.discover(io, dir));
+    const child = try std.fs.path.join(t.allocator, &.{ dir, "mtp" });
+    defer t.allocator.free(child);
+    try t.expectEqual(mtp_file.Location.direct, try mtp_file.discover(io, child));
+    try tmp.dir.writeFile(io, .{ .sub_path = "mtp.safetensors", .data = "" });
+    try t.expectEqual(mtp_file.Location.root, try mtp_file.discover(io, dir));
+}
+
+test "SenseNova MTP norms shift BF16 and F32 with ties to even" {
+    const f = [_]f32{ 0, 0.00390625, 0.01171875, -0.5 };
+    const tensor: @import("core").checkpoint.Tensor = .{ .dtype = .f32, .rank = 1, .shape = .{ 4, 0, 0, 0, 0 }, .bytes = std.mem.sliceAsBytes(&f) };
+    var out: [4]u16 = undefined;
+    try t.expect(!try mtp_file.rawNorm(tensor, out.len, true));
+    try mtp_file.shift(tensor, &out);
+    try t.expectEqualSlices(u16, &.{ 0x3f80, 0x3f80, 0x3f82, 0x3f00 }, &out);
+    const b = [_]u16{ 0, 0x3b80, 0x3c40, 0xbf00 };
+    const bf: @import("core").checkpoint.Tensor = .{ .dtype = .bf16, .rank = 1, .shape = .{ 4, 0, 0, 0, 0 }, .bytes = std.mem.sliceAsBytes(&b) };
+    try t.expect(try mtp_file.rawNorm(bf, out.len, true));
+    try t.expect(!try mtp_file.rawNorm(bf, out.len, false)); // Q/K RoPE needs pre-shifted BF16.
+    try mtp_file.shift(bf, &out);
+    try t.expectEqualSlices(u16, &.{ 0x3f80, 0x3f80, 0x3f82, 0x3f00 }, &out);
+    try t.expectError(error.UnexpectedTensor, mtp_file.shift(bf, out[0..3]));
+    var wrong = bf;
+    wrong.dtype = .f16;
+    try t.expectError(error.UnexpectedTensor, mtp_file.shift(wrong, &out));
+}
+
+test "SenseNova MTP projection requires the BF16 matrix shape" {
+    const tensor: @import("core").checkpoint.Tensor = .{ .dtype = .bf16, .rank = 2, .shape = .{ 8, 16, 0, 0, 0 }, .bytes = &.{} };
+    try mtp_file.projection(tensor, 8, 16);
+    try t.expectError(error.UnexpectedTensor, mtp_file.projection(tensor, 16, 8));
+    var wrong = tensor;
+    wrong.dtype = .f32;
+    try t.expectError(error.UnexpectedTensor, mtp_file.projection(wrong, 8, 16));
 }
 
 test "SenseNova loop: F32 delta bias retains stored bits" {
@@ -184,6 +277,7 @@ test "SenseNova loop: mHC scratch is persistent and counted by capacity" {
     const bytes = try config("sensenova_loop", settings);
     defer t.allocator.free(bytes);
     var e: @import("cuda_engine.zig").Engine = undefined;
+    e.lp = null;
     e.g = try geometry.parse(t.allocator, bytes);
     e.mhc = .{};
     e.scratch_buf = .{ .d = undefined, .ptr = 0x200000, .len = 1 << 30 };
@@ -290,4 +384,61 @@ test "SenseNova loop: a loop schedule no longer implies SenseNova's arithmetic" 
     var as_qwen = wide;
     as_qwen.arith = .qwen;
     try t.expect(weights.total(wide) > weights.total(as_qwen));
+}
+
+fn config27(hidden: usize, kind: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(t.allocator);
+    try out.print(t.allocator, "{{\"model_type\":\"{s}\",\"tie_word_embeddings\":false,\"text_config\":{{", .{kind});
+    try out.print(t.allocator,
+        \\"model_type":"qwen3_5_text","attention_bias":false,"attn_output_gate":true,"hidden_act":"silu",
+        \\"head_dim":256,"linear_key_head_dim":128,"linear_value_head_dim":128,"linear_conv_kernel_dim":4,
+        \\"hidden_size":{d},"intermediate_size":17408,"num_hidden_layers":64,"vocab_size":248320,
+        \\"linear_num_key_heads":16,"linear_num_value_heads":48,"num_attention_heads":24,"num_key_value_heads":4,
+        \\"rms_norm_eps":1e-6,"max_position_embeddings":262144,"layer_types":[
+    , .{hidden});
+    for (0..64) |i| {
+        if (i > 0) try out.append(t.allocator, ',');
+        try out.appendSlice(t.allocator, if (i % 4 == 3) "\"full_attention\"" else "\"linear_attention\"");
+    }
+    try out.appendSlice(t.allocator, "] ,\"rope_parameters\":{\"rope_type\":\"default\",\"rope_theta\":10000000,\"partial_rotary_factor\":0.25}}}");
+    return out.toOwnedSlice(t.allocator);
+}
+
+fn dimsOf(hidden: usize) !@import("looped_dims.zig").Dims {
+    const text = try config27(hidden, "qwen3_5");
+    defer t.allocator.free(text);
+    const doc = try std.json.parseFromSlice(std.json.Value, t.allocator, text, .{});
+    defer doc.deinit();
+    return @import("looped_dims.zig").fromConfig(doc.value);
+}
+
+fn quiet(_: []const u8) void {}
+
+test "SenseNova loop: the adapter's loop schedule counts executions on a plain 27B and refuses other bases" {
+    const looped = @import("looped_config.zig");
+    const lg = @import("looped_geometry.zig");
+    const a: looped.Adapter = .{ .core_start = 24, .core_end = 40, .mixer_rank = 128, .entry_rank = 128, .lora_rank = 16, .lora_alpha = 32, .coda_lora_rank = 16, .coda_lora_layers = 12, .t_max = 4 };
+    const dims27 = try dimsOf(5120);
+    const bytes = try config27(5120, "qwen3_5");
+    defer t.allocator.free(bytes);
+    const g = try geometry.parse(t.allocator, bytes);
+    try t.expect(g.loop == null and g.arith == .qwen);
+    for (2..5) |n| {
+        const looped_g = try lg.apply(g, a, dims27, n);
+        try t.expect(looped_g.loop != null and looped_g.arith == .qwen);
+        try t.expectEqual(48 + 12 * (n - 1), looped_g.deltas());
+        try t.expectEqual(16 + 4 * (n - 1), looped_g.attentions());
+        try t.expectEqual(a.logicalLayers(n), looped_g.schedule().len);
+    }
+    const sink = looped.report;
+    looped.report = quiet;
+    defer looped.report = sink;
+    try t.expectError(error.BadLoopCount, lg.apply(g, a, dims27, 5));
+    const narrow = try config27(4096, "qwen3_5");
+    defer t.allocator.free(narrow);
+    try t.expectError(error.UnsupportedLoopedBase, lg.apply(try geometry.parse(t.allocator, narrow), a, dims27, 2));
+    const loop_bytes = try config("sensenova_loop", settings);
+    defer t.allocator.free(loop_bytes);
+    try t.expectError(error.UnsupportedLoopedBase, lg.apply(try geometry.parse(t.allocator, loop_bytes), a, dims27, 2));
 }

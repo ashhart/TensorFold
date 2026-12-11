@@ -40,4 +40,25 @@ pub const Slot = struct {
     began: u64 = 0,
     /// the target's launches when the begun prompt's last piece ran (Stats.most_between: other slots' rounds between)
     mark: u64 = 0,
+
+    pub fn deinit(s: *Slot, a: std.mem.Allocator) void {
+        s.kv.deinit();
+        s.tail.deinit();
+        s.ptaps.deinit();
+        a.free(s.ring);
+        s.hist.deinit(a);
+        s.hit.deinit(a);
+        a.free(s.images);
+        if (s.image_rows) |*r| r.deinit();
+    }
+
+    pub fn appendBuffers(s: *const Slot, a: std.mem.Allocator, out: *std.ArrayList(mtl.Buffer)) !void {
+        for (s.kv.regions) |r| {
+            try out.append(a, r.window);
+            if (r.owned) inline for (.{ "pool", "keys" }) |f| if (@field(r, f)) |b| try out.append(a, b);
+            inline for (.{ "carry", "inputs" }) |f| if (@field(r, f)) |b| try out.append(a, b);
+        }
+        if (s.kv.taps) |b| try out.append(a, b);
+        try out.appendSlice(a, &.{ s.tail.x, s.tail.pre, s.ptaps });
+    }
 };

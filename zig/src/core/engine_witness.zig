@@ -15,6 +15,8 @@ pub const Source = struct {
     read: *const fn (ctx: *anyopaque) Facts,
     /// Starts the engine's hashing: the server calls it once it is ready, and again for each engine a reload publishes.
     begin: ?*const fn (ctx: *anyopaque) void = null,
+    /// True when the engine attests an attached `--drafter` on its supported path.
+    drafter: bool = false,
 
     pub fn facts(s: Source) Facts {
         return s.read(s.ctx);

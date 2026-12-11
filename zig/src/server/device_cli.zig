@@ -44,7 +44,8 @@ pub fn main(init: std.process.Init, args: []const [:0]const u8) !u8 {
         .title = d.family,
         .model_type = d.model_type,
         .bytes = d.bytes,
-        .verdict = support.fit(got.support, bin.offer.families, d.model_type, d.bytes),
+        .resident = d.resident,
+        .verdict = support.fit(got.support, bin.offer.families, d.model_type, d.resident),
     });
     var out: std.Io.Writer.Allocating = .init(a);
     if (json) {

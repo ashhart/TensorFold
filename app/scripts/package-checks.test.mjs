@@ -40,13 +40,13 @@ for (const script of ['pack:mac:dev', 'pack:mac', 'dist:mac']) {
   assert.match(pkg.scripts[script], /node scripts\/fetch-engine\.mjs && node scripts\/build-computer-helper\.mjs && node scripts\/package-mac\.mjs/, `${script} stages the pinned engine and builds the computer-use helper before packaging`)
 }
 const engineManifest = JSON.parse(await readFile(path.join(root, 'build', 'engine.json'), 'utf8'))
-assert.equal(engineManifest.version, '1.2.8')
-assert.equal(engineManifest.sha256, '7b7977d7b6a2c723e10217378cf026eac1f925c4895d3b1fe1194d695c8e0df2')
-assert.equal(engineManifest.url, 'https://github.com/ashhart/TensorFold/releases/download/v1.2.8/tensorfold-1.2.8-macos-arm64.tar.gz')
-assert.equal(engineManifest.sourceCommit, '09a9eb33176df8c3f56c86fceb9af94c3ac1618f')
+assert.equal(engineManifest.version, '1.4.2')
+assert.equal(engineManifest.sha256, '07cb4a58f1de143aa5a8e353298a2c1648630d819ab54e8f1daacf593fbed9be')
+assert.equal(engineManifest.url, 'https://github.com/ashhart/TensorFold/releases/download/v1.4.2/tensorfold-1.4.2-macos-arm64.tar.gz')
+assert.equal(engineManifest.sourceCommit, '4781e2836f6fe6b01ac423480585fc4cad151317')
 for (const [file, platform, digest] of [
-  ['engine-linux-arm64.json', 'linux-aarch64', '7e4c57f819dad3057bc0c5cc0cf1ce6ae3925e6e3a1d28181629bc8ff0e1a4dd'],
-  ['engine-linux-x64.json', 'linux-x86_64', '7ffe1ab56046a1713323fbed860ceacd26a81a1d9136ab41e60f9e3d504a8137'],
+  ['engine-linux-arm64.json', 'linux-aarch64', 'f14e25a7c26db823379115b0b23a490da3e302991dce3c6b03144e8cd32211a3'],
+  ['engine-linux-x64.json', 'linux-x86_64', '0f1a2b8f6acc54a2610e4bd01bebca72c09e828d53473acac52e113d034c4698'],
 ]) {
   const pin = JSON.parse(await readFile(path.join(root, 'build', file), 'utf8'))
   assert.equal(pin.version, engineManifest.version, 'Every bundled platform must use the same engine release')

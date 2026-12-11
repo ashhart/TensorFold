@@ -27,45 +27,139 @@ __device__ float fn_block_sum(float v, float* scratch) {
     return total;
 }
 
-// Block (s, r): h_s += round(branch * inject[s]) (tp: `world` fp32 shares, summed in order), then x = h rinv scale.
+// 32-wave xor-tree sum over 256 threads holding 4 contiguous lanes each: reproduces 1024-thread fn_block_sum bits.
+// Single-call per block (no leading barrier before writing scratch).
+__device__ __forceinline__ float fn_norm_sum32(float s0, float s1, float s2, float s3, float* scratch) {
+#pragma unroll
+    for (int mask = 4; mask > 0; mask >>= 1) {
+        s0 += __shfl_xor(s0, mask, 32);
+        s1 += __shfl_xor(s1, mask, 32);
+        s2 += __shfl_xor(s2, mask, 32);
+        s3 += __shfl_xor(s3, mask, 32);
+    }
+    const float wsum = (s0 + s2) + (s1 + s3);
+    if ((threadIdx.x & 7) == 0) scratch[threadIdx.x >> 3] = wsum;
+    __syncthreads();
+    float total = 0.f;
+#pragma unroll
+    for (int w = 0; w < 32; ++w) total += scratch[w];
+    return total;
+}
+
+// Single-rank aligned bf16 hc_norm: one 256-thread block per (stream, row), ushort4 I/O, exact 32-wave sum tree.
+template <int MAX_CHUNKS>
+__device__ __forceinline__ void
+hc_norm_bf16_body(const uint16_t* h, const uint16_t* branch, const uint16_t* inject, uint16_t* h_out, uint16_t* x_out,
+                  const float* scale, int streams, int dims, float eps) {
+    __shared__ float scratch[32];
+    const int s = blockIdx.x;
+    const int r = blockIdx.y;
+    const int d0 = threadIdx.x * 4;
+    const long long base = (static_cast<long long>(r) * streams + s) * dims;
+    const float g = branch != nullptr ? bf16_to_float(inject[static_cast<long long>(r) * streams + s]) : 0.f;
+    float4 v[MAX_CHUNKS];
+    float s0 = 0.f, s1 = 0.f, s2 = 0.f, s3 = 0.f;
+#pragma unroll
+    for (int j = 0; j < MAX_CHUNKS; ++j) {
+        const int d = d0 + j * 1024;
+        if (d >= dims) continue;
+        const ushort4 raw = *reinterpret_cast<const ushort4*>(h + base + d);
+        float x0 = bf16_to_float(raw.x);
+        float x1 = bf16_to_float(raw.y);
+        float x2 = bf16_to_float(raw.z);
+        float x3 = bf16_to_float(raw.w);
+        if (branch != nullptr) {
+            const ushort4 br = *reinterpret_cast<const ushort4*>(branch + static_cast<long long>(r) * dims + d);
+            x0 = rounded(x0 + rounded(bf16_to_float(br.x) * g, 2), 2);
+            x1 = rounded(x1 + rounded(bf16_to_float(br.y) * g, 2), 2);
+            x2 = rounded(x2 + rounded(bf16_to_float(br.z) * g, 2), 2);
+            x3 = rounded(x3 + rounded(bf16_to_float(br.w) * g, 2), 2);
+        }
+        v[j] = {x0, x1, x2, x3};
+        s0 += x0 * x0;
+        s1 += x1 * x1;
+        s2 += x2 * x2;
+        s3 += x3 * x3;
+    }
+    const float sum = fn_norm_sum32(s0, s1, s2, s3, scratch);
+    const float rinv = rsqrtf(sum / static_cast<float>(dims) + eps);
+#pragma unroll
+    for (int j = 0; j < MAX_CHUNKS; ++j) {
+        const int d = d0 + j * 1024;
+        if (d >= dims) continue;
+        if (h_out != nullptr) {
+            const ushort4 ho = {float_to_bf16(v[j].x), float_to_bf16(v[j].y), float_to_bf16(v[j].z),
+                                float_to_bf16(v[j].w)};
+            *reinterpret_cast<ushort4*>(h_out + base + d) = ho;
+        }
+        const float4 sc = *reinterpret_cast<const float4*>(scale + static_cast<long long>(s) * dims + d);
+        const ushort4 xo = {float_to_bf16((v[j].x * rinv) * sc.x), float_to_bf16((v[j].y * rinv) * sc.y),
+                            float_to_bf16((v[j].z * rinv) * sc.z), float_to_bf16((v[j].w * rinv) * sc.w)};
+        *reinterpret_cast<ushort4*>(x_out + base + d) = xo;
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(kFnThreads)
+tf_fn_hc_norm_bf16_2k(const uint16_t* h, const uint16_t* branch, const uint16_t* inject, uint16_t* h_out,
+                      uint16_t* x_out, const float* scale, int streams, int dims, float eps) {
+    hc_norm_bf16_body<2>(h, branch, inject, h_out, x_out, scale, streams, dims, eps);
+}
+
+extern "C" __global__ void __launch_bounds__(kFnThreads)
+tf_fn_hc_norm_bf16_4k(const uint16_t* h, const uint16_t* branch, const uint16_t* inject, uint16_t* h_out,
+                      uint16_t* x_out, const float* scale, int streams, int dims, float eps) {
+    hc_norm_bf16_body<4>(h, branch, inject, h_out, x_out, scale, streams, dims, eps);
+}
+
+// Block (x, r): for streams s = x, x + gridDim.x, ...: h_s += round(branch * inject[s]) (tp: `world` fp32 shares,
+// summed in order), then x = h rinv scale. A block takes all of a row's streams on a grid one wide, so the branch's
+// shares are read once a row; each stream keeps its own thread-to-value map and sum tree, so its bits do not depend
+// on the grid.
 extern "C" __global__ void __launch_bounds__(kNormThreads)
 tf_fn_hc_norm(const void* h, const void* branch, const void* inject, void* h_out, void* x_out, const float* scale,
               int kind, int streams, int dims, float eps, int world, long long stride) {
     __shared__ float scratch[kNormThreads / 32];
-    const int s = blockIdx.x, r = blockIdx.y;
-    const long long base = (static_cast<long long>(r) * streams + s) * dims;
-    float v[kNormPer];
-    float sum = 0.f;
+    const int r = blockIdx.y;
+    // the branch's value at each of a thread's dims, rounded as one add would round it
+    float b[kNormPer];
 #pragma unroll
     for (int j = 0; j < kNormPer; ++j) {
         const int d = threadIdx.x + j * kNormThreads;
-        v[j] = 0.f;
-        if (d >= dims) continue;
-        float x = load(h, kind, base + d);
-        if (branch != nullptr) {
-            const long long at = static_cast<long long>(r) * dims + d;
-            float b;
-            if (world > 0) {
-                b = 0.f;
-                for (int w = 0; w < world; ++w) b += static_cast<const float*>(branch)[w * stride + at];
-                b = rounded(b, kind);
-            } else {
-                b = load(branch, kind, at);
-            }
-            const float add = rounded(b * load(inject, kind, static_cast<long long>(r) * streams + s), kind);
-            x = rounded(x + add, kind);
+        b[j] = 0.f;
+        if (branch == nullptr || d >= dims) continue;
+        const long long at = static_cast<long long>(r) * dims + d;
+        if (world > 0) {
+            float t = 0.f;
+            for (int w = 0; w < world; ++w) t += static_cast<const float*>(branch)[w * stride + at];
+            b[j] = rounded(t, kind);
+        } else {
+            b[j] = load(branch, kind, at);
         }
-        v[j] = x;
-        sum += x * x;
     }
-    sum = fn_block_sum(sum, scratch);
-    const float rinv = rsqrtf(sum / static_cast<float>(dims) + eps);
+    for (int s = blockIdx.x; s < streams; s += gridDim.x) {
+        const long long base = (static_cast<long long>(r) * streams + s) * dims;
+        const float g = branch != nullptr ? load(inject, kind, static_cast<long long>(r) * streams + s) : 0.f;
+        float v[kNormPer];
+        float sum = 0.f;
 #pragma unroll
-    for (int j = 0; j < kNormPer; ++j) {
-        const int d = threadIdx.x + j * kNormThreads;
-        if (d >= dims) continue;
-        if (h_out != nullptr) store(h_out, kind, base + d, v[j]);
-        store(x_out, kind, base + d, (v[j] * rinv) * scale[s * dims + d]);
+        for (int j = 0; j < kNormPer; ++j) {
+            const int d = threadIdx.x + j * kNormThreads;
+            v[j] = 0.f;
+            if (d >= dims) continue;
+            float x = load(h, kind, base + d);
+            if (branch != nullptr) x = rounded(x + rounded(b[j] * g, kind), kind);
+            v[j] = x;
+            sum += x * x;
+        }
+        sum = fn_block_sum(sum, scratch);
+        const float rinv = rsqrtf(sum / static_cast<float>(dims) + eps);
+#pragma unroll
+        for (int j = 0; j < kNormPer; ++j) {
+            const int d = threadIdx.x + j * kNormThreads;
+            if (d >= dims) continue;
+            if (h_out != nullptr) store(h_out, kind, base + d, v[j]);
+            store(x_out, kind, base + d, (v[j] * rinv) * scale[s * dims + d]);
+        }
     }
 }
 
@@ -126,6 +220,28 @@ tf_fn_rms_wide_apply(const uint16_t* x, const float* waves, const float* scale, 
     for (int w = 0; w < kFnWaves; ++w) total += waves[r * kFnWaves + w];
     const float rinv = rsqrtf(total / static_cast<float>(width) + eps);
     y[i] = float_to_bf16((bf16_to_float(x[i]) * rinv) * scale[i % kWideWidth]);
+}
+
+// Aligned bf16 hc_mix: 2D grid (column tiles in x, row in y) avoids 64-bit div/mod and vectorizes by 4.
+extern "C" __global__ void __launch_bounds__(kFnThreads)
+tf_fn_hc_mix_bf16(const float* g, const uint16_t* x, uint16_t* mixed, int rows, int streams, int dims) {
+    const int d = (static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x) * 4;
+    const long long r = blockIdx.y;
+    if (d >= dims || r >= rows) return;
+    float t0 = 0.f, t1 = 0.f, t2 = 0.f, t3 = 0.f;
+    for (int s = 0; s < streams; ++s) {
+        const long long at = (r * streams + s) * dims + d;
+        const float4 gv = *reinterpret_cast<const float4*>(g + at);
+        const ushort4 xv = *reinterpret_cast<const ushort4*>(x + at);
+        t0 += rounded(rounded(sigmoid(rounded(gv.x, 2)), 2) * bf16_to_float(xv.x), 2);
+        t1 += rounded(rounded(sigmoid(rounded(gv.y, 2)), 2) * bf16_to_float(xv.y), 2);
+        t2 += rounded(rounded(sigmoid(rounded(gv.z, 2)), 2) * bf16_to_float(xv.z), 2);
+        t3 += rounded(rounded(sigmoid(rounded(gv.w, 2)), 2) * bf16_to_float(xv.w), 2);
+    }
+    const float denom = static_cast<float>(streams);
+    const ushort4 out = {float_to_bf16(t0 / denom), float_to_bf16(t1 / denom), float_to_bf16(t2 / denom),
+                         float_to_bf16(t3 / denom)};
+    *reinterpret_cast<ushort4*>(mixed + r * dims + d) = out;
 }
 
 // mixed[r, d] = mean over the streams (in order) of round(sigmoid(round(g)) * x): g the up projection's fp32 sums.

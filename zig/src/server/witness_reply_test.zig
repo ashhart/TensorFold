@@ -159,6 +159,7 @@ test "execution witness reply: an unsupported path or an excluded flag binds unk
         .{ .engine = .{ .hooked = false }, .args = .{}, .reason = "unsupported_path" },
         .{ .engine = .{}, .args = .{ .slide = true }, .reason = "feature_excluded", .feature = "--slide" },
         .{ .engine = .{}, .args = .{ .glp = .{ .path = "steering.glp" } }, .reason = "feature_excluded", .feature = "--glp" },
+        .{ .engine = .{}, .args = .{ .drafter = "d" }, .reason = "feature_excluded", .feature = "--drafter" },
         .{ .engine = .{ .facts = .{ .unknown = .files_changed } }, .args = .{}, .reason = "files_changed" },
     };
     for (cases) |case| {
@@ -175,6 +176,21 @@ test "execution witness reply: an unsupported path or an excluded flag binds unk
         try t.expectEqualStrings(&tokens.tokenSha256(&.{'x'}), b.strField("token_sha256").?);
         try expectConsistent(b);
     }
+}
+
+test "execution witness reply: a drafted engine that admits --drafter binds known on replies" {
+    var c = try fixture.Checkpoint.init();
+    defer c.deinit();
+    var engine: fixture.Engine = .{ .drafter = true, .facts = .{ .known = .{ .path = "qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2", .digest = @splat(5) } } };
+    var h: fixture.Harness = .{};
+    try ready(&h, &engine, &c, .{ .drafter = "d" });
+    defer h.deinit();
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const b = (try post(&h, arena.allocator(), "/v1/completions", ids_prompt)).get("execution_witness").?;
+    try t.expectEqualStrings("known", b.strField("state").?);
+    try t.expectEqualStrings("qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2", b.strField("path").?);
+    try expectConsistent(b);
 }
 
 test "execution witness reply: an epoch that moves between admission and the end binds unknown" {

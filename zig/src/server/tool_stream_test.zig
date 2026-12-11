@@ -251,3 +251,70 @@ test "a malformed DSML block's header stands: its nested XML is argument text an
         try std.testing.expectEqualStrings("{\"q\":\"<tool_call><function=lookup></function></tool_call>\"{}", try sentArguments(a, out.items));
     }
 }
+
+test "text a streamed call's closer did not expect ends the envelope, and the next call still streams" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const first = "<tool_call>\n<function=lookup>\n<parameter=q>\nfast cars\n</parameter>\n</function>";
+    const second = "<tool_call>\n<function=lookup>\n<parameter=q>\nslow trains\n</parameter>\n</function>\n</tool_call>";
+    // junk before the closer, and no closer at all before the next call, leave the envelope unclosed
+    for ([_][]const u8{ "note\n</tool_call>\n", "\n" }) |middle| {
+        const deltas = try streamed(a, tools, &.{try std.mem.concat(a, u8, &.{ first, middle, second })});
+        var calls: usize = 0;
+        for (deltas) |delta| for (delta.get("tool_calls").?.array) |call| {
+            calls += @intFromBool(call.get("id") != null);
+        };
+        try std.testing.expectEqual(@as(usize, 2), calls);
+        try std.testing.expectEqualStrings("{\"q\":\"fast cars\"}{\"q\":\"slow trains\"}", try sentArguments(a, deltas));
+    }
+}
+
+test "junk between a streamed call's parameters ends the envelope, and the next call still streams" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\"}}]")).ok.array;
+    const first = "<tool_call>\n<function=lookup>\n<parameter=q>\nfast cars\n</parameter>\nnote\n<parameter=w>\nlater\n</parameter>\n</function>\n</tool_call>";
+    const second = "<tool_call>\n<function=lookup>\n<parameter=q>\nslow trains\n</parameter>\n</function>\n</tool_call>";
+    const deltas = try streamed(a, tools, &.{first ++ second});
+    var calls: usize = 0;
+    for (deltas) |delta| for (delta.get("tool_calls").?.array) |call| {
+        calls += @intFromBool(call.get("id") != null);
+    };
+    try std.testing.expectEqual(@as(usize, 2), calls);
+    try std.testing.expectEqualStrings("{\"q\":\"fast cars\"}{\"q\":\"slow trains\"}", try sentArguments(a, deltas));
+}
+
+test "same-name functions and customs keep object arguments and raw input in streamed deltas" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tools = (try json.parse(a, "[{\"type\":\"function\",\"function\":{\"name\":\"shared\"}},{\"type\":\"custom\",\"name\":\"shared\"},{\"type\":\"custom\",\"name\":\"freeform\"}]")).ok.array;
+    const text = "<tool_call>{\"name\":\"shared\",\"arguments\":{\"x\":1}}</tool_call><tool_call>{\"name\":\"shared\",\"arguments\":\" raw\\n{\"}</tool_call>";
+    const parsed = try tool_parse.parse(a, text, tools, null);
+    try std.testing.expectEqual(@as(usize, 2), parsed.calls.?.len);
+    try std.testing.expectEqualStrings("function", parsed.calls.?[0].strField("type").?);
+    try std.testing.expectEqualStrings("custom", parsed.calls.?[1].strField("type").?);
+    try std.testing.expectEqualStrings(" raw\n{", parsed.calls.?[1].get("custom").?.strField("input").?);
+    const batch = try tool_parse.deltas(a, parsed.calls.?);
+    try std.testing.expectEqual(@as(usize, 4), batch.len);
+    for ([_]usize{ 0, 2 }, 0..) |at, index| {
+        const head = batch[at].get("tool_calls").?.array[0];
+        try std.testing.expectEqual(@as(i64, @intCast(index)), head.get("index").?.int64().?);
+        const piece = batch[at + 1].get("tool_calls").?.array[0];
+        if (index == 0) {
+            try std.testing.expectEqualStrings("function", head.strField("type").?);
+            try std.testing.expect(head.get("custom") == null);
+            try std.testing.expectEqualStrings("{\"x\":1}", piece.get("function").?.strField("arguments").?);
+        } else {
+            try std.testing.expectEqualStrings("custom", head.strField("type").?);
+            try std.testing.expectEqualStrings("", head.get("custom").?.strField("input").?);
+            try std.testing.expectEqualStrings(" raw\n{", piece.get("custom").?.strField("input").?);
+        }
+    }
+    const malformed = try tool_parse.parse(a, "<tool_call>{\"name\":\"freeform\",\"arguments\":{\"not\":\"raw\"}}</tool_call>", tools, null);
+    try std.testing.expect(malformed.calls == null);
+    try std.testing.expectEqual(@as(usize, 1), malformed.kept_malformed);
+}

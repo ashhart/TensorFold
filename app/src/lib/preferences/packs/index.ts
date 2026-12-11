@@ -285,197 +285,198 @@ import part282 from './pt/027.json'
 import part283 from './pt/028.json'
 import part284 from './pt/chat-workflow-navigation.json'
 import part285 from './pt/completion-sound.json'
-import part286 from './pt/mcp-http.json'
-import part287 from './pt/quick-ask.json'
-import part288 from './ru/000.json'
-import part289 from './ru/001.json'
-import part290 from './ru/002.json'
-import part291 from './ru/003.json'
-import part292 from './ru/004.json'
-import part293 from './ru/005.json'
-import part294 from './ru/006.json'
-import part295 from './ru/007.json'
-import part296 from './ru/008.json'
-import part297 from './ru/009.json'
-import part298 from './ru/010.json'
-import part299 from './ru/011.json'
-import part300 from './ru/012.json'
-import part301 from './ru/013.json'
-import part302 from './ru/014.json'
-import part303 from './ru/015.json'
-import part304 from './ru/016.json'
-import part305 from './ru/017.json'
-import part306 from './ru/018.json'
-import part307 from './ru/019.json'
-import part308 from './ru/020.json'
-import part309 from './ru/021.json'
-import part310 from './ru/app-improvements.json'
-import part311 from './ru/assistant-channels.json'
-import part312 from './ru/assistant-workspace.json'
-import part313 from './ru/chat-workflow-navigation.json'
-import part314 from './ru/chat-workflows.json'
-import part315 from './ru/cluster-workspace.json'
-import part316 from './ru/engine-advanced.json'
-import part317 from './ru/engine-updates.json'
-import part318 from './ru/extra-v6.json'
-import part319 from './ru/extra-v7.json'
-import part320 from './ru/extra-v8.json'
-import part321 from './ru/extra-v9.json'
-import part322 from './ru/google-account-recovery.json'
-import part323 from './ru/mail-inbox.json'
-import part324 from './ru/mcp-http.json'
-import part325 from './ru/quick-ask.json'
-import part326 from './th/000.json'
-import part327 from './th/001.json'
-import part328 from './th/002.json'
-import part329 from './th/003.json'
-import part330 from './th/004.json'
-import part331 from './th/005.json'
-import part332 from './th/006.json'
-import part333 from './th/007.json'
-import part334 from './th/008.json'
-import part335 from './th/009.json'
-import part336 from './th/010.json'
-import part337 from './th/011.json'
-import part338 from './th/app-improvements.json'
-import part339 from './th/assistant-channels.json'
-import part340 from './th/assistant-workspace.json'
-import part341 from './th/chat-workflow-navigation.json'
-import part342 from './th/chat-workflows.json'
-import part343 from './th/cluster-workspace.json'
-import part344 from './th/engine-advanced.json'
-import part345 from './th/engine-updates.json'
-import part346 from './th/extra-000.json'
-import part347 from './th/extra-001.json'
-import part348 from './th/extra-002.json'
-import part349 from './th/extra-003.json'
-import part350 from './th/extra-004.json'
-import part351 from './th/extra-005.json'
-import part352 from './th/extra-006.json'
-import part353 from './th/extra-v2.json'
-import part354 from './th/extra-v3.json'
-import part355 from './th/extra-v4.json'
-import part356 from './th/extra-v5.json'
-import part357 from './th/extra-v6.json'
-import part358 from './th/extra-v7.json'
-import part359 from './th/extra-v8.json'
-import part360 from './th/extra-v9.json'
-import part361 from './th/google-account-recovery.json'
-import part362 from './th/mail-inbox.json'
-import part363 from './th/mcp-http.json'
-import part364 from './th/quick-ask.json'
-import part365 from './vi/000.json'
-import part366 from './vi/001.json'
-import part367 from './vi/002.json'
-import part368 from './vi/003.json'
-import part369 from './vi/004.json'
-import part370 from './vi/005.json'
-import part371 from './vi/006.json'
-import part372 from './vi/007.json'
-import part373 from './vi/008.json'
-import part374 from './vi/009.json'
-import part375 from './vi/010.json'
-import part376 from './vi/011.json'
-import part377 from './vi/012.json'
-import part378 from './vi/013.json'
-import part379 from './vi/014.json'
-import part380 from './vi/015.json'
-import part381 from './vi/016.json'
-import part382 from './vi/017.json'
-import part383 from './vi/018.json'
-import part384 from './vi/app-improvements.json'
-import part385 from './vi/assistant-channels.json'
-import part386 from './vi/assistant-workspace.json'
-import part387 from './vi/authored-v7.json'
-import part388 from './vi/authored-v8.json'
-import part389 from './vi/authored-v9.json'
-import part390 from './vi/chat-workflow-navigation.json'
-import part391 from './vi/chat-workflows.json'
-import part392 from './vi/cluster-workspace.json'
-import part393 from './vi/engine-advanced.json'
-import part394 from './vi/engine-updates.json'
-import part395 from './vi/google-account-recovery.json'
-import part396 from './vi/mail-inbox.json'
-import part397 from './vi/mcp-http.json'
-import part398 from './vi/quick-ask.json'
-import part399 from './zh-Hans/000.json'
-import part400 from './zh-Hans/001.json'
-import part401 from './zh-Hans/002.json'
-import part402 from './zh-Hans/003.json'
-import part403 from './zh-Hans/004.json'
-import part404 from './zh-Hans/005.json'
-import part405 from './zh-Hans/006.json'
-import part406 from './zh-Hans/007.json'
-import part407 from './zh-Hans/008.json'
-import part408 from './zh-Hans/009.json'
-import part409 from './zh-Hans/010.json'
-import part410 from './zh-Hans/011.json'
-import part411 from './zh-Hans/app-improvements.json'
-import part412 from './zh-Hans/assistant-channels.json'
-import part413 from './zh-Hans/assistant-workspace.json'
-import part414 from './zh-Hans/chat-workflow-navigation.json'
-import part415 from './zh-Hans/chat-workflows.json'
-import part416 from './zh-Hans/cluster-workspace.json'
-import part417 from './zh-Hans/engine-advanced.json'
-import part418 from './zh-Hans/engine-updates.json'
-import part419 from './zh-Hans/extra-000.json'
-import part420 from './zh-Hans/extra-001.json'
-import part421 from './zh-Hans/extra-002.json'
-import part422 from './zh-Hans/extra-003.json'
-import part423 from './zh-Hans/extra-004.json'
-import part424 from './zh-Hans/extra-005.json'
-import part425 from './zh-Hans/extra-006.json'
-import part426 from './zh-Hans/extra-v2.json'
-import part427 from './zh-Hans/extra-v3.json'
-import part428 from './zh-Hans/extra-v4.json'
-import part429 from './zh-Hans/extra-v5.json'
-import part430 from './zh-Hans/extra-v6.json'
-import part431 from './zh-Hans/extra-v7.json'
-import part432 from './zh-Hans/extra-v8.json'
-import part433 from './zh-Hans/extra-v9.json'
-import part434 from './zh-Hans/google-account-recovery.json'
-import part435 from './zh-Hans/mail-inbox.json'
-import part436 from './zh-Hans/mcp-http.json'
-import part437 from './zh-Hans/quick-ask.json'
-import part438 from './zh-Hant/000.json'
-import part439 from './zh-Hant/001.json'
-import part440 from './zh-Hant/002.json'
-import part441 from './zh-Hant/003.json'
-import part442 from './zh-Hant/004.json'
-import part443 from './zh-Hant/005.json'
-import part444 from './zh-Hant/006.json'
-import part445 from './zh-Hant/007.json'
-import part446 from './zh-Hant/008.json'
-import part447 from './zh-Hant/009.json'
-import part448 from './zh-Hant/010.json'
-import part449 from './zh-Hant/011.json'
-import part450 from './zh-Hant/app-improvements.json'
-import part451 from './zh-Hant/assistant-channels.json'
-import part452 from './zh-Hant/assistant-workspace.json'
-import part453 from './zh-Hant/chat-workflow-navigation.json'
-import part454 from './zh-Hant/chat-workflows.json'
-import part455 from './zh-Hant/cluster-workspace.json'
-import part456 from './zh-Hant/engine-advanced.json'
-import part457 from './zh-Hant/engine-updates.json'
-import part458 from './zh-Hant/extra-000.json'
-import part459 from './zh-Hant/extra-001.json'
-import part460 from './zh-Hant/extra-002.json'
-import part461 from './zh-Hant/extra-003.json'
-import part462 from './zh-Hant/extra-004.json'
-import part463 from './zh-Hant/extra-005.json'
-import part464 from './zh-Hant/extra-006.json'
-import part465 from './zh-Hant/extra-v2.json'
-import part466 from './zh-Hant/extra-v3.json'
-import part467 from './zh-Hant/extra-v4.json'
-import part468 from './zh-Hant/extra-v5.json'
-import part469 from './zh-Hant/extra-v6.json'
-import part470 from './zh-Hant/extra-v7.json'
-import part471 from './zh-Hant/extra-v8.json'
-import part472 from './zh-Hant/extra-v9.json'
-import part473 from './zh-Hant/google-account-recovery.json'
-import part474 from './zh-Hant/mail-inbox.json'
-import part475 from './zh-Hant/mcp-http.json'
-import part476 from './zh-Hant/quick-ask.json'
+import part286 from './pt/engine-advanced.json'
+import part287 from './pt/mcp-http.json'
+import part288 from './pt/quick-ask.json'
+import part289 from './ru/000.json'
+import part290 from './ru/001.json'
+import part291 from './ru/002.json'
+import part292 from './ru/003.json'
+import part293 from './ru/004.json'
+import part294 from './ru/005.json'
+import part295 from './ru/006.json'
+import part296 from './ru/007.json'
+import part297 from './ru/008.json'
+import part298 from './ru/009.json'
+import part299 from './ru/010.json'
+import part300 from './ru/011.json'
+import part301 from './ru/012.json'
+import part302 from './ru/013.json'
+import part303 from './ru/014.json'
+import part304 from './ru/015.json'
+import part305 from './ru/016.json'
+import part306 from './ru/017.json'
+import part307 from './ru/018.json'
+import part308 from './ru/019.json'
+import part309 from './ru/020.json'
+import part310 from './ru/021.json'
+import part311 from './ru/app-improvements.json'
+import part312 from './ru/assistant-channels.json'
+import part313 from './ru/assistant-workspace.json'
+import part314 from './ru/chat-workflow-navigation.json'
+import part315 from './ru/chat-workflows.json'
+import part316 from './ru/cluster-workspace.json'
+import part317 from './ru/engine-advanced.json'
+import part318 from './ru/engine-updates.json'
+import part319 from './ru/extra-v6.json'
+import part320 from './ru/extra-v7.json'
+import part321 from './ru/extra-v8.json'
+import part322 from './ru/extra-v9.json'
+import part323 from './ru/google-account-recovery.json'
+import part324 from './ru/mail-inbox.json'
+import part325 from './ru/mcp-http.json'
+import part326 from './ru/quick-ask.json'
+import part327 from './th/000.json'
+import part328 from './th/001.json'
+import part329 from './th/002.json'
+import part330 from './th/003.json'
+import part331 from './th/004.json'
+import part332 from './th/005.json'
+import part333 from './th/006.json'
+import part334 from './th/007.json'
+import part335 from './th/008.json'
+import part336 from './th/009.json'
+import part337 from './th/010.json'
+import part338 from './th/011.json'
+import part339 from './th/app-improvements.json'
+import part340 from './th/assistant-channels.json'
+import part341 from './th/assistant-workspace.json'
+import part342 from './th/chat-workflow-navigation.json'
+import part343 from './th/chat-workflows.json'
+import part344 from './th/cluster-workspace.json'
+import part345 from './th/engine-advanced.json'
+import part346 from './th/engine-updates.json'
+import part347 from './th/extra-000.json'
+import part348 from './th/extra-001.json'
+import part349 from './th/extra-002.json'
+import part350 from './th/extra-003.json'
+import part351 from './th/extra-004.json'
+import part352 from './th/extra-005.json'
+import part353 from './th/extra-006.json'
+import part354 from './th/extra-v2.json'
+import part355 from './th/extra-v3.json'
+import part356 from './th/extra-v4.json'
+import part357 from './th/extra-v5.json'
+import part358 from './th/extra-v6.json'
+import part359 from './th/extra-v7.json'
+import part360 from './th/extra-v8.json'
+import part361 from './th/extra-v9.json'
+import part362 from './th/google-account-recovery.json'
+import part363 from './th/mail-inbox.json'
+import part364 from './th/mcp-http.json'
+import part365 from './th/quick-ask.json'
+import part366 from './vi/000.json'
+import part367 from './vi/001.json'
+import part368 from './vi/002.json'
+import part369 from './vi/003.json'
+import part370 from './vi/004.json'
+import part371 from './vi/005.json'
+import part372 from './vi/006.json'
+import part373 from './vi/007.json'
+import part374 from './vi/008.json'
+import part375 from './vi/009.json'
+import part376 from './vi/010.json'
+import part377 from './vi/011.json'
+import part378 from './vi/012.json'
+import part379 from './vi/013.json'
+import part380 from './vi/014.json'
+import part381 from './vi/015.json'
+import part382 from './vi/016.json'
+import part383 from './vi/017.json'
+import part384 from './vi/018.json'
+import part385 from './vi/app-improvements.json'
+import part386 from './vi/assistant-channels.json'
+import part387 from './vi/assistant-workspace.json'
+import part388 from './vi/authored-v7.json'
+import part389 from './vi/authored-v8.json'
+import part390 from './vi/authored-v9.json'
+import part391 from './vi/chat-workflow-navigation.json'
+import part392 from './vi/chat-workflows.json'
+import part393 from './vi/cluster-workspace.json'
+import part394 from './vi/engine-advanced.json'
+import part395 from './vi/engine-updates.json'
+import part396 from './vi/google-account-recovery.json'
+import part397 from './vi/mail-inbox.json'
+import part398 from './vi/mcp-http.json'
+import part399 from './vi/quick-ask.json'
+import part400 from './zh-Hans/000.json'
+import part401 from './zh-Hans/001.json'
+import part402 from './zh-Hans/002.json'
+import part403 from './zh-Hans/003.json'
+import part404 from './zh-Hans/004.json'
+import part405 from './zh-Hans/005.json'
+import part406 from './zh-Hans/006.json'
+import part407 from './zh-Hans/007.json'
+import part408 from './zh-Hans/008.json'
+import part409 from './zh-Hans/009.json'
+import part410 from './zh-Hans/010.json'
+import part411 from './zh-Hans/011.json'
+import part412 from './zh-Hans/app-improvements.json'
+import part413 from './zh-Hans/assistant-channels.json'
+import part414 from './zh-Hans/assistant-workspace.json'
+import part415 from './zh-Hans/chat-workflow-navigation.json'
+import part416 from './zh-Hans/chat-workflows.json'
+import part417 from './zh-Hans/cluster-workspace.json'
+import part418 from './zh-Hans/engine-advanced.json'
+import part419 from './zh-Hans/engine-updates.json'
+import part420 from './zh-Hans/extra-000.json'
+import part421 from './zh-Hans/extra-001.json'
+import part422 from './zh-Hans/extra-002.json'
+import part423 from './zh-Hans/extra-003.json'
+import part424 from './zh-Hans/extra-004.json'
+import part425 from './zh-Hans/extra-005.json'
+import part426 from './zh-Hans/extra-006.json'
+import part427 from './zh-Hans/extra-v2.json'
+import part428 from './zh-Hans/extra-v3.json'
+import part429 from './zh-Hans/extra-v4.json'
+import part430 from './zh-Hans/extra-v5.json'
+import part431 from './zh-Hans/extra-v6.json'
+import part432 from './zh-Hans/extra-v7.json'
+import part433 from './zh-Hans/extra-v8.json'
+import part434 from './zh-Hans/extra-v9.json'
+import part435 from './zh-Hans/google-account-recovery.json'
+import part436 from './zh-Hans/mail-inbox.json'
+import part437 from './zh-Hans/mcp-http.json'
+import part438 from './zh-Hans/quick-ask.json'
+import part439 from './zh-Hant/000.json'
+import part440 from './zh-Hant/001.json'
+import part441 from './zh-Hant/002.json'
+import part442 from './zh-Hant/003.json'
+import part443 from './zh-Hant/004.json'
+import part444 from './zh-Hant/005.json'
+import part445 from './zh-Hant/006.json'
+import part446 from './zh-Hant/007.json'
+import part447 from './zh-Hant/008.json'
+import part448 from './zh-Hant/009.json'
+import part449 from './zh-Hant/010.json'
+import part450 from './zh-Hant/011.json'
+import part451 from './zh-Hant/app-improvements.json'
+import part452 from './zh-Hant/assistant-channels.json'
+import part453 from './zh-Hant/assistant-workspace.json'
+import part454 from './zh-Hant/chat-workflow-navigation.json'
+import part455 from './zh-Hant/chat-workflows.json'
+import part456 from './zh-Hant/cluster-workspace.json'
+import part457 from './zh-Hant/engine-advanced.json'
+import part458 from './zh-Hant/engine-updates.json'
+import part459 from './zh-Hant/extra-000.json'
+import part460 from './zh-Hant/extra-001.json'
+import part461 from './zh-Hant/extra-002.json'
+import part462 from './zh-Hant/extra-003.json'
+import part463 from './zh-Hant/extra-004.json'
+import part464 from './zh-Hant/extra-005.json'
+import part465 from './zh-Hant/extra-006.json'
+import part466 from './zh-Hant/extra-v2.json'
+import part467 from './zh-Hant/extra-v3.json'
+import part468 from './zh-Hant/extra-v4.json'
+import part469 from './zh-Hant/extra-v5.json'
+import part470 from './zh-Hant/extra-v6.json'
+import part471 from './zh-Hant/extra-v7.json'
+import part472 from './zh-Hant/extra-v8.json'
+import part473 from './zh-Hant/extra-v9.json'
+import part474 from './zh-Hant/google-account-recovery.json'
+import part475 from './zh-Hant/mail-inbox.json'
+import part476 from './zh-Hant/mcp-http.json'
+import part477 from './zh-Hant/quick-ask.json'
 export const languagePacks: Readonly<Record<string, Readonly<Record<string, string>>>> = Object.freeze({
   'es': Object.freeze(Object.assign(Object.create(null), part0, part1, part2, part3, part4, part5, part6, part7, part8, part9, part10, part11, part12, part13, part14, part15, part16, part17, part18, part19, part20, part21, part22, part23, part24, part25, part26, part27, part28, part29, part30, part31, part32, part33, part34, part35, part36)),
   'hi': Object.freeze(Object.assign(Object.create(null), part37, part38, part39, part40, part41, part42, part43, part44, part45, part46, part47, part48, part49, part50, part51, part52, part53, part54, part55, part56, part57, part58, part59, part60, part61, part62, part63, part64, part65, part66, part67, part68, part69, part70, part71)),
@@ -484,77 +485,77 @@ export const languagePacks: Readonly<Record<string, Readonly<Record<string, stri
   'ko': Object.freeze(Object.assign(Object.create(null), part145, part146, part147, part148, part149, part150, part151, part152, part153, part154, part155, part156, part157, part158, part159, part160, part161, part162, part163, part164, part165, part166, part167, part168, part169, part170, part171, part172, part173, part174, part175, part176, part177, part178, part179, part180, part181, part182, part183)),
   'la': Object.freeze(Object.assign(Object.create(null), part184, part185, part186, part187, part188, part189, part190, part191, part192, part193, part194, part195, part196, part197, part198, part199, part200, part201, part202, part203, part204, part205, part206, part207, part208, part209, part210, part211, part212, part213, part214, part215, part216, part217, part218)),
   'pl': Object.freeze(Object.assign(Object.create(null), part219, part220, part221, part222, part223, part224, part225, part226, part227, part228, part229, part230, part231, part232, part233, part234, part235, part236, part237, part238, part239, part240, part241, part242, part243, part244, part245, part246, part247, part248, part249, part250, part251, part252, part253, part254)),
-  'pt': Object.freeze(Object.assign(Object.create(null), part255, part256, part257, part258, part259, part260, part261, part262, part263, part264, part265, part266, part267, part268, part269, part270, part271, part272, part273, part274, part275, part276, part277, part278, part279, part280, part281, part282, part283, part284, part285, part286, part287)),
-  'ru': Object.freeze(Object.assign(Object.create(null), part288, part289, part290, part291, part292, part293, part294, part295, part296, part297, part298, part299, part300, part301, part302, part303, part304, part305, part306, part307, part308, part309, part310, part311, part312, part313, part314, part315, part316, part317, part318, part319, part320, part321, part322, part323, part324, part325)),
-  'th': Object.freeze(Object.assign(Object.create(null), part326, part327, part328, part329, part330, part331, part332, part333, part334, part335, part336, part337, part338, part339, part340, part341, part342, part343, part344, part345, part346, part347, part348, part349, part350, part351, part352, part353, part354, part355, part356, part357, part358, part359, part360, part361, part362, part363, part364)),
-  'vi': Object.freeze(Object.assign(Object.create(null), part365, part366, part367, part368, part369, part370, part371, part372, part373, part374, part375, part376, part377, part378, part379, part380, part381, part382, part383, part384, part385, part386, part387, part388, part389, part390, part391, part392, part393, part394, part395, part396, part397, part398)),
-  'zh-Hans': Object.freeze(Object.assign(Object.create(null), part399, part400, part401, part402, part403, part404, part405, part406, part407, part408, part409, part410, part411, part412, part413, part414, part415, part416, part417, part418, part419, part420, part421, part422, part423, part424, part425, part426, part427, part428, part429, part430, part431, part432, part433, part434, part435, part436, part437)),
-  'zh-Hant': Object.freeze(Object.assign(Object.create(null), part438, part439, part440, part441, part442, part443, part444, part445, part446, part447, part448, part449, part450, part451, part452, part453, part454, part455, part456, part457, part458, part459, part460, part461, part462, part463, part464, part465, part466, part467, part468, part469, part470, part471, part472, part473, part474, part475, part476)),
+  'pt': Object.freeze(Object.assign(Object.create(null), part255, part256, part257, part258, part259, part260, part261, part262, part263, part264, part265, part266, part267, part268, part269, part270, part271, part272, part273, part274, part275, part276, part277, part278, part279, part280, part281, part282, part283, part284, part285, part286, part287, part288)),
+  'ru': Object.freeze(Object.assign(Object.create(null), part289, part290, part291, part292, part293, part294, part295, part296, part297, part298, part299, part300, part301, part302, part303, part304, part305, part306, part307, part308, part309, part310, part311, part312, part313, part314, part315, part316, part317, part318, part319, part320, part321, part322, part323, part324, part325, part326)),
+  'th': Object.freeze(Object.assign(Object.create(null), part327, part328, part329, part330, part331, part332, part333, part334, part335, part336, part337, part338, part339, part340, part341, part342, part343, part344, part345, part346, part347, part348, part349, part350, part351, part352, part353, part354, part355, part356, part357, part358, part359, part360, part361, part362, part363, part364, part365)),
+  'vi': Object.freeze(Object.assign(Object.create(null), part366, part367, part368, part369, part370, part371, part372, part373, part374, part375, part376, part377, part378, part379, part380, part381, part382, part383, part384, part385, part386, part387, part388, part389, part390, part391, part392, part393, part394, part395, part396, part397, part398, part399)),
+  'zh-Hans': Object.freeze(Object.assign(Object.create(null), part400, part401, part402, part403, part404, part405, part406, part407, part408, part409, part410, part411, part412, part413, part414, part415, part416, part417, part418, part419, part420, part421, part422, part423, part424, part425, part426, part427, part428, part429, part430, part431, part432, part433, part434, part435, part436, part437, part438)),
+  'zh-Hant': Object.freeze(Object.assign(Object.create(null), part439, part440, part441, part442, part443, part444, part445, part446, part447, part448, part449, part450, part451, part452, part453, part454, part455, part456, part457, part458, part459, part460, part461, part462, part463, part464, part465, part466, part467, part468, part469, part470, part471, part472, part473, part474, part475, part476, part477)),
 })
 export const languagePackCoverage: Readonly<Record<string, { present: number; total: number; complete: boolean }>> = Object.freeze({
   "es": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "hi": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "id": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "ja": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "ko": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "la": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "pl": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "pt": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "ru": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "th": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "vi": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "zh-Hans": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   },
   "zh-Hant": {
-    "present": 5278,
-    "total": 5278,
+    "present": 5290,
+    "total": 5290,
     "complete": true
   }
 })

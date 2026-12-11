@@ -1,4 +1,4 @@
-//! E24 controls for the shared-cut wiring and the native admission/eviction replay.
+//! Replay controls for the shared-cut wiring and the native admission/eviction replay.
 const std = @import("std");
 const trace = @import("cache_agent_trace.zig");
 const run = @import("cache_replay_run.zig");

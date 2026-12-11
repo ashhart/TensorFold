@@ -105,4 +105,5 @@ pub fn constrain(e: anytype, plans: []Plan) !void {
         try window.apply(e, p, j.prepared, w);
         at += 1;
     };
+    for (plans) |*p| if (p.stream.grammar == null) try @import("draft_hint.zig").attach(e, p);
 }

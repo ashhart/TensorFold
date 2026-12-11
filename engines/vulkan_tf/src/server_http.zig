@@ -26,6 +26,8 @@ pub fn sendJson(sock: net.Socket, status: u16, body: []const u8) void {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        413 => "Payload Too Large",
+        503 => "Service Unavailable",
         else => "Internal Server Error",
     };
     const hdr = std.fmt.bufPrint(&hdr_buf, "HTTP/1.1 {d} {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", .{

@@ -445,7 +445,7 @@ pub const HybridDFlashDecoder = struct {
 
 // -- Parallel BF16 -> 4-bit affine qk tile packer -----------------------------------------------
 
-const Bf16Src = struct {
+pub const Bf16Src = struct {
     src: []align(1) const u16,
     n: usize,
 };

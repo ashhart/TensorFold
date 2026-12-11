@@ -16,6 +16,9 @@ const sameNet = pair_rule.sameNet;
 /// Every peer's pairs by rank (this rank's unused), each peer with `stripes` of them: the kernel's flags a peer.
 pub const Plan = rule.Plan;
 
+/// What a refused queue pair or a failed probe warns with: on a switchless mesh each HCA reaches one peer.
+pub const reach_rule = std.fmt.comptimePrint("Every rank must reach every other: on a switch or a cable the same HCA index, on a switchless mesh the HCA on each peer's /24 (TF_ROCE_HCA naming one function a port), so with at most {d} HCAs a rank reaches at most {d} peers there and a switchless mesh holds at most {d} ranks. TF_ROCE=0 keeps this quiet", .{ max_hcas, max_hcas, max_hcas + 1 });
+
 /// Whether stripe `s` leaves on our HCA `h` toward any peer (`post` makes room on that HCA first).
 pub fn uses(p: *const Plan, s: usize, h: usize) bool {
     for (p.pairs) |pp| if (s < pp.n and pp.mine[s] == h) return true;
@@ -151,4 +154,9 @@ test "TF_ROCE_HCA past max_hcas names is refused by name instead of cut, and NCC
     var names: [max_hcas][64]u8 = undefined;
     var lens: [max_hcas]usize = undefined;
     try t.expectEqual(@as(u32, 2), try verbs.hcaNames("a,b,c,d", &names, &lens));
+}
+
+test "the reach rule names how many peers and ranks max_hcas allows a switchless mesh" {
+    try t.expect(std.mem.indexOf(u8, reach_rule, "with at most 2 HCAs a rank reaches at most 2 peers there") != null);
+    try t.expect(std.mem.indexOf(u8, reach_rule, "a switchless mesh holds at most 3 ranks") != null);
 }

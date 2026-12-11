@@ -7,6 +7,8 @@ pub const types = real.types;
 pub const ResourceUsage = real.ResourceUsage;
 pub const Size = real.Size;
 pub const DispatchType = real.DispatchType;
+pub const phase_trace = real.phase_trace;
+pub const pass_metrics = real.pass_metrics;
 pub const Pipeline = struct {
     id: real.objc.Id,
     pub fn init(_: Device, _: Library, _: []const u8, _: bool) !@This() {
@@ -56,6 +58,7 @@ pub const ane = struct {
     pub const Request = real.ane.Request;
     pub const Surface = struct { buffer: Buffer };
 };
+pub const ane_share = real.ane_share;
 pub const MappedFile = real.MappedFile;
 pub const clock = struct {
     pub fn seconds() f64 {
@@ -67,6 +70,7 @@ pub const keepalive = struct {
     pub const Target = real.keepalive.TargetFor(Self);
 };
 pub const resident = struct {
+    pub const trace = real.resident.trace;
     pub const Resident = real.resident.Owner(Self);
     pub const fields = real.resident.Fields(Self);
     pub const streams = real.resident.Streams(Self);
@@ -77,8 +81,15 @@ pub const objc = struct {
     pub fn retain(id: Id) Id {
         return id;
     }
-    pub fn msg(comptime R: type, _: Id, comptime _: [:0]const u8, _: anytype) R {
-        if (R != void) @compileError("ownership fixture permits only inert fence messages");
+    pub fn msg(comptime R: type, id: Id, comptime selector: [:0]const u8, _: anytype) R {
+        if (R == ?Id) {
+            std.debug.assert(std.mem.eql(u8, selector, "newFence"));
+            return id;
+        }
+        std.debug.assert(R == void);
+        const record: *Record = @ptrCast(@alignCast(id));
+        if (std.mem.eql(u8, selector, "updateFence:")) record.fence_updates += 1;
+        if (std.mem.eql(u8, selector, "waitForFence:")) record.fence_waits += 1;
     }
     pub const Pool = struct {
         pub fn push() @This() {
@@ -99,6 +110,14 @@ pub const Record = struct {
     queue_releases: usize = 0,
     uses: usize = 0,
     copies: usize = 0,
+    passes: [512]Pass = undefined,
+    pass_count: usize = 0,
+    capture: bool = false,
+    record_passes: bool = false,
+    current: Pass = .{},
+    fence_updates: usize = 0,
+    fence_waits: usize = 0,
+    logits: usize = 0,
     bad: usize = 0,
     set_commits: usize = 0,
     initial_missing: usize = 0,
@@ -106,7 +125,7 @@ pub const Record = struct {
     refuse_set: bool = false,
 
     pub fn device(r: *Record) Device {
-        return .{ .record = r };
+        return .{ .record = r, .id = @ptrCast(r) };
     }
     pub fn queue(r: *Record) Queue {
         return .{ .record = r };
@@ -151,8 +170,57 @@ pub const Buffer = struct {
     }
 };
 
+pub const Bound = struct { id: usize = 0, off: usize = 0, buffer: ?Buffer = null, offset: usize = 0 };
+pub const Binding = Bound;
+pub const Pass = struct {
+    pipe: usize = 0,
+    pipeline: ?objc.Id = null,
+    buffers: [16]Bound = @splat(.{}),
+    values: [16][64]u8 = @splat(@splat(0)),
+    lengths: [16]usize = @splat(0),
+    output: ?Buffer = null,
+    grid: Size = .{ .width = 0 },
+    threads: Size = .{ .width = 0 },
+    direct: bool = false,
+};
+
 pub const Device = struct {
+    id: objc.Id = @ptrFromInt(1),
     record: *Record,
+    pub fn init() !Device {
+        return error.NoDevice;
+    }
+    pub fn deinit(_: Device) void {}
+    pub fn name(_: Device) [*:0]const u8 {
+        return "recording";
+    }
+    pub fn generation(_: Device) u32 {
+        return 15;
+    }
+    pub fn maxBufferLength(_: Device) u64 {
+        return 1 << 30;
+    }
+    pub fn responds(_: Device, comptime _: [:0]const u8) bool {
+        return false;
+    }
+    pub fn queue(d: Device) !Queue {
+        return .{ .record = d.record };
+    }
+    pub fn hasMetal4(_: Device) bool {
+        return false;
+    }
+    pub fn queue4(d: Device) !Queue {
+        return .{ .record = d.record };
+    }
+    pub fn bufferNoCopy(d: Device, _: *anyopaque, len: usize, options: usize) !Buffer {
+        return d.buffer(len, options);
+    }
+    pub fn sharedEvent(_: Device) !SharedEvent {
+        return .{};
+    }
+    pub fn event(_: Device) !Event {
+        return .{ .id = @ptrFromInt(1) };
+    }
     pub fn buffer(d: Device, bytes: usize, _: usize) !Buffer {
         if (d.record.fail_at == d.record.allocations.items.len) return error.InjectedBufferFailure;
         const p = try d.record.gpa.create(Allocation);
@@ -164,11 +232,11 @@ pub const Device = struct {
         try d.record.allocations.append(d.record.gpa, p);
         return .{ .id = p };
     }
-    pub fn maxWorkingSet(_: Device) usize {
-        return 256 * ResidencySet.GiB;
-    }
     pub fn tensorUnits(_: Device) bool {
         return false;
+    }
+    pub fn maxWorkingSet(_: Device) usize {
+        return 256 * ResidencySet.GiB;
     }
     pub fn allocated(d: Device) usize {
         var bytes: usize = 0;
@@ -247,8 +315,8 @@ pub const CommandBuffer = struct {
     pub fn blit(c: CommandBuffer) BlitEncoder {
         return .{ .record = c.record };
     }
-    pub fn compute(_: CommandBuffer, _: DispatchType) ComputeEncoder {
-        return .{};
+    pub fn compute(c: CommandBuffer, _: DispatchType) ComputeEncoder {
+        return .{ .record = c.record, .id = @ptrCast(c.record) };
     }
     pub fn commit(c: CommandBuffer) void {
         c.record.commits += 1;
@@ -292,20 +360,78 @@ pub const BlitEncoder = struct {
         std.mem.copyForwards(u8, to.contents()[out..][0..n], from.contents()[at..][0..n]);
         e.record.copies += 1;
     }
+    pub fn fill(e: BlitEncoder, buffer: Buffer, at: usize, n: usize, value: u8) void {
+        if (at > buffer.length() or n > buffer.length() - at) {
+            e.record.bad += 1;
+            return;
+        }
+        @memset(buffer.contents()[at..][0..n], value);
+    }
     pub fn end(_: BlitEncoder) void {}
 };
 
 pub const ComputeEncoder = struct {
     id: objc.Id = @ptrFromInt(1),
-    pub fn setPipeline(_: @This(), _: Pipeline) void {}
-    pub fn setBuffer(_: @This(), _: Buffer, _: usize, _: usize) void {}
-    pub fn setValue(_: @This(), _: anytype, _: usize) void {}
-    pub fn setBytes(_: @This(), _: []const u8, _: usize) void {}
-    pub fn dispatchThreads(_: @This(), _: Size, _: Size) void {}
-    pub fn dispatchGroups(_: @This(), _: Size, _: Size) void {}
-    pub fn dispatchIndirect(_: @This(), _: Buffer, _: usize, _: Size) void {}
+    record: *Record,
+    pub fn setPipeline(e: @This(), p: Pipeline) void {
+        if (!e.record.capture and !e.record.record_passes) return;
+        e.record.current = .{ .pipe = @intFromPtr(p.id), .pipeline = p.id };
+    }
+    pub fn setBuffer(e: @This(), b: Buffer, off: usize, at: usize) void {
+        if (!e.record.capture and !e.record.record_passes) return;
+        if (at < e.record.current.buffers.len) e.record.current.buffers[at] = .{ .id = @intFromPtr(b.id), .off = off, .buffer = b, .offset = off };
+        if (at == 5) e.record.current.output = b;
+    }
+    pub fn setValue(e: @This(), v: anytype, at: usize) void {
+        e.setBytes(std.mem.asBytes(&v), at);
+    }
+    pub fn setBytes(e: @This(), bytes: []const u8, at: usize) void {
+        if (!e.record.capture and !e.record.record_passes) return;
+        if (at >= e.record.current.values.len) return;
+        const n = @min(bytes.len, e.record.current.values[at].len);
+        e.record.current.lengths[at] = bytes.len;
+        @memcpy(e.record.current.values[at][0..n], bytes[0..n]);
+    }
+    fn dispatch(e: @This(), grid: Size, threads: Size, direct: bool) void {
+        const r = e.record;
+        if (!r.capture and !r.record_passes) return;
+        r.current.grid = grid;
+        r.current.threads = threads;
+        r.current.direct = direct;
+        if (r.logits != 0 and r.current.buffers[5].id == r.logits and r.current.lengths[4] == 24) {
+            const dims = std.mem.bytesToValue([6]i32, r.current.values[4][0..24]);
+            const vocab: usize = @intCast(dims[1]);
+            const rows: usize = @intCast(dims[3]);
+            const out = r.current.output.?;
+            const all = @as([*]u16, @ptrCast(@alignCast(out.contents() + r.current.buffers[5].off)))[0 .. rows * vocab];
+            for (0..rows) |row| {
+                const l = all[row * vocab ..][0..vocab];
+                @memset(l, 0);
+                if (row + 1 < vocab) l[row + 1] = 0x3f80; // each row's greedy token is its one-based global row
+            }
+        }
+        if (r.pass_count == r.passes.len) {
+            r.bad += 1;
+            return;
+        }
+        r.passes[r.pass_count] = r.current;
+        r.pass_count += 1;
+        if (r.record_passes) r.current = .{};
+    }
+    pub fn dispatchThreads(e: @This(), grid: Size, threads: Size) void {
+        e.dispatch(grid, threads, true);
+    }
+    pub fn dispatchGroups(e: @This(), grid: Size, threads: Size) void {
+        e.dispatch(grid, threads, false);
+    }
+    pub fn dispatchIndirect(e: @This(), _: Buffer, _: usize, _: Size) void {
+        e.dispatch(.{ .width = 0 }, .{ .width = 0 }, false);
+    }
     pub fn barrier(_: @This()) void {}
     pub fn updateFence(_: @This(), _: objc.Id) void {}
     pub fn waitForFence(_: @This(), _: objc.Id) void {}
+    pub fn dispatchType(_: @This()) DispatchType {
+        return .serial;
+    }
     pub fn end(_: @This()) void {}
 };

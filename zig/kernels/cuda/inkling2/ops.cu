@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 #include <cuda_pipeline.h>
 #include "exl3_decode.cuh"
+#include "common/row_stream.cuh"
 
 namespace ink2o {
 
@@ -64,33 +65,66 @@ struct MixRoles {
 
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_roles(const MixRoles r) { mixRow(r.a[blockIdx.z]); }
 
-// Wide calls (prompt chunks, wide verifies): the block-by-block mix, which hides its loads behind other rows.
-extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_rows(const MixArgs a) {
-    __shared__ float sh[32 * (1 + kMaxQueries)];
-    __shared__ float wts[kMaxQueries][kMaxBlocks + 1];
-    __shared__ float rr[kMaxBlocks + 1];
+#include "mix_reg.cuh"
+
+__device__ __forceinline__ float mixRowsEntry(const MixArgs& a, size_t row, int j, int c) {
+    if (j < a.n_blocks) return bf(a.blocks[j][row * a.C + c]);
+    return a.partial_bf16 ? bf(static_cast<const uint16_t*>(a.partial)[row * a.C + c])
+                          : static_cast<const float*>(a.partial)[row * a.C + c];
+}
+
+__device__ __forceinline__ void mixRowsFallbackNorm(const MixArgs& a, int nq, float* sh,
+                                                    float (*wts)[kMaxBlocks + 1], float* rr) {
     const size_t row = blockIdx.x;
     const int C = a.C, n = a.n_blocks + 1;
-    auto entry = [&](int j, int c) -> float {
-        if (j < a.n_blocks) return bf(a.blocks[j][row * C + c]);
-        return a.partial_bf16 ? bf(static_cast<const uint16_t*>(a.partial)[row * C + c])
-                              : static_cast<const float*>(a.partial)[row * C + c];
-    };
+    for (int q = 0; q < nq; ++q) {
+        float s[1] = {0.0f};
+        for (int c = threadIdx.x; c < C; c += blockDim.x) {
+            float h = 0.0f;
+            if (a.query)
+                for (int j = 0; j < n; ++j) h += wts[q][j] * (mixRowsEntry(a, row, j, c) * rr[j]);
+            else
+                h = mixRowsEntry(a, row, a.n_blocks, c);
+            s[0] += h * h;
+        }
+        blockSums<1>(s, sh);
+        const float r = rsqrtf(s[0] / C + a.eps);
+        uint16_t* o = a.out + (static_cast<size_t>(q) * a.rows + row) * C;
+        for (int c = threadIdx.x; c < C; c += blockDim.x) {
+            float h = 0.0f;
+            if (a.query)
+                for (int j = 0; j < n; ++j) h += wts[q][j] * (mixRowsEntry(a, row, j, c) * rr[j]);
+            else
+                h = mixRowsEntry(a, row, a.n_blocks, c);
+            o[c] = tobf(bf(a.norm[q][c]) * (h * r));
+        }
+    }
+}
+
+__device__ __forceinline__ void mixRowsDynamic(const MixArgs& a, float* sh, float (*wts)[kMaxBlocks + 1], float* rr) {
+    const size_t row = blockIdx.x;
+    const int C = a.C, n = a.n_blocks + 1;
     if (a.query) {
         for (int j = 0; j < n; ++j) {
             float ss[1] = {0.0f};
-            for (int c = threadIdx.x; c < C; c += blockDim.x) { const float x = entry(j, c); ss[0] += x * x; }
-            blockSums<1>(ss, sh); if (threadIdx.x == 0) rr[j] = rsqrtf(ss[0] / C + 1e-6f);
+            for (int c = threadIdx.x; c < C; c += blockDim.x) {
+                const float x = mixRowsEntry(a, row, j, c);
+                ss[0] += x * x;
+            }
+            blockSums<1>(ss, sh);
+            if (threadIdx.x == 0) rr[j] = rsqrtf(ss[0] / C + 1e-6f);
         }
         __syncthreads();
         for (int j = 0; j < n; ++j) {
             float dots[kMaxQueries] = {0.0f, 0.0f, 0.0f};
             for (int c = threadIdx.x; c < C; c += blockDim.x) {
-                const float normalized = entry(j, c) * rr[j]; for (int q = 0; q < a.nq; ++q)
+                const float normalized = mixRowsEntry(a, row, j, c) * rr[j];
+                for (int q = 0; q < a.nq; ++q)
                     dots[q] += a.query[static_cast<size_t>(q) * C + c] * normalized;
             }
             blockSums<kMaxQueries>(dots, sh);
-            if (threadIdx.x == 0) for (int q = 0; q < a.nq; ++q) wts[q][j] = dots[q] * rsqrtf(static_cast<float>(C));
+            if (threadIdx.x == 0)
+                for (int q = 0; q < a.nq; ++q) wts[q][j] = dots[q] * rsqrtf(static_cast<float>(C));
         }
         __syncthreads();
         if (threadIdx.x < a.nq) {
@@ -102,27 +136,111 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_rows(const MixArgs
         }
         __syncthreads();
     }
-    for (int q = 0; q < a.nq; ++q) {
-        float s[1] = {0.0f};
-        for (int c = threadIdx.x; c < C; c += blockDim.x) {
-            float h = 0.0f;
-            if (a.query)
-                for (int j = 0; j < n; ++j) h += wts[q][j] * (entry(j, c) * rr[j]);
-            else
-                h = entry(a.n_blocks, c);
-            s[0] += h * h;
+    mixRowsFallbackNorm(a, a.nq, sh, wts, rr);
+}
+
+template <int NQ>
+__device__ __forceinline__ void mixRowsImpl(const MixArgs& a, float* sh, float (*wts)[kMaxBlocks + 1], float* rr) {
+    constexpr int kRowCache = (NQ == 1) ? kMixCache : 5;
+    const size_t row = blockIdx.x;
+    const int C = a.C, n = a.n_blocks + 1;
+    if (a.query) {
+        for (int j = 0; j < n; ++j) {
+            float ss[1] = {0.0f};
+            for (int c = threadIdx.x; c < C; c += blockDim.x) {
+                const float x = mixRowsEntry(a, row, j, c);
+                ss[0] += x * x;
+            }
+            blockSums<1>(ss, sh);
+            if (threadIdx.x == 0) rr[j] = rsqrtf(ss[0] / C + 1e-6f);
         }
-        blockSums<1>(s, sh);
-        const float r = rsqrtf(s[0] / C + a.eps);
-        uint16_t* o = a.out + (static_cast<size_t>(q) * a.rows + row) * C;
-        for (int c = threadIdx.x; c < C; c += blockDim.x) {
-            float h = 0.0f;
-            if (a.query)
-                for (int j = 0; j < n; ++j) h += wts[q][j] * (entry(j, c) * rr[j]);
-            else
-                h = entry(a.n_blocks, c);
-            o[c] = tobf(bf(a.norm[q][c]) * (h * r));
+        __syncthreads();
+        for (int j = 0; j < n; ++j) {
+            float dots[NQ];
+#pragma unroll
+            for (int q = 0; q < NQ; ++q) dots[q] = 0.0f;
+            for (int c = threadIdx.x; c < C; c += blockDim.x) {
+                const float normalized = mixRowsEntry(a, row, j, c) * rr[j];
+#pragma unroll
+                for (int q = 0; q < NQ; ++q)
+                    dots[q] += a.query[static_cast<size_t>(q) * C + c] * normalized;
+            }
+            blockSums<NQ>(dots, sh);
+            if (threadIdx.x == 0) {
+#pragma unroll
+                for (int q = 0; q < NQ; ++q) wts[q][j] = dots[q] * rsqrtf(static_cast<float>(C));
+            }
         }
+        __syncthreads();
+        if (threadIdx.x < NQ) {
+            float* l = wts[threadIdx.x];
+            float m = -INFINITY, t = 0.0f;
+            for (int j = 0; j < n; ++j) m = fmaxf(m, l[j]);
+            for (int j = 0; j < n; ++j) t += expf(l[j] - m);
+            for (int j = 0; j < n; ++j) l[j] = expf(l[j] - m) / t;
+        }
+        __syncthreads();
+    }
+    if (C <= kRowCache * static_cast<int>(blockDim.x)) {
+        float s[NQ];
+        float hc[NQ][kRowCache];
+#pragma unroll
+        for (int q = 0; q < NQ; ++q) s[q] = 0.0f;
+#pragma unroll
+        for (int k = 0; k < kRowCache; ++k) {
+            const int c = threadIdx.x + k * static_cast<int>(blockDim.x);
+            if (c < C) {
+                float h[NQ];
+#pragma unroll
+                for (int q = 0; q < NQ; ++q) h[q] = 0.0f;
+                if (a.query) {
+                    for (int j = 0; j < n; ++j) {
+                        const float x = mixRowsEntry(a, row, j, c) * rr[j];
+#pragma unroll
+                        for (int q = 0; q < NQ; ++q) h[q] += wts[q][j] * x;
+                    }
+                } else {
+                    const float x = mixRowsEntry(a, row, a.n_blocks, c);
+#pragma unroll
+                    for (int q = 0; q < NQ; ++q) h[q] = x;
+                }
+#pragma unroll
+                for (int q = 0; q < NQ; ++q) {
+                    hc[q][k] = h[q];
+                    s[q] += h[q] * h[q];
+                }
+            }
+        }
+        blockSums<NQ>(s, sh);
+        float r[NQ];
+#pragma unroll
+        for (int q = 0; q < NQ; ++q) r[q] = rsqrtf(s[q] / C + a.eps);
+#pragma unroll
+        for (int k = 0; k < kRowCache; ++k) {
+            const int c = threadIdx.x + k * static_cast<int>(blockDim.x);
+            if (c < C) {
+#pragma unroll
+                for (int q = 0; q < NQ; ++q) {
+                    uint16_t* o = a.out + (static_cast<size_t>(q) * a.rows + row) * C;
+                    o[c] = tobf(bf(a.norm[q][c]) * (hc[q][k] * r[q]));
+                }
+            }
+        }
+        return;
+    }
+    mixRowsFallbackNorm(a, NQ, sh, wts, rr);
+}
+
+// Wide calls (prompt chunks, wide verifies): the block-by-block mix, which hides its loads behind other rows.
+extern "C" __global__ void __launch_bounds__(512) tf_ink2_mix_rows(const MixArgs a) {
+    __shared__ float sh[32 * (1 + kMaxQueries)];
+    __shared__ float wts[kMaxQueries][kMaxBlocks + 1];
+    __shared__ float rr[kMaxBlocks + 1];
+    switch (a.nq) {
+        case 1: mixRowsImpl<1>(a, sh, wts, rr); break;
+        case 2: mixRowsImpl<2>(a, sh, wts, rr); break;
+        case 3: mixRowsImpl<3>(a, sh, wts, rr); break;
+        default: mixRowsDynamic(a, sh, wts, rr); break;
     }
 }
 
@@ -145,7 +263,71 @@ extern "C" __global__ void __launch_bounds__(256) tf_ink2_rowdot(const uint16_t*
         static_cast<float*>(out)[row * J + j] = s;
 }
 
-// Router picks per row: top-K of score + bias (ties to the lower id), weights score / sum(scores) * scale (fp32).
+#include "rowdot_small.cuh"
+
+namespace ink2o {
+
+// tf_ink2_rowdot's sums for kRows rows x kOuts outputs a warp: lane l adds columns l, l + 32, ... in order, as there.
+template <int kOuts, int kRows>
+struct StreamDot {
+    float s[kRows][kOuts];
+    int C;
+    __device__ __forceinline__ void chunk(const uint4 (*w)[32], const uint4 (*x)[32], int t, int nr) {
+        const int lane = threadIdx.x & 31, n = min(256, C - t * 256);
+        const uint16_t* ws = reinterpret_cast<const uint16_t*>(w);
+        const uint16_t* xs = reinterpret_cast<const uint16_t*>(x);
+#pragma unroll
+        for (int c = lane; c < 256; c += 32) {
+            if (c >= n) break;
+            float wv[kOuts];
+#pragma unroll
+            for (int o = 0; o < kOuts; ++o) wv[o] = bf(ws[o * 256 + c]);
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) {
+                if (r >= nr) break;
+                const float xv = bf(xs[r * 256 + c]);
+#pragma unroll
+                for (int o = 0; o < kOuts; ++o) s[r][o] += xv * wv[o];
+            }
+        }
+    }
+};
+
+constexpr int kStreamWarps = 4, kStreamOuts = 2, kStreamRows = 8;  // ops.zig's stream launch
+using Stream = tf_common::RowStream<kStreamWarps, kStreamOuts, kStreamRows, 3>;
+
+}  // namespace ink2o
+
+// tf_ink2_rowdot's bits for large weights (ops.rowdot): 8 rows x 8 outputs a block, rows streamed by row_stream.cuh.
+extern "C" __global__ void __launch_bounds__(kStreamWarps * 32) tf_ink2_rowdot_stream(
+    const uint16_t* __restrict__ x, const uint16_t* __restrict__ W, void* __restrict__ out, int rows, int J, int C,
+    int out_bf16, int act) {
+    __shared__ Stream::Smem sm;
+    StreamDot<kStreamOuts, kStreamRows> p;
+#pragma unroll
+    for (int r = 0; r < kStreamRows; ++r)
+#pragma unroll
+        for (int o = 0; o < kStreamOuts; ++o) p.s[r][o] = 0.0f;
+    p.C = C;
+    Stream::run(sm, reinterpret_cast<const uint8_t*>(W), reinterpret_cast<const uint8_t*>(x), C * 2, rows, J, p);
+    const int lane = threadIdx.x & 31, j0 = (blockIdx.y * kStreamWarps + (threadIdx.x >> 5)) * kStreamOuts;
+#pragma unroll
+    for (int r = 0; r < kStreamRows; ++r)
+#pragma unroll
+        for (int o = 0; o < kStreamOuts; ++o) {
+            float s = warpSum(p.s[r][o]);
+            const int j = j0 + o;
+            const size_t row = static_cast<size_t>(blockIdx.x) * kStreamRows + r;
+            if (lane != 0 || j >= J || row >= static_cast<size_t>(rows)) continue;
+            if (act == 1) s = 1.0f / (1.0f + expf(-s));
+            if (out_bf16)
+                static_cast<uint16_t*>(out)[row * J + j] = tobf(s);
+            else
+                static_cast<float*>(out)[row * J + j] = s;
+        }
+}
+
+// Router top-K of score + bias per row (ties to the lower id, NaN as -inf), weights score / sum(scores) x scale (fp32).
 extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __restrict__ scores, const float* __restrict__ bias,
                                                               int* __restrict__ pick, float* __restrict__ wts, int E, int K,
                                                               float scale) {
@@ -159,7 +341,8 @@ extern "C" __global__ void __launch_bounds__(512) tf_ink2_topk(const float* __re
     const int per = (E + blockDim.x - 1) / blockDim.x;
     for (int i = 0; i < per && i < 8; ++i) {
         const int e = threadIdx.x + i * blockDim.x;
-        sel[i] = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        const float s = e < E ? scores[row * E + e] + bias[e] : -INFINITY;
+        sel[i] = s == s ? s : -INFINITY;
     }
     for (int k = 0; k < K; ++k) {
         float v = -INFINITY;
@@ -411,22 +594,4 @@ extern "C" __global__ void __launch_bounds__(1024) tf_ink2_race1(const float* __
     }
 }
 
-// fp32 logits rows into bf16 whole rows at column col0: the first n columns rounded, the rest of `width` -inf.
-extern "C" __global__ void tf_ink2_tobf(const float* __restrict__ x, long long stride, int n, uint16_t* __restrict__ out,
-                                        long long out_stride, long long col0, int width) {
-    using namespace ink2o;
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= width) return;
-    const size_t row = blockIdx.y;
-    out[row * out_stride + col0 + i] = i < n ? tobf(x[row * stride + i]) : static_cast<uint16_t>(0xff80u);
-}
-
-// A link step's words (header and ids) written to the device buffer every rank broadcasts from.
-struct Ink2Words {
-    unsigned w[96];
-};
-
-extern "C" __global__ void tf_ink2_put_words(unsigned* __restrict__ dst, int n, const Ink2Words words) {
-    const int i = threadIdx.x;
-    if (i < n) dst[i] = words.w[i];
-}
+#include "tobf_words.cuh"

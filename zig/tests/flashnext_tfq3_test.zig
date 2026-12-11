@@ -216,7 +216,7 @@ test "Flash Next TFQ3: header sizes, sidecar scan, and shader compilation" {
     try tmp.dir.writeFile(io, .{ .sub_path = "pw_v3_tables.bin", .data = &tbl });
     try tmp.dir.writeFile(io, .{ .sub_path = "layer_00.tffpw", .data = "0123456789abcdef" });
     try tmp.dir.writeFile(io, .{ .sub_path = "mtp_00.tffpw", .data = "0123456789abcdef" });
-    // present but 16 bytes: refused by name before admission (E332), never counted by presence
+    // present but 16 bytes: refused by name before admission, never counted by presence
     try std.testing.expect(tfq3.files.hasLayer(io, dir, 0));
     try std.testing.expectError(error.Tfq3Truncated, tfq3.files.scan(io, dir, 48));
 
@@ -422,10 +422,11 @@ fn parity(units: bool) !void {
         ck.widths[r * 11 + 10] = 8;
     }
 
-    // Run B=4 deduplicated in one pass, twice: the repeat gives the same output bytes.
+    // Run B=4 deduplicated in one pass, three times: route_dedup, then the default twice, all the same output bytes.
     var first: ?[]u16 = null;
     defer if (first) |f| a.free(f);
-    for (0..2) |pass| {
+    for (0..3) |pass| {
+        pipes.serial_route = pass == 0; // pass 0: main's route_dedup; 1, 2: the default, the same bytes, last
         const cb = queue.commandBuffer();
         run.enc = cb.compute(.serial);
         tfq3.dispatch.moeDecode(

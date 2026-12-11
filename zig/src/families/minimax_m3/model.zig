@@ -11,6 +11,7 @@ const frags = @import("../../core/frags.zig");
 const st = @import("state.zig");
 const weights = @import("weights.zig");
 const vision = @import("vision.zig");
+const grouped_slots = @import("grouped_slots.zig");
 
 /// Nemotron's generated keyed sampler (its vocabulary compiled in; this model's replaces it).
 fn sampler() ?ks.nemotron.Kernel {
@@ -54,8 +55,10 @@ pub const Model = struct {
     tap: mtl.Pipeline,
     /// A drafter block's attention over its context ring and itself (dspark.metal's mm_draft_vec, either drafter's).
     draft_vec: mtl.Pipeline,
-    /// A decode window's rows of each expert at 3 and 4 bits (experts.metal), grouped by mm_route_groups.
-    grouped: [2]mtl.Pipeline,
+    /// A decode window's rows of each expert at 3, 4 and 8 bits (experts.metal), grouped by mm_route_groups.
+    grouped: [3]mtl.Pipeline,
+    /// TF_MINIMAX_Q8_GROUPED, read once at model load: slot 2 serves Q8 only when explicitly enabled.
+    q8_grouped: bool,
     /// Each layer's place in the drafter's taps, -1 when untapped (no drafter: all -1).
     tap_at: [cfg.max_layers]i8 = @splat(-1),
     taps: u32 = 0,
@@ -67,10 +70,11 @@ pub const Model = struct {
         defer pool.pop();
         const m = try gpa.create(Model);
         errdefer gpa.destroy(m);
-        m.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .glue = undefined, .rows = undefined, .prompt_attn = undefined, .index_nax = undefined, .sample = undefined, .sample_full = undefined, .mm = undefined, .tap = undefined, .draft_vec = undefined, .grouped = undefined }; // its defaults: create applies none
+        m.* = .{ .gpa = undefined, .device = undefined, .queue = undefined, .config = undefined, .checkpoint = undefined, .weights = undefined, .glue = undefined, .rows = undefined, .prompt_attn = undefined, .index_nax = undefined, .sample = undefined, .sample_full = undefined, .mm = undefined, .tap = undefined, .draft_vec = undefined, .grouped = undefined, .q8_grouped = false }; // its defaults: create applies none
         m.gpa = gpa;
         m.mms = 0;
         m.vision = null;
+        m.q8_grouped = try @import("sys").environment.read(bool, "TF_MINIMAX_Q8_GROUPED", false);
         m.config = try cfg.Config.read(gpa, io, dir);
         const c = &m.config;
         m.device = try mtl.Device.init();
@@ -143,11 +147,16 @@ pub const Model = struct {
             defer gpa.free(text);
             const lib = try mtl.Library.fromSource(m.device, text, mtl.CompileOptions.mlx());
             defer lib.deinit();
-            m.grouped[0] = try mtl.Pipeline.init(m.device, lib, "mm_experts_grouped_q3", false);
-            errdefer m.grouped[0].deinit();
-            m.grouped[1] = try mtl.Pipeline.init(m.device, lib, "mm_experts_grouped_q4", false);
+            const Make = struct {
+                d: mtl.Device,
+                l: mtl.Library,
+                fn one(k: @This(), n: [:0]const u8) anyerror!mtl.Pipeline {
+                    return mtl.Pipeline.init(k.d, k.l, n, false);
+                }
+            };
+            try grouped_slots.create(mtl.Pipeline, &m.grouped, m.q8_grouped, Make{ .d = m.device, .l = lib }, Make.one);
         }
-        errdefer for (m.grouped) |p| p.deinit();
+        errdefer grouped_slots.release(mtl.Pipeline, &m.grouped, m.q8_grouped);
         errdefer for (m.mm[0..m.mms]) |f| for (f.pipes) |p| p.deinit();
         try m.addMm(m.weights.head);
         for (m.weights.layers) |l| {
@@ -219,7 +228,7 @@ pub const Model = struct {
         m.index_nax.deinit();
         m.tap.deinit();
         m.draft_vec.deinit();
-        for (m.grouped) |p| p.deinit();
+        grouped_slots.release(mtl.Pipeline, &m.grouped, m.q8_grouped);
         m.sample.deinit();
         m.sample_full.deinit();
         m.rows.deinit();

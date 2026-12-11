@@ -32,6 +32,8 @@ pub fn Forward(comptime Source: type) type {
             threads: usize,
             count: usize,
             state: ?*State = null,
+            /// One state per row for batched decode: row t is one token of independent stream t.
+            streams: ?[]const *State = null,
 
             fn name(self: Run, p: []const u8, n: []const u8) ![]const u8 {
                 return std.mem.concat(self.a, u8, &.{ p, n });
@@ -98,18 +100,30 @@ pub fn Forward(comptime Source: type) type {
                 const rate = try self.values(p, "A_log", &.{c.kda_heads});
                 const dt = try self.values(p, "dt_bias", &.{W});
                 const on = try self.values(p, "o_norm.weight", &.{128});
+                const y = try self.alloc(W);
+                const shape = kda.Shape{ .heads = c.kda_heads, .lower_bound = c.lower_bound, .stored_rate = true, .eps = c.eps };
+                if (self.streams) |streams| {
+                    for (streams, 0..) |st, t| {
+                        const kv = st.layers[layer].kda;
+                        try self.mixKda(y[t * W ..][0..W], kv.matrix, proj[t * 3 * W ..][0 .. 3 * W], f[t * W ..][0..W], b[t * c.kda_heads ..][0..c.kda_heads], g[t * W ..][0..W], cq, ck, cv, rate, dt, on, shape, 1, kv.history);
+                    }
+                    return self.linear(p, "o_proj.weight", y, W, c.hidden, true);
+                }
                 const state = if (self.state) |s| s.layers[layer].kda.matrix else try self.a.alloc(f32, c.kda_heads * 128 * 128);
                 const history = if (self.state) |s| s.layers[layer].kda.history else try self.a.alloc([3]f32, 3 * W);
                 if (self.state == null) {
                     @memset(state, 0);
                     @memset(history, .{ 0, 0, 0 });
                 }
-                const y = try self.alloc(W);
-                const shape = kda.Shape{ .heads = c.kda_heads, .lower_bound = c.lower_bound, .stored_rate = true, .eps = c.eps };
-                if (comptime @hasDecl(Source, "workers")) {
-                    if (self.threads > 1) try kda.mixStateOnPool(try self.source.workers(self.threads), y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, @intCast(self.count), history) else try kda.mixState(y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, @intCast(self.count), history);
-                } else try kda.mixState(y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, @intCast(self.count), history);
+                try self.mixKda(y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, @intCast(self.count), history);
                 return self.linear(p, "o_proj.weight", y, W, c.hidden, true);
+            }
+
+            fn mixKda(self: Run, y: []f32, state: []f32, proj: []const f32, f: []const f32, b: []const f32, g: []const f32, cq: []const f32, ck: []const f32, cv: []const f32, rate: []const f32, dt: []const f32, on: []const f32, shape: kda.Shape, rows: u32, history: [][3]f32) !void {
+                if (comptime @hasDecl(Source, "workers")) {
+                    if (self.threads > 1) return kda.mixStateOnPool(try self.source.workers(self.threads), y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, rows, history);
+                }
+                return kda.mixState(y, state, proj, f, b, g, cq, ck, cv, rate, dt, on, shape, rows, history);
             }
 
             fn mlaForward(self: Run, x: []const f32, p: []const u8, layer: usize) ![]f32 {
@@ -123,7 +137,13 @@ pub fn Forward(comptime Source: type) type {
                 const b = try self.values(p, "kv_b_proj.weight", &.{ c.mla_heads * 256, 512 });
                 const y = try self.alloc(c.mla_heads * 128);
                 const shape = mla.Shape{ .heads = c.mla_heads, .eps = c.eps, .theta = c.rope_theta };
-                if (self.state) |state| {
+                if (self.streams) |streams| {
+                    const qw = c.mla_heads * 192;
+                    const yw = c.mla_heads * 128;
+                    for (streams, 0..) |st, t| {
+                        try mla.append(self.a, y[t * yw ..][0..yw], q[t * qw ..][0..qw], kv[t * 576 ..][0..576], w, b, g[t * c.mla_heads ..][0..c.mla_heads], shape, 1, &st.layers[layer].mla);
+                    }
+                } else if (self.state) |state| {
                     try mla.append(self.a, y, q, kv, w, b, g, shape, @intCast(self.count), &state.layers[layer].mla);
                 } else try mla.mix(self.a, y, q, kv, w, b, g, shape, @intCast(self.count), 0);
                 return self.linear(p, "dense.weight", y, c.mla_heads * 128, c.hidden, true);
@@ -168,7 +188,12 @@ pub fn Forward(comptime Source: type) type {
         const LogitsMode = enum { all, last, none };
 
         fn runInto(work_a: std.mem.Allocator, source: *Source, c: *const config.Config, ids: []const u32, threads: usize, state: ?*State, logits_mode: LogitsMode, logits: []f32, picks: []u32) !void {
-            const r = Run{ .a = work_a, .source = source, .c = c, .threads = threads, .count = ids.len, .state = state };
+            return runRows(.{ .a = work_a, .source = source, .c = c, .threads = threads, .count = ids.len, .state = state }, ids, logits_mode, logits, picks);
+        }
+
+        fn runRows(r: Run, ids: []const u32, logits_mode: LogitsMode, logits: []f32, picks: []u32) !void {
+            const c = r.c;
+            const source = r.source;
             const x = try r.alloc(c.hidden);
             try source.embed(ids, x);
             for (0..c.layers) |i| {
@@ -279,6 +304,30 @@ pub fn Forward(comptime Source: type) type {
             /// Advances state over a prompt chunk, skipping discarded lm_head projections on non-final prompt rows.
             pub fn prefillChunk(self: *Session, ids: []const u32, want_last_logits: bool) !StepView {
                 return self.stepMode(ids, if (want_last_logits) .last else .none);
+            }
+
+            /// One token per session in one pass; row t equals sessions[t].step(&.{ids[t]}) byte for byte.
+            pub fn stepBatch(sessions: []const *Session, ids: []const u32, logits: []f32, picks: []u32, scratch: *std.heap.ArenaAllocator) !void {
+                if (sessions.len == 0 or sessions.len > 8 or ids.len != sessions.len) return error.CpuRows;
+                const lead = sessions[0];
+                const c = &lead.config;
+                if (logits.len != ids.len * c.vocab) return error.CpuRows;
+                if (picks.len != (c.layers - c.dense_layers) * ids.len * c.topk) return error.CpuRows;
+                var states: [8]*State = undefined;
+                for (sessions, ids, 0..) |s, id, t| {
+                    if (s.source != lead.source or s.threads != lead.threads or !std.meta.eql(s.config, lead.config)) return error.CpuBatchMismatch;
+                    for (sessions[0..t]) |o| if (o == s) return error.CpuBatchMismatch;
+                    if (s.state.poisoned) return error.CpuPoisonedState;
+                    if (s.state.position >= s.state.capacity) return error.CpuContextCapacity;
+                    if (id >= c.vocab) return error.InvalidToken;
+                    states[t] = &s.state;
+                }
+                _ = scratch.reset(.retain_capacity);
+                errdefer for (sessions) |s| {
+                    s.state.poisoned = true;
+                };
+                try runRows(.{ .a = scratch.allocator(), .source = lead.source, .c = c, .threads = lead.threads, .count = ids.len, .streams = states[0..ids.len] }, ids, .all, logits, picks);
+                for (sessions) |s| s.state.position += 1;
             }
 
             pub fn reset(self: *Session) void {

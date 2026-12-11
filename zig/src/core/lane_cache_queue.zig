@@ -5,12 +5,18 @@ const LaneHost = @import("lane_host.zig").LaneHost;
 const Job = LaneHost.Job;
 
 const reserve = @import("prompt_cache_reserve.zig");
+/// Under test: this many of the next protection copies fail as an allocation would (lane_cache_lookup_fail_test.zig).
+pub var fail_snapshots: if (@import("builtin").is_test) u32 else void = if (@import("builtin").is_test) 0 else {};
 const Snapshot = struct {
     entries: std.ArrayList(*const pc.Entry) = .empty,
     promised: reserve.Room = .{},
     replacement: ?u32 = null,
 
     fn init(h: *LaneHost, current: *Job, replacement: ?u32) !Snapshot {
+        if (@import("builtin").is_test and fail_snapshots > 0) { // a test's injected copy failure
+            fail_snapshots -= 1;
+            return error.OutOfMemory;
+        }
         var out: Snapshot = .{ .replacement = replacement };
         errdefer out.entries.deinit(h.gpa);
         h.lock();
@@ -68,7 +74,11 @@ pub fn lookup(h: *LaneHost, job: *Job) !pc.Lookup {
     const previous_messages = store.message_starts;
     store.message_starts = r.message_starts;
     defer store.message_starts = previous_messages;
-    return store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    const previous_gen = store.request_gen;
+    defer store.request_gen = previous_gen;
+    const out = try store.lookupUserFrame(h.gpa, job.cacheKey(), r.bornLen(), r.history_len, r.rewind_len, r.user_end, r.shared_prefixes, r.chunks, h.spans(r), r.images, job.frame);
+    if (job.request_gen == 0) job.request_gen = store.next_request | (if (r.isWarmContinuation()) pc.Store.continuation_bit else 0);
+    return out;
 }
 
 /// Complete a promised keep without spending room another admitted pass has already claimed.
@@ -106,9 +116,17 @@ fn takesPrefix(h: *const LaneHost, current: *const Job, next: *const Job, at: u3
 
 fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool, handoff: bool) void {
     const store = h.cache orelse return;
+    if (store.confidential_keep and job.request.keep_s == 0) return; // opt-in only: it asked no keep
     const previous_salt = store.salt;
     store.salt = job.request.cacheSalt();
     defer store.salt = previous_salt;
+    if (job.request_gen == 0) {
+        store.next_request += 1;
+        job.request_gen = store.next_request | (if (job.request.isWarmContinuation()) pc.Store.continuation_bit else 0);
+    }
+    const previous_gen = store.request_gen;
+    store.request_gen = job.request_gen;
+    defer store.request_gen = previous_gen;
     var snapshot = Snapshot.init(h, job, if (handoff) at else null) catch {
         job.cache_promise = .{};
         store.counts.failed += 1;
@@ -140,7 +158,9 @@ fn keepAt(h: *LaneHost, job: *Job, stream: *anyopaque, at: u32, cancelled: bool,
     }
     const held = store.held;
     const slots = store.entries.items.len;
+    const serials = store.serials;
     _ = store.keepBornFrame(job.cacheKey(), job.request.bornLen(), at, stream, job.request.chunks, h.spans(job.request), job.request.images, job.frame);
+    if (store.confidential_keep) store.confine(serials, job.request.keep_s);
     if (!planned) return;
     job.cache_promise.bytes -|= store.held -| held;
     job.cache_promise.slots -|= store.entries.items.len -| slots;

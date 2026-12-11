@@ -9,14 +9,12 @@ pub const buckets = [_]f64{ 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.
 /// Prompt sizes in tokens: vLLM's 1-2-5 series for vllm:request_prompt_tokens, up to a 1M-token window.
 pub const prompt_buckets = [_]f64{ 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000 };
 pub const tpot_buckets = [_]f64{ 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0 };
-
 fn HistogramType(comptime edges: []const f64) type {
     return struct {
         pub const bucket_edges = edges;
         counts: [edges.len + 1]u64 = @splat(0),
         total: f64 = 0,
         n: u64 = 0,
-
         pub fn observe(h: *@This(), raw: f64) void {
             const value = @max(0, raw);
             h.n += 1;
@@ -29,11 +27,9 @@ fn HistogramType(comptime edges: []const f64) type {
         }
     };
 }
-
 pub const Histogram = HistogramType(&buckets);
 pub const TpotHistogram = HistogramType(&tpot_buckets);
 pub const PromptHistogram = HistogramType(&prompt_buckets);
-
 /// Counters of finished requests; gauges are read from the engine at scrape time.
 pub const Metrics = struct {
     gpa: std.mem.Allocator,
@@ -521,6 +517,11 @@ test "metrics count interior states in retained occupancy as well as restored to
     for ([_][]const u8{ "tensorfold:prompt_cache_states 3\n", "tensorfold:prompt_cache_bytes 300000\n", "tensorfold:prompt_tokens_cached_total 129024\n", "tensorfold:prefix_cache_hits_total 129024\n" }) |line| {
         try std.testing.expect(std.mem.indexOf(u8, out.written(), line) != null);
     }
+}
+
+/// --stall-seconds' episode count, only while the sentinel is on: a stalled engine's scrape still carries it.
+pub fn renderStalls(w: *std.Io.Writer, status: api.Status) !void {
+    if (status.engine_stalls_total) |n| try gauge(w, "engine_stalls_total", "counter", "Engine rounds that stayed open past --stall-seconds.", n);
 }
 
 /// Admission's families, only when a flag turned it on; the reasons are fixed, so no request value becomes a label.

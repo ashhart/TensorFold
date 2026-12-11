@@ -176,8 +176,8 @@ test "at 1, 4 and 8 streams the scheduled and the fixed verify equal one-token d
         const fixed = try run(ps, true, 0, .knows);
         try expectSame(plain, fixed, n);
         try std.testing.expect(scheduled.asked > 0 and scheduled.drafted > 0);
-        // a confident head's survivals cut each stream's chain where its guess goes wrong: fewer rows verified
-        try std.testing.expect(scheduled.rows < fixed.rows);
+        // a confident head's survivals cut each stream's chain where its guess goes wrong: fewer drafts verified
+        try std.testing.expect(scheduled.drafted < fixed.drafted);
         if (n > 1) try std.testing.expect(scheduled.ragged > 0); // streams' verify lengths differ within a round
     }
 }

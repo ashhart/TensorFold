@@ -14,34 +14,77 @@ pub const Imprint = struct {
     gpa: Allocator,
     root: []u8,
     dir: [:0]u8, // root/<identity>: the index, the last-open stamp and each state's files (the family's)
-    cap: u64, // bytes of learned states this Mac keeps under `root`, every identity together
+    cap: u64, // bytes of learned states this identity's directory keeps (reclaim_others: the root's, every identity together)
     admission: @import("lanes").learned_disk.Admission = .{},
-    others: u64 = 0, // bytes other identities under `root` still hold
+    reclaim_others: bool = false, // TENSORFOLD_LEARN_RECLAIM_OTHERS: sibling identities count against cap and are swept for room
+    others: u64 = 0, // bytes other identities under `root` still hold (reclaim_others only)
     metas: std.ArrayList(Meta) = .empty,
     keys: std.AutoHashMapUnmanaged(u64, usize) = .empty, // each meta's key to its place in `metas`, kept in step
     clock: u64 = 0, // a meta's `used`: the clock at its last write or read
     index_end: u64 = 0,
+    lease: ?platform.folder_lock.Lease = null, // this identity's lock while this server learns, indexes or sweeps it
 
-    /// The states learned under `identity` in `root` (made when missing); other identities past `cap` go, oldest first.
+    /// The states learned under `identity` in `root` (made when missing).
     pub fn open(gpa: Allocator, root: []const u8, identity: u64, cap: u64) !Imprint {
+        return openReclaiming(gpa, root, identity, cap, false);
+    }
+
+    /// As `open`, with `reclaim` choosing whether sibling identities count against `cap` and are swept for room.
+    pub fn openReclaiming(gpa: Allocator, root: []const u8, identity: u64, cap: u64, reclaim: bool) !Imprint {
+        return openWithin(gpa, root, identity, cap, @import("lanes").learned_dirs.open_wait_ms, reclaim);
+    }
+
+    /// As `open`, waiting at most `wait_ms` for another server's learn on this identity (LearnedBusy past it).
+    pub fn openWithin(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64, reclaim: bool) !Imprint {
+        var dir_buf: [1100]u8 = undefined;
+        const where = std.fmt.bufPrint(&dir_buf, "{s}/{x:0>16}", .{ root, identity }) catch root;
+        return openLocked(gpa, root, identity, cap, wait_ms, reclaim) catch |err| {
+            if (!@import("builtin").is_test) std.log.err("--learn: the learned prompt states in {s} cannot be opened ({s}); its files are kept: move that directory away, or serve without --learn", .{ where, refusal(err) });
+            return err;
+        };
+    }
+
+    fn openLocked(gpa: Allocator, root: []const u8, identity: u64, cap: u64, wait_ms: u64, reclaim: bool) !Imprint {
         var m: Imprint = paths: {
             const r = try gpa.dupe(u8, root);
             errdefer gpa.free(r);
             const dir = try std.fmt.allocPrintSentinel(gpa, "{s}/{x:0>16}", .{ root, identity }, 0);
             errdefer gpa.free(dir);
             try makePath(gpa, dir);
-            break :paths .{ .gpa = gpa, .root = r, .dir = dir, .cap = cap };
+            break :paths .{ .gpa = gpa, .root = r, .dir = dir, .cap = cap, .reclaim_others = reclaim };
         };
         errdefer m.deinit();
-        @import("lanes").learned_dirs.cleanupParts(root) catch return error.ImprintRead;
+        m.lease = @import("lanes").learned_dirs.lockForOpen(m.dir, wait_ms) catch |err| return if (err == error.LearnedBusy) error.LearnedBusy else error.ImprintRead;
+        @import("lanes").learned_dirs.cleanupParts(root, m.dir) catch return error.ImprintRead;
         try m.load();
         try @import("lanes").learned_dirs.removeUnindexed(gpa, m.dir, m.metas.items);
         m.stamp();
-        m.others = @import("lanes").learned_dirs.totalOthers(root, m.dir) catch return error.ImprintRead;
+        m.others = if (reclaim) @import("lanes").learned_dirs.totalOthers(root, m.dir) catch return error.ImprintRead else 0;
+        m.unlock(); // before the copy returns: an error before here unlocks through deinit
         return m;
     }
 
+    /// Holds this identity's lock, waiting for another server's learn; false when this Imprint already held it.
+    pub fn hold(m: *Imprint) !bool {
+        if (m.lease != null) return false;
+        m.lease = (try @import("lanes").learned_dirs.lockIdentity(m.dir, true)).?;
+        return true;
+    }
+
+    /// The lock without waiting, for the engine thread: `busy` while another server learns (this learn is skipped).
+    pub fn tryHold(m: *Imprint) enum { busy, took, held } {
+        if (m.lease != null) return .held;
+        m.lease = (@import("lanes").learned_dirs.lockIdentity(m.dir, false) catch return .busy) orelse return .busy;
+        return .took;
+    }
+
+    pub fn unlock(m: *Imprint) void {
+        if (m.lease) |l| l.release();
+        m.lease = null;
+    }
+
     pub fn deinit(m: *Imprint) void {
+        m.unlock();
         for (m.metas.items) |x| free(m.gpa, x);
         m.metas.deinit(m.gpa);
         m.keys.deinit(m.gpa);
@@ -84,8 +127,9 @@ pub const Imprint = struct {
         return @intCast(end);
     }
 
-    /// Whether `bytes` more fit under the cap; other identities give room first, least recently opened first.
+    /// Whether `bytes` more fit under the cap; reclaim_others frees other identities first, least recently opened.
     pub fn fits(m: *Imprint, bytes: u64) bool {
+        if (!m.reclaim_others) return m.total() + bytes <= m.cap;
         if (m.others + m.total() + bytes > m.cap) m.others = sweep(m.gpa, m.root, m.dir, m.cap -| (m.total() + bytes));
         return m.others + m.total() + bytes <= m.cap;
     }
@@ -159,6 +203,8 @@ pub const Imprint = struct {
     pub fn add(m: *Imprint, key: u64, at: u32, tokens: []const u32, starts: []const u32, bytes: u64) !void {
         if (tokens.len > 1 << 22 or at == 0 or at > tokens.len or key != keyOf(tokens) or !ordered(starts)) return error.ImprintWrite;
         if (m.has(key)) return;
+        const took = m.hold() catch return error.ImprintWrite;
+        defer if (took) m.unlock();
         const below = cut(starts, at);
         var path: [1100]u8 = undefined;
         const fd = platform.c.open(try std.fmt.bufPrintSentinel(&path, "{s}/index", .{m.dir}, 0), .{ .ACCMODE = .RDWR, .APPEND = true, .CREAT = true, .NOFOLLOW = true, .NONBLOCK = true }, @as(platform.c.mode_t, 0o600));
@@ -191,6 +237,8 @@ pub const Imprint = struct {
     /// Forget state `key`: the index is rewritten without it (its family removes the files).
     pub fn remove(m: *Imprint, key: u64) !void {
         const i = m.find(key) orelse return;
+        const took = m.hold() catch return error.ImprintWrite;
+        defer if (took) m.unlock();
         var path: [1100]u8 = undefined;
         var part: [1100]u8 = undefined;
         const tmp = try std.fmt.bufPrintSentinel(&part, "{s}/index.part", .{m.dir}, 0);
@@ -222,7 +270,7 @@ pub const Imprint = struct {
     }
 
     fn reload(m: *Imprint, fd: c_int) !void {
-        var fresh: Imprint = .{ .gpa = m.gpa, .root = m.root, .dir = m.dir, .cap = m.cap };
+        var fresh: Imprint = .{ .gpa = m.gpa, .root = m.root, .dir = m.dir, .cap = m.cap, .reclaim_others = m.reclaim_others };
         defer {
             for (fresh.metas.items) |x| free(m.gpa, x);
             fresh.metas.deinit(m.gpa);
@@ -253,14 +301,14 @@ pub const Imprint = struct {
                 if (end - off >= 8) {
                     var version: [2]u32 = undefined;
                     if (!readAt(fd, std.mem.sliceAsBytes(&version), off)) return error.ImprintRead;
-                    if (version[0] == MAGIC and version[1] != VERSION) return error.ImprintRead;
+                    if (version[0] == MAGIC and version[1] != VERSION) return error.LearnedIndexVersion;
                 }
                 return m.torn(fd, off, end);
             }
             var head: [HEAD]u32 = undefined;
             if (!readAt(fd, std.mem.sliceAsBytes(&head), off)) return error.ImprintRead;
             if (head[0] != MAGIC) return m.torn(fd, off, end);
-            if (head[1] != VERSION) return error.ImprintRead;
+            if (head[1] != VERSION) return error.LearnedIndexVersion;
             const n: usize = head[5];
             const k: usize = head[6];
             if (n > 1 << 22 or k > n or head[4] == 0 or head[4] > n) return m.torn(fd, off, end);
@@ -311,6 +359,18 @@ pub const Imprint = struct {
         writeWord(std.fmt.bufPrintSentinel(&used, "{s}/used", .{m.dir}, 0) catch return, now);
     }
 };
+
+/// Why an open refused, in the words its log line gives.
+fn refusal(err: anyerror) []const u8 {
+    return switch (err) {
+        error.LearnedIndexVersion => "its index was written in another index format version",
+        error.LearnedBusy => "another server's learn held it past the open's wait",
+        error.ImprintWrite => "its index's torn tail could not be truncated",
+        error.ImprintDir => "the directory cannot be made",
+        error.ImprintRead => "a file or directory there cannot be read, or is not a regular file or directory",
+        else => @errorName(err),
+    };
+}
 
 fn indexSize(fd: c_int) !u64 {
     if (@import("builtin").os.tag == .linux) {
@@ -397,6 +457,7 @@ fn sweep(gpa: Allocator, root: []const u8, keep: []const u8, room: u64) u64 {
         var sub: [1100]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&sub, "{s}/{s}", .{ root, &x.name }, 0) catch continue;
         _ = files(path, true);
+        @import("lanes").learned_dirs.dropLockFile(path); // a held identity keeps its lock file, so its folder stays
         if (platform.c.rmdir(path) == 0) held -|= x.bytes;
     }
     return held;
@@ -409,7 +470,7 @@ fn files(dir: []const u8, remove: bool) u64 {
     defer _ = platform.c.closedir(d);
     var n: u64 = 0;
     while (platform.c.readdir(d)) |ent| {
-        if (ent.type != platform.c.DT.REG) continue;
+        if (ent.type != platform.c.DT.REG or platform.folder_lock.isLockFile(std.mem.sliceTo(&ent.name, 0))) continue;
         var p: [1400]u8 = undefined;
         const f = std.fmt.bufPrintSentinel(&p, "{s}/{s}", .{ dir, std.mem.sliceTo(&ent.name, 0) }, 0) catch continue;
         const fd = platform.c.open(f, .{ .ACCMODE = .RDONLY }, @as(platform.c.mode_t, 0));
@@ -505,6 +566,7 @@ test {
     _ = @import("prompt_imprint_open_test.zig");
     _ = @import("prompt_imprint_keys_test.zig");
     _ = @import("learned_disk.zig");
+    _ = @import("learned_index_shared_test.zig");
 }
 
 test "a failed tail truncation keeps the bytes and refuses repair" {

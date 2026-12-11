@@ -29,3 +29,9 @@ pub fn hear(comptime fmt: []const u8, args: anytype) void {
     h.len += w.end;
     if (h.signal) |flag| if (std.mem.indexOf(u8, h.text(), h.signal_text) != null) flag.store(true, .release);
 }
+
+pub fn fail(s: anytype, at: u32, err: anyerror) bool {
+    defer s.counts.failed += 1;
+    note("keeping {d} tokens failed ({s}); a later turn prefills them", .{ at, @errorName(err) });
+    return false;
+}

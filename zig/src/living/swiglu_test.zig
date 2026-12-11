@@ -1,10 +1,11 @@
-//! A SwiGLU pocket neuron on the host: fitted, written in 4-bit groups of 32 and read back, it fires as relu^2 would.
+//! A SwiGLU or GeGLU pocket neuron on the host: fitted, stored in 4-bit groups of 32 and read back, it fires as relu^2.
 const std = @import("std");
 const pocket_fit = @import("pocket_fit.zig");
 const neuron = @import("neuron.zig");
 const affine = @import("affine.zig");
 const families = @import("families.zig");
 
+const Family = @import("family.zig").Family;
 const f = @import("test_families.zig").swiglu;
 const d = 128;
 
@@ -26,6 +27,16 @@ fn stored(x: []f32) void {
 }
 
 test "a SwiGLU neuron fitted at margin 0.5 and stored at 4 bits in groups of 32 fires on its rows and stays near zero elsewhere" {
+    try fitsAndStores(f, neuron.silu);
+}
+
+test "a GeGLU neuron fitted at margin 0.5 and stored at 4 bits in groups of 32 fires on its rows and stays near zero elsewhere" {
+    try fitsAndStores(@import("test_families.zig").geglu, neuron.gelu);
+}
+
+/// Fit one neuron of family `fam` on 16 fact rows against 300 others, store both rows, and read it through `gate`.
+fn fitsAndStores(comptime fam: Family, comptime gate: fn (f32) f32) !void {
+    comptime std.debug.assert(fam.quant.group == f.quant.group and fam.quant.bits == f.quant.bits);
     const gpa = std.testing.allocator;
     var prng = std.Random.DefaultPrng.init(21);
     const r = prng.random();
@@ -53,21 +64,21 @@ test "a SwiGLU neuron fitted at margin 0.5 and stored at 4 bits in groups of 32 
         kinds[i] = if (i < n_fact) .fact else .other;
     }
     var u: [d]f32 = undefined;
-    const got = try pocket_fit.fit(gpa, xs, kinds, d, &u, false, pocket_fit.fit_steps, 0, f.neuron.margin);
+    const got = try pocket_fit.fit(gpa, xs, kinds, d, &u, false, pocket_fit.fit_steps, 0, fam.neuron.margin);
     try std.testing.expectEqual(@as(f32, 1), got.fact_on);
     try std.testing.expectEqual(@as(usize, 0), got.fires);
-    try std.testing.expect(@max(got.steady_most, got.other_most) <= -f.neuron.margin + 0.05);
+    try std.testing.expect(@max(got.steady_most, got.other_most) <= -fam.neuron.margin + 0.05);
     // as the forward and the shards hold it: gate row sharp u, up row u / sharp, each quantized
     var g: [d]f32 = undefined;
     var w: [d]f32 = undefined;
-    neuron.gateRow(f.neuron, &u, &g);
-    neuron.upRow(f.neuron, &u, &w);
+    neuron.gateRow(fam.neuron, &u, &g);
+    neuron.upRow(fam.neuron, &u, &w);
     stored(&g);
     stored(&w);
     var least: f32 = std.math.inf(f32);
     var most: f32 = 0;
     for (xs, kinds) |x, k| {
-        const a = neuron.silu(dot(&g, x)) * dot(&w, x);
+        const a = gate(dot(&g, x)) * dot(&w, x);
         if (k == .fact) {
             least = @min(least, a);
             // within a hair of relu(u x)^2 on its own rows, but for the rows' quantization
@@ -78,5 +89,5 @@ test "a SwiGLU neuron fitted at margin 0.5 and stored at 4 bits in groups of 32 
     try std.testing.expect(most <= 1e-3 * least);
     // the same rows through act(): u x and g x as the pocket reads them
     const x = xs[0];
-    try std.testing.expectApproxEqRel(neuron.silu(dot(&g, x)) * dot(&w, x), neuron.act(f.neuron, f.neuron.sharp * dot(&w, x), dot(&g, x)), 1e-5);
+    try std.testing.expectApproxEqRel(gate(dot(&g, x)) * dot(&w, x), neuron.act(fam.neuron, fam.neuron.sharp * dot(&w, x), dot(&g, x)), 1e-5);
 }

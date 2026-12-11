@@ -256,3 +256,28 @@ test "GGUF repack: IEEE counterexamples distinguish numerical exactness from eve
     const unsigned = d * 127 - 128 * d;
     try t.expect(std.math.isInf(signed) and std.math.isNan(unsigned));
 }
+
+test "GGUF block decode: Q6_K source values preserve negative zero and refuse invalid lengths or scales" {
+    var src: [210]u8 = @splat(0);
+    @memset(src[192..208], 1);
+    std.mem.writeInt(u16, src[208..][0..2], 0xbc00, .little);
+    src[128] = 0x02;
+    src[129] = 0x02;
+    src[1] = 1;
+    var output: [256]f32 = undefined;
+    try q.decodeBlock(.q6_k, &src, &output);
+    try t.expectEqual(@as(u32, 0x80000000), @as(u32, @bitCast(output[0])));
+    try t.expectEqual(@as(f32, -1), output[1]);
+    for (output, 0..) |actual, i| {
+        const expected: f32 = @floatCast(try ref.value(.q6_k, &src, i));
+        try t.expectEqual(@as(u32, @bitCast(expected)), @as(u32, @bitCast(actual)));
+    }
+
+    const expected = output;
+    try t.expectError(error.InvalidBlockLength, q.decodeBlock(.q6_k, src[0..209], &output));
+    try t.expectError(error.InvalidBlockLength, q.decodeBlock(.q6_k, &src, output[0..255]));
+    try t.expectError(error.UnsupportedRepackType, q.decodeBlock(.q4_0, &src, &output));
+    std.mem.writeInt(u16, src[208..][0..2], 0x7c00, .little);
+    try t.expectError(error.NonFiniteQuantScale, q.decodeBlock(.q6_k, &src, &output));
+    try t.expectEqualSlices(u8, std.mem.asBytes(&expected), std.mem.asBytes(&output));
+}

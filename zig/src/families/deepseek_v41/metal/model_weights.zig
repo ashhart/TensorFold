@@ -30,32 +30,39 @@ pub const Model = struct {
     map: Map,
     top: weights.Top,
     layers: []weights.Layer,
+    first_layer: u32 = 0,
     /// null when the weights exceed the load limit: they are then not kept wired between requests
     resident: ?mtl.resident.Resident,
 
     /// Maps the shards `pack` holds and loads every layer; `limit` bounds the residency set (null: 70% of RAM).
     pub fn load(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, pack: *const host.pack.Pack, c: *const host.config.Config, limit: ?u64) !*Model {
+        return loadRange(a, io, device, queue, pack, c, 0, limit);
+    }
+
+    /// Maps only the shards referenced by layers `first_layer..c.layers` plus top tensors (used by Metal tail stages).
+    pub fn loadRange(a: std.mem.Allocator, io: std.Io, device: mtl.Device, queue: mtl.Queue, pack: *const host.pack.Pack, c: *const host.config.Config, first_layer: u32, limit: ?u64) !*Model {
+        if (first_layer >= c.layers) return error.LayerOrder;
         const m = try a.create(Model);
         errdefer a.destroy(m);
-        m.a = a;
-        m.map = try Map.open(a, device, pack);
-        errdefer m.map.deinit();
-        m.layers = try a.alloc(weights.Layer, c.layers);
-        errdefer a.free(m.layers);
+        var map = try Map.open(a, device, pack);
+        errdefer map.deinit();
+        const layers = try a.alloc(weights.Layer, c.layers - first_layer);
+        errdefer a.free(layers);
         var made: usize = 0;
-        errdefer for (m.layers[0..made]) |*l| l.deinit();
-        for (m.layers, 0..) |*l, i| {
-            l.* = try weights.loadFrom(a, io, device, pack, c, @intCast(i), &m.map);
+        errdefer for (layers[0..made]) |*l| l.deinit();
+        for (layers, 0..) |*l, i| {
+            l.* = try weights.loadFrom(a, io, device, pack, c, first_layer + @as(u32, @intCast(i)), &map);
             made += 1;
         }
-        m.top = try weights.loadTopFrom(a, io, device, pack, c, &m.map);
-        errdefer m.top.deinit();
+        var top = try weights.loadTopFrom(a, io, device, pack, c, &map);
+        errdefer top.deinit();
         var bufs: std.ArrayList(mtl.Buffer) = .empty;
         defer bufs.deinit(a);
-        try m.map.buffers(a, &bufs);
-        for (m.layers) |l| try bufs.appendSlice(a, &.{ l.arena, l.table });
-        try bufs.append(a, m.top.arena);
-        m.resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, bufs.items, "dsv41 weights", limit);
+        try map.buffers(a, &bufs);
+        for (layers) |l| try bufs.appendSlice(a, &.{ l.arena, l.table });
+        try bufs.append(a, top.arena);
+        const resident = try mtl.resident.Resident.holdUnder(a, io, device, queue, bufs.items, "dsv41 weights", limit);
+        m.* = .{ .a = a, .map = map, .top = top, .layers = layers, .first_layer = first_layer, .resident = resident };
         return m;
     }
 
@@ -71,7 +78,7 @@ pub const Model = struct {
 
     /// The forward's view of the weights.
     pub fn view(m: *const Model) forward.Model {
-        return .{ .top = &m.top, .layers = m.layers };
+        return .{ .top = &m.top, .layers = m.layers, .first_layer = m.first_layer };
     }
 
     pub fn report(m: *const Model) Report {

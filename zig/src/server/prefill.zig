@@ -83,7 +83,7 @@ pub fn prepare(srv: *Server, cx: *Cx, input: chat.Input, thinking: bool, effort:
     const prompt_ids = try ids(srv, cx, input.messages, input.tools, thinking, effort);
     const history_len = before(srv, cx, input.messages, input.tools, thinking, effort, prompt_ids);
     const fetch = if (srv.config.vision_urls) images.Fetch.network(srv.io) else null;
-    if (try images.expandWith(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, input.image_bytes)) |x|
+    if (try images.expandWith(srv.info.vision, fetch, srv.text, cx, input.messages, prompt_ids, history_len, input.image_bytes, srv.imageCache())) |x|
         return .{ .ids = x.ids, .history_len = x.history_len, .images = x.images, .cache_key = x.cache_key, .frames = x.frames };
     const count = input.messages.array.len;
     const rewind_len = if (srv.info.prompt_cache) prompt.rewindLen(srv, cx, input.messages, count, input.tools, prompt_ids, thinking, effort) else 0;

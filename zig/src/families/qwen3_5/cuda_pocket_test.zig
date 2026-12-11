@@ -144,6 +144,7 @@ test "Dense learning: dense row scales preserve untaught and taught streams and 
     var d = driver();
     const E = @import("cuda_engine.zig");
     var e: E.Engine = undefined;
+    e.lp = null;
     e.stream = .{ .d = &d, .handle = null };
     e.learning = null;
     e.taught = 0;

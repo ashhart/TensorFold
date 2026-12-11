@@ -26,7 +26,7 @@ pub const backends: []const []const u8 = &.{"hip"};
 /// No per-thread alternate signal stack: its thread-local leaves RCCL's and HIP's threads too little stack to start.
 pub const std_options: std.Options = .{ .signal_stack_size = null };
 /// The serve flags past the common ones this backend takes (server/cli.zig lists and parses them).
-pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--backend=rocm" };
+pub const serves: []const []const u8 = &.{ "--tp", "--policy", "--mtp-drafts", "--mtp-confidence", "--checkpoint-slots", "--fsr-route-trace", "--backend=rocm" };
 pub const families: []const api.Family = fam.list(registry);
 
 /// The GPU family gate entries name ("rdna2" for gfx103x, "rdna3" for gfx11 / gfx12); null without a usable GPU.
@@ -95,6 +95,7 @@ const kv8_refusal = "--kv-cache fp8 keeps fp8 caches on CUDA; the HIP engines ke
 /// The cache flags this backend cannot honour, refused on every rank before a family loads.
 fn cacheRefused(o: api.Open) ?[]const u8 {
     if (o.loops != null) return "--loops sets Dory's recurrent passes, served on CUDA: the HIP engines run no looped model";
+    if (o.hcCascadeRefusal()) |why| return why;
     return if (o.kv8) kv8_refusal else null;
 }
 
@@ -141,6 +142,7 @@ fn ready(comptime F: type, a: Allocator, gpa: Allocator, io: std.Io, o: api.Open
             .cache_over_cap = o.prompt_cache_over_cap,
             .vision = o.vision,
             .drafter = hip_drafter.drafterOf(o),
+            .fsr_trace = o.fsr_trace,
         },
         .policy_line = policy_line,
     };
@@ -386,11 +388,10 @@ test "a HIP family declares replies without reasoning with `pub const reasoning 
     }));
 }
 
-test "the text families carry no offer, so the host gives them the empty one; GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer through their Loaded" {
-    inline for (.{ flashnext.native, nemotron.native }) |F| {
-        const Loaded = @typeInfo(@typeInfo(@TypeOf(F.open)).@"fn".return_type.?).error_union.payload;
-        try std.testing.expect(!@hasField(Loaded, "offer"));
-    }
+test "text-only Nemotron has no offer; Flash Next, GLM-OCR, Qwen3, Qwen3.5, dots.mocr and Parse offer through Loaded" {
+    const NemotronLoaded = @typeInfo(@typeInfo(@TypeOf(nemotron.native.open)).@"fn".return_type.?).error_union.payload;
+    try std.testing.expect(!@hasField(NemotronLoaded, "offer"));
+    try std.testing.expect(@FieldType(flashnext.native.Loaded, "offer") == serve.Offer);
     try std.testing.expect(@FieldType(glm_ocr.native.Loaded, "offer") == serve.Offer);
     inline for (.{ "vision", "cache", "cache_capacity" }) |old| try std.testing.expect(!@hasField(glm_ocr.native.Loaded, old));
     try std.testing.expect(@FieldType(qwen3.native.Loaded, "offer") == serve.Offer);
@@ -500,7 +501,6 @@ test "a family that names a --slide or --mtp-confidence refusal is refused befor
         try std.testing.expect(flagRefused(F, sure) == null);
     }
 }
-
 test "the group flags: one rank source, a supported world, a master past one rank, a rank inside the world" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

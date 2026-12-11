@@ -519,7 +519,7 @@ model for anything that matters.
 
 With `--slide --slide-drift-gate`, each candidate that reaches the commit checks is measured against `server/slide_panel.zig`:
 115 original unrelated prompts, 15 untold personal controls and 20 fictional neighbour questions.
-This is a new fixed panel, not the reporter's unavailable 155-question panel.
+This is a new fixed panel, separate from the reporter's 155-question panel (published at https://github.com/jimthedj65/living-weights-harness).
 The graph records the untaught replies and token SHA-256 hashes once. Every later candidate checks
 that the untaught replies still match that baseline. It never substitutes the previous taught reply.
 Greedy replies use 64 tokens with thinking off; where supported, a separate bounded thinking pass is recorded.

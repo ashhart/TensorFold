@@ -1,8 +1,8 @@
 //! Typed draft callbacks share the target queue and encode primitives into one owned frame.
 const std = @import("std");
-const op = @import("operators.zig");
+const op = @import("dflash").operators;
 const ck = @import("../checkpoint.zig");
-const Config = @import("config.zig").Config;
+const Config = @import("dflash").config.Config;
 const Backend = @import("runtime_backend.zig").Backend;
 const Ref = @import("runtime_backend.zig").Ref;
 const context = @import("runtime_context.zig");
@@ -29,7 +29,7 @@ fn project(ptr: *anyopaque, epoch: u64, x: op.View, w: ck.Tensor, mode: op.Mode)
         const input = try b.frame.ref(x);
         const output = try b.frame.ref(y);
         const s = @import("core").row_projection.simd;
-        s.encode(e, try s.call(&b.simd.?, t.n, t.k, x.rows, false, false, 0), t.matrix(), input.buf, input.off, output.buf, output.off);
+        s.encode(e, try s.call(&b.simd.?, t.n, t.k, x.rows, t.scalar, t.paired and x.rows == 16, 0), t.matrix(), input.buf, input.off, output.buf, output.off);
     } else {
         const adapter = b.prepared.get(@intFromPtr(w.bytes.ptr)) orelse return error.DraftPreparationUnqualified;
         const input = try b.frame.ref(x);
@@ -58,7 +58,11 @@ fn embed(ptr: *anyopaque, epoch: u64, _: ck.Linear, ids: []const u32) !op.View {
     @memcpy(r.buf.slice(u32, ids.len), ids);
     const y = try b.frame.alloc(@intCast(ids.len), b.config.hidden, .bf16);
     const out = try b.frame.ref(y);
-    try b.target.glue.embeddingShape(e, b.target.config.hidden, b.target.config.vocab, b.target.weights.embed, .{ .buffer = r.buf, .offset = r.off }, .{ .buffer = out.buf, .offset = out.off }, @intCast(ids.len));
+    if (b.target.weights.embed_bf16) |t| {
+        try b.target.glue.embeddingBf16(e, b.target.config.hidden, b.target.config.vocab, .{ .buffer = t.buffer, .offset = t.offset }, .{ .buffer = r.buf, .offset = r.off }, .{ .buffer = out.buf, .offset = out.off }, @intCast(ids.len));
+    } else {
+        try b.target.glue.embeddingShape(e, b.target.config.hidden, b.target.config.vocab, b.target.weights.embed, .{ .buffer = r.buf, .offset = r.off }, .{ .buffer = out.buf, .offset = out.off }, @intCast(ids.len));
+    }
     e.barrier();
     return y;
 }
@@ -130,7 +134,7 @@ fn lattice(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: Confi
         b.failed = true;
         return err;
     };
-    return @import("runtime_lattice.zig").read(b.allocator, &b.frame, output, projected, c, h);
+    return @import("dflash").runtime_lattice.read(b.allocator, &b.frame, output, projected, c, h);
 }
 /// Rows [first, first + rows) of `x`, an alias in the frame.
 fn rowsOf(b: *Backend, x: op.View, first: u32, rows: u32) !op.View {
@@ -161,7 +165,7 @@ fn lattices(ptr: *anyopaque, epoch: u64, h: op.Head, projected: op.View, c: Conf
     var made: usize = 0;
     errdefer for (out[0..made]) |*l| l.deinit();
     for (out, heads[0..out.len], picks[0..out.len], 0..) |*l, hs, pick, s| {
-        l.* = try @import("runtime_lattice.zig").read(b.allocator, &b.frame, pick, try rowsOf(b, projected, @intCast(s * block + 1), block - 1), c, hs);
+        l.* = try @import("dflash").runtime_lattice.read(b.allocator, &b.frame, pick, try rowsOf(b, projected, @intCast(s * block + 1), block - 1), c, hs);
         made += 1;
     }
 }

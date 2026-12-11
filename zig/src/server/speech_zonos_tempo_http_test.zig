@@ -15,7 +15,7 @@ fn tone(n: usize) ![]f32 {
 }
 
 fn fakeState() zonos.State {
-    return .{ .voices = &.{}, .silence = @splat(0), .default = null };
+    return .{ .config = .{ .buckets = @splat(1), .edges = @splat(@splat(0)) }, .voices = &.{}, .silence = @splat(0), .default = null };
 }
 
 /// Serves one ZONOS3 request and returns its status line and body; the caller frees the body.

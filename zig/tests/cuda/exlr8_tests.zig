@@ -69,6 +69,7 @@ pub fn run(gpu: Gpu) !void {
     try rig.get(out, &got);
     for (0..65536) |i| try check.expect(std.mem.readInt(u32, got[4 * i ..][0..4], .little) == @as(u32, @bitCast(ex.codec.e4m3Value(book.codes[i]))), "exlr8 weight of state {d}", .{i});
     check.pass("65536 states: the GPU's weights equal the reference codebook's E4M3 values bit for bit", .{});
+    try v4(gpu, &l.k, s);
     var bound: ref.Check = .{};
     var pairs: usize = 0;
     for (cases.cases, 0..) |c, i| {
@@ -85,6 +86,37 @@ pub fn run(gpu: Gpu) !void {
         check.pass("{s}: windows 1-16 byte-equal to rows alone and to the Metal kernels' frozen windows, at 1, 2 and 4 sets a job", .{c.name});
     }
     check.pass("{d} cases, {d} row/window pairs, {d} FP64 values; max error {e}, max {d:.4} of the bound", .{ cases.cases.len, pairs, bound.values, bound.max_error, bound.max_fraction });
+}
+
+fn v4(gpu: Gpu, k: *const cuda.exlr8.Kernels, s: cuda.Stream) !void {
+    inline for (std.meta.tags(ex.codec.Trellis.Book)) |book| {
+        for (1..13) |halves| {
+            const t = ex.codec.Trellis.init(@intCast(halves), book) catch continue;
+            for ([_]usize{ 4, 16 }) |blocks| {
+                const d = try cases.v4.Data.init(gpu.gpa, t, blocks);
+                defer d.deinit();
+                var rig: Rig = .{ .gpu = gpu };
+                defer rig.deinit();
+                const jobs: [1]ex.job.Job = .{d.job()};
+                const w = try rig.put(d.bytes);
+                const bases = try rig.put(d.bases);
+                const scales = try rig.put(d.scales);
+                const j = try rig.put(&jobs);
+                const x = try rig.put(d.x);
+                const y = try rig.zeros(16 * 128 * 4);
+                var expected: [16 * 128]f32 = undefined;
+                var actual: [16 * 128]f32 = undefined;
+                try d.reference(16, &expected);
+                for ([_]usize{ 1, 2, 4 }) |sets| for ([_]usize{ 1, 2, 3, 4, 8, 16 }) |rows| {
+                    try k.project(s, x, w, bases, scales, scales, j, 1, rowsArgs(rows, blocks * 128, 128, true), y, 0, sets);
+                    try s.synchronize();
+                    try rig.get(y, std.mem.sliceAsBytes(actual[0 .. rows * 128]));
+                    try check.sameBytes("EXLR8 v4 FP32 lane reference", std.mem.sliceAsBytes(expected[0 .. rows * 128]), std.mem.sliceAsBytes(actual[0 .. rows * 128]));
+                };
+            }
+        }
+    }
+    check.pass("v4: all66 width/book combinations, Qwen4 input widths, rows1-16, sets1/2/4 equal FP32 lane reference", .{});
 }
 
 fn windows(gpu: Gpu, k: *const cuda.exlr8.Kernels, s: cuda.Stream, d: cases.Data, sets: usize) !cases.Outputs {

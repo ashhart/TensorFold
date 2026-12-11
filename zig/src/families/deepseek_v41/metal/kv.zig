@@ -74,15 +74,26 @@ pub const Slot = struct {
 
     /// Every backbone layer's regions for positions [0, limit) and the taps, zeroed; the carry's scores start at -inf.
     pub fn init(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32) !Slot {
-        return make(a, device, c, limit, null);
+        return make(a, device, c, limit, null, 0);
+    }
+
+    /// As `init`, but only allocates window rings for `first_layer..` and KV pool/keys for sources referenced by them.
+    pub fn initTail(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32, first_layer: u32) !Slot {
+        return make(a, device, c, limit, null, first_layer);
     }
 
     /// As `init`, but each KV source's latents and keys are the shared pool's buffers; no positions until `bind`.
     pub fn initShared(a: std.mem.Allocator, device: mtl.Device, c: *const Config, shared: Shared) !Slot {
-        return make(a, device, c, 0, shared);
+        return make(a, device, c, 0, shared, 0);
     }
 
-    fn make(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32, shared: ?Shared) !Slot {
+    fn tailUsesSource(c: *const Config, first_layer: u32, layer: u32) bool {
+        if (first_layer == 0) return true;
+        for (first_layer..c.layers) |l| if (c.kvSource(@intCast(l)) == layer) return true;
+        return false;
+    }
+
+    fn make(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32, shared: ?Shared, first_layer: u32) !Slot {
         const regions = try a.alloc(Region, c.layers);
         errdefer a.free(regions);
         var made: usize = 0;
@@ -90,11 +101,11 @@ pub const Slot = struct {
         const opts = mtl.ResourceOptions.shared;
         for (regions, 0..) |*r, l| {
             const layer: u32 = @intCast(l);
-            const wbytes = 2 * @as(usize, windowSlots(c)) * c.head_dim * 2;
+            const wbytes = if (layer >= first_layer) 2 * @as(usize, windowSlots(c)) * c.head_dim * 2 else 256;
             r.* = .{ .window = try device.buffer(wbytes, opts), .owned = shared == null };
             made = l + 1;
             @memset(r.window.contents()[0..wbytes], 0);
-            if (!c.isKvSource(layer)) continue;
+            if (!c.isKvSource(layer) or !tailUsesSource(c, first_layer, layer)) continue;
             if (shared) |sh| {
                 r.pool = sh.pools[l] orelse return error.NoPoolBuffer;
                 r.keys = sh.keys[l] orelse return error.NoPoolBuffer;

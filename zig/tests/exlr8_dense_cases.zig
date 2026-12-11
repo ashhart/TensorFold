@@ -108,6 +108,8 @@ pub fn synthetic(c: Case, seed: u64) !Packed {
             m.data[0] = tensor(.f32, &.{ c.out, c.in }, scratch[0]);
         },
         .trellis => return error.TrellisHasItsOwnKernels,
+        // the v4 additions have their own synthetic cases: `tails` here and the qualification contract's
+        .int8, .fp8_b32, .row_trellis => return error.Exlr8SyntheticFormat,
     }
     const p = try pack(m);
     a.free(scratch[0]);
@@ -115,12 +117,92 @@ pub fn synthetic(c: Case, seed: u64) !Packed {
     return p;
 }
 
-/// Random fp32 input rows, about unit size.
+/// Random fp32 input rows, about unit size, then 128 zeros (a row of fewer than 128 inputs still fills a chunk view).
 pub fn inputs(n: usize, seed: u64) ![]f32 {
     var prng = std.Random.DefaultPrng.init(seed);
-    const x = try a.alloc(f32, rows_max * n);
-    for (x, 0..) |*v, i| v.* = if (i % 41 == 0) 0 else (prng.random().float(f32) - 0.5) * 3;
+    const x = try a.alloc(f32, rows_max * n + 128);
+    for (x[0 .. rows_max * n], 0..) |*v, i| v.* = if (i % 41 == 0) 0 else (prng.random().float(f32) - 0.5) * 3;
+    @memset(x[rows_max * n ..], 0);
     return x;
+}
+
+/// Int8 groups and FP8 b32 whose `in` ends in a partial 128-input chunk; the last input of each row is nonzero.
+pub const Tail = struct { name: []const u8, format: dense.Format, group: u8 = 0, out: usize, in: usize };
+pub const tails = [_]Tail{
+    .{ .name = "int8 g16 1x16", .format = .int8, .group = 16, .out = 1, .in = 16 },
+    .{ .name = "int8 g32 3x32", .format = .int8, .group = 32, .out = 3, .in = 32 },
+    .{ .name = "int8 g64 129x64", .format = .int8, .group = 64, .out = 129, .in = 64 },
+    .{ .name = "int8 g16 3x144", .format = .int8, .group = 16, .out = 3, .in = 144 },
+    .{ .name = "int8 g16 129x144", .format = .int8, .group = 16, .out = 129, .in = 144 },
+    .{ .name = "FP8 b32 1x1", .format = .fp8_b32, .out = 1, .in = 1 },
+    .{ .name = "FP8 b32 3x31", .format = .fp8_b32, .out = 3, .in = 31 },
+    .{ .name = "FP8 b32 129x33", .format = .fp8_b32, .out = 129, .in = 33 },
+    .{ .name = "FP8 b32 3x129", .format = .fp8_b32, .out = 3, .in = 129 },
+    .{ .name = "FP8 b32 129x129", .format = .fp8_b32, .out = 129, .in = 129 },
+};
+pub const TailPacked = struct {
+    bytes: []u8,
+    job: DenseJob,
+    m: dense.Matrix,
+    data: [2][]u8,
+    pub fn deinit(p: TailPacked) void {
+        a.free(p.bytes);
+        for (p.data) |d| a.free(d);
+    }
+};
+
+/// The case's matrix in the release layout, packed by the real packer as one replicated job.
+pub fn tail(t: Tail) !TailPacked {
+    const q = try a.alloc(u8, t.out * t.in);
+    errdefer a.free(q);
+    const int8 = t.format == .int8;
+    for (q, 0..) |*v, i| v.* = if (int8) @bitCast(@as(i8, @intCast(@as(i16, @intCast(i * 7 % 253)) - 126))) else @intCast(i * 5 % 126);
+    for (0..t.out) |o| q[o * t.in + t.in - 1] = if (int8) 0x75 else 0x41;
+    const n = if (int8) t.out * t.in / t.group * 2 else (t.out + 31) / 32 * ((t.in + 31) / 32);
+    const s = try a.alloc(u8, n);
+    errdefer a.free(s);
+    for (0..if (int8) n / 2 else n) |i| {
+        if (int8) std.mem.writeInt(u16, s[2 * i ..][0..2], @bitCast(@as(f16, 0.015625) * @as(f16, @floatFromInt(i % 9 + 1))), .little) else s[i] = @intCast(124 + i % 7);
+    }
+    var m: dense.Matrix = .{ .record = .{ .format = t.format, .out = t.out, .in = t.in, .k = 0, .side = .replicated, .channels = 0, .rotation = 0, .solve = 0, .group = t.group }, .data = undefined, .checksum = null };
+    m.data[0] = tensor(if (int8) .i8 else .u8, &.{ t.out, t.in }, q);
+    m.data[1] = if (int8) tensor(.f16, &.{ t.out, t.in / t.group }, s) else tensor(.u8, &.{ (t.out + 31) / 32, (t.in + 31) / 32 }, s);
+    try m.check();
+    var p = ex.pack.Pack.init(a);
+    defer p.deinit();
+    const linear = try p.linear(m, .{ 0, t.out }, .{ 0, t.in });
+    const bytes = try a.alloc(u8, p.bytes.items.len + 64);
+    @memset(bytes, 0);
+    @memcpy(bytes[0..p.bytes.items.len], p.bytes.items);
+    return .{ .bytes = bytes, .job = p.dense_jobs.items[linear.rows.job], .m = m, .data = .{ q, s } };
+}
+
+/// Rows alone (rows_max x out, f32) equal the lanes' FMA chains (inputs past `in` left out) and xor butterfly.
+pub fn laneEqual(m: dense.Matrix, x: []const f32, got: []const u8) !void {
+    const n = m.record.in;
+    const w = try a.alloc(f32, n);
+    defer a.free(w);
+    for (0..m.record.out) |o| {
+        try m.rows(o, 1, w);
+        for (0..rows_max) |r| {
+            var lanes: [32]f32 = @splat(0);
+            for (0..(n + 127) / 128) |c| for (0..32) |lane| for (0..4) |k| {
+                const i = 128 * c + 4 * lane + k;
+                if (i < n) lanes[lane] = @mulAdd(f32, w[i], x[r * n + i], lanes[lane]);
+            };
+            var step: usize = 16;
+            while (step != 0) : (step /= 2) {
+                const old = lanes;
+                for (0..32) |lane| lanes[lane] = old[lane] + old[lane ^ step];
+            }
+            const at = r * m.record.out + o;
+            const g: u32 = std.mem.readInt(u32, got[4 * at ..][0..4], .little);
+            if (g != @as(u32, @bitCast(lanes[0]))) {
+                std.debug.print("lane order mismatch row {d} out {d}: gpu {x} want {x}\n", .{ r, o, g, @as(u32, @bitCast(lanes[0])) });
+                return error.Exlr8LaneMismatch;
+            }
+        }
+    }
 }
 
 /// Checks a projection's rows alone against FP64 of x W (W the reference's fp32 decode, exact in f64).
@@ -196,6 +278,14 @@ pub fn digest(bytes: []const u8) [64]u8 {
     var d: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &d, .{});
     return std.fmt.bytesToHex(d, .lower);
+}
+
+test "every tail case packs with its partial final chunk" {
+    for (tails) |t| {
+        const p = try tail(t);
+        defer p.deinit();
+        try std.testing.expectEqual(@as(u32, @intCast(t.in)), p.job.ins);
+    }
 }
 
 test "every synthetic case packs into the release's shapes" {

@@ -134,6 +134,7 @@ pub const Embedder = struct {
         try e.k.norms.rms(s, e.y[4], .bf16, null, e.y[5], .bf16, t, vw, rms_eps);
         switch (w.proj) {
             .q => |p| switch (p) {
+                .x8, .bf => return error.GemmaESeriesImagesNotServed,
                 .a4 => |q| try e.k.affine.prompt(s, e.y[5], q, out, t),
                 .an => |q| try e.k.wide.prompt(s, e.y[5], q, out, t),
             },

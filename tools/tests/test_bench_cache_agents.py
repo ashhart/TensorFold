@@ -264,6 +264,20 @@ class CompareTests(unittest.TestCase):
         bad["completed_schedule"] = False
         self.assertFalse(compare.compare(self.a, bad)["qualified"])
 
+    def test_matching_receipts_with_wrong_schedule_cannot_pass(self):
+        for index, field, value in (
+            (0, "round", 1),
+            (0, "turn", 1),
+            (1, "conversation", "oneoff-00000001"),
+            (0, "kind", "one_off"),
+        ):
+            with self.subTest(field=field):
+                left, right = copy.deepcopy(self.a), copy.deepcopy(self.b)
+                for report in (left, right):
+                    report["rows"][index][field] = value
+                with self.assertRaisesRegex(ValueError, "^invalid_request_identity$"):
+                    compare.compare(left, right)
+
     def test_boolean_cached_tokens_and_invalid_time_are_not_valid_evidence(self):
         for field, value in (("cached_tokens", True), ("ttft_s", -1), ("ttft_s", float("nan"))):
             with self.subTest(field=field, value=str(value)):

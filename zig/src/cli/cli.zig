@@ -1,14 +1,19 @@
-//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`) and `log`.
+//! The tensorfold checkpoint subcommands (`models`, `info`, `pull`, `rm`, `plan`, `merge`, `tfq3`, `exl3`) and `log`.
 const std = @import("std");
 const models = @import("models.zig");
-const info = @import("info.zig");
-const pull = @import("pull.zig");
+/// The commands `tensorfold mcp` answers its tools with, and the cache helpers they share.
+pub const info = @import("info.zig");
+pub const pull = @import("pull.zig");
+pub const hub = @import("hub.zig");
 const plan = @import("plan.zig");
 const pull_exlr8 = @import("pull_exlr8.zig");
 const pull_tfq5 = @import("pull_tfq5.zig");
 const rm = @import("rm.zig");
 const tfq3 = @import("tfq3.zig");
+const exl3_quant = @import("exl3_quant.zig");
 const journal_log = @import("journal_log.zig");
+const setup_agents = @import("setup_agents.zig");
+const tune = @import("tune.zig");
 const lora_merge = @import("core").lora_merge;
 /// The checkpoints `models` lists, sized, for `tensorfold device`.
 pub const onDisk = models.onDisk;
@@ -19,25 +24,35 @@ const usage =
     \\usage: tensorfold models [--all] [--json]
     \\       tensorfold start [--yes] [--check] [--startup-timeout SECONDS]
     \\       tensorfold info MODEL [--context N] [--parallel N|auto]
-    \\       tensorfold info --hexagon FILE.gguf
+    \\       tensorfold info --hexagon FILE.gguf|DIR
     \\       tensorfold rm REPO[@REVISION] [--yes] [--dry-run]
     \\       tensorfold pull REPO[@REVISION]
     \\       tensorfold pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
-    \\       tensorfold pull REPO[@REVISION] --tfq5 PROFILE [--node R/N] --dir DIR
+    \\       tensorfold pull REPO[@REVISION] --tfq TIER|GIB [--node R/N] --dir DIR
+    \\                (tiers: ultra|pro|balanced|compact|micro, grades: 15..50 step 5, or RAM: 512g; --tfq5 alias)
     \\                (a gated or private REPO: set HF_TOKEN, or log in with `hf auth login`)
-    \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]...
+    \\       tensorfold plan MODEL [--memory-gb GIB] [--ram GB]... [--context N] [--parallel N|auto] [--prompt-cache-gib GIB]
     \\       tensorfold merge MODEL ADAPTER OUT
     \\       tensorfold merge DENSE ADAPTER OUT --quantize SHIPPED
     \\       tensorfold tfq3 MODEL [--out DIR] [--profile 4b|3.5b|3b] [--target-gib GB] [--fit auto|GB] [--native]
+    \\       tensorfold exl3 quant MODEL --out DIR [--bits 4|3.5|...] [--codebook mul1|mcg|inst3] [--hessians DIR]
+    \\       tensorfold exl3 inspect DIR
     \\       tensorfold log [list|show ID|follow] [PATH] [--json]   (the request journal, read-only)
+    \\       tensorfold setup <claude-code|cursor|codex|opencode|aider|cline> [--url URL] [--model MODEL] [--json]
+    \\       tensorfold tune --catalog|--show|--reset|--verify-profile PATH [--json]
     \\
 ;
+
+/// The cached checkpoints `models` lists, by repo id: a router's models when it has no config.
+pub const cachedRepos = @import("hub.zig").cachedRepos;
+/// One checkpoint's memory floor and weights as `info` computes them: a router's memory check.
+pub const memory = info.memory;
 
 /// True when argv starts with a checkpoint subcommand.
 pub fn wants(args: []const []const u8) bool {
     if (args.len == 0) return false;
     const cmd = args[0];
-    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "log");
+    return std.mem.eql(u8, cmd, "models") or std.mem.eql(u8, cmd, "info") or std.mem.eql(u8, cmd, "pull") or std.mem.eql(u8, cmd, "merge") or std.mem.eql(u8, cmd, "plan") or std.mem.eql(u8, cmd, "rm") or std.mem.eql(u8, cmd, "tfq3") or std.mem.eql(u8, cmd, "exl3") or std.mem.eql(u8, cmd, "log") or std.mem.eql(u8, cmd, "setup") or std.mem.eql(u8, cmd, "tune");
 }
 
 /// Runs a checkpoint subcommand; `argv` is argv[1..] as in cluster.cli.main.
@@ -108,16 +123,19 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
         }
         return journal_log.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
     }
+    if (std.mem.eql(u8, args[0], "tune")) {
+        return tune.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
     if (std.mem.eql(u8, args[0], "plan")) {
         const parsed = plan.parseArgs(a, args[1..]) orelse {
             try err.interface.writeAll(usage);
             return 2;
         };
         if (comptime !plan.supported) {
-            try err.interface.writeAll("tensorfold plan: this build has no CUDA engines, and plan answers for the CUDA admission budget\n");
+            try err.interface.writeAll("tensorfold plan: this build has no admission plan reader\n");
             return 2;
         }
-        return plan.run(a, init.io, &out.interface, env, parsed.model, .{ .mem_gb = parsed.mem_gb, .ram = parsed.ram });
+        return plan.run(a, init.io, &out.interface, env, parsed.model, .{ .mem_gb = parsed.mem_gb, .ram = parsed.ram, .start = parsed.start });
     }
     if (std.mem.eql(u8, args[0], "merge")) {
         const m = lora_merge.parseArgs(args[1..]) orelse {
@@ -128,6 +146,12 @@ pub fn main(init: std.process.Init, argv: []const [:0]const u8) !u8 {
     }
     if (std.mem.eql(u8, args[0], "tfq3")) {
         return tfq3.run(a, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
+    if (std.mem.eql(u8, args[0], "exl3")) {
+        return exl3_quant.run(init.gpa, init.io, &out.interface, &err.interface, env, args[1..]);
+    }
+    if (std.mem.eql(u8, args[0], "setup")) {
+        return setup_agents.run(args[1..], &out.interface, &err.interface);
     }
     const info_start = if (args.len >= 2) info.parseStart(args[2..]) else null;
     if (info_start == null) {
@@ -144,6 +168,13 @@ test "wants only the checkpoint subcommands" {
     try std.testing.expect(wants(&.{ "merge", "dense", "adapter", "out", "--quantize", "shipped" }));
     try std.testing.expect(wants(&.{ "rm", "Org/Flash@main", "--yes" }));
     try std.testing.expect(wants(&.{ "tfq3", "Qwen/Qwen3.8-27B" }));
+    try std.testing.expect(wants(&.{ "exl3", "inspect", "dir" }));
     try std.testing.expect(wants(&.{"log"}) and wants(&.{ "log", "show", "chatcmpl-a" }));
+    try std.testing.expect(wants(&.{ "setup", "claude-code" }));
+    try std.testing.expect(wants(&.{"tune"}) and wants(&.{ "tune", "--catalog" }));
     try std.testing.expect(!wants(&.{"run"}) and !wants(&.{}) and !wants(&.{"serve"}));
+}
+
+test {
+    _ = @import("pipeline_admission_test.zig");
 }

@@ -168,6 +168,29 @@ pub fn gatePlan(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Re
     e.dispatchGroups(mtl.Size.of((experts + 31) / 32 * ((rows + per - 1) / per), 1, 1), mtl.Size.of(1024, 1, 1));
 }
 
+/// Rows per threadgroup row-slice (`ga.rows_group`) and slice count for `tf_dsv41_route_gate_plan_256`.
+pub fn gatePlan256Split(rows: u32) struct { per: u32, row_groups: u32 } {
+    std.debug.assert(rows > 0 and rows <= 64);
+    const slices: u32 = if (rows <= 2) 1 else if (rows <= 16) 2 else @min(4, (rows + 7) / 8);
+    const per = (rows + slices - 1) / slices;
+    const row_groups = (rows + per - 1) / per;
+    return .{ .per = per, .row_groups = row_groups };
+}
+
+/// The 256-thread gate matvec, route and experts' plan in one launch (`1 <= rows <= 64`, `experts <= 512`).
+pub fn gatePlan256(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, r: Route, plan: [4]Ref, x: Ref, gate: Ref, sync: Ref, rows: u32, k: u32, experts: u32, topk: u32, scale: f32) void {
+    std.debug.assert(rows > 0 and rows <= 64 and experts <= 512);
+    e.setPipeline(pipe);
+    bind(e, &.{ r.logits, r.bias, r.bias_vl, r.image });
+    e.setValue(extern struct { rows: i32, topk: i32, scale: f32, eps: f32 }{ .rows = @intCast(rows), .topk = @intCast(topk), .scale = scale, .eps = 1e-20 }, 4);
+    for ([_]Ref{ r.picks, r.weights, plan[0], plan[1], plan[2], plan[3], x, gate }, 5..) |b, i| e.setBuffer(b.buf, b.off, i);
+    const split = gatePlan256Split(rows);
+    std.debug.assert(split.row_groups * split.per >= rows and (split.row_groups - 1) * split.per < rows);
+    e.setValue([2]u32{ k, split.per }, 13);
+    e.setBuffer(sync.buf, sync.off, 14);
+    e.dispatchGroups(mtl.Size.of((experts + 7) / 8 * split.row_groups, 1, 1), mtl.Size.of(256, 1, 1));
+}
+
 /// The index top-512 of scores [rows][width] (row stride `width`), counting visible[row] keys; selected [rows][512].
 pub fn topk512(pipe: mtl.Pipeline, e: mtl.ComputeEncoder, scores: Ref, visible: Ref, selected: Ref, rows: u32, width: u32) void {
     e.setPipeline(pipe);
@@ -202,4 +225,14 @@ test "mv refuses a zero rows, k or n by name; the wrapper's own zero rows return
     try std.testing.expectError(error.BadMvShape, mvk.check(.{ .k = 8, .n = 8, .rows = 0 }));
     try mvk.check(.{ .k = 8, .n = 8, .rows = 1 });
     try mvk.check(.{ .k = 8192, .n = 5120, .rows = 16 });
+}
+
+test "gatePlan256 row partition covers every row 1..64 without gaps or empty trailing slices" {
+    for (1..65) |r| {
+        const rows: u32 = @intCast(r);
+        const split = gatePlan256Split(rows);
+        try std.testing.expect(split.per > 0 and split.row_groups > 0);
+        try std.testing.expect(split.row_groups * split.per >= rows);
+        try std.testing.expect((split.row_groups - 1) * split.per < rows);
+    }
 }

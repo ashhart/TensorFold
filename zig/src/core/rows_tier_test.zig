@@ -75,3 +75,19 @@ test "rows tier: the free-memory floor drops cached real page payloads" {
     try x.f.snapshots().vtable.restore(&x.f, null, second);
     try t.expect(x.f.restored_ok);
 }
+
+test "rows tier: second sight never queues a repeatedly touched remote state" {
+    const x = try fixture.Fixture.open("remote-second-sight", .evicted, false, 1 << 20);
+    defer x.close();
+    x.r.second_sight.configured = true;
+    x.r.second_sight.enabled = true;
+    const remote = fixture.prompt(81);
+    x.s.keep_remote = true;
+    for (0..3) |_| try x.keep(&remote, 900);
+    try t.expectEqual(@as(usize, 0), x.r.queue.items.len);
+    try t.expectEqual(@as(usize, 0), x.r.states.items.len);
+    const native = fixture.prompt(82);
+    x.s.keep_remote = false;
+    for (0..3) |_| try x.keep(&native, 900);
+    try t.expect(x.r.queue.items.len > 0);
+}

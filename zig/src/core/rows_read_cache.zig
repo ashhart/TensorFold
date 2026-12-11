@@ -39,6 +39,25 @@ pub const Cache = struct {
         _ = c.room(gpa);
     }
 
+    /// Optional retained payload memory is admitted separately from bounded disk-copy staging.
+    pub fn allocate(c: *Cache, gpa: std.mem.Allocator, bytes: u64) ?[]u8 {
+        c.configure();
+        if (c.floor_bytes == 0 or !c.room(gpa)) return null;
+        if (bytes > std.math.maxInt(usize)) return null;
+        return gpa.alloc(u8, @intCast(bytes)) catch null;
+    }
+
+    /// Takes ownership only of a checked payload; pressure or duplicate keys release the admitted copy.
+    pub fn rememberOwned(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind, payload: []u8) void {
+        const key: Key = .{ .name = name, .kind = kind };
+        if (!c.room(gpa) or c.entries.contains(key)) {
+            gpa.free(payload);
+            return;
+        }
+        c.entries.put(gpa, key, .{ .payload = payload }) catch gpa.free(payload);
+        _ = c.room(gpa);
+    }
+
     pub fn invalidate(c: *Cache, gpa: std.mem.Allocator, name: chain.Name, kind: file.Kind) void {
         if (c.entries.fetchRemove(.{ .name = name, .kind = kind })) |old| gpa.free(old.value.payload);
     }

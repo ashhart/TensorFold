@@ -9,20 +9,23 @@ const lb = @import("qwen27_lanes.zig");
 const Metal = lb.Metal;
 const self = Metal.self;
 const slots = @import("qwen27_slots.zig");
+const gpu_ring_mod = @import("qwen27_gpu_ring.zig");
+const pair_mod = @import("qwen27_pair.zig");
 const Round = q.round_plan.Round;
 const Tree = q.dflash.selector.Tree;
 const max_streams = lb.max_streams;
 const batch_rows = lb.batch_rows;
 const max_rows = lb.max_rows;
 
-fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
-    try self(ptr).encodeArgmaxRange(e, 0, self(ptr).rows);
+fn encodeVerifyDrawTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
+    try gpu_ring_mod.State.encodeVerifyTail(ptr, e);
 }
 
 // -- the vtable ---------------------------------------------------------------------------------------------
 
 pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
     const b = self(ptr);
+    try pair_mod.refuseRequest(b.link, s); // before settle, dropRound, promoteDue and bind: nothing moved yet
     b.settle() catch {};
     b.dropRound();
     slots.promoteDue(b);
@@ -35,25 +38,91 @@ pub fn prefillFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!void {
 
 pub fn firstFn(ptr: *anyopaque, s: *lanes.Stream, position: u64) anyerror!u64 {
     const b = self(ptr);
-    _ = try b.slotFor(s);
+    try b.gpu_ring.drain();
+    const slot = try b.slotFor(s);
+    const vocab: u32 = @intCast(b.runner.model.config.vocab);
+    if (s.logprobs == null and b.runner.reduce == null and gpu_ring_mod.State.canDrawGpu(s, vocab)) {
+        return try gpu_ring_mod.State.drawFirstGpu(b, s, position);
+    }
     var token: [1]u32 = undefined;
+    if (b.runner.reduce != null) {
+        // the prompt's last chunk (head = .last) picked on both ranks: no second round, no unannounced exchange
+        try b.picked(0, 1, &token);
+        return b.push(token[0]);
+    }
     try b.draw(s, 0, 1, &.{position}, &token, &.{}, false); // a reply's first token: no count yet
+    try saveFirstRow(b, s, slot, token[0]);
     return b.push(token[0]);
 }
 
 pub fn firstMaskedFn(ptr: *anyopaque, s: *lanes.Stream, position: u64, mask: []const u32) anyerror!u64 {
     const b = self(ptr);
-    _ = try b.slotFor(s);
+    try b.gpu_ring.drain();
+    const slot = try b.slotFor(s);
     var token: [1]u32 = undefined;
     try b.draw(s, 0, 1, &.{position}, &token, mask, false);
+    try saveFirstRow(b, s, slot, token[0]);
     return b.push(token[0]);
+}
+
+/// The prompt's last row for a logprobs stream: the saved copy the first token was drawn from.
+pub fn firstRowFn(ptr: *anyopaque, s: *lanes.Stream) anyerror!lanes.LogprobRow {
+    const b = self(ptr);
+    if (b.runner.reduce != null) return error.LogprobsUnsupported;
+    const slot = try b.slotFor(s);
+    const saved = b.first_logits[slot] orelse return error.NoLogits;
+    return lanes.logprob.bf16Row(saved, b.first_pick[slot], s.logprobs orelse 0);
+}
+
+/// Keep the prompt's last logits row and the drawn token on the slot (a later round overwrites the frame).
+pub fn saveFirstRow(b: *Metal, s: *const lanes.Stream, slot: u32, token: u32) !void {
+    if (s.logprobs == null) return;
+    if (b.runner.reduce != null) return error.LogprobsUnsupported;
+    const logits = b.runner.model.frame.get(.logits);
+    const vocab: usize = @intCast(b.runner.model.config.vocab);
+    const words: [*]const u16 = @ptrCast(@alignCast(logits.buffer.contents() + logits.offset));
+    const keep = b.first_logits[slot] orelse try b.gpa.alloc(u16, vocab);
+    @memcpy(keep, words[0..vocab]);
+    b.first_logits[slot] = keep;
+    b.first_pick[slot] = token;
+}
+
+pub fn dropFirstRow(b: *Metal, slot: u32) void {
+    if (b.first_logits[slot]) |row| b.gpa.free(row);
+    b.first_logits[slot] = null;
 }
 
 pub fn queueFn(ptr: *anyopaque, s: *lanes.Stream, feed: be.Feed, position: u64) anyerror!u64 {
     const b = self(ptr);
-    try b.settle();
-    slots.promoteDue(b);
+    try b.settleRound();
+    if (b.draft) |d| try d.generation.settle();
+    if (b.promote_due) {
+        try b.gpu_ring.drain();
+        slots.promoteDue(b);
+    }
     const slot = try b.slotFor(s);
+    if (gpu_ring_mod.State.canAsyncQueue(b, s, slot)) {
+        const Step = struct {
+            b: *Metal,
+            s: *lanes.Stream,
+            feed: be.Feed,
+            position: u64,
+            slot: u32,
+            pub fn queued(c: @This()) anyerror!u64 {
+                return gpu_ring_mod.State.submitQueued(c.b, c.s, c.feed, c.position, c.slot);
+            }
+            pub fn sync(c: @This()) anyerror!u64 {
+                return stepSync(c.b, c.s, c.feed, c.position, c.slot);
+            }
+        };
+        return q.flight_fallback.queueOrStep(Step{ .b = b, .s = s, .feed = feed, .position = position, .slot = slot });
+    }
+    return stepSync(b, s, feed, position, slot);
+}
+
+/// The synchronous decode step: drain the flights, feed the token, draw the next one on this thread.
+fn stepSync(b: *Metal, s: *lanes.Stream, feed: be.Feed, position: u64, slot: u32) anyerror!u64 {
+    try b.gpu_ring.drain();
     const token = try b.value(feed);
     const before = b.runner.gpu_seconds;
     if (b.drafter(slot)) |d| try d.advance(token) else {
@@ -109,38 +178,69 @@ pub fn verifyFn(ptr: *anyopaque, windows: []const be.Window, out: []be.Verified)
     if (windows.len > 1) b.dropTree();
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
-    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.config.vocab));
+    // Ids are global on every rank (only the head's rows are split), so the round validates the whole vocabulary.
+    b.round = try Round.init(b.gpa, inputs[0..windows.len], @intCast(r.model.config.conv_kernel), r.slots, @intCast(r.model.shard.global.vocab));
     b.count = windows.len;
     errdefer b.dropRound();
     b.rows = total;
     if (b.pass_profile and windows.len == 1) std.log.info("q27_offer width={d} rows={d} tree_nodes={d} copy_rows={d}", .{ b.window, total, b.from_tree, total - 1 - b.from_tree });
     b.pens.clear(); // each penalized window's rows: the reply, its pending token, then the row's own path
     for (windows, b.round.?.firsts) |w, first| try b.pens.stageWindow(b.gpa, w, b.ids[first + 1 ..][0 .. w.rows() - 1], first);
-    const fused = windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
-    // every greedy window's rows from one argmax over the round; a sampled window draws on the host
-    var greedy = false;
-    for (windows) |w| greedy = greedy or (w.stream.sampling == null and w.masks.len == 0 and !w.stream.penalties.active());
-    const tail_argmax = r.model.config.looped and !fused and greedy and r.reduce == null;
+    const fused = b.link == null and windows.len == 1 and b.windows[0] == 0 and b.draft != null and total > 1 and windows[0].stream.sampling == null and windows[0].masks.len == 0 and b.pens.len() == 0;
+    // Supported GPU draws run in the forward CB tail; masked and penalized rows stay on host draw.
+    b.gpu_ring.plan = gpu_ring_mod.DrawPlan.build(windows, b.round.?.firsts, @intCast(r.model.config.vocab), total);
+    const tail_draw = !fused and r.reduce == null and b.gpu_ring.plan.active();
     std.debug.assert(r.tail == null);
-    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_argmax) r.tail = .{ .ptr = b, .encode = encodeArgmaxTail };
+    if (fused) r.tail = .{ .ptr = b, .encode = @import("qwen27_keep.zig").encodeTail } else if (tail_draw) r.tail = .{ .ptr = b, .encode = encodeVerifyDrawTail };
     defer r.tail = null;
     if (b.phase_trace) |t| @import("qwen27_phase_trace.zig").begin(t, windows, r.owned.items.len);
     var trace_complete = false;
     defer if (b.phase_trace) |t| t.end(trace_complete);
     if (b.phase_trace) |t| t.kind = .target;
     const before = r.gpu_seconds;
+    if (b.runner.reduce != null) {
+        // one greedy row a round; a draft round's parents ride .tree, its accepted path rides .commit
+        if (windows.len != 1) return error.CommandOutOfStep;
+        // A follower's local round (measure's timing windows) mirrors rank 0's on the seams alone.
+        if (b.link) |l| if (l.pair.rank == 0 and !b.timing) {
+            // A plain round advances (no tree): it rides .step. A drafted round rides .tree with its parents.
+            if (plain) {
+                if (total != 1) return error.CommandOutOfStep;
+                try l.step(inputs[0].slot, b.ids[0]);
+                b.pair_tree = false;
+            } else {
+                try l.tree(inputs[0].slot, inputs[0].ids, inputs[0].parents.?);
+                b.pair_tree = true;
+            }
+        };
+    }
     if (plain) try r.advance(&b.round.?, .all) else try r.verifyHead(&b.round.?, .all);
     if (b.phase_trace) |t| t.kind = .other;
     try @import("sensenova_features.zig").recordVerify(b, windows, inputs[0..windows.len]);
     for (windows) |w| slots.charge(b, w.stream, before); // a shared round counts whole in each reply
     b.advanced = plain;
     b.rows = total;
-    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (greedy and !tail_argmax) try b.argmaxRows(0, total);
+    if (fused) try @import("qwen27_keep.zig").finishPrefetch(b) else if (b.gpu_ring.plan.greedy_any and !tail_draw and b.runner.reduce == null) try @import("qwen27_keep.zig").argmaxRows(b, 0, total);
+    var any_lp = false;
+    for (windows, out) |w, o| any_lp = any_lp or w.stream.logprobs != null or o.rows.len > 0;
+    if (any_lp and r.reduce != null) return error.LogprobsUnsupported;
+    const lp_logits = if (any_lp) blk: {
+        const l = b.runner.model.frame.get(.logits);
+        const words: [*]const u16 = @ptrCast(@alignCast(l.buffer.contents() + l.offset));
+        break :blk words;
+    } else null;
     for (windows, out, b.round.?.firsts) |w, o, first| {
         const rows = w.rows();
         const pens = w.stream.penalties.active();
-        if (w.stream.sampling != null or w.masks.len > 0 or pens) try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens) else try b.picked(first, rows, o.sampled);
+        const all_gpu = (fused or tail_draw) and blk: {
+            for (0..rows) |r_i| if (!b.gpu_ring.plan.gpu_row[first + r_i]) break :blk false;
+            break :blk true;
+        };
+        if (all_gpu) try b.picked(first, rows, o.sampled) else try b.draw(w.stream, first, rows, w.positions, o.sampled, w.masks, pens);
         @memcpy(o.drafts, b.ids[first + 1 ..][0 .. rows - 1]);
+        if (o.rows.len == rows) for (o.rows, 0..) |*lp, i| {
+            lp.* = lanes.logprob.bf16Row(lp_logits.?[(first + i) * b.runner.model.config.vocab ..][0..@intCast(b.runner.model.config.vocab)], o.sampled[i], w.stream.logprobs orelse 0);
+        };
     }
     trace_complete = true;
     if (windows.len == 1) @memcpy(b.sampled[0..b.rows], out[0].sampled);
@@ -213,7 +313,12 @@ pub fn keepFn(ptr: *anyopaque, windows: []const be.Window, paths: []const []cons
 
 pub fn releaseFn(ptr: *anyopaque, s: *lanes.Stream) void {
     const b = self(ptr);
-    if (b.slotOf(s)) |slot| b.features_state.clearSlot(slot);
+    b.gpu_ring.drain() catch {};
+    if (b.slotOf(s)) |slot| {
+        b.features_state.clearSlot(slot);
+        dropFirstRow(b, slot);
+    }
     slots.endFill(b, s);
+    if (b.link) |l| if (b.slotOf(s)) |slot| l.end(slot);
     b.unbind(s);
 }

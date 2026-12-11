@@ -16,6 +16,7 @@ pub const Arena = struct {
     fill: std.ArrayList(usize) = .empty, // bytes handed out of each block
     first_open: usize = 0, // the first block with 4 KiB or more left
     total: usize = 0,
+    requests: ?*std.ArrayList(usize) = null, // host planning records the same allocation calls without device work
     pub const block_bytes: usize = 64 << 20;
 
     /// Device bytes the arena holds (blocks and own buffers), against `total` handed out.
@@ -27,6 +28,10 @@ pub const Arena = struct {
     }
 
     pub fn alloc(a: *Arena, bytes: usize) !u64 {
+        if (a.requests) |list| {
+            try list.append(a.gpa, bytes);
+            return 1;
+        }
         const n = std.mem.alignForward(usize, @max(bytes, 1), 256);
         if (n >= block_bytes) {
             try a.own.ensureUnusedCapacity(a.gpa, 1);
@@ -50,14 +55,39 @@ pub const Arena = struct {
         while (a.first_open < a.blocks.items.len and a.blocks.items[a.first_open].len - a.fill.items[a.first_open] < 4096) a.first_open += 1;
         return at;
     }
+    /// Additional device reservation for these requests, using the arena's existing first-fit block fills.
+    pub fn additional(a: *const Arena, sizes: []const usize) !u64 {
+        var fill: std.ArrayList(usize) = .empty;
+        defer fill.deinit(a.gpa);
+        try fill.appendSlice(a.gpa, a.fill.items);
+        var first = a.first_open;
+        var bytes: u64 = 0;
+        for (sizes) |size| {
+            const n = std.mem.alignForward(usize, @max(size, 1), 256);
+            if (n >= block_bytes) {
+                bytes += n;
+                continue;
+            }
+            var i = first;
+            while (i < fill.items.len and fill.items[i] + n > block_bytes) : (i += 1) {}
+            if (i == fill.items.len) {
+                try fill.append(a.gpa, 0);
+                bytes += block_bytes;
+            }
+            fill.items[i] += n;
+            while (first < fill.items.len and block_bytes - fill.items[first] < 4096) first += 1;
+        }
+        return bytes;
+    }
+
     pub fn upload(a: *Arena, bytes: []const u8) !u64 {
         const at = try a.alloc(bytes.len);
-        try check(a.d, a.d.api.cuMemcpyHtoD_v2(at, bytes.ptr, bytes.len));
+        if (a.requests == null) try check(a.d, a.d.api.cuMemcpyHtoD_v2(at, bytes.ptr, bytes.len));
         return at;
     }
     pub fn zeros(a: *Arena, bytes: usize) !u64 {
         const at = try a.alloc(bytes);
-        try check(a.d, a.d.api.cuMemsetD8_v2(at, 0, std.mem.alignForward(usize, @max(bytes, 1), 256)));
+        if (a.requests == null) try check(a.d, a.d.api.cuMemsetD8_v2(at, 0, std.mem.alignForward(usize, @max(bytes, 1), 256)));
         return at;
     }
     pub fn deinit(a: *Arena) void {

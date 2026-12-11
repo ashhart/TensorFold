@@ -27,7 +27,7 @@ pub const Kernels = struct {
     mlp: cuda_mlp.Kernels,
     embed: cuda.embed_rows.EmbedRows,
 
-    pub fn load(ctx: *const cuda.Context) !Kernels {
+    pub fn load(ctx: *const cuda.Context, stored: names.Stored) !Kernels {
         const d = ctx.d;
         var hc = try cuda_hc.Hc.load(d);
         errdefer hc.unload();
@@ -37,7 +37,7 @@ pub const Kernels = struct {
         errdefer mla.unload();
         var rope = try cuda.mla.Mla.load(d);
         errdefer rope.unload();
-        var mlp = try cuda_mlp.Kernels.load(ctx);
+        var mlp = try cuda_mlp.Kernels.load(ctx, stored);
         errdefer mlp.deinit();
         const embed = try cuda.embed_rows.EmbedRows.load(d);
         return .{ .hc = hc, .ihc = ihc, .mla = mla, .rope = rope, .mlp = mlp, .embed = embed };

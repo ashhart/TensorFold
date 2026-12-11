@@ -1,6 +1,15 @@
 //! Copy proposals from a stream's own context (Python SuffixLookupProposer) behind a small proposer interface.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const json_copy = @import("json_copy.zig");
+
+/// Optional text-level codec for shadow suffix copies (valid while the proposer lives).
+pub const TextCodec = struct {
+    ctx: *anyopaque,
+    decode: *const fn (ctx: *anyopaque, gpa: Allocator, ids: []const u32) anyerror![]u8,
+    encode: *const fn (ctx: *anyopaque, gpa: Allocator, text: []const u8) anyerror![]u32,
+    piece: ?*const fn (ctx: *anyopaque, id: u32) ?[]const u8 = null,
+};
 
 /// What the round loop asks of a proposer: a copied continuation, its evidence, and how it fared.
 pub const Proposer = struct {
@@ -59,6 +68,12 @@ pub const Params = struct {
     silence_rounds: i64 = 16,
     window: usize = 4,
     confident_match: i64 = 24,
+    codec: ?TextCodec = null,
+    prompt_len: usize = 0,
+    /// Earlier positions of the query n-gram a lookup compares, newest first (0: all of them).
+    max_scan: usize = 0,
+    /// Chain index (newest pos + prev link) vs per-n-gram list; both give the same proposals.
+    chain: bool = true,
 };
 
 /// Continuations backed by enough matching context; silent for `silence_rounds` asks (not rounds) after rejections.
@@ -66,6 +81,8 @@ pub const SuffixLookup = struct {
     gpa: Allocator,
     params: Params,
     index: std.AutoHashMapUnmanaged(Key, std.ArrayList(u32)) = .empty,
+    head: std.AutoHashMapUnmanaged(Key, u32) = .empty, // chain: each n-gram's newest position
+    prev: std.ArrayList(u32) = .empty, // chain: a position's previous position of the same n-gram (none: maxInt)
     indexed: usize = 0,
     last_key: Key = undefined,
     recent: std.ArrayList(i64) = .empty,
@@ -79,18 +96,23 @@ pub const SuffixLookup = struct {
     last_match: i64 = 0,
     last_confident: bool = false,
     last_end: usize = 0, // the history index the last match's continuation starts at
+    last_source: enum { none, raw, json } = .none,
+    json: json_copy.JsonCopy,
 
     pub fn init(gpa: Allocator, params: Params) !SuffixLookup {
         if (params.ngram < 1 or params.ngram > max_ngram) return error.BadNgram;
         if (params.min_match < @as(i64, @intCast(params.ngram))) return error.MinMatchBelowNgram;
         var p = params;
         p.window = @max(1, p.window);
-        return .{ .gpa = gpa, .params = p };
+        return .{ .gpa = gpa, .params = p, .json = .init(gpa) };
     }
 
     pub fn deinit(s: *SuffixLookup) void {
+        s.json.deinit();
         s.clearIndex();
         s.index.deinit(s.gpa);
+        s.head.deinit(s.gpa);
+        s.prev.deinit(s.gpa);
         s.recent.deinit(s.gpa);
         s.out.deinit(s.gpa);
     }
@@ -130,6 +152,8 @@ pub const SuffixLookup = struct {
         var it = s.index.valueIterator();
         while (it.next()) |list| list.deinit(s.gpa);
         s.index.clearRetainingCapacity();
+        s.head.clearRetainingCapacity();
+        s.prev.clearRetainingCapacity();
     }
 
     fn keyAt(s: *const SuffixLookup, context: []const u32, end: usize) Key {
@@ -142,6 +166,18 @@ pub const SuffixLookup = struct {
     fn extend(s: *SuffixLookup, context: []const u32) !void {
         const n = s.params.ngram;
         var position = @max(s.indexed, n - 1);
+        if (s.params.chain) {
+            if (s.prev.items.len < position) try s.prev.appendNTimes(s.gpa, none, position - s.prev.items.len);
+            try s.head.ensureUnusedCapacity(s.gpa, @intCast(context.len - @min(context.len, position)));
+            try s.prev.ensureTotalCapacity(s.gpa, context.len);
+            while (position < context.len) : (position += 1) {
+                const got = s.head.getOrPutAssumeCapacity(s.keyAt(context, position + 1));
+                s.prev.appendAssumeCapacity(if (got.found_existing) got.value_ptr.* else none);
+                got.value_ptr.* = @intCast(position);
+            }
+            s.indexed = context.len;
+            return;
+        }
         while (position < context.len) : (position += 1) {
             const got = try s.index.getOrPut(s.gpa, s.keyAt(context, position + 1));
             if (!got.found_existing) got.value_ptr.* = .empty;
@@ -155,36 +191,33 @@ pub const SuffixLookup = struct {
         return s.proposeAfter(history, &.{}, max_draft);
     }
 
-    /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
-    pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+    const RawMatch = struct { len: i64 = 0, end: usize = 0, count: usize = 0 };
+
+    fn matchRaw(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) !RawMatch {
         const n = s.params.ngram;
-        s.out.clearRetainingCapacity();
-        s.last_match = 0;
-        s.last_confident = false;
-        const changed = s.indexed > history.len or (s.indexed != 0 and !std.mem.eql(u32, &s.keyAt(history, s.indexed), &s.last_key));
-        if (changed) {
-            s.clearIndex();
-            s.indexed = 0;
-        }
-        if (max_draft <= 0 or history.len < n + 1) return s.out.items;
+        if (history.len < n + 1) return .{};
         if (s.silent_for > 0) {
             s.silent_for -= 1;
             s.silenced_rounds += 1;
-            return s.out.items;
+            return .{};
         }
         try s.extend(history);
         s.last_key = s.keyAt(history, s.indexed);
         const len = std.math.add(usize, history.len, tail.len) catch return error.ContextTooLong;
         var key: Key = @splat(0xFFFF_FFFF);
         for (key[0..n], len - n..) |*k, i| k.* = joined(history, tail, i);
-        const positions = (s.index.get(key) orelse return s.out.items).items;
+        var cursor: Cursor = if (s.params.chain)
+            .{ .chain = .{ .at = s.head.get(key) orelse return .{}, .prev = s.prev.items } }
+        else
+            .{ .list = .{ .left = (s.index.get(key) orelse return .{}).items } };
         var best_end: usize = 0;
         var best_len: i64 = 0;
-        var i = positions.len;
-        while (i > 0) {
-            i -= 1;
-            const end: usize = positions[i] + 1;
+        var scanned: usize = 0;
+        while (cursor.next()) |at| {
+            const end: usize = at + 1;
             if (end >= history.len) continue;
+            if (s.params.max_scan != 0 and scanned == s.params.max_scan) break; // positions compared, newest first
+            scanned += 1;
             var length: i64 = 0;
             while (length < s.params.max_extension and length < end and history[end - 1 - @as(usize, @intCast(length))] == joined(history, tail, len - 1 - @as(usize, @intCast(length)))) length += 1;
             if (length > best_len) {
@@ -193,18 +226,90 @@ pub const SuffixLookup = struct {
                 if (length >= s.params.max_extension) break;
             }
         }
-        s.last_match = best_len;
-        s.last_end = best_end;
-        if (best_len < s.params.min_match) return s.out.items;
-        s.last_confident = best_len >= s.params.confident_match;
-        const count = @min(history.len - best_end, @as(usize, @intCast(max_draft)));
-        try s.out.appendSlice(s.gpa, history[best_end..][0..count]);
-        if (s.out.items.len > 0) {
-            s.proposals += 1;
-            s.proposed_tokens += @intCast(s.out.items.len);
+        const count = if (best_len >= s.params.min_match) @min(history.len - best_end, @as(usize, @intCast(max_draft))) else 0;
+        return .{ .len = best_len, .end = best_end, .count = count };
+    }
+
+    /// Match history followed by a drafted tail; only history supplies candidates and copied tokens.
+    pub fn proposeAfter(s: *SuffixLookup, history: []const u32, tail: []const u32, max_draft: i64) ![]const u32 {
+        const n = s.params.ngram;
+        s.out.clearRetainingCapacity();
+        s.last_match = 0;
+        s.last_confident = false;
+        s.last_end = 0;
+        s.last_source = .none;
+        const changed = s.indexed > history.len or (s.indexed != 0 and !std.mem.eql(u32, &s.keyAt(history, s.indexed), &s.last_key));
+        if (changed) {
+            s.clearIndex();
+            s.indexed = 0;
+            s.json.deinit();
+            s.json = .init(s.gpa);
         }
+        if (max_draft <= 0) return s.out.items;
+        const raw = try s.matchRaw(history, tail, max_draft);
+        const want_len: usize = @intCast(max_draft);
+        if (raw.count >= want_len and raw.len >= s.params.confident_match) return s.emitRaw(history, raw);
+        if (s.params.codec) |codec| {
+            const prompt_end = @min(s.params.prompt_len, history.len);
+            if (!s.json.built and s.json.checkCue(codec, history, tail, prompt_end)) {
+                s.json.build(codec, history[0..prompt_end], n);
+            }
+            if (s.json.built) {
+                const jm = s.json.match(history, tail, n, s.params.min_match, s.params.max_extension);
+                if (jm.len >= s.params.min_match and (raw.count == 0 or jm.len > raw.len)) {
+                    const count = @min(s.json.tokens.len - jm.end, want_len);
+                    if (count > 0) {
+                        try s.out.appendSlice(s.gpa, s.json.tokens[jm.end..][0..count]);
+                        s.last_source = .json;
+                        s.last_match = jm.len;
+                        s.last_confident = jm.len >= s.params.confident_match;
+                        s.last_end = @min(jm.end, prompt_end);
+                        s.proposals += 1;
+                        s.proposed_tokens += @intCast(count);
+                        return s.out.items;
+                    }
+                }
+            }
+        }
+        return s.emitRaw(history, raw);
+    }
+
+    fn emitRaw(s: *SuffixLookup, history: []const u32, raw: RawMatch) ![]const u32 {
+        s.last_match = raw.len;
+        s.last_end = raw.end;
+        if (raw.count == 0) return s.out.items;
+        s.last_source = .raw;
+        s.last_confident = raw.len >= s.params.confident_match;
+        try s.out.appendSlice(s.gpa, history[raw.end..][0..raw.count]);
+        s.proposals += 1;
+        s.proposed_tokens += @intCast(raw.count);
         return s.out.items;
     }
+
+    const none = std.math.maxInt(u32);
+
+    /// An n-gram's earlier positions, newest first: the chain's links, or the list read backwards.
+    const Cursor = union(enum) {
+        chain: struct { at: u32, prev: []const u32 },
+        list: struct { left: []const u32 },
+
+        fn next(c: *Cursor) ?u32 {
+            switch (c.*) {
+                .chain => |*x| {
+                    if (x.at == none) return null;
+                    const at = x.at;
+                    x.at = x.prev[at];
+                    return at;
+                },
+                .list => |*x| {
+                    if (x.left.len == 0) return null;
+                    const at = x.left[x.left.len - 1];
+                    x.left = x.left[0 .. x.left.len - 1];
+                    return at;
+                },
+            }
+        }
+    };
 
     fn joined(history: []const u32, tail: []const u32, i: usize) u32 {
         return if (i < history.len) history[i] else tail[i - history.len];
@@ -214,6 +319,10 @@ pub const SuffixLookup = struct {
         s.judged_tokens += proposed;
         s.accepted_tokens += accepted;
         if (proposed <= 0) return;
+        if (s.last_source == .json) {
+            s.json.observe(proposed, accepted, s.params.window, s.params.silence_rounds);
+            return;
+        }
         try s.recent.append(s.gpa, accepted);
         if (s.recent.items.len > s.params.window) {
             const drop = s.recent.items.len - s.params.window;
@@ -226,6 +335,41 @@ pub const SuffixLookup = struct {
         }
     }
 };
+
+test "suffix lookup: the chain index proposes what the list index does, ask by ask; max_scan stops the walk early" {
+    const gpa = std.testing.allocator;
+    var chain = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 4 });
+    defer chain.deinit();
+    var list = try SuffixLookup.init(gpa, .{ .ngram = 3, .min_match = 4, .chain = false });
+    defer list.deinit();
+    var history: [3000]u32 = undefined;
+    var x: u32 = 12345;
+    for (&history, 0..) |*t, i| {
+        x = x *% 1103515245 +% 12345;
+        // a small vocabulary with repeated passages: copies of every length
+        t.* = if (i > 600 and (x >> 20) % 3 == 0) history[i - 517] else (x >> 16) % 11;
+    }
+    var asks: usize = 0;
+    var end: usize = 8;
+    while (end <= history.len) : (end += 7) {
+        const a = try chain.propose(history[0..end], 12);
+        const b = try list.propose(history[0..end], 12);
+        try std.testing.expectEqualSlices(u32, b, a);
+        try std.testing.expectEqual(list.last_match, chain.last_match);
+        try std.testing.expectEqual(list.last_end, chain.last_end);
+        if (a.len > 0) asks += 1;
+    }
+    try std.testing.expect(asks > 50);
+    var capped = try SuffixLookup.init(gpa, .{ .ngram = 2, .min_match = 2, .max_scan = 1 });
+    defer capped.deinit();
+    // newest [1, 2] at 6 matches 2 back; older at 2 matches 3: max_scan=1 keeps newest
+    const ctx2 = [_]u32{ 0, 1, 2, 3, 8, 1, 2, 4, 0, 1, 2 };
+    const got = try capped.propose(&ctx2, 1);
+    try std.testing.expectEqualSlices(u32, &.{4}, got);
+    var full = try SuffixLookup.init(gpa, .{ .ngram = 2, .min_match = 2 });
+    defer full.deinit();
+    try std.testing.expectEqualSlices(u32, &.{3}, try full.propose(&ctx2, 1));
+}
 
 test "suffix lookup copies the continuation after a repeated n-gram" {
     const gpa = std.testing.allocator;

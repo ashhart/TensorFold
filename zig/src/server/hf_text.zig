@@ -12,7 +12,6 @@ const Allocator = std.mem.Allocator;
 const files = @import("hf_text_files.zig");
 const readJson = files.readJson;
 const readEosJson = files.readEosJson;
-const openTokenizer = files.openTokenizer;
 const specialsOf = files.specialsOf;
 
 const clear_thinking_env = "TF_GLM_CLEAR_THINKING";
@@ -29,12 +28,32 @@ pub fn schemaPrompt(value: ?[]const u8) !bool {
     return @import("sys").environment.value(bool, "TF_DSV41_SCHEMA_PROMPT", value, true);
 }
 
+/// Shared model/generation EOS plus the tokenizer's declared chat end, the tokens a reply stops on.
+pub fn eosIdsFor(a: Allocator, tok: *const tokenizer.Tokenizer, model: std.json.Value, generation: std.json.Value, config: std.json.Value, vocab: usize) ![]const u32 {
+    const bound = try tokenizer.eos.vocabulary(model, vocab);
+    const ids = try tokenizer.eos.resolve(a, model, generation, bound);
+    defer a.free(ids);
+    var out: std.ArrayList(u32) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, ids);
+    if (config == .object) if (config.object.get("eos_token")) |e| {
+        const piece = switch (e) {
+            .string => |value| value,
+            .object => |o| if (o.get("content")) |c| (if (c == .string) c.string else "") else "",
+            else => "",
+        };
+        if (tok.specialTokenId(piece)) |id| try tokenizer.eos.appendId(a, &out, id, bound);
+    };
+    return out.toOwnedSlice(a);
+}
+
 pub const HfText = struct {
     gpa: Allocator,
     arena: std.heap.ArenaAllocator,
     tok: tokenizer.Tokenizer,
     native_kimi: ?*KimiText = null,
     source: []const u8 = "",
+    release_tokenizer_json: ?[]const u8 = null,
     native_deepseek: bool = false,
     native_inkling2: bool = false,
     schema_prompt: bool = true, // TF_DSV41_SCHEMA_PROMPT: response_format's schema as the encoder's ``## Response Format``
@@ -71,11 +90,9 @@ pub const HfText = struct {
             };
             return t;
         };
-        var read: []const u8 = dir;
-        t.tok = openTokenizer(io, a, gpa, try @import("zonos_request").release.tokenizerAt(a, io, dir), &read) catch |e| {
-            problem.* = try std.fmt.allocPrint(pa, "cannot read {s}/tokenizer.json ({s})", .{ read, @errorName(e) });
-            return error.Load;
-        };
+        const opened = try files.openTextTokenizer(io, a, gpa, try @import("zonos_request").release.tokenizerAt(a, io, dir), dir, probe, pa, problem);
+        t.tok = opened.tok;
+        t.release_tokenizer_json = if (opened.release) |b| b.json else null;
         errdefer t.tok.deinit();
         // each request renders its chat up to three times, and a chat's earlier messages come back every turn
         t.tok.memo = try tokenizer.Memo.create(std.heap.smp_allocator, 64 << 20);
@@ -101,8 +118,8 @@ pub const HfText = struct {
             return error.Load;
         };
         if (model_config == .object) if (model_config.object.get("model_type")) |kind| {
-            // the Inkling 2 family's two model types (families/inkling2/config.zig): Small's and Mini's looped one
-            t.native_inkling2 = template_override == null and kind == .string and
+            // Inkling 2's model types (families/inkling2/config.zig): an override keeps the model's reply blocks
+            t.native_inkling2 = kind == .string and
                 (std.mem.eql(u8, kind.string, "inkling2") or std.mem.eql(u8, kind.string, "inkling2_loop"));
             t.native_deepseek = template_override == null and kind == .string and
                 (std.mem.eql(u8, kind.string, "deepseek_v4") or std.mem.eql(u8, kind.string, "deepseek_v41"));
@@ -135,6 +152,9 @@ pub const HfText = struct {
             };
             t.overridden = true;
         } else try t.readTemplates(io, a, dir, config);
+        if (template_override == null and t.source.len == 0) if (opened.release) |b| {
+            t.source = b.jinja;
+        };
         if (template_override == null) t.source = @import("hf_text_parse.zig").builtIn(model_config, t.source) orelse t.source;
         // DeepSeek-V4.x releases ship encoding.py, not Jinja: a checkpoint's Jinja is a third party's (--chat-template)
         if (t.native_deepseek) {
@@ -172,57 +192,14 @@ pub const HfText = struct {
 
     /// chat_template.jinja, else chat_template.json, else tokenizer_config.json's (named: "default", and "tool_use").
     fn readTemplates(t: *HfText, io: std.Io, a: Allocator, dir: []const u8, config: std.json.Value) !void {
-        const jinja = try std.fs.path.join(a, &.{ dir, "chat_template.jinja" });
-        if (std.Io.Dir.cwd().readFileAlloc(io, jinja, a, .limited(16 << 20))) |s| {
-            t.source = s;
-            return;
-        } else |_| {}
-        const sidecar = readJson(io, a, dir, "chat_template.json");
-        if (sidecar == .object) if (sidecar.object.get("chat_template")) |s| if (s == .string) {
-            t.source = s.string;
-            return;
-        };
-        if (config != .object) return;
-        const found = config.object.get("chat_template") orelse return;
-        switch (found) {
-            .string => |s| t.source = s,
-            .array => |list| for (list.items) |entry| {
-                if (entry != .object) continue;
-                const name = entry.object.get("name") orelse continue;
-                const body = entry.object.get("template") orelse continue;
-                if (name != .string or body != .string) continue;
-                if (std.mem.eql(u8, name.string, "default")) t.source = body.string;
-                if (std.mem.eql(u8, name.string, "tool_use")) t.tool_source = body.string;
-            },
-            .object => |o| {
-                if (o.get("default")) |d| if (d == .string) {
-                    t.source = d.string;
-                };
-                if (o.get("tool_use")) |d| if (d == .string) {
-                    t.tool_source = d.string;
-                };
-            },
-            else => {},
-        }
+        const found = files.templates(io, a, dir, config);
+        t.source = found.source;
+        t.tool_source = found.tool_source;
     }
 
     /// Shared model/generation EOS, plus the tokenizer's chat end when declared.
     fn eosIds(t: *HfText, a: Allocator, model: std.json.Value, generation: std.json.Value, config: std.json.Value, vocab: usize) ![]const u32 {
-        const bound = try tokenizer.eos.vocabulary(model, vocab);
-        const ids = try tokenizer.eos.resolve(a, model, generation, bound);
-        defer a.free(ids);
-        var out: std.ArrayList(u32) = .empty;
-        errdefer out.deinit(a);
-        try out.appendSlice(a, ids);
-        if (config == .object) if (config.object.get("eos_token")) |e| {
-            const piece = switch (e) {
-                .string => |value| value,
-                .object => |o| if (o.get("content")) |c| (if (c == .string) c.string else "") else "",
-                else => "",
-            };
-            if (t.tok.specialTokenId(piece)) |id| try tokenizer.eos.appendId(a, &out, id, bound);
-        };
-        return out.toOwnedSlice(a);
+        return eosIdsFor(a, &t.tok, model, generation, config, vocab);
     }
 
     /// The tokens ``add_special_tokens`` adds: TemplateProcessing's single template, or Bert and Roberta's cls and sep.
@@ -276,7 +253,7 @@ pub const HfText = struct {
 
     pub fn text(t: *HfText) model_text.Text {
         if (t.native_kimi) |kimi| return kimi.text();
-        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2, .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
+        return .{ .native_deepseek = t.native_deepseek and t.compiled == null, .native_inkling2 = t.native_inkling2, .native_ernie = @import("hf_marks.zig").ernieActive(&t.tok), .deferred_native = @import("deferred_tools.zig").native(if (t.tool_source.len > 0) t.tool_source else t.source), .ctx = t, .vtable = &.{
             .encode = encodeFn,
             .decode = decodeFn,
             .token_id = tokenIdFn,
@@ -286,8 +263,10 @@ pub const HfText = struct {
             .added = addedFn,
             .render = renderFn,
             .template_source = sourceFn,
+            .template_parts = partsFn,
             .special = specialFn,
             .token_bytes = tokenBytesFn,
+            .token_piece = tokenPieceFn,
             .encode_plain = encodePlainFn,
             .encode_masked = encodeMaskedFn,
         } };
@@ -313,7 +292,7 @@ pub const HfText = struct {
 
     fn encodeFn(ctx: *anyopaque, a: Allocator, s: []const u8, add_special: bool) model_text.Error![]u32 {
         const t = self(ctx);
-        const ids = t.tok.encode(a, if (@import("hf_hy4.zig").active(&t.tok)) @import("hf_hy4.zig").spelling(s) orelse s else s) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Template;
+        const ids = t.tok.encode(a, @import("hf_marks.zig").spelled(&t.tok, s)) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.Template;
         if (!add_special or (t.prefix.len == 0 and t.suffix.len == 0)) return ids;
         return std.mem.concat(a, u32, &.{ t.prefix, ids, t.suffix });
     }
@@ -336,11 +315,11 @@ pub const HfText = struct {
     }
 
     fn decodeFn(ctx: *anyopaque, a: Allocator, ids: []const u32) Allocator.Error![]u8 {
-        return @import("hf_hy4.zig").mapped(&self(ctx).tok, a, self(ctx).tok.decode(a, ids, false) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else a.dupe(u8, "\u{fffd}"));
+        return @import("hf_marks.zig").mapped(&self(ctx).tok, a, self(ctx).tok.decode(a, ids, false) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else a.dupe(u8, "\u{fffd}"));
     }
 
     fn tokenIdFn(ctx: *anyopaque, piece: []const u8) ?u32 {
-        return self(ctx).tok.specialTokenId(if (@import("hf_hy4.zig").active(&self(ctx).tok)) @import("hf_hy4.zig").spelling(piece) orelse piece else piece);
+        return self(ctx).tok.specialTokenId(@import("hf_marks.zig").spelled(&self(ctx).tok, piece));
     }
 
     fn tokenStringFn(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error![]u8 {
@@ -350,6 +329,9 @@ pub const HfText = struct {
 
     fn tokenBytesFn(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 {
         return self(ctx).tok.tokenBytes(a, id) catch |e| if (e == error.OutOfMemory) error.OutOfMemory else null;
+    }
+    fn tokenPieceFn(ctx: *anyopaque, id: u32) ?[]const u8 {
+        return self(ctx).tok.id_to_token.get(id);
     }
 
     fn vocabFn(ctx: *anyopaque) u32 {
@@ -362,14 +344,20 @@ pub const HfText = struct {
 
     fn sourceFn(ctx: *anyopaque) []const u8 {
         const t = self(ctx);
-        const source = if (t.native_deepseek and t.compiled == null) "enable_thinking thinking_mode reasoning_effort [\"none\", \"minimal\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] " ++ dsv41.BOS ++ dsv41.USER ++ dsv41.ASSISTANT ++ dsv41.CALLS_OPEN else t.source;
+        const source = partsFn(ctx)[0];
         return if (t.tool_source.len > 0) std.mem.concat(t.arena.allocator(), u8, &.{ source, " ", t.tool_source }) catch source else source;
+    }
+    /// Every template a render may choose, default then tool_use, as held: nothing allocated.
+    fn partsFn(ctx: *anyopaque) [2][]const u8 {
+        const t = self(ctx);
+        return .{ if (t.native_deepseek and t.compiled == null) "enable_thinking thinking_mode reasoning_effort [\"none\", \"minimal\", \"low\", \"medium\", \"high\", \"xhigh\", \"max\"] " ++ dsv41.BOS ++ dsv41.USER ++ dsv41.ASSISTANT ++ dsv41.CALLS_OPEN else t.source, t.tool_source };
     }
 
     /// What renders chat, for the start-up line: an operator sees when a checkpoint's own Jinja goes unused.
     pub fn renderer(t: *const HfText) []const u8 {
         if (t.native_deepseek) return if (t.unread_template) "the DeepSeek-V4.x encoder (encoding.py); the checkpoint's own chat template is not used, --chat-template FILE uses it" else "the DeepSeek-V4.x encoder (encoding.py)";
         if (t.overridden) return "the --chat-template file";
+        if (t.release_tokenizer_json != null) return "the Qwen4 Ultra release assets or checkpoint override";
         return if (t.source.len > 0 or t.tool_source.len > 0) "the checkpoint's" else "none: chat requests are refused, completion prompts are served";
     }
 

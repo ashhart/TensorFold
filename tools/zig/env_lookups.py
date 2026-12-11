@@ -18,6 +18,7 @@ WRAPPERS = (
     ("zig/src/cuda/priority_copies.zig", "read", 0, "public"),
     ("zig/src/cuda/sm120_test_override.zig", "select", 0, "public"),
     ("zig/src/fabric/stage/config.zig", "lookup", 1, (("zig/src/fabric/stage/config.zig", r"(?<![\w.])get\.lookup\(", 0),)),
+    ("zig/src/fabric/stage/config.zig", "setting", 1, "file"),
     ("zig/src/fabric/tp/config.zig", "envGet", 0, (("zig/src/fabric/tp/config.zig", r"(?<![\w.])(?:envGet|get)\(", 0),)),
     ("zig/src/fabric/tp/config.zig", "int", 2, "file"),
     ("zig/src/fabric/tp/config.zig", "seconds", 1, "file"),
@@ -89,46 +90,79 @@ VALUES = (("value", 1), ("parse", 0), ("path", 0), ("check", 0), ("range", 0))
 NAMED: dict[tuple[str, str], tuple[str, ...] | str] = {
     ("zig/src/cli/pull_auth.zig", "environment.path(name,hub.envValue(env,name))"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
     ("zig/src/cli/pull_auth.zig", "hub.envValue(env,name)"): ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"),
-    ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET"),
+    ("zig/src/core/lane_host_env.zig", "get(name)"): ("TENSORFOLD_PREFILL_TOKENS", "TENSORFOLD_PREFILL_BUDGET", "TENSORFOLD_PREFILL_BETWEEN"),
     ("zig/src/core/profile.zig", "std.c.getenv(entry(id).name())"): "profile",
     ("zig/src/cuda/p2p_nccl_log.zig", "env.get(v)"): "list:vars",
     ("zig/src/cuda/p2p_report.zig", "f.env.get(s)"): "list:settings",
+    ("zig/src/families/deepseek_v41/draft/calib_env.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/draft/spec.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/draft/tree.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/gate_kv.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
+    ("zig/src/families/deepseek_v41/graphs.zig", ".environment.rawText(name)"): ("TF_DSV41_GRAPH_BUCKET", "TF_DSV41_GRAPH_ROWS_MAX"),
+    ("zig/src/families/deepseek_v41/kv/budget.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/deepseek_v41/l2pf.zig", "get(k.name)"): ("TF_DSV41_L2PF_MB", "TF_DSV41_L2PF_CHUNK_KB",
                                                                "TF_DSV41_L2PF_PACE_GBPS", "TF_DSV41_L2PF_PACE_CTAS",
                                                                "TF_DSV41_L2PF_DELAY_US", "TF_DSV41_L2PF_SITES",
                                                                "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", "get(name)"): ("TF_DSV41_L2PF_SITES", "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", ".environment.value(f64,k.name,v,k.want)"):
+        ("TF_DSV41_L2PF_MB", "TF_DSV41_L2PF_CHUNK_KB", "TF_DSV41_L2PF_PACE_GBPS", "TF_DSV41_L2PF_PACE_CTAS", "TF_DSV41_L2PF_DELAY_US"),
+    ("zig/src/families/deepseek_v41/l2pf.zig", ".environment.check(name,get(name))"):
+        ("TF_DSV41_L2PF_SITES", "TF_DSV41_L2PF_PACE_SITES", "TF_DSV41_L2PF_AT"),
     ("zig/src/fabric/tp/config.zig", "get(backend)"): ("TF_COMM_BACKEND",),
     ("zig/src/fabric/tp/config.zig", "get(fallback)"): ("TF_TP_ROCE_FALLBACK",),
+    ("zig/src/families/deepseek_v41/cuda_kv.zig", ".environment.check(name,environment.get(name))"): (
+        "TF_CUDA_CARVEOUT", "TF_CUDA_CARVEOUT_SOURCE", "TF_CUDA_CARVEOUT_MIB", "TF_CUDA_CARVEOUT_SOCKET",
+        "TF_CUDA_CARVEOUT_KEY", "TF_CUDA_CARVEOUT_KEY_FILE", "TF_DRM_CARD"),
     ("zig/src/families/deepseek_v41/metal/calib.zig", "calib_env.env(name)"): "list:settings",
     ("zig/src/families/deepseek_v41/metal/calib.zig", "environment.check(name,calib_env.env(name))"): "list:settings",
     ("zig/src/families/liquid/cuda_native.zig", ".environment.value(bool,F.pages_env,@import(\"profile\").lookup(F.pages_env),true)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(name)"): ("TF_DSV41_PREFILL_CHUNK", "TF_DSV41_PREFILL_ROWS"),
+    ("zig/src/families/deepseek_v41/serve_knobs.zig", ".environment.value(?u64,name,get(name),null)"):
+        ("TF_DSV41_PREFILL_CHUNK", "TF_DSV41_PREFILL_ROWS"),
     ("zig/src/families/deepseek_v41/serve_knobs.zig", "get(n)"): "list:names",
+    ("zig/src/families/deepseek_v41/session_slots_cli.zig", ".environment.Process.get(.{},std.mem.span(name))"): (),
     ("zig/src/families/glm/cuda_l2pf.zig", "get(k[0])"): ("TF_GLM_L2PF_MB", "TF_GLM_L2PF_CTAS", "TF_GLM_L2PF_PACE_GBPS"),
-    ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS"),
+    ("zig/src/families/glm/cuda_ranks.zig", "get(e[0])"): ("TF_GLM_DENSE_BITS", "TF_GLM_HEAD_BITS", "TF_GLM_GRAPHS", "TF_GLM_INDEX_SHARE"),
+    ("zig/src/families/glm/cuda_ranks.zig", ".environment.value(bool,e[0],get(e[0]),false)"): ("TF_GLM_GRAPHS", "TF_GLM_INDEX_SHARE"),
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.path(name,platform.environment.rawText(name))"):
         ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/qwen3_5/cuda_draft_trace.zig", "platform.environment.rawText(name)"): ("TF_Q35_DFLASH_TRACE",),
     ("zig/src/families/liquid/cuda_native.zig", "@import(\"profile\").lookup(F.pages_env)"):
         ("TENSORFOLD_LFM2_KV_PAGES", "TENSORFOLD_LFM3_KV_PAGES"),
-    ("zig/src/native/cuda_snaps.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
-    ("zig/src/native/cuda_snaps.zig", "@import(\"profile\").lookup(F.request_starts_switch)"):
+    ("zig/src/native/snap_rules.zig", ".profile.lookup(F.snap_tail)"): ("TF_GLM_PROMPT_TAIL",),
+    ("zig/src/native/snap_rules.zig", "@import(\"profile\").lookup(F.request_starts_switch)"):
         ("TF_GLM_REQUEST_STARTS", "TF_QWEN_REQUEST_STARTS"),
     ("zig/src/native/disk_identity.zig", "p.environment(member.name)"): "profile",
     ("zig/src/native/disk_identity.zig", "p.environment(e.name())"): "profile",
     ("zig/src/native/disk_identity.zig", "p.environment(@tagName(w))"): "profile",
     ("zig/src/platform/environment.zig", "environment.get(r.name)"): "registry",
     ("zig/src/platform/environment.zig", "environment.get(canonical)"): "registry",
+    ("zig/src/platform/tune_catalog.zig", "environment.parse(k.name,value)"): "registry",
     ("zig/src/platform/optional_libraries.zig", "Sys.getenv(name)"): ("TENSORFOLD_LIBTURBOJPEG", "TENSORFOLD_LIBWEBP",
                                                                     "TENSORFOLD_LIBPDFIUM", "TENSORFOLD_AOTRITON",
-                                                                    "MCDMA_RPC_LIBRARY"),
+                                                                    "MCDMA_RPC_LIBRARY", "TENSORFOLD_LIBMP3LAME",
+                                                                    "TENSORFOLD_LIBOPUS", "TENSORFOLD_LIBFDKAAC",
+                                                                    "TENSORFOLD_LIBZYPHRA_TEXTNORM"),
     ("zig/src/platform/win_clock.zig", "c.getenv(name)"): (),
     ("zig/src/server/serve.zig", "platform.getenv(name)"): "profile",
 }
 
 # Whole literals shaped like a variable name that no lookup reads, and why: env_names.py reports any other.
 NOT_READ: dict[str, str] = {
+    **{n: "a forced-path CLI selector label; no environment lookup reads it" for n in (
+        "INKLING2_ATTENTION_PATH", "INKLING2_ATTENTION_SEGMENT_PATH", "INKLING2_CONVOLUTION_HISTORY",
+        "INKLING2_CONVOLUTION_STATE", "INKLING2_CUDA_ATTENTION_PARTIALS", "INKLING2_DRAFTER_KIND",
+        "INKLING2_DRAW_BACKEND", "INKLING2_DRAW_MODE", "INKLING2_EXPERT_KERNEL", "INKLING2_EXPERT_OPERATION",
+        "INKLING2_EXPERT_PRECISION", "INKLING2_GPU_TOKENS", "INKLING2_INPUT_FUSION", "INKLING2_METAL_DENSE_MMA",
+        "INKLING2_METAL_DENSE_PATH", "INKLING2_MODEL_FAMILY", "INKLING2_ROUTER_PATH", "INKLING2_SMALL_EXL3_ROWS",
+        "INKLING2_SMALL_LAYOUT", "INKLING2_VISION_GEMM_KIND", "INKLING2_VISION_SMALL_ROWS",
+        "INKLING2_VISION_TILE_LAYOUT", "QWEN27_METAL_ANE_DENSE_SINGLE_RANK", "QWEN27_METAL_FLAT_GDN_SHAPE",
+        "QWEN27_METAL_JOIN_GEOMETRY", "QWEN35_CUDA_GROUP_PROJ_CLUSTERS", "QWEN35_CUDA_MLP128_PANEL",
+        "QWEN35_CUDA_MT2_DECODE_SHAPE", "QWEN35_CUDA_RECURRENT_GEOMETRY", "QWEN35_VULKAN_ACT_KIND",
+        "QWEN35_VULKAN_ORACLE_MODE", "QWEN35_VULKAN_PREFILL_MODE", "QWEN35_VULKAN_PROJECT_TILED",)},
+    "INKLING2_SMALL_EXL3_SUM_WIDTH": "an internal synthetic EXL3 test label, not an environment lookup",
     **{n: "a CUDA driver error code's name" for n in (
         "CUDA_ERROR_ASSERT", "CUDA_ERROR_CONTEXT_IS_DESTROYED", "CUDA_ERROR_DEINITIALIZED", "CUDA_ERROR_HARDWARE_STACK_ERROR",
         "CUDA_ERROR_ILLEGAL_ADDRESS", "CUDA_ERROR_ILLEGAL_INSTRUCTION", "CUDA_ERROR_INVALID_CONTEXT",
@@ -147,7 +181,7 @@ NOT_READ: dict[str, str] = {
     **{n: "a checkpoint dtype or quantization name" for n in (
         "F8_E4M3", "F8_E5M2", "F8_E8M0", "FP8_PB_WO", "MIXED_PRECISION", "NVFP4_NZ5", "W4A16_NVFP4")},
     "ATOMIC_NONE": "an RDMA device attribute value", "PORT_ACTIVE": "an RDMA port state",
-    "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message",
+    "PRETTY_NAME": "an /etc/os-release key", "O_DIRECT": "an open flag named in a message", "RESOLVE_BENEATH": "an open flag checked on std.posix.O",
     **{n: "a name --confidential refuses by presence; its value is never read" for n in (
         "CUDA_INJECTION", "GLIBC_TUNABLES", "HIPBLASLT_EXTOP_LIBRARY_PATH", "HIPBLASLT_TENSILE_LIBRARY",
         "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MIOPEN_CACHE_DIR", "MIOPEN_COMPILER", "MIOPEN_CUSTOM_CACHE_DIR",
@@ -157,7 +191,9 @@ NOT_READ: dict[str, str] = {
         "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "TENSORFOLD_BASE_URL")},
     "HF_HUB_OFFLINE": "set for benchmark child servers, not read",
     "TENSORFOLD_NO_UPDATE_CHECK": "set for benchmark child servers, not read",
+    "TF_QWEN4_KV_PAGES": "the opt-in Qwen4 KV page switch: parsed and refused by name in tests; no serving path reads it until the paged-KV integration lands",
     "TENSORFOLD_BIN": "set for the web app's child process, not read",
+    "MECT_B2": "a ZONOS3 speaker encoder backbone_type registry value",
     "MCDMA_FABRIC_QOS": "set for the MCDMA library, which reads it",
     **{n: "a prefix --confidential refuses in the environment, not read" for n in (
         "CUDA_INJECTION", "METAL_CAPTURE", "METAL_DEVICE_WRAPPER_TYPE", "MTL_CAPTURE", "MTL_DEBUG_LAYER",

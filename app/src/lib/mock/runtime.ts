@@ -1,8 +1,9 @@
-import type { AgentEvent, ArchiveKind, ArchiveSnapshot, DiffLine, Settings, StartRunPayload, Thread, TimelineItem, Project, Room, RoomEventItem, RoomMemoryEntry, RoomStreamEvent, Ticket, Automation, Job, GitCommitResult, GitDiffFile, GitHygieneFinding, GitHygieneReport, GitHygieneSanitizeResult, GitStatus, TokenUsageSnapshot, TokenUsageWindow, TokenUsageWindowKey, ContextPressureSnapshot, ModelRouterSnapshot, AssistantControlSnapshot, ConnectorEvent, ConnectorInteractionInput, AppUpdateStatus, CreateMissionInput, CreatePrLoopInput, CreatePrLoopResult, EmailDraftInput, EmailListOptions, EmailMessage, EmailReadResult, EmailResolveInput, EmailSourceConfig, EmailSyncResult, EmailThreadResult, Mission, MissionCheckpoint, MissionInspectionSnapshot, MissionJournalEvent, MissionPendingApproval, MissionRuntimeSnapshot, MissionStatus, Skill, Command, McpServerConfig, McpServerSnapshot, McpSnapshot, McpToolCallResult, McpToolDefinition, ControllerSnapshot, ControllerStatus, ProjectMemoryCandidate, ProjectMemoryEntry, WebhookDeliveryRecord, WebhookEndpoint, WebhookSnapshot, RemoteControlPairingInfo, RemoteControlStatus, RemoteControlWorkSnapshot, SecurityControlSnapshot, SecurityPurgeResult } from '../types'
+import type { AgentEvent, ArchiveKind, ArchiveSnapshot, DiffLine, Settings, StartRunPayload, Thread, TimelineItem, Project, Room, RoomEventItem, RoomMemoryEntry, RoomStreamEvent, Ticket, Automation, Job, GitCommitResult, GitDiffFile, GitHygieneFinding, GitHygieneReport, GitHygieneSanitizeResult, GitStatus, TokenUsageSnapshot, TokenUsageWindow, TokenUsageWindowKey, ContextPressureSnapshot, ModelRouterSnapshot, AssistantControlSnapshot, ConnectorEvent, ConnectorInteractionInput, AppUpdateStatus, CreateMissionInput, CreatePrLoopInput, CreatePrLoopResult, EmailDraftInput, EmailListOptions, EmailMessage, EmailReadResult, EmailResolveInput, EmailSourceConfig, EmailSyncResult, EmailThreadResult, Mission, MissionCheckpoint, MissionInspectionSnapshot, MissionJournalEvent, MissionPendingApproval, MissionRuntimeSnapshot, MissionStatus, Skill, Command, ControllerSnapshot, ControllerStatus, ProjectMemoryCandidate, ProjectMemoryEntry, WebhookDeliveryRecord, WebhookEndpoint, WebhookSnapshot, RemoteControlPairingInfo, RemoteControlStatus, RemoteControlWorkSnapshot, SecurityControlSnapshot, SecurityPurgeResult } from '../types'
 import type { BrowserConnectorSettings, BrowserItem, BrowserListOptions, BrowserReadResult, BrowserSnapshotInput, BrowserSourceConfig, BrowserSummaryResult, BrowserSyncResult, CalendarEvent, CalendarListOptions, CalendarMutationInput, CalendarReadResult, CalendarSourceConfig, CalendarSummaryResult, CalendarSyncResult, DiscordSource, DocumentItem, DocumentListOptions, DocumentReadResult, DocumentSourceConfig, DocumentSummaryResult, DocumentSyncResult, GoogleChatSource, MattermostSource, MatrixSource, SlackMessage, SlackListOptions, SlackReadResult, SlackSourceConfig, SlackSummaryResult, SlackSyncResult } from '../types'
 import type { Incident, RunExportBundle } from '../types'
 import { ago, mockState, uid } from './state'
 import { simulate, thread } from './fixtures-core'
+export { mockMcpSnapshot } from './mcp'
 
 export function mockMissionSnapshot(): MissionRuntimeSnapshot {
   return {
@@ -325,102 +326,7 @@ mockState.mockCommands = [
   { id: 'c_explain', name: 'explain', description: 'Explain a file', argHint: '<file>', prompt: 'Explain what this file does and how it fits into the wider codebase:', createdAt: Date.now(), updatedAt: Date.now() },
 ]
 
-mockState.mockMcpServers = [
-  { id: 'filesystem_demo', name: 'Filesystem demo', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/Users/example/Projects'], cwd: null, env: {}, enabled: true, autoConnect: false, approvalMode: 'ask', createdAt: ago(120), updatedAt: ago(10) },
-]
-mockState.mockMcpStopped = new Set<string>()
 mockState.mockGitHygieneSanitized = false
-
-export function mockMcpTools(server: McpServerConfig): McpToolDefinition[] {
-  if (!server.enabled) return []
-  return [
-    {
-      serverId: server.id,
-      serverName: server.name,
-      approvalMode: server.approvalMode,
-      name: 'list_allowed_directories',
-      callName: `mcp__${server.id}__list_allowed_directories`,
-      title: 'List allowed directories',
-      description: 'List the filesystem roots this MCP server can access.',
-      inputSchema: { type: 'object', properties: {} },
-      readOnlyHint: true,
-    },
-    {
-      serverId: server.id,
-      serverName: server.name,
-      approvalMode: server.approvalMode,
-      name: 'write_file',
-      callName: `mcp__${server.id}__write_file`,
-      title: 'Write file',
-      description: 'Write a file through the MCP filesystem server.',
-      inputSchema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
-      destructiveHint: true,
-    },
-  ]
-}
-
-export function mockMcpResources(server: McpServerConfig) {
-  if (!server.enabled) return []
-  return [
-    {
-      serverId: server.id,
-      serverName: server.name,
-      uri: 'file:///Users/example/Projects/README.md',
-      name: 'README.md',
-      title: 'Project README',
-      description: 'Demo MCP resource exposed by the filesystem server.',
-      mimeType: 'text/markdown',
-    },
-  ]
-}
-
-export function mockMcpPrompts(server: McpServerConfig) {
-  if (!server.enabled) return []
-  return [
-    {
-      serverId: server.id,
-      serverName: server.name,
-      name: 'summarize_project',
-      title: 'Summarize project',
-      description: 'Summarize the selected project resource.',
-      arguments: [{ name: 'uri', description: 'Resource URI', required: true }],
-    },
-  ]
-}
-
-export function mockMcpSnapshot(): McpSnapshot {
-  const servers: McpServerSnapshot[] = mockState.mockMcpServers.map((server) => {
-    const connected = server.enabled && !mockState.mockMcpStopped.has(server.id)
-    const tools = connected ? mockMcpTools(server) : []
-    const resources = connected ? mockMcpResources(server) : []
-    const prompts = connected ? mockMcpPrompts(server) : []
-    return {
-      ...server,
-      env: Object.fromEntries(Object.keys(server.env ?? {}).map((key) => [key, '[set]'])),
-      runtime: {
-        id: server.id,
-        status: connected ? 'connected' : 'stopped',
-        pid: connected ? 4242 : null,
-        provenance: connected ? { commandPath: '/usr/local/bin/npx', commandSha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', checkedAt: ago(8) } : null,
-        serverInfo: connected ? { name: server.name, version: 'demo' } : null,
-        capabilities: connected ? { tools: { listChanged: true }, resources: { listChanged: true }, prompts: { listChanged: true } } : null,
-        tools,
-        resources,
-        prompts,
-        lastConnectedAt: connected ? ago(8) : null,
-        lastError: null,
-        logs: connected ? ['Demo MCP server connected.', `${tools.length} tools discovered.`] : [],
-      },
-    }
-  })
-  return {
-    servers,
-    tools: servers.flatMap((server) => server.runtime.tools),
-    resources: servers.flatMap((server) => server.runtime.resources),
-    prompts: servers.flatMap((server) => server.runtime.prompts),
-    updatedAt: Date.now(),
-  }
-}
 
 export function mockBlockedCommandReason(command: string): string | null {
   const words = String(command || '').match(/"[^"]*"|'[^']*'|`[^`]*`|\S+/g)?.map((word) => word.replace(/^['"`]|['"`]$/g, '')) ?? []

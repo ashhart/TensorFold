@@ -33,12 +33,24 @@ test {
     @import("std").testing.refAllDecls(forward);
     @import("std").testing.refAllDecls(mixers);
     @import("std").testing.refAllDecls(tables.Tables);
+    _ = tables;
+    _ = @import("hip/tables_fp8.zig");
+    _ = @import("hip/tfq6_pack.zig");
+    _ = @import("hip/load_nvfp4.zig");
+    _ = @import("hip/tensors.zig");
     @import("std").testing.refAllDecls(lanes.Fx);
     @import("std").testing.refAllDecls(head);
     @import("std").testing.refAllDecls(worker);
     @import("std").testing.refAllDecls(snapshot);
     _ = native;
+    _ = @import("hip/native_test.zig");
     _ = @import("hip/state_test.zig");
+    _ = @import("hip/tail_test.zig");
     _ = @import("hip/fused_prep_test.zig");
     _ = @import("hip/mtp_drafts_test.zig");
+    _ = @import("hip/staging_test.zig");
+    _ = @import("hip/lanes_taps.zig");
+    _ = @import("hip/tree.zig");
+    _ = @import("hip/facts.zig");
+    _ = @import("hip/costs.zig");
 }

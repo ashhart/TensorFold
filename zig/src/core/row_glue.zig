@@ -85,6 +85,16 @@ pub const Pipes = struct {
         for ([_]Ref{ b.q, b.k_cache, b.v_cache }, 7..) |r, i| e.setBuffer(r.buf, r.off, i);
         e.dispatchGroups(mtl.Size.of(a.heads + 2 * a.kv_heads, a.rows, 1), mtl.Size.of(32, 1, 1));
     }
+
+    /// q alone, a layer reading another's cache: qk's q groups only (qkv keeps its k and v columns), no cache write.
+    pub fn qOnly(p: Pipes, e: mtl.ComputeEncoder, b: Qk, a: QkArgs) !void {
+        try checkHeads(a);
+        e.setPipeline(p.qk_pipe);
+        for ([_]Ref{ b.qkv, b.q_norm, b.q_norm, b.cos, b.sin, b.pos }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+        e.setValue(a, 6);
+        for ([_]Ref{ b.q, b.q, b.q }, 7..) |r, i| e.setBuffer(r.buf, r.off, i);
+        e.dispatchGroups(mtl.Size.of(a.heads, a.rows, 1), mtl.Size.of(32, 1, 1));
+    }
 };
 
 test "row glue heads: Kolibri's 48 / 4 at dim 128 pass, odd layouts are refused" {

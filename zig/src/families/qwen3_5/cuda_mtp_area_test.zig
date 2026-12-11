@@ -33,6 +33,7 @@ test "MTP on a pool lane borrows its run's area: ring, then 256-aligned states, 
     d.e = &e;
     d.streams = .empty;
     d.pool = .empty;
+    d.ring_of = null;
     d.ring_of = .{ .ctx = &runs, .area = Runs.area };
     d.capacity = 32768;
     try d.initializeMemorySizes();
@@ -86,6 +87,7 @@ test "MTP context lifecycle: release returns an interrupted stream's context res
     d.e = &e;
     d.streams = .empty;
     d.pool = .empty;
+    d.ring_of = null; // openFn reads it first; this stream has no lane run area to borrow
     defer {
         var it = d.streams.valueIterator();
         while (it.next()) |ctx| t.allocator.destroy(ctx.*);

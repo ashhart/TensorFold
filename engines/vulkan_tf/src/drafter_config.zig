@@ -24,19 +24,19 @@ pub const DFlashConfig = struct {
     num_target_layers: usize = 5,
 
     pub fn tapWidth(self: DFlashConfig) u32 {
-        return self.hidden_size * @as(u32, @intCast(self.num_target_layers));
+        return self.hidden_size *| @as(u32, @intCast(self.num_target_layers));
     }
 
     pub fn dynWidth(self: DFlashConfig) u32 {
-        return 4 * (self.hidden_size / @max(self.conv_group, 1));
+        return 4 *| (self.hidden_size / @max(self.conv_group, 1));
     }
 
     pub fn qWidth(self: DFlashConfig) u32 {
-        return self.num_heads * self.head_dim;
+        return self.num_heads *| self.head_dim;
     }
 
     pub fn kvWidth(self: DFlashConfig) u32 {
-        return self.num_kv_heads * self.head_dim;
+        return self.num_kv_heads *| self.head_dim;
     }
 
     pub fn targetLayers(self: *const DFlashConfig) []const u32 {
@@ -94,7 +94,7 @@ pub fn parseTargetLayers(obj: std.json.ObjectMap, cfg: *DFlashConfig) void {
     const cnt = @min(val.array.items.len, max_target_layers);
     for (0..cnt) |i| {
         if (val.array.items[i] == .integer and val.array.items[i].integer >= 0) {
-            cfg.target_layer_ids[i] = @intCast(val.array.items[i].integer);
+            cfg.target_layer_ids[i] = std.math.cast(u32, val.array.items[i].integer) orelse continue;
         }
     }
     cfg.num_target_layers = cnt;
@@ -103,8 +103,8 @@ pub fn parseTargetLayers(obj: std.json.ObjectMap, cfg: *DFlashConfig) void {
 pub fn getU32(obj: std.json.ObjectMap, key: []const u8, fallback: u32) u32 {
     const v = obj.get(key) orelse return fallback;
     return switch (v) {
-        .integer => |i| if (i >= 0) @intCast(i) else fallback,
-        .float => |f| if (f >= 0) @intFromFloat(f) else fallback,
+        .integer => |i| if (i >= 0) std.math.cast(u32, i) orelse fallback else fallback,
+        .float => |f| if (f >= 0 and f < 4294967296.0) @intFromFloat(f) else fallback,
         else => fallback,
     };
 }
@@ -125,4 +125,40 @@ pub fn getF64(obj: std.json.ObjectMap, key: []const u8, fallback: f64) f64 {
         .integer => |i| @floatFromInt(i),
         else => fallback,
     };
+}
+
+test "drafter config out-of-range numeric fields fall back instead of panicking" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+
+    // getU32 refuses integers and floats that do not fit u32.
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, "{\"big_int\":5000000000,\"big_float\":1e30}", .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(u32, 7), getU32(parsed.value.object, "big_int", 7));
+    try std.testing.expectEqual(@as(u32, 7), getU32(parsed.value.object, "big_float", 7));
+
+    // parseTargetLayers skips ids wider than u32.
+    const tl_parsed = try std.json.parseFromSlice(std.json.Value, a, "{\"target_layer_ids\":[5,5000000000]}", .{});
+    defer tl_parsed.deinit();
+    var cfg = DFlashConfig{};
+    parseTargetLayers(tl_parsed.value.object, &cfg);
+    try std.testing.expectEqual(@as(usize, 2), cfg.num_target_layers);
+    try std.testing.expectEqual(@as(u32, 5), cfg.target_layer_ids[0]);
+
+    // Width products saturate instead of wrapping.
+    var huge = DFlashConfig{ .hidden_size = std.math.maxInt(u32) };
+    try std.testing.expectEqual(std.math.maxInt(u32), huge.tapWidth());
+    huge.conv_group = 1;
+    try std.testing.expectEqual(std.math.maxInt(u32), huge.dynWidth());
+    huge.num_heads = std.math.maxInt(u32);
+    try std.testing.expectEqual(std.math.maxInt(u32), huge.qWidth());
+
+    // A crafted config.json loads with fallbacks, no panic.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = "{\"hidden_size\":5000000000,\"target_layer_ids\":[5000000000]}" });
+    const loaded = try DFlashConfig.load(a, dir);
+    try std.testing.expectEqual((DFlashConfig{}).hidden_size, loaded.hidden_size);
 }

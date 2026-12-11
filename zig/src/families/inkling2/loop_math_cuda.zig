@@ -5,6 +5,8 @@ const cuda = @import("cuda");
 pub const rank = 64;
 pub const max_blocks = 8;
 pub const max_queries = 3;
+/// loop_ar.cuh's kArRegCols x 512: the widest row tf_ink2_loop_ar_reg holds in registers.
+pub const ar_reg_width = 5 * 512;
 
 /// loop_math.cu's ArArgs, field for field. `out[q][row][c]` is FP32 AR output before any controller or RMSNorm.
 pub const ArArgs = extern struct {
@@ -23,6 +25,7 @@ pub const ArArgs = extern struct {
 pub const Kernels = struct {
     mod: cuda.Module,
     ar_fn: cuda.Function,
+    ar_reg_fn: cuda.Function, // C <= ar_reg_width: each thread's columns in registers, ar_fn's bits
     messages_fn: cuda.Function,
     gate_down_fn: cuda.Function,
     gate_down_prompt_fn: cuda.Function,
@@ -42,6 +45,7 @@ pub const Kernels = struct {
         return .{
             .mod = mod,
             .ar_fn = try mod.function("tf_ink2_loop_ar"),
+            .ar_reg_fn = try mod.function("tf_ink2_loop_ar_reg"),
             .messages_fn = try mod.function("tf_ink2_loop_messages"),
             .gate_down_fn = try mod.function("tf_ink2_loop_gate_down"),
             .gate_down_prompt_fn = try mod.function("tf_ink2_loop_gate_down_prompt"),
@@ -78,9 +82,14 @@ fn go(f: cuda.Function, s: cuda.Stream, grid: cuda.Dim3, threads: u32, a: *cuda.
 pub fn ar(k: *const Kernels, s: cuda.Stream, a: ArArgs) !void {
     if (a.n_blocks < 0 or a.n_blocks > max_blocks or a.nq <= 0 or a.nq > max_queries or a.rows <= 0 or a.c <= 0)
         return error.Inkling2LoopArShape;
+    try launchAr(if (a.c <= ar_reg_width) k.ar_reg_fn else k.ar_fn, s, a); // equal bits either way
+}
+
+/// One AR launch on `f` (tf_ink2_loop_ar or its register twin): a block a row.
+pub fn launchAr(f: cuda.Function, s: cuda.Stream, a: ArArgs) !void {
     var args: cuda.Args = .{};
     args.add(a);
-    try go(k.ar_fn, s, .{ .x = @intCast(a.rows) }, 512, &args);
+    try go(f, s, .{ .x = @intCast(a.rows) }, 512, &args);
 }
 
 /// Messages: BF16 banks, even/odd qm/kv FP32 queries/output; row-local q/k/v/mlp, no scratch/position/mask/cache.
@@ -128,7 +137,14 @@ pub fn gate(
 pub fn gateDown(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: u64, down_bf16: u64, zeta_bf16: u64, rows: usize, pairs: usize, c: usize, eps: f32) !void {
     if (rows == 0 or c == 0 or pairs == 0 or pairs > rank / 2) return error.Inkling2LoopGateShape;
     const at = [4]u64{ state_f32, message_f32, down_bf16, zeta_bf16 };
-    if (gateDownPrompt(rows, pairs, c, at)) return launchDown(k.gate_down_prompt_fn, s, at, rows, 1, c, eps);
+    if (gateDownPrompt(rows, pairs, c, at)) {
+        var a: cuda.Args = .{};
+        for (at) |v| a.add(v);
+        a.add(int(c));
+        a.add(eps);
+        a.add(int(rows));
+        return go(k.gate_down_prompt_fn, s, .{ .x = @intCast((rows + down_rows - 1) / down_rows) }, 256, &a);
+    }
     return gateDownPerPair(k, s, at, rows, pairs, c, eps);
 }
 
@@ -150,13 +166,23 @@ fn launchDown(f: cuda.Function, s: cuda.Stream, at: [4]u64, rows: usize, y: usiz
     try go(f, s, .{ .x = @intCast(rows), .y = @intCast(y) }, 256, &a);
 }
 
+/// Prompt rows a gate-down block and rows a gate-up block (loop_gate.cuh kDownRows, kUpRows).
+const down_rows: usize = 4;
+const up_rows: usize = 8;
+
+/// Gate-up blocks: one row a block up to 128 rows (a decode round keeps its launch), else up_rows rows a block.
+fn upBlocks(rows: usize) usize {
+    return if (rows <= 128) rows else (rows + up_rows - 1) / up_rows;
+}
+
 /// The up half: forget/gain from zeta and the four-step output, 64 columns a block.
 pub fn gateUp(k: *const Kernels, s: cuda.Stream, state_f32: u64, message_f32: u64, zeta_bf16: u64, forget_bf16: u64, gain_bf16: u64, out_f32: u64, rows: usize, c: usize) !void {
     if (rows == 0 or c == 0) return error.Inkling2LoopGateShape;
     var a: cuda.Args = .{};
     for ([_]u64{ state_f32, message_f32, zeta_bf16, forget_bf16, gain_bf16, out_f32 }) |v| a.add(v);
     a.add(int(c));
-    try go(k.gate_up_fn, s, .{ .x = @intCast(rows), .y = @intCast((c + 63) / 64) }, 64, &a);
+    a.add(int(rows));
+    try go(k.gate_up_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64) }, 64, &a);
 }
 
 /// One gate of a message site: its state, message, controller weights, own zeta scratch and output.
@@ -173,6 +199,7 @@ const GateRolesArgs = extern struct {
     out: [3]u64,
     c: i32,
     eps: f32,
+    rows: i32,
 };
 
 /// Up to three gates of one row count, a down and an up launch, blockIdx.z the role: each role owns its zeta.
@@ -191,6 +218,7 @@ pub fn gateRoles(k: *const Kernels, s: cuda.Stream, roles: []const GateRole, row
     }
     g.c = int(c);
     g.eps = eps;
+    g.rows = int(rows);
     var a: cuda.Args = .{};
     a.add(g);
     const z: u32 = @intCast(roles.len);
@@ -200,8 +228,9 @@ pub fn gateRoles(k: *const Kernels, s: cuda.Stream, roles: []const GateRole, row
         prompt = prompt and gateDownPrompt(rows, pairs, c, at);
     }
     const down = if (prompt) k.gate_down_prompt_roles_fn else k.gate_down_roles_fn;
-    try go(down, s, .{ .x = @intCast(rows), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a);
-    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(rows), .y = @intCast((c + 63) / 64), .z = z }, 64, &a);
+    const down_x = if (prompt) (rows + down_rows - 1) / down_rows else rows;
+    try go(down, s, .{ .x = @intCast(down_x), .y = if (prompt) 1 else @intCast(pairs), .z = z }, 256, &a);
+    try go(k.gate_up_roles_fn, s, .{ .x = @intCast(upBlocks(rows)), .y = @intCast((c + 63) / 64), .z = z }, 64, &a);
 }
 
 /// Mini QKV: normalized BF16 uq/uk/uv, query-side u_q; per-visit K/V conv/cache, then wo/post-conv; no history.
@@ -238,7 +267,7 @@ fn qkvForm(rows: usize, c: usize, at: [9]u64) QkvForm {
     return if (rows > 128 and c % 32 == 0) .prompt else .tiles;
 }
 
-/// The QKV kernels: 16x16 tiles, decode's warps (rows <= 16), the prompt's 128x64 tiles (rows > 128); one sum order.
+/// The QKV kernels: 16x16 tiles, decode's warps (rows <= 16), the prompt's 128x128 tiles (rows > 128); one sum order.
 const QkvForm = enum { tiles, decode, prompt };
 
 fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usize, q_width: usize, kv_width: usize, form: QkvForm) !void {
@@ -251,8 +280,13 @@ fn qkvLaunch(k: *const Kernels, s: cuda.Stream, at: [9]u64, rows: usize, c: usiz
         const f = k.qkv_rows_fns[if (rows == 1) 0 else if (rows <= 4) 1 else 2];
         return go(f, s, .{ .x = @intCast((widest + 31) / 32), .y = 3 }, 32, &a);
     }
-    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast((widest + 63) / 64), .z = 3 }, 256, &a);
+    if (form == .prompt) return go(k.qkv_prompt_fn, s, .{ .x = @intCast((rows + 127) / 128), .y = @intCast(qkvPromptBlocks(q_width, kv_width)) }, 256, &a);
     try go(k.project_qkv_fn, s, .{ .x = @intCast((rows + 15) / 16), .y = @intCast((widest + 15) / 16), .z = 3 }, 256, &a);
+}
+
+/// The prompt kernel's grid y: q's 128-output blocks, then k's and v's, so no block is idle.
+fn qkvPromptBlocks(q_width: usize, kv_width: usize) usize {
+    return (q_width + 127) / 128 + 2 * ((kv_width + 127) / 128);
 }
 
 /// BF16-round FP32 then widen, preserving section 6.3 unlike rowdot(false); in/out may alias, no scratch, n=0 no-op.
@@ -266,7 +300,8 @@ pub fn roundBf16(k: *const Kernels, s: cuda.Stream, in_f32: u64, out_f32: u64, n
 
 test "loop math argument ABI and message role offsets" {
     try std.testing.expectEqual(@as(usize, 112), @sizeOf(ArArgs));
-    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @sizeOf(GateRolesArgs));
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 16), @sizeOf(GateRolesArgs)); // c, eps, rows, 4 padding bytes
+    try std.testing.expectEqual(@as(usize, 7 * 24 + 8), @offsetOf(GateRolesArgs, "rows"));
     const c = 2304;
     const j = 7;
     const row = 3;
@@ -286,6 +321,8 @@ test "projectQkv: which kernel a call takes" {
     try t.expectEqual(QkvForm.tiles, qkvForm(17, 2304, at));
     try t.expectEqual(QkvForm.tiles, qkvForm(128, 2304, at)); // a decode round's rows keep the 16x16 kernel
     try t.expectEqual(QkvForm.prompt, qkvForm(129, 2304, at));
+    try t.expectEqual(@as(usize, 24 + 2 * 8), qkvPromptBlocks(3072, 1024)); // Mini: 40 column blocks, none idle
+    try t.expectEqual(@as(usize, 1 + 2 * 1), qkvPromptBlocks(96, 32));
     try t.expectEqual(QkvForm.tiles, qkvForm(129, 2304 + 16, at)); // c % 32
     for (0..6) |i| { // an input or weight base 2 bytes off takes the 16x16 tiles, decode or prompt
         var off = at;

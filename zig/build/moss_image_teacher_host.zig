@@ -25,8 +25,11 @@ fn generateSteps(b: *std.Build, all: *std.Build.Step) void {
     const st = b.createModule(.{ .root_source_file = b.path("zig/src/core/safetensors.zig"), .target = b.graph.host });
     st.addImport("sys", b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = b.graph.host, .link_libc = true }));
     const family = "zig/src/families/moss_image/";
+    const diffusion = "zig/src/core/diffusion/";
     const files = b.addWriteFiles();
-    for ([_][]const u8{ "config.zig", "noise.zig", "noise_torch.json", "schedule.zig", "schedule_torch.json", "generate.zig" }) |name| _ = files.addCopyFile(b.path(b.fmt("{s}{s}", .{ family, name })), name);
+    for ([_][]const u8{ "config.zig", "schedule.zig", "schedule_torch.json", "generate.zig" }) |name| _ = files.addCopyFile(b.path(b.fmt("{s}{s}", .{ family, name })), name);
+    _ = files.addCopyFile(b.path(b.fmt("{s}noise.zig", .{diffusion})), "noise.zig");
+    _ = files.addCopyFile(b.path(b.fmt("{s}noise_torch.json", .{diffusion})), "noise_torch.json");
     const seam = files.add("moss_generate_tensorfold.zig", "pub const moss_image = .{ .config = @import(\"config.zig\"), .noise = @import(\"noise.zig\"), .schedule = @import(\"schedule.zig\"), .generate = @import(\"generate.zig\") };\n");
     const tensorfold = b.createModule(.{ .root_source_file = seam, .target = b.graph.host });
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_host.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "tensorfold", .module = tensorfold }, .{ .name = "safetensors", .module = st } } });
@@ -45,6 +48,10 @@ fn compileCuda(b: *std.Build) void {
     const root = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_cuda.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss } } });
     const exe = b.addExecutable(.{ .name = "moss-teacher-cuda-compile", .root_module = root });
     b.step("compile-moss-teacher-cuda", "Compile the MOSS CUDA teacher CLI without kernel images or execution").dependOn(&exe.step);
+    const seam = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_seam.zig"), .target = b.graph.host, .imports = &.{.{ .name = "moss_image", .module = moss }} });
+    const gen = b.createModule(.{ .root_source_file = b.path("zig/tests/moss_image_generate_cuda.zig"), .target = b.graph.host, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "tokenizer", .module = tokenizer }, .{ .name = "moss_image", .module = moss }, .{ .name = "tensorfold", .module = seam } } });
+    const gen_exe = b.addExecutable(.{ .name = "moss-generate-cuda-compile", .root_module = gen });
+    b.step("compile-moss-generate-cuda", "Compile the MOSS CUDA generate CLI without kernel images or execution").dependOn(&gen_exe.step);
 }
 
 /// Compile the real Metal CLI on the host graph's empty test-only packed image, without shader producers.

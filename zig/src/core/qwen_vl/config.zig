@@ -19,6 +19,10 @@ pub const Config = struct {
     video_token: ?u32 = null, // the template's video placeholder; null: the checkpoint reads no video
     min_pixels: u64,
     max_pixels: u64,
+    /// The video processor's own pixel bounds (video_preprocessor_config.json); null: the image processor's.
+    video_min_pixels: ?u64 = null,
+    video_max_pixels: ?u64 = null,
+    video_pad_frames: bool = false, // explicit video processor counts the repeated last frame
     rescale: f64,
     mean: [3]f32,
     std: [3]f32,
@@ -108,6 +112,21 @@ pub const Config = struct {
         };
         if (c.min_pixels > c.max_pixels or c.rescale <= 0) return error.VisionConfig;
         return c;
+    }
+
+    /// video_preprocessor_config.json's pixel bounds over the image processor's, for video frames alone.
+    pub fn videoProcessor(c: *Config, arena: std.mem.Allocator, text: []const u8) Error!void {
+        const p = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.VisionConfig;
+        if (p != .object) return error.VisionConfig;
+        inline for (.{ .{ "patch_size", c.patch }, .{ "temporal_patch_size", c.temporal }, .{ "merge_size", c.merge } }) |kv| {
+            if (p.object.get(kv[0])) |v| if (try positive(v) != kv[1]) return error.VisionConfig;
+        }
+        if (p.object.get("size")) |size| if (size == .object) {
+            if (size.object.get("shortest_edge")) |v| c.video_min_pixels = try positive(v);
+            if (size.object.get("longest_edge")) |v| c.video_max_pixels = try positive(v);
+        };
+        if ((c.video_min_pixels orelse c.min_pixels) > (c.video_max_pixels orelse c.max_pixels)) return error.VisionConfig;
+        c.video_pad_frames = true;
     }
 
     /// One processor object's fields over the defaults; its patch geometry must be the tower's.
@@ -221,4 +240,38 @@ test "DeepStack taps: the opt-in reads Qwen3-VL's [8, 16, 24], parse still refus
     }
     const four = try std.mem.replaceOwned(u8, a, sample_config, "[]", "[0, 1, 2, 26]");
     try std.testing.expectEqualSlices(u32, &.{ 0, 1, 2, 26 }, (try Config.parseDeepStack(a, four, null, null)).?.taps());
+}
+
+test "the video processor's own pixel bounds apply to video alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = (try Config.parse(a, sample_config, null, null)).?;
+    const image_max = c.max_pixels;
+    try c.videoProcessor(a, "{\"size\": {\"longest_edge\": 25165824, \"shortest_edge\": 4096}, \"patch_size\": 16}");
+    try std.testing.expectEqual(@as(?u64, 25165824), c.video_max_pixels);
+    try std.testing.expectEqual(@as(?u64, 4096), c.video_min_pixels);
+    try std.testing.expectEqual(image_max, c.max_pixels);
+    try std.testing.expectError(error.VisionConfig, c.videoProcessor(a, "{\"patch_size\": 14}"));
+}
+
+test "Qwen4-35B-A3B's published video processor file sets the video bounds" {
+    // RadixArk/Qwen4-35B-A3B-NVFP4@7d83fac3 and Qwen/Qwen4-35B-A3B@c06f0c19 ship these same bytes (git blob 99c30fc9)
+    const text = @embedFile("fixtures/qwen4_35b_video_preprocessor_config.json");
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+    try std.testing.expectEqualStrings("c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a", &std.fmt.bytesToHex(digest, .lower));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c = (try Config.parse(a, sample_config, sample_preprocessor, null)).?;
+    try std.testing.expectEqual(@as(?u64, null), c.video_max_pixels);
+    try c.videoProcessor(a, text);
+    try std.testing.expectEqual(@as(u32, 16), c.patch);
+    try std.testing.expectEqual(@as(u32, 2), c.temporal);
+    try std.testing.expectEqual(@as(u32, 2), c.merge);
+    try std.testing.expectEqual(@as(?u64, 4096), c.video_min_pixels);
+    try std.testing.expectEqual(@as(?u64, 25165824), c.video_max_pixels);
+    try std.testing.expectEqual(@as(u64, 65536), c.min_pixels);
+    try std.testing.expectEqual(@as(u64, 16777216), c.max_pixels);
 }

@@ -3,20 +3,33 @@ const std = @import("std");
 const cfg = @import("config.zig");
 const admission = @import("native_admission.zig");
 const graph = @import("graph.zig");
+const loop_cfg = @import("loop4hc_config.zig");
+const loop_w = @import("loop4hc_weights.zig");
+const metal_loop = @import("metal_loop4hc.zig");
+const cascade_cfg = @import("hc_cascade_config.zig");
+const cascade_fwd = @import("hc_cascade_forward.zig");
+const state_layout_mod = @import("state_layout.zig");
 pub fn Engine(comptime G: type) type {
     const B = G.Storage;
     const Placed = @import("device_weights.zig").Placed(B);
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
-    const State = @import("state.zig").State(B);
-    const Batch = @import("batch_state.zig").Batch(State);
+    const State_ = @import("state.zig").State(B);
+    const Batch = @import("batch_state.zig").Batch(State_);
+    const LoopWeights = loop_w.DeviceWeights(B);
     return struct {
         const Self = @This();
         pub const Storage = B;
         pub const Gpu = G;
+        pub const State = State_;
         pub const Segment = Batch.Segment;
         pub const Tensor = Scratch.Tensor;
-        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false };
+        pub const LoopRuntime = struct {
+            adapter: loop_cfg.Adapter,
+            schedule: loop_cfg.Schedule,
+            weights: LoopWeights,
+        };
+        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0, phase: cascade_cfg.PhaseTracker = .{} };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
         backend: *B,
@@ -28,11 +41,19 @@ pub fn Engine(comptime G: type) type {
         weights: Placed = undefined,
         model: Model = undefined,
         gpu: G = undefined,
+        loop4hc: ?LoopRuntime = null,
+        hc_cascade: ?cascade_fwd.Runtime(B) = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
         scratch: Scratch = undefined,
         plan: admission.Plan = undefined,
+        mapped_selection: ?@import("mapped_admission.zig").Selection = null,
         slots: []Slot = undefined,
         created: usize = 0,
+        features: bool = false,
+        taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
+        tap_count: usize = 0,
+        absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
+        expert_identity: ?[32]u8 = null,
         failed: std.atomic.Value(bool) = .init(false),
         pub fn open(a: std.mem.Allocator, io: std.Io, dir: []const u8, b: *B, o: admission.Options, p: *cfg.Problem, loader: anytype) !*Self {
             // A supplied backend may not transfer pending work into a new engine's cold teardown path.
@@ -55,23 +76,175 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             _ = try admission.check(&e.c, G.kind, p);
-            e.reader = try @import("reader.zig").Reader.open(a, io, dir, &e.c, p);
+            if (o.loops) |req| {
+                if (req < 1 or req > loop_cfg.max_trained_passes_limit) return p.reject("--loops must be 1 through 4");
+            }
+            var discovered = try loop_w.discover(a, io, dir, e.c.root);
+            defer if (discovered) |*d| d.deinit(a);
+            const bundle_passes: ?usize = if (discovered == null) blk: {
+                if (e.c.root.get("loop4hc")) |val| if (val != .null) {
+                    const b_adp = try loop_cfg.parseBundleBlock(val);
+                    break :blk b_adp.default_passes;
+                };
+                break :blk null;
+            } else null;
+            const want_passes: usize = if (discovered) |d|
+                (if (o.loops) |req| @as(usize, req) else d.adapter.default_passes)
+            else
+                (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
+            if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
+
+            const LoopPlan = struct {
+                adapter: loop_cfg.Adapter,
+                schedule: loop_cfg.Schedule,
+                layout: state_layout_mod.Layout,
+                num_passes: usize,
+                weight_bytes: usize,
+                scratch_bytes: usize,
+            };
+            const loop_plan: ?LoopPlan = if (want_passes > 1) blk: {
+                if (comptime !@hasDecl(G, "loadLoop4Hc")) return p.reject("loop4hc requires Metal in this slice");
+                const adp = discovered.?.adapter;
+                const num_passes = loop_cfg.passes(adp, want_passes) catch return p.reject("--loops");
+                if (adp.num_hidden_layers != e.c.layers or adp.hidden_size != e.c.hidden or adp.hc_count != e.c.streams) {
+                    return p.reject("loop4hc geometry mismatch");
+                }
+                if (adp.query_dim == 0 or adp.query_dim > metal_loop.max_query_dim or
+                    adp.entry_rank == 0 or adp.entry_rank > metal_loop.max_rank or
+                    adp.mixer_rank == 0 or adp.mixer_rank > metal_loop.max_rank)
+                {
+                    return p.reject("loop4hc kernel rank/query_dim limit");
+                }
+                if (o.capacity == 0 or o.capacity > e.c.context or o.capacity > std.math.maxInt(i32)) return p.reject("--context");
+                const schedule = try loop_cfg.buildSchedule(adp, num_passes);
+                const layout = try state_layout_mod.Layout.ofSchedule(&e.c, &schedule, o.capacity);
+                const w_bytes = try loop_w.deviceBytes(adp, num_passes);
+                const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
+                break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
+            } else null;
+            var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
+            defer if (hc_plan) |*hp| hp.deinit(a);
+
+            const use_exl3 = e.c.quant.mode == .exl3;
+            const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !use_exl3 and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
+            // A named packed shard must fail before opening the dense checkpoint.
+            const packed_expert_bytes: ?usize = if (use_tfp6) blk: {
+                if (!@hasDecl(G, "tfp6Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.tfp6Bytes(b, a, io, dir, &e.c, try admission.maxBatchRows(o), p);
+            } else null;
+            e.reader = try @import("reader.zig").Reader.openLayout(a, io, dir, &e.c, if (use_tfp6) .tfp6 else .safetensors, p);
             e.stage = .reader;
-            const bytes = try Placed.measure(a, &e.reader, &e.c, p);
-            e.plan = try admission.Plan.make(&e.c, G.kind, bytes, o, p);
-            e.weights = try Placed.open(a, b, &e.reader, &e.c, e.plan.weights, p);
+            if (o.embedding_residency != .auto and G.kind != .cuda) return p.reject("--embedding-residency: explicit Qwen4 placement requires CUDA");
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
+                e.o.ane_columns = try @import("ane_policy.zig").columns((@import("sys").environment.Process{}).get("TF_ANE_COLUMNS"), e.c.intermediate);
+            }
+            const placement = try Placed.measureFor(a, &e.reader, &e.c, o.embedding_residency, p);
+            const bytes = placement.device;
+            // EXLR8 routed experts come only through the core interface, after every other tensor is admitted.
+            const exlr8 = !use_exl3 and packed_expert_bytes == null and e.c.experts > 0 and @import("exlr8_release.zig").is(io, dir);
+            var units: ?@import("exlr8_experts.zig").Source = if (exlr8) try @import("exlr8_experts.zig").open(a, io, dir, o.variant, &e.c, p) else null;
+            defer if (units) |*s| s.deinit();
+            if (units) |s| e.expert_identity = s.identity;
+            if (o.variant != null and !exlr8) return p.reject("--variant requires a Qwen4 EXLR8 release folder");
+            const use_safetensors_moe = !use_exl3 and packed_expert_bytes == null and units == null and (if (@hasDecl(G, "usesSafetensorsMoe")) G.usesSafetensorsMoe(&e.reader, &e.c) else false);
+            const use_bf16_moe = !use_exl3 and packed_expert_bytes == null and units == null and !use_safetensors_moe and (if (@hasDecl(G, "usesBf16Moe")) G.usesBf16Moe(&e.reader, &e.c) else false);
+            const expert_bytes = if (use_exl3) blk: {
+                if (!@hasDecl(G, "exl3Bytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.exl3Bytes(&e.reader, &e.c, try admission.maxBatchRows(o));
+            } else packed_expert_bytes orelse if (units) |s| s.bytes else if (use_safetensors_moe) blk: {
+                if (!@hasDecl(G, "safetensorsMoeBytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.safetensorsMoeBytes(&e.reader, &e.c, try admission.maxBatchRows(o), p);
+            } else if (use_bf16_moe) blk: {
+                if (!@hasDecl(G, "bf16MoeBytes")) return error.Qwen4RoutedLayer;
+                break :blk try G.bf16MoeBytes(&e.reader, &e.c, p);
+            } else try @import("moe_quant.zig").bytes(a, io, dir, &e.c, p);
+            const total = try std.math.add(usize, bytes, expert_bytes);
+            var placed_options = e.o;
+            placed_options.embedding = placement.embedding;
+            const mapped = if (G.kind == .metal and o.mapped != null)
+                try @import("core").safetensors.mapped_tables.bytes(e.reader.header)
+            else
+                0;
+            if (loop_plan == null and hc_plan == null and G.kind == .metal and o.mapped != null and @import("mapped_admission.zig").room(o.mapped.?, mapped) < o.mapped.?.room) {
+                const row_scratch = if (use_tfp6) @import("metal_tfq6.zig").scratchBytes(try admission.maxBatchRows(o)) else 0;
+                const selection = try @import("mapped_admission.zig").select(&e.c, G.kind, .{ .fixed = total - row_scratch, .tfp6 = use_tfp6 }, placed_options, o.mapped.?, mapped, p);
+                e.o = selection.options;
+                e.plan = selection.plan;
+                e.mapped_selection = selection;
+            } else e.plan = if (loop_plan) |lp|
+                try admission.Plan.makeWithLayout(&e.c, G.kind, try std.math.add(u64, total, lp.weight_bytes), lp.layout, lp.scratch_bytes, placed_options, p)
+            else if (hc_plan) |hp|
+                try cascade_fwd.makePlan(&e.c, G.kind, total, hp, placed_options, p)
+            else if (@hasDecl(G, "planFor"))
+                try G.planFor(b, &e.c, total, placed_options, p)
+            else blk: {
+                break :blk admission.Plan.make(&e.c, G.kind, total, placed_options, p) catch |err| inner: {
+                    if (err == error.Qwen4PathDoesNotFit and placed_options.ane_columns != 0) {
+                        std.log.warn("qwen4: the ANE share does not fit the device budget; prompts run on the GPU alone", .{});
+                        e.o.ane_columns = 0;
+                        placed_options.ane_columns = 0;
+                        break :inner try admission.Plan.make(&e.c, G.kind, total, placed_options, p);
+                    }
+                    return err;
+                };
+            };
+            e.weights = Placed.openFor(a, b, &e.reader, &e.c, e.plan.weights, o.embedding_residency, p) catch |err| {
+                if (o.embedding_residency != .auto) @import("input_embedding.zig").refusal(p, placement.embedding, e.plan.device, o.budget, o.pinned_budget);
+                return err;
+            };
             e.stage = .weights;
             e.model = try Model.init(a, &e.weights, p);
             e.stage = .model;
-            if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            if (G.kind == .cuda and !use_exl3 and !use_safetensors_moe) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            // Lazy maps: the placed model holds copies alone, so nothing mapped so far is still read.
+            if (e.reader.lazy) e.reader.checkpoint.unmapLazy(0);
             e.gpu = try loader.load(a, b, &e.c, p);
             e.stage = .gpu;
-            e.scratch = try Scratch.open(b, e.plan.scratch, e.plan.scratch);
+            if (use_exl3) {
+                if (!@hasDecl(G, "loadExl3")) return error.Qwen4RoutedLayer;
+                try e.gpu.loadExl3(a, &e.reader, &e.weights.matrices, e.plan.rows, p);
+                @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+            } else if (e.c.experts > 0) {
+                if (use_tfp6) {
+                    if (!@hasDecl(G, "loadTfp6")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadTfp6(a, io, dir, e.plan.rows, @intCast(e.plan.weights - bytes), p);
+                } else if (units) |*s| {
+                    if (!@hasDecl(G, "loadExlr8")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadExlr8(a, s);
+                } else if (use_safetensors_moe) {
+                    if (!@hasDecl(G, "loadSafetensorsMoe")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadSafetensorsMoe(a, &e.reader, e.plan.rows, p);
+                    if (G.kind == .cuda) @import("load_cache.zig").release(&e.reader.checkpoint, &e.model);
+                } else if (use_bf16_moe) {
+                    if (!@hasDecl(G, "loadBf16Moe")) return error.Qwen4RoutedLayer;
+                    try e.gpu.loadBf16Moe(a, &e.reader, p);
+                } else if (@hasDecl(G, "loadExperts")) {
+                    try e.gpu.loadExperts(a, io, dir, e.plan.rows, p);
+                } else return error.Qwen4RoutedLayer;
+            }
+            if (loop_plan) |lp| {
+                if (comptime !@hasDecl(G, "loadLoop4Hc")) unreachable;
+                try e.gpu.loadLoop4Hc(a);
+                const lw = try LoopWeights.load(a, io, b, discovered.?.safetensors_path, lp.adapter, lp.num_passes);
+                e.loop4hc = .{ .adapter = lp.adapter, .schedule = lp.schedule, .weights = lw };
+            }
+            if (hc_plan) |hp| e.hc_cascade = try cascade_fwd.loadRuntime(G, a, io, &e.gpu, b, hp);
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) {
+                if (e.o.ane_columns != 0) {
+                    e.gpu.loadShare(e.a, &e.reader, e.o.ane_columns) catch |err|
+                        std.log.warn("qwen4: the Neural Engine prompt share did not load ({s}); prompts run on the GPU alone", .{@errorName(err)});
+                    if (e.gpu.share != null)
+                        std.log.info("qwen4: the Neural Engine runs each prompt layer's first {d} gate/up rows", .{e.o.ane_columns});
+                }
+            }
+            // A backend may round an allocation up to its word (Vulkan: 4 bytes); the budget allows that, nothing more.
+            e.scratch = try Scratch.open(b, e.plan.scratch, std.mem.alignForward(u64, e.plan.scratch, 16));
             e.stage = .scratch;
-            e.slots = try a.alloc(Slot, o.streams);
+            const slot_layout = if (loop_plan) |lp| lp.layout else try state_layout_mod.Layout.of(&e.c, e.o.capacity);
+            e.slots = try a.alloc(Slot, e.o.streams);
             e.stage = .slots;
             for (e.slots) |*slot| {
-                var state = try State.open(a, b, &e.c, o.capacity, o.window, e.plan.state);
+                var state = try State.openWithLayout(a, b, &e.c, slot_layout, e.o.window, e.plan.state);
                 const last = b.allocate(e.plan.last_logits) catch |err| {
                     state.deinitDrained();
                     return err;
@@ -88,12 +261,15 @@ pub fn Engine(comptime G: type) type {
         fn drop(e: *Self) void {
             if (e.stage == .slots) {
                 for (e.slots[0..e.created]) |*slot| {
+                    if (slot.rows) |r| e.backend.release(r);
                     e.backend.release(slot.last);
                     slot.state.deinitDrained();
                 }
                 e.a.free(e.slots);
             }
             if (e.atLeast(.scratch)) e.backend.release(e.scratch.buffer);
+            if (e.hc_cascade) |*rt| rt.deinitDrained(e.backend);
+            if (e.loop4hc) |*rt| rt.weights.deinitDrained(e.backend);
             if (e.atLeast(.gpu)) e.gpu.deinitDrained();
             if (e.atLeast(.model)) e.model.deinit();
             if (e.atLeast(.weights)) e.weights.deinitDrained();
@@ -118,6 +294,8 @@ pub fn Engine(comptime G: type) type {
             for (e.slots) |*slot| if (!slot.leased) {
                 slot.leased = true;
                 slot.has_logits = false;
+                slot.rows_end = 0;
+                slot.phase.reset();
                 slot.state.reset() catch |err| {
                     e.fail();
                     return err;
@@ -131,9 +309,222 @@ pub fn Engine(comptime G: type) type {
             for (e.slots) |*slot| if (&slot.state == state and slot.leased) return slot;
             return error.Qwen4ForeignStream;
         }
+        pub fn loopPromptSplit(e: *const Self) bool {
+            return if (e.loop4hc) |rt| rt.adapter.prompt_split else false;
+        }
+        pub fn loopModeKey(e: *const Self, h: *std.crypto.hash.sha2.Sha256) void {
+            const rt = e.loop4hc orelse return;
+            h.update("loop4hc-v3.0\x00");
+            const passes_u32: u32 = @intCast(rt.schedule.num_passes);
+            h.update(std.mem.asBytes(&passes_u32));
+            const ps: u8 = @intFromBool(rt.adapter.prompt_split);
+            h.update(&.{ps});
+            const omega_bits: u32 = @bitCast(rt.adapter.loop_cd_omega);
+            h.update(std.mem.asBytes(&omega_bits));
+            h.update(&rt.weights.digest);
+        }
         /// The callback queues draws of all verification rows before scratch can serve another shared round.
         pub fn forward(e: *Self, items: []const Segment, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRows(items, .all, after, p);
+        }
+        pub fn forwardMode(e: *Self, items: []const Segment, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsMode(items, .all, apply_bridges, after, p);
+        }
+        /// A selected head window changes no layer rows; callbacks receive only the explicitly requested logits.
+        pub fn forwardRows(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsMode(items, selection, true, after, p);
+        }
+        pub fn forwardRowsMode(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, false, after, p);
+        }
+        pub fn forwardRowsPrefill(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, after: anytype, p: *cfg.Problem) !void {
+            return e.forwardRowsFull(items, selection, apply_bridges, true, after, p);
+        }
+        fn forwardRowsFull(e: *Self, items: []const Segment, selection: @import("arena.zig").HeadRows, apply_bridges: bool, is_prefill: bool, after: anytype, p: *cfg.Problem) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
+            const can_last_only = if (comptime @hasDecl(G, "supportsLastStateOnly")) e.gpu.supportsLastStateOnly() else false;
+            const last_only = (selection == .none or selection == .last) and e.trace == null and items.len == 1 and G.kind == .metal and e.loop4hc == null and (e.hc_cascade == null or (is_prefill and e.hc_cascade.?.phase_gated)) and can_last_only;
+            var batch: Batch = .{ .items = items, .last_only = last_only };
+            const count = try batch.count();
+            if (count > e.plan.rows) return error.Qwen4BatchRows;
+            const head_rows = try selection.range(count);
+            if (e.trace != null and (head_rows.start != 0 or head_rows.count != count)) return error.Qwen4HeadTraceRequiresAll;
+            for (items) |item| {
+                _ = try e.own(item.state);
+                try item.state.canBeginMode(item.tokens.len, last_only);
+                for (item.tokens) |token| if (token >= e.c.vocab) return error.TokenOutOfRange;
+            }
+            const tokens = try e.a.alloc(u32, count);
+            defer e.a.free(tokens);
+            var off: usize = 0;
+            for (items) |item| {
+                @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
+                off += item.tokens.len;
+            }
+            var ls: [cfg.max_layers]graph.Layer = undefined;
+            const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
+            const profile = e.profiled(count);
+            e.gpu.begin() catch |err| {
+                e.fail();
+                return err;
+            };
+            errdefer {
+                if (profile) |q| q.drop();
+                e.fail();
+                batch.poison();
+                for (items) |item| item.state.base_valid = false;
+                e.gpu.discard();
+            }
+            try e.scratch.rewind(0);
+            try batch.begin();
+            const Ops = @import("gpu_ops.zig").Ops(G);
+            var patches: [64]Ops.EmbedPatch = undefined;
+            var patch_count: usize = 0;
+            var patch_off: usize = 0;
+            for (items) |item| {
+                if (item.state.vision) |vis| {
+                    const p0 = item.state.base_pos;
+                    const n = item.tokens.len;
+                    for (vis.spans) |sp| {
+                        const lo = @max(p0, sp.at);
+                        const hi = @min(p0 + n, @as(usize, sp.at) + sp.n);
+                        if (lo < hi) {
+                            if (patch_count >= patches.len) return error.Qwen4BatchRows;
+                            patches[patch_count] = .{ .dst_row = patch_off + (lo - p0), .src = vis.rows, .src_row = sp.row + (lo - sp.at), .count = hi - lo };
+                            patch_count += 1;
+                        }
+                    }
+                }
+                patch_off += item.tokens.len;
+            }
+            var ops: Ops = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .share_min_rows = e.o.streams, .trace = e.trace, .profile = profile, .head_rows = selection, .embed_patches = patches[0..patch_count] };
+            if (comptime @hasField(G, "last_state_only")) e.gpu.last_state_only = last_only;
+            defer if (comptime @hasField(G, "last_state_only")) {
+                e.gpu.last_state_only = false;
+            };
+            var keeper: Keeper = .{ .e = e, .items = items };
+            if (e.features and e.tap_count > 0) ops.taps = .{ .ptr = &keeper, .layers = e.tapLayers(), .keep = Keeper.keep };
+            const logits = if (e.loop4hc) |*rt| blk: {
+                if (comptime !@hasDecl(G, "loop4hcWorkspaceEntry")) unreachable;
+                break :blk try @import("loop4hc_forward.zig").forward(&ops, rt, &batch, tokens, apply_bridges);
+            } else if (e.hc_cascade) |*rt|
+                try cascade_fwd.dispatch(&ops, e, rt, geometry, &batch, tokens, items, is_prefill)
+            else
+                try graph.forward(&ops, geometry, &batch, tokens);
+            if (e.features) {
+                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
+            }
+            try ops.at(.draw);
+            off = 0;
+            for (items) |item| {
+                const slot = try e.own(item.state);
+                const row = off + item.tokens.len - 1;
+                if (row >= head_rows.start and row - head_rows.start < head_rows.count)
+                    try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + (row - head_rows.start) * e.c.vocab * 2, e.plan.last_logits);
+                off += item.tokens.len;
+            }
+            try after.encode(&e.gpu, logits, items);
+            if (comptime @hasDecl(G, "profileCut")) if (profile) |q| try q.token(&e.gpu);
+            try e.gpu.submit();
+            if (comptime (G.kind == .metal and @hasDecl(G, "has_ane") and G.has_ane)) try e.gpu.shareDrain();
+            off = 0;
+            for (items) |item| {
+                const row = off + item.tokens.len - 1;
+                (try e.own(item.state)).has_logits = row >= head_rows.start and row - head_rows.start < head_rows.count;
+                off += item.tokens.len;
+            }
+        }
+        /// TF_QWEN4_PROFILE times decode tokens only: one-row forwards on a backend that can split its command buffer.
+        fn profiled(e: *Self, rows: usize) ?*@import("profile.zig").Profile {
+            if (comptime !@hasDecl(G, "profileCut")) return null;
+            if (rows != 1) return null;
+            return if (e.gpu.profile) |*q| q else null;
+        }
+        /// Kept positions a stream: the final streams (the residual before the readout) or each tapped layer's output.
+        pub fn featureRows(e: *const Self) usize {
+            return ringRows(@max(e.o.window, admission.prefillWindow(e.o)), e.absorb_rows);
+        }
+        /// A slot's ring rows at `window` with a drafter's longest pass `absorb_rows` (0: a window).
+        pub fn ringRows(window: usize, absorb_rows: usize) usize {
+            return @max(2 * window, absorb_rows + window);
+        }
+        /// A ring row of `taps` tapped layers, each `hidden` bf16 values.
+        pub fn tapRowBytes(taps: usize, hidden: usize) usize {
+            return taps * hidden * 2;
+        }
+        pub fn tapLayers(e: *const Self) []const u32 {
+            return e.taps[0..e.tap_count];
+        }
+        /// One position's kept bytes: the final streams, or every tap's hidden row.
+        pub fn featureRowBytes(e: *const Self) usize {
+            return if (e.tap_count == 0) e.c.wide() * 2 else tapRowBytes(e.tap_count, e.c.hidden);
+        }
+        /// A drafter reads kept rows from here on (taps: ascending layers, a plane of `featureRows()` rows each).
+        pub fn keepFeatures(e: *Self, taps: []const u32) !void {
+            if (taps.len > e.taps.len) return error.Qwen4FeatureTaps;
+            for (taps, 0..) |layer, i| if (layer >= e.c.layers or (i > 0 and layer <= taps[i - 1])) return error.Qwen4FeatureTaps;
+            if (e.features) return if (std.mem.eql(u32, e.tapLayers(), taps)) {} else error.Qwen4FeatureTaps;
+            @memcpy(e.taps[0..taps.len], taps);
+            e.tap_count = taps.len;
+            const bytes = try std.math.mul(usize, e.featureRows(), e.featureRowBytes());
+            for (e.slots) |*slot| if (slot.rows == null) {
+                slot.rows = try e.backend.allocate(bytes);
+            };
+            e.features = true;
+        }
+        /// Copies each item's rows of `h` (`width` bytes a row) to its ring positions in the plane at `plane`.
+        fn keepPlane(e: *Self, items: []const Segment, h: Tensor, plane: usize, width: usize) !void {
+            const ring = e.featureRows();
+            var off: usize = 0;
+            for (items) |item| {
+                const slot = try e.own(item.state);
+                const base = item.state.base_pos;
+                const n = item.tokens.len;
+                // At most two contiguous pieces: up to the ring's end, then from its start.
+                const first = @min(n, ring - base % ring);
+                try e.backend.copy(slot.rows.?, plane + (base % ring) * width, h.buffer, h.offset + off * width, first * width);
+                if (n > first) try e.backend.copy(slot.rows.?, plane, h.buffer, h.offset + (off + first) * width, (n - first) * width);
+                off += item.tokens.len;
+            }
+        }
+        /// Tap `k`'s rows go to its plane while the forward still holds them (scratch is reused after each layer).
+        const Keeper = struct {
+            e: *Self,
+            items: []const Segment,
+            fn keep(ptr: *anyopaque, k: usize, h: Tensor) !void {
+                const kp: *Keeper = @ptrCast(@alignCast(ptr));
+                const e = kp.e;
+                if (h.width != e.c.hidden) return error.Qwen4FeatureTaps;
+                try e.keepPlane(kp.items, h, k * e.featureRows() * e.c.hidden * 2, e.c.hidden * 2);
+            }
+        };
+        /// Positions [start, start + count) as rows of every tap in order, `featureRowBytes()` each, into `to`.
+        pub fn copyTaps(e: *Self, slot: *const Slot, start: usize, count: usize, to: B.Buffer, to_off: usize) !void {
+            if (e.tap_count == 0 or count == 0) return error.Qwen4FeatureTaps;
+            _ = try e.featureRow(slot, start);
+            _ = try e.featureRow(slot, start + count - 1);
+            const ring = e.featureRows();
+            const row = e.c.hidden * 2;
+            for (0..count) |i| for (0..e.tap_count) |k| {
+                const from = k * ring * row + ((start + i) % ring) * row;
+                try e.backend.copy(to, to_off + (i * e.tap_count + k) * row, slot.rows.?, from, row);
+            };
+        }
+        /// Ring row of position `pos`, if the last forwards still hold it (the drafter copies rows out in order).
+        pub fn featureRow(e: *const Self, slot: *const Slot, pos: usize) !usize {
+            if (!e.features or pos >= slot.rows_end or slot.rows_end - pos > e.featureRows()) return error.Qwen4FeatureRows;
+            return pos % e.featureRows();
+        }
+        pub fn canFusedArgmax(e: *const Self) bool {
+            if (e.trace != null) return false;
+            if (comptime !@hasDecl(G, "supportsFusedArgmax") or !@hasDecl(G, "projectArgmax")) return false;
+            return e.gpu.supportsFusedArgmax(e.model.head);
+        }
+        /// Greedy-only forward writes exact head picks to the existing drawer output.
+        pub fn forwardGreedy(e: *Self, items: []const Segment, out_buffer: B.Buffer, out_offset: usize, p: *cfg.Problem) !void {
+            if (!e.healthy()) return error.Qwen4EngineFailed;
+            if (!e.canFusedArgmax()) return error.Qwen4FusedArgmaxUnavailable;
             var batch: Batch = .{ .items = items };
             const count = try batch.count();
             if (count > e.plan.rows) return error.Qwen4BatchRows;
@@ -149,6 +540,7 @@ pub fn Engine(comptime G: type) type {
                 @memcpy(tokens[off..][0..item.tokens.len], item.tokens);
                 off += item.tokens.len;
             }
+            if (e.hc_cascade) |*rt| try cascade_fwd.admitGreedy(e, rt, items, count);
             var ls: [cfg.max_layers]graph.Layer = undefined;
             const geometry = try graph.geometry(&e.c, try graph.layers(&e.c, &ls));
             e.gpu.begin() catch |err| {
@@ -163,18 +555,22 @@ pub fn Engine(comptime G: type) type {
             }
             try e.scratch.rewind(0);
             try batch.begin();
-            var ops: @import("gpu_ops.zig").Ops(G) = .{ .gpu = &e.gpu, .model = &e.model, .scratch = &e.scratch, .host = e.a, .problem = p, .trace = e.trace };
-            const logits = try graph.forward(&ops, geometry, &batch, tokens);
-            off = 0;
-            for (items) |item| {
-                const slot = try e.own(item.state);
-                const row = off + item.tokens.len - 1;
-                try e.backend.copy(slot.last, 0, logits.buffer, logits.offset + row * e.c.vocab * 2, e.plan.last_logits);
-                off += item.tokens.len;
+            var ops: @import("gpu_ops.zig").Ops(G) = .{
+                .gpu = &e.gpu,
+                .model = &e.model,
+                .scratch = &e.scratch,
+                .host = e.a,
+                .problem = p,
+                .trace = null,
+                .fused_argmax = .{ .out_buffer = out_buffer, .out_offset = out_offset },
+            };
+            _ = try graph.forward(&ops, geometry, &batch, tokens);
+            if (e.features) {
+                if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
-            try after.encode(&e.gpu, logits, items);
             try e.gpu.submit();
-            for (items) |item| (try e.own(item.state)).has_logits = true;
+            for (items) |item| (try e.own(item.state)).has_logits = false;
         }
         pub fn keep(e: *Self, slot: *Slot, count: usize) !void {
             if (!e.healthy()) return error.Qwen4EngineFailed;
@@ -185,13 +581,16 @@ pub fn Engine(comptime G: type) type {
                 return err;
             };
             if (!all) slot.has_logits = false;
+            slot.phase.commit(count);
         }
         /// Releasing a stream retains its stable allocation for another request; teardown alone frees device storage.
         pub fn release(e: *Self, slot: *Slot) !void {
             _ = try e.own(&slot.state);
             if (slot.state.rows != 0) try e.keep(slot, 0);
+            slot.state.vision = null;
             slot.leased = false;
             slot.has_logits = false;
+            slot.phase.reset();
         }
         pub const NoDraw = struct {
             pub fn encode(_: @This(), _: *G, _: Tensor, _: []const Segment) !void {}

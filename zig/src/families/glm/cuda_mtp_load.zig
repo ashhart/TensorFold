@@ -51,7 +51,7 @@ pub fn draft(L: anytype, head_ck: *core.Checkpoint) !@import("cuda_tfq3.zig").Dr
             wide = try formats.mxfp8.wideRows(L.d, L.gpa, head_ck, "lm_head", L.w.share.vocab.lo, L.w.share.vocab.hi);
             break :r wide.?.ptr;
         },
-        .fp8g, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair => return error.UnreadableFormat, // weights.load reads a head as bf16, MXFP8, TFQ3, or TFQ5
+        .exl3, .exl3_pair, .fp8g, .tfq3, .tfq3_pair, .tfq5, .tfq5_pair => return error.UnreadableFormat, // weights.load reads a head as bf16, MXFP8, TFQ3, or TFQ5
     };
     try quant.q4(qk, L.stream, rows, n, k, raw[0].ptr, raw[1].ptr, raw[2].ptr);
     var tiled: [3]u64 = undefined;

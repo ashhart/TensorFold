@@ -194,6 +194,25 @@ pub const Record = struct {
         return best;
     }
 
+    /// Whether equally-long matches of `ctx` agree on the first two continuation ids (unique or strict majority).
+    pub fn shortConsensus(r: *const Record, ctx: []const u32, m: Match) bool {
+        if (m.len < key_len or ctx.len < key_len or @as(u64, m.at) + 1 >= r.end) return false;
+        const t0 = r.id(m.at);
+        const t1 = r.id(m.at + 1);
+        if (t0 == mark or t1 == mark) return false;
+        const key = ctx[ctx.len - key_len ..][0..key_len];
+        var competing: u32 = 0;
+        var agree: u32 = 0;
+        var w = r.walk(key);
+        while (w.next()) |p| {
+            if (!r.keyAt(p, key) or p + 1 >= r.end or r.id(p + 1) == mark) continue;
+            if (r.extend(p, ctx) != m.len) continue;
+            competing += 1;
+            if (r.id(p + 1) == t0 and @as(u64, p) + 2 < r.end and r.id(p + 2) == t1) agree += 1;
+        }
+        return competing == 1 or agree * 2 > competing;
+    }
+
     /// The ids from `at` up to a mark, the end or `out.len`, copied into `out`.
     pub fn copy(r: *const Record, at: u32, out: []u32) []u32 {
         var n: usize = 0;

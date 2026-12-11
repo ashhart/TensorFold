@@ -20,6 +20,9 @@ extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) c_int;
 extern "kernel32" fn GetLastError() callconv(.winapi) u32;
 extern "c" fn _get_osfhandle(fd: c_int) isize;
 
+/// The lock file's wide path, under `locks_mutex`: one buffer, off the stack.
+var wide_buf: c.Wide = undefined;
+
 /// Each directory descriptor's lock file handle (by its slot), closed with the descriptor.
 var dir_locks: [256]isize = @splat(invalid);
 var locks_mutex: std.atomic.Mutex = .unlocked;
@@ -43,17 +46,12 @@ fn dirLock(slot: c.fd_t, dir: []const u8) ?isize {
     const held = &dir_locks[@intCast(slot)];
     if (held.* != invalid) return held.*;
     var path: [1100]u8 = undefined;
-    var wide: [1100:0]u16 = undefined;
-    const p = std.fmt.bufPrint(&path, "{s}\\.tensorfold-lock", .{dir}) catch {
+    const p = std.fmt.bufPrint(&path, "{s}\\" ++ @import("folder_lock.zig").lock_file, .{dir}) catch {
         _ = c.fail(.NAMETOOLONG);
         return null;
     };
-    const n = std.unicode.wtf8ToWtf16Le(&wide, p) catch {
-        _ = c.fail(.INVAL);
-        return null;
-    };
-    wide[n] = 0;
-    const h = CreateFileW(wide[0..n :0].ptr, 0x8000_0000 | 0x4000_0000, 0x7, null, 4, 0x82, null); // OPEN_ALWAYS, hidden
+    const w = c.wide(&wide_buf, p) orelse return null; // the folder's own path mapping (/tmp as open gave it)
+    const h = CreateFileW(w, 0x8000_0000 | 0x4000_0000, 0x7, null, 4, 0x82, null); // OPEN_ALWAYS, hidden
     if (h == invalid) {
         _ = c.fail(c.lastError());
         return null;

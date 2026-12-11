@@ -2,6 +2,9 @@
 const std = @import("std");
 const family = @import("tensorfold").gemma4.contracts;
 const contract = @import("contract");
+comptime {
+    _ = @import("tests/contract/gemma4_q8_reg_parity.zig"); // the q8 reg lane against the row path, on the host
+}
 test "normal runner requires every Gemma geometry, fused kind and tap setting" {
     try family.requireComplete(family.entries);
     try std.testing.expectError(error.IncompleteGemmaContract, family.requireComplete(&.{}));
@@ -228,4 +231,34 @@ test "gemma4 widths: mixed run numerical fixture keeps every padding column guar
     for (values[0..p.count()], 0..) |v, i| try std.testing.expectEqual(@as(f64, c.fromBf16(c.toBf16(@floatCast(v)))), c.read(.bf16, bytes, i));
     p.rig.bytes(p.y, 17 * 128 * 2)[0] = 0;
     try std.testing.expect(!try k.vt.intact(k.ctx));
+}
+
+test "gemma4 8-bit g64 linear keeps main's general unpack unless q8_reg opts in" {
+    const off = family.Variant{ .name = "gemma4 12b q8", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8 };
+    try std.testing.expect(!off.layout().projection.reg);
+    try std.testing.expect(!off.layout().projection.precompute_sums);
+    for (family.all_entries) |e| try std.testing.expect(!e.q8_reg);
+}
+
+test "gemma4 oQ8e 8-bit g64 linear with q8_reg uses reg layout and emits fused TF_BITS 8 source" {
+    const v = family.Variant{ .name = "gemma4 12b q8 reg", .geo = family.entries[6].geo, .kind = 1, .n = 3840, .k = 3840, .bits = 8, .q8_reg = true };
+    const fl = v.layout();
+    try std.testing.expect(fl.projection.reg);
+    try std.testing.expect(fl.projection.precompute_sums);
+    const src = try family.fused.source(std.testing.allocator, fl);
+    defer std.testing.allocator.free(src);
+    try std.testing.expect(std.mem.indexOf(u8, src, "#define TF_BITS 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "#define TF_REG 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, src, "TF_REG_STRIDE = 128;") != null);
+}
+
+test "multi-row fused pipelines fit the threadgroup limit for every served geometry" {
+    _ = @import("tensorfold").gemma4.config;
+    for (family.entries) |v| {
+        if (v.kind == 0) continue;
+        const l = v.layoutFor(true);
+        try l.validate();
+        try std.testing.expect(l.threadgroupBytes() <= 32768);
+        try std.testing.expectEqual(if (v.kind == 3) @as(usize, 16) else 2, l.row_tile);
+    }
 }

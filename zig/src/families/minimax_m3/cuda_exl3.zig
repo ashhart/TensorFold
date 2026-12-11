@@ -5,10 +5,10 @@ const cuda = @import("cuda");
 const core = @import("core");
 const shard = @import("cuda_shard.zig");
 const weights = @import("cuda_weights.zig");
+const names = @import("names.zig");
 
 const Tensor = core.checkpoint.Tensor;
 const Loader = weights.Loader;
-const prefix = weights.prefix;
 
 /// The mul1 codebook marker's value.
 const mul1_magic: u32 = 0x83DCD12D;
@@ -141,7 +141,7 @@ pub fn experts(L: *Loader, i: u32) !cuda.experts.Layer {
         const widths = try L.gpa.alloc(i32, count);
         defer L.gpa.free(widths);
         for (0..count) |e| {
-            const base = try std.fmt.bufPrint(&base_buf, prefix ++ "model.layers.{d}.block_sparse_moe.experts.{d}.{s}", .{ i, e, mod });
+            const base = try names.expertExl3(&base_buf, i, e, mod);
             const g = try group(L, base, n, k);
             at[e] = tr.items.len;
             widths[e] = @intCast(g.halves);

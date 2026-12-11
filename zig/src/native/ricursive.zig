@@ -6,6 +6,8 @@ const tf = @import("tensorfold");
 const fr = tf.ricursive;
 const lanes = tf.lanes;
 const Resident = @import("resident.zig").Resident;
+const cache_room = api.cache_room;
+const metal_admit = @import("metal_admit.zig");
 
 const Host = struct {
     gpa: std.mem.Allocator,
@@ -50,7 +52,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         problem.* = switch (err) {
             error.RicursiveNeedsTensorUnits => "the native Ripple engine needs Metal 4 tensor units (an M5 or later) for its prompt GEMM and attention: this Mac's GPU (M1 to M4) has none",
             error.UnqualifiedRicursiveCheckpoint => "the native Ripple engine serves only the checkpoints checked against the release (Ripple-65B-Preview): this ricursive checkpoint's geometry is not one of them",
-            error.UnsupportedRicursivePrecision => "the native Ripple engine serves the publisher's releases as published (ricursiveAI/Ripple-65B-Preview in bf16, or its -NVFP4 MLPs); this checkpoint is quantized otherwise",
+            error.UnsupportedRicursivePrecision, error.UnmeasuredRicursiveBitrate => "the native Ripple engine serves the publisher's releases as published (ricursiveAI/Ripple-65B-Preview in bf16, or its -NVFP4 MLPs); this checkpoint is quantized otherwise",
             else => try std.fmt.allocPrint(a, "the native Ripple engine cannot load this checkpoint ({s})", .{@errorName(err)}),
         };
         return null;
@@ -91,7 +93,14 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         return null;
     }
     std.log.info("ricursive: {d:.1} GiB for caches, context up to {d} tokens ({d:.2} GiB a full stream)", .{ @as(f64, @floatFromInt(budget)) / (1 << 30), window, @as(f64, @floatFromInt(fr.state.cacheBytes(&model.config, @intCast(window + 1)))) / (1 << 30) });
-    const streams: u32 = @max(lanes_n, 1);
+    var request = o;
+    request.lanes = @max(lanes_n, 1);
+    const per_stream = @as(u64, @intCast(fr.state.cacheBytes(&model.config, @intCast(window + 1)))) + lane_bytes;
+    const streams = try admitStreams(a, per_stream, budget, request, @intCast(window), problem) orelse {
+        if (draft) |d| d.deinit();
+        model.deinit();
+        return null;
+    };
     const h = try gpa.create(Host);
     errdefer gpa.destroy(h);
     h.gpa = gpa;
@@ -115,7 +124,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.clock = .{ .io = io };
     h.core = lanes.Engine.init(gpa, &h.config, if (h.wrap) |*w| w.backend() else h.metal.backend(), h.clock.clock());
     errdefer h.core.deinit();
-    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = lanes_n, .context_window = @intCast(window), .prefill_step = fr.state.prompt_rows, .draft_sources = .{ .drafter = if (draft != null) .{ .kind = "DFlash2 drafter", .name = o.drafter_name orelse o.drafter.? } else null }, .structures = true, .logprobs = true });
+    h.host = api.LaneHost.init(gpa, io, &h.core, .{ .lanes = streams, .context_window = @intCast(window), .prefill_step = fr.state.prompt_rows, .draft_sources = .{ .drafter = if (draft != null) .{ .kind = "DFlash2 drafter", .name = o.drafter_name orelse o.drafter.? } else null }, .structures = true, .logprobs = true });
     h.host.info_.reasoning_optional = true; // Ripple writes `<think>` itself when it thinks, and answers bare otherwise
     h.host.info_.thinking_budget = false; // its think markers are spelled, not one token each: no close can be forced
     h.cache = null;
@@ -127,7 +136,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
-        h.metal.room = .{ .ctx = h, .fit = fitCache };
+        h.metal.room = .{ .ctx = h, .fit = cache_room.fit(Host) };
     }
     errdefer if (h.cache) |*store| store.deinit();
     try hold(h);
@@ -135,6 +144,10 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.host.keepalive_target = .{ .ctx = &h.warm, .tick = mtl.keepalive.Target.tick };
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}
+
+fn admitStreams(a: std.mem.Allocator, per_stream: u64, left: u64, o: api.Open, window: u64, problem: *[]const u8) !?u32 {
+    return metal_admit.streams(a, "ricursive", per_stream, left, o, window, problem);
 }
 
 /// Weights, tables and scratches in one residency set for the keepalive, under the 70% limit.
@@ -163,20 +176,6 @@ fn drop(h: *Host) void {
     h.warm = .{ .queue = h.model.queue };
 }
 
-/// Metal.room's fit: the kept states' budget is what the streams leave, at most the cap; the least valuable go first.
-fn fitCache(ctx: *anyopaque, bytes: u64, restoring: ?*anyopaque, prompt: []const u32) void {
-    const h: *Host = @ptrCast(@alignCast(ctx));
-    const store = if (h.cache) |*owned| owned else return;
-    store.budget = @min(h.cache_cap, bytes);
-    const Left = struct {
-        s: *const api.prompt_cache.Store,
-        pub fn fits(l: @This()) bool {
-            return l.s.held <= l.s.budget;
-        }
-    };
-    _ = store.giveBack(restoring, prompt, Left{ .s = store });
-}
-
 /// --drafter's DFlash2 drafter for this target, loaded and warmed; null with `problem` set when it is refused.
 fn loadDrafter(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Open, model: *fr.Model, problem: *[]const u8) !?*fr.dflash2.Drafter {
     if (!o.drafts) return null;
@@ -195,4 +194,23 @@ fn loadDrafter(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.
     };
     std.log.info("ricursive drafter: {s}: DFlash2, {d} layers, bf16, {d:.2} GiB of weights, {d}-row blocks over layers {any}", .{ dir, c.layers, @as(f64, @floatFromInt(d.checkpoint.residentBytes())) / (1 << 30), c.block, c.taps });
     return d;
+}
+
+test "ricursive host: automatic 64 fits cache memory before advertisement" {
+    const a = std.testing.allocator;
+    const per_stream: u64 = 3 << 30;
+    const left: u64 = 10 << 30;
+    var why: []const u8 = "";
+    const auto: api.Open = .{ .dir = "", .model_type = "ricursive", .lanes = 64 };
+    try std.testing.expectEqual(@as(?u32, 3), try admitStreams(a, per_stream, left, auto, 8192, &why));
+    var three = auto;
+    three.lanes = 3;
+    three.lanes_fixed = true;
+    try std.testing.expectEqual(@as(?u32, 3), try admitStreams(a, per_stream, left, three, 8192, &why));
+    var fixed = auto;
+    fixed.lanes_fixed = true;
+    try std.testing.expectEqual(@as(?u32, null), try admitStreams(a, per_stream, left, fixed, 8192, &why));
+    defer a.free(why);
+    try std.testing.expect(std.mem.indexOf(u8, why, "--parallel 64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, why, "; 3 fit") != null);
 }

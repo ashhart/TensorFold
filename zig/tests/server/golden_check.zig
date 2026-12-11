@@ -1,4 +1,4 @@
-//! Frozen parity answers and native security goldens, with the thirteen inherited differences.
+//! Frozen parity answers and native security goldens, with the fourteen inherited differences.
 const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("sys");
@@ -21,6 +21,8 @@ const known_diffs = [_]Known{
     .{ .group = "keys", .name = "metrics-counted" },
     .{ .group = "tools", .name = "two_tools-stream" },
     .{ .group = "tools", .name = "two_tools-single-stream" },
+    // streamed JSON <tool_call> after thinking omits the duplicate assistant role chunk Python emitted at finish
+    .{ .group = "tools", .name = "qwen_tool_think-stream" },
     .{ .group = "anthropic", .name = "tool-use-stream" },
     // a backend without a token grammar refuses required and named tool choices, which Python answered unforced
     .{ .group = "tools", .name = "choice-\"required\"" },

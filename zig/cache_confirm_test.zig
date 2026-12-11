@@ -57,7 +57,7 @@ test "cache confirm: default choices and owned snapshot bytes equal frozen main 
     try compare(false);
 }
 
-test "cache confirm: native opt-in choices equal the frozen E25 candidate on seeds 7, 11 and 23" {
+test "cache confirm: native opt-in choices equal the frozen confirmation candidate on seeds 7, 11 and 23" {
     try compare(true);
 }
 

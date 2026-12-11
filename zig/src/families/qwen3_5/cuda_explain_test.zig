@@ -142,7 +142,7 @@ test "TF_EXPLAIN CUDA Shape.launch preserves direct, capture and replay choices"
     core.resetForTest();
     defer core.resetForTest();
     const paths = [_]x.Launch{
-        .direct_prompt, .direct_learning, .direct_pockets, .graph_capture_replay, .graph_replay,
+        .direct_prompt, .direct_learning, .direct_pockets, .graph_capture_replay, .graph_replay, .direct_serial,
     };
     var buf: [8192]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);

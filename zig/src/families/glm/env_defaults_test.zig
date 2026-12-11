@@ -17,7 +17,7 @@ fn denseFive(key: [:0]const u8) ?[]const u8 {
 test "env defaults: TF_GLM_PREFILL_REDUCE unset splits each rank's own rows without a ring" {
     var problem: []const u8 = "";
     const s = try ranks.Settings.read(&absent, &problem);
-    try std.testing.expect(s.split and !s.ring);
+    try std.testing.expect(s.split and !s.ring and !s.bi);
 }
 
 test "env defaults: TF_GLM_DENSE_BITS unset keeps bf16, 0 spells bf16, and 5 is refused by name" {

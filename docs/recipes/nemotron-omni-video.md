@@ -15,7 +15,7 @@ Public HTTPS URLs require `--vision-urls`. The native decoder library, libtfvide
 available beside the server. A missing library gives a named refusal. See the server's video build instructions.
 
 `--vision-max-videos` defaults to 2 and accepts 1 through 16. `--vision-video-tokens` defaults to 16384
-and accepts 64 through 262144 visual tokens shared by the request's videos. Image tokens have a separate
+(64 when no video library loads) and accepts 64 through 262144 visual tokens shared by the request's videos. Image tokens have a separate
 budget. The engine reserves the checked sum of both budgets in its whole-request visual rows buffer.
 A larger budget increases device memory admission and can make a checkpoint too large to load.
 

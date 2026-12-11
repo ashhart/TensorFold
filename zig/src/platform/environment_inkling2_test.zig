@@ -1,4 +1,4 @@
-//! Validation tests for the 22 Inkling 2 Mini Metal EXL3 environment rules.
+//! Validation tests for the 23 Inkling 2 Mini Metal EXL3 environment rules.
 const std = @import("std");
 const e = @import("environment.zig");
 const ink_rules = @import("environment_inkling2_rules.zig");
@@ -14,9 +14,9 @@ const Env = struct {
     }
 };
 
-test "environment: Inkling 2 Mini Metal EXL3 registers 22 metal-scoped rules with strict refusals" {
+test "environment: Inkling 2 Mini Metal EXL3 registers 23 metal-scoped rules with strict refusals" {
     const rules = ink_rules.rules(e.Rule);
-    try t.expectEqual(@as(usize, 22), rules.len);
+    try t.expectEqual(@as(usize, 23), rules.len);
     for (rules) |r| {
         try t.expectEqual(e.Scope.metal, r.scope);
         try t.expectEqual(@as(?u64, null), try e.parse(r.name, null));

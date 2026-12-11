@@ -14,6 +14,7 @@ import { hostPluginRuntime, PluginRuntime } from './plugin-runtime'
 import { RunRecoveryTracker } from './run-recovery/tracker'
 import { buildContextFragment, contextEpoch, fragmentStat, type ContextFragmentStat } from './context-governance'
 import { contentText } from './content.ts'
+import { createMcpImageRecorder } from './mcp-images'
 import { INCOGNITO_PERSISTENT_TOOLS } from './incognito'
 import {
   buildCapabilityRegistry,
@@ -88,6 +89,7 @@ export async function createRunSession(deps: RunDeps) {
   }
   assertRequestAllowed()
   const runId = deps.runId ?? randomUUID()
+  const recordRunImages = createMcpImageRecorder()
   const cwd = thread.cwd
   const configuredPluginRuntime = deps.pluginRuntime ?? hostPluginRuntime
   const privatePluginRuntime = new PluginRuntime()
@@ -255,6 +257,7 @@ export async function createRunSession(deps: RunDeps) {
     state.lastAssistantId = null
   }
   return {
+    recordRunImages,
     deps,
     state,
     thread,

@@ -159,3 +159,47 @@ def test_stop_during_final_turn_keeps_only_completed_turns(tmp_path, monkeypatch
     for i in range(completed):
         expected.extend((f"Question {i}", "Completed reply"))
     assert [message["content"] for message in saved["messages"]] == expected
+
+
+@pytest.mark.parametrize(("model", "capabilities", "expected"), [
+    ("model", {"thinking_budget": True}, [8192, 2048, None]),
+    ("model", {"thinking_budget": False}, [None, None, None]),
+    ("model", {}, [None, None, None]),
+    ("different", {"thinking_budget": True}, [None, None, None]),
+])
+def test_replay_budget_follows_target_model(tmp_path, monkeypatch, model, capabilities, expected):
+    requests, probes = [], []
+
+    def respond(request):
+        if request.url.path == "/v1/models":
+            probes.append(request.url.host)
+            return httpx.Response(200, json={"data": [{"id": "model", "capabilities": capabilities}]})
+        assert request.url.path == "/v1/chat/completions"
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, content=_reply_event("Answer") + b"data: [DONE]\n\n")
+
+    monkeypatch.setattr(replay, "httpx", SimpleNamespace(
+        Client=lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+        Timeout=httpx.Timeout,
+    ))
+    chats = conversations.Conversations(tmp_path / "chat.sqlite")
+    original = chats.create({
+        "messages": [
+            {"role": "user", "content": "Recorded budget"},
+            {"role": "assistant", "content": "A", "request": {"thinking": "on", "budget": 8192}},
+            {"role": "user", "content": "Legacy settings"},
+            {"role": "assistant", "content": "B"},
+            {"role": "user", "content": "No thinking"},
+            {"role": "assistant", "content": "C", "request": {"thinking": "off", "budget": 8192}},
+        ],
+        "settings": {"thinking": "on", "budget": 2048},
+    })
+    replays = replay.Replays(chats, lambda: ("http://served.test", None, "source-model", "source"))
+    run = replays.start(original["id"], {"kind": "address", "url": "http://target.test", "model": model})
+    replays._thread.join(5)
+    assert not replays.busy() and replays.current["status"] == "done", replays.current
+    assert [body.get("thinking_budget") for body in requests] == expected
+    assert all("thinking_budget" not in body for body, limit in zip(requests, expected, strict=True) if limit is None)
+    replies = [m for m in chats.get(run["id"])["messages"] if m["role"] == "assistant"]
+    assert [m["request"]["budget"] for m in replies] == expected
+    assert probes == ["target.test"]

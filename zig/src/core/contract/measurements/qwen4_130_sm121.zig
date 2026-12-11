@@ -5,6 +5,10 @@ const Row = struct { name: []const u8, usage: limits.Usage };
 
 // Live contract receipt SHA-256: 82ba3746a61fabe186af4edd4d0e84e7e5adb58c7b9c6c054254f4290e4e8fc3
 pub const records = [_]Row{
+    .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256", .usage = .{ .regs = 40, .static = 512, .bound = 256 } },
+    .{ .name = "qwen4_hc tf_qwen4_hcn_downact_k256_bad_sums", .usage = .{ .regs = 40, .static = 512, .bound = 256 } },
+    .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256", .usage = .{ .regs = 40, .static = 32, .bound = 256 } },
+    .{ .name = "qwen4_projection tf_qwen4_hcn_upmix_k256_raw", .usage = .{ .regs = 40, .static = 32, .bound = 256 } },
     .{ .name = "qwen4_projection tf_qwen4_projection", .usage = .{ .regs = 40, .static = 0, .bound = 128 } },
     .{ .name = "qwen4_projection tf_qwen4_projection_bad_nan", .usage = .{ .regs = 40, .static = 0, .bound = 128 } },
     .{ .name = "qwen4_projection tf_qwen4_projection_bad_repeat", .usage = .{ .regs = 40, .static = 0, .bound = 128 } },

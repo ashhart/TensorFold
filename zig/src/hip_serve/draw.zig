@@ -46,6 +46,12 @@ fn view(comptime T: type, bytes: []u8) []T {
     return std.mem.bytesAsSlice(T, @as([]align(@alignOf(T)) u8, @alignCast(bytes)));
 }
 
+/// The same rows draw() submits to argmax; whole-row processors retain their host path.
+pub fn needsArgmax(reqs: []const Request) bool {
+    for (reqs) |r| if (!whole(r) and greedy(r.sampling)) return true;
+    return false;
+}
+
 pub const Drawer = struct {
     gpa: std.mem.Allocator,
     d: *const hip.Runtime,
@@ -179,20 +185,10 @@ pub const Drawer = struct {
 
 /// HF repetition processing widens raw scores before FP32 multiply/divide; it must not round back to BF16.
 pub fn process(a: std.mem.Allocator, values: []f32, r: Request) !void {
-    if (!(r.repetition > 0) or !std.math.isFinite(r.repetition)) return error.BadRepetitionPenalty;
-    const counts = try a.alloc(u32, values.len);
-    defer a.free(counts);
-    @memset(counts, 0);
-    if (r.repetition != 1) {
-        for (r.history) |id| {
-            if (id >= values.len) return error.BadHistoryToken;
-            counts[id] = 1;
-        }
-        for (values, counts) |*v, seen| if (seen != 0) {
-            v.* = if (v.* < 0) v.* * r.repetition else v.* / r.repetition;
-        };
-    }
+    try lanes.repetition.apply(a, values, r.repetition, r.history);
     if (r.penalties.active()) {
+        const counts = try a.alloc(u32, values.len);
+        defer a.free(counts);
         @memset(counts, 0);
         for (r.reply) |id| {
             if (id >= values.len) return error.BadHistoryToken;

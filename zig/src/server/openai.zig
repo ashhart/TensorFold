@@ -58,7 +58,7 @@ pub fn post(srv: *Server, conn: *Conn, a: Allocator, is_chat: bool) void {
     };
     if (@import("auth_scope.zig").witnessDenial(conn.key_scopes, body)) |why| return @import("auth_scope_reply.zig").deny(conn, false, why);
     var client: ClientOut = .{ .conn = conn, .a = a, .startup_at = startup_at };
-    run(srv, a, client.out(), .{ .conn = conn }, is_chat, body);
+    run(srv, a, client.out(), .{ .conn = conn, .delta = is_chat and srv.config.sse_keepalive_delta }, is_chat, body);
 }
 
 /// Whether the client has gone, read between rounds (Python's socket_cancellation).
@@ -74,6 +74,11 @@ pub fn errorBody(a: Allocator, cx: *const Cx, param: ?[]const u8) Allocator.Erro
     const code: ?[]const u8 = cx.code orelse if (cx.kind == .context_length) "context_length_exceeded" else null;
     if (code) |c| try o.put(a, "code", .{ .string = c });
     return .{ .object = o };
+}
+
+/// The status a refused run sends (`Run.fail`, serve --check-request): the request's own, or 500 for a server kind.
+pub fn failStatus(cx: *const Cx) u16 {
+    return if (cx.kind != .other and cx.kind != .server) cx.status() else 500;
 }
 
 pub fn wrapError(a: Allocator, body: Value) Allocator.Error!Value {
@@ -98,6 +103,13 @@ pub const Plan = struct {
     prompts: []const []const u8 = &.{}, // a raw completion's list of prompts, each its own choice (prompt_list.zig)
     choices: u32 = 1, // ``n``: engine requests on the one prompt (choices.zig)
 };
+
+/// The body's sampling and grammar fields: the first fields the chat route renders and samples with.
+pub fn copiedFields(cx: *Cx, body: Value) errors.Refused!*json.Object {
+    const sampling = try json.newObject(cx.a);
+    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty", "seed", "priority", "model", "draft", "kv_transfer_params", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
+    return sampling;
+}
 
 /// A chat body checked as a chat completion's is, for routes that render it without a reply (/v1/imprint).
 pub fn chatInput(srv: *Server, cx: *Cx, raw: Value) errors.Refused!chat.Input {
@@ -133,6 +145,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (n > 1 and prompts.len > 0) return cx.refuse("n above 1 cannot be served with a list of prompts");
     const legacy: @TypeOf(input.prompt) = if (!is_chat and input.messages.array.len == 0) (if (prompts.len > 0) .{ .text = prompts[0] } else try completion_prompt.legacyPrompt(srv, cx, body.get("prompt"))) else null;
     if (!is_chat) input.prompt = try @import("completion_fim.zig").prompt(srv, cx, body, &input, legacy);
+    input.workspace = try @import("workspace.zig").parse(cx, raw, is_chat, srv.workspace != null);
     // ``body.get("max_tokens") or body.get("max_completion_tokens")``: both are ints or None by now
     const first = body.get("max_tokens");
     const max = if (first != null and first.?.truthy()) first else body.get("max_completion_tokens");
@@ -144,8 +157,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
     if (body.get("temperature")) |t| if (t.truthy()) {
         input.temperature = if (t == .float) t.float else std.fmt.parseFloat(f64, t.int) catch 0;
     };
-    const sampling = try json.newObject(cx.a);
-    for ([_][]const u8{ "temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "seed", "priority", "model", "draft", "thinking_budget", "ignore_eos", "return_token_ids", "return_progress", "stop", "grammar_budget", "deadline_s" } ++ grammar.fields) |k| if (body.get(k)) |v| try sampling.put(cx.a, k, v);
+    const sampling = try copiedFields(cx, body);
     try grammar.refusal(cx, body);
     if (input.tools.len > 0 and try tool_specs.choiceRequiresCall(cx.a, body.get("tool_choice"))) try sampling.put(cx.a, "tool_call_required", .{ .bool = true });
     if (body.field("parallel_tool_calls")) |p| if (p == .bool and !p.bool) try sampling.put(cx.a, "tool_call_single", .{ .bool = true });
@@ -165,6 +177,7 @@ pub fn plan(srv: *Server, cx: *Cx, is_chat: bool, raw: Value, format: ?[]const u
         return cx.refuse("return_progress cannot be served with n above 1 or a list of prompts");
     input.logprobs = logprobs;
     input.cache_salt = try @import("cache_salt.zig").field(&srv.tool_ids, cx, body);
+    input.keep_seconds = try @import("keep_seconds.zig").field(srv.config.confidential_keep_seconds, cx, body);
     input.kept_probs = try @import("kept_probs.zig").asked(cx, body, logprobs);
     try @import("completion_echo.zig").plan(srv, cx, body, &input, !is_chat, streamed);
     var policy: tool_stream.Policy = .{};
@@ -195,6 +208,7 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     const field: []const u8 = if (is_chat) "messages" else "prompt";
     const id = ids.make(a, if (is_chat) "chatcmpl-" else "cmpl-", 32) catch return;
     gone.conn.id = id;
+    gone.conn.nameRequest(cancel_ids.alias orelse id); // the X-Request-Id: an id the cancel route takes
     var cx: Cx = .{ .a = a, .skip_request_log = skip_request_log, .request_id = id };
     // TENSORFOLD_REQUEST_JOURNAL: off, `observed` is `out` and the trace does nothing
     var trace: @import("request_trace.zig").Trace = .{ .journal = srv.config.journal, .a = a, .id = id, .parent = out, .reply_log = if (srv.config.request_log_replies) srv.config.request_log else null };
@@ -221,7 +235,10 @@ pub fn runNamed(srv: *Server, a: Allocator, out: Out, gone: Gone, is_chat: bool,
     cancel_ids.registry.add(srv.io, &names, &asked);
     defer cancel_ids.registry.remove(srv.io, &names, &asked);
     p.input.cancel = &asked.asked;
-    p.input.cache_salt = @import("cache_salt.zig").ofRequest(srv, p.input.cache_salt, gone.conn.key_digest);
+    p.input.cache_salt = if (p.input.keep_seconds > 0)
+        @import("keep_seconds.zig").keepSalt(&srv.tool_ids, p.input.cache_salt, gone.conn.key_digest)
+    else
+        @import("cache_salt.zig").ofRequest(srv, p.input.cache_salt, gone.conn.key_digest);
     if (p.prompts.len > 0) return prompt_list.run(srv, a, observed, gone, p, p.prompts, raw);
     if (p.choices > 1) return @import("choices.zig").run(srv, a, observed, gone, is_chat, p, raw);
     if (srv.config.journal != null or srv.config.request_log_replies) p.input.trace = &trace;
@@ -301,7 +318,7 @@ pub const Run = struct {
 
     /// ``response_extras``: exact_mode, the matched stop, the runtime and the draft counters.
     fn extras(r: *Run, o: *json.Object, reply: *const chat.Reply) Allocator.Error!void {
-        try o.put(r.a, "exact_mode", .{ .string = "exact" });
+        try o.put(r.a, "exact_mode", .{ .string = reply.exactMode() });
         if (reply.stop_sequence) |s| try o.put(r.a, "stop_sequence", .{ .string = s });
         if (r.srv.config.spark_stats) try @import("spark_wire.zig").add(r.a, reply);
         try o.put(r.a, "tensorfold", reply.runtime);
@@ -317,9 +334,8 @@ pub const Run = struct {
 
     fn fail(r: *Run, cx: *const Cx, field: []const u8) void {
         const a = r.a;
-        const kind_ok = cx.kind != .other and cx.kind != .server;
         const body = errorBody(a, cx, field) catch return;
-        r.out.vt.reply(r.out.ctx, if (kind_ok) cx.status() else 500, wrapError(a, body) catch return);
+        r.out.vt.reply(r.out.ctx, failStatus(cx), wrapError(a, body) catch return);
     }
 
     /// An unsent reply: request 400, unavailable 503, failure 500, nothing when the client left.
@@ -336,8 +352,9 @@ pub const Run = struct {
         }
     }
 
-    /// A context-window refusal on a stream: the role chunk when there are no tools, then the error event and [DONE].
-    fn streamedContext(r: *Run, cx: *const Cx, tools: bool, field: []const u8) void {
+    /// A context-window refusal before headers: HTTP 400 on TF_CONTEXT_LENGTH_HTTP, else the streamed form.
+    fn contextRefusal(r: *Run, cx: *Cx, tools: bool, field: []const u8) void {
+        if (@import("sys").environment.read(bool, "TF_CONTEXT_LENGTH_HTTP", false) catch false) return r.unsent(cx, error.Refused, field);
         const a = r.a;
         // a context-window refusal: the head opens with no prompt behind it, so it carries no count
         r.out.vt.open(r.out.ctx, 0) catch return;
@@ -495,14 +512,14 @@ pub const Run = struct {
         const a = r.a;
         const tools = r.plan.input.tools.len > 0;
         var cx: Cx = .{ .a = a };
-        // Context-window refusals stay streamed; other pre-admission refusals retain their HTTP status.
+        // Context-window refusals stay streamed unless TF_CONTEXT_LENGTH_HTTP asks for 400; others keep their status.
         var compaction: ?compact.Stamp = null;
         const prepared = if (r.srv.config.compact_at == null) chat.prepare(r.srv, &cx, r.plan.input, gone) catch |e| {
-            if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+            if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
             return r.unsent(&cx, e, field);
         } else blk: {
             const ready = compact.prepare(r.srv, &cx, r.plan.input, gone) catch |e| {
-                if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+                if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
                 return r.unsent(&cx, e, field);
             };
             compaction = ready.stamp;
@@ -517,9 +534,11 @@ pub const Run = struct {
         live.out = r.out;
         live.opened = &sink_state.opened;
         live.every_ns = @intFromFloat(r.srv.config.sse_keepalive_s * std.time.ns_per_s);
+        var beat: @import("keepalive_delta.zig").Beat(Out) = .{ .to = r.out, .a = a, .id = r.id, .created = r.created, .model = r.plan.named };
+        if (gone.delta) live.out = beat.out();
         var reply = (if (r.turn) |t| cortheon.loop.stream(t, r.srv, &cx, &r.plan.input, prepared, sink, live) else chat.generate(r.srv, &cx, prepared, sink, live)) catch |e| {
             if (!sink_state.opened) {
-                if (e == error.Refused and cx.kind == .context_length) return r.streamedContext(&cx, tools, field);
+                if (e == error.Refused and cx.kind == .context_length) return r.contextRefusal(&cx, tools, field);
                 return r.unsent(&cx, e, field);
             }
             switch (e) {

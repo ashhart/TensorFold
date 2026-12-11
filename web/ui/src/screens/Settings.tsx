@@ -45,7 +45,7 @@ export default function SettingsScreen({ machine, engine, settings, saveSettings
   const saveKey = async () => { if (!key.trim()) return; await save({ api_key: key.trim() }, 'Engine key saved'); setKey('') }
   return (
     <section className="settings-shell">
-      <nav className="settings-nav" aria-label="Settings sections"><a className="back-link" href="#chat">← Back to app</a><h2>Settings</h2>{SECTIONS.map(([id, label]) => <a key={id} href={`#settings/${id}`} aria-current={page === id ? 'page' : undefined}>{label}</a>)}</nav>
+      <nav className="settings-nav" aria-label="Settings sections"><a className="back-link" href="#chat"><span aria-hidden="true">← </span>Back to app</a><h2>Settings</h2>{SECTIONS.map(([id, label]) => <a key={id} href={`#settings/${id}`} aria-current={page === id ? 'page' : undefined}>{label}</a>)}</nav>
       <div className="settings-content"><div className="head"><div><h1>{SECTIONS.find(([id]) => id === page)?.[1]}</h1><p>Manage TensorFold Web on this machine.</p></div></div>
       {err && <div className="notice bad">{err}</div>}
       <div className="settings">
@@ -106,6 +106,12 @@ export default function SettingsScreen({ machine, engine, settings, saveSettings
         <div className="section" hidden={page !== 'engine'}>
           <h2>Engine</h2>
           <div className="srow"><div className="l"><b>TensorFold {engineVersion}</b><span>{machine.tensorfold_version ? (machine.tensorfold_version.includes('Python') ? `Frozen Python engine · ${machine.backend_note}` : `Native engine · ${machine.backend_note}`) : <>Install it with <code>{INSTALL}</code> (Apple Silicon Mac or NVIDIA Linux), or connect a remote engine below.</>}</span></div></div>
+          {flags?.flags['--myelin'] && <div className="srow"><div className="l"><b>Myelin kernel search (--myelin)</b><span>Looks for faster Metal kernels while the engine is idle. A kernel is installed only if its output bytes equal the kernel it replaces on the check's test inputs. Installing a kernel from outside (the editor, the synthesizer, the Hive) also needs the engine's API key, and that kernel runs inside the engine's process.</span></div>
+            <div className="r"><label className="toggle"><input type="checkbox" aria-label="Myelin kernel search" checked={!!settings.myelin} onChange={(e) => save({ myelin: e.target.checked }, e.target.checked ? 'Myelin on at the next start' : 'Myelin off at the next start')} /></label></div></div>}
+          {flags?.flags['--myelin'] && <div className="srow"><div className="l" style={{ flex: 1 }}><b>Myelin Hive</b><span>Shares and pulls signed kernel genomes. Off: no key file and no network. Only genomes signed by the publisher keys listed here are accepted (64 hex digits each, comma-separated).</span>
+            <div className="field"><input type="text" defaultValue={(settings.myelin_hive_publishers ?? []).join(', ')} key={`hp${(settings.myelin_hive_publishers ?? []).join(',')}`} placeholder="publisher public keys" aria-label="Myelin Hive publisher keys" spellCheck={false}
+              onBlur={(e) => { const keys = e.target.value.split(',').map((k) => k.trim()).filter(Boolean); if (keys.join(',') !== (settings.myelin_hive_publishers ?? []).join(',')) save({ myelin_hive_publishers: keys }, 'Publisher keys saved') }} /></div></div>
+            <div className="r"><label className="toggle"><input type="checkbox" aria-label="Myelin Hive" checked={!!settings.myelin_hive} onChange={(e) => save({ myelin_hive: e.target.checked }, e.target.checked ? 'Myelin Hive on' : 'Myelin Hive off')} /></label></div></div>}
           <div className="srow"><div className="l"><b>External engine</b><span>Connect to an engine Web did not start, on this or another machine.</span></div>
             <div className="r"><label className="toggle"><input type="checkbox" aria-label="External engine" checked={settings.remote} onChange={(e) => save({ remote: e.target.checked })} /></label></div></div>
           <div className="srow"><div className="l" style={{ flex: 1 }}><b>Address</b><span>Where TensorFold Web reaches the engine.</span>

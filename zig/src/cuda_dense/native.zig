@@ -11,10 +11,77 @@ const backend = @import("backend.zig");
 /// The refusals the engine words itself, for every recipe; a recipe's own come from its `explain`.
 pub const engine_errors = [_]anyerror{ error.PastContext, error.NoFreeSlot, error.NoDraftHead, error.DenseTextOnly, error.StructuresUnsupported, error.NonFiniteLogits, error.CapturedKernels, error.ParallelPastRound, error.NoStreamFits, error.UnsupportedDenseHeadDim, error.UnsupportedDenseGroup, error.DenseImageSpan, error.DenseServedWithoutVision, error.DenseTowerWidth };
 
-/// The host decls for recipe `R`: text-only, or with its tower's vision decls (the host reads their presence).
+/// The host decls for recipe `R`: text-only, with a drafter, or with its tower's vision decls.
 pub fn Native(comptime R: type) type {
     comptime recipe.check(R);
-    return if (recipe.towerOf(R)) |T| WithTower(R, T) else TextOnly(R);
+    if (recipe.towerOf(R)) |T| return WithTower(R, T);
+    if (recipe.drafterOf(R)) |Dr| return WithDrafter(R, Dr);
+    return TextOnly(R);
+}
+
+/// A text-only recipe with an external drafter `Dr`: `takes_drafter = true` and `openDrafter` for --drafter.
+fn WithDrafter(comptime R: type, comptime Dr: type) type {
+    const C = Core(R);
+    return struct {
+        pub const model_type = C.model_type;
+        pub const formats = C.formats;
+        pub const default_context = C.default_context;
+        pub const max_segments = C.max_segments;
+        pub const prompt_rows = C.prompt_rows;
+        pub const window_rows = C.window_rows;
+        pub const explains_open = true;
+        pub const takes_drafter = true;
+        pub const keeps_no_prompts = true;
+        pub const reasoning = C.reasoning;
+        pub const Room = C.Room;
+        pub const Options = struct { context: usize, drafts: bool, segments: usize = 1, slide: bool = false, lanes: u32 = 8, lanes_fixed: bool = false, room: ?Room = null };
+        pub const Loaded = struct {
+            backend: lanes.backend.Backend,
+            facts: lanes.Model,
+            rows: u32,
+            stream_bytes: usize,
+            free_streams: u32 = 1,
+            ctx: *anyopaque,
+            deinit: *const fn (*anyopaque) void,
+            target: *C.Dense,
+            layout: ?kv.Layout,
+            engine_paged: bool = true,
+        };
+        pub const OpenedDrafter = struct {
+            drafter: lanes.drafter.Drafter,
+            ctx: *anyopaque,
+            close: *const fn (*anyopaque) void,
+            reserve: *const fn (*anyopaque, u32) anyerror!void,
+        };
+
+        pub fn open(gpa: std.mem.Allocator, io: std.Io, ctx: *const cuda.Context, dir: []const u8, kernels: ?[]const u8, o: Options) !Loaded {
+            return C.loaded(Loaded, try C.open(gpa, io, ctx, dir, kernels, o));
+        }
+
+        pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, p: *anyopaque, dir: []const u8, _: u8) !OpenedDrafter {
+            const dr = try Dr.init(gpa, io, &C.owned(p).b, dir);
+            return .{
+                .drafter = dr.drafter(),
+                .ctx = dr,
+                .close = struct {
+                    fn f(q: *anyopaque) void {
+                        @as(*Dr, @ptrCast(@alignCast(q))).deinit();
+                    }
+                }.f,
+                .reserve = struct {
+                    fn f(_: *anyopaque, _: u32) anyerror!void {}
+                }.f,
+            };
+        }
+
+        pub const textWeightBytes = C.textWeightBytes;
+        pub const attach = C.attach;
+        pub const fits = C.fits;
+        pub const ledgerPool = C.ledgerPool;
+        pub fn explain(p: ?*anyopaque, err: anyerror) ?[]const u8 {
+            return C.explain(p, err) orelse if (@hasDecl(Dr, "explain")) Dr.explain(err) else null;
+        }
+    };
 }
 
 /// A text-only recipe: no vision decl or field, so the host refuses --vision by name.
@@ -216,7 +283,7 @@ pub fn Core(comptime R: type) type {
             return try R.weightBytes(a, io, dir);
         }
 
-        fn owned(p: *anyopaque) *Owned {
+        pub fn owned(p: *anyopaque) *Owned {
             return @ptrCast(@alignCast(p));
         }
 

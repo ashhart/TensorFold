@@ -6,7 +6,7 @@ const Stream = @import("stream.zig").Stream;
 pub const Many = struct { w: q.Weight, out: u64 };
 pub const Part = extern struct { codes: u64, scales: u64, out: u64, scale: f32, n: i32, npad: i32, tiles: i32 };
 pub const Parts = extern struct { p: [4]Part, count: i32 };
-pub const symbols = [6][:0]const u8{ "tf_qmmf_many16", "tf_qmmf_many16c", "tf_qmmf_many32", "tf_qmmf_many32c", "tf_qmmf_many64", "tf_qmmf_many64c" };
+pub const symbols = [_][:0]const u8{ "tf_qmmf_many16", "tf_qmmf_many16c", "tf_qmmf_many32", "tf_qmmf_many32c", "tf_qmmf_many64", "tf_qmmf_many64c" };
 comptime {
     std.debug.assert(@sizeOf(Part) == 40 and @sizeOf(Parts) == 168);
 }

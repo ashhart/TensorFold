@@ -83,7 +83,7 @@ const Commit = struct {
         }
         try c.b.runner.completeDeviceKeep(&c.b.round.?, c.path);
         try c.d.generation.draft.absorb(.{ .buf = c.d.generation.taps }, @intCast(c.path.len));
-        if (c.d.generation.draft.committed_end != c.b.runner.offsets[0]) return error.BadDraftPosition;
+        if (c.d.generation.draft.committedEnd() != c.b.runner.offsets[0]) return error.BadDraftPosition;
     }
 };
 
@@ -124,4 +124,58 @@ pub fn finishPrefetch(b: *lb.Metal) !void {
     @memcpy(b.prefetched[0..accepted.path.len], accepted.path);
     b.prefetched_count = accepted.path.len;
     @memcpy(b.picks.contents()[0 .. b.rows * @sizeOf(contract.Pick)], g.matcher.buffers[2].contents()[0 .. b.rows * @sizeOf(contract.Pick)]);
+}
+
+/// Rows of one argmax tile at `at`: at most the kernel's max_rows, never empty before the range's end.
+pub fn argmaxTileRows(at: usize, first: usize, rows: usize) usize {
+    return @min(first + rows - at, contract.max_rows);
+}
+
+pub fn encodeArgmaxRange(b: *lb.Metal, e: mtl.ComputeEncoder, first: usize, rows: usize) !void {
+    const logits = b.runner.model.frame.get(.logits);
+    const vocab: u32 = @intCast(b.runner.model.config.vocab);
+    var at = first;
+    while (at < first + rows) : (at += contract.max_rows) {
+        const n = argmaxTileRows(at, first, rows);
+        try b.ops.argmaxChunks(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
+    }
+}
+
+pub fn encodeArgmaxTail(ptr: *anyopaque, e: mtl.ComputeEncoder) anyerror!void {
+    try encodeArgmaxRange(lb.Metal.self(ptr), e, 0, lb.Metal.self(ptr).rows);
+}
+
+/// Rows [first, first + rows)'s greedy picks into `picks` at the same rows: one command buffer and one wait.
+pub fn argmaxRows(b: *lb.Metal, first: usize, rows: usize) !void {
+    if (b.phase_trace) |t| t.kind = .argmax;
+    defer if (b.phase_trace) |t| {
+        t.kind = .other;
+    };
+    const metric = mtl.pass_metrics.phase(.sampling);
+    defer metric.end();
+    const pool = mtl.objc.Pool.push();
+    defer pool.pop();
+    const cb = b.runner.model.queue.commandBuffer();
+    const e = cb.compute(.serial);
+    try encodeArgmaxRange(b, e, first, rows);
+    e.end();
+    cb.commit();
+    cb.wait();
+    if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
+}
+
+test "qwen27 keep: the argmax tiles cover their range and cap at the kernel's rows" {
+    // one global `at` drives the logits offset and the picks offset in the walk, so a tile lands on its own rows
+    for ([_]usize{ 0, 3, contract.max_rows }) |first| {
+        for ([_]usize{ 1, 7, contract.max_rows, contract.max_rows + 1, 3 * contract.max_rows + 7 }) |rows| {
+            var at = first;
+            var covered: usize = 0;
+            while (at < first + rows) : (at += contract.max_rows) {
+                const n = argmaxTileRows(at, first, rows);
+                try std.testing.expect(n > 0 and n <= contract.max_rows);
+                covered += n;
+            }
+            try std.testing.expectEqual(rows, covered); // the tiles sum to the range: none lost, none doubled
+        }
+    }
 }

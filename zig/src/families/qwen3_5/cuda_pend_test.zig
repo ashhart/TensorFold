@@ -71,6 +71,7 @@ fn engine(d: *cuda.Driver) E {
     for (linear[0..64], 0..) |*l, i| l.* = i % 4 != 3;
     var e: E = undefined;
     e.d = d;
+    e.lever7 = .{};
     e.stream = .{ .d = d, .handle = null };
     e.g = .{ .hidden = 5120, .intermediate = 17408, .layers = 64, .vocab = 8, .k_heads = 16, .v_heads = 48, .q_heads = 24, .kv_heads = 4, .eps = 1e-6, .tied = false, .context = 4096, .linear = linear };
     e.geo = .{ .hid = 5120, .nk = 16, .nv = 48, .qh = 24, .kvh = 4, .nl = 48 };

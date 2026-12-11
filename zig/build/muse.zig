@@ -23,7 +23,9 @@ pub fn tool(b: *std.Build, m: *std.Build.Module, strip: ?bool) void {
     for ([_][]const u8{ "cuda", "core", "tp", "tp_kernel" }) |name| root.addImport(name, m.import_table.get(name).?);
     root.addImport("muse_spark", m);
     const exe = b.addExecutable(.{ .name = "tf-muse", .root_module = root });
-    b.installArtifact(exe);
+    // POSIX-only: the fabric and tp imports have no Windows port.
+    const os = if (m.resolved_target) |t| t.result.os.tag else b.graph.host.result.os.tag;
+    if (os != .windows) b.installArtifact(exe);
     b.step("tf-muse", "Muse Spark's rank 1 (follow) and device checks").dependOn(&b.addInstallArtifact(exe, .{}).step);
 }
 

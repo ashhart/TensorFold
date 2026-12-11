@@ -1,0 +1,146 @@
+{
+ "mlx-community/GLM-4.7-Flash-4bit@1454cffb1a21737e162f508e5bc70be9def89276": {
+  "config": {
+   "model_type": "glm4_moe_lite",
+   "kv_lora_rank": 512,
+   "qk_nope_head_dim": 192,
+   "qk_rope_head_dim": 64,
+   "v_head_dim": 256,
+   "num_attention_heads": 20,
+   "num_hidden_layers": 47,
+   "quantization": {
+    "group_size": 64,
+    "bits": 4,
+    "mode": "affine"
+   }
+  },
+  "layer1_tensors": {
+   "model.layers.1.self_attn.embed_q.biases": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     512,
+     3
+    ],
+    "bytes": 61440
+   },
+   "model.layers.1.self_attn.embed_q.scales": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     512,
+     3
+    ],
+    "bytes": 61440
+   },
+   "model.layers.1.self_attn.embed_q.weight": {
+    "dtype": "U32",
+    "shape": [
+     20,
+     512,
+     24
+    ],
+    "bytes": 983040
+   },
+   "model.layers.1.self_attn.unembed_out.biases": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     256,
+     8
+    ],
+    "bytes": 81920
+   },
+   "model.layers.1.self_attn.unembed_out.scales": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     256,
+     8
+    ],
+    "bytes": 81920
+   },
+   "model.layers.1.self_attn.unembed_out.weight": {
+    "dtype": "U32",
+    "shape": [
+     20,
+     256,
+     64
+    ],
+    "bytes": 1310720
+   }
+  }
+ },
+ "mlx-community/GLM-4.7-Flash-8bit@b3a202c6df57f7297fb351486938952352dcd25a": {
+  "config": {
+   "model_type": "glm4_moe_lite",
+   "kv_lora_rank": 512,
+   "qk_nope_head_dim": 192,
+   "qk_rope_head_dim": 64,
+   "v_head_dim": 256,
+   "num_attention_heads": 20,
+   "num_hidden_layers": 47,
+   "quantization": {
+    "group_size": 64,
+    "bits": 8,
+    "mode": "affine"
+   }
+  },
+  "layer1_tensors": {
+   "model.layers.1.self_attn.embed_q.biases": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     512,
+     3
+    ],
+    "bytes": 61440
+   },
+   "model.layers.1.self_attn.embed_q.scales": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     512,
+     3
+    ],
+    "bytes": 61440
+   },
+   "model.layers.1.self_attn.embed_q.weight": {
+    "dtype": "U32",
+    "shape": [
+     20,
+     512,
+     48
+    ],
+    "bytes": 1966080
+   },
+   "model.layers.1.self_attn.unembed_out.biases": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     256,
+     8
+    ],
+    "bytes": 81920
+   },
+   "model.layers.1.self_attn.unembed_out.scales": {
+    "dtype": "BF16",
+    "shape": [
+     20,
+     256,
+     8
+    ],
+    "bytes": 81920
+   },
+   "model.layers.1.self_attn.unembed_out.weight": {
+    "dtype": "U32",
+    "shape": [
+     20,
+     256,
+     128
+    ],
+    "bytes": 2621440
+   }
+  }
+ }
+}

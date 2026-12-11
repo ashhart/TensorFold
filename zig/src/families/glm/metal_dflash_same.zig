@@ -1,9 +1,9 @@
 //! A DFlash2 pass that follows a window on the GPU: its rows absorbed ahead, its block from the window's acceptance.
 const std = @import("std");
 const mtl = @import("metal");
-const op = @import("../qwen27/dflash/operators.zig");
-const execution = @import("../qwen27/dflash/execution.zig");
-const selector = @import("../qwen27/dflash/selector.zig");
+const op = @import("dflash").operators;
+const execution = @import("dflash").execution;
+const selector = @import("dflash").selector;
 const model_mod = @import("metal_dflash_model.zig");
 const Model = model_mod.Model;
 const ahead = @import("metal_dflash_ahead.zig");

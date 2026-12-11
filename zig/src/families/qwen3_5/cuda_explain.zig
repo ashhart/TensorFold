@@ -2,7 +2,7 @@
 const std = @import("std");
 const core = @import("core").explain;
 
-pub const StoredFormat = enum(u16) { modelopt, exl3, tfq3, tfq5, bf16, affine4, affine_n };
+pub const StoredFormat = enum(u16) { modelopt, exl3, tfq3, tfq5, bf16, affine4, affine_n, exlr8 };
 pub const Projection = enum {
     modelopt_prompt,
     modelopt_decode,
@@ -24,6 +24,7 @@ pub const Projection = enum {
     exl3_group,
     grouped_external,
     individual,
+    exlr8_dense,
 };
 
 pub fn projection(
@@ -40,6 +41,7 @@ pub fn projection(
     const chosen = switch (path) {
         .modelopt_prompt => "cuda_modelopt.Linear.prompt (NVFP4 prompt GEMM)",
         .modelopt_decode => "cuda_modelopt.Linear.decode (NVFP4 lane rows)",
+        .exlr8_dense => "EXLR8 FP32 rotation and fused trellis rows",
         .exl3_prompt => "EXL3 dense.prompt",
         .exl3_decode => "EXL3 dense.decode",
         .tfq3_prompt => "TFQ3 densePrompt",
@@ -60,6 +62,7 @@ pub fn projection(
         .individual => "individual stored-format projections",
     };
     const alternatives = switch (path) {
+        .exlr8_dense => "EXLR8 retains the original compressed weights and fixed FP32 chains for every row count",
         .modelopt_prompt => "lane decode: prompt has more than 16 rows, so the prompt GEMM reduces weight reads",
         .modelopt_decode => "prompt GEMM: decode or a short prompt is at most 16 rows; " ++
             "lane rows preserve decode arithmetic",
@@ -308,7 +311,7 @@ pub fn reportAttention(path: Attention, rows: usize, segments: usize, paged: boo
     _ = attention(path, rows, segments, paged, join, core.enabled(), null);
 }
 
-pub const Launch = enum { direct_prompt, direct_learning, direct_pockets, graph_capture_replay, graph_replay };
+pub const Launch = enum { direct_prompt, direct_learning, direct_pockets, graph_capture_replay, graph_replay, direct_serial };
 pub fn launch(
     path: Launch,
     rows: usize,
@@ -325,12 +328,14 @@ pub fn launch(
         .direct_pockets => "Shape.launch direct e.body (pocket contributions active)",
         .graph_capture_replay => "Shape.launch graph capture + instantiate + first replay",
         .graph_replay => "Shape.launch cached graph replay",
+        .direct_serial => "Shape.launch direct e.body (host serial reference active)",
     };
     const alternatives = switch (path) {
         .direct_prompt => "graph capture/replay: prompt GEMM work dominates launches " ++
             "and prompt shapes are deliberately uncaptured",
         .direct_learning => "graph capture/replay: learning hooks require the direct forward path",
         .direct_pockets => "graph capture/replay: pocket contributions require the direct forward path",
+        .direct_serial => "graph capture/replay: the host reference reads the device between launches",
         .graph_capture_replay => "direct: no prompt/learning/pockets exclusion; " ++
             "graph cache miss requires capture before the first replay",
         .graph_replay => "direct: no prompt/learning/pockets exclusion; capture: existing Shape.key graph is reusable",

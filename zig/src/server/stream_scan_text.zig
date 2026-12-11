@@ -43,7 +43,7 @@ pub const Reply = struct {
 /// Bytes as tokens, `</think>` and an end token, then the words; every prompt renders as "prompt".
 pub const Text = struct {
     pub fn text(t: *@This()) model_text.Text {
-        return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
+        return .{ .ctx = t, .vtable = &.{ .encode = encode, .decode = decode, .token_id = tokenId, .token_string = tokenString, .token_bytes = tokenBytes, .vocab_size = vocabSize, .eos_ids = eosIds, .render = render, .template_source = templateSource } };
     }
 
     fn piece(id: u32) []const u8 {
@@ -80,6 +80,10 @@ pub const Text = struct {
 
     fn tokenString(ctx: *anyopaque, a: Allocator, id: u32) Allocator.Error![]u8 {
         return decode(ctx, a, &.{id});
+    }
+
+    fn tokenBytes(_: *anyopaque, a: Allocator, id: u32) Allocator.Error!?[]u8 {
+        return try a.dupe(u8, piece(id));
     }
 
     fn vocabSize(_: *anyopaque) u32 {

@@ -16,6 +16,14 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         const raw = @import("inkling2_metal").vision;
         return .{ .decl = d, .function = fun, .here = try tf.frags.source(device, a, raw), .pre_m5 = try preM5(a, "", raw) };
     }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark_units ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = @import("inkling2_metal").inkling2_dspark_units, .pre_m5 = "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "metal inkling2 units ")) {
+        if (!assemble) return @as(Launch, undefined);
+        return .{ .decl = d, .function = fun, .here = @import("inkling2_metal").experts_units, .pre_m5 = "" };
+    }
     if (std.mem.startsWith(u8, d.name, "metal inkling2 dspark ")) {
         if (!assemble) return @as(Launch, undefined);
         const m = @import("inkling2_metal");
@@ -36,6 +44,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").small_ops
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 loop "))
             @import("inkling2_metal").loop
+        else if (std.mem.startsWith(u8, d.name, "metal inkling2 units "))
+            @import("inkling2_metal").experts_units
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 experts "))
             @import("inkling2_metal").experts
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 mma tf_ink2_dense"))
@@ -52,6 +62,8 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
             @import("inkling2_metal").sample
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 sample "))
             sources.nemotron_sample
+        else if (std.mem.startsWith(u8, d.name, "metal inkling2 affine4 "))
+            @import("inkling2_metal").affine4
         else if (std.mem.startsWith(u8, d.name, "metal inkling2 prompt "))
             @import("inkling2_metal").prompt_attention
         else
@@ -63,6 +75,11 @@ pub fn launchOf(a: std.mem.Allocator, device: mtl.Device, d: limits.MetalLaunch,
         if (!assemble) return @as(Launch, undefined);
         const body = try tf.lfm2_moe.source.prompt(device, a, true);
         return .{ .decl = d, .function = fun, .here = body, .pre_m5 = "" };
+    }
+    if (std.mem.startsWith(u8, d.name, "flashnext tfq3 ")) {
+        if (!assemble) return @as(Launch, undefined);
+        const tfq3 = tf.flashnext_replay.tfq3;
+        return .{ .decl = d, .function = fun, .here = try tfq3.buildSource(a, device.tensorUnits()), .pre_m5 = try tfq3.buildSource(a, false) };
     }
     if (std.mem.startsWith(u8, d.name, "tree round picks ")) {
         if (!assemble) return @as(Launch, undefined);

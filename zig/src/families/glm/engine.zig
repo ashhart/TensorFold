@@ -13,6 +13,7 @@ const prompt_mod = @import("prompt.zig");
 const Fence = @import("../../core/fence.zig").Fence;
 const kernels = @import("kernels.zig");
 const ep_mod = @import("ep.zig");
+const Pass = @import("pass.zig").Pass;
 const CopyIndex = @import("../../core/copy_index.zig").CopyIndex;
 const checks = @import("checks.zig");
 const load_plan = @import("load_plan.zig");
@@ -24,46 +25,13 @@ const residency = @import("residency.zig");
 const Ref = wts.Ref;
 const lanes = @import("lanes");
 
-pub const Reason = enum { stop, length, cancelled };
+const types = @import("engine_types.zig");
 
-pub const Result = struct {
-    reason: Reason,
-    rounds: u64 = 0,
-    drafted: u64 = 0,
-    accepted: u64 = 0,
-    min_rows: u32 = 0,
-    prompt_seconds: f64 = 0,
-    decode_seconds: f64 = 0,
-    generated: u64 = 0,
-    gpu_seconds: f64 = 0, // the rounds' GPU time (each command buffer's start to end)
-    encode_seconds: f64 = 0, // the host's time from a round's first encode to its commit
-    gap_seconds: f64 = 0, // the GPU idle between consecutive rounds
-    copy_rounds: u64 = 0, // rounds whose drafts were copied from earlier in the history, and their drafts kept
-    copy_accepted: u64 = 0,
-    // GLM_RANKS=1: rounds by drafts kept m: [m][0] all kept, else the target's rank among the head's choices at a miss
-    draft_ranks: [st.max_rows][4]u32 = @splat(@splat(0)),
-};
-
-/// What a reply reports while it runs (called on the engine's thread).
-pub const Out = struct {
-    ctx: *anyopaque,
-    prefilled: *const fn (ctx: *anyopaque) void,
-    /// Tokens committed, in order; true ends the reply as a stop (a stop string matched).
-    tokens: *const fn (ctx: *anyopaque, toks: []const u32) bool,
-    cancelled: *const fn (ctx: *anyopaque) bool,
-};
-
-/// The outputs of a reply nobody reads (a warm-up, rank 1's half of rank 0's).
-pub const Quiet = struct {
-    pub fn prefilled(_: *anyopaque) void {}
-    pub fn tokens(_: *anyopaque, _: []const u32) bool {
-        return false;
-    }
-    pub fn cancelled(_: *anyopaque) bool {
-        return false;
-    }
-};
-
+pub const Reason = types.Reason;
+pub const Result = types.Result;
+pub const Out = types.Out;
+pub const Quiet = types.Quiet;
+const keyedDraft = types.keyedDraft;
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     device: mtl.Device,
@@ -92,6 +60,7 @@ pub const Engine = struct {
     ep_arena: std.heap.ArenaAllocator, // the link settings, alive as long as the link
     residency: ?residency.Resident = null,
     residency_enabled: bool = true,
+    boundary_trace: ?*mtl.resident.trace.Trace = null,
     vision: ?*vision_mod.Vision = null, // --vision: the image tower
     vision_rows: Ref = undefined, // bf16 [image tokens, hidden]: a prompt's image rows (vision only)
     vision_limits: vision_mod.Limits = .{},
@@ -102,7 +71,10 @@ pub const Engine = struct {
     fused_route: bool = true, // GLM_ROUTE=0: the Python family's cast, router and top-k launches
     draft_vocab: u32 = 154880, // GLM_DRAFT_VOCAB: the MTP head drafts from the vocabulary's first this many tokens
     committed: u64 = 0, // when the last command buffer was committed (mach ticks)
+    // TF_GLM_METAL_EARLY_DRAFT: launch built-in MTP ahead and reuse one-stream absorb outputs
+    early_draft: bool = false,
     dflash: ?*@import("metal_dflash_load.zig").Drafter = null, // --drafter: DFlash2 drafts in place of the MTP head
+    keyed_drafts: bool = true, // a sampled stream's MTP drafts drawn by its keyed rule (TF_GLM_KEYED_DRAFTS=0: argmax)
 
     /// Checkpoint `dir`, caches for `cap` tokens; GLM_LAYERS=N: the first N layers; GLM_EP=settings: half the experts.
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, cap: u32) !*Engine {
@@ -122,12 +94,16 @@ pub const Engine = struct {
         e.ev = 0;
         e.residency = null;
         e.residency_enabled = keep_resident;
+        e.boundary_trace = try residency.boundaryTrace();
+        errdefer if (e.boundary_trace) |t| t.release();
         e.vision = null;
         e.gpu = .{ 0, 0 };
         e.fused_route = if (platform.c.getenv("GLM_ROUTE")) |v| v[0] != '0' else true;
         e.draft_vocab = if (platform.c.getenv("GLM_DRAFT_VOCAB")) |v| std.fmt.parseInt(u32, std.mem.span(v), 10) catch 0 else 0;
         e.committed = 0;
+        e.early_draft = try platform.environment.read(bool, "TF_GLM_METAL_EARLY_DRAFT", false);
         e.dflash = null;
+        e.keyed_drafts = try platform.environment.read(bool, "TF_GLM_KEYED_DRAFTS", true);
         e.ep = null;
         e.pr = null;
         e.trace_last = null;
@@ -329,7 +305,7 @@ pub const Engine = struct {
     }
 
     /// A command buffer ordered after the last one this engine committed.
-    pub fn begin(e: *Engine) struct { cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder } {
+    pub fn begin(e: *Engine) Pass {
         const cb = e.queue.commandBuffer();
         if (e.ev > 0) cb.waitFor(e.event, e.ev);
         return .{ .cb = cb, .enc = cb.compute(.serial) };
@@ -342,22 +318,16 @@ pub const Engine = struct {
 
     /// finish; `spin`: the host spins on the buffer's status instead of sleeping (a window's picks read as it ends).
     pub fn finishBy(e: *Engine, cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder, spin: bool) !void {
-        enc.end();
-        e.ev += 1;
-        cb.signal(e.event, e.ev);
-        cb.commit();
-        e.committed = platform.c.mach_absolute_time();
-        if (spin) {
-            while (@backingInt(cb.status()) < @backingInt(mtl.types.CommandBufferStatus.completed)) std.atomic.spinLoopHint();
-        } else cb.wait();
-        e.gpu = .{ cb.gpuStart(), cb.gpuEnd() };
-        if (cb.failure()) |msg| {
-            e.event.set(e.ev); // a failed buffer may never signal: the next one must not wait on it
-            std.log.err("glm: command buffer failed: {s}", .{msg});
-            if (e.ep) |ep| ep.failed.store(true, .release); // its exchanges are out of step with the peer's
-            return error.GpuFailed;
-        }
-        if (e.ep) |ep| if (ep.failed.load(.acquire) or ep.gaveUp() > 0) return error.EpLinkFailed;
+        return e.finishBoundary(cb, enc, spin, null);
+    }
+
+    /// finishBy, labelled as a request boundary for GLM_BOUNDARY_TRACE when `kind` is set (finish_boundary.zig).
+    pub fn finishBoundary(e: *Engine, cb: mtl.CommandBuffer, enc: mtl.ComputeEncoder, spin: bool, kind: ?mtl.resident.trace.Kind) !void {
+        return @import("finish_boundary.zig").finish(e, cb, enc, spin, kind);
+    }
+
+    pub fn checkPair(e: *const Engine) !void {
+        if (e.ep) |ep| if (ep.failed.load(.acquire)) return error.EpLinkFailed;
     }
 
     /// Every committed command buffer completed before the host touches shared state; after 120 s it fails by name.
@@ -391,11 +361,13 @@ pub const Engine = struct {
 
     /// One reply, greedy or sampled by `e.sampling`; `depth` drafts a round (drafted equals plain, depth 0).
     pub fn generate(e: *Engine, prompt: []const u32, max_tokens: usize, eos: []const u32, depth: usize, out: Out) !Result {
+        try e.checkPair();
         const c = &e.c;
         const D = c.hidden;
         const P: u32 = @intCast(prompt.len);
         if (e.ep != null and e.sampling != null and e.sampling.?.temperature > 0) return error.SampledPeerUnsupported; // the backend's refusal, before any state moves or the peer hears of it
         if (prompt.len == 0) return error.EmptyPrompt;
+        for (prompt) |t| if (t >= c.vocab) return error.TokenOutsideVocabulary; // the embed reads w[id] unchecked
         const d: u32 = @intCast(if (e.w.mtp == null) 0 else @min(depth, st.max_rows - 1));
         if (prompt.len + max_tokens + d + 1 > e.s.cap) return error.ContextFull;
         const pool = mtl.objc.Pool.push();
@@ -417,7 +389,7 @@ pub const Engine = struct {
             const n = @min(@as(u32, if (chunk) e.chunk_rows else st.max_rows), end - at);
             const last = at + n == P;
             const absorb = if (last) n - 1 else n;
-            const b = e.begin();
+            var b = e.begin();
             if (last and e.trace_last != null) {
                 x.dump = e.trace_last;
                 x.dump_at = 0;
@@ -429,27 +401,27 @@ pub const Engine = struct {
                 const pr = &e.pr.?;
                 var px = x;
                 px.sc = &pr.streams;
-                prompt_mod.backbone(pr, &px, b.enc, e.prompt_ids.at(@as(usize, at) * 4), n, at);
+                prompt_mod.backbone(pr, &px, &b, e.prompt_ids.at(@as(usize, at) * 4), n, at);
                 fwd.flipKda(&x);
                 const hidden = pr.streams.hidden;
                 if (last) { // the last row into the decode scratch: the head's first token, the MTP head's first row
                     copyRow(&x, b.enc, hidden.at(@as(usize, n - 1) * D * 2), e.sc.hidden, D);
-                    fwd.head(&x, b.enc, e.sc.hidden, e.sc.logits, e.sc.picks, 1);
+                    fwd.head(&x, &b, e.sc.hidden, e.sc.logits, e.sc.picks, 1);
                 }
                 if (d > 0 and absorb > 0) prompt_mod.mtp(pr, &px, b.enc, hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at);
                 last_n = 1;
             } else {
-                fwd.backbone(&x, b.enc, e.prompt_ids.at(@as(usize, at) * 4), n, at);
+                fwd.backbone(&x, &b, e.prompt_ids.at(@as(usize, at) * 4), n, at);
                 fwd.flipKda(&x);
-                if (last) fwd.head(&x, b.enc, e.sc.hidden.at(@as(usize, n - 1) * D * 2), e.sc.logits, e.sc.picks, 1);
-                if (d > 0 and absorb > 0) mtp.run(&x, b.enc, e.sc.hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at, e.sc.m_picks);
+                if (last) fwd.head(&x, &b, e.sc.hidden.at(@as(usize, n - 1) * D * 2), e.sc.logits, e.sc.picks, 1);
+                if (d > 0 and absorb > 0) mtp.run(&x, &b, e.sc.hidden, e.prompt_ids.at(@as(usize, at + 1) * 4), absorb, at, e.sc.m_picks);
                 last_n = n;
             }
             if (d > 0 and absorb > 0) e.s.mtp_pos = at + absorb; // both prompt paths set it after their MTP absorb
             try e.finish(b.cb, b.enc);
             at += n;
         }
-        x.draws = null; // the decode loop re-arms the sampled draw each round; the MTP head drafts greedily
+        x.draws = null; // the decode loop re-arms the target's sampled draw and each MTP draft's rule each round
         e.s.pos = P;
         const t_prompt = platform.c.mach_absolute_time();
         out.prefilled(out.ctx);
@@ -487,7 +459,7 @@ pub const Engine = struct {
         var round_draws: fwd.Draws = .{}; // the current decode round's rules, rebuilt each round
         while (true) {
             const t_enc = platform.c.mach_absolute_time();
-            const b = e.begin();
+            var b = e.begin();
             if (window > 0) { // the last window's kept rows (the prompt's windows kept all theirs)
                 fwd.keepKda(&x, b.enc, window, keep);
                 fwd.flipKda(&x);
@@ -521,24 +493,31 @@ pub const Engine = struct {
             }
             if (d > 0) {
                 const next = if (window == 0) e.sc.next else e.sc.picks;
-                mtp.run(&x, b.enc, e.sc.hidden.at(@as(usize, h0) * D * 2), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
+                // a sampled reply's draft j drawn by its keyed rule at the row it fills (position pos + j), else argmax
+                const keyed = e.keyed_drafts and e.ep == null and e.sampling != null and e.sampling.?.temperature > 0;
+                var dd: fwd.Draws = .{};
+                if (keyed) x.draft_draws = &dd;
+                defer x.draft_draws = null;
+                if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1, e.draft_vocab);
+                mtp.run(&x, &b, e.sc.hidden.at(@as(usize, h0) * D * 2), next, keep, e.s.mtp_pos, if (copied > 0) null else e.sc.ids.at(4));
                 const base = e.s.mtp_pos + keep;
                 if (copied == 0) for (1..d) |j| {
                     const h = if (j == 1) e.sc.m_x.at(@as(usize, keep - 1) * D * 2) else e.sc.m_x;
                     if (e.rank_log) x.m_row = @intCast(j);
-                    mtp.chain(&x, b.enc, h, e.sc.ids.at(j * 4), base + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));
+                    if (keyed) dd = keyedDraft(e.sampling.?, e.s.pos + 1 + @as(u32, @intCast(j)), e.draft_vocab);
+                    mtp.chain(&x, &b, h, e.sc.ids.at(j * 4), base + @as(u32, @intCast(j)) - 1, e.sc.ids.at((j + 1) * 4));
                 };
                 x.m_row = 0;
                 e.s.mtp_pos = base;
             }
             const R = if (copied > 0) copied + 1 else d + 1;
-            fwd.backbone(&x, b.enc, e.sc.ids, R, e.s.pos);
-            // The decode rows draw keyed at their context positions; the MTP head's drafts drew greedily.
+            fwd.backbone(&x, &b, e.sc.ids, R, e.s.pos);
+            // The target draws keyed at its context positions; draft_draws already carries each MTP draft's rule.
             x.draws = if (e.sampling) |p| if (p.temperature > 0) blk: {
                 round_draws = fwd.rulesFor(p, e.s.pos + 1, c.vocab, R);
                 break :blk &round_draws;
             } else null else null;
-            fwd.head(&x, b.enc, e.sc.hidden, e.sc.logits, e.sc.picks, R);
+            fwd.head(&x, &b, e.sc.hidden, e.sc.logits, e.sc.picks, R);
             try e.finish(b.cb, b.enc);
             res.encode_seconds += @as(f64, @floatFromInt(e.committed - t_enc)) / 24e6;
             res.gpu_seconds += e.gpu[1] - e.gpu[0];

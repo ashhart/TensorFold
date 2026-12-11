@@ -6,11 +6,12 @@ const launch_ = @import("launch.zig");
 const stream_ = @import("stream.zig");
 const kernels = @import("kernels.zig");
 const abi = @import("abi.zig");
+pub const exact_tile = @import("qmmf_wide.zig");
+pub const sk1 = @import("qmmf_sk1.zig");
 const Driver = driver.Driver;
 const Module = module.Module;
 const Function = module.Function;
 const Stream = stream_.Stream;
-
 pub const group = 64; // inputs a kernel stage reads
 pub const fused_rows = 256; // rows from which a projection's K slices meet in one block (linear.py FUSED_ROWS)
 const bn = 64;
@@ -91,7 +92,7 @@ fn planSlices(m: usize, sk: u32, clusters: bool) Plan {
 }
 
 /// qmmf.cu's instance names, per mode: row tiles 16, 32, 64 (each plain, then with a cluster), then the fused kernel.
-fn symbol(
+pub fn symbol(
     comptime mode: Mode,
     comptime bm: u32,
     comptime cluster: bool,
@@ -121,9 +122,13 @@ pub fn halfShared(mode: Mode) u32 {
 
 /// MXFP8/BF16 decode calls take half tiles below this many 64-column blocks (TF_QMMF_HALF_BELOW; 0 never): same sums.
 pub const half_below_default: usize = 96;
+/// High-SM (>= 96 SMs) default half-tile threshold and BF16 16-column quarter-tile threshold.
+pub const half_below_wide: usize = 200;
+pub const quarter_below_default: usize = 128;
 
-fn halfBelow() !usize {
-    return @import("sys").environment.read(usize, "TF_QMMF_HALF_BELOW", half_below_default);
+fn halfBelow(sms: usize) !usize {
+    const default = if (sms >= 96) half_below_wide else half_below_default;
+    return @import("sys").environment.read(usize, "TF_QMMF_HALF_BELOW", default);
 }
 
 pub fn halfModeIndex(mode: Mode) ?usize {
@@ -134,7 +139,7 @@ pub fn halfModeIndex(mode: Mode) ?usize {
     };
 }
 
-pub const reduce_symbols = [2][:0]const u8{
+pub const reduce_symbols = [_][:0]const u8{
     "_ZN7tf_qmmf13reduce_kernelILb0EEEvPKfPvxif",
     "_ZN7tf_qmmf13reduce_kernelILb1EEEvPKfPvxif",
 };
@@ -169,32 +174,49 @@ pub fn promptBlocks(m: usize, n: usize) usize {
     return (m + 127) / 128 * ((n + 127) / 128);
 }
 
+const quant = @import("qmmf_quant.zig");
 pub fn promptSymbol(comptime out: Out, comptime fused: bool) [:0]const u8 {
-    return std.fmt.comptimePrint("_ZN7tf_qmmf11qmmf_kernelILi4ELi128ELi128ELi2ELi4ELi3ELb{d}ELb0ELb{d}EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", .{ @intFromBool(out == .f32), @intFromBool(fused) });
+    return quant.promptSymbol(.bf16, out, fused);
 }
 
-/// Only large BF16 grids use the prompt tile; the packed allocation contains complete 128-column tiles.
+/// Large FP4, MXFP8 and BF16 grids use 128x128 prompt tiles; packed rows align to 128 columns.
 pub fn promptEligible(m: usize, w: Weight) bool {
-    return m >= prompt_rows and w.mode == .bf16 and w.n >= 128 and
+    return m >= prompt_rows and (w.mode == .bf16 or w.mode == .mxfp8 or w.mode == .fp4) and w.n >= 128 and
         (w.k >= 512 or (w.n == 10240 and w.k == 320)) and w.npad % 128 == 0;
 }
+
+const narrow8_bm64_shared: u32 = 3 * 9216;
+const narrow48_wk4_shared: u32 = 65536;
+const narrow48_wk2_shared: u32 = 32768;
+const prompt_k64_smtot_shared: u32 = 81920;
 
 pub const Lane = struct {
     mod: Module,
     fns: [modes.len][7]Function, // per mode: lane16, lane16c, lane32, lane32c, lane64, lane64c, fused
     f32_fns: [modes.len][7]Function,
     reduce: [2]Function, // by Out
+    reduce_cols: ?Function = null, // tf_qmmf_reduce_cols (load() sets it): matmulCols' reduce into strided rows
     half: [2][2][2]Function, // by halfModeIndex, Out, then plain / cluster
     half_n: ?@import("qmmf_half.zig").Set = null, // TF_QMMF_HALF_BN: FP4, FP8 and FP8G half tiles too
+    fp4_wide: ?@import("qmmf_wide.zig").Set = null,
     half_below: usize = half_below_default,
+    quarter: [2][2]Function = undefined, // BF16 16-col quarter tiles: Out, then plain / cluster
+    quarter_below: usize = 0, // 0: off; >0: 16-col BF16 tiles when 32-col blocks < quarter_below
     shared_down: [4]Function = undefined,
+    shared_down_fp4: [4]Function = undefined,
     /// Output columns from which this lane fuses a split-K cluster call; 0 keeps its original schedule.
     fuse_split_n: usize = 0,
     fuse_s: [2][2][2]Function = undefined, // by halfModeIndex, Out, row tile 16 then 32: the fused form at decode rows
+    fuse_s_fp4: quant.FuseFp4 = undefined,
     many: [6]Function = undefined,
-    prompt: ?[2][2]Function = null, // Out, then plain / fused; loadPrompt() fills it on sm_12x
+    prompt: ?[2][2]Function = null, // BF16: Out, then plain / fused; loadPrompt() fills it on sm_12x
+    prompt_quant: ?quant.PromptSet = null,
     prompt_k32: ?[2]Function = null, // Out; unsplit BF16 prompt calls, loadPrompt() fills it on sm_12x
     prompt_sms: usize = 0, // the device's SMs: the tile runs when its blocks fill more than half of them
+    bf16_narrow8: ?Function = null, // BF16 N<=8 split-K FP32 narrow tail GEMM (sm_80+)
+    bf16_narrow48_wk4: ?Function = null, // BF16 N<=48 SK=4 fused narrow tail GEMM (sm_80+)
+    bf16_narrow48_wk2: ?Function = null, // BF16 N<=48 SK=2 fused narrow tail GEMM (sm_80+)
+    bf16_prompt_k64: ?Function = null, // BF16 64x128 BK=64 fused prompt tile GEMM (sm_80+)
     clusters: bool, // sm_90 on: slices meet in a cluster's shared memory
     pdl: bool = false, // decode launches dependent (qmmf_kernel waits after its weight loads); weights fixed after load
 
@@ -215,52 +237,56 @@ pub const Lane = struct {
             l.f32_fns[mi] = try loadTiles(mod, mode, true);
         }
         for (&l.reduce, reduce_symbols) |*f, name| f.* = try mod.function(name);
+        l.reduce_cols = try mod.function("tf_qmmf_reduce_cols");
         inline for (.{ Mode.mxfp8, Mode.bf16 }, 0..) |mode, mi| inline for (.{ false, true }, 0..) |wide, oi| inline for (.{ false, true }, 0..) |cl, ci| {
             const f = try mod.function(halfSymbol(mode, cl, wide));
             try f.allowDynamicShared(halfShared(mode));
             l.half[mi][oi][ci] = f;
         };
+        l.quarter = try @import("qmmf_quarter.zig").load(mod);
         for (@import("qmmf_shared.zig").symbols, &l.shared_down) |name, *f| {
             f.* = try mod.function(name);
             try f.allowDynamicShared(sharedBytes(.bf16, 64));
+        }
+        for (@import("qmmf_shared.zig").fp4_symbols, &l.shared_down_fp4) |name, *f| {
+            f.* = try mod.function(name);
+            try f.allowDynamicShared(sharedBytes(.fp4, 64));
         }
         inline for (.{ Mode.mxfp8, Mode.bf16 }, 0..) |mode, mi| inline for (.{ false, true }, 0..) |wide, oi| inline for (.{ 16, 32 }, 0..) |bm, bi| {
             const f = try mod.function(symbol(mode, bm, false, true, wide));
             try f.allowDynamicShared(sharedBytes(mode, bm));
             l.fuse_s[mi][oi][bi] = f;
         };
+        l.fuse_s_fp4 = try quant.loadFuseFp4(mod);
         inline for (@import("qmmf_many.zig").symbols, 0..) |name, i| {
             l.many[i] = try mod.function(name);
             try l.many[i].allowDynamicShared(sharedBytes(.fp4, row_tiles[i / 2]));
-        }
-        l.half_below = try halfBelow();
-        try @import("qmmf_half.zig").apply(&l, d);
-        return l;
-    }
-
-    /// The BF16 prompt tile on the current device if it is sm_12x; only families that timed their shapes call this.
-    pub fn loadPrompt(l: *Lane, d: *const Driver) !void {
-        if ((try d.currentCapability()) / 10 != 12) return;
-        var prompt: [2][2]Function = undefined;
-        inline for (.{ Out.bf16, Out.f32 }, 0..) |out, oi| inline for (.{ false, true }, 0..) |fused, fi| {
-            const f = try l.mod.function(promptSymbol(out, fused));
-            try f.allowDynamicShared(prompt_shared);
-            prompt[oi][fi] = f;
-        };
-        var k32: [2]Function = undefined;
-        inline for (.{ Out.bf16, Out.f32 }, 0..) |out, oi| {
-            const f = try l.mod.function(promptK32Symbol(out));
-            try f.allowDynamicShared(prompt_k32_shared);
-            k32[oi] = f;
         }
         var dev: abi.Device = 0;
         try d.check(d.api.cuCtxGetDevice(&dev), "cuCtxGetDevice");
         var sms: c_int = 0;
         try d.check(d.api.cuDeviceGetAttribute(&sms, .multiprocessor_count, dev), "cuDeviceGetAttribute");
-        l.prompt = prompt;
-        l.prompt_k32 = k32;
-        l.prompt_sms = @intCast(@max(sms, 1));
+        const sm_count: usize = @intCast(@max(sms, 1));
+        l.half_below = try halfBelow(sm_count);
+        if (sm_count >= 96 and l.half_below != 0) l.quarter_below = quarter_below_default;
+        if (capability_major >= 8) {
+            l.bf16_narrow8 = try mod.function("tf_qmmf_bf16_narrow8_bm64");
+            const w4 = try mod.function("tf_qmmf_bf16_narrow48_wk4");
+            try w4.allowDynamicShared(narrow48_wk4_shared);
+            l.bf16_narrow48_wk4 = w4;
+            l.bf16_narrow48_wk2 = try mod.function("tf_qmmf_bf16_narrow48_wk2");
+            const pk = try mod.function("tf_qmmf_bf16_prompt_k64_smtot");
+            try pk.allowDynamicShared(prompt_k64_smtot_shared);
+            try pk.setAttribute(.preferred_shared_memory_carveout, 100);
+            l.bf16_prompt_k64 = pk;
+        }
+        try @import("qmmf_half.zig").apply(&l, d);
+        try @import("qmmf_wide.zig").apply(&l, d);
+        return l;
     }
+
+    /// The BF16 prompt tile on the current device if it is sm_12x; only families that timed their shapes call this.
+    pub const loadPrompt = @import("qmmf_prompt.zig").loadPrompt;
 
     pub fn unload(l: *Lane) void {
         l.mod.unload();
@@ -286,29 +312,137 @@ pub const Lane = struct {
     pub const matmulF32Strided = @import("qmmf_shared.zig").matmulF32Strided;
 
     /// The actual prompt selection: loaded tiles, the pinned slice plan, and blocks over half the SMs.
-    pub fn usesPrompt(l: Lane, m: usize, w: Weight) bool {
-        const p = planFor(m, w, l.clusters);
-        return promptEligible(m, w) and !p.cluster and !p.reduce and l.prompt != null and
-            2 * promptBlocks(m, w.n) > l.prompt_sms;
-    }
+    pub const usesPrompt = @import("qmmf_prompt.zig").usesPrompt;
 
     /// matmul() writing y as `out` says: bf16, or fp32.
     pub fn matmulOut(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64) !void {
         const p = planFor(m, w, l.clusters);
         if (p.reduce and part == 0) return error.MissingLanePart;
+        try l.tile(s, x, ldx, m, w, y, out, part, p);
+        if (p.reduce) {
+            const total: usize = m * w.n;
+            var r: launch_.Args = .{};
+            r.add(part);
+            r.add(y);
+            r.add(@as(i64, @intCast(total)));
+            r.add(@as(i32, @intCast(p.sk)));
+            r.add(w.scale);
+            try launch_.launch(l.reduce[@backingInt(out)], .{
+                .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
+                .block = .{ .x = 256, .y = 1, .z = 1 },
+                .pdl = l.pdl,
+            }, s, &r);
+        }
+    }
+
+    /// Strided-column matmulOut(.bf16); false if non-reducing/prompt; reduce_cols uses pdl=false (stream-ordered).
+    pub fn matmulCols(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, ldy: usize, part: u64) !bool {
+        if (m == 0 or w.n == 0) return false;
+        const p = planFor(m, w, l.clusters);
+        if (!p.reduce or l.usesPrompt(m, w)) return false;
+        const f = l.reduce_cols orelse return error.MissingReduceCols;
+        if (ldy < w.n) return error.InvalidLdy;
+        if (part == 0) return error.MissingLanePart;
+        try l.tile(s, x, ldx, m, w, y, .bf16, part, p);
+        var r: launch_.Args = .{};
+        r.add(part);
+        r.add(y);
+        r.add(@as(i32, @intCast(m)));
+        r.add(@as(i32, @intCast(w.n)));
+        r.add(@as(i32, @intCast(p.sk)));
+        r.add(w.scale);
+        r.add(@as(i64, @intCast(ldy)));
+        // tf_qmmf_reduce_cols has no griddepcontrol.wait: stream-ordered after tile (pdl=false breaks PDL chains).
+        try launch_.launch(f, .{
+            .grid = .{ .x = @intCast((w.n + 255) / 256), .y = @intCast(@min(m, 65535)), .z = 1 },
+            .block = .{ .x = 256, .y = 1, .z = 1 },
+            .pdl = false,
+        }, s, &r);
+        return true;
+    }
+
+    /// matmulOut(.f32) leaving K slices in `part` for a reducing consumer (returns sk); otherwise writes y, returns 1.
+    pub fn matmulSlices(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !u32 {
+        const p = planFor(m, w, l.clusters);
+        if (!p.reduce or w.scale != 1.0) {
+            try l.matmulOut(s, x, ldx, m, w, y, .f32, part);
+            return 1;
+        }
+        if (part == 0) return error.MissingLanePart;
+        try l.tile(s, x, ldx, m, w, y, .f32, part, p);
+        return p.sk;
+    }
+
+    /// matmulSlices leaving K slices in `part` also for fused narrow weights so a consumer sums them in slice order.
+    pub fn matmulSlicesSpread(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, part: u64) !u32 {
+        const p = planFor(m, w, l.clusters);
+        if (!p.fused or w.scale != 1.0 or part == 0 or l.usesPrompt(m, w)) return l.matmulSlices(s, x, ldx, m, w, y, part);
+        try l.tile(s, x, ldx, m, w, y, .f32, part, .{ .bm = 64, .sk = p.sk, .fused = false, .cluster = false, .reduce = true });
+        return p.sk;
+    }
+
+    /// The plan's tile launch: rows into y, or (a reducing plan) each K slice's sums into part.
+    fn tile(l: Lane, s: Stream, x: u64, ldx: usize, m: usize, w: Weight, y: u64, out: Out, part: u64, p: Plan) !void {
+        const prompt = l.usesPrompt(m, w);
+        const ldx_eff: usize = if (m == 1) w.k else ldx;
+        if (w.mode == .bf16 and !p.cluster and w.k % group == 0 and (w.k / group) % p.sk == 0 and x % 16 == 0 and ldx_eff % 8 == 0) {
+            if (w.n > 0 and w.n <= 8 and w.npad >= 64 and out == .f32 and !p.fused and p.bm == 64 and ((!p.reduce and p.sk == 1) or (p.reduce and part != 0))) if (l.bf16_narrow8) |fn8| {
+                var a: launch_.Args = .{};
+                a.add(x);
+                a.add(w.codes);
+                a.add(w.scale);
+                a.add(y);
+                a.add(if (p.reduce) part else @as(u64, 0));
+                inline for (.{ m, w.n, w.k, p.sk, ldx_eff, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
+                return launch_.launch(fn8, .{ .grid = .{ .x = @intCast((m + 63) / 64), .y = 1, .z = p.sk }, .block = .{ .x = 128, .y = 1, .z = 1 }, .shared = narrow8_bm64_shared, .pdl = false }, s, &a);
+            };
+            if (w.n > 8 and w.n <= 48 and w.npad >= 64 and out == .bf16 and p.fused and (p.sk == 4 or p.sk == 2)) {
+                const use_wk4 = p.sk == 4;
+                if (if (use_wk4) l.bf16_narrow48_wk4 else l.bf16_narrow48_wk2) |fn48| {
+                    var a: launch_.Args = .{};
+                    a.add(x);
+                    a.add(w.codes);
+                    a.add(w.scale);
+                    a.add(y);
+                    inline for (.{ m, w.n, w.k, p.sk, ldx_eff, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
+                    return launch_.launch(fn48, .{ .grid = .{ .x = @intCast((m + 15) / 16), .y = 1, .z = 1 }, .block = .{ .x = if (use_wk4) 384 else 192, .y = 1, .z = 1 }, .shared = if (use_wk4) narrow48_wk4_shared else narrow48_wk2_shared, .pdl = false }, s, &a);
+                }
+            }
+            if (m >= 64 and w.n >= 128 and w.k > 0 and w.npad % 128 == 0 and out == .bf16 and p.fused and !prompt) if (l.bf16_prompt_k64) |fpk| {
+                const rt = (m + 63) / 64;
+                const ct = (w.n + 127) / 128;
+                if (rt * ct <= 65535) {
+                    const row_tile_bytes = 64 * w.k * 2;
+                    const bnd = @max(1, @min(rt, (12 << 20) / row_tile_bytes));
+                    var a: launch_.Args = .{};
+                    a.add(x);
+                    a.add(w.codes);
+                    a.add(w.scale);
+                    a.add(y);
+                    a.add(@as(u64, 0));
+                    inline for (.{ m, w.n, w.k, p.sk, ldx_eff, bnd, @as(usize, 0) }) |v| a.add(@as(i32, @intCast(v)));
+                    return launch_.launch(fpk, .{ .grid = .{ .x = @intCast(rt * ct), .y = 1, .z = 1 }, .block = .{ .x = 256, .y = 1, .z = 1 }, .shared = prompt_k64_smtot_shared, .pdl = false }, s, &a);
+                }
+            };
+        }
+        const fp4_wide = try @import("qmmf_wide.zig").checked(l, x, ldx, m, w, y, out, part);
         const set = (if (out == .f32) l.f32_fns else l.fns)[modeIndex(w.mode)];
         const ti: usize = if (p.bm == 16) 0 else if (p.bm == 32) 1 else 2;
-        const prompt = l.usesPrompt(m, w);
-        const k32 = prompt and p.sk == 1 and l.prompt_k32 != null;
+        const k32 = prompt and w.mode == .bf16 and p.sk == 1 and l.prompt_k32 != null;
         const bm: usize = if (prompt) 128 else p.bm;
         const rows_t = (m + bm - 1) / bm;
         const hm = halfModeIndex(w.mode);
         // fuse_split_n: a cluster call this wide on the fused form (row tile 64: the fused instance), one block a tile
-        const fs = l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and hm != null;
+        const fs = fp4_wide == null and l.fuse_split_n != 0 and p.cluster and w.n >= l.fuse_split_n and (hm != null or w.mode == .fp4);
+        const base_blocks = rows_t * ((w.n + bn - 1) / bn);
+        const unfuse = fp4_wide == null and l.clusters and l.half_below != 0 and l.quarter_below != 0 and p.fused and !prompt and p.sk <= 8 and base_blocks <= 128;
+        const use_fused = (p.fused or fs) and !unfuse;
+        const use_cluster = (p.cluster and !fs) or unfuse;
         const hn = if (l.half_n != null) @import("qmmf_half.zig").index(w.mode) else null;
-        const half = (hm != null or hn != null) and p.bm == 16 and !p.fused and !fs and rows_t * ((w.n + bn - 1) / bn) * p.sk < l.half_below;
-        const f = if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(p.cluster)] else if (fs) (if (p.bm == 64) set[6] else l.fuse_s[hm.?][@backingInt(out)][@intFromBool(p.bm == 32)]) else if (p.fused) set[6] else set[ti * 2 + @intFromBool(p.cluster)];
-        const cols: usize = if (prompt) 128 else if (half) 32 else bn;
+        const quarter = fp4_wide == null and w.mode == .bf16 and p.bm == 16 and !use_fused and l.half_below != 0 and l.quarter_below != 0 and l.quarter_below <= l.half_below and rows_t * ((w.n + 31) / 32) * p.sk < l.quarter_below;
+        const half = fp4_wide == null and !quarter and (hm != null or hn != null) and p.bm == 16 and !use_fused and base_blocks * p.sk < l.half_below;
+        const f = if (fp4_wide) |wide| wide else if (k32) l.prompt_k32.?[@backingInt(out)] else if (prompt) (if (w.mode == .bf16) l.prompt.?[@backingInt(out)][@intFromBool(p.fused)] else l.prompt_quant.?[@intFromBool(w.mode == .mxfp8)][@backingInt(out)][@intFromBool(p.fused)]) else if (quarter) l.quarter[@backingInt(out)][@intFromBool(use_cluster)] else if (half) (if (hm) |i| l.half[i] else l.half_n.?[hn.?])[@backingInt(out)][@intFromBool(use_cluster)] else if (fs) (if (p.bm == 64) set[6] else if (hm) |i| l.fuse_s[i][@backingInt(out)][@intFromBool(p.bm == 32)] else l.fuse_s_fp4[@backingInt(out)][@intFromBool(p.bm == 32)]) else if (use_fused) set[6] else set[ti * 2 + @intFromBool(use_cluster)];
+        const cols: usize = if (fp4_wide != null or prompt) 128 else if (quarter) 16 else if (half) 32 else bn;
         const band = @max(1, @min(rows_t, (12 << 20) / (bm * w.k * 2)));
         var args: launch_.Args = .{};
         args.add(x);
@@ -325,26 +459,12 @@ pub const Lane = struct {
         args.add(@as(i32, @intCast(if (m == 1) w.k else ldx)));
         args.add(@as(i32, @intCast(band)));
         try launch_.launch(f, .{
-            .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (p.fused or fs) 1 else p.sk },
-            .block = .{ .x = if (prompt) 256 else threads, .y = 1, .z = 1 },
-            .shared = if (k32) prompt_k32_shared else if (prompt) prompt_shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, p.bm),
-            .cluster = if (p.cluster and !fs) .{ .x = 1, .y = 1, .z = p.sk } else null,
+            .grid = .{ .x = @intCast(rows_t * ((w.n + cols - 1) / cols)), .y = 1, .z = if (use_fused) 1 else p.sk },
+            .block = .{ .x = if (prompt) 256 else if (quarter) @import("qmmf_quarter.zig").threads else threads, .y = 1, .z = 1 },
+            .shared = if (fp4_wide != null) @import("qmmf_wide.zig").shared else if (k32) prompt_k32_shared else if (prompt) quant.promptShared(w.mode) else if (quarter) @import("qmmf_quarter.zig").shared else if (half) halfShared(w.mode) else sharedBytes(w.mode, p.bm),
+            .cluster = if (use_cluster) .{ .x = 1, .y = 1, .z = p.sk } else null,
             .pdl = l.pdl and !prompt, // the prompt entries do not wait
         }, s, &args);
-        if (p.reduce) {
-            const total: usize = m * w.n;
-            var r: launch_.Args = .{};
-            r.add(part);
-            r.add(y);
-            r.add(@as(i64, @intCast(total)));
-            r.add(@as(i32, @intCast(p.sk)));
-            r.add(w.scale);
-            try launch_.launch(l.reduce[@backingInt(out)], .{
-                .grid = .{ .x = @intCast((total + 255) / 256), .y = 1, .z = 1 },
-                .block = .{ .x = 256, .y = 1, .z = 1 },
-                .pdl = l.pdl,
-            }, s, &r);
-        }
     }
 };
 
@@ -364,237 +484,11 @@ pub fn packBf16(out: []u16, w: []const u16, n: usize, k: usize) void {
     }
 }
 
-test "bf16 packing puts each lane's b0 and b1 pairs where the m16n8k16 B fragment reads them" {
-    const gpa = std.testing.allocator;
-    const n = 70;
-    const k = 128;
-    const w = try gpa.alloc(u16, n * k);
-    defer gpa.free(w);
-    for (w, 0..) |*x, i| x.* = @truncate(i * 7 + 3);
-    const out = try gpa.alloc(u16, 128 * k);
-    defer gpa.free(out);
-    packBf16(out, w, n, k);
-    // tile 0, group 1, n8 tile 5, k16 step 2, lane 13: row 40 + 3 = 43, k0 = 64 + 32 + 2 * 1 = 98
-    const at = (((1 * 8 + 5) * 4 + 2) * 32 + 13) * 4;
-    try std.testing.expectEqualSlices(u16, &.{ w[43 * k + 98], w[43 * k + 99], w[43 * k + 106], w[43 * k + 107] }, out[at..][0..4]);
-    try std.testing.expectEqual(w[63 * k + 6], out[(((0 * 8 + 7) * 4 + 0) * 32 + 31) * 4]); // row 56 + 7 = 63
-    try std.testing.expectEqual(@as(u16, 0), out[(((2 * 8 + 1) * 4 + 0) * 32 + 31) * 4]); // row 64 + 8 + 7: padding
-}
-
-test "tile shared bytes, slices and row tiles as the Python host picks them" {
-    try std.testing.expectEqual(@as(u32, 25600), sharedBytes(.fp8g, 16));
-    try std.testing.expectEqual(@as(u32, 33792), sharedBytes(.fp8g, 32));
-    try std.testing.expectEqual(@as(u32, 50176), sharedBytes(.fp8g, 64));
-    try std.testing.expectEqual(@as(u32, 25088), sharedBytes(.mxfp8, 16));
-    try std.testing.expectEqual(@as(u32, 33280), sharedBytes(.mxfp8, 32));
-    try std.testing.expectEqual(@as(u32, 49664), sharedBytes(.mxfp8, 64));
-    try std.testing.expectEqual(@as(u32, 17408), sharedBytes(.fp4, 16));
-    try std.testing.expectEqual(@as(u32, 25600), sharedBytes(.fp4, 32));
-    try std.testing.expectEqual(@as(u32, 41984), sharedBytes(.fp4, 64));
-    try std.testing.expectEqual(@as(u32, 24576), sharedBytes(.fp8, 16)); // no scale tile: 4 x (2048 + 4096)
-    try std.testing.expectEqual(@as(u32, 40960), sharedBytes(.bf16, 16)); // 4 x (2048 + 8192)
-    try std.testing.expectEqual(@as(u32, 65536), sharedBytes(.bf16, 64));
-    try std.testing.expectEqual(@as(u32, 2), splitK(7168, 2560)); // values from qmm.split_k itself
-    try std.testing.expectEqual(@as(u32, 8), splitK(2560, 6144));
-    try std.testing.expectEqual(@as(u32, 4), splitK(512, 2560));
-    try std.testing.expectEqual(@as(u32, 1), splitK(2560, 512));
-    try std.testing.expectEqual(@as(u32, 1), splitK(32768, 2560));
-    try std.testing.expectEqual(@as(u32, 16), bucket(1));
-    try std.testing.expectEqual(@as(u32, 32), bucket(17));
-    try std.testing.expectEqual(@as(u32, 64), bucket(300));
-    const p = plan(300, 2560, 6144, true);
-    try std.testing.expect(p.fused and p.bm == 64 and !p.cluster and !p.reduce);
-    const q = plan(3, 2560, 6144, true);
-    try std.testing.expect(!q.fused and q.cluster and q.bm == 16 and q.sk == 8);
-    const r = plan(3, 2560, 6144, false);
-    try std.testing.expect(r.reduce and !r.cluster);
-}
-
-test "instance names are qmmf.cu's" {
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi4ELi64ELi64ELi1ELi4ELi4ELb1ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.bf16, 64, false, true, true));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi2ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.mxfp8, 16, true, false, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi3ELi16ELi64ELi1ELi4ELi4ELb0ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp8g, 16, true, false, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi64ELi64ELi1ELi4ELi4ELb0ELb0ELb1EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 64, false, true, false));
-    try std.testing.expectEqualStrings("_ZN7tf_qmmf11qmmf_kernelILi0ELi32ELi64ELi1ELi4ELi4ELb1ELb1ELb0EEEvPK13__nv_bfloat16PKhS5_fPvPfiiiiiii", symbol(.fp4, 32, true, false, true));
-}
-
-test "large BF16 tiles preserve pinned slices and leave decode and other formats unchanged" {
-    const w = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 8240, .k = 2560, .npad = 8320 }, 1);
-    for ([_]usize{ 1, 16, 64, 65, 511, 512, 1536, 4218 }) |m| {
-        try std.testing.expectEqual(m >= prompt_rows, promptEligible(m, w));
-        try std.testing.expectEqual(@as(u32, 1), planFor(m, w, true).sk);
-    }
-    var other = w;
-    other.mode = .fp8;
-    try std.testing.expect(!promptEligible(4218, other));
-    try std.testing.expectEqual(@as(u32, 98432), prompt_shared);
-    const hc_up: Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 10240, .k = 320, .npad = 10240 };
-    try std.testing.expect(promptEligible(512, hc_up));
-    try std.testing.expect(!promptEligible(511, hc_up));
-    var narrow_up = hc_up;
-    narrow_up.n = 5120;
-    narrow_up.npad = 5120;
-    try std.testing.expect(!promptEligible(512, narrow_up));
-    const out = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 2560, .k = 3072, .npad = 2560 }, 4);
-    const p = planFor(4218, out, true);
-    try std.testing.expect(promptEligible(4218, out) and p.fused and p.sk == 4 and !p.reduce and !p.cluster);
-}
-
-test "the prompt tile runs only where its blocks fill more than half the SMs" {
-    const f: Function = .{ .d = undefined, .handle = @ptrFromInt(1) };
-    var lane: Lane = .{ .mod = undefined, .fns = undefined, .f32_fns = undefined, .reduce = undefined, .half = undefined, .prompt = @splat(@splat(f)), .prompt_sms = 48, .clusters = false };
-    const hc_down = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 324, .k = 10240, .npad = 384 }, 8);
-    const gate_up = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 640, .k = 2560, .npad = 640 }, 4);
-    const gdn = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 16480, .k = 2560, .npad = 16512 }, 1);
-    // a GB10's 48 SMs: HC down's 3 columns of blocks from 1,025 rows, shared gate/up's 5 from 513, wide ones from 512
-    for ([_]struct { w: Weight, m: usize, want: bool }{
-        .{ .w = hc_down, .m = 1024, .want = false }, .{ .w = hc_down, .m = 1025, .want = true },
-        .{ .w = gate_up, .m = 512, .want = false },  .{ .w = gate_up, .m = 513, .want = true },
-        .{ .w = gdn, .m = 512, .want = true },
-    }) |c| try std.testing.expectEqual(c.want, lane.usesPrompt(c.m, c.w));
-    lane.prompt_sms = 0; // a mocked lane without a device: no floor
-    try std.testing.expect(lane.usesPrompt(512, hc_down));
-}
-
-test "prompt dispatch changes CTA geometry and output instance without changing slices" {
-    const Trace = struct {
-        var calls: usize = 0;
-        var grid: u32 = 0;
-        var block: u32 = 0;
-        var shared: u32 = 0;
-        var id: usize = 0;
-        var sk: i32 = 0;
-        fn run(f: abi.Function, gx: c_uint, _: c_uint, gz: c_uint, bx: c_uint, _: c_uint, _: c_uint, sm: c_uint, _: abi.Stream, args: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
-            calls += 1;
-            grid = gx;
-            block = bx;
-            shared = sm;
-            id = @intFromPtr(f);
-            sk = @as(*const i32, @ptrCast(@alignCast(args.?[9].?))).*;
-            return if (gz == 1) abi.success else 1;
-        }
-    };
-    var d: Driver = .{ .lib = undefined, .api = undefined };
-    d.api.cuLaunchKernel = Trace.run;
-    const base: Function = .{ .d = &d, .handle = @ptrFromInt(10) };
-    const fast: Function = .{ .d = &d, .handle = @ptrFromInt(20) };
-    const fused: Function = .{ .d = &d, .handle = @ptrFromInt(21) };
-    const wide: Function = .{ .d = &d, .handle = @ptrFromInt(23) };
-    const k32: Function = .{ .d = &d, .handle = @ptrFromInt(30) };
-    const k32_wide: Function = .{ .d = &d, .handle = @ptrFromInt(31) };
-    var lane: Lane = .{
-        .mod = undefined,
-        .fns = @splat(@splat(base)),
-        .f32_fns = @splat(@splat(base)),
-        .reduce = @splat(base),
-        .half = @splat(@splat(@splat(base))),
-        .half_below = 0,
-        .prompt = .{ .{ fast, fused }, .{ fast, wide } },
-        .prompt_k32 = .{ k32, k32_wide },
-        .clusters = false,
-    };
-    const s: Stream = .{ .d = &d, .handle = null };
-    var w = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 8240, .k = 2560, .npad = 8320 }, 1);
-    for ([_]usize{ 1, 65, 511, 512, 4218 }) |m| {
-        Trace.calls = 0;
-        try lane.matmul(s, 0, w.k, m, w, 0, 0);
-        const fast_path = m >= prompt_rows;
-        const bm: usize = if (fast_path) 128 else bucket(m);
-        const cols: usize = if (fast_path) 128 else 64;
-        try std.testing.expectEqual(@as(usize, 1), Trace.calls);
-        try std.testing.expectEqual(@as(usize, if (fast_path) 30 else 10), Trace.id);
-        try std.testing.expectEqual(@as(u32, if (fast_path) 256 else 128), Trace.block);
-        try std.testing.expectEqual(if (fast_path) prompt_k32_shared else sharedBytes(.bf16, @intCast(bm)), Trace.shared);
-        try std.testing.expectEqual((m + bm - 1) / bm * ((w.n + cols - 1) / cols), Trace.grid);
-        try std.testing.expectEqual(@as(i32, 1), Trace.sk);
-    }
-    w = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 2560, .k = 3072, .npad = 2560 }, 4);
-    try lane.matmulF32(s, 0, w.k, 4218, w, 0, 0);
-    try std.testing.expectEqual(@as(usize, 23), Trace.id);
-    try std.testing.expectEqual(@as(i32, 4), Trace.sk);
-    try std.testing.expectEqual(prompt_shared, Trace.shared);
-    for ([_]u32{ 2, 4, 8 }) |sk| {
-        w = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 2560, .k = 6144, .npad = 2560 }, sk);
-        for ([_]bool{ false, true }) |clusters| for ([_]Out{ .bf16, .f32 }) |out| for ([_]usize{ 512, 1536, 4218 }) |m| {
-            lane.clusters = clusters;
-            Trace.calls = 0;
-            try lane.matmulOut(s, 0, w.k, m, w, 0, out, 0);
-            try std.testing.expectEqual(@as(usize, 1), Trace.calls);
-            try std.testing.expectEqual(@as(usize, if (out == .f32) 23 else 21), Trace.id);
-            try std.testing.expectEqual(prompt_shared, Trace.shared);
-            try std.testing.expectEqual((m + 127) / 128 * 20, Trace.grid);
-            try std.testing.expectEqual(@as(i32, @intCast(sk)), Trace.sk);
-        };
-    }
-    w = try pinned(w, 1);
-    try lane.matmulF32(s, 0, w.k, 4218, w, 0, 0);
-    try std.testing.expectEqual(@as(usize, 31), Trace.id);
-    try std.testing.expectEqual(prompt_k32_shared, Trace.shared);
-    lane.prompt_k32 = null;
-    try lane.matmulF32(s, 0, w.k, 4218, w, 0, 0);
-    try std.testing.expectEqual(@as(usize, 20), Trace.id);
-    try std.testing.expectEqual(prompt_shared, Trace.shared);
-    w = try pinned(w, 4);
-    lane.prompt = null;
-    try lane.matmulF32(s, 0, w.k, 4218, w, 0, 0);
-    try std.testing.expectEqual(@as(usize, 10), Trace.id);
-    try std.testing.expectEqual(@as(i32, 4), Trace.sk);
-}
-
-test "a dependent lane launches its decode tile and reduce dependent, its prompt tile plain" {
-    const Seen = struct {
-        var plain: usize = 0;
-        var dependent: usize = 0;
-        fn run(_: abi.Function, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: c_uint, _: abi.Stream, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
-            plain += 1;
-            return abi.success;
-        }
-        fn ex(c: *const abi.LaunchConfig, _: abi.Function, _: ?[*]?*anyopaque, _: ?[*]?*anyopaque) callconv(.c) abi.Result {
-            if (c.attrs) |attrs| for (attrs[0..c.num_attrs]) |at| if (at.id == .programmatic_stream_serialization and at.value.int == 1) {
-                dependent += 1;
-                return abi.success;
-            };
-            plain += 1;
-            return abi.success;
-        }
-    };
-    var d: Driver = .{ .lib = undefined, .api = undefined };
-    d.api.cuLaunchKernel = Seen.run;
-    d.api.cuLaunchKernelEx = Seen.ex;
-    const f: Function = .{ .d = &d, .handle = @ptrFromInt(10) };
-    var lane: Lane = .{ .mod = undefined, .fns = @splat(@splat(f)), .f32_fns = @splat(@splat(f)), .reduce = @splat(f), .half = @splat(@splat(@splat(f))), .half_below = 0, .prompt = .{ .{ f, f }, .{ f, f } }, .prompt_k32 = .{ f, f }, .clusters = false, .pdl = true };
-    const s: Stream = .{ .d = &d, .handle = null };
-    const w = try pinned(Weight{ .mode = .bf16, .codes = 0, .scales = 0, .n = 2560, .k = 6144, .npad = 2560 }, 4);
-    try lane.matmulOut(s, 0, w.k, 1, w, 0, .bf16, 0x1000); // a decode row: the 16-row tile's 4 slices, then their reduce
-    try std.testing.expectEqual(@as(usize, 2), Seen.dependent);
-    try std.testing.expectEqual(@as(usize, 0), Seen.plain);
-    try lane.matmulOut(s, 0, w.k, 4218, w, 0, .bf16, 0x1000); // the prompt tile does not wait: plain
-    try std.testing.expectEqual(@as(usize, 2), Seen.dependent);
-    try std.testing.expectEqual(@as(usize, 1), Seen.plain);
-    lane.pdl = false;
-    try lane.matmulOut(s, 0, w.k, 1, w, 0, .bf16, 0x1000);
-    try std.testing.expectEqual(@as(usize, 2), Seen.dependent);
-    try std.testing.expectEqual(@as(usize, 3), Seen.plain);
-}
-
-test "a cut weight pinned to the whole weight's K slices plans as the whole one at every row count" {
-    const whole: Weight = .{ .mode = .bf16, .codes = 0, .scales = 0, .n = 16480, .k = 2560, .npad = 16512 };
-    var cut = whole;
-    cut.n = 8240;
-    cut.npad = 8320;
-    try std.testing.expectEqual(@as(u32, 1), splitK(whole.n, whole.k));
-    try std.testing.expectEqual(@as(u32, 2), splitK(cut.n, cut.k)); // unpinned, the half would sum two slices
-    const kept = try pinned(cut, splitK(whole.n, whole.k));
-    for ([_]usize{ 1, 16, 64, 1536 }) |m| for ([_]bool{ false, true }) |cl| {
-        try std.testing.expectEqual(plan(m, whole.n, whole.k, cl), planFor(m, kept, cl));
-        try std.testing.expectEqual(plan(m, cut.n, cut.k, cl), planFor(m, cut, cl));
-    };
-    try std.testing.expect(planFor(1536, cut, false).sk != planFor(1536, kept, false).sk);
-    try std.testing.expectEqual(splitK(whole.n, whole.k), slices(kept)); // what the BF16 prompt tile folds, too
-    try std.testing.expectEqual(splitK(cut.n, cut.k), slices(cut));
-    try std.testing.expectEqual(@as(u32, 4), (try pinned(cut, 4)).sk); // 40 groups: 10 a slice
-    for ([_]u32{ 0, 3, 8, 16 }) |bad| try std.testing.expectError(error.BadSplit, pinned(cut, bad)); // 8: 5 a slice
+test {
+    _ = @import("qmmf_test.zig");
 }
 test {
     _ = @import("qmmf_many.zig");
+    _ = @import("qmmf_quant.zig");
+    _ = @import("qmmf_quarter.zig");
 }

@@ -24,7 +24,13 @@ pub fn attach(ctx: *anyopaque, store: *Store) void {
 pub fn reader(h: *LaneHost, job: *Job) ?*lanes.recall.Reader {
     const store = h.recall orelse return null;
     if (!job.request.drafts or job.request.salted or job.request.scope != 0) return null;
-    job.recall.reader = .{ .gpa = h.gpa, .shared = &store.shared };
+    const p = store.shared.params;
+    job.recall.reader = .{
+        .gpa = h.gpa,
+        .shared = &store.shared,
+        .params = p,
+        .short_head = if (!h.core.cfg.family_mtp and p.shortEnabled()) 1.0 else null,
+    };
     job.recall.reading = true;
     return &job.recall.reader;
 }
@@ -37,7 +43,7 @@ fn writes(job: *const Job) bool {
 /// The prompt pass ended: what came before its resume point an earlier request read already.
 pub fn prompted(h: *LaneHost, job: *Job) void {
     const store = h.recall orelse return;
-    if (writes(job)) store.readPrompt(job.request.prompt, job.stream.cached);
+    if (writes(job)) store.readPrompt(job.request.prompt, @import("lane_remote.zig").cachedOwn(job)); // a remote prefix: unread
 }
 
 /// The stream ended: its reply goes in after its prompt's tail; `stats` with its reader's counters for the reply.

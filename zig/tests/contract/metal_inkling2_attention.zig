@@ -7,6 +7,7 @@ const controls = @import("metal_inkling2_attention_controls.zig");
 const ref = @import("metal_inkling2_attention_ref.zig");
 const sources = @import("inkling2_metal");
 const plan = @import("tensorfold").inkling2_metal_host.attention.planning;
+const relbias = @import("tensorfold").inkling2_metal_host.attention.relbias;
 const c = contract.spec;
 const g = contract.gates;
 const Which = controls.Which;
@@ -24,6 +25,7 @@ const sliding_prompt_shapes = [_]c.Shape{ .{ .rows = 8, .n = H * D, .k = 1030 },
 const global_shapes = [_]c.Shape{ .{ .rows = 4, .n = H * D, .k = 1100 }, .{ .rows = 2, .n = H * D, .k = 1030 }, .{ .rows = 3, .n = H * D, .k = 17 }, .{ .rows = 1, .n = H * D, .k = 1025 } };
 const prompt_shapes = [_]c.Shape{ .{ .rows = 8, .n = H * D, .k = 1100 }, .{ .rows = 64, .n = H * D, .k = 80 }, .{ .rows = 3, .n = H * D, .k = 17 }, .{ .rows = 1, .n = H * D, .k = 1025 } };
 const long_shapes = [_]c.Shape{.{ .rows = 5, .n = H * D, .k = 17450 }};
+const prompt_sliding_shapes = [_]c.Shape{ .{ .rows = 8, .n = H * D, .k = 1100 }, .{ .rows = 64, .n = H * D, .k = 2049 }, .{ .rows = 64, .n = H * D, .k = 80 } };
 fn depth(s: c.Shape) usize {
     return D + 4 * s.k + 64;
 }
@@ -31,6 +33,10 @@ fn spec(w: Which) c.Spec {
     const x: c.Spec = .{ .name = "", .accum = .f32, .depth = depth, .ops = 64, .mids = 8, .out = .bf16, .served = &global_shapes, .sums = .{ .f16 = 0, .bf16 = 0, .exact = true, .why = "P and outputs have required bf16 roundings" } };
     var s = x;
     switch (w) {
+        .prompt_sliding_m5, .prompt_sliding_pre_m5 => {
+            s.name = if (w == .prompt_sliding_m5) "metal inkling2 prompt m5 sliding tf_ink2_attn_prompt" else "metal inkling2 prompt pre-m5 sliding tf_ink2_attn_prompt";
+            s.served = &prompt_sliding_shapes;
+        },
         .prep_sliding, .prep_global => {
             s.name = if (w == .prep_global) "metal inkling2 attention prep global tf_ink2_prep" else "metal inkling2 attention prep sliding tf_ink2_prep";
             s.served = if (w == .prep_global) &prep_global_shapes else &prep_shapes;
@@ -52,6 +58,21 @@ fn spec(w: Which) c.Spec {
             s.accum = .none;
             s.sums = .{ .f16 = 0, .bf16 = 0, .why = "byte-exact against main on multi-chunk long context" };
             s.served = &long_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
+        .decode_fast_sliding => {
+            s.name = "metal inkling2 attention decode fast sliding tf_ink2_attn_decode_fast";
+            s.served = &sliding_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
+        .decode_fast_global => {
+            s.name = "metal inkling2 attention decode fast global tf_ink2_attn_decode_fast";
+            s.served = &global_shapes;
+            s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
+        },
+        .decode_fast_cached_global => {
+            s.name = "metal inkling2 attention decode fast cached global tf_ink2_attn_decode_fast_cached";
+            s.served = &global_shapes;
             s.replaces = "main tf_ink2_rel_table then tf_ink2_attn_scalar";
         },
         .sliding_prompt => {
@@ -96,6 +117,7 @@ pub const Probe = struct {
     main: mtl.Pipeline,
     merge_lib: ?mtl.Library = null,
     merge: mtl.Pipeline = undefined,
+    table: ?mtl.Pipeline = null, // the cached decode's relative-bias table, as production projects it
     base: ?ref.Baseline = null,
     fused: bool = false,
     shape: c.Shape = .{ .rows = 0, .n = 0, .k = 0 },
@@ -116,6 +138,7 @@ pub const Probe = struct {
     meta: [3]rig_.Ref = undefined,
     po: rig_.Ref = undefined,
     pml: rig_.Ref = undefined,
+    tab: rig_.Ref = undefined,
     base_tab: rig_.Ref = undefined,
     base_po: rig_.Ref = undefined,
     base_pml: rig_.Ref = undefined,
@@ -138,8 +161,10 @@ pub const Probe = struct {
             merge = try mtl.Pipeline.init(device, merge_lib orelse lib, "tf_ink2_merge", false);
         }
         errdefer if (fused) merge.deinit();
-        const base = if (fused and (m == .none or m == .sliding_prompt_no_p_bf16)) try ref.Baseline.init(a, device, w) else null;
-        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = w, .mutation = m, .lib = lib, .main = main, .merge_lib = merge_lib, .merge = merge, .base = base, .fused = fused };
+        const table: ?mtl.Pipeline = if (w == .decode_fast_cached_global) try mtl.Pipeline.init(device, lib, "tf_ink2_rel_table", false) else null;
+        errdefer if (table) |pipe| pipe.deinit();
+        const base = if (fused and (m == .none or m == .sliding_prompt_no_p_bf16 or m == .decode_fast_no_p_bf16)) try ref.Baseline.init(a, device, w) else null;
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .which = w, .mutation = m, .lib = lib, .main = main, .merge_lib = merge_lib, .merge = merge, .table = table, .base = base, .fused = fused };
     }
     fn hostFree(p: *Probe) void {
         inline for (.{ "q", "kc", "vc", "sink", "gate", "rel", "proj", "qs", "rs", "pos" }) |f| {
@@ -152,6 +177,7 @@ pub const Probe = struct {
         p.rig.deinit();
         if (p.base) |*b| b.deinit();
         if (p.fused) p.merge.deinit();
+        if (p.table) |pipe| pipe.deinit();
         if (p.merge_lib) |loaded| loaded.deinit();
         p.main.deinit();
         p.lib.deinit();
@@ -184,15 +210,16 @@ pub const Probe = struct {
         p.rig.reset();
         p.shape = s;
         p.fill = fill;
-        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or controls.isPrompt(p.which);
-        const sliding = p.which == .prep_sliding or p.which == .decode_sliding or p.which == .sliding_prompt;
+        const tiled = controls.isPromptSliding(p.which);
+        const global = p.which == .prep_global or p.which == .decode_global or p.which == .decode_global_long or p.which == .decode_fast_global or p.which == .decode_fast_cached_global or (controls.isPrompt(p.which) and !tiled);
+        const sliding = p.which == .prep_sliding or p.which == .decode_sliding or p.which == .decode_fast_sliding or p.which == .sliding_prompt or tiled;
         const ring: u32 = if (p.which == .sliding_prompt)
             plan.ringFor(1024, @intCast(s.rows))
         else if (controls.isAttention(p.which))
             @intCast(std.mem.alignForward(usize, @max(2048, s.k), 64))
         else
             2048;
-        p.layer = .{ .window = if (sliding) 1024 else 0, .ring = ring, .chunk = if (sliding) 256 else plan.global_chunk, .tau = global };
+        p.layer = .{ .window = if (sliding) 1024 else 0, .ring = ring, .chunk = if (tiled) plan.tile_keys else if (sliding) 256 else plan.global_chunk, .tau = global };
         const rows = s.rows;
         const rh = rows * H;
         const cache = KV * p.layer.ring * D;
@@ -294,6 +321,7 @@ pub const Probe = struct {
             const parts = rows * H * stride;
             p.po = try p.rig.scratch(parts * D * 4);
             p.pml = try p.rig.scratch(parts * 8);
+            if (p.table != null) p.tab = try p.rig.scratch(relbias.scratchBytes(rows));
             p.out[0] = try p.rig.output(p.count() * 2);
             if (p.base != null) {
                 p.base_tab = try p.rig.scratch(rows * H * EXTENT * 2);
@@ -319,15 +347,24 @@ pub const Probe = struct {
             e.dispatchGroups(mtl.Size.of(rows, H + 2 * KV, 1), mtl.Size.of(32, 1, 1));
         } else {
             const stride = plan.slotsFor(p.layer, p.shape.k);
+            if (p.table) |table| { // production's order: the table, a barrier, then the cached decode reads it
+                e.setPipeline(table);
+                for ([_]rig_.Ref{ p.refs[3], p.refs[4], p.meta[0], p.tab }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
+                e.setValue(relbias.Args{ .heads = H, .kv_heads = KV }, 4);
+                const grid = try relbias.grid(rows);
+                e.dispatchGroups(mtl.Size.of(grid[0], grid[1], grid[2]), mtl.Size.of(32, 1, 1));
+                e.barrier();
+                e.setPipeline(p.main);
+            }
             for (p.refs[0..5], 0..) |r, i| e.setBuffer(r.buf, r.off, i);
             e.setBuffer(p.meta[2].buf, p.meta[2].off, 5);
             e.setBuffer(p.po.buf, p.po.off, 6);
             e.setBuffer(p.pml.buf, p.pml.off, 7);
             const sc: f32 = 1.0 / @sqrt(@as(f32, D));
             if (controls.isPrompt(p.which)) {
-                e.setValue(plan.PromptArgs{ .heads = H, .kv_heads = KV, .ring = ring, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc }, 8);
-                const blocks = (rows * (H / KV) + plan.prompt_pairs - 1) / plan.prompt_pairs;
-                e.dispatchGroups(mtl.Size.of(blocks, KV, stride), mtl.Size.of(256, 1, 1));
+                const launch = try plan.attend(.{ .rows = @intCast(rows), .last_pos = @intCast(p.shape.k - 1), .prompt = p.layer.window > 0 }, p.layer, stride, 0);
+                e.setValue(plan.PromptArgs{ .heads = H, .kv_heads = KV, .ring = ring, .chunk = p.layer.chunk, .c0 = launch.c0, .chunks = stride, .scale = sc, .window = p.layer.window }, 8);
+                e.dispatchGroups(mtl.Size.of(launch.grid[0], launch.grid[1], launch.grid[2]), mtl.Size.of(256, 1, 1));
             } else if (p.which == .sliding_prompt) {
                 const rr = plan.Rows{ .rows = rows, .heads = H, .kv_heads = KV, .last_pos = @intCast(p.shape.k - 1), .streams = 1 };
                 const launch = try plan.attendSlidingPrompt(rr, p.layer, stride);
@@ -338,8 +375,13 @@ pub const Probe = struct {
             } else {
                 e.setBuffer(p.meta[0].buf, p.meta[0].off, 8);
                 e.setBuffer(p.meta[1].buf, p.meta[1].off, 9);
-                e.setValue(plan.AttnArgs{ .heads = H, .kv_heads = KV, .ring = ring, .window = p.layer.window, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc }, 10);
-                e.dispatchGroups(mtl.Size.of(rows * H, stride, 1), mtl.Size.of(32, 1, 1));
+                const args = plan.AttnArgs{ .heads = H, .kv_heads = KV, .ring = ring, .window = p.layer.window, .chunk = p.layer.chunk, .c0 = 0, .chunks = stride, .scale = sc };
+                if (p.table != null) {
+                    e.setBuffer(p.tab.buf, p.tab.off, 10);
+                    e.setValue(args, 11);
+                } else e.setValue(args, 10);
+                const df = p.which == .decode_fast_sliding or p.which == .decode_fast_global or p.which == .decode_fast_cached_global;
+                e.dispatchGroups(mtl.Size.of(rows * H, stride, 1), mtl.Size.of(if (df) plan.decode_fast_threads else 32, 1, 1));
             }
             e.barrier();
             ref.encodeMerge(e, p.merge, p.po, p.pml, p.refs[5], p.refs[6], p.meta[0], p.out[0], p.layer, rows, stride);
@@ -368,8 +410,8 @@ pub const Probe = struct {
 
 fn supported(device: mtl.Device, w: Which) bool {
     return switch (w) {
-        .prompt_m5, .prompt_m5_long => device.tensorUnits(),
-        .prompt_pre_m5, .prompt_pre_m5_long => !device.tensorUnits(),
+        .prompt_m5, .prompt_m5_long, .prompt_sliding_m5 => device.tensorUnits(),
+        .prompt_pre_m5, .prompt_pre_m5_long, .prompt_sliding_pre_m5 => !device.tensorUnits(),
         else => true,
     };
 }

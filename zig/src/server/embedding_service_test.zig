@@ -12,6 +12,8 @@ const t = std.testing;
 const cap: api.EmbeddingInfo = .{ .dimensions = 3, .vocabulary = 256, .max_batch_tokens = 8, .max_inputs = 4, .mrl_dimensions = &.{ 1, 2 } };
 const Provider = struct {
     mode: enum { normal, generator, partial, tokens, delayed, busy, closed } = .normal,
+    multimodal: bool = false,
+    report_tokens: bool = false,
     calls: usize = 0,
     cancelled: bool = false,
     borrowed_alive: bool = false,
@@ -24,8 +26,20 @@ const Provider = struct {
     fn cast(ptr: *anyopaque) *Provider {
         return @ptrCast(@alignCast(ptr));
     }
+    fn prepareImage(_: *anyopaque, a: std.mem.Allocator, _: []const u8) anyerror!api.PreparedImage {
+        return .{ .pixels = try a.dupe(f32, &.{ 1, 2, 3 }), .gh = 1, .gw = 1, .tokens = 1, .hash = 1 };
+    }
     fn info(ptr: *anyopaque) api.Info {
-        return .{ .text_generation = cast(ptr).mode == .generator, .context_window = 4, .embeddings = if (cast(ptr).mode == .generator) null else cap };
+        const p = cast(ptr);
+        if (p.mode == .generator) return .{ .text_generation = true, .context_window = 4, .embeddings = null };
+        var c = cap;
+        c.multimodal = p.multimodal;
+        return .{
+            .text_generation = false,
+            .context_window = 4,
+            .embeddings = c,
+            .embedding_media = if (p.multimodal) .{ .ctx = ptr, .prepare_image = prepareImage } else null,
+        };
     }
     fn submit(ptr: *anyopaque, id: api.Id, ask: *const api.Request, sink: api.Sink) api.SubmitError!void {
         const p = cast(ptr);
@@ -40,6 +54,22 @@ const Provider = struct {
         const batch = ask.embedding orelse return error.InvalidRequest;
         if (p.mode == .partial) {
             batch.output[0] = 1;
+        } else if (batch.items.len > 0) {
+            for (batch.items, 0..) |item, i| {
+                const row: [3]f32 = switch (item) {
+                    .text => .{ 3, 4, 12 },
+                    .image => .{ 5, 12, 0 },
+                    .video => .{ 8, 15, 0 },
+                };
+                @memcpy(batch.output[i * 3 ..][0..3], &row);
+                if (p.report_tokens) if (batch.tokens_out) |tout| {
+                    tout[i] = switch (item) {
+                        .text => |sp| sp.end - sp.start,
+                        .image => 16,
+                        .video => 32,
+                    };
+                };
+            }
         } else for (batch.ends, 0..) |_, i| {
             const row: [3]f32 = if (i == 0) .{ 3, 4, 12 } else .{ 5, 12, 0 };
             @memcpy(batch.output[i * 3 ..][0..3], &row);
@@ -198,4 +228,28 @@ test "embeddings HTTP: generation routes refuse the encoder and consume only the
     }
     try t.expectEqual(@as(usize, 0), p.calls);
     try t.expectEqual(@as(u32, 0), srv.generating.load(.seq_cst));
+}
+
+test "embeddings HTTP: multimodal engine serves image-only and mixed batches" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    var p: Provider = .{ .multimodal = true };
+    const srv = try server(&p);
+    defer srv.deinit();
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const req = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"input\":[\"ab\",{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}],\"dimensions\":2}}", .{png});
+    const result = try embeddings.reply(srv, &cx, (try json.parse(cx.a, req)).ok, Present{});
+    try t.expectEqual(@as(usize, 2), result.get("data").?.array.len);
+    try t.expectEqualStrings("3", result.get("usage").?.get("prompt_tokens").?.int);
+    const img_only_req = try std.fmt.allocPrint(cx.a, "{{\"model\":\"m\",\"input\":{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"{s}\"}}}}}}", .{png});
+    const img_res = try embeddings.reply(srv, &cx, (try json.parse(cx.a, img_only_req)).ok, Present{});
+    try t.expectEqual(@as(usize, 1), img_res.get("data").?.array.len);
+    try t.expectEqualStrings("1", img_res.get("usage").?.get("prompt_tokens").?.int);
+
+    var eng_p: Provider = .{ .multimodal = true, .report_tokens = true };
+    const eng_srv = try server(&eng_p);
+    defer eng_srv.deinit();
+    const eng_res = try embeddings.reply(eng_srv, &cx, (try json.parse(cx.a, req)).ok, Present{});
+    try t.expectEqualStrings("18", eng_res.get("usage").?.get("prompt_tokens").?.int);
 }

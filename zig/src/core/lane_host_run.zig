@@ -28,7 +28,7 @@ pub fn run(h: *LaneHost) void {
 fn loop(comptime memory: bool, h: *LaneHost) void {
     while (true) {
         @import("lane_host_backlog.zig").step(h); // holds precede activity: waits are idle
-        var activity = @import("lane_activity.zig").Activity.enter(h.activity);
+        var activity = @import("lane_activity.zig").Work.enter(h);
         defer activity.end();
         ends.takeCancels(h);
         pressure.step(h);
@@ -71,7 +71,10 @@ fn loop(comptime memory: bool, h: *LaneHost) void {
                 learn.step(h);
                 continue;
             }
+            activity.end();
+            if (@import("lane_host_myelin.zig").idle(h)) continue; // --myelin only: before an idle weight release
             if (@import("lane_activity.zig").idleRows(h, &activity)) continue;
+            if (h.cache) |s| if (s.confidential_keep) s.collectExpired(); // an idle host still wipes kept states at their deadline
             if (h.cancels.items.len == 0 and (!memory or h.mem_ops.asks.items.len == 0) and (h.queued.items.len == 0 or h.admitted.items.len >= h.info_.lanes or admit.holds(h)))
                 h.wake.waitTimeout(h.io, &h.mutex, .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } }) catch {};
             h.unlock();

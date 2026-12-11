@@ -148,3 +148,70 @@ test "embeddings protocol: whitespace-only text is refused with its index; an ov
     const full = try parse(&cx, "{\"input\":[\"abcd\",\"efgh\"]}", cap);
     try t.expectEqual(@as(usize, 8), full.tokens.len);
 }
+
+const FakeMedia = struct {
+    fn prepareImage(_: *anyopaque, a: std.mem.Allocator, bytes: []const u8) anyerror!api.PreparedImage {
+        return .{
+            .pixels = try a.dupe(f32, &.{ 1, 2, 3, 4 }),
+            .gh = 2,
+            .gw = 2,
+            .tokens = 1,
+            .hash = bytes.len,
+        };
+    }
+
+    fn media() api.EmbeddingMedia {
+        return .{ .ctx = @ptrFromInt(8), .prepare_image = prepareImage, .prepare_video = null };
+    }
+};
+
+test "embeddings protocol: multimodal requests accept text, image_url and mixed batches" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    var mm = cap;
+    mm.multimodal = true;
+    mm.mrl_dimensions = &.{};
+    mm.max_batch_tokens = 16;
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const single_img = "{\"input\":{\"type\":\"image_url\",\"image_url\":{\"url\":\"" ++ png ++ "\"}}}";
+    const parsed_img = try request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, single_img)).ok, FakeMedia.media(), null);
+    try t.expectEqual(@as(usize, 0), parsed_img.tokens.len);
+    try t.expectEqual(@as(usize, 1), parsed_img.items.len);
+    try t.expectEqual(@as(usize, 1), parsed_img.count);
+    try t.expectEqual(@as(usize, 1), parsed_img.prompt_tokens);
+    try t.expect(parsed_img.items[0] == .image);
+    try t.expectEqual(@as(u32, 2), parsed_img.items[0].image.gh);
+
+    const mixed = "{\"input\":[\"hi\",{\"type\":\"image_url\",\"image_url\":{\"url\":\"" ++ png ++ "\"}},{\"type\":\"text\",\"text\":\"ok\"}]}";
+    const parsed_mix = try request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, mixed)).ok, FakeMedia.media(), null);
+    try t.expectEqualSlices(u32, &.{ 'h', 'i', 'o', 'k' }, parsed_mix.tokens);
+    try t.expectEqual(@as(usize, 3), parsed_mix.items.len);
+    try t.expectEqual(@as(usize, 5), parsed_mix.prompt_tokens);
+    try t.expect(parsed_mix.items[0] == .text and parsed_mix.items[0].text.start == 0 and parsed_mix.items[0].text.end == 2);
+    try t.expect(parsed_mix.items[1] == .image);
+    try t.expect(parsed_mix.items[2] == .text and parsed_mix.items[2].text.start == 2 and parsed_mix.items[2].text.end == 4);
+
+    // Refuses image object on text-only capability and video object when prepare_video is null.
+    try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), cap, 4, (try json.parse(cx.a, single_img)).ok, null, null));
+    const vid = "{\"input\":{\"type\":\"video_url\",\"video_url\":{\"url\":\"data:video/mp4;base64,AAAA\"}}}";
+    try t.expectError(error.Refused, request.parseWithMedia(&cx, ByteText.model(), mm, 4, (try json.parse(cx.a, vid)).ok, FakeMedia.media(), null));
+    try t.expectEqualStrings("video embeddings are not supported by this model", cx.message);
+}
+
+test "embeddings protocol: completed engine token usage is whole and shaped" {
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var cx: errors.Cx = .{ .a = arena.allocator() };
+    const items = [_]api.EmbeddingItem{ .{ .image = .{ .pixels = &.{}, .gh = 2, .gw = 2 } }, .{ .image = .{ .pixels = &.{}, .gh = 2, .gw = 2 } } };
+    var vectors = [_]f32{ 1, 0, 0, 0, 1, 0, 0, 0 };
+    const parsed: request.Parsed = .{ .tokens = &.{}, .ends = &.{}, .items = &items, .count = 2, .prompt_tokens = 99, .full_dimensions = 4, .dimensions = 4, .format = .float };
+    const value = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{ 5, 7 });
+    try t.expectEqualStrings("12", value.get("usage").?.get("prompt_tokens").?.int);
+    const fallback = try response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{ response.unset_tokens, response.unset_tokens });
+    try t.expectEqualStrings("99", fallback.get("usage").?.get("prompt_tokens").?.int);
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{ 5, 0 }));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{5}));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{ 5, response.unset_tokens }));
+    try t.expectError(error.Refused, response.encodeWithTokens(&cx, "embedding-test", parsed, &vectors, &.{ 0, 0 }));
+}

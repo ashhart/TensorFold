@@ -2,20 +2,28 @@
 const std = @import("std");
 
 pub const startup_receipt = @import("profile").startup_receipt;
+pub const bf16_round = @import("bf16_round");
+pub const tokenizer = struct {
+    pub const eos = @import("checkpoint_eos");
+};
 pub const benchmark_group = @import("core/benchmark_group.zig");
 pub const chunked_write = @import("core/chunked_write.zig");
 pub const safetensors = @import("core/safetensors.zig");
 /// torch.save archives and WAV files: Drama 3's codec and clips, through its `core` shim.
 pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
+pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const fitq = @import("core/fitq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const checkpoint_host = @import("core/checkpoint.zig");
 pub const checkpoint_file_cache = @import("core/checkpoint_file_cache.zig");
 pub const digest_cache = @import("core/digest_cache.zig");
+pub const disk_checkpoint_identity = @import("core/disk_checkpoint_identity.zig");
 pub const checkpoint_identity = @import("core/checkpoint_identity.zig");
 pub const checkpoint_metal = checkpoint;
 pub const qwen27 = @import("families/qwen27/qwen27.zig");
+pub const fabric = @import("fabric"); // #1594 step 2b: the hand-off for native families
 /// Qwen-VL image input: backend-neutral parts, and the tower on Metal.
 pub const qwen_vl = @import("core/qwen_vl/qwen_vl.zig");
 pub const image_rows = @import("core/image_rows.zig");
@@ -29,21 +37,38 @@ pub const idol = @import("families/idol/idol.zig");
 /// Unlimited-OCR-2 on Metal: document pages to text (its image encoder and decoder).
 pub const uocr = @import("families/uocr/uocr.zig");
 pub const checkpoint = @import("core/checkpoint_metal.zig");
+pub const dflash_checkpoint = @import("core/dflash_checkpoint.zig");
+pub const dflash_affine = @import("core/dflash_affine.zig");
+pub const dflash_projection = @import("core/dflash_projection.zig");
+pub const dflash_metrics = @import("metal").pass_metrics;
 pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
+pub const tune_profile = @import("core/tune_profile.zig");
+pub const tune_runner = @import("core/tune_runner.zig");
 pub const npy = @import("core/npy.zig");
 pub const picture = @import("core/picture/picture.zig");
+/// Diffusion host primitives: the shared seeded latents, FP32 FlowMatch/UniPC schedules and CFG.
+pub const diffusion = @import("core/diffusion/root.zig");
 pub const audio = @import("core/audio.zig");
+pub const mel = @import("core/mel.zig");
 pub const ids_json = @import("core/ids_json.zig");
+pub const resource_limits = @import("resource_limits");
 pub const lanes = @import("lanes");
 pub const explain = @import("core/explain.zig");
+pub const pipeline_registry = @import("core/pipeline_registry.zig");
 pub const inkling2_native = @import("inkling2_native.zig");
+pub const inkling2_small_native = @import("inkling2_small_native.zig");
+pub const inkling2_forced_path = @import("families/inkling2/metal/forced_path_device.zig");
+pub const qwen27_forced_path = @import("families/qwen27/forced_path_device.zig");
 pub const inkling2_metal_host = @import("families/inkling2/metal/metal.zig");
 pub const inkling2_draft_head_q4 = @import("families/inkling2/metal/draft_head_q4.zig");
 pub const inkling2_dspark_host = @import("families/inkling2/metal/dspark_kernels.zig");
 pub const inkling2_dflash2_host = @import("families/inkling2/metal/dflash2_kernels.zig");
+pub const inkling2_small_dspark_host = @import("families/inkling2/metal/small_dspark_kernels.zig");
 pub const segments = @import("core/segments.zig");
 pub const prompt_tail = @import("core/prompt_tail.zig");
+/// A lane host's stall sentinel (--stall-seconds): the server reaches it as core.stall_timeout here too.
+pub const stall_timeout = @import("core/stall_timeout.zig");
 pub const row_projection = @import("core/row_projection.zig");
 pub const frags = @import("core/frags.zig");
 pub const rope_yarn = @import("core/rope_yarn.zig");
@@ -52,14 +77,21 @@ pub const moe_route = @import("core/moe_route.zig");
 /// The checkpoint formats (MLX affine and its fp64 reader for the device checks, exact widen).
 pub const quant = @import("core/quant/quant.zig");
 pub const exl3_format = @import("core/exl3_format.zig");
+pub const exl3_ngram = @import("core/exl3_ngram.zig");
 pub const exl3_load = @import("core/exl3_load.zig");
 pub const exl3_projection = @import("core/exl3_projection.zig");
+pub const exl3_fast = @import("core/exl3_fast.zig");
+pub const exl3_nax = @import("core/exl3_nax.zig");
+pub const exl3_quant = @import("exl3_quant");
+pub const exl3_projection_row_ref = exl3_projection.row_ref;
+pub const exl3_projection_decode = exl3_projection.decoder;
 pub const exlr8 = @import("core/exlr8.zig");
 pub const exlr8_projection = @import("core/exlr8_projection.zig");
 pub const exlr8_dense_gpu = @import("core/exlr8_dense_gpu.zig");
 pub const exlr8_prompt = @import("core/exlr8_prompt.zig");
 /// The two-Mac pair seam's row split: the transport, its layout and the one-Mac Loopback the stage-2 checks use.
 pub const pair_rows = @import("core/pair_rows.zig");
+pub const pair_rows_layout = @import("core/pair_rows_layout.zig");
 pub const glm_dsa = @import("families/glm_dsa/glm_dsa.zig");
 /// DeepSeek-V4.1's Metal family in one export: tf.dsv41_metal.NAME (families/deepseek_v41/metal/contract_exports.zig).
 pub const dsv41_metal = @import("families/deepseek_v41/metal/contract_exports.zig");
@@ -70,7 +102,12 @@ pub const flashnext_fsr_contract = @import("families/flashnext/fsr_contract_sour
 pub const flashnext_scale_index_fixture = @import("families/flashnext/scale_index_fixture.zig");
 pub const flashnext_grouped_fixture = @import("families/flashnext/grouped_fixture.zig");
 pub const flashnext_prompt_index_fixture = @import("families/flashnext/prompt_index_fixture.zig");
+pub const flashnext_ane_contract = @import("families/flashnext/ane_contract.zig");
 pub const flashnext_replay = @import("families/flashnext/replay.zig");
+pub const flashnext_shape = @import("flashnext_memory").shape;
+pub const flashnext_shape_sources = @import("families/flashnext/shape_sources.zig");
+pub const flashnext_shape_roles = @import("families/flashnext/shape_roles.zig");
+pub const flashnext_roles = @import("families/flashnext/roles_gen.zig");
 pub const flashnext_rows = @import("families/flashnext/rows_load.zig");
 pub const flashnext_sample = @import("families/flashnext/host_sample.zig");
 pub const flashnext_batch_sample = @import("families/flashnext/batch_sample.zig");
@@ -91,8 +128,10 @@ pub const qwen35_stages = @import("families/qwen3_5/stages.zig");
 pub const gemma4 = @import("families/gemma4/gemma4.zig");
 pub const step5 = @import("families/step5/step5.zig");
 pub const spark25_metal = @import("families/spark25/metal.zig");
+pub const dory_metal = @import("families/dory/metal.zig");
 pub const minimax_m3 = @import("families/minimax_m3/minimax_m3.zig");
 pub const hy4_flash = @import("families/hy4_flash/serve_metal.zig");
+pub const mistral_contrastive = @import("families/mistral_contrastive/mistral_contrastive.zig");
 pub const hy4_contract = @import("families/hy4_flash/contract_exports.zig");
 pub const qwen3_metal = @import("families/qwen3/metal/metal.zig");
 pub const llama = @import("families/llama/llama.zig");
@@ -111,6 +150,7 @@ test {
     _ = @import("families/lfm3/model.zig");
     _ = @import("families/lfm3/state.zig");
     _ = @import("families/lfm3/qk_segments_test.zig"); // a shared round's qk in one dispatch (Metal)
+    _ = @import("families/lfm3/argmax_test.zig"); // the greedy pick on the GPU against greedy.select (Metal)
     _ = @import("families/lfm3/snapshot.zig");
     _ = @import("families/lfm3/image.zig");
     _ = @import("families/nemotron/prefill_kernels.zig"); // Compile the prompt-chunk sources in tests.
@@ -125,6 +165,7 @@ test {
     _ = @import("families/flashnext/dense.zig"); // The core projection adapter keeps format, cuts and tiles.
     _ = @import("families/flashnext/marks.zig"); // a call's marks
     _ = @import("families/flashnext/think.zig"); // a thinking budget's close on the host
+    _ = @import("families/flashnext/tree.zig"); // a tree feed's guesses, which become window ids
     _ = @import("families/flashnext/backend.zig"); // shared-session family tests
     _ = @import("families/flashnext/lone_stream.zig"); // the first commit can relocate the prompt
     _ = @import("families/flashnext/slots.zig"); // sized shared sessions: the list, a stream's session, when it grows
@@ -137,6 +178,7 @@ test {
     _ = @import("families/qwen3_5/backend.zig");
     _ = @import("families/step5/step5.zig");
     _ = @import("families/spark25/metal.zig");
+    _ = @import("families/dory/metal.zig");
     _ = @import("families/minimax_m3/minimax_m3.zig");
     _ = @import("families/llama/llama.zig");
     _ = qwen3_metal;
@@ -150,23 +192,33 @@ test {
     _ = @import("families/deepseek_v41/metal/vision.zig"); // its config refusals; no other test root reaches it
     _ = @import("families/inkling2/metal/small_forward_test.zig");
     _ = @import("families/inkling2/metal/small_oracle_test.zig");
+    _ = @import("families/inkling2/metal/small_backend_test.zig");
+    _ = @import("families/inkling2/metal/small_dspark_test.zig");
+    _ = @import("families/inkling2/metal/small_dspark_weights.zig");
+    _ = @import("families/inkling2/metal/small_dspark_state.zig");
+    _ = @import("families/inkling2/metal/small_dspark.zig");
+    _ = @import("native/inkling2_small.zig");
 }
 
 pub const lane_projection = @import("core/lane_projection.zig");
+pub const myelin = @import("core/myelin/root.zig");
 
 pub const recurrent_forks = @import("core/recurrent_forks.zig");
 
 pub const shared_kv = @import("core/shared_kv.zig");
 
 pub const kv_pool = @import("core/kv_pool.zig");
+pub const kv_prompts = @import("core/kv_prompts.zig");
 
-pub const rope_freq = @import("core/rope_freq.zig");
+pub const rope_freq = @import("rope_freq");
 
 pub const shared_attention = @import("core/shared_attention.zig");
-/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue.
+/// Runtime-shaped Metal blocks (core/metal_blocks.zig): block products, the sigmoid MoE layer, row glue, NVFP4.
 pub const block_rows = @import("core/block_rows.zig");
 pub const moe_sigmoid = @import("core/moe_sigmoid.zig");
 pub const row_glue = @import("core/row_glue.zig");
+pub const nvfp4_round_metal = @import("core/nvfp4_round_metal.zig");
+pub const sparse_rows_metal = @import("core/sparse_rows_metal.zig");
 
 pub const tile_qmm = @import("core/tile_qmm.zig");
 
@@ -175,6 +227,8 @@ pub const gpu_profile = @import("core/gpu_profile.zig");
 pub const metal_kv_pages = @import("core/metal_kv_pages.zig");
 
 pub const draft_ops = @import("draft_ops");
+/// DSpine's config contract and exact-sender table walk (the CUDA and Metal drafters share it).
+pub const dspine = @import("core/dspine.zig");
 
 pub const affine4 = @import("core/affine4.zig");
 pub const affine4_lane = @import("core/affine4_lane.zig");
@@ -206,3 +260,10 @@ pub const hc_pointwise_contract = @import("core/contract/hc_pointwise.zig");
 pub const attention_ref = @import("core/attention_ref.zig");
 
 pub const metal_penalties = @import("families/flashnext/penalties.zig");
+
+pub const tfq5_metal = @import("core/tfq5_metal.zig");
+pub const tfq5_metal_store = @import("core/tfq5_metal_store.zig");
+pub const workspace_manifest = @import("core/workspace_manifest.zig");
+
+pub const tfq6_format = @import("tfq3_format").tfq6;
+pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;

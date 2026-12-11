@@ -168,15 +168,17 @@ const SyntheticEnv = struct {
             .loop = undefined,
             .tree = undefined,
             .dense = dense,
+            .matvec_outputs = .one,
+            .dense_multi = undefined,
             .norm = dense[0],
             .dense_mma = null,
             .dense_tiled = null,
             .runtime = undefined,
             .sample = undefined,
         };
-        env.model.weights.embed = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden });
+        env.model.weights.embed = .{ .bf16 = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden }) };
         env.model.weights.embed_norm = makeTensor(layer_buf, 0, &.{w.hidden});
-        env.model.weights.unembed = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden });
+        env.model.weights.unembed = .{ .bf16 = makeTensor(vocab_buf, 0, &.{ w.padded_vocab, w.hidden }) };
 
         var precision: [24]layer_plan.Precision = @splat(.nvfp4);
         for (precision[4..]) |*p| p.* = .mxfp8;

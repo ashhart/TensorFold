@@ -131,6 +131,9 @@ test "execution witness HTTP: an engine without a hook is unsupported_path; an e
         .{ .engine = .{}, .args = .{ .execution_witness = true, .slide = true }, .reason = "feature_excluded", .feature = "--slide" },
         .{ .engine = .{}, .args = .{ .execution_witness = true, .cortheon = true }, .reason = "feature_excluded", .feature = "--cortheon" },
         .{ .engine = .{}, .args = .{ .execution_witness = true, .glp = .{ .path = "steering.glp" } }, .reason = "feature_excluded", .feature = "--glp" },
+        .{ .engine = .{}, .args = .{ .execution_witness = true, .drafter = "d" }, .reason = "feature_excluded", .feature = "--drafter" },
+        .{ .engine = .{ .drafter = true }, .args = .{ .execution_witness = true, .drafter = "d", .glp = .{ .path = "steering.glp" } }, .reason = "feature_excluded", .feature = "--glp" },
+        .{ .engine = .{ .drafter = true }, .args = .{ .execution_witness = true, .drafter = "d", .mtp_drafts = 2 }, .reason = "feature_excluded", .feature = "--mtp-drafts" },
         .{ .engine = .{ .facts = .pending }, .args = .{ .execution_witness = true }, .reason = "pending" },
         .{ .engine = .{ .facts = .{ .unknown = .files_changed } }, .args = .{ .execution_witness = true }, .reason = "files_changed" },
     };
@@ -156,6 +159,7 @@ test "execution witness HTTP: the engine's hashing begins at ready and at each r
         .{ .args = .{ .execution_witness = true, .unix_socket = "test" }, .begins = .{ 1, 2 } },
         .{ .args = .{ .execution_witness = true, .unix_socket = "test", .cortheon = true }, .begins = .{ 0, 0 } },
         .{ .args = .{ .execution_witness = true, .unix_socket = "test", .glp = .{ .path = "steering.glp" } }, .begins = .{ 0, 0 } },
+        .{ .args = .{ .execution_witness = true, .unix_socket = "test", .drafter = "d" }, .begins = .{ 0, 0 } },
     }) |case| {
         var engine: fixture.Engine = .{};
         var h: fixture.Harness = .{};
@@ -184,12 +188,12 @@ test "execution witness HTTP: --confidential is named in the snapshot and the re
         h.state.?.start(h.srv);
         try t.expect(fixture.settled(h.state.?, h.srv).result == .known);
         out.* = try fixture.payload(a, try h.ask(a, "GET", witness.path, "", "localhost", ""));
-        try t.expectEqual(on, out.get("confidential") != null and out.get("confidential").?.bool);
+        try t.expectEqual(on, out.get("confidential") != null and out.get("confidential").?.truthy());
         const asked = "{\"model\":\"m\",\"prompt\":\"hello\",\"max_tokens\":1,\"temperature\":0,\"stop\":[\"caller-stop\"],\"execution_witness\":true}";
         const reply = try h.ask(a, "POST", "/v1/completions", "", "localhost", asked);
         const bound = (try fixture.payload(a, reply)).get("execution_witness").?;
         try t.expectEqualStrings("known", bound.strField("state").?);
-        try t.expectEqual(on, bound.get("confidential") != null and bound.get("confidential").?.bool);
+        try t.expectEqual(on, bound.get("confidential") != null and bound.get("confidential").?.truthy());
         // under --confidential the resolved request, with its stop strings and tool text, is bound only by its digest
         try t.expectEqual(!on, bound.get("request") != null);
         try t.expectEqual(!on, std.mem.indexOf(u8, reply, "caller-stop") != null);
@@ -200,4 +204,23 @@ test "execution witness HTTP: --confidential is named in the snapshot and the re
         try t.expectEqual(!std.mem.eql(u8, name, "preparation"), same);
     }
     try t.expect(!std.mem.eql(u8, known[0].strField("content").?, known[1].strField("content").?));
+}
+
+test "execution witness HTTP: an engine admitting drafting serves known with --drafter and hashes across reloads" {
+    var c = try fixture.Checkpoint.init();
+    defer c.deinit();
+    var engine: fixture.Engine = .{ .drafter = true, .facts = .{ .known = .{ .path = "qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2", .digest = @splat(9) } } };
+    var h: fixture.Harness = .{};
+    try h.start(&engine, null, &c, .{ .execution_witness = true, .unix_socket = "test", .drafter = "d" });
+    defer h.deinit();
+    h.state.?.start(h.srv);
+    try t.expectEqual(@as(u32, 1), engine.begins.load(.acquire));
+    try t.expect(fixture.settled(h.state.?, h.srv).result == .known);
+    var arena: std.heap.ArenaAllocator = .init(t.allocator);
+    defer arena.deinit();
+    const v = try fixture.payload(arena.allocator(), try h.ask(arena.allocator(), "GET", witness.path, "", "localhost", ""));
+    try t.expectEqualStrings("known", v.strField("state").?);
+    try t.expectEqualStrings("qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2", v.strField("path").?);
+    h.state.?.bump(h.srv.info);
+    try t.expectEqual(@as(u32, 2), engine.begins.load(.acquire));
 }

@@ -240,6 +240,14 @@ pub const Methods = struct {
                                     cm.ResultType == vk.VK_COMPONENT_TYPE_FLOAT16_KHR)
                                 {
                                     caps.has_wmma_fp16_f16 = true;
+                                } else if (cm.AType == vk.VK_COMPONENT_TYPE_BFLOAT16_KHR and
+                                    cm.BType == vk.VK_COMPONENT_TYPE_BFLOAT16_KHR and
+                                    cm.CType == vk.VK_COMPONENT_TYPE_FLOAT32_KHR and
+                                    cm.ResultType == vk.VK_COMPONENT_TYPE_FLOAT32_KHR and
+                                    ext_bf16 and bf16_feats.shaderBFloat16Type != 0 and
+                                    bf16_feats.shaderBFloat16CooperativeMatrix != 0)
+                                {
+                                    caps.has_wmma_bf16_f32 = true;
                                 } else if (cm.AType == vk.VK_COMPONENT_TYPE_SINT8_KHR and
                                     cm.BType == vk.VK_COMPONENT_TYPE_SINT8_KHR and
                                     cm.CType == vk.VK_COMPONENT_TYPE_SINT32_KHR and
@@ -255,6 +263,7 @@ pub const Methods = struct {
         }
 
         caps.has_bf16 = ext_bf16 and bf16_feats.shaderBFloat16Type != 0;
+        caps.has_memory_budget = hasExtension(exts, "VK_EXT_memory_budget") and inst.getPhysicalDeviceMemoryProperties2 != null;
         caps.has_ext_mem_win32 = ext_mem_win32;
         caps.has_exec_props = ext_exec_props and exec_feats.pipelineExecutableInfo != 0;
         caps.has_ray_query = ext_ray_query and ray_feats.rayQuery != 0 and accel_feats.accelerationStructure != 0;
@@ -342,6 +351,7 @@ pub const Methods = struct {
         var en_feats2 = vk.VkPhysicalDeviceFeatures2{
             .features = .{
                 .shaderInt64 = feats2.features.shaderInt64,
+                .shaderFloat64 = feats2.features.shaderFloat64,
                 .shaderInt16 = feats2.features.shaderInt16,
                 .textureCompressionBC = feats2.features.textureCompressionBC,
                 .sparseBinding = @intFromBool(caps.has_sparse_buffers),
@@ -402,7 +412,7 @@ pub const Methods = struct {
             .shaderBufferFloat32AtomicAdd = vk.VK_TRUE,
         };
 
-        var en_exts: [16][*:0]const u8 = undefined;
+        var en_exts: [24][*:0]const u8 = undefined;
         var en_ext_count: u32 = 0;
 
         chainPNext(&en_feats2.pNext, &en_vk11);
@@ -429,7 +439,7 @@ pub const Methods = struct {
             }
         }
 
-        const enable_coop = caps.has_wmma_fp16_f32 or caps.has_wmma_fp16_f16 or caps.has_wmma_i8_i32;
+        const enable_coop = caps.has_wmma_fp16_f32 or caps.has_wmma_fp16_f16 or caps.has_wmma_bf16_f32 or caps.has_wmma_i8_i32;
         if (enable_coop) {
             chainPNext(&en_feats2.pNext, &en_coop);
             en_exts[en_ext_count] = "VK_KHR_cooperative_matrix";
@@ -466,6 +476,11 @@ pub const Methods = struct {
         if (caps.has_atomic_float32_add) {
             chainPNext(&en_feats2.pNext, &en_atomic_float);
             en_exts[en_ext_count] = "VK_EXT_shader_atomic_float";
+            en_ext_count += 1;
+        }
+
+        if (caps.has_memory_budget) {
+            en_exts[en_ext_count] = "VK_EXT_memory_budget";
             en_ext_count += 1;
         }
 

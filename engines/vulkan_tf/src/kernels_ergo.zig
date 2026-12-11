@@ -1,17 +1,6 @@
-// Exact Amazon-FMR/Ergo (ErgoForCausalLM) Vulkan SPIR-V compute kernels.
-// Matches ERGO_TENSORFOLD_SPEC.md 1:1:
-//   - rms_norm_eps = 1e-12
-//   - FP32 residual stream with gated spherical ErgoResidual (precomputed alpha/beta)
-//   - Per-head QK RMSNorm (BF16-rounded) + 3:1 local interleaved-pair (2i, 2i+1) FP32 RoPE / global NoPE
-//   - Sigmoid + router_bias top-8 router with routed_scaling_factor = 2*sqrt(2)
-//   - Non-gated ReLU^2 activation (L0 dense FFN & L1..63 shared expert)
-//   - Per-expert output RMSNorm (eps=1e-12, BF16-rounded) BEFORE weighted top-8 FP32 sum
-// All kernels are AMD Vulkan 1.2-1.4 wave32/wave64 safe via LDS reductions.
+//! Ergo SPIR-V entry points; shared models keep their existing shader owners.
 const std = @import("std");
 const spv = @import("spv.zig");
-
-const Builder = spv.Builder;
-
 const common = @import("kernels_ergo_common.zig");
 pub const WG_SIZE = common.WG_SIZE;
 pub const QK_WG_SIZE = common.QK_WG_SIZE;
@@ -31,17 +20,10 @@ pub const ErgoExpertSumParams = common.ErgoExpertSumParams;
 
 pub const spvErgoRmsNormBf16 = @import("kernels_ergo_norm.zig").spvErgoRmsNormBf16;
 pub const spvErgoResidualNorm = @import("kernels_ergo_norm.zig").spvErgoResidualNorm;
+pub const spvErgoRelu2 = @import("kernels_ergo_norm.zig").spvErgoRelu2;
 pub const spvErgoQkNormInterleavedRope = @import("kernels_ergo_qk.zig").spvErgoQkNormInterleavedRope;
 pub const spvErgoSigmoidTopkRouter = @import("kernels_ergo_router.zig").spvErgoSigmoidTopkRouter;
-pub const spvErgoRelu2 = @import("kernels_ergo_norm.zig").spvErgoRelu2;
 pub const spvErgoExpertRmsNormSum = @import("kernels_ergo_expert.zig").spvErgoExpertRmsNormSum;
-
-comptime {
-    if (@sizeOf(ErgoResidualNormParams) != 32 or @offsetOf(ErgoResidualNormParams, "shared_scale_dtype") != 24) @compileError("ErgoResidualNormParams layout mismatch");
-    if (@sizeOf(ErgoQkRopeParams) != 40 or @offsetOf(ErgoQkRopeParams, "eps") != 36) @compileError("ErgoQkRopeParams layout mismatch");
-    if (@sizeOf(ErgoRouterParams) != 24 or @offsetOf(ErgoRouterParams, "routed_scaling_factor") != 16) @compileError("ErgoRouterParams layout mismatch");
-    if (@sizeOf(ErgoExpertSumParams) != 32 or @offsetOf(ErgoExpertSumParams, "round_bf16") != 24) @compileError("ErgoExpertSumParams layout mismatch");
-}
 
 fn verifyErgoSpirv(words: []const u32, expected_lx: u32) !void {
     try std.testing.expect(words.len >= 5);

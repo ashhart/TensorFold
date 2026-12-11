@@ -42,11 +42,11 @@ export function PreferencesPanel({ blocked = false }: { blocked?: boolean }) {
       <div className="flex flex-wrap items-end gap-2"><button type="button" disabled={busy || blocked} onClick={() => { setDraft({ ...DEFAULT_UI_PREFERENCES }); setNotice(null) }} className={control}>{t('preferences.reset')}</button><button type="button" disabled={busy || blocked} onClick={() => void save()} className={control}>{busy ? t('preferences.saving') : t('common.save')}</button></div>
     </fieldset>
     <p className="mt-3 text-[12px] text-ink-3">{t('preferences.directionHelp')}</p>
-    <section aria-label={t('preferences.preview')} dir={draft.direction === 'auto' ? languageDirection(draft.locale) : draft.direction} className="mt-4 space-y-3 rounded-xl border border-line bg-card-2 p-4">
+    <div dir={draft.direction === 'auto' ? languageDirection(draft.locale) : draft.direction} className="mt-4 space-y-3 rounded-xl border border-line bg-card-2 p-4">
       <p dir="auto" style={{ fontSize: `${14 * draft.chatScale}px`, lineHeight: draft.density === 'compact' ? 1.48 : 1.62 }} className="break-words text-ink-2">{t('preferences.previewText')}</p>
       <p dir="auto" className="break-words text-[13px] text-ink-3">{t('preferences.mixedSample')}</p>
       <pre dir="ltr" style={{ fontSize: `${13 * draft.codeScale}px` }} className="overflow-auto rounded-lg border border-line bg-card p-3 text-left font-mono text-ink-2">{t('preferences.sampleCode')}</pre>
-    </section>
+    </div>
     <p className="mt-3 text-[12px] text-ink-3">{JSON.stringify(draft) === JSON.stringify(saved) ? t('preferences.savedWhere') : t('preferences.unsaved')}</p>
     {notice && <p role={notice === 'failed' ? 'alert' : 'status'} className={`mt-2 text-[13px] ${notice === 'failed' ? 'text-danger' : 'text-ink-2'}`}>{t(`preferences.${notice}`)}</p>}
   </Section>

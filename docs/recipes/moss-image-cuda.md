@@ -177,6 +177,18 @@ does not fit an RTX 5090.
 zig-out/bin/tf-moss-image-blocks MODEL_DIR/transformer case/blocks-23-negative.safetensors
 ```
 
+## Generate from options
+
+`tf-moss-image-generate` needs no case and no Python, as on Metal: its options give both prompts, the size, the
+steps, guidance and the seed, the encoder writes both prompts' rows, and the decoder writes the picture. It takes
+the same options and refusals as the Metal tool, from the family's own parser (`generate.zig`).
+
+```sh
+zig-out/bin/tf-moss-image-generate MODEL_DIR/transformer --prompt "a fox" --seed 42 pic.png   # pic.png
+```
+
+It has not run on a GPU yet.
+
 ## Measured
 
 Setup:

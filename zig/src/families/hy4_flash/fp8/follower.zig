@@ -6,6 +6,7 @@ const cuda_dfly = @import("dfly.zig");
 const batched = @import("batch.zig");
 const snap = @import("snap.zig");
 const cuda_tp = @import("tp.zig");
+const cmedia = @import("media.zig");
 
 const Op = cuda_tp.Op;
 
@@ -32,10 +33,12 @@ pub fn loop(b: *be.Backend) !void {
             },
             .release_seq => if (b.m.pages) |pg| {
                 const slot: usize = @intCast(msg[1]);
+                if (b.m.seqs[slot]) |*sq| cmedia.clearSeq(&sq.media, &sq.mrope_delta);
                 pg.releaseSlot(slot);
             } else b.m.releaseSeq(@intCast(msg[1])),
             .release_pages => {
                 const slot: usize = @intCast(msg[1]);
+                if (b.m.seqs[slot]) |*sq| cmedia.clearSeq(&sq.media, &sq.mrope_delta);
                 if (b.m.pages) |pg| pg.releaseSlot(slot);
             },
             .map_pages => {
@@ -145,11 +148,31 @@ pub fn loop(b: *be.Backend) !void {
                 const room: u64 = @bitCast(msg[1]);
                 b.spares.trim(room);
             },
-            .set_media => return error.NoHy4Vision,
+            .set_media => {
+                const slot: usize = @intCast(msg[1]);
+                const prompt_len: usize = @intCast(msg[2]);
+                const feat_rows: usize = @intCast(msg[3]);
+                const out_hidden: usize = @intCast(msg[4]);
+                const delta: i32 = @intCast(msg[5]);
+                const sq = if (b.m.seqs[slot]) |*p| p else return error.UnknownSlot;
+                if (sq.media) |*old| {
+                    old.deinit();
+                    sq.media = null;
+                }
+                const idx_freqs = if (b.m.first_idx_layer) |fi| b.m.index_weights[fi].?.freqs.ptr else 0;
+                // Keep sq.mrope_delta at the prefix shift until prefill finishes so pre-image snapshots record shift 0.
+                sq.media = try cmedia.receiveFollower(b.gpa, b.m.d, b.s, b.k.idx.rope_table, idx_freqs, ts, prompt_len, feat_rows, out_hidden, delta);
+            },
             .clear_media => {
                 const slot: usize = @intCast(msg[1]);
                 const delta: i32 = @intCast(msg[2]);
-                if (b.m.seqs[slot]) |*sq| sq.mrope_delta = delta;
+                if (b.m.seqs[slot]) |*sq| {
+                    if (sq.media) |*old| {
+                        old.deinit();
+                        sq.media = null;
+                    }
+                    sq.mrope_delta = delta;
+                }
             },
             .snap_save_share => {
                 const id: u64 = @intCast(msg[1]);

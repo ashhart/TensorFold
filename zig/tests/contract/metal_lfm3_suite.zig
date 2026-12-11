@@ -12,10 +12,13 @@ const lfm3_segments = @import("metal_lfm3_segments.zig");
 const lfm3_alpha = @import("metal_lfm3_alpha.zig");
 const lfm3_conv_segments = @import("metal_lfm3_conv_segments.zig");
 const lfm3_qk_segments = @import("metal_lfm3_qk_segments.zig");
+const argmax = @import("metal_lfm2_argmax.zig");
+const lfm2_controls = @import("metal_lfm2_controls.zig");
 const binned_projection = @import("metal_binned_projection.zig");
 const lfm3_projection = @import("metal_lfm3_projection.zig");
 const lfm3_vision = @import("metal_lfm3_vision.zig");
 const lfm3_vision_controls = @import("metal_lfm3_vision_controls.zig");
+const lfm3_repair = @import("metal_lfm3_range_repair.zig");
 const g = contract.gates;
 
 fn wanted(only: ?[]const u8, name: []const u8) bool {
@@ -51,10 +54,14 @@ pub const Suite = struct {
     lfm3_conv_count: usize = 0,
     lfm3_qk_probes: [3]lfm3_qk_segments.Probe = undefined,
     lfm3_qk_count: usize = 0,
+    lfm3_argmax_probes: [3]argmax.Probe = undefined,
+    lfm3_argmax_count: usize = 0,
     lfm3_sum_probes: [8]lfm3_sums.Probe = undefined,
     lfm3_sum_count: usize = 0,
     lfm3_attention_probes: [std.enums.values(lfm3_attention_sums.Kind).len * 2]lfm3_attention_sums.Probe = undefined,
     lfm3_attention_count: usize = 0,
+    lfm3_repair_probes: [5]lfm3_repair.Probe = undefined,
+    lfm3_repair_count: usize = 0,
     binned_probes: [9]binned_projection.Probe = undefined,
     binned_count: usize = 0,
     lfm3_projection_probes: [14]lfm3_projection.Probe = undefined,
@@ -122,6 +129,19 @@ pub const Suite = struct {
             s.lfm3_alpha_probe = try lfm3_alpha.Probe.init(a, device, queue);
             try kernels.append(a, s.lfm3_alpha_probe.?.kernel());
         }
+        const repair_cases = [_]struct { shared: bool, forced: bool, bad: bool }{
+            .{ .shared = false, .forced = false, .bad = false },
+            .{ .shared = false, .forced = true, .bad = false },
+            .{ .shared = false, .forced = true, .bad = true },
+            .{ .shared = true, .forced = false, .bad = false },
+            .{ .shared = true, .forced = true, .bad = false },
+        };
+        for (repair_cases) |case| {
+            if (!wanted(only, lfm3_repair.label(case.shared, case.forced, case.bad))) continue;
+            s.lfm3_repair_probes[s.lfm3_repair_count] = try lfm3_repair.Probe.init(a, device, queue, case.shared, case.forced, case.bad);
+            s.lfm3_repair_count += 1;
+        }
+        for (s.lfm3_repair_probes[0..s.lfm3_repair_count]) |*probe| try kernels.append(a, probe.kernel());
         for ([_]bool{ false, true }) |sliding| for ([_]bool{ false, true }) |bad| {
             if (sliding and bad or !wanted(only, lfm3_segments.name(sliding, bad))) continue;
             s.lfm3_shared_probes[s.lfm3_shared_count] = try lfm3_segments.Probe.init(a, device, queue, sliding, bad);
@@ -140,6 +160,12 @@ pub const Suite = struct {
             s.lfm3_qk_count += 1;
         };
         for (s.lfm3_qk_probes[0..s.lfm3_qk_count]) |*probe| try kernels.append(a, probe.kernel());
+        for ([_]lfm2_controls.Mutation{ .none, .argmax_last_tie, .argmax_no_flag }) |m| {
+            if (!wanted(only, argmax.familyName(.lfm3, m))) continue;
+            s.lfm3_argmax_probes[s.lfm3_argmax_count] = try argmax.Probe.initFor(a, device, queue, .lfm3, m);
+            s.lfm3_argmax_count += 1;
+        }
+        for (s.lfm3_argmax_probes[0..s.lfm3_argmax_count]) |*probe| try kernels.append(a, probe.kernel());
         for (std.enums.values(lfm3_sums.Kind)) |kind| for ([_]bool{ false, true }) |bad| {
             if (!wanted(only, lfm3_sums.name(kind, bad))) continue;
             s.lfm3_sum_probes[s.lfm3_sum_count] = try lfm3_sums.Probe.init(a, device, queue, kind, bad);
@@ -210,9 +236,11 @@ pub const Suite = struct {
         if (s.lfm3_weight_probe) |*probe| probe.deinit();
         if (s.lfm3_product_probe) |*probe| probe.deinit();
         if (s.lfm3_alpha_probe) |*probe| probe.deinit();
+        for (s.lfm3_repair_probes[0..s.lfm3_repair_count]) |*probe| probe.deinit();
         for (s.lfm3_shared_probes[0..s.lfm3_shared_count]) |*probe| probe.deinit();
         for (s.lfm3_conv_probes[0..s.lfm3_conv_count]) |*probe| probe.deinit();
         for (s.lfm3_qk_probes[0..s.lfm3_qk_count]) |*probe| probe.deinit();
+        for (s.lfm3_argmax_probes[0..s.lfm3_argmax_count]) |*probe| probe.deinit();
         for (s.lfm3_sum_probes[0..s.lfm3_sum_count]) |*probe| probe.deinit();
         for (s.lfm3_attention_probes[0..s.lfm3_attention_count]) |*probe| probe.deinit();
         for (s.binned_probes[0..s.binned_count]) |*probe| probe.deinit();

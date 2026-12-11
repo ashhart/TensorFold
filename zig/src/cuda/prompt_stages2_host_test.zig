@@ -67,6 +67,7 @@ test "prompt stages2: exact selection, default launch bytes and unchanged half/r
     a.prefill_fn = .{ .d = &d, .handle = @ptrFromInt(3) };
     a.prefill22_fn = .{ .d = &d, .handle = @ptrFromInt(22) };
     a.prefill2_fn = null;
+    a.volta = null;
     a.half_prompt = false;
     a.pdl = true;
     const stream: @import("stream.zig").Stream = .{ .d = &d, .handle = null };

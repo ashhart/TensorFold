@@ -131,23 +131,36 @@ pub fn dataBytesOf(cx: *Cx, url: []const u8, max: usize, comptime noun: []const 
         if (payload.len > 4 * ((max + 2) / 3)) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
         const d = std.base64.standard.Decoder;
         const n = d.calcSizeForSlice(payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
+        if (n == 0 or n > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
         const out = try cx.a.alloc(u8, n);
         d.decode(out, payload) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
-        if (out.len == 0 or out.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
         return out;
     }
-    if (payload.len > max * 3) return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
-    var out: std.ArrayList(u8) = .empty;
+    if (!@import("resource_limits").enabled() and payload.len > max * 3) {
+        return cx.refuse(noun ++ " data URL exceeds the encoded byte limit");
+    }
+    var decoded: usize = 0;
     var i: usize = 0;
     while (i < payload.len) : (i += 1) {
         if (payload[i] == '%' and i + 2 < payload.len) {
-            const b = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
-            try out.append(cx.a, b);
+            _ = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch return cx.refuse("invalid " ++ noun ++ " data URL encoding");
             i += 2;
-        } else try out.append(cx.a, payload[i]);
+        }
+        if (decoded >= max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
+        decoded += 1;
     }
-    if (out.items.len == 0 or out.items.len > max) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
-    return out.items;
+    if (decoded == 0) return cx.refuse(noun ++ " is empty or exceeds the encoded byte limit");
+    const out = try cx.a.alloc(u8, decoded);
+    var at: usize = 0;
+    i = 0;
+    while (i < payload.len) : (i += 1) {
+        if (payload[i] == '%' and i + 2 < payload.len) {
+            out[at] = std.fmt.parseInt(u8, payload[i + 1 .. i + 3], 16) catch unreachable;
+            i += 2;
+        } else out[at] = payload[i];
+        at += 1;
+    }
+    return out;
 }
 
 pub const Format = enum { png, jpeg, gif, webp, other };
@@ -161,8 +174,9 @@ pub fn sniff(bytes: []const u8) Format {
     return .other;
 }
 
-fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.Refused {
-    if (v.explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
+/// Map an image preprocessor failure into a HTTP 400/500 refusal for 0-based image `i`.
+pub fn refusalFor(cx: *Cx, explain: ?*const fn (anyerror) ?[]const u8, i: usize, each: usize, err: anyerror) errors.Refused {
+    if (explain) |words| if (words(err)) |w| return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d}: {s}", .{ i + 1, w }));
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Oversized => cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} exceeds the limits: {s} encoded, 8192 pixels a side, 16 megapixels", .{ i + 1, try megabytes(cx.a, each) })),
@@ -172,13 +186,17 @@ fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.
     };
 }
 
-/// The prompt with image placeholders expanded to tokens and video ones to frame groups, its images and cache ids.
-pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize) errors.Refused!?Expanded {
-    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{});
+fn refusal(cx: *Cx, v: api.Vision, i: usize, each: usize, err: anyerror) errors.Refused {
+    return refusalFor(cx, v.explain, i, each, err);
 }
 
-/// `expand` with the request's own encoded-byte limits in place of chat's.
-pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits) errors.Refused!?Expanded {
+/// The prompt with image placeholders expanded to tokens and video ones to frame groups, its images and cache ids.
+pub fn expand(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize) errors.Refused!?Expanded {
+    return expandWith(vision, fetch, text, cx, messages, ids, history_len, .{}, null);
+}
+
+/// `expand` with the request's own encoded-byte limits in place of chat's, and --vision-image-cache-mib's cache.
+pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx: *Cx, messages: Value, ids: []const u32, history_len: usize, limits: ByteLimits, cache: ?@import("image_cache.zig").Use) errors.Refused!?Expanded {
     const v = vision orelse return null;
     const ps = try parts(cx, messages, v.part_type);
     var n_images: usize = 0;
@@ -212,6 +230,7 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
     const frames = try cx.a.alloc(?api.Size, n_images);
     const clips = try cx.a.alloc(api.PreparedVideo, n_videos);
     var bytes_total: usize = 0;
+    var pixels_total: u64 = 0;
     // every URL's download inside one request's seconds (images.py total_timeout_seconds, videos.py's)
     const deadline: std.Io.Timestamp = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(media_fetch.total_s)) else .{ .nanoseconds = 0 };
     var video_budget: videos.Budget = .{ .deadline = if (fetch) |f| std.Io.Clock.awake.now(f.io).addDuration(.fromSeconds(videos.total_s)) else .{ .nanoseconds = 0 } };
@@ -232,8 +251,15 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
             .png, .jpeg, .webp => {},
             .gif, .other => return cx.refuse(try std.fmt.allocPrint(cx.a, "image {d} is not PNG, JPEG or WebP; send one of those", .{i + 1})),
         }
+        if (@import("resource_limits").enabled()) {
+            if (@import("ocr/size.zig").of(bytes)) |wh| {
+                const pixels = @as(u64, wh[0]) * wh[1];
+                if (pixels > (32 << 20) - pixels_total) return cx.refuse("the request's images exceed 32 MiPixels decoded");
+                pixels_total += pixels;
+            }
+        }
         const cap = if (p.low) @min(budget, low_detail_tokens) else budget;
-        prepared[i] = v.prepare(v.ctx, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
+        prepared[i] = @import("image_cache.zig").prepare(cache, v, cx.a, bytes, cap) catch |e| return refusal(cx, v, i, limits.each, e);
         if (prepared[i].tokens == 0 or prepared[i].tokens > cap) return cx.refuse("the image processor exceeded the per-image visual-token budget");
         frames[i] = prepared[i].frame;
     }
@@ -248,6 +274,11 @@ pub fn expandWith(vision: ?api.Vision, fetch: ?Fetch, text: model_text.Text, cx:
         const before = out_ids.items.len;
         const after = close;
         close = null;
+        if (v.video) |o| if (videos.replacedMarker(o, ids, src)) { // the groups bring their own markers
+            close = after;
+            if (src < history_len) hist -= 1;
+            continue;
+        };
         if (t == v.image_token and prepared[k].pieces.len > 0) {
             try image_pieces.place(cx.a, &out_ids, &key, &imgs, t, prepared[k]);
             k += 1;
@@ -374,6 +405,28 @@ test "placeholders expand to each image's tokens, the history and cache key with
     // a placeholder the images do not account for is refused
     try std.testing.expectError(error.Refused, expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 9, 9, 9 }, 0));
     _ = messages_mod;
+}
+
+test "a picture between the template's markers keeps them when video groups replace a video's markers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var cx: Cx = .{ .a = a };
+    var dummy: u8 = 0;
+    const qwen: api.VideoOffer = .{ .prepare = fakeVideo, .video_token = 8, .group_open = 6, .group_close = 7, .video_tokens = 64, .max_videos = 2, .max_frames = 256, .groups_replace_markers = true };
+    var v: api.Vision = .{ .ctx = &dummy, .prepare = fakePrepare, .image_token = 9, .image_tokens = 64, .max_images = 4, .video = qwen };
+    const msgs = switch (try json.parseText(a,
+        \\[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,%FF%D8%FFab"}}, {"type": "text", "text": "x"}]}]
+    )) {
+        .ok => |m| m,
+        .err => return error.TestUnexpectedResult,
+    };
+    const on = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    v.video.?.groups_replace_markers = false;
+    const off = (try expand(v, null, MarkText.text(), &cx, msgs, &[_]u32{ 1, 6, 9, 7, 2 }, 0)).?;
+    try std.testing.expectEqualSlices(u32, &.{ 1, 6, 9, 9, 7, 2 }, on.ids);
+    try std.testing.expectEqualSlices(u32, off.ids, on.ids);
+    try std.testing.expectEqualSlices(u32, off.cache_key, on.cache_key);
 }
 
 test "a wrapped image: the server writes the wrapper around each image's rows, in the history count too" {
@@ -504,15 +557,9 @@ test "a marker the text spells stays text: only the template's markers are image
     const plain_text = "no markers here";
     try std.testing.expectEqualSlices(u32, try MarkText.encode(undefined, a, plain_text, false), try (model_text.Rendered{ .text = plain_text, .spans = &.{.{ 0, plain_text.len }} }).encode(MarkText.text(), a, &problem));
 }
-
-test "formats from their first bytes" {
-    try std.testing.expectEqual(Format.png, sniff("\x89PNG\r\n\x1a\nrest"));
-    try std.testing.expectEqual(Format.jpeg, sniff("\xff\xd8\xff\xe0"));
-    try std.testing.expectEqual(Format.gif, sniff("GIF89a..."));
-    try std.testing.expectEqual(Format.webp, sniff("RIFF\x10\x00\x00\x00WEBPVP8 "));
-    try std.testing.expectEqual(Format.other, sniff("\x00\x00\x00\x18ftypheic"));
+test {
+    _ = @import("images_sniff_test.zig");
 }
-
 fn fakeVideo(ctx: *anyopaque, a: std.mem.Allocator, src: api.VideoSource, max_tokens: u32, max_frames: u32) anyerror!api.PreparedVideo {
     _ = ctx;
     _ = max_frames;

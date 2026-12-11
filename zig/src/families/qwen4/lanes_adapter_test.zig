@@ -193,3 +193,42 @@ test "Qwen4 lanes: shared lane core drives copied proposals and plain streams th
     try t.expectEqual(@as(usize, 8), drafted.emitted().len);
     try t.expect(drafted.drafted > 0);
 }
+
+test "Qwen4 lanes: yielded warm fills stop before the next chunk and keep completed rows" {
+    var f = try Fixture.open();
+    defer f.close();
+    const b = f.adapter.backend();
+    const Yield = struct {
+        checks: usize = 0,
+        fn check(ptr: *anyopaque) bool {
+            const y: *@This() = @ptrCast(@alignCast(ptr));
+            y.checks += 1;
+            return y.checks > 1;
+        }
+    };
+    const Hook = struct {
+        at: u32 = 0,
+        pub fn save(p: *anyopaque, _: *L.Stream, at: u32) void {
+            const h: *@This() = @ptrCast(@alignCast(p));
+            h.at = at;
+        }
+    };
+    var yield: Yield = .{};
+    var hook: Hook = .{};
+    var warm = try L.Stream.init(a, .{
+        .id = "warm",
+        .prompt = &.{ 1, 2, 3, 4, 5, 6, 7, 8 },
+        .max_new = 0,
+        .yield_check = .{ .ptr = &yield, .check = Yield.check },
+        .reuse = .{ .hook = .{ .ptr = &hook, .at = Hook.save } },
+    });
+    defer warm.deinit(a);
+    try t.expectError(error.Yielded, b.prefill(&warm));
+    try t.expectEqual(@as(u32, 4), hook.at);
+    try t.expectEqual(@as(usize, 1), f.e.gpu.submits);
+    b.release(&warm);
+    var fg = try L.Stream.init(a, .{ .id = "fg", .prompt = &.{ 1, 2, 3, 4 }, .max_new = 4 });
+    defer fg.deinit(a);
+    try b.prefill(&fg);
+    b.release(&fg);
+}

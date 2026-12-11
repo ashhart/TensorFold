@@ -1,0 +1,104 @@
+[tensorfold] HIP rank 0 of 4: policy matrix=auto,attention=auto,kernels=auto,graphs=auto,prefill_step=1024,fill_rows=512,gfx12_wmma=1; mtp drafts 3 under 0.3, 8 snapshots TF_HIP_GFX12_WMMA=1;
+info: HIP memory budget from the card's memory: 31.8 of 31.9 GiB free, 1.0 GiB reserve
+[tensorfold] chat template: the checkpoint's
+warning: libtfgrammar.so is required for structured output and required tool calls (HTTP 400 when missing); restore the matching release archive's lib/ directory or run zig build grammar -Dxgrammar=DIR; prepare DIR with git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar
+[tensorfold] HIP gfx1201 device 0, rank 0 of 4: Flash Next, 15.67 GiB on the device, 4 streams of 4160 positions, 0.32 GiB each; prompts in 1024-row chunks
+[tensorfold] profile: stable; registered overrides: none
+[tensorfold] serving 0a1bf6faa0a2f16a314da889e8e6c80226455dbf at http://127.0.0.1:8092/v1 (sampling: temperature 1.0, top_k 20, top_p 0.95; drafts: MTP + copies, draft KV 8519680 bytes, bf16, per stream at maximum context; context: 4096; loaded in 41.2s)
+[tensorfold] request limits: images none, videos none; context 4096 tokens; reply at most 4095 tokens (4096 without max_tokens); tools accepted, tool_choice "required" too
+[tensorfold] thinking on (the chat template's default): replies reason in reasoning_content before the answer in content, and max_tokens counts both. --no-thinking turns it off; a request can send chat_template_kwargs {"enable_thinking": false}
+[tensorfold] 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-e57c29282b04fcec45c85601291159da prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.038 decode=2.292 elapsed=2.330 queued=0.000 tok/s=111.2
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-6679714995df44573c233ed951af8ed1 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.104 elapsed=2.130 queued=0.000 tok/s=121.2
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-e3b28c3ab962be7beb11e0ffcd62d8d9 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.098 elapsed=2.124 queued=0.000 tok/s=121.5
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-6da52aa99443d9ee73f3cf6ad5eb080f prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.093 elapsed=2.119 queued=0.000 tok/s=121.8
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-384f5b537c27aeaeea5fa04ed5860952 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.038 decode=2.323 elapsed=2.362 queued=0.000 tok/s=109.8
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-98d78ca0ec90bbe56c6d6927bc6b441b prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.037 decode=2.242 elapsed=2.279 queued=0.000 tok/s=113.7
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-aa0fccab2cff5400541da03a0d170c5f prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.037 decode=2.239 elapsed=2.276 queued=0.000 tok/s=113.9
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-43bbdba53e9231eeff54f31c595e40d4 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.038 decode=2.238 elapsed=2.275 queued=0.000 tok/s=114.0
+[tensorfold] 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-98751e288c39dc65d5295da7457630c2 prompt=14 cached=0 thinking=False effort=none tokens=16 sha=9494ec974623 finish=length rounds=10 accepted=5/11 ttft=0.029 decode=0.161 elapsed=0.190 queued=0.000 tok/s=93.3
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-ec6865b85641369b5b8f347f3c97c78a prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.095 elapsed=2.121 queued=0.000 tok/s=121.7
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-078cd46d954d19059742265e4a1831c8 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=255 accepted=0/0 ttft=0.026 decode=3.220 elapsed=3.247 queued=0.000 tok/s=79.2
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-4ed202b760d977dc78ea452409bc7015 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.093 elapsed=2.119 queued=0.000 tok/s=121.8
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-718241e092b26ed0801fc3b87735a4ab prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.090 elapsed=2.117 queued=0.000 tok/s=122.0
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-42c5e75669e427a43499f85254b08379 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=122 accepted=133/184 ttft=0.026 decode=2.090 elapsed=2.116 queued=0.000 tok/s=122.0
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-9a1753ae7708aa7637cd973a2bf3562d prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.028 decode=3.857 elapsed=3.885 queued=0.000 tok/s=66.1
+[tensorfold] done cmpl-30eacc9139bece2caa53342b4019b3ea prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.055 decode=3.829 elapsed=3.884 queued=0.028 tok/s=66.6
+[tensorfold] done cmpl-2e42ab02ac94ddddd35d470636c03000 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.083 decode=3.801 elapsed=3.884 queued=0.028 tok/s=67.1
+[tensorfold] done cmpl-13f02e77f46c384ea69ba7852424daf5 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.111 decode=3.773 elapsed=3.884 queued=0.028 tok/s=67.6
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-9b4bf08f3fba9dceb73323da8cdaf2b2 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.028 decode=3.750 elapsed=3.778 queued=0.000 tok/s=68.0
+[tensorfold] done cmpl-702d1564e6c4959e280008dff57cf345 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.055 decode=3.723 elapsed=3.778 queued=0.029 tok/s=68.5
+[tensorfold] done cmpl-fb2f53cedeb83f9700c46634b0cd8f35 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.109 decode=3.669 elapsed=3.777 queued=0.028 tok/s=69.5
+[tensorfold] done cmpl-b323980a388313a0bbc50c9c4249e559 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.082 decode=3.696 elapsed=3.778 queued=0.028 tok/s=69.0
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+[tensorfold] done cmpl-39855442753ed0c5d4d86a95ff991334 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.028 decode=3.753 elapsed=3.781 queued=0.000 tok/s=67.9
+[tensorfold] done cmpl-b61bdc7a066624e2839666f000ab24eb prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.055 decode=3.726 elapsed=3.781 queued=0.029 tok/s=68.4
+[tensorfold] done cmpl-a2bf841d9f64ffa73445246f308164e7 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.082 decode=3.699 elapsed=3.781 queued=0.029 tok/s=68.9
+[tensorfold] done cmpl-543aff00be823ac3420a3442bba3c8e2 prompt=14 cached=0 thinking=False effort=none tokens=256 sha=b78e84181408 finish=length rounds=94 accepted=161/238 ttft=0.109 decode=3.672 elapsed=3.781 queued=0.029 tok/s=69.4
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-9239c1cd8d8b5674effe43ff9d59d82e prompt=31 cached=0 thinking=False effort=none tokens=16 sha=34a254fe66c2 finish=length rounds=7 accepted=8/12 ttft=0.039 decode=0.125 elapsed=0.164 queued=0.000 tok/s=119.5
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-2072ac39a7ea4c7f027795418c52473b prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.038 decode=2.250 elapsed=2.288 queued=0.000 tok/s=113.3
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-12d086b7653a48482c67ea217afa953a prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=255 accepted=0/0 ttft=0.037 decode=3.196 elapsed=3.234 queued=0.000 tok/s=79.8
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-de409d8f4f32b987cfc7a65899aac06d prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.038 decode=2.241 elapsed=2.279 queued=0.000 tok/s=113.8
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-0ba7f2f81c81b941dc66f84c617f3d1f prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.038 decode=2.239 elapsed=2.277 queued=0.000 tok/s=113.9
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-8e4daa6fd09b863057bcd6b4e88f835a prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=134 accepted=121/184 ttft=0.037 decode=2.241 elapsed=2.279 queued=0.000 tok/s=113.8
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-3c9cba4f4ef50b6c551684e901bdf84e prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.040 decode=4.191 elapsed=4.231 queued=0.000 tok/s=60.8
+[tensorfold] done chatcmpl-2c8845128255b617156463ee0cee711d prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.079 decode=4.152 elapsed=4.231 queued=0.040 tok/s=61.4
+[tensorfold] done chatcmpl-7ead1376e168760dd1b5e4e984993788 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.117 decode=4.114 elapsed=4.231 queued=0.040 tok/s=62.0
+[tensorfold] done chatcmpl-88897e22b389c240a140143c4883d2d1 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.156 decode=4.075 elapsed=4.231 queued=0.040 tok/s=62.6
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-ad29a3ec47ef06f478c69a8f6299b20c prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.040 decode=4.170 elapsed=4.210 queued=0.000 tok/s=61.1
+[tensorfold] done chatcmpl-a435f7bf05d94e3c4d2278b30089f6fd prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.078 decode=4.132 elapsed=4.210 queued=0.040 tok/s=61.7
+[tensorfold] done chatcmpl-da76397ea42f7e432b9a1c9ece36e99e prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.116 decode=4.093 elapsed=4.209 queued=0.040 tok/s=62.3
+[tensorfold] done chatcmpl-3f5438d6d777c7bd1977e0ba1b060239 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.155 decode=4.055 elapsed=4.210 queued=0.040 tok/s=62.9
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+[tensorfold] done chatcmpl-0881dd6328241d5675b1428f34480d33 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.040 decode=4.167 elapsed=4.207 queued=0.000 tok/s=61.2
+[tensorfold] done chatcmpl-4f1d4db527a969bf90c1bedeefacaaeb prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.116 decode=4.090 elapsed=4.207 queued=0.040 tok/s=62.3
+[tensorfold] done chatcmpl-80e1045c5f34b722a851c0facf663ed3 prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.154 decode=4.052 elapsed=4.206 queued=0.040 tok/s=62.9
+[tensorfold] done chatcmpl-62ce0bcfc003d2f2f66d2ab0cf3fe4dd prompt=31 cached=0 thinking=False effort=none tokens=256 sha=864b4bd87a2c finish=length rounds=102 accepted=153/272 ttft=0.078 decode=4.129 elapsed=4.207 queued=0.040 tok/s=61.8
+[tensorfold] shutting down (SIGTERM): draining: new requests get 503; 0 request(s) in progress may finish within 20.0 s
+[tensorfold] shutting down: drained
+info: graphs: 7 captured (15 ms each), 3149 of 3163 rounds replayed
+[tensorfold] shutting down: stopped

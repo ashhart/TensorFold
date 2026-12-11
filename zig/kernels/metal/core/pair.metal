@@ -103,3 +103,57 @@ kernel void pair_pick(device atomic_uint* sync [[buffer(0)]], device atomic_uint
     picks[r] = (vp > vm || (vp == vm && ap < am)) ? ap : am;
   }
 }
+
+// One Mac (no link): h += the staged part, y = w * h/rms(h); pair_add_rms without the wait or peer half.
+kernel void pair_solo_add_rms(constant PairRows& a [[buffer(0)]], const device float* mine [[buffer(1)]],
+                              device float* h [[buffer(2)]], const device bfloat* w [[buffer(3)]], device float* y [[buffer(4)]],
+                              uint r [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]],
+                              uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float part[8];
+  device float* x = h + ulong(r) * a.stride;
+  float s = 0.0f;
+  for (uint i = t; i < a.width; i += 256) {
+    const float v = x[i] + mine[ulong(r) * a.width + i];
+    x[i] = v;
+    s = fma(v, v, s);
+  }
+  s = pair_lanes(s);
+  if (lane == 0) part[sg] = s;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float var = 0.0f;
+  for (uint g = 0; g < 8; ++g) var += part[g];
+  const float rs = precise::rsqrt(var / float(a.width) + a.eps);
+  for (uint i = t; i < a.width; i += 256) y[ulong(r) * a.stride + i] = float(w[i]) * (x[i] * rs);
+}
+
+// One Mac (no link): each row's argmax over the whole vocabulary (n logits from id lo), the lower id on a tie.
+kernel void pair_solo_argmax(const device float* logits [[buffer(0)]], constant uint4& dims [[buffer(1)]],
+                             device uint* picks [[buffer(2)]], uint r [[threadgroup_position_in_grid]],
+                             uint t [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                             uint lane [[thread_index_in_simdgroup]]) {
+  const device float* x = logits + ulong(r) * dims.x;
+  float best = -INFINITY;
+  uint at = 0xFFFFFFFFu;
+  for (uint i = t; i < dims.z; i += 1024) {
+    const float v = x[i];
+    if (v > best) best = v, at = dims.y + i;
+  }
+  for (ushort o = 16; o > 0; o >>= 1) {
+    const float ob = simd_shuffle_xor(best, o);
+    const uint oa = simd_shuffle_xor(at, o);
+    if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
+  }
+  threadgroup float vb[32];
+  threadgroup uint va[32];
+  if (lane == 0) vb[sg] = best, va[sg] = at;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg != 0) return;
+  best = vb[lane];
+  at = va[lane];
+  for (ushort o = 16; o > 0; o >>= 1) {
+    const float ob = simd_shuffle_xor(best, o);
+    const uint oa = simd_shuffle_xor(at, o);
+    if (ob > best || (ob == best && oa < at)) best = ob, at = oa;
+  }
+  if (lane == 0) picks[r] = at;
+}

@@ -170,9 +170,11 @@ test "status: idle decode marks expire individually at read time" {
     defer host.stop();
 
     const status = @import("lane_host_status.zig");
-    status.noteDecoded(&host, 4, false);
+    var job: LaneHost.Job = undefined;
+    job.delivered = 1; // not a first delivery: 4 rows through 5
+    status.noteDecoded(&host, &job, 5);
     host.decoded.items[0].at -= std.time.ns_per_s; // stagger the two marks' expiry inside the rolling window
-    status.noteDecoded(&host, 4, false);
+    status.noteDecoded(&host, &job, 5);
     var value: api.Status = .{};
     host.engine().status(&value, &.{});
     try std.testing.expectEqual(@as(f64, 4), value.decode_tokens_per_second);

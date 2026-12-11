@@ -168,10 +168,10 @@ pub fn lastError() E {
 
 // ---- paths ----
 
-const Wide = [32767:0]u16;
+pub const Wide = [32767:0]u16;
 
 /// UTF-8 path as a wide path in `buf`, null with errno if it does not fit; /tmp and /proc/self/exe map as in Cygwin.
-fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
+pub fn wide(buf: *Wide, path: []const u8) ?[*:0]const u16 {
     return wideIn(buf, path, win_path.needsLong);
 }
 

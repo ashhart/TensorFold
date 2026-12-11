@@ -39,7 +39,7 @@ test "Native emits the host decls a dense family takes and no others" {
     try std.testing.expectEqualStrings("tiny_dense", N.model_type);
     try std.testing.expect(N.keeps_no_prompts and !N.reasoning and !N.takes_drafter);
     try std.testing.expectEqual(@as(u32, 16), N.window_rows);
-    try std.testing.expectEqual(@as(u32, 1024), N.prompt_rows);
+    try std.testing.expectEqual(@as(u32, 2048), N.prompt_rows);
     try std.testing.expectEqual(@as(u32, 1), N.max_segments);
     try std.testing.expectStringStartsWith(N.drafter_refusal, "--drafter: Tiny on CUDA");
     try std.testing.expect(comptime exactly(N, text_decls, .{}));

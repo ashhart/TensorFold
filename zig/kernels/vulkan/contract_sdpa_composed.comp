@@ -106,6 +106,7 @@ void main() {
         barrier();
     }
     float max_val = s_tree[0];
+    barrier(); // every thread must consume s_tree[0] before s_tree[] is reused for the sum reduction below
 
     float local_sum = 0.0;
     for (uint key = tid; key < key_end; key += 256u) {

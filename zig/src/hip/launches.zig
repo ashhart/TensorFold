@@ -13,6 +13,7 @@ const nvfp4 = @import("launches/nvfp4.zig");
 const fp8 = @import("launches/fp8.zig");
 pub const dense = @import("launches/dense.zig");
 pub const item = @import("launches/matrix_item.zig");
+pub const matrix_rows = @import("launches/matrix_rows.zig");
 
 const util = @import("launches/util.zig");
 
@@ -43,6 +44,7 @@ const elementwise = @import("launches/elementwise.zig");
 const draw = @import("launches/draw.zig");
 const tp = @import("launches/tp.zig");
 const flashnext = @import("launches/flashnext.zig");
+pub const flashnext_tree = @import("launches/flashnext_tree.zig");
 const mamba = @import("launches/mamba.zig");
 const nemotron_moe = @import("launches/nemotron_moe.zig");
 const columns = @import("launches/columns.zig");
@@ -51,6 +53,7 @@ const dense_text = @import("launches/dense_text.zig");
 pub const draft = @import("launches/draft.zig");
 pub const exl3 = @import("launches/exl3.zig");
 pub const dsv41 = @import("launches/dsv41.zig");
+pub const tfq6 = @import("launches/tfq6.zig");
 
 pub const ConvArgs = conv.ConvArgs;
 pub const PlanArgs = plan.PlanArgs;
@@ -116,6 +119,8 @@ pub const Launcher = struct {
     fp8: fp8.Kernels,
     /// Flash Next's kernels: its residual streams, n-gram rows, indexer and sparse attention.
     fnx: flashnext.Fns,
+    /// Flash Next's tree-speculative kernels (in the flashnext code object).
+    fnx_tree: flashnext_tree.Fns,
     /// Nemotron's Mamba-2 mixer kernels.
     mamba: mamba.Fns,
     /// Nemotron-H's MoE pick and relu^2 (nemotron_moe.hpp).
@@ -124,8 +129,10 @@ pub const Launcher = struct {
     draft: draft.Fns,
     /// EXL3 projections for decode rows (exl3/exl3.hip).
     exl3: exl3.Fns,
-    /// DeepSeek-V4.1's indexer top-512 (deepseek_v41/topk512.hip).
+    /// DeepSeek-V4.1's indexer top-512 and MoE route (deepseek_v41/topk512.hip, route.hip).
     dsv41: dsv41.Fns,
+    /// TFQ v6 wave32 A8 Hadamard MoE kernels (quant/tfq6_moe.hip).
+    tfq6: tfq6.Fns,
 
     const PlanFns = struct {
         kv_write: Function,
@@ -359,16 +366,20 @@ pub const Launcher = struct {
         l.mamba = try mamba.Fns.load(l.mods[@backingInt(kernels.Group.mamba)]);
         l.draft = try draft.Fns.load(l.mods[@backingInt(kernels.Group.draft)]);
         l.exl3 = try exl3.Fns.load(l.mods[@backingInt(kernels.Group.exl3)]);
-        l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)]);
+        l.dsv41 = try dsv41.Fns.load(l.mods[@backingInt(kernels.Group.dsv41)], l.mods[@backingInt(kernels.Group.dsv41_route)]);
+        const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
+        l.tfq6 = try tfq6.Fns.load(l.mods[@backingInt(kernels.Group.tfq6)]);
+        l.tfq6.has_wmma = chip.matrix != .none and choices.products.matrix != .off;
         const tiles = l.mods[@backingInt(kernels.Group.affine_tiles)];
         const dot2 = l.mods[@backingInt(kernels.Group.affine_dot2)];
-        const chip = caps.Caps.of(kernels.arch) orelse return error.Invalid;
         l.affine = try affine.Kernels.load(tiles, dot2, chip, choices.products);
         l.dense = try dense.Kernels.load(tiles, chip.act == .bf16, chip.matrix == .wmma12, choices.products.matrix);
         l.nvfp4 = try nvfp4.Kernels.load(tiles);
         l.fp8 = try fp8.Kernels.load(tiles);
         try l.affine.fillByteLut(r, dot2);
-        l.fnx = try flashnext.Fns.load(l.mods[@backingInt(kernels.Group.flashnext)]);
+        const fnx_mod = l.mods[@backingInt(kernels.Group.flashnext)];
+        l.fnx = try flashnext.Fns.load(fnx_mod);
+        l.fnx_tree = try flashnext_tree.Fns.load(fnx_mod);
         return l;
     }
 
@@ -455,6 +466,18 @@ pub const Launcher = struct {
     pub const fn_idx_select = flashnext.idxSelect;
     pub const fn_sparse_attention = flashnext.sparseAttention;
     pub const fn_sparse_attention_scalar = flashnext.sparseAttentionScalar;
+    pub const fn_qk_rope_slot = flashnext_tree.qkRopeSlot;
+    pub const fn_ple_conv_tree = flashnext_tree.pleConvTree;
+    pub const fn_idx_pool_tree = flashnext_tree.idxPoolTree;
+    pub const fn_idx_scores_tree = flashnext_tree.idxScoresTree;
+    pub const fn_sparse_attention_tree = flashnext_tree.sparseAttentionTree;
+    pub const fn_conv_split_tree = flashnext_tree.convSplitTree;
+    pub const fn_gdn_tree = flashnext_tree.gdnTree;
+    pub const fn_gdn_replay_tree = flashnext_tree.gdnReplayTree;
+    pub const fn_tree_kv_keep = flashnext_tree.treeKvKeep;
+    pub const fn_tree_tail_keep = flashnext_tree.treeTailKeep;
+    pub const fn_tree_linear_keep = flashnext_tree.treeLinearKeep;
+    pub const FnTreePath = flashnext_tree.TreePath;
     pub const tf_mamba_conv = mamba.tf_mamba_conv;
     pub const tf_mamba_dt = mamba.tf_mamba_dt;
     pub const tf_mamba_scan = mamba.tf_mamba_scan;

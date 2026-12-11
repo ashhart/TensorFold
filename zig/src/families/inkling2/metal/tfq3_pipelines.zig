@@ -110,6 +110,7 @@ pub const Pipelines = struct {
         e.setBuffer(p.xrot, 0, 1);
         e.setValue(a, 2);
         e.dispatchGroups(mtl.Size.of(layer.hidden / 128, rows, 1), mtl.Size.of(32, 1, 1));
+        e.barrier();
 
         if (layer.has_tfq4) {
             const t4 = layer.tables4 orelse return error.MissingTfq4Tables;
@@ -125,6 +126,7 @@ pub const Pipelines = struct {
             e.setBuffer(act_rot_gu.buf, act_rot_gu.off, 7);
             e.setValue(a, 8);
             e.dispatchGroups(mtl.Size.of(layer.inter / 128, slots, 1), mtl.Size.of(256, 1, 1));
+            e.barrier();
 
             e.setPipeline(p.moe4_down);
             e.setBuffer(layer.weights, 0, 0);
@@ -151,6 +153,7 @@ pub const Pipelines = struct {
         e.setBuffer(act_rot_gu.buf, act_rot_gu.off, 6);
         e.setValue(a, 7);
         e.dispatchGroups(mtl.Size.of(layer.inter / 128, slots, 1), mtl.Size.of(256, 1, 1));
+        e.barrier();
 
         e.setPipeline(p.moe_down);
         e.setBuffer(layer.weights, 0, 0);
@@ -192,6 +195,7 @@ pub const Pipelines = struct {
         e.setBuffer(p.xrot, 0, 1);
         e.setValue(fa, 2);
         e.dispatchGroups(mtl.Size.of(args.k / 128, args.rows, 1), mtl.Size.of(32, 1, 1));
+        e.barrier();
 
         e.setPipeline(p.dense4);
         e.setBuffer(weights, 0, 0);

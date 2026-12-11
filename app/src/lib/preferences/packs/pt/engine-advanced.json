@@ -1,0 +1,13 @@
+{
+  "A control vector steers the style or topic of the local model's replies. It is off until you turn it on. When the engine starts it names the file it loaded and its SHA-256, and says replies are steered.": "Um vetor de controle orienta o estilo ou o assunto das respostas do modelo local. Ele fica desativado até você ativá-lo. Ao iniciar, o motor informa o nome e o SHA-256 do arquivo carregado e avisa que as respostas são orientadas.",
+  "Apply a control vector": "Aplicar um vetor de controle",
+  "Choose…": "Escolher…",
+  "Control vector": "Vetor de controle",
+  "File: {value0}": "Arquivo: {value0}",
+  "In force in the loaded model.": "Ativo no modelo carregado.",
+  "Strength": "Intensidade",
+  "Strength scales the added direction. Large values can degrade replies.": "A intensidade ajusta o efeito da direção adicionada. Valores altos podem piorar as respostas.",
+  "The strength must be above 0 and at most {value0}.": "A intensidade deve ser maior que 0 e no máximo {value0}.",
+  "This build's TensorFold engine does not offer control vectors yet, so the engine in use cannot take one.": "O motor TensorFold desta versão ainda não aceita vetores de controle.",
+  "With a control vector in force, replies are steered toward the style or topic the file encodes. Only add-style vectors are supported; the engine refuses project vectors and files it cannot validate.": "Com um vetor de controle ativo, as respostas seguem o estilo ou o assunto definido no arquivo. O motor só aceita vetores aditivos e rejeita vetores de projeção e arquivos que não consegue validar."
+}

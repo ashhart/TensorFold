@@ -9,6 +9,10 @@
 #include "quant/dense_tiles.hpp"
 #include "quant/mlx_tiles.hpp"
 #include "tiles/wmma12_gemm_k32_ref.hpp"
+#include "quant/act.hpp"
+#include "quant/mlx_decoder.hpp"
+#include "quant/tfq6_moe_impl.hpp"
+#include "tiles/wmma12_affine.hpp"
 
 __device__ __forceinline__ float tf_ctl_x(const uint16_t* x, int64_t i) {
     return __uint_as_float(static_cast<uint32_t>(x[i]) << 16);
@@ -227,6 +231,36 @@ extern "C" __global__ void __launch_bounds__(tf::rocm::W12Big::Threads) tf_ctl_w
     wmma12_gemm_tile<W12Big, IdentityAct<DotBF16>, GemmOut<DotBF16>, W12Step, TfCtlUnordered>(a);
 }
 
+// The gfx12 affine tile without its K loop's barriers, and folding each row's bias with the next row's sum of x.
+struct TfCtlStaleSums {
+    static constexpr bool swizzled_loads = true, ordered = true, stale_sums = true;
+};
+
+extern "C" __global__ void __launch_bounds__(tf::rocm::W12Affine::Threads)
+tf_ctl_affine12_unordered(tf::rocm::Affine a) {
+    using namespace tf::rocm;
+    wmma12_affine_tile<W12Affine, MlxDecoder<4>, BF16Act, GemmOut<DotBF16>, W12Step, TfCtlUnordered>(a);
+}
+
+extern "C" __global__ void __launch_bounds__(tf::rocm::W12Affine::Threads)
+tf_ctl_affine12_stale_sums(tf::rocm::Affine a) {
+    using namespace tf::rocm;
+    wmma12_affine_tile<W12Affine, MlxDecoder<4>, BF16Act, GemmOut<DotBF16>, W12Step, TfCtlStaleSums>(a);
+}
+
+// The same two faults on the K-parallel few-row block: its round's fold without barriers, and stale sums of x.
+extern "C" __global__ void __launch_bounds__(tf::rocm::W12AffineKp::Threads)
+tf_ctl_affine12kp_unordered(tf::rocm::Affine a) {
+    using namespace tf::rocm;
+    wmma12_affine_kp_tile<W12AffineKp, MlxDecoder<4>, BF16Act, GemmOut<DotBF16>, W12Step, TfCtlUnordered>(a);
+}
+
+extern "C" __global__ void __launch_bounds__(tf::rocm::W12AffineKp::Threads)
+tf_ctl_affine12kp_stale_sums(tf::rocm::Affine a) {
+    using namespace tf::rocm;
+    wmma12_affine_kp_tile<W12AffineKp, MlxDecoder<4>, BF16Act, GemmOut<DotBF16>, W12Step, TfCtlStaleSums>(a);
+}
+
 // Gate 3: the fused silu product applying silu to the fp32 gate sum, not to the BF16 sum the plain product stores.
 struct TfCtlSiluUnrounded {
     static constexpr bool pairs = true;
@@ -279,3 +313,47 @@ __device__ void tf_ctl_items(tf::rocm::Affine& a, const tf::rocm::StreamSides& s
     }
 TF_CTL_ITEMS_PLAIN(2)
 TF_CTL_ITEMS_PLAIN(4)
+
+// Gate 3: TFQ6 A16 and A8 MoE calibration controls: omit S_u on gate+up, or omit S_v on down.
+extern "C" __global__ __launch_bounds__(256) void tf_ctl_tfq6_moe_gu_a16_omit_su(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t x_div, uint32_t x_stride, uint32_t act_mode, float param0, float param1,
+    uint32_t flags) {
+    tf::rocm::tfq6_moe_gu_impl<false, true>(words, scales, su_sv, metas, x, items, members, act_out, dims, inter,
+                                            experts, x_div, x_stride, act_mode, param0, param1, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_ctl_tfq6_moe_down_a16_omit_sv(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t flags) {
+    tf::rocm::tfq6_moe_down_impl<false, true>(words, scales, su_sv, metas, act_in, items, members, y_out, dims, inter,
+                                              experts, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_ctl_tfq6_moe_gu_omit_su(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ x,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ act_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t x_div, uint32_t x_stride, uint32_t act_mode, float param0, float param1,
+    uint32_t flags) {
+    tf::rocm::tfq6_moe_gu_impl<true, true>(words, scales, su_sv, metas, x, items, members, act_out, dims, inter, experts,
+                                           x_div, x_stride, act_mode, param0, param1, flags);
+}
+
+extern "C" __global__ __launch_bounds__(256) void tf_ctl_tfq6_moe_down_omit_sv(
+    const uint32_t* __restrict__ words, const uint16_t* __restrict__ scales, const uint16_t* __restrict__ su_sv,
+    const tf::rocm::Tfq6ExpertMeta* __restrict__ metas, const void* __restrict__ act_in,
+    const int32_t* __restrict__ items, const int32_t* __restrict__ members, void* __restrict__ y_out, uint32_t dims,
+    uint32_t inter, uint32_t experts, uint32_t flags) {
+    tf::rocm::tfq6_moe_down_impl<true, true>(words, scales, su_sv, metas, act_in, items, members, y_out, dims, inter,
+                                             experts, flags);
+}
+
+// Gate 3: wave32 BF16 decode folding every 64 K elements instead of every 128-element group (breaks replaces bytes).
+extern "C" __global__ void __launch_bounds__(32) tf_ctl_dense_dec1_fold64(tf::rocm::Affine a) {
+    tf::rocm::dense_decode_wave_impl<tf::rocm::DotBF16, 1, true>(a);
+}

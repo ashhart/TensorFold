@@ -172,7 +172,7 @@ pub const Fast = struct {
         errdefer a.destroy(self);
         var m = try cuda.Module.load(gpu.d, cuda.kernels.glm_index);
         errdefer m.unload();
-        const fast = try m.function("tf_glm_index_scores");
+        const fast = try m.function(glm.index.nan.symbol("tf_glm_index_scores", try glm.index.nan.enabled()));
         self.* = .{ .mod = m, .scores = idx.Scores{ .rig = .{ .gpu = gpu, .s = s }, .f = fns.scores, .fast = fast }, .dscores = idx.Scores{ .rig = .{ .gpu = gpu, .s = s }, .f = fns.scores, .fast = fast, .decode = true }, .dscores_short = idx.Scores{ .rig = .{ .gpu = gpu, .s = s }, .f = fns.scores, .fast = fast, .decode = true, .short = true }, .pools = .{ .rig = .{ .gpu = gpu, .s = s }, .fast = try m.function("tf_glm_index_pools"), .narrow = fns.select_rows } };
         try kernels.append(a, self.scores.kernel());
         try kernels.append(a, self.dscores.kernel());

@@ -35,7 +35,7 @@ struct TfAttnArgs {
 
 // `rope` is added to the position for the RoPE row alone (a draft row's window holds one key at position 0).
 struct TfAttnMeta {
-  int pos, wofs, wbase, cofs, ncomp, rope, p1, p2;
+  int pos, wofs, wbase, cofs, ncomp, rope, wlo, p2;
 };
 
 // One lane's 16 dims of a key: 32 bytes of bf16.
@@ -218,7 +218,7 @@ inline void tf_attn_selected(thread TfAcc& s, thread const TfQ& q, const device 
 template <bool PF = false>
 inline void tf_attn_window(thread TfAcc& s, thread const TfQ& q, const device uint4* W, thread const TfAttnMeta& m,
                            float scale, uint lane) {
-  const int lo = max(m.pos - int(TF_ATTN_WIN) + 1, 0);
+  const int lo = max(max(m.pos - int(TF_ATTN_WIN) + 1, 0), m.wlo);
   if (PF) {
     TfKey k[TF_ATTN_KU];
     uint valid = tf_attn_load_window(k, W, m, lo, lo, lane);
@@ -408,17 +408,16 @@ template <typename T>
   const uint ra = sg / TF_ATTN_HG, r = tg.x * TF_ATTN_RR + ra;
   const uint h0 = (tg.y * TF_ATTN_HG + sg % TF_ATTN_HG) * TF_ATTN_PH;
   if (r >= a.rows || h0 >= a.heads) return;
-  const uint nh = min(TF_ATTN_PH, a.heads - h0);
   const TfAttnMeta m = M[r];
   const float scale = (TF_CTL == 5 && ra == 1) ? a.scale * 1.0000001f : a.scale;
   float q[TF_ATTN_PH][16];
   for (uint hh = 0; hh < TF_ATTN_PH; ++hh) {
-    const ulong at = (ulong(r) * a.heads + h0 + min(hh, nh - 1)) * (TF_ATTN_D / 8) + 2 * lane;
+    const ulong at = (ulong(r) * a.heads + h0 + hh) * (TF_ATTN_D / 8) + 2 * lane;
     tf_attn_x16(TfKey{Q[at], Q[at + 1]}, q[hh]);
   }
   TfAccN<TF_ATTN_PH> s;
   tf_attn_zero(s);
-  const int lo = max(m.pos - int(TF_ATTN_WIN) + 1, 0);
+  const int lo = max(max(m.pos - int(TF_ATTN_WIN) + 1, 0), m.wlo);
   const device uint4* wk = W + ulong(m.wofs + lo - m.wbase) * (TF_ATTN_D / 8) + 2 * lane;
   for (int t = lo; t <= m.pos; ++t, wk += TF_ATTN_D / 8) tf_attn_pkey(s, q, TfKey{wk[0], wk[1]}, scale, lane);
   const device int4* ix = (const device int4*)(I + ulong(r) * TF_ATTN_SEL);
@@ -440,7 +439,8 @@ template <typename T>
     if (c.n == 0) continue;
     for (uint hh = 0; hh < TF_ATTN_PH; ++hh) tf_attn_join(s, hh, c.m[hh], c.l[hh], c.acc[hh]);
   }
-  for (uint hh = 0; hh < nh; ++hh)
+  #pragma unroll
+  for (uint hh = 0; hh < TF_ATTN_PH; ++hh)
     tf_attn_store(s, hh, SK[h0 + hh], CS + ulong(m.pos) * 64, O + (ulong(r) * a.heads + h0 + hh) * TF_ATTN_D, lane);
 }
 

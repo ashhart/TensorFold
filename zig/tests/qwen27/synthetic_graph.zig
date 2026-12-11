@@ -96,7 +96,7 @@ pub fn createLayers(a: std.mem.Allocator, layers: usize) !*q.model.Model {
     var widths = try q.widths.Widths.uniformAll(a, c.layers);
     defer widths.deinit();
     const shard = q.config.Shard{ .rank = 0, .ranks = 1, .global = c, .local = c };
-    var weights = try q.gpu_weights.load(a, device, &cp, &shard, &widths);
+    var weights = try q.gpu_weights.load(a, device, &cp, &shard, &widths, null);
     errdefer weights.deinit();
     const glue = try q.glue_gpu.Kernels.init(device);
     errdefer glue.deinit();

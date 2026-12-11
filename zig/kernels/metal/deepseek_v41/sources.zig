@@ -11,6 +11,12 @@ pub const fp8_rows = @embedFile("fp8_rows.metal");
 pub const fp8_tile = @embedFile("fp8_tile.metal");
 /// DeepSeek V4.1 CSA2 attention: window, selected compressed rows and the sink over one shared latent row.
 pub const csa2_attn = segs_h ++ @embedFile("csa2_attn.metal");
+/// DeepSeek V4.1 CSA2 attention with 1-SG sliding-window and 2-SG short-context decode specialisations.
+pub const csa2_attn_dec = csa2_attn ++ @embedFile("csa2_attn_dec.metal");
+/// DeepSeek V4.1 CSA2 sparse attention on pure Metal 3.2 simdgroup_matrix (M1-M5, single-pass and Split-K).
+pub const csa2_sgmm = segs_h ++ @embedFile("csa2_sgmm.metal");
+/// DeepSeek V4.1 DSpark bidirectional block attention sharing KV loads across block rows.
+pub const dspark_attn = @embedFile("dspark_attn.metal");
 /// DeepSeek V4.1's copy of Kimi's expert plan, chains and combine: the E8M0 scale over its full range.
 pub const experts_kimi = @embedFile("experts_kimi.metal");
 /// DeepSeek V4.1's routed-expert gate/up (clamped SwiGLU, the reference's activation rounding) over the copy.
@@ -32,6 +38,8 @@ pub const compress = segs_h ++ @embedFile("compress.metal");
 pub const mv = @embedFile("mv.metal");
 /// DeepSeek-V4.1 prompt matvecs on simdgroup MMA: bit-identical to mv.metal.
 pub const mv_mma = @embedFile("mv_mma.metal");
+/// DeepSeek-V4.1 vectorized multi-row router gate (4 warps/TG, ushort4 loads, zero TG mem, bf16 & f16 weights).
+pub const gate_fast = @embedFile("gate_fast.metal");
 /// DeepSeek-V4.1 candidate blocks: block maxima, the newest block pinned, an exact top-2048 as a byte mask.
 pub const cand = segs_h ++ @embedFile("cand.metal");
 /// DeepSeek V4.1's indexer scores: FP4 query and key dots in one stated order, causal and block masks.
@@ -46,9 +54,13 @@ pub const hc = @embedFile("hc.metal");
 pub const glue_tmp = @embedFile("glue_tmp.metal");
 /// DeepSeek-V4.1 drafts behind a verify window: its greedy picks, the drafts they accept, the drafter's staging.
 pub const early = @embedFile("early.metal");
-/// DeepSeek-V4.1's DSpark Markov chain over the whole vocabulary on the GPU (greedy drafts and confidences).
-pub const markov = @embedFile("markov.metal");
+/// DeepSeek-V4.1 behind-the-verify filtered picks (top_k/top_p/min_p) and multi-slot acceptance.
+pub const early_filtered = @embedFile("early_filtered.metal");
+/// DeepSeek-V4.1's DSpark GPU Markov chain: shared-w2 multi-ask full-vocab and top-K single-TG resident chain.
+pub const markov = @embedFile("markov.metal") ++ "\n" ++ @embedFile("markov_topk.metal");
 /// DeepSeek-V4.1's keyed draws on the GPU (the host sampler's keys and Gumbel noise), prepended to early and markov.
 pub const keyed = @embedFile("keyed.metal");
 /// DeepSeek V4.1's vision tower: epilogues, RoPE, attention, SwiGLU, the aligner's unshuffle and the stream merge.
 pub const vision = @embedFile("vision.metal");
+/// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
+pub const pocket = @embedFile("pocket.metal");

@@ -209,9 +209,7 @@ __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, in
         pair qp[CB][16];
 #pragma unroll
         for (int c = 0; c < CB; ++c) stream_codes<Dec, T>(w[c], qp[c], std::make_integer_sequence<int, 16>{});
-#pragma unroll
-        for (int r = 0; r < R; ++r) {
-            if (row0 + r >= a.m) break;
+        auto dot_row = [&](int r) {
             pair xp[16];
             uint32_t xn[16];
             const u32x4* src = reinterpret_cast<const u32x4*>(xr[r] + static_cast<long long>(q) * 32);
@@ -236,6 +234,19 @@ __device__ inline void stream_body(const typename Dec::Args& a, int lpc_log2, in
                 for (int i = 0; i < 16; ++i) d = T::dot(xp[i], qp[c][i], d);
                 acc[r][c] = Dec::fold_scale(acc[r][c], d, sc[c]);
                 acc[r][c] = Dec::fold_bias(acc[r][c], sx, bi[c]);
+            }
+        };
+        if constexpr (R >= 8) {
+#pragma unroll 1
+            for (int r = 0; r < R; ++r) {
+                if (row0 + r >= a.m) break;
+                dot_row(r);
+            }
+        } else {
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                if (row0 + r >= a.m) break;
+                dot_row(r);
             }
         }
     };

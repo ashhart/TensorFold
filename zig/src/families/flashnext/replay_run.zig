@@ -26,6 +26,8 @@ pub const WarmProbe = struct { ctx: *const anyopaque, run: *const fn (ctx: *cons
 
 pub const Run = struct {
     window: WindowSettings = .{},
+    shape: @import("flashnext_memory").shape.Shape = @import("flashnext_memory").shape.flashnext_125b,
+    has_mtp: bool = true,
     arena: std.mem.Allocator,
     device: mtl.Device,
     queue: mtl.Queue,
@@ -122,7 +124,7 @@ pub const Run = struct {
     head_md1: ?Buf = null, // a gated head step's one-row dims, in place of the head's own
     head_draw: ?@import("sample.zig").HeadDraw = null, // a sampled reply's head step drafts by its keyed rule
     gx: ?*@import("gx.zig").Gx = null, // windows from its min_rows on the grouped experts (TF_FLASHNEXT_GROUPED_ROWS)
-    gx_shared: bool = false, // shared rounds opt into grouped experts (TF_FN_GX_SHARED)
+    gx_shared: bool = false, // loader selects shared-round policy (TF_FN_GX_SHARED)
     xnew_header: []const u8 = "",
     tp: ?*Tp2 = null, // TP=2 across two Macs (tp.zig): the target layers' experts split by id, outputs exchanged
     tp_layer: bool = false, // the experts being encoded are a target layer's (the MTP head keeps all of its own)
@@ -131,7 +133,9 @@ pub const Run = struct {
     sel_meta_pipe: mtl.Pipeline = undefined,
     pool_abs_pipe: mtl.Pipeline = undefined,
     pool_pos_pipe: mtl.Pipeline = undefined, // fz_idx_pool_pos: an image stream's blocks at their three positions (the standard frame)
+    text_root: []const u8 = "language_model.", // checkpoint text prefix (`language_model.` or top-level `""`)
     ngram: []const u8 = "shard_", // how the checkpoint spells its n-gram table shards (index.ngramSpelling)
+    ngram_layout: @import("index.zig").NgramLayout = .sharded,
 
     load_limit: u64 = 0,
     objects: @import("../../core/owned.zig").Owner(mtl) = .{},
@@ -283,13 +287,13 @@ pub const Run = struct {
     pub fn group(r: *Run, first: usize, count: usize, suffix: []const u8) !Buf {
         var total: usize = 0;
         var name: [160]u8 = undefined;
-        const fmt = "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.{s}{d}.{s}";
-        for (first..first + count) |s| total += (try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.ngram, s, suffix }))).len;
+        const fmt = "{s}model.layers.1.ple.ple_embedding.ngram_embedding.{s}{d}.{s}";
+        for (first..first + count) |s| total += (try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.text_root, r.ngram, s, suffix }))).len;
         const b = try r.allocate(total);
         errdefer b.deinit();
         var at: usize = 0;
         for (first..first + count) |s| {
-            const e = try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.ngram, s, suffix }));
+            const e = try r.entry(try std.fmt.bufPrint(&name, fmt, .{ r.text_root, r.ngram, s, suffix }));
             try readAll(e.fd, b.contents()[at .. at + e.len], e.at);
             at += e.len;
         }

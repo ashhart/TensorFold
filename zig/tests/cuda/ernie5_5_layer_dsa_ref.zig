@@ -2,8 +2,8 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
-const ernie = @import("ernie5_5_hca_cuda");
-const idx = @import("ernie5_5_index_cuda");
+const ernie = @import("ernie5_5").hca_cuda;
+const idx = @import("ernie5_5").index_cuda;
 const l1 = @import("ernie5_5_layer_hca_ref.zig");
 
 const c = core.contract.spec;

@@ -10,7 +10,11 @@ const attention = @import("cuda_attention.zig");
 const hooks = @import("cuda_learn_hooks.zig");
 const geometry = @import("cuda_geometry.zig");
 const modelopt = @import("cuda_modelopt.zig");
+const merge_wide = @import("cuda_merge_wide.zig");
+const mlp_seg = @import("cuda_mlp_seg.zig");
 const explain = @import("cuda_explain.zig");
+const lever7 = @import("cuda_lever7.zig");
+const looped = @import("cuda_looped.zig");
 const head_dim = geometry.head_dim;
 const max_chunks = 64;
 /// Prompt experts keep the shipped arithmetic boundary, independently of verification capacity.
@@ -78,7 +82,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
     if (prompt and e.int8.on) @import("cuda_prompt_int8.zig").chunkStart(e);
     if (g.embeds) try e.embed(t_ids, e.h, total, t_params); // a later stage's h and r came over the ring
     // the producers of the out, o and down inputs write their group sums; a prompt GEMM past 16 rows needs none
-    const sums: u64 = if (prompt and total > 16) 0 else e.xs;
+    const sums = lever7.groupSums(e, prompt, total);
     // an image chunk's rows take the tower's features, and rotate at their staged t, h, w positions
     const mpos: u64 = if (e.features != 0) e.tables.ptr + mpos_at else 0;
     if (e.features != 0) try e.run(e.fns.splice, .{ total, 1, 1 }, .{ 256, 1, 1 }, .{ e.h, e.features, e.tables.ptr + src_at, @as(c_int, @intCast(g.hidden)), t_params });
@@ -94,6 +98,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
         const tail = last_layer and tail_at != null;
         const t0: usize = if (tail) tail_at.? else 0;
         const rows: usize = total - t0;
+        if (e.lp) |*lp| pending = try looped.before(e, lp.steps[si], pending, total, t_params);
         const d = schedule.decide(st, pending);
         @import("std").debug.assert(!st.inside or !tail);
         if (d.enter) try mhc.enter(e, pending, total, t_params);
@@ -108,6 +113,12 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 const di = st.delta.?;
                 const layer: c_int = @intCast(di);
                 try e.projManyPrompt(&.{ m.qkv, m.z, m.a, m.b }, e.x, &.{ e.qkv, e.z, e.a, e.b }, total, prompt);
+                if (e.lp) |*lp| {
+                    const ls = lp.steps[si];
+                    try looped.add(e, ls, .first, e.x, g.hidden, e.qkv, g.convWidth(), g.convWidth(), total, t_params);
+                    try looped.add(e, ls, .second, e.x, g.hidden, e.a, g.v_heads, g.v_heads, total, t_params);
+                    try looped.add(e, ls, .third, e.x, g.hidden, e.b, g.v_heads, g.v_heads, total, t_params);
+                }
                 if (e.learning) |k| try k.delta(i, e.qkv, e.z, e.b, e.a, total);
                 try e.runPdl(e.fns.gdn_pre, .{ 1, 2 * g.k_heads + g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.qkv, t_segs, t_rows, t_par, layer, m.conv, e.a, e.b, m.a_log, m.dt_bias, @as(c_int, @intFromBool(g.arith == .sensenova)), e.q, e.k, e.v, e.g_, e.beta, t_params });
                 // one recorded window of 2+ rows: gdn_pre logged its tails, conv_commit would only return
@@ -118,6 +129,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 } else try e.deltaScan(record, shape.slots, nseg, total, layer);
                 try e.runPdl(e.fns.gdn_post, .{ 1, g.v_heads, total }, .{ 32, 1, 1 }, .{ geo, e.y, e.z, m.norm, g.eps, e.mix, t_params, sums });
                 try e.projAgain(m.out, e.mix, e.r, total, prompt);
+                if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, e.mix, g.valueWidth(), e.r, g.hidden, g.hidden, total, t_params);
             },
             .attention => |m| {
                 const ai: c_int = @intCast(st.attention.?);
@@ -126,6 +138,13 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                     try e.projManyPrompt(&.{ m.k, m.v }, e.x, &.{ e.kraw, e.vraw }, total, prompt);
                     if (tail) try e.projAgain(m.q, e.x + t0 * g.hidden * 2, e.qraw + t0 * 2 * aw * 2, rows, prompt);
                 } else try e.projManyPrompt(&.{ m.q, m.k, m.v }, e.x, &.{ e.qraw, e.kraw, e.vraw }, total, prompt);
+                if (e.lp) |*lp| {
+                    const ls = lp.steps[si];
+                    std.debug.assert(!(tail or (unread and last_layer)) or ls.core == null and ls.coda == null);
+                    try looped.add(e, ls, .first, e.x, g.hidden, e.qraw, 2 * aw, 2 * aw, total, t_params);
+                    try looped.add(e, ls, .second, e.x, g.hidden, e.kraw, g.kv_heads * head_dim, g.kv_heads * head_dim, total, t_params);
+                    try looped.add(e, ls, .third, e.x, g.hidden, e.vraw, g.kv_heads * head_dim, g.kv_heads * head_dim, total, t_params);
+                }
                 if (e.learning) |k| try k.attention(i, e.qraw, e.kraw, e.vraw, total);
                 const head_norm = if (g.bf16) e.fns.head_norm_shift else e.fns.head_norm;
                 try e.runPdl(head_norm, .{ total * g.q_heads, 1, 1 }, .{ 64, 1, 1 }, .{ e.qraw, m.q_norm, e.qn, @as(c_int, @intCast(g.q_heads)), @as(c_int, @intCast(2 * aw)), @as(c_int, 2 * head_dim), g.eps, t_params });
@@ -155,7 +174,9 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                         if (!rows_only) try shared(e, if (shape.paged) e.fns.attn_partial else e.fns.attn_partial_whole, sig.attn_partial, .{ total, max_chunks, g.kv_heads }, 128, args);
                         try shared(e, if (shape.join) e.fns.attn_rows_join else if (shape.paged) e.fns.attn_rows else e.fns.attn_rows_whole, sig.attn_rows, .{ groups, max_chunks, g.kv_heads }, 256, bf16_rows_args);
                     }
-                    try launch(e, e.fns.attn_merge, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ 32, 1, 1 }, .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y });
+                    const wide = merge_wide.on();
+                    const merge_fn = merge_wide.kernel(wide, e.fns.attn_merge, e.fns.attn_merge_wide);
+                    try launch(e, merge_fn, sig.attn_merge, .{ g.q_heads, total, 1 }, .{ merge_wide.threads(wide), 1, 1 }, .{ geo, e.pm, e.pl, e.po, t_segs, t_rows, t_anc, t_params, e.y });
                 }
                 // the tail's rows from their own pointers, so no device row count (0: the launch's rows are real)
                 const gp: u64 = if (tail) 0 else t_params;
@@ -166,6 +187,7 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 try launchPdl(e, e.fns.attn_gate, sig.attn_gate, gate_grid, .{ 256, 1, 1 }, gate_args);
                 if (e.learning) |k| try k.gated(i, e.mix, total);
                 try e.projAgain(m.o, mix0, e.r + t0 * g.hidden * 2, rows, prompt);
+                if (e.lp) |*lp| try looped.add(e, lp.steps[si], .fourth, mix0, aw, e.r, g.hidden, g.hidden, total, t_params);
             },
         }
         if (d.merge) try mhc.merge(e, total, t_params);
@@ -185,17 +207,19 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
                 const paired = e.learning == null and sums == 0 and try modelopt.swiglu(e, m.gate, m.up, x0, e.act, rows, prompt, rp);
                 if (paired) {} else if (m.gate == .x3) {
                     try e.projMany(&.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt); // one EXL3 group launch
-                } else if (e.affine.pdl and !prompt and e.learning == null and m.gate == .a4 and m.up == .a4) {
+                } else if (!prompt and e.learning == null and m.gate == .a4 and m.up == .a4 and mlp_seg.takes(mlp_seg.on(), e.affine.pdl, e.affine.split != null, total)) {
                     try e.projMany(&.{ m.gate, m.up }, e.x, &.{ e.gate, e.up }, total, false);
                 } else if (try @import("cuda_group_proj.zig").run(e, &.{ m.gate, m.up }, x0, &.{ e.gate, e.up }, rows, prompt)) {} else {
                     try e.projAgain(m.gate, x0, e.gate, rows, prompt);
                     try e.projAgain(m.up, x0, e.up, rows, prompt);
                 }
+                if (e.lp) |*lp| try looped.add(e, lp.steps[si], .up, x0, g.hidden, e.up, g.intermediate, g.intermediate, total, t_params);
                 if (e.learning) |k| try k.mlp(i, e.gate, e.up, total);
                 const n: c_longlong = @intCast(rows * g.intermediate);
                 const act_args = .{ e.gate, e.up, e.act, n, rp, @as(c_int, @intCast(g.intermediate)), sums };
                 if (!paired) try e.run(e.fns.mlp_act, .{ (rows * g.intermediate + 1023) / 1024, 1, 1 }, .{ 256, 1, 1 }, act_args);
                 try e.projAgain(m.down, e.act, r0, rows, prompt);
+                if (e.lp) |*lp| try looped.add(e, lp.steps[si], .down, e.act, g.intermediate, r0, g.hidden, g.hidden, total, t_params);
                 if (e.mlp) |k| try k.f(k.ctx, i, e.x, e.r, total, e.taught) else try e.pockets.add(e.stream, i, e.x, e.r, total, e.taught);
             },
             .moe => |m| try e.routedRows(m.router, m.experts, x0, r0, rows, promptMoe(prompt, rows), rp),
@@ -203,13 +227,18 @@ pub fn body(e: *E.Engine, shape: anytype) !void {
         if (d.merge) try mhc.merge(e, total, t_params);
         if (d.leave) try mhc.leave(e, total, t_params);
         pending = d.pending;
+        if (e.lp) |*lp| pending = try looped.after(e, lp.steps[si], pending, total, t_params);
         if (shape.taps) for (e.taps[0..e.n_taps], 0..) |t, ti| if (t == i) {
             const keep_rows = promptTapKeepRows(prompt, total, e.mtp_prompt.mode, shape.tap_from);
-            try e.run(e.fns.tap, .{ total, (g.hidden + 2047) / 2048, 1 }, .{ 256, 1, 1 }, .{ e.h, e.r, t_segs, t_rows, @as(c_int, @intCast(ti)), @as(c_int, @intCast(g.hidden)), keep_rows, t_params });
+            try captureTap(e, total, ti, pending, t_segs, t_rows, keep_rows, t_params);
         };
     }
     if (prompt and e.int8.on) @import("cuda_prompt_int8.zig").chunkEnd(e, total);
     if (shape.part == .whole) try finish(e, total, heads, shape.hidden, shape.rows, pending);
+}
+
+pub fn captureTap(e: anytype, total: usize, ti: usize, pending: bool, segs: u64, rowseg: u64, keep_rows: c_int, params: u64) !void {
+    try e.run(e.fns.tap, .{ total, (e.g.hidden + 2047) / 2048, 1 }, .{ 256, 1, 1 }, .{ e.h, if (pending) e.r else @as(u64, 0), segs, rowseg, @as(c_int, @intCast(ti)), @as(c_int, @intCast(e.g.hidden)), keep_rows, params });
 }
 
 /// A launch whose arguments are checked against the kernel's .cu signature: a wrong count or kind does not build.

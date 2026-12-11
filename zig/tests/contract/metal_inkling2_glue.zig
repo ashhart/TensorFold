@@ -25,6 +25,7 @@ fn fromBf(v: u16) f32 {
 
 pub const segments_label = "metal inkling2 glue conv_dynamic_segs tf_inkling2_conv_dynamic_segs";
 pub const split_label = "metal inkling2 glue router split tf_inkling2_route_scores and tf_inkling2_route_select";
+pub const chains_label = "metal inkling2 glue router chains2 tf_inkling2_router_chains2";
 
 /// Each dot opens with +B x0 - B x0 = 0 (B = 2^18, exact): any other summation order loses the low terms' bits.
 fn orderProbe(x: []f32, weight: []f32) void {
@@ -65,6 +66,8 @@ pub const Probe = struct {
     nonfinite: bool = false,
     /// The split router against main's tf_inkling2_router: 1, 33 and 64 rows, two select blocks at 64.
     split: bool = false,
+    /// Two exact independent expert chains a thread, compared with main at rows 1, 5 and 7.
+    chains2: bool = false,
     segmented: bool = false,
     scores: rig_.Ref = undefined,
     nan_keys_run: bool = false,
@@ -105,6 +108,11 @@ pub const Probe = struct {
         self.served = &.{ .{ .rows = 1, .n = 8, .k = p.hidden }, .{ .rows = 33, .n = 8, .k = p.hidden }, .{ .rows = 64, .n = 8, .k = p.hidden } };
         return self;
     }
+    pub fn initChains2(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, text: []const u8) !Probe {
+        var self = try initSource(a, device, queue, .router, text);
+        self.chains2 = true;
+        return self;
+    }
     pub fn deinit(self: *Probe) void {
         self.base_bytes.deinit(self.a);
         if (self.base_pipes) |*bp| bp.deinit();
@@ -124,7 +132,7 @@ pub const Probe = struct {
             .argmax => .raw,
             else => .bf16,
         };
-        const replaces: ?[]const u8 = if (self.split) "tf_inkling2_router" else switch (self.kind) {
+        const replaces: ?[]const u8 = if (self.split or self.chains2) "tf_inkling2_router" else switch (self.kind) {
             .kv_conv_static => "two tf_inkling2_conv_static dispatches (K and V)",
             .kv_conv_dynamic => "two tf_inkling2_conv_dynamic dispatches (K and V)",
             else => null,
@@ -138,8 +146,8 @@ pub const Probe = struct {
             .ctx = self,
             .vt = if (self.kind == .router or self.kind == .argmax) &vt_checked else &vt_plain,
             .spec = .{
-                .name = if (self.segmented) segments_label else if (self.split) split_label else self.kind.label(),
-                .replaces = if (self.segmented) "tf_inkling2_conv_dynamic" else replaces,
+                .name = if (self.chains2) chains_label else if (self.segmented) segments_label else if (self.split) split_label else self.kind.label(),
+                .replaces = if (self.chains2) "tf_inkling2_router" else if (self.segmented) "tf_inkling2_conv_dynamic" else replaces,
                 .accum = if (kv_conv.isKvConv(self.kind) or self.kind == .argmax) .none else .f32,
                 .depth = depth,
                 .ops = 96,
@@ -232,7 +240,7 @@ pub const Probe = struct {
                 self.f[1] = try self.floats(p.expert_count * p.hidden, rng);
                 self.f[2] = try self.floats(p.expert_count, rng);
                 if (nf) self.f[0][0] = std.math.nan(f32);
-                if (self.split and fill == .random) orderProbe(self.f[0], self.f[1]);
+                if ((self.split or self.chains2) and fill == .random) orderProbe(self.f[0], self.f[1]);
                 self.refs[0] = try self.input(self.f[0], true);
                 self.refs[1] = try self.input(self.f[1], true);
                 self.refs[2] = try self.input(self.f[2], false);
@@ -316,6 +324,8 @@ pub const Probe = struct {
             .kv_conv_dynamic => host.convDynamicKv(pl, e, at(R[0]), at(R[1]), at(R[2]), at(R[3]), y, at(R[4]), at(R[5]), at(R[6]), at(R[7]), at(self.out_v), r, n),
             .router => if (self.split)
                 host.routerSplit(pl, e, at(R[0]), at(R[1]), at(R[2]), at(self.scores), at(self.route_ids), y, r)
+            else if (self.chains2)
+                host.encodeRouter(mtl.ComputeEncoder, pl, e, at(R[0]), at(R[1]), at(R[2]), at(self.route_ids), y, r, false)
             else
                 host.router(pl, e, at(R[0]), at(R[1]), at(R[2]), at(self.route_ids), y, r),
             .swiglu => host.swiglu(pl, e, at(R[0]), y, r, n),
@@ -461,7 +471,10 @@ pub const Probe = struct {
         var first: [r * 8 * 4]u8 = undefined;
         for (0..50) |launch| {
             const pass = self.rig.begin();
-            host.router(&self.pipes, pass.e, at(xs), at(ws), at(bs), at(ids), at(weights), r);
+            if (self.chains2)
+                host.encodeRouter(mtl.ComputeEncoder, &self.pipes, pass.e, at(xs), at(ws), at(bs), at(ids), at(weights), r, false)
+            else
+                host.router(&self.pipes, pass.e, at(xs), at(ws), at(bs), at(ids), at(weights), r);
             try self.rig.finish(pass);
             const got_ids = std.mem.bytesAsSlice(u32, self.rig.bytes(ids, r * 8 * 4));
             const got = self.rig.bytes(weights, r * 8 * 4);

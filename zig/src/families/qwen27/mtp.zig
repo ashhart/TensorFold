@@ -67,10 +67,13 @@ pub fn encode(m: *Model, sc: *const Scratch, e: *mtl.ComputeEncoder, hooks: forw
     const f = &m.frame;
     const h: u32 = @intCast(m.config.hidden);
     const plane = @as(usize, sc.capacity) * h * 2;
-    try m.glue.embedding(e.*, m.config, m.weights.embed, f.get(.ids), f.get(.output), rows);
+    if (m.weights.exlr8) {
+        const t = m.weights.embed_bf16.?;
+        try m.glue.embeddingBf16(e.*, h, m.config.vocab, wts.ref(t), f.get(.ids), f.get(.output), rows);
+    } else try m.glue.embedding(e.*, m.config, m.weights.embed, f.get(.ids), f.get(.output), rows);
     e.barrier();
-    try m.glue.headNorm(e.*, f.get(.output), wts.ref(w.norm_embed), .{ .buffer = sc.planes }, h, rows, m.config.eps);
-    try m.glue.headNorm(e.*, hidden, wts.ref(w.norm_hidden), .{ .buffer = sc.planes, .offset = plane }, h, rows, m.config.eps);
+    try m.glue.headNormWith(e.*, f.get(.output), wts.ref(w.norm_embed), .{ .buffer = sc.planes }, h, rows, m.config.eps, m.weights.exlr8);
+    try m.glue.headNormWith(e.*, hidden, wts.ref(w.norm_hidden), .{ .buffer = sc.planes, .offset = plane }, h, rows, m.config.eps, m.weights.exlr8);
     e.barrier();
     try m.glue.tapRows(e.*, .{ .buffer = sc.planes }, .{ .buffer = sc.rows }, f.get(.mixed), .{ .rows = rows, .width = h, .capacity = sc.capacity, .planes = 2 });
     e.barrier();

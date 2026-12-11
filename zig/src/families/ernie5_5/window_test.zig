@@ -98,3 +98,18 @@ test "check refuses a row count whose rows * w would wrap, before multiplying" {
     const rows = (@as(usize, 1) << (@bitSizeOf(usize) - 1)) | 1;
     try std.testing.expectError(error.WindowShape, win.check(.{ .rows = rows, .k = 0, .w = 2, .window = 1 }));
 }
+
+test "on pages: a listed position becomes its page's id times the step plus its row in the page; -1 stays" {
+    var tok = [_]i32{ 0, 1, 2, 3, 4, 5, -1, -1 };
+    win.onPages(&tok, &.{ 7, 2, 0 }, 2, 6);
+    try std.testing.expectEqualSlices(i32, &.{ 42, 43, 12, 13, 0, 1, -1, -1 }, &tok);
+}
+
+test "checkPages refuses no rows a page, a step under them, and ids whose rows pass i32" {
+    try win.checkPages(.{}, 0); // no table: nothing to hold
+    try win.checkPages(.{ .pt = 1, .rows = 512, .step = 3 * 512 }, 1000);
+    try std.testing.expectError(error.WindowPages, win.checkPages(.{ .pt = 1, .rows = 0, .step = 512 }, 1));
+    try std.testing.expectError(error.WindowPages, win.checkPages(.{ .pt = 1, .rows = 512, .step = 511 }, 1));
+    try std.testing.expectError(error.WindowPages, win.checkPages(.{ .pt = 1, .rows = 512, .step = 512 }, 0));
+    try std.testing.expectError(error.WindowPages, win.checkPages(.{ .pt = 1, .rows = 512, .step = 3 * 512 }, (1 << 31) / (3 * 512) + 1));
+}

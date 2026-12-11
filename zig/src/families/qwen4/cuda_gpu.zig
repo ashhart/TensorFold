@@ -7,6 +7,11 @@ pub fn Gpu(comptime C: type) type {
     const Model = @import("model.zig").Model(B);
     const Scratch = @import("arena.zig").Arena(B);
     const Tensor = Scratch.Tensor;
+    const Routed = if (@hasDecl(C, "tfq5")) @import("cuda_experts.zig").Experts(C) else void;
+    const Tfp6 = if (@hasDecl(C, "tfq6")) @import("cuda_tfq6_experts.zig").Experts(C) else void;
+    const Exlr8 = if (@hasDecl(C, "exlr8")) @import("cuda_exlr8.zig").Experts(C) else void;
+    const Exl3 = if (@hasDecl(C, "exl3_experts")) @import("cuda_exl3.zig").Weights(C) else void;
+    const SafetensorsMoe = if (@hasDecl(C, "experts") and @hasDecl(C, "grouped") and @hasDecl(C, "modelopt")) @import("cuda_safetensors_experts.zig").Experts(C) else void;
     const Projection = core.weight_only_cuda_adapter(core.weight_only, C);
     const Activation = core.hc_activation_cuda_adapter(core.hc_activation, C);
     const Pointwise = core.hc_pointwise_cuda_adapter(core.hc_pointwise, C);
@@ -18,7 +23,15 @@ pub fn Gpu(comptime C: type) type {
         const Self = @This();
         pub const Storage = B;
         pub const kind: @import("native_admission.zig").Backend = .cuda;
+        pub const projection_rows = core.weight_only.max_rows; // Ops.project slices longer calls
+        /// The ANE prompt share exists only on the Metal backend.
+        pub const has_ane = false;
         pub const Images = struct { projection: []const u8, hc_scalar: []const u8, hc: []const u8, gdn: []const u8, attention: []const u8, batch: []const u8, ple: []const u8 };
+        experts: ?Routed = null,
+        tfp6: ?Tfp6 = null,
+        exlr8: ?Exlr8 = null,
+        exl3: ?Exl3 = null,
+        safetensors_moe: ?SafetensorsMoe = null,
         backend: *B,
         c: *const cfg.Config,
         rounding: core.hc_pointwise.Rounding,
@@ -26,11 +39,17 @@ pub fn Gpu(comptime C: type) type {
         activation: ?Activation.Kernels = null,
         pointwise: ?Pointwise.Kernels = null,
         hc: ?Hc = null,
+        hcn_k256: ?C.Function = null,
+        hcn_downact: ?C.Function = null,
         gdn: ?Gdn = null,
         attention: ?Attention = null,
         lexical: ?Ple = null,
+        /// TF_PLE_READAHEAD: advise the pages of a window's PLE rows before reading them (0 turns it off; default on).
+        ple_readahead: bool = true,
         rope: ?C.DeviceBuffer = null,
         trace: ?@import("node_trace.zig").Sink(B) = null,
+        profile: ?@import("profile.zig").Profile = null,
+        marks: ?[2]C.Event = null, // TF_QWEN4_PROFILE's part start and end on the inference stream
         pub fn load(a: std.mem.Allocator, b: *B, c: *const cfg.Config, p: *cfg.Problem, images: Images, rounding: core.hc_pointwise.Rounding) !Self {
             try b.enter();
             if (b.stream.d != b.driver) return error.Qwen4DeviceContext;
@@ -39,6 +58,10 @@ pub fn Gpu(comptime C: type) type {
             errdefer out.drop();
             out.projection = try Projection.Kernels.load(b.driver, images.projection, false);
             out.activation = try Activation.Kernels.load(b.driver, images.hc_scalar, false);
+            if (c.hidden == 2048 and c.streams == 4 and c.lowrank == 256) {
+                out.hcn_k256 = out.projection.?.module.function("tf_qwen4_hcn_upmix_k256") catch null;
+                out.hcn_downact = out.activation.?.module.function("tf_qwen4_hcn_downact_k256") catch null;
+            }
             out.pointwise = try Pointwise.Kernels.load(b.driver, images.hc_scalar, false);
             out.hc = try Hc.load(b.driver, images.hc, .{ .hidden = c.hidden, .streams = c.streams });
             try out.hc.?.bindDense(try out.activation.?.module.function("qwen4_dense_act"));
@@ -60,13 +83,74 @@ pub fn Gpu(comptime C: type) type {
             if (c.ple_count > 0) out.lexical = try Ple.load(b.driver, images.ple, c);
             return out;
         }
+        pub fn loadExperts(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, p: *cfg.Problem) !void {
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            g.experts = try Routed.load(a, io, dir, g, rows, p);
+        }
+        pub fn loadExlr8(g: *Self, a: std.mem.Allocator, source: *const @import("exlr8_experts.zig").Source) !void {
+            if (Exlr8 == void) return error.Qwen4RoutedLayer;
+            g.exlr8 = try Exlr8.load(a, g, source);
+        }
+        pub fn exl3Bytes(reader: *@import("reader.zig").Reader, c: *const cfg.Config, rows: usize) !usize {
+            if (Exl3 == void) return error.Qwen4RoutedLayer;
+            return Exl3.bytes(reader, c, rows);
+        }
+        pub fn loadExl3(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, matrices: anytype, rows: usize, p: *cfg.Problem) !void {
+            if (Exl3 == void) return error.Qwen4RoutedLayer;
+            g.exl3 = try Exl3.load(a, reader, g, matrices, rows, p);
+        }
+        pub fn usesSafetensorsMoe(reader: *const @import("reader.zig").Reader, c: *const cfg.Config) bool {
+            return SafetensorsMoe != void and SafetensorsMoe.matches(reader, c);
+        }
+        pub fn safetensorsMoeBytes(reader: *const @import("reader.zig").Reader, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
+            return SafetensorsMoe.bytes(reader, c, rows, p);
+        }
+        pub fn loadSafetensorsMoe(g: *Self, a: std.mem.Allocator, reader: *@import("reader.zig").Reader, rows: usize, p: *cfg.Problem) !void {
+            if (SafetensorsMoe == void) return error.Qwen4RoutedLayer;
+            g.safetensors_moe = try SafetensorsMoe.load(a, reader, g, rows, p);
+        }
+        pub fn usesTfp6(_: std.mem.Allocator, io: std.Io, dir: []const u8) bool {
+            return Tfp6 != void and @import("cuda_tfq6_pack.zig").marked(io, dir);
+        }
+        pub fn tfp6Bytes(_: anytype, a: std.mem.Allocator, io: std.Io, dir: []const u8, c: *const cfg.Config, rows: usize, p: *cfg.Problem) !usize {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            return Tfp6.bytes(a, io, dir, c, rows, p);
+        }
+        pub fn loadTfp6(g: *Self, a: std.mem.Allocator, io: std.Io, dir: []const u8, rows: usize, budget: usize, p: *cfg.Problem) !void {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            g.tfp6 = try Tfp6.load(a, io, dir, g, rows, budget, p);
+        }
+        pub fn sharedExpertForward(g: *Self, layer: usize, x: Tensor, acts: Tensor, out: Tensor) !void {
+            if (Tfp6 == void) return error.Qwen4RoutedLayer;
+            const packed_experts = if (g.tfp6) |*v| v else return error.Qwen4RoutedLayer;
+            try packed_experts.shared(g, layer, x, acts, out);
+        }
+        pub fn expertsForward(g: *Self, layer: usize, x: Tensor, logits: Tensor, shared_gate: Tensor, shared: Tensor, picks: Tensor, weights: Tensor, acts: Tensor, expert_out: Tensor, y: Tensor) !void {
+            if (Exl3 != void) if (g.exl3) |*v|
+                return v.forward(g.backend.stream, layer, x, logits, shared_gate, shared, picks, weights, y);
+            if (SafetensorsMoe != void) if (g.safetensors_moe) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Exlr8 != void) if (g.exlr8) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Tfp6 != void) if (g.tfp6) |*v|
+                return v.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+            if (Routed == void) return error.Qwen4RoutedLayer;
+            try g.experts.?.forward(g, layer, x, logits, shared_gate, shared, picks, weights, acts, expert_out, y);
+        }
         fn drop(g: *Self) void {
+            if (Exlr8 != void) if (g.exlr8) |*e| e.deinit();
+            if (Routed != void) if (g.experts) |*e| e.deinit();
+            if (Tfp6 != void) if (g.tfp6) |*e| e.deinit();
+            if (SafetensorsMoe != void) if (g.safetensors_moe) |*e| e.deinit();
+            if (Exl3 != void) if (g.exl3) |*e| e.deinit();
             inline for (.{ "lexical", "gdn", "hc", "pointwise", "activation", "projection" }) |field| if (@field(g, field)) |*k| k.module.unload();
             if (g.attention) |*k| {
                 k.batch.unload();
                 k.attention.unload();
             }
             if (g.rope) |b| g.backend.release(b);
+            if (g.marks) |*m| for (m) |*e| e.deinit();
             g.* = undefined;
         }
         pub fn close(g: *Self) !void {
@@ -80,6 +164,28 @@ pub fn Gpu(comptime C: type) type {
             try g.backend.enter();
         }
         pub fn submit(_: *Self) !void {}
+        pub fn profileNow(_: *Self) f64 {
+            const c = @import("sys").c;
+            var ts: c.timespec = undefined;
+            if (c.clock_gettime(c.CLOCK.MONOTONIC, &ts) != 0) return 0;
+            return @as(f64, @floatFromInt(ts.sec)) + @as(f64, @floatFromInt(ts.nsec)) * 1e-9;
+        }
+        /// TF_QWEN4_PROFILE only: a timing event where a part's launches begin.
+        pub fn profileStart(g: *Self) !void {
+            if (g.marks == null) {
+                var start = try C.Event.init(g.backend.driver, true);
+                errdefer start.deinit();
+                g.marks = .{ start, try C.Event.init(g.backend.driver, true) };
+            }
+            try g.marks.?[0].record(g.backend.stream);
+        }
+        /// TF_QWEN4_PROFILE only: the part's stream seconds, after waiting for its last launch.
+        pub fn profileCut(g: *Self) !f64 {
+            const m = g.marks orelse return error.Qwen4ProfileStart;
+            try m[1].record(g.backend.stream);
+            try m[1].synchronize();
+            return @as(f64, try C.Event.elapsedMs(m[0], m[1])) * 1e-3;
+        }
         pub fn discard(_: *Self) void {}
         fn view(comptime V: type, t: *const Tensor) !V {
             return .{ .buffer = &t.buffer, .offset = t.offset, .len = try t.bytes() };
@@ -91,7 +197,62 @@ pub fn Gpu(comptime C: type) type {
             var p = w.params;
             p.rows = @intCast(x.rows);
             if (y.rows != x.rows or y.width != w.params.n) return error.Qwen4ProjectionShape;
+            if (Exl3 != void and w.exl3_halves != 0) {
+                const exl3 = if (g.exl3) |*v| v else return error.Qwen4RoutedLayer;
+                return exl3.project(g.backend.stream, w, x, y);
+            }
             try g.projection.?.encode(g.backend.stream, p, try view(Projection.View, &x), raw(Projection.View, &w.weight), raw(Projection.View, &w.scales), raw(Projection.View, &w.biases), try view(Projection.View, &y));
+        }
+        fn hcnWeight(w: Model.Matrix) bool {
+            const p = w.params;
+            return w.exl3_halves == 0 and p.group == 64 and (p.format == .bf16 or (p.format == .mlx8 and p.scale_kind == .bf16));
+        }
+        pub fn canHcnDownAct(g: *const Self, w: Model.Matrix, normed: Tensor, streams: usize) bool {
+            return g.hcn_downact != null and streams == 4 and normed.rows > 0 and normed.rows <= projection_rows and
+                normed.kind == .bf16 and normed.width == 8192 and w.params.n == 256 and w.params.k == 8192 and hcnWeight(w);
+        }
+        pub fn hcnDownAct(g: *Self, w: Model.Matrix, normed: Tensor, low: Tensor) !void {
+            var args: C.Args = .{};
+            args.add(normed.buffer.ptr + normed.offset);
+            for ([_]C.DeviceBuffer{ w.weight, w.scales, w.biases }) |buf| args.add(buf.ptr);
+            args.add(low.buffer.ptr + low.offset);
+            args.add(@as(c_int, @intFromBool(w.params.format == .mlx8)));
+            try C.launch.launch(g.hcn_downact.?, .{ .grid = .{ .x = 256, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+        }
+        pub fn canHcnUpMix(g: *const Self, w: Model.Matrix, low: Tensor, normed: Tensor, streams: usize) bool {
+            return g.hcn_k256 != null and streams == 4 and low.rows > 0 and low.rows <= projection_rows and
+                low.kind == .bf16 and low.width == 256 and normed.kind == .bf16 and normed.rows == low.rows and normed.width == 8192 and
+                w.params.k == 256 and w.params.n == 8192 and hcnWeight(w);
+        }
+        pub fn hcnUpMix(g: *Self, w: Model.Matrix, low: Tensor, normed: Tensor, mixed: Tensor) !void {
+            var args: C.Args = .{};
+            args.add(low.buffer.ptr + low.offset);
+            for ([_]C.DeviceBuffer{ w.weight, w.scales, w.biases }) |buf| args.add(buf.ptr);
+            args.add(normed.buffer.ptr + normed.offset);
+            args.add(mixed.buffer.ptr + mixed.offset);
+            args.add(@as(c_int, @intFromBool(w.params.format == .mlx8)));
+            try C.launch.launch(g.hcn_k256.?, .{ .grid = .{ .x = 1024, .y = @intCast(low.rows) }, .block = .{ .x = 256 } }, g.backend.stream, &args);
+        }
+        pub fn supportsFusedArgmax(g: *const Self, w: Model.Matrix) bool {
+            const proj = g.projection orelse return false;
+            return proj.supportsFusedArgmax(w.params);
+        }
+        pub fn projectArgmax(g: *Self, scratch: *Scratch, w: Model.Matrix, x: Tensor, out_buffer: C.DeviceBuffer, out_offset: usize) !void {
+            var p = w.params;
+            p.rows = @intCast(x.rows);
+            if (x.width != w.params.k or x.kind != .bf16) return error.Qwen4ProjectionShape;
+            const xv = try view(Projection.View, &x);
+            const wv = raw(Projection.View, &w.weight);
+            const rx: core.weight_only.Range = .{ .address = try std.math.add(usize, @intCast(x.buffer.ptr), x.offset), .len = xv.len };
+            const rw: core.weight_only.Range = .{ .address = @intCast(w.weight.ptr), .len = wv.len };
+            const plan = try core.weight_only.argmaxPlan(p, rx, rw);
+            const mark = scratch.used;
+            defer scratch.rewind(mark) catch unreachable;
+            const parts = try scratch.take(1, plan.parts_u32_cuda, .i32);
+            const out_bytes = try std.math.mul(usize, x.rows, 4);
+            const ob = out_buffer;
+            const ov: Projection.View = .{ .buffer = &ob, .offset = out_offset, .len = out_bytes };
+            try g.projection.?.encodeArgmax(g.backend.stream, p, xv, wv, try view(Projection.View, &parts), ov);
         }
         pub fn hcNorm(g: *Self, n: Model.Norm, x: Tensor, sums: Tensor, y: Tensor, eps: f32) !void {
             if (!n.prepared) return error.Qwen4NormNotPrepared;
@@ -192,7 +353,7 @@ pub fn Gpu(comptime C: type) type {
                     pooled.offset += (plan.first_pool + i) * g.c.index_dim * 2;
                     try g.note(layer, "self_attn", "pooled", pooled, 1, g.c.index_dim, .bf16, (plan.first_pool + i + 1) * g.c.index_ratio - 1);
                 }
-                for (0..x.rows) |r| if (plan.complete[r] > 0) {
+                for (0..x.rows) |r| if (plan.needs_scores and plan.sparse[r] != 0) {
                     var scores = views[13];
                     scores.offset += r * z.score_stride * 4;
                     try g.note(layer, "self_attn", "scores", scores, 1, @intCast(plan.complete[r]), .f32, r);

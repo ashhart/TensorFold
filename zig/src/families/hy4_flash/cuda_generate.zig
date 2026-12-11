@@ -24,9 +24,11 @@ pub fn main(init: std.process.Init) !void {
     var s = try cuda.Stream.init(&driver, true);
     defer s.deinit();
     var kernels = try model.Kernels.load(a, &driver);
+    defer kernels.deinit();
     const t0 = std.Io.Clock.awake.now(io);
     const capacity = prompt.len + new_tokens;
     const hy4 = try model.Model.open(a, io, &driver, s, &kernels, args[1], capacity, @max(prompt.len, 1));
+    defer hy4.deinit();
     const load_ns = t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds();
     std.debug.print("loaded {d} layers, {d:.2} GiB device weights in {d:.1} s\n", .{ hy4.layers.len, @as(f64, @floatFromInt(hy4.weight_bytes)) / (1 << 30), @as(f64, @floatFromInt(load_ns)) / 1e9 });
     const logits = try a.alloc(f32, hy4.text.vocab_size);

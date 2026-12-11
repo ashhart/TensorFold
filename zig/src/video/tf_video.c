@@ -2,8 +2,11 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/cpu.h>
+#include <libavutil/error.h>
 #include <libavutil/ffversion.h>
+#include <libavutil/opt.h>
 #include <libswscale/swscale.h>
+#include <errno.h>
 #include <stdint.h>
 #include "mem_seek.h"
 #include <stdlib.h>
@@ -293,3 +296,229 @@ int tf_video_frames(tf_video* v, const int* indices, int n, tf_frame_fn fn, void
     if (rc < 0 && rc != TF_SHORT && rc != TF_STOPPED && rc != TF_MEMORY) rc = decode(v, 0, indices, n, &next, fn, ctx);
     return rc;
 }
+
+// ---- Incremental RGB24 -> YUV420P encoder: permissive encoders only, never GPL libx264 or libx265 ----
+
+enum {
+    TF_ENC_OK = 0,
+    TF_ENC_INVALID = -1,     // null arguments, odd or zero geometry, zero fps, unknown container or quality
+    TF_ENC_NO_ENCODER = -2,  // no permitted encoder and muxer in this build
+    TF_ENC_MEMORY = -3,
+    TF_ENC_STATE = -4,       // a frame or finish after finish
+    TF_ENC_SIZE = -5,        // a frame that is not width * height * 3 bytes
+    TF_ENC_ENCODE = -6,      // libavcodec, libswscale or the muxer failed
+    TF_ENC_LICENSE = -7,     // only a GPL encoder (libx264, libx265) is compiled in
+};
+
+// tf_video_enc_open: even sides in [2, 32768], positive fps, container 0 (mp4) or 1 (webm), quality 0 or 1..100.
+typedef struct {
+    int width, height, fps_num, fps_den, container, quality;
+} tf_video_enc_options;
+
+typedef struct {
+    uint8_t* data;
+    size_t len, cap, pos;
+} enc_mem;
+
+typedef struct {
+    enc_mem mem;
+    AVFormatContext* fmt;
+    AVIOContext* io;
+    AVCodecContext* codec;
+    AVStream* stream;
+    struct SwsContext* sws;
+    AVFrame* frame;
+    AVPacket* pkt;
+    int width, height, frames, done;
+} tf_video_encoder;
+
+static int enc_write(void* o, const uint8_t* buf, int n) {
+    enc_mem* m = (enc_mem*)o;
+    const size_t max = (size_t)1 << 34; // 16 GiB: far past any clip this muxer serves
+    if (n <= 0) return 0;
+    const size_t need = m->pos + (size_t)n;
+    if (need > max) return AVERROR(ENOMEM);
+    if (need > m->cap) {
+        size_t cap = m->cap ? m->cap : (1u << 16);
+        while (cap < need) {
+            if (cap > max / 2) { cap = max; break; }
+            cap <<= 1;
+        }
+        uint8_t* grown = (uint8_t*)realloc(m->data, cap);
+        if (!grown) return AVERROR(ENOMEM);
+        m->data = grown;
+        m->cap = cap;
+    }
+    if (m->pos > m->len) memset(m->data + m->len, 0, m->pos - m->len); // a forward seek's gap never leaks heap bytes
+    memcpy(m->data + m->pos, buf, (size_t)n);
+    m->pos = need;
+    if (m->len < need) m->len = need;
+    return n;
+}
+
+static int64_t enc_seek(void* o, int64_t off, int whence) {
+    enc_mem* m = (enc_mem*)o;
+    if (whence == AVSEEK_SIZE) return (int64_t)m->len;
+    whence &= ~AVSEEK_FORCE;
+    const int64_t base = whence == SEEK_CUR ? (int64_t)m->pos : whence == SEEK_END ? (int64_t)m->len : 0;
+    const int64_t at = tf_mem_seek_at((size_t)1 << 34, off, base);
+    if (at < 0) return -1;
+    if ((size_t)at > m->cap) {
+        uint8_t* grown = (uint8_t*)realloc(m->data, (size_t)at);
+        if (!grown) return -1;
+        m->data = grown;
+        m->cap = (size_t)at;
+    }
+    m->pos = (size_t)at;
+    return at;
+}
+
+// Apache-2.0/BSD codecs only: H.264 (OpenH264), AV1 (SVT-AV1), VP9/VP8 (libvpx). libx264 and libx265 are GPL.
+static const char* const enc_mp4[] = { "libopenh264", "libsvtav1" };
+static const char* const enc_webm[] = { "libvpx-vp9", "libvpx" };
+
+static const AVCodec* enc_choose(int container) {
+    const char* const* names = container ? enc_webm : enc_mp4;
+    const size_t count = container ? sizeof(enc_webm) / sizeof(enc_webm[0]) : sizeof(enc_mp4) / sizeof(enc_mp4[0]);
+    for (size_t i = 0; i < count; ++i) {
+        const AVCodec* codec = avcodec_find_encoder_by_name(names[i]);
+        if (codec) return codec;
+    }
+    return NULL;
+}
+
+// A build that carries only a GPL H.264/H.265 encoder refuses by name instead of silently encoding nothing.
+static int enc_gpl_only(void) {
+    return avcodec_find_encoder_by_name("libx264") || avcodec_find_encoder_by_name("libx265");
+}
+
+void tf_video_enc_close(tf_video_encoder* e) {
+    if (!e) return;
+    sws_freeContext(e->sws);
+    av_frame_free(&e->frame);
+    av_packet_free(&e->pkt);
+    avcodec_free_context(&e->codec);
+    if (e->fmt) avformat_free_context(e->fmt);
+    if (e->io) {
+        av_freep(&e->io->buffer);
+        avio_context_free(&e->io);
+    }
+    free(e->mem.data);
+    free(e);
+}
+
+int tf_video_enc_open(tf_video_encoder** out, const tf_video_enc_options* opts) {
+    if (!out) return TF_ENC_INVALID;
+    *out = NULL;
+    av_log_set_level(AV_LOG_QUIET);
+    if (!opts || opts->container < 0 || opts->container > 1 || opts->quality < 0 || opts->quality > 100) return TF_ENC_INVALID;
+    if (opts->width < 2 || opts->height < 2 || opts->width > 32768 || opts->height > 32768) return TF_ENC_INVALID;
+    if ((opts->width & 1) || (opts->height & 1) || opts->fps_num <= 0 || opts->fps_den <= 0) return TF_ENC_INVALID;
+    const AVCodec* codec = enc_choose(opts->container);
+    if (!codec) return enc_gpl_only() ? TF_ENC_LICENSE : TF_ENC_NO_ENCODER;
+    tf_video_encoder* e = (tf_video_encoder*)calloc(1, sizeof(tf_video_encoder));
+    if (!e) return TF_ENC_MEMORY;
+    if (avformat_alloc_output_context2(&e->fmt, NULL, opts->container ? "webm" : "mp4", NULL) < 0 || !e->fmt) {
+        tf_video_enc_close(e);
+        return TF_ENC_NO_ENCODER;
+    }
+    unsigned char* buf = (unsigned char*)av_malloc(1 << 16);
+    if (!buf) { tf_video_enc_close(e); return TF_ENC_MEMORY; }
+    e->io = avio_alloc_context(buf, 1 << 16, 1, &e->mem, NULL, enc_write, enc_seek);
+    if (!e->io) { av_free(buf); tf_video_enc_close(e); return TF_ENC_MEMORY; }
+    e->io->seekable = AVIO_SEEKABLE_NORMAL;
+    e->fmt->pb = e->io;
+    e->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    e->stream = avformat_new_stream(e->fmt, NULL);
+    e->codec = avcodec_alloc_context3(codec);
+    e->frame = av_frame_alloc();
+    e->pkt = av_packet_alloc();
+    if (!e->stream || !e->codec || !e->frame || !e->pkt) { tf_video_enc_close(e); return TF_ENC_MEMORY; }
+    e->width = opts->width;
+    e->height = opts->height;
+    e->codec->width = opts->width;
+    e->codec->height = opts->height;
+    e->codec->pix_fmt = AV_PIX_FMT_YUV420P;
+    e->codec->time_base = (AVRational){opts->fps_den, opts->fps_num}; // one pts tick a frame, exact for 30000/1001
+    e->codec->framerate = (AVRational){opts->fps_num, opts->fps_den};
+    e->codec->gop_size = opts->fps_num >= opts->fps_den ? opts->fps_num / opts->fps_den : 1;
+    e->codec->max_b_frames = 0;
+    e->codec->bit_rate = (int64_t)opts->width * opts->height * opts->fps_num / opts->fps_den / 10;
+    e->codec->color_primaries = AVCOL_PRI_BT709;
+    e->codec->color_trc = AVCOL_TRC_BT709;
+    e->codec->colorspace = AVCOL_SPC_BT709;
+    e->codec->color_range = AVCOL_RANGE_MPEG;
+    if (e->fmt->oformat->flags & AVFMT_GLOBALHEADER) e->codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    if (opts->quality && av_opt_set_int(e->codec->priv_data, "crf", 63 - opts->quality * 63 / 100, 0) >= 0)
+        e->codec->bit_rate = 0; // CRF owns the rate control; a bit rate beside it would turn CRF off
+    if (avcodec_open2(e->codec, codec, NULL) < 0 ||
+        avcodec_parameters_from_context(e->stream->codecpar, e->codec) < 0) { tf_video_enc_close(e); return TF_ENC_ENCODE; }
+    e->stream->time_base = (AVRational){opts->fps_den, opts->fps_num};
+    e->stream->avg_frame_rate = (AVRational){opts->fps_num, opts->fps_den};
+    e->frame->format = AV_PIX_FMT_YUV420P;
+    e->frame->width = e->width;
+    e->frame->height = e->height;
+    e->frame->color_primaries = AVCOL_PRI_BT709;
+    e->frame->color_trc = AVCOL_TRC_BT709;
+    e->frame->colorspace = AVCOL_SPC_BT709;
+    e->frame->color_range = AVCOL_RANGE_MPEG;
+    if (av_frame_get_buffer(e->frame, 0) < 0) { tf_video_enc_close(e); return TF_ENC_MEMORY; }
+    e->sws = sws_getContext(e->width, e->height, AV_PIX_FMT_RGB24, e->width, e->height, AV_PIX_FMT_YUV420P,
+                            SWS_BILINEAR, NULL, NULL, NULL);
+    if (!e->sws) { tf_video_enc_close(e); return TF_ENC_MEMORY; }
+    const int* table = sws_getCoefficients(SWS_CS_ITU709);
+    (void)sws_setColorspaceDetails(e->sws, table, 1, table, 0, 0, 1 << 16, 1 << 16);
+    if (avformat_write_header(e->fmt, NULL) < 0) { tf_video_enc_close(e); return TF_ENC_ENCODE; }
+    *out = e;
+    return TF_ENC_OK;
+}
+
+static int enc_drain(tf_video_encoder* e) {
+    for (;;) {
+        const int r = avcodec_receive_packet(e->codec, e->pkt);
+        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return TF_ENC_OK;
+        if (r < 0) return TF_ENC_ENCODE;
+        av_packet_rescale_ts(e->pkt, e->codec->time_base, e->stream->time_base);
+        e->pkt->stream_index = e->stream->index;
+        const int w = av_interleaved_write_frame(e->fmt, e->pkt);
+        av_packet_unref(e->pkt);
+        if (w < 0) return TF_ENC_ENCODE;
+    }
+}
+
+// One RGB24 frame (`width * height * 3` bytes) becomes one YUV420P frame, encoded at once and never kept as RGB.
+int tf_video_enc_frame(tf_video_encoder* e, const uint8_t* rgb, size_t len) {
+    if (!e) return TF_ENC_INVALID;
+    if (e->done) return TF_ENC_STATE;
+    if (!rgb || len != (size_t)e->width * (size_t)e->height * 3) return TF_ENC_SIZE;
+    if (av_frame_make_writable(e->frame) < 0) return TF_ENC_MEMORY;
+    const uint8_t* src[1] = { rgb };
+    const int stride[1] = { e->width * 3 };
+    if (sws_scale(e->sws, src, stride, 0, e->height, e->frame->data, e->frame->linesize) <= 0) return TF_ENC_ENCODE;
+    e->frame->pts = e->frames++;
+    e->frame->duration = 1;
+    if (avcodec_send_frame(e->codec, e->frame) < 0) return TF_ENC_ENCODE;
+    return enc_drain(e);
+}
+
+// Flush the encoder and the muxer, then hand the caller the container bytes, freed with tf_video_enc_free_buf.
+int tf_video_enc_finish(tf_video_encoder* e, uint8_t** out_buf, size_t* out_len) {
+    if (!out_buf || !out_len) return TF_ENC_INVALID;
+    *out_buf = NULL;
+    *out_len = 0;
+    if (!e) return TF_ENC_INVALID;
+    if (e->done) return TF_ENC_STATE;
+    e->done = 1; // a failed flush is never retried: no second trailer, no half-written buffer
+    if (avcodec_send_frame(e->codec, NULL) < 0) return TF_ENC_ENCODE;
+    const int r = enc_drain(e);
+    if (r != TF_ENC_OK) return r;
+    if (av_write_trailer(e->fmt) < 0) return TF_ENC_ENCODE;
+    avio_flush(e->io);
+    if (e->io->error != 0) return TF_ENC_ENCODE; // the write callback's or the muxer's failed I/O
+    *out_buf = e->mem.data;
+    *out_len = e->mem.len;
+    e->mem = (enc_mem){0};
+    return TF_ENC_OK;
+}
+
+void tf_video_enc_free_buf(uint8_t* buf) { free(buf); }

@@ -42,19 +42,36 @@ profile supplies no value. Registry metadata comes directly from the table. Regi
 Coverage includes:
 
 - Qwen3.5 dense/MoE on CUDA: `TF_QWEN_KV_PAGES`, `TF_QWEN_KV_PAGES_ALL`, `TF_QWEN_KV_SHARE`.
-- GLM on CUDA: `TF_KV_PAGES`, `TF_GLM_KV_HOST`, `TF_GLM_KV_HOST_SHARED`, `TF_GLM_PROMPT_TAIL`, and the exact 0/1
-  switches `TF_GLM_HOST_CACHE`, `TF_GLM_VISION_HOST`, `TF_GLM_PAIR_EXPERTS` (off unless `1`) and `TF_GLM_PDL`,
+- GLM on CUDA: `TF_KV_PAGES`, `TF_GLM_KV_HOST`, `TF_GLM_KV_HOST_SHARED`, `TF_GLM_KV_SPLIT` (`1` or `on`),
+  `TF_GLM_PROMPT_TAIL`, and the exact 0/1 switches `TF_GLM_HOST_CACHE`, `TF_GLM_VISION_HOST`,
+  `TF_GLM_PAIR_EXPERTS` (off unless `1`) and `TF_GLM_PDL`,
   `TF_GLM_PROMPT_STEPS`, `TF_GLM_SHARED` (on unless `0`).
 - Nemotron and Nemotron Omni on CUDA: `TF_KV_PAGES`, with their existing default-on parser.
 - Gemma 4, Kolibri-1, Spark2.5, Dory and GLM on the core CUDA page adapter: `TF_KV_SHARE`, where the adapter is served.
   Dory's `TF_KV_SHARE` also puts its full-attention caches in pool pages, as `TENSORFOLD_DORY_KV_PAGES=1` does;
   with `TENSORFOLD_DORY_KV_PAGES=0` it refuses to load, by both names. With the switch unset, the startup line
   shows `TENSORFOLD_DORY_KV_PAGES=1 (arithmetic, TF_KV_SHARE)` and kept states carry the same identity as `=1`.
+- Flash Next on CUDA: `TF_KV_SHARE` with `TF_FLASHNEXT_KV_PAGES` on one GPU puts every stream on pool pages and keeps
+  prompts (an image prompt under its cache key) as those pages, copying only DeltaNet states and n-gram tails. Without
+  `TF_FLASHNEXT_KV_PAGES`, at `--tp` above 1, or with `TF_FLASHNEXT_KEEP_INPASS=1` (its states keep at a pass's marks),
+  it refuses to load by name; `--prompt-cache-gib 0` leaves it off, and the startup line names no prompt cache.
 - Every CUDA family whose host prompt cache the CUDA host builds (Nemotron, Nemotron Omni, GLM, MiniMax M3, Qwen3.5
   dense/MoE, Flash Next, Kolibri-1, Gemma 4, Spark2.5, Dory, LFM2.5-24B-A2B, Muse Spark Open, Ripple,
   Inkling 2 Mini):
   `TENSORFOLD_PROMPT_CACHE_KEEP_OTHERS`, exact `1` only.
 - Flash Next on CUDA: `TF_FLASHNEXT_KV_PAGES`, `TF_FLASHNEXT_KV_PAGES_ALL`.
+- Flash Next on CUDA: `TF_FLASHNEXT_PENALTIES`, presence and frequency penalties served by default, where exact `0`
+  refuses a nonzero penalty as before; zero penalties launch nothing.
+- Flash Next on CUDA with `--loop-adapter` at two passes or more: `TF_FLASHNEXT_LOOP_GRAPHS`, verify, shared-window
+  and rollback CUDA graphs, and `TF_FLASHNEXT_LOOP_LATE`, a pending-row log per extra DeltaNet slot; both on by
+  default, where exact `0` runs the windows eagerly or replays a partial keep.
+- Kolibri-1 and Kolibri-1.1 on CUDA: `TENSORFOLD_KOLIBRI_GRAPHS`, decode steps and multi-row rounds as CUDA graphs
+  by default, where exact `0` runs them eagerly.
+- Dory on CUDA: `TENSORFOLD_DORY_GRAPHS`, decode forwards as CUDA graphs by default, where exact `0` runs them eagerly.
+- Gemma 4 and Gemma 4 Unified on CUDA: `TENSORFOLD_GEMMA4_GRAPHS`, decode forwards as CUDA graphs by default, where
+  exact `0` runs them eagerly.
+- Spark2.5 on CUDA: `TENSORFOLD_SPARK_GRAPHS`, decode forwards as CUDA graphs by default, where exact `0` runs them
+  eagerly.
 - Dory on CUDA: `TENSORFOLD_DORY_KV_PAGES`, full-attention caches in pool pages unless it is exactly `0`; unset,
   every stream's caches are contiguous and made at open.
 - Gemma 4 on CUDA: `TENSORFOLD_GEMMA4_KV_PAGES`, global caches in pool pages by default, where `0` keeps them linear.
@@ -63,10 +80,32 @@ Coverage includes:
   each stream fixed pages made at open.
 - LFM3-1.7B on CUDA: `TENSORFOLD_LFM3_KV_PAGES`, full-attention caches in pool pages by default, where `0` gives
   each stream fixed pages made at open.
+- Flash Next on XPU (`qwen4_exp`): `XPU_MTP`, MTP drafting on by default, where exact `0` disables it.
+- Nemotron-H on XPU: `TENSORFOLD_XPU_MTP`, where only exact `0` keeps the `mtp-4bit` draft head out.
 - Nemotron-H on Metal: `TF_NEMOTRON_METAL_KV_PAGES`, where exactly `1` puts keys
   and values in the core pool's pages.
+- Qwen3.5-2B on the CPU engine (`zig build native-cpu`): `TF_QWEN35_CPU_WINDOWS`, where exactly `1` admits verify
+  windows of up to 16 rows once the engine's exactness check against one-row steps passes at load.
 - Qwen on Metal: `TF_QWEN27_METAL_KV_PAGES` (the 27B) and `TF_QWEN35_METAL_KV_PAGES`, where exactly `1` puts keys and
   values in the core pool's pages; `arithmetic` until a main-against-branch token-hash run says otherwise.
+- GLM-5.3-Flash on Metal: `GLM_ROUTE` and `GLM_POOL`, on by default where `0` splits the fused route or gives each
+  stream its own pool; `GLM_COPY`, an off-by-default copy-draft count; `GLM_DRY`, a load probe; and `GLM_LAYERS`, an
+  experimental first-N-layers subset.
+- GLM-5.3-Flash on Metal: `GLM_MTP` and `GLM_PROMPT`, on by default where `0` drops the draft head or the chunked
+  prompt; `GLM_RESIDENCY`, a strict 0/1 buffer-residency policy; `GLM_SPARSE_NAX`, where `0` takes the prompt's row
+  kernel (`arithmetic`); and the debug switches `GLM_RANKS`, `GLM_EP_TRACE`, `GLM_WINDOWS`, `GLM_NO_WARMUP` and
+  `GLM_ROUND_PROF` (a verify-window summary at stream end).
+- Gemma 4 on Metal: `GEMMA_DRAFT_TRACE`, a per-hold draft trace on stderr.
+- Flash Next on Metal: `FLASHNEXT_NO_LONE` and `FLASHNEXT_NO_RESIDENCY`, presence probes that keep the lone lane
+  and the residency hold off.
+- Qwen4 on Metal and CUDA: `TF_QWEN4_FAST_PROJ`, `TF_QWEN4_FUSED_ARGMAX` and `TF_QWEN4_LAZY_MAPS`, exact-1
+  identical switches scoped to `qwen4`/`qwen4_text` on both backends and `qwen4_moe`/`qwen4_moe_text` on Metal only.
+- Qwen3.5 on CUDA (`qwen3_5` and `qwen3_5_moe`): `TF_MTP_TREES` and `TF_NO_TREES`, where exactly `1` turns tree
+  drafting on or keeps chains only, and `TF_MTP_BATCH`, batched draft forwards by default where exact `0` keeps one
+  stream at a time. `TF_MTP_BATCH` also applies to `sensenova_loop` on CUDA; tree switches do not. Drafted tokens
+  still verify, so the emitted text is unchanged.
+- SenseNova-Loop on Metal: `TF_MTP_PLAIN_GUARD`, a plain-round fallback alongside MTP on by default, where exact
+  `0` drops it.
 - DeepSeek V4.1 on CUDA: the settings below, with no stable fallback.
 
 `identical` records the existing switch's token-preserving design and linked evidence; it is not a claim that the

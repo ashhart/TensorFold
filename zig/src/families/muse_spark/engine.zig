@@ -9,25 +9,27 @@ const dflash2 = @import("dflash2.zig");
 const prompt_ = @import("prompt.zig");
 const kept = @import("kept.zig");
 const exl3 = @import("exl3.zig");
+const admission = @import("admission.zig");
+const draft_load = @import("dflash2_load.zig");
 
 /// The plan link's words: one GPU step each, executed by every rank in order.
 pub const Op = enum(i64) { hello = 0x3A5E, forward = 1, draft = 2, stop = 3, prompt = 4, cache = 5 };
 
 /// What rank 0 announces first so every rank builds the same model (the prompt path's chunking is prompt.zig's).
-pub const Setup = struct { context: usize, slots: usize, drafts: bool = false };
+pub const Setup = struct { context: usize, slots: usize, drafts: bool = false, slots_fixed: bool = true };
 
-const hello_version = 9;
+const hello_version = 10;
 
-/// The hello words: [hello, version, context, slots, drafts].
-pub fn hello(su: Setup) [5]i64 {
-    return .{ @backingInt(Op.hello), hello_version, @intCast(su.context), @intCast(su.slots), @intFromBool(su.drafts) };
+/// The hello words: [hello, version, context, slots, drafts, slots_fixed].
+pub fn hello(su: Setup) [6]i64 {
+    return .{ @backingInt(Op.hello), hello_version, @intCast(su.context), @intCast(su.slots), @intFromBool(su.drafts), @intFromBool(su.slots_fixed) };
 }
 
 /// The setup a follower reads from rank 0's hello; another build's hello is refused.
 pub fn setupOf(words: []const i64) !Setup {
     if (words.len < 2 or words[0] != @backingInt(Op.hello)) return error.NoHello;
-    if (words[1] != hello_version or words.len != 5) return error.OtherBuild;
-    return .{ .context = @intCast(words[2]), .slots = @intCast(words[3]), .drafts = words[4] != 0 };
+    if (words[1] != hello_version or words.len != 6) return error.OtherBuild;
+    return .{ .context = @intCast(words[2]), .slots = @intCast(words[3]), .drafts = words[4] != 0, .slots_fixed = words[5] != 0 };
 }
 
 /// The drafter pack: `given` (the same path on every rank), else `<pack>/dflash2`.
@@ -54,6 +56,10 @@ pub const Engine = struct {
 
     /// Load everything on this rank; `session` null on one GPU, `drafter` null: `<pack>/dflash2` (with su.drafts).
     pub fn init(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, su: Setup, session: ?*tp.Session, drafter: ?[]const u8) !*Engine {
+        return initBudget(gpa, io, d, dir, su, session, drafter, null);
+    }
+
+    pub fn initBudget(gpa: std.mem.Allocator, io: std.Io, d: *const cuda.Driver, dir: []const u8, su: Setup, session: ?*tp.Session, drafter: ?[]const u8, room: ?admission.Room) !*Engine {
         const e = try gpa.create(Engine);
         errdefer gpa.destroy(e);
         e.* = .{ .gpa = gpa, .d = d, .w = undefined, .k3 = undefined, .model = undefined, .s = undefined, .logits = &.{}, .session = session };
@@ -66,19 +72,28 @@ pub const Engine = struct {
         e.k3 = try exl3.Kernels.load(d);
         errdefer e.k3.deinit();
         const comm = if (session) |ss| ss.comm() else null;
-        e.model = try fwd.Model.init(gpa, d, &e.w, &e.k3, comm, su.context, fwd.DECODE_ROWS, su.slots, e.s);
+        e.model = try fwd.Model.initDeferred(gpa, d, &e.w, &e.k3, comm, su.context, fwd.DECODE_ROWS, su.slots, e.s);
         errdefer e.model.deinit();
         if (su.drafts) {
             const ddir = try drafterDir(gpa, dir, drafter);
             defer gpa.free(ddir);
-            e.dr = try dflash2.Drafter.init(gpa, io, &e.model, ddir, e.s, true, null);
+            e.dr = try dflash2.Drafter.initDeferred(gpa, io, &e.model, ddir, e.s, true, null);
             e.model.dr = e.dr;
-            if (rank == 0) std.log.info("muse drafter: {s}, block {d}, {d:.2} GiB on this rank (split over {d})", .{ ddir, e.dr.?.block, @as(f64, @floatFromInt(e.dr.?.bytes())) / (1 << 30), world });
+            if (rank == 0) std.log.info("muse drafter weights: {s}, block {d}, {d:.2} GiB on this rank (split over {d})", .{ ddir, e.dr.?.block, @as(f64, @floatFromInt(e.dr.?.bytes())) / (1 << 30), world });
         }
         errdefer if (e.dr) |dr| dr.deinit();
         e.pr = try prompt_.Prompt.init(&e.model, gpa, prompt_.CAP, prompt_.EWIN, e.s);
         if (rank == 0) std.log.info("muse prompt path: chunks of {d} rows, experts in {d}-row windows, {d:.2} GiB scratch", .{ e.pr.?.cap, e.pr.?.ewin, @as(f64, @floatFromInt(e.pr.?.bytes())) / (1 << 30) });
         errdefer if (e.pr) |pr| pr.deinit();
+        const free = if (room) |probe| probe.read(probe.ctx) orelse 0 else blk: {
+            var available: usize = 0;
+            var total: usize = 0;
+            try d.check(d.api.cuMemGetInfo_v2(&available, &total), "Muse stream admission");
+            break :blk available -| @as(usize, 2 << 30);
+        };
+        var plan: CachePlan = .{ .e = e };
+        const slots = try admission.finish(&plan, free, su.slots, su.slots_fixed);
+        if (rank == 0) std.log.info("muse: {d} stream caches fit before allocation ({d} requested)", .{ slots, su.slots });
         e.copies = try kept.Copies.init(gpa, &e.model, e.dr);
         errdefer e.copies.deinit();
         e.logits = try gpa.alloc(f32, fwd.DECODE_ROWS * e.w.full.vocab);
@@ -196,6 +211,23 @@ test "the hello carries the setup, and another build's is refused" {
     try std.testing.expectEqual(su, try setupOf(&hello(su)));
     const plain: Setup = .{ .context = 65536, .slots = 2 };
     try std.testing.expectEqual(plain, try setupOf(&hello(plain)));
+    const automatic: Setup = .{ .context = 131072, .slots = 32, .slots_fixed = false };
+    try std.testing.expectEqual(automatic, try setupOf(&hello(automatic)));
     try std.testing.expectError(error.OtherBuild, setupOf(&.{ @backingInt(Op.hello), 7, 65536, 2, 0, 1024, 512, 1, 0 }));
     try std.testing.expectError(error.NoHello, setupOf(&.{ 3, 0 }));
 }
+
+const CachePlan = struct {
+    e: *Engine,
+    pub fn bytes(p: *@This(), n: usize) !u64 {
+        return try p.e.model.cacheReservation(n) + if (p.e.dr) |dr| try draft_load.stateReservation(dr, n, p.e.s) else @as(u64, 0);
+    }
+    pub fn agree(p: *@This(), n: usize) !usize {
+        return admission.agree(p.e.session, n);
+    }
+    pub fn allocate(p: *@This(), n: usize) !void {
+        try p.e.model.allocateCaches(n);
+        if (p.e.dr) |dr| try draft_load.allocState(dr, p.e.s);
+        try p.e.s.synchronize();
+    }
+};

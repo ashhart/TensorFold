@@ -7,8 +7,9 @@ const sources = @import("kernel_sources");
 pub const format = @import("core").exl3_format;
 /// An expert's gate and up projections over the same rows, then DeepSeek V4.1's clamped SwiGLU.
 pub const gate_up = @import("exl3_gate_up.zig");
+/// The serial one-row dot the Metal kernels are qualified against.
 pub const row_ref = @import("exl3_projection_row_ref.zig");
-const decoder = @import("exl3_projection_decode.zig");
+pub const decoder = @import("exl3_projection_decode.zig");
 
 pub const View = struct {
     buffer: mtl.Buffer,
@@ -150,6 +151,15 @@ pub const Pipelines = struct {
     gpu_cores: u32 = 0,
     /// Decode-path matmul for singly routed rows (indexed == 1); absent when the device refuses it.
     route32: ?mtl.Pipeline = null,
+    /// Opt-in Split-K Compensated TwoSum slice kernel and its fixed-order merge; null keeps the default.
+    row_split: ?mtl.Pipeline = null,
+    row_split_mul1: ?mtl.Pipeline = null,
+    row_reduce: ?mtl.Pipeline = null,
+    /// K slices for the opt-in path; 0 keeps tf_exl3_matmul_row.
+    split_k: u32 = 0,
+    /// (high, low) pairs per slice and column, sized for the widest served shape.
+    split_partials: ?mtl.Buffer = null,
+    split_n: u32 = 0,
     /// fp16 codebook values for every 16-bit state, three books back to back; matches tf_exl3_value bit-exact.
     lut: mtl.Buffer,
 
@@ -196,6 +206,30 @@ pub const Pipelines = struct {
                 route32 = null;
             }
         }
+        var row_split = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_split", false) catch null;
+        errdefer if (row_split) |x| x.deinit();
+        if (row_split) |p2| {
+            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
+                p2.deinit();
+                row_split = null;
+            }
+        }
+        var row_split_mul1 = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_split_mul1", false) catch null;
+        errdefer if (row_split_mul1) |x| x.deinit();
+        if (row_split_mul1) |p2| {
+            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
+                p2.deinit();
+                row_split_mul1 = null;
+            }
+        }
+        var row_reduce = mtl.Pipeline.init(device, lib, "tf_exl3_matmul_row_reduce", false) catch null;
+        errdefer if (row_reduce) |x| x.deinit();
+        if (row_reduce) |p2| {
+            if (p2.simdWidth() != 32 or p2.maxThreads() < 32) {
+                p2.deinit();
+                row_reduce = null;
+            }
+        }
         const lut = try device.buffer(3 * 65536 * @sizeOf(f16), mtl.ResourceOptions.shared);
         errdefer lut.deinit();
         {
@@ -205,7 +239,7 @@ pub const Pipelines = struct {
                 slot.* = @bitCast(format.codebookValue(books[i / 65536], @intCast(i % 65536)));
             }
         }
-        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .lut = lut };
+        return .{ .rotate_in = ri, .matmul = mm, .rotate_out = ro, .prefill = prefill, .row = one, .rows = many, .route32 = route32, .row_split = row_split, .row_split_mul1 = row_split_mul1, .row_reduce = row_reduce, .split_k = 0, .split_partials = null, .split_n = 0, .lut = lut };
     }
     pub fn deinit(p: *Pipelines) void {
         p.rotate_in.deinit();
@@ -215,9 +249,15 @@ pub const Pipelines = struct {
         if (p.row) |r| r.deinit();
         if (p.rows) |rs| for (rs) |r| r.deinit();
         if (p.route32) |r| r.deinit();
+        if (p.row_split) |r| r.deinit();
+        if (p.row_split_mul1) |r| r.deinit();
+        if (p.row_reduce) |r| r.deinit();
+        if (p.split_partials) |b| b.deinit();
         p.lut.deinit();
     }
 };
+
+pub const max_split_k: u32 = 32;
 
 /// A launch of 2 to 16 rows: rows each lane keeps (rp) and lanes that share a column's decode (q).
 pub const RowGroup = struct {
@@ -350,6 +390,12 @@ pub fn bind(e: anytype, v: View, index: usize) void {
 pub fn encode(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y: View, scratch: View, r: Rows) !void {
     const a = try matrixArgs(m, x, y, scratch, r);
     stages(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r, .{ .indexed = false });
+}
+
+/// Same as `encode`, skipping `rotate_in` when `encodeRotateShared` already populated `scratch` for a shared-suh group.
+pub fn encodePreRotated(p: *const Pipelines, e: mtl.ComputeEncoder, m: Matrix, x: View, y: View, scratch: View, r: Rows) !void {
+    const a = try matrixArgs(m, x, y, scratch, r);
+    units_enc.stagesPreRotated(p, e, a, m.trellis, m.suh, m.svh, m.bias orelse m.svh, scratch, x, y, scratch, r);
 }
 
 /// `encode`'s checks of one matrix's views and rows, and the arguments its kernels read.
@@ -505,7 +551,7 @@ test "invalid and overflowing extents fail before storage arithmetic can wrap" {
 test {
     _ = decoder;
     _ = @import("exl3_stages_test.zig");
-    _ = @import("exl3_projection_row_ref.zig");
+    _ = row_ref;
 }
 
 test "2 to 16 rows take the least group of 2, 4, 8 or 16 rows that holds them" {

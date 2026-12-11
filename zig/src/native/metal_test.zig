@@ -68,3 +68,165 @@ test "plain sharing: Nemotron without a head shares streams without widening its
     try std.testing.expectEqual(@as(u32, 0), config.most_drafts);
     try std.testing.expect(!config.family_mtp);
 }
+
+test "openFlashNext refuses unsupported 35B options and over-trained context before weight load" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const fixtures = [_][2][]const u8{
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_index.json" },
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json" },
+    };
+    for (fixtures, 0..) |fx_pair, fi| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[0], a, .limited(1 << 24));
+        defer a.free(cfg_bytes);
+        const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[1], a, .limited(1 << 24));
+        defer a.free(idx_bytes);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = cfg_bytes });
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(dir);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const cases = [_]@import("engine_api").Open{
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .speed_up = "peer.json" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .speed_up = "peer.json" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .learn = "learn-dir" },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .learn_conversations = true },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .mtp_drafts = 2 },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .mtp_confidence = 0.5 },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .context = 1_048_577 },
+        };
+        for (cases) |opts| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(why.len > 0);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+        }
+        // Both 35B layouts admit --ple-on-ssd past admission while refusing --ssd-experts and --fsr-route-trace.
+        const ple_cases = [_]@import("engine_api").Open{
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .lanes = 1, .lanes_fixed = true },
+        };
+        for (ple_cases) |opts| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") != null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "bare text tensor layout") == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "BareTextPleOnSsdUnsupported") == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "--ple-on-ssd") == null);
+        }
+        const fsr_refusals = [_]struct { opts: @import("engine_api").Open, flag: []const u8 }{
+            .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ssd_experts_gib = 8.0 }, .flag = "--ssd-experts" },
+            .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .fsr_trace = "route.jsonl" }, .flag = "--fsr-route-trace" },
+            .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ssd_experts_gib = 8.0, .lanes = 1, .lanes_fixed = true }, .flag = "--ssd-experts" },
+            .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .fsr_trace = "route.jsonl", .lanes = 1, .lanes_fixed = true }, .flag = "--fsr-route-trace" },
+        };
+        const reason = if (fi == 0) "bare text tensor layout" else "Qwen4-35B-A3B";
+        for (fsr_refusals) |fc| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, fc.opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, fc.flag) != null);
+            try std.testing.expect(std.mem.indexOf(u8, why, reason) != null);
+        }
+        if (fi == 1) {
+            const combined = [_]struct { opts: @import("engine_api").Open, needle: []const u8 }{
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .ssd_experts_gib = 8.0 }, .needle = "--ssd-experts" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .fsr_trace = "route.jsonl" }, .needle = "--fsr-route-trace" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .speed_up = "peer.json" }, .needle = "--speed-up" },
+                .{ .opts = .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .ple_on_ssd = true, .mtp_drafts = 2 }, .needle = "--mtp-drafts" },
+            };
+            for (combined) |cc| {
+                var why: []const u8 = "";
+                const opened = try openFlashNext(arena.allocator(), a, io, cc.opts, &why);
+                try std.testing.expect(opened == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+                try std.testing.expect(std.mem.indexOf(u8, why, cc.needle) != null);
+            }
+        }
+    }
+}
+
+test "openFlashNext refuses a 35B vision out_hidden_size mismatch before weight load" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const fixtures = [_][2][]const u8{
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_4bit_index.json" },
+        .{ "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_config.json", "zig/src/families/flashnext/fixtures/qwen4_35b_8bit_index.json" },
+    };
+    for (fixtures) |fx_pair| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const cfg_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[0], a, .limited(1 << 24));
+        defer a.free(cfg_bytes);
+        const bad_cfg = try std.mem.replaceOwned(u8, a, cfg_bytes, "\"out_hidden_size\": 2048", "\"out_hidden_size\": 2560");
+        defer a.free(bad_cfg);
+        try std.testing.expect(!std.mem.eql(u8, cfg_bytes, bad_cfg));
+        const idx_bytes = try std.Io.Dir.cwd().readFileAlloc(io, fx_pair[1], a, .limited(1 << 24));
+        defer a.free(idx_bytes);
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = bad_cfg });
+        try tmp.dir.writeFile(io, .{ .sub_path = "model.safetensors.index.json", .data = idx_bytes });
+        const dir = try tmp.dir.realPathFileAlloc(io, ".", a);
+        defer a.free(dir);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        for ([_]@import("engine_api").Open{
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{} },
+            .{ .dir = dir, .model_type = "qwen4_exp", .vision = .{}, .lanes = 1, .lanes_fixed = true },
+        }) |opts| {
+            var why: []const u8 = "";
+            const opened = try openFlashNext(arena.allocator(), a, io, opts, &why);
+            try std.testing.expect(opened == null);
+            try std.testing.expect(why.len > 0);
+            try std.testing.expect(std.mem.indexOf(u8, why, "FileNotFound") == null);
+            try std.testing.expect(std.mem.indexOf(u8, why, "--vision:") != null);
+        }
+    }
+}
+
+test "Metal capabilities: open refuses unsupported --variant, --drafter and --vision before load" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    for ([_][]const u8{ "spark2_5", "nemotron_h" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .variant = "v1" }, &why)) == null);
+        try std.testing.expectEqualStrings("--variant selects an EXLR8 manifest; this family has no native variant selector", why);
+    }
+    for ([_][]const u8{ "nemotron_h", "spark2_5", "sensenova_loop", "inkling2" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .drafter = "d" }, &why)) == null);
+        try std.testing.expectStringStartsWith(why, "--drafter is supported for ");
+    }
+    for ([_][]const u8{ "spark2_5", "llama", "nemotron_h", "glm_moe_dsa" }) |t| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = t, .vision = .{} }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ", not {s} checkpoints", .{t}));
+    }
+    for ([_]struct { t: []const u8, name: []const u8 }{
+        .{ .t = "spark2_5", .name = "Spark-X2.6" },
+        .{ .t = "ricursive", .name = "Ripple" },
+        .{ .t = "nemotron_h_puzzle", .name = "Nemotron 3.5 Bolt" },
+    }) |c| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = c.t, .speed_up = "pair.json" }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ": serve {s} without it", .{c.name}));
+    }
+    for ([_]struct { t: []const u8, name: []const u8 }{
+        .{ .t = "glm_moe_dsa", .name = "GLM-5.3 (EXLR8)" },
+        .{ .t = "flint", .name = "Flint" },
+    }) |c| {
+        var why: []const u8 = "";
+        try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = c.t, .learn = "/l" }, &why)) == null);
+        try std.testing.expectStringEndsWith(why, try std.fmt.allocPrint(a, ": serve {s} without --learn, --learn-dir or --learn-gib", .{c.name}));
+    }
+    var why: []const u8 = "";
+    try std.testing.expect((try open(a, std.testing.allocator, io, .{ .dir = "missing", .model_type = "qwen4_exp", .recall = true }, &why)) == null);
+    try std.testing.expectStringStartsWith(why, "--recall drafts from a record in the lane engine's rounds;");
+}

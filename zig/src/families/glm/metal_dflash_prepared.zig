@@ -2,7 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const core = @import("core");
-const op = @import("../qwen27/dflash/operators.zig");
+const op = @import("dflash").operators;
 const ck = @import("../qwen27/checkpoint.zig");
 const Tiled = @import("../qwen27/dflash/runtime_backend.zig").Tiled;
 const simd = core.row_projection.simd;
@@ -50,7 +50,7 @@ pub const Copies = struct {
         while (tiled.next()) |t| try out.appendSlice(c.gpa, &.{ t.w, t.scales, t.biases });
     }
 
-    pub fn prepareOpt(c: *Copies, device: mtl.Device, checkpoint: *core.checkpoint_metal.Checkpoint, cfg: @import("../qwen27/dflash/config.zig").Config) !void {
+    pub fn prepareOpt(c: *Copies, device: mtl.Device, checkpoint: *core.checkpoint_metal.Checkpoint, cfg: @import("dflash").config.Config) !void {
         c.opt = try @import("metal_dflash_opt.zig").Opt.init(c.gpa, device, checkpoint, cfg);
     }
 

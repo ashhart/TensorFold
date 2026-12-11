@@ -6,6 +6,7 @@
 #include <hip/hip_runtime.h>
 
 #include "decode/pages.hpp"
+#include "prefill_nonfinite.hpp"
 
 #ifndef TF_DOT2_SIGNED_ZERO
 #error "the caps macros come from the build"
@@ -363,7 +364,24 @@ __device__ void fa_dot2(const float* __restrict__ q, const Cache* __restrict__ k
             if (at * kKChunks >= chunks) break;
 #pragma unroll
             for (int m = 0; m < 4; ++m)
-                orows[static_cast<long long>(row) * d + 64 * at + 4 * sk + m] = o[i][4 * at + m] * inv;
+                {
+                    const int col = 64 * at + 4 * sk + m;
+                    float result = o[i][4 * at + m] * inv;
+                    if (!isfinite(result)) {
+                        const int visible = CAUSAL ? min(q_pos0 + q0 + row + 1, span) : span;
+                        const auto key = [&](int j, int e) {
+                            return kbase[PAGED ? page_row(table[j / kPageTokens], count, kv, j % kPageTokens, d) + e
+                                               : static_cast<long long>(j) * k_ss + e];
+                        };
+                        const auto value = [&](int j, int e) {
+                            return vbase[PAGED ? page_row(table[j / kPageTokens], count, kv, j % kPageTokens, d) + e
+                                               : static_cast<long long>(j) * v_ss + e];
+                        };
+                        result = fa_nonfinite_output(qrows + static_cast<long long>(row) * d, visible, d, col,
+                                                     scale, result, key, value);
+                    }
+                    orows[static_cast<long long>(row) * d + col] = result;
+                }
         }
     }
 }

@@ -45,8 +45,8 @@ different scopes, or scopes a key the flags or environment already give, is refu
 
 | Scope | Routes |
 | --- | --- |
-| `inference` | POST `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
-| `read` | GET `/metrics`, `/v1/metrics`, `/v1/load`, `/memory`, `/v1/memory`, `/stats`, `/dashboard`, `/v1/benchmark/manifest`, `/v1/execution/witness`, `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices` |
+| `inference` | POST `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/responses/input_tokens`, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/tokenize`, `/v1/detokenize`, `/v1/apply-template`, `/v1/audio/speech`, `/v1/images/generations`, `/v1/images/jobs`, `/v1/images/jobs/{id}/cancel`, `/v1/embeddings`, `/v1/decisions`, `/v1/systemone`, `/score`, `/v1/score`, `/v2/rerank`, `/v1/rerank` (also by PUT), `/v1/ocr`, `/ocr`, and the same paths without `/v1` where the server has them; GET `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output`; a WebSocket upgrade on GET `/v1/responses` or `/responses` |
+| `read` | GET `/metrics`, `/v1/metrics`, `/v1/load`, `/memory`, `/v1/memory`, `/stats`, `/dashboard`, `/v1/benchmark/manifest`, `/v1/execution/witness`, `/v1/models`, `/models`, `/v1/models/{id}`, `/models/{id}`, `/v1/voices`, `/v1/images/jobs/{id}`, `/v1/images/jobs/{id}/output` |
 
 A scoped key reaches nothing else: not the stored Responses (GET or DELETE `/v1/responses/ID`), Recall, Sliding Weights,
 `/v1/imprint`, adding or deleting voices (`--manage-voices`), `/v1/prompt_cache/flush`, another method, or a suffix
@@ -55,8 +55,9 @@ is matched exactly after the query and trailing slashes are cut. A refused route
 `insufficient_scope` (Messages routes: an Anthropic `permission_error`) and closes the connection before the body is read
 or a parked model reloads. The public routes stay public.
 
-The stored Responses belong to the server, not to a key, so a scoped key's `POST /v1/responses` must send `"store": false`
-and no `previous_response_id`, with the whole conversation in `input`; anything else answers 403 naming the field. Over
+The stored Responses belong to the server, not to a key, so a scoped key's `POST /v1/responses` and its
+`/v1/responses/input_tokens` count must send `"store": false` and no `previous_response_id`, with the whole
+conversation in `input`; anything else answers 403 naming the field. Over
 a Responses socket, a `previous_response_id` that the socket's own cache holds is allowed. A request keeps the scopes
 it was accepted with if the file changes while it runs. Scopes are authorization only: every key shares one model,
 its prompt cache and the metrics.
@@ -122,16 +123,18 @@ routes still require when keys are on. Without the flag no reply carries a CORS 
 | `GET /memory`, `GET /v1/memory` | Native read-only memory snapshot ([memory diagnostics](memory-diagnostics.md)) |
 | `GET /metrics`, `GET /v1/metrics` | Prometheus text: requests, KV occupancy, drafts and latency (both servers) |
 | `GET /v1/load` | The scheduler load ledger as one JSON object (native server); see [Scheduler load](#scheduler-load) |
+| `POST /v1/switch` | Swap the served checkpoint, `--allow-switch` only: the switch object, or 400/403/404/409/413/503; see [Model switch](#model-switch) |
 | `GET /dashboard` | Native live dashboard page when `--dashboard` is enabled |
 | `GET /stats` | Native JSON dashboard snapshot when `--dashboard` is enabled |
 | `POST /v1/chat/completions` | Text chat, optional image input, tools and reasoning; streamed or non-streamed |
 | `POST /v1/completions` | Raw text without a chat template, or token IDs |
 | `POST /v1/messages` | Anthropic Messages: text, supported images, function tools and thinking; JSON or SSE |
-| `POST /v1/messages/count_tokens` | Render the same model prompt without generating |
+| `POST /v1/messages/count_tokens` | Count the rendered text prompt; media placeholders are not expanded |
 | `POST /tokenize`, `POST /v1/tokenize` | vLLM's: a `prompt`'s token IDs, or the IDs a chat request's `messages` render to |
 | `POST /detokenize`, `POST /v1/detokenize` | vLLM's: the text of `tokens`, special tokens included |
 | `POST /apply-template`, `POST /v1/apply-template` | `{"prompt": TEXT}`: the text a `/tokenize` body's `messages` render to (tools, `reasoning_effort`, `chat_template_kwargs`, `add_generation_prompt`, media expanded), special tokens included; no engine work |
 | `POST /v1/responses` | OpenAI's Responses API, run as the equivalent chat completion; streamed or non-streamed |
+| `POST /v1/responses/input_tokens` | The prompt tokens the same `/v1/responses` body would prefill; nothing is generated ([counts](#input-token-counts)) |
 | `GET /v1/responses` (WebSocket upgrade) | OpenAI's Responses [WebSocket mode](#websocket-mode): `response.create` events over one socket |
 | `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}` | A stored response, or remove it |
 | `POST /v1/responses/{id}/cancel` | Cancel a [background response](#background-responses) that is queued or running |
@@ -156,6 +159,29 @@ usage chunk when `stream_options.include_usage` is set (otherwise the last finis
 eight prompts run at once, and one at a time under `--max-inflight` or `--max-inflight-per-key`, where the request
 holds one place. A one-string list, a list of token IDs, a list of token-ID lists and a mixed list keep their
 one-prompt meaning (lists inside are decoded and joined with a newline).
+
+### Workspace completion prefixes
+
+`tensorfold serve MODEL --workspace DIR --workspace-state DIR` enables source-bound raw completions. Both flags are
+required together. The workspace root must exist; the state directory is created mode 0700 when absent, and an existing
+state directory accessible to group or other users is refused. Startup binds the namespace to the full checkpoint and
+tokenizer bytes, the template source and stable cache geometry. The workspace root is the outermost file boundary;
+inference keys share it and the manifest, with no per-key file ACL.
+
+`POST /v1/completions` with `"workspace": {"op":"cold","sources":["src/main.zig","README.md"]}` creates a manifest;
+`op: "edit"` captures another revision, and `op: "warm"` uses the persisted IDs without tokenizing sources again. Cold
+and edit need one string `prompt` and 1–4096 unique relative source paths; warm takes neither `prompt` nor `sources`.
+The base prompt is encoded first, then each source independently with no added special tokens, in lexical path order
+with no invented labels or separators. Paths must stay beneath the root without traversal or symlinks; sources must be
+regular UTF-8 files. Reads bind token IDs to byte length and SHA-256, check file stability, and reverify before atomic
+publication. Workspace is not offered on chat, Responses, prompt lists or token-ID prompts.
+Workspace requests are refused when `--compact-at` is enabled; they never publish a partially compacted manifest.
+
+Base/file token boundaries become shared-prefix marks for the ordinary lane prompt cache. `tensorfold.workspace` in a
+finished reply carries `provenance`, `manifest_reused_tokens` and `changed_files`. `manifest_reused_tokens` is manifest
+bookkeeping only: `usage.prompt_tokens_details.cached_tokens` comes solely from the engine's resumed prompt event. A
+warm request after restart submits the same full IDs but reports zero cached tokens when the new engine has no kept or
+disk-backed state. Without prompt-cache support, workspace requests still compute the exact full prompt.
 
 `/tokenize` takes vLLM's fields: a `prompt` string (`add_special_tokens`, default true), or `messages` with the
 chat fields that shape the prompt (`tools`, `reasoning_effort`, `chat_template_kwargs`) and `add_generation_prompt`
@@ -602,6 +628,8 @@ delete runs gets 503, an id that is not a number 400, and an id the graph does n
 | `max_tokens`, `max_completion_tokens` | Explicit reply limit; rejected if prompt plus reply exceeds the window | Both |
 | `temperature`, `top_p`, `top_k`, `min_p` | Sampling overrides; zero temperature is greedy | Both |
 | `presence_penalty`, `frequency_penalty` | OpenAI's, from -2 to 2: before each draw, greedy or sampled, a token the reply already holds loses `presence_penalty` from its logit and `frequency_penalty` once for each time it holds it; the prompt's tokens do not count. Drafted replies equal undrafted ones with them. Applied by Qwen3.8-27B and Qwen3.5-MoE on CUDA, and Qwen3.8-27B and Qwen3.8-Flash-Next on Metal; other engines refuse nonzero values with 400; zero, null and omitted values keep working | Native |
+| `logit_bias` | A non-empty object of token-id to bias values is refused with 400; `{}`, null and omitted values keep working | Both |
+| `repetition_penalty` | Request-only positive finite float32 factor; omitted or null is 1. GLM-5.3-Flash on CUDA transforms each distinct token present in the full prompt, committed reply and current verification ancestry once: negative BF16 logits are widened to float32 and multiplied by the factor, nonnegative logits are divided, before temperature and filtering. Unsupported engines refuse an effective nonidentity float32 factor with 400 | Native |
 | `seed` | Explicit sampling key; native fallback uses configured defaults, then a fresh key (see below) | Both |
 | `stream` | Server-sent events; the last event carries usage | Both |
 | `stream_options.include_usage` | Usage in its own final event with `"choices": []`, not on the finish event | Both |
@@ -702,6 +730,9 @@ generates nothing: `text` is the prompt alone, `finish_reason` is `length` and `
 `prompt_logprobs`; asked together, each lists its own number of alternatives. A non-boolean `echo`, a streamed
 request, a body with `messages` and other engines return HTTP 400 naming `echo`; chat routes ignore the field.
 
+Every native server reads MCDMA's `kv_transfer_params.mcdma_handoff` (`id`, 32 hex digits, and `export_from`, 0)
+on `/v1/completions` and `/v1/chat/completions`. A handoff refuses an explicit effective reply limit above 1 (`max_tokens` takes precedence over `max_completion_tokens`); an omitted limit uses the one-token export default. A server started with `--mcdma-produce` exports that prompt's state;
+any other server, a malformed object, or a nonzero `export_from` gets HTTP 400 naming the field.
 `ignore_eos: true` keeps user-supplied `stop` strings active, including when a stop string spans streamed chunks.
 Both backends reject a non-boolean `ignore_eos` or a malformed `stop` with HTTP 400 before a stream opens.
 Both backends reject malformed `temperature`, `top_p`, `top_k` and `seed` values with HTTP 400, whether or not
@@ -1072,8 +1103,10 @@ Flash Next and Gemma 4 on CUDA have it too. Gemma 4 on CUDA picks a greedy row u
 allowed tokens of its logits read back; sampled rows are masked on the device before the draw.
 Qwen3.8-27B applies the grammar to its first draw, each verified row and each branch of its draft proposals.
 Structured requests use its shared lane core, including when the ordinary lone-request serial optimization is enabled.
-CUDA determines support from its loaded backend's mask hook. GLM Metal
-(`glm-zig`, `glm-dsa-zig`) lacks that hook and refuse required/named choices before generation with HTTP 400, for example:
+GLM-5.3-Flash on one Mac (`glm-zig`) has it too: the first token is drawn again from the prompt's last row among the
+grammar's tokens, each verified row is masked on the device before its draw, and MTP drafts stay on.
+CUDA determines support from its loaded backend's mask hook. A GLM-5.3-Flash speed-up pair of Macs (`glm-zig`) and
+GLM-5.3 EXLR8 on Metal (`glm-dsa-zig`) lack that hook and refuse required/named choices before generation with HTTP 400, for example:
 `backend 'glm-zig' cannot enforce tool_choice "required" or a named function: it has no token grammar support; send "auto" or "none"`.
 The server does not silently turn a required call into `auto`. Installing the grammar library does not add a missing
 backend mask hook. A missing library or grammar compilation error is also refused before generation with its reason.
@@ -1329,7 +1362,7 @@ The settings that decide each part:
 | `TENSORFOLD_MEMORY_RESERVE_GIB` | environment | the host: every CUDA native family, each rank at load | a tenth of RAM, at least 4 GiB (unified); a 32nd of the card, at least 1 GiB (discrete) | what the budget leaves free | `zig/src/native/cuda_family_memory.zig`, `cuda_memory.zig` |
 | `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | environment | the host: every CUDA native family, each rank at load | none | a cap on the budget, the weights included | `zig/src/native/cuda_family_memory.zig`, `cuda_memory.zig` |
 | `--context` | flag | the launch | the family's default, capped at the model's own window | a stream's window; `0` takes the model's own | `zig/src/server/cli.zig`, `zig/src/native/cuda_window.zig` |
-| `--parallel` | flag | the launch | `auto`: up to 8 | the streams | `zig/src/server/cli.zig` |
+| `--parallel` | flag | the launch | `auto`: up to 64 | the streams | `zig/src/server/cli.zig` |
 | `--prompt-cache-gib` | flag | the launch | after the whole windows, as above | the prompt cache's budget | `zig/src/server/cli.zig`; unset, `zig/src/native/cuda_kv_pool.zig` (`budgetOf`) and `cuda_memory.zig` |
 | `TF_KV_SHARE` | environment, in the profile registry | the launch, on the families of the core page adapter | off: copies | prompts kept as pool pages, with at most this many states past them | `zig/src/core/kv_prompts.zig` |
 | `TF_GLM_KV_HOST_GIB` | environment | GLM | one window and 16 pages | GLM's host KV pages with `TF_GLM_KV_HOST=1`, outside the device pool | `zig/src/families/glm/cuda_kv_host.zig` |
@@ -1386,6 +1419,34 @@ The reply is written once every picture has finished. A refusal, a failed genera
 and returns that error with no pictures. A client that disconnects cancels the current picture, and the later
 pictures are never submitted.
 
+## Durable image generation jobs
+
+`tensorfold serve MODEL --media-jobs-dir DIR` enables durable, asynchronous image generation on an image model. The
+directory holds checksummed JSON job receipts and committed PNG outputs; queued work survives a restart. A recovered
+running job is marked failed because its partial engine state is not replayed as complete, while queued work runs
+again. Startup refuses a non-image model, and the routes stay closed without the flag.
+
+| Operation | Meaning |
+| --- | --- |
+| `POST /v1/images/jobs` | Accept the same `model`, `prompt`, `n`, `seed`, `negative_prompt`, `size`, `steps`, `guidance` and `response_format` fields as image generation; return HTTP 202 with `id`, `status: "queued"` and `created` |
+| `GET /v1/images/jobs/{id}` | Return `id`, `status` (`queued`, `running`, `cancel_requested`, `succeeded`, `failed` or `cancelled`), `created`, and once known `finished`, `model`, `seed`, `n`, `outputs` and `error` |
+| `POST /v1/images/jobs/{id}/cancel` | Request cancellation; wait for terminal state before reading `outputs` or `error` |
+| `GET /v1/images/jobs/{id}/content/{index}` | Read one zero-based, immutable PNG output with content type `image/png` and its `Content-SHA256` digest |
+| `DELETE /v1/images/jobs/{id}` | Delete a terminal job and all its outputs; an active job must be cancelled first |
+
+Job input cannot use `stream` or `preview_interval`: final bytes are the same exact image call as synchronous
+generation, with no preview side channel. A successful result's `outputs` entries carry `index`, `seed` and
+`sha256`. Content indices are bounded by the accepted request, not the number of pictures completed before failure.
+
+Without scoped API keys, callers share the server's ordinary local trust boundary. With scoped keys, each key digest
+owns a separate job namespace: another key cannot inspect, cancel, read or delete its jobs. `inference` submits,
+cancels and inspects jobs; `read` inspects jobs and reads outputs; deletion requires `admin`.
+
+The default limits are 64 stored jobs, 16 per submitting key, 4 concurrent workers, 16 MiB a request (256 MiB total),
+128 PNG results and 1 GiB of outputs. Excess is refused or the oldest terminal jobs are reclaimed under output
+pressure; active work is never evicted. The store is an explicit serving artifact, not model training or prompt
+history.
+
 ## Image generation streams
 
 With `stream: true`, on an engine that reports its denoising steps, the route answers `text/event-stream`. After
@@ -1414,10 +1475,13 @@ and no later picture is submitted.
 `POST /v1/audio/speech` answers in `response_format` `wav` (the default: 16-bit mono at the model's rate), `pcm` (the
 same samples, little-endian, no header), `wav24` (24-bit), `wav32f` (IEEE float WAV carrying the model's samples bit for
 bit at its own rate, unclipped) or `flac` (16-bit FLAC that decodes to the `wav` reply's samples). `mp3`, `opus` and
-`aac` are refused by name. `sample_rate` resamples the take to 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000,
-88200, 96000, 176400 or 192000 Hz with the band-limited resampler the reference voices use. `channels: 2` writes each
-sample on both channels. Without these fields, or with them at the model's rate and 1, `wav` and `pcm` replies are the
-same bytes as before. A stream (`stream: true`) stays 16-bit mono PCM at the model's rate and refuses other values.
+`aac` are lossy and only sent when a request names them, through LAME, libopus or FDK AAC loaded on first use; where the
+library is missing they are refused with the line to act on ([speech-formats.md](speech-formats.md)). `sample_rate`
+resamples the take to 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400 or 192000 Hz with the
+band-limited resampler the reference voices use. `channels: 2` writes each sample on both channels; `mp3`, `opus` and
+`aac` take neither and stay mono at the model's rate. A `pcm` reply names its rate in `X-Audio-Sample-Rate`. Without
+these fields, or with them at the model's rate and 1, `wav` and `pcm` replies are the same bytes as before. A stream
+(`stream: true`) stays 16-bit mono PCM at the model's rate and refuses other values.
 
 ## Embeddings
 
@@ -1434,6 +1498,12 @@ refusals, each an HTTP 400 `invalid_request_error`:
 An over-long input is named before the batch limit is checked, so a client learns that the input itself is too long,
 not that the batch is too full. `dimensions` crops each vector to that many leading values and renormalizes it; a
 model with Matryoshka (MRL) widths takes any width in its declared range (32 to 4,096 for Qwen3-Embedding-8B).
+
+Multimodal embedding families such as `mistral_contrastive` (`Mistral-Multimodal-Embed-1B`) also accept typed part
+objects inside `input` on both `POST /v1/embeddings` and `POST /api/embed`: `{"type": "text", "text": "..."}`,
+`{"type": "image_url", "image_url": {"url": "..."}}`, `{"type": "video_url", "video_url": {"url": "..."}}`, or
+`{"content": [...]}`, including mixed batches in one request. Top-level `images` on `POST /api/embed` and MRL
+`dimensions` on non-MRL families are refused with HTTP 400 `invalid_request_error`.
 
 ## Speech speed
 
@@ -1489,10 +1559,21 @@ add `gpu_seconds` to the block: the GPU-busy time of the target model's forward 
 pass included. A round shared with other streams counts whole in each of their replies, and the drafter's passes
 are not included. Without `TF_Q27_PROFILE` the field is absent and replies are unchanged.
 
-Beside the block, native replies carry top-level `exact_mode`, always `"exact"`, and `stop_sequence`, the matched
-stop string, when a stop string ended the reply. A server started with `--cortheon` adds a top-level `cortheon`
-object summarizing the turn for requests Cortheon runs ([Cortheon](cortheon.md)). These ride on the whole reply and
-the streamed finish event alike.
+Beside the block, native replies carry top-level `exact_mode` and `stop_sequence`, the matched stop string, when a
+stop string ended the reply. `exact_mode` is `"exact"`, or `"remote_prefix"` when a server started with
+`--prefill-from` built any of the reply's prompt prefix on another host using the same backend. Serving refuses CUDA-to-Metal and Metal-to-CUDA prefixes,
+and manifests without a producer backend, before importing state. Same-backend handoffs remain available. Combining `--handover` with `--prefill-from` is refused at startup; scoped handovers and remote prefill are not supported together yet. Its block then adds `remote_prefix`, the restored prefix's length, `pulled_prefix` when it came over the link
+for this reply, and `kept_remote_cache_tokens` when it was a kept copy. A server started with `--cortheon` adds a
+top-level `cortheon` object summarizing the turn for requests Cortheon runs ([Cortheon](cortheon.md)). These ride on
+the whole reply and the streamed finish event alike.
+
+In a 3 December 2026 file-handoff check with Qwen3.8-27B-MLX-4bit (revision `70ae7fac`, 4608 prompt tokens,
+exported at token 4096), the Metal-to-Metal control gave bit-equal logits over 32 teacher-forced steps and the same
+128 free-running tokens. With the same model files on both machines, a GB10 CUDA producer and M5 Max Metal
+consumer were not exact: KL max 0.340, mean 0.0127 nats, with the free run diverging at step 65 (zero-based) of 128.
+The producer used `1cee28bcb` plus the exporter compile fix and `TF_QWEN35_CHUNK_SOLO=8192`; the control state
+was exported on `d1592a443` and imported on `1cee28bcb`. This covers one prompt, one export cut and one machine
+pair using file transport, not the RDMA link or a general exactness guarantee.
 
 The native server's finish log names the client reply ID. Completed requests report `prompt`, `cached`,
 `thinking`, `effort`, `tokens`, `sha`, `finish`, `rounds`, and draft acceptance; a refused request reports
@@ -1514,7 +1595,8 @@ prefixes, and compare each MLX concurrent request with its solo run.
 
 Native sampled requests use the request seed, then an injected configured default, then a fresh 63-bit OS key. No stock
 serve flag or generation config supplies a default seed. The done line appends `seed=<n>` after
-its request timing and tok/s fields, for given and drawn keys. Send that seed again to reproduce a draw. Greedy requests draw
+its request timing and tok/s fields, for given and drawn keys. For multiple choices, choice zero keeps the resolved seed
+and each additional choice derives its seed from the same key and its index. Send that seed again to reproduce a draw. Greedy requests draw
 no key. Native `serve --prompt-seed` keeps historical prompt keying, including `TENSORFOLD_SEED_SALT`; CLI runs and
 speech keep their existing prompt keying. Always give comparison requests the same explicit seed, including release
 cells, drafted/plain, cached/fresh and concurrent/solo checks. See [request seeds](request-seeds.md).
@@ -1585,7 +1667,9 @@ In the requests group, `requests_running`, `requests_waiting` and their vLLM mir
 While the engine is parked, none of these engine values is shown: neither the groups nor `requests_running`,
 `requests_waiting` and `generation_tokens_running`. A missing group means unknown, never zero. While the idle
 unload closes the engine, the engine values are already gone and `engine_parked` is still 0, since a request then
-gets 503 with a retry; it turns 1 once a request can reload the engine.
+gets 503 with a retry; it turns 1 once a request can reload the engine. With `--allow-switch` the scrape also
+carries one bounded gauge, `tensorfold:model_switch_state{state="ready|draining|unloading|loading|verifying|switch_failed"} 1`,
+the step the switch is in ([Model switch](#model-switch)); without the flag it is absent.
 
 A queued request holds one wait reason, decided where the engine last tried to admit it and kept until it starts
 or leaves; reading the ledger never asks the engine again. Three reasons are client codes, the same strings as in
@@ -1595,7 +1679,8 @@ already running). The rest are internal reasons, never a client code: `kv_pool`,
 `prefill_concurrent` (a family round planner waits for KV pool pages, for the memory floor, or passes a long prompt
 over while others prefill; DeepSeek-V4.1 names them), `prefix_cut` (it waits for a cut another prompt is filling),
 `state_read` (it waits for its disk state's read ahead), `ledger_bytes` (its caches' bytes do not fit the KV ledger
-now) and `pool_room` (the family's pool has no room for it now). A request behind one that waits for the pool, the
+now), `pool_room` (the family's pool has no room for it now) and `remote_fill` (it waits for another machine's fill
+of its prefix). A request behind one that waits for the pool, the
 ledger or the planner holds that request's reason. `memory_floor` is never counted under `memory_pressure`. The
 reasons are as of the engine's last admission attempt: a request queued behind one just admitted keeps its earlier
 reason until the engine next tries to admit it.
@@ -1603,7 +1688,8 @@ reason until the engine next tries to admit it.
 `GET /v1/load` returns the same ledger as one JSON object from one read: `instance`, `timestamp` (the read's wall
 time), `model`, `parked`, `lanes`, `http_active` by route group, `refusals` by code, and, when present, the request
 counts with `waiting_by_reason` (the same reasons, summing to `waiting`), `capacity` with its `pools`, `tokens` and
-`busy_us`. Keys of a group no host fills are left out. It follows the
+`busy_us`. Keys of a group no host fills are left out. With `--allow-switch` it also carries `switch`, the compact
+switch object ([Model switch](#model-switch)). It follows the
 `/metrics` access rule, and `--metrics-open` opens it too.
 
 ## Admission
@@ -1644,6 +1730,7 @@ A retryable refusal on an inference route answers 503 and names its wait in the 
 | `server_restarting` | The server is draining for a restart; the answer carries `Retry-After` |
 | `engine_loading` | A parked model is unloading or reloading; sending the request again drives it; `Retry-After` |
 | `engine_reload_failed` | A parked model's reload was attempted and failed; the next request tries again; `Retry-After` |
+| `engine_switching` | A model switch is under way (`--allow-switch`); no new inference until it ends; `Retry-After` |
 | `engine_busy` | The engine had no room for this request (a busy engine, a busy embedding engine, a full speech lane); send it again |
 | `engine_unavailable` | The engine is closed (for embeddings and rerank, also stale); retry after it reopens |
 | `memory_pressure` | The host is under critical memory pressure and takes no new request until it eases |
@@ -1657,6 +1744,107 @@ default a quarter of the limit; 0 turns it off). An IPv6 address counts by its /
 bridge gateway) are never counted. A refused connection gets 503 with `Retry-After: 1`. Only with every slot taken does
 a connection waiting for its next request give its slot up, after 5 seconds; a request in progress is never cut.
 
+## Model switch
+
+With `serve --allow-switch NAME_OR_DIR` a running server swaps the checkpoint it serves, one model at a time, from
+its own loopback or admin route. The flag is repeatable, one target per flag (a path, or a repo id already in the
+Hugging Face cache), and its presence alone publishes the route; the startup model is always allowed, so a switch
+away and back needs no extra flag. Without any `--allow-switch` there is no route, no state field, no gauge and no
+reply change: every byte is the plain server's. On a keyed server the route also needs an explicit `[switch]` or
+`[admin]` scope in the key file; a key with no scope list keeps every other route but cannot switch. With the flag
+off the path is unknown exactly as in main: an admin key gets `404`, while an inference or read key keeps main's
+`403 insufficient_scope`.
+
+`POST /v1/switch` takes `{"model": "NAME"}`, where `NAME` must be one of the targets the server was started with
+(or the startup model itself) and may be a path or a repo id already in the Hugging Face cache (nothing is
+downloaded); it answers the compact switch object:
+
+```json
+{"object": "model_switch", "state": "ready", "model": "NAME", "baseline_bytes": 0, "released_bytes": 0}
+```
+
+`state` is the last step the switch reached, one of `ready`, `draining`, `unloading`, `loading`, `verifying` or
+`switch_failed`; a failed step adds `problem`. The steps run on the connection that asked, in this order:
+`READY -> DRAINING -> UNLOADING -> LOADING -> VERIFYING -> READY`, or `SWITCH_FAILED`.
+
+| Status | When |
+| --- | --- |
+| 200 | The switch passed: `state` is `ready` and `model` names the new checkpoint |
+| 400 | The body is not `{"model": "NAME"}`; the target is not one the server was started with (`model_not_allowed`, one generic refusal, see below); the folder holds no weights or no `config.json`; this build serves no family for its `model_type`; or its tokenizer or chat template differs from the serving server's |
+| 403 | Keys are off and the caller is not a direct loopback peer; or the key lacks an explicit `[switch]` or `[admin]` scope |
+| 404 | `--allow-switch` is off: the path is unknown, as on any server without the flag |
+| 409 | A switch is already in progress (`concurrent_switch`) |
+| 413 | Admission: the candidate's plan needs more device or host room than the plan's own domains grant (`model_does_not_fit`). Nothing was torn down |
+| 429 | A failed drain's cooldown is still running (`switch_cooldown`); no state changed and the current model keeps serving |
+| 503 | The backend cannot establish the candidate's plan or release evidence (`model_plan_unavailable`); a reply outlasted the drain (`switch_drain_timeout`, the engine keeps serving and a cooldown starts); the close could not be proven (`model_memory_not_released`, `model_not_closed`); a step failed closed (`model_switch_load_failed`, `model_switch_verify_failed`); or the server is stopping |
+
+A target the operator did not name is refused before any probe: no `stat`, no `config.json` read, no tokenizer
+comparison, and no teardown. Every unlisted string — a path that does not exist, a directory that is no checkpoint, a
+readable checkpoint folder, a checkpoint whose tokenizer differs — gets the same 400, the same `model_not_allowed`
+code and the same words, so the route is never a filesystem or checkpoint oracle. Named targets keep their real
+checks and their real errors (`413`, `400` `tokenizer_mismatch`, and the rest of the table above).
+
+Admission runs before any teardown as the backend's own non-loading plan, the same one a cold start opens with: the
+family's validated weight plan (its tensor index, a rank's split share, and the vision tower the checkpoint itself
+declares in `config.json`), the effective window after the family's ceiling and the `--context` clamp, the effective
+placement after alias resolution, and the per-domain pool (free bytes, total, a configured limit and the backend's
+reserve) with the bytes this process already owns there. The plan charges the device and the host separately and is
+refused when either has no taken reading or no room; a plan the backend cannot establish before loading, a resolved
+multi-rank topology, a drafter the plan does not price, or a candidate with no release evidence refuses with 503
+`model_plan_unavailable` or 400 `unsupported_placement`. A too-large candidate answers 413 `model_does_not_fit`.
+Because the outgoing model is still resident when the plan is judged, a switch credits what its close will give back
+in each domain: the bytes this process owns there, less the pre-load baseline and the plan's documented persistent
+pools (`owned -| (baseline +| persistent)`), under the domain's capacity and limit. A non-zero baseline is therefore
+never counted as free, and a candidate that only a `owned - persistent` credit would have admitted is a 413 with
+nothing torn down. The CUDA backend plans the weights the cold path prices and leaves the per-stream KV and staging
+to the load, exactly as a cold start does; families that open outside its registration table, and the backends with
+no planner yet (Metal, XPU, HIP), answer 503 `model_plan_unavailable` instead of guessing. The host tests exercise
+the plan contract with a planner double.
+
+The release rule is stated: the backend's own ledger must come back to the per-domain baseline taken before the model
+loaded, with no percentage allowance. On CUDA that ledger is the process's live device and pinned-host bytes; a close
+that leaves any of them charged fails closed with `model_memory_not_released`, loads nothing, and keeps the switch
+`switch_failed`, and only the tracked pools a plan documents as persistent are allowed to remain, per domain: a
+device pool never relaxes the host's proof and a host pool never relaxes the device's. The ledger is read
+again on every attempt, so a retry after a failed candidate needs a fresh proof, and an idle park records its own
+proof: a park that keeps owned bytes refuses the next wake and the next switch (`engine_reload_failed` at the wake)
+until an operator restarts the server. A backend with no ledger, or a host and device with no taken baseline, is
+refused before teardown.
+
+While a switch runs, new inference on any route answers 503 with `code` `engine_switching` and `Retry-After`, the
+same place the server's drain refuses; so do the admin routes that borrow the engine outside inference (token and
+apply-template routes, folded-memory deletes, the prompt-cache flush), which are counted so a drain waits for them.
+A request refused there neither wakes a parked engine nor rearms its idle window. In-flight replies finish within
+`TENSORFOLD_SWITCH_DRAIN_TIMEOUT_S` seconds (default 120, from 1 to 600); a reply that outlasts the deadline is never
+halted: the switch answers 503 `switch_drain_timeout`, publishes `ready` again with no `problem`, and starts a
+cooldown of one drain window during which another `POST /v1/switch` answers 429 `switch_cooldown` while inference
+keeps serving. Only after every in-flight reply has finished does the switch close the outgoing engine, so a terminal
+halt and the engine's close always happen with no live request. The idle-unload close path frees the outgoing
+engine, so `--idle-unload` and `--allow-switch` compose: after a switch the new model is resident again, and a later
+idle park's wake reloads the checkpoint the switch published. The transition is serialized with the timer and with
+shutdown, and an engine swap publishes only when the specific engine this switch closed is gone and this switch's own
+candidate opened and verified: a stand-in allocation failure, a concurrent reload or a timer race leaves the old model
+serving rather than relabelling it.
+
+The detailed `/health` body gains `switch`, `/v1/load` gains the same `switch` object, `/metrics` gains one bounded
+gauge, `tensorfold:model_switch_state{state="…"} 1`, and `/v1/models` lists the served name only while the state is
+`ready` (an empty list during a switch, and a per-id lookup answers the same 503 wait). Each of these snapshots the
+state, the metadata and the counters under one lock and writes the reply after releasing it. A server with API keys
+keeps `/health` at the bare `{"status": "ok"}`, or `{"status": "unavailable"}` with 503, in every switch state and
+failure; only a keyless server's detailed body names the switch. A switch that fails keeps the server up: `/health`
+answers 503 with the state and problem, `/memory` answers with the switch object, and a later `POST /v1/switch` may
+retry.
+
+v1 swaps one model for one model, and keeps this server's text and family: no co-residency, no `--force`, no queue for
+the incoming model, and no cross-family or sampled-defaults re-plan. Both checkpoints must serve the same effective
+text, compared against what the live tokenizer and template actually are (pinned at startup, not re-read from the
+folder): the parsed tokenizer's identity (the folder's own `tokenizer.json` or its `tokenizer/` folder, with a
+fallback only on a missing file, never on a malformed one), the EOS ids the server stops on, and the effective
+template -- `chat_template.jinja`, `chat_template.json`, the one `tokenizer_config.json` embeds, or the built-in one
+its kind selects. A candidate that differs is refused with 400 `tokenizer_mismatch`; with `--chat-template` the
+template is that file for every model, so only the tokenizer and EOS have to match. The candidate's folder is held
+under the same lease a cold start takes, for as long as it serves. `/v1/models`/`/health` name only the new checkpoint
+after a successful switch; `--alias` names belong to the startup model.
 ## Prompt cache salts
 
 By default a kept prompt state is resumed by any request whose prompt starts with the same tokens, whoever sent it.
@@ -1678,6 +1866,13 @@ shared lane host with its prompt cache report `capabilities.cache_salt` and take
 host keeps states by tokens alone, a family's own paged cache under `TF_KV_SHARE`, or no prompt cache) returns HTTP 400
 for a salted request, naming its backend, rather than accept a salt it cannot keep apart, and does not start with
 `--cache-salt-per-key`. `TENSORFOLD_SEED_SALT` is unrelated: it only seeds sampling.
+
+Under `serve --confidential --confidential-keep-seconds N` the prompt cache runs memory-only, and a request opts in
+with `keep_seconds` (a whole number of seconds, at most `N`, on the same endpoints as `cache_salt`): its kept states
+live only in RAM, are salted per API key (a request's own `cache_salt` still counts within its key; a salt-free keep
+is keyed to its tenant too) and expire at a deadline stamped when kept, collected at the next lookup, release or
+clear (no timer runs; a state being restored goes after that restore) with its snapshot and token copies zeroed and
+no token ids kept for miss reasons. An ask past `N`, or at `N` = 0, gets HTTP 400; others keep and resume nothing.
 
 ## Conversations on disk
 
@@ -1704,7 +1899,8 @@ cap below needs their room. After a restart, a crash or an eviction from RAM, th
 instead of reading the conversation again from its first token. Qwen3.8-27B, Nemotron, Flash Next and GLM-5.3-Flash on
 one Mac, and Nemotron, the Qwen3.5 hybrids, Flash Next, GLM-5.3-Flash and full GLM-5.3 on CUDA keep them; other
 engines refuse the flag at startup. GLM-5.3-Flash and full GLM-5.3 on CUDA across ranks write every rank's part to
-rank 0's disk, so a state is read back on every rank or on none; neither takes `--spill-gib` nor `--checkpoint-slots`.
+rank 0's disk, so a state is read back on every rank or on none; they take `--checkpoint-slots`, which bounds the
+states kept in RAM beside the store, but not `--spill-gib`.
 
 The engine stages an owned copy between rounds, and an I/O thread writes and fsyncs it. Staging has a 1 GiB byte permit
 and at most eight jobs. Qwen3.8-27B widens the permit to one whole state at its `--context`, with none of its rows on
@@ -1745,9 +1941,9 @@ used. `--learn-min-free-gib` keeps free disk (4 GiB by default), and `--learn-da
 
 On a Mac, `--spill-gib N` writes a state to that store when the prompt cache evicts it from RAM or the engine closes,
 up to N GiB under `~/.cache/tensorfold/spilled` for every model together, and reads it back as above: a later request whose prefix
-matches resumes from it, token for token as a fresh prompt pass, after a restart too. An eviction stages a copy before
-releasing RAM, then the engine continues while the I/O thread writes it. A full staging permit skips that save;
-the request prefills if it returns before a saved state is available. This changes cache hits, never reply tokens.
+matches resumes from it, token for token as a fresh prompt pass, after a restart too. An eviction gathers bounded
+chunks before releasing RAM, then the engine continues while the I/O thread writes them. A full staging permit skips
+that save; the request prefills if it returns before a saved state is available. This changes cache hits, never reply tokens.
 GLM-5.3-Flash also stages each resident state when it is kept, with or without `--spill-gib`, because its slots and
 shared pool can reuse those rows before an eviction. A busy permit waits and retries; an oversized image streams
 in bounded pieces. The log names the staging reason; other admission or copy failures still skip that save.
@@ -1762,17 +1958,36 @@ deleted and its tokens are prefilled, and a write cut off midway leaves nothing 
 needs `--spill-gib` or `--learn-conversations`. With `--learn-conversations` too, every state is still written
 behind, a staged write survives eviction of its RAM entry, and the cap is the smaller of `--learn-gib` and
 `--spill-gib`. `--learn-min-free-gib` and `--learn-daily-gib` apply to spilled states as well. The same four Mac
-families take both flags, and so do Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 on CUDA; the
-others refuse them at startup. Without either flag nothing changes, and the routes below stay off.
+families take both flags, and so do Nemotron, the Qwen hybrids, Flash Next, Gemma 4, Dory and Spark2.5 on CUDA;
+GLM-5.3-Flash and full GLM-5.3 on CUDA take `--checkpoint-slots` without `--spill-gib`, and the rest refuse them at
+startup. Without either flag nothing changes, and the routes below stay off.
 `TENSORFOLD_ROWS_SYNC=1` selects the previous synchronous writer for comparisons; its block and state files have the
 same bytes. That comparison writer retains blocking I/O; the bounded disk wait uses the threaded writer.
 `TF_IMPRINT_VERIFY=1` reads threaded writes back against their owned staging before publication.
 
+Opt-in write cadence (`TF_IMPRINT_MIN_TOKENS`, `TF_IMPRINT_MIN_NEW_TOKENS`, `TF_IMPRINT_MIN_TURNS`, each a strict `u32`
+defaulting to `0`) reduces intermediate SSD writes across multi-turn conversations. When all three are unset or `0`,
+cadence is bypassed completely and queue behavior, counters, spills, and on-disk `.st`/`.blk` files remain
+byte-identical. With `TF_IMPRINT_MIN_TOKENS` set, kept states whose position `at` is below the floor stay RAM-only (no
+disk write, no `skipped` count, and not flushed on drain or spill). With `TF_IMPRINT_MIN_NEW_TOKENS` or
+`TF_IMPRINT_MIN_TURNS` set, a conversation with no persisted, queued, or in-flight prefix (including any persisted
+shared system-prompt cut) queues a seed write immediately once `at >= TF_IMPRINT_MIN_TOKENS` (written behind under
+`--learn-conversations`, or at eviction or shutdown under `--spill-gib` alone); subsequent turns stay deferred in
+RAM until either threshold is reached (multiple marks from one request pass and its post-reply warm pass count as one
+turn, tracked independently across up to 4,096 active or forking chains; evicting an older inactive fork resets its turn count on the next keep). Without `--spill-gib`, deferred entries evicted from RAM are dropped unwritten;
+with `--spill-gib`, uncovered deferred entries above the floor spill on eviction. On a clean shutdown (`drain`),
+eligible maximal deferred tips over the prefix partial order (preserving equal-length sibling forks) are flushed
+through the existing admission, budget, staging, and stop-deadline paths; on transient-row families (`GLM-5.3-Flash`),
+deferred entries whose rows were overwritten before drain are skipped without suppressing valid shorter tips. Enabling
+cadence trades intermediate durability for lower write amplification: a crash, failed write, failed drain, or stop
+deadline may resume an older persisted prefix after restart, while every state that does restore remains bit-identical.
+
 On CUDA, Nemotron, the Qwen3.5 hybrids, Flash Next, Gemma 4, Dory and Spark2.5 take `--spill-gib` and
 `--checkpoint-slots` with the same store and cap as a Mac. At an eviction the engine thread stages a copy of the state
-into host memory, waiting for the GPU work that produced it, then releases its RAM entry and goes on; the I/O thread
-writes and fsyncs the copy while the engine decodes. Staging holds at most 1 GiB and eight jobs; for Gemma 4, Dory and
-Spark2.5 it holds one whole state at the served window, within the RAM cache's budget. A state whose new bytes (rows
+into bounded host-memory chunks, waiting for the GPU work that produced it, then releases its RAM entry and goes on;
+the I/O thread writes and fsyncs the chunks while the engine decodes. Staging holds at most 1 GiB and eight jobs; each
+eviction save keeps two fixed 4 MiB handoff slots plus metadata. Normal write-behind still gathers files separately,
+with the existing permit and single oversized-file allowance. A state whose new bytes (rows
 neither on disk nor being written) do not fit what is free is not saved, and a later request for it prefills. When the
 engine closes, at a planned stop (SIGTERM or SIGINT) or an idle unload, it saves the states still in RAM, newest first,
 within the same disk cap and 20-second stop budget. While other streams run, a queued request whose state is on disk has
@@ -1824,6 +2039,7 @@ configured the body is only `{"status": "ok"}`. An engine that reports unhealthy
 | `version` | string | The release this server was built from |
 | `backend` | string | The backend built in: `metal`, `cuda`, `hip` or `xpu`; absent from a build without one |
 | `device` | string | The GPU the server opened, by the driver's name; absent when it cannot read one |
+| `switch` | object | With `--allow-switch` only: the switch object ([Model switch](#model-switch)); absent otherwise, and from the keyed `{"status": "ok"}` body |
 
 `live.connections` counts running and waiting requests, and `live.waiting` the waiting ones.
 `decode_tokens_per_second` is the tokens decoded in the last 2 s, divided by 2. `prefill_tokens_per_second` is the
@@ -1835,7 +2051,7 @@ are ignored. The separate `/memory` route also reports memory without resetting 
 `object: "model"`, `created` (the current unix time), `owned_by: "tensorfold"`, and, when the engine reports a
 context window, `context_length` and `max_model_len`, both that window. A model the engine reports as reasoning
 adds `reasoning`: `default_enabled`, `default_effort` when the template consumes `reasoning_effort`, and
-`supported_efforts`, the template's levels plus `none` when the template has a thinking switch.
+`supported_efforts`, the template's levels plus `none` when the template has a thinking switch. `capabilities.limits` lists the per-request limits the server refuses past; see [request-limits.md](request-limits.md).
 
 Every native entry ends with `input_types`, the content part types the model takes: `["text"]`, plus `"image"` when
 it was started with `--vision` (`image_url` parts), plus `"video"` when its checkpoint reads video and this server
@@ -1873,9 +2089,10 @@ A known snapshot is `{"schema": 1, "state": "known", "witness", "content", "inst
 | `components.preparation` | The serve defaults a request starts from: sampling, `--instruct-sampling`, max tokens, thinking, loop guard, seed salt, drafts, and the loaded template and EOS ids |
 | `components.environment` | Every `TF_*` and `TENSORFOLD_*` variable the process started with, except names ending in `_API_KEY`, `_SECRET`, `_PASSWORD`, `_TOKEN`, `_SIGNING_KEY`, `_SECRET_FILE` or `_KEY_FILE` (such as `TENSORFOLD_API_KEY`, `TENSORFOLD_TOOL_ID_KEY_FILE`, `TF_RUNTIME_SIGNING_KEY` and `TF_STAGE_SECRET_FILE`); other names, such as `TF_SLIDE_POCKET_KEY`, are hashed |
 
-Under `serve --confidential` a known or unknown snapshot, and each reply's binding, also carries `"confidential": true`,
-and `components.preparation` binds it, so `content` and `witness` differ from the same server without the flag; without
-it the field is absent and every digest is as before.
+Under `serve --confidential` a known or unknown snapshot also carries `"confidential": true` when the
+`--confidential-keep-seconds` bound is 0 or unset, as before, and `{"keep_seconds": N}` for a positive bound; each
+reply's binding carries `{"keep_seconds": N}` (0 unset). `components.preparation` binds both, so `content` and
+`witness` differ from the same server without the flag; without it the field is absent and every digest is as before.
 A reply's binding under the flag leaves out `request`, so no stop string, tool text or other resolved value of the
 caller's is shown; `request_sha256` still binds it, for a caller that holds the request to recompute.
 
@@ -1883,15 +2100,17 @@ Otherwise the body is `{"schema": 1, "state": "unknown", "reason", "instance", "
 `reason` is `pending` (still hashing), `unsupported_path` (the engine attests no supported path: every engine but the
 ones below), `feature_excluded` (with `feature` naming the flag: `--slide`, `--learn`, `--learn-conversations`,
 `--spill-gib`, `--compact-at`, `--compact-memory`, `--cortheon`, `--recall`, `--drafter`, `--mtp-drafts`, `--record`,
-`--glp`, `--vision`, `--tp` above 1, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
-`--embedding-residency` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
+`--glp`, `--vision`, `--speed-up`, `--kv-cache` other than bf16, `--prompt-precision` other than bf16,
+`--embedding-residency` when set, `--variant` when set or `--rope-yarn`), `parked` or `reloading` (an idle-unloaded engine), `files_changed` (a
 text file or the executable, or a checkpoint file the engine stamped, changed after it was opened or stamped) or
 `hash_failed` (a file could not be read; when the binary cannot be opened or the text files cannot be stamped at
 startup, a startup line says why). The engine's facts and the epoch are read under the lock every reload takes, so one
 snapshot never mixes two engines. The snapshot alone does not qualify a response cache.
 
 The supported paths so far are `qwen3_5-2b/cuda/tp1/mlx-q4g64/text`, `qwen3_5-2b/metal/tp1/mlx-q4g64/text`,
-`qwen3_5-9b/metal/tp1/mlx-q4g64/text` and `qwen3_5-27b/metal/tp1/mlx-q4g64/text`. The first is native Qwen3.5-2B
+`qwen3_5-9b/metal/tp1/mlx-q4g64/text`, `qwen3_5-27b/metal/tp1/mlx-q4g64/text`,
+`qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` and `glm5_3-flash/cuda/tp{2,4,8}/exl3-4bpw/text`. An engine at more
+than one rank reads `unsupported_path` unless its path names its world. The first is native Qwen3.5-2B
 on a CUDA build at one rank,
 every module MLX affine 4-bit, text only, with none of the excluded flags. Any other checkpoint, format, backend or
 rank reads `unsupported_path`. Before the weights load, the engine stamps `config.json`, the index, every shard the
@@ -1925,7 +2144,28 @@ watched at the same time takes the engine off the path. A specialization
 built later on demand is made from source text in the binary (`components.binary`). It also binds the OS build, the
 chip, whether it has tensor units and the resolved profile values, then the context window, the stream count, a
 pass's prompt rows, the verify window, whether K/V is paged, the K/V growth step, whether lane copies are on and
-whether the lone path serves a single request.
+whether the lone path serves a single request, plus every compiled pipeline selection (`name` and indirect flag).
+
+The drafted `qwen3_5-27b/metal/tp1/mlx-q4g64/text+dflash2` path admits Qwen3.8-27B on Metal with an attached stock
+`DFlash2` `--drafter` (`--drafter-bits 0` BF16 or `--drafter-bits 4` Q4), while `--drafter` remains `feature_excluded`
+on every other path and engine. Before loading, the engine stamps and later hashes every file in both the target and
+drafter checkpoints (`config.json`, index and shards, rejecting unindexed extra drafter shards). `components.engine`
+additionally binds the resolved DFlash2 config, preparation mode and verification digest, prepared matrix count and
+layout, trimmed vocabulary head shape and spans, tree block size, `TF_Q27_DFLASH_ABSORB_BATCH`, `TF_Q27_DRAFT_SLOTS`,
+`TF_Q27_DFLASH_ADAPTIVE_BLOCK`, `TF_QWEN27_SLOT_RESUME`, `TF_Q27_COPY_ROWS` and suffix copy match policy.
+
+The GLM path is native GLM-5.3-Flash on a CUDA build at 2, 4 or 8 ranks, every rank a process on rank 0's host
+reading rank 0's checkpoint folder, the routed experts EXL3 at 4 whole bits (codebook `mcg`, no `avg_bits`) and the
+rest as stored, the whole backbone, text only, under `--no-drafts`. The engine itself is checked after the load: one
+that holds its MTP head or a drafter (GLM loads its MTP head unless `--no-drafts` is given) reads `feature_excluded` and
+never reads the weights. The format reads no files beside `config.json`, the index and its shards, so those stamps are
+all it has.
+Before the weights load, rank 0 stamps the same files as the 2B; at load every rank sends rank 0 its host's boot id,
+the real path of its checkpoint folder and of a captured cubin set, and its GPU's name, compute capability, driver
+version and SM count. A rank on another host, in another folder or with another captured set takes the engine off the
+path. Rank 0 reads every shard byte once the server is ready, as the 2B does, and `components.engine` binds what the
+2B's binds with the family's facts being the ranks' gathered facts in rank order, the world and the expert width.
+The ranks already refuse to start when their executable, `config.json`, checkpoint or GLM settings differ.
 
 ### Reply binding
 
@@ -1960,11 +2200,72 @@ value. `binding` hashes the field `tensorfold execution binding v1`, then `witne
 no route does that today, since each path that binds nothing runs only under a flag the witness excludes, so `unbound`
 would mean a reply path that skipped the binding by mistake. No response cache reads the binding yet.
 
+### Stall sentinel
+
+`--stall-seconds N` (off by default) watches the engine thread: when one round stays open for N seconds, the engine
+reports unhealthy. `/health` answers 503 `{"status": "unavailable"}`, new model requests are refused with
+`engine_unavailable`, the server logs one line naming the model type, and `/metrics` counts the episode in
+`tensorfold:engine_stalls_total`, which the scrape carries only while the flag is on. When the round ends, health and
+admission come back and the count stays. With `--stall-exit` (which needs `--stall-seconds`) the server then exits
+with status 70, so a service manager restarts it.
+
+A round is one pass of the engine loop: admissions, a burst of short prompts, at most one step of a long prompt and
+one decode round. Idle time is not counted. A family that fills a long prompt in one call holds one round for all of
+it, so N must exceed the slowest prompt call the server takes; 120 or more suits most deployments. An engine without
+the shared lane host refuses the flag by name. Open SSE streams keep their keepalives while a round is stalled:
+`: keepalive` comments on OpenAI streams and `ping` events on Messages, after `TF_SSE_KEEPALIVE_S` silent seconds
+(15 by default).
+
+## Router
+
+[`tensorfold serve --router`](router.md) forwards each model request to the child its `model` field names and
+relays the child's reply unchanged, head and body, as it arrives. It answers these routes itself:
+
+- `GET /health` (and `GET /`), without a key. With keys configured the body is only `{"status": "ok"}`. Without keys
+  it has `status` (`"ok"`), `router` (`true`), `models` (how many it serves), `max_loaded`, `loaded` (an object for
+  each child that is `loading`, `ready` or `stopping`: its `id`, `state` and `requests_in_progress`) and `version`. While the
+  router stops it answers 503 `{"status": "draining", "requests_in_progress": N}` with `Retry-After`, as a server does.
+- `GET /v1/models` (and `/models`) lists every id and alias, loaded or not, each with a boolean `loaded` last. A ready
+  child's entries are its own `/v1/models` entries, with every field a server gives them; the others have `id`,
+  `object`, `created` and `owned_by` only, since the rest is known once the model loads.
+- `GET /api/tags` lists every id and alias, and `GET /api/ps` the ready children, each as `{"name": ID, "model": ID}`,
+  as a server lists its own names. `GET /api/version` gives the router's release.
+
+Its own refusals come in the route's error shape (OpenAI's error object, Anthropic's typed error, or Ollama's
+`{"error": "..."}`), with these codes:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `model_required` | The body names no `model` |
+| 404 | `model_not_found` | No id or alias is that name |
+| 404 | `unsupported_route` | A route the router does not serve in this version, named in the message |
+| 502 | `model_server_failed` | The child exited, or closed the connection, before its reply |
+| 503 | `models_busy` | Every loaded child is busy and `--max-loaded` leaves no room, after 5 minutes; `Retry-After: 10` |
+| 503 | `model_too_large` | The model's memory floor is larger than the machine's memory |
+| 503 | `model_load_failed` | Its child exited while loading; the message has the child's last log line |
+| 503 | `model_load_timeout` | Its child was not ready in time |
+| 503 | `server_restarting` | The router is stopping; `Retry-After: 30` |
+
+A child's own replies, errors included, pass through as the child sent them.
+
+## Request IDs
+
+Every native reply carries an `X-Request-Id` header, a streamed reply in its SSE head. A request with one
+`X-Request-Id` header of 1 to 128 printable ASCII characters and no space gets that value back, and each
+`[tensorfold]` line the server writes while it handles the request, its access line included, ends with
+`request_id=` and the value. Any other value, an empty one, or the header sent twice is ignored, never refused, and
+the reply carries the server's own id: the one [`POST /v1/requests/{id}/cancel`](#cancel-a-request) takes. That is
+the `chatcmpl-`, `cmpl-` or `resp_` id a chat completion, completion or Responses body has; a `/v1/messages`
+request runs as a chat completion and carries that completion's `chatcmpl-` id, not its reply's `msg_` id. Any
+other request gets a new `req_` id of 32 hex digits. Response bodies are unchanged.
+
 ## Cancel a request
 
 `POST /v1/requests/{id}/cancel` (or `/requests/{id}/cancel`) cancels a running or queued request by the id its
-reply carries: a chat completion's `chatcmpl-`, a completion's `cmpl-`, or a Responses `resp_` id. The engine takes
-the same cancel a client disconnect sends, and every other stream's tokens are unchanged. The reply ends well formed
+reply carries: a chat completion's `chatcmpl-`, a completion's `cmpl-`, or a Responses `resp_` id. Unless the
+client sent its own, the reply's `X-Request-Id` header has the id before a stream's first event
+([Request IDs](#request-ids)). The engine takes the same cancel a client disconnect sends, and every other
+stream's tokens are unchanged. The reply ends well formed
 with the tokens it had (none when it was queued): `finish_reason: "cancelled"`, or a Responses `status: "cancelled"`
 in its `response.incomplete` event. A Cortheon turn runs no further rounds. The answer is 200
 `{"id": ..., "object": "request.cancel", "cancelled": true}`, or 404 with the code `request_not_found` when no
@@ -2009,21 +2310,43 @@ carries none of the proxy headers listed there; anyone else gets 403 `loopback_o
 
 ## The Responses API
 
+`tensorfold serve MODEL --responses-strict` enables the stricter Responses policy. It is off by default and applies to
+HTTP and WebSocket turns. With it off, flat `allowed_tools` keeps declared tool order, ignores unknown or nameless
+references, and treats a missing or falsy list as empty. Flat `defer_loading` is ignored, including non-boolean values;
+truthy non-string function-call arguments keep their historical pass-through behavior. Existing function calls keep
+`fc_` item IDs and `arguments` fields. Starting another streamed call immediately completes the preceding call, and
+failed foreground streams are not saved by `store`.
+
+With `--responses-strict`, allowed references set prompt order, deferred tools stay hidden until selected, invalid
+references/lists, non-boolean defer values and non-string function arguments are refused. Streamed calls complete at
+turn finish, failed foreground streams can be stored, and reasoning before a non-assistant item or at history end is
+preserved as an assistant reasoning message. Keep the same flag when replaying a history for exact prompt comparisons.
+Custom tools are selected per request with `type: "custom"`; their `ctc_` items, `input` fields and dedicated events
+are available in either mode. Opaque compaction input and background event replay also work in either mode. Namespace
+tool validation keeps its existing rules. Workspace identity v3 additionally hashes tokenizer configuration; it applies
+only with the opt-in workspace flags and rejects old identity-bound state. It needs no additional Responses flag.
+
 `POST /v1/responses` takes OpenAI's Responses request and runs it as the equivalent chat completion, through the
 same handler and engine path. A response has that chat completion's prompt and tokens (the `tensorfold` block's
 `token_sha` matches), drafts, and equals its `"draft": false` run and its solo run.
 
 - `input` is a string or a list of items: messages (`input_text`, `output_text`, `text` and `refusal` parts, whose
   text or refusal text becomes input text; `input_image` on a server started with `--vision` for a model that reads
-  images; `input_file` with inline PDFs on a server started with `--vision --vision-pdf`), `function_call`,
-  `function_call_output` (its `output` text, or `input_text`, `input_image` and `input_file` parts under the same
+  images; `input_file` with inline PDFs on a server started with `--vision --vision-pdf`), `function_call` and
+  `custom_tool_call` (`call_id`, `name`, and JSON `arguments` or exact string `input`), `function_call_output` and
+  `custom_tool_call_output` (their `output` text, or `input_text`, `input_image` and `input_file` parts under the same
   image and PDF rules), and `reasoning` items with their `content` text, which the template gets back as the next
-  assistant message's `reasoning_content`. `instructions` becomes the system message and is not carried to a later
-  turn.
-- `tools` takes function tools; `tool_choice` takes `none`, `auto`, `required`, a function or `allowed_tools`;
-  `parallel_tool_calls` works as in chat. `namespace` groups are accepted too, one level deep: their function children
-  reach the engine flattened as `<namespace>__<tool>`, and their `function_call` items carry the child's `name` plus
-  the group as `namespace`. A child's own name cannot start with its group's `<namespace>__` prefix.
+  assistant message's `reasoning_content`. Foreign opaque `compaction` items are dropped without dropping the supplied
+  remaining history. `instructions` becomes the system message and is not carried to a later turn.
+- `tools` takes function and client-executed custom tools; `tool_choice` takes `none`, `auto`, `required`, a named
+  function/custom tool or `allowed_tools`, with distinct function/custom namespaces. `parallel_tool_calls` works as
+  in chat. With `--responses-strict`, `defer_loading: true` keeps a tool out of the prompt until a named or allowed reference selects it; an
+  unknown reference gets HTTP 400. Custom `format` accepts `text` or a Lark `grammar` definition and validates its
+  shape; it is model-visible metadata, not the token-grammar enforcement described above.
+  `namespace` groups are accepted too, one level deep: their function children reach the engine flattened as
+  `<namespace>__<tool>`, and their `function_call` items carry the child's `name` plus the group as `namespace`. A
+  child's own name cannot start with its group's `<namespace>__` prefix. A request with a namespace group takes function
+  tools only and refuses `defer_loading`.
 - `max_output_tokens` counts reasoning tokens too. `temperature`, `top_p`, `top_k`, `min_p` and `seed` sample as in
   chat.
 - `reasoning.effort` follows the chat effort rule: unset is the template's default and `none` turns thinking off.
@@ -2035,17 +2358,19 @@ same handler and engine path. A response has that chat completion's prompt and t
   `grammar_budget` pass through.
 
 `output` holds a `reasoning` item (its text as `reasoning_text` content, with an empty `summary`), a `message` with
-`output_text`, and `function_call` items (`call_id`, `name` and JSON `arguments`). A reply cut by the token limit has
-`status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`. `usage` has `input_tokens` (with
-`input_tokens_details.cached_tokens`), `output_tokens` (with `output_tokens_details.reasoning_tokens`) and
-`total_tokens`.
+`output_text`, and `function_call` or `custom_tool_call` items (`call_id`, `name`, and JSON `arguments` or exact custom
+`input`). A reply cut by the token limit has `status: "incomplete"` and
+`incomplete_details.reason: "max_output_tokens"`. `usage` has `input_tokens` (with `input_tokens_details.cached_tokens`),
+`output_tokens` (with `output_tokens_details.reasoning_tokens`) and `total_tokens`.
 
-A stream sends typed events, each with a `sequence_number`: `response.created` and `response.in_progress`; for each
-output item `response.output_item.added`, `response.content_part.added`, its deltas
-(`response.reasoning_text.delta`, `response.output_text.delta` or `response.function_call_arguments.delta`), their
-`.done` events, `response.content_part.done` and `response.output_item.done`; and last `response.completed`,
-`response.incomplete` or `response.failed`. A `return_progress` request also gets `tensorfold.progress` events
-before the first output item ([Prompt progress](#prompt-progress)).
+A stream sends typed events, each with a `sequence_number`: `response.created` and `response.in_progress`; a background
+response waiting on prefill emits `response.prefill` before any output or terminal event; for each output item
+`response.output_item.added`, `response.content_part.added` where the item has content parts, its deltas
+(`response.reasoning_text.delta`, `response.output_text.delta`, `response.function_call_arguments.delta` or
+`response.custom_tool_call_input.delta`), their `.done` events, applicable `response.content_part.done` and
+`response.output_item.done`; and exactly one terminal `response.completed`, `response.incomplete` or `response.failed`.
+A `return_progress` request also gets `tensorfold.progress` events before the first output item
+([Prompt progress](#prompt-progress)).
 
 With `store` true, a finished response is kept in memory (the newest 1,024, up to 256 MiB) before its last event or
 body is sent. `GET /v1/responses/{id}` returns it, `DELETE /v1/responses/{id}` removes it, and
@@ -2077,22 +2402,41 @@ running is refused), and it is kept, evicted and lost on restart as every stored
 
 `POST /v1/responses/{id}/cancel` (or `/responses/{id}/cancel`) cancels a queued or running one. A running reply ends
 as [Cancel a request](#cancel-a-request) ends it, with the text it had; the route waits up to 2 s for that end and
-answers 200 with the response, `status: "cancelled"`. `POST /v1/requests/{id}/cancel` with the same `resp_` id does
-the same. A second cancel answers the cancelled response again, a background response that has already ended
-otherwise answers 400, as does a response not created with `background`, and an unknown id 404.
+answers 200 with the response, `status: "cancelled"`. A second cancel answers the cancelled response again; a
+background response that has already ended otherwise answers 400, as does a response not created with `background`,
+and an unknown id 404. The generic `POST /v1/requests/{id}/cancel` also accepts a queued or running `resp_` id owned
+by its caller, under the admin or direct-loopback rules in [Cancel a request](#cancel-a-request). It answers the
+`request.cancel` acknowledgment immediately, without waiting for a final response. Once the job has left the running
+set it answers 404, including for a stored cancelled response; use the Responses cancel route for its final response.
 `DELETE /v1/responses/{id}` on a running one stops it, and nothing of it is kept.
 
-`background: true` needs `store: true` (the default) and refuses `stream: true`: there is no event stream to start
-or resume (a GET of a background response with `stream=true`, as `starting_after` resumes one, answers 400), so poll
-instead. It is an HTTP request only; a Responses socket refuses it, and a true value that is not a boolean, such as
-`1`, is refused. At most 64 background responses are queued or running at once on a server, 16 for one API key,
-holding 256 MiB of copied requests in all; past those a create answers 429 `background_limit_exceeded` before any
-work starts. Each keeps its request's place under `--max-inflight` until it is stored, and a stop gives it the drain
-window any request in progress gets.
+`background: true` needs `store: true` (the default) and refuses `stream: true` on its POST. A later
+`GET /v1/responses/{id}?stream=true` replays its typed response events as SSE; `starting_after=N` takes the events after
+that sequence number. A queued response has `response.created` before any output event. Each prefill keepalive adds one
+contiguous `response.prefill` to the journal until output, cancellation, deletion or shutdown ends that phase. Replay is a
+snapshot of the journal, not a connection held open for future events. Each journal is capped at 1 MiB, and completed journals share a
+64-response / 64 MiB archive. A truncated journal or an evicted archive answers 410 rather than claiming a complete
+replay; a malformed, repeated or future cursor answers 400. The background POST remains HTTP-only: a Responses socket
+refuses it, and a true value that is not a boolean, such as `1`, is refused. At most 64 background responses are queued
+or running at once on a server, 16 for one API key, holding 256 MiB of copied requests in all; past those a create
+answers 429 `background_limit_exceeded` before any work starts. Each keeps its request's place under `--max-inflight`
+until it is stored, and a stop gives it the drain window any request in progress gets.
 
 Stored responses are the server's, so with API keys only a full or `[admin]` key may create, poll or cancel one; a
 scoped key gets 403 (see [Key scopes](#key-scopes)). A server without keys takes the response's id, 128 random bits,
 as the right to read, cancel or delete it, as it does for `GET` and `DELETE`.
+
+### Input token counts
+
+`POST /v1/responses/input_tokens` (or `/responses/input_tokens`) is OpenAI's input-token count on the native server.
+It takes the body `POST /v1/responses` takes, translates and renders it the same way, generates nothing, and answers
+`{"object": "response.input_tokens", "input_tokens": N}`: N is the prompt that request would prefill, with its
+`instructions`, tools, items, a `previous_response_id`'s stored conversation and image parts. `stream` changes
+nothing, and the body is not written to `TENSORFOLD_REQUEST_LOG`. A body `/v1/responses` refuses gets the same error
+and status, as a JSON reply even when the body asks for a stream, and API keys and [key scopes](#key-scopes) apply as
+they do there. A request whose prompt the run itself rewrites answers 400 naming the flag: one `--compact-at` would
+compact first, whose prompt holds a note the model has not written yet, and one [Cortheon](cortheon.md) would run as
+its turn under `--cortheon`, whose prompt adds Cortheon's program, tools and research.
 
 ### WebSocket mode
 
@@ -2158,8 +2502,9 @@ requires a vision-capable model served with `--vision` (natively GLM-5.3-Flash a
 models answer image blocks with HTTP 400. Thinking is off unless enabled or adaptive. A request without `thinking`
 renders thinking off as before and is never refused for it. Only a `thinking: {"type": "disabled"}` the client sends
 is an explicit off, which returns HTTP 400 when the template cannot honor it (see [Reasoning](#reasoning));
-`/v1/messages/count_tokens` gives the same refusal for the same body, and otherwise counts the prompt
-`/v1/messages` submits.
+`/v1/messages/count_tokens` gives the same thinking refusal for the same body. For text-only input it counts the
+prompt `/v1/messages` submits, including output-format template fields. Image inputs currently count rendered
+placeholders without expanding them into the vision tokens generation uses; this is not the final media-token count.
 A request whose last message is the assistant's continues that message instead of opening a new turn, as Messages'
 prefill does. The reply's `content` holds only the continuation, and `usage.input_tokens` and `count_tokens` count
 the prefilled text as input. Without a `thinking` field, or with `{"type": "disabled"}`, the continuation runs with
@@ -2241,16 +2586,18 @@ model's context window and then dropped; `think` becomes `chat_template_kwargs.e
 `images`, `tool_choice` without `tools`, and non-boolean `stream`/`think` are refused with HTTP 400 naming the field.
 The translated request is forced to carry `return_token_ids: true`.
 
-The reply is newline-delimited JSON (`application/x-ndjson`), not SSE: each chunk is one object. `/api/chat` puts
-text in `message: {"role":"assistant","content":...}`; `/api/generate` puts the same text in `response`. Every line
-carries `model` and an RFC 3339 `created_at`. With `stream: false` there is a single line with `done: true` holding
-the whole answer, `done_reason`, `prompt_eval_count`, `eval_count`, `prompt_eval_duration`, `eval_duration` and
-`token_ids`. With `stream: true` there are `done: false` delta lines followed by one final `done: true` line whose
-content is empty; a stream that fails after it opened ends in an `{"error":"..."}` line instead. Errors before the
-200 head go out in OpenAI's `{"error":{...}}` envelope. Compared with `POST /v1/chat/completions`, the model output
-is flattened from `choices[0].message.content` into `message.content` (or `response`), `created_at` replaces
-`created`, token IDs move from `tensorfold.token_ids` to a top-level `token_ids`, and the framing changes from
-SSE/JSON to NDJSON. Both routes occupy the chat-completions admission group and text kind.
+The reply uses newline-delimited JSON (`application/x-ndjson`). Each line carries `model` and an RFC 3339
+`created_at`. On `/api/chat`, the assistant's text goes in `message.content`, reasoning goes in `message.thinking`,
+and tool calls go in `message.tool_calls`. Each call carries its function name, index and a JSON object of arguments.
+On `/api/generate`, text and reasoning go in the top-level `response` and `thinking` fields.
+
+With `stream: false`, the single `done: true` line contains the whole answer. With `stream: true`, text and thinking
+arrive in `done: false` lines. Tool arguments arriving in fragments are assembled by call index and emitted together
+before the final `done: true` line. Calls with malformed or truncated arguments are omitted. The final line carries
+`done_reason` and any available `prompt_eval_count`, `eval_count`, `prompt_eval_duration`, `eval_duration` and
+`token_ids`. Its content is empty on a stream. A stream that fails after it opens ends in an `{"error":"..."}` line.
+Errors before the HTTP 200 head use OpenAI's `{"error":{...}}` envelope. Both routes occupy the chat-completions
+admission group and text kind.
 
 ```bash
 curl http://127.0.0.1:8080/api/chat -d '{"model":"local-model","messages":[{"role":"user","content":"H"}],"stream":false,"options":{"temperature":0,"num_predict":8,"seed":1234}}'

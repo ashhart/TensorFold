@@ -402,3 +402,33 @@ test "qwen27 memory: a growing taps ring holds the same rows at the same places 
     try std.testing.expectEqual(@as(u32, 48), tap_ring.grownRows(16, 33, 16, 64));
     try std.testing.expectEqual(@as(u32, 64), tap_ring.grownRows(48, 49, 16, 64));
 }
+
+test "qwen27 memory: startup reserve includes mixed-stack and byte-sum prompt stage buffers" {
+    const c27 = config();
+    var c9 = c27;
+    c9.hidden = 4096;
+    c9.intermediate = 12288;
+    c9.layers = 36;
+    c9.heads = 16;
+    c9.kv_heads = 4;
+    c9.k_heads = 16;
+    c9.v_heads = 32;
+    const s27 = memory.quantStageBytes(c27, 512);
+    const s9 = memory.quantStageBytes(c9, 512);
+    try std.testing.expect(s27 >= 512 * 17408 * 2 + 512 * (17408 / 64) * 4);
+    try std.testing.expect(s9 >= 512 * 12288 * 2 + 512 * (12288 / 64) * 4);
+    try std.testing.expect(s27 > s9);
+}
+
+test "qwen27 memory: default keeps main admission bytes and each opt-in adds only its own scratch" {
+    var f = fixture();
+    const base = try memory.runnerBytes(f.config, f.context, f.slots, f.current_rows, f.shared, f.ring, f.planes);
+    try std.testing.expectEqual(base, try f.cost(f.current_rows, f.slots));
+    f.stack_rows = true;
+    const stage = memory.quantStageBytesFor(f.config, f.current_rows, true, false);
+    try std.testing.expectEqual(base + stage, try f.cost(f.current_rows, f.slots));
+    f.five_bytes = true;
+    try std.testing.expectEqual(base + memory.quantStageBytes(f.config, f.current_rows), try f.cost(f.current_rows, f.slots));
+    f.stack_rows = false;
+    try std.testing.expectEqual(base + memory.quantStageBytesFor(f.config, f.current_rows, false, true), try f.cost(f.current_rows, f.slots));
+}

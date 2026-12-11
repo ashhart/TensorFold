@@ -6,7 +6,7 @@ const check = @import("check.zig");
 const G = F.cuda_gpu.Gpu(C);
 const B = G.Storage;
 const D = F.cuda_draw.Drawer(C, @import("lanes"), B);
-const Loader = struct {
+pub const Loader = struct {
     pub const reference = F.device_fixture.cuda_reference;
     pub const node_reference = @import("qwen4").family.node_gate.cuda_reference;
     pub const node_profile = "CUDA scalar nodes and BF16 unnormalized exponentials";
@@ -29,6 +29,7 @@ pub fn execute(gpu: check.Gpu) !void {
     var d = try D.load(&b, 32, 32, 2, C.kernels.sample, C.kernels.torch_argmax);
     var closed = false;
     defer if (!closed) d.close() catch {};
+    try @import("qwen4_hcn_upmix.zig").run(gpu.gpa, &b, Loader{});
     const nodes = try F.node_gate.run(G, read, gpu.gpa, gpu.io, &b, Loader{}, .nodes);
     if (nodes.different != 0) return error.Qwen4NodeMismatch;
     try F.device_gate.Gate(G, D, @import("lanes"), read).runAll(gpu.gpa, gpu.io, &b, Loader{}, &d);

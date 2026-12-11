@@ -78,8 +78,21 @@ pub const DraftRequest = struct {
     }
 };
 
+/// Free and total page counts in a paged KV pool for preemption decisions.
+pub const PoolStats = struct { free_pages: u32, total_pages: u32 };
+
+/// An opaque evicted lane snapshot paired with its SHA-256 content digest and page count.
+pub const SwapHandle = struct { ptr: *anyopaque, digest: [32]u8, pages: u32 };
+
 pub const Committed = struct { ptr: *anyopaque, call: *const fn (*anyopaque) void };
-pub const RoundObserver = struct { ptr: *anyopaque, done: *const fn (*anyopaque, []const []const u32) void };
+pub const RoundObserver = struct {
+    ptr: *anyopaque,
+    done: *const fn (*anyopaque, []const []const u32) void,
+    begin: ?*const fn (*anyopaque, []const *Stream) void = null,
+    abort: ?*const fn (*anyopaque) void = null,
+    publish: ?*const fn (*anyopaque, bool) void = null,
+    committed: ?*const fn (*anyopaque, *Stream, []const u8, usize, []const u32, []const u32) void = null,
+};
 
 pub const Backend = struct {
     proposal_head: ?*const @import("proposal_head.zig").Service = null,
@@ -95,6 +108,8 @@ pub const Backend = struct {
     chunk_invariant: bool = false,
     /// Whether image requests may run a background warm prefill; wrappers preserve the target policy.
     warm_images: bool = true,
+    /// Shared rounds in flight at once (k) with `verify_issue` and `verify_complete`; 1 runs one round at a time.
+    rounds_in_flight: u32 = 1,
     ptr: *anyopaque,
     vtable: *const VTable,
 
@@ -121,6 +136,10 @@ pub const Backend = struct {
         read: *const fn (ptr: *anyopaque, handle: u64) anyerror!u32,
         /// One forward over every window, each row drawn with its stream's sampling at its position.
         verify: *const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void,
+        /// `verify` in two halves, both or neither (stage_rounds.zig): issue starts one, `rounds_in_flight` at most.
+        verify_issue: ?*const fn (ptr: *anyopaque, windows: []const Window) anyerror!void = null,
+        /// The oldest issued verify (these windows) finished into `out`; other rounds' calls may come in between.
+        verify_complete: ?*const fn (ptr: *anyopaque, windows: []const Window, out: []Verified) anyerror!void = null,
         /// Before a verify: false when the stream's caches find no memory for `w`'s rows; it ends with `length`.
         grow: ?*const fn (ptr: *anyopaque, w: Window) bool = null,
         /// Roll each stream's caches back to its kept rows (a prefix count, or a tree's path).
@@ -142,6 +161,8 @@ pub const Backend = struct {
         prepare_features: ?*const fn (ptr: *anyopaque, taps: []const u32) anyerror!void = null,
         /// Cache rows [start, start + count) of the prepared taps, within what `Features` says is held (null: none).
         features: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, start: u64, count: u32) anyerror!Features = null,
+        /// The first prompt position whose taps the target keeps for the stream's first draft, past its last chunk's.
+        prompt_held: ?*const fn (ptr: *anyopaque, s: *Stream) ?u64 = null,
         /// The prompt pass handing `sink` each chunk's tapped rows as it makes them (null: features() after the pass).
         prefill_features: ?*const fn (ptr: *anyopaque, s: *Stream, taps: []const u32, sink: FeatureSink) anyerror!void = null,
         /// The first token's logprob row (the prompt's last row) for a stream with `logprobs`; null: not given.
@@ -170,13 +191,39 @@ pub const Backend = struct {
         pieces: ?*const fn (ptr: *anyopaque, list: []const Piece) anyerror!void = null,
         /// Before a round's `finish` / `join` calls (Config.replay_runs): their shared work in one go.
         finals: ?*const fn (ptr: *anyopaque, streams: []const *Stream) anyerror!void = null,
+        /// Free and total pages in the KV page pool (null: preemption disabled).
+        pool_stats: ?*const fn (ptr: *anyopaque) PoolStats = null,
+        /// Pages currently held on device by `s` (null: preemption disabled).
+        stream_pages: ?*const fn (ptr: *anyopaque, s: *Stream) u32 = null,
+        /// Export `s`'s KV and recurrent state with a SHA-256 digest and free its device pages.
+        evict_lane: ?*const fn (ptr: *anyopaque, s: *Stream) anyerror!SwapHandle = null,
+        /// Verify `swap.digest` and restore `s` onto device pages (consumes `swap` on success; caller drops on error).
+        restore_lane: ?*const fn (ptr: *anyopaque, s: *Stream, swap: SwapHandle) anyerror!void = null,
+        /// Free an unconsumed swap handle (cancelled stream, failed restore, or engine shutdown).
+        drop_swap: ?*const fn (ptr: *anyopaque, swap: SwapHandle) void = null,
     };
 
     /// One stream's prompt rows [start, end) of a round (`save`: the prompt's snapshot right after them).
     pub const Piece = struct { stream: *Stream, start: u64, end: u64, save: bool };
 
-    /// `begin`'s outcome: restored prefix tokens, or a damaged saved entry dropped (the prompt runs from 0).
-    pub const Begun = struct { cached: u64 = 0, damaged: bool = false };
+    /// `begin`'s outcome: restored prefix tokens, damaged (saved entry failed), `why` its miss account (#3686).
+    pub const Begun = struct { cached: u64 = 0, damaged: bool = false, why: ?@import("why.zig").Why = null };
+
+    pub fn canPreempt(b: Backend) bool {
+        return b.vtable.pool_stats != null and b.vtable.stream_pages != null and
+            b.vtable.evict_lane != null and b.vtable.restore_lane != null and b.vtable.drop_swap != null;
+    }
+
+    /// k with the verify pair, else 0; refused by name: half a pair, k = 0, a grow or preemption hook (moves a flier).
+    pub fn stageRounds(b: Backend) !u32 {
+        const issue = b.vtable.verify_issue != null;
+        if (issue != (b.vtable.verify_complete != null)) return error.StageVerifyHalf;
+        if (!issue) return 0;
+        if (b.rounds_in_flight == 0) return error.StageVerifyDepth;
+        if (b.vtable.grow != null or b.canPreempt()) return error.StageVerifyGrow;
+        if (comptime @import("profile").round_attribution.enabled) if (b.rounds_in_flight > 1) return error.StageVerifyAttribution;
+        return b.rounds_in_flight;
+    }
 
     pub fn pieces(b: Backend) bool {
         return b.vtable.begin != null and b.vtable.piece != null and b.vtable.finish != null;
@@ -240,6 +287,7 @@ pub const Backend = struct {
 /// Where the round loop reads time: the depth rule's costs and a shared round's overhead.
 pub const Mark = enum { cost, overhead };
 
+pub const PolicyMark = enum { round, verify, commit, done };
 pub const Clock = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -250,8 +298,12 @@ pub const Clock = struct {
         host_ns: ?*const fn (ptr: *anyopaque) i128 = null,
         /// The optional host reader can be called by independent grammar workers.
         parallel_host_ns: bool = false,
+        policy: ?*const fn (*anyopaque, PolicyMark, u64) void = null,
     };
 
+    pub fn policy(c: Clock, mark: PolicyMark, key: u64) void {
+        if (c.vtable.policy) |read| read(c.ptr, mark, key);
+    }
     pub fn start(c: Clock) void {
         c.vtable.start(c.ptr);
     }

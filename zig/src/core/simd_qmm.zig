@@ -48,14 +48,14 @@ pub const half_chunks = 8;
 
 pub const Pipelines = struct {
     mma: [s_values.len][nt_values.len][2]?mtl.Pipeline,
-    /// tf_sq_mmh at 8 chunks: tf_sq_mma's bits through half operands where tf_sq_fits allows.
+    /// tf_sq_mmh at 8 chunks: tf_sq_mma's bits through half operands where tf_sq_prep_h allows.
     half: [nt_values.len][2]mtl.Pipeline,
-    fits: mtl.Pipeline,
     /// tf_sq_prep_s and tf_sq_prep_h: X's group sums, and with them its halves, for the tiles that read them.
     prep: [2]mtl.Pipeline,
     scalar: [s_values.len][2][max_scalar_rows]mtl.Pipeline,
     paired: mtl.Pipeline, // tf_sq_mmp_16_4_2_2: the shapes `pairs` takes
     paired_sums: mtl.Pipeline, // tf_sq_mmx_16_4_2_2: the same with tf_sq_prep_s's sums
+    paired_half: mtl.Pipeline, // tf_sq_mmxh_16_4_2_2: chunk pairs through half operands where tf_sq_fits allows
 
     pub fn load(device: mtl.Device) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -74,21 +74,21 @@ pub const Pipelines = struct {
         inline for (nt_values, 0..) |nt, ti| inline for (.{ 1, 2 }, 0..) |rt, ri| {
             p.half[ti][ri] = try mtl.Pipeline.init(device, lib, std.fmt.comptimePrint("tf_sq_mmh_{d}_{d}_{d}", .{ half_chunks, nt, rt }), false);
         };
-        p.fits = try mtl.Pipeline.init(device, lib, "tf_sq_fits", false);
         p.prep = .{ try mtl.Pipeline.init(device, lib, "tf_sq_prep_s", false), try mtl.Pipeline.init(device, lib, "tf_sq_prep_h", false) };
         p.paired = try mtl.Pipeline.init(device, lib, "tf_sq_mmp_16_4_2_2", false);
         p.paired_sums = try mtl.Pipeline.init(device, lib, "tf_sq_mmx_16_4_2_2", false);
+        p.paired_half = try mtl.Pipeline.init(device, lib, "tf_sq_mmxh_16_4_2_2", false);
         return p;
     }
 
     pub fn deinit(p: *Pipelines) void {
         for (p.mma) |a| for (a) |b| for (b) |x| if (x) |y| y.deinit();
         for (p.half) |a| for (a) |x| x.deinit();
-        p.fits.deinit();
         for (p.prep) |x| x.deinit();
         for (p.scalar) |a| for (a) |b| for (b) |x| x.deinit();
         p.paired.deinit();
         p.paired_sums.deinit();
+        p.paired_half.deinit();
     }
 };
 
@@ -149,33 +149,53 @@ pub fn callSumsAt(p: *const Pipelines, n: usize, k: usize, rows: usize) !?Call {
     return c;
 }
 
+/// `c` through half operands where tf_sq_fits allows, or null where `c` isn't the chunk-pair tiles.
+pub fn callPairedHalf(p: *const Pipelines, c: Call) ?Call {
+    if (!c.paired or p.paired_half.maxThreads() < c.threads) return null;
+    var h = c;
+    h.pipeline = p.paired_half;
+    return h;
+}
+
+/// tf_sq_mmxh at any row count, its tiles as at 16 rows (the contract's small shapes); null where `n` takes no pairs.
+pub fn callPairedHalfAt(p: *const Pipelines, n: usize, k: usize, rows: usize) !?Call {
+    var c = callPairedHalf(p, try call(p, n, k, @max(rows, 16), false, true, 0)) orelse return null;
+    c.args.r = @intCast(rows);
+    c.groups.height = (rows + 15) / 16;
+    return c;
+}
+
 /// Bytes of tf_sq_prep's output for `rows` rows of `k` inputs: sums (rows padded to pairs, 16 bytes), then halves.
 pub fn prepBytes(k: usize, rows: usize, halves: bool) usize {
     const pairs_ = (rows + 1) / 2 * 2;
     return (pairs_ * (k / 64) + 3) / 4 * 16 + if (halves) pairs_ * k * 2 else 0;
 }
 
-/// Writes x's group sums by the tiles' tree into `out` and, with `halves`, x as half, two rows interleaved.
-pub fn encodePrep(e: mtl.ComputeEncoder, p: *const Pipelines, k: usize, rows: usize, halves: bool, x: mtl.Buffer, x_off: usize, out: mtl.Buffer, out_off: usize) void {
-    e.setPipeline(p.prep[@intFromBool(halves)]);
+/// Unscaled fp32 scale word (4096.0 = 2^12) stored in FL for tests/controls that force unscaled half inputs.
+pub const unscaled_scale_word: u32 = 0x4580_0000;
+
+/// Writes x's group sums by the tiles' tree into `out` via tf_sq_prep_s.
+pub fn encodePrep(e: mtl.ComputeEncoder, p: *const Pipelines, k: usize, rows: usize, x: mtl.Buffer, x_off: usize, out: mtl.Buffer, out_off: usize) void {
+    e.setPipeline(p.prep[0]);
     e.setBuffer(x, x_off, 0);
     e.setValue(Args{ .k = @intCast(k), .n = 0, .r = @intCast(rows) }, 4);
     e.setBuffer(out, out_off, 7);
     e.dispatchGroups(.{ .width = k / 64, .height = (rows + 31) / 32 }, .{ .width = 32 });
 }
 
-/// tf_sq_fits's words for `rows` rows of `k` inputs: one u32 a 16-row tile and 64-input group.
-pub fn fitsBytes(k: usize, rows: usize) usize {
-    return (rows + 15) / 16 * (k / 64) * 4;
-}
-
-/// Writes tf_sq_fits's words for x's rows into `flags`; a tile's word is 1 when every input is zero or a normal half.
-pub fn encodeFits(e: mtl.ComputeEncoder, p: *const Pipelines, k: usize, rows: usize, x: mtl.Buffer, x_off: usize, flags: mtl.Buffer, flags_off: usize) void {
-    e.setPipeline(p.fits);
+/// Writes group sums, per-tile 2^e scaled half X, and FL scale words via tf_sq_prep_h.
+pub fn encodePrepHalf(e: mtl.ComputeEncoder, p: *const Pipelines, k: usize, rows: usize, x: mtl.Buffer, x_off: usize, flags: mtl.Buffer, flags_off: usize, out: mtl.Buffer, out_off: usize) void {
+    e.setPipeline(p.prep[1]);
     e.setBuffer(x, x_off, 0);
     e.setValue(Args{ .k = @intCast(k), .n = 0, .r = @intCast(rows) }, 4);
     e.setBuffer(flags, flags_off, 6);
-    e.dispatchGroups(.{ .width = k / 64, .height = (rows + 15) / 16 }, .{ .width = 32 });
+    e.setBuffer(out, out_off, 7);
+    e.dispatchGroups(.{ .width = k / 64, .height = (rows + 31) / 32 }, .{ .width = 32 });
+}
+
+/// FL words for `rows` of `k`: one u32 sc multiplier (0: fp32 fallback) a 16-row tile and 64-input group.
+pub fn fitsBytes(k: usize, rows: usize) usize {
+    return (rows + 15) / 16 * (k / 64) * 4;
 }
 
 /// A checkpoint's [n, k] matrix: words [n][k/8], scales and biases [n][k/64] bf16, at byte offsets.
@@ -216,10 +236,12 @@ pub fn halfExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
     var prng = std.Random.DefaultPrng.init(0x51d_0003);
     const xs = x.slice(u16, rows * m.k);
     for (xs) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
-    // planted in groups 1-3: past half's range (2^20), below its normals (2^-20), a half subnormal (2^-15)
-    for ([_]u16{ 0x4980, 0x3580, 0x3800 }, 0..) |v, i| xs[(3 + 5 * i) * m.k + 64 * (i + 1) + 7] = v;
+    // planted in groups 1-3: overflows half (2^20), below 2^20 shift (2^-62), shifted-exact (2^-20)
+    for ([_]u16{ 0x4980, 0x2080, 0x3580 }, 0..) |v, i| xs[(3 + 5 * i) * m.k + 64 * (i + 1) + 7] = v;
     const flags = try device.buffer(fitsBytes(m.k, rows), mtl.ResourceOptions.shared);
     defer flags.deinit();
+    const flags8 = try device.buffer(fitsBytes(m.k, 8), mtl.ResourceOptions.shared);
+    defer flags8.deinit();
     const prep = try device.buffer(prepBytes(m.k, rows, true), mtl.ResourceOptions.shared);
     defer prep.deinit();
     const prep8 = try device.buffer(prepBytes(m.k, 8, true), mtl.ResourceOptions.shared);
@@ -231,13 +253,12 @@ pub fn halfExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
     defer queue.deinit();
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
-    encodeFits(e, p, m.k, rows, x, 0, flags, 0);
-    encodePrep(e, p, m.k, rows, true, x, 0, prep, 0);
-    encodePrep(e, p, m.k, 8, true, x, 0, prep8, 0);
+    encodePrepHalf(e, p, m.k, rows, x, 0, flags, 0, prep, 0);
+    encodePrepHalf(e, p, m.k, 8, x, 0, flags8, 0, prep8, 0);
     e.barrier();
     encode(e, try call(p, m.n, m.k, rows, false, false, 0), m, x, 0, outs[0], 0);
     encodeHalf(e, (try callHalf(p, m.n, m.k, rows, 0)).?, m, x, 0, outs[1], 0, flags, 0, prep, 0);
-    encodeHalf(e, (try callHalf(p, m.n, m.k, 8, 0)).?, m, x, 0, outs[2], 0, flags, 0, prep8, 0); // 8-row tiles read the 16-row words
+    encodeHalf(e, (try callHalf(p, m.n, m.k, 8, 0)).?, m, x, 0, outs[2], 0, flags8, 0, prep8, 0);
     e.end();
     cb.commit();
     cb.wait();
@@ -251,41 +272,66 @@ pub fn halfExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
 
 /// Whether chunk pairs give tf_sq_mma's bits for `m` (16 rows each way); false where `pairs` never takes it.
 pub fn pairedExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
-    return pairCheck(p, device, m, false);
+    return pairCheck(p, device, m, .plain);
 }
 
 /// Whether chunk pairs on tf_sq_prep_s's sums give tf_sq_mma's bits for `m` (17 rows: a pad row in the prepass).
 pub fn summedExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
-    return pairCheck(p, device, m, true);
+    return pairCheck(p, device, m, .sums);
 }
 
-fn pairCheck(p: *const Pipelines, device: mtl.Device, m: Matrix, sums: bool) !bool {
+/// Whether chunk pairs through half operands give tf_sq_mma's bits for `m` at 17 rows, normal half and planted inputs.
+pub fn pairedHalfExact(p: *const Pipelines, device: mtl.Device, m: Matrix) !bool {
+    return pairCheck(p, device, m, .half);
+}
+
+const PairMode = enum { plain, sums, half };
+
+fn pairCheck(p: *const Pipelines, device: mtl.Device, m: Matrix, mode: PairMode) !bool {
     if (!pairs(m.n, 2, splits(m.n))) return false;
-    const rows: usize = if (sums) 17 else 16;
+    const rows: usize = if (mode == .plain) 16 else 17;
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const x = try device.buffer(rows * m.k * 2, mtl.ResourceOptions.shared);
     defer x.deinit();
     var prng = std.Random.DefaultPrng.init(0x51d_0002);
-    for (x.slice(u16, rows * m.k)) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
+    const xs = x.slice(u16, rows * m.k);
+    for (xs) |*v| v.* = @truncate(@as(u32, @bitCast(prng.random().float(f32) * 2 - 1)) >> 16);
+    if (mode == .half) for ([_]u16{ 0x4980, 0x2080, 0x3580 }, 0..) |v, i| {
+        xs[(3 + 5 * i) * m.k + (64 * (i + 1) + 7) % m.k] = v;
+    };
     var outs: [2]mtl.Buffer = undefined;
     for (&outs) |*o| o.* = try device.buffer(rows * m.n * 2, mtl.ResourceOptions.shared);
     defer for (outs) |o| o.deinit();
-    const prep = try device.buffer(prepBytes(m.k, rows, false), mtl.ResourceOptions.shared);
+    const flags = try device.buffer(fitsBytes(m.k, rows), mtl.ResourceOptions.shared);
+    defer flags.deinit();
+    const prep = try device.buffer(prepBytes(m.k, rows, mode == .half), mtl.ResourceOptions.shared);
     defer prep.deinit();
     const tiles_ = try call(p, m.n, m.k, rows, false, false, 0);
     const c = try call(p, m.n, m.k, rows, false, true, 0);
-    const summed = if (sums) callSums(p, c) orelse return false else c;
+    const target = switch (mode) {
+        .plain => c,
+        .sums => callSums(p, c) orelse return false,
+        .half => callPairedHalf(p, c) orelse return false,
+    };
     const queue = try device.queue();
     defer queue.deinit();
     const cb = queue.commandBuffer();
     const e = cb.compute(.serial);
     encode(e, tiles_, m, x, 0, outs[0], 0);
-    if (sums) {
-        encodePrep(e, p, m.k, rows, false, x, 0, prep, 0);
-        e.barrier();
-        encodeSums(e, summed, m, x, 0, outs[1], 0, prep, 0);
-    } else encode(e, c, m, x, 0, outs[1], 0);
+    switch (mode) {
+        .plain => encode(e, target, m, x, 0, outs[1], 0),
+        .sums => {
+            encodePrep(e, p, m.k, rows, x, 0, prep, 0);
+            e.barrier();
+            encodeSums(e, target, m, x, 0, outs[1], 0, prep, 0);
+        },
+        .half => {
+            encodePrepHalf(e, p, m.k, rows, x, 0, flags, 0, prep, 0);
+            e.barrier();
+            encodeHalf(e, target, m, x, 0, outs[1], 0, flags, 0, prep, 0);
+        },
+    }
     e.end();
     cb.commit();
     cb.wait();

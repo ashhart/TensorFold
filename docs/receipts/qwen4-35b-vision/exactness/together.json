@@ -1,0 +1,74 @@
+[
+ {
+  "file": "p1_sign_small_square.jpg",
+  "temperature": 0.0,
+  "alone": "3ac30676bcfa7c7a07449f85b0c5ffc043ff29de970b0e8bf3a869f25784c4b3",
+  "together": "3ac30676bcfa7c7a07449f85b0c5ffc043ff29de970b0e8bf3a869f25784c4b3",
+  "equal": true,
+  "seconds_together": 2.7631661891937256,
+  "wall": 4.721950054168701
+ },
+ {
+  "file": "p3_cat.webp",
+  "temperature": 0.0,
+  "alone": "eb5d801ba1621a6ed8931a69cd995c888cf3bf32eb3b3bec408bba425d74ce4c",
+  "together": "eb5d801ba1621a6ed8931a69cd995c888cf3bf32eb3b3bec408bba425d74ce4c",
+  "equal": true,
+  "seconds_together": 3.386340856552124,
+  "wall": 4.722014904022217
+ },
+ {
+  "file": "p6_bridge_wide.jpg",
+  "temperature": 0.0,
+  "alone": "e88e2e400f2dfbac0c5d461749d78173d669af4058b50cff7d5cde81859dc396",
+  "together": "e88e2e400f2dfbac0c5d461749d78173d669af4058b50cff7d5cde81859dc396",
+  "equal": true,
+  "seconds_together": 4.003154039382935,
+  "wall": 4.7220189571380615
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 0.0,
+  "alone": "8c47bdb72b65f8298530e83278cd7581e1e64478c58e5f5612804644fb3c8ce0",
+  "together": "8c47bdb72b65f8298530e83278cd7581e1e64478c58e5f5612804644fb3c8ce0",
+  "equal": true,
+  "seconds_together": 4.716306447982788,
+  "wall": 4.722020864486694
+ },
+ {
+  "file": "p1_sign_small_square.jpg",
+  "temperature": 1.0,
+  "alone": "e5fad9947e5ba68156bafe5e4f934db09a5b3508b9acc02c4514a7a5f214e572",
+  "together": "e5fad9947e5ba68156bafe5e4f934db09a5b3508b9acc02c4514a7a5f214e572",
+  "equal": true,
+  "seconds_together": 3.9952359199523926,
+  "wall": 5.008708238601685
+ },
+ {
+  "file": "p3_cat.webp",
+  "temperature": 1.0,
+  "alone": "56304a65f7fb61b142ccd1564f9bd544ff8c92e601ca0a1b6a5d2b0e81df8ac4",
+  "together": "56304a65f7fb61b142ccd1564f9bd544ff8c92e601ca0a1b6a5d2b0e81df8ac4",
+  "equal": true,
+  "seconds_together": 4.998208284378052,
+  "wall": 5.009013652801514
+ },
+ {
+  "file": "p6_bridge_wide.jpg",
+  "temperature": 1.0,
+  "alone": "1ac562bab753854ada68d1e4a3026248eb5c2a6d23943065302fd2e6e32f2514",
+  "together": "1ac562bab753854ada68d1e4a3026248eb5c2a6d23943065302fd2e6e32f2514",
+  "equal": true,
+  "seconds_together": 3.603576183319092,
+  "wall": 5.009035587310791
+ },
+ {
+  "file": "v1_duckling_10s.webm",
+  "temperature": 1.0,
+  "alone": "046a370aad780c76a617cbb7b2d7f89700b77b13df49ef028b086b8401d6f0eb",
+  "together": "046a370aad780c76a617cbb7b2d7f89700b77b13df49ef028b086b8401d6f0eb",
+  "equal": true,
+  "seconds_together": 3.150545835494995,
+  "wall": 5.009038686752319
+ }
+]

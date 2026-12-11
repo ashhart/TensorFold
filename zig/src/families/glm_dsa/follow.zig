@@ -8,6 +8,7 @@ const R = @import("gpu.zig").max_rows;
 pub const Kind = enum(u32) { begin = 1, chunk, window, keep, draft, release, save, restore, drop };
 
 fn send(e: *Engine, kind: Kind) !void {
+    if (e.pair.solo) return;
     try e.pair.send(@backingInt(kind), e.words.items);
 }
 

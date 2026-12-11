@@ -128,14 +128,14 @@ pub const Head = struct {
     }
 
     /// This head's launches on `s`: the engine's library and arena, and the activation kind.
-    fn ops(m: *const view.Model, lib: *const hip.Launcher, s: hip.abi.Stream, arena: *hip.Arena) Ops {
-        return .{ .l = lib, .bf16 = m.act == .bf16, .stream = s, .arena = arena };
+    fn ops(m: *const view.Model, lib: *const hip.Launcher, s: hip.abi.Stream, arena: *hip.Arena, tap: ?hip.ops.RouteTap) Ops {
+        return .{ .l = lib, .bf16 = m.act == .bf16, .stream = s, .arena = arena, .route_tap = tap };
     }
 
     /// The arena a batch of `cap` chains takes at full depth, counted on the counting stream.
     fn scratch(h: *Head, lib: *const hip.Launcher, m: *const view.Model) !usize {
         var arena = hip.Arena.counting();
-        const o: Ops = ops(m, lib, hip.counting, &arena);
+        const o: Ops = ops(m, lib, hip.counting, &arena, null);
         try h.steps(o, m, h.draft_head, h.cap, max_depth, true);
         return arena.peak;
     }
@@ -171,12 +171,16 @@ pub const Head = struct {
 
     /// Every job's chain, `cap` at a time, up to `depth` drafts each, cut after a draft under `stop_under` (0: never).
     pub fn chains(h: *Head, lib: *const hip.Launcher, stream: hip.Stream, m: *const view.Model, jobs: []Job, graphs: bool) !void {
-        var at: usize = 0;
-        while (at < jobs.len) : (at += h.cap) try h.batch(lib, stream, m, jobs[at..][0..@min(h.cap, jobs.len - at)], graphs);
+        return h.chainsTapped(lib, stream, m, jobs, graphs, null);
     }
 
-    fn batch(h: *Head, lib: *const hip.Launcher, stream: hip.Stream, m: *const view.Model, jobs: []Job, graphs: bool) !void {
-        const o: Ops = ops(m, lib, stream.handle, &h.arena);
+    pub fn chainsTapped(h: *Head, lib: *const hip.Launcher, stream: hip.Stream, m: *const view.Model, jobs: []Job, graphs: bool, tap: ?hip.ops.RouteTap) !void {
+        var at: usize = 0;
+        while (at < jobs.len) : (at += h.cap) try h.batch(lib, stream, m, jobs[at..][0..@min(h.cap, jobs.len - at)], graphs and tap == null, tap);
+    }
+
+    fn batch(h: *Head, lib: *const hip.Launcher, stream: hip.Stream, m: *const view.Model, jobs: []Job, graphs: bool, tap: ?hip.ops.RouteTap) !void {
+        const o: Ops = ops(m, lib, stream.handle, &h.arena, tap);
         h.arena.reset();
         const rows = jobs.len;
         const at = h.layout();

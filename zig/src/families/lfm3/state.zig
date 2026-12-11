@@ -127,6 +127,8 @@ pub const Scratch = struct {
     pl: mtl.Buffer,
     po: mtl.Buffer,
     attention_risk: mtl.Buffer,
+    repair_exp: ?mtl.Buffer = null,
+    repair_flags: ?mtl.Buffer = null,
     gate: mtl.Buffer,
     up: mtl.Buffer,
     act: mtl.Buffer,
@@ -135,6 +137,8 @@ pub const Scratch = struct {
     binned_sums: ?mtl.Buffer = null,
     binned_meta: ?mtl.Buffer = null,
     logits: mtl.Buffer,
+    /// Each head row's greedy pick and nonfinite flag (u32 pairs), from a forward whose head takes every row.
+    best: mtl.Buffer,
     snapshots: [c.layers]?mtl.Buffer = @splat(null),
 
     pub fn init(gpa: std.mem.Allocator, device: mtl.Device, layer_types: *const [c.layers]c.LayerType, rows: usize) !Scratch {
@@ -162,6 +166,8 @@ pub const Scratch = struct {
         const logits_bytes = logit_rows * c.vocab * 2;
         out.po = try mem.alloc(@max(partials * c.head_dim * 4, logits_bytes));
         out.attention_risk = try mem.alloc(partials * @sizeOf(u32));
+        out.repair_exp = null;
+        out.repair_flags = null;
         inline for (.{ "gate", "up", "act" }) |name| @field(out, name) = try mem.alloc(rows * c.intermediate * 2);
         comptime std.debug.assert(c.intermediate >= 3 * c.hidden);
         out.bcx = out.act; // Mixer input expires before the FFN activation writes this storage.
@@ -170,10 +176,18 @@ pub const Scratch = struct {
         out.binned_meta = null;
         out.head_gate = try mem.alloc(rows * c.query_heads * 2);
         out.logits = out.po; // Attention partials expire before the final head writes logits.
+        out.best = try mem.alloc(logit_rows * 2 * 4);
         for (&out.snapshots, layer_types) |*s, kind| if (kind == .conv) { // a recorded window's rows, or a prompt call's last row
             s.* = try mem.alloc(logit_rows * conv_bytes);
         };
         return out;
+    }
+
+    pub fn prepareRangeRepair(self: *Scratch) !void {
+        const slice_rows: usize = @min(self.rows, attn_slice);
+        const partials = slice_rows * c.query_heads * chunks;
+        if (self.repair_exp == null) self.repair_exp = try self.memory.alloc(partials * c.head_dim * @sizeOf(i32));
+        if (self.repair_flags == null) self.repair_flags = try self.memory.alloc(slice_rows * c.query_heads * @sizeOf(u32));
     }
 
     pub fn prepareSharedConv(self: *Scratch) !void {

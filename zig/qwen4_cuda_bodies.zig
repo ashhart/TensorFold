@@ -12,7 +12,7 @@ const probes = @import("tests/cuda/contract_weight_only.zig");
 const Storage = family.cuda_storage.Backend(cuda);
 const Placed = family.device_weights.Placed(Storage);
 export fn qwen4CudaBodiesLoad(out: *api.Kernels, driver: *const cuda.Driver, image: [*]const u8, len: usize) bool {
-    out.* = api.Kernels.load(driver, image[0..len], true) catch return false;
+    out.* = api.Kernels.loadWithOptions(driver, image[0..len], true, .{ .fast = true, .fused_argmax = true }) catch return false;
     return true;
 }
 export fn qwen4CudaBodiesContract(case: *probes.Case) bool {
@@ -321,4 +321,9 @@ export fn qwen4CudaNodeCapture(io: *const std.Io, b: *Storage, images: *const Cu
     const result = family.node_gate.runRows(CudaGpu, readCuda, gpa, io.*, b, loader, &ids, reference, .nodes) catch
         return false;
     return result.different == 0;
+}
+
+export fn qwen4CudaFastProjectionChecks(gpu: *const @import("tests/cuda/check.zig").Gpu) bool {
+    @import("tests/cuda/contract_weight_only_fast.zig").run(gpu.*) catch return false;
+    return true;
 }

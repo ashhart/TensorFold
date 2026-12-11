@@ -3,7 +3,7 @@
 For opt-in phase timings from native entry to the first completed reply, see the [startup receipt](startup-receipt.md).
 
 The native engine serves `TensorFold/Qwen3.8-27B-MLX-4bit` on Metal, qualified on M5 Max and M3 Ultra, from
-`zig/src/families/qwen27/`. It drafts with DFlash2 (`zig/src/families/qwen27/dflash/`) when `--drafter` names
+`zig/src/families/qwen27/`. It drafts with DFlash2 (`zig/src/families/dflash/`) when `--drafter` names
 the drafter, or by itself when the cache holds `z-lab/Qwen3.8-27B-DFlash2`; `--drafter none` serves without it.
 The model's MTP head drafts with `--mtp-drafts` on M1 to M4 (below); without a drafter or the MTP head it decodes
 plain.
@@ -198,7 +198,9 @@ The lane switch accepts only 0 or 1; the copy switch accepts only 0 or 1. Invali
 ## Weights other than 4-bit
 
 The M5 lane kernels accept MLX affine 2-, 3-, 4-, 5-, 6- and 8-bit projections in groups of 64.
-The 4- and 8-bit paths read stored code tiles directly; the other widths expand their codes without changing values.
+The 4-bit path reads stored code tiles directly; the other widths expand their codes without changing values.
+The 8-bit group-64 path takes the register-direct kernel on words put in its order at load, at the K split and with
+the output bytes of the tile reader it replaces.
 The 8-bit group-64 path also reuses the input producer's ordered FP32 group sums.
 Mixed-width stacks keep separate calls where a fused projection needs one width. Examples include
 `TensorFold/Qwen3.8-27B-oQ2` and `TensorFold/Qwen3.8-27B-oQ4`.
@@ -220,8 +222,9 @@ The remaining 8-bit prompt rate is 40–41% of 4-bit's, against a stored-weight 
 Dense projections still dominate its split-buffer profile, so weight size alone does not explain the prompt gap.
 Decode here is a regression check; the two changes were measured together.
 
-The packed row readers on Apple Silicon and the CUDA readers cover MLX affine 2/3/4/5/6/8-bit projections
-with groups of 32/64/128, including mixed layers. CUDA also reads [EXL3 packs](#exl3-checkpoints-experimental).
+The packed row readers on Apple Silicon cover MLX affine 2/3/4/5/6/8-bit projections with groups of 32/64/128,
+including mixed layers. CUDA admits those bit widths at group 64 and also reads
+[EXL3 packs](#exl3-checkpoints-experimental).
 A fused projection keeps its members separate where their bit width or group size differs. Unsupported formats
 and tied embedding heads are refused from `config.json` before weight downloads and again at load; loaded
 projections must also be covered by the selected decoder. `--lane-kernels on` requires M5 tensor units and
@@ -284,6 +287,14 @@ using the MLX affine 4-bit/group-64 or NVIDIA ModelOpt NVFP4 checkpoint. The dev
 Use `-Dsm=110` for developmental validation, where MLX text and PNG requests have been exercised.
 
 The SM110 Qwen loader refuses `--slide`, DSpine `--drafter`, `TF_DSPINE_WINDOW`, `--kv-cache fp8`, `--prompt-precision int8`, `--rope-yarn`, `TF_QWEN_KV_PAGES`, `TF_QWEN_KV_PAGES_ALL=1`, `TF_QWEN_KV_SHARE`, `TF_QWEN_REQUEST_STARTS=1`, `TF_QWEN_KV_PAGE_TEST`, `TF_QWEN_KEEP_LATE=1`, `TF_NO_TREES` and `TF_DRAFT_NODES` when they would change the default serving path. Their other-GPU behavior is unchanged. Unset or explicit off values for the `TF_QWEN_*` switches keep the default path; `TF_NO_TREES` and `TF_DRAFT_NODES` must be unset.
+
+### Native engine on sm_70
+
+Build the Volta product server with CUDA 12.x (`zig build -Dgpu=sm_70 -Dnvcc=/usr/local/cuda-12.9/bin/nvcc`; CUDA 13.x dropped `sm_70`). It serves dense Qwen3.5-family MLX affine 4-bit/group-64 text checkpoints (qualified on `mlx-community/Qwen3.5-2B-MLX-4bit` and `TensorFold/Qwen3.8-27B-MLX-4bit`) on one GPU with BF16 KV and optional DFlash2 (`z-lab/Qwen3.8-27B-DFlash2`), using `mma.sync.aligned.m8n8k4` kernels with per-row power-of-two scaling and FP32 accumulation (`qmm_volta.cu`, `qwen35_attn_volta.cuh`, `prefill_attention_volta.cuh`).
+
+Those kernels round activations and attention probabilities to FP16, where every other GPU keeps BF16, so a Volta run's tokens can differ from another GPU's. Set `TF_CUDA_VOLTA_FP16=1` to serve on `sm_70`; without it the server refuses at startup and names the setting.
+
+Remaining limitations are refused explicitly at build or startup: CUDA 13.x or mixed `sm_70,110` builds, other model families, multi-GPU (`--tp` / `--rank`), `--vision`, `--precision full`, `--kv-cache fp8`, `--prompt-precision int8`, `--mtp-drafts`, `--slide`, DSpine drafters, `--rope-yarn`, NVFP4/FP8/EXL3/TFQ/MoE checkpoints, and non-default KV-paging or tree-override switches (`TF_QWEN_KV_*`, `TF_NO_TREES`, `TF_DRAFT_NODES`). Release archives do not add `sm_70`.
 
 On CUDA the 27B serves NVFP4 and EXL3 checkpoints, and the MLX 4-bit checkpoint as the portable option: the same
 files a Mac serves, and the only format two ranks read. `tensorfold serve` loads the checkpoint you name; it picks
@@ -554,3 +565,36 @@ a repeating client's next question with the same system prompt and tools resumes
 none, since its resume point already sits at the previous reply's end. Raw-token prompts carry no starts and are
 unchanged, and SenseNova-Loop checkpoints, which the same Metal host serves, keep main's plan with the switch on.
 Replies are token-identical to a fresh cache-off pass, greedy and seeded, with and without DFlash2 (#3617).
+
+## Kindling AI EXLR8 bit235
+
+The manifest-based loader reads `kindlingai/qwen3.8-27b-exlr8-bit235` at revision
+`f107b46b49451e785425f5bc4eee62289b5d5a1e`. Thanks to @kindlingai for the EXLR8 format
+and published weights. `manifests/exlr8-manifest-bit235.json` selects the k2/k3 PMCGX matrices
+in `dense/`; ordinary BF16 tensors, the untied head and MTP payload retain their stored values.
+The loader does not apply the model card's optional int4 head or affine MTP conversion.
+
+Metal and CUDA use the existing Qwen graph and core EXLR8 fused projections. `--mtp-drafts 3`
+uses the raw BF16 MTP head, including on tensor-unit Macs for this release. Metal MTP still
+requires `TF_QWEN27_METAL_KV_PAGES=0`. Images use the existing Qwen-VL tower and the
+`dense/exlr8-extra-vision.safetensors` file. This profile requires one GPU; Metal Myelin and
+explicit CUDA embedding-residency or prompt-INT8 overrides are refused by name.
+
+Host placement and portable decoder checks are separate from device qualification. Full
+checkpoint loads, compiler resources, greedy repeatability, drafted/plain equality and images
+still require GB10 and M5 Ultra receipts. The original checkpoint routes retain their existing
+loaders and projection arithmetic. No 24 GB memory or throughput claim is made for this path.
+
+For exact comparison with `tf-exlr8-dump`, build `tf-qwen27-exlr8-pack-dump`. It accepts the
+model directory followed by pairs of canonical family tensor names and FP32 output filenames.
+It materializes the original compressed bytes and scales in the same pack both adapters upload;
+it is a host diagnostic, not GPU execution or readback. Compare complete files with `cmp`.
+
+### Kindling AI EXLR8 Ornith-1.5-9B
+
+The same loader reads `kindlingai/ornith-1.5-9b-exlr8-k2-k3-k4` at revision `bbbef4027d`, the dense
+`Qwen3_5ForConditionalGeneration` 9B geometry. Thanks to @kindlingai for the format and weights. Every text matrix
+is stored at K2, K3 and K4; `--variant k2`, `k3` or `k4` (default `k4`) picks the manifest, and the others are not
+read. A folder holding more than one width binds the chosen manifest into its disk-state keys. Options, refusals
+and the BF16 MTP head and image tower are as for bit235 above. Token runs on GB10 and M5 are pending.
+`tf-qwen27-exlr8-pack-dump` still reads bit235 folders only.

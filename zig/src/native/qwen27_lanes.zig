@@ -12,19 +12,33 @@ const slots = @import("qwen27_slots.zig");
 const draft_fns = @import("qwen27_drafts.zig");
 const features = @import("qwen27_features.zig");
 const backend_fns = @import("qwen27_lane_backend.zig");
+const gpu_ring_mod = @import("qwen27_gpu_ring.zig");
 const Round = q.round_plan.Round;
 const Tree = q.dflash.selector.Tree;
 const Ring = q.tap_ring.Ring;
 const Context = q.dflash.runtime_model.Context;
 const Landing = @import("qwen27_landing.zig").Landing;
 const contract = tf.tree_round;
+const pair_mod = @import("qwen27_pair.zig");
+
+/// The pair transport's types and seam ABI, in their own unit: the lane backend and the link's adapter share them.
+pub const Pair = pair_mod.Pair;
+pub const Kind = pair_mod.Kind;
+pub const Link = pair_mod.Link;
+pub const batch_rows = pair_mod.batch_rows;
+pub const pairReduce = pair_mod.pairReduce;
+pub const pairBytes = pair_mod.pairBytes;
+pub const pairChunk = pair_mod.chunk;
+pub const seamBytes = pair_mod.seamBytes;
+pub const resumesInPlace = pair_mod.resumesInPlace;
+pub const slotResume = pair_mod.slotResume;
+pub const measuresFirst = pair_mod.measuresFirst;
+
 /// A window's rows at most: the pending row and a DFlash2 tree.
 pub const max_rows = @import("qwen27_window.zig").capacity;
 pub fn windowRows(units: bool) !u32 {
     return platform.environment.read(u32, "TF_QWEN27_WINDOW", @import("qwen27_window.zig").rows(units)) catch return error.BadQwenWindow;
 }
-/// A shared round's rows at most: the frame's.
-pub const batch_rows = @import("qwen27_prompt_floor.zig").minimum;
 /// Streams a runner holds at most (the attention plan's).
 pub const max_streams = q.attention_plan.max_streams;
 const ring = 64;
@@ -44,6 +58,7 @@ pub const Metal = struct {
     gpa: std.mem.Allocator,
     phase_trace: ?*mtl.phase_trace.Trace = null,
     pass_profile: bool = false,
+    timing: bool = false, // costs.measure rounds: the command send and tree commit skip their link words on it
     tensor_units: bool = false, // the device capability used by startup and first-token policy
     runner: *q.decode_round.Runner,
     draft: ?*Draft,
@@ -59,8 +74,9 @@ pub const Metal = struct {
     release_hook: ?Release = null,
     checkpoint_hook: ?lanes.stream.MarkHook = null, // unplanned prompt states only when the cache has room
     grow: ?Grow = null,
-    drawn: [ring]u32 = undefined, // drawn tokens by handle
-    next: u64 = 0,
+    gpu_ring: gpu_ring_mod.State,
+    first_logits: [max_streams]?[]u16 = @splat(null), // a logprobs stream's prompt-row logits (the frame moves on)
+    first_pick: [max_streams]u32 = @splat(0), // and the token the row drew
     round: ?Round = null, // the last verify, until its rows are kept
     windows: [max_streams]u32 = undefined, // the last verify's slots, in window order
     widths: [max_streams]u32 = undefined, // and their rows
@@ -78,6 +94,7 @@ pub const Metal = struct {
     timed: usize = 0,
     from_tree: usize = 0, // the last window's drafts that were the held tree's first nodes
     advanced: bool = false, // the round's rows were kept by its verify (one undrafted row a window): no keep to run
+    pair_tree: bool = false, // the last send was a .tree: its keep rides a .commit with the accepted path
     prefetched: [max_rows]u32 = undefined, // a greedy pick submission already gathered this complete path
     prefetched_count: usize = 0,
     prefetch_encoded: bool = false,
@@ -95,9 +112,12 @@ pub const Metal = struct {
     slot_resume: bool = true, // TF_QWEN27_SLOT_RESUME: a later prompt resumes where slot 0 stands (0: off)
     give_back: [max_streams]bool = @splat(false), // a free slot's grown K/V and ring wait to go back (slots.giveBack)
     draft_block: @import("qwen27_draft_block.zig").Lone = .{}, // TF_Q27_DFLASH_ADAPTIVE_BLOCK: a lone stream's block rows
+    copy_rows: u32 = 48, // TF_Q27_COPY_ROWS: copied rows a lone round may add past its drafted tree, at most (0: none)
     held_taps: ?mtl.Buffer = null,
     features_state: @import("sensenova_features.zig").State = .{},
     sn_features: bool = false, // SenseNova-Loop's MTP head in front: its tap slots are sensenova_features.zig's
+    link: ?*Link = null, // the pair: rank 0 sends each round here before it runs, rank 1 replays it
+
     pub fn init(gpa: std.mem.Allocator, runner: *q.decode_round.Runner, draft: ?*Draft) !*Metal {
         if (runner.slots == 0 or runner.slots > max_streams) return error.TargetBinding;
         const floor = @import("qwen27_prompt_floor.zig");
@@ -117,9 +137,11 @@ pub const Metal = struct {
         errdefer picks.deinit();
         const kept = try device.buffer(batch_rows * 4, opts);
         errdefer kept.deinit();
+        var gpu_ring = try gpu_ring_mod.State.init(device, runner.bindings.len);
+        errdefer gpu_ring.deinit();
         const b = try gpa.create(Metal);
         errdefer gpa.destroy(b);
-        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try slots.adaptiveBlockEnv() } };
+        b.* = .{ .gpa = gpa, .runner = runner, .draft = draft, .tensor_units = tensor_units, .window = window, .copies = copies, .nodes = @import("qwen27_window.zig").nodes(window, copies), .gpu_ring = gpu_ring, .ops = ops, .picks = picks, .kept = kept, .draft_slots = try draftSlots(), .slot_resume = try slots.slotResumeEnv(), .draft_block = .{ .enabled = try @import("qwen27_draft_block.zig").adaptiveBlockEnv() }, .copy_rows = try platform.environment.read(u32, "TF_Q27_COPY_ROWS", 48) };
         b.pass_profile = platform.c.getenv("TF_Q27_PASS_PROFILE") != null;
         b.phase_trace = try @import("qwen27_phase_trace.zig").create(gpa, draft != null, runner.model.queue, runner.model.metal4);
         errdefer @import("qwen27_phase_trace.zig").destroy(gpa, b.phase_trace);
@@ -128,7 +150,7 @@ pub const Metal = struct {
             const g = d.model.ring();
             b.gathered_taps = try device.buffer(batch_rows * g.stride, opts);
             for (b.contexts[1..runner.ready], 1..) |*x, slot| {
-                x.* = try Context.initGrow(gpa, d.model, slot < b.draft_slots, runner.kv_step);
+                x.* = try newContext(gpa, d, slot < b.draft_slots, runner.kv_step);
                 x.*.?.settle = .{ .ctx = runner, .slot = @intCast(slot), .run = q.decode_round.Runner.settleOpaque };
             }
         }
@@ -157,10 +179,12 @@ pub const Metal = struct {
         @import("qwen27_phase_trace.zig").destroy(b.gpa, b.phase_trace);
         b.dropRound();
         b.dropTree();
+        for (0..b.first_logits.len) |i| backend_fns.dropFirstRow(b, @intCast(i));
         b.freeContexts();
         b.fills.deinit(b.gpa);
         b.pens.deinit(b.gpa);
         b.kept.deinit();
+        b.gpu_ring.deinit();
         b.picks.deinit();
         b.ops.deinit();
         b.gpa.destroy(b);
@@ -172,10 +196,18 @@ pub const Metal = struct {
     pub const unbind = slots.unbind;
     const ready = slots.ready;
     pub const refill = slots.refill;
+    fn vtableFor(sn_features: bool, first_rows: bool) *const be.Backend.VTable {
+        const S = struct {
+            fn make(comptime sn: bool, comptime lp: bool) be.Backend.VTable {
+                const feat = @import("sensenova_features.zig");
+                return .{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = if (sn) feat.prefillFeaturesFn else null, .first = firstFn, .first_masked = firstMaskedFn, .first_row = if (lp) firstRowFn else null, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = if (sn) feat.prepareFeaturesFn else features.prepare, .features = if (sn) feat.featuresFn else features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true };
+            }
+            const t = [2][2]be.Backend.VTable{ .{ make(false, false), make(false, true) }, .{ make(true, false), make(true, true) } };
+        };
+        return &S.t[@intFromBool(sn_features)][@intFromBool(first_rows)];
+    }
     pub fn backend(b: *Metal) be.Backend {
-        const feat = @import("sensenova_features.zig"); // SenseNova-Loop's head keeps its own taps; else the 27B's
-        if (b.sn_features) return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .prefill_features = feat.prefillFeaturesFn, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = feat.prepareFeaturesFn, .features = feat.featuresFn, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
-        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = &.{ .prefill = prefillFn, .prefill_step = slots.prefillStep, .cancel_prefill = slots.cancelPrefill, .first = firstFn, .first_masked = firstMaskedFn, .queue = queueFn, .read = readFn, .verify = verifyFn, .grow = @import("qwen27_grow.zig").grow, .keep = keepFn, .draft = draft_fns.draftFn, .prepare_features = features.prepare, .features = features.rows, .draft_capacity = draft_fns.capacityFn, .probabilities = draft_fns.probabilitiesFn, .tree = draft_fns.treeFn, .release = releaseFn, .reports_fill = true } };
+        return .{ .ptr = b, .defer_lone_draft = b.runner.slots == 1, .first_before_draft = b.tensor_units, .penalties = true, .vtable = vtableFor(b.sn_features, b.runner.reduce == null) };
     }
     /// What the round loop reads at setup: up to TF_Q27_DRAFT_SLOTS streams draft trees; every stream verifies copies.
     pub fn facts(b: *const Metal) lanes.Model {
@@ -186,7 +218,7 @@ pub const Metal = struct {
         const narrow: usize = @min(b.window, b.timed);
         // routed experts make a drafted window read most expert weights: plain rounds compete with drafted depths
         const routed = b.runner.model.config.moe();
-        return .{ .exact_width = if (drafting or shared or lone_copies) b.window else 1, .mtp = drafting, .speculate = drafting, .speculate_early = false, .drafts = b.nodes, .draft_probabilities = true, .plain_guard = routed, .window_costs = b.costs[0..narrow], .shared_costs = b.costs[narrow..b.timed], .hidden_rows = shared, .streams_exact = true, .batch_rows = if (shared) batch_rows else b.window, .max_streams = b.runner.slots, .lone_copies = lone_copies, .context_copies = lone_copies, .allocate_shared_drafts = drafting, .draft_streams = drafting and b.draft_slots > 1 };
+        return .{ .exact_width = if (drafting or shared or lone_copies) b.window else 1, .gpu_tokens = b.runner.reduce == null, .mtp = drafting, .speculate = drafting, .speculate_early = false, .drafts = b.nodes, .draft_probabilities = true, .plain_guard = routed, .window_costs = b.costs[0..narrow], .shared_costs = b.costs[narrow..b.timed], .hidden_rows = shared, .streams_exact = true, .batch_rows = if (shared) batch_rows else b.window, .max_streams = b.runner.slots, .lone_copies = lone_copies, .context_copies = lone_copies, .allocate_shared_drafts = drafting, .draft_streams = drafting and b.draft_slots > 1 };
     }
     /// The slot holding `s`.
     pub fn slotOf(b: *const Metal, s: *const lanes.Stream) ?u32 {
@@ -198,7 +230,15 @@ pub const Metal = struct {
         const d = b.draft orelse return null;
         if (slot == 0) return d.model.ring();
         const x = b.contexts[slot] orelse return null;
-        return x.ring(d.model.graph.config);
+        return x.ring();
+    }
+
+    /// A slot past 0's drafter context: its taps ring, and the drafter's K/V caches when it drafts.
+    pub fn newContext(gpa: std.mem.Allocator, d: *Draft, drafting: bool, step: ?u32) !*Context {
+        return switch (d.model) {
+            .dflash2 => |m| Context.initGrow(gpa, m, drafting, step),
+            .dspine => |m| m.newContext(gpa, drafting),
+        };
     }
     /// Whether `slot`'s stream drafts its own trees.
     pub fn draftsOwn(b: *const Metal, slot: u32) bool {
@@ -220,14 +260,12 @@ pub const Metal = struct {
         return b.slotOf(s) orelse error.UnknownStream;
     }
     pub fn push(b: *Metal, token: u32) u64 {
-        b.drawn[b.next % ring] = token;
-        b.next += 1;
-        return b.next - 1;
+        return b.gpu_ring.pushHost(token);
     }
-    pub fn value(b: *const Metal, feed: be.Feed) !u32 {
+    pub fn value(b: *Metal, feed: be.Feed) !u32 {
         return switch (feed) {
             .value => |v| v,
-            .handle => |h| if (h < b.next and b.next - h <= ring) b.drawn[h % ring] else error.NoSuchToken,
+            .handle => |h| b.gpu_ring.readHandle(h, @intCast(b.runner.model.config.vocab)),
         };
     }
     pub fn dropRound(b: *Metal) void {
@@ -258,6 +296,8 @@ pub const Metal = struct {
 
     /// Rows [first, first + rows) drawn at their positions: GPU argmax, else on the host (sampled, masked or `pens`).
     pub fn draw(b: *Metal, s: *const lanes.Stream, first: usize, rows: usize, positions: []const u64, out: []u32, masks: []const u32, pens: bool) !void {
+        // a pair's token comes from the round's own head seam: a second local argmax would decide differently on rank 1
+        if (b.runner.reduce != null) return error.PairGreedyOnly;
         const logits = b.runner.model.frame.get(.logits);
         const vocab: u32 = @intCast(b.runner.model.config.vocab);
         const width = (@as(usize, vocab) + 31) / 32;
@@ -269,7 +309,7 @@ pub const Metal = struct {
             // each row's whole-row draw at its own position, the window's rows on threads
             return @import("qwen27_draws.zig").each(Rows{ .gpa = b.gpa, .words = words + first * vocab, .vocab = vocab, .width = width, .sampling = s.sampling, .positions = positions, .out = out, .masks = masks, .pens = if (pens) .{ .ctx = &b.pens, .apply = lowerRow } else null, .row0 = first }, rows);
         }
-        try b.argmaxRows(first, rows);
+        try @import("qwen27_keep.zig").argmaxRows(b, first, rows);
         try b.picked(first, rows, out);
     }
 
@@ -278,37 +318,9 @@ pub const Metal = struct {
         pens.applyRow(row, logits);
     }
 
-    pub fn encodeArgmaxRange(b: *const Metal, e: mtl.ComputeEncoder, first: usize, rows: usize) !void {
-        const logits = b.runner.model.frame.get(.logits);
-        const vocab: u32 = @intCast(b.runner.model.config.vocab);
-        var at = first;
-        while (at < first + rows) : (at += contract.max_rows) {
-            const n = @min(first + rows - at, contract.max_rows);
-            try b.ops.argmaxChunks(e, .{ .buf = logits.buffer, .off = logits.offset + at * vocab * 2 }, .{ .buf = b.picks, .off = at * @sizeOf(contract.Pick) }, .{ .rows = @intCast(n), .vocab = vocab, .stride = vocab });
-        }
-    }
-
-    /// Rows [first, first + rows)'s greedy picks into `picks` at the same rows: one command buffer and one wait.
-    pub fn argmaxRows(b: *Metal, first: usize, rows: usize) !void {
-        if (b.phase_trace) |t| t.kind = .argmax;
-        defer if (b.phase_trace) |t| {
-            t.kind = .other;
-        };
-        const metric = mtl.pass_metrics.phase(.sampling);
-        defer metric.end();
-        const pool = mtl.objc.Pool.push();
-        defer pool.pop();
-        const cb = b.runner.model.queue.commandBuffer();
-        const e = cb.compute(.serial);
-        try b.encodeArgmaxRange(e, first, rows);
-        e.end();
-        cb.commit();
-        cb.wait();
-        if (q.decode_round.gpuFailed(cb, "a draw")) return error.DrawGpuFailure;
-    }
-
     /// The tokens argmaxRows picked for rows [first, first + rows).
     pub fn picked(b: *const Metal, first: usize, rows: usize, out: []u32) !void {
+        if (b.runner.reduce != null) return pair_mod.seamPicked(b.runner, first, rows, out); // the round's own head seam decides; rank 1's local argmax would not
         const picks: [*]const contract.Pick = @ptrCast(@alignCast(b.picks.contents()));
         for (out[0..rows], picks[first..][0..rows]) |*t, p| {
             if (p.token == contract.invalid_token or p.nonfinite != 0) return error.NonfiniteLogits;
@@ -328,10 +340,11 @@ pub const Metal = struct {
             for (paths) |path| if (path.len != 1) return error.NothingToKeep;
             return;
         }
+        if (b.pair_tree) if (b.link) |l| if (l.pair.rank == 0 and !b.timing) try l.commit(b.round.?.slots[0], paths[0]); // a follower's local keep rides no command
         const pool = mtl.objc.Pool.push();
         defer pool.pop();
         if (b.count == 1 and b.windows[0] == 0) {
-            b.observe(paths[0]);
+            @import("qwen27_drafts.zig").observe(b, paths[0]);
             if (b.draft) |d| return @import("qwen27_keep.zig").commit(b, d, paths[0]);
         }
         try b.runner.keep(&b.round.?, paths);
@@ -380,6 +393,7 @@ pub const Metal = struct {
 
     /// A verify whose rows all stayed keeps them before anything else (keep is called only to drop rows).
     pub fn settle(b: *Metal) !void {
+        try b.gpu_ring.drain();
         try b.settleRound();
         if (b.draft) |d| try d.generation.settle();
     }
@@ -399,6 +413,7 @@ pub const Metal = struct {
     const prefillFn = backend_fns.prefillFn;
     const firstFn = backend_fns.firstFn;
     const firstMaskedFn = backend_fns.firstMaskedFn;
+    const firstRowFn = backend_fns.firstRowFn;
     const queueFn = backend_fns.queueFn;
     const readFn = backend_fns.readFn;
     const verifyFn = backend_fns.verifyFn;

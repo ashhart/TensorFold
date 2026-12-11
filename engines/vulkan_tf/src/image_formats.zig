@@ -1,0 +1,292 @@
+//! Operations moved from image.zig; bodies are unchanged.
+const owner = @import("image.zig");
+const std = @import("std");
+const Error = owner.Error;
+const RgbImage = owner.RgbImage;
+const compositeAlphaWhite = owner.compositeAlphaWhite;
+
+pub fn skipPnmWs(bytes: []const u8, pos: *usize) void {
+    while (pos.* < bytes.len) {
+        const ch = bytes[pos.*];
+        if (ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r') {
+            pos.* += 1;
+        } else if (ch == '#') {
+            while (pos.* < bytes.len and bytes[pos.*] != '\n') : (pos.* += 1) {}
+        } else {
+            break;
+        }
+    }
+}
+
+pub fn parsePnmUint(bytes: []const u8, pos: *usize) Error!u32 {
+    skipPnmWs(bytes, pos);
+    if (pos.* >= bytes.len or bytes[pos.*] < '0' or bytes[pos.*] > '9') return error.InvalidPnm;
+    var val: u64 = 0;
+    while (pos.* < bytes.len and bytes[pos.*] >= '0' and bytes[pos.*] <= '9') : (pos.* += 1) {
+        val = val * 10 + (bytes[pos.*] - '0');
+        if (val > 0xFFFF_FFFF) return error.InvalidPnm;
+    }
+    return @intCast(val);
+}
+
+pub fn decodePnm(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
+    const kind = bytes[1];
+    var pos: usize = 2;
+    const w = try parsePnmUint(bytes, &pos);
+    const h = try parsePnmUint(bytes, &pos);
+    const maxval = try parsePnmUint(bytes, &pos);
+    if (w == 0 or h == 0 or maxval == 0 or maxval > 65535) return error.InvalidPnm;
+
+    const npix: usize = @as(usize, w) * h;
+    const rgb_len = std.math.mul(usize, npix, 3) catch return error.InvalidPnm;
+    const rgb = try a.alloc(u8, rgb_len);
+    errdefer a.free(rgb);
+
+    if (kind == '5' or kind == '6') {
+        if (pos >= bytes.len) return error.InvalidPnm;
+        pos += 1;
+        const two_byte = (maxval > 255);
+        const chans: usize = if (kind == '5') 1 else 3;
+        const need = std.math.mul(usize, npix, chans * (if (two_byte) @as(usize, 2) else 1)) catch return error.InvalidPnm;
+        if (need > bytes.len - pos) return error.InvalidPnm;
+        const data = bytes[pos..];
+        if (kind == '6' and !two_byte and maxval == 255) {
+            @memcpy(rgb, data[0..rgb_len]);
+            return .{ .width = w, .height = h, .pixels = rgb };
+        }
+        var si: usize = 0;
+        for (0..npix) |p| {
+            if (kind == '5') {
+                const raw: u32 = if (two_byte) std.mem.readInt(u16, data[si..][0..2], .big) else data[si];
+                si += if (two_byte) 2 else 1;
+                const g: u8 = @intCast(@min(@as(u32, 255), (raw * 255 + maxval / 2) / maxval));
+                rgb[p * 3 + 0] = g;
+                rgb[p * 3 + 1] = g;
+                rgb[p * 3 + 2] = g;
+            } else {
+                for (0..3) |c| {
+                    const raw: u32 = if (two_byte) std.mem.readInt(u16, data[si..][0..2], .big) else data[si];
+                    si += if (two_byte) 2 else 1;
+                    rgb[p * 3 + c] = @intCast(@min(@as(u32, 255), (raw * 255 + maxval / 2) / maxval));
+                }
+            }
+        }
+        return .{ .width = w, .height = h, .pixels = rgb };
+    }
+
+    for (0..npix) |p| {
+        if (kind == '2') {
+            const raw = try parsePnmUint(bytes, &pos);
+            const g: u8 = @intCast(@min(@as(u64, 255), (@as(u64, raw) * 255 + maxval / 2) / maxval));
+            rgb[p * 3 + 0] = g;
+            rgb[p * 3 + 1] = g;
+            rgb[p * 3 + 2] = g;
+        } else {
+            for (0..3) |c| {
+                const raw = try parsePnmUint(bytes, &pos);
+                rgb[p * 3 + c] = @intCast(@min(@as(u64, 255), (@as(u64, raw) * 255 + maxval / 2) / maxval));
+            }
+        }
+    }
+    return .{ .width = w, .height = h, .pixels = rgb };
+}
+
+pub fn decodeBmp(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
+    if (bytes.len < 54) return error.InvalidBmp;
+    const data_off = std.mem.readInt(u32, bytes[10..14], .little);
+    const dib_size = std.mem.readInt(u32, bytes[14..18], .little);
+    const w_i = std.mem.readInt(i32, bytes[18..22], .little);
+    const h_i = std.mem.readInt(i32, bytes[22..26], .little);
+    const bpp = std.mem.readInt(u16, bytes[28..30], .little);
+    const comp = std.mem.readInt(u32, bytes[30..34], .little);
+    if (w_i <= 0 or h_i == 0 or data_off >= bytes.len) return error.InvalidBmp;
+    if (comp != 0 and comp != 3) return error.InvalidBmp;
+
+    const w: u32 = @intCast(w_i);
+    const top_down = (h_i < 0);
+    const h: u32 = @intCast(if (top_down) -@as(i64, h_i) else @as(i64, h_i));
+    const rgb = try a.alloc(u8, @as(usize, w) * h * 3);
+    errdefer a.free(rgb);
+
+    const row_bytes: usize = ((@as(usize, w) * bpp + 31) / 32) * 4;
+    if (@as(usize, data_off) + row_bytes * h > bytes.len) return error.InvalidBmp;
+
+    const pal_off: usize = 14 + dib_size;
+    for (0..h) |y| {
+        const src_y = if (top_down) y else (h - 1 - y);
+        const row = bytes[@as(usize, data_off) + src_y * row_bytes ..][0..row_bytes];
+        for (0..w) |x| {
+            const d = (y * w + x) * 3;
+            switch (bpp) {
+                24 => {
+                    rgb[d + 0] = row[x * 3 + 2];
+                    rgb[d + 1] = row[x * 3 + 1];
+                    rgb[d + 2] = row[x * 3 + 0];
+                },
+                32 => {
+                    const alpha = row[x * 4 + 3];
+                    const has_alpha = (comp == 3 or alpha != 0);
+                    if (has_alpha) {
+                        rgb[d + 0] = compositeAlphaWhite(row[x * 4 + 2], alpha);
+                        rgb[d + 1] = compositeAlphaWhite(row[x * 4 + 1], alpha);
+                        rgb[d + 2] = compositeAlphaWhite(row[x * 4 + 0], alpha);
+                    } else {
+                        rgb[d + 0] = row[x * 4 + 2];
+                        rgb[d + 1] = row[x * 4 + 1];
+                        rgb[d + 2] = row[x * 4 + 0];
+                    }
+                },
+                8 => {
+                    const idx: usize = row[x];
+                    if (pal_off + idx * 4 + 3 <= data_off) {
+                        rgb[d + 0] = bytes[pal_off + idx * 4 + 2];
+                        rgb[d + 1] = bytes[pal_off + idx * 4 + 1];
+                        rgb[d + 2] = bytes[pal_off + idx * 4 + 0];
+                    } else {
+                        rgb[d + 0] = @intCast(idx);
+                        rgb[d + 1] = @intCast(idx);
+                        rgb[d + 2] = @intCast(idx);
+                    }
+                },
+                16 => {
+                    const v = std.mem.readInt(u16, row[x * 2 ..][0..2], .little);
+                    const r5: u8 = @intCast((v >> 10) & 0x1F);
+                    const g5: u8 = @intCast((v >> 5) & 0x1F);
+                    const b5: u8 = @intCast(v & 0x1F);
+                    rgb[d + 0] = (r5 << 3) | (r5 >> 2);
+                    rgb[d + 1] = (g5 << 3) | (g5 >> 2);
+                    rgb[d + 2] = (b5 << 3) | (b5 >> 2);
+                },
+                else => return error.InvalidBmp,
+            }
+        }
+    }
+    return .{ .width = w, .height = h, .pixels = rgb };
+}
+
+pub fn readTgaPixel(src: []const u8, bpp: u8, img_type: u8, cmap: []const u8, cmap_bpp: u8, cmap_first: u16) [3]u8 {
+    if (img_type == 1 or img_type == 9) {
+        const raw_idx: usize = if (bpp == 8) src[0] else std.mem.readInt(u16, src[0..2], .little);
+        const rel = raw_idx -| cmap_first;
+        const cbytes: usize = @max(@as(usize, 1), @as(usize, cmap_bpp) / 8);
+        if (rel * cbytes + cbytes <= cmap.len) {
+            return readTgaPixel(cmap[rel * cbytes ..], cmap_bpp, 2, &.{}, 0, 0);
+        }
+        return .{ 0, 0, 0 };
+    }
+    if (img_type == 3 or img_type == 11) {
+        const g = src[0];
+        return .{ g, g, g };
+    }
+    return switch (bpp) {
+        16 => blk: {
+            const v = std.mem.readInt(u16, src[0..2], .little);
+            const r5: u8 = @intCast((v >> 10) & 0x1F);
+            const g5: u8 = @intCast((v >> 5) & 0x1F);
+            const b5: u8 = @intCast(v & 0x1F);
+            break :blk .{ (r5 << 3) | (r5 >> 2), (g5 << 3) | (g5 >> 2), (b5 << 3) | (b5 >> 2) };
+        },
+        24 => .{ src[2], src[1], src[0] },
+        32 => .{
+            compositeAlphaWhite(src[2], src[3]),
+            compositeAlphaWhite(src[1], src[3]),
+            compositeAlphaWhite(src[0], src[3]),
+        },
+        else => .{ src[0], src[0], src[0] },
+    };
+}
+
+pub fn decodeTga(a: std.mem.Allocator, bytes: []const u8) !RgbImage {
+    if (bytes.len < 18) return error.InvalidTga;
+    const id_len: usize = bytes[0];
+    const cmap_type = bytes[1];
+    const img_type = bytes[2];
+    const cmap_first = std.mem.readInt(u16, bytes[3..5], .little);
+    const cmap_len: usize = std.mem.readInt(u16, bytes[5..7], .little);
+    const cmap_bpp = bytes[7];
+    const w: u32 = std.mem.readInt(u16, bytes[12..14], .little);
+    const h: u32 = std.mem.readInt(u16, bytes[14..16], .little);
+    const bpp = bytes[16];
+    const desc = bytes[17];
+    const top_origin = (desc & 0x20) != 0;
+    const right_origin = (desc & 0x10) != 0;
+
+    if (w == 0 or h == 0) return error.InvalidTga;
+    const pix_bytes: usize = bpp / 8;
+    if (pix_bytes == 0) return error.InvalidTga;
+
+    const cmap_bytes: usize = if (cmap_type == 1) cmap_len * ((@as(usize, cmap_bpp) + 7) / 8) else 0;
+    const cmap_start: usize = 18 + id_len;
+    const data_start: usize = cmap_start + cmap_bytes;
+    if (data_start > bytes.len) return error.InvalidTga;
+    const cmap = bytes[cmap_start..data_start];
+
+    const npix: usize = @as(usize, w) * h;
+    const raw_rgb = try a.alloc(u8, npix * 3);
+    errdefer a.free(raw_rgb);
+
+    const is_rle = (img_type >= 9);
+    var pos: usize = data_start;
+    var p: usize = 0;
+
+    if (!is_rle) {
+        if (pos + npix * pix_bytes > bytes.len) return error.InvalidTga;
+        while (p < npix) : (p += 1) {
+            const c = readTgaPixel(bytes[pos .. pos + pix_bytes], bpp, img_type, cmap, cmap_bpp, cmap_first);
+            raw_rgb[p * 3 + 0] = c[0];
+            raw_rgb[p * 3 + 1] = c[1];
+            raw_rgb[p * 3 + 2] = c[2];
+            pos += pix_bytes;
+        }
+    } else {
+        while (p < npix) {
+            if (pos >= bytes.len) return error.InvalidTga;
+            const hdr = bytes[pos];
+            pos += 1;
+            const count: usize = @as(usize, hdr & 0x7F) + 1;
+            if ((hdr & 0x80) != 0) {
+                if (pos + pix_bytes > bytes.len) return error.InvalidTga;
+                const c = readTgaPixel(bytes[pos .. pos + pix_bytes], bpp, img_type, cmap, cmap_bpp, cmap_first);
+                pos += pix_bytes;
+                for (0..count) |_| {
+                    if (p >= npix) break;
+                    raw_rgb[p * 3 + 0] = c[0];
+                    raw_rgb[p * 3 + 1] = c[1];
+                    raw_rgb[p * 3 + 2] = c[2];
+                    p += 1;
+                }
+            } else {
+                if (pos + count * pix_bytes > bytes.len) return error.InvalidTga;
+                for (0..count) |_| {
+                    if (p >= npix) break;
+                    const c = readTgaPixel(bytes[pos .. pos + pix_bytes], bpp, img_type, cmap, cmap_bpp, cmap_first);
+                    pos += pix_bytes;
+                    raw_rgb[p * 3 + 0] = c[0];
+                    raw_rgb[p * 3 + 1] = c[1];
+                    raw_rgb[p * 3 + 2] = c[2];
+                    p += 1;
+                }
+            }
+        }
+    }
+
+    if (top_origin and !right_origin) {
+        return .{ .width = w, .height = h, .pixels = raw_rgb };
+    }
+    const out = try a.alloc(u8, npix * 3);
+    defer a.free(raw_rgb);
+    for (0..h) |y| {
+        const dst_y = if (top_origin) y else (h - 1 - y);
+        for (0..w) |x| {
+            const dst_x = if (right_origin) (w - 1 - x) else x;
+            const s = (y * w + x) * 3;
+            const d = (dst_y * w + dst_x) * 3;
+            out[d + 0] = raw_rgb[s + 0];
+            out[d + 1] = raw_rgb[s + 1];
+            out[d + 2] = raw_rgb[s + 2];
+        }
+    }
+    return .{ .width = w, .height = h, .pixels = out };
+}
+
+// Pure-Zig RFC 1950 zlib + RFC 1951 DEFLATE inflate engine for PNG IDAT streams.

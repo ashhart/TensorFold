@@ -1,0 +1,1 @@
+- Qwen3.8-27B Metal Living Weights (`--slide`): residency tracking, DFlash2 tap-ring sync, checked snapshot layout validation, and end-to-end Metal GPU tests (#6743).

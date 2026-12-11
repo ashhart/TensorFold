@@ -8,6 +8,7 @@
 #include "quant/mlx_tiles.hpp"
 #include "quant/dense_tiles.hpp"
 #include "quant/nvfp4_tiles.hpp"
+#include "quant/nvfp4_routed.hpp"
 #include "quant/fp8_tiles.hpp"  // ModelOpt FP8 and NVFP4 products, each a 64-row tile and a 16-row decode block
 
 namespace tf {
@@ -369,9 +370,14 @@ using Dot = DotF16;
     TF_STREAM(BITS, 1, 2) TF_STREAM(BITS, 1, 4) TF_STREAM(BITS, 1, 8)                        \
     TF_STREAM(BITS, 2, 2) TF_STREAM(BITS, 2, 4) TF_STREAM(BITS, 2, 8)                        \
     TF_STREAM(BITS, 4, 2) TF_STREAM(BITS, 4, 4)                                               \
+    TF_STREAM(BITS, 8, 2)                                                                     \
     TF_WMMA(BITS)                                                                             \
     template __global__ void affine_wmma_item<BITS, 4>(Affine);                               \
-    template __global__ void affine_wmma_skew<BITS>(Affine);
+    template __global__ void affine_wmma_skew<BITS>(Affine);                                  \
+    template __global__ void affine_wmma12_gemm<BITS>(Affine);                                 \
+    template __global__ void affine_wmma12_rows<BITS, 64>(Affine);                             \
+    template __global__ void affine_wmma12_rows<BITS, 32>(Affine);                             \
+    template __global__ void affine_wmma12_kp<BITS, W12AffineKp::W, W12AffineKp::TN>(Affine);
 
 TF_TILES(2)
 TF_TILES(3)
@@ -382,6 +388,8 @@ TF_TILES(8)
 
 // The BF16 dense GEMM on every build (its body traps where there is no BF16 dot2), so every image has the symbol.
 template __global__ void dense_gemm_block<DotBF16, GemmShape<DotBF16>::rt>(Affine);
+template __global__ void dense_decode_wave<DotBF16, 1>(Affine);
+template __global__ void dense_decode_wave<DotBF16, 4>(Affine);
 // gfx12's WMMA dense tile on every build too (its body traps without gfx12 WMMA).
 template __global__ void dense_wmma12_gemm<DotBF16, W12Small>(Affine);
 template __global__ void dense_wmma12_gemm<DotBF16, W12Big>(Affine);

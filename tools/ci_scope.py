@@ -11,6 +11,11 @@ DOC_ONLY_ROOT = {
     "RUNBOOK.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", ".dockerignore", ".gitattributes", ".gitignore",
 }
 ZIG_SENSITIVE_DOCS = {"docs/environment.md", "docs/environment-names.md"}
+ZIG_SENSITIVE_TOOLS_TESTS = (
+    "tools/tests/test_draft_parity.py",
+    "tools/tests/test_cuda_prefill_",
+    "tools/tests/fixtures/proposal-vocab-",
+)
 EVIDENCE_DOCS = {"docs/optimization-ledger.md", "docs/recipes/lfm3-native.md", "docs/known-issues.md"}
 NON_ZIG_WORKFLOWS = {
     ".github/workflows/app.yml",
@@ -47,13 +52,21 @@ def all_scopes():
 
 def _is_non_zig_path(path):
     """Return True only when a changed path is proven unable to affect Zig builds or host tests."""
-    if path in ZIG_SENSITIVE_DOCS:
+    if path in ZIG_SENSITIVE_DOCS or path.startswith(ZIG_SENSITIVE_TOOLS_TESTS):
         return False
     if path in DOC_ONLY_ROOT or path in NON_ZIG_WORKFLOWS or path in NON_ZIG_GITHUB or path in NON_ZIG_TOOLS:
         return True
     if path.startswith(("docs/", "assets/", "app/", "web/", "LICENSES/", ".github/ISSUE_TEMPLATE/")):
         return True
-    if path.startswith(("tools/comfyui_runtime/", "tools/runtime_release/")):
+    if path.startswith((
+        "tools/comfyui_runtime/",
+        "tools/runtime_release/",
+        "tools/bench/",
+        "tools/bench_",
+        "tools/evidence_",
+        "tools/quality_receipt/",
+        "tools/tests/",
+    )):
         return True
     if path in ("packaging/runtime-trust.json", "packaging/DESKTOP_RUNTIME.md", "packaging/RUNTIME.md"):
         return True
@@ -86,7 +99,8 @@ def classify(paths):
             scopes["zig"] = True
         if not _is_non_pytest_path(path):
             scopes["pytest"] = True
-        if (path.startswith(("tools/bench", "tools/tests/", "tools/evidence_", "docs/receipts/"))
+        if (path.startswith(("tools/bench", "tools/tests/", "tools/evidence_", "tools/quality_receipt/",
+                             "docs/receipts/"))
                 or path in EVIDENCE_DOCS or path == "tools/conformance.py"):
             scopes["bench"] = True
         if path.startswith("tools/comfyui_runtime/"):

@@ -13,13 +13,16 @@ pub const Capability = enum {
     structures,
     logprobs,
     penalties,
+    repetition_penalty,
     prompt_logprobs,
     prompt_cache,
     cache_salt,
+    confidential_keep,
     warm_turns,
     plain_only,
     decides,
     pictures,
+    video,
     greedy_only,
     slide_conversations,
     folded_memory,
@@ -52,7 +55,9 @@ test "engine capability reader: every Info boolean is published from its actual 
 
 test "engine capability reader: optional user features expose presence without reading their payload" {
     const Info = @import("engine_api.zig").Info;
-    inline for (.{ Capability.vision, Capability.speech, Capability.embeddings, Capability.readouts, Capability.rerank }) |key| {
+    inline for (.{
+        Capability.vision, Capability.speech, Capability.embeddings, Capability.readouts, Capability.rerank, Capability.video,
+    }) |key| {
         var info: Info = .{};
         try std.testing.expect(!info.capability(key));
         const Payload = @typeInfo(@FieldType(Info, @tagName(key))).optional.child;

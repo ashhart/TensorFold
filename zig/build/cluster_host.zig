@@ -9,6 +9,7 @@ pub fn steps(b: *std.Build) void {
     const bringup = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/bringup.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon } } });
     const run = b.addRunArtifact(b.addTest(.{ .root_module = bringup }));
     const core = b.createModule(.{ .root_source_file = b.path("zig/src/core/root.zig"), .target = host, .link_libc = true });
+    core.addImport("core", core);
     core.addImport("gpu_memory", @import("gpu_memory.zig").module(b, host));
     core.addImport("tokenizer", b.createModule(.{ .root_source_file = b.path("zig/src/core/tokenizer/tokenizer.zig"), .target = host, .link_libc = true }));
     const validate = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/validate.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "fabric", .module = fabric }, .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core } } });
@@ -23,12 +24,36 @@ pub fn steps(b: *std.Build) void {
     const peers = b.step("test-cluster-exchange-host", "A peer's exchange parts and the canonical tree they must tile, without a GPU");
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = exchange })).step);
     peers.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = canon_mod })).step);
+    const mesh_mod = @import("mesh.zig").module(b, host, .debug, canon_mod);
+    const mesh_run = b.addRunArtifact(b.addTest(.{ .root_module = mesh_mod }));
+    b.step("test-mesh-shard-host", "Mesh group and weighted uneven shard partition/cover checks, without a GPU").dependOn(&mesh_run.step);
+    peers.dependOn(&mesh_run.step);
+    const glm_pair = b.createModule(.{
+        .root_source_file = b.path("zig/src/cluster/glm_pair_plan.zig"),
+        .target = host,
+        .imports = &.{ .{ .name = "canon", .module = canon_mod }, .{ .name = "mesh", .module = mesh_mod } },
+    });
+    const glm_pair_run = b.addRunArtifact(b.addTest(.{ .root_module = glm_pair }));
+    b.step("test-glm-pair-uneven-host", "GLM-5.3 uneven 2-Mac TP canonical reduction and draft/loop policy, without a GPU").dependOn(&glm_pair_run.step);
+    peers.dependOn(&glm_pair_run.step);
     const handoff = b.step("test-fabric-handoff-host", "A KV handoff's manifest and frames from the other node, without a GPU");
+    const prefill = b.createModule(.{ .root_source_file = b.path("zig/tests/fabric_handoff.zig"), .target = host, .link_libc = true, .imports = &.{.{ .name = "fabric", .module = fabric }} });
+    b.step("test-prefill-roundtrip-host", "Remote-prefix producer/decoder round trips and accounting without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = prefill })).step);
     const sys = b.createModule(.{ .root_source_file = b.path("zig/src/platform/sys.zig"), .target = host, .link_libc = true });
     const fuzz = b.createModule(.{ .root_source_file = b.path("zig/src/link_fuzz_test.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "sys", .module = sys }, .{ .name = "canon", .module = canon_mod } } });
     b.step("test-link-fuzz-host", "Every peer-frame decoder on mutants of a valid frame, under an allocation cap").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fuzz })).step);
+    const pull = b.createModule(.{ .root_source_file = b.path("zig/src/cluster/pull.zig"), .target = host, .link_libc = true, .imports = &.{ .{ .name = "canon", .module = canon }, .{ .name = "core", .module = core } } });
+    b.step("test-cluster-pull-host", "Shard pulls between fake nodes: only the source's chunks, on any link, without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = pull })).step);
     for ([_][]const u8{ "zig/src/fabric/manifest.zig", "zig/src/fabric/decoder.zig" }) |root| {
         const m = b.createModule(.{ .root_source_file = b.path(root), .target = host, .link_libc = true });
         handoff.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m })).step);
     }
+    const ergo_mod = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/ergo/ergo.zig"),
+        .target = host,
+        .imports = &.{ .{ .name = "canon", .module = canon_mod }, .{ .name = "config_fields", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/config_fields.zig"), .target = host }) } },
+    });
+    const ergo_run = b.addRunArtifact(b.addTest(.{ .root_module = ergo_mod }));
+    b.step("test-ergo-host", "Ergo 1.1T MXFP4 config, layout, row invariance, and 176/80 canonical pair tests, without a GPU").dependOn(&ergo_run.step);
+    peers.dependOn(&ergo_run.step);
 }

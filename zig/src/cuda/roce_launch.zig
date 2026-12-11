@@ -47,3 +47,12 @@ pub fn gather(g: *Gather, stream: abi.Stream, send: u64, recv: u64, bytes: usize
     try launch.launch(if (post != null) g.post_fn.? else g.f, .{ .grid = .{ .x = s.grid }, .block = .{ .x = 512 } }, .{ .handle = stream, .d = g.d }, &a);
     g.gathers += 1;
 }
+
+pub fn sumF32(g: *Gather, stream: abi.Stream, values: u64, bytes: usize) !void {
+    if (values % 16 != 0) return error.Misaligned;
+    const s = shape(bytes);
+    var a: launch.Args = .{};
+    arguments(g, &a, values, values, bytes, s);
+    try launch.launch(g.sum_f32_fn.?, .{ .grid = .{ .x = s.grid }, .block = .{ .x = 512 } }, .{ .handle = stream, .d = g.d }, &a);
+    g.gathers += 1;
+}

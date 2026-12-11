@@ -10,13 +10,16 @@ const coop = @import("cuda_prompt_coop.zig");
 
 /// Two 32-key slots of 256 dims beside eight warps' staged queries (hpattn_kernel<256, 8, 2, 2>).
 pub const smem: u32 = 98304;
+/// Volta sm_70 prompt attention dynamic shared memory (Qs + Ks + Vt = 64 KiB, well inside 96 KiB opt-in).
+pub const volta_smem: u32 = 65536;
 /// hpattn_p256_ids_kernel's page ids in shared memory past smem: 3 KiB, so the block stays within 99 KiB.
 pub const page_ids: u32 = 768;
-/// Query heads a block (the kernels' HPC) and rows a block (16 a warp, four warp rows).
+/// Query heads a block (the kernels' HPC) and rows a block (16 a warp, four warp rows; 8 a warp on Volta).
 const hpc = 2;
 const block_rows = 16 * (8 / hpc);
+const volta_block_rows = 8 * (8 / hpc);
 
-pub const Fns = struct { bf16: cuda.Function, fp8: cuda.Function, bf16_whole: cuda.Function, fp8_whole: cuda.Function, bf16_p256: cuda.Function, bf16_p256_ids: cuda.Function, chain: cuda.Function, split: split.Fns, coop: coop.Fns };
+pub const Fns = struct { bf16: cuda.Function, fp8: cuda.Function, bf16_whole: cuda.Function, fp8_whole: cuda.Function, bf16_p256: cuda.Function, bf16_p256_ids: cuda.Function, chain: cuda.Function, split: split.Fns, coop: coop.Fns, volta: bool = false };
 
 pub const symbols = struct {
     pub const bf16 = "_ZN20tf_prefill_attention13hpattn_kernelILi256ELi8ELi2ELi2EEEvPK13__nv_bfloat16S3_S3_PS1_iiiiifiPKixi";
@@ -31,13 +34,29 @@ pub const symbols = struct {
 const chain_rows = 64;
 
 pub fn resolve(attention: cuda.Module, gdn: cuda.Module, sms: usize) !Fns {
-    const f: Fns = .{ .bf16 = try attention.function(symbols.bf16), .fp8 = try attention.function(symbols.fp8), .bf16_whole = try attention.function(symbols.bf16_whole), .fp8_whole = try attention.function(symbols.fp8_whole), .bf16_p256 = try attention.function(symbols.bf16_p256), .bf16_p256_ids = try attention.function(symbols.bf16_p256_ids), .chain = try gdn.function(symbols.chain), .split = try split.resolve(attention), .coop = try coop.resolve(attention, sms) };
+    const f: Fns = .{ .bf16 = try attention.function(symbols.bf16), .fp8 = try attention.function(symbols.fp8), .bf16_whole = try attention.function(symbols.bf16_whole), .fp8_whole = try attention.function(symbols.fp8_whole), .bf16_p256 = try attention.function(symbols.bf16_p256), .bf16_p256_ids = try attention.function(symbols.bf16_p256_ids), .chain = try gdn.function(symbols.chain), .split = try split.resolve(attention), .coop = try coop.resolve(attention, sms), .volta = false };
     try f.bf16.allowDynamicShared(smem);
     try f.fp8.allowDynamicShared(smem);
     try f.bf16_whole.allowDynamicShared(smem);
     try f.fp8_whole.allowDynamicShared(smem);
     try f.bf16_p256.allowDynamicShared(smem);
     try f.bf16_p256_ids.allowDynamicShared(smem + 4 * page_ids);
+    return f;
+}
+
+/// Volta (sm_70): resolve only the BF16 prompt attention and GDN chain symbols within 96 KiB opt-in shared memory.
+pub fn resolveVolta(attention: cuda.Module, gdn: cuda.Module) !Fns {
+    var f: Fns = undefined;
+    f.bf16 = try attention.function(symbols.bf16);
+    f.bf16_whole = try attention.function(symbols.bf16_whole);
+    f.bf16_p256 = try attention.function(symbols.bf16_p256);
+    f.bf16_p256_ids = try attention.function(symbols.bf16_p256_ids);
+    f.chain = try gdn.function(symbols.chain);
+    f.volta = true;
+    try f.bf16.allowDynamicShared(volta_smem);
+    try f.bf16_whole.allowDynamicShared(volta_smem);
+    try f.bf16_p256.allowDynamicShared(volta_smem);
+    try f.bf16_p256_ids.allowDynamicShared(volta_smem + 4 * page_ids);
     return f;
 }
 
@@ -101,10 +120,12 @@ pub fn runFrom(e: *E.Engine, layer: usize, from: usize, end: usize) !void {
     const paged = sg.pt != 0;
     var a = arguments(e, sg, layer, rows, from * g.q_heads * head_dim * 2);
     const ids = if (p256(e, sg)) pageIds(sg, rows) else 0;
-    const cfg: cuda.Config = .{ .grid = .{ .x = @intCast((rows + block_rows - 1) / block_rows), .y = @intCast(g.kv_heads * (group / hpc)) }, .block = .{ .x = 256 }, .shared = smem + 4 * ids };
+    const br: usize = if (e.prompt_attn.volta) volta_block_rows else block_rows;
+    const base_smem: u32 = if (e.prompt_attn.volta) volta_smem else smem;
+    const cfg: cuda.Config = .{ .grid = .{ .x = @intCast((rows + br - 1) / br), .y = @intCast(g.kv_heads * (group / hpc)) }, .block = .{ .x = 256 }, .shared = base_smem + 4 * ids };
     // 256-position pages: the kernel with the page size a constant, page ids in shared memory if they fit
     const f = if (paged) (if (e.kv8) e.prompt_attn.fp8 else if (sg.ptok == 256) (if (ids > 0) e.prompt_attn.bf16_p256_ids else e.prompt_attn.bf16_p256) else e.prompt_attn.bf16) else (if (e.kv8) e.prompt_attn.fp8_whole else e.prompt_attn.bf16_whole);
-    if (coop.admits(e, sg, rows)) {
+    if (!e.prompt_attn.volta and coop.admits(e, sg, rows)) {
         const at = from * g.q_heads * head_dim * 2;
         try coop.run(e, sg, layer, rows, at, e.y + at);
         if (!coop.verifies()) return;
@@ -113,7 +134,7 @@ pub fn runFrom(e: *E.Engine, layer: usize, from: usize, end: usize) !void {
         try cuda.launch.launch(f, cfg, e.stream, &b);
         return split.same(e, e.y + at, e.po, rows * g.q_heads * head_dim, layer, rows);
     }
-    if (split.admits(e, sg, rows)) {
+    if (!e.prompt_attn.volta and split.admits(e, sg, rows)) {
         const at = from * g.q_heads * head_dim * 2;
         try split.run(e, sg, layer, rows, at, e.y + at);
         if (!split.verifies()) return;

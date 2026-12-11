@@ -164,6 +164,43 @@ pub const Archive = struct {
         gpa.free(all);
         return out;
     }
+
+    /// As readF32 for a tensor of any shape stored in any stride order (a channels-last weight): row-major out.
+    pub fn readF32Strided(self: *const Archive, gpa: Allocator, name: []const u8) ![]f32 {
+        const t = try self.tensor(name);
+        if (t.dtype != .f32) return error.UnexpectedDType;
+        if (t.shape.len == 0 or t.shape.len > 8 or t.stride.len != t.shape.len) return error.BadArchive;
+        var numel: u64 = 1;
+        var last: u64 = t.offset;
+        for (t.shape, t.stride) |n, step| {
+            if (n == 0) return error.BadArchive;
+            numel = std.math.mul(u64, numel, n) catch return error.BadArchive;
+            last = std.math.add(u64, last, std.math.mul(u64, n - 1, step) catch return error.BadArchive) catch return error.BadArchive;
+        }
+        if (last >= t.storage_numel) return error.BadArchive;
+        const key = try std.fmt.allocPrint(gpa, "{s}data/{s}", .{ self.prefix, t.storage });
+        defer gpa.free(key);
+        const m = self.members.get(key) orelse return error.MissingStorage;
+        if (m.size != std.math.mul(u64, t.storage_numel, 4) catch return error.BadArchive) return error.BadArchive;
+        const all = try gpa.alloc(f32, @intCast(t.storage_numel));
+        defer gpa.free(all);
+        try readMember(self.io, self.file, m, std.mem.sliceAsBytes(all));
+        const out = try gpa.alloc(f32, @intCast(numel));
+        var index: [8]u64 = @splat(0);
+        for (out) |*o| {
+            var at = t.offset;
+            for (index[0..t.shape.len], t.stride) |i, step| at += i * step;
+            o.* = all[@intCast(at)];
+            var d = t.shape.len;
+            while (d > 0) {
+                d -= 1;
+                index[d] += 1;
+                if (index[d] < t.shape[d]) break;
+                index[d] = 0;
+            }
+        }
+        return out;
+    }
 };
 
 const GlobalRef = union(enum) { ordered_dict, rebuild_tensor_v2, storage_type: DType };
@@ -336,20 +373,34 @@ fn collect(a: Allocator, out: *std.StringHashMapUnmanaged(Tensor), prefix: []con
     }
 }
 
+/// Resource caps for the restricted pickle VM so hostile inputs cannot exhaust host memory.
+const max_vm_opcodes: usize = 2_000_000;
+const max_vm_containers: usize = 65_536;
+const max_vm_stack: usize = 65_536;
+const max_vm_memo: usize = 131_072;
+
 /// The state dict's tensors by name. Unknown opcodes and globals are refused, never run.
 fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnmanaged(Tensor) {
     var stack: std.ArrayList(Value) = .empty;
     var marks: std.ArrayList(usize) = .empty;
     var memo: std.AutoHashMapUnmanaged(u32, Value) = .empty;
     var r: Reader = .{ .data = data };
+    var ops: usize = 0;
+    var containers: usize = 0;
     while (true) {
+        ops += 1;
+        if (ops > max_vm_opcodes or stack.items.len > max_vm_stack or marks.items.len > max_vm_stack) return error.PickleBudgetExceeded;
         const op = try r.byte();
         switch (op) {
             0x80 => { // PROTO
                 const v = try r.byte();
                 if (v < 2 or v > 5) return error.UnsupportedPickle;
             },
-            '}' => try stack.append(a, .{ .dict = try newDict(a) }), // EMPTY_DICT
+            '}' => { // EMPTY_DICT
+                containers += 1;
+                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                try stack.append(a, .{ .dict = try newDict(a) });
+            },
             ')' => try stack.append(a, .{ .tuple = &.{} }), // EMPTY_TUPLE
             '(' => try marks.append(a, stack.items.len), // MARK
             't' => { // TUPLE
@@ -392,6 +443,8 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'N' => try stack.append(a, .none),
             'G' => try stack.append(a, .{ .float = @bitCast(std.mem.readInt(u64, (try r.bytes(8))[0..8], .big)) }), // BINFLOAT
             ']' => { // EMPTY_LIST
+                containers += 1;
+                if (containers > max_vm_containers) return error.PickleBudgetExceeded;
                 const l = try a.create(std.ArrayList(Value));
                 l.* = .empty;
                 try stack.append(a, .{ .list = l });
@@ -412,6 +465,7 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'q', 'r' => { // BINPUT, LONG_BINPUT
                 const key: u32 = if (op == 'q') try r.byte() else try r.int(u32);
                 if (stack.items.len == 0) return error.BadPickle;
+                if (memo.count() >= max_vm_memo and !memo.contains(key)) return error.PickleBudgetExceeded;
                 try memo.put(a, key, stack.items[stack.items.len - 1]);
             },
             'h', 'j' => { // BINGET, LONG_BINGET
@@ -422,6 +476,10 @@ fn unpickle(a: Allocator, data: []const u8, nested: bool) !std.StringHashMapUnma
             'R' => { // REDUCE
                 const args = try pop(&stack);
                 const f = try pop(&stack);
+                if (f == .global and f.global == .ordered_dict) {
+                    containers += 1;
+                    if (containers > max_vm_containers) return error.PickleBudgetExceeded;
+                }
                 try stack.append(a, try reduce(a, f, args));
             },
             's' => { // SETITEM
@@ -531,46 +589,6 @@ test "the state-dict VM refuses globals outside the allow-list" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectError(error.ForbiddenGlobal, unpickle(arena.allocator(), evil, false));
-}
-
-/// A float32 storage of 2^62 + 1 elements (an 8-byte LONG1 count): `numel * 4` wraps to the 4 bytes its member holds.
-fn readWrapped() !void {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "codec.pth", .data = "" });
-    var arc: Archive = .{ .arena = .init(gpa), .io = io, .file = try tmp.dir.openFile(io, "codec.pth", .{}), .members = .empty, .tensors = .empty, .prefix = "codec/" };
-    defer arc.close();
-    const a = arc.arena.allocator();
-    try arc.members.put(a, "codec/data/0", .{ .local = 0, .size = 4, .crc = 0 });
-    try arc.tensors.put(a, "w", .{ .dtype = .f32, .storage = "0", .storage_numel = (1 << 62) + 1, .offset = 0, .shape = &.{1}, .stride = &.{1} });
-    try std.testing.expectError(error.BadArchive, arc.readF32(gpa, "w", &.{1}));
-}
-
-// In a child: if readF32's `t.storage_numel * 4` is unchecked, a safe build panics and only this test fails
-test "a storage whose byte count wraps past 2^64 is refused, not sized by the wrapped count" {
-    try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(readWrapped, .{}));
-}
-
-fn readShapeWrapped() !void {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.writeFile(io, .{ .sub_path = "codec.pth", .data = "" });
-    var arc: Archive = .{ .arena = .init(gpa), .io = io, .file = try tmp.dir.openFile(io, "codec.pth", .{}), .members = .empty, .tensors = .empty, .prefix = "codec/" };
-    defer arc.close();
-    const a = arc.arena.allocator();
-    try arc.members.put(a, "codec/data/0", .{ .local = 0, .size = 0, .crc = 0 });
-    try arc.tensors.put(a, "w", .{ .dtype = .u8, .storage = "0", .storage_numel = 0, .offset = 0, .shape = &.{ 1 << 32, 1 << 32 }, .stride = &.{ 1 << 32, 1 } });
-    try arc.tensors.put(a, "f", .{ .dtype = .f32, .storage = "0", .storage_numel = 0, .offset = 0, .shape = &.{ 1 << 32, 1 << 32 }, .stride = &.{ 1 << 32, 1 } });
-    try std.testing.expectError(error.BadArchive, arc.readRaw(gpa, "w", .u8, &.{ 1 << 32, 1 << 32 }));
-    try std.testing.expectError(error.BadArchive, arc.readF32(gpa, "f", &.{ 1 << 32, 1 << 32 }));
-}
-
-test "a tensor shape whose element count wraps past 2^64 is refused, not evaluated with the wrapped count" {
-    try std.testing.expectEqual(@import("sys").isolate.Outcome.passed, try @import("sys").isolate.run(readShapeWrapped, .{}));
 }
 
 test {

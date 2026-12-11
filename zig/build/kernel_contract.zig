@@ -23,9 +23,17 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     run.has_side_effects = true;
     const attn = b.addTest(.{ .root_module = contract, .filters = &.{"XPU attention:"} });
     b.step("test-xpu-attn-contract-host", "Decode attention's float64 reference, tree, tail and sum fixtures (no GPU)").dependOn(&b.addRunArtifact(attn).step);
+    b.step("test-xe2-dpas-host", "The Xe2 DPAS model against operands measured on the card (no GPU)").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"xe2 dpas:"} })).step);
     b.step("test-kernel-seed-host", "Named contract fixtures keep their seed when entries are inserted").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = contract, .filters = &.{"contract seed:"} })).step);
     const step = b.step("test-kernel-contract", "The kernel contract's host tests: gate logic, controls, every launch against every chip");
     step.dependOn(&run.step);
+    const draft_bits = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/qwen4_dflash2_bits.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    }) }));
+    b.step("test-qwen4-dflash2-contract-host", "DFlash2 norm NaN convention and strict finite, copy and repeat bits").dependOn(&draft_bits.step);
+    step.dependOn(&draft_bits.step);
     const q27_pages = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/q27_paged_cases.zig"),
         .target = b.graph.host,
@@ -37,6 +45,14 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-qwen27-paged-contract-host", "Paged prompt source controls, shuffled pages and boundary witnesses without a device").dependOn(&q27_pages.step);
     step.dependOn(&q27_pages.step);
+    const lookup = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_flashnext_35b_lookup_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "contract", .module = contract }},
+    }) }));
+    b.step("test-flashnext-35b-lookup-host", "Flash Next 35B embed and PLE lookup words byte for byte against integer rationals").dependOn(&lookup.step);
+    step.dependOn(&lookup.step);
     const inkling2_glue_plan = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") });
     const inkling_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_inkling2_controls_host.zig"),
@@ -55,6 +71,27 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     }) }));
     b.step("test-inkling2-controls-host", "Inkling 2 Mini source controls plant one fault without a Metal compiler").dependOn(&inkling_controls.step);
     step.dependOn(&inkling_controls.step);
+    const chain_metal = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/inkling2_chain_metal.zig") });
+    const chain_ref = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/ref.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{.{ .name = "metal", .module = chain_metal }},
+    });
+    const chain_dispatch = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/inkling2/metal/chain_dispatch_host_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+        .imports = &.{
+            .{ .name = "metal", .module = chain_metal },
+            .{ .name = "inkling2_metal", .module = @import("inkling2_sources.zig").standalone(b, b.graph.host, .debug) },
+            .{ .name = "inkling2_glue_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/glue_plan.zig") }) },
+            .{ .name = "inkling2_loop_plan", .module = b.createModule(.{ .root_source_file = b.path("zig/src/families/inkling2/metal/loop_plan.zig") }) },
+            .{ .name = "inkling2_metal_ref", .module = chain_ref },
+        },
+    }) }));
+    b.step("test-inkling2-chains-host", "Inkling paired router and gate selectors record exact pipelines and launch shapes").dependOn(&chain_dispatch.step);
+    step.dependOn(&chain_dispatch.step);
     const mapping_stub = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_mapping_host.zig") });
     const llama_controls = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/metal_llama_controls.zig"),
@@ -147,6 +184,13 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
     });
     const family_sets_test = b.addRunArtifact(b.addTest(.{ .root_module = family_sets_mod, .filters = &.{"contract family sets:"} }));
     step.dependOn(&family_sets_test.step);
+    const repetition_fixture = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/cuda/repetition_hf_fixture_test.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    }) }));
+    b.step("test-repetition-fixture-host", "Pinned Hugging Face repetition cases and their independent assertions").dependOn(&repetition_fixture.step);
+    step.dependOn(&repetition_fixture.step);
     step.dependOn(family);
     const rotary = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/rotary_cache_positions.zig"),
@@ -283,7 +327,10 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const install = b.addInstallArtifact(exe, .{});
     b.step("tf-kernel-contract", "Build the kernel contract's Metal gates and controls (no run)").dependOn(&install.step);
     const exl3_suites = b.step("test-dsv41-exl3-contract", "DeepSeek V4.1 EXL3 contract suites free all they took when an allocation fails; short tables refused");
-    for ([_][]const u8{ "metal_dsv41_exl3_row.zig", "metal_dsv41_exl3_rows.zig", "metal_dsv41_x3.zig" }) |file| {
+    for ([_][]const u8{
+        "metal_dsv41_exl3_row.zig",  "metal_dsv41_exl3_prefill.zig",
+        "metal_dsv41_exl3_rows.zig", "metal_dsv41_x3.zig",
+    }) |file| {
         const root = b.createModule(.{ .root_source_file = b.path(b.fmt("zig/tests/contract/{s}", .{file})), .target = target, .optimize = optimize, .link_libc = true });
         for (exe.root_module.import_table.keys(), exe.root_module.import_table.values()) |name, m| root.addImport(name, m);
         exl3_suites.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root, .filters = &.{"dsv41 exl3 suite:"} })).step);
@@ -296,6 +343,20 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const ink2_route32_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_route32_root, .filters = &.{"inkling2 exl3 route32 contract:"} }));
     ink2_route32_run.has_side_effects = true;
     b.step("test-inkling2-exl3-route32-contract", "Inkling 2 Mini EXL3 route32 gates 1-4, serial row reference and TwoSum planted control on Metal").dependOn(&ink2_route32_run.step);
+    const ink2_v3_2band_root = b.createModule(.{
+        .root_source_file = b.path("zig/tests/contract/metal_inkling2_exl3_v3_2band.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "metal", .module = metal_mod },
+            .{ .name = "inkling2_exl3_metal", .module = inkling2_exl3_metal },
+            .{ .name = "exl3_format", .module = b.createModule(.{ .root_source_file = b.path("zig/src/core/exl3_format.zig") }) },
+        },
+    });
+    const ink2_v3_2band_run = b.addRunArtifact(b.addTest(.{ .root_module = ink2_v3_2band_root, .filters = &.{"inkling2 exl3 v3 2-band:"} }));
+    ink2_v3_2band_run.has_side_effects = true;
+    b.step("test-inkling2-exl3-v3-2band", "Inkling 2 Mini EXL3 v3 2-band single-weight-read Metal GPU byte-equality and planted controls").dependOn(&ink2_v3_2band_run.step);
     const limits_run = b.addRunArtifact(exe);
     limits_run.addArg("--no-gates");
     limits_run.has_side_effects = true;
@@ -314,6 +375,17 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         },
     }) });
     b.step("test-ling-route-gpu", "Ling grouped route on this GPU against the host formula").dependOn(&b.addRunArtifact(ling_gpu).step);
+    // limits_sources.zig's moe_source and main's kernel, copied so the test module needs none of qwen4's other imports.
+    const q4_route_files = b.addWriteFiles();
+    for ([_][]const u8{ "zig/src/families/qwen4/moe_route.metal", "zig/src/families/qwen4/moe_geometry.zig", "zig/tests/contract/qwen4_route_main.metal" }) |file| _ = q4_route_files.addCopyFile(b.path(file), std.fs.path.basename(file));
+    const q4_route_text = "pub const moe_source = @import(\"std\").fmt.comptimePrint(\"#define Q4_MOE_TOP {d}\\n\", .{@import(\"moe_geometry.zig\").top}) ++ @embedFile(\"moe_route.metal\");\npub const main_route = @embedFile(\"qwen4_route_main.metal\");\n";
+    const q4_route_root = b.createModule(.{ .root_source_file = b.path("zig/tests/contract/metal_qwen4_route_exact.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{
+        .{ .name = "metal", .module = metal_mod },
+        .{ .name = "qwen4_route_source", .module = b.createModule(.{ .root_source_file = q4_route_files.add("route_sources.zig", q4_route_text) }) },
+    } });
+    const q4_route_run = b.addRunArtifact(b.addTest(.{ .root_module = q4_route_root, .filters = &.{"qwen4 route exact:"} }));
+    q4_route_run.has_side_effects = true;
+    b.step("test-qwen4-route-exact-contract", "Qwen4 32-lane q4_route against main's insertion sort on this GPU: ids and weights byte for byte").dependOn(&q4_route_run.step);
     const ling_kda_gpu = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/ling_kda_gpu.zig"),
         .target = target,
@@ -378,12 +450,14 @@ pub fn metal(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
 }
 
 /// Linux: `kernel-contract` runs tf-cuda-test's kernel-contract command (kernels from -Dnvcc or -Dfatbins).
-pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath) *std.Build.Step {
+pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build.LazyPath, volta_controls: ?std.Build.LazyPath, h3: ?std.Build.LazyPath, h3_image: [2]?std.Build.LazyPath) *std.Build.Step {
     const opts = b.addOptions();
     opts.addOption(bool, "controls", controls != null);
+    opts.addOption(bool, "volta_controls", volta_controls != null);
     runner.root_module.addOptions("contract_options", opts);
-    const empty = b.addWriteFiles().add("contract_controls.fatbin", "");
-    runner.root_module.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = controls orelse empty });
+    const empty = b.addWriteFiles();
+    runner.root_module.addAnonymousImport("fatbin_contract_controls", .{ .root_source_file = controls orelse empty.add("contract_controls.fatbin", "") });
+    runner.root_module.addAnonymousImport("fatbin_contract_volta_controls", .{ .root_source_file = volta_controls orelse empty.add("contract_volta_controls.fatbin", "") });
     // MiniMax H3's image (the tf-h3 library's) for its kernels' registrations
     runner.root_module.addAnonymousImport("fatbin_h3", .{ .root_source_file = h3 orelse b.addWriteFiles().add("h3.fatbin", "") });
     const names = [2][]const u8{ "h3_image_decoder", "h3_image_prompt" };
@@ -392,6 +466,7 @@ pub fn cuda(b: *std.Build, runner: *std.Build.Step.Compile, controls: ?std.Build
     b.step("install-cuda-contract-runner", "Install the CUDA contract runner without executing it").dependOn(&runner_install.step);
     const install = b.step("kernel-contract-fatbins", "Install all CUDA contract images (fatbin/)");
     if (controls) |file| install.dependOn(&b.addInstallFile(file, "fatbin/contract_controls.fatbin").step);
+    if (volta_controls) |file| install.dependOn(&b.addInstallFile(file, "fatbin/contract_volta_controls.fatbin").step);
     if (h3) |file| install.dependOn(&b.addInstallFile(file, "fatbin/h3.fatbin").step);
     for (names, h3_image) |n, file| if (file) |f| install.dependOn(&b.addInstallFile(f, b.fmt("fatbin/{s}.fatbin", .{n})).step);
     const run = b.addRunArtifact(runner);

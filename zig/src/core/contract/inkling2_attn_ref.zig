@@ -12,7 +12,7 @@ pub const extent = 1024; // a call's default rel_extent, and the longest one: th
 pub const d_rel = 16;
 pub const qk_clip: f64 = 22.627416997969522; // config.json qk_l2_clip_threshold
 pub const rel_clip: f64 = 8.0;
-pub const floor_pos: f64 = 128000; // Small's log_scaling_n_floor (Mini's is 8,192: tauAt)
+pub const floor_pos: f64 = 8192; // Small's and Mini's log_scaling_n_floor (tiny-random's is 128,000: tauAt)
 pub const alpha: f64 = 0.1; // log_scaling_alpha
 pub const eps: f64 = 1e-6; // rms_norm_eps
 pub const scale: f64 = 0.08838834764831845; // 128^-1/2; the device's fp32 constant is within 2^-24 of it
@@ -40,7 +40,7 @@ pub fn bits(x: f64) u16 {
     return c.toBf16(@floatCast(rn(x)));
 }
 
-/// fmin as the device's fminf: a NaN operand drops out (IEEE minNum).
+/// fmin as the device's fminf: a NaN operand drops out and the other is returned (IEEE minNum), so minNum(NaN, 1) is 1.
 pub fn minNum(x: f64, y: f64) f64 {
     if (std.math.isNan(x)) return y;
     if (std.math.isNan(y)) return x;
@@ -69,6 +69,10 @@ pub const Chain = struct {
     dot: f64,
     tile: f64,
     unit: f64,
+    fold: Fold = .{},
+
+    /// How a row's keys are folded: P.V tiles in a block, sub-chunk folds, keys a global chunk; a sliding row's.
+    pub const Fold = struct { global_tiles: f64 = 16, global_subs: f64 = 16, global_chunk: usize = 16384, sliding_tiles: f64 = 4, sliding_chunks: f64 = 5 };
 
     /// 8 chained mma (k16) a dot, 4 a tile and its rescale; a tensor-core add may truncate (2^-23).
     pub const cuda: Chain = .{ .dot = 8 * 17, .tile = 4 * 17 + 1, .unit = 0x1p-23 };
@@ -101,16 +105,18 @@ pub const Call = struct {
     /// The fp32 sums' longest chain at a row: a 64-key tile's adds and its rescale (`chain.tile`), then the folds.
     fn depth(call: *const Call, pos: usize) f64 {
         const global = call.window == 0;
-        const tiles: f64 = if (global) 16 else 4; // a block's tiles: a 1,024-key sub-chunk, or a 256-key chunk
-        const chunks: f64 = @floatFromInt(if (global) pos / 16384 + 1 else 5);
-        const subs: f64 = if (global) 16 else 0;
+        const f = call.chain.fold;
+        const tiles: f64 = if (global) f.global_tiles else f.sliding_tiles; // a block's tiles
+        const chunks: f64 = if (global) @floatFromInt(pos / f.global_chunk + 1) else f.sliding_chunks;
+        const subs: f64 = if (global) f.global_subs else 0;
         return tiles * call.chain.tile + 2 * (subs + chunks) + 8;
     }
 
     /// Rescales a key's weight meets (exp2f within 2 ulp, then a product): in-tile, sub-chunk and chunk folds.
     fn rescales(call: *const Call, pos: usize) f64 {
         const global = call.window == 0;
-        return (if (global) 16 + 16 + @as(f64, @floatFromInt(pos / 16384 + 1)) else 4 + 5) + 2;
+        const f = call.chain.fold;
+        return (if (global) f.global_tiles + f.global_subs + @as(f64, @floatFromInt(pos / f.global_chunk + 1)) else f.sliding_tiles + f.sliding_chunks) + 2;
     }
 
     fn keyRow(call: *const Call, which: []const u16, st: usize, kvh: usize, slot: usize) []const u16 {
@@ -245,18 +251,19 @@ test "rn rounds once to nearest even and keeps bf16 values" {
     try std.testing.expectEqual(@as(u16, 0x3f80), bits(1.001));
     try std.testing.expect(std.math.isNan(minNum(std.math.nan(f64), std.math.nan(f64))));
     try std.testing.expectEqual(@as(f64, 1), minNum(std.math.nan(f64), 1));
-    try std.testing.expectEqual(@as(f64, 1), tau(127998));
+    try std.testing.expectEqual(@as(f64, 1), tau(8190));
 }
 
 test "a call carries its rank's heads, key heads and chains; tau takes the model's floor" {
-    try std.testing.expectEqual(@as(f64, 1), tauAt(8191, 8192));
-    try std.testing.expectApproxEqAbs(1 + 0.1 * @log(2.0), tauAt(16383, 8192), 1e-15);
+    try std.testing.expectEqual(@as(f64, 1), tauAt(127999, 128000));
+    try std.testing.expectApproxEqAbs(1 + 0.1 * @log(2.0), tauAt(255999, 128000), 1e-15);
     try std.testing.expectEqual(tau(300000), tauAt(300000, floor_pos));
     const call: Call = .{ .q = &.{}, .k = &.{}, .v = &.{}, .tab = &.{}, .sink = &.{}, .gate = &.{}, .pos = &.{}, .stream = &.{}, .ring = 4096, .window = 0 };
     try std.testing.expectEqual(@as(usize, heads), call.heads);
     try std.testing.expectEqual(@as(usize, kv), call.kv);
     try std.testing.expectEqual(Chain.cuda, call.chain);
     try std.testing.expect(Chain.hip.unit < Chain.cuda.unit and Chain.hip.tile < Chain.cuda.tile);
+    try std.testing.expectEqual(Chain.cuda.fold, Chain.hip.fold);
 }
 
 fn pinned(i: usize, m: usize) u16 {
@@ -399,7 +406,7 @@ test "CUDA's defaults keep the base bits past the extent, on a full window, the 
     try std.testing.expectEqualSlices(u64, &.{ 0x3fd4c00000000000, 0xbfc2200000000000 }, &.{ @bitCast(o[0]), @bitCast(o[77]) });
     simulate(&call, 0, 12, .bf16, .pairwise, p, col, &o);
     try std.testing.expectEqualSlices(u64, &.{ 0x3fd4e00000000000, 0xbfc2000000000000 }, &.{ @bitCast(o[0]), @bitCast(o[77]) });
-    for ([_]usize{ 127999, 128000, 300000, 1048575 }, [_]u64{ 0x3ff0000000000000, 0x3ff00000d1b6e1a9, 0x3ff15ce10ac9824d, 0x3ff35d741b82a5cf }) |pos, b|
+    for ([_]usize{ 8191, 8192, 300000, 1048575 }, [_]u64{ 0x3ff0000000000000, 0x3ff0000ccc999aab, 0x3ff5c2d12eeb3d92, 0x3ff7c3643fa46114 }) |pos, b|
         try std.testing.expectEqual(b, @as(u64, @bitCast(tau(pos))));
 }
 

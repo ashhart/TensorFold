@@ -233,10 +233,11 @@ pub fn projectRoutedPlainRelu2(
     return @import("../launches/affine_pair.zig").relu2PairGo(&o.l.affine, o.l.r, a, b, int(count), o.stream);
 }
 
-/// matmul_routed on a stack of experts: every item in one launch; out (pairs, N) fp32.
-pub fn projectRouted(o: Ops, x: Tensor, proj: Projection, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, expert_rows: usize) Error!u64 {
+/// matmul_routed on a stack of experts: the plan's first `live` items (the rest are empty) in one launch; out fp32.
+pub fn projectRouted(o: Ops, x: Tensor, proj: Projection, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, expert_rows: usize, live: usize) Error!u64 {
+    if (proj.nvfp4) |h| return nvfp4Routed(o, x, proj, h, items, count, members, pairs, x_div, rows);
     switch (proj.handle orelse return error.BadShape) {
-        .mlx => |h| return affineRouted(o, x, affineOf(proj, h), items, count, members, pairs, x_div, rows, expert_rows),
+        .mlx => |h| return affineRouted(o, x, affineOf(proj, h), items, count, members, pairs, x_div, rows, expert_rows, live),
         .dense, .bf16 => return error.BadShape,
     }
 }
@@ -300,7 +301,8 @@ pub fn affine(o: Ops, x: Tensor, w: Affine, m: usize, f32_out: bool) Error!Tenso
             .fp16 = @intFromBool(fp16),
             .out16 = if (half) out else 0,
         };
-        try tile.launch(&z.affine, .{ .r = z.r, .s = o.stream, .arg = arg });
+        const c: affine_launch.Call = .{ .r = z.r, .s = o.stream, .arg = arg };
+        if (o.prefill) try z.affine.prefillGo(tile, c) else try tile.launch(&z.affine, c);
     }
     if (half) return .{ .ptr = out, .kind = x.kind };
     if (f32_out) return .{ .ptr = out, .kind = .f32 };
@@ -375,7 +377,7 @@ pub fn affineRoutedAct(o: Ops, x: Tensor, w: Affine, items: u64, count: usize, m
 }
 
 /// matmul_routed: every item (expert, first, count) in one launch over stacked weights; out (pairs, N) fp32.
-pub fn affineRouted(o: Ops, x: Tensor, w: Affine, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, expert_rows: usize) Error!u64 {
+pub fn affineRouted(o: Ops, x: Tensor, w: Affine, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize, expert_rows: usize, live: usize) Error!u64 {
     try w.check();
     const out = try o.arena.of(f32, pairs * w.n);
     if (o.prefill) {
@@ -383,7 +385,7 @@ pub fn affineRouted(o: Ops, x: Tensor, w: Affine, items: u64, count: usize, memb
         if (expert_rows == 0) return error.BadShape;
         const z = o.l;
         const kind = w.tables.table();
-        try z.affine.prefillLaunch(z.r, .{ .x = x.ptr, .words = w.words, .scale = .{ .p = w.scale, .kind = kind }, .bias = .{ .p = w.bias, .kind = kind }, .out = out, .m = int(rows), .n = int(w.n), .k = int(w.k), .bits = int(w.bits), .group = int(w.group), .fp16 = @intFromBool(x.kind == .f16), .route = .{ .items = items, .members = members, .x_div = int(x_div) } }, o.stream, int(count), int(pairs), int(expert_rows));
+        try z.affine.prefillLaunch(z.r, .{ .x = x.ptr, .words = w.words, .scale = .{ .p = w.scale, .kind = kind }, .bias = .{ .p = w.bias, .kind = kind }, .out = out, .m = int(rows), .n = int(w.n), .k = int(w.k), .bits = int(w.bits), .group = int(w.group), .fp16 = @intFromBool(x.kind == .f16), .route = .{ .items = items, .members = members, .x_div = int(x_div) } }, o.stream, int(count), int(pairs), int(expert_rows), int(live));
         return out;
     }
     try o.l.tf_affine_routed(p(x.ptr), p(w.words), p(w.scale), p(w.bias), w.tables.table(), p(out), i(items), int(count), i(members), int(x_div), int(rows), int(w.n), int(w.k), w.bits, w.group, @intFromBool(x.kind == .f16), o.stream);
@@ -395,7 +397,7 @@ test "a routed prompt without its average rows per expert refuses, instead of gu
     const o: Ops = .{ .l = undefined, .bf16 = true, .stream = null, .arena = &arena, .prefill = true };
     const x = Tensor{ .ptr = 0, .kind = .bf16 };
     const w = Affine{ .words = 0, .scale = 0, .bias = 0, .tables = .bf16, .n = 1024, .k = 2048, .bits = 4, .group = 64 };
-    try std.testing.expectError(error.BadShape, affineRouted(o, x, w, 1, 8, 1, 8, 1, 128, 0));
+    try std.testing.expectError(error.BadShape, affineRouted(o, x, w, 1, 8, 1, 8, 1, 128, 0, 8));
 }
 
 /// The MLX affine gather: `n` embedding rows of width `table.k` by device ids, dequantized into `out`.
@@ -458,10 +460,10 @@ fn fp8Project(o: Ops, x: Tensor, proj: Projection, h: quant.fp8.Matrix, m: usize
 
 /// An NVFP4 product: the checkpoint's codes and group scales as stored, e2m1 decoded in flight by one kernel.
 fn nvfp4Project(o: Ops, x: Tensor, proj: Projection, h: quant.nvfp4.Matrix, m: usize, f32_out: bool) Error!Tensor {
-    if (m == 0 or x.kind != .bf16 or !o.bf16) {
+    if (m == 0 or x.kind != .bf16 or !o.bf16 or h.globals != 0) {
         return error.BadShape;
     }
-    if (proj.k % 32 != 0) {
+    if (proj.n == 0 or proj.k == 0 or proj.k % 32 != 0) {
         return error.BadShape;
     }
     const wide: Tensor = .{ .ptr = try o.arena.take(m * proj.n * 4), .kind = .f32 };
@@ -487,7 +489,37 @@ fn nvfp4Project(o: Ops, x: Tensor, proj: Projection, h: quant.nvfp4.Matrix, m: u
     return narrow;
 }
 
-test "a grouped product declines both ModelOpt formats" {
+/// Routed NVFP4 experts over hip.moe (items, members); out (pairs, N) fp32.
+fn nvfp4Routed(o: Ops, x: Tensor, proj: Projection, h: quant.nvfp4.Matrix, items: u64, count: usize, members: u64, pairs: usize, x_div: usize, rows: usize) Error!u64 {
+    if (pairs == 0 or count == 0 or rows == 0 or x_div == 0 or x.kind != .bf16 or !o.bf16 or
+        proj.n == 0 or proj.k == 0 or proj.k % 32 != 0 or h.globals == 0 or h.experts == 0 or (h.split_globals and proj.n % 2 != 0))
+    {
+        return error.BadShape;
+    }
+    const out = try o.arena.of(f32, pairs * proj.n);
+    if (o.stream == counting) return out;
+    const launched = @import("../launches/nvfp4.zig");
+    const arg: launched.Routed = .{
+        .x = x.ptr,
+        .words = h.codes,
+        .scale = .{ .p = h.scale, .kind = @backingInt(h.tables) },
+        .globals = h.globals,
+        .out = out,
+        .items = items,
+        .members = members,
+        .x_div = int(x_div),
+        .m = int(rows),
+        .n = int(proj.n),
+        .k = int(proj.k),
+        .split_globals = @intFromBool(h.split_globals),
+        .experts = int(h.experts),
+    };
+    launched.Kernels.routedGo(&o.l.nvfp4, o.l.r, arg, int(count), o.stream) catch |err|
+        return if (err == error.Invalid) error.BadShape else error.HipFailed;
+    return out;
+}
+
+test "a grouped product declines both ModelOpt formats; plain NVFP4 refuses stacks and routed validates before counting" {
     var arena = @import("../arena.zig").Arena.counting();
     const o: Ops = .{ .l = undefined, .bf16 = true, .stream = null, .arena = &arena };
     const x = Tensor{ .ptr = 0, .kind = .bf16 };
@@ -495,4 +527,11 @@ test "a grouped product declines both ModelOpt formats" {
     const fp: Projection = .{ .n = 1024, .k = 2048, .fp8 = .{ .codes = 0, .scale = 0 } };
     var outs: [4]Tensor = undefined;
     try std.testing.expect(!(try projectGroup(o, x, &.{ nv, fp }, 1, &outs)));
+    const stack: Projection = .{ .n = 1024, .k = 2048, .nvfp4 = .{ .codes = 1, .scale = 2, .tables = .bf16, .global = 1, .globals = 3, .split_globals = true, .experts = 4 } };
+    try std.testing.expectError(error.BadShape, project(o, x, stack, 1, true));
+    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, stack, stack.nvfp4.?, 1, 1, 1, 1, 0, 1));
+    const no_exp: Projection = .{ .n = 1024, .k = 2048, .nvfp4 = .{ .codes = 1, .scale = 2, .tables = .bf16, .global = 1, .globals = 3, .split_globals = true, .experts = 0 } };
+    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, no_exp, no_exp.nvfp4.?, 1, 1, 1, 1, 1, 1));
+    const odd: Projection = .{ .n = 1025, .k = 2048, .nvfp4 = stack.nvfp4 };
+    try std.testing.expectError(error.BadShape, nvfp4Routed(o, x, odd, odd.nvfp4.?, 1, 1, 1, 1, 1, 1));
 }

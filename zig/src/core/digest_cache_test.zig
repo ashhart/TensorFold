@@ -32,6 +32,7 @@ test "digest cache lookup never reads a payload, even through a write-only descr
     const checked = (try c.checkedFile(a, t.io, file)).?;
     try t.expectEqualSlices(u8, &sha, &checked.value.sha256);
     try file.writePositionalAll(t.io, "Bytes already written", 0);
+    try file.setTimestamps(t.io, .{ .modify_timestamp = .{ .new = .fromNanoseconds(1) } });
     try t.expect(try c.lookupFile(a, t.io, file) == null);
     try t.expectError(error.DigestFileChanged, c.checkedFile(a, t.io, file));
     try t.expectError(error.DigestFileChanged, c.remember(a, t.io, file_path, key, sha));
@@ -39,6 +40,7 @@ test "digest cache lookup never reads a payload, even through a write-only descr
 
 test {
     _ = @import("digest_parallel_test.zig");
+    _ = @import("digest_volume_test.zig");
 }
 
 const Reader = struct {
@@ -122,20 +124,34 @@ test "digest cache detects same-size rewrites even when mtime is restored" {
 
 test "digest cache refuses changed device inode or key fields with a valid checksum" {
     if (!@import("digest_key.zig").persistent) return error.SkipZigTest;
+    for ([_]?[16]u8{ null, @splat(0xa1) }) |id| try tampered(id);
+}
+
+fn tampered(id: ?[16]u8) !void {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(t.io, .{ .sub_path = "file", .data = "first" });
-    const root = try path(t.allocator, &tmp, "cache");
+    const base = try path(t.allocator, &tmp, "cache");
+    defer t.allocator.free(base);
+    const root = if (id) |v| try cache.volumeRoot(t.allocator, base, v) else try t.allocator.dupe(u8, base);
     defer t.allocator.free(root);
     const file = try path(t.allocator, &tmp, "file");
     defer t.allocator.free(file);
-    const c = cache.Cache{ .root = root };
+    const c = cache.Cache{ .root = base, .pin = .{ .id = id } };
     var calls: usize = 0;
     const good = try get(c, file, &calls);
     var dir = try Io.Dir.cwd().openDir(t.io, root, .{});
     defer dir.close(t.io);
+    var planted = good.key;
+    if (id != null) planted.device = 0;
+    const exact = try cache.encode(t.allocator, &.{.{ .key = planted, .value = .{ .sha256 = @splat(9) } }});
+    defer t.allocator.free(exact);
+    try dir.writeFile(t.io, .{ .sub_path = "index.bin", .data = exact });
+    const control = try get(c, file, &calls);
+    try t.expect(control.hit and calls == 1);
+    try t.expectEqual(@as([32]u8, @splat(9)), control.value.sha256);
     inline for (.{ "device", "inode", "size", "mtime", "ctime" }) |field| {
-        var changed = good.key;
+        var changed = planted;
         @field(changed, field) += 1;
         const bytes = try cache.encode(t.allocator, &.{.{ .key = changed, .value = .{ .sha256 = @splat(9) } }});
         defer t.allocator.free(bytes);
@@ -149,14 +165,20 @@ test "digest cache refuses changed device inode or key fields with a valid check
 
 test "digest cache refuses corruption without returning or recomputing a trusted value" {
     if (!@import("digest_key.zig").persistent) return error.SkipZigTest;
+    for ([_]?[16]u8{ null, @splat(0xa1) }) |id| try corrupt(id);
+}
+
+fn corrupt(id: ?[16]u8) !void {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(t.io, .{ .sub_path = "file", .data = "first" });
-    const root = try path(t.allocator, &tmp, "cache");
+    const base = try path(t.allocator, &tmp, "cache");
+    defer t.allocator.free(base);
+    const root = if (id) |v| try cache.volumeRoot(t.allocator, base, v) else try t.allocator.dupe(u8, base);
     defer t.allocator.free(root);
     const file = try path(t.allocator, &tmp, "file");
     defer t.allocator.free(file);
-    const c = cache.Cache{ .root = root };
+    const c = cache.Cache{ .root = base, .pin = .{ .id = id } };
     var calls: usize = 0;
     _ = try get(c, file, &calls);
     var dir = try Io.Dir.cwd().openDir(t.io, root, .{});
@@ -180,18 +202,28 @@ test "digest cache refuses a file that changes while it is hashed" {
     const file = try path(t.allocator, &tmp, "file");
     defer t.allocator.free(file);
     try t.expectError(error.DigestFileChanged, (cache.Cache{ .root = root }).get(t.allocator, t.io, file, false, Reader{ .change = true }));
-    var dir = try Io.Dir.cwd().openDir(t.io, root, .{});
-    defer dir.close(t.io);
-    try t.expectError(error.FileNotFound, dir.openFile(t.io, "index.bin", .{}));
+    const index = try @import("digest_fixture.zig").indexRoot(t.allocator, t.io, root, file);
+    defer t.allocator.free(index);
+    for ([_][]const u8{ root, index }) |dir| {
+        const bin = try std.fs.path.join(t.allocator, &.{ dir, "index.bin" });
+        defer t.allocator.free(bin);
+        try t.expectError(error.FileNotFound, Io.Dir.cwd().openFile(t.io, bin, .{}));
+    }
 }
 
 test "digest cache stays bounded and evicts old identities" {
     if (!@import("digest_key.zig").persistent) return error.SkipZigTest;
+    for ([_]?[16]u8{ null, @splat(0xa1) }) |id| try bounded(id);
+}
+
+fn bounded(id: ?[16]u8) !void {
     var tmp = t.tmpDir(.{});
     defer tmp.cleanup();
-    const root = try path(t.allocator, &tmp, "cache");
+    const base = try path(t.allocator, &tmp, "cache");
+    defer t.allocator.free(base);
+    const root = if (id) |v| try cache.volumeRoot(t.allocator, base, v) else try t.allocator.dupe(u8, base);
     defer t.allocator.free(root);
-    const c = cache.Cache{ .root = root, .limit = 3 };
+    const c = cache.Cache{ .root = base, .limit = 3, .pin = .{ .id = id } };
     var calls: usize = 0;
     for (0..7) |i| {
         var name: [32]u8 = undefined;
@@ -297,7 +329,9 @@ test "concurrent rank processes read shards once and publish complete indexes at
     }
     const files = try tmp.dir.realPathFileAlloc(t.io, ".", a);
     var start = std.atomic.Value(bool).init(false);
-    var scanner = Scan{ .root = root };
+    const index = try @import("digest_fixture.zig").indexRoot(a, t.io, root, try std.fs.path.join(a, &.{ files, "file-0" }));
+    try Io.Dir.cwd().createDirPath(t.io, index);
+    var scanner = Scan{ .root = index };
     const scan = try std.Thread.spawn(.{}, Scan.run, .{&scanner});
     var writers = [_]Writer{ .{ .root = root, .files = files, .start = &start }, .{ .root = root, .files = files, .start = &start } };
     var threads: [2]std.Thread = undefined;

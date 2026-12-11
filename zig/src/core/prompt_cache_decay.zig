@@ -40,7 +40,7 @@ pub fn victim(s: *const pc.Store, skip: ?*pc.Entry, prompt: []const u32, born: u
     if (policy.redundant(s, s.entries.items[native], prompt, born)) return native;
     var best = native;
     for (s.entries.items, 0..) |e, i| {
-        if (e.borrowers > 0 or e == skip) continue;
+        if (e.borrowers > 0 or e.spill_pins > 0 or e == skip) continue;
         if (s.reservation_guard) |guard| if (guard.protects(s, e)) continue;
         if (own_only and !policy.own(e, skip, prompt)) continue;
         const old = s.entries.items[best];

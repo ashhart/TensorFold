@@ -73,7 +73,7 @@ test "residency owner Qwen27: actual reusable drafter frame buffers follow alloc
         const device = record.device();
         var owner = (try mtl.resident.Resident.hold(a, std.testing.io, device, record.queue(), &.{}, "qwen27")).?;
         defer owner.deinit();
-        var frame: @import("src/families/qwen27/dflash/runtime_frame.zig").Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
+        var frame: @import("dflash").runtime_frame.Frame = .{ .allocator = a, .device = device, .queue = record.queue() };
         defer frame.deinit();
         frame.setResident(owner.follow());
         _ = try frame.begin();
@@ -143,7 +143,7 @@ const Buffers = struct {
 const runtime = @import("src/families/qwen27/dflash/runtime_model.zig");
 const backend_mod = @import("src/families/qwen27/dflash/runtime_backend.zig");
 const snapshot = @import("src/families/qwen27/snapshot.zig");
-fn draftGeometry() @import("src/families/qwen27/dflash/config.zig").Config {
+fn draftGeometry() @import("dflash").config.Config {
     return .{ .hidden = 128, .intermediate = 128, .layers = 1, .vocab = 32, .heads = 1, .kv_heads = 1, .head_dim = 64, .mask = 31, .window = 8, .rank = 64, .topk = 4 };
 }
 
@@ -229,7 +229,7 @@ test "residency owner Qwen27: native inventory and lazy owners match every alloc
                 try draft_model.checkpoint.shards.append(a, .{ .buffer = try owned.take(), .bytes = 64 });
                 draft_model.pending = try device.buffer(@as(usize, draftGeometry().window) * draftGeometry().tapWidth() * 2, 0);
                 draft_model.committed_end = 0;
-                draft_model.session = try @import("src/families/qwen27/dflash/session.zig").Session.init(draftGeometry(), 1, 0);
+                draft_model.session = try @import("dflash").session.Session.init(draftGeometry(), 1, 0);
                 const b = &draft_model.backend;
                 b.residency = null;
                 b.allocator = a;
@@ -444,6 +444,70 @@ test "residency owner Qwen27: prepared draft tile publication replaces and unwin
         var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
         var refused: B = .{ .allocator = failing.allocator(), .residency = owner.follow() };
         try std.testing.expectError(error.OutOfMemory, residency.putTiled(&refused, 1, try Tile.init(record.device(), prepared)));
+        try record.check();
+    }
+    try record.allFreed();
+}
+
+const dspine = @import("src/families/qwen27/dspine/runtime.zig");
+
+test "residency owner Qwen27: DSpine's inventory holds every buffer, and its hook follows frame and prepared weights" {
+    var record: mtl.Record = .{ .gpa = a };
+    defer record.deinit();
+    {
+        const device = record.device();
+        var owned: Buffers = .{ .device = device };
+        defer owned.deinit();
+        var m: dspine.Model = undefined;
+        m.allocator = a;
+        m.residency = null;
+        m.checkpoint.shards = .empty;
+        defer m.checkpoint.shards.deinit(a);
+        try m.checkpoint.shards.append(a, .{ .buffer = try owned.take(), .bytes = 64 });
+        m.head_copy = try owned.take();
+        m.pending = try owned.take();
+        m.packed_w = try owned.take();
+        m.tg = try owned.take();
+        m.attention.part = try owned.take();
+        m.topk.part = try owned.take();
+        m.frame = .{ .allocator = a, .device = device, .queue = record.queue() };
+        defer m.frame.deinit();
+        _ = try m.frame.begin();
+        _ = try m.frame.alloc(16, 16, .bf16);
+        m.frame.release();
+        m.caches = try backend_mod.newCaches(a, device, draftGeometry(), 1);
+        defer backend_mod.freeCaches(a, m.caches);
+        const Adapter = @import("src/core/affine4_lane.zig").Adapter;
+        m.prepared = .empty;
+        defer m.prepared.deinit(a);
+        m.tiled = .empty;
+        defer m.tiled.deinit(a);
+        var adapter: Adapter = undefined;
+        adapter.words = try owned.take();
+        adapter.metadata = try owned.take();
+        adapter.projection.sums_buffer = try owned.take();
+        try m.prepared.put(a, 1, adapter);
+        try m.tiled.put(a, 2, .{ .w = try owned.take(), .scales = try owned.take(), .biases = try owned.take(), .n = 32, .k = 64 });
+        var list: std.ArrayList(mtl.Buffer) = .empty;
+        defer list.deinit(a);
+        try m.buffers(&list, a);
+        var owner = (try mtl.resident.Resident.hold(a, std.testing.io, device, record.queue(), list.items, "qwen27")).?;
+        defer owner.deinit();
+        m.setResident(owner.follow());
+        defer m.setResident(null);
+        try record.checkInitial(); // planted: without the frame pool, prepared and tiled weights, buffers() misses some
+        try record.check();
+        _ = try m.frame.begin(); // a frame buffer made after the set joins it through the hook
+        _ = try m.frame.alloc(32, 32, .bf16);
+        owner.held.flush();
+        try record.check();
+        m.frame.release();
+        var next: Adapter = undefined;
+        next.words = try owned.take();
+        next.metadata = try owned.take();
+        next.projection.sums_buffer = try owned.take();
+        try residency.putPrepared(&m, 3, next);
+        owner.held.flush();
         try record.check();
     }
     try record.allFreed();

@@ -1,0 +1,1 @@
+- **GLM-5.3 uneven 2-Mac tensor parallel & canonical pair policy:** add weighted dyadic sharding (`rangeWeighted`/`coverWeighted`), 0-ULP canonical pair planning (1152/896 -> 5 aligned intervals), and validated draft/loop policy enforcement (#5921, #6766).

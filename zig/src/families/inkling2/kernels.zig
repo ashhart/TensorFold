@@ -97,6 +97,7 @@ pub const Kernels = struct {
     merge: cuda.Function,
     pmod: cuda.Module,
     attn_prompt: cuda.Function,
+    attn_slide: cuda.Function,
 
     pub fn load(d: *const cuda.Driver) !Kernels {
         if (!cuda.kernels.available) return error.BuiltWithoutKernels;
@@ -106,10 +107,13 @@ pub const Kernels = struct {
         errdefer pmod.unload();
         const attn_prompt = try pmod.function("tf_ink2_attn_prompt");
         try attn_prompt.allowDynamicShared(prompt_shared);
+        const attn_slide = try pmod.function("tf_ink2_attn_slide");
+        try attn_slide.allowDynamicShared(prompt_shared);
         return .{
             .mod = mod,
             .pmod = pmod,
             .attn_prompt = attn_prompt,
+            .attn_slide = attn_slide,
             .prep = try mod.function("tf_ink2_prep"),
             .rel_table = try mod.function("tf_ink2_rel_table"),
             .attn = try mod.function("tf_ink2_attn"),
@@ -212,6 +216,21 @@ pub fn attend(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, stride: u32,
     for ([_]u64{ part_o, part_ml, sink, gate, r.pos, out }) |v| b.add(v);
     for ([_]u32{ r.heads, l.window, l.chunk, 0, slots_rh, per }) |v| b.add(int(v));
     try go(k.merge, s, .{ .x = r.rows * r.heads }, head_dim, &b);
+}
+
+/// Whether a sliding call takes tf_ink2_attn_slide: one stream's prompt rows, past the rows a decode call splits.
+pub fn slides(r: Rows, l: Layer) bool {
+    return l.window > 0 and r.streams == 1 and r.rows > split_rows;
+}
+
+/// Sliding prompt rows in one launch, main's bits: the bias from rel and proj in place of the table, the merge's folds.
+pub fn slide(k: *const Kernels, s: cuda.Stream, r: Rows, l: Layer, q: u64, kv: Cache, rel: u64, proj: u64, sink: u64, gate: u64, out: u64) !void {
+    var a: cuda.Args = .{};
+    for ([_]u64{ q, kv.k, kv.v, rel, proj, r.segs, sink, gate, out }) |v| a.add(v);
+    for ([_]u32{ r.heads, r.kv_heads, l.ring, l.window, l.chunk }) |v| a.add(int(v));
+    a.add(@as(f32, 1.0 / @sqrt(@as(f32, head_dim))));
+    const blocks = std.math.divCeil(u32, r.rows * (r.heads / r.kv_heads), prompt_pairs) catch unreachable;
+    try goShared(k.attn_slide, s, .{ .x = blocks, .y = r.kv_heads }, prompt_threads, prompt_shared, &a);
 }
 
 /// Whether a global call runs a block a sub-chunk: few rows, and partials for every row, head and sub-chunk.

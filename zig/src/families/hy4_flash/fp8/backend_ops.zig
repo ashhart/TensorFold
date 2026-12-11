@@ -9,6 +9,8 @@ const cuda_dfly = @import("dfly.zig");
 const cuda_prof = @import("prof.zig");
 const snap = @import("snap.zig");
 const cuda_tp = @import("tp.zig");
+const vcfg = @import("../vision_config.zig");
+const cmedia = @import("media.zig");
 const cb = @import("backend.zig");
 
 const be = lanes.backend;
@@ -337,13 +339,6 @@ fn leaseSlotAllRanks(b: *Backend, pg: *cuda_pages.Pages, slot: usize, prompt_len
     try pg.pool.cover(lease, n, table);
 }
 
-fn buildImages(gpa: std.mem.Allocator, imgs: []const lanes.stream.Image) ![]kp.Image {
-    if (imgs.len == 0) return &.{};
-    const out = try gpa.alloc(kp.Image, imgs.len);
-    for (imgs, out) |im, *o| o.* = .{ .at = im.at, .tokens = im.tokens, .gh = im.gh, .gw = im.gw, .hash = im.hash };
-    return out;
-}
-
 pub fn opening(b: *Backend, s: *Stream) !*Lane {
     const p = s.prompt();
     if (p.len == 0) return error.EmptyPrompt;
@@ -362,6 +357,10 @@ pub fn opening(b: *Backend, s: *Stream) !*Lane {
         } else if (b.m.seqs[slot]) |*sq| {
             sq.len = 0;
             sq.mrope_delta = 0;
+            if (sq.media) |*sm| {
+                sm.deinit();
+                sq.media = null;
+            }
         }
         const ll = b.gpa.alloc(f32, b.m.c.vocab) catch |e| {
             if (b.m.pages == null) b.releaseSeqAllRanks(slot);
@@ -374,18 +373,19 @@ pub fn opening(b: *Backend, s: *Stream) !*Lane {
             var plan: kp.Plan = .{};
             b.pending_restore = null;
             if (b.prompts) |pr| {
-                const imgs = buildImages(b.gpa, s.images) catch |e| {
+                const imgs = kp.images(b.gpa, s.images) catch |e| {
                     b.gpa.free(ll);
                     b.lanes_map.removeByPtr(got.key_ptr);
                     return e;
                 };
-                defer if (imgs.len > 0) b.gpa.free(imgs);
+                defer b.gpa.free(imgs);
                 plan = pr.plan(b.gpa, &pg.pool, .{ .key = p, .prompt_len = @intCast(p.len), .images = imgs }, s.history_len, s.shared_prefixes, @ptrCast(s), &adopt) catch |e| {
                     b.gpa.free(ll);
                     b.lanes_map.removeByPtr(got.key_ptr);
                     return e;
                 };
             }
+            if (b.prompts != null) s.cache_why = plan.why;
             leaseSlotAllRanks(b, pg, slot, p.len, s.max_new, adopt.items) catch |e| {
                 if (plan.marks.len > 0) b.gpa.free(plan.marks);
                 b.gpa.free(ll);
@@ -447,8 +447,8 @@ pub fn afterChunk(b: *Backend, s: *Stream, l: *Lane, end: usize, done: bool) !vo
         if (std.mem.indexOfScalar(u32, l.marks, @intCast(end)) != null) {
             b.s.synchronize() catch {};
             const pg = b.m.pages.?;
-            const imgs = try buildImages(b.gpa, s.images);
-            defer if (imgs.len > 0) b.gpa.free(imgs);
+            const imgs = try kp.images(b.gpa, s.images);
+            defer b.gpa.free(imgs);
             var tm: TableMap = .{ .b = b, .pg = pg, .slot = l.slot };
             if (try pr.keepPages(b.gpa, &pg.pool, &pg.leases[l.slot], .{ .key = p, .prompt_len = @intCast(p.len), .images = imgs }, end, @ptrCast(s), cuda_pages.page_tokens, .{ .ctx = &tm, .write = TableMap.write })) {
                 l.kept += 1;
@@ -465,6 +465,7 @@ pub fn afterChunk(b: *Backend, s: *Stream, l: *Lane, end: usize, done: bool) !vo
 
 pub fn releaseLane(b: *Backend, l: *Lane) void {
     if (b.m.pages) |pg| {
+        if (b.m.seqs[l.slot]) |*sq| cmedia.clearSeq(&sq.media, &sq.mrope_delta);
         if (b.m.tp_sess) |ts| ts.send(&.{ @backingInt(Op.release_pages), @intCast(l.slot) }) catch {};
         pg.releaseSlot(l.slot);
     } else {
@@ -476,10 +477,54 @@ pub fn releaseLane(b: *Backend, l: *Lane) void {
     b.gpa.free(l.last_logits);
 }
 
-/// Text-only Slice 3: rejects image inputs until Slice 4b wires CUDA SigLIP2 vision + 3D M-RoPE.
+/// Prepares per-sequence multimodal features & 3D M-RoPE (`s.images`) at `opening` (skips ViT when cached past images).
 pub fn setupMedia(b: *Backend, s: *Stream, slot: usize, resumed_at: usize) !void {
     const sq = if (b.m.seqs[slot]) |*p| p else return error.UnknownSlot;
-    if (s.images.len > 0) return error.NoHy4Vision;
-    if (resumed_at == 0 or b.prompts != null) sq.mrope_delta = 0;
-    if (b.m.tp_sess) |ts| try ts.send(&.{ @backingInt(Op.clear_media), @intCast(slot), sq.mrope_delta });
+    if (sq.media) |*old| {
+        old.deinit();
+        sq.media = null;
+    }
+    const imgs = s.images;
+    if (imgs.len == 0) {
+        if (resumed_at == 0 or b.prompts != null) sq.mrope_delta = 0;
+        if (b.m.tp_sess) |ts| try ts.send(&.{ @backingInt(Op.clear_media), @intCast(slot), sq.mrope_delta });
+        return;
+    }
+    const vis = b.vis orelse return error.NoHy4Vision;
+    const p = s.prompt();
+    var need_encode = false;
+    var runs: [64]vcfg.Run = undefined;
+    if (imgs.len > vis.limits.max_images or imgs.len > runs.len) return error.BadImageCount;
+    for (imgs, 0..) |im, i| {
+        runs[i] = .{ .at = im.at, .gh = im.gh, .gw = im.gw };
+        if (im.at + im.tokens > resumed_at) need_encode = true;
+    }
+    if (!need_encode) {
+        const src_tmp = try b.gpa.alloc(i32, p.len);
+        defer b.gpa.free(src_tmp);
+        const pos3_tmp = try b.gpa.alloc(i32, 3 * p.len);
+        defer b.gpa.free(pos3_tmp);
+        const delta = try vcfg.layout(p.len, runs[0..imgs.len], src_tmp, pos3_tmp);
+        sq.mrope_delta = delta;
+        if (b.m.tp_sess) |ts| try ts.send(&.{ @backingInt(Op.clear_media), @intCast(slot), delta });
+        return;
+    }
+    const idx_freqs = if (b.m.first_idx_layer) |fi| b.m.index_weights[fi].?.freqs.ptr else 0;
+    const sm = try cmedia.prepareRank0(
+        b.gpa,
+        b.m.d,
+        b.s,
+        vis,
+        &b.k.layer.mlp.rows,
+        &b.k.layer.mlp.norms,
+        b.k.idx.rope_table,
+        idx_freqs,
+        b.m.tp_sess,
+        slot,
+        p,
+        imgs,
+        resumed_at,
+    );
+    // Keep sq.mrope_delta at the prefix shift until prefill finishes so pre-image snapshots record shift 0.
+    sq.media = sm;
 }

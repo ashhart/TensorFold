@@ -78,9 +78,7 @@ struct S5vRows { uint rows, width; float eps; };
 // O [16, rows, 96] fp32 to out rows r0.. of [P, 1536] bf16.
 [[kernel]] void s5v_heads(const device float* O [[buffer(0)]], device bfloat* out [[buffer(1)]],
                           constant uint2& p [[buffer(2)]], uint2 at [[thread_position_in_grid]]) {
-  const uint rows = p.x, r0 = p.y, h = at.x / 96, d = at.x % 96, r = at.y;
-  if (at.x >= 1536 || r >= rows) return;
-  out[ulong(r0 + r) * 1536 + at.x] = bfloat(O[(ulong(h) * rows + r) * 96 + d]);
+  tf_vis_pack_heads<96, 1536>(O, out, p, at);
 }
 
 // x * sigmoid(1.702 x) in bf16 ops, in place.

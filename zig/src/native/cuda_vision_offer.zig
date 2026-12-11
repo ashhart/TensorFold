@@ -44,6 +44,9 @@ pub fn offer(v: anytype, open: ?api.VisionOpen) ?api.Vision {
     }
     if (comptime @hasDecl(T, "prepareVideo")) if (x.video_ids) |*vm| {
         out.video = .{ .prepare = Video(T).prepare, .video_token = vm[1], .group_open = x.marks.open, .group_close = x.marks.close, .markers = vm, .video_tokens = x.limits.video_tokens, .max_videos = x.limits.max_videos, .max_frames = x.limits.max_frames };
+        // Qwen's groups: "<t seconds>" before the group's vision_start
+        if (comptime @hasDecl(T, "video_time_first")) out.video.?.time_first = vm[1];
+        if (comptime @hasDecl(T, "video_groups_replace_markers")) out.video.?.groups_replace_markers = true;
     };
     return out;
 }
@@ -153,6 +156,42 @@ test "a tower whose template writes its own markers gets no wrapper; other tower
     try std.testing.expectEqual([2]u32{ 1, 3 }, offer(@as(?*Plain, &plain), null).?.wrap.?);
     try std.testing.expect(offer(@as(?*Wraps, &own), null).?.wrap == null);
     try std.testing.expectEqual(@as(u32, 2), offer(@as(?*Wraps, &own), null).?.image_token);
+}
+
+test "a Qwen tower's video groups write each pair's time before the group, in place of the template's markers" {
+    const Pair = struct { pixels: []f32, gh: u32, gw: u32, tokens: u32, hash: u64 };
+    const Qwen = struct {
+        pub const template_wraps = true;
+        pub const video_time_first = true;
+        pub const video_groups_replace_markers = true;
+        pub const video = struct {
+            pub const Sink = struct {
+                pub fn take(_: *Sink, _: usize, _: []const u8, _: u32, _: u32, _: usize) !void {}
+            };
+            pub const Source = struct { frames: u64, rate_num: u64, rate_den: u64, width: u32, height: u32, ctx: *anyopaque, decode: *const fn (*anyopaque, []const u32, *Sink) anyerror!void };
+        };
+        marks: struct { open: u32 = 1, image: u32 = 2, close: u32 = 3 } = .{},
+        mark_ids: [3]u32 = .{ 1, 2, 3 },
+        video_ids: ?[3]u32 = .{ 1, 9, 3 },
+        limits: struct { image_tokens: u32 = 4, max_images: u32 = 2, video_tokens: u32 = 64, max_videos: u32 = 1, max_frames: u32 = 8 } = .{},
+        fn prepare(_: *@This(), _: Allocator, _: []const u8, _: u32) !api.PreparedImage {
+            return error.Unused;
+        }
+        pub fn prepareVideo(_: *const @This(), _: Allocator, _: video.Source, _: u32, _: u32) !struct { groups: []Pair, times: []f64 } {
+            return error.Unused;
+        }
+        fn explain(_: anyerror) ?[]const u8 {
+            return null;
+        }
+    };
+    var q: Qwen = .{};
+    const v = offer(@as(?*Qwen, &q), .{}).?.video.?;
+    try std.testing.expectEqual(@as(?u32, 9), v.time_first);
+    try std.testing.expect(v.groups_replace_markers);
+    try std.testing.expectEqual(@as(u32, 9), v.video_token);
+    try std.testing.expectEqual(@as(u32, 64), v.video_tokens);
+    q.video_ids = null;
+    try std.testing.expect(offer(@as(?*Qwen, &q), .{}).?.video == null);
 }
 
 test "actual offer prepares bounded video and plans mixed rows through the shared Vision owner" {

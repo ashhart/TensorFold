@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import statistics
 import threading
 import time
@@ -166,6 +167,20 @@ def engine_memory(client: httpx.Client, base: str, headers: dict) -> int | None:
     return None
 
 
+def _valid_rate(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+
+
+def _modes_confirmed(a: dict, b: dict) -> bool:
+    if b.get("compared_by") == "unverified" or ("same" in b and b["same"] is None):
+        return False
+    ra = (a.get("m") or {}).get("runtime")
+    rb = (b.get("m") or {}).get("runtime")
+    if not isinstance(ra, dict) or not isinstance(rb, dict):
+        return False
+    return bench.drafts_on_confirmed(ra) and bench.drafts_off_confirmed(rb)
+
+
 def summarize(results: list[dict]) -> dict:
     """Per suite and overall: median speed with and without drafts, gain, first token, gaps, exactness."""
 
@@ -179,21 +194,33 @@ def summarize(results: list[dict]) -> dict:
 
     def block(rows: list[dict]) -> dict:
         on = [r for r in rows if r["draft"] and not r.get("error")]
-        off = [r for r in rows if not r["draft"] and not r.get("error")]
-        pairs = [(a, b) for a in on for b in off if a["prompt"] == b["prompt"] and a["suite"] == b["suite"]
-                 and b.get("same") is not None]          # a pair the engine could not confirm is not a checked one
-        exact = [p for p in pairs if p[1].get("same") is True]    # the check sits on the drafts-off reply
-        tps_on, tps_off = med([r["m"]["tps"] for r in on]), med([r["m"]["tps"] for r in off])
+        arms: dict[tuple[str, str], tuple[list, list]] = {}
+        for row in rows:
+            drafted, plain = arms.setdefault((row["suite"], row["prompt"]), ([], []))
+            (drafted if row["draft"] else plain).append(row)
+        matches = [(a, b) for drafted, plain in arms.values() for a, b in zip(drafted, plain)
+                   if not a.get("error") and not b.get("error")]
+        pairs = [(a, b) for a, b in matches if b.get("same") is not None]
+        exact = [b for _, b in pairs if b["same"] is True]
+        speed_pairs = [(a, b) for a, b in matches if _modes_confirmed(a, b)
+                       and _valid_rate(a["m"].get("tps")) and _valid_rate(b["m"].get("tps"))]
+        tps_on = med([r["m"]["tps"] for r in on if _valid_rate(r["m"].get("tps"))])
+        tps_paired = med([a["m"]["tps"] for a, _ in speed_pairs])
+        tps_off = med([b["m"]["tps"] for _, b in speed_pairs])
+        gain_pairs = len(speed_pairs)
         # a reply the engine did not count leaves the total unknown, not short of it
-        counted = all(r["m"]["tokens"] is not None for r in on)
+        counted = all(r["m"].get("tokens") is not None for r in on)
         return {"prompts": len({(r["suite"], r["prompt"]) for r in rows}),
                 "tokens": sum(r["m"]["tokens"] for r in on) if counted else None,
-                "tps": tps_on, "tps_no_drafts": tps_off,
-                "gain": (tps_on / tps_off - 1) if tps_on and tps_off else None,
-                "ttft": med([r["m"]["ttft"] for r in on]),
-                "ttft_answer": med([r["m"].get("ttft_answer") for r in on]), "prefill_s": med([r["m"]["prefill_s"] for r in on]),
-                "gap_p50": med([r["m"]["gap_p50"] for r in on]), "gap_p95": med([r["m"]["gap_p95"] for r in on]),
-                "acceptance": med([r["m"]["runtime"].get("acceptance_rate") for r in on]),
+                "tps": tps_on, "tps_paired": tps_paired, "tps_no_drafts": tps_off,
+                "gain": (tps_paired / tps_off - 1) if tps_paired and tps_off else None,
+                "gain_pairs": gain_pairs,
+                "ttft": med([r["m"].get("ttft") for r in on]),
+                "ttft_answer": med([r["m"].get("ttft_answer") for r in on]),
+                "prefill_s": med([r["m"].get("prefill_s") for r in on]),
+                "gap_p50": med([r["m"].get("gap_p50") for r in on]),
+                "gap_p95": med([r["m"].get("gap_p95") for r in on]),
+                "acceptance": med([(r["m"].get("runtime") or {}).get("acceptance_rate") for r in on]),
                 "checked": len(pairs), "exact": len(exact),
                 "errors": sum(1 for r in rows if r.get("error"))}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import time
 from pathlib import Path
 
@@ -96,6 +97,22 @@ def _names() -> dict[str, str]:
         return {s["id"]: s["name"] for s in bench.load_suites()["suites"]}
     except (OSError, ValueError, KeyError):
         return {}
+
+
+def _finite(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _paired_rates(block: dict) -> tuple[float | None, float | None]:
+    pairs = block.get("gain_pairs")
+    if pairs is None and (not block.get("prompts") or block.get("checked") != block["prompts"] or block.get("errors")):
+        return None, None
+    if not _finite(block.get("gain")) or (pairs is not None and (type(pairs) is not int or pairs <= 0)):
+        return None, None
+    on = block["tps_paired"] if "tps_paired" in block else block.get("tps")
+    off = block.get("tps_no_drafts")
+    return (on, off) if _finite(on) and _finite(off) and on > 0 and off > 0 else (None, None)
+
 
 def _sweep_points(run: dict) -> list[dict]:
     return [p for p in (run.get("summary") or {}).get("sweep") or [] if not p.get("error") and p.get("prefill_tps")]
@@ -226,13 +243,15 @@ def findings(run: dict) -> list[str]:
                 out.append(f"{o['checked'] - o['exact']} of {o['checked']} replies differed with drafts off; "
                            "the replies are in the receipt.")
         gain = o.get("gain")
-        if gain is not None:
+        paired_on, paired_off = _paired_rates(o)
+        if gain is not None and paired_on and paired_off:
             if gain > 0.05:
                 faster = f"{1 + gain:.1f}× as fast" if gain >= 1 else f"{gain * 100:.0f}% faster"
-                out.append(f"Drafts made writing {faster}: {_tps(o['tps'])} tokens per second against "
-                           f"{_tps(o['tps_no_drafts'])} without.")
+                out.append(f"Drafts made writing {faster}: {_tps(paired_on)} tokens per second against "
+                           f"{_tps(paired_off)} without.")
             elif gain < -0.05:
-                out.append(f"Drafts made writing {-gain * 100:.0f}% slower on this machine.")
+                out.append(f"Drafts made writing {-gain * 100:.0f}% slower on this machine: {_tps(paired_on)} tokens "
+                           f"per second against {_tps(paired_off)} without.")
             else:
                 out.append("Drafts made no clear difference in speed (within 5%).")
         suites = [(k, b["tps"]) for k, b in ((run.get("summary") or {}).get("suites") or {}).items() if b.get("tps")]
@@ -316,9 +335,13 @@ def share_text(run: dict) -> str:
                      f"{best['concurrency']} at once ({_tps(best.get('per_request_tps'))} each, first token p95 "
                      f"{_secs(best.get('ttft_p95'))})")
     elif o:
+        paired_on, paired_off = _paired_rates(o)
         parts = [f"{_tps(o.get('tps'))} tok/s"]
-        if o.get("tps_no_drafts"):
-            parts.append(f"{_tps(o['tps_no_drafts'])} without drafts ({_pct(o.get('gain'))})")
+        if paired_on and paired_off and o.get("gain") is not None:
+            if paired_on != o.get("tps"):
+                parts.append(f"{_tps(paired_on)} vs {_tps(paired_off)} without drafts ({_pct(o.get('gain'))})")
+            else:
+                parts.append(f"{_tps(paired_off)} without drafts ({_pct(o.get('gain'))})")
         if o.get("checked"):
             parts.append(f"{o['exact']}/{o['checked']} identical")
         parts.append(f"first token {_secs(o.get('ttft'))}")

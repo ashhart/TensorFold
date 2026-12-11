@@ -485,6 +485,9 @@ extern "C" __global__ void __launch_bounds__(256) tf_q35_rope(Geo geo, __nv_bflo
 // Causal attention in chunks of chunk_keys(the row's keys), a warp a query head; partials by (row, head, chunk).
 #include "qwen35_attn.cuh"
 
+// TF_QWEN_MERGE_WIDE: the merge below with a thread per output value.
+#include "qwen35_attn_merge_wide.cuh"
+
 // A row's chunks' partials into each (row, query head)'s output, rows qh * HD wide. Grid (qh, rows), a warp each.
 extern "C" __global__ void __launch_bounds__(32) tf_q35_attn_merge(Geo geo, const float* __restrict__ PM, const float* __restrict__ PL,
                                                                      const float* __restrict__ PO, const Seg* __restrict__ segs,

@@ -19,7 +19,7 @@ For an archive installation, download the arm64 asset and its companion checksum
 [latest release](https://github.com/ashhart/TensorFold/releases/latest), with `V` set to its version:
 
 ```sh
-V=1.3.8
+V=1.4.2
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-macos-arm64.tar.gz.sha256
 shasum -a 256 -c tensorfold-$V-macos-arm64.tar.gz.sha256
@@ -108,7 +108,7 @@ bin/tensorfold-native serve "$HOME/models/nemotron-lightning" \
 ```
 
 This example's `--parallel 1` caps serving at one active request; extra requests wait for a free slot.
-Omit `--parallel` to use `auto`, which asks for up to eight streams as memory and the engine allow.
+Omit `--parallel` to use `auto`, which asks for up to 64 streams as memory and the engine allow.
 Use `--parallel N` for an explicit cap; the engine refuses a count it cannot fit.
 Read the startup capacity line, such as `8 streams at once` on CUDA, for the accepted count.
 For example, `--parallel 4` keeps at most four requests active while the fifth and later requests wait.
@@ -137,7 +137,7 @@ When API authentication is enabled, `/health` returns only status.
 
 ## Prompt prefill share, budget and admission policy
 
-The native server reads four environment variables when it opens its lane host, and `serve` checks them before it loads the model.
+The native server reads five environment variables when it opens its lane host, and `serve` checks them before it loads the model.
 All are optional. Set them before starting the server.
 `TENSORFOLD_PREFILL_SHARE` takes a number from 0.01 to 1.
 The default is 1, and empty text gives the default. `serve` refuses any other value at start, naming the variable.
@@ -166,6 +166,14 @@ That delays the decoding streams' next round.
 Lowering it gives those streams their next round sooner.
 That costs more passes to finish the prompts.
 With the default 0 no cap applies: short prompts run as one burst beside decoders, bounded at a lane's worth of newly begun prompts while other work waits.
+
+`TENSORFOLD_PREFILL_BETWEEN` takes a whole number of prompt rows from 0 to 4,294,967,295. The default is 0, which is off, and empty text gives 0. `serve` refuses a negative number, a fractional form, a value above the range or any other text at start. The server reads it once, when it opens its lane host.
+It is for engines that cut their own prompt chunks and ignore the host's row limit (Qwen4 on CUDA cuts at 16 rows). Off, a long prompt runs one chunk per pass while streams decode, so a 16,384-row prompt waits about 1,024 decode rounds for its first token.
+Set to N, a pass may run more chunks of the same long prompt while a stream is ready to decode, each only if a whole chunk of the engine's declared step still fits within N rows of that prompt. The first chunk always runs, so N below one chunk gives one chunk. Rows restored from a kept state count toward N on the prompt's first call.
+The engine still makes every cut: a chunk can be shorter than the step at a request cut, a cache mark or the prompt's end, and the host passes the same row limit as with 0. `TENSORFOLD_PREFILL_BUDGET` still applies: another chunk runs only if a whole chunk also fits in what is left of the pass's budget after any short prompts.
+A pass stops after one chunk when no stream can decode, when `TENSORFOLD_PREFILL_SHARE` leaves decode time owed, when the prompt finishes, fails, is cancelled or goes back to the queue, or when the engine reports no progress. Requests admitted between chunks wait for the next pass, a long prompt with fewer rows left included. Each chunk counts as one turn for the eight-turn wait that lets a passed-over prompt go first.
+N bounds only these extra chunks, not all prompt work between two decode rounds: short prompts run before them as described above. When a cap is set and a long prompt has waited eight turns, its one step goes first and the pass ends after the short prompts, as with 0. `TENSORFOLD_PREFILL_POLICY=fcfs` does not use this setting.
+Larger N lengthens each decode pause in exchange for fewer rounds before the new prompt's first token. Token equality with the setting on is shown only by host tests with a test engine; no GPU result is recorded yet and no model family is qualified.
 
 `TENSORFOLD_PREFILL_POLICY` takes `fcfs`.
 Unset or empty keeps the default order described above. `serve` refuses any other text at start.
@@ -212,7 +220,7 @@ Qwen4 has synthetic gates only.
 On a GB10 arm64 host (an x86_64 host uses `linux-x86_64` in the same commands):
 
 ```sh
-V=1.3.8
+V=1.4.2
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz
 curl -fLO https://github.com/ashhart/TensorFold/releases/download/v$V/tensorfold-$V-linux-aarch64.tar.gz.sha256
 sha256sum -c tensorfold-$V-linux-aarch64.tar.gz.sha256
@@ -260,10 +268,11 @@ Archives whose names contain `host-only` are CPU verification artifacts and cann
 
 ```sh
 zig build -Dgpu=spark -Dnvcc=/usr/local/cuda/bin/nvcc            # zig-out/native/bin/tensorfold-native
-zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/core/bin/hipcc          # zig-out/native-hip/bin/tensorfold-native
+zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc              # zig-out/native-hip/bin/tensorfold-native
 ```
 
-- `-Dgpu`: `sm_80`, `sm_86`, `sm_89`, `sm_110`, `sm_120`, `sm_121`, `spark` (GB10, sm_121), or an exact HIP architecture from `zig/src/hip/caps.zig`. It replaces `-Dsm`, `-Dhip` and `-Dhip-arch`.
+- `-Dgpu`: `sm_70`, `sm_80`, `sm_86`, `sm_89`, `sm_110`, `sm_120`, `sm_121`, `spark` (GB10, sm_121), or an exact HIP architecture from `zig/src/hip/caps.zig`. It replaces `-Dsm`, `-Dhip` and `-Dhip-arch`.
+- `sm_70` (Volta) requires CUDA 12.x (for example `-Dnvcc=/usr/local/cuda-12.9/bin/nvcc`; CUDA 13.x removed `sm_70`, so `sm_70` and `sm_110` cannot be built by one `nvcc`). It serves dense Qwen3.5-family MLX affine 4-bit/group-64 text checkpoints on one GPU with BF16 KV and optional DFlash2 drafting, and refuses other model families, multi-GPU (`--tp`/`--rank`), vision, `--kv-cache fp8`, `--prompt-precision int8`, `--precision full`, MTP/DSpine drafters, and non-MLX formats. Its kernels round activations and attention probabilities to FP16, so its tokens can differ from other GPUs: it serves only with `TF_CUDA_VOLTA_FP16=1` and refuses by name without it.
 - `sm_110` serves Qwen3.8-27B text on one Thor GPU with BF16 KV and DFlash2. Its checkpoint formats are MLX affine 4-bit/group-64 and the NVIDIA ModelOpt NVFP4 export.
 - `sm_89` builds, but the release set (sm_80, 86, 120, 121) holds no image qualified on it.
 - The server refuses a GPU of another architecture at startup and names the `-Dgpu` that fits it (HIP already refuses one at device open).
@@ -329,6 +338,89 @@ slower and a cold prompt of 9,600 to 38,400 tokens 2 to 5% slower, with the same
 60 W instead of 89 to 92 W, and the hottest thermal zone at 88.6 to 90.7 C instead of 96.8 to 98.1 C. These are the
 contributor's measurements.
 
+## Linux and AMD (ROCm / HIP)
+
+TensorFold's HIP backend supports AMD RDNA 2 (`gfx1030`-`gfx1036`), RDNA 3 (`gfx1100`-`gfx1103`), RDNA 3.5
+(`gfx1150`-`gfx1153`), and RDNA 4 (`gfx1200`, `gfx1201`) GPUs (see `zig/src/hip/caps.zig`). There is no prebuilt Linux
+HIP release archive yet; build `tensorfold-native` from source for your exact GPU architecture.
+
+### Ubuntu 24.04 / 26.04 prerequisites
+
+1. **Base tools and GPU device permissions:**
+
+```sh
+sudo apt update && sudo apt install -y git curl jq xz-utils
+sudo usermod -aG render,video "$USER"
+```
+
+Log out and back in (or run `newgrp render` in the current shell) so `/dev/kfd` and `/dev/dri/renderD*` are readable
+and writable by your user.
+
+2. **ROCm / HIP runtime and compiler (`hipcc`):**
+
+Install AMD's ROCm runtime and HIP development packages for your Ubuntu release and GPU generation (via AMD's
+`amdgpu-install` repository). Then register `/opt/rocm/lib` with `ldconfig` so `libamdhip64.so` is found at runtime:
+
+```sh
+echo '/opt/rocm/lib' | sudo tee /etc/ld.so.conf.d/rocm.conf
+sudo ldconfig
+ldconfig -p | grep libamdhip64.so
+```
+
+3. **Zig 0.17.0** (matching `.zig-version`; Ubuntu `apt` does not ship it):
+
+```sh
+mkdir -p ~/opt
+curl -fL https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz | tar -xJ -C ~/opt
+mv ~/opt/zig-x86_64-linux-0.17.0 ~/opt/zig-0.17.0
+export PATH="$HOME/opt/zig-0.17.0:$PATH"
+```
+
+4. **Verify GPU visibility and find your exact `gfx` target:**
+
+```sh
+amd-smi static --asic | grep -E 'MARKET_NAME|TARGET_GRAPHICS_VERSION'   # ROCm 10+ (replaces deprecated rocm-smi)
+rocminfo | grep -E 'Name:|Marketing Name:|Device Type:'
+/opt/rocm/bin/hipcc --version
+zig version
+```
+
+### Build and serve on HIP
+
+Pass `-Dhipcc=/opt/rocm/bin/hipcc` explicitly (or `/opt/rocm/core/bin/hipcc` if your ROCm layout keeps it there). On
+Ubuntu, relying on `/usr/bin/hipcc` via `PATH` resolves `../include` to `/usr/include`, which lacks `hip/hip_runtime_api.h`
+unless `-Dhip-include=/opt/rocm/include` is also passed.
+
+```sh
+zig build -Dgpu=gfx1201 -Dhipcc=/opt/rocm/bin/hipcc
+```
+
+Optional: build `libtfgrammar.so` for structured output (`response_format` JSON schema) and required tool calls, and
+place it beside the HIP binary in `zig-out/native-hip/lib/`:
+
+```sh
+git clone --branch v0.2.8 --recurse-submodules https://github.com/mlc-ai/xgrammar .deps/xgrammar
+zig build grammar -Dxgrammar=.deps/xgrammar
+install -D zig-out/native/lib/libtfgrammar.so zig-out/native-hip/lib/libtfgrammar.so
+```
+
+Start the server:
+
+```sh
+./zig-out/native-hip/bin/tensorfold-native serve /path/to/model \
+  --name local-model --host 127.0.0.1 --port 8080 --no-update-check
+```
+
+### Ubuntu + AMD/HIP troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Permission denied` on `/dev/kfd` or `HipFailed` / 0 devices | User is not in `render` and `video` groups | Run `sudo usermod -aG render,video "$USER"`, then log out and back in. Verify with `ls -l /dev/kfd /dev/dri/renderD*`. |
+| `DriverUnavailable` at startup | `libamdhip64.so` (unversioned soname) is not in `ldconfig` cache | Add `/opt/rocm/lib` to `/etc/ld.so.conf.d/rocm.conf` and run `sudo ldconfig`, or export `TENSORFOLD_HIP=/opt/rocm/lib/libamdhip64.so` (or `LD_LIBRARY_PATH=/opt/rocm/lib`). |
+| `this GPU is gfx1036; this build's kernels are for gfx1201` | Integrated Ryzen GPU is enumerated as ordinal 0 | Check ordinals with `rocminfo` and set `HIP_VISIBLE_DEVICES=<ordinal>` to select the discrete GPU. |
+| Arch mismatch or unexpected HIP failure on native RDNA 4 | Stale `HSA_OVERRIDE_GFX_VERSION` set in environment | Run `unset HSA_OVERRIDE_GFX_VERSION`. Native RDNA 4 (`gfx1201`) does not need an override. |
+| `hip/hip_runtime_api.h: No such file` during `zig build` | `/usr/bin/hipcc` symlink picked from `PATH` instead of `/opt/rocm/bin/hipcc` | Pass `-Dhipcc=/opt/rocm/bin/hipcc` (or add `-Dhip-include=/opt/rocm/include`). |
+
 ## Flash Next and paired Metal serving
 
 Flash Next reads its MLX 6-bit/group-32 checkpoint directly and creates its native layouts locally.
@@ -366,6 +458,14 @@ With `--learn`, states learned by an earlier release are refused when read and l
 Each settings file names `rank`, `library` and `links`; each link names its peer, RDMA device, interface/address, ports and link name.
 [Speed-up settings](docs/speed-up-mode.md#4-write-the-settings-files) has the schema and link setup.
 That guide's two-Mac Flash Next commands load the checkpoint directly, as one Mac does.
+
+Qwen3.8-27B serves the same way: the same `$HOME/models/qwen3.8-27b` checkpoint on both Macs, one settings file per rank, rank 1 started first and rank 0 within five minutes, with `--parallel 1` because a pair serves one greedy stream.
+Send requests to rank 0 only, and expect no prompt cache, no images and no learning: `--prompt-cache-gib`, `--learn` and `--vision` are refused on a pair, and so is `TF_QWEN27_LANES=0` with `--drafter`. `--drafter` runs on a pair when both ranks pass the same one.
+Each rank waits up to five minutes for the other's ready word, then exits with `the peer never signalled ready in five minutes`.
+Two Macs that differ in engine build, GPU family, checkpoint, weight format or command protocol both refuse to start at that point and name the difference.
+When rank 0 stops, rank 1 stops following and exits by itself within about three seconds: each rank runs a link watchdog that ends the process when the peer stops signalling for three seconds, so a dead link never leaves a rank serving alone. Restart both after a link failure: that fails the request in flight and leaves the pair down until both ranks run again.
+The link is trusted, so run a pair only over a dedicated cable between two Macs you control.
+[Qwen3.8-27B on two Macs](docs/recipes/qwen3.8-27b-pair.md) has the commands, the measured speed against one Mac and what the split covers.
 
 On one Mac, GLM loads only when its weights and caches fit in 70% of RAM, 179.2 GB on a 256 GB Mac, and leaves the MTP head on disk when only the head is over.
 `GLM_LOAD_LIMIT_GB=N` sets that limit in GB, up to the GPU's recommended working set; a value that isn't a number above 0 stops the server.

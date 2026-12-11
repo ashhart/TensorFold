@@ -40,7 +40,7 @@ test "TFQ3 check: nonmoe.tffpw's valid control passes and each bad header, secti
     try t.expectEqual(@as(usize, 1), ok.count);
     try t.expectEqual(nm_scales, ok.scales.off);
     try t.expectError(error.Tfq3Truncated, check.nonMoe(buf[0..32]));
-    // E326's witness: a 64-byte file whose one record sits at 16384
+    // Regression witness: a 64-byte file whose one record sits at 16384
     var short = h;
     short.off_meta = 16384;
     try t.expectError(error.Tfq3Truncated, check.nonMoe(nonMoeBytes(buf, short, m)[0..64]));
@@ -123,12 +123,12 @@ test "TFQ3 check: a layer file's valid control passes and each bad index, width,
     five.b_bits = 5; // 5-bit extents overrun a 4-bit stream: refused, not read
     try t.expectError(error.Tfq3Truncated, check.layer(layerBytes(buf, h, five), lw));
     var want7 = lw;
-    want7.layer = 7; // E326: layer_07.tffpw holding layer 3's header
+    want7.layer = 7; // Regression: layer_07.tffpw holding layer 3's header
     try t.expectError(error.Tfq3Layer, check.layer(layerBytes(buf, h, e), want7));
     var more = lw;
     more.experts = 2;
     try t.expectError(error.Tfq3Layer, check.layer(layerBytes(buf, h, e), more));
-    // E326's witness: a 144-byte layer file with one expert's record at 16384
+    // Regression witness: a 144-byte layer file with one expert's record at 16384
     try t.expectError(error.Tfq3Truncated, check.layer(layerBytes(buf, h, e)[0..144], lw));
     const Case = struct { anyerror, check.LayerHeader, check.ExpertMeta };
     var cases: [10]Case = undefined;
@@ -218,7 +218,7 @@ test "TFQ3 check: dense GLU fuses only when up's words, scales and table follow 
     up.s_off = (n / 128) * (k / 128) * 2;
     try t.expect(check.gluContiguous(gate, up, n, k));
     var gap = up;
-    gap.w_off += 4096 * 4; // E326's witness: a 4096-word gap after gate
+    gap.w_off += 4096 * 4; // Regression witness: a 4096-word gap after gate
     try t.expect(!check.gluContiguous(gate, gap, n, k));
     var scale = up;
     scale.s_off += 2;

@@ -146,6 +146,40 @@ extern "C" __global__ void __launch_bounds__(256) tf_train_lora_out(const float*
         static_cast<bf16*>(y)[at] = b16(f32(static_cast<bf16*>(y)[at]) + scale * s);
 }
 
+// TF_LORA_ZERO_SKIP=1 skips +-0 xa ranks (no 0*NaN/Inf b); finite b: bytes but an FMA -0.0 sum can flip y's sign.
+extern "C" __global__ void __launch_bounds__(256) tf_train_lora_out_skip(const float* xa, const float* b, void* y, long long y_stride,
+                                                                        int y_f32, int rows, int n_out, int rank, float scale) {
+    const int j = blockIdx.x * 256 + threadIdx.x, r = blockIdx.y, tid = threadIdx.x;
+    if (r >= rows) return;
+    const float* xr = xa + (size_t)r * rank;
+    __shared__ float sx[256];
+    float s = 0;
+    for (int q0 = 0; q0 < rank; q0 += 256) {
+        const int lim = (rank - q0 < 256) ? (rank - q0) : 256;
+        const float v = (tid < lim) ? xr[q0 + tid] : 0.0f;
+        if (tid < lim) sx[tid] = v;
+        if (__syncthreads_or((__float_as_uint(v) & 0x7fffffffu) != 0u) == 0) continue;
+        if (j < n_out) {
+            for (int k = 0; k < lim; k++) {
+                const float xq = sx[k];
+                if ((__float_as_uint(xq) & 0x7fffffffu) != 0u) s += xq * b[(size_t)(q0 + k) * n_out + j];
+            }
+        }
+        __syncthreads();
+    }
+    if (j < n_out) {
+        const size_t at = (size_t)r * y_stride + j;
+        const float delta = scale * s;
+        if (y_f32) {
+            const float cur = static_cast<float*>(y)[at], next = cur + delta;
+            if (__float_as_uint(next) != __float_as_uint(cur)) static_cast<float*>(y)[at] = next;
+        } else {
+            const bf16 cur = static_cast<bf16*>(y)[at], next = b16(f32(cur) + delta);
+            if (__bfloat16_as_ushort(next) != __bfloat16_as_ushort(cur)) static_cast<bf16*>(y)[at] = next;
+        }
+    }
+}
+
 // p[r, j] = f[j] . x[r] / |x[r]|: a row's input, made unit, along each candidate direction; a warp a (j, r).
 extern "C" __global__ void __launch_bounds__(256) tf_train_project(const bf16* x, long long x_stride, const float* f, float* p,
                                                                   int rows, int n_in, int k) {

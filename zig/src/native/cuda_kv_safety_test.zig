@@ -35,3 +35,7 @@ pub fn run(comptime planner: type, disabled: bool) !void {
         }
     }
 }
+
+test {
+    _ = @import("cuda_ernie_pages_test.zig"); // a family's actual Loaded through the generic plan
+}

@@ -6,7 +6,32 @@ const q = tf.qwen27;
 const living = @import("living");
 const mem = living.memory;
 const lb = @import("qwen27_lanes.zig");
+pub const lanes_backend = lb;
 const Allocator = std.mem.Allocator;
+
+/// Pure geometry validation for a `RawState` against a runner's GDN + KV dimensions.
+pub fn validateRawLayout(
+    num_rec: usize,
+    rec_state_elems: usize,
+    rec_conv_elems: usize,
+    num_attn: usize,
+    kv_heads: usize,
+    head_dim: usize,
+    src: *const mem.RawState,
+    expected_len: usize,
+) !void {
+    if (src.len != expected_len) return error.SnapshotLayout;
+    if (src.rec_state.len != num_rec or src.rec_conv.len != num_rec) return error.SnapshotLayout;
+    if (src.kv_k.len != num_attn or src.kv_v.len != num_attn) return error.SnapshotLayout;
+    for (0..num_rec) |l| {
+        if (src.rec_state[l].len != rec_state_elems) return error.SnapshotLayout;
+        if (src.rec_conv[l].len != rec_conv_elems) return error.SnapshotLayout;
+    }
+    const kv_elems = kv_heads * expected_len * head_dim;
+    for (0..num_attn) |a| {
+        if (src.kv_k[a].len != kv_elems or src.kv_v[a].len != kv_elems) return error.SnapshotLayout;
+    }
+}
 
 pub const Adapter = struct {
     gpa: Allocator,
@@ -23,11 +48,19 @@ pub const Adapter = struct {
         const tap_lex = try r.model.device.buffer(bytes, opts);
         errdefer tap_lex.deinit();
         const tap_sem = try r.model.device.buffer(bytes, opts);
+        if (r.residency) |f| {
+            f.join(f.ctx, tap_lex);
+            f.join(f.ctx, tap_sem);
+        }
         a.* = .{ .gpa = gpa, .back = back, .tap_lex = tap_lex, .tap_sem = tap_sem };
         return a;
     }
 
     pub fn deinit(self: *Adapter, gpa: Allocator) void {
+        if (self.back.runner.residency) |f| {
+            f.leave(f.ctx, self.tap_lex);
+            f.leave(f.ctx, self.tap_sem);
+        }
         self.tap_lex.deinit();
         self.tap_sem.deinit();
         gpa.destroy(self);
@@ -48,16 +81,16 @@ pub const Adapter = struct {
             .hidden = c.hidden,
             .num_layers = c.layers,
             .layer_lex = 1,
-            .layer_sem = (2 * c.layers) / 3, // layer 42 of 64 on Qwen3.8-27B
-            .num_attn = num_attn, // 16 (+1 if MTP head)
-            .kv_heads = c.kv_heads, // 4 on 27B
-            .head_dim = c.head_dim, // 256
-            .rotary_dim = c.rope_dims, // 64
-            .rope_theta = c.rope_theta, // 10_000_000.0
-            .num_rec = num_rec, // 48
-            .rec_heads = c.v_heads, // 48
-            .rec_rows = c.dv, // 128
-            .rec_cols = c.dk, // 128
+            .layer_sem = (2 * c.layers) / 3,
+            .num_attn = num_attn,
+            .kv_heads = c.kv_heads,
+            .head_dim = c.head_dim,
+            .rotary_dim = c.rope_dims,
+            .rope_theta = c.rope_theta,
+            .num_rec = num_rec,
+            .rec_heads = c.v_heads,
+            .rec_rows = c.dv,
+            .rec_cols = c.dk,
             .conv_elems = r.gdn.budget.shape.conv,
         };
     }
@@ -77,12 +110,11 @@ pub const Adapter = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
-    /// Borrows an idle ready slot without allocating extra KV VRAM. Clears slot 0 standing state if used.
+    /// Borrows an idle ready slot without allocating extra KV VRAM; resets slot 0 standing state only if used.
     fn pickIdleSlot(self: *Adapter) !u32 {
         const b = self.back;
         b.settle() catch {};
         b.dropRound();
-        // Prefer any free ready slot > 0 first so slot 0's standing conversation stays untouched if possible
         var chosen: ?u32 = null;
         for (0..b.runner.ready) |i| {
             if (b.owners[i] == null) {
@@ -97,6 +129,7 @@ pub const Adapter = struct {
         }
         b.runner.settleSlot(slot);
         b.runner.rope[slot] = .{};
+        if (b.ringOf(slot)) |g| g.end.* = 0;
         return slot;
     }
 
@@ -104,9 +137,17 @@ pub const Adapter = struct {
         const b = self.back;
         b.runner.settleSlot(slot);
         b.runner.reset(slot) catch {};
+        if (b.ringOf(slot)) |g| g.end.* = 0;
     }
 
-    fn writeRawIntoSharedState(r: *const q.decode_round.Runner, st: *q.snapshot.State, src: *const mem.RawState) void {
+    fn validateRunnerRaw(r: *const q.decode_round.Runner, src: *const mem.RawState, expected_len: usize) !void {
+        const c = r.model.config;
+        const num_attn = r.caches.len / r.slots;
+        return validateRawLayout(r.gdn.budget.layers, r.gdn.budget.shape.state, r.gdn.budget.shape.conv, num_attn, c.kv_heads, c.head_dim, src, expected_len);
+    }
+
+    fn writeRawIntoSharedState(r: *const q.decode_round.Runner, st: *q.snapshot.State, src: *const mem.RawState) !void {
+        try validateRunnerRaw(r, src, st.at);
         const c = r.model.config;
         const buf = st.buf.contents()[0..st.bytes];
         const st_bytes = r.gdn.budget.shape.state * 4;
@@ -126,7 +167,7 @@ pub const Adapter = struct {
             @memcpy(buf[off..][0..kv_bytes], std.mem.sliceAsBytes(src.kv_v[a]));
             off += kv_bytes;
         }
-        std.debug.assert(off == st.bytes);
+        if (off != st.bytes) return error.SnapshotLayout;
     }
 
     fn readSliceFromSharedState(
@@ -135,7 +176,9 @@ pub const Adapter = struct {
         start: usize,
         len: usize,
         dst: *mem.RawState,
-    ) void {
+    ) !void {
+        if (start + len > st.at) return error.SnapshotLayout;
+        try validateRunnerRaw(r, dst, len);
         const c = r.model.config;
         const buf = st.buf.contents()[0..st.bytes];
         const st_bytes = r.gdn.budget.shape.state * 4;
@@ -153,14 +196,12 @@ pub const Adapter = struct {
         const head_dst_bytes = len * c.head_dim * 2;
         const row_off_bytes = start * c.head_dim * 2;
         for (0..num_attn) |a| {
-            // Keys: [kv_heads, total_at, head_dim] bf16
             for (0..c.kv_heads) |h| {
                 const s_off = off + h * head_src_bytes + row_off_bytes;
                 const d_slice = std.mem.sliceAsBytes(dst.kv_k[a])[h * head_dst_bytes ..][0..head_dst_bytes];
                 @memcpy(d_slice, buf[s_off..][0..head_dst_bytes]);
             }
             off += c.kv_heads * head_src_bytes;
-            // Values: [kv_heads, total_at, head_dim] bf16
             for (0..c.kv_heads) |h| {
                 const s_off = off + h * head_src_bytes + row_off_bytes;
                 const d_slice = std.mem.sliceAsBytes(dst.kv_v[a])[h * head_dst_bytes ..][0..head_dst_bytes];
@@ -168,7 +209,7 @@ pub const Adapter = struct {
             }
             off += c.kv_heads * head_src_bytes;
         }
-        std.debug.assert(off == st.bytes);
+        if (off != st.bytes) return error.SnapshotLayout;
     }
 
     fn extractHiddenFn(
@@ -183,7 +224,8 @@ pub const Adapter = struct {
         const r = self.back.runner;
         const hidden = r.model.config.hidden;
         if (ids.len == 0) return;
-        std.debug.assert(out_lex.len == ids.len * hidden and out_sem.len == ids.len * hidden);
+        if (ids.len > r.capacity) return error.PromptTooLong;
+        if (out_lex.len != ids.len * hidden or out_sem.len != ids.len * hidden) return error.BadHiddenBuffer;
 
         const slot = try self.pickIdleSlot();
         defer self.releaseIdleSlot(slot);
@@ -225,6 +267,9 @@ pub const Adapter = struct {
         const r = self.back.runner;
         const base_len: usize = if (base) |b| b.len else 0;
         if (ids.len == 0) return error.EmptyCompile;
+        if (base_len + ids.len > r.capacity) return error.PromptTooLong;
+        if (base) |b| try validateRunnerRaw(r, b, b.len);
+        try validateRunnerRaw(r, out, ids.len);
 
         const slot = try self.pickIdleSlot();
         defer self.releaseIdleSlot(slot);
@@ -232,7 +277,7 @@ pub const Adapter = struct {
         if (base) |b| {
             const st = try q.snapshot.blank(self.gpa, r, null, b.len);
             defer q.snapshot.drop(self.gpa, st);
-            writeRawIntoSharedState(r, st, b);
+            try writeRawIntoSharedState(r, st, b);
             try q.snapshot.restoreSlot(self.gpa, r, slot, null, st);
         } else {
             try r.reset(slot);
@@ -243,11 +288,11 @@ pub const Adapter = struct {
         try sess.prefill(ids, @min(self.back.chunk, r.model.frame.capacity));
 
         const total_at = r.offsets[slot];
-        std.debug.assert(total_at == base_len + ids.len);
+        if (total_at != base_len + ids.len) return error.SnapshotLayout;
         const full_st = try q.snapshot.blank(self.gpa, r, null, total_at);
         defer q.snapshot.drop(self.gpa, full_st);
         try q.snapshot.copyShared(self.gpa, r, slot, full_st, true);
-        readSliceFromSharedState(r, full_st, base_len, ids.len, out);
+        try readSliceFromSharedState(r, full_st, base_len, ids.len, out);
     }
 
     fn buildSnapFn(
@@ -258,15 +303,21 @@ pub const Adapter = struct {
         const self = of(ctx);
         const b = self.back;
         const r = b.runner;
+        if (composed.len == 0 and suffix_ids.len == 0) return error.EmptyCompile;
+        if (composed.len + suffix_ids.len > r.capacity) return error.PromptTooLong;
+        try validateRunnerRaw(r, composed, composed.len);
 
         const slot = try self.pickIdleSlot();
         defer self.releaseIdleSlot(slot);
 
-        {
+        if (composed.len > 0 or r.gdn.budget.layers > 0) {
             const st = try q.snapshot.blank(self.gpa, r, null, composed.len);
             defer q.snapshot.drop(self.gpa, st);
-            writeRawIntoSharedState(r, st, composed);
+            try writeRawIntoSharedState(r, st, composed);
             try q.snapshot.restoreSlot(self.gpa, r, slot, null, st);
+        } else {
+            try r.reset(slot);
+            try r.admit(slot, @intCast(suffix_ids.len));
         }
 
         if (suffix_ids.len > 0) {

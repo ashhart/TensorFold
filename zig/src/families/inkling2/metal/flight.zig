@@ -5,16 +5,17 @@ const mtl = @import("metal");
 const st = @import("state.zig");
 const ap = @import("attention_plan.zig");
 const attention = @import("attention.zig");
+const commit = @import("commit.zig");
 
 pub const ring = 4096;
 pub const max_flights = 32;
-pub const Flight = struct { end: u64, cb: mtl.CommandBuffer };
+pub const Flight = struct { end: u64, pieces: commit.Set(mtl) };
 pub const FlightMeta = extern struct { pos: i32, seg_of: i32, seg: ap.Seg };
 
 pub fn RingOf(comptime Mtl: type) type {
     return struct {
         const Self = @This();
-        pub const Entry = if (Mtl == mtl) Flight else struct { end: u64, cb: Mtl.CommandBuffer };
+        pub const Entry = if (Mtl == mtl) Flight else struct { end: u64, pieces: commit.Set(Mtl) };
 
         gpa: std.mem.Allocator,
         tokens: Mtl.Buffer,
@@ -44,10 +45,8 @@ pub fn RingOf(comptime Mtl: type) type {
         }
 
         fn retire(r: *Self) bool {
-            const f = r.flights.orderedRemove(0);
-            defer f.cb.release();
-            f.cb.wait();
-            if (f.cb.failure()) |msg| {
+            var f = r.flights.orderedRemove(0);
+            if (f.pieces.wait()) |msg| {
                 if (!builtin.is_test) std.log.err("inkling2_loop step: {s}", .{msg});
                 r.failed = true;
                 return false;

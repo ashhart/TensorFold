@@ -54,6 +54,12 @@ pub fn dsml(a: Allocator, text: []const u8, tools: []const Value, finished: bool
             if (finished) try all(a, &out, found.list.items) else try each(a, &out, found.list.items);
             pos = e + close.len;
             rewrote = true;
+        } else if (std.mem.indexOf(u8, text[at + open.len .. e], open)) |n| {
+            // a nearer opener owns what could close this block: this one is unclosed
+            const next = at + open.len + n;
+            code.jumpTo(next);
+            at = next;
+            continue;
         }
         code.jumpTo(e + close.len);
         at = reply_text.findTag(text, e + close.len, open) orelse break;

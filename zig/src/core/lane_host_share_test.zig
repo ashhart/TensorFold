@@ -144,3 +144,13 @@ test "a long prompt's step owed to decoders is marked to end on its device; p = 
     }
     try std.testing.expectEqualSlices(bool, &.{ false, true, false, false }, seen.marks[0..seen.n]);
 }
+
+test "a step's debt saturates instead of overflowing" {
+    var s: fill.Share = .{ .p = fill.Share.min_share };
+    s.stepped(std.math.maxInt(i64), true);
+    try std.testing.expect(s.debt_ns > 0);
+    s.stepped(std.math.maxInt(i64), true);
+    try std.testing.expectEqual(@as(i64, std.math.maxInt(i64)), s.debt_ns);
+    s.rounded(1000);
+    try std.testing.expect(s.debt_ns < std.math.maxInt(i64));
+}

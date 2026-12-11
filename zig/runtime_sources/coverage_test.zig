@@ -7,6 +7,8 @@ const Exclusion = struct { path: []const u8, reason: []const u8 };
 const exclusions = [_]Exclusion{
     .{ .path = "kernel_sources.core_contract_controls", .reason = "planted kernel-contract violations, not engine runtime libraries" },
     .{ .path = "kernel_sources.drama3", .reason = "the engine loads prebuilt Drama3 metallibs; these texts are for kernel contracts" },
+    .{ .path = "kernel_sources.zonos3", .reason = "the engine loads prebuilt ZONOS3 metallibs; these texts are for kernel contracts" },
+    .{ .path = "kernel_sources.qwen3_asr", .reason = "the binding embeds a prebuilt Qwen3-ASR metallib; this text is for kernel contracts" },
     .{ .path = "kernel_sources.packed_metallib", .reason = "prebuilt binary bytes, not a runtime source export" },
     .{ .path = "kernel_sources.nemotron_paged.glue_names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "kernel_sources.nemotron_paged.partial_names", .reason = "pipeline symbols, not Metal source" },
@@ -18,6 +20,8 @@ const exclusions = [_]Exclusion{
     .{ .path = "h3_kernels.gemm_ragged", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.gemm_32x64", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.gemm_32x64_ragged", .reason = "pipeline symbol, not Metal source" },
+    .{ .path = "h3_kernels.gemm_swiglu", .reason = "pipeline symbol, not Metal source" },
+    .{ .path = "h3_kernels.gemm_swiglu_ragged", .reason = "pipeline symbol, not Metal source" },
     .{ .path = "h3_kernels.names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "h3_image_encoder_kernels.names", .reason = "pipeline symbols, not Metal source" },
     .{ .path = "h3_prompt_kernels.names", .reason = "pipeline symbols, not Metal source" },
@@ -26,20 +30,25 @@ const exclusions = [_]Exclusion{
 const Checker = struct {
     sets: []const inventory.Set,
     failures: usize = 0,
+    report_failures: bool = false,
 
     const OptionRule = enum { mlx, precise, mlx_or_precise };
     const precise_exports = [_][]const u8{
         "h3_image_encoder_kernels.source",
+        "inkling2_metal.affine4",
         "inkling2_metal.inkling2_dflash2",
+        "kernel_sources.inkling2.affine4",
         "kernel_sources.inkling2.inkling2_dflash2",
         "kernel_sources.core_affine_embed",
         "kernel_sources.core_shared_attention",
+        "kernel_sources.dory_glue",
         "kernel_sources.flint_glue",
         "kernel_sources.glm_draft_attention",
         "kernel_sources.llama_glue",
         "kernel_sources.minimax_m3_dflash2",
         "kernel_sources.minimax_m3_glue",
         "kernel_sources.qwen3_heads",
+        "kernel_sources.mistral_contrastive_ops",
         "kernel_sources.ricursive_dflash2",
         "kernel_sources.ricursive_fp4",
         "kernel_sources.ricursive_glue",
@@ -89,7 +98,9 @@ const Checker = struct {
     fn source(self: *Checker, path: []const u8, text: []const u8) void {
         if (self.registered(path, text) or excluded(path)) return;
         self.failures += 1;
-        std.debug.print("unregistered Metal source export: {s} ({d} bytes)\n", .{ path, text.len });
+        if (self.report_failures) {
+            std.debug.print("unregistered Metal source export: {s} ({d} bytes)\n", .{ path, text.len });
+        }
     }
 
     fn structure(self: *Checker, comptime item_value: anytype, path: []const u8) !void {
@@ -162,7 +173,7 @@ test "Metal runtime source coverage: every export is registered or explicitly ex
         try inventory.generateForOs(a, false, 13, 26),
         try inventory.generateForOs(a, true, 17, 27),
     };
-    var checker = Checker{ .sets = &sets };
+    var checker = Checker{ .sets = &sets, .report_failures = true };
     try checker.namespace(sources, "kernel_sources");
     try checker.namespace(@import("inkling2_metal"), "inkling2_metal");
     try checker.namespace(@import("qwen_runtime_sources"), "qwen_runtime_sources");
@@ -268,4 +279,8 @@ test "Metal runtime source coverage: simulated macOS 26 and 27 gate tensor-unit 
         try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), entries);
         try std.testing.expectEqual(@as(usize, @intFromBool(case.eligible)), origins);
     }
+}
+
+test "Metal runtime source emitter argument contracts" {
+    _ = inventory.emit_args;
 }

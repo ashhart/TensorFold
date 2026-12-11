@@ -3,6 +3,19 @@ const std = @import("std");
 const a = std.testing.allocator;
 const B = @import("state_test.zig").Backend;
 const Scratch = @import("arena.zig").Arena(B);
+test "Qwen4 requested head rows: logits allocate only the selected window and reject overflow" {
+    const Rows = @import("arena.zig").HeadRows;
+    var backend: B = .{};
+    var scratch = try Scratch.open(&backend, 16 * 32 * 2, 16 * 32 * 2);
+    defer scratch.close() catch unreachable;
+    const window = try (Rows{ .window = .{ .start = 5, .count = 2 } }).range(16);
+    const logits = try scratch.take(window.count, 32, .bf16);
+    try std.testing.expectEqual(@as(usize, 128), try logits.bytes());
+    try std.testing.expectEqual(@as(usize, 128), scratch.used);
+    try std.testing.expectEqual(@as(usize, 1), (try (@as(Rows, .last)).range(16)).count);
+    try std.testing.expectError(error.Qwen4HeadRows, (@as(Rows, .all)).range(0));
+    try std.testing.expectError(error.Qwen4HeadRows, (Rows{ .window = .{ .start = 1, .count = std.math.maxInt(usize) } }).range(16));
+}
 test "Qwen4 scratch: checked slices, row offsets, refused requests and queue-ordered reuse" {
     var backend: B = .{};
     try std.testing.expectError(error.Qwen4ScratchBudget, Scratch.open(&backend, 256, 0));
