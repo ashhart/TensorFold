@@ -66,7 +66,7 @@ pub const Tail = struct {
 };
 
 pub const Norms = struct {
-    /// Launch each row kernel as a dependent launch (TF_GEMMA4_PDL; only Gemma 4's decode sets it).
+    /// Launch each row kernel as a dependent launch (TF_GEMMA4_PDL; Gemma 4 sets it for prompt and decode).
     pdl: bool = false,
 
     mod: Module,

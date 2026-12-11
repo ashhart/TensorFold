@@ -1,4 +1,4 @@
-//! Gemma 4's decode kernels as dependent launches (TF_GEMMA4_PDL, default off): each opens with gemma4_pdl::enter().
+//! Gemma 4 prompt/decode dependent launches (TF_GEMMA4_PDL, default off); kernels enter before input reads.
 const std = @import("std");
 const cuda = @import("cuda");
 

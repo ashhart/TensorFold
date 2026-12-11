@@ -1,4 +1,4 @@
-// Gemma 4's decode kernels as dependent launches: each lets the next in, then waits for the one before (sm_90 on).
+// Gemma 4 prompt/decode kernels: signal the next grid, then wait for the previous grid (sm_90+).
 #pragma once
 
 #include "common/qmm_frag.cuh"
@@ -15,7 +15,7 @@ __device__ __forceinline__ void wait() {
   qmm_frag::grid_wait();
 }
 
-// Every Gemma 4 decode kernel's first statement: a dependent launch then reads and writes exactly as a plain one.
+// A kernel enters before reading predecessor outputs; plain launches retain their arithmetic.
 __device__ __forceinline__ void enter() {
   trigger();
   wait();

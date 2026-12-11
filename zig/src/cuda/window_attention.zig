@@ -65,7 +65,7 @@ const prompt_smem: u32 = 8 * 32 * 16 * 16; // NS * HALF * (D / 8) uint4
 const tc_smem: u32 = 4 * 2 * 32 * 16 * 16;
 
 pub const WindowAttention = struct {
-    /// Launch each attention kernel as a dependent launch (TF_GEMMA4_PDL; only Gemma 4's decode sets it).
+    /// Launch each attention kernel as a dependent launch (TF_GEMMA4_PDL; Gemma 4 sets it for prompt and decode).
     pdl: bool = false,
 
     mod: Module,

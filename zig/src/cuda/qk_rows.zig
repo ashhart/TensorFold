@@ -58,7 +58,7 @@ pub const Out = struct {
 const Dst = extern struct { q: u64, q_ld: i64, q_hs: i64, k: u64, k_ld: i64, k_hs: i64, v: u64, v_ld: i64, v_hs: i64 };
 
 pub const QkRows = struct {
-    /// Launch each row kernel as a dependent launch (TF_GEMMA4_PDL; only Gemma 4's decode sets it).
+    /// Launch each row kernel as a dependent launch (TF_GEMMA4_PDL; Gemma 4 sets it for prompt and decode).
     pdl: bool = false,
 
     mod: Module,

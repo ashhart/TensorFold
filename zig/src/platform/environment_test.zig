@@ -515,3 +515,14 @@ test "environment: EXL3 split count accepts the default boundaries and refuses 3
     }
     try t.expectError(error.InvalidEnvironment, e.parse(name, "33"));
 }
+
+test "environment: Gemma PDL valid cases reach the shared parser census" {
+    for ([_][]const u8{ "0", "1" }, 0..) |raw, expected| {
+        var found = false;
+        for (valid) |v| if (std.mem.eql(u8, v.name, "TF_GEMMA4_PDL") and std.mem.eql(u8, v.raw, raw)) {
+            try std.testing.expectEqual(@as(u64, expected), v.n);
+            found = true;
+        };
+        try std.testing.expect(found);
+    }
+}

@@ -31,7 +31,7 @@ pub const Tree = extern struct { first: u32, rows: u32, budget: u32, eos_first: 
 
 /// tree_round.cu's kernels, resolved from the loaded `tree_round` module (kernels.tree_round).
 pub const Kernels = struct {
-    /// Launch each round kernel as a dependent launch (TF_GEMMA4_PDL; only Gemma 4's decode sets it).
+    /// Launch each round kernel as a dependent launch (TF_GEMMA4_PDL; Gemma 4 sets it for prompt and decode).
     pdl: bool = false,
 
     argmax_fn: Function,
