@@ -21,6 +21,8 @@ const prompt_len = 2400;
 const drawn = 16;
 const taught = 6;
 const rows = 256;
+/// The server's prompt chunk (native's prompt_rows): the same weights at 1,024 rows a call.
+const wide = 1024;
 const positions = 4096;
 
 /// A run's draws, each step's logits (the prompt's last row's first), and the least top-1 margin.
@@ -48,6 +50,29 @@ fn generate(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32, cuts:
         at += n;
     }
     if (at < ids.len) try m.feed(&st, ids[at..]);
+    return draws(a, m, &st, count);
+}
+
+/// The prompt but its last row kept on `from`, restored on m, the last row fed, then `count` greedy draws.
+fn resumed(a: std.mem.Allocator, from: *ernie.model.Model, m: *ernie.model.Model, ids: []const u32, count: usize) !Run {
+    const k = try kept(a, from, ids[0 .. ids.len - 1]);
+    var st = try m.open();
+    defer m.close(&st);
+    try ernie.snap.restore(a, m, &st, k);
+    try m.feed(&st, ids[ids.len - 1 ..]);
+    return draws(a, m, &st, count);
+}
+
+/// A stream fed `ids` whole, its state after them on the host.
+fn kept(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32) !*ernie.snap.Saved {
+    var st = try m.open();
+    defer m.close(&st);
+    try m.feed(&st, ids);
+    return ernie.snap.save(a, m, &st, ids.len);
+}
+
+/// `count` greedy draws on a fed stream, the first from its last fed row.
+fn draws(a: std.mem.Allocator, m: *ernie.model.Model, st: *ernie.model.Stream, count: usize) !Run {
     const v: usize = m.w.config.vocab;
     var r: Run = .{ .tokens = try a.alloc(u32, count), .logits = try a.alloc(f32, count * v), .margin = std.math.inf(f32) };
     for (r.tokens, 0..) |*t, i| {
@@ -56,7 +81,7 @@ fn generate(a: std.mem.Allocator, m: *ernie.model.Model, ids: []const u32, cuts:
         const best = argmax(row);
         t.* = best.at;
         r.margin = @min(r.margin, best.margin);
-        if (i + 1 < count) try m.feed(&st, &.{best.at});
+        if (i + 1 < count) try m.feed(st, &.{best.at});
     }
     return r;
 }
@@ -153,6 +178,8 @@ pub fn run(gpu: check.Gpu) !void {
     // two virtual ranks on the same weights: attention and the feed-forward split as at world 2
     var mv = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, rows, positions, true);
     defer mv.deinit();
+    var mw = try ernie.model.Model.init(gpu.gpa, gpu.d, s, &w, &k, wide, positions, false);
+    defer mw.deinit();
     const v: usize = w.config.vocab;
     // the DSA layer's latent rows on a pool's pages, taken in a shuffled order: two streams' pages and three to spare
     const P = ernie.model.Paging;
@@ -232,6 +259,14 @@ pub fn run(gpu: check.Gpu) !void {
         try m.readLogits(last);
         break :blk same(last, rows_unsplit[(n - 1) * v ..][0..v]);
     };
+    // at 1,024 rows a call: whole, in the cuts, and resumed from a state kept at 256 rows a call
+    const wide_whole = try generate(a, &mw, ids, &.{}, drawn);
+    const wide_cut = try generate(a, &mw, ids, &.{ 1, 127, 1, 2047, 100 }, drawn);
+    const wide_resumed = try resumed(a, &m, &mw, ids, drawn);
+    // a kept state's bytes at both sizes: 1,281 positions end on a 1-row call at 256 rows and a 257-row one at 1,024
+    const kept_same = for ([_]usize{ 1281, prompt_len }) |n| {
+        if (!std.mem.eql(u8, (try kept(a, &m, ids[0..n])).bytes, (try kept(a, &mw, ids[0..n])).bytes)) break false;
+    } else true;
     // the picks layer 2 routes by in the prompt's last chunk, fed whole: how many experts, and each owner's slots
     const tail_rows = prompt_len - (prompt_len - 1) / rows * rows;
     const topk: usize = w.config.moe.topk;
@@ -282,5 +317,7 @@ pub fn run(gpu: check.Gpu) !void {
     try check.expect(refused and idle, "ernie5_5-model: the pool admitted a third stream ({}) or is not idle after ({})", .{ !refused, !idle });
     try check.expect(capped, "ernie5_5-model: a stream opened for the prompt took other pages, read other logits or took a row past it", .{});
     try check.expect(short, "ernie5_5-model: a stream opened for 300 positions, on rings that wide, read other logits", .{});
-    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages, and for 300 positions on rings that wide; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, whole.margin });
+    try check.expect(same(whole.logits, wide_whole.logits) and same(whole.logits, wide_cut.logits) and same(whole.logits, wide_resumed.logits), "ernie5_5-model: the logits at 1,024 rows a call differ from 256's (whole {}, in chunks {}, resumed {})", .{ !same(whole.logits, wide_whole.logits), !same(whole.logits, wide_cut.logits), !same(whole.logits, wide_resumed.logits) });
+    try check.expect(kept_same, "ernie5_5-model: a kept state's bytes differ at 256 and 1,024 rows a call", .{});
+    check.pass("ernie5_5-model: layers [128, 128, -2], MoE in layers 1 and 2 (layer 2's last chunk on {d} experts, {d} and {d} slots by owner), vocab {d}, decisive: a {d}-token prompt and {d} greedy draws ({d} distinct); every step's logits byte-identical whole, in chunks across 128, 2,176 and a block's end, row by row, from the prompt with the first {d} taught, on two virtual ranks whole, in chunks and at every prompt row, and with the DSA layer's rows on shuffled pool pages whole, in chunks and by turns with a second stream (a third refused, the pool idle after), and a stream opened for the prompt alone on its pages, and for 300 positions on rings that wide; at 1,024 rows a call whole, in chunks and resumed from a state kept at 256, and a kept state's bytes the same at both sizes at 1,281 and {d} positions; least top-1 margin {e:.3}", .{ experts, per[0], per[1], v, prompt_len, drawn, distinct, taught, prompt_len, whole.margin });
 }
