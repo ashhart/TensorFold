@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
+
 - cuda: portable trailing-zero count so fitq_rot.cuh builds under an MSVC host (#7567). Thanks to @devopsfortunato.
 
 - docs: Aleph Alpha renamed Kolibri to Bienenelfe; the catalog, recipes and diagnostics use the new name (#7565, thanks @jschmied).
