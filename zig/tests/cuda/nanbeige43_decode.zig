@@ -82,8 +82,7 @@ fn published(int4: usize, int8: usize) bool {
     return int4 == 121 and int8 == 33;
 }
 
-/// Control: the release with every group symmetric must not reach the byte gate (admission refuses it, and an
-/// all-int8 split fails `published`).
+/// Control: an all-symmetric release must not reach the byte gate (admission refuses it; all-int8 fails `published`).
 fn plantedAllSymmetric(a: std.mem.Allocator, json: []const u8) !void {
     const sym = try std.mem.replaceOwned(u8, a, json, "\"symmetric\": false", "\"symmetric\": true");
     defer a.free(sym);
