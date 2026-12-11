@@ -146,9 +146,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Whether prefill keeps only the head's caches and skips unread proposals (on for qwen4_moe).
         pub fn prefillLean() bool {
-            // the startup check refused every malformed value already, so a plain default stands here
-            const dflt = flashnext_geom.isQwen4Moe(S);
-            return @import("sys").environment.read(bool, "TF_FLASHNEXT_PREFILL_MTP_LEAN", dflt) catch dflt;
+            return @import("cuda_mtp_lean.zig").from(S, @import("sys").environment.Process{});
         }
         /// Normed-stream partial sums a row (cuda_batch.zig's pss_n).
         pub const pss_n = (dims / 256) * streams;
