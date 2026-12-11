@@ -37,12 +37,12 @@ pub const Parsed = struct {
 
 fn findCI(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
-    return std.ascii.findIgnoreCasePos(hay, from, needle);
+    return @import("tool_scan_work.zig").find(hay, from, needle, true);
 }
 
 fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
-    return std.mem.indexOfPos(u8, hay, from, needle);
+    return @import("tool_scan_work.zig").find(hay, from, needle, false);
 }
 
 /// Python's ``\w`` on one byte, non-ASCII bytes counting as letters.
@@ -64,7 +64,7 @@ pub fn envelopes(a: Allocator, text: []const u8) Allocator.Error![]Envelope {
     var closers: tool_closers.Closers = .{ .text = text };
     var no_tc = false;
     var no_gemma = false;
-    while (std.mem.indexOfScalarPos(u8, text, pos, '<')) |s| {
+    while (@import("tool_scan_work.zig").scalar(text, pos, '<')) |s| {
         if (code.check(text, s, true) == .skip) {
             pos = code.skip_end;
             continue;
