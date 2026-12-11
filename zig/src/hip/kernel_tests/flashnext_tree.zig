@@ -186,9 +186,6 @@ test "tree indexer pool, scores, sparse attention, and kv_keep match serial exec
     defer t.close();
     var rng: rig.Rng = .{ .state = 0x7103 };
     const rows = test_parents.len;
-    const heads = 16;
-    const kv_heads = 2;
-    const hd = 256;
     const idx_heads = 4;
     const di = 128;
     const ratio = 4;
@@ -200,182 +197,189 @@ test "tree indexer pool, scores, sparse attention, and kv_keep match serial exec
     const key_stride = top * ratio + ratio;
     const parts = 16;
     const kind = t.kind();
-    const scale: f32 = @floatCast(1.0 / @sqrt(@as(f64, hd)));
 
-    var tab: [rows][stride]i32 = undefined;
-    makeTreeTable(&test_parents, &tab);
-    var pos: [rows]i32 = undefined;
-    var ends: [rows]i32 = undefined;
-    var complete: [rows]i32 = undefined;
-    for (0..rows) |r| {
-        const depth: usize = @intCast(tab[r][1]);
-        pos[r] = @intCast(pos0 + depth);
-        ends[r] = @intCast(pos0 + depth + 1);
-        complete[r] = @intCast((pos0 + depth + 1) / ratio);
-    }
+    // Cover group-8 (16/2/256), group-12 (24/2/256, 128-thread launch), and group-6 (6/1/128) buckets.
+    inline for (.{ .{ 16, 2, 256 }, .{ 24, 2, 256 }, .{ 6, 1, 128 } }) |cfg| {
+        const heads = cfg[0];
+        const kv_heads = cfg[1];
+        const hd = cfg[2];
+        const scale: f32 = @floatCast(1.0 / @sqrt(@as(f64, hd)));
 
-    const q_h = try gpa.alloc(f32, rows * heads * hd);
-    defer gpa.free(q_h);
-    for (q_h) |*x| x.* = rng.unit() * 0.5;
-    const iq_h = try gpa.alloc(f32, rows * idx_heads * di);
-    defer gpa.free(iq_h);
-    for (iq_h) |*x| x.* = rng.unit() * 0.5;
-    const ik_norm_h = try gpa.alloc(f32, di);
-    defer gpa.free(ik_norm_h);
-    for (ik_norm_h) |*x| x.* = 0.5 + rng.unit() * 0.5;
-
-    // Sparse cache memory layout: [k][v][raw][pooled] (1 sparse layer).
-    const kv_bytes = kv_heads * cap * hd * 2;
-    const raw_bytes = cap * di * 2;
-    const pooled_bytes = (cap / ratio + 1) * di * 2;
-    const sparse_bytes = 2 * kv_bytes + raw_bytes + pooled_bytes;
-    const k_init = try fnx.acts(t, &rng, kv_heads * cap * hd, 0.5);
-    defer gpa.free(k_init);
-    const v_init = try fnx.acts(t, &rng, kv_heads * cap * hd, 0.5);
-    defer gpa.free(v_init);
-    const raw_init = try fnx.acts(t, &rng, cap * di, 0.5);
-    defer gpa.free(raw_init);
-
-    var mem = try t.alloc(sparse_bytes);
-    defer mem.free();
-    try mem.fill8(0);
-    try mem.upload(0, std.mem.sliceAsBytes(k_init));
-    try mem.upload(kv_bytes, std.mem.sliceAsBytes(v_init));
-    try mem.upload(2 * kv_bytes, std.mem.sliceAsBytes(raw_init));
-    const k_ptr = at(mem);
-    const v_ptr = k_ptr + kv_bytes;
-    const raw_ptr = k_ptr + 2 * kv_bytes;
-    const pooled_ptr = raw_ptr + raw_bytes;
-
-    var d_ik_norm = try t.upload(ik_norm_h);
-    defer d_ik_norm.free();
-    // Pool committed blocks [0, pos0 / ratio).
-    const base_b = pos0 / ratio;
-    try t.on.fn_idx_pool(@ptrFromInt(raw_ptr), @ptrFromInt(pooled_ptr), ptr(?[*]const f32, d_ik_norm), kind, 0, base_b, di, ratio, 64, 1e7, 1e-6, t.stream.handle);
-
-    var d_q = try t.upload(q_h);
-    defer d_q.free();
-    var d_iq = try t.upload(iq_h);
-    defer d_iq.free();
-    var d_tab = try t.upload(std.mem.sliceAsBytes(&tab));
-    defer d_tab.free();
-    var d_pos = try t.upload(&pos);
-    defer d_pos.free();
-    var d_ends = try t.upload(&ends);
-    defer d_ends.free();
-    var d_complete = try t.upload(&complete);
-    defer d_complete.free();
-    var d_row_pooled = try t.alloc(rows * extra_blocks * di * 2);
-    defer d_row_pooled.free();
-    var d_scores = try t.alloc(rows * nb * 4);
-    defer d_scores.free();
-    var d_list = try t.alloc(rows * key_stride * 4);
-    defer d_list.free();
-    var d_counts = try t.alloc(rows * 4);
-    defer d_counts.free();
-    var d_flags = try t.alloc(rows * 4);
-    defer d_flags.free();
-    var d_po = try t.alloc(rows * heads * parts * hd * 4);
-    defer d_po.free();
-    var d_pm = try t.alloc(rows * heads * parts * 2 * 4);
-    defer d_pm.free();
-    var d_att = try t.alloc(rows * heads * hd * 4);
-    defer d_att.free();
-
-    try t.on.fn_idx_pool_tree(@ptrFromInt(raw_ptr), ptr(?*anyopaque, d_row_pooled), ptr(?[*]const f32, d_ik_norm), ptr(?[*]const c_int, d_tab), ptr(?[*]const c_int, d_pos), ptr(?[*]const c_int, d_complete), kind, rows, di, ratio, 64, 1e7, 1e-6, extra_blocks, t.stream.handle);
-    try t.on.fn_idx_scores_tree(ptr(?[*]const f32, d_iq), @ptrFromInt(pooled_ptr), ptr(?*const anyopaque, d_row_pooled), ptr(?[*]const c_int, d_pos), ptr(?[*]const c_int, d_complete), ptr(?[*]f32, d_scores), kind, rows, idx_heads, di, nb, nb, top, ratio, extra_blocks, t.stream.handle);
-    try t.on.fn_idx_select(ptr(?[*]const f32, d_scores), nb, ptr(?[*]const c_int, d_complete), ptr(?[*]const c_int, d_ends), ptr(?[*]c_int, d_list), key_stride, ptr(?[*]c_int, d_counts), ptr(?[*]c_int, d_flags), rows, top, ratio, t.stream.handle);
-    try t.on.fn_sparse_attention_tree(ptr(?[*]const f32, d_q), @ptrFromInt(k_ptr), @ptrFromInt(v_ptr), kind, ptr(?[*]const c_int, d_list), key_stride, ptr(?[*]const c_int, d_counts), ptr(?[*]const c_int, d_flags), ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), ptr(?[*]f32, d_att), rows, heads, kv_heads, hd, cap, scale, parts, ptr(?[*]const c_int, d_tab), ptr(?[*]const c_int, d_pos), t.stream.handle);
-    try t.stream.synchronize();
-
-    const got_att = try gpa.alloc(u32, rows * heads * hd);
-    defer gpa.free(got_att);
-    try d_att.download(0, std.mem.sliceAsBytes(got_att));
-
-    // Compare every branch against serial linear KV layout + standard fn_idx_pool/scores/select/sparse_attention.
-    for (test_branches) |branch| {
-        const bn = branch.len;
-        const rk = try gpa.dupe(u16, k_init);
-        defer gpa.free(rk);
-        const rv = try gpa.dupe(u16, v_init);
-        defer gpa.free(rv);
-        const rraw = try gpa.dupe(u16, raw_init);
-        defer gpa.free(rraw);
-        const rq = try gpa.alloc(f32, bn * heads * hd);
-        defer gpa.free(rq);
-        const riq = try gpa.alloc(f32, bn * idx_heads * di);
-        defer gpa.free(riq);
-        var rends: [rows]i32 = undefined;
-        var rcomp: [rows]i32 = undefined;
-        for (branch, 0..) |r, i| {
-            for (0..kv_heads) |h| {
-                @memcpy(rk[(h * cap + pos0 + i) * hd ..][0..hd], k_init[(h * cap + pos0 + r) * hd ..][0..hd]);
-                @memcpy(rv[(h * cap + pos0 + i) * hd ..][0..hd], v_init[(h * cap + pos0 + r) * hd ..][0..hd]);
-            }
-            @memcpy(rraw[(pos0 + i) * di ..][0..di], raw_init[(pos0 + r) * di ..][0..di]);
-            @memcpy(rq[i * heads * hd ..][0 .. heads * hd], q_h[r * heads * hd ..][0 .. heads * hd]);
-            @memcpy(riq[i * idx_heads * di ..][0 .. idx_heads * di], iq_h[r * idx_heads * di ..][0 .. idx_heads * di]);
-            rends[i] = @intCast(pos0 + i + 1);
-            rcomp[i] = @intCast((pos0 + i + 1) / ratio);
-        }
-        var d_rk = try t.upload(rk);
-        defer d_rk.free();
-        var d_rv = try t.upload(rv);
-        defer d_rv.free();
-        var d_rraw = try t.upload(rraw);
-        defer d_rraw.free();
-        var d_rpooled = try t.alloc(pooled_bytes);
-        defer d_rpooled.free();
-        try d_rpooled.fill8(0);
-        try t.on.fn_idx_pool(ptr(?*const anyopaque, d_rraw), ptr(?*anyopaque, d_rpooled), ptr(?[*]const f32, d_ik_norm), kind, 0, @intCast((pos0 + bn) / ratio), di, ratio, 64, 1e7, 1e-6, t.stream.handle);
-        var d_rq = try t.upload(rq);
-        defer d_rq.free();
-        var d_riq = try t.upload(riq);
-        defer d_riq.free();
-        var d_re = try t.upload(rends[0..bn]);
-        defer d_re.free();
-        var d_rc = try t.upload(rcomp[0..bn]);
-        defer d_rc.free();
-        var d_ratt = try t.alloc(bn * heads * hd * 4);
-        defer d_ratt.free();
-
-        try t.on.fn_idx_scores(ptr(?[*]const f32, d_riq), ptr(?*const anyopaque, d_rpooled), ptr(?[*]const c_int, d_rc), ptr(?[*]f32, d_scores), kind, @intCast(bn), idx_heads, di, nb, nb, top, t.stream.handle);
-        try t.on.fn_idx_select(ptr(?[*]const f32, d_scores), nb, ptr(?[*]const c_int, d_rc), ptr(?[*]const c_int, d_re), ptr(?[*]c_int, d_list), key_stride, ptr(?[*]c_int, d_counts), ptr(?[*]c_int, d_flags), @intCast(bn), top, ratio, t.stream.handle);
-        try t.on.fn_sparse_attention(ptr(?[*]const f32, d_rq), ptr(?*const anyopaque, d_rk), ptr(?*const anyopaque, d_rv), kind, ptr(?[*]const c_int, d_list), key_stride, ptr(?[*]const c_int, d_counts), ptr(?[*]const c_int, d_flags), ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), ptr(?[*]f32, d_ratt), @intCast(bn), heads, kv_heads, hd, cap, scale, parts, t.stream.handle);
-        try t.stream.synchronize();
-
-        const ref_att = try gpa.alloc(u32, bn * heads * hd);
-        defer gpa.free(ref_att);
-        try d_ratt.download(0, std.mem.sliceAsBytes(ref_att));
-        for (branch, 0..) |r, i| {
-            try std.testing.expectEqualSlices(u32, ref_att[i * heads * hd ..][0 .. heads * hd], got_att[r * heads * hd ..][0 .. heads * hd]);
+        var tab: [rows][stride]i32 = undefined;
+        makeTreeTable(&test_parents, &tab);
+        var pos: [rows]i32 = undefined;
+        var ends: [rows]i32 = undefined;
+        var complete: [rows]i32 = undefined;
+        for (0..rows) |r| {
+            const depth: usize = @intCast(tab[r][1]);
+            pos[r] = @intCast(pos0 + depth);
+            ends[r] = @intCast(pos0 + depth + 1);
+            complete[r] = @intCast((pos0 + depth + 1) / ratio);
         }
 
-        // Also verify tf_fn_tree_kv_keep compacts k/v/raw identically on a fresh copy of `mem`.
-        var kmem = try t.alloc(sparse_bytes);
-        defer kmem.free();
-        try kmem.upload(0, std.mem.sliceAsBytes(k_init));
-        try kmem.upload(kv_bytes, std.mem.sliceAsBytes(v_init));
-        try kmem.upload(2 * kv_bytes, std.mem.sliceAsBytes(raw_init));
-        const tp = try hip.Launcher.FnTreePath.from(branch);
-        try t.on.fn_tree_kv_keep(ptr(?*anyopaque, kmem), 1, @intCast(sparse_bytes), @intCast(kv_bytes), kv_heads, hd, di, cap, pos0, tp, t.stream.handle);
+        const q_h = try gpa.alloc(f32, rows * heads * hd);
+        defer gpa.free(q_h);
+        for (q_h) |*x| x.* = rng.unit() * 0.5;
+        const iq_h = try gpa.alloc(f32, rows * idx_heads * di);
+        defer gpa.free(iq_h);
+        for (iq_h) |*x| x.* = rng.unit() * 0.5;
+        const ik_norm_h = try gpa.alloc(f32, di);
+        defer gpa.free(ik_norm_h);
+        for (ik_norm_h) |*x| x.* = 0.5 + rng.unit() * 0.5;
+
+        // Sparse cache memory layout: [k][v][raw][pooled] (1 sparse layer).
+        const kv_bytes = kv_heads * cap * hd * 2;
+        const raw_bytes = cap * di * 2;
+        const pooled_bytes = (cap / ratio + 1) * di * 2;
+        const sparse_bytes = 2 * kv_bytes + raw_bytes + pooled_bytes;
+        const k_init = try fnx.acts(t, &rng, kv_heads * cap * hd, 0.5);
+        defer gpa.free(k_init);
+        const v_init = try fnx.acts(t, &rng, kv_heads * cap * hd, 0.5);
+        defer gpa.free(v_init);
+        const raw_init = try fnx.acts(t, &rng, cap * di, 0.5);
+        defer gpa.free(raw_init);
+
+        var mem = try t.alloc(sparse_bytes);
+        defer mem.free();
+        try mem.fill8(0);
+        try mem.upload(0, std.mem.sliceAsBytes(k_init));
+        try mem.upload(kv_bytes, std.mem.sliceAsBytes(v_init));
+        try mem.upload(2 * kv_bytes, std.mem.sliceAsBytes(raw_init));
+        const k_ptr = at(mem);
+        const v_ptr = k_ptr + kv_bytes;
+        const raw_ptr = k_ptr + 2 * kv_bytes;
+        const pooled_ptr = raw_ptr + raw_bytes;
+
+        var d_ik_norm = try t.upload(ik_norm_h);
+        defer d_ik_norm.free();
+        // Pool committed blocks [0, pos0 / ratio).
+        const base_b = pos0 / ratio;
+        try t.on.fn_idx_pool(@ptrFromInt(raw_ptr), @ptrFromInt(pooled_ptr), ptr(?[*]const f32, d_ik_norm), kind, 0, base_b, di, ratio, 64, 1e7, 1e-6, t.stream.handle);
+
+        var d_q = try t.upload(q_h);
+        defer d_q.free();
+        var d_iq = try t.upload(iq_h);
+        defer d_iq.free();
+        var d_tab = try t.upload(std.mem.sliceAsBytes(&tab));
+        defer d_tab.free();
+        var d_pos = try t.upload(&pos);
+        defer d_pos.free();
+        var d_ends = try t.upload(&ends);
+        defer d_ends.free();
+        var d_complete = try t.upload(&complete);
+        defer d_complete.free();
+        var d_row_pooled = try t.alloc(rows * extra_blocks * di * 2);
+        defer d_row_pooled.free();
+        var d_scores = try t.alloc(rows * nb * 4);
+        defer d_scores.free();
+        var d_list = try t.alloc(rows * key_stride * 4);
+        defer d_list.free();
+        var d_counts = try t.alloc(rows * 4);
+        defer d_counts.free();
+        var d_flags = try t.alloc(rows * 4);
+        defer d_flags.free();
+        var d_po = try t.alloc(rows * heads * parts * hd * 4);
+        defer d_po.free();
+        var d_pm = try t.alloc(rows * heads * parts * 2 * 4);
+        defer d_pm.free();
+        var d_att = try t.alloc(rows * heads * hd * 4);
+        defer d_att.free();
+
+        try t.on.fn_idx_pool_tree(@ptrFromInt(raw_ptr), ptr(?*anyopaque, d_row_pooled), ptr(?[*]const f32, d_ik_norm), ptr(?[*]const c_int, d_tab), ptr(?[*]const c_int, d_pos), ptr(?[*]const c_int, d_complete), kind, rows, di, ratio, 64, 1e7, 1e-6, extra_blocks, t.stream.handle);
+        try t.on.fn_idx_scores_tree(ptr(?[*]const f32, d_iq), @ptrFromInt(pooled_ptr), ptr(?*const anyopaque, d_row_pooled), ptr(?[*]const c_int, d_pos), ptr(?[*]const c_int, d_complete), ptr(?[*]f32, d_scores), kind, rows, idx_heads, di, nb, nb, top, ratio, extra_blocks, t.stream.handle);
+        try t.on.fn_idx_select(ptr(?[*]const f32, d_scores), nb, ptr(?[*]const c_int, d_complete), ptr(?[*]const c_int, d_ends), ptr(?[*]c_int, d_list), key_stride, ptr(?[*]c_int, d_counts), ptr(?[*]c_int, d_flags), rows, top, ratio, t.stream.handle);
+        try t.on.fn_sparse_attention_tree(ptr(?[*]const f32, d_q), @ptrFromInt(k_ptr), @ptrFromInt(v_ptr), kind, ptr(?[*]const c_int, d_list), key_stride, ptr(?[*]const c_int, d_counts), ptr(?[*]const c_int, d_flags), ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), ptr(?[*]f32, d_att), rows, heads, kv_heads, hd, cap, scale, parts, ptr(?[*]const c_int, d_tab), ptr(?[*]const c_int, d_pos), t.stream.handle);
         try t.stream.synchronize();
-        const ck = try gpa.alloc(u16, kv_heads * cap * hd);
-        defer gpa.free(ck);
-        const cv = try gpa.alloc(u16, kv_heads * cap * hd);
-        defer gpa.free(cv);
-        const craw = try gpa.alloc(u16, cap * di);
-        defer gpa.free(craw);
-        try kmem.download(0, std.mem.sliceAsBytes(ck));
-        try kmem.download(kv_bytes, std.mem.sliceAsBytes(cv));
-        try kmem.download(2 * kv_bytes, std.mem.sliceAsBytes(craw));
-        for (0..bn) |i| {
-            for (0..kv_heads) |h| {
-                const off = (h * cap + pos0 + i) * hd;
-                try std.testing.expectEqualSlices(u16, rk[off..][0..hd], ck[off..][0..hd]);
-                try std.testing.expectEqualSlices(u16, rv[off..][0..hd], cv[off..][0..hd]);
+
+        const got_att = try gpa.alloc(u32, rows * heads * hd);
+        defer gpa.free(got_att);
+        try d_att.download(0, std.mem.sliceAsBytes(got_att));
+
+        // Compare every branch against serial linear KV layout + standard fn_idx_pool/scores/select/sparse_attention.
+        for (test_branches) |branch| {
+            const bn = branch.len;
+            const rk = try gpa.dupe(u16, k_init);
+            defer gpa.free(rk);
+            const rv = try gpa.dupe(u16, v_init);
+            defer gpa.free(rv);
+            const rraw = try gpa.dupe(u16, raw_init);
+            defer gpa.free(rraw);
+            const rq = try gpa.alloc(f32, bn * heads * hd);
+            defer gpa.free(rq);
+            const riq = try gpa.alloc(f32, bn * idx_heads * di);
+            defer gpa.free(riq);
+            var rends: [rows]i32 = undefined;
+            var rcomp: [rows]i32 = undefined;
+            for (branch, 0..) |r, i| {
+                for (0..kv_heads) |h| {
+                    @memcpy(rk[(h * cap + pos0 + i) * hd ..][0..hd], k_init[(h * cap + pos0 + r) * hd ..][0..hd]);
+                    @memcpy(rv[(h * cap + pos0 + i) * hd ..][0..hd], v_init[(h * cap + pos0 + r) * hd ..][0..hd]);
+                }
+                @memcpy(rraw[(pos0 + i) * di ..][0..di], raw_init[(pos0 + r) * di ..][0..di]);
+                @memcpy(rq[i * heads * hd ..][0 .. heads * hd], q_h[r * heads * hd ..][0 .. heads * hd]);
+                @memcpy(riq[i * idx_heads * di ..][0 .. idx_heads * di], iq_h[r * idx_heads * di ..][0 .. idx_heads * di]);
+                rends[i] = @intCast(pos0 + i + 1);
+                rcomp[i] = @intCast((pos0 + i + 1) / ratio);
             }
-            try std.testing.expectEqualSlices(u16, rraw[(pos0 + i) * di ..][0..di], craw[(pos0 + i) * di ..][0..di]);
+            var d_rk = try t.upload(rk);
+            defer d_rk.free();
+            var d_rv = try t.upload(rv);
+            defer d_rv.free();
+            var d_rraw = try t.upload(rraw);
+            defer d_rraw.free();
+            var d_rpooled = try t.alloc(pooled_bytes);
+            defer d_rpooled.free();
+            try d_rpooled.fill8(0);
+            try t.on.fn_idx_pool(ptr(?*const anyopaque, d_rraw), ptr(?*anyopaque, d_rpooled), ptr(?[*]const f32, d_ik_norm), kind, 0, @intCast((pos0 + bn) / ratio), di, ratio, 64, 1e7, 1e-6, t.stream.handle);
+            var d_rq = try t.upload(rq);
+            defer d_rq.free();
+            var d_riq = try t.upload(riq);
+            defer d_riq.free();
+            var d_re = try t.upload(rends[0..bn]);
+            defer d_re.free();
+            var d_rc = try t.upload(rcomp[0..bn]);
+            defer d_rc.free();
+            var d_ratt = try t.alloc(bn * heads * hd * 4);
+            defer d_ratt.free();
+
+            try t.on.fn_idx_scores(ptr(?[*]const f32, d_riq), ptr(?*const anyopaque, d_rpooled), ptr(?[*]const c_int, d_rc), ptr(?[*]f32, d_scores), kind, @intCast(bn), idx_heads, di, nb, nb, top, t.stream.handle);
+            try t.on.fn_idx_select(ptr(?[*]const f32, d_scores), nb, ptr(?[*]const c_int, d_rc), ptr(?[*]const c_int, d_re), ptr(?[*]c_int, d_list), key_stride, ptr(?[*]c_int, d_counts), ptr(?[*]c_int, d_flags), @intCast(bn), top, ratio, t.stream.handle);
+            try t.on.fn_sparse_attention(ptr(?[*]const f32, d_rq), ptr(?*const anyopaque, d_rk), ptr(?*const anyopaque, d_rv), kind, ptr(?[*]const c_int, d_list), key_stride, ptr(?[*]const c_int, d_counts), ptr(?[*]const c_int, d_flags), ptr(?[*]f32, d_po), ptr(?[*]f32, d_pm), ptr(?[*]f32, d_ratt), @intCast(bn), heads, kv_heads, hd, cap, scale, parts, t.stream.handle);
+            try t.stream.synchronize();
+
+            const ref_att = try gpa.alloc(u32, bn * heads * hd);
+            defer gpa.free(ref_att);
+            try d_ratt.download(0, std.mem.sliceAsBytes(ref_att));
+            for (branch, 0..) |r, i| {
+                try std.testing.expectEqualSlices(u32, ref_att[i * heads * hd ..][0 .. heads * hd], got_att[r * heads * hd ..][0 .. heads * hd]);
+            }
+
+            // Also verify tf_fn_tree_kv_keep compacts k/v/raw identically on a fresh copy of `mem`.
+            var kmem = try t.alloc(sparse_bytes);
+            defer kmem.free();
+            try kmem.upload(0, std.mem.sliceAsBytes(k_init));
+            try kmem.upload(kv_bytes, std.mem.sliceAsBytes(v_init));
+            try kmem.upload(2 * kv_bytes, std.mem.sliceAsBytes(raw_init));
+            const tp = try hip.Launcher.FnTreePath.from(branch);
+            try t.on.fn_tree_kv_keep(ptr(?*anyopaque, kmem), 1, @intCast(sparse_bytes), @intCast(kv_bytes), kv_heads, hd, di, cap, pos0, tp, t.stream.handle);
+            try t.stream.synchronize();
+            const ck = try gpa.alloc(u16, kv_heads * cap * hd);
+            defer gpa.free(ck);
+            const cv = try gpa.alloc(u16, kv_heads * cap * hd);
+            defer gpa.free(cv);
+            const craw = try gpa.alloc(u16, cap * di);
+            defer gpa.free(craw);
+            try kmem.download(0, std.mem.sliceAsBytes(ck));
+            try kmem.download(kv_bytes, std.mem.sliceAsBytes(cv));
+            try kmem.download(2 * kv_bytes, std.mem.sliceAsBytes(craw));
+            for (0..bn) |i| {
+                for (0..kv_heads) |h| {
+                    const off = (h * cap + pos0 + i) * hd;
+                    try std.testing.expectEqualSlices(u16, rk[off..][0..hd], ck[off..][0..hd]);
+                    try std.testing.expectEqualSlices(u16, rv[off..][0..hd], cv[off..][0..hd]);
+                }
+                try std.testing.expectEqualSlices(u16, rraw[(pos0 + i) * di ..][0..di], craw[(pos0 + i) * di ..][0..di]);
+            }
         }
     }
 }
