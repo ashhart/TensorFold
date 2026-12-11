@@ -52,6 +52,10 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
+    const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const policy_step = b.step("test-qwen4-shared-mtp-policy-host", "Default-off shared MTP policy snapshots without devices or tables on disk");
+    policy_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = policy })).step);
+    step.dependOn(policy_step);
     _ = @import("shard_helper.zig").attach(b, step, b.addTest(.{ .root_module = m }), 8);
     step.dependOn(&shared.step);
     const mapped_step = b.step("test-qwen4-admission-host", "Real Metal plans reserve mapped lexical RAM and preserve explicit capacities");
