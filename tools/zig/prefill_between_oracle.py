@@ -56,7 +56,7 @@ def run_ref(ref, overlay, build, keep):
         lines = [{"variant": m[1], "value": m[2], "events": int(m[3]), "digest": m[4], "ops": m[5]} for m in LINE.finditer(text)]
         return {"ref": ref, "commit": commit, "tree": tree, "overlay_already_in_tree": own,
                 "hooked_build_zig_sha256": hashlib.sha256(hooked.encode()).hexdigest(), "command": " ".join(shlex.quote(c) for c in command),
-                "exit_code": done.returncode, "results": lines, "output_tail": text.splitlines()[-12:]}
+                "exit_code": done.returncode, "results": lines, "output": text}
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
