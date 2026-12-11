@@ -57,6 +57,34 @@ test "Qwen4 DFlash2 Metal RMS: serial FP32 squares at full width and both query/
         }
     }
 }
+test "Qwen4 DFlash2 Metal RMS: nonfinite heads use the contract NaN convention without changing the oracle" {
+    const bits = @import("../../../tests/contract/qwen4_dflash2_bits.zig");
+    var r: Rig = .{};
+    defer r.deinit();
+    var k: K = .{ .a = a, .b = &r.b };
+    var words: [8 * 2048]u16 = undefined;
+    var want: [words.len]u16 = @splat(0xa5a5);
+    var got: [words.len]u16 = undefined;
+    try t.expectEqual(@as(u16, 0x7fc1), hk.bf(hk.f(0x7fc1)));
+    for ([_]u32{ 128, 2048 }) |dim| {
+        random(&words, 17, 8);
+        words[0] = 0x7fc1;
+        words[2047] = 0x7f80;
+        words[2048] = 0xff80;
+        const x = try r.tensor(&words, 8, 2048);
+        const y = try r.tensor(&want, 8, 2048);
+        const gain = try a.alloc(f32, dim);
+        defer a.free(gain);
+        for (gain, 0..) |*g, i| g.* = hk.round(1 + @as(f32, @floatFromInt(i % 17)) / 64);
+        const w = try r.b.upload(std.mem.sliceAsBytes(gain));
+        defer r.b.release(w);
+        try k.rms(x, .{ .buffer = w, .offset = 0, .rows = 1, .width = dim, .kind = .f32 }, 2048 / dim, dim, 1e-6, y);
+        try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(&want));
+        tf_q4d2_metal_rms(&words, gain.ptr, 8, 2048 / dim, dim, 1e-6, &got);
+        try bits.norm(std.mem.sliceAsBytes(&want), std.mem.sliceAsBytes(&got));
+        try t.expect(std.math.isNan(hk.f(got[0])));
+    }
+}
 test "Qwen4 DFlash2 Metal RoPE: both query/key head counts and absorb rows match the host bits" {
     var r: Rig = .{};
     defer r.deinit();
