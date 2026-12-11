@@ -163,6 +163,21 @@ class Collect(unittest.TestCase):
 
 
 
+class _InterruptOnClose:
+    """A log file whose close, after the child has started, raises ``error``: an interrupt between spawn and the wait."""
+    def __init__(self, f, pid, error):
+        self.f, self.pid, self.error = f, pid, error
+
+    def __enter__(self):
+        return self.f
+
+    def __exit__(self, *_):
+        self.f.close()
+        while not self.pid.exists():
+            time.sleep(0.01)
+        raise self.error
+
+
 @unittest.skipIf(os.name == "nt", "--listen-fd passes a POSIX socket")
 class Launch(unittest.TestCase):
     def setUp(self):
@@ -200,6 +215,13 @@ class Launch(unittest.TestCase):
                 raise interrupt
             with self.subTest(interrupt=interrupt.__name__):
                 self.refused("exec sleep 30", interrupt, health)
+
+    def test_an_interrupt_between_spawn_and_the_wait_still_stops_the_child(self):
+        for interrupt in (KeyboardInterrupt, SystemExit):  # raised as the log closes, before the readiness wait
+            def log(path, mode, interrupt=interrupt):
+                return _InterruptOnClose(open(path, mode), self.pid, interrupt)
+            with self.subTest(interrupt=interrupt.__name__), mock.patch.object(qr_collect, "open", log, create=True):
+                self.refused("exec sleep 30", interrupt)
 
 
 if __name__ == "__main__":
