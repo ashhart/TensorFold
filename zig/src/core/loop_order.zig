@@ -22,8 +22,7 @@ pub const Order = struct {
         return .{ .first = first, .end = end, .repeat_end = end + extra, .len = len };
     }
 
-    /// The logical visit index also serves as the KV slot when every visit has attention.
-    /// Callers with mixed mixer types or separately allocated extra slots assign their own typed state indices.
+    /// The visit index is the KV slot when every visit attends; mixed or extra slots index their own states.
     pub fn at(o: Order, slot: usize) Visit {
         std.debug.assert(slot < o.len);
         if (slot < o.end) return .{ .layer = slot };
