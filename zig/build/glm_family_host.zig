@@ -73,7 +73,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
             .link_libc = true,
             .imports = &.{ .{ .name = "glm", .module = glm }, .{ .name = "cuda", .module = cuda } },
         }) }));
-        b.step(entry[0], "GLM startup prices, transport and uncached KV through recording calls").dependOn(&checks.step);
+        const transport_step = b.step(entry[0], "GLM startup prices, transport and uncached KV through recording calls");
+        transport_step.dependOn(&checks.step);
+        if (std.mem.eql(u8, entry[0], "test-glm-link-transport-host"))
+            transport_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{"GLM host control auth:"} })).step);
         step.dependOn(&checks.step);
     }
     const witness = b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"execution witness: GLM"} }));
