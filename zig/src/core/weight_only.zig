@@ -15,8 +15,7 @@ pub const Params = extern struct {
 };
 /// The most rows one call takes; rows are independent, so a caller with more slices them.
 pub const max_rows = 128;
-/// The most rows a pass takes on CUDA's wide and split prompt tiles: their grids grow with the rows, and a
-/// matrix's weights come from memory once however many rows there are.
+/// Maximum rows per CUDA wide or split pass.
 pub const prompt_rows = 1024;
 pub const Sizes = struct { x: usize, weight: usize, scales: usize, biases: usize, out: usize };
 pub fn validate(p: Params) !Sizes {
@@ -135,19 +134,17 @@ pub fn f16Plan(p: Params, x: Range, w: Range) ?F16Plan {
     return null;
 }
 
-/// CUDA's wide prompt tiles (tf_qwen4_wide_*): `tile_rows` rows by two columns a lane quad, over x regrouped by
-/// tf_qwen4_wide_permute into `permuted_bytes` of 16-byte aligned scratch.
+/// A wide tile uses two columns per quad and 16-byte aligned input scratch.
 pub const WidePlan = struct { f16: bool, tile_rows: usize, grid_x: usize, grid_y: usize, threads: usize, permute_blocks: usize, permuted_bytes: usize };
 pub const wide_permute_threads = 256;
 /// Rows a wide tile, in the order of the tile kernels.
 pub const wide_tile_rows = [_]usize{ 32, 24 };
-/// The device a wide pass runs on: its multiprocessors and the tile blocks one of them holds at once; zero when unknown.
+/// Device multiprocessors and resident blocks per multiprocessor, or zero when unknown.
 pub const WideDevice = struct { sms: usize = 0, resident: usize = 0 };
 /// A block's weight loads take about as long as twelve of its rows (measured on a GB10 for both tiles).
 const wide_weight_rows = 12;
 
-/// A wide grid's running time in rows of one block: blocks start `resident` a multiprocessor, a multiprocessor
-/// shares its time among them, and a wave of blocks ends together, however few blocks the last wave holds.
+/// Estimate runtime in block rows, rounding up to whole waves.
 fn wideTime(tile_rows: usize, blocks: usize, dev: WideDevice) usize {
     const block = wide_weight_rows + tile_rows;
     if (blocks <= dev.sms) return block;
@@ -155,9 +152,7 @@ fn wideTime(tile_rows: usize, blocks: usize, dev: WideDevice) usize {
     return dev.resident * block * ((blocks + wave - 1) / wave);
 }
 
-/// Whether a pass of few outputs fills the wide tile's grid: a thirty-two-row block for every multiprocessor of
-/// `dev`. From there the wide tile is the faster one (768 rows of 256x8192: 0.58 ms against the split tile's 0.75;
-/// of 512x2048: 0.21 against 0.34), and below it the split tile is (128 rows of 256x8192: 0.13 against 0.24).
+/// Prefer wide tiles when the grid has at least one block per multiprocessor.
 pub fn wideFills(p: Params, dev: WideDevice) bool {
     if (dev.sms == 0 or dev.resident == 0) return false;
     const rows: usize = @intCast(p.rows);
@@ -165,11 +160,7 @@ pub fn wideFills(p: Params, dev: WideDevice) bool {
     return ((rows + 31) / 32) * ((n + 63) / 64) >= dev.sms;
 }
 
-/// The wide tile a BF16 or F16 pass takes under TF_QWEN4_FAST_PROJ, or null for the row tiles: passes of at most
-/// sixteen rows, fewer than 512 outputs that leave the grid short of `dev` (wideFills) and input widths that are
-/// not whole groups.
-/// Thirty-two rows a tile, or twenty-four where that grid ends sooner on `dev`: fewer rows a block cost more weight
-/// loads, but a grid that fills its last wave wastes no multiprocessor.
+/// Choose a wide tile for whole input groups when the grid fills the device.
 pub fn widePlan(p: Params, w: Range, dev: WideDevice) ?WidePlan {
     if (p.format != .bf16 and p.format != .f16) return null;
     const rows: usize = @intCast(p.rows);
@@ -210,9 +201,7 @@ pub fn regroupedBytes(p: Params) ?usize {
     if (p.n < 1 or p.k < 64 or @mod(p.k, 64) != 0) return null;
     return @as(usize, @intCast(p.n)) * @as(usize, @intCast(p.k)) * 2;
 }
-/// The wide tile over a matrix's regrouped copy `wp`, for the passes widePlan takes: the same regrouped x, four columns
-/// a lane quad. Sixteen rows a tile where a block runs long (wide inputs, many outputs, a pass of hundreds of rows);
-/// eight otherwise, which measured faster on a GB10 for 256-wide inputs, few outputs and 128-row passes.
+/// Choose a wide tile for an already regrouped weight matrix.
 pub fn wide4Plan(p: Params, w: Range, wp: Range, dev: WideDevice) ?WidePlan {
     var plan = widePlan(p, w, dev) orelse return null;
     const bytes = regroupedBytes(p) orelse return null;
@@ -229,9 +218,7 @@ pub const SplitPlan = struct { f16: bool, grid_x: usize, grid_y: usize, grid_z: 
 pub const split_finish_threads = 256;
 pub const split_max_outputs = 512;
 
-/// The split tile a BF16 or F16 pass of at most 512 outputs takes under TF_QWEN4_FAST_PROJ: so few columns leave a
-/// wide tile's grid nearly empty, so blocks also divide the input width, one 64-element group each, and a finish
-/// launch adds an output's group sums in order. Null for passes of at most sixteen rows and partial groups.
+/// Select a split tile for projections with at most 512 outputs.
 pub fn splitPlan(p: Params, w: Range) ?SplitPlan {
     if (p.format != .bf16 and p.format != .f16) return null;
     const rows: usize = @intCast(p.rows);
@@ -241,13 +228,11 @@ pub fn splitPlan(p: Params, w: Range) ?SplitPlan {
     return splitSlice(p, rows);
 }
 
-/// A slice's regrouped x and group sums together stay under this, half of GB10's 24 MB L2: past it the finish
-/// launch reads the sums back from memory (768 rows of 256x8192 are 96 MB of sums, 1.18 ms; in 80-row slices 0.76 ms).
+/// Bound the combined workspace for regrouped inputs and partial sums.
 pub const split_slice_bytes = 12 << 20;
 const split_slice_least = 32;
 
-/// The rows a slice of a split pass takes: the whole pass when it fits `split_slice_bytes`, else even slices of
-/// whole sixteen-row tiles. `p` is a pass splitPlan took.
+/// Choose the largest row slice that fits the workspace.
 pub fn splitSliceRows(p: Params) usize {
     const rows: usize = @intCast(p.rows);
     const n: usize = @intCast(p.n);
