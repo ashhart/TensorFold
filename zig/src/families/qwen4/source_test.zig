@@ -305,6 +305,10 @@ test "Qwen4 native resource sources: expert blocks and grouped router resolve Ex
     for ([_][]const u8{ "threadgroup float vals[256];", "threadgroup uint part[1024];", "threadgroup float chosen[q4_top];" }) |decl|
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, tfq6.group_source, decl));
     try std.testing.expectEqual(@as(usize, 8), @import("moe_geometry.zig").top);
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, tfq6.block_source[tfq6.source.len..], "threadgroup "));
+    // The blocks' only threadgroup words: the dot's staged activations, as its record counts them.
+    const blocks_text = tfq6.block_source[tfq6.source.len..];
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, blocks_text, "threadgroup float4 xs[TFQ6_MOE_TILE_BM][32];"));
+    for (registry.all_metal) |record| if (std.mem.eql(u8, record.name, "qwen4-native blocks tfq6_block_dot"))
+        try std.testing.expectEqual(@as(usize, 16 * 32 * 16), record.tg_memory);
     try std.testing.expectError(error.UnknownQwen4Launch, limits.source(a, "qwen4-native blocks bad_nan tfq6_block_dot"));
 }
