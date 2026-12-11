@@ -1,11 +1,8 @@
-//! TF_VULKAN_NORM_SUBGROUP: whether the six production norm pipelines may pick
-//! the two-level subgroup fold; pure, so host-tested without a driver.
+//! TF_VULKAN_NORM_SUBGROUP: may the six production norm pipelines pick the subgroup fold; pure, host-testable.
 const std = @import("std");
 const environment = @import("sys").environment;
 
-/// Unset or 0 keeps every norm on the ordered tree fold, 1 admits the subgroup
-/// fold wherever `subgroup.shuffle32` admits the device; blank or any other
-/// text is refused by name.
+/// Unset or 0 keeps the ordered tree fold, 1 admits the subgroup fold on a qualifying device, other text is refused.
 pub fn enabled(raw: ?[]const u8) error{InvalidEnvironment}!bool {
     return environment.value(bool, "TF_VULKAN_NORM_SUBGROUP", raw, false);
 }
