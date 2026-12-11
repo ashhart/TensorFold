@@ -12,6 +12,8 @@ const g = contract.gates;
 const heads = 4;
 const dims = 128;
 const top = 4;
+const tree_ratio = 4;
+const tree_extra = 3;
 
 /// Fp32 sums over a head's dims, then over the heads.
 fn depth(_: c.Shape) usize {
@@ -19,15 +21,15 @@ fn depth(_: c.Shape) usize {
 }
 
 const why = "a lane's dims 32 apart, the 32-lane xor tree, then the heads";
-const why_wmma = "16-wide bf16 WMMA k-steps in fp32, then relu and sum over the 4 heads";
+const why_wmma = "opt-in TF_HIP_IDX_WMMA=1: 16-wide bf16 WMMA k-steps in fp32, then relu and sum over the 4 heads";
 const rule = "a dot that is NaN adds 0 (relu by fmaxf); an infinite q reaches the blocks whose key carries its sign";
 
-pub const Mode = enum { fp32, wmma_bf16 };
+pub const Mode = enum { fp32, wmma_bf16, wmma_bf16_tree };
 
 pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
     if (mode == .wmma_bf16) {
         return .{
-            .name = "hip tf_fn_idx_scores_wmma_bf16 (bf16 q and keys)",
+            .name = "hip tf_fn_idx_scores_wmma_bf16 (opt-in TF_HIP_IDX_WMMA=1)",
             .accum = .f32,
             .depth = depth,
             .ops = 2,
@@ -38,6 +40,24 @@ pub fn spec(k: kit.Kind, mode: Mode) c.Spec {
             .served = &.{
                 .{ .rows = 64, .n = 8192, .k = dims },
                 .{ .rows = 19, .n = 2051, .k = dims },
+                .{ .rows = 8, .n = 32768, .k = dims },
+            },
+            .sums = .{ .f16 = 0, .bf16 = 0, .why = why_wmma, .exact = false },
+        };
+    }
+    if (mode == .wmma_bf16_tree) {
+        return .{
+            .name = "hip tf_fn_idx_scores_small_wmma_bf16 tree row_pooled (opt-in TF_HIP_IDX_WMMA=1)",
+            .accum = .f32,
+            .depth = depth,
+            .ops = 2,
+            .out = .f32,
+            .nan = .{ .stated = rule },
+            .tiles = .{ .{ .size = 16, .min = 1 }, .{ .size = 64, .min = 1 }, .{} },
+            // exercises shared pooled blocks + per-row row_pooled tail wave (both straddling and aligned)
+            .served = &.{
+                .{ .rows = 9, .n = 139, .k = dims },
+                .{ .rows = 16, .n = 2051, .k = dims },
                 .{ .rows = 8, .n = 32768, .k = dims },
             },
             .sums = .{ .f16 = 0, .bf16 = 0, .why = why_wmma, .exact = false },
@@ -69,10 +89,11 @@ pub const Fault = enum {
     fn name(f: Fault, mode: Mode) ?[]const u8 {
         return switch (f) {
             .none => null,
-            .one_head_short => if (mode == .wmma_bf16)
-                "control: tf_fn_idx_scores_wmma_bf16 leaves out each row's last head"
-            else
-                "control: tf_fn_idx_scores leaves out each row's last head",
+            .one_head_short => switch (mode) {
+                .wmma_bf16 => "control: tf_fn_idx_scores_wmma_bf16 leaves out each row's last head",
+                .wmma_bf16_tree => "control: tf_fn_idx_scores_small_wmma_bf16 tree leaves out each row's last head",
+                .fp32 => "control: tf_fn_idx_scores leaves out each row's last head",
+            },
         };
     }
 };
@@ -88,7 +109,9 @@ pub const IdxScores = struct {
     shape: c.Shape = undefined,
     q: []f32 = &.{},
     keys: []f64 = &.{},
-    dev: [3]u64 = @splat(0),
+    row_keys: []f64 = &.{},
+    base_b: usize = 0,
+    dev: [5]u64 = @splat(0),
     out: u64 = 0,
 
     pub fn init(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, f: Fault) IdxScores {
@@ -96,7 +119,7 @@ pub const IdxScores = struct {
     }
 
     pub fn initMode(a: std.mem.Allocator, rt: *const hip.Runtime, s: hip.Stream, l: *const hip.Launcher, m: Mode, f: Fault) IdxScores {
-        const k: kit.Kind = if (m == .wmma_bf16) .bf16 else kit.act();
+        const k: kit.Kind = if (m != .fp32) .bf16 else kit.act();
         return .{ .rig = .{ .a = a, .r = rt, .s = s }, .l = l, .k = k, .mode = m, .fault = f, .arena = .init(a) };
     }
 
@@ -118,6 +141,7 @@ pub const IdxScores = struct {
     /// Random: values in [-1, 1) exact in the kind. Stress: small integers, so every sum is exact.
     pub fn prepare(self: *IdxScores, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
         if (shape.k != dims or shape.rows < 1 or shape.n <= top or shape.n > 40000) return false;
+        if (self.mode == .wmma_bf16_tree and (shape.rows > 16 or shape.n <= tree_extra)) return false;
         self.rig.reset();
         _ = self.arena.reset(.retain_capacity);
         const a = self.arena.allocator();
@@ -125,8 +149,9 @@ pub const IdxScores = struct {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         const stress = fill == .stress;
+        const is_wmma = self.mode != .fp32;
         self.q = try a.alloc(f32, shape.rows * heads * dims);
-        if (self.mode == .wmma_bf16 and !stress) {
+        if (is_wmma and !stress) {
             // Serving q comes from tf_qk_rope with kind=bf16, so each float is an exact BF16 value.
             const qv, _ = try kit.values(a, rng, .bf16, self.q.len, -1, 1);
             for (self.q, qv) |*dst, src| dst.* = @floatCast(src);
@@ -140,8 +165,23 @@ pub const IdxScores = struct {
             x.* = @floatFromInt(rng.intRangeAtMost(i32, -3, 3));
             kit.put(self.k, kb, i, x.*);
         };
+        self.row_keys = &.{};
+        self.base_b = shape.n;
+        var row_pooled_dev: u64 = 0;
+        var pos0_dev: u64 = 0;
+        if (self.mode == .wmma_bf16_tree) {
+            self.base_b = shape.n - tree_extra;
+            self.row_keys, const rkb = try kit.values(a, rng, self.k, shape.rows * tree_extra * dims, -1, 1);
+            if (stress) for (self.row_keys, 0..) |*x, i| {
+                x.* = @floatFromInt(rng.intRangeAtMost(i32, -3, 3));
+                kit.put(self.k, rkb, i, x.*);
+            };
+            const pos0 = [_]i32{@intCast(self.base_b * tree_ratio)};
+            row_pooled_dev = try self.rig.input(rkb);
+            pos0_dev = try self.rig.input(std.mem.sliceAsBytes(&pos0));
+        }
         if (fill == .nonfinite) self.q[heads * dims] = std.math.inf(f32); // row 1, head 0, dim 0
-        const q_upload = if (self.mode == .wmma_bf16 and self.fault == .one_head_short) blk: {
+        const q_upload = if (is_wmma and self.fault == .one_head_short) blk: {
             const qf = try a.dupe(f32, self.q);
             for (0..shape.rows) |r| @memset(qf[(r * heads + (heads - 1)) * dims ..][0..dims], 0);
             break :blk qf;
@@ -152,6 +192,8 @@ pub const IdxScores = struct {
             try self.rig.input(std.mem.sliceAsBytes(q_upload)),
             try self.rig.input(kb),
             try self.rig.input(std.mem.sliceAsBytes(complete)),
+            row_pooled_dev,
+            pos0_dev,
         };
         self.out = try self.rig.output(shape.rows * shape.n * 4);
         return true;
@@ -173,6 +215,25 @@ pub const IdxScores = struct {
                 @intCast(s.n),
                 @intCast(s.n),
                 top,
+                self.rig.s.handle,
+            );
+        } else if (self.mode == .wmma_bf16_tree) {
+            try self.l.fn_idx_scores_tree_bf16(
+                @ptrFromInt(d[0]),
+                @ptrFromInt(d[1]),
+                @ptrFromInt(d[3]),
+                @ptrFromInt(d[4]),
+                @ptrFromInt(d[2]),
+                @ptrFromInt(self.out),
+                @backingInt(self.k),
+                @intCast(s.rows),
+                heads,
+                dims,
+                @intCast(s.n),
+                @intCast(s.n),
+                top,
+                tree_ratio,
+                tree_extra,
                 self.rig.s.handle,
             );
         } else {
@@ -203,13 +264,17 @@ pub const IdxScores = struct {
     pub fn reference(self: *IdxScores, want: []f64, mag: []f64) !void {
         const n = self.shape.n;
         for (0..self.shape.rows) |r| for (0..n) |b| {
+            const krow = if (self.mode == .wmma_bf16_tree and b >= self.base_b)
+                self.row_keys[(r * tree_extra + (b - self.base_b)) * dims ..][0..dims]
+            else
+                self.keys[b * dims ..][0..dims];
             var total: f64 = 0;
             var size: f64 = 0;
             for (0..heads) |h| {
                 var dot: f64 = 0;
                 var m: f64 = 0;
                 for (0..dims) |d| {
-                    const p = @as(f64, self.q[(r * heads + h) * dims + d]) * self.keys[b * dims + d];
+                    const p = @as(f64, self.q[(r * heads + h) * dims + d]) * krow[d];
                     dot += p;
                     m += @abs(p);
                 }
