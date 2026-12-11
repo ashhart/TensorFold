@@ -39,12 +39,12 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
 
         /// Canonical subtree rounded once from f64 into [rows, dims] f32.
         pub fn leafTree(self: anytype, out: u64, start: usize, log: usize) !void {
-            try leaf(self, self.k.leaf_tree, out, start, log);
+            try leaf(self, self.k.leaf.?.tree, out, start, log);
         }
 
         /// The same subtree's f64 value, unrounded, into [rows, dims] f64: a rank's partial for the finish.
         pub fn leafPartial(self: anytype, out: u64, start: usize, log: usize) !void {
-            try leaf(self, self.k.leaf_partial, out, start, log);
+            try leaf(self, self.k.leaf.?.partial, out, start, log);
         }
 
         fn leaf(self: anytype, kernel: cuda.Function, out: u64, start: usize, log: usize) !void {
@@ -67,7 +67,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             a.add(batch.cint(pieces));
             a.add(batch.cint(dims));
             a.add(@as(i64, @intCast(stride)));
-            try cuda.launch.launch(self.k.leaf_finish, .{ .grid = .{ .x = @intCast(self.rows), .y = dims / 256 }, .block = .{ .x = 256 } }, self.stream, &a);
+            try cuda.launch.launch(self.k.leaf.?.finish, .{ .grid = .{ .x = @intCast(self.rows), .y = dims / 256 }, .block = .{ .x = 256 } }, self.stream, &a);
         }
 
         /// moe_f32 holds the canonical branch: the write-back reads it and moeAdds keeps it.
