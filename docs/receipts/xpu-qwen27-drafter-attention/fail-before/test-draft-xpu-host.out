@@ -38,4 +38,3 @@ test-draft-xpu-host transitive failure
 +- run test 1 pass (1 total) 8ms MaxRSS:8M
    +- compile test debug native success 226ms MaxRSS:220M
       +- options (reused)
-
