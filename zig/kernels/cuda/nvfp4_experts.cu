@@ -381,13 +381,13 @@ using tf_common::mul2;
 __device__ __forceinline__ void mma_z(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) { qmm_frag::mma0(d, a0, a1, a2, a3, b0, b1); }
 
 // Prompt rows, 64 inputs a stage, NT row tiles a warp. FACT: the decode form's sums (per-16 mma from zero, then fma).
-template <int M, int EPI, int RT, int WM, int WN, int NT, bool FACT = false, bool PAIR = false>
+template <int M, int EPI, int RT, int WM, int WN, int NT, bool FACT = false, bool PAIR = false, int DEPTH = 0, bool NATIVE = false>
 __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X, int x_stride, int slots,
                                              const uint4* __restrict__ W, const float* __restrict__ scale, int KG,
                                              int NB, const int* __restrict__ members, void* __restrict__ out, int N,
                                              float limit, int cbt, int e, int first, int cnt,
                                              const __nv_bfloat16* __restrict__ X_b, void* __restrict__ out_b, int split) {
-  using P = Prompt4<M, RT, WM, WN>;
+  using P = Prompt4<M, RT, WM, WN, DEPTH>;
   constexpr int STAGES = P::STAGES;
   extern __shared__ uint4 sm[];
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wm = warp / WN, wn = warp - wm * WN;
@@ -496,12 +496,12 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
                 a[3] = fmaf(p[3], s1, a[3]);
               }
             } else {
-            const uint32_t sv = scale_pair<NATIVE>(j < 2 ? sc[m][h].x : sc[m][h].y, pick[j & 1]);
-            uint32_t w0, w1;
-            fp4_pairs<NATIVE>(word, h, w0, w1);
-            const uint32_t b0 = mul2(w0, sv), b1 = mul2(w1, sv);
+              const uint32_t sv = scale_pair<NATIVE>(j < 2 ? sc[m][h].x : sc[m][h].y, pick[j & 1]);
+              uint32_t w0, w1;
+              fp4_pairs<NATIVE>(word, h, w0, w1);
+              const uint32_t b0 = mul2(w0, sv), b1 = mul2(w1, sv);
 #pragma unroll
-            for (int r = 0; r < NT; ++r) mma(acc[m][r][j], xa[r].x, xb[r].x, xa[r].y, xb[r].y, b0, b1);
+              for (int r = 0; r < NT; ++r) mma(acc[m][r][j], xa[r].x, xb[r].x, xa[r].y, xb[r].y, b0, b1);
             }
           }
       }
@@ -539,7 +539,7 @@ __device__ __forceinline__ void prompt_tiles(const __nv_bfloat16* __restrict__ X
   }
 }
 
-template <int M, int EPI, int RT, int WM, int WN, bool FACT = false, bool PAIR = false>
+template <int M, int EPI, int RT, int WM, int WN, bool FACT = false, bool PAIR = false, int DEPTH = 0, bool NATIVE = false>
 __device__ __forceinline__ void prompt_body(const __nv_bfloat16* __restrict__ X, int x_stride, int slots,
                                             const uint4* __restrict__ W, const float* __restrict__ scale, int KG,
                                             int NB, const int* __restrict__ items, const int* __restrict__ counts,
@@ -553,7 +553,7 @@ __device__ __forceinline__ void prompt_body(const __nv_bfloat16* __restrict__ X,
   if (e == skip) return;  // an expert the family computes itself, left alone as the decode form does
   const int nt = max(0, min(RT, (cnt - 16 * RT * ((threadIdx.x >> 5) / WN) + 15) >> 4));
 #define TF_TILES(NT) \
-  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split)
+  prompt_tiles<M, EPI, RT, WM, WN, NT, FACT, PAIR, DEPTH, NATIVE>(X, x_stride, slots, W, scale, KG, NB, members, out, N, limit, cbt, e, first, cnt, X_b, out_b, split)
   switch (nt) {
     case 4: TF_TILES(4); break;
     case 3: TF_TILES(3); break;

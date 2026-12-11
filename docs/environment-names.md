@@ -40,6 +40,8 @@ archives), so every host sees the same three release servers. It configures a se
 | --- | --- |
 | `TF_CUDA_HOST_WFE` | release, tool, test | other |
 | `TF_CUDA_PREFILL_TRACE` | release, tool, test | logs |
+| `TF_GLM_EXPERT_NATIVE_FP` | release, tool, test | other |
+| `TF_GLM_EXPERT_STAGES3` | release, tool, test | other |
 | `TF_VULKAN_BF16_ADD_FIX` | test | other |
 | `TF_XPU_FAST_Q4` | tool, test | other |
 | `TF_XPU_FAST_PREFILL` | tool, test | other |

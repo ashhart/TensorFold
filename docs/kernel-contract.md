@@ -1406,3 +1406,23 @@ per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all
 
 `TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
 nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
+
+### Explicit NVFP4 single-chunk prompt variants
+
+`TF_GLM_EXPERT_NATIVE_FP` and `TF_GLM_EXPERT_STAGES3` are independent and default off.
+The existing software prompt entries, paired chunks and FACT entries retain their layouts.
+The nine explicit relu2/SwiGLU/down variants are registered in `nvfp4_prompt_records.zig`
+and the real `contract_nvfp4_prompt.zig` runner. Each replaces its original software
+prompt entry byte for byte under the existing non-finite, FP64, shape and sum gates.
+The runner includes tails and GLM/Flash Next shapes. Native variants are unchecked
+when their image is absent; conversion microchecks alone do not qualify these kernels.
+
+The author's nvcc 13.0.88 five-SM software s3 records use 52,224 dynamic shared bytes,
+zero static shared bytes and no spills. ReLU2/down use 256 threads and
+143/143/143/127/127 registers; SwiGLU uses 128 threads and
+240/240/240/211/211 registers. Shared-memory admission is optional per target.
+These historical records do not qualify the rebased source. Later compilers remain
+pending, and native records remain pending until nvcc 13.2+ (PTX ISA 9.2) is measured.
+Build `zigb install-cuda-contract-runner -Dnvcc="$NVCC" -Dsm=121 -Dnative-fp-decode`
+on sm_121, then run `zig-out/bin/tf-cuda-test kernel-contract nvfp4_prompt` and
+`zig-out/bin/tf-cuda-test native-fp`. Require every replacement and control gate.

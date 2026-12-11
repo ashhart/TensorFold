@@ -39,7 +39,7 @@ pub const Kernels = struct {
     /// `plans`: the loaded experts module (its plan kernels); `block32`: block 32's image too, for these values.
     pub fn load(d: *const cuda.Driver, plans: cuda.Module, sms: u32, block32: ?cuda.experts32.Values) !Kernels {
         const wide_tile = try wideExpertTile();
-        var nvfp4 = try cuda.experts.Nvfp4Experts.load(d, sms);
+        var nvfp4 = try cuda.experts.Nvfp4Experts.loadOptions(d, sms, try nativeFp(), try stages3());
         errdefer nvfp4.unload();
         var b32: ?cuda.experts32.Nvfp4b32Experts = if (block32) |v| try cuda.experts32.Nvfp4b32Experts.load(d, sms, v) else null;
         errdefer if (b32) |*x| x.unload();

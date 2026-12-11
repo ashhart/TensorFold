@@ -30,6 +30,10 @@ pub fn steps(b: *std.Build, cuda: *std.Build.Module, glm: *std.Build.Module, mod
     b.step("test-glm-mtp-chain-settings-host", "GLM MTP timing keys distinguish device and host chains").dependOn(&mtp_settings.step);
     step.dependOn(&mtp_settings.step);
     @import("page_disk_host.zig").files(b, mods, step);
+    const nvfp4_prompt = b.step("test-nvfp4-prompt-host", "NVFP4 exact operands, opt-in symbols, resource records and GLM settings");
+    nvfp4_prompt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cuda, .filters = &.{ "NVFP4 prompt options:", "a packed nvfp4 block", "packGateUp" } })).step);
+    nvfp4_prompt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = glm, .filters = &.{"GLM strict env:"} })).step);
+    nvfp4_prompt.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mods.core, .filters = &.{ "NVFP4 prompt records:", "every NVFP4 code and scale product" } })).step);
     const gather_post = b.step("test-glm-gather-post-host", "Actual RoCE post ABI, shape refusals and GLM rank agreement without a GPU");
     for ([_]*std.Build.Module{ cuda, glm }) |m| gather_post.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "GLM gather post:", "RoCE sumF32:" } })).step);
 

@@ -12,7 +12,7 @@ pub const Group = struct {
     b32: cuda.experts32.Nvfp4b32Experts,
     b32nz: cuda.experts32.Nvfp4b32Experts, // NVFP4_NZ5's entries
     entries: [kinds.len + 3]fact.Experts, // every kind, then the K32 tile's up, down and control
-    const kinds = std.enums.values(fact.Kind);
+    const kinds = std.enums.values(fact.Kind)[0 .. std.enums.values(fact.Kind).len - 4];
     pub fn create(a: std.mem.Allocator, gpu: check.Gpu, stream: cuda.Stream, sms: usize, router: cuda.grouped.Router, kernels: *std.ArrayList(core.contract.gates.Kernel)) !*Group {
         const self = try a.create(Group);
         errdefer a.destroy(self);
