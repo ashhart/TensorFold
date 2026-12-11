@@ -11,6 +11,7 @@ const xpass = X.pass;
 const tp = X.tp;
 const fpool = flash.exl3_pool;
 const wire = flash.rank_wire;
+const auth = @import("sys").rank_auth;
 const Collective = flash.collective.Collective;
 const vocab = prompt.vocabulary;
 pub const cap_default: usize = 32768;
@@ -39,7 +40,12 @@ pub const Ranks = struct {
     pub fn open(gpu: Gpu, rank: usize, port: u16) !*Ranks {
         const r = try gpu.gpa.create(Ranks);
         errdefer gpu.gpa.destroy(r);
-        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 600_000);
+        // the rank key proof before the communicator: TF_RANK_SECRET_FILE's key, as the serving ranks open it
+        const secret = auth.Secret.fromEnv() catch |e| {
+            std.log.err("flashnext: {s}", .{auth.explain(e) orelse @errorName(e)});
+            return error.RankSecret;
+        };
+        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 600_000, &secret);
         errdefer link.close();
         r.* = .{ .rank = rank, .link = link, .collective = try Collective.init(link, rank, 3_600_000) };
         return r;
