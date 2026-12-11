@@ -323,6 +323,7 @@ pub const Probe = struct {
         if (self.kind == .ar) {
             const sim: p.ArSum = .{
                 .accum = switch (acc) {
+                    .f64 => return error.UnsupportedAccum,
                     .none => .none,
                     .f32 => .f32,
                     .f16 => .f16,
