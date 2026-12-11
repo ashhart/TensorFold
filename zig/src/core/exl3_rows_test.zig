@@ -213,7 +213,7 @@ test "gate/up refuses y on the up's scratch and yq on the gate's, which the epil
     try complete(cb, e);
 }
 
-test "gate/up at 32, 33 and 64 rows matches the one-row chain bit for bit" {
+test "gate/up at 32, 33, 64, 255 and 256 rows matches the one-row chain bit for bit" {
     var g = try one.Gpu.init();
     defer g.deinit();
     var q = try ex.gate_up.Pipelines.load(g.device);
@@ -232,7 +232,7 @@ test "gate/up at 32, 33 and 64 rows matches the one-row chain bit for bit" {
     defer uw.deinit();
     const gm = gw.matrix;
     const um = uw.matrix;
-    for ([_]u32{ 32, 33, 64 }) |count| {
+    for ([_]u32{ 32, 33, 64, 255, 256 }) |count| {
         const x = try g.device.buffer(count * k * 2, shared);
         defer x.deinit();
         fillRows(x, k, count, prng.random());
