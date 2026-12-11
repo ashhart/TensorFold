@@ -4,6 +4,9 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- EXL3 on Metal: add default-off `TF_EXL3_ROW_SPLIT_K=2..32` for compensated split-K decode. Counts 0 and 1 keep the default path; see [split-K eligibility and qualification](docs/environment.md#exl3-split-k-on-metal) (#7461). Thanks to @EugeneClaw.
+- EXL3 on Metal: isolate optional split-K walk libraries from default loads, retain two-pass fallback, and check observed dispatches and exact bytes at 7, 16 and 24 slices (#7515, thanks @EugeneClaw)
+
 - Docs: the PR guide now states CONTRIBUTING's opt-in rule for modes that change output tokens (default path token-equal; default-off opt-in with receipts).
 
 - flashnext: the XPU cache isolation test's fake GPU skips off Linux x86_64, so the Windows build compiles again.
