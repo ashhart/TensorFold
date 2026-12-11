@@ -261,10 +261,13 @@ pub fn openDrafter(gpa: std.mem.Allocator, io: std.Io, ptr: *anyopaque, dir: []c
         d.x.chain = try draft_halves.Chain.init(own.gpa, &own.m, own.w.draft.?.w1, own.w.draft.?.w2, d.x.rows);
         d.x.link = own.link;
     }
+    // the confidence head's chances price a greedy stream's verify rows (a folder without the head: none)
+    d.chances = d.x.conf.len > 0 and try @import("sys").environment.read(bool, "TF_ERNIE55_CONFIDENCE", true);
+    d.x.score = d.chances; // the hold is timed with the scoring on
     // the timed hold's first block agrees on the halves with the other rank
     const hold = try d.time(io);
     d.step_ms = hold / @as(f64, @floatFromInt(d.x.rows));
-    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms, draft halves {}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold, d.x.halved orelse false });
+    std.log.info("ernie5_5: the bundled DSpark draft: {d} layers, a {d}-row block, taps {any}, a hold {d:.2} ms, draft halves {}, chances {}", .{ d.x.w.layers.len, d.x.rows, own.w.config.dspark.taps[0..own.w.config.dspark.taps_n], hold, d.x.halved orelse false, d.chances });
     return .{ .drafter = d.drafter(), .ctx = d, .close = closeDrafter, .reserve = reserveDrafter };
 }
 
