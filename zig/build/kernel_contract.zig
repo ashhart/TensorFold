@@ -32,8 +32,16 @@ pub fn hostTests(b: *std.Build, family: *std.Build.Step) void {
         .target = b.graph.host,
         .optimize = .debug,
     }) }));
-    b.step("test-qwen4-dflash2-contract-host", "DFlash2 norm NaN convention and strict finite, copy and repeat bits").dependOn(&draft_bits.step);
+    b.step("test-qwen4-dflash2-contract-host", "DFlash2 arithmetic NaN convention and strict finite, copy and repeat bits").dependOn(&draft_bits.step);
     step.dependOn(&draft_bits.step);
+    const draft_compare = b.createModule(.{
+        .root_source_file = b.path("zig/qwen4_dflash2_compare_host.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    });
+    draft_compare.addImport("qwen4", draft_compare);
+    const compare_run = b.addRunArtifact(b.addTest(.{ .root_module = draft_compare }));
+    draft_bits.step.dependOn(&compare_run.step);
     const q27_pages = b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("zig/tests/contract/q27_paged_cases.zig"),
         .target = b.graph.host,
