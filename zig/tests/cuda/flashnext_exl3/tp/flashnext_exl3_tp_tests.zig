@@ -10,6 +10,7 @@ const tp = X.tp;
 const wt = X.prompt_wt;
 const pl = X.prompt_load;
 const wire = flash.rank_wire;
+const auth = @import("sys").rank_auth;
 const Collective = flash.collective.Collective;
 const Gpu = check.Gpu;
 
@@ -27,7 +28,12 @@ const Ranks = struct {
     seq: u64 = 10,
 
     fn open(gpu: Gpu, rank: usize, port: u16) !Ranks {
-        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 120_000);
+        // the rank key proof before the communicator: TF_RANK_SECRET_FILE's key, as the serving ranks open it
+        const secret = auth.Secret.fromEnv() catch |e| {
+            std.log.err("flashnext: {s}", .{auth.explain(e) orelse @errorName(e)});
+            return error.RankSecret;
+        };
+        const link = try wire.Link.open(gpu.io, "127.0.0.1", port, rank, 120_000, &secret);
         errdefer link.close();
         // rank 0 does float64 work between collectives: a generous deadline (the waits are bounded by the stream)
         return .{ .rank = rank, .link = link, .collective = try Collective.init(link, rank, 3_600_000) };
