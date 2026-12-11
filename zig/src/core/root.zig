@@ -109,6 +109,7 @@ pub const tfq6_moe_layout = @import("tfq3_format").tfq6_moe_layout;
 pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
+pub const kv_manifold = @import("kv_manifold.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
@@ -204,6 +205,7 @@ test {
     _ = @import("drafter_release_test.zig");
     _ = @import("drafter_published.zig");
     _ = kv_pool;
+    _ = kv_manifold;
     _ = kv_prompts;
     _ = state_walk;
 }
