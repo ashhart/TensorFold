@@ -1,4 +1,5 @@
 """Persist only typed errors and approved runtime facts, never arbitrary native diagnostic strings."""
+import argparse
 import errno
 import os
 import re
@@ -17,6 +18,11 @@ def diagnostic(exc, label):
     kind = type(exc).__name__
     code = errno.errorcode.get(getattr(exc, "errno", None))
     return f"{kind}{'(' + code + ')' if code else ''}: {label}"
+
+
+class PublicArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, diagnostic(ValueError(), "command arguments") + "\n")
 
 
 def native_facts(line):

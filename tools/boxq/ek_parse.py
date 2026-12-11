@@ -3,9 +3,10 @@ import argparse
 import json
 import math
 import re
+import sys
 from ek_stream import row_errors, speculative_counts
 from ek_campaign import coverage, peer_evidence
-from ek_diagnostics import WIRE_MODEL
+from ek_diagnostics import WIRE_MODEL, PublicArgumentParser, diagnostic
 from pathlib import Path
 
 PROFILE = re.compile(r"\[round-profile\] n=(\d+) rows=(\d+) offers=(\d+) kept=(\d+) held=([\d.]+) fwd=([\d.]+) "
@@ -327,15 +328,19 @@ def summarise(run, reference, expert_bytes):
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = PublicArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("run", type=Path)
     p.add_argument("--reference", type=Path, help="rows.jsonl of the pinned reference run")
     p.add_argument("--expert-bytes", type=int)
     p.add_argument("--output", type=Path)
     a = p.parse_args(argv)
-    ref = [json.loads(x) for x in a.reference.read_text().splitlines() if x.strip()] if a.reference else None
-    doc = summarise(a.run, ref, a.expert_bytes)
-    (a.output or a.run / "summary.json").write_text(json.dumps(doc, indent=1) + "\n")
+    try:
+        ref = [json.loads(x) for x in a.reference.read_text().splitlines() if x.strip()] if a.reference else None
+        doc = summarise(a.run, ref, a.expert_bytes)
+        (a.output or a.run / "summary.json").write_text(json.dumps(doc, indent=1) + "\n")
+    except Exception as exc:  # noqa: BLE001 - the CLI must not expose operator inputs
+        print(diagnostic(exc, "summary input/output"), file=sys.stderr)
+        return 1
     for c in doc["gate"]:
         if c["status"] != "equal":
             print(f"GATE {c['status']}: {c['check']} {c['left']} vs {c['right']} {c['prompt']} {c['sampler']} {c['first_difference']}")
