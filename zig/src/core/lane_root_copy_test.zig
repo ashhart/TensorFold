@@ -84,3 +84,41 @@ test "root copy: the production lane host serves copied requests without positiv
     }
     try std.testing.expectEqual(@as(usize, 0), target.positive);
 }
+
+test "root copy: edit-cache policy is frozen at startup before checkpoint planning" {
+    const sys = @import("sys");
+    const pc = @import("prompt_cache.zig");
+    const name = "TF_EDIT_CACHE";
+    const old = if (sys.environment.rawText(name)) |raw| try a.dupeSentinel(u8, raw, 0) else null;
+    defer {
+        if (old) |raw| {
+            _ = sys.env.setenv(name, raw.ptr, 1);
+            a.free(raw);
+        } else _ = sys.env.unsetenv(name);
+    }
+    for ([_]?[:0]const u8{ null, "0", "1" }) |raw| {
+        if (raw) |value| {
+            _ = sys.env.setenv(name, value.ptr, 1);
+        } else _ = sys.env.unsetenv(name);
+        var cfg = try lanes.Config.init(a, .{}, 1, 0);
+        defer cfg.deinit(a);
+        var target = lanes.fake.Fake{ .gpa = a };
+        defer target.deinit();
+        var clock: lanes.fake.FixedClock = .{};
+        var core = lanes.Engine.init(a, &cfg, target.backend(), clock.clock());
+        defer core.deinit();
+        var snaps: @import("prompt_cache_fake.zig").Fake = .{ .gpa = a };
+        var store = pc.Store.init(a, snaps.snapshots(), .{ .planned = true, .grid = 2048 }, 1 << 20);
+        defer store.deinit();
+        var host = api.LaneHost.init(a, std.testing.io, &core, .{ .lanes = 1 });
+        host.cache = &store;
+        try host.start();
+        host.stop();
+        try std.testing.expectEqual(@as(?bool, raw != null and std.mem.eql(u8, raw.?, "1")), store.rules.edit_cache);
+        _ = sys.env.setenv(name, "poison-after-startup", 1);
+        const prompt: [13008]u32 = @splat(1);
+        const marks = try @import("prompt_interior.zig").add(&store, a, &prompt, 0, 13000, 16, &.{}, &.{}, &.{}, 0, 0, null);
+        a.free(marks);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, @embedFile("prompt_interior.zig"), "environment.read") == null);
+}
