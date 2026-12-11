@@ -7,6 +7,9 @@ const kolibri1Module = @import("kolibri.zig").module;
 pub fn steps(b: *std.Build, host: std.Build.ResolvedTarget, cuda: *std.Build.Module, mods: anytype, native_modules: anytype, build_options: *std.Build.Step.Options, windows_port: *std.Build.Step, step: *std.Build.Step, server_steps: bool) struct { *std.Build.Module, *std.Build.Module } {
     // the HTTP server's unit tests (zig/src/server/root.zig), which the macOS build runs, on Linux hosts too
     b.step("test-qwen35-probe-cache-host", "Actual startup probe cache identity parity, misses and verify controls").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{"probe cache:"} })).step);
+    const nanbeige = b.addRunArtifact(b.addTest(.{ .root_module = native_modules.engines, .filters = &.{ "Nanbeige4.3-3B on CUDA:", "keep others:" } }));
+    b.step("test-nanbeige43-refusal-host", "Nanbeige4.3-3B CUDA flags refused by name and its host prompt cache row").dependOn(&nanbeige.step);
+    step.dependOn(&nanbeige.step);
     const template = b.createModule(.{ .root_source_file = b.path("zig/src/core/template/template.zig"), .target = host, .optimize = .debug, .link_libc = true });
     const server_tests = b.createModule(.{
         .root_source_file = b.path("zig/src/server/root.zig"),

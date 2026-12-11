@@ -165,3 +165,7 @@ test "CUDA aliases: Qwen4 EXLR8 format joins the native release owner and retain
     };
     return error.MissingQwen4Family;
 }
+
+test {
+    _ = @import("cuda_nanbeige_refusal_test.zig");
+}

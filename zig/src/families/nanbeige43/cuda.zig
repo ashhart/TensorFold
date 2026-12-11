@@ -20,6 +20,7 @@ pub const native = struct {
     pub const explains_open = N.explains_open;
     pub const takes_drafter = N.takes_drafter;
     pub const drafter_refusal = N.drafter_refusal;
+    pub const loops_refusal = "--loops: Nanbeige4.3-3B runs its published two passes only; serve it without --loops";
     pub const reasoning = N.reasoning;
     pub const reasoning_optional = R.reasoning_optional;
     pub const Options = N.Options;
@@ -182,9 +183,39 @@ test "Nanbeige opens the 48/8 GQA-6 shape with 44 logical slots and a BF16-only 
     try std.testing.expectError(error.NoSafetensors, weightBytes(a, io, dir));
     try std.testing.expect(native.reasoning and native.reasoning_optional);
     try std.testing.expectEqualStrings("bf16", native.formats[0]);
-    const wrong_loops = try std.mem.replaceOwned(u8, a, text, "\"num_loops\": 2", "\"num_loops\": 1");
-    defer a.free(wrong_loops);
-    try std.testing.expectError(error.UnsupportedNanbeigeConfig, c.admit(a, wrong_loops));
+}
+
+test "Nanbeige refuses other formats, geometry and loop fields by name from config.json, before any weight is read" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const text = @embedFile("config_fixture.json");
+    const Case = struct { from: []const u8, to: []const u8, err: anyerror, says: []const u8 };
+    const config = "expected the official Nanbeige4.3-3B two-pass config";
+    const cases = [_]Case{
+        .{ .from = "\"bfloat16\"", .to = "\"float16\"", .err = error.NanbeigeRequiresBf16, .says = "requires the publisher's BF16" },
+        .{ .from = "\"rope_scaling\": null", .to = "\"quantization_config\": {\"quant_method\": \"fp8\"}, \"rope_scaling\": null", .err = error.NanbeigeRequiresBf16, .says = "requires the publisher's BF16" },
+        .{ .from = "\"num_attention_heads\": 48", .to = "\"num_attention_heads\": 32", .err = error.UnsupportedNanbeigeConfig, .says = config },
+        .{ .from = "\"num_loops\": 2", .to = "\"num_loops\": 1", .err = error.UnsupportedNanbeigeConfig, .says = config },
+        .{ .from = "\"num_loops\": 2", .to = "\"num_loops\": 3", .err = error.UnsupportedNanbeigeConfig, .says = config },
+        .{ .from = "\"skip_loop_final_norm\": false", .to = "\"skip_loop_final_norm\": true", .err = error.UnsupportedNanbeigeConfig, .says = config },
+        .{ .from = "\"loop_loss_weights\": []", .to = "\"loop_loss_weights\": [0.5, 1.0]", .err = error.UnsupportedNanbeigeConfig, .says = config },
+        .{ .from = "\"rope_scaling\": null", .to = "\"rope_scaling\": {\"type\": \"yarn\", \"factor\": 4.0}", .err = error.UnsupportedNanbeigeConfig, .says = config },
+    };
+    for (cases) |k| {
+        const json = try std.mem.replaceOwned(u8, a, text, k.from, k.to);
+        defer a.free(json);
+        try std.testing.expect(!std.mem.eql(u8, json, text));
+        // the directory holds config.json alone: a refusal here proves geometry stops before the weights
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "config.json", .data = json });
+        const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+        defer a.free(dir);
+        try std.testing.expectError(k.err, geometry(a, io, dir));
+        try std.testing.expect(std.mem.indexOf(u8, explain(k.err).?, k.says) != null);
+    }
+    try std.testing.expectEqualStrings("Nanbeige4.3-3B on CUDA requires a GB10 (sm_121)", explain(error.NanbeigeRequiresGB10).?);
+    try std.testing.expectEqualStrings("Nanbeige4.3-3B on CUDA supports --context up to 8192", explain(error.NanbeigeContext).?);
 }
 
 test "Nanbeige4.3-3B: all published BF16 visits match the old physical/pass indexing and the first reuse is checked" {
