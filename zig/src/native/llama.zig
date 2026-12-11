@@ -148,8 +148,8 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     h.cache_cap = if (o.prompt_cache_gib) |g| @intFromFloat(g * (1 << 30)) else budget;
     if (h.cache_cap > 0) {
         const M = fl.backend.Metal;
-        // prompt chunks change arithmetic with their rows
-        const rules: api.prompt_cache.Rules = .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
+        // prompt chunks change arithmetic with their rows; row prompts do not (one-row bits), so they keep at any row
+        const rules: api.prompt_cache.Rules = if (model.config.row_prompts) rowRules(@intCast(chunk)) else .{ .lookahead = 0, .planned = true, .grid = @intCast(chunk), .min_prompt = 0 };
         h.cache = api.prompt_cache.Store.init(gpa, .{ .ptr = h.metal, .vtable = &.{ .bytes = M.snapBytes, .save = M.snapSave, .restore = M.snapRestore, .drop = M.snapDrop } }, rules, @min(h.cache_cap, budget));
         h.host.cache = &h.cache.?;
         h.host.info_.prompt_cache = true;
@@ -181,6 +181,11 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     errdefer if (h.folded_mem) |fm| fm.deinit();
     try h.host.start();
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
+}
+
+/// A row-prompt model's kept states: any row (its windows give one-row bits), message starts, and a parted prompt's fork.
+fn rowRules(chunk: u32) api.prompt_cache.Rules {
+    return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true };
 }
 
 /// Why the served model did not load, by name: the GPU, an unqualified geometry, or a layout the family does not run.
@@ -287,6 +292,12 @@ test "llama host: a sliding window, float16 MLX tables and a stored head beside 
     const other = try loadRefusal(a, error.UnsupportedLlamaRotary);
     defer a.free(other);
     try std.testing.expectEqualStrings("the native Llama engine cannot load this checkpoint (UnsupportedLlamaRotary)", other);
+}
+
+test "llama host: a row-prompt model keeps states at any row, the tensor-unit path only at its planned chunks" {
+    const r = rowRules(16);
+    try std.testing.expect(!r.planned and r.grid == 0 and r.chunk == 16 and r.min_prompt == 0 and r.fork);
+    try std.testing.expectEqual(@as(u8, 4), r.message_starts);
 }
 
 test "llama host: cache callback updates the owned store rather than a temporary value" {
