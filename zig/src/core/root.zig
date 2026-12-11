@@ -116,6 +116,7 @@ pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
 
 test {
+    _ = weight_only.split;
     _ = sparse_index;
     _ = phase_arena;
     _ = scale_pairs;
