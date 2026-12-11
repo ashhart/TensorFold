@@ -25,6 +25,7 @@ fn depth(s: c.Shape) usize {
 pub const Items = struct {
     rig: Rig,
     mod: cuda.Module,
+    sum_parts: cuda.Function,
     down: bool,
     short: bool,
     fix: ?ref.Fixture = null,
@@ -62,6 +63,14 @@ pub const Items = struct {
         self.fix = try ref.Fixture.init(a, .mul1, s, fill, seed);
         const f = &self.fix.?;
         f.sk = 1; // reference the whole dot after folding
+        // Constant trellises keep the Hadamard DC term coherent. Vary the BF16 rounding residual across pairs.
+        if (fill == .stress) {
+            for (f.trellis) |t| @memset(t, 0);
+            for (f.x, 0..) |*x, i| {
+                const m: f16 = @floatFromInt(1 + (i / s.k) % 32);
+                x.* = @bitCast(m * 256);
+            }
+        }
         const p = f.pairs();
         const members = try a.alloc(i32, p);
         defer a.free(members);
@@ -140,14 +149,17 @@ pub const Items = struct {
             try cuda.launch.launch(try self.mod.function("tf_exl3_down_combine"), .{ .grid = .{ .x = @intCast(f.shape.rows), .y = @intCast(f.shape.n / 128) }, .block = .{ .x = 32 * ref.slots } }, self.rig.s, &args);
             return self.rig.bytes(self.old, self.count() * 4);
         }
-        const bytes = try self.rig.bytes(self.tmp, self.count() * 16);
-        const values = std.mem.bytesAsSlice(f32, bytes);
-        for (0..self.count()) |i| {
-            var sum: f32 = 0;
-            for (0..4) |j| sum += values[j * self.count() + i];
-            values[i] = sum;
-        }
-        return bytes[0 .. self.count() * 4];
+        // Sum the four original partials on device to retain CUDA's nonfinite bit patterns.
+        var sum: cuda.Args = .{};
+        sum.add(self.tmp);
+        sum.add(@as(i32, 4));
+        sum.add(@as(i32, @intCast(f.pairs())));
+        sum.add(@as(i32, @intCast(f.shape.n)));
+        sum.add(self.old);
+        sum.add(@as(i32, @intCast(f.shape.n)));
+        sum.add(@as(i32, 0));
+        try cuda.launch.launch(self.sum_parts, .{ .grid = .{ .x = @intCast((self.count() + 255) / 256) }, .block = .{ .x = 256 } }, self.rig.s, &sum);
+        return self.rig.bytes(self.old, self.count() * 4);
     }
 
     pub fn check(self: *Items, _: g.Gate) !?[]const u8 {
