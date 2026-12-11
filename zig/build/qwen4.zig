@@ -23,6 +23,11 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     core.addImport("engine_api", b.createModule(.{ .root_source_file = b.path("zig/src/core/engine_api.zig"), .target = b.graph.host, .imports = &.{.{ .name = "lanes", .module = core.import_table.get("lanes").? }} }));
     const family = module(b, b.graph.host, .ReleaseSafe, core);
     const m = family;
+    const tfp6_schedule = module(b, b.graph.host, .ReleaseSafe, core);
+    tfp6_schedule.root_source_file = b.path("zig/qwen4_tfp6_schedule_host.zig");
+    const schedule_run = b.addRunArtifact(b.addTest(.{ .root_module = tfp6_schedule, .filters = &.{"Qwen4 TFP6 scheduling:"} }));
+    schedule_run.has_side_effects = true;
+    b.step("test-qwen4-tfp6-schedule-host", "Exact TFP6 padded-grid scheduling through the real production emitter").dependOn(&schedule_run.step);
     @import("qwen4_projection_order.zig").wire(b, m);
     @import("qwen4_hc_host.zig").wire(b, m);
     @import("qwen4_gdn_host.zig").wire(b, m);
@@ -122,6 +127,9 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     gdn_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gdn_host })).step);
     parent.dependOn(gdn_step);
     const actual_metal = b.createModule(.{ .root_source_file = b.path("zig/src/metal/metal.zig"), .target = b.graph.host });
+    const trace_source = std.mem.replaceOwned(u8, b.allocator, @embedFile("../residency_recording_metal.zig"), "@import(\"src/metal/metal.zig\")", "@import(\"metal\")") catch @panic("out of memory");
+    const trace = b.createModule(.{ .root_source_file = b.addWriteFiles().add("tfp6_recording.zig", trace_source), .target = b.graph.host, .imports = &.{.{ .name = "metal", .module = actual_metal }} });
+    tfp6_schedule.addImport("recording", trace);
     const recording = b.createModule(.{ .root_source_file = b.path("zig/qwen4_recording_metal.zig"), .target = b.graph.host, .imports = &.{.{ .name = "real_metal", .module = actual_metal }} });
     const cproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_cuda.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cuda", .module = cu } } });
     const mproj = b.createModule(.{ .root_source_file = b.path("zig/src/core/weight_only_metal.zig"), .target = b.graph.host, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "metal", .module = recording } } });

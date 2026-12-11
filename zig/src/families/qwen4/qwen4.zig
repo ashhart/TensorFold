@@ -23,6 +23,7 @@ pub const metal_draw = @import("metal_draw.zig");
 pub const metal_tfq6 = @import("metal_tfq6.zig");
 pub const metal_tfq6_block_controls = @import("metal_tfq6_block_controls.zig");
 pub const metal_tfq6_sources = @import("metal_tfq6_sources.zig");
+pub const metal_tfq6_schedule = @import("metal_tfq6_schedule.zig");
 pub const metal_tfq6_plan = @import("metal_tfq6_plan.zig");
 pub const metal_tfq6_layout = @import("metal_tfq6_layout.zig");
 pub const metal_exl3 = @import("metal_exl3.zig");
