@@ -94,6 +94,11 @@ pub const Session = struct {
         /// Draft head batches run on the graphed chain and replayed from graphs, during the run.
         head_batches: u64 = 0,
         head_replayed: u64 = 0,
+        /// External DFlash2 drafter frames run, captured, and replayed during the run (0 without a drafter).
+        draft_rounds: u64 = 0,
+        draft_captured: u64 = 0,
+        draft_replayed: u64 = 0,
+        draft_total_captured: u64 = 0,
         /// Nanoseconds and calls of the backend's verifies, keeps and drafts.
         spent: [3]u64,
         calls: [3]u64,
@@ -126,6 +131,9 @@ pub const Session = struct {
         const submit = s.e.graphs.submit_ns;
         const head_batches = s.headBatches();
         const head_replayed = s.headReplayed();
+        const draft_rounds = s.draftRounds();
+        const draft_captured = s.draftCaptured();
+        const draft_replayed = s.draftReplayed();
         const spent = s.h.streams.spent;
         const calls = s.h.streams.calls;
         const t0 = std.Io.Clock.awake.now(s.io);
@@ -148,6 +156,10 @@ pub const Session = struct {
             .submit_ns = s.e.graphs.submit_ns - submit,
             .head_batches = s.headBatches() - head_batches,
             .head_replayed = s.headReplayed() - head_replayed,
+            .draft_rounds = s.draftRounds() - draft_rounds,
+            .draft_captured = s.draftCaptured() - draft_captured,
+            .draft_replayed = s.draftReplayed() - draft_replayed,
+            .draft_total_captured = s.draftCaptured(),
             .spent = delta(s.h.streams.spent, spent),
             .calls = delta(s.h.streams.calls, calls),
         };
@@ -167,6 +179,18 @@ pub const Session = struct {
 
     fn headReplayed(s: *const Session) u64 {
         return if (s.h.head) |hd| hd.graphs.replayed else 0;
+    }
+
+    fn draftRounds(s: *const Session) u64 {
+        return if (s.draft) |d| d.graphs.rounds else 0;
+    }
+
+    fn draftCaptured(s: *const Session) u64 {
+        return if (s.draft) |d| d.graphs.captured else 0;
+    }
+
+    fn draftReplayed(s: *const Session) u64 {
+        return if (s.draft) |d| d.graphs.replayed else 0;
     }
 };
 

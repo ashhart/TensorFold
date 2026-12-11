@@ -56,3 +56,13 @@ test "isNarrow widens a batch whenever any active context has widened" {
     b.widen.widened = false;
     try std.testing.expect(!d.isNarrow(&.{ &a, &b }));
 }
+
+test "setGraphs overrides and restores the drafter's stored graph flag" {
+    var d: draft.Draft = undefined;
+    d.t.graphs = true;
+    const prev = d.setGraphs(false);
+    try std.testing.expect(prev);
+    try std.testing.expect(!d.t.graphs);
+    try std.testing.expect(!d.setGraphs(prev));
+    try std.testing.expect(d.t.graphs);
+}
