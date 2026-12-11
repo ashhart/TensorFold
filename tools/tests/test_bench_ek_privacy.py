@@ -44,6 +44,7 @@ class Privacy(unittest.TestCase):
                                   drafter=None, reference=None)
         return root, env, args
 
+    @unittest.skipUnless(os.name == "posix", "the CUDA campaign supervisor requires POSIX process groups")
     def test_invalid_executable_error_is_safe_in_campaign_summary_and_console(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, env, args = self.fixture(tmp)
@@ -73,6 +74,7 @@ class Privacy(unittest.TestCase):
             self.assert_private_absent(console.getvalue())
             self.assertIn("ENOEXEC", console.getvalue())
 
+    @unittest.skipUnless(os.name == "posix", "the CUDA campaign supervisor requires POSIX process groups")
     def test_native_logs_and_sanitized_offsets_preserve_startup_and_cell_facts(self):
         cases = [(STARTUP, "Qwen4: MTP drafting is off; copied drafts remain", True, "copies only"),
                  ("serving " + DIAGNOSTIC + " (drafts: MTP + copies; context: 4096)",

@@ -12,6 +12,7 @@ sys.path.insert(0, str(BOXQ))
 import ek_cells  # noqa: E402
 import ek_parse  # noqa: E402
 import ek_prompts  # noqa: E402
+from ek_fixture import BASH, PLAN  # noqa: E402
 
 
 def fake_tokenize(content: str) -> list[int]:
@@ -199,16 +200,19 @@ class Parse(unittest.TestCase):
             s = ek_parse.samples(p, 10.0, 12.0)
             self.assertEqual((s["peak_mib"], s["rss_peak_mib"], s["rx_mb"], s["samples"]), (300, 70, 1.0, 3))
 
+    @unittest.skipUnless(BASH, "ek_matrix.sh needs a POSIX bash (Git Bash on Windows); none found")
     def test_matrix_plan_and_argument_checks(self):
-        script = str(BOXQ / "ek_matrix.sh")
-        plan = subprocess.run(["bash", script, "--model", "m", "--out", "o", "--batches", "1,32", "--contexts", "4096,131072",
+        script = (BOXQ / "ek_matrix.sh").as_posix()
+        pinned = ["--model", "m", "--out", "o", "--batches", "1,4", "--contexts", "4096", "--long", "4096", "--plan"]
+        self.assertEqual(subprocess.run([BASH, script, *pinned], capture_output=True, text=True, check=True).stdout, PLAN)
+        plan = subprocess.run([BASH, script, "--model", "m", "--out", "o", "--batches", "1,32", "--contexts", "4096,131072",
                                "--drafter", "d", "--plan"], capture_output=True, text=True, check=True).stdout.splitlines()
         servers = [l.split()[1] for l in plan if l.startswith("SERVER")]
         self.assertEqual(len([s for s in servers if s.startswith("m-")]), 8)
         self.assertIn("solo-c131072", servers)
         self.assertEqual(sum(1 for l in plan if "m-b32-c131072-dflash2 batch" in l), 2)
         for argv in (["--plan"], ["--model", "m", "--out", "o", "--batches", "1;rm", "--plan"]):
-            self.assertEqual(subprocess.run(["bash", script, *argv], capture_output=True).returncode, 2)
+            self.assertEqual(subprocess.run([BASH, script, *argv], capture_output=True).returncode, 2)
 
 
 if __name__ == "__main__":
