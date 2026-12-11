@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- tools/boxq/ek_matrix.sh measures Qwen4 CUDA decode, prefill, time to first token, token gaps and memory across concurrency and context length, and checks that every configuration produces the same tokens.
+
 - flashnext: the XPU cache isolation test's fake GPU skips off Linux x86_64, so the Windows build compiles again.
 
 - docs: the optimization ledger marks 21 cells done or opt-in whose PRs have merged, with the missing PR links (#7564, thanks @jschmied).
