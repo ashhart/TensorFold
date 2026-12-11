@@ -108,5 +108,5 @@ pub const rules = [_]Rule{
     .{ .name = "TF_GLM_KEPT_SLOT", .scope = .glm, .kind = .flag, .forms = "0 or 1 (default 1)" },
     .{ .name = "TF_Q27_PAIR_TRACE", .scope = .metal, .kind = .toggle, .forms = "0, 1, true, false, on or off (any case); set prints the pair trace counters" },
     .{ .name = "TF_Q27_PAIR_TRACE_EVERY", .scope = .metal, .kind = .u64, .trim = " \t", .first_digit = true, .min = 1, .max = 4294967295, .forms = "a whole number of rounds from 1 to 4294967295 between trace flushes" },
-    .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: the wide-load dense projection body; both give the same bits)" },
+    .{ .name = "TF_QWEN4_METAL_PROJECTION", .scope = .metal, .kind = .word, .words = &.{"scalar"}, .forms = "scalar (default: aligned wide loads at 1-4 rows; main's tiled body otherwise)" },
 };

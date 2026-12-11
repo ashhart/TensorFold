@@ -115,6 +115,52 @@ class OrderedProjection(unittest.TestCase):
         for name in ("bf16_k512_m1_n2_run", "bf16_k512_rows_run", "bf16_k256_rows_run", "spec_rows_run"):
             self.assertEqual(canonical(body(c, "tf_wo_c_" + name)), canonical(body(m, "tf_wo_m_" + name)), name)
 
+    def test_wide_tree_and_group_order_match_main(self):
+        header = (METAL / "weight_only_wide.h").read_text()
+        wrapper = (METAL / "weight_only_wide.metal").read_text()
+        sums = re.sub(r"\s+", "", body(header, "tf_wo_wide_sums"))
+        self.assertIn("for(intkk=first+8*t;kk<end;kk+=32)", sums)
+        self.assertIn("sums[j]=tf_wo_wide_round(TF_FMA(a,tf_wo_wide_weight(p,ws,j,scale,bias),sums[j]),control)", sums)
+        self.assertIn("first+p.group<p.k?first+p.group:p.k", sums)
+        offsets = list(map(int, re.findall(r"q\[j\] \+ simd_shuffle_xor\(q\[j\], ushort\((\d+)\)\)", wrapper)))
+        self.assertEqual([2, 1], offsets)
+        quad = re.sub(r"\s+", "", body(header, "tf_wo_wide_quad"))
+        self.assertIn("c[j]=tf_wo_wide_round(q[j]+q[j+4],control)", quad)
+        self.assertIn("d0=tf_wo_wide_round(c[0]+c[2],control)", quad)
+        self.assertIn("d1=tf_wo_wide_round(c[1]+c[3],control)", quad)
+        self.assertIn("returntf_wo_wide_round(d0+d1,control)", quad)
+        compact = re.sub(r"\s+", "", wrapper)
+        self.assertIn("for(intbase=0;base<groups;base+=8)", compact)
+        self.assertIn("for(intg=0;g<8&&base+g<groups;++g)", compact)
+        self.assertIn("total+=simd_shuffle(partial,ushort(4*g))", compact)
+        main = body((METAL / "weight_only.metal").read_text(), "tf_wo_prod_body")
+        self.assertEqual(6, main.count("for (int offset = 16; offset; offset >>= 1)"))
+        self.assertEqual(6, main.count("partial[r][c] += simd_shuffle_xor(partial[r][c], offset)"))
+        self.assertEqual(6, main.count("total[r][c] += partial[r][c]"))
+        for terms in (8, 16, 24, 32, 64, 72, 128):
+            for rounded in (False, True):
+                lanes = []
+                for lane in range(32):
+                    value = "+0"
+                    for k in range(lane, terms, 32):
+                        value = ("fma", k, value)
+                        if rounded:
+                            value = ("bf16", value)
+                    lanes.append(value)
+                want = lanes[:]
+                for offset in (16, 8, 4, 2, 1):
+                    want = [add(want[i], want[i ^ offset], rounded) for i in range(32)]
+                quads = [lanes[8 * t:8 * t + 8] for t in range(4)]
+                for offset in offsets:
+                    quads = [[add(quads[t][j], quads[t ^ offset][j], rounded) for j in range(8)] for t in range(4)]
+                c = [add(quads[0][j], quads[0][j + 4], rounded) for j in range(4)]
+                self.assertEqual(want[0], add(add(c[0], c[2], rounded), add(c[1], c[3], rounded), rounded))
+
+    def test_wide_dispatch_uses_whole_projection_rows_before_chunk_tails(self):
+        source = (ROOT / "zig/src/families/qwen4/metal_gpu.zig").read_text()
+        project = body(source, "project")
+        self.assertRegex(project, r"\.encode\(try g.encoder\(\), core.weight_only_wide.forRows\(g.projection_body, x.rows\), sp,")
+
 
 if __name__ == "__main__":
     unittest.main()
