@@ -152,11 +152,9 @@ pub const Lanes = struct {
     pub fn state(x: *Lanes, s: *Stream) ?*St {
         return x.streams.get(s);
     }
-
     fn self(ptr: *anyopaque) *Lanes {
         return @ptrCast(@alignCast(ptr));
     }
-
     fn get(x: *Lanes, s: *Stream) !*St {
         return x.streams.get(s) orelse error.UnknownStream;
     }
