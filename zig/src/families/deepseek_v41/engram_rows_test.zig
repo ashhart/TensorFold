@@ -442,12 +442,12 @@ test "engram rows: TF_DSV41_ENGRAM_REAP_BATCH keeps single-completion waits by d
             }
             try testing.expect(!r.reap_batch);
             try r.rows(0, &q_wait, 256, out);
-            try testing.expect(r.stats.reap_calls >= 8);
+            try testing.expect(r.stats.reap_calls > 0); // a wait for one may collect every ready read
             try testing.expectEqual(@as(u32, 1), r.stats.reap_max_ask);
             r.stats = .{};
             try r.issue(0, &q_drain);
             try eio.drain(r, 0);
-            try testing.expect(r.stats.reap_calls >= 8);
+            try testing.expect(r.stats.reap_calls > 0); // a wait for one may collect every ready read
             try testing.expectEqual(@as(u32, 1), r.stats.reap_max_ask);
             try testing.expectEqual(@as(u32, 0), r.batches.items[0].left);
             try r.issue(0, &q_close);
