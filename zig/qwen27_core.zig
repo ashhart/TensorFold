@@ -5,6 +5,7 @@ pub const gguf = @import("src/core/gguf.zig");
 pub const dflash_checkpoint = @import("src/core/dflash_checkpoint.zig");
 pub const dflash_affine = @import("src/core/dflash_affine.zig");
 pub const dflash_projection = @import("src/core/dflash_projection.zig");
+pub const dflash_metrics = @import("metal").pass_metrics;
 pub const checkpoint_metal = @import("src/core/checkpoint_metal.zig");
 pub const safetensors = @import("src/core/safetensors.zig");
 /// The shard file cache checkpoint_metal.zig reaches through `core`, as the engine's own core exports it.
