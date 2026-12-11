@@ -128,7 +128,7 @@ pub const entries = [_]Entry{
         .{ .backend = m, .chip = "M5 Ultra", .tok_s = 44.0, .src = "docs/recipes/minimax-m3.1-flash.md" },
     } },
     .{ .title = "Recursive Flint 40B-A2.5B", .format = "MLX INT4", .repo = "RecursiveSI/flint-int4", .revision = "3b93f9053b530488405ae9fca51d4900d6ce21f0", .hf_dir = "flint-int4", .download = 22_568_912_600, .resident = tenthsGib(214), .metal = true, .m5 = .only, .recipe = "docs/recipes/flint.md" },
-    .{ .title = "Kolibri-1", .format = "block FP8", .repo = "Aleph-Alpha/Kolibri-1", .revision = "e52eb4627d11516b0c01de49210ab5a4e4061444", .download = 78_841_467_208, .cuda = true, .recipe = "docs/recipes/kolibri-1.md", .speeds = &.{
+    .{ .title = "Bienenelfe-1", .format = "block FP8", .repo = "Aleph-Alpha/Kolibri-1", .revision = "e52eb4627d11516b0c01de49210ab5a4e4061444", .download = 78_841_467_208, .cuda = true, .recipe = "docs/recipes/kolibri-1.md", .speeds = &.{
         .{ .backend = c, .chip = "GB10", .tok_s = 49.8, .src = "docs/recipes/kolibri-1.md" },
     }, .quality = .{ .passed = 199, .items = 228, .receipt = "docs/receipts/quality-suite/Aleph-Alpha--Kolibri-1.gb10.json" } },
 };
