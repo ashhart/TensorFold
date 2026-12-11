@@ -102,7 +102,7 @@ pub const GpuTarget = struct {
     }
 
     const takeFirst = @import("target_slot.zig").takeFirst;
-    const stage = @import("target_slot.zig").stage;
+    pub const stage = @import("target_slot.zig").stage;
     const stageLast = @import("target_slot.zig").stageLast;
     const arm = @import("target_slot.zig").arm;
     const runCut = @import("target_slot.zig").runCut;
