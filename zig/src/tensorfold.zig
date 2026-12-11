@@ -40,6 +40,7 @@ pub const checkpoint = @import("core/checkpoint_metal.zig");
 pub const dflash_checkpoint = @import("core/dflash_checkpoint.zig");
 pub const dflash_affine = @import("core/dflash_affine.zig");
 pub const dflash_projection = @import("core/dflash_projection.zig");
+pub const dflash_metrics = @import("metal").pass_metrics;
 pub const shard_edit = @import("core/shard_edit.zig");
 pub const lora_merge = @import("core/lora_merge_dir.zig");
 pub const tune_profile = @import("core/tune_profile.zig");

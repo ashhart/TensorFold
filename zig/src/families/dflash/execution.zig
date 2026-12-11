@@ -4,6 +4,15 @@ const w = @import("weights.zig");
 const op = @import("operators.zig");
 const Config = @import("config.zig").Config;
 const Span = @import("absorb_batch.zig").Span;
+// Host-only core views have no timing owner, including macOS cross-compile fixtures.
+const metrics = if (@hasDecl(@import("core"), "dflash_metrics")) @import("core").dflash_metrics else struct {
+    const Scope = struct {
+        pub fn end(_: @This()) void {}
+    };
+    pub fn phase(comptime _: @EnumLiteral()) Scope {
+        return .{};
+    }
+};
 
 fn project(ops: op.Ops, frame: u64, x: op.View, weight: w.Tensor, mode: op.Mode) !op.View {
     if (weight.rank != 2 or weight.dtype != .bf16 or x.dtype != .bf16 or x.width != weight.shape[1]) return error.DraftOperatorShape;
@@ -94,7 +103,7 @@ pub fn appendBlock(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation, 
     try encodeAppend(ops, g, preparation, taps, positions, frame, transaction);
     try ops.vtable.context_stage(ops.ptr, transaction, frame, next);
     const output = try encode(ops, g, preparation, next, anchor, frame, block, &.{});
-    const head_metric = if (comptime @import("builtin").os.tag == .macos) @import("metal").pass_metrics.phase(.draft_head) else {};
+    const head_metric = if (comptime @import("builtin").os.tag == .macos) metrics.phase(.draft_head) else {};
     defer if (comptime @import("builtin").os.tag == .macos) head_metric.end();
     var lattice = try ops.vtable.lattice(ops.ptr, frame, output.head, output.projected, g.config);
     errdefer lattice.deinit();
@@ -238,7 +247,7 @@ pub fn absorbBlocks(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation,
     for (streams) |s| if (s.anchor >= g.config.vocab or s.context.cache == 0 or s.context.begin > s.context.end or s.context.end - s.context.begin > g.config.span() - 1) return error.BadDraftContext;
     if (stacked) |s| try encodeStacked(ops, g, preparation, frame, s) else try encodeAbsorbs(ops, g, preparation, frame, absorbs);
     const output = try encodeStreams(ops, g, preparation, streams, frame, block, &.{});
-    const head_metric = if (comptime @import("builtin").os.tag == .macos) @import("metal").pass_metrics.phase(.draft_head) else {};
+    const head_metric = if (comptime @import("builtin").os.tag == .macos) metrics.phase(.draft_head) else {};
     defer if (comptime @import("builtin").os.tag == .macos) head_metric.end();
     try ops.vtable.lattices(ops.ptr, frame, output.head, output.projected, g.config, block, out);
     for (out) |l| try l.check(g.config);
@@ -259,7 +268,7 @@ pub fn forwardBlock(ops: op.Ops, g: *const w.Graph, preparation: op.Preparation,
     const frame = try start(ops, g, preparation, context, anchor);
     defer ops.vtable.release(ops.ptr, frame);
     const output = try encode(ops, g, preparation, context, anchor, frame, block, &.{});
-    const head_metric2 = if (comptime @import("builtin").os.tag == .macos) @import("metal").pass_metrics.phase(.draft_head) else {};
+    const head_metric2 = if (comptime @import("builtin").os.tag == .macos) metrics.phase(.draft_head) else {};
     defer if (comptime @import("builtin").os.tag == .macos) head_metric2.end();
     var lattice = try ops.vtable.lattice(ops.ptr, frame, output.head, output.projected, g.config);
     errdefer lattice.deinit();

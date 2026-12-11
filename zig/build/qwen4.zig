@@ -51,6 +51,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     _ = @import("shard_helper.zig").attach(b, draft, b.addTest(.{ .root_module = m, .filters = &.{"DFlash2"} }), 4);
     // the shared qwen27 DFlash files' own tests, which ran inside the family module before it imported them by name
     const shared = b.addRunArtifact(b.addTest(.{ .root_module = m.import_table.get("qwen27_dflash").? }));
+    b.step("test-dflash-schedule-host", "Shared DFlash2 contracts without a Metal module").dependOn(&shared.step);
     const step = b.step("test-qwen4-host", "Qwen4 explicit config admission and synthetic graph contracts");
     const policy = b.createModule(.{ .root_source_file = b.path("zig/src/families/qwen4/shared_mtp_policy_test.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const policy_step = b.step("test-qwen4-shared-mtp-policy-host", "Default-off shared MTP policy snapshots without devices or tables on disk");
