@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Nanbeige4.3-3B on CUDA: the BF16 checkpoint on the GB10 with prompt-cache resume (#7437 slice 1) (#7562). Thanks to @jschmied.
+
 - Qwen4: the Metal Q8 setup helper moved to the fast-path module without changing its branch order or cache loads; a frozen-main comparison test covers the move (an exact piece of #7505).
 
 - tp ranks: every byte after the key proof crosses the bootstrap, fate and plan links in sealed records, and an incomplete gather reports its reason (#3101).
