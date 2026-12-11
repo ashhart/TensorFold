@@ -71,6 +71,8 @@ pub const rules = [_]Rule{
     .{ .name = "TF_XPU_FAST_Q4", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables opt-in fast split-K BF16 Q4-G32 decode kernels)" },
     .{ .name = "TF_XPU_FAST_PREFILL", .scope = .xpu, .kind = .flag, .forms = "0 or 1 (default 0; 1 enables opt-in 256-GRF BF16 Q4-G32 prefill GEMMs)" },
     .{ .name = "LFM3_FUSE", .scope = .xpu, .kind = .u32, .forms = "a whole fusion mask from 0 to 4294967295" },
+    .{ .name = "TF_XPU_LFM3_KV_GROW", .scope = .xpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 sizes LFM3's full-attention KV to the context; 1 starts at 4096 slots and doubles on demand)" },
+    .{ .name = "TF_XPU_ASR_LAZY_LOAD", .scope = .xpu, .kind = .flag, .blank_default = false, .forms = "0 or 1 (default 0 maps Qwen3-ASR's whole checkpoint while loading; 1 unmaps each tensor once it is on the device)" },
     .{ .name = "TF_SLIDE_POCKET_KEY", .scope = .slide, .kind = .word, .words = &.{ "auto", "reply", "subject", "both" }, .forms = "auto, reply, subject or both" },
     .{ .name = "TF_SLIDE_FIT_GIB", .scope = .slide, .kind = .size, .forms = "a whole nonnegative native-size GiB count" },
     .{ .name = "TF_SLIDE_POCKET_DUMP", .scope = .slide, .kind = .path, .forms = "a directory path without control characters, where each lesson's read rows are written" },
