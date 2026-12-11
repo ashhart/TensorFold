@@ -3,6 +3,10 @@ const t = std.testing;
 const m = @import("shared_mtp_records.zig");
 const Geometry = @import("shared_mtp_policy.zig").Geometry;
 const keys = [_]m.Key{ .{ .slot = 2, .generation = 7 }, .{ .slot = 9, .generation = 4 } };
+const selected = [_]m.SelectedLane{
+    .{ .key = keys[0], .context = 128, .head_enabled = true },
+    .{ .key = keys[1], .context = 256, .sampled = true },
+};
 const identity: [32]u8 = @splat(5);
 const g: Geometry = .{ .runnable = 4, .selected = 2, .heads = 1, .context_min = 128, .context_max = 256, .sampled = true, .mix = @splat(8) };
 fn baseline() m.Baseline {
@@ -15,7 +19,7 @@ fn reducer() !m.Reducer {
     return m.Reducer.init(identity, baseline());
 }
 fn frame(n: u64) m.Frame {
-    return .{ .round = n, .geometry = g, .slots = &keys };
+    return .{ .round = n, .geometry = g, .slots = &selected };
 }
 fn lanes(n: u64) [2]m.Lane {
     return .{
@@ -81,18 +85,19 @@ test "MTP records: mixed slots keep frozen order and reject duplicate or foreign
     var ls = lanes(0);
     std.mem.swap(m.Lane, &ls[0], &ls[1]);
     try t.expectError(error.SlotMismatch, r.add(frame(0), record(0, &ls)));
-    const reversed = [_]m.Key{ keys[1], keys[0] };
+    const reversed = [_]m.SelectedLane{ selected[1], selected[0] };
     var f = frame(0);
     f.slots = &reversed;
     try r.add(f, record(0, &ls));
     var fresh = try reducer();
     ls = lanes(0);
     ls[1].stamp.key = keys[0];
-    const duplicated = [_]m.Key{ keys[0], keys[0] };
+    const duplicated = [_]m.SelectedLane{ selected[0], selected[0] };
     f.slots = &duplicated;
     try t.expectError(error.DuplicateSlot, fresh.add(f, record(0, &ls)));
     ls[0].stamp.key.slot = 128;
-    const outside = [_]m.Key{ ls[0].stamp.key, keys[1] };
+    var outside = selected;
+    outside[0].key = ls[0].stamp.key;
     f.slots = &outside;
     try t.expectError(error.SlotMismatch, fresh.add(f, record(0, &ls)));
 }
@@ -112,9 +117,9 @@ test "MTP records: accepted heads bind the producer round, slot generation and h
     ls[0].offered.head = 4;
     try t.expectError(error.HeadOrigin, r.add(frame(1), record(1, &ls)));
     ls[0].offered.head = 2;
-    var reused = keys;
-    reused[0].generation += 1;
-    ls[0].stamp.key = reused[0];
+    var reused = selected;
+    reused[0].key.generation += 1;
+    ls[0].stamp.key = reused[0].key;
     var f = frame(1);
     f.slots = &reused;
     try t.expectError(error.HeadOrigin, r.add(f, record(1, &ls)));
@@ -132,7 +137,7 @@ test "MTP records: held proposals survive unselected rounds and changed geometry
     const solo = [_]m.Lane{lanes(1)[1]};
     var f = frame(1);
     f.geometry = .{ .runnable = 4, .selected = 1, .heads = 0, .context_min = 256, .context_max = 256, .sampled = true };
-    f.slots = keys[1..];
+    f.slots = selected[1..];
     var rec = record(1, &solo);
     rec.geometry = f.geometry;
     try r.add(f, rec);
@@ -231,11 +236,16 @@ test "MTP records: disabled heads, per-lane bounds and actual geometry are check
     try t.expectError(error.InvalidCounts, r.add(frame(0), record(0, &ls)));
     ls = lanes(0);
     ls[0].context += 1;
-    try t.expectError(error.GeometryMismatch, r.add(frame(0), record(0, &ls)));
+    var facts = selected;
+    facts[0].context += 1;
+    var f = frame(0);
+    f.slots = &facts;
+    try t.expectError(error.GeometryMismatch, r.add(f, record(0, &ls)));
     ls = lanes(0);
     ls[1].sampled = false;
-    try t.expectError(error.GeometryMismatch, r.add(frame(0), record(0, &ls)));
-    var f = frame(0);
+    facts = selected;
+    facts[1].sampled = false;
+    try t.expectError(error.GeometryMismatch, r.add(f, record(0, &ls)));
     f.geometry.runnable = 0;
     try t.expectError(error.InvalidCell, r.add(f, record(0, &ls)));
 }
@@ -243,10 +253,10 @@ test "MTP records: disabled heads, per-lane bounds and actual geometry are check
 test "MTP records: aggregate verify rows stop at 128 with more than eight selected lanes" {
     var r = try reducer();
     var ls: [9]m.Lane = undefined;
-    var slots: [9]m.Key = undefined;
-    for (&ls, &slots, 0..) |*lane, *key, i| {
-        key.* = .{ .slot = @intCast(i), .generation = 1 };
-        lane.* = .{ .stamp = .{ .round = 0, .key = key.* }, .context = 128, .offered = .{ .copy = 15 } };
+    var slots: [9]m.SelectedLane = undefined;
+    for (&ls, &slots, 0..) |*lane, *slot, i| {
+        slot.* = .{ .key = .{ .slot = @intCast(i), .generation = 1 }, .context = 128 };
+        lane.* = .{ .stamp = .{ .round = 0, .key = slot.key }, .context = 128, .offered = .{ .copy = 15 } };
     }
     var f = frame(0);
     f.geometry = .{ .runnable = 9, .selected = 9, .heads = 0, .context_min = 128, .context_max = 128 };
@@ -258,4 +268,43 @@ test "MTP records: aggregate verify rows stop at 128 with more than eight select
     ls[7].offered.copy = 14;
     try r.add(f, rec);
     try t.expectEqual(@as(u64, 128), (try r.finish(1)).rows);
+}
+
+test "MTP records: frozen lane contexts reject a same-aggregate swap" {
+    var r = try reducer();
+    const before = r;
+    const f = frame(0);
+    var ls = lanes(0);
+    std.mem.swap(u32, &ls[0].context, &ls[1].context);
+    try t.expectError(error.GeometryMismatch, r.add(f, record(0, &ls)));
+    try t.expectEqualDeep(before, r);
+    ls = lanes(0);
+    try r.add(f, record(0, &ls));
+    try t.expectEqual(@as(u64, 2), (try r.finish(1)).lane_rounds);
+}
+
+test "MTP records: frozen lane sampling rejects a same-aggregate swap" {
+    var r = try reducer();
+    const before = r;
+    const f = frame(0);
+    var ls = lanes(0);
+    std.mem.swap(bool, &ls[0].sampled, &ls[1].sampled);
+    try t.expectError(error.GeometryMismatch, r.add(f, record(0, &ls)));
+    try t.expectEqualDeep(before, r);
+    ls = lanes(0);
+    try r.add(f, record(0, &ls));
+    try t.expectEqual(@as(u64, 2), (try r.finish(1)).lane_rounds);
+}
+
+test "MTP records: frozen lane head masks reject a same-aggregate swap" {
+    var r = try reducer();
+    const before = r;
+    const f = frame(0);
+    var ls = lanes(0);
+    std.mem.swap(bool, &ls[0].head_enabled, &ls[1].head_enabled);
+    try t.expectError(error.GeometryMismatch, r.add(f, record(0, &ls)));
+    try t.expectEqualDeep(before, r);
+    ls = lanes(0);
+    try r.add(f, record(0, &ls));
+    try t.expectEqual(@as(u64, 2), (try r.finish(1)).lane_rounds);
 }
