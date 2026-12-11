@@ -7,10 +7,12 @@ const contract = @import("contract");
 const rig_ = @import("rig.zig");
 const common = tf.weight_only_contract;
 const api = tf.weight_only_wide.Adapter(tf.weight_only, metal);
-/// The Ultra shapes at one row; lm_head's 248320 outputs are cut to the fixture's 20480 limit.
+/// Ultra decode shapes plus dispatch boundaries; lm_head's width is cut to the fixture's 20480 limit.
 const ultra_served = blk: {
-    var out: [tf.weight_only_wide.ultra.len]contract.spec.Shape = undefined;
+    const edges = [_]usize{ 4, 5, 8, 128 };
+    var out: [tf.weight_only_wide.ultra.len + edges.len]contract.spec.Shape = undefined;
     for (tf.weight_only_wide.ultra, 0..) |s, i| out[i] = .{ .rows = 1, .n = @min(s[0], 20480), .k = s[1] };
+    for (edges, tf.weight_only_wide.ultra.len..) |rows, i| out[i] = .{ .rows = rows, .n = 7, .k = 128 };
     const held = out;
     break :blk &held;
 };
