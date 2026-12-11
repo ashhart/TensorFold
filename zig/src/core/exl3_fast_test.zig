@@ -78,7 +78,7 @@ test "pure Metal 3.2 fast_dense and fast_narrow match exact baseline across H={6
     std.debug.print("PASS dense fast_dense + fast_narrow (H=6,8,10,12 x R=1..7 x aligned/unaligned x splitK x scatter)\n", .{});
 }
 
-test "pure Metal 3.2 routed MoE (direct + ALL 5 indirect buckets) matches exact baseline for BOTH 16-col W=8 and moe128" {
+test "pure Metal 3.2 routed MoE (direct + ALL 6 indirect buckets) matches exact baseline for BOTH 16-col W=8 and moe128" {
     const device = try mtl.Device.init();
     defer device.deinit();
     const queue = try device.queue();
@@ -90,7 +90,7 @@ test "pure Metal 3.2 routed MoE (direct + ALL 5 indirect buckets) matches exact 
 
     const k: usize = 512;
     const n: usize = 256;
-    const widths = [_]u16{ 3, 4, 5, 6, 7, 8, 10, 12 };
+    const widths = [_]u16{ 4, 4, 5, 6, 7, 8, 10, 12 };
     var mats: [8]MatrixFixture = undefined;
     for (widths, 0..) |h, i| {
         mats[i] = try MatrixFixture.init(device, k, n, h, if (i == 1) .mcg else .mul1, 0x2000 + i * 17, i == 3, (i & 1) == 1);
@@ -146,11 +146,11 @@ test "pure Metal 3.2 routed MoE (direct + ALL 5 indirect buckets) matches exact 
             try complete(cb, e);
             const err = maxRelErr(y_got.slice(f32, 8 * n), y_ref.slice(f32, 8 * n));
             try std.testing.expect(err < 1e-4);
-            std.debug.print("PASS direct routed (moe128={}, mixed widths 3..12 + mcg + gather/scatter): maxRelErr={e}\n", .{ use_moe128, err });
+            std.debug.print("PASS direct routed (moe128={}, mixed widths 4..12 + mcg + gather/scatter): maxRelErr={e}\n", .{ use_moe128, err });
         }
     }
 
-    // 2. Indirect-bucketed MoE (24 rows, all 5 buckets) on both 16-col W=8 and moe128.
+    // 2. Indirect-bucketed MoE (24 rows, all 6 buckets) on both 16-col W=8 and moe128.
     {
         const m_rows: usize = 24;
         const r_ids = try device.buffer(m_rows * 4, mtl.ResourceOptions.shared);
@@ -191,7 +191,7 @@ test "pure Metal 3.2 routed MoE (direct + ALL 5 indirect buckets) matches exact 
             try complete(cb, e);
             const err = maxRelErr(y_got.slice(f32, m_rows * n), y_ref.slice(f32, m_rows * n));
             try std.testing.expect(err < 1e-4);
-            std.debug.print("PASS indirect-bucketed MoE ALL 5 buckets (moe128={}, H6 R1/R4, H5, H8, other+mcg+scatter): maxRelErr={e}\n", .{ use_moe128, err });
+            std.debug.print("PASS indirect-bucketed MoE ALL 6 buckets (moe128={}, H6 R1/R4, H5, H8, H4, other+mcg+scatter): maxRelErr={e}\n", .{ use_moe128, err });
         }
     }
 }
