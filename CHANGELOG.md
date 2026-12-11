@@ -107,6 +107,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
 
+- Vulkan: subgroup norm pipelines retain the ordered tree sum and fallback; paired norm device checks cover all six variants and remain unrun. Thanks to @joshuaswarren (#7307).
+
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
 - Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
