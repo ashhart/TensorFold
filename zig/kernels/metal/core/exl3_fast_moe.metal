@@ -228,7 +228,7 @@ struct TfMoePlan {
     device TfMoePlan* plan [[buffer(2)]],
     constant TfExl3FastArgs& a [[buffer(3)]],
     uint tid [[thread_index_in_threadgroup]]) {
-  threadgroup ushort ex_arr[768];
+  threadgroup uint ex_arr[768];
   threadgroup uchar cnt_arr[768];
   threadgroup ushort row_arr[768][4];
   threadgroup uchar bkt_arr[768];
@@ -257,7 +257,7 @@ struct TfMoePlan {
         }
       }
       if (found == 0xFFFFu) {
-        ex_arr[nj] = ushort(ex);
+        ex_arr[nj] = ex;
         cnt_arr[nj] = 1u;
         row_arr[nj][0] = ushort(i);
         if (hashed) open_job[ex] = ushort(nj);
@@ -462,7 +462,32 @@ inline void tf_exl3_fast_moe16_multi(const device half* x, const device uchar* b
 TF_FAST_MOE_BUCKET_KERNEL(tf_exl3_fast_moe_h6_r4, 6, 1)
 TF_FAST_MOE_BUCKET_KERNEL(tf_exl3_fast_moe_h5_r4, 5, 2)
 TF_FAST_MOE_BUCKET_KERNEL(tf_exl3_fast_moe_h8_r4, 8, 3)
-TF_FAST_MOE_BUCKET_KERNEL(tf_exl3_fast_moe_h4_r4, 4, 4)
+
+// H4 exact begin: retain the generic per-row FMA chains and fold.
+[[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_fast_moe_h4_r4(
+    const device half* x [[buffer(0)]],
+    const device TfExl3FastExpert* descriptors [[buffer(1)]],
+    const device TfMoePlan* plan [[buffer(2)]],
+    device float* sums [[buffer(3)]],
+    constant TfExl3FastArgs& a [[buffer(4)]],
+    const device half* table [[buffer(5)]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint3 tg [[threadgroup_position_in_grid]]) {
+  constexpr uint W = 8u;
+  threadgroup float red_buf[W * 16u];
+  const TfMoeJob job = plan->jobs[plan->off[4] + tg.y];
+  const TfExl3FastExpert desc = descriptors[job.expert];
+  const uint nb = tg.x * 16u;
+  const uint width = desc.reserved != 0u ? desc.reserved : a.n;
+  if (nb >= width) return;
+  const device half* tab = table + ulong(desc.codebook) * 65536u;
+  for (uint r = 0u; r < job.count; ++r) {
+    tf_exl3_fast_routed_general<W>(x, desc.trellis, desc.tile_k_stride, desc.tile_n_stride, desc.halves, desc.codebook, tab, sums, a, job.rows[r], nb, lane, sg, red_buf);
+    if (r + 1u < job.count) threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+// H4 exact end.
 
 [[kernel, max_total_threads_per_threadgroup(256)]] void tf_exl3_fast_moe_other(
     const device half* x [[buffer(0)]],

@@ -78,120 +78,73 @@ test "pure Metal 3.2 fast_dense and fast_narrow match exact baseline across H={6
     std.debug.print("PASS dense fast_dense + fast_narrow (H=6,8,10,12 x R=1..7 x aligned/unaligned x splitK x scatter)\n", .{});
 }
 
-test "pure Metal 3.2 routed MoE (direct + ALL 6 indirect buckets) matches exact baseline for BOTH 16-col W=8 and moe128" {
+test "pure Metal 3.2 routed MoE preserves frozen-main bytes, H3 and H4, W8 and moe128" {
     const device = try mtl.Device.init();
     defer device.deinit();
     const queue = try device.queue();
     defer queue.deinit();
-    var p_ref = try ex.Pipelines.load(device);
+    const baseline = @import("exl3_fast_baseline.zig");
+    const text = try baseline.source(std.testing.allocator);
+    defer std.testing.allocator.free(text);
+    var p_ref = try fast.Pipelines.loadSource(device, text, .{});
     defer p_ref.deinit();
     var p_fast = try fast.Pipelines.load(device);
     defer p_fast.deinit();
-
     const k: usize = 512;
     const n: usize = 256;
-    const widths = [_]u16{ 4, 4, 5, 6, 7, 8, 10, 12 };
-    var mats: [8]MatrixFixture = undefined;
+    const widths = [_]u16{ 4, 4, 5, 6, 7, 8, 10, 12, 3 };
+    var mats: [widths.len]MatrixFixture = undefined;
+    var made: usize = 0;
+    defer for (mats[0..made]) |mat| mat.deinit();
     for (widths, 0..) |h, i| {
         mats[i] = try MatrixFixture.init(device, k, n, h, if (i == 1) .mcg else .mul1, 0x2000 + i * 17, i == 3, (i & 1) == 1);
+        made += 1;
     }
-    defer for (mats) |m| m.deinit();
-    const descs = try device.buffer(8 * @sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
+    const descs = try device.buffer(widths.len * @sizeOf(ex.ExpertDescriptor), mtl.ResourceOptions.shared);
     defer descs.deinit();
-    for (mats, 0..) |m, i| descs.slice(ex.ExpertDescriptor, 8)[i] = try ex.descriptor(m.matrix);
-    const exp: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = 8, .k = k, .n = n };
-
-    // 1. Direct routed (8 rows < 15): both 16-col routed_narrow and moe128_direct with gather + scatter.
-    {
-        const routes = try device.buffer(8 * 4, mtl.ResourceOptions.shared);
+    for (mats, 0..) |mat, i| descs.slice(ex.ExpertDescriptor, widths.len)[i] = try ex.descriptor(mat.matrix);
+    const experts: ex.Experts = .{ .descriptors = .{ .buffer = descs }, .count = widths.len, .k = k, .n = n };
+    for ([_]usize{ 9, 25 }) |rows| {
+        const routes = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
         defer routes.deinit();
-        @memcpy(routes.slice(u32, 8), &[_]u32{ 0, 1, 2, 3, 4, 5, 6, 7 });
-        const gather = try device.buffer(8 * 4, mtl.ResourceOptions.shared);
+        const indirect = [_]u32{ 3, 2, 5, 0, 1, 4, 6, 7, 3, 2, 5, 3, 2, 5, 3, 2, 5, 3, 2, 5, 0, 4, 6, 7, 8 };
+        for (routes.slice(u32, rows), 0..) |*v, i| v.* = if (rows == 9) @intCast(i) else indirect[i];
+        const gather = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
         defer gather.deinit();
-        @memcpy(gather.slice(u32, 8), &[_]u32{ 3, 2, 1, 0, 2, 3, 0, 1 });
-        const scatter = try device.buffer(8 * 4, mtl.ResourceOptions.shared);
+        for (gather.slice(u32, rows), 0..) |*v, i| v.* = @intCast(i % 4);
+        const scatter = try device.buffer(rows * 4, mtl.ResourceOptions.shared);
         defer scatter.deinit();
-        @memcpy(scatter.slice(u32, 8), &[_]u32{ 7, 6, 5, 4, 3, 2, 1, 0 });
-        const x = try makeInput(device, 4, k);
+        for (scatter.slice(u32, rows), 0..) |*v, i| v.* = @intCast(rows - 1 - i);
+        const x = try makeInput(device, if (rows == 9) 4 else rows, k);
         defer x.deinit();
-        const y_ref = try device.buffer(8 * n * 4, mtl.ResourceOptions.shared);
+        const y_ref = try device.buffer(rows * n * 4, mtl.ResourceOptions.shared);
         defer y_ref.deinit();
-        const y_got = try device.buffer(8 * n * 4, mtl.ResourceOptions.shared);
+        const y_got = try device.buffer(rows * n * 4, mtl.ResourceOptions.shared);
         defer y_got.deinit();
-        const scratch = try device.buffer(try fast.scratchBytes(k, n, 8, 1), mtl.ResourceOptions.shared);
+        const scratch = try device.buffer(try fast.scratchBytes(k, n, rows, 1), mtl.ResourceOptions.shared);
         defer scratch.deinit();
-        const r: ex.Rows = .{
-            .count = 8,
-            .x_stride = k,
-            .y_stride = n,
-            .output = .f32,
-            .routes = .{ .ids = .{ .buffer = routes }, .repeat = 2 },
-            .input_ids = .{ .buffer = gather },
-            .output_ids = .{ .buffer = scatter },
-            .input_rows = 4,
-            .output_rows = 8,
-        };
-        {
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.concurrent);
-            for (mats) |m| ex.useMatrix(e, m.matrix);
-            try ex.encodeIndexed(&p_ref, e, exp, .{ .buffer = x }, .{ .buffer = y_ref }, .{ .buffer = scratch }, r);
-            try complete(cb, e);
-        }
-        for ([_]bool{ false, true }) |use_moe128| {
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.concurrent);
-            for (mats) |m| ex.useMatrix(e, m.matrix);
-            try fast.encode.encodeIndexed(&p_fast, e, exp, .{ .buffer = x }, .{ .buffer = y_got }, .{ .buffer = scratch }, r, .{ .force_moe128 = use_moe128 });
-            try complete(cb, e);
-            const err = maxRelErr(y_got.slice(f32, 8 * n), y_ref.slice(f32, 8 * n));
-            try std.testing.expect(err < 1e-4);
-            std.debug.print("PASS direct routed (moe128={}, mixed widths 4..12 + mcg + gather/scatter): maxRelErr={e}\n", .{ use_moe128, err });
-        }
-    }
-
-    // 2. Indirect-bucketed MoE (24 rows, all 6 buckets) on both 16-col W=8 and moe128.
-    {
-        const m_rows: usize = 24;
-        const r_ids = try device.buffer(m_rows * 4, mtl.ResourceOptions.shared);
-        defer r_ids.deinit();
-        @memcpy(r_ids.slice(u32, m_rows), &[_]u32{ 3, 2, 5, 0, 1, 4, 6, 7, 3, 2, 5, 3, 2, 5, 3, 2, 5, 3, 2, 5, 0, 4, 6, 7 });
-        const sc = try device.buffer(m_rows * 4, mtl.ResourceOptions.shared);
-        defer sc.deinit();
-        for (sc.slice(u32, m_rows), 0..) |*v, i| v.* = @intCast(m_rows - 1 - i);
-        const x2 = try makeInput(device, m_rows, k);
-        defer x2.deinit();
-        const y_ref = try device.buffer(m_rows * n * 4, mtl.ResourceOptions.shared);
-        defer y_ref.deinit();
-        const y_got = try device.buffer(m_rows * n * 4, mtl.ResourceOptions.shared);
-        defer y_got.deinit();
-        const scr = try device.buffer(try fast.scratchBytes(k, n, m_rows, 1), mtl.ResourceOptions.shared);
-        defer scr.deinit();
-        const rr: ex.Rows = .{
-            .count = m_rows,
-            .x_stride = k,
-            .y_stride = n,
-            .output = .f32,
-            .routes = .{ .ids = .{ .buffer = r_ids } },
-            .output_ids = .{ .buffer = sc },
-            .output_rows = m_rows,
-        };
-        {
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.concurrent);
-            for (mats) |m| ex.useMatrix(e, m.matrix);
-            try ex.encodeIndexed(&p_ref, e, exp, .{ .buffer = x2 }, .{ .buffer = y_ref }, .{ .buffer = scr }, rr);
-            try complete(cb, e);
-        }
-        for ([_]bool{ false, true }) |use_moe128| {
-            const cb = queue.commandBuffer();
-            const e = cb.compute(.concurrent);
-            for (mats) |m| ex.useMatrix(e, m.matrix);
-            try fast.encode.encodeIndexed(&p_fast, e, exp, .{ .buffer = x2 }, .{ .buffer = y_got }, .{ .buffer = scr }, rr, .{ .force_moe128 = use_moe128 });
-            try complete(cb, e);
-            const err = maxRelErr(y_got.slice(f32, m_rows * n), y_ref.slice(f32, m_rows * n));
-            try std.testing.expect(err < 1e-4);
-            std.debug.print("PASS indirect-bucketed MoE ALL 6 buckets (moe128={}, H6 R1/R4, H5, H8, H4, other+mcg+scatter): maxRelErr={e}\n", .{ use_moe128, err });
+        const r: ex.Rows = .{ .count = rows, .x_stride = k, .y_stride = n, .output = .f32, .routes = .{ .ids = .{ .buffer = routes } }, .input_ids = if (rows == 9) .{ .buffer = gather } else null, .input_rows = if (rows == 9) 4 else rows, .output_ids = .{ .buffer = scatter }, .output_rows = rows };
+        for ([_]bool{ false, true }) |wide| {
+            const off = try fast.sumsOffset(k, rows);
+            {
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.concurrent);
+                for (mats) |mat| ex.useMatrix(e, mat.matrix);
+                try fast.encode.encodeIndexed(&p_ref, e, experts, .{ .buffer = x }, .{ .buffer = y_ref }, .{ .buffer = scratch }, r, .{ .force_moe128 = wide });
+                try complete(cb, e);
+            }
+            const sums = try std.testing.allocator.dupe(u8, scratch.contents()[off..][0 .. rows * n * 4]);
+            defer std.testing.allocator.free(sums);
+            {
+                const cb = queue.commandBuffer();
+                const e = cb.compute(.concurrent);
+                for (mats) |mat| ex.useMatrix(e, mat.matrix);
+                try fast.encode.encodeIndexed(&p_fast, e, experts, .{ .buffer = x }, .{ .buffer = y_got }, .{ .buffer = scratch }, r, .{ .force_moe128 = wide });
+                try complete(cb, e);
+            }
+            try baseline.requireExact(sums, scratch.contents()[off..][0 .. rows * n * 4]);
+            try baseline.requireExact(y_ref.slice(u8, rows * n * 4), y_got.slice(u8, rows * n * 4));
+            std.debug.print("PASS frozen-main routed bytes rows={d} moe128={} H3/H4/mcg/unaligned/gather/scatter\n", .{ rows, wide });
         }
     }
 }
@@ -358,4 +311,9 @@ test "pure Metal 3.2 fast_batched and sgmm_prefill (16/32/64 dense + grouped MoE
         try std.testing.expect(err < 1e-4);
         std.debug.print("PASS sgmm_prefill dense (16/32/64 x H=5..12) + grouped MoE (128 padded rows): maxRelErr={e}\n", .{err});
     }
+}
+
+test {
+    _ = @import("exl3_fast_plan_test.zig");
+    _ = @import("exl3_fast_prompt_pairs.zig");
 }
