@@ -71,7 +71,7 @@ void main() {
     const uint lid = gl_LocalInvocationID.x;
     for (uint row = gl_WorkGroupID.x; row < params.output_size; row += gl_NumWorkGroups.x) {
         uint base = row * width;
-        float acc = 0.0;
+        precise float acc = 0.0;
         for (uint i = lid; i < width; i += 256u) {
 #if defined(ACT_F32)
             float x = ybuf.v[base + i];
