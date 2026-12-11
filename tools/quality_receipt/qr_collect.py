@@ -216,18 +216,15 @@ def launch(binary, model, env, args, log_path, wait=1800):
     """``binary serve model`` with exactly ``env`` in its own process group, ready once it answers ``/health``."""
     # it serves a Unix socket we bind in a private folder and pass (--listen-fd): only this child can answer on it
     path = os.path.join(tempfile.mkdtemp(prefix="qr-"), "s")
-    try:
+    p = None
+    try:  # from the spawn until it is ready the child is ours to stop, whatever ends it (an interrupt or SIGTERM included)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lis, open(log_path, "ab") as log:
             lis.bind(path)
             lis.listen(64)
             p = subprocess.Popen([binary, "serve", model, "--listen-fd", str(lis.fileno()), "--no-update-check",
                                   *args], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                                  pass_fds=(lis.fileno(),))
-    except BaseException:
-        tidy(path)
-        raise
-    p.socket = path  # our copy is closed: the child holds the only one
-    try:  # until it is ready the child is ours to stop, whatever ends the wait (an interrupt or SIGTERM included)
+            p.socket = path  # once our copy closes, the child holds the only one
         until = time.monotonic() + wait
         while time.monotonic() < until:
             if p.poll() is not None:
@@ -237,7 +234,11 @@ def launch(binary, model, env, args, log_path, wait=1800):
             time.sleep(0.2)
         raise QualityError(f"server not ready after {wait} s; see {log_path}")
     except BaseException:
-        stop(p)
+        if p is None:
+            tidy(path)
+        else:
+            p.socket = path
+            stop(p)
         raise
 
 
