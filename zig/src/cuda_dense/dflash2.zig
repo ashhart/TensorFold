@@ -1,5 +1,4 @@
-//! --drafter on the dense engine: a published DFlash2 over a recipe's feature taps, through the shared DFlash2
-//! graph, schedule, selector and drafter (families/dflash); the ops are dflash2_ops.zig's on the engine's stream.
+//! --drafter on the dense engine: a published DFlash2 over a recipe's taps, the shared graph and drafter on its ops.
 const std = @import("std");
 const lanes = @import("lanes");
 const st = @import("core").safetensors;
@@ -128,11 +127,12 @@ test "a dense --drafter binds only a DFlash2 for its own target, refused by name
     const Case = struct { text: []const u8, hidden: usize = 3072, vocab: usize = 166144, layers: usize = 44, err: ?anyerror };
     const cases = [_]Case{
         .{ .text = nanbeige, .err = null },
-        .{ .text = nanbeige, .layers = 22, .err = error.DraftForAnotherTarget }, // one pass's steps: not the unrolled 44
+        // one pass's 22 steps is not the unrolled 44, and the 27B's draft binds its own target only
+        .{ .text = nanbeige, .layers = 22, .err = error.DraftForAnotherTarget },
         .{ .text = nanbeige, .hidden = 4096, .err = error.DraftForAnotherTarget },
         .{ .text = nanbeige, .vocab = 151936, .err = error.DraftForAnotherTarget },
-        .{ .text = dcfg.fixture, .layers = 64, .hidden = 5120, .vocab = 248320, .err = null }, // the 27B's binds its own
-        .{ .text = dcfg.fixture, .err = error.DraftForAnotherTarget }, // ... and never Nanbeige
+        .{ .text = dcfg.fixture, .layers = 64, .hidden = 5120, .vocab = 248320, .err = null },
+        .{ .text = dcfg.fixture, .err = error.DraftForAnotherTarget },
     };
     for (cases) |k| {
         var tmp = std.testing.tmpDir(.{});

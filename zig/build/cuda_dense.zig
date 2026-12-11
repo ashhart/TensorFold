@@ -1,8 +1,7 @@
 //! The shared CUDA dense engine (zig/src/cuda_dense) over the runtime, core and lane core; its host tests.
 const std = @import("std");
 
-/// The engine's module, made once a compilation and passed to each dense recipe's family module; `dflash` is the
-/// shared DFlash2 graph and drafter (qwen4.zig's module where Qwen4 is in the same compilation: one file, one module).
+/// The engine's module, once a compilation; `dflash`: the shared DFlash2 module (qwen4.zig's when Qwen4 is built).
 pub fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, cuda: *std.Build.Module, core: *std.Build.Module, lanes: *std.Build.Module, dflash: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("zig/src/cuda_dense/root.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cuda", .module = cuda }, .{ .name = "core", .module = core }, .{ .name = "lanes", .module = lanes }, .{ .name = "dflash", .module = dflash } } });
 }
