@@ -130,6 +130,7 @@ test {
     _ = @import("lazy_maps_test.zig");
     _ = @import("ple_rows_test.zig");
     _ = @import("state_layout_test.zig");
+    _ = @import("kv_pages_test.zig");
     _ = @import("state_test.zig");
     _ = @import("batch_state_test.zig");
     _ = @import("engine_test.zig");
