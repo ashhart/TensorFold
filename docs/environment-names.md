@@ -1050,6 +1050,8 @@ equal the default path's, so replies and tokens can change. [Environment validat
 | `TF_UOCR_GROUPED_PROMPT` | release, tool, test | other |
 | `TF_WORDS_DUMP` | release, tool, test | logs-content |
 | `TF_X3_COPY_CAP` | release, tool, test | other |
+| `TF_XPU_ASR_LAZY_LOAD` | tool, test | other |
+| `TF_XPU_LFM3_KV_GROW` | tool, test | other |
 | `TMP` | release, tool, test | writes |
 | `TMPDIR` | release, tool, test | writes |
 | `USERPROFILE` | release, tool, test | writes-content, loads |
