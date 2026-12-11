@@ -14,6 +14,8 @@ pub const Reader = struct {
     header: st.Header,
     namespace: weights.Namespace,
     stats: weights.Stats,
+    /// Trellis width of the EXL3 n-gram sidecar (metadata "K"); 8 where there is no sidecar.
+    ngram_k: u8 = 8,
     /// The checkpoint maps a tensor on its first `get` and no shard whole (`lazyMaps`); row lookups read, not map.
     lazy: bool = false,
 
@@ -34,10 +36,11 @@ pub const Reader = struct {
         var ck = if (release.is(io, dir)) try release.open(a, io, dir, c, p) else if (lazy) try checkpoint.Checkpoint.openModelLazy(a, io, dir) else try checkpoint.Checkpoint.openModel(a, io, dir);
         var transferred = false;
         errdefer if (!transferred) ck.close();
+        var ngram_k: u8 = 8;
         if (c.quant.mode == .exl3 and c.ple_count > 0 and exl3.hasSidecar(a, io, dir)) {
             try ck.add(dir, exl3.sidecar);
             const file = &ck.files.items[ck.files.items.len - 1];
-            try exl3.sidecarMetadata(a, file, p);
+            ngram_k = try exl3.sidecarMetadata(a, file, p);
             file.adviseRandom(file.map.memory[file.data..]);
         }
         var header: st.Header = .empty;
@@ -51,8 +54,8 @@ pub const Reader = struct {
         }
         const ns = try namespace(header, p);
         try normPolicy(ns, c, p);
-        const stats = try weights.admitLayout(a, c, ns, header, shared_expert, p);
-        var out: Reader = .{ .a = a, .checkpoint = ck, .header = header, .namespace = ns, .stats = stats, .lazy = lazy };
+        const stats = try weights.admitLayoutK(a, c, ns, header, shared_expert, p, ngram_k);
+        var out: Reader = .{ .a = a, .checkpoint = ck, .header = header, .namespace = ns, .stats = stats, .ngram_k = ngram_k, .lazy = lazy };
         transferred = true;
         errdefer out.close();
         try out.constants(c, p);

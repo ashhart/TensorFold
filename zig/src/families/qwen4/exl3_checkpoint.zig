@@ -88,7 +88,7 @@ fn expect(map: st.Header, stem: []const u8, tail: []const u8, dtype: st.DType, s
     if (e.dtype != dtype or e.rank != shape.len or !std.mem.eql(usize, e.shape[0..shape.len], shape)) return p.reject(name);
 }
 
-pub fn sidecarMetadata(a: std.mem.Allocator, file: *st.File, p: *cfg.Problem) !void {
+pub fn sidecarMetadata(a: std.mem.Allocator, file: *st.File, p: *cfg.Problem) !u8 {
     var doc = try std.json.parseFromSlice(std.json.Value, a, file.map.memory[8..file.data], .{});
     defer doc.deinit();
     if (doc.value != .object) return p.reject(sidecar);
@@ -97,6 +97,11 @@ pub fn sidecarMetadata(a: std.mem.Allocator, file: *st.File, p: *cfg.Problem) !v
     const map = metadata.object;
     const cb = map.get("codebook") orelse .null;
     if (!f.word(map.get("format") orelse .null, "exl3_ngram_trellis") or
-        !f.word(map.get("version") orelse .null, "1") or !f.word(map.get("K") orelse .null, "8") or
+        !f.word(map.get("version") orelse .null, "1") or
         (!f.word(cb, "mul1") and !f.word(cb, "mcg")) or !f.word(map.get("row_dim") orelse .null, "128")) return p.reject(sidecar);
+    // Trellis width K in 1..8 shares the one ring format (core exl3_ngram.decodeK); wider than 8 the
+    // format does not define, and zero is meaningless.
+    const km = map.get("K") orelse .null;
+    if (km != .string or km.string.len != 1 or km.string[0] < '1' or km.string[0] > '8') return p.reject(sidecar);
+    return km.string[0] - '0';
 }
