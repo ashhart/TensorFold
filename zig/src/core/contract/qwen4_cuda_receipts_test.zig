@@ -15,7 +15,12 @@ test "Qwen4 CUDA receipts: fresh 13.0 resources fit five SMs without qualifying 
     for (registry.all_cuda) |record| {
         if (!std.mem.startsWith(u8, record.launch.image, "qwen4_")) continue;
         if (std.mem.eql(u8, record.launch.symbol, "q4_exlr8_jobs")) {
-            try t.expectEqualDeep(registry.none, registry.usageFor(record, .{ .major = 13, .minor = 0 }));
+            const measured = registry.usageFor(record, .{ .major = 13, .minor = 0 });
+            try t.expectEqualDeep(limits.Usage{ .regs = 36, .static = 0, .bound = 32 }, measured[4]);
+            for (measured[0..4]) |missing| try t.expectEqualDeep(limits.Usage{ .regs = 0, .static = 0 }, missing);
+            try t.expectEqual(@as(usize, 4), try registry.checkCuda(a, &.{record}, true));
+            for ([_]limits.Nvcc{ .{ .major = 13, .minor = 2 }, .{ .major = 13, .minor = 3 }, .{ .major = 14, .minor = 0 } }) |version|
+                try t.expectEqualDeep(registry.none, registry.usageFor(record, version));
             try t.expectEqual(@as(u32, 32), record.launch.threads);
             continue;
         }
