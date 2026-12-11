@@ -370,6 +370,7 @@ pub fn build(b: *std.Build) void {
     const with_vulkan = b.option(bool, "vulkan", "Enable the opt-in Vulkan backend and its host/device targets") orelse false;
     @import("zig/build/vulkan_greedy_words.zig").tests(b, test_step);
     const vulkan_options = vulkan_build.options(b); // declared on every target, used only with -Dvulkan=true
+    vulkan_build.sourceTests(b, test_step);
     if (with_vulkan) {
         vulkan_build.steps(b, target, optimize, test_step, vulkan_options);
         @import("zig/build/vulkan_model.zig").steps(b, target, optimize, test_step, vulkan_options, build_options);

@@ -16,6 +16,23 @@ pub fn options(b: *std.Build) Options {
     };
 }
 
+/// Source-only norm regressions need no SDK, shader compiler or device.
+pub fn sourceTests(b: *std.Build, all: *std.Build.Step) void {
+    const files = b.addWriteFiles();
+    inline for (.{ "fast_norm", "fast_norm_gated" }) |name|
+        _ = files.addCopyFile(b.path("zig/kernels/vulkan/" ++ name ++ ".comp"), name ++ ".comp");
+    const sources = b.createModule(.{ .root_source_file = files.add("norm_sources.zig",
+        \\pub const fast_norm = @embedFile("fast_norm.comp");
+        \\pub const fast_norm_gated = @embedFile("fast_norm_gated.comp");
+    ) });
+    const root = b.createModule(.{ .root_source_file = b.path("zig/norm_pair_source_host.zig"), .target = b.graph.host, .imports = &.{.{ .name = "vulkan_comp_sources", .module = sources }} });
+    const run = b.addRunArtifact(b.addTest(.{ .root_module = root }));
+    run.has_side_effects = true;
+    const step = b.step("test-vulkan-norm-order-host", "Ordered norm gather and shuffle-source regressions, without an SDK");
+    step.dependOn(&run.step);
+    all.dependOn(step);
+}
+
 /// vulkan-host-test (part of `test`), vulkan-gpu-build and vulkan-gpu-test, vulkan-probe-build and vulkan-probe.
 pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, test_step: *std.Build.Step, o: Options) void {
     var ctx = vulkan_stages.Context{
@@ -51,6 +68,15 @@ pub fn steps(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     vulkan_stages.stage4(&ctx);
     vulkan_stages.stage5(&ctx);
     vulkan_stages.contracts(&ctx);
+    const pair_calls = b.addObject(.{ .name = "vulkan-norm-pair-calls", .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/tests/vulkan/norm_pair_compile.zig"),
+        .target = b.graph.host,
+        .link_libc = true,
+        .imports = &.{.{ .name = "vulkan", .module = module(b, b.graph.host, .debug, o) }},
+    }) });
+    _ = pair_calls.getEmittedBin();
+    ctx.host.dependOn(&pair_calls.step);
+    b.step("vulkan-norm-pair-host-build", "Compile the actual six-path paired shader calls without execution").dependOn(&pair_calls.step);
     vulkan_stages.kernelContract(&ctx);
     // Family host admission: refAllDeclsRecursive over the family modules; house wires attach in build.zig.
     const model_host_tests = b.addTest(.{ .root_module = b.createModule(.{
