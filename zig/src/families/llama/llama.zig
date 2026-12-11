@@ -20,6 +20,7 @@ test {
     _ = exact;
     _ = config;
     _ = looped;
+    _ = @import("looped_state_test.zig");
     _ = quant;
     _ = @import("config_test.zig");
     _ = @import("weights_test.zig");

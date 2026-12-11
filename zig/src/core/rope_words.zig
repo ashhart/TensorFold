@@ -12,7 +12,7 @@ pub fn referenceWords(comptime n: usize, comptime words: []const u8) [n]f32 {
 }
 
 test "rotary words: the frozen words read back as the f32 values they spell" {
-    const got = referenceWords(2, "0x3f800000\n0x3f3f6d43\n");
+    const got = comptime referenceWords(2, "0x3f800000\n0x3f3f6d43\n");
     try std.testing.expectEqual(@as(f32, 1.0), got[0]);
     try std.testing.expectEqual(@as(u32, 0x3f3f6d43), @as(u32, @bitCast(got[1])));
 }

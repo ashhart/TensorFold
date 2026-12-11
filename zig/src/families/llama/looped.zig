@@ -38,16 +38,6 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !cfg.Config {
 
 const fixture = @embedFile("../nanbeige43/config_fixture.json");
 
-test "looped: a stream holds 44 caches, one per pass and layer: 176 KiB a token, as kept prompt states count them" {
-    const st = @import("state.zig");
-    const snapshot = @import("snapshot.zig");
-    const c = try parse(std.testing.allocator, fixture);
-    try std.testing.expectEqual(@as(usize, 176 << 10), c.slots() * st.kvBytes(&c));
-    try std.testing.expectEqual(@as(usize, nb.vocab * 2 + 44 * 4096 * 4096), st.cacheBytes(&c, 4096));
-    try std.testing.expectEqual(@as(u64, 44 * 4096 * 1000), snapshot.bytes(&c, 1000));
-    try std.testing.expectEqual(st.window_rows, st.promptRows(&c));
-}
-
 test "looped: the official config is Nanbeige4.3-3B's row, two passes of 22 layers, prompts on the row kernels" {
     const gpa = std.testing.allocator;
     try std.testing.expect(named(gpa, fixture));
