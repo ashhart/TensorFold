@@ -1354,12 +1354,14 @@ re-derive them with `kernel-contract-limits` and add a set for that release rath
 Launch dimensions, dynamic shared memory, the device's limits and the planted controls are checked the same way under
 every release.
 
-`-Dnative-fp-decode` (off by default; nvcc 13.2 or later) builds prompt16, qmmf and fp8_experts for `sm_<n>a` from
-sm_120 on and decodes their FP4/FP8 weight pairs with PTX ISA 9.2's `cvt.rn.bf16x2.e2m1x2`/`.e4m3x2` (qmmf: FP4 only).
-Known finding: the hardware decode equals `fp4pair` on all 256 e2m1 bytes and `fp8pair` on every e4m3 pair without a
-NaN code; the 1,020 pairs holding `0x7F` or `0xFF` decode to NaN, where the software gives ±480 (`tf-cuda-test
-native-fp`). Those codes are NaN in e4m3, so only a broken checkpoint can tell the two apart. Default images keep the
-software decode.
+`-Dnative-fp-decode` (off by default; nvcc 13.2 or later) builds prompt16, qmmf, fp8_experts and nvfp4_experts for
+`sm_<n>a` from sm_120 on and decodes their FP4/FP8 weight pairs with PTX ISA 9.2's `cvt.rn.bf16x2.e2m1x2`/`.e4m3x2`
+(qmmf: FP4 only). Known finding: the hardware decode equals `fp4pair` on all 256 e2m1 bytes and `fp8pair` on every
+e4m3 pair without a NaN code; the 1,020 pairs holding `0x7F` or `0xFF` decode to NaN, where the software gives ±480
+(`tf-cuda-test native-fp`). GLM's routed prompt kernels opt in separately with `TF_GLM_EXPERT_NATIVE_FP=1`; those two
+scale bytes use the original software path, so all 256 duplicated scale encodings and both byte selectors match. The
+expert contract checks all 256 FP4 bytes and all 512 scale selections. `TF_GLM_EXPERT_STAGES3=1` independently selects
+three stages without changing the K reduction order. Default images and switches keep the software decode and depth.
 
 A restored 13.0 receipt can arrive after the later compiler sets. Such records mark `later_pending` so 13.0 and
 13.1 use their base usage, while 13.2 and later keep their independently measured or pending selection.
@@ -1415,3 +1417,23 @@ per-block FP32 FMA order. `hip_records_tfq6.zig` records Gate 5 usage across all
 
 `TF_GLM_INDEX_NAN=1` selects NaN-preserving GLM-Flash score kernels and removes that known
 nonfinite finding for the Flash score contract. Full GLM keeps its separate finding.
+
+### Explicit NVFP4 single-chunk prompt variants
+
+`TF_GLM_EXPERT_NATIVE_FP` and `TF_GLM_EXPERT_STAGES3` are independent and default off.
+The existing software prompt entries, paired chunks and FACT entries retain their layouts.
+The nine explicit relu2/SwiGLU/down variants are registered in `nvfp4_prompt_records.zig`
+and the real `contract_nvfp4_prompt.zig` runner. Each replaces its original software
+prompt entry byte for byte under the existing non-finite, FP64, shape and sum gates.
+The runner includes tails and GLM/Flash Next shapes. Native variants are unchecked
+when their image is absent; conversion microchecks alone do not qualify these kernels.
+
+The author's nvcc 13.0.88 five-SM software s3 records use 52,224 dynamic shared bytes,
+zero static shared bytes and no spills. ReLU2/down use 256 threads and
+143/143/143/127/127 registers; SwiGLU uses 128 threads and
+240/240/240/211/211 registers. Shared-memory admission is optional per target.
+These historical records do not qualify the rebased source. Later compilers remain
+pending, and native records remain pending until nvcc 13.2+ (PTX ISA 9.2) is measured.
+Build `zigb install-cuda-contract-runner -Dnvcc="$NVCC" -Dsm=121 -Dnative-fp-decode`
+on sm_121, then run `zig-out/bin/tf-cuda-test kernel-contract nvfp4_prompt` and
+`zig-out/bin/tf-cuda-test native-fp`. Require every replacement and control gate.

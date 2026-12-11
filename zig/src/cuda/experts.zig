@@ -18,6 +18,7 @@ const Affine3Experts = @import("experts3.zig").Affine3Experts;
 pub const Bf16Experts = @import("experts_bf16.zig").Bf16Experts;
 pub const Mxfp4Experts = @import("experts_mxfp4.zig").Mxfp4Experts;
 
+const prompt_options = @import("nvfp4_prompt_options.zig");
 pub const Format = enum { affine4, affine3, fp8g, nvfp4, nvfp4_csf0, exl3, iq2xxs, bf16, mxfp4 };
 
 /// One layer's experts on the device as each format's make() lays them out; a family stacks its shared ones last.
@@ -355,6 +356,7 @@ pub const Nvfp4Experts = struct {
     fact_fns: [2]Function, // the decode form's sums on prompt tiles: SwiGLU gate-up, fp32 down
     fact128_fns: [2]Function, // optional WM=2 twins with unchanged per-row FACT arithmetic
     warps: usize, // resident decode warp count
+    stages3: bool = false,
     pub const cols = 32; // output columns a block
     pub const words = 144; // int32 a (32 columns, 32 inputs) block: 128 code words, then 16 of e4m3 scales
 
@@ -389,14 +391,21 @@ pub const Nvfp4Experts = struct {
         const value = @import("sys").environment.rawText("TF_NVFP4_DECODE_WARPS");
         return loadWarps(d, sms, try decodeWarps(value));
     }
-
+    pub fn loadOptions(d: *const Driver, sms: usize, native_fp: bool, stages3: bool) !Nvfp4Experts {
+        const value = @import("sys").environment.rawText("TF_NVFP4_DECODE_WARPS");
+        return loadVariant(d, sms, try decodeWarps(value), native_fp, stages3);
+    }
     /// Every warp owns independent tiles; changing CTA grouping preserves each tile's arithmetic.
     pub fn loadWarps(d: *const Driver, sms: usize, warps: usize) !Nvfp4Experts {
+        return loadVariant(d, sms, warps, false, false);
+    }
+
+    fn loadVariant(d: *const Driver, sms: usize, warps: usize, native_fp: bool, stages3: bool) !Nvfp4Experts {
         if (warps != 1 and warps != 4) return error.BadExpertWarps;
         if (!kernels.available) return error.BuiltWithoutKernels;
         var mod = try Module.load(d, kernels.nvfp4_experts);
         errdefer mod.unload();
-        var e: Nvfp4Experts = .{ .mod = mod, .fns = undefined, .resident = undefined, .prompt_fns = undefined, .pair_fns = undefined, .fact_fns = undefined, .fact128_fns = undefined, .warps = warps };
+        var e: Nvfp4Experts = .{ .mod = mod, .fns = undefined, .resident = undefined, .prompt_fns = undefined, .pair_fns = undefined, .fact_fns = undefined, .fact128_fns = undefined, .warps = warps, .stages3 = stages3 };
         for ([_][:0]const u8{ symbols.gate_up, symbols.down_f32, symbols.down_bf16, symbols.up_relu2 } ++ @import("experts_waves.zig").symbols, 0..) |name, i| {
             var narrow: [256]u8 = undefined;
             const selected = if (warps == 1) blk: {
@@ -409,9 +418,12 @@ pub const Nvfp4Experts = struct {
             e.fns[i] = try mod.function(selected);
             e.resident[i] = @max(1, try e.fns[i].occupancy(@intCast(warps * 32), 0)) * sms;
         }
-        for (symbols.prompt, &e.prompt_fns, [3]usize{ 1, 2, 1 }, prompt_wn) |name, *f, parts, wn| {
-            f.* = try mod.function(name);
-            try f.allowDynamicShared(prompt_layout.promptSmem(parts, wn));
+        for (prompt_options.promptNames(native_fp, stages3), &e.prompt_fns, [3]usize{ 1, 2, 1 }, prompt_wn) |name, *f, parts, wn| {
+            f.* = mod.function(name) catch |err| {
+                if (native_fp) return error.GlmNativeFpUnavailable;
+                return err;
+            };
+            try f.allowDynamicShared(prompt_options.promptSmemOpt(parts, wn, stages3));
         }
         for (symbols.pair_prompt, &e.pair_fns, [2]usize{ 2, 1 }, pair_prompt_wn) |name, *f, parts, wn| {
             f.* = try mod.function(name);
@@ -472,7 +484,7 @@ pub const Nvfp4Experts = struct {
         a.add(if (gate) l.limit else @as(f32, 0.0));
         a.add(skip);
         const fi: usize = if (!gate) 2 else if (l.relu2) 0 else 1;
-        const cfg: launch_.Config = .{ .grid = .{ .x = @intCast(items * ((nb + prompt_wn[fi] - 1) / prompt_wn[fi])), .y = 1, .z = 1 }, .block = .{ .x = @intCast(prompt_wn[fi] * 32), .y = 1, .z = 1 }, .shared = prompt_layout.promptSmem(parts, prompt_wn[fi]) };
+        const cfg: launch_.Config = .{ .grid = .{ .x = @intCast(items * ((nb + prompt_wn[fi] - 1) / prompt_wn[fi])), .y = 1, .z = 1 }, .block = .{ .x = @intCast(prompt_wn[fi] * 32), .y = 1, .z = 1 }, .shared = prompt_options.promptSmemOpt(parts, prompt_wn[fi], e.stages3) };
         try launch_.launch(e.prompt_fns[fi], cfg, s, &a);
     }
 
@@ -529,46 +541,8 @@ pub const Nvfp4Experts = struct {
     }
 };
 
-test "a packed nvfp4 block puts each nibble and scale where nvfp4/experts.py's _pack does" {
-    const gpa = std.testing.allocator;
-    const n = 64;
-    const k = 64;
-    const codes = try gpa.alloc(u8, n * k / 2);
-    defer gpa.free(codes);
-    for (codes, 0..) |*c, i| c.* = @truncate(i * 29 + 3);
-    var scales: [n * k / 16]u8 = undefined;
-    for (&scales, 0..) |*c, i| c.* = @truncate(i * 7 + 1);
-    var out: [n / 32 * (k / 32) * Nvfp4Experts.words]u32 = undefined;
-    Nvfp4Experts.packOne(&out, codes, &scales, n, k);
-    const words = Nvfp4Experts.words;
-    // block (cb 1, g 1), lane gq 3, t 2, tile j 1: row 32 + 8 + 3 = 43; input 32 + 16 + 8 + 3 (h 1, q 3) -> slot 7
-    const w = out[(1 * 2 + 1) * words + (3 * 4 + 2) * 4 + 1];
-    try std.testing.expectEqual(@as(u32, codes[43 * 32 + 59 / 2] >> 4), (w >> Nvfp4Experts.slot(1, 3)) & 0xF);
-    // its scale byte (t 2, h 1, j 1, c 0): row 32 + 8 + 4 = 44, k16 group 3
-    const sc = std.mem.sliceAsBytes(out[(1 * 2 + 1) * words + 128 ..][0..16]);
-    try std.testing.expectEqual(scales[44 * 4 + 3], sc[((2 * 2 + 1) * 4 + 1) * 2]);
-}
-
-test "packGateUp stacks packOne's gate and up blocks per (column block, k32 group)" {
-    const n = 64;
-    const k = 64;
-    const words = Nvfp4Experts.words;
-    var codes: [2][n * k / 2]u8 = undefined;
-    var scales: [2][n * k / 16]u8 = undefined;
-    for (0..2) |m| {
-        for (&codes[m], 0..) |*c, i| c.* = @truncate(i * 29 + 3 + m * 101);
-        for (&scales[m], 0..) |*c, i| c.* = @truncate(i * 7 + 1 + m * 13);
-    }
-    var one: [2][n / 32 * (k / 32) * words]u32 = undefined;
-    for (0..2) |m| Nvfp4Experts.packOne(&one[m], &codes[m], &scales[m], n, k);
-    var both: [2 * one[0].len]u32 = undefined;
-    Nvfp4Experts.packGateUp(&both, .{ &codes[0], &scales[0] }, .{ &codes[1], &scales[1] }, n, k);
-    for (0..one[0].len / words) |b| for (0..2) |m| {
-        try std.testing.expectEqualSlices(u32, one[m][b * words ..][0..words], both[(2 * b + m) * words ..][0..words]);
-    };
-}
-
 test "nvfp4 rows of either kind are refused when the format is not loaded" {
+    _ = prompt_options;
     const g: Grouped = .{};
     const l: Layer = .{ .format = .nvfp4, .up = 0, .down = 0, .width = 64, .dims = 64, .experts = 2, .relu2 = true };
     const s: Stream = undefined; // never reached: the refusal comes first
@@ -595,5 +569,6 @@ test "a packed fp8 expert puts each word where fp8/experts.py's pack does" {
 }
 
 test {
+    _ = @import("experts_pack_test.zig");
     _ = @import("experts_host_test.zig"); // Grouped's refusals before any launch
 }

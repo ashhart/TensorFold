@@ -13,7 +13,7 @@ const grouped = cuda.grouped;
 const nz5 = @import("contract_nvfp4_nz5.zig");
 
 /// Fact up/down, a control, waves' entries, 1-warp CTAs, two cut controls, block 32's and NVFP4_NZ5's five, controls.
-pub const Kind = enum { up, down, up128, down128, control, up_waves, down_waves, up_half, up_one, down_one, down_bf16_one, relu2_one, up_waves_one, down_waves_one, up_half_one, cut_waves, cut_waves_one, b32_up, b32_down, b32_down_bf16, b32_prompt_up, b32_prompt_down, b32_control, nz5_up, nz5_down, nz5_down_bf16, nz5_prompt_up, nz5_prompt_down, nz5_control, nz5_sums_control };
+pub const Kind = enum { up, down, up128, down128, control, up_waves, down_waves, up_half, up_one, down_one, down_bf16_one, relu2_one, up_waves_one, down_waves_one, up_half_one, cut_waves, cut_waves_one, b32_up, b32_down, b32_down_bf16, b32_prompt_up, b32_prompt_down, b32_control, nz5_up, nz5_down, nz5_down_bf16, nz5_prompt_up, nz5_prompt_down, nz5_control, nz5_sums_control, prompt_relu, prompt_up, prompt_down, prompt_control };
 
 /// experts_waves.zig's entry a kind launches, or null for the prompt-tile and classic kinds.
 fn wavesEntry(kind: Kind) ?usize {
@@ -27,7 +27,7 @@ fn wavesEntry(kind: Kind) ?usize {
 
 fn isDown(kind: Kind) bool {
     return switch (kind) {
-        .down, .down128, .down_waves, .down_one, .down_bf16_one, .down_waves_one, .cut_waves_one, .b32_down, .b32_down_bf16, .b32_prompt_down, .nz5_down, .nz5_down_bf16, .nz5_prompt_down => true,
+        .prompt_down, .down, .down128, .down_waves, .down_one, .down_bf16_one, .down_waves_one, .cut_waves_one, .b32_down, .b32_down_bf16, .b32_prompt_down, .nz5_down, .nz5_down_bf16, .nz5_prompt_down => true,
         else => false,
     };
 }
@@ -42,7 +42,7 @@ fn isOne(kind: Kind) bool {
 
 fn epiOf(kind: Kind) cuda.experts.Epi {
     return switch (kind) {
-        .down_bf16_one, .b32_down_bf16, .b32_prompt_down, .nz5_down_bf16, .nz5_prompt_down => .down_bf16,
+        .prompt_down, .down_bf16_one, .b32_down_bf16, .b32_prompt_down, .nz5_down_bf16, .nz5_prompt_down => .down_bf16,
         else => if (isDown(kind)) .down_f32 else .up,
     };
 }
@@ -126,6 +126,7 @@ pub fn spec(kind: Kind) c.Spec {
     const up32_tiles = [3]c.Tile{ up_tiles[0], up_tiles[1], pair };
     const down32_tiles = [3]c.Tile{ down_tiles[0], down_tiles[1], pair };
     return switch (kind) {
+        .prompt_relu, .prompt_up, .prompt_down, .prompt_control => @import("contract_nvfp4_prompt_spec.zig").spec(kind),
         .up_one => .{ .name = "cuda nvfp4 experts decode gate-up nvfp4_expert_kernel<2, 2, 1> (TF_NVFP4_DECODE_WARPS=1)", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "nvfp4_expert_kernel<2, 2, 4>", .nan = .{ .stated = rule }, .tiles = unit, .served = up_served, .sums = .{ .bf16 = 30, .why = why } },
         .up_waves_one => .{ .name = "cuda nvfp4 experts decode gate-up nvfp4_expert_waves<2, 2, 1> (TF_NVFP4_DECODE_WARPS=1)", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "nvfp4_expert_kernel<2, 2, 4>", .nan = .{ .stated = rule }, .tiles = unit, .served = up_served, .sums = .{ .bf16 = 30, .why = why } },
         .up_half_one => .{ .name = "cuda nvfp4 experts decode gate-up nvfp4_expert_half<2, 2, 1> (TF_NVFP4_DECODE_WARPS=1)", .accum = .f32, .depth = depth, .ops = 1, .mids = 3, .out = .bf16, .replaces = "nvfp4_expert_kernel<2, 2, 4>", .nan = .{ .stated = rule }, .tiles = unit, .served = up_served, .sums = .{ .bf16 = 30, .why = why } },
@@ -163,6 +164,8 @@ pub const Experts = struct {
     rig: rig_.Rig,
     kind: Kind,
     k: *const fx, // Group's four: the baseline, and the kernels under test unless isOne
+    prompt_variant: ?*const fx = null,
+    prompt_name: ?[]const u8 = null,
     k1: *const fx, // Group's one
     tile: ?*const cuda.experts_tile.Tile = null,
     k32: ?*const Y = null, // block 32's kernels, under test in its kinds
@@ -216,6 +219,7 @@ pub const Experts = struct {
 
     pub fn kernel(self: *Experts) !g.Kernel {
         var entry = spec(self.kind);
+        if (self.prompt_name) |name| entry.name = name;
         if (self.tile != null) {
             entry.name = switch (self.kind) {
                 .up => "cuda nvfp4 K32 tile gate-up (decode sums)",
@@ -235,7 +239,7 @@ pub const Experts = struct {
             entry.served = &self.served;
         };
         return .{ .spec = entry, .ctx = self, .vt = &vt, .control = switch (self.kind) {
-            .control, .cut_waves, .cut_waves_one, .b32_control, .nz5_control => .shapes,
+            .prompt_control, .control, .cut_waves, .cut_waves_one, .b32_control, .nz5_control => .shapes,
             .nz5_sums_control => .sums,
             else => null,
         } };
@@ -244,7 +248,7 @@ pub const Experts = struct {
     const vt = g.hooks(Experts);
 
     fn parts(self: *const Experts) usize {
-        return if (isDown(self.kind) or self.kind == .relu2_one) 1 else 2;
+        return if (isDown(self.kind) or (self.kind == .relu2_one or self.kind == .prompt_relu)) 1 else 2;
     }
 
     fn pairs(self: *const Experts) usize {
@@ -431,7 +435,7 @@ pub const Experts = struct {
 
     fn layer(self: *const Experts) cuda.experts.Layer {
         const up = !isDown(self.kind);
-        return .{ .format = .nvfp4, .up = self.wd, .down = self.wd, .up_scale = self.sd, .down_scale = self.sd, .width = if (up) self.shape.n else self.shape.k, .dims = if (up) self.shape.k else self.shape.n, .experts = experts, .relu2 = self.kind == .relu2_one };
+        return .{ .format = .nvfp4, .up = self.wd, .down = self.wd, .up_scale = self.sd, .down_scale = self.sd, .width = if (up) self.shape.n else self.shape.k, .dims = if (up) self.shape.k else self.shape.n, .experts = experts, .relu2 = (self.kind == .relu2_one or self.kind == .prompt_relu) };
     }
 
     fn launch(self: *Experts, fact: bool, out: u64) !void {
@@ -440,7 +444,10 @@ pub const Experts = struct {
         const epi = epiOf(self.kind);
         const items = grouped.maxItems(self.pairs(), experts, 16);
         const k = if (isOne(self.kind)) self.k1 else self.k;
-        if (isB32(self.kind)) {
+        if (self.prompt_variant) |variant| {
+            const selected = if (fact) variant else self.k;
+            if (fact and self.kind == .prompt_control) try selected.runFact(self.rig.s, epi, in, self.layer(), self.wide, out, grouped.maxItems(self.pairs(), experts, 64), -1) else try selected.runPrompt(self.rig.s, epi, in, self.layer(), self.wide, out, grouped.maxItems(self.pairs(), experts, 64), -1);
+        } else if (isB32(self.kind)) {
             try self.launch32(fact, in, epi, out);
         } else if (fact and wavesEntry(self.kind) != null) {
             const plan = if (self.kind == .cut_waves or self.kind == .cut_waves_one) try self.firstWave(k, items) else self.plan;
@@ -517,7 +524,7 @@ pub const Experts = struct {
     fn epilogue(self: *const Experts, p: usize, s0: f64, s1: f64) f64 {
         const e: usize = @intCast(self.picks[p]);
         if (isDown(self.kind)) return s0 * self.globals[e];
-        if (self.kind == .relu2_one) {
+        if ((self.kind == .relu2_one or self.kind == .prompt_relu)) {
             const r = @max(c.fromBf16(c.toBf16(@floatCast(s0 * self.globals[e]))), 0);
             return r * r;
         }
@@ -550,7 +557,7 @@ pub const Experts = struct {
                 self.allow_extra[o] = 0;
                 continue;
             }
-            if (self.kind == .relu2_one) {
+            if ((self.kind == .relu2_one or self.kind == .prompt_relu)) {
                 const r = @max(sum[0] * self.globals[e], 0);
                 want[o] = r * r;
                 mag[o] = 2 * r * @abs(self.globals[e]) * abs[0];
