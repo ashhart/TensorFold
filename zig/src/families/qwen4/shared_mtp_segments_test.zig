@@ -7,13 +7,14 @@ const o = @import("shared_mtp_oracle.zig");
 const t = std.testing;
 const Sha = std.crypto.hash.sha2.Sha256;
 const first = [2]u64{ 60, 34 };
-/// A synthetic head whose canonical state is a running hash over (head position, token, feature row).
+/// Packed candidate. Canonical bytes: SHA-256 of rows (position u64, token u32, 2 x u16, LE), then position, finish.
 const Fake = struct {
     hist: [2][256]Sha = undefined,
     pos: [2]u64 = first,
     absorbed: [2]bool = .{ false, false },
-    bug: enum { none, shifted, mixed } = .none,
+    bug: enum { none, shifted, mixed, no_token, no_flag, tail, stale } = .none,
     fail_at: ?usize = null,
+    fail_rewind: bool = false,
     waves: usize = 0,
     fn init() Fake {
         var k: Fake = .{};
@@ -24,16 +25,11 @@ const Fake = struct {
         if (at > k.pos[lane]) return error.Gap;
         var h = k.hist[lane][at];
         h.update(std.mem.asBytes(&stamp));
-        h.update(std.mem.asBytes(&token));
+        if (k.bug != .no_token) h.update(std.mem.asBytes(&token));
         h.update(std.mem.sliceAsBytes(feat));
         k.hist[lane][at + 1] = h;
         k.pos[lane] = at + 1;
         k.absorbed[lane] = false;
-    }
-    fn serial(ptr: *anyopaque, lane: usize, at: u64, features: []const u16, follow: []const u32, finish: bool) !void {
-        const k: *Fake = @ptrCast(@alignCast(ptr));
-        for (follow, 0..) |token, j| try k.row(lane, at + j, at + j, token, features[j * 2 ..][0..2]);
-        k.absorbed[lane] = finish;
     }
     fn wave(ptr: *anyopaque, view: m.View, w: p.Wave, finish: [8]bool) !void {
         const k: *Fake = @ptrCast(@alignCast(ptr));
@@ -44,7 +40,8 @@ const Fake = struct {
                 if (k.fail_at == k.waves - 1 and j == seg.rows / 2) return error.Injected;
                 const off = src.offset + @min(j, src.rows - 1);
                 const stamp = (if (k.bug == .shifted) seg.at else seg.head_at) + j;
-                try k.row(seg.index, seg.head_at + j, stamp, view.follow[off], view.features[off * 2 ..][0..2]);
+                const token = view.follow[off] +% @intFromBool(k.bug == .tail and seg.head_at + j == first[0] + 128); // lane 0's last row
+                try k.row(seg.index, seg.head_at + j, stamp, token, view.features[off * 2 ..][0..2]);
             }
             k.absorbed[seg.index] = finish[i];
         }
@@ -53,14 +50,53 @@ const Fake = struct {
         const k: *Fake = @ptrCast(@alignCast(ptr));
         var h = k.hist[lane][k.pos[lane]];
         h.update(std.mem.asBytes(&k.pos[lane]));
-        h.update(&.{@intFromBool(k.absorbed[lane])});
+        if (k.bug != .no_flag) h.update(&.{@intFromBool(k.absorbed[lane])});
         return h.finalResult();
     }
+    fn rewind(ptr: *anyopaque, lane: usize, key: r.Key, to: u64, finish: bool) !void {
+        const k: *Fake = @ptrCast(@alignCast(ptr));
+        _ = key;
+        if (k.fail_rewind) return error.Injected;
+        if (k.bug != .stale) k.pos[lane] = to; // planted stale: the old position and its rows stay visible
+        k.absorbed[lane] = finish;
+    }
     fn exec(k: *Fake) s.Exec {
-        return .{ .ptr = k, .run = wave };
+        return .{ .ptr = k, .run = wave, .rewind = rewind };
     }
     fn probe(k: *Fake) o.Probe {
         return .{ .ptr = k, .digest = digest };
+    }
+};
+/// Independent serial reference head: one running hash per lane, its own byte encoding, contiguous passes only.
+const Ref = struct {
+    sha: [2]Sha = .{ Sha.init(.{}), Sha.init(.{}) },
+    pos: [2]u64,
+    done: [2]bool = .{ false, false },
+    fn pass(ptr: *anyopaque, lane: usize, head_at: u64, features: []const u16, follow: []const u32, finish: bool) !void {
+        const k: *Ref = @ptrCast(@alignCast(ptr));
+        if (head_at != k.pos[lane] or features.len != 2 * follow.len) return error.Gap;
+        for (follow, 0..) |token, j| {
+            var b: [16]u8 = undefined;
+            std.mem.writeInt(u64, b[0..8], head_at + j, .little);
+            std.mem.writeInt(u32, b[8..12], token, .little);
+            std.mem.writeInt(u16, b[12..14], features[2 * j], .little);
+            std.mem.writeInt(u16, b[14..16], features[2 * j + 1], .little);
+            k.sha[lane].update(&b);
+        }
+        k.pos[lane] = head_at + follow.len;
+        k.done[lane] = finish;
+    }
+    fn digest(ptr: *anyopaque, lane: usize) [32]u8 {
+        const k: *Ref = @ptrCast(@alignCast(ptr));
+        var b: [9]u8 = undefined;
+        std.mem.writeInt(u64, b[0..8], k.pos[lane], .little);
+        b[8] = @intFromBool(k.done[lane]);
+        var h = k.sha[lane];
+        h.update(&b);
+        return h.finalResult();
+    }
+    fn serial(k: *Ref) o.Serial {
+        return .{ .ptr = k, .pass = pass, .probe = .{ .ptr = k, .digest = digest } };
     }
 };
 const Fixture = struct {
@@ -95,9 +131,19 @@ const Fixture = struct {
         return s.Run.init(f.owner.?, &f.heads);
     }
     fn expected(f: *Fixture, a: std.mem.Allocator, out: []o.Checkpoint) ![]o.Checkpoint {
-        var ref = Fake.init();
+        var ref: Ref = .{ .pos = first };
         const source = f.inputs();
-        return o.reference(a, .{ .ptr = &ref, .pass = Fake.serial, .probe = ref.probe() }, &source, 2, out);
+        return o.reference(a, ref.serial(), &source, 2, out);
+    }
+    /// Main's serial bytes for lane's first `rows` rows: the original ring through the reference alone.
+    fn prefix(f: *Fixture, lane: usize, rows: usize) ![32]u8 {
+        var src = f.inputs()[lane];
+        src.follow = src.follow[0..rows];
+        var ref: Ref = .{ .pos = .{ first[lane], 0 } };
+        var buf: [2]o.Checkpoint = undefined;
+        _ = try o.reference(t.allocator, ref.serial(), (&src)[0..1], 2, &buf);
+        if (rows < f.rows[lane]) ref.done[0] = false; // only the span's last row stays finished after a rewind
+        return Ref.digest(&ref, 0);
     }
     fn deinit(f: *Fixture) void {
         const w = f.owner orelse return;
@@ -116,6 +162,10 @@ fn last(cs: []const o.Checkpoint, lane: usize) [32]u8 {
         d = c.digest;
     };
     return d;
+}
+/// The candidate's probed bytes for lane equal main's serial prefix at the head's logical position.
+fn restored(f: *Fixture, k: *Fake, lane: usize) !bool {
+    return std.mem.eql(u8, &try f.prefix(lane, f.heads[lane].pos - first[lane]), &Fake.digest(k, lane));
 }
 fn finishAll(run: *s.Run, k: *Fake, cs: []const o.Checkpoint, f: *Fixture) !void {
     while (try run.step(k.exec())) {}
@@ -148,8 +198,9 @@ test "shared MTP segments: packed 16-row waves equal main's serial 128-row passe
     }
 }
 
-test "shared MTP segments: the oracle fails planted shifted-position and mixed-lane heads" {
-    inline for (.{ .shifted, .mixed }) |bug| {
+test "shared MTP segments: the independent oracle fails each planted candidate-only head fault" {
+    // wrong position stamp, a peer's rows, no follow token, no finish byte, a wrong final partial row
+    inline for (.{ .shifted, .mixed, .no_token, .no_flag, .tail }) |bug| {
         var f = try Fixture.init();
         var buf: [8]o.Checkpoint = undefined;
         const cs = try f.expected(t.allocator, &buf);
@@ -160,15 +211,31 @@ test "shared MTP segments: the oracle fails planted shifted-position and mixed-l
         try t.expectError(error.ByteMismatch, o.drain(&run, k.exec(), k.probe(), cs));
         try f.idle();
     }
-    var f = try Fixture.init();
+}
+
+test "shared MTP segments: drain refuses empty, partial, foreign or misordered checkpoints before any pass" {
+    var g = try Fixture.init();
     var buf: [8]o.Checkpoint = undefined;
-    const cs = try f.expected(t.allocator, &buf);
-    var k = Fake.init();
-    var run = try f.run(t.allocator);
-    defer f.deinit();
-    var wrong = cs[0..2].*;
-    wrong[1].pos += 1;
-    try t.expectError(error.MissedCheckpoint, o.drain(&run, k.exec(), k.probe(), &wrong));
+    const cs = try g.expected(t.allocator, &buf);
+    try t.expectEqual([3]u64{ 188, 189, 161 }, [3]u64{ cs[0].pos, cs[1].pos, cs[2].pos });
+    var unknown = cs[0..3].*;
+    unknown[2].lane = 2;
+    var late = cs[0..3].*;
+    late[0].pos -= 1;
+    const swapped = [_]o.Checkpoint{ cs[1], cs[0], cs[2] };
+    const twice = [_]o.Checkpoint{ cs[0], cs[0], cs[1], cs[2] };
+    // none with work pending, lane 1 omitted, lane 0's final tail omitted, its 128-row pass omitted, then the rest
+    const bad = [_][]const o.Checkpoint{ &.{}, cs[0..2], &.{ cs[0], cs[2] }, cs[1..3], &unknown, &late, &swapped, &twice };
+    for (bad) |e| {
+        var f = try Fixture.init();
+        var k = Fake.init();
+        k.bug = .tail; // a wrong final partial row is never green when its checkpoint is missing
+        var run = try f.run(t.allocator);
+        defer f.deinit();
+        try t.expectError(error.Coverage, o.drain(&run, k.exec(), k.probe(), e));
+        try t.expectEqual(@as(usize, 0), k.waves);
+        try f.idle();
+    }
 }
 
 test "shared MTP segments: shifted rounds, unrewound holds and mixed or reused slots refuse before execution" {
@@ -208,37 +275,59 @@ test "shared MTP segments: shifted rounds, unrewound holds and mixed or reused s
     try f.idle();
 }
 
-test "shared MTP segments: rollback to every segment seam after every wave replays to main's bytes" {
+test "shared MTP segments: rollback at every seam, tails included, restores main's prefix bytes before replay" {
     var g = try Fixture.init();
     var buf: [8]o.Checkpoint = undefined;
     const cs = try g.expected(t.allocator, &buf);
     var seams: usize = 0;
     for (0..10) |waves| for (0..2) |lane| for (0..10) |seam| {
+        if (seam > 0 and (seam - 1) * 16 >= g.rows[lane]) continue; // past the final partial seam
         var f = try Fixture.init();
         var k = Fake.init();
         var run = try f.run(t.allocator);
         defer f.deinit();
-        for (0..waves) |_| try t.expect(try run.step(k.exec()));
-        const to = first[lane] + seam * 16;
+        var before: [10][32]u8 = undefined; // lane's bytes at each wave boundary, before absorbing past it
+        for (0..waves + 1) |w| {
+            before[w] = Fake.digest(&k, lane);
+            if (w < waves) try t.expect(try run.step(k.exec()));
+        }
+        const to = first[lane] + @min(seam * 16, f.rows[lane]);
         if (to > f.heads[lane].pos) continue;
-        try t.expectError(error.BeforeSpan, run.rollback(lane, first[lane] - 1));
-        try t.expectError(error.Rollback, run.rollback(lane, f.heads[lane].pos + 1));
-        try run.rollback(lane, to);
-        try t.expectEqual(to, f.heads[lane].pos);
-        try t.expectEqual(seam * 16, f.owner.?.spans[lane].done);
+        const peer = 1 - lane;
+        const peer_head = f.heads[peer];
+        const peer_bytes = Fake.digest(&k, peer);
+        try t.expectError(error.BeforeSpan, run.rollback(k.exec(), lane, first[lane] - 1));
+        try t.expectError(error.Rollback, run.rollback(k.exec(), lane, f.heads[lane].pos + 1));
+        try run.rollback(k.exec(), lane, to);
+        try t.expectEqual(s.Head{ .key = f.facts[lane].key, .pos = to, .absorbed = to - first[lane] == f.rows[lane] }, f.heads[lane]);
+        try t.expectEqual(to - first[lane], f.owner.?.spans[lane].done);
+        try t.expect(try restored(&f, &k, lane)); // immediately, before any replay
+        try t.expectEqualSlices(u8, &before[seam], &Fake.digest(&k, lane));
+        try t.expectEqual(peer_head, f.heads[peer]);
+        try t.expectEqualSlices(u8, &peer_bytes, &Fake.digest(&k, peer));
         try finishAll(&run, &k, cs, &f);
         seams += 1;
     };
-    try t.expectEqual(@as(usize, 106), seams); // lane 0: 45 + 9, lane 1: 36 + 8 + 8
+    try t.expectEqual(@as(usize, 109), seams); // lane 0: 45 + 10, lane 1: 36 + 9 + 9
     var f = try Fixture.init();
     var k = Fake.init();
     var run = try f.run(t.allocator);
     defer f.deinit();
-    try t.expectError(error.SlotMismatch, run.rollback(2, 60));
+    try t.expectError(error.SlotMismatch, run.rollback(k.exec(), 2, 60));
     const w = (try f.owner.?.next()).?;
-    try t.expectError(error.Busy, run.rollback(0, 60));
+    try t.expectError(error.Busy, run.rollback(k.exec(), 0, 60));
     try f.owner.?.completeDrained(w.ticket, false);
-    try finishAll(&run, &k, cs, &f);
+    try t.expect(try run.step(k.exec()));
+    k.fail_rewind = true; // the state rewind fails: the lane is poisoned and keeps its rows and progress
+    try t.expectError(error.Injected, run.rollback(k.exec(), 0, 60));
+    try t.expect(f.heads[0].poisoned and f.heads[0].pos == 76 and f.owner.?.spans[0].done == 16);
+    try t.expectError(error.Poisoned, run.step(k.exec()));
+    try f.idle();
+    k.fail_rewind = false;
+    k.bug = .stale; // planted candidate: the rewind keeps row 76 visible to Probe
+    try run.rollback(k.exec(), 0, 60);
+    try t.expect(!try restored(&f, &k, 0));
+    try finishAll(&run, &k, cs, &f); // replay hides it, so only the immediate check catches a stale rewind
 }
 
 test "shared MTP segments: a failed pass at every wave keeps pins, spans and peers, then rolls back to the seam" {
@@ -261,7 +350,10 @@ test "shared MTP segments: a failed pass at every wave keeps pins, spans and pee
         try t.expectError(error.Poisoned, run.step(k.exec()));
         try t.expectEqual(fail + 1, k.waves);
         k.fail_at = null;
-        for (0..2) |lane| if (f.heads[lane].poisoned) try run.rollback(lane, f.heads[lane].pos);
+        for (0..2) |lane| if (f.heads[lane].poisoned) {
+            try run.rollback(k.exec(), lane, f.heads[lane].pos);
+            try t.expect(try restored(&f, &k, lane)); // the failed wave's partial rows are gone before replay
+        };
         try finishAll(&run, &k, cs, &f);
     }
     try t.checkAllAllocationFailures(t.allocator, allocationCase, .{});
