@@ -10,9 +10,11 @@ const glue = @import("glue.zig");
 const Ref = glue.Ref;
 pub const Matrix = x3.Matrix;
 
-/// Rows a launch takes on the exact lane: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
-pub const max_rows = 256;
-/// The vocab head and exact experts keep their 16-row scratch, which already covers every served call.
+/// Rows a launch of the exact routed experts takes: 1-16 rows bit-equal per row, the most `experts.check` admits.
+pub const max_rows = 16;
+/// Rows a dense or gate/up launch takes: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
+pub const dense_max_rows = 256;
+/// The vocab head keeps its 16-row scratch.
 pub const head_max_rows = 16;
 pub const xe_max_rows = 16;
 /// Ungrouped row threshold on the fast EXL3 MoE lane (18 rows = 108 slots at topk=6).
@@ -109,10 +111,10 @@ pub fn check(c: *const Config) !void {
     if (c.o_groups > max_groups) return error.UnsupportedShape;
     var buf: [11][2]usize = undefined;
     for (shapes(c, &buf), 0..) |s, i| {
-        const cap: usize = if (i == 9) head_max_rows else max_rows;
+        const cap: usize = if (i == 9) head_max_rows else dense_max_rows;
         _ = try x3.scratchBytes(s[0], s[1], cap);
     }
-    _ = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
+    _ = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, dense_max_rows);
 }
 
 /// wo_a's groups an EXL3 pack may hold (the release has 8).
@@ -124,10 +126,10 @@ pub fn scratchBytes(c: *const Config) !usize {
     var most: usize = 0;
     var buf: [11][2]usize = undefined;
     for (shapes(c, &buf), 0..) |s, i| {
-        const cap: usize = if (i == 9) head_max_rows else max_rows; // shapes() tenth entry is the vocab head
+        const cap: usize = if (i == 9) head_max_rows else dense_max_rows; // shapes() tenth entry is the vocab head
         most = @max(most, try x3.scratchBytes(s[0], s[1], cap));
     }
-    const gu = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
+    const gu = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, dense_max_rows);
     const call: xe.Call = .{
         .rows = xe_max_rows,
         .k = c.hidden,
@@ -150,7 +152,7 @@ fn at(r: Ref, bytes: usize) Ref {
 
 /// Rows per launch that fit the scratch: the request, capped at 256 normally and 16 for the wide vocab head.
 fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
-    const cap = @min(rows, max_rows);
+    const cap = @min(rows, dense_max_rows);
     const head_cap = @min(rows, head_max_rows);
     if (try x3.scratchBytes(k, n, cap) <= scratch_bytes) return cap;
     if (try x3.scratchBytes(k, n, head_cap) <= scratch_bytes) return head_cap;
@@ -173,8 +175,8 @@ pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref
 /// The shared expert's w1 and w3 on x [rows][k], its clamped SwiGLU into y and that SwiGLU's act_quant into yq.
 pub fn gateUp(p: *const Pipes, e: mtl.ComputeEncoder, w1: Matrix, w3: Matrix, in: Ref, y: Ref, yq: Ref, rows: u32, limit: f32, scratch: Ref) !void {
     var r: u32 = 0;
-    while (r < rows) : (r += max_rows) {
-        const n = @min(max_rows, rows - r);
+    while (r < rows) : (r += dense_max_rows) {
+        const n = @min(dense_max_rows, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = w1.k, .y_stride = w1.n };
         const yo = r * w1.n * 2;
         try x3.gate_up.encode(&p.proj, &p.gate_up, e, w1, w3, view(at(in, r * w1.k * 2)), view(at(y, yo)), view(at(yq, yo)), view(scratch), rs, limit);
@@ -319,12 +321,14 @@ test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
     const c: Config = .{};
     const bytes = try scratchBytes(&c);
     try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
+    try std.testing.expectEqual(@as(u32, xe_max_rows), max_rows);
+    try std.testing.expectEqual(@as(u32, 256), dense_max_rows);
     try std.testing.expect(bytes < 40 * 1024 * 1024);
-    try std.testing.expect(bytes < try x3.scratchBytes(c.hidden, c.vocab, max_rows));
-    try std.testing.expectEqual(max_rows, try chunkRows(c.hidden, c.expert_width, max_rows, bytes));
-    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, max_rows, bytes));
+    try std.testing.expect(bytes < try x3.scratchBytes(c.hidden, c.vocab, dense_max_rows));
+    try std.testing.expectEqual(dense_max_rows, try chunkRows(c.hidden, c.expert_width, dense_max_rows, bytes));
+    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, dense_max_rows, bytes));
     const one_row = try x3.scratchBytes(c.hidden, c.vocab, 1);
     try std.testing.expectEqual(@as(u32, 1), try chunkRows(c.hidden, c.vocab, 1, one_row));
     try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, 32, try x3.scratchBytes(c.hidden, c.vocab, 16)));
-    try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, max_rows, 0));
+    try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, dense_max_rows, 0));
 }
