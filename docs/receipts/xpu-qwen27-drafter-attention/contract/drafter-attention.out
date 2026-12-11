@@ -1,0 +1,3 @@
+SUMMARY drafter-served: 50 cells dscore4+dchain_s byte-equal to dattn on three repeats; NaN key 12/12 equal
+SUMMARY drafter-blocks: 6 cells of 2 and 3 blocks byte-equal to dattn on three repeats; swapped caches and the dropped context start red
+SUMMARY drafter-attention: 50 cells byte-equal on five repeats; 50 dropped-key controls red

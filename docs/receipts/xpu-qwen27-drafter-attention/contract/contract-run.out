@@ -1,0 +1,400 @@
+error: module build: Size of SLM (163840) larger than available (131072)
+
+PASS nonfinite xpu add_rmsnorm (the normed row, fp16): 5122 non-finite and 20478 finite outputs match the float64 classes
+PASS repeat xpu add_rmsnorm (the normed row, fp16): five runs byte-identical (10240 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu add_rmsnorm (the normed row, fp16): 8 shapes within the float64 bound (worst 0.941 of the bound), 0 edges refused by the kernel
+PASS sums xpu add_rmsnorm (the normed row, fp16): within its bound at k 5120; fp16 sums would miss 120x, bf16 0.6x (a 16-bit output follows the sum of squares as ss^-1/2: a bf16 sum's error is a few output ulps; fp16's overflowing sums give 0, which the bound's residual roundings put at 120x)
+PASS nonfinite xpu add_rmsnorm (the residual in place, fp32): 3 non-finite and 25597 finite outputs match the float64 classes
+PASS repeat xpu add_rmsnorm (the residual in place, fp32): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu add_rmsnorm (the residual in place, fp32): 8 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums xpu add_rmsnorm (the residual in place, fp32): declares none sums
+PASS nonfinite xpu add_rmsnorm_dec (the normed row, fp16): 5122 non-finite and 20478 finite outputs match the float64 classes
+PASS repeat xpu add_rmsnorm_dec (the normed row, fp16): five runs byte-identical (10240 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu add_rmsnorm_dec (the normed row, fp16): 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums xpu add_rmsnorm_dec (the normed row, fp16): within its bound at k 5120; fp16 sums would miss 120x, bf16 0.5x (a 16-bit output follows the sum of squares as ss^-1/2: a bf16 sum's error is a few output ulps; fp16's overflowing sums give 0, which the bound's residual roundings put at 120x)
+PASS nonfinite xpu add_rmsnorm_dec (the residual in place, fp32): 3 non-finite and 25597 finite outputs match the float64 classes
+PASS repeat xpu add_rmsnorm_dec (the residual in place, fp32): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu add_rmsnorm_dec (the residual in place, fp32): 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums xpu add_rmsnorm_dec (the residual in place, fp32): declares none sums
+PASS nonfinite xpu gated_norm (the gated row, fp16): 130 non-finite and 30590 finite outputs match the float64 classes
+PASS repeat xpu gated_norm (the gated row, fp16): five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu gated_norm (the gated row, fp16): 5 shapes within the float64 bound (worst 0.926 of the bound), 0 edges refused by the kernel
+PASS sums xpu gated_norm (the gated row, fp16): within its bound at k 6144; fp16 sums would miss 120x, bf16 0.1x (a 16-bit output follows the sum of squares as ss^-1/2: a bf16 sum's error is a few output ulps; fp16's overflowing sums give 0, which the bound's residual roundings put at 120x)
+PASS nonfinite xpu swiglu (the activation, fp16): 4 non-finite and 87036 finite outputs match the float64 classes
+PASS repeat xpu swiglu (the activation, fp16): five runs byte-identical (34816 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu swiglu (the activation, fp16): 5 shapes within the float64 bound (worst 0.933 of the bound), 0 edges refused by the kernel
+N/A  sums xpu swiglu (the activation, fp16): declares none sums
+PASS nonfinite xpu swiglu (the row sums, fp16): 4 non-finite and 1356 finite outputs match the float64 classes
+PASS repeat xpu swiglu (the row sums, fp16): five runs byte-identical (544 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu swiglu (the row sums, fp16): 5 shapes within the float64 bound (worst 0.996 of the bound), 0 edges refused by the kernel
+PASS sums xpu swiglu (the row sums, fp16): within its bound at k 17408; fp16 sums would miss 0x, bf16 0.0x (the f16 output's own rounding is 2^-11 of the value, and a f16 sum's error over a group of 64 is a few of those ulps, so its miss stays under the 100x the gate asks)
+PASS nonfinite xpu argmax (the pick): the stated rule holds: a NaN compares false, so it is skipped; the pick is the largest value above -Inf, the lowest index on a tie, and 0x7fffffff when no value compares above -Inf (a row of NaNs, or of -Inf)
+PASS repeat xpu argmax (the pick): five runs byte-identical (4 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu argmax (the pick): 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums xpu argmax (the pick): declares none sums
+PASS nonfinite xpu top-k (the candidates): the stated rule holds: a row holding a NaN or an infinity anywhere raises the flag, whatever the candidates hold; else the flag is clear and the K candidates are the K largest values, the lower id first at a tie, signed zeros equal
+PASS repeat xpu top-k (the candidates): five runs byte-identical (528 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu top-k (the candidates): 14 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums xpu top-k (the candidates): declares none sums
+FAIL shapes control: top-k merge breaking ties the wrong way: at 1x248320x20: row 0 candidate 0 is 15.875 at id 247086, the rule gives 15.875 at id 271
+CONTROL control: top-k merge breaking ties the wrong way: red at shapes, as planted
+FAIL nonfinite control: top-k flag read off the candidates only: row 0 flag 0 where the row holds a value that is not finite
+CONTROL control: top-k flag read off the candidates only: red at nonfinite, as planted
+PASS nonfinite xpu embed (the gathered row, fp32): the stated rule holds: a NaN stays a NaN, an infinity stays an infinity, and a finite value rounds once to bf16, to nearest even, as glue.cl's embed stores it
+PASS repeat xpu embed (the gathered row, fp32): five runs byte-identical (20480 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu embed (the gathered row, fp32): 9 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums xpu embed (the gathered row, fp32): declares none sums
+PASS nonfinite tp2_allreduce_f16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp2_allreduce_f16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp2_allreduce_f16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp2_allreduce_f16: within its bound at k 2; fp16 sums would miss 0x, bf16 8.0x (two fp16 inputs sum once directly to fp16 without an intermediate narrowing loss)
+PASS nonfinite tp4_allreduce_f16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp4_allreduce_f16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp4_allreduce_f16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp4_allreduce_f16: exact sums at k 4, where fp16 sums would miss by infx and bf16 by 2048x
+PASS nonfinite tp2_rs_f16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp2_rs_f16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp2_rs_f16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp2_rs_f16: within its bound at k 2; fp16 sums would miss 0x, bf16 8.0x (two fp16 inputs sum once directly to fp16 without an intermediate narrowing loss)
+PASS nonfinite tp4_rs_f16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp4_rs_f16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp4_rs_f16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp4_rs_f16: exact sums at k 4, where fp16 sums would miss by infx and bf16 by 2048x
+PASS nonfinite tp2_allreduce_bf16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp2_allreduce_bf16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp2_allreduce_bf16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp2_allreduce_bf16: within its bound at k 2; fp16 sums would miss infx, bf16 0.0x (two bf16 inputs sum once directly to bf16, while fp16 sums overflow at 65536)
+PASS nonfinite tp4_allreduce_bf16: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp4_allreduce_bf16: five runs byte-identical (8 bytes), inputs and guards untouched, no overlap
+PASS shapes tp4_allreduce_bf16: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp4_allreduce_bf16: exact sums at k 4, where fp16 sums would miss by infx and bf16 by 256x
+PASS nonfinite tp2_allreduce_f32: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp2_allreduce_f32: five runs byte-identical (16 bytes), inputs and guards untouched, no overlap
+PASS shapes tp2_allreduce_f32: 5 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums tp2_allreduce_f32: exact sums at k 2, where fp16 sums would miss by infx and bf16 by 65281x
+PASS nonfinite tp4_allreduce_f32: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp4_allreduce_f32: five runs byte-identical (16 bytes), inputs and guards untouched, no overlap
+PASS shapes tp4_allreduce_f32: 5 shapes within the float64 bound (worst 0.500 of the bound), 0 edges refused by the kernel
+PASS sums tp4_allreduce_f32: exact sums at k 4, where fp16 sums would miss by infx and bf16 by 16777216x
+PASS nonfinite tp4_rs_f32: 4 non-finite and 16 finite outputs match the float64 classes
+PASS repeat tp4_rs_f32: five runs byte-identical (16 bytes), inputs and guards untouched, no overlap
+PASS shapes tp4_rs_f32: 5 shapes within the float64 bound (worst 0.559 of the bound), 0 edges refused by the kernel
+PASS sums tp4_rs_f32: exact sums at k 4, where fp16 sums would miss by infx and bf16 by 16777216x
+PASS nonfinite xpu attn_decode + attn_merge (bf16 cache, tree): 1114 non-finite and 29606 finite outputs match the float64 classes
+PASS repeat xpu attn_decode + attn_merge (bf16 cache, tree): five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu attn_decode + attn_merge (bf16 cache, tree): 20 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums xpu attn_decode + attn_merge (bf16 cache, tree): exact sums at k 32770, where fp16 sums would miss by infx and bf16 by 256x
+PASS nonfinite xpu attn_decode1: attn_decode for one bf16 stream at TP 1: 1114 non-finite and 29606 finite outputs match the float64 classes
+PASS repeat xpu attn_decode1: attn_decode for one bf16 stream at TP 1: five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu attn_decode1: attn_decode for one bf16 stream at TP 1: 20 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums xpu attn_decode1: attn_decode for one bf16 stream at TP 1: exact sums at k 32770, where fp16 sums would miss by infx and bf16 by 256x
+FAIL shapes control: xpu attention merge losing its last slice: at 1x6144x33 its bytes differ from upstream 1a5644892 attn_decode + attn_merge's from byte 0
+CONTROL control: xpu attention merge losing its last slice: red at shapes, as planted
+FAIL shapes control: xpu attn_decode launched on the old (slices, heads, rows) grid: at 16x6144x33 its bytes differ from upstream 1a5644892 attn_decode + attn_merge's from byte 24576
+CONTROL control: xpu attn_decode launched on the old (slices, heads, rows) grid: red at shapes, as planted
+FAIL shapes control: xpu attn_decode whose exponential vector holds the scores in lanes 0 to 7 only: at 1x6144x33 its bytes differ from upstream 1a5644892 attn_decode + attn_merge's from byte 0
+CONTROL control: xpu attn_decode whose exponential vector holds the scores in lanes 0 to 7 only: red at shapes, as planted
+PASS nonfinite xpu attn_pref + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, bf16 cache, tree): 1114 non-finite and 29606 finite outputs match the float64 classes
+PASS repeat xpu attn_pref + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, bf16 cache, tree): five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu attn_pref + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, bf16 cache, tree): 15 shapes within the float64 bound (worst 0.072 of the bound), 0 edges refused by the kernel
+PASS sums xpu attn_pref + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, bf16 cache, tree): exact sums at k 32769, where fp16 sums would miss by infx and bf16 by 256x
+PASS nonfinite xpu attn_pref8 + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, int8 cache, tree): 8704 non-finite and 22016 finite outputs match the float64 classes
+PASS repeat xpu attn_pref8 + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, int8 cache, tree): five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu attn_pref8 + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, int8 cache, tree): 15 shapes within the float64 bound (worst 0.045 of the bound), 0 edges refused by the kernel
+PASS sums xpu attn_pref8 + attn_tail + attn_merge2 (XPU_ATTN_PREF=128, int8 cache, tree): exact sums at k 32769, where fp16 sums would miss by infx and bf16 by 256x
+FAIL shapes control: xpu prefix attention dropping its last chunk: at 1x6144x1041 output 0 is 1.165771e-2 where float64 gives 5.655929e-3: 1.41 of its bound
+CONTROL control: xpu prefix attention dropping its last chunk: red at shapes, as planted
+FAIL shapes control: xpu prefix attention dropping its last chunk: at 1x6144x1041 output 0 is -4.760742e-2 where float64 gives -3.845489e-2: 1.25 of its bound
+CONTROL control: xpu prefix attention dropping its last chunk: red at shapes, as planted
+FAIL shapes control: xpu attn_tail from key 0, without its prefix base: at 1x6144x1041 output 0 is 8.678436e-5 where float64 gives 3.171489e-2: 7.42 of its bound
+CONTROL control: xpu attn_tail from key 0, without its prefix base: red at shapes, as planted
+FAIL shapes control: xpu attn_tail from key 0, without its prefix base: at 1x6144x1041 output 2 is -2.990723e-2 where float64 gives -3.736557e-2: 1.03 of its bound
+CONTROL control: xpu attn_tail from key 0, without its prefix base: red at shapes, as planted
+PASS nonfinite xpu attn_merge (16 subgroups a head): 516 non-finite and 30204 finite outputs match the float64 classes
+PASS repeat xpu attn_merge (16 subgroups a head): five runs byte-identical (12288 bytes), inputs and guards untouched, no overlap
+PASS shapes xpu attn_merge (16 subgroups a head): 21 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums xpu attn_merge (16 subgroups a head): exact sums at k 131073, where fp16 sums would miss by infx and bf16 by 256x
+FAIL shapes control: xpu attn_merge launched on the one-subgroup-a-head grid: at 1x6144x33 its bytes differ from the attn_merge of 8a7838a65's from byte 768
+CONTROL control: xpu attn_merge launched on the one-subgroup-a-head grid: red at shapes, as planted
+FAIL shapes control: xpu attn_merge weighing past its last slice: at 1x6144x33 its bytes differ from the attn_merge of 8a7838a65's from byte 2
+CONTROL control: xpu attn_merge weighing past its last slice: red at shapes, as planted
+PASS nonfinite QSA owner ordered block selection: the stated rule holds: scores use their monotonic IEEE bit keys, ties retain source block order
+PASS repeat QSA owner ordered block selection: five runs byte-identical (525824 bytes), inputs and guards untouched, no overlap
+PASS shapes QSA owner ordered block selection: 6 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums QSA owner ordered block selection: declares none sums
+FAIL shapes QSA selector one token behind: at 64x2047x0: block order, key count, sparse flag or unused slot differs
+CONTROL QSA selector one token behind: red at shapes, as planted
+PASS nonfinite QSA single-launch SLM top-512 block selection: the stated rule holds: monotonic IEEE bit keys, ties retain source block order
+PASS repeat QSA single-launch SLM top-512 block selection: five runs byte-identical (8216 bytes), inputs and guards untouched, no overlap
+PASS shapes QSA single-launch SLM top-512 block selection: 5 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums QSA single-launch SLM top-512 block selection: declares none sums
+FAIL shapes QSA SLM top-512 selector one token behind: at 1x8192x0: QSA SLM top-512 block order, count, sparse flag or unused slot differs
+CONTROL QSA SLM top-512 selector one token behind: red at shapes, as planted
+PASS nonfinite Flash Next MoE compact 32-pair tiles: the stated rule holds: integer expert indices; nonfinite seed exercises skewed expert histogram
+PASS repeat Flash Next MoE compact 32-pair tiles: five runs byte-identical (72 bytes), inputs and guards untouched, no overlap
+PASS shapes Flash Next MoE compact 32-pair tiles: 7 shapes exact by its own check (worst 0.000 of the bound), 1 edges refused by the kernel
+N/A  sums Flash Next MoE compact 32-pair tiles: declares none sums
+FAIL shapes Flash Next MoE compact one row short: at 2x256x0: fn_moe_compact EXP_GRP tile offsets or N_ACT counts differ from serial prefix sum
+CONTROL Flash Next MoE compact one row short: red at shapes, as planted
+PASS nonfinite Qwen4 split columns: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat Qwen4 split columns: five runs byte-identical (1024 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 split columns: 14 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Qwen4 split columns: declares none sums
+FAIL shapes Qwen4 split columns with last work-group dropped: at 15x1024x1: column bytes changed
+CONTROL Qwen4 split columns with last work-group dropped: red at shapes, as planted
+PASS nonfinite Qwen4 paired MoE combine: 3 non-finite and 20477 finite outputs match the float64 classes
+PASS repeat Qwen4 paired MoE combine: five runs byte-identical (16384 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 paired MoE combine: 6 shapes within the float64 bound (worst 0.624 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 paired MoE combine: exact sums at k 8, where fp16 sums would miss by infx and bf16 by 8388608x
+FAIL shapes Qwen4 paired MoE with exchanged quarters: at 1x2048x8 output 0 is -1.123257e0 where float64 gives 8.471021e-2: 1271616.86 of its bound
+CONTROL Qwen4 paired MoE with exchanged quarters: red at shapes, as planted
+PASS nonfinite Qwen4 W8A16 routed down, decode: 8192 non-finite and 2048 finite outputs match the float64 classes
+PASS repeat Qwen4 W8A16 routed down, decode: five runs byte-identical (32768 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 W8A16 routed down, decode: 4 shapes within the float64 bound (worst 0.002 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 W8A16 routed down, decode: exact sums at k 512, where fp16 sums would miss by infx and bf16 by 13107200x
+PASS nonfinite Qwen4 W8A16 routed down, prompt: 8192 non-finite and 8192 finite outputs match the float64 classes
+PASS repeat Qwen4 W8A16 routed down, prompt: five runs byte-identical (139264 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 W8A16 routed down, prompt: 6 shapes within the float64 bound (worst 0.002 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 W8A16 routed down, prompt: exact sums at k 512, where fp16 sums would miss by infx and bf16 by 15728640x
+FAIL shapes Qwen4 W8A16 routed down with swapped block scales: at 4x2048x512 output 0 is -1.579982e2 where float64 gives -1.474116e2: 111.06 of its bound
+CONTROL Qwen4 W8A16 routed down with swapped block scales: red at shapes, as planted
+PASS nonfinite Qwen4 W8A16 routed gate/up, decode: 2048 non-finite and 512 finite outputs match the float64 classes
+PASS repeat Qwen4 W8A16 routed gate/up, decode: five runs byte-identical (4096 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 W8A16 routed gate/up, decode: 4 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 W8A16 routed gate/up, decode: exact sums at k 2048, where fp16 sums would miss by infx and bf16 by 419x
+PASS nonfinite Qwen4 W8A16 routed gate/up, prompt: 2048 non-finite and 2048 finite outputs match the float64 classes
+PASS repeat Qwen4 W8A16 routed gate/up, prompt: five runs byte-identical (17408 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 W8A16 routed gate/up, prompt: 6 shapes within the float64 bound (worst 0.155 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 W8A16 routed gate/up, prompt: exact sums at k 2048, where fp16 sums would miss by infx and bf16 by 521x
+FAIL shapes Qwen4 W8A16 routed gate/up with swapped block scales: at 4x512x2048 output 118 is 2.768896e6 where float64 gives 2.637824e6: 1.32 of its bound
+CONTROL Qwen4 W8A16 routed gate/up with swapped block scales: red at shapes, as planted
+PASS nonfinite Flash Next fused GDN step (R=1): the stated rule holds: exact bit-for-bit replacement of fn_gdn_front + fn_gdn_rows + fn_gdn_norm + fn_shift_window
+PASS repeat Flash Next fused GDN step (R=1): five runs byte-identical (263168 bytes), inputs and guards untouched, no overlap
+PASS shapes Flash Next fused GDN step (R=1): 2 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Flash Next fused GDN step (R=1): declares none sums
+PASS nonfinite Flash Next fused GDN step (R=2..16): the stated rule holds: exact bit-for-bit replacement of fn_gdn_front + fn_gdn_rows + fn_gdn_norm + fn_shift_window
+PASS repeat Flash Next fused GDN step (R=2..16): five runs byte-identical (266240 bytes), inputs and guards untouched, no overlap
+PASS shapes Flash Next fused GDN step (R=2..16): 5 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Flash Next fused GDN step (R=2..16): declares none sums
+FAIL shapes Flash Next fused GDN step skipping conv shift: at 4x2x128: fused GDN conv window differs from stock
+CONTROL Flash Next fused GDN step skipping conv shift: red at shapes, as planted
+PASS nonfinite inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (sliding layers: window 1,024, 128-key chunks): 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (sliding layers: window 1,024, 128-key chunks): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (sliding layers: window 1,024, 128-key chunks): 22 shapes within the float64 bound (worst 0.618 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (sliding layers: window 1,024, 128-key chunks): exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (global layers: 256-key chunks): 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (global layers: 256-key chunks): five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (global layers: 256-key chunks): 19 shapes within the float64 bound (worst 0.639 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_attn, ink2_attn_pq + ink2_merge (global layers: 256-key chunks): exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn sliding layers against the frozen ink-xpu-baseline kernels: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn sliding layers against the frozen ink-xpu-baseline kernels: five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn sliding layers against the frozen ink-xpu-baseline kernels: 22 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn sliding layers against the frozen ink-xpu-baseline kernels: exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn global layers against the frozen ink-xpu-baseline kernels: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn global layers against the frozen ink-xpu-baseline kernels: five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn global layers against the frozen ink-xpu-baseline kernels: 19 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn global layers against the frozen ink-xpu-baseline kernels: exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn sliding verify rows and prompt windows against one-row decode: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn sliding verify rows and prompt windows against one-row decode: five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn sliding verify rows and prompt windows against one-row decode: 22 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn sliding verify rows and prompt windows against one-row decode: exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn global verify rows and prompt windows against one-row decode: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn global verify rows and prompt windows against one-row decode: five runs byte-identical (49152 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn global verify rows and prompt windows against one-row decode: 19 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn global verify rows and prompt windows against one-row decode: exact sums at k 1048576, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn sliding: three streams' rows and caches in one launch: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn sliding: three streams' rows and caches in one launch: five runs byte-identical (55296 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn sliding: three streams' rows and caches in one launch: 8 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 1 edges refused by the kernel
+PASS sums inkling2 xpu attn sliding: three streams' rows and caches in one launch: exact sums at k 20000, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn global: three streams' rows and caches in one launch: 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn global: three streams' rows and caches in one launch: five runs byte-identical (55296 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn global: three streams' rows and caches in one launch: 9 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 1 edges refused by the kernel
+PASS sums inkling2 xpu attn global: three streams' rows and caches in one launch: exact sums at k 300000, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn sliding rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn sliding rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): five runs byte-identical (98304 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn sliding rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): 8 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn sliding rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): within its bound at k 64; fp16 sums would miss infx, bf16 infx (64 keys of gate 4's values, whose sums are exact in any order: held to the bit; the 1M-key registrations prove fp32)
+PASS nonfinite inkling2 xpu attn global rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): 3328 non-finite and 21248 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn global rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): five runs byte-identical (98304 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn global rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): 8 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn global rows at bf16 P's own bits (q 0, no sink, gate 1, integer v): within its bound at k 64; fp16 sums would miss infx, bf16 infx (64 keys of gate 4's values, whose sums are exact in any order: held to the bit; the 1M-key registrations prove fp32)
+FAIL shapes control: inkling2 xpu attn rows with P cut to bf16 by truncation instead of rounded to nearest even: at 16x3072x64 output 1 is 5.546875e-1 where float64 gives 5.625000e-1: inf of its bound
+CONTROL control: inkling2 xpu attn rows with P cut to bf16 by truncation instead of rounded to nearest even: red at shapes, as planted
+FAIL shapes control: inkling2 xpu attn global rows with a tile's 16-key blocks summed last to first in P.V: at 5x3072x1023 its bytes differ from ink-xpu-baseline's ink2_attn, ink2_attn_pq and ink2_merge (KV8 off), frozen in contract_inkling2_upstream.cl's from byte 12378
+CONTROL control: inkling2 xpu attn global rows with a tile's 16-key blocks summed last to first in P.V: red at shapes, as planted
+FAIL shapes control: inkling2 xpu attn global rows folded in 1,024-key chunks instead of 256: at 8x3072x1100 its bytes differ from ink-xpu-baseline's ink2_attn, ink2_attn_pq and ink2_merge (KV8 off), frozen in contract_inkling2_upstream.cl's from byte 60
+CONTROL control: inkling2 xpu attn global rows folded in 1,024-key chunks instead of 256: red at shapes, as planted
+FAIL shapes control: inkling2 xpu attn sliding rows merged without their sink: at 8x3072x2048 output 0 is -1.298828e-1 where float64 gives -1.990957e-11: 685054321082.83 of its bound
+CONTROL control: inkling2 xpu attn sliding rows merged without their sink: red at shapes, as planted
+FAIL shapes control: inkling2 xpu attn global rows merged without their gate: at 8x3072x1100 output 0 is -1.125000e0 where float64 gives -2.113614e-1: 312.38 of its bound
+CONTROL control: inkling2 xpu attn global rows merged without their gate: red at shapes, as planted
+PASS nonfinite inkling2 xpu attn ink2_prep sliding (q, rel, k, v rows into the 3,072-slot ring): the stated rule holds: a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as zeros and makes its key row NaN, so a masked key never meets a NaN value
+PASS repeat inkling2 xpu attn ink2_prep sliding (q, rel, k, v rows into the 3,072-slot ring): five runs byte-identical (25276416 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_prep sliding (q, rel, k, v rows into the 3,072-slot ring): 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_prep sliding (q, rel, k, v rows into the 3,072-slot ring): within its bound at k 1048576; fp16 sums would miss infx, bf16 infx (a head's sum of squares only scales it: a bf16 sum's error stays under the bf16 output's rounding)
+PASS nonfinite inkling2 xpu attn ink2_prep global (q, rel scaled by tau; k, v into a 4,096-slot ring): the stated rule holds: a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as zeros and makes its key row NaN, so a masked key never meets a NaN value
+PASS repeat inkling2 xpu attn ink2_prep global (q, rel scaled by tau; k, v into a 4,096-slot ring): five runs byte-identical (33665024 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_prep global (q, rel scaled by tau; k, v into a 4,096-slot ring): 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_prep global (q, rel scaled by tau; k, v into a 4,096-slot ring): within its bound at k 1048576; fp16 sums would miss infx, bf16 infx (a head's sum of squares only scales it: a bf16 sum's error stays under the bf16 output's rounding)
+PASS nonfinite inkling2 xpu attn ink2_prep sliding against the frozen ink-xpu-baseline kernel: the stated rule holds: a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as zeros and makes its key row NaN, so a masked key never meets a NaN value
+PASS repeat inkling2 xpu attn ink2_prep sliding against the frozen ink-xpu-baseline kernel: five runs byte-identical (25276416 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_prep sliding against the frozen ink-xpu-baseline kernel: 7 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_prep sliding against the frozen ink-xpu-baseline kernel: within its bound at k 1048576; fp16 sums would miss infx, bf16 infx (a head's sum of squares only scales it: a bf16 sum's error stays under the bf16 output's rounding)
+PASS nonfinite inkling2 xpu attn ink2_prep global against the frozen ink-xpu-baseline kernel: the stated rule holds: a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as zeros and makes its key row NaN, so a masked key never meets a NaN value
+PASS repeat inkling2 xpu attn ink2_prep global against the frozen ink-xpu-baseline kernel: five runs byte-identical (33665024 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_prep global against the frozen ink-xpu-baseline kernel: 7 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_prep global against the frozen ink-xpu-baseline kernel: within its bound at k 1048576; fp16 sums would miss infx, bf16 infx (a head's sum of squares only scales it: a bf16 sum's error stays under the bf16 output's rounding)
+PASS nonfinite inkling2 xpu attn ink2_prep global: three streams' rows and caches in one launch: the stated rule holds: a NaN in a q, k or rel head stays NaN and leaves the head's other values unclipped (fminf(NaN, 1) is 1, where transformers' clamp gives NaN); an infinity makes its head 0 and itself NaN; a non-finite v row is stored as zeros and makes its key row NaN, so a masked key never meets a NaN value
+PASS repeat inkling2 xpu attn ink2_prep global: three streams' rows and caches in one launch: five runs byte-identical (50442240 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_prep global: three streams' rows and caches in one launch: 3 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_prep global: three streams' rows and caches in one launch: within its bound at k 1048576; fp16 sums would miss infx, bf16 infx (a head's sum of squares only scales it: a bf16 sum's error stays under the bf16 output's rounding)
+FAIL shapes inkling2 xpu attn ink2_prep sliding with 1 / native sqrt for rsqrt in the value norm: at 128x3072x1048576: output 10533567 is 1.6171875e0 where the card's arithmetic on the host gives 1.609375e0
+CONTROL inkling2 xpu attn ink2_prep sliding with 1 / native sqrt for rsqrt in the value norm: red at shapes, as planted
+FAIL shapes inkling2 xpu attn ink2_prep sliding with the native sqrt in the clip: at 128x3072x1048576: output 259637 is -1.1953125e0 where the card's arithmetic on the host gives -1.1875e0
+CONTROL inkling2 xpu attn ink2_prep sliding with the native sqrt in the clip: red at shapes, as planted
+PASS nonfinite inkling2 xpu attn ink2_rel_table (bf16 bias of each (row, head) at distances 0..1023): 3072 non-finite and 193536 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn ink2_rel_table (bf16 bias of each (row, head) at distances 0..1023): five runs byte-identical (786432 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_rel_table (bf16 bias of each (row, head) at distances 0..1023): 4 shapes within the float64 bound (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_rel_table (bf16 bias of each (row, head) at distances 0..1023): exact sums at k 16, where fp16 sums would miss by infx and bf16 by infx
+PASS nonfinite inkling2 xpu attn ink2_rel_table against the frozen ink-xpu-baseline kernel: 3072 non-finite and 193536 finite outputs match the float64 classes
+PASS repeat inkling2 xpu attn ink2_rel_table against the frozen ink-xpu-baseline kernel: five runs byte-identical (786432 bytes), inputs and guards untouched, no overlap
+PASS shapes inkling2 xpu attn ink2_rel_table against the frozen ink-xpu-baseline kernel: 4 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums inkling2 xpu attn ink2_rel_table against the frozen ink-xpu-baseline kernel: exact sums at k 16, where fp16 sums would miss by infx and bf16 by infx
+FAIL shapes inkling2 xpu attn ink2_rel_table with one output a bf16 step off: at 16x24576x16 output 0 is -7.031250e0 where float64 gives -7.000000e0: inf of its bound
+CONTROL inkling2 xpu attn ink2_rel_table with one output a bf16 step off: red at shapes, as planted
+PASS nonfinite Ultra dense BF16 store: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat Ultra dense BF16 store: five runs byte-identical (514 bytes), inputs and guards untouched, no overlap
+PASS shapes Ultra dense BF16 store: 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Ultra dense BF16 store: declares none sums
+FAIL shapes Ultra dense BF16 shifted weights: at 1x257x2048: projected value differs from the signed-column oracle
+CONTROL Ultra dense BF16 shifted weights: red at shapes, as planted
+PASS nonfinite Ultra dense FP32 store: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat Ultra dense FP32 store: five runs byte-identical (1028 bytes), inputs and guards untouched, no overlap
+PASS shapes Ultra dense FP32 store: 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Ultra dense FP32 store: declares none sums
+FAIL shapes Ultra dense FP32 shifted weights: at 1x257x2048: projected value differs from the signed-column oracle
+CONTROL Ultra dense FP32 shifted weights: red at shapes, as planted
+PASS nonfinite Ultra hyperconnection down and injection: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat Ultra hyperconnection down and injection: five runs byte-identical (512 bytes), inputs and guards untouched, no overlap
+PASS shapes Ultra hyperconnection down and injection: 7 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Ultra hyperconnection down and injection: declares none sums
+FAIL shapes Ultra hyperconnection down shifted weights: at 1x256x8192: projected value differs from the signed-column oracle
+CONTROL Ultra hyperconnection down shifted weights: red at shapes, as planted
+PASS nonfinite Ultra four-stream hyperconnection mix: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat Ultra four-stream hyperconnection mix: five runs byte-identical (4096 bytes), inputs and guards untouched, no overlap
+PASS shapes Ultra four-stream hyperconnection mix: 5 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums Ultra four-stream hyperconnection mix: declares none sums
+FAIL shapes Ultra four-stream mix shifted weights: at 1x2048x256: projected value differs from the signed-column oracle
+CONTROL Ultra four-stream mix shifted weights: red at shapes, as planted
+PASS nonfinite TFQ Ultra routed and shared BF16 combine: the stated rule holds: outputs equal the float64 reference's bytes
+PASS repeat TFQ Ultra routed and shared BF16 combine: five runs byte-identical (8192 bytes), inputs and guards untouched, no overlap
+PASS shapes TFQ Ultra routed and shared BF16 combine: 6 shapes exact by its own check (worst 0.000 of the bound), 0 edges refused by the kernel
+N/A  sums TFQ Ultra routed and shared BF16 combine: declares none sums
+FAIL shapes TFQ Ultra MoE with shared expert omitted: at 1x2048x8: routed/shared output differs from the rounded BF16 products
+CONTROL TFQ Ultra MoE with shared expert omitted: red at shapes, as planted
+PASS nonfinite Qwen4 prompt GDN two value channels: the stated rule holds: the recurrent state and output keep the old kernel's finite and non-finite values
+PASS repeat Qwen4 prompt GDN two value channels: five runs byte-identical (528384 bytes), inputs and guards untouched, no overlap
+PASS shapes Qwen4 prompt GDN two value channels: 12 shapes bit-equal to the kernel it replaces (worst 0.000 of the bound), 0 edges refused by the kernel
+PASS sums Qwen4 prompt GDN two value channels: exact sums at k 8, where fp16 sums would miss by 4127x and bf16 by 4127x
+FAIL shapes Qwen4 prompt GDN with old value grid: at 1x8x4 its bytes differ from fn_gdn_rows's from byte 128
+CONTROL Qwen4 prompt GDN with old value grid: red at shapes, as planted
+FAIL nonfinite control: fmax row max: 1 of 8 outputs differ in class; first at 0: finite where float64 gives nan
+CONTROL control: fmax row max: red at nonfinite, as planted
+FAIL repeat control: atomic-add row sum: 4 of 4 repeats differ from the first run's bytes, first at byte 0
+CONTROL control: atomic-add row sum: red at repeat, as planted
+FAIL repeat control: row sum writing its input: 4 of 4 repeats differ from the first run's bytes, first at byte 0
+CONTROL control: row sum writing its input: red at repeat, as planted
+FAIL shapes control: row sum losing a tail input: at 8x1x1 output 0 is 0.000000e0 where float64 gives -3.203125e-1: 1864134.22 of its bound
+CONTROL control: row sum losing a tail input: red at shapes, as planted
+FAIL sums control: dot summed in half: 621378.4x over its exact-sum bound at k 4096: not fp32 sums (fp16 would miss 29826162x, bf16 16777216x)
+CONTROL control: dot summed in half: red at sums, as planted
+PASS limits: 79 registered XPU launches against bmg-g31 (4 by declaration, receipts pending), 0 problems
+RED  limits control: 2048 work-items a work-group: red on every card class
+RED  limits control: 200 work-items, not a multiple of sub-group 16: red on every card class
+RED  limits control: 160 KiB of SLM: red on every card class
+RED  limits control: 1024 work-items at 256 GRF: red on every card class
+RED  limits control: sub-group 32 at 256 GRF: red on every card class
+RED  limits control: sub-group 8: red on every card class
+PASS limits live bmg-g31: PCI id 0xe223, 8 EUs a Xe-core, 8 threads an EU, SIMD 16, 32 Xe-cores
+N/A  limits live contract_controls: the driver does not build the image (BuildFailed); gate 5's table holds its limits
+PASS limits live tfq6_unpack_tile: 64 work-items required, sub-group 32 (the kernel's most 32), 0 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live tfq6_a8_prepare: 128 work-items required, sub-group 32 (the kernel's most 32), 1056 SLM bytes, 0 spill bytes, 0 private bytes, 5 arguments
+PASS limits live tfq6_a8_project: 128 work-items required, sub-group 32 (the kernel's most 32), 512 SLM bytes, 0 spill bytes, 0 private bytes, 15 arguments
+PASS limits live tfq6_slot_prepare: 128 work-items required, sub-group 32 (the kernel's most 32), 1056 SLM bytes, 0 spill bytes, 0 private bytes, 9 arguments
+PASS limits live tfq6_slot_project: 128 work-items required, sub-group 32 (the kernel's most 32), 512 SLM bytes, 0 spill bytes, 0 private bytes, 11 arguments
+PASS limits live tfq6_routed_sum: 128 work-items required, sub-group 32 (the kernel's most 32), 0 SLM bytes, 0 spill bytes, 1024 private bytes, 8 arguments
+PASS limits live tfq6_add_shared: 128 work-items required, sub-group 32 (the kernel's most 32), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live fn_hc_writeback_only: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 4 arguments
+PASS limits live fn_rmsnorm_rows: 256 work-items required, sub-group 16 (the kernel's most 16), 1024 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live fn_ple_conv: 512 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live fn_qsa_scores: 256 work-items required, sub-group 16 (the kernel's most 16), 16384 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live fn_qsa_select: 256 work-items required, sub-group 16 (the kernel's most 16), 3104 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live fn_hc_writeback_norm: 256 work-items required, sub-group 16 (the kernel's most 16), 1024 SLM bytes, 0 spill bytes, 64 private bytes, 7 arguments
+PASS limits live fn_ple_gate: 512 work-items required, sub-group 16 (the kernel's most 16), 2048 SLM bytes, 0 spill bytes, 64 private bytes, 8 arguments
+PASS limits live fn_gdn_front: 256 work-items required, sub-group 16 (the kernel's most 16), 1024 SLM bytes, 0 spill bytes, 0 private bytes, 11 arguments
+PASS limits live fn_gdn_rows: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 10 arguments
+PASS limits live fn_gdn_norm: 128 work-items required, sub-group 16 (the kernel's most 16), 512 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live fn_attn_prep: 256 work-items required, sub-group 16 (the kernel's most 16), 1024 SLM bytes, 0 spill bytes, 0 private bytes, 15 arguments
+PASS limits live fn_qsa_pool: 128 work-items required, sub-group 16 (the kernel's most 16), 1024 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live fn_attn_sparse: 128 work-items required, sub-group 16 (the kernel's most 16), 8256 SLM bytes, 0 spill bytes, 0 private bytes, 12 arguments
+PASS limits live fn_attn_merge: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live fn_attn_gate: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 5 arguments
+PASS limits live fn_route_topk: 128 work-items required, sub-group 16 (the kernel's most 16), 64 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live fn_ultra_dense: 64 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live fn_ultra_hc_down: 64 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 5 arguments
+PASS limits live fn_ultra_hc_upmix: 64 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 4 arguments
+PASS limits live fn_moe_up_1: 64 work-items required, sub-group 16 (the kernel's most 16), 512 SLM bytes, 0 spill bytes, 0 private bytes, 10 arguments
+PASS limits live fn_moe_up_dpas: 256 work-items required, sub-group 16 (the kernel's most 16), 8320 SLM bytes, 0 spill bytes, 0 private bytes, 11 arguments
+PASS limits live fn_moe_down_1: 64 work-items required, sub-group 16 (the kernel's most 16), 256 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live fn_moe_down_dpas: 128 work-items required, sub-group 16 (the kernel's most 16), 8192 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live fn_qsa_select: 256 work-items required, sub-group 16 (the kernel's most 16), 3104 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live fn_split_columns: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live fn_moe_combine_pair: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live fn_gdn_rows_prefill: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 10 arguments
+PASS limits live add_rmsnorm: 128 work-items required, sub-group 16 (the kernel's most 16), 10272 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live add_rmsnorm_dec: 512 work-items required, sub-group 16 (the kernel's most 16), 10368 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live gated_norm: 256 work-items required, sub-group 16 (the kernel's most 16), 12288 SLM bytes, 0 spill bytes, 0 private bytes, 12 arguments
+PASS limits live swiglu: 256 work-items required, sub-group 16 (the kernel's most 16), 2048 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live argmax: 256 work-items required, sub-group 16 (the kernel's most 16), 2048 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live topk_part: 256 work-items required, sub-group 16 (the kernel's most 16), 192 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live topk_merge: 256 work-items required, sub-group 16 (the kernel's most 16), 192 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live embed: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live tp2_allreduce_f16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 4 arguments
+PASS limits live tp4_allreduce_f16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live tp2_rs_f16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 5 arguments
+PASS limits live tp4_rs_f16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live tp2_allreduce_bf16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 4 arguments
+PASS limits live tp4_allreduce_bf16: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live tp2_allreduce_f32: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 4 arguments
+PASS limits live tp4_allreduce_f32: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 6 arguments
+PASS limits live tp4_rs_f32: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 7 arguments
+PASS limits live attn_decode: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 13 arguments
+PASS limits live attn_merge: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live upstream attn_decode: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 13 arguments
+PASS limits live upstream attn_merge: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live planted attn_merge dropping last slice: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live planted attn_decode with its exponential vector half filled: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 13 arguments
+PASS limits live upstream standalone attn_merge: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live planted attn_merge weighing past its last slice: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 8 arguments
+PASS limits live attn_pref: 16 work-items required, sub-group 16 (the kernel's most 16), 4096 SLM bytes, 0 spill bytes, 0 private bytes, 12 arguments
+PASS limits live attn_pref8: 16 work-items required, sub-group 16 (the kernel's most 16), 4096 SLM bytes, 4416 spill bytes, 0 private bytes, 13 arguments
+PASS limits live attn_tail: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live attn_merge2: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 13 arguments
+PASS limits live inkling2 ink2_prep: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 20 arguments
+PASS limits live inkling2 ink2_rel_table: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live inkling2 ink2_attn: 128 work-items required, sub-group 16 (the kernel's most 16), 6144 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live inkling2 ink2_attn_pq: 128 work-items required, sub-group 16 (the kernel's most 16), 28672 SLM bytes, 0 spill bytes, 0 private bytes, 15 arguments
+PASS limits live inkling2 ink2_merge: 128 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 10 arguments
+PASS limits live inkling2 upstream ink2_prep: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 20 arguments
+PASS limits live inkling2 upstream ink2_rel_table: 256 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live inkling2 upstream ink2_attn: 128 work-items required, sub-group 16 (the kernel's most 16), 6144 SLM bytes, 0 spill bytes, 0 private bytes, 17 arguments
+PASS limits live inkling2 upstream ink2_attn_pq: 128 work-items required, sub-group 16 (the kernel's most 16), 28672 SLM bytes, 0 spill bytes, 0 private bytes, 18 arguments
+PASS limits live inkling2 upstream ink2_merge: 128 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 10 arguments
+PASS limits live inkling2 planted ink2_attn with P cut to bf16 by truncation: 128 work-items required, sub-group 16 (the kernel's most 16), 6144 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live inkling2 planted ink2_attn summing a tile's 16-key blocks last to first: 128 work-items required, sub-group 16 (the kernel's most 16), 6144 SLM bytes, 0 spill bytes, 0 private bytes, 14 arguments
+PASS limits live contract probe log: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live contract probe rsqrt: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 3 arguments
+PASS limits live inkling2 planted ink2_prep with the value norm taking 1 / native sqrt for rsqrt: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 20 arguments
+PASS limits live inkling2 planted ink2_prep with the clip taking the native sqrt: 16 work-items required, sub-group 16 (the kernel's most 16), 0 SLM bytes, 0 spill bytes, 0 private bytes, 20 arguments
+RED  limits live control: sub-group 8: declared only, ocloc does not build it for this device: control: sub-group 8 on bmg-g31: sub-group 8, the device runs { 16, 32 }
+SUMMARY bmg-g31 0xe223 58 kernels: 58 pass gates 1-4, 0 fail, 0 known findings; 38 controls: 38 red as planted, 0 missed; 0 limit problems; gates 113240 ms, limits 0 ms

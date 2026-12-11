@@ -1,0 +1,41 @@
+test-draft-xpu-host
++- run test 38 pass, 2 fail (40 total)
+error: 'xpu_dflash2_test.test.draft sources: a lone XPU DFlash2 prefill keeps the last WIN prompt rows after every chunk' failed:
+       expected 0, found 1024
+       <zig>/lib/std/testing.zig:93:17: 0x1388424 in expectEqualInner__func_983 (std.zig)
+                       return error.TestExpectedEqual;
+                       ^
+       <zig>/lib/std/testing.zig:57:5: 0x1d77c7c in expectEqual (draft_sources_xpu_test.zig)
+           return expectEqualInner(T, expected, actual);
+           ^
+       <worktree>/zig/src/native/xpu_dflash2_test.zig:559:9: 0x1d77cef in test.draft sources: a lone XPU DFlash2 prefill keeps the last WIN prompt rows after every chunk (draft_sources_xpu_test.zig)
+               try std.testing.expectEqual(len -| M.WIN, r.fake.starts[0]); // a chunk that skips no rows must not move it
+               ^
+error: 'xpu_dflash2_test.test.draft sources: XPU DFlash2 keeps the last WIN prompt rows in the context after every chunk and the last token' failed:
+       expected 26899, found 28672
+       <zig>/lib/std/testing.zig:93:17: 0x1cfbfc9 in expectEqualInner__func_4487 (std.zig)
+                       return error.TestExpectedEqual;
+                       ^
+       <zig>/lib/std/testing.zig:57:5: 0x1d7441a in expectEqual (draft_sources_xpu_test.zig)
+           return expectEqualInner(T, expected, actual);
+           ^
+       <worktree>/zig/src/native/xpu_dflash2_test.zig:588:9: 0x1d744fc in test.draft sources: XPU DFlash2 keeps the last WIN prompt rows in the context after every chunk and the last token (draft_sources_xpu_test.zig)
+               try std.testing.expectEqual(len - M.WIN, r.fake.starts[0]); // a skip of no rows must not move it
+               ^
+failed command: ./.zig-cache/o/ccb3d04aab569cb3dafa50b191e5426b/test "--tf-filter=draft sources:" --cache-dir=./.zig-cache --seed=0xece57812 --listen=-
+
+Build Summary: 10/12 steps succeeded (1 failed); 39/41 tests passed (2 failed)
+test-draft-xpu-host transitive failure
++- run test 38 pass, 2 fail (40 total)
+|  +- compile test debug native success 709ms MaxRSS:403M
+|     +- run exe test-runner-source-filter (test_runner_filter.zig) success 54ms
+|     |  +- compile exe test-runner-source-filter debug native success 184ms MaxRSS:144M
+|     +- options success
+|     +- options success
+|     +- WriteFile draft_xpu_images.zig success
+|     +- WriteFile rope_freq.zig success
+|     +- options success
++- run test 1 pass (1 total) 8ms MaxRSS:8M
+   +- compile test debug native success 226ms MaxRSS:220M
+      +- options (reused)
+

@@ -1,0 +1,29 @@
+## lengths (decode tok/s: median of a pass's measured requests, mean of a side's two passes)
+greedy        34 M  140.44 G  140.51 F  142.40 G/M 1.000 (1.001, 1.000) F/M 1.014 (1.013, 1.014) F/G 1.013 requests 24 hashes 1 a4585a9ea62d32bd
+greedy      1348 M   97.19 G   86.81 F   94.77 G/M 0.893 (0.879, 0.909) F/M 0.975 (0.952, 0.999) F/G 1.092 requests 24 hashes 1 13ce8dcdf61eb47e
+greedy      7588 M   69.00 G   62.10 F   71.04 G/M 0.900 (0.915, 0.885) F/M 1.030 (1.035, 1.025) F/G 1.144 requests 24 hashes 1 9764d2d6fb7cbdbf
+greedy     28946 M   54.01 G   49.05 F   54.90 G/M 0.908 (0.904, 0.913) F/M 1.017 (1.020, 1.013) F/G 1.119 requests 24 hashes 1 1d59abb499c48841
+greedy     58543 M   44.54 G   43.68 F   49.02 G/M 0.981 (0.973, 0.989) F/M 1.101 (1.094, 1.107) F/G 1.122 requests 24 hashes 1 961296619e1293f3
+greedy    121022 M   29.99 G   27.63 F   31.43 G/M 0.921 (0.922, 0.921) F/M 1.048 (1.048, 1.048) F/G 1.137 requests 24 hashes 1 0ac2491477780561
+-sampled      34 M  158.45 G  159.26 F  161.21 G/M 1.005 (1.007, 1.003) F/M 1.017 (1.017, 1.018) F/G 1.012 requests 24 hashes 1 b7ab78379336299a
+-sampled  121022 M   29.61 G   26.47 F   29.94 G/M 0.894 (0.877, 0.911) F/M 1.011 (0.990, 1.033) F/G 1.131 requests 24 hashes 1 037c52e358f22974
+## profiles (same reading; rep 0 is the warm-up; accepted = median tokens per drafted round, first pass of a side)
+code-new    prompt 6491 M   73.9 G   71.7 F   80.8 G/M 0.970 F/M 1.093 (1.087, 1.099) accepted M 4.13 G 4.34 F 4.34 hashes 1
+code-copy   prompt 6491 M  147.1 G  133.7 F  150.7 G/M 0.909 F/M 1.024 (1.025, 1.024) accepted M 7.95 G 7.95 F 7.95 hashes 1
+prose-sum   prompt 6495 M   78.1 G   72.5 F   81.7 G/M 0.928 F/M 1.046 (1.046, 1.047) accepted M 4.27 G 4.34 F 4.34 hashes 1
+needle      prompt 6328 M   69.6 G  110.6 F  124.8 G/M 1.590 F/M 1.794 (1.794, 1.795) accepted M 3.74 G 6.55 F 6.55 hashes 1
+prose-copy  prompt 6498 M   90.2 G   85.7 F   96.6 G/M 0.950 F/M 1.071 (1.071, 1.071) accepted M 4.91 G 5.13 F 5.13 hashes 1
+## concurrency (aggregate tok/s, mean of a side; pairs F-p2/M-p1 and F-p3/M-p4)
+code T 1.0 streams 1 M  130.8 F  131.9 F/M 1.008 (1.011, 1.006)
+code T 1.0 streams 4 M  249.1 F  253.2 F/M 1.016 (1.025, 1.008)
+code T 1.0 streams 8 M  246.6 F  249.9 F/M 1.014 (1.023, 1.004)
+chat T 1.0 streams 1 M   91.8 F   92.6 F/M 1.009 (1.012, 1.005)
+chat T 1.0 streams 4 M  197.1 F  199.8 F/M 1.014 (0.998, 1.031)
+chat T 1.0 streams 8 M  197.1 F  197.6 F/M 1.003 (0.998, 1.008)
+code T 0.0 streams 1 M  140.6 F  141.1 F/M 1.004 (1.005, 1.003)
+code T 0.0 streams 4 M  307.8 F  309.2 F/M 1.005 (1.005, 1.005)
+code T 0.0 streams 8 M  309.0 F  310.4 F/M 1.004 (1.005, 1.004)
+chat T 0.0 streams 1 M   88.4 F   88.7 F/M 1.003 (1.000, 1.007)
+chat T 0.0 streams 4 M  221.9 F  222.1 F/M 1.000 (1.046, 0.957)
+chat T 0.0 streams 8 M  226.1 F  220.1 F/M 0.973 (0.947, 1.000)
+check failures (failed + alone and serial unequal or failed, all passes): 0

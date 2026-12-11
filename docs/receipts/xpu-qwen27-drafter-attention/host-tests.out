@@ -1,0 +1,5 @@
+Build Summary: 21/21 steps succeeded; 700/701 tests passed (1 skipped)
+test-draft-xpu-host success
+test-shared-lane-regressions-host success
+test-drafter-attention-xpu-host success
+test-qwen27-default-xpu-host success

@@ -1,0 +1,30 @@
+$ uname -r
+7.0.0-48-generic
+$ grep PRETTY_NAME /etc/os-release
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+$ lscpu | grep Model name
+Model name:                              Intel(R) Core(TM) Ultra 7 270K Plus
+$ free -g | sed -n 1,2p
+               total        used        free      shared  buff/cache   available
+Mem:              30           2          26           0           1          27
+$ zig version
+0.17.0
+$ dpkg -l (driver packages)
+intel-igc-core-2 2.41.5
+intel-igc-opencl-2 2.41.5
+intel-ocloc 26.35.39758.21-1~26.04~ppa1
+intel-opencl-icd 26.35.39758.21-1~26.04~ppa1
+libigdgmm12:amd64 22.10.2-1~26.04~ppa1
+libze-intel-gpu1 26.35.39758.21-1~26.04~ppa1
+libze1:amd64 1.32.0-1~26.04~ppa1
+$ PCIe path of each Battlemage G31 [8086:e223], sysfs current and max link, root port first
+== 0000:04:00.0
+0000:00:06.0 32.0 GT/s PCIe x16 (max 32.0 GT/s PCIe x16)
+0000:02:00.0 32.0 GT/s PCIe x16 (max 32.0 GT/s PCIe x16)
+0000:03:01.0 2.5 GT/s PCIe x1 (max 2.5 GT/s PCIe x1)
+0000:04:00.0 2.5 GT/s PCIe x1 (max 2.5 GT/s PCIe x1)
+== 0000:86:00.0
+0000:80:1c.4 16.0 GT/s PCIe x4 (max 16.0 GT/s PCIe x4)
+0000:84:00.0 16.0 GT/s PCIe x4 (max 32.0 GT/s PCIe x16)
+0000:85:01.0 2.5 GT/s PCIe x1 (max 2.5 GT/s PCIe x1)
+0000:86:00.0 2.5 GT/s PCIe x1 (max 2.5 GT/s PCIe x1)

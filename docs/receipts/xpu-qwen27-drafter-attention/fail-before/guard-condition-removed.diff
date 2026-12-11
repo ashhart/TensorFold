@@ -1,0 +1,22 @@
+diff --git a/zig/src/native/xpu_dflash2.zig b/zig/src/native/xpu_dflash2.zig
+index 82d55499a4..c4fe13e26f 100644
+--- a/zig/src/native/xpu_dflash2.zig
++++ b/zig/src/native/xpu_dflash2.zig
+@@ -74,7 +74,7 @@ pub fn width(e: *lanes.Engine, s: *Stream, chance: []const f64, timed: bool) !Wi
+ pub fn feedPrompt(d: anytype, taps: *anyopaque, n: u32, skip: *u32, row_bytes: usize) !void {
+     const k = @min(n, skip.*);
+     skip.* -= k;
+-    if (k > 0) d.skip(k); // skip(0) would drop the window the earlier chunks left
++    d.skip(k);
+     if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + @as(usize, k) * row_bytes), n - k);
+ }
+ 
+@@ -201,7 +201,7 @@ pub fn Adapter(comptime M: type, comptime H: type) type {
+                 if (t.start <= from and t.start + t.rows == len) n += 1; // that chunk's taps hold the last row too
+             };
+             const k = @min(n, (len -| M.WIN) -| from);
+-            if (k > 0) d.skip(@intCast(k)); // skip(0) would drop the window the earlier chunks left
++            d.skip(@intCast(k));
+             if (k < n) try d.addTaps(@ptrFromInt(@intFromPtr(taps) + k * H.tap_row), @intCast(n - k));
+         }
+ 
