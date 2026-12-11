@@ -183,7 +183,7 @@ pub fn open(a: std.mem.Allocator, gpa: std.mem.Allocator, io: std.Io, o: api.Ope
     return .{ .engine = h.host.engine(), .close = Host.close, .ctx = h };
 }
 
-/// A row-prompt model's kept states: any row (its windows give one-row bits), message starts, and a parted prompt's fork.
+/// A row-prompt model's kept states: any row (its windows give one-row bits), message starts and a fork.
 fn rowRules(chunk: u32) api.prompt_cache.Rules {
     return .{ .lookahead = 0, .min_prompt = 0, .chunk = chunk, .message_starts = 4, .fork = true };
 }
