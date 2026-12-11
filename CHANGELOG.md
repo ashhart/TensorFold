@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- qwen27: two Macs serve one Qwen3.8-27B pair with a 128-row seam cap, named refusals for requests a pair cannot keep, and both ranks stopping when the link dies (#1434). Thanks to @akol1.
+
 - Windows pull treats a locally dropped keep-alive connection as a disconnect, and the tool-call parser test checks linear work by counting searched bytes instead of timing.
 
 - Intel XPU Flash Next: opt-in `XPU_GDN_CHUNK=1` runs GDN prefill as chunked WY with DPAS3 kernels for prompts of 64 rows or more (off by default; changes some tokens when on) (#7483). Thanks to @tolewis.
