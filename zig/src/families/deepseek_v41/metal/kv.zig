@@ -73,6 +73,7 @@ pub const Slot = struct {
     a: std.mem.Allocator,
     /// the last launch's DSpark taps (null without targets): row r, target t at (r * targets + t) * hidden
     taps: ?mtl.Buffer = null,
+    exact: ?@import("exact_keys.zig").Pipelines = null,
 
     /// Every backbone layer's regions for positions [0, limit) and the taps, zeroed; the carry's scores start at -inf.
     pub fn init(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32) !Slot {
@@ -86,7 +87,10 @@ pub const Slot = struct {
 
     /// As `init`, storing exact 256-byte bf16 index keys so landed CUDA exports never round or re-quantise.
     pub fn initExactKeys(a: std.mem.Allocator, device: mtl.Device, c: *const Config, limit: u32) !Slot {
-        return make(a, device, c, limit, null, 0, index_key_bf16_bytes);
+        var slot = try make(a, device, c, limit, null, 0, index_key_bf16_bytes);
+        errdefer slot.deinit();
+        slot.exact = try @import("exact_keys.zig").Pipelines.load(device);
+        return slot;
     }
 
     /// As `init`, but each KV source's latents and keys are the shared pool's buffers; no positions until `bind`.
@@ -156,7 +160,12 @@ pub const Slot = struct {
         if (r.carry) |b| b.deinit();
     }
 
+    pub fn exactKeys(s: *const Slot) ?*const @import("exact_keys.zig").Pipelines {
+        return if (s.exact) |*p| p else null;
+    }
+
     pub fn deinit(s: *Slot) void {
+        if (s.exact) |*p| p.deinit();
         for (s.regions) |*r| free(r);
         s.a.free(s.regions);
         if (s.taps) |t| t.deinit();

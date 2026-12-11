@@ -34,8 +34,9 @@ test "dsv41 metal compress copyBf16 and copyBf16Segs preserve off-E2M1 BF16 rows
     defer dev.deinit();
     const queue = try pkg.boot.openQueue(dev, false);
     defer queue.deinit();
-    var p = try cp.Pipelines.load(dev);
-    defer p.deinit();
+    var exact = try pkg.kv.Slot.initExactKeys(testing.allocator, dev, &fixture.config(), 8);
+    defer exact.deinit();
+    const p = exact.exactKeys().?;
 
     const rows: u32 = 4;
     const dim: u32 = ix.dim;
@@ -67,14 +68,14 @@ test "dsv41 metal compress copyBf16 and copyBf16Segs preserve off-E2M1 BF16 rows
     const dest = d_buf.slice(i32, rows);
     @memcpy(dest, &[_]i32{ 2, -1, 1, 0 });
     const pass = fixture.Pass.begin(queue);
-    cp.copyBf16(&p, pass.e, .{ .buf = x_buf }, .{ .buf = y_single }, .{ .buf = d_buf }, rows, dim);
+    cp.copyBf16(p, pass.e, .{ .buf = x_buf }, .{ .buf = y_single }, .{ .buf = d_buf }, rows, dim);
     const seg_ptr = seg_buf.slice(pkg.segs.Seg, 2);
     seg_ptr[0] = .{ .window = y0_buf.gpuAddress(), .keys = y0_buf.gpuAddress(), .base = 0, .rows = 2 };
     seg_ptr[1] = .{ .window = y1_buf.gpuAddress(), .keys = y1_buf.gpuAddress(), .base = 2, .rows = 2 };
     @memcpy(rs_buf.slice(i32, rows), &[_]i32{ 0, 0, 1, 1 });
     const use = mtl.ResourceUsage.read | mtl.ResourceUsage.write;
     pass.e.useResources(&.{ y0_buf.id, y1_buf.id }, use);
-    cp.copyBf16Segs(&p, pass.e, .{ .buf = x_buf }, .{ .buf = d_buf }, .{ .buf = seg_buf }, .{ .buf = rs_buf }, rows, dim);
+    cp.copyBf16Segs(p, pass.e, .{ .buf = x_buf }, .{ .buf = d_buf }, .{ .buf = seg_buf }, .{ .buf = rs_buf }, rows, dim);
     try pass.finish();
 
     const ys = y_single.slice(u16, 4 * dim);
@@ -98,6 +99,8 @@ test "dsv41 metal index dec_bf16 and dec_segs_bf16 match float64 reference on of
     const queue = try pkg.boot.openQueue(dev, false);
     defer queue.deinit();
     var p = try ix.Pipelines.load(dev);
+    var exact = try pkg.kv.Slot.initExactKeys(testing.allocator, dev, &fixture.config(), 8);
+    defer exact.deinit();
     defer p.deinit();
 
     const rows: u32 = 3;
@@ -137,7 +140,7 @@ test "dsv41 metal index dec_bf16 and dec_segs_bf16 match float64 reference on of
     for (ik1, 0..) |*kv_v, i| kv_v.* = if (i == 0) ref.toBf(1.125) else ref.toBf((rng.float(f32) * 2 - 1) * 2.0);
 
     const w = w_buf.slice(u16, rows * ix.heads);
-    const call: ix.Call = .{ .rows = rows, .keys = keys, .start = 6, .ratio = 1, .ik_stride = 256 };
+    const call: ix.Call = .{ .rows = rows, .keys = keys, .start = 6, .ratio = 1, .ik_stride = 256, .exact = exact.exactKeys() };
     const segs = seg_buf.slice(pkg.segs.Seg, 2);
     segs[0] = .{ .window = ik0_buf.gpuAddress(), .ikeys = ik0_buf.gpuAddress(), .base = 0, .rows = 2, .nkeys = keys, .start = 6 };
     segs[1] = .{ .window = ik1_buf.gpuAddress(), .ikeys = ik1_buf.gpuAddress(), .base = 2, .rows = 1, .nkeys = 6, .start = 6 };
