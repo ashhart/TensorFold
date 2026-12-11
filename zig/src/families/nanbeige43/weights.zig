@@ -3,7 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
 const bf16 = @import("cuda_dense").bf16_weights;
-const c = @import("config.zig");
+const c = @import("core").nanbeige43;
 
 const Tensor = core.checkpoint_host.Tensor;
 const Weight = cuda.qmmf.Weight;

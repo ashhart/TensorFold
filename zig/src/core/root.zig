@@ -110,12 +110,16 @@ pub const audio = @import("audio.zig");
 pub const mel = @import("mel.zig");
 pub const kv_pool = @import("kv_pool.zig");
 pub const loop_order = @import("loop_order.zig");
+pub const nanbeige43 = @import("nanbeige43.zig");
+pub const rope_words = @import("rope_words.zig");
 pub const kv_prompts = @import("kv_prompts.zig");
 pub const state_walk = @import("state_walk.zig");
 pub const resource_limits = @import("resource_limits");
 pub const scale_pairs = @import("scale_pairs.zig");
 
 test {
+    _ = rope_words;
+    _ = nanbeige43;
     _ = sparse_index;
     _ = phase_arena;
     _ = scale_pairs;

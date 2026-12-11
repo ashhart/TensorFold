@@ -3,7 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const dense = @import("cuda_dense");
 const loop = @import("core").loop_order;
-const c = @import("config.zig");
+const c = @import("core").nanbeige43;
 const weights = @import("weights.zig");
 
 const R = @This();
@@ -83,8 +83,8 @@ pub const Kernels = struct {
     }
 };
 
-// The author's eager CPU rotary frequencies at the pinned revision, stored as IEEE FP32 words.
-const inv_freq = dense.rope.referenceWords(c.head_dim / 2, @embedFile("rope_inv_freq.txt"));
+// The author's eager CPU rotary frequencies at the pinned revision (core's, shared with the Metal path).
+const inv_freq = c.inv_freq;
 
 pub fn geometry(a: std.mem.Allocator, io: std.Io, dir: []const u8) !dense.Geometry {
     try c.read(a, io, dir);

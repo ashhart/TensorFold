@@ -1,4 +1,4 @@
-//! The official 4.3-3B text checkpoint admitted by the GB10 recipe.
+//! The official Nanbeige4.3-3B text checkpoint's contract, shared by the GB10 recipe and the Metal path.
 const std = @import("std");
 
 pub const hidden = 3072;
@@ -14,6 +14,8 @@ pub const vocab = 166144;
 pub const context_limit = 8192;
 pub const theta = 120000000;
 pub const eps: f32 = 1e-5;
+/// The author's eager CPU rotary frequencies at the pinned revision, stored as IEEE FP32 words.
+pub const inv_freq = @import("rope_words.zig").referenceWords(head_dim / 2, @embedFile("nanbeige43_rope_inv_freq.txt"));
 
 const Contract = struct {
     architectures: []const []const u8,
