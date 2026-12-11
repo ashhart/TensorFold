@@ -19,15 +19,28 @@ comptime {
 
 /// The instance a group takes: its mode and column tile (64, 32 half, or 16 quarter).
 pub const Kind = enum { fp4, fp8, bf16, bf16_half, bf16_quarter };
-const kinds = [5]Kind{ .fp4, .fp8, .bf16, .bf16_half, .bf16_quarter };
-
-const symbols = [5][2][:0]const u8{
-    .{ "tf_qmmf_group_fp4", "tf_qmmf_group_fp4_c" },
-    .{ "tf_qmmf_group_fp8", "tf_qmmf_group_fp8_c" },
-    .{ "tf_qmmf_group_bf16", "tf_qmmf_group_bf16_c" },
-    .{ "tf_qmmf_group_bf16_half", "tf_qmmf_group_bf16_half_c" },
-    .{ "tf_qmmf_group_bf16_quarter", "tf_qmmf_group_bf16_quarter_c" },
+const variants = [_]struct { kind: Kind, symbols: [2][:0]const u8 }{
+    .{ .kind = .fp4, .symbols = .{ "tf_qmmf_group_fp4", "tf_qmmf_group_fp4_c" } },
+    .{ .kind = .fp8, .symbols = .{ "tf_qmmf_group_fp8", "tf_qmmf_group_fp8_c" } },
+    .{ .kind = .bf16, .symbols = .{ "tf_qmmf_group_bf16", "tf_qmmf_group_bf16_c" } },
+    .{ .kind = .bf16_half, .symbols = .{ "tf_qmmf_group_bf16_half", "tf_qmmf_group_bf16_half_c" } },
+    .{ .kind = .bf16_quarter, .symbols = .{ "tf_qmmf_group_bf16_quarter", "tf_qmmf_group_bf16_quarter_c" } },
 };
+const kinds = blk: {
+    var out: [variants.len]Kind = undefined;
+    var seen: [@typeInfo(Kind).@"enum".field_names.len]bool = @splat(false);
+    for (variants, &out) |v, *kind| {
+        std.debug.assert(!seen[@backingInt(v.kind)]);
+        seen[@backingInt(v.kind)] = true;
+        kind.* = v.kind;
+    }
+    std.debug.assert(variants.len == seen.len);
+    break :blk out;
+};
+
+comptime {
+    _ = kinds;
+}
 
 fn shared(kind: Kind) u32 {
     return switch (kind) {
@@ -81,13 +94,13 @@ pub fn plan(l: q.Lane, ws: []const q.Weight, outs: []const u64, m: usize) ?Shape
 
 /// The grouped instances, from the lane's module.
 pub const Group = struct {
-    fns: [5][2]Function,
+    fns: [variants.len][2]Function,
 
     pub fn load(l: *const q.Lane) !Group {
         var g: Group = undefined;
-        for (symbols, &g.fns, kinds) |pair, *fs, kind| for (pair, fs) |name, *f| {
+        for (variants, &g.fns) |v, *fs| for (v.symbols, fs) |name, *f| {
             f.* = try l.mod.function(name);
-            try f.allowDynamicShared(shared(kind));
+            try f.allowDynamicShared(shared(v.kind));
         };
         return g;
     }
@@ -172,4 +185,14 @@ test "grouped projections refuse what their own launches would run another way" 
     var no_half = ql;
     no_half.half_below = 0;
     try t.expect(plan(no_half, &.{ weight(.bf16, 48, 5120), weight(.bf16, 48, 5120) }, outs[0..2], 1).?.kind == .bf16);
+}
+
+test "table rows: QMMF kinds keep their original symbol pairs and order" {
+    try std.testing.expectEqual(@as(usize, 5), variants.len);
+    inline for (.{ Kind.fp4, Kind.fp8, Kind.bf16, Kind.bf16_half, Kind.bf16_quarter }, 0..) |kind, i| {
+        try std.testing.expectEqual(kind, kinds[i]);
+        try std.testing.expectEqualStrings("tf_qmmf_group_" ++ @tagName(kind), variants[i].symbols[0]);
+        try std.testing.expectEqualStrings("tf_qmmf_group_" ++ @tagName(kind) ++ "_c", variants[i].symbols[1]);
+    }
+    try std.testing.expectEqual(@sizeOf([5][2]Function), @sizeOf(Group));
 }
