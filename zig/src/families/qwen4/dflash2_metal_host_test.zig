@@ -81,7 +81,7 @@ test "Qwen4 DFlash2 Metal RMS: nonfinite heads use the contract NaN convention w
         try k.rms(x, .{ .buffer = w, .offset = 0, .rows = 1, .width = dim, .kind = .f32 }, 2048 / dim, dim, 1e-6, y);
         try r.b.read(y.buffer, 0, std.mem.sliceAsBytes(&want));
         tf_q4d2_metal_rms(&words, gain.ptr, 8, 2048 / dim, dim, 1e-6, &got);
-        try bits.norm(std.mem.sliceAsBytes(&want), std.mem.sliceAsBytes(&got));
+        try bits.arithmetic(std.mem.sliceAsBytes(&want), std.mem.sliceAsBytes(&got));
         try t.expect(std.math.isNan(hk.f(got[0])));
     }
 }

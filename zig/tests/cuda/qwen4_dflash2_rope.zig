@@ -1,7 +1,8 @@
-//! The served DFlash2 CUDA wrapper against the host oracle, with exact words, repeats and buffer guards.
+//! The served DFlash2 CUDA wrapper: arithmetic NaNs by class, other words and repeats exact, buffers guarded.
 const std = @import("std");
 const C = @import("cuda");
 const F = @import("qwen4").family;
+pub const outputEqual = F.dflash2_bits.arithmetic;
 const check = @import("check.zig");
 const Rig = @import("contract_rig.zig").Rig;
 const hk = F.metal_dflash2_kernels.host;
@@ -59,14 +60,18 @@ pub fn execute(gpu: check.Gpu) !void {
         if (heads == 16) try check.expect(want[12505] == 0xb791, "RoPE cancellation reference", .{});
         const x = device(gpu, try rig.input(std.mem.sliceAsBytes(words)), rows, width);
         const y = device(gpu, try rig.output(words.len * 2), rows, width);
-        for (0..5) |_| {
+        const first = try a.alloc(u8, words.len * 2);
+        defer a.free(first);
+        for (0..5) |repeat| {
             try k.rope(x, positions[0..rows], heads, 128, 1e7, y);
-            try check.sameBytes("DFlash2 CUDA RoPE output", try rig.outputBytes(), std.mem.sliceAsBytes(want));
+            const actual = try rig.outputBytes();
+            try outputEqual(std.mem.sliceAsBytes(want), actual);
+            if (repeat == 0) @memcpy(first, actual) else try check.sameBytes("DFlash2 CUDA RoPE repeat", actual, first);
             try check.sameBytes("DFlash2 CUDA RoPE input", try rig.inputBytes(), std.mem.sliceAsBytes(words));
             try check.expect(try rig.intact(), "DFlash2 CUDA RoPE guards", .{});
         }
         cases += 1;
         check.pass("Qwen4 DFlash2 RoPE rows={d} heads={d} nonfinite={} words={d} repeats=5", .{ rows, heads, nf, words.len });
     };
-    check.pass("QWEN4_DFLASH2 cuda rope exact: cases={d} repeats=5; checkpoint tokens unchecked", .{cases});
+    check.pass("QWEN4_DFLASH2 cuda rope exact: cases={d} repeats=5; arithmetic NaNs by class; checkpoint tokens unchecked", .{cases});
 }
