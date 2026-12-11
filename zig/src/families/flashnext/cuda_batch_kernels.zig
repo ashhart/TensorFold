@@ -12,6 +12,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
         const chain_tpr_smem = state.chain_tpr_smem;
         const gdn_fused_smem = state.gdn_fused_smem;
         const Heads = @import("cuda_heads.zig").NS(S).Heads;
+        const Leaf = @import("exl3/pack/cuda_exl3_leaf.zig").Leaf;
 
         /// The DeltaNet kernels of one head geometry: the full heads', or their `_h8` twins'.
         pub const Gdn = struct {
@@ -136,9 +137,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             late_roll: cuda.Function,
             sum: cuda.Function,
             moe_sum: cuda.Function,
-            leaf_tree: cuda.Function,
-            leaf_partial: cuda.Function,
-            leaf_finish: cuda.Function,
+            /// The canonical EXL3 leaf reducer's own image: full-pack mode only, else null.
+            leaf: ?Leaf = null,
             copy_cols: cuda.Function,
             ep_picks: cuda.Function,
             shift: cuda.Function,
@@ -200,11 +200,8 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
                 errdefer if (k.expert_tile) |*tile| tile.unload();
                 k.sum = try k.batch.function("fn_sum_slices");
                 k.moe_sum = try k.batch.function("fn_moe_sum");
-                if (@import("exl3/pack/cuda_exl3_config.zig").NS(S).fullPack()) {
-                    k.leaf_tree = try k.batch.function("fn_exl3_leaf_tree");
-                    k.leaf_partial = try k.batch.function("fn_exl3_leaf_partial");
-                    k.leaf_finish = try k.batch.function("fn_exl3_leaf_finish");
-                }
+                k.leaf = try Leaf.load(d, cuda.kernels.flashnext_exl3_leaf, @import("exl3/pack/cuda_exl3_config.zig").NS(S).fullPack());
+                errdefer if (k.leaf) |*l| l.unload();
                 k.copy_cols = try k.batch.function("fn_copy_cols");
                 k.ep_picks = try k.batch.function("fn_ep_picks");
                 k.shift = try k.batch.function("fn_shift_window");
@@ -283,6 +280,7 @@ pub fn NS(comptime S: flashnext_geom.Shape) type {
             }
 
             pub fn deinit(k: *Kernels) void {
+                if (k.leaf) |*l| l.unload();
                 if (k.exl3) |*e| e.unload();
                 if (k.tfq5) |*t| t.unload();
                 if (k.tfq3) |*t| t.unload();
