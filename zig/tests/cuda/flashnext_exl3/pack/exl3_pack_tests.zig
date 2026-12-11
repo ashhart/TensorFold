@@ -521,33 +521,19 @@ pub fn run(gpu: Gpu, rest: []const [:0]const u8) !void {
     check.pass("exl3-pack: v1.1.0 EXL3 operators ran on the pack's shapes (see the error and timing lines)", .{});
 }
 
-/// nccl-lat <rank> <id file>: two processes, one GPU each; fp32 all-reduce (sum) latency at a few sizes, cudaEvent
+/// nccl-lat <rank>: two processes, one GPU each, behind tp_watch.start's key proof; fp32 all-reduce (sum) latency
 pub fn ncclLatency(gpu: Gpu, rest: []const [:0]const u8) !void {
-    if (rest.len < 2) return error.MissingArgument;
+    if (rest.len < 1) return error.MissingArgument;
     const rank = try std.fmt.parseInt(c_int, rest[0], 10);
-    const id_path = rest[1];
+    if (rank < 0 or rank > 1) return error.BadRank;
     var lib = try cuda.nccl.Library.open();
     defer lib.close();
+    try cuda.tp_watch.start(gpu.io, @intCast(rank), 2);
     var id: cuda.nccl.UniqueId = undefined;
     if (rank == 0) {
         try lib.check(lib.api.ncclGetUniqueId(&id), "ncclGetUniqueId");
-        const hex = std.fmt.bytesToHex(id.internal, .lower);
-        try std.Io.Dir.cwd().writeFile(gpu.io, .{ .sub_path = id_path, .data = &hex });
-    } else {
-        var hex: [256]u8 = undefined;
-        var tries: usize = 0;
-        while (true) : (tries += 1) {
-            const got = std.Io.Dir.cwd().readFile(gpu.io, id_path, &hex) catch {
-                if (tries > 200) return error.NoUniqueId;
-                try std.Io.sleep(gpu.io, .fromMilliseconds(50), .awake);
-                continue;
-            };
-            if (got.len == 256) break;
-            if (tries > 200) return error.NoUniqueId;
-            try std.Io.sleep(gpu.io, .fromMilliseconds(50), .awake);
-        }
-        _ = try std.fmt.hexToBytes(&id.internal, &hex);
-    }
+        cuda.tp_watch.sendId(&id.internal);
+    } else id.internal = try cuda.tp_watch.takeId(gpu.io);
     var comm: cuda.nccl.Comm = null;
     try lib.check(lib.api.ncclCommInitRank(&comm, 2, id, rank), "ncclCommInitRank");
     defer _ = lib.api.ncclCommDestroy(comm);
@@ -574,4 +560,8 @@ pub fn ncclLatency(gpu: Gpu, rest: []const [:0]const u8) !void {
         }
         if (rank == 0) std.debug.print("RESULT nccl all-reduce f32 {d:>9} values ({d:>9} bytes): {d:.4} ms\n", .{ count, count * 4, best });
     }
+    // both ranks end on purpose before one last all-reduce, so neither rank's exit stops the other
+    cuda.tp_watch.ended();
+    try lib.check(lib.api.ncclAllReduce(buf.ptr, buf.ptr, 1, .f32, .sum, comm, s.handle), "ncclAllReduce");
+    try s.synchronize();
 }
