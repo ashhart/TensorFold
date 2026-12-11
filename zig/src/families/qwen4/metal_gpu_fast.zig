@@ -214,3 +214,13 @@ pub fn routedFused(
     ex.encodeCombine(enc, g, layer, x.rows, shared_gate, shared, picks, weights, y);
     return true;
 }
+
+pub fn enableQ8(comptime Bf16: type, comptime Q8: type, g: anytype, a: std.mem.Allocator) void {
+    if (comptime Bf16 != void) if (g.bf16) |*b| {
+        b.enableQ8(a, g.backend.device);
+        return;
+    };
+    if (comptime Q8 != void) if (g.q8 == null) {
+        g.q8 = Q8.load(a, g.backend.device);
+    };
+}
