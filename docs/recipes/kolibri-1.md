@@ -1,6 +1,14 @@
-# Kolibri-1
+# Bienenelfe-1 (formerly Kolibri-1)
 
-This page describes the native engine. `kolibri1` serves Aleph Alpha's Kolibri-1, a research checkpoint, on one
+Aleph Alpha renamed its Kolibri releases to Bienenelfe
+([Bienenelfe 1.1](https://aleph-alpha.com/en/blog/bienenelfe-1-1/)). The Hub ids `Aleph-Alpha/Kolibri-1` and
+`Aleph-Alpha/Kolibri-1.1` redirect to [`Aleph-Alpha/Bienenelfe-1`](https://huggingface.co/Aleph-Alpha/Bienenelfe-1) and
+[`Aleph-Alpha/Bienenelfe-1.1`](https://huggingface.co/Aleph-Alpha/Bienenelfe-1.1), same revisions. The configs still
+declare `model_type` `kolibri1` and `kolibri1_1`, so the family, its flags and its device checks keep the old name. The
+commands below keep the old id: the catalog, the quality receipt and the published drafters name it, and a model
+already pulled under it is found again.
+
+This page describes the native engine. `kolibri1` serves Aleph Alpha's Bienenelfe-1, a research checkpoint, on one
 NVIDIA GPU through the lane host. It is a draft family: plain decoding and copy drafts from the prompt's own text are
 in, and `--drafter` loads the published EAGLE-3 drafter (off unless asked).
 
@@ -64,7 +72,7 @@ zig-out/bin/tf-cuda-test kolibri-logits MODEL IDS OUT  # teacher-forced logits o
 flat logits and say nothing about quality.
 
 The native rows are not byte-equal to the Python engine's: its glue was Triton, these are the shared CUDA operators,
-and their fp32 roundings differ by an ulp here and there. Kolibri-1's top-6-of-384 routing turns such differences into
+and their fp32 roundings differ by an ulp here and there. Bienenelfe-1's top-6-of-384 routing turns such differences into
 different experts on near-tied rows, so greedy replies part where two tokens are nearly tied. On 2,048 rows of real
 text, teacher-forced: next-token top-1 agrees on 92.3% of rows, KL 0.06; NLL 3.574 here against 3.578 for the
 Python engine, top-1 35.96% against 35.47%, mean entropy 2.354 against 2.358.
@@ -88,7 +96,7 @@ Cold prompts (`bench_cache.py --require-cold --repeats 3`, `--prompt-cache-gib 0
 (`model.safetensors` sha256 `5f1f38bf3d303faa119e7348f1a6ba4128db9d4febfc23eaaf9310e7a3c7187e`). Its model card
 releases the weights under Apache-2.0 and notes that part of its German training text (`mayflowergmbh/alpaca-gpt4_de`)
 states no licence and derives from CC BY-NC 4.0 data; TensorFold's licence does not cover the weights. It is one
-decoder layer over Kolibri's layers 45, 48 and 50, a 32,768-token draft vocabulary, bf16. It runs on the shared CUDA
+decoder layer over Bienenelfe-1's layers 45, 48 and 50, a 32,768-token draft vocabulary, bf16. It runs on the shared CUDA
 operators (no kernels of its own) through the lane core's drafter interface, two drafts a round. Every draft is
 verified by the target, so replies are the same tokens as without it, greedy and seeded, at any stream count.
 `--drafter-bits` takes 0 or 4 (the default); both serve the release as published.
