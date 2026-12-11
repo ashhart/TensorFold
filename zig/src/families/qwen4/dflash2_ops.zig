@@ -36,10 +36,12 @@ pub fn Ops(comptime E: type, comptime K: type) type {
     const GOps = @import("gpu_ops.zig").Ops(E.Gpu);
     const Matrix = @import("model.zig").Model(B).Matrix;
     const wo = @import("core").weight_only;
+    const FastOps = @import("dflash2_ops_fast.zig").Mega(E, K);
     return struct {
         const Self = @This();
         const has_quant = @hasDecl(K, "quantActive");
         const fused_head_handle: u64 = std.math.maxInt(u64);
+        const PendingTaps = struct { slot: *const E.Slot, start: usize, count: usize, use_rows: bool = false, row_idx: [16]u32 = @splat(0) };
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -60,6 +62,9 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         c: dcfg.Config,
         scratch: Scratch,
         taps: T,
+        pending_taps: ?PendingTaps = null,
+        draft_head: ?Matrix = null,
+        mega: ?FastOps.Weights = null,
         weights: std.AutoHashMapUnmanaged(usize, Weight) = .empty,
         owned: std.ArrayList(B.Buffer) = .empty,
         caches: []Cache,
@@ -112,6 +117,13 @@ pub fn Ops(comptime E: type, comptime K: type) type {
                 try k.finishQuant();
                 quant_open = false;
             };
+            if (!o.head_quant) if (comptime @hasDecl(K, "prepareQ4FromMlx8Head")) {
+                if (try k.prepareQ4FromMlx8Head(e.model.head)) |hb| {
+                    o.draft_head = .{ .weight = hb, .scales = dummy, .biases = dummy, .params = e.model.head.params };
+                }
+            };
+            if (comptime @hasDecl(K, "finishQ4Prepare")) k.finishQ4Prepare();
+            o.mega = FastOps.init(o, g);
             const tap = try o.own(try e.backend.allocate(absorb_rows * @as(usize, c.tapWidth()) * 2));
             o.taps = .{ .buffer = tap, .offset = 0, .rows = absorb_rows, .width = c.tapWidth(), .kind = .bf16 };
             o.caches = try a.alloc(Cache, streams);
@@ -131,6 +143,10 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             o.a.destroy(o);
         }
         fn freeWeights(o: *Self) void {
+            if (o.mega) |mw| {
+                mw.deinit();
+                o.mega = null;
+            }
             for (o.owned.items) |b| o.e.backend.release(b);
             o.owned.deinit(o.a);
             o.weights.deinit(o.a);
@@ -237,11 +253,26 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (o.e.featureRowBytes() != @as(usize, o.c.tapWidth()) * 2) return error.DFlash2TapWidth;
             if (rows) |rs| {
                 if (rs.len != count or rs.len > 16) return error.DFlash2AbsorbRows;
-                const row_bytes = o.e.featureRowBytes();
-                for (rs, 0..) |r, i| {
-                    try o.e.copyTaps(slot, start + r, 1, o.taps.buffer, i * row_bytes);
+                if (comptime @hasDecl(K, "hasGatherTaps") and @hasDecl(K, "gatherTapsRows")) {
+                    if (o.k.hasGatherTaps() and slot.rows != null and (o.e.c.hidden & 7) == 0) {
+                        for (rs) |r| _ = try o.e.featureRow(slot, @intCast(start + r));
+                        var pt: PendingTaps = .{ .slot = slot, .start = @intCast(start), .count = count, .use_rows = true };
+                        @memcpy(pt.row_idx[0..rs.len], rs);
+                        o.pending_taps = pt;
+                        return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
+                    }
                 }
+                const row_bytes = o.e.featureRowBytes();
+                for (rs, 0..) |r, i| try o.e.copyTaps(slot, start + r, 1, o.taps.buffer, i * row_bytes);
                 return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
+            }
+            if (comptime @hasDecl(K, "hasGatherTaps") and @hasDecl(K, "gatherTapsRows")) {
+                if (o.k.hasGatherTaps() and slot.rows != null and (o.e.c.hidden & 7) == 0) {
+                    _ = try o.e.featureRow(slot, @intCast(start));
+                    _ = try o.e.featureRow(slot, @intCast(start + count - 1));
+                    o.pending_taps = .{ .slot = slot, .start = @intCast(start), .count = count };
+                    return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
+                }
             }
             try o.e.copyTaps(slot, start, count, o.taps.buffer, 0);
             return .{ .handle = 1, .rows = count, .width = o.c.tapWidth(), .stride = o.c.tapWidth(), .dtype = .bf16 };
@@ -268,6 +299,54 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         fn gops(o: *Self) GOps {
             return .{ .gpu = &o.e.gpu, .model = &o.e.model, .scratch = &o.scratch, .host = o.a, .problem = &o.problem };
         }
+        pub fn openFrame(o: *Self) !u64 {
+            return begin(o);
+        }
+        pub fn closeFrame(o: *Self, frame: u64) void {
+            release(o, frame);
+        }
+        pub fn openContext(o: *Self, context: op.Context) !u64 {
+            return contextBegin(o, context);
+        }
+        pub fn stageContext(o: *Self, t: u64, frame: u64, next: op.Context) !void {
+            return contextStage(o, t, frame, next);
+        }
+        pub fn abortContext(o: *Self, t: u64) void {
+            contextAbort(o, t);
+        }
+        pub fn cacheRef(o: *Self, handle: u64) !*Cache {
+            return o.cacheOf(handle);
+        }
+        pub fn viewTensor(o: *Self, v: op.View) !T {
+            return o.get(v);
+        }
+        pub fn makeView(o: *Self, t: T) !op.View {
+            return o.view(t);
+        }
+        pub fn takeBuf(o: *Self, rows: usize, width: usize) !T {
+            return o.take(rows, width);
+        }
+        pub fn gpuOps(o: *Self) GOps {
+            return o.gops();
+        }
+        pub fn vecWeight(o: *Self, t: dw.Tensor) !T {
+            return switch (try o.weight(t)) {
+                .vector => |v| v,
+                else => error.DraftOperatorShape,
+            };
+        }
+        pub fn baseWeight(o: *Self, t: dw.Tensor) !T {
+            return switch (try o.weight(t)) {
+                .base => |b| b,
+                else => error.DraftOperatorShape,
+            };
+        }
+        pub fn readLattice(o: *Self, frame: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
+            return lattice(o, frame, h, projected, c);
+        }
+        pub fn appendBlockFast(o: *Self, g: *const dw.Graph, context: op.Context, taps: op.View, positions: []const u64, next: op.Context, anchor: u32, block: u32) !?op.Lattice {
+            return FastOps.appendBlockFast(o, g, context, taps, positions, next, anchor, block);
+        }
         pub fn ops(o: *Self) op.Ops {
             return .{ .ptr = o, .vtable = &vtable };
         }
@@ -281,6 +360,11 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (!o.submitted) return error.DFlash2FrameOpen;
             try o.e.gpu.begin();
             o.submitted = false;
+            if (comptime @hasDecl(K, "gatherTapsRows")) if (o.pending_taps) |pt| {
+                o.pending_taps = null;
+                const rs: ?[]const u32 = if (pt.use_rows) pt.row_idx[0..pt.count] else null;
+                try o.k.gatherTapsRows(pt.slot.rows.?, o.taps.buffer, pt.start, pt.count, rs, o.e.tap_count, o.e.featureRows(), o.e.c.hidden);
+            };
             o.views.clearRetainingCapacity();
             try o.scratch.rewind(0);
             o.frame += 1;
@@ -301,7 +385,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (frame != o.frame) return;
             o.submit() catch o.e.gpu.discard();
         }
-        fn projectMatrix(o: *Self, m: Matrix, in: T) !T {
+        pub fn projectMatrix(o: *Self, m: Matrix, in: T) !T {
             if (@hasDecl(K, "project")) if (try o.k.project(m, in, &o.scratch)) |y| return y;
             var g = o.gops();
             return g.project(m, in);
@@ -386,7 +470,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (comptime has_quant) if (o.head_quant and try o.k.headTopk(in, o.c.topk)) {
                 return .{ .logits = .{ .handle = fused_head_handle, .rows = @intCast(in.rows), .width = o.c.vocab, .stride = o.c.vocab, .dtype = .bf16 } };
             };
-            return .{ .logits = try o.view(try o.projectMatrix(o.e.model.head, in)) };
+            return .{ .logits = try o.view(try o.projectMatrix(o.draft_head orelse o.e.model.head, in)) };
         }
         /// The frame's work is submitted, then each row's top-k and its selector projection are read back.
         fn lattice(p: *anyopaque, _: u64, h: op.Head, projected: op.View, c: dcfg.Config) !op.Lattice {
@@ -397,7 +481,6 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             const rows: usize = if (logits) |l| l.rows else h.logits.rows;
             if (h.token_ids != null or hidden.width != c.rank or hidden.rows != rows) return error.DraftOperatorShape;
             if (fused and (rows == 0 or h.logits.width != c.vocab)) return error.DraftOperatorShape;
-            try o.submit();
             var out: op.Lattice = .{ .gpa = o.a, .depth = @intCast(rows), .topk = c.topk, .rank = c.rank, .candidates = try o.a.alloc(u32, rows * c.topk), .unary = undefined, .projected = undefined };
             errdefer o.a.free(out.candidates);
             out.unary = try o.a.alloc(f32, out.candidates.len);
@@ -405,8 +488,15 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             out.projected = try o.a.alloc(f32, rows * c.rank);
             errdefer o.a.free(out.projected);
             if (fused) {
+                try o.submit();
                 try o.k.readHeadTopk(rows, c.topk, out.candidates, out.unary);
+            } else if (comptime @hasDecl(K, "encodeTopkInFrame") and @hasDecl(K, "readTopkResult")) {
+                try o.k.encodeTopkInFrame(logits.?, c.topk);
+                try o.submit();
+                try o.e.backend.drain();
+                try o.k.readTopkResult(rows, logits.?.width, c.topk, out.candidates, out.unary);
             } else {
+                try o.submit();
                 try o.k.topk(logits.?, c.topk, out.candidates, out.unary);
             }
             const raw = try o.a.alloc(u16, out.projected.len);
@@ -491,33 +581,4 @@ pub fn Ops(comptime E: type, comptime K: type) type {
 }
 
 /// The drafter's Source on an adapter's lanes: a stream's slot names its draft caches and the tap rows it reads.
-pub fn Bound(comptime O: type, comptime A: type, comptime L: type) type {
-    return struct {
-        const Self = @This();
-        ops: *O,
-        adapter: *A,
-        fn of(p: *anyopaque) *Self {
-            return @ptrCast(@alignCast(p));
-        }
-        fn slot(b: *Self, s: *L.Stream) !*const O.Slot {
-            return (try b.adapter.find(s)).slot orelse error.DFlash2NoSlot;
-        }
-        fn taps(p: *anyopaque, s: *L.Stream, start: u64, count: u32) !op.View {
-            const b = of(p);
-            return b.ops.tapView(try b.slot(s), start, count);
-        }
-        fn tapsRows(p: *anyopaque, s: *L.Stream, start: u64, rows: []const u32) !op.View {
-            const b = of(p);
-            return b.ops.tapViewRows(try b.slot(s), start, @intCast(rows.len), rows);
-        }
-        fn cache(p: *anyopaque, s: *L.Stream) !u64 {
-            const b = of(p);
-            const at = try b.slot(s);
-            const slots = b.ops.e.slots;
-            return b.ops.reset((@intFromPtr(at) - @intFromPtr(slots.ptr)) / @sizeOf(O.Slot));
-        }
-        pub fn source(b: *Self) @import("dflash2_drafter.zig").Source(L) {
-            return .{ .ptr = b, .taps = taps, .taps_rows = tapsRows, .cache = cache };
-        }
-    };
-}
+pub const Bound = @import("dflash2_ops_fast.zig").Bound;

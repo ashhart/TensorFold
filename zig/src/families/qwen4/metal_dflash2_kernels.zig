@@ -3,6 +3,7 @@ const std = @import("std");
 const hk = @import("dflash2_host_kernels.zig");
 pub const source = @import("metal_dflash2_source.zig");
 pub const nax = @import("metal_dflash2_nax.zig");
+pub const fast_mod = @import("metal_dflash2_fast.zig");
 pub const device_bytes = source.device_bytes;
 pub const host = hk;
 
@@ -11,6 +12,8 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
     const Scratch = @import("arena.zig").Arena(B);
     const T = Scratch.Tensor;
     const Q = if (@hasDecl(M, "Pipeline") and @hasDecl(M.Queue, "isMetal4")) nax.Quant(M) else void;
+    const has_fast = fast_mod.supported(M);
+    const F = fast_mod.Fast(M, Top);
     comptime {
         if (@sizeOf(Top.contract.Row) != 136 or Top.contract.max_rows != 16) @compileError("DFlash2 top-k budget changed");
     }
@@ -20,6 +23,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
         a: std.mem.Allocator,
         b: *B,
         pipes: [5]M.Pipeline,
+        fast: F,
         conv_ops: Draft.Ops,
         top: Top.Ops,
         inverse: B.Buffer,
@@ -50,12 +54,14 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             const quant: if (Q != void) ?Q else void = if (comptime Q != void)
                 if (b.queue.isMetal4()) Q.load(a, b) catch null else null
             else {};
-            k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result, .quant = quant };
+            const fast = F.load(a, b);
+            k.* = .{ .scores = scores, .a = a, .b = b, .pipes = pipes, .fast = fast, .conv_ops = conv_ops, .top = top, .inverse = inverse, .result = result, .quant = quant };
             return k;
         }
         pub fn deinit(k: *Self) void {
             k.b.drain() catch {};
             if (comptime Q != void) if (k.quant) |*q| q.deinit();
+            k.fast.deinit();
             k.b.release(k.scores);
             k.b.release(k.result);
             k.b.release(k.inverse);
@@ -89,6 +95,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             try same(x, y);
             if (heads == 0 or dim == 0 or x.width != @as(usize, heads) * dim or w.width != dim or w.kind != .f32 or x.rows * heads * 4 > source.inverse_bytes or !std.math.isFinite(eps) or eps <= 0) return error.DraftOperatorShape;
             try check(w);
+            if (comptime has_fast) if (try k.fast.tryRms(x, w, heads, dim, eps, y)) return;
             const p: source.Norm = .{ .rows = @intCast(x.rows), .heads = heads, .dim = dim, .eps = eps };
             var e = try k.encoder(0);
             bind(e, x, 0);
@@ -138,6 +145,7 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             if (cache_bytes > s.keys.length() or cache_bytes > s.values.length()) return error.DraftOperatorShape;
             const kept = std.math.cast(u32, s.end - s.begin) orelse return error.DraftOperatorShape;
             const p: source.Attention = .{ .rows = @intCast(s.q.rows), .cap = std.math.cast(u32, s.cap) orelse return error.DraftOperatorShape, .kept = kept, .window = s.window, .causal = @intFromBool(s.causal), .scale = s.scale, .begin = s.begin, .end = s.end };
+            if (comptime has_fast) if (try k.fast.tryAttend(s, p, k.scores, y)) return;
             const scores: T = .{ .buffer = k.scores, .offset = 0, .rows = s.q.rows * 16, .width = kept + s.q.rows, .kind = .f32 };
             var e = try k.encoder(3);
             bind(e, s.q, 0);
@@ -154,6 +162,30 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             bind(e, y, 4);
             dispatch(e, y.rows * y.width);
         }
+        fn encodeTopkDispatch(k: *Self, enc: M.ComputeEncoder, logits: T, p: Top.contract.Params) !void {
+            if (comptime has_fast) if (k.fast.tryTopkDispatch(enc, logits, k.result, p)) return;
+            try k.top.encode(enc, .{ .buf = logits.buffer, .off = logits.offset }, .{ .buf = k.result }, p);
+        }
+        pub fn encodeTopkInFrame(k: *Self, logits: T, kk: u32) !void {
+            try check(logits);
+            if (logits.rows > 16 or logits.width > std.math.maxInt(u32) or logits.kind != .bf16) return error.DraftOperatorShape;
+            const p: Top.contract.Params = .{ .rows = @intCast(logits.rows), .vocab = @intCast(logits.width), .k = kk, .stride = @intCast(logits.width) };
+            const commands = k.b.commands orelse return error.Qwen4CommandSessionMissing;
+            try Top.contract.check(p);
+            try k.encodeTopkDispatch(try commands.encoder(), logits, p);
+        }
+        pub fn readTopkResult(k: *Self, n_rows: usize, vocab: usize, kk: u32, ids: []u32, values: []f32) !void {
+            if (ids.len != n_rows * kk or values.len != ids.len) return error.DraftOperatorShape;
+            const p: Top.contract.Params = .{ .rows = @intCast(n_rows), .vocab = @intCast(vocab), .k = kk, .stride = @intCast(vocab) };
+            const rows = k.result.slice(Top.contract.Row, n_rows);
+            for (rows, 0..) |*row, r| {
+                const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
+                for (entries, 0..) |entry, j| {
+                    ids[r * kk + j] = entry.token;
+                    values[r * kk + j] = entry.score;
+                }
+            }
+        }
         pub fn topk(k: *Self, logits: T, kk: u32, ids: []u32, values: []f32) !void {
             try check(logits);
             if (logits.rows > 16 or logits.width > std.math.maxInt(u32)) return error.DraftOperatorShape;
@@ -163,18 +195,45 @@ pub fn Kernels(comptime M: type, comptime Draft: type, comptime Top: type) type 
             try Top.contract.check(p);
             try commands.begin();
             errdefer commands.discard();
-            try k.top.encode(try commands.encoder(), .{ .buf = logits.buffer, .off = logits.offset }, .{ .buf = k.result }, p);
+            try k.encodeTopkDispatch(try commands.encoder(), logits, p);
             // The caller submits its frame before top-k; this readback owns the short selection frame.
             try commands.submit();
             try k.b.drain();
-            const rows = k.result.slice(Top.contract.Row, logits.rows);
-            for (rows, 0..) |*row, r| {
-                const entries = Top.contract.decode(row, p) catch return error.DraftLatticeFinite;
-                for (entries, 0..) |entry, j| {
-                    ids[r * kk + j] = entry.token;
-                    values[r * kk + j] = entry.score;
-                }
-            }
+            try k.readTopkResult(logits.rows, logits.width, kk, ids, values);
+        }
+        pub fn hasMegaFused(k: *const Self) bool {
+            return if (comptime has_fast) k.fast.hasMegaFused() else false;
+        }
+        pub fn hasGatherTaps(k: *const Self) bool {
+            return if (comptime has_fast) k.fast.hasGatherTaps() else false;
+        }
+        pub fn gatherTapsRows(k: *Self, src: B.Buffer, dst: B.Buffer, start: usize, count: usize, rows: ?[]const u32, tap_count: usize, ring: usize, hidden: usize) !void {
+            if (comptime has_fast) return k.fast.gatherTapsRows(src, dst, start, count, rows, tap_count, ring, hidden);
+            return error.DraftOperatorShape;
+        }
+        pub fn absorbScatterAll5(k: *Self, kv_all5: T, positions: []const u64, theta: f64, cap: usize, eps: f32, k_norms: [5]T, k_rings: []const B.Buffer, v_rings: []const B.Buffer) !void {
+            if (comptime has_fast) return k.fast.absorbScatterAll5(kv_all5, positions, theta, cap, eps, k_norms, k_rings, v_rings);
+            return error.DraftOperatorShape;
+        }
+        pub fn qkNormRope(k: *Self, qkv: T, positions: []const u64, theta: f64, qw: T, kw: T, q_out: T, k_out: T, v_out: T, eps: f32) !void {
+            if (comptime has_fast) return k.fast.qkNormRope(qkv, positions, theta, qw, kw, q_out, k_out, v_out, eps);
+            return error.DraftOperatorShape;
+        }
+        pub fn conv1ResNorm(k: *Self, x: T, dynamic: T, base: T, residual: T, nw: T, hidden_out: T, norm_out: T, group: u32, block: u32, branch: u32, row_start: u32, eps: f32) !void {
+            if (comptime has_fast) return k.fast.conv1ResNorm(x, dynamic, base, residual, nw, hidden_out, norm_out, group, block, branch, row_start, eps);
+            return error.DraftOperatorShape;
+        }
+        pub fn prepareQ4FromMlx8Head(k: *Self, head_mat: anytype) !?B.Buffer {
+            return if (comptime has_fast) k.fast.prepareQ4FromMlx8Head(head_mat) else null;
+        }
+        pub fn finishQ4Prepare(k: *Self) void {
+            if (comptime has_fast) k.fast.finishQ4Prepare();
+        }
+        pub fn project(k: *Self, m: anytype, in: T, scratch: *Scratch) !?T {
+            return if (comptime has_fast) k.fast.projectQ4(m, in, scratch, true) else null;
+        }
+        pub fn projectNoBarrier(k: *Self, m: anytype, in: T, scratch: *Scratch) !?T {
+            return if (comptime has_fast) k.fast.projectQ4(m, in, scratch, false) else null;
         }
         pub fn quantActive(k: *const Self) bool {
             return if (comptime Q != void) k.quant != null else false;
