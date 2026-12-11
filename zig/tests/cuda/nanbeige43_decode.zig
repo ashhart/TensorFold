@@ -53,9 +53,9 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         var wname: [112]u8 = undefined;
         const want = try ref.expect(try std.fmt.bufPrint(&wname, "{s}.weight", .{module}), .bf16, &shape);
         const got = out[0 .. shape[0] * shape[1]];
-        inline for (@typeInfo(Count).@"struct".fields) |f| {
-            try pq.expandPlanted(h, @field(pq.Plant, f.name), got);
-            if (!std.mem.eql(u8, std.mem.sliceAsBytes(got), want.bytes)) @field(n, f.name) += 1;
+        inline for (.{ "none", "field_order", "zeros_transposed", "twos_complement" }) |f| {
+            try pq.expandPlanted(h, @field(pq.Plant, f), got);
+            if (!std.mem.eql(u8, std.mem.sliceAsBytes(got), want.bytes)) @field(n, f) += 1;
         }
         by_bits[@intFromBool(scheme.bits == 8)] += 1;
         modules += 1;
