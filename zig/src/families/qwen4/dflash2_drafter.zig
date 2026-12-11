@@ -5,6 +5,7 @@ const execution = @import("qwen27_dflash").execution;
 const selector = @import("qwen27_dflash").selector;
 const dw = @import("qwen27_dflash").weights;
 const tree_sel = @import("dflash2_tree.zig");
+const hybrid = @import("dflash2_hybrid.zig");
 
 /// A stream's committed tap rows and its draft caches, both owned by the target side.
 pub fn Source(comptime L: type) type {
@@ -48,6 +49,7 @@ pub fn Drafter(comptime L: type) type {
         step_ms: f64,
         /// Draft only in rounds of one live stream (shared Qwen4 MoE rounds run faster plain, as default MTP).
         lone_only: bool = false,
+        mtp_assist: ?hybrid.MtpAssist(L) = null,
         preparation: op.Preparation = .{ .mode = .bf16_reference },
         entries: []Entry, // one a target slot: every admitted stream can draft at once
 
@@ -134,11 +136,13 @@ pub fn Drafter(comptime L: type) type {
             const cache = try d.source.cache(d.source.ptr, s);
             if (cache == 0) return error.DFlash2Cache;
             e.* = .{ .stream = s, .context = .{ .cache = cache, .begin = 0, .end = 0 } };
+            if (d.mtp_assist) |ma| try ma.open(ma.ptr, s);
         }
         /// Committed rows in order; supports scattered tree paths when `source.taps_rows` is wired.
         fn absorb(p: *anyopaque, items: []const dr.Absorb) !void {
             const d = of(p);
             for (items) |item| {
+                if (d.mtp_assist) |ma| ma.absorb(ma.ptr, item) catch {};
                 const e = try d.entry(item.stream);
                 e.count = 0;
                 e.probs_valid = false;
@@ -207,12 +211,22 @@ pub fn Drafter(comptime L: type) type {
                         const n: u32 = @intCast(end - e.context.end);
                         var positions: [chunk]u64 = undefined;
                         for (positions[0..n], 0..) |*q, i| q.* = e.context.end + i;
-                        const view = if (a_item.rows) |rs|
-                            try d.source.taps_rows.?(d.source.ptr, a_item.stream, a_item.start, rs[skip..])
+                        const rows_sub: ?[]const u32 = if (a_item.rows) |rs| rs[skip..] else null;
+                        const follow_sub: []const u32 = if (a_item.follow.len >= skip + n) a_item.follow[skip..][0..n] else if (a_item.follow.len >= n) a_item.follow[a_item.follow.len - n ..] else a_item.follow;
+                        const view = if (rows_sub) |rs|
+                            try d.source.taps_rows.?(d.source.ptr, a_item.stream, a_item.start, rs)
                         else
                             try d.source.taps(d.source.ptr, a_item.stream, e.context.end, n);
                         const span: u64 = d.graph.config.span();
                         const next: op.Context = .{ .cache = e.context.cache, .begin = @max(e.context.begin, end -| (span - 1)), .end = end };
+                        var m0_ids: [16]u32 = undefined;
+                        var m0_vals: [16]f32 = undefined;
+                        var mtp_done = false;
+                        var armed = false;
+                        if (d.mtp_assist) |ma| if (d.source.append_block_fast != null) {
+                            armed = ma.arm_step1(ma.ptr, a_item.stream, e.context.end, a_item.start, rows_sub, follow_sub, &m0_ids, &m0_vals, &mtp_done) catch false;
+                        };
+                        defer if (armed) if (d.mtp_assist) |ma| ma.clear_step1(ma.ptr);
                         var lattice = blk: {
                             if (d.source.append_block_fast) |fast_fn| {
                                 if (try fast_fn(d.source.ptr, d.graph, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block)) |lat| break :blk lat;
@@ -220,8 +234,15 @@ pub fn Drafter(comptime L: type) type {
                             break :blk try execution.appendBlock(d.ops, d.graph, d.preparation, e.context, view, positions[0..n], next, h_item.pending, d.graph.config.block);
                         };
                         defer lattice.deinit();
+                        var have_mtp = mtp_done;
+                        if (!have_mtp) if (d.mtp_assist) |ma| {
+                            have_mtp = ma.step1_topk(ma.ptr, a_item.stream, e.context.end, a_item.start, rows_sub, follow_sub, 16, &m0_ids, &m0_vals) catch false;
+                        };
                         e.context = next;
-                        return d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth), h_item.stream.sampling);
+                        if (have_mtp) hybrid.fuseDepth0(lattice.candidates, lattice.unary, lattice.topk, &m0_ids, &m0_vals, hybrid.default_mtp_weight);
+                        try d.select(e, lattice, h_item.pending, h_item.position, @min(h_item.depth, d.depth), h_item.stream.sampling);
+                        if (d.mtp_assist != null) hybrid.ratePruneTree(L, &e.held, &e.parents, &e.probs, &e.count, e.is_tree, lattice, have_mtp, &m0_ids, &m0_vals, h_item.position, h_item.stream.sampling);
+                        return;
                     }
                 }
             }
@@ -240,9 +261,15 @@ pub fn Drafter(comptime L: type) type {
                 if (item.lanes != null) return error.DFlash2TreeRows;
                 if (e.context.end == 0 or item.position != e.context.end + 1) return error.DFlash2Position;
                 const n = @min(item.depth, d.depth);
+                var m0_ids: [16]u32 = undefined;
+                var m0_vals: [16]f32 = undefined;
+                var have_mtp = false;
+                if (d.mtp_assist) |ma| have_mtp = ma.readout_topk(ma.ptr, item.stream, 16, &m0_ids, &m0_vals) catch false;
                 var lattice = try execution.forwardBlock(d.ops, d.graph, d.preparation, e.context, item.pending, d.graph.config.block);
                 defer lattice.deinit();
+                if (have_mtp) hybrid.fuseDepth0(lattice.candidates, lattice.unary, lattice.topk, &m0_ids, &m0_vals, hybrid.default_mtp_weight);
                 try d.select(e, lattice, item.pending, item.position, n, item.stream.sampling);
+                if (d.mtp_assist != null) hybrid.ratePruneTree(L, &e.held, &e.parents, &e.probs, &e.count, e.is_tree, lattice, have_mtp, &m0_ids, &m0_vals, item.position, item.stream.sampling);
             }
         }
         fn held(p: *anyopaque, streams: []const *L.Stream, out: []const []u32) !void {
@@ -254,7 +281,9 @@ pub fn Drafter(comptime L: type) type {
             }
         }
         fn release(p: *anyopaque, s: *L.Stream) void {
-            const e = of(p).entry(s) catch return;
+            const d = of(p);
+            if (d.mtp_assist) |ma| ma.release(ma.ptr, s);
+            const e = d.entry(s) catch return;
             e.* = .{};
         }
     };

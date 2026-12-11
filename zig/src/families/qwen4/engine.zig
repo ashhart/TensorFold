@@ -29,7 +29,7 @@ pub fn Engine(comptime G: type) type {
             schedule: loop_cfg.Schedule,
             weights: LoopWeights,
         };
-        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, rows_end: usize = 0, phase: cascade_cfg.PhaseTracker = .{} };
+        pub const Slot = struct { state: State, last: B.Buffer, leased: bool = false, has_logits: bool = false, rows: ?B.Buffer = null, final_rows: ?B.Buffer = null, rows_end: usize = 0, phase: cascade_cfg.PhaseTracker = .{} };
         const Stage = enum { empty, text, config, reader, weights, model, gpu, scratch, slots };
         a: std.mem.Allocator,
         backend: *B,
@@ -50,6 +50,7 @@ pub fn Engine(comptime G: type) type {
         slots: []Slot = undefined,
         created: usize = 0,
         features: bool = false,
+        keep_final: bool = false,
         taps: [8]u32 = undefined, // a drafter's tapped layers, ascending; none: the ring keeps the final streams
         tap_count: usize = 0,
         absorb_rows: usize = 0, // a drafter's longest pass over kept rows (0: a window); the ring holds it and a window
@@ -263,6 +264,7 @@ pub fn Engine(comptime G: type) type {
             if (e.stage == .slots) {
                 for (e.slots[0..e.created]) |*slot| {
                     if (slot.rows) |r| e.backend.release(r);
+                    if (slot.final_rows) |r| e.backend.release(r);
                     e.backend.release(slot.last);
                     slot.state.deinitDrained();
                 }
@@ -414,6 +416,7 @@ pub fn Engine(comptime G: type) type {
                 try graph.forward(&ops, geometry, &batch, tokens);
             if (e.features) {
                 if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                if (e.keep_final) try @import("engine_tree.zig").keepFinalPlane(e, items, ops.hidden orelse return error.Qwen4ResidualMissing);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try ops.at(.draw);
@@ -568,6 +571,7 @@ pub fn Engine(comptime G: type) type {
             _ = try graph.forward(&ops, geometry, &batch, tokens);
             if (e.features) {
                 if (e.tap_count == 0) try e.keepPlane(items, ops.hidden orelse return error.Qwen4ResidualMissing, 0, e.c.wide() * 2);
+                if (e.keep_final) try @import("engine_tree.zig").keepFinalPlane(e, items, ops.hidden orelse return error.Qwen4ResidualMissing);
                 for (items) |item| (try e.own(item.state)).rows_end = item.state.base_pos + item.tokens.len;
             }
             try e.gpu.submit();

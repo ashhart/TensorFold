@@ -42,6 +42,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         const has_quant = @hasDecl(K, "quantActive");
         const fused_head_handle: u64 = std.math.maxInt(u64);
         const PendingTaps = struct { slot: *const E.Slot, start: usize, count: usize, use_rows: bool = false, row_idx: [16]u32 = @splat(0) };
+        pub const PendingMtp = @import("dflash2_ops_fast.zig").PendingMtp(B.Buffer);
         pub const T = Scratch.Tensor;
         pub const Slot = E.Slot;
         /// A stream's draft caches: each layer's keys and values, a ring of `cap` rows; rows [begin, end) are kept.
@@ -63,6 +64,7 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         scratch: Scratch,
         taps: T,
         pending_taps: ?PendingTaps = null,
+        pending_mtp: ?PendingMtp = null,
         draft_head: ?Matrix = null,
         mega: ?FastOps.Weights = null,
         weights: std.AutoHashMapUnmanaged(usize, Weight) = .empty,
@@ -302,6 +304,9 @@ pub fn Ops(comptime E: type, comptime K: type) type {
         pub fn openFrame(o: *Self) !u64 {
             return begin(o);
         }
+        pub fn submitFrame(o: *Self) !void {
+            return o.submit();
+        }
         pub fn closeFrame(o: *Self, frame: u64) void {
             release(o, frame);
         }
@@ -389,6 +394,14 @@ pub fn Ops(comptime E: type, comptime K: type) type {
             if (@hasDecl(K, "project")) if (try o.k.project(m, in, &o.scratch)) |y| return y;
             var g = o.gops();
             return g.project(m, in);
+        }
+        pub fn encodeDraftHeadTopk(o: *Self, x: T, kk: u32) !void {
+            try o.scratch.rewind(0);
+            const logits = try o.projectMatrix(o.draft_head orelse o.e.model.head, x);
+            if (comptime @hasDecl(K, "encodeTopkInFrame")) try o.k.encodeTopkInFrame(logits, kk) else return error.DraftOperatorShape;
+        }
+        pub fn readDraftHeadTopk(o: *Self, n_rows: usize, kk: u32, ids: []u32, vals: []f32) !void {
+            if (comptime @hasDecl(K, "readTopkResult")) try o.k.readTopkResult(n_rows, o.c.vocab, kk, ids, vals) else return error.DraftOperatorShape;
         }
         fn project(p: *anyopaque, _: u64, x: op.View, w: ck.Tensor, mode: op.Mode) !op.View {
             const o = of(p);

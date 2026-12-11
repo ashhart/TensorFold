@@ -4,6 +4,7 @@ const cfg = @import("config.zig");
 const graph = @import("graph.zig");
 const hybrid = @import("hybrid_graph");
 const host = @import("mtp_host.zig");
+const mtp_hyb = @import("mtp_hybrid.zig");
 pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const dr = L.drafter;
     const G = E.Gpu;
@@ -14,6 +15,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
     const Ops = @import("gpu_ops.zig").Ops(G);
     const Scratch = @import("arena.zig").Arena(B);
     const admission = @import("native_admission.zig");
+    const GpuMoe = mtp_hyb.GpuMoe(G);
     const T = Ops.Tensor;
     return struct {
         const Self = @This();
@@ -24,6 +26,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         pub const max_depth = 15;
         /// The default's prompt pass: rows of the target's ring a head pass reads at once (the attention calls' limit).
         pub const prompt_rows = 128;
+        pub const HeadTopkEncode = *const fn (ctx: *anyopaque, mixed: T, kk: u32) anyerror!void;
+        pub const HeadTopkRead = *const fn (ctx: *anyopaque, n_rows: usize, kk: u32, ids: []u32, vals: []f32) anyerror!void;
         a: std.mem.Allocator,
         e: *E,
         adapter: *A,
@@ -39,6 +43,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
         /// The longest head pass over prompt rows (a window: one per prompt step), with its own scratch past a window.
         absorb_rows: usize,
         scratch: ?Scratch = null,
+        gpu_moe: ?GpuMoe = null,
+        in_frame: mtp_hyb.InFrame(B, E.Slot, Lane) = .{},
         prompt_passes: u64 = 0, // head passes over prompt rows
         prompt_skips: u64 = 0, // of those, passes no draft reads the last row of: no routed MLP, no host read
         /// Tests only: every pass finishes its last row and copies ring rows one at a time, as #6409 did.
@@ -88,6 +94,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 made += 1;
             }
             d.lanes = lanes;
+            d.gpu_moe = GpuMoe.init(a, e.backend, d.head.experts);
             e.absorb_rows = rows;
             adapter.mtp_attached = true;
             return d;
@@ -106,12 +113,14 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const pad = try std.math.mul(usize, (try d.e.backend.scratchAlignment()) - 16, 128 + 1); // as Vulkan's plan
             return std.math.add(usize, bytes, pad);
         }
-        fn arena(d: *Self) *Scratch {
+        pub fn arena(d: *Self) *Scratch {
             return if (d.scratch) |*x| x else &d.e.scratch;
         }
         /// The owner drains the engine's device work before this frees the head's buffers.
         pub fn deinitDrained(d: *Self) void {
             d.adapter.mtp_attached = false;
+            d.in_frame.deinit(d.e.backend);
+            if (d.gpu_moe) |*gm| gm.deinit(d.a, d.e.backend);
             if (d.scratch) |x| d.e.backend.release(x.buffer);
             for (d.lanes) |*l| d.dropLane(l);
             d.a.free(d.lanes);
@@ -133,7 +142,8 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             const d = self(p);
             return .{ .depth = d.depth, .step_ms = 2, .stream_bytes = d.lanes[0].state.bytes + d.e.c.wide() * 2, .shared_heads = !d.lone_only };
         }
-        fn laneOf(d: *Self, s: *L.Stream) !struct { lane: *Lane, slot: *E.Slot } {
+        const LaneRef = struct { lane: *Lane, slot: *E.Slot };
+        fn laneOf(d: *Self, s: *L.Stream) !LaneRef {
             const slot = (try d.adapter.find(s)).slot orelse return error.Qwen4ForeignStream;
             const i = (@intFromPtr(slot) - @intFromPtr(d.e.slots.ptr)) / @sizeOf(E.Slot);
             return .{ .lane = &d.lanes[i], .slot = slot };
@@ -223,8 +233,24 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
                 @memcpy(o, x.lane.held[0..o.len]);
             }
         }
-        const Source = union(enum) { ring: struct { slot: *E.Slot, start: usize }, last };
-        fn ops(d: *Self) Ops {
+        pub const Source = union(enum) {
+            ring: struct { slot: *E.Slot, start: usize },
+            ring_rows: struct { slot: *E.Slot, start: usize, rows: []const u32 },
+            last,
+        };
+        pub fn makeRingSource(_: *const Self, slot: *E.Slot, start: usize) Source {
+            return .{ .ring = .{ .slot = slot, .start = start } };
+        }
+        pub fn findLane(d: *Self, s: *L.Stream) !LaneRef {
+            return d.laneOf(s);
+        }
+        pub fn flushLane(d: *Self, lane: *Lane, slot: *E.Slot) !void {
+            return d.flush(lane, slot, null);
+        }
+        pub fn runPass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
+            return d.pass(lane, src, tokens, start, finish);
+        }
+        pub fn ops(d: *Self) Ops {
             return .{ .gpu = &d.e.gpu, .model = &d.view, .scratch = d.arena(), .host = d.a, .problem = &d.problem };
         }
         fn read(d: *Self, t: T, out: []u16) !void {
@@ -248,6 +274,56 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             defer d.a.free(row);
             try d.read(logits, row);
             return host.argmax(row);
+        }
+        pub fn encodeInFramePass(d: *Self, lane: *Lane, src: Source, xe: T, ones: T, tokens: []const u32) !void {
+            const c = &d.c;
+            const n = tokens.len;
+            try d.arena().rewind(0);
+            var o = d.ops();
+            const sc = d.arena();
+            const embedded = try o.project(d.head.fc_embedding, xe);
+            const width = c.wide() * 2;
+            const hidden = try sc.take(n, c.wide(), .bf16);
+            try d.copySourceRows(lane, src, hidden, n, width);
+            const sums = try sc.take(n, c.wide() / 256, .f32);
+            const normed = try sc.take(n, c.wide(), .bf16);
+            try d.e.gpu.hcNorm(d.head.hidden_norm, hidden, sums, normed, c.eps);
+            const streams = try o.project(d.head.fc_hidden, .{ .buffer = normed.buffer, .offset = normed.offset, .rows = n * c.streams, .width = c.hidden, .kind = .bf16 });
+            const input: T = .{ .buffer = streams.buffer, .offset = streams.offset, .rows = n, .width = c.wide(), .kind = .bf16 };
+            try d.e.gpu.writeback(input, embedded, ones, input);
+            var m: Head = .{ .o = &o, .d = d, .input = input, .finish = true };
+            var ls: [1]graph.Layer = undefined;
+            const geometry = try graph.geometry(c, try graph.layers(c, &ls));
+            _ = try graph.forward(&m, geometry, &lane.state, tokens);
+            const h = o.hidden orelse return error.Qwen4ResidualMissing;
+            try d.e.backend.copy(lane.last, 0, h.buffer, h.offset + (n - 1) * width, width);
+        }
+        fn copySourceRows(d: *Self, lane: *Lane, src: Source, hidden: T, n: usize, width: usize) !void {
+            switch (src) {
+                .last => try d.e.backend.copy(hidden.buffer, hidden.offset, lane.last, 0, width),
+                .ring => |r| {
+                    const ring_buf = r.slot.final_rows orelse r.slot.rows.?;
+                    if (d.prompt_readout) {
+                        for (0..n) |i| {
+                            const at = try d.e.featureRow(r.slot, r.start + i);
+                            try d.e.backend.copy(hidden.buffer, hidden.offset + i * width, ring_buf, at * width, width);
+                        }
+                    } else {
+                        const at = try d.e.featureRow(r.slot, r.start);
+                        _ = try d.e.featureRow(r.slot, r.start + n - 1);
+                        const first = @min(n, d.e.featureRows() - at);
+                        try d.e.backend.copy(hidden.buffer, hidden.offset, ring_buf, at * width, first * width);
+                        if (n > first) try d.e.backend.copy(hidden.buffer, hidden.offset + first * width, ring_buf, 0, (n - first) * width);
+                    }
+                },
+                .ring_rows => |r| {
+                    const ring_buf = r.slot.final_rows orelse r.slot.rows.?;
+                    for (0..n) |i| {
+                        const at = try d.e.featureRow(r.slot, r.start + r.rows[i]);
+                        try d.e.backend.copy(hidden.buffer, hidden.offset + i * width, ring_buf, at * width, width);
+                    }
+                },
+            }
         }
         /// The head's layer over `tokens` at cache rows [start, start + n); `finish`: its last row goes to `lane.last`.
         fn pass(d: *Self, lane: *Lane, src: Source, tokens: []const u32, start: usize, finish: bool) !void {
@@ -280,22 +356,7 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             // The hidden input: the target's final streams (or the head's last row), one norm, fc_hidden per stream.
             const width = c.wide() * 2;
             const hidden = try sc.take(n, c.wide(), .bf16);
-            switch (src) {
-                .last => try d.e.backend.copy(hidden.buffer, hidden.offset, lane.last, 0, width),
-                .ring => |r| if (d.prompt_readout) {
-                    for (0..n) |i| {
-                        const at = try d.e.featureRow(r.slot, r.start + i);
-                        try d.e.backend.copy(hidden.buffer, hidden.offset + i * width, r.slot.rows.?, at * width, width);
-                    }
-                } else {
-                    // Both ends held means every row between is; at most two pieces, up to the ring's end and on.
-                    const at = try d.e.featureRow(r.slot, r.start);
-                    _ = try d.e.featureRow(r.slot, r.start + n - 1);
-                    const first = @min(n, d.e.featureRows() - at);
-                    try d.e.backend.copy(hidden.buffer, hidden.offset, r.slot.rows.?, at * width, first * width);
-                    if (n > first) try d.e.backend.copy(hidden.buffer, hidden.offset + first * width, r.slot.rows.?, 0, (n - first) * width);
-                },
-            }
+            try d.copySourceRows(lane, src, hidden, n, width);
             const sums = try sc.take(n, c.wide() / 256, .f32);
             const normed = try sc.take(n, c.wide(), .bf16);
             try d.e.gpu.hcNorm(d.head.hidden_norm, hidden, sums, normed, c.eps);
@@ -319,8 +380,36 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             lane.absorbed = finish; // a hold drafts only from a finished row
             if (!finish) d.prompt_skips += 1;
         }
-        /// The routed MLP of the head's last row: host routing, each picked expert's own projections, host combine.
+        pub fn hybridOpen(d: *Self, s: *L.Stream) !void {
+            return open(d, s);
+        }
+        pub fn hybridRelease(d: *Self, s: *L.Stream) void {
+            release(d, s);
+        }
+        pub fn hybridAbsorb(d: *Self, item: dr.Absorb) !void {
+            return mtp_hyb.hybridAbsorb(d, item);
+        }
+        pub fn hybridArmStep1(d: *Self, s: *L.Stream, logical_start: u64, ring_base: u64, rows_opt: ?[]const u32, follow: []const u32) !bool {
+            return mtp_hyb.armStep1(d, s, logical_start, ring_base, rows_opt, follow);
+        }
+        pub fn hybridEncodeStep1InFrame(d: *Self, dst_buf: B.Buffer, dst_off: usize) !void {
+            return mtp_hyb.encodeStep1InFrame(d, dst_buf, dst_off);
+        }
+        pub fn hybridCommitStep1InFrame(d: *Self) !void {
+            return mtp_hyb.commitStep1InFrame(d);
+        }
+        pub fn hybridAbortStep1InFrame(d: *Self) void {
+            mtp_hyb.abortStep1InFrame(d);
+        }
+        pub fn hybridStep1Topk(d: *Self, s: *L.Stream, logical_start: u64, ring_base: u64, rows_opt: ?[]const u32, follow: []const u32, head_enc: HeadTopkEncode, head_read: HeadTopkRead, head_ctx: *anyopaque, kk: u32, out_ids: []u32, out_vals: []f32) !bool {
+            return mtp_hyb.step1Topk(d, s, logical_start, ring_base, rows_opt, follow, head_enc, head_read, head_ctx, kk, out_ids, out_vals);
+        }
+        pub fn hybridReadoutTopk(d: *Self, s: *L.Stream, head_enc: HeadTopkEncode, head_read: HeadTopkRead, head_ctx: *anyopaque, kk: u32, out_ids: []u32, out_vals: []f32) !bool {
+            return mtp_hyb.readoutTopk(d, s, head_enc, head_read, head_ctx, kk, out_ids, out_vals);
+        }
+        /// The routed MLP of the head's last row: GPU-resident on Metal BF16, host fallback elsewhere.
         fn experts(d: *Self, o: *Ops, x: T) !T {
+            if (d.gpu_moe) |*gm| if (try gm.encode(d, o, x)) |y| return y;
             const c = &d.c;
             const l = d.head.layer;
             const y = try d.arena().take(x.rows, c.hidden, .bf16);
@@ -393,8 +482,15 @@ pub fn Drafter(comptime E: type, comptime A: type, comptime L: type) type {
             pub fn hcMix(m: *Head, up: Ops.Tensor, normed: Ops.Tensor, streams: usize) !Ops.Tensor {
                 return m.o.hcMix(up, normed, streams);
             }
+            pub fn hyper(m: *Head, layer: usize, b: hybrid.Boundary, h: Ops.Tensor, inject: bool) !?struct { mixed: Ops.Tensor, injection: ?Ops.Tensor } {
+                const res = (try m.o.hyper(layer, b, h, inject)) orelse return null;
+                return .{ .mixed = res.mixed, .injection = res.injection };
+            }
             pub fn writeback(m: *Head, h: Ops.Tensor, branch: Ops.Tensor, injection: Ops.Tensor) !Ops.Tensor {
                 return m.o.writeback(h, branch, injection);
+            }
+            pub fn writebackNext(m: *Head, h: Ops.Tensor, branch: Ops.Tensor, injection: Ops.Tensor, next_layer: usize, next_b: hybrid.Boundary) !Ops.Tensor {
+                return m.o.writebackNext(h, branch, injection, next_layer, next_b);
             }
             pub fn indexed(m: *Head, layer: usize, state: anytype, x: Ops.Tensor) !Ops.Tensor {
                 return m.o.indexed(layer, state, x);
