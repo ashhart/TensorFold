@@ -97,7 +97,7 @@ pub fn geometry(a: std.mem.Allocator, io: std.Io, dir: []const u8) !dense.Geomet
         .mid = c.intermediate,
         .theta = c.theta,
         .inv_freq = &inv_freq,
-        .prompt_attention = .segmented_pair,
+        .prompt_attention = .segmented_pair_reuse,
     };
 }
 

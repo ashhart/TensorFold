@@ -186,6 +186,10 @@ extern "C" __global__ void tf_nemo_kv_write_segs(const AttnSegs sg, const __nv_b
 #include "paged_attn_segs.cuh"
 #define PAIR_CHUNK tf_paged_attn_prompt_pair_128_g6
 #include "paged_attn_prompt_pair.cuh"
+#define PAIR_CHUNK tf_paged_attn_prompt_pair_reuse_128_g6
+#define PAIR_TILE pair_tile_reuse
+#define PAIR_REUSE_KV
+#include "paged_attn_prompt_pair.cuh"
 // The head dim 64 forms (LFM2.5-24B-A2B: 32 query heads over 8 KV heads), four dims a lane.
 #define SEG_HD 64
 #define SEG_KW (64 / 2 + 2)

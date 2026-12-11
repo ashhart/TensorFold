@@ -36,6 +36,7 @@ pub const Kernels = struct {
     chunk: Function,
     merge: Function,
     prompt_pair: ?Function = null,
+    prompt_pair_reuse: ?Function = null,
     silu_mul: Function,
 
     /// The shared modules, and the attention launches `g`'s shape names; a geometry the kernels lack refuses by name.
@@ -60,8 +61,12 @@ pub const Kernels = struct {
         k.kv_write = try m[3].function("tf_nemo_kv_write_segs");
         k.chunk = try m[3].function(shape.chunk);
         k.merge = try m[3].function(shape.merge);
-        k.prompt_pair = if (g.prompt_attention == .segmented_pair)
+        k.prompt_pair = if (g.prompt_attention == .segmented_pair or g.prompt_attention == .segmented_pair_reuse)
             try m[3].function("tf_paged_attn_prompt_pair_128_g6")
+        else
+            null;
+        k.prompt_pair_reuse = if (g.prompt_attention == .segmented_pair_reuse)
+            try m[3].function("tf_paged_attn_prompt_pair_reuse_128_g6")
         else
             null;
         k.silu_mul = try m[4].function("tf_lfm2_silu_mul");
@@ -120,10 +125,14 @@ pub const Kernels = struct {
     }
 
     /// Two adjacent rows of one prompt share the K/V tile and use decode's partial layout and merge.
-    pub fn attendPrompt(k: *const Kernels, s: Stream, sg: AttnSegs, q: u64, po: u64, pm: u64, pl: u64, out: u64, xs: u64, rows: usize, nch: usize, z: usize, paired: bool) !void {
-        if (!paired) return k.attend(s, sg, q, po, pm, pl, out, xs, rows, nch, z);
+    pub fn attendPrompt(k: *const Kernels, s: Stream, sg: AttnSegs, q: u64, po: u64, pm: u64, pl: u64, out: u64, xs: u64, rows: usize, nch: usize, z: usize, mode: recipe.PromptAttention) !void {
+        const pair = switch (mode) {
+            .segmented => return k.attend(s, sg, q, po, pm, pl, out, xs, rows, nch, z),
+            .segmented_pair => k.prompt_pair,
+            .segmented_pair_reuse => k.prompt_pair_reuse,
+            .tiled => return error.BadWindow,
+        } orelse return error.UnsupportedDenseGroup;
         if (sg.n != 1 or sg.row0[0] != 0) return error.BadWindow;
-        const pair = k.prompt_pair orelse return error.UnsupportedDenseGroup;
         return k.attendChunks(s, sg, q, po, pm, pl, out, xs, rows, nch, z, pair);
     }
 
@@ -221,12 +230,16 @@ test "paired G6 prompt launches an odd tail and sends the original merge ABI" {
     k.merge = .{ .d = &driver, .handle = @ptrFromInt(2) };
     var segments = std.mem.zeroes(AttnSegs);
     segments.n = 1;
-    try k.attendPrompt(queue, segments, 11, 12, 13, 14, 15, 16, 5, 17, 16, true);
     const scale_bits: u32 = @bitCast(k.scale());
-    try std.testing.expectEqual(Fake.Call{ .function = 1, .grid = .{ 3, 8, 16 }, .block = 192, .args = .{ 11, 12, 13, 14, 6144, 48, 8, 17, scale_bits, 5 } }, Fake.calls[0]);
-    try std.testing.expectEqual(Fake.Call{ .function = 2, .grid = .{ 5, 8, 1 }, .block = 256, .args = .{ 12, 13, 14, 15, 16, 48, 8, 6, 512, 17 } }, Fake.calls[1]);
+    k.prompt_pair_reuse = .{ .d = &driver, .handle = @ptrFromInt(3) };
+    for ([_]recipe.PromptAttention{ .segmented_pair, .segmented_pair_reuse }, [_]usize{ 1, 3 }) |mode, function| {
+        Fake.used = 0;
+        try k.attendPrompt(queue, segments, 11, 12, 13, 14, 15, 16, 5, 17, 16, mode);
+        try std.testing.expectEqual(Fake.Call{ .function = function, .grid = .{ 3, 8, 16 }, .block = 192, .args = .{ 11, 12, 13, 14, 6144, 48, 8, 17, scale_bits, 5 } }, Fake.calls[0]);
+        try std.testing.expectEqual(Fake.Call{ .function = 2, .grid = .{ 5, 8, 1 }, .block = 256, .args = .{ 12, 13, 14, 15, 16, 48, 8, 6, 512, 17 } }, Fake.calls[1]);
+    }
     segments.n = 2;
-    try std.testing.expectError(error.BadWindow, k.attendPrompt(queue, segments, 11, 12, 13, 14, 15, 16, 5, 17, 16, true));
+    try std.testing.expectError(error.BadWindow, k.attendPrompt(queue, segments, 11, 12, 13, 14, 15, 16, 5, 17, 16, .segmented_pair_reuse));
     try std.testing.expectEqual(@as(usize, 2), Fake.used);
 }
 

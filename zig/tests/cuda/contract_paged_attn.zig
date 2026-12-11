@@ -461,7 +461,7 @@ pub fn comparePromptSerial(gpu: check.Gpu) !void {
     try fn_.allowDynamicShared(p.smem);
     const d = dense.d128.decode;
     const decode_fns = [2]cuda.Function{ try segs.function(d.chunk), try segs.function(d.merge) };
-    const pair_fns = [2]cuda.Function{ try segs.function("tf_paged_attn_prompt_pair_128_g6"), decode_fns[1] };
+    const pair_fns = [2]cuda.Function{ try segs.function("tf_paged_attn_prompt_pair_reuse_128_g6"), decode_fns[1] };
     var test_case: Paged = .{
         .rig = .{ .gpu = gpu, .s = stream },
         .f = .{ .name = "48/8 prompt versus serial", .h = 48, .hk = 8, .d = 128, .form = dense.p128, .served = &dense.prompt48 },
