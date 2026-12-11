@@ -60,7 +60,7 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         defer a.free(json);
         const parsed = try std.json.parseFromSlice(Case, a, json, .{ .ignore_unknown_fields = true });
         defer parsed.deinit();
-        const prefix = parsed.value.prompt_tokens orelse return error.BadOracleInput;
+        const prefix = parsed.value.prompt_tokens orelse parsed.value.ids.len;
         const ids = parsed.value.ids[0..prefix];
         var tokens: std.ArrayList(u32) = .empty;
         defer tokens.deinit(a);
