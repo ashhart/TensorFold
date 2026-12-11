@@ -4,6 +4,8 @@ Each release's page on GitHub has its notes and measurements. See [the 1.0.0 rel
 
 ## Unreleased
 
+- Qwen4: host-only groundwork for shared MTP drafting rounds (input ownership, slot generations, bounded absorption waves, with tests); nothing in serving uses it yet and default behaviour is unchanged.
+
 - Intel XPU Flash Next: opt-in `XPU_HOST_CACHE_FAST=1` copies the host cache with parallel double-buffered async DMA; the default layout and path are unchanged (#7481). Thanks to @tolewis.
 
 - DeepSeek-V4.1 Metal: split prompt command buffers before the Metal 4 constants limit, so long prompts no longer fail on that cap (#7486). Thanks to @EugeneClaw.
