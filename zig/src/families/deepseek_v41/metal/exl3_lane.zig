@@ -10,8 +10,11 @@ const glue = @import("glue.zig");
 const Ref = glue.Ref;
 pub const Matrix = x3.Matrix;
 
-/// Rows a launch takes on the exact TwoSum lane: 1-16 rows bit-equal per row.
-pub const max_rows = 16;
+/// Rows a launch takes on the exact lane: 1-256 rows bit-equal per row (32 and up use tf_exl3_matmul_prefill).
+pub const max_rows = 256;
+/// The vocab head and exact experts keep their 16-row scratch, which already covers every served call.
+pub const head_max_rows = 16;
+pub const xe_max_rows = 16;
 /// Ungrouped row threshold on the fast EXL3 MoE lane (18 rows = 108 slots at topk=6).
 pub const fast_max_rows: u32 = x3_fast.dispatch.ungrouped_fast_max_rows;
 
@@ -105,21 +108,33 @@ pub fn check(c: *const Config) !void {
     if (c.format != .exl3) return;
     if (c.o_groups > max_groups) return error.UnsupportedShape;
     var buf: [11][2]usize = undefined;
-    for (shapes(c, &buf)) |s| _ = try x3.scratchBytes(s[0], s[1], max_rows);
+    for (shapes(c, &buf), 0..) |s, i| {
+        const cap: usize = if (i == 9) head_max_rows else max_rows;
+        _ = try x3.scratchBytes(s[0], s[1], cap);
+    }
     _ = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
 }
 
 /// wo_a's groups an EXL3 pack may hold (the release has 8).
 pub const max_groups = 8;
 
-/// Scratch of one launch at the widest linear (including fast 18-row MoE), or 0 for the release's format.
+/// Scratch of one launch at the widest linear; the vocab head and exact experts stay at 16 rows.
 pub fn scratchBytes(c: *const Config) !usize {
     if (c.format != .exl3) return 0;
     var most: usize = 0;
     var buf: [11][2]usize = undefined;
-    for (shapes(c, &buf)) |s| most = @max(most, try x3.scratchBytes(s[0], s[1], max_rows));
+    for (shapes(c, &buf), 0..) |s, i| {
+        const cap: usize = if (i == 9) head_max_rows else max_rows; // shapes() tenth entry is the vocab head
+        most = @max(most, try x3.scratchBytes(s[0], s[1], cap));
+    }
     const gu = try x3.gate_up.scratchBytes(c.hidden, c.expert_width, max_rows);
-    const call: xe.Call = .{ .rows = max_rows, .k = c.hidden, .n = c.expert_width, .experts = c.experts, .topk = c.topk };
+    const call: xe.Call = .{
+        .rows = xe_max_rows,
+        .k = c.hidden,
+        .n = c.expert_width,
+        .experts = c.experts,
+        .topk = c.topk,
+    };
     const fast_slots: usize = @as(usize, fastMaxRows(c.topk)) * c.topk;
     const fast_moe = try x3_fast.moeScratchBytes(c.hidden, c.expert_width, fast_slots);
     return @max(@max(most, gu), @max(xe.scratchBytes(call), fast_moe));
@@ -133,12 +148,23 @@ fn at(r: Ref, bytes: usize) Ref {
     return .{ .buf = r.buf, .off = r.off + bytes };
 }
 
-/// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32), 16 rows a launch; `scratch` holds one launch.
+/// Rows per launch that fit the scratch: the request, capped at 256 normally and 16 for the wide vocab head.
+fn chunkRows(k: usize, n: usize, rows: u32, scratch_bytes: usize) !u32 {
+    const cap = @min(rows, max_rows);
+    const head_cap = @min(rows, head_max_rows);
+    if (try x3.scratchBytes(k, n, cap) <= scratch_bytes) return cap;
+    if (try x3.scratchBytes(k, n, head_cap) <= scratch_bytes) return head_cap;
+    return error.ScratchTooSmall;
+}
+
+/// x [rows][k] bf16 through `m` into y [rows][n] (bf16 or fp32); `scratch` holds one launch.
 pub fn proj(p: *const Pipes, e: mtl.ComputeEncoder, m: Matrix, in: Ref, out: Ref, rows: u32, f32_out: bool, scratch: Ref) !void {
+    if (rows == 0) return;
     const ob: usize = if (f32_out) 4 else 2;
+    const step = try chunkRows(m.k, m.n, rows, scratch.buf.length() -| scratch.off);
     var r: u32 = 0;
-    while (r < rows) : (r += max_rows) {
-        const n = @min(max_rows, rows - r);
+    while (r < rows) : (r += step) {
+        const n = @min(step, rows - r);
         const rs: x3.Rows = .{ .count = n, .x_stride = m.k, .y_stride = m.n, .output = if (f32_out) .f32 else .bf16 };
         try x3.encode(&p.proj, e, m, view(at(in, r * m.k * 2)), view(at(out, r * m.n * ob)), view(scratch), rs);
     }
@@ -287,4 +313,18 @@ test "an EXL3 config's scratch holds its widest launch and the release's takes n
     c.q_lora = 1200;
     try std.testing.expectError(error.UnsupportedExl3Shape, check(&c));
     try std.testing.expectError(error.UnsupportedExl3Shape, scratchBytes(&c));
+}
+
+test "EXL3 scratch caps the vocab head and exact experts at 16 rows" {
+    const c: Config = .{};
+    const bytes = try scratchBytes(&c);
+    try std.testing.expectEqual(@as(usize, 34_209_792), bytes);
+    try std.testing.expect(bytes < 40 * 1024 * 1024);
+    try std.testing.expect(bytes < try x3.scratchBytes(c.hidden, c.vocab, max_rows));
+    try std.testing.expectEqual(max_rows, try chunkRows(c.hidden, c.expert_width, max_rows, bytes));
+    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, max_rows, bytes));
+    const one_row = try x3.scratchBytes(c.hidden, c.vocab, 1);
+    try std.testing.expectEqual(@as(u32, 1), try chunkRows(c.hidden, c.vocab, 1, one_row));
+    try std.testing.expectEqual(head_max_rows, try chunkRows(c.hidden, c.vocab, 32, try x3.scratchBytes(c.hidden, c.vocab, 16)));
+    try std.testing.expectError(error.ScratchTooSmall, chunkRows(c.hidden, c.vocab, max_rows, 0));
 }
