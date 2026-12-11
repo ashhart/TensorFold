@@ -258,6 +258,8 @@ hip: enable CDNA3 (`gfx942`) BF16 activation storage with ordered FP32 pair help
 
 - Build: fixed-count tables now take their length from their rows, and the lint flags the remaining literal-count forms, so two changes that each add a row no longer collide; values unchanged.
 
+- Vulkan: fold the greedy finite-logits scan with subgroup integer reductions when compute BASIC and ARITHMETIC operations and its shader image are available; retain the tree fallback (#7303). Thanks to @joshuaswarren.
+
 - Qwen4: host-only MTP round evidence reducer for a future drafting policy (not yet called; served output unchanged).
 
 - Qwen4 on CUDA: host-only groundwork for an opt-in paged KV cache (page layout and paged plan, with tests); nothing in serving uses it yet and default behaviour is unchanged.
