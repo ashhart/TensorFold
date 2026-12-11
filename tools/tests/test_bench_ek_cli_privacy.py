@@ -2,14 +2,13 @@
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
-from ek_fixture import complete_campaign, ek_cells, write_run
+from ek_fixture import complete_campaign, ek_cells, hermetic_env, write_run
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "cli-private.example-sk-dummy"
@@ -41,7 +40,7 @@ class CliPrivacy(unittest.TestCase):
         smi = self.root / "nvidia-smi"
         smi.write_text("#!/bin/sh\nexit 0\n")
         smi.chmod(0o755)
-        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ.get("PATH", ""))
+        env = hermetic_env(self.root)
         binary = self.root / "server"
         for exists in (False, True):
             if exists:

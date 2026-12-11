@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from ek_fixture import BOXQ, ek_prompts
+from ek_fixture import BOXQ, ek_prompts, hermetic_env
 
 STUB = '''#!{python}
 import json, os, signal, subprocess, sys, time
@@ -63,8 +63,7 @@ class Lifecycle(unittest.TestCase):
                        **{"admit-16384": dict(ids=[1, 2], sha256=ek_prompts.digest([1, 2]))})
         (root / "prompts.json").write_text(json.dumps(dict(schema=1, generate=6, prompts=prompts)))
         (root / "reference.jsonl").write_text("")
-        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], EK_STUB_ROOT=str(root),
-                   EK_BOXQ=str(BOXQ), EK_STAGE=stage, EK_HEAD="0123456789abcdef0123456789abcdef01234567")
+        env = hermetic_env(root, EK_STUB_ROOT=str(root), EK_BOXQ=str(BOXQ), EK_STAGE=stage)
         command = ["bash", str(BOXQ / "ek_matrix.sh"), "--model", str(root), "--bin", str(root / "server"),
                    "--out", str(root / "out"), "--batches", "1", "--contexts", "4096", "--long", "4096",
                    "--reference", str(root / "reference.jsonl"), "--prompts", str(root / "prompts.json")]

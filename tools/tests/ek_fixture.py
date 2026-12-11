@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -13,6 +14,14 @@ import ek_prompts
 from ek_campaign import make_manifest, plan_comparisons
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+
+def hermetic_env(stubs, **pinned):
+    """The host environment minus everything the EK harness reads (EK_*, CUDA_*, TENSORFOLD_*), the stub folder first on
+    PATH, and one pinned device and engine head, so a campaign test runs alike on a Mac, a GPU-less box and a GPU box."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("EK_", "CUDA_", "TENSORFOLD_"))}
+    env.update(PATH=str(stubs) + os.pathsep + os.environ.get("PATH", ""), EK_GPU="0", CUDA_VISIBLE_DEVICES="0", EK_HEAD=HEAD)
+    return dict(env, **pinned)
 PROMPTS = dict(schema=1, generate=6, prompts={n: dict(ids=[1, 2], sha256=ek_prompts.digest([1, 2])) for n in
                [f"{k}-{c}" for k in ("json", "code", "prose", "recall") for c in (4096, 32768)] + ["tool", "admit-16384"]})
 
