@@ -67,6 +67,14 @@ pub fn hostSteps(b: *std.Build) void {
     }
     const sources = b.createModule(.{ .root_source_file = b.path("zig/kernels/metal/sources.zig") });
     sources.addAnonymousImport("nemotron_packed_metallib", .{ .root_source_file = b.addWriteFiles().add("dsv41-profile-empty.zig", "pub const bytes = \"\";\n") });
+    const trace = b.createModule(.{ .root_source_file = b.path("zig/tests/dsv41_metal/resource_trace.zig"), .target = b.graph.host });
+    const traced = package(b, trace, sources, .Debug);
+    const resources = b.createModule(.{
+        .root_source_file = b.path("zig/src/families/deepseek_v41/metal_resources_host_test.zig"),
+        .target = b.graph.host,
+        .imports = &.{ .{ .name = "metal", .module = trace }, .{ .name = "kernel_sources", .module = sources }, .{ .name = "dsv41", .module = traced.host } },
+    });
+    b.step("test-dsv41-metal-resources-host", "DeepSeek exact-key constructor resources without a GPU").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = resources })).step);
     const p = package(b, metal, sources, .Debug);
     publishedFixtures(b, p.pkg);
     const prompt_calls = b.addRunArtifact(b.addTest(.{ .root_module = p.pkg, .filters = &.{ "EXL3 exact prompt caller:", "EXL3 scratch caps" } }));

@@ -243,7 +243,7 @@ fn compress(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio:
     try g.rope(gp, e, x.at(s.ikn, from, 2 * IXD), x.at(s.ikr, from, 2 * IXD), cpos, table, n, 1, IXD, @intCast(x.tables.positions));
     const keys = kv.keysRef(region);
     if (region.key_bytes == kv.index_key_bf16_bytes) {
-        cp.copyBf16(&x.p.compress, e, x.at(s.ikr, from, 2 * IXD), keys, dest, n, IXD);
+        cp.copyBf16(x.slot.exactKeys() orelse return error.MissingExactKeys, e, x.at(s.ikr, from, 2 * IXD), keys, dest, n, IXD);
     } else {
         cp.fp4pack(&x.p.compress, e, x.at(s.ikr, from, 2 * IXD), keys, keys, n, .{ .blocks = IXD / 32, .in_stride = IXD, .code_row = 68, .scale_row = 68, .scale_off = IXD / 2, .dest = dest });
     }
@@ -279,6 +279,7 @@ fn indexer(x: *const Px, e: mtl.ComputeEncoder, w: *const weights.Layer, ratio: 
                 .start = t + 1,
                 .ratio = ratio,
                 .ik_stride = src.key_bytes,
+                .exact = x.slot.exactKeys(),
                 .mask_stride = if (masked) s.blocks else 0,
             });
             if (c.isCandidateSource(w.layer)) cand.encode(x.p.cand, e, s.scores, vis, s.bscore, cmask, rows, keys, s.blocks, c.candidate_blocks);

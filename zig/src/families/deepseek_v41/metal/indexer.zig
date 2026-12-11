@@ -45,6 +45,7 @@ fn selectParts(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, ra
                 .start = px.p0 + 1,
                 .ratio = ratio,
                 .ik_stride = src.key_bytes,
+                .exact = px.slot.exactKeys(),
                 .mask_stride = if (masked) s.blocks else 0,
             });
             e.barrier();
@@ -74,7 +75,7 @@ fn selectAll(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer, rati
     };
     if (most > 0) {
         const masked = c.usesCandidates(l);
-        const call: ix.Call = .{ .rows = x.rows, .keys = most, .ratio = ratio, .ik_stride = kb orelse kv.index_key_bytes, .mask_stride = if (masked) s.blocks else 0 };
+        const call: ix.Call = .{ .rows = x.rows, .keys = most, .ratio = ratio, .ik_stride = kb orelse kv.index_key_bytes, .exact = x.segs[0].slot.exactKeys(), .mask_stride = if (masked) s.blocks else 0 };
         try ix.encodeDecodeSegs(&x.p.index, e, cv(ix.Ref, s.ixqc), cv(ix.Ref, s.ixqs), cv(ix.Ref, s.ixw), cv(ix.Ref, s.scores), cv(ix.Ref, if (masked) s.cmask else s.scores), cv(ix.Ref, tab), cv(ix.Ref, slots), s.keys, call);
         e.barrier();
         if (c.isCandidateSource(l)) {

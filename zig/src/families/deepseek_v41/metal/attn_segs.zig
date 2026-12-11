@@ -55,7 +55,7 @@ pub fn pack(x: *const Ctx, e: mtl.ComputeEncoder, l: u32, ratio: u32, tab: Ref) 
     const d = x.c.index_dim;
     const dest = x.byRatio(Meta.dest, ratio);
     if ((kb orelse kv_.index_key_bytes) == kv_.index_key_bf16_bytes) {
-        cp.copyBf16Segs(&x.p.compress, e, x.s.ikr, dest, tab, segs.rowSlots(x), x.rows, d);
+        cp.copyBf16Segs(x.segs[0].slot.exactKeys() orelse return false, e, x.s.ikr, dest, tab, segs.rowSlots(x), x.rows, d);
     } else {
         const p: cp.Pack = .{ .blocks = d / 32, .in_stride = d, .code_row = 68, .scale_row = 68, .scale_off = d / 2, .dest = dest };
         cp.fp4packSegs(&x.p.compress, e, x.s.ikr, tab, segs.rowSlots(x), x.rows, p);

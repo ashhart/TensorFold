@@ -24,6 +24,7 @@ pub const Call = struct {
     ik_stride: u32 = 68, // 64 FP4 bytes then 4 e8m0 scales
     mask_stride: u32 = 0, // 0: no candidate mask; else one byte a block a row
     w_scale: f32 = 0x1p-6, // softmax_scale * heads^-0.5 for 128 dims, 32 heads: exactly 2^-6, applied in the kernel
+    exact: ?*const @import("exact_keys.zig").Pipelines = null,
 };
 
 const Args = extern struct {
@@ -47,8 +48,6 @@ pub const Pipelines = struct {
     dec: mtl.Pipeline,
     /// `dec` over the rows of several slots, each over its slot's keys (segs.zig's table)
     dec_segs: mtl.Pipeline,
-    dec_bf16: mtl.Pipeline,
-    dec_segs_bf16: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Pipelines {
         return loadSource(device, sources.dsv41.index);
@@ -62,13 +61,13 @@ pub const Pipelines = struct {
             .score = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores", false),
             .dec = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec", false),
             .dec_segs = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_segs", false),
-            .dec_bf16 = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_bf16", false),
-            .dec_segs_bf16 = try mtl.Pipeline.init(device, lib, "tf_dsv41_ix_scores_dec_segs_bf16", false),
         };
     }
 
     pub fn deinit(p: *Pipelines) void {
-        for ([_]mtl.Pipeline{ p.score, p.dec, p.dec_segs, p.dec_bf16, p.dec_segs_bf16 }) |x| x.deinit();
+        p.score.deinit();
+        p.dec.deinit();
+        p.dec_segs.deinit();
     }
 };
 
@@ -127,7 +126,7 @@ pub fn encodeDecode(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: Ref,
     try check(c);
     const chunk = if (c.chunk != 0) c.chunk else @min(c.keys, 32);
     const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = c.keys, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
-    e.setPipeline(if (c.ik_stride == 256) p.dec_bf16 else p.dec);
+    e.setPipeline(if (c.ik_stride == 256) (c.exact orelse return error.MissingExactKeys).dec_bf16 else p.dec);
     for ([_]Ref{ q, qs, w, ik, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
     e.dispatchGroups(mtl.Size.of((c.keys + chunk - 1) / chunk, c.rows, 1), mtl.Size.of(dec_threads, 1, 1));
@@ -139,7 +138,7 @@ pub fn encodeDecodeSegs(p: *const Pipelines, e: mtl.ComputeEncoder, q: Ref, qs: 
     if (stride < c.keys) return error.BadIxKeys;
     const chunk: u32 = 32;
     const args = Args{ .rows = c.rows, .keys = c.keys, .start = c.start, .ratio = c.ratio, .chunk = chunk, .out_stride = stride, .w_stride = c.w_stride, .ik_stride = c.ik_stride, .mask_stride = c.mask_stride, .w_scale = c.w_scale };
-    e.setPipeline(if (c.ik_stride == 256) p.dec_segs_bf16 else p.dec_segs);
+    e.setPipeline(if (c.ik_stride == 256) (c.exact orelse return error.MissingExactKeys).dec_segs_bf16 else p.dec_segs);
     for ([_]Ref{ q, qs, w, q, s, cm }, 0..) |r, i| e.setBuffer(r.buf, r.off, i);
     e.setValue(args, 6);
     e.setBuffer(segs.buf, segs.off, 7);

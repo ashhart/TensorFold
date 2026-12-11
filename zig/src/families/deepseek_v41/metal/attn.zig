@@ -96,7 +96,7 @@ pub fn encode(x: *const Ctx, e: mtl.ComputeEncoder, w: *const weights.Layer) !vo
             const reg = &px.slot.regions[l];
             const keys = kv.keysRef(reg);
             if (reg.key_bytes == kv.index_key_bf16_bytes) {
-                cp.copyBf16(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, px.byRatio(Meta.dest, ratio), px.rows, c.index_dim);
+                cp.copyBf16(px.slot.exactKeys() orelse return error.MissingExactKeys, e, px.row(s.ikr, c.index_dim * 2), keys, px.byRatio(Meta.dest, ratio), px.rows, c.index_dim);
             } else {
                 const p: cp.Pack = .{ .blocks = c.index_dim / 32, .in_stride = c.index_dim, .code_row = 68, .scale_row = 68, .scale_off = c.index_dim / 2, .dest = px.byRatio(Meta.dest, ratio) };
                 cp.fp4pack(&x.p.compress, e, px.row(s.ikr, c.index_dim * 2), keys, keys, px.rows, p);

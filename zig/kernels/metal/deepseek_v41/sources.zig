@@ -64,3 +64,7 @@ pub const keyed = @embedFile("keyed.metal");
 pub const vision = @embedFile("vision.metal");
 /// DeepSeek V4.1 Living Weights shared-expert SwiGLU pocket kernels (#1569).
 pub const pocket = @embedFile("pocket.metal");
+
+/// Exact BF16 handoff keys, compiled only by Slot.initExactKeys.
+pub const index_exact = segs_h ++ @embedFile("index_exact.metal");
+pub const compress_exact = segs_h ++ @embedFile("compress_exact.metal");
