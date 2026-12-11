@@ -41,7 +41,7 @@ pub fn compare(gpu: check.Gpu) !void {
     defer ctl.unload();
     const merge = try image.function("tf_nemo_attn_merge_segs");
     const serial = [2]cuda.Function{ try image.function("tf_nemo_attn_chunk_segs"), merge };
-    const pair = [2]cuda.Function{ try image.function("tf_paged_attn_prompt_pair_128_g6"), merge };
+    const pair = [2]cuda.Function{ try image.function("tf_paged_attn_prompt_pair_reuse_128_g6"), merge };
     const shifted = [2]cuda.Function{ try ctl.function("tf_ctl_paged_attn_prompt_pair_128_g6"), merge };
 
     for (cases) |fixture| {

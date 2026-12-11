@@ -473,6 +473,7 @@ using tf_glue::tf_exp;
 #include "paged_attn_segs.cuh"
 #define PAIR_CHUNK tf_ctl_paged_attn_prompt_pair_128_g6
 #define PAIR_VLANE 1
+#define PAIR_REUSE_KV
 #include "paged_attn_prompt_pair.cuh"
 }  // namespace tf_ctl_paged
 
