@@ -2,6 +2,7 @@
 pub const Rules = struct {
     /// Tokens past the position a state read (Flash Next's MTP head keys row at-1 with token at: 1).
     lookahead: u32 = 0,
+    edit_cache: ?bool = null,
     /// Prompt kernels that change arithmetic with a chunk's rows: resume and keep only at the request's chunk starts.
     planned: bool = false,
     /// A planned family's own zero-anchored chunk rows, its starts when a request names none (0: none).
