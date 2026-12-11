@@ -48,7 +48,7 @@ pub fn Experts(comptime C: type) type {
         };
 
         fn grouped(rows: usize) bool {
-            return rows >= 16;
+            return rows >= 32;
         }
 
         pub fn scratchBytes(c: *const @import("config.zig").Config, rows: usize) !usize {
