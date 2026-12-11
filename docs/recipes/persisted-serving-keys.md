@@ -18,7 +18,7 @@ Old files remain in their original namespace and follow the existing cache budge
 
 Other native family adapters have no attached cross-process serving-state tier. Their snapshots remain owned by one
 open model. This includes the other Metal families (Qwen4, Fish, Qwen MoE, LFM2, EXLR8 GLM, Gemma, Step, Spark,
-MiniMax and Llama), other CUDA families (Omni, GLM, MiniMax, Kolibri, Gemma, Spark, Dory, LFM2, Fish and Qwen4),
+MiniMax and Llama), other CUDA families (Omni, GLM, MiniMax, Bienenelfe, Gemma, Spark, Dory, LFM2, Fish and Qwen4),
 and the HIP and XPU adapters. A family name or a RAM snapshot alone does not imply persistent disk reuse.
 
 Tokenizer and chat-template bytes are covered through the canonical numeric token prefix that the store actually
