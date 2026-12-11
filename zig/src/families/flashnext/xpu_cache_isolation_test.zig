@@ -232,6 +232,21 @@ pub fn createFixture(host_cache: bool, explicit_zero: bool) !*fwd.Runner {
     return r;
 }
 
+/// Live PLE then last-stream bytes, in snapshot order.
+pub const Payload = [ple.len + last.len]u8;
+/// Nonuniform odd bytes, so the zero poison below can never match a saved byte.
+pub fn fillPayload() void {
+    for (&ple, 0..) |*v, i| v.* = @truncate(i * 2 + 1);
+    for (&last, 0..) |*v, i| v.* = @truncate(i * 6 + 0x45);
+}
+pub fn poisonPayload() void {
+    @memset(&ple, 0);
+    @memset(&last, 0);
+}
+pub fn payload() Payload {
+    return ple ++ last;
+}
+
 fn lifecycle(host_cache: bool, explicit_zero: bool) ![64]u8 {
     reset();
     const r = try createFixture(host_cache, explicit_zero);
